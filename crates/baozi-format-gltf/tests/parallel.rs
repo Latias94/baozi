@@ -221,6 +221,69 @@ fn visibility_and_pointer_projection_match_serial_and_parallel_import() {
 }
 
 #[test]
+fn khronos_strict_repairs_match_serial_and_parallel_import() {
+    let mut fixture = Fixture::default();
+    let position = fixture.position([[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+    fixture.accessors[position]["min"] = json!([0, 0, 0]);
+    fixture.accessors[position]["max"] = json!([1, 1, 0]);
+    let view = fixture.view([[0_u8, 1, 2, 3]; 3].into_iter().flatten());
+    let joints = fixture.accessor(json!({
+        "bufferView": view, "componentType": 5121, "type": "VEC4", "count": 3
+    }));
+    let view = fixture.view(
+        [[0.25, 0.25, 0.25, 0.250_000_6]; 3]
+            .into_iter()
+            .flatten()
+            .flat_map(f32::to_le_bytes),
+    );
+    let weights = fixture.accessor(json!({
+        "bufferView": view, "componentType": 5126, "type": "VEC4", "count": 3
+    }));
+    for z in [0.999_95, 1.005] {
+        let view = fixture.view(
+            [[0.0, 0.0, z]; 3]
+                .into_iter()
+                .flatten()
+                .flat_map(f32::to_le_bytes),
+        );
+        let normal = fixture.accessor(json!({
+            "bufferView": view, "componentType": 5126, "type": "VEC3", "count": 3
+        }));
+        fixture.primitives.push(json!({"attributes": {
+            "POSITION": position, "NORMAL": normal, "JOINTS_0": joints, "WEIGHTS_0": weights
+        }}));
+    }
+    let bytes = fixture.finish(|doc| {
+        doc["nodes"] = json!([{"mesh":0,"skin":0}, {}, {}, {}, {}]);
+        doc["scenes"][0]["nodes"] = json!([0, 1, 2, 3, 4]);
+        doc["skins"] = json!([{"joints":[1, 2, 3, 4]}]);
+    });
+    let options = ImportOptions::new()
+        .with_mode(ImportMode::Strict)
+        .with_option(GltfOptions::khronos_validator());
+    let serial = read(&bytes, options.clone()).unwrap();
+    let parallel = read(&bytes, options.with_thread_pool(pool())).unwrap();
+    assert_eq!(serial, parallel);
+    assert_eq!(parallel.diagnostics.len(), 4);
+    for (primitive, diagnostics) in parallel.diagnostics.as_chunks::<2>().0.iter().enumerate() {
+        assert_eq!(diagnostics[0].code, "gltf-direction-length");
+        assert_eq!(diagnostics[1].code, "gltf-skin-weight-rounding");
+        for diagnostic in diagnostics {
+            assert_eq!(
+                diagnostic.subject,
+                Some(DiagnosticSubject::Primitive { mesh: 0, primitive })
+            );
+        }
+        let output = &parallel.scene.meshes[0].primitives[primitive];
+        assert_eq!(
+            output.normals.as_ref().unwrap().values,
+            [[0.0, 0.0, 1.0]; 3]
+        );
+        assert!(output.influences.as_ref().unwrap().weights[0] < 0.25);
+    }
+}
+
+#[test]
 fn custom_draco_callbacks_without_parallel_opt_in_stop_at_the_first_failure() {
     #[derive(Default)]
     struct StatefulDecoder(AtomicUsize);

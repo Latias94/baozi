@@ -16,6 +16,7 @@ use baozi_import::{
 use rayon::ThreadPool;
 use rayon::prelude::*;
 
+use crate::GltfStrictTolerances;
 use crate::accessor::Accessor;
 use crate::budget::{DECODED_BYTES, DecodeBudget};
 use crate::draco::{self, Compression, DracoAttributeRequest};
@@ -38,6 +39,7 @@ pub(super) fn read(
     let limits = *ctx.limits();
     let bytes = ctx.budget();
     let mode = ctx.mode();
+    let strict_tolerances = ctx.strict_tolerances();
     let cancellation = ctx.cancellation().clone();
     while let Some((first, rest)) = primitives.split_first() {
         ctx.check_cancelled()?;
@@ -83,6 +85,7 @@ pub(super) fn read(
                     let mut worker = Worker {
                         bytes: &bytes,
                         mode,
+                        strict_tolerances: &strict_tolerances,
                         cancellation: &cancellation,
                         max_diagnostics: limits.max_diagnostics,
                         diagnostics: Vec::new(),
@@ -115,6 +118,7 @@ pub(super) fn read(
 struct Worker<'a> {
     bytes: &'a SharedByteBudget,
     mode: ImportMode,
+    strict_tolerances: &'a GltfStrictTolerances,
     cancellation: &'a CancellationToken,
     max_diagnostics: usize,
     diagnostics: Vec<Diagnostic>,
@@ -124,6 +128,10 @@ struct Worker<'a> {
 impl DecodeContext for Worker<'_> {
     fn mode(&self) -> ImportMode {
         self.mode
+    }
+
+    fn strict_tolerances(&self) -> GltfStrictTolerances {
+        *self.strict_tolerances
     }
 
     fn check_cancelled(&self) -> Result<(), ImportError> {

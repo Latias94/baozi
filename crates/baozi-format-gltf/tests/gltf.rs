@@ -1,5 +1,7 @@
 use baozi_core::*;
-use baozi_format_gltf::{GltfImporter, GltfOptions, GltfSceneSelection};
+use baozi_format_gltf::{
+    GltfImporter, GltfOptions, GltfSceneSelection, GltfSkinWeightSumPolicy, GltfStrictTolerances,
+};
 use baozi_import::{
     FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportReport, Importer,
 };
@@ -90,6 +92,61 @@ fn point_document() -> Value {
         "meshes":[{"primitives":[{"attributes":{"POSITION":0}, "mode":0}]}],
         "accessors":[{"count":1, "type":"VEC3", "componentType":5126, "min":[0,0,0], "max":[0,0,0]}]
     })
+}
+
+#[test]
+fn invalid_strict_tolerances_fail_even_without_matching_asset_data() {
+    type Builder = fn(GltfStrictTolerances, f64) -> GltfStrictTolerances;
+    let fields: [(&str, Builder); 9] = [
+        (
+            "normal_length",
+            GltfStrictTolerances::with_normal_length_tolerance,
+        ),
+        (
+            "tangent_length",
+            GltfStrictTolerances::with_tangent_length_tolerance,
+        ),
+        (
+            "node_rotation_length",
+            GltfStrictTolerances::with_node_rotation_length_tolerance,
+        ),
+        (
+            "animation_rotation_length",
+            GltfStrictTolerances::with_animation_rotation_length_tolerance,
+        ),
+        (
+            "instance_rotation_length",
+            GltfStrictTolerances::with_instance_rotation_length_tolerance,
+        ),
+        ("skin_weight_sum", |tolerances, value| {
+            tolerances.with_skin_weight_sum_policy(GltfSkinWeightSumPolicy::Fixed(value))
+        }),
+        (
+            "f32_extrema_relative",
+            GltfStrictTolerances::with_f32_extrema_relative_tolerance,
+        ),
+        (
+            "f32_color_rounding",
+            GltfStrictTolerances::with_f32_color_rounding_tolerance,
+        ),
+        (
+            "matrix_orthogonality",
+            GltfStrictTolerances::with_matrix_orthogonality_tolerance,
+        ),
+    ];
+    let document = json!({"asset": {"version": "2.0"}});
+    for (field, builder) in fields {
+        for invalid in [f64::NAN, f64::INFINITY, -1.0] {
+            let tolerances = builder(GltfStrictTolerances::default(), invalid);
+            let options = GltfOptions::default().with_strict_tolerances(tolerances);
+            let strict = importer()
+                .with_mode(ImportMode::Strict)
+                .with_option(options);
+            let error = read(&strict, &document).unwrap_err();
+            assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
+            assert!(error.to_string().contains(field), "{error}");
+        }
+    }
 }
 
 #[test]

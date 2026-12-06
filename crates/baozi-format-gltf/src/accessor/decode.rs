@@ -303,6 +303,7 @@ impl<'a> AccessorData<'a> {
         quaternion: &Extrema<N>,
         ctx: &mut impl DecodeContext,
     ) -> Result<(), ImportError> {
+        let mode = ctx.mode();
         let mut rounded = false;
         type Compare = fn(f64, f64) -> f64;
         for (declared, exact, filtered, compare) in [
@@ -330,7 +331,7 @@ impl<'a> AccessorData<'a> {
                 {
                     continue;
                 }
-                if self.draco && ctx.mode() == ImportMode::Lenient {
+                if self.draco && mode == ImportMode::Lenient {
                     ctx.warn(Diagnostic::warning(
                         "gltf-draco-accessor-bounds",
                         format!(
@@ -340,11 +341,17 @@ impl<'a> AccessorData<'a> {
                     ));
                     return Ok(());
                 }
-                let tolerance = 1e-6 * bound.abs().max(actual.abs()).max(1.0);
-                if self.accessor.component != Component::F32
-                    || ctx.mode() == ImportMode::Strict
-                    || (bound - actual).abs() > tolerance
-                {
+                let relative_tolerance = match mode {
+                    ImportMode::Strict => ctx.strict_tolerances().f32_extrema_relative,
+                    ImportMode::Lenient => Some(1e-6),
+                };
+                let Some(relative_tolerance) =
+                    relative_tolerance.filter(|_| self.accessor.component == Component::F32)
+                else {
+                    return Err(bounds_mismatch(self.index));
+                };
+                let tolerance = relative_tolerance * bound.abs().max(actual.abs()).max(1.0);
+                if (bound - actual).abs() > tolerance {
                     return Err(bounds_mismatch(self.index));
                 }
                 rounded = true;

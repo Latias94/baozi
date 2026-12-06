@@ -243,10 +243,15 @@ impl MeshReader<'_, '_> {
         ctx: &mut impl DecodeContext,
     ) -> Result<Vec<ColorChannel>, ImportError> {
         let mut channels = self.budget.array(sets.len(), "color sets")?;
+        let tolerance = match ctx.mode() {
+            ImportMode::Strict => ctx.strict_tolerances().f32_color_rounding,
+            ImportMode::Lenient => Some(FLOAT_ROUNDING),
+        };
         for (set, name, index) in sets {
             let colors = self.attribute(Some(name), index, Semantic::Color, ctx)?;
-            let allow_noise = ctx.mode() == ImportMode::Lenient
-                && self.document.accessors[index].encoding().1 == Component::F32;
+            let allowed = tolerance
+                .filter(|_| self.document.accessors[index].encoding().1 == Component::F32)
+                .map(|tolerance| -tolerance..=1.0 + tolerance);
             let mut values = self.budget.array(self.vertices, "vertex colors")?;
             let mut adjusted = false;
             colors.for_each(ctx, |_, row| {
@@ -257,8 +262,10 @@ impl MeshReader<'_, '_> {
                     row.get(3).copied().unwrap_or(1.0) as f32,
                 ];
                 if row.iter().any(|value| !(0.0..=1.0).contains(value)) {
-                    let allowed = -FLOAT_ROUNDING..=1.0 + FLOAT_ROUNDING;
-                    if !allow_noise || row.iter().any(|value| !allowed.contains(value)) {
+                    if !allowed
+                        .as_ref()
+                        .is_some_and(|range| row.iter().all(|value| range.contains(value)))
+                    {
                         return Err(ImportError::invalid_data(
                             "glTF vertex color is outside [0, 1]",
                         ));
@@ -301,6 +308,16 @@ impl MeshReader<'_, '_> {
                 .normalization_divisor()
                 .map_or(0.0, |divisor| 3.0_f64.sqrt() / (2.0 * divisor));
         let strict = ctx.mode() == ImportMode::Strict;
+        let strict_limit = if strict {
+            let configured = ctx.strict_tolerances();
+            match semantic {
+                Semantic::Normal => configured.normal_length.unwrap_or(tolerance),
+                Semantic::Tangent => configured.tangent_length.unwrap_or(tolerance),
+                _ => tolerance,
+            }
+        } else {
+            tolerance
+        };
         let mut adjusted = false;
         let mut values = self.budget.array(self.vertices, "vertex directions")?;
         data.for_each(ctx, |_, row| {
@@ -316,12 +333,12 @@ impl MeshReader<'_, '_> {
                 .sqrt();
             let error = (length - 1.0).abs();
             let mut value = std::array::from_fn(|lane| row[lane] as f32);
+            if strict && (length == 0.0 || error > strict_limit) {
+                return Err(ImportError::invalid_data(format!(
+                    "glTF direction accessor {index} has a non-unit direction"
+                )));
+            }
             if length == 0.0 || error > tolerance {
-                if strict {
-                    return Err(ImportError::invalid_data(format!(
-                        "glTF direction accessor {index} has a non-unit direction"
-                    )));
-                }
                 adjusted = true;
                 if length > 0.0 {
                     for (axis, lane) in value[..3].iter_mut().zip(row) {

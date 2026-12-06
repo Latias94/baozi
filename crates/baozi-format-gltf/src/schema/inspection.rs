@@ -1,3 +1,5 @@
+mod supported;
+
 use std::{
     borrow::Cow,
     collections::{BTreeSet, HashSet},
@@ -15,139 +17,10 @@ use serde::{
 };
 use serde_json::value::RawValue;
 
-use crate::extensions::{GltfExtensionHost, GltfExtensionSite, ImportExtensions, PendingExtension};
+use crate::extensions::{GltfExtensionSite, ImportExtensions, PendingExtension};
 
-use super::{BASISU, NODE_VISIBILITY, WEBP};
-
-#[derive(Clone, Copy)]
-enum SupportedExtension {
-    DeclarationOnly,
-    PunctualLights,
-    TextureTransform,
-    TextureSource,
-    AnimationPointer,
-    Meshopt,
-    Node,
-    Variants,
-    Draco,
-    Root,
-    Xmp,
-    Material(&'static str, &'static [&'static str]),
-}
-
-const MATERIAL_EXTENSIONS: &[(&str, &[&str])] = &[
-    #[cfg(feature = "vrm")]
-    (
-        "VRMC_materials_mtoon",
-        &[
-            "shadeMultiplyTexture",
-            "shadingShiftTexture",
-            "matcapTexture",
-            "rimMultiplyTexture",
-            "outlineWidthMultiplyTexture",
-            "uvAnimationMaskTexture",
-        ],
-    ),
-    ("KHR_materials_unlit", &[]),
-    ("KHR_materials_emissive_strength", &[]),
-    ("KHR_materials_ior", &[]),
-    ("KHR_materials_dispersion", &[]),
-    (
-        "KHR_materials_clearcoat",
-        &[
-            "clearcoatTexture",
-            "clearcoatRoughnessTexture",
-            "clearcoatNormalTexture",
-        ],
-    ),
-    (
-        "KHR_materials_sheen",
-        &["sheenColorTexture", "sheenRoughnessTexture"],
-    ),
-    (
-        "KHR_materials_specular",
-        &["specularTexture", "specularColorTexture"],
-    ),
-    ("KHR_materials_transmission", &["transmissionTexture"]),
-    (
-        "KHR_materials_diffuse_transmission",
-        &[
-            "diffuseTransmissionTexture",
-            "diffuseTransmissionColorTexture",
-        ],
-    ),
-    ("KHR_materials_volume", &["thicknessTexture"]),
-    ("KHR_materials_anisotropy", &["anisotropyTexture"]),
-    (
-        "KHR_materials_iridescence",
-        &["iridescenceTexture", "iridescenceThicknessTexture"],
-    ),
-    (
-        "KHR_materials_pbrSpecularGlossiness",
-        &["diffuseTexture", "specularGlossinessTexture"],
-    ),
-];
-
-impl SupportedExtension {
-    fn named(name: &str) -> Option<Self> {
-        Some(match name {
-            "KHR_mesh_quantization" => Self::DeclarationOnly,
-            "KHR_lights_punctual" => Self::PunctualLights,
-            "KHR_texture_transform" => Self::TextureTransform,
-            "KHR_animation_pointer" => Self::AnimationPointer,
-            BASISU | WEBP => Self::TextureSource,
-            "EXT_meshopt_compression" => Self::Meshopt,
-            "EXT_mesh_gpu_instancing" | NODE_VISIBILITY => Self::Node,
-            "VRMC_node_constraint" if cfg!(feature = "vrm") => Self::Node,
-            crate::variants::NAME => Self::Variants,
-            crate::draco::EXTENSION => Self::Draco,
-            crate::xmp::NAME => Self::Xmp,
-            "VRM" | "VRMC_vrm" | "VRMC_springBone" if cfg!(feature = "vrm") => Self::Root,
-            _ => {
-                let &(name, fields) = MATERIAL_EXTENSIONS.iter().find(|&&(key, _)| key == name)?;
-                Self::Material(name, fields)
-            }
-        })
-    }
-
-    fn host_problem(&self, host: ExtensionHost) -> Option<&'static str> {
-        use ExtensionHost::Entity;
-        use GltfExtensionHost::*;
-        match (self, host) {
-            (Self::PunctualLights, Entity(Document | Node))
-            | (Self::TextureTransform, Entity(TextureInfo))
-            | (Self::TextureSource, Entity(Texture))
-            | (Self::AnimationPointer, ExtensionHost::AnimationTarget)
-            | (Self::Meshopt, ExtensionHost::Buffer | ExtensionHost::BufferView)
-            | (Self::Node, Entity(Node))
-            | (Self::Variants, Entity(Document | Primitive))
-            | (Self::Draco, Entity(Primitive))
-            | (Self::Root, Entity(Document))
-            | (
-                Self::Xmp,
-                Entity(Document | Node | Mesh | Material | Animation)
-                | ExtensionHost::Asset
-                | ExtensionHost::Scene
-                | ExtensionHost::Image,
-            )
-            | (Self::Material(..), Entity(Material)) => None,
-            (Self::DeclarationOnly, _) => Some("only valid in the extension declaration lists"),
-            (Self::PunctualLights, _) => Some("expected the document root or a node"),
-            (Self::TextureTransform, _) => Some("expected a textureInfo object"),
-            (Self::TextureSource, _) => Some("expected a texture object"),
-            (Self::AnimationPointer, _) => Some("expected an animation channel target"),
-            (Self::Meshopt, _) => Some("expected a buffer or bufferView"),
-            (Self::Node, _) => Some("expected a node"),
-            (Self::Variants, _) => Some("expected the document root or a mesh primitive"),
-            (Self::Draco, _) => Some("expected a mesh primitive"),
-            (Self::Root, _) => Some("expected the document root"),
-            (Self::Xmp, _) => Some(
-                "expected the document root, asset, scene, node, mesh, material, image, or animation",
-            ),
-            (Self::Material(..), _) => Some("expected a material"),
-        }
-    }
-}
+use super::NODE_VISIBILITY;
+use supported::{ExtensionHost, SupportedExtension};
 
 pub(crate) fn supports_extension(name: &str) -> bool {
     SupportedExtension::named(name).is_some()
@@ -193,18 +66,25 @@ pub(crate) enum InspectionError {
 pub(crate) fn inspect_json<'a>(
     json: &'a [u8],
     mode: ImportMode,
+    node_rotation_component_bounds: bool,
     max_diagnostics: usize,
     registry: &ImportExtensions,
     budget: &SharedByteBudget,
     cancellation: &CancellationToken,
 ) -> Result<ExtensionInspection<'a>, InspectionError> {
     const EXTENSIONS_KEY: &[u8] = b"\"extensions\"";
+    const ROTATION_KEY: &[u8] = b"\"rotation\"";
     let strict = mode == ImportMode::Strict;
+    let check_rotation_bounds = strict && node_rotation_component_bounds;
     let mut inspection = ExtensionInspection::default();
     let needs_inspection = json.contains(&b'\\')
         || json
             .windows(EXTENSIONS_KEY.len())
             .any(|key| key == EXTENSIONS_KEY)
+        || (check_rotation_bounds
+            && json
+                .windows(ROTATION_KEY.len())
+                .any(|key| key == ROTATION_KEY))
         || (strict && json.windows(4).any(|token| token == b"null"));
     if !needs_inspection {
         return Ok(inspection);
@@ -212,6 +92,7 @@ pub(crate) fn inspect_json<'a>(
     let mut input = serde_json::Deserializer::from_slice(json);
     let result = JsonCheck {
         strict,
+        check_rotation_bounds,
         max_diagnostics,
         inspection: &mut inspection,
         path: JsonPath::Root,
@@ -272,18 +153,6 @@ fn payload_json_error(
 
 #[derive(Deserialize)]
 pub(crate) struct JsonKey<'a>(#[serde(borrow)] pub(crate) Cow<'a, str>);
-
-#[derive(Clone, Copy)]
-enum ExtensionHost {
-    Entity(GltfExtensionHost),
-    Asset,
-    Scene,
-    Image,
-    Buffer,
-    BufferView,
-    AnimationTarget,
-    Other,
-}
 
 #[derive(Clone, Copy)]
 pub(crate) enum JsonPath<'a> {
@@ -422,6 +291,7 @@ impl fmt::Display for JsonPath<'_> {
 
 struct JsonCheck<'a, 'de> {
     strict: bool,
+    check_rotation_bounds: bool,
     max_diagnostics: usize,
     inspection: &'a mut ExtensionInspection<'de>,
     path: JsonPath<'a>,
@@ -434,6 +304,7 @@ impl<'de> JsonCheck<'_, 'de> {
     fn child<'child>(&'child mut self, path: JsonPath<'child>) -> JsonCheck<'child, 'de> {
         JsonCheck {
             strict: self.strict,
+            check_rotation_bounds: self.check_rotation_bounds,
             max_diagnostics: self.max_diagnostics,
             inspection: self.inspection,
             path,
@@ -720,7 +591,21 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_, 'de> {
                         "unknown {NODE_VISIBILITY} field at {child}"
                     )));
                 }
-                if child.is_extras() {
+                if self.check_rotation_bounds
+                    && name == "rotation"
+                    && let JsonPath::Index(JsonPath::Field(JsonPath::Root, "nodes"), node) = path
+                {
+                    // Check the authored components before the document is decoded to F32.
+                    let rotation = entries.next_value::<[f64; 4]>()?;
+                    if rotation
+                        .into_iter()
+                        .any(|value| !(-1.0..=1.0).contains(&value))
+                    {
+                        return Err(de::Error::custom(format!(
+                            "node {node} rotation components must be in [-1, 1]"
+                        )));
+                    }
+                } else if child.is_extras() {
                     entries.next_value::<de::IgnoredAny>()?;
                 } else {
                     entries.next_value_seed(self.child(child))?;
@@ -749,7 +634,9 @@ fn record_pointer_host<T: Eq + Hash>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{GltfImportExtension, GltfOptions, extensions::GltfExtensionContext};
+    use crate::{
+        GltfExtensionHost, GltfImportExtension, GltfOptions, extensions::GltfExtensionContext,
+    };
     use baozi_core::MetadataValue;
 
     #[test]
@@ -790,6 +677,7 @@ mod tests {
         );
         let result = JsonCheck {
             strict: true,
+            check_rotation_bounds: false,
             max_diagnostics: 0,
             inspection: &mut inspection,
             path: JsonPath::Root,
@@ -822,6 +710,7 @@ mod tests {
             let inspection = inspect_json(
                 document,
                 ImportMode::Lenient,
+                false,
                 limit,
                 &registry,
                 &budget,
@@ -834,6 +723,7 @@ mod tests {
         let Err(InspectionError::Json(error)) = inspect_json(
             document,
             ImportMode::Strict,
+            false,
             0,
             &registry,
             &budget,

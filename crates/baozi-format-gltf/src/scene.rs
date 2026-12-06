@@ -212,7 +212,7 @@ pub(crate) fn read_scene(
                     })
                     .transpose()?;
                 let mesh = read_once(source, &mut meshes, &mut scene.meshes, MeshId, || {
-                    read_mesh(doc, resources, source, variant_count, ctx)
+                    read_mesh(doc, resources, source, index, variant_count, ctx)
                 })?;
                 let morph_weights = if let Some(weights) = &raw.weights {
                     let mut values = budget.array(weights.len(), "glTF instance morph weights")?;
@@ -378,6 +378,7 @@ fn transform(
     index: usize,
     ctx: &mut impl DecodeContext,
 ) -> Result<AuthoredTransform, ImportError> {
+    let strict = ctx.mode() == ImportMode::Strict;
     if let Some(matrix) = raw.matrix {
         let matrix = Mat4::from(matrix);
         if raw.translation.is_some() || raw.rotation.is_some() || raw.scale.is_some() {
@@ -390,16 +391,26 @@ fn transform(
                 "node {index} matrix must be finite and affine"
             )));
         }
-        let problem = if matrix.columns[..3].contains(&[0.0; 4]) {
+        let zero_scale = matrix.columns[..3].contains(&[0.0; 4]);
+        let orthogonal = !zero_scale && matrix.is_trs_decomposable();
+        let exceeds_tolerance = strict
+            && !zero_scale
+            && ctx
+                .strict_tolerances()
+                .matrix_orthogonality
+                .map_or(!orthogonal, |tolerance| {
+                    matrix_orthogonality_error(matrix) > tolerance
+                });
+        let problem = if zero_scale {
             Some("has a zero scale column")
-        } else if !matrix.is_trs_decomposable() {
+        } else if !orthogonal || exceeds_tolerance {
             Some("is not decomposable to TRS (contains shear)")
         } else {
             None
         };
         if let Some(problem) = problem {
             let message = format!("node {index} matrix {problem}");
-            if ctx.mode() == ImportMode::Strict {
+            if strict && (zero_scale || exceeds_tolerance) {
                 return Err(ImportError::invalid_data(message));
             }
             ctx.warn(Diagnostic::warning("gltf-node-matrix-non-trs", message));
@@ -408,18 +419,26 @@ fn transform(
     }
     let mut rotation = raw.rotation.map_or(Quat::IDENTITY, Quat::from);
     let length = quaternion_length(rotation.to_array());
-    if !is_unit(length) {
-        if !length.is_finite() || ctx.mode() == ImportMode::Strict {
-            return Err(ImportError::invalid_data(format!(
-                "node {index} rotation must be a finite unit quaternion"
-            )));
-        }
+    let unit = is_unit(length);
+    if !length.is_finite()
+        || (strict
+            && (length == 0.0
+                || ctx
+                    .strict_tolerances()
+                    .node_rotation_length
+                    .map_or(!unit, |tolerance| (length - 1.0).abs() > tolerance)))
+    {
+        return Err(ImportError::invalid_data(format!(
+            "node {index} rotation must be a finite unit quaternion"
+        )));
+    }
+    if !unit {
         ctx.warn(Diagnostic::warning(
             "gltf-node-rotation",
             format!("node {index} has a non-unit rotation quaternion"),
         ));
-        if length == 0.0 {
-            rotation = Quat::IDENTITY;
+        if strict || length == 0.0 {
+            rotation = rotation.normalize_or_identity();
         }
     }
     Ok(AuthoredTransform::Trs {
@@ -427,6 +446,23 @@ fn transform(
         rotation,
         scale: raw.scale.unwrap_or([1.0; 3]).into(),
     })
+}
+
+fn matrix_orthogonality_error(matrix: Mat4) -> f64 {
+    let [x, y, z, _] = matrix.columns;
+    let [x, y, z] = [x, y, z].map(|[x, y, z, _]| {
+        let axis = [x, y, z].map(f64::from);
+        let inverse = axis
+            .iter()
+            .map(|lane| lane * lane)
+            .sum::<f64>()
+            .sqrt()
+            .recip();
+        axis.map(|lane| lane * inverse)
+    });
+    let abs_dot =
+        |a: [f64; 3], b: [f64; 3]| a.into_iter().zip(b).map(|(a, b)| a * b).sum::<f64>().abs();
+    abs_dot(x, y).max(abs_dot(x, z)).max(abs_dot(y, z))
 }
 
 fn matrix_translation_trs(matrix: Mat4) -> Option<AuthoredTransform> {

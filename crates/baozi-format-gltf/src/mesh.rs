@@ -27,7 +27,7 @@ use crate::accessor::{Accessor, AccessorData, Shape};
 use crate::budget::{DecodeBudget, decoded_array};
 use crate::draco::{DracoDecodedPrimitive, DracoDecoder};
 use crate::integer::{self, Integer};
-use crate::options::{GltfOptions, GltfTangentsWithoutNormals};
+use crate::options::{GltfOptions, GltfSkinWeightSumPolicy, GltfTangentsWithoutNormals};
 use crate::resources::{Buffers, DecodeContext, Resources};
 use crate::schema::{Document, Extensions, extension, id, item};
 
@@ -109,6 +109,7 @@ pub(crate) fn read_mesh(
     document: &Document,
     resources: &Resources<'_>,
     index: usize,
+    node: usize,
     variant_count: usize,
     ctx: &mut ImportContext<'_>,
 ) -> Result<LogicalMesh, ImportError> {
@@ -164,7 +165,11 @@ pub(crate) fn read_mesh(
     mesh.name = raw.name.clone();
     mesh.source_index = crate::provenance::index(index)?;
     mesh.metadata = document.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
-    if let Some(packet) = document.xmp.resolve(raw.extensions.as_ref(), ctx)? {
+    if let Some(packet) = document.xmp.resolve_at(
+        raw.extensions.as_ref(),
+        format_args!(" on mesh {index}"),
+        &mut ctx.for_subject(DiagnosticSubject::Node { node }),
+    )? {
         mesh.metadata.insert(crate::xmp::NAME.into(), packet);
     }
     if let Some(weights) = &raw.weights
@@ -567,19 +572,20 @@ impl MeshReader<'_, '_> {
             .ok_or_else(|| ImportError::invalid_data("influence cells exceed CSR capacity"))?;
         let mut sets = Vec::new();
         try_reserve(&mut sets, joint_sets.len(), "influence sets")?;
-        let mut tolerance = FLOAT_ROUNDING;
+        let mut encoding_tolerance = FLOAT_ROUNDING;
         for (&(_, joint_name, joint), &(_, weight_name, weight)) in
             joint_sets.iter().zip(weight_sets)
         {
             let joints = self.attribute(Some(joint_name), joint, Semantic::Joints, ctx)?;
             let weights = self.attribute(Some(weight_name), weight, Semantic::Weights, ctx)?;
-            let component = self.document.accessors[weight].encoding().1;
+            let divisor = self.document.accessors[weight]
+                .encoding()
+                .1
+                .normalization_divisor();
             // Four independently rounded lanes can bias the sum by two
             // quantization steps, and that error bound accumulates across sets.
-            tolerance += component
-                .normalization_divisor()
-                .map_or(0.0, |divisor| 2.0 / divisor);
-            sets.push((joints, weights));
+            encoding_tolerance += divisor.map_or(0.0, |divisor| 2.0 / divisor);
+            sets.push((joints, weights, divisor));
         }
         let offset_count = self
             .vertices
@@ -595,7 +601,7 @@ impl MeshReader<'_, '_> {
         let mut offsets = decoded_array(offset_count, "skin row offsets")?;
         joints.resize(count, 0);
         weights.resize(count, 0.0);
-        for (set, (joint_data, weight_data)) in sets.iter().enumerate() {
+        for (set, (joint_data, weight_data, _)) in sets.iter().enumerate() {
             let start = set * 4;
             joint_data.for_each(ctx, |row, lanes| {
                 let cell = row * row_width + start;
@@ -620,6 +626,12 @@ impl MeshReader<'_, '_> {
                 additional: unique_capacity,
             })?;
         let strict = ctx.mode() == ImportMode::Strict;
+        use GltfSkinWeightSumPolicy::{EncodingAware, Fixed, KhronosValidator};
+        let policy = if strict {
+            ctx.strict_tolerances().skin_weight_sum
+        } else {
+            EncodingAware
+        };
         let mut corrected = 0;
         offsets.push(0);
         for (row, (joints, weights)) in joints
@@ -643,7 +655,15 @@ impl MeshReader<'_, '_> {
                 }
                 sum += f64::from(weight);
             }
-            let error = (sum - 1.0).abs();
+            let (check_sum, tolerance) = match policy {
+                EncodingAware => (sum, encoding_tolerance),
+                Fixed(tolerance) => (sum, tolerance),
+                KhronosValidator => (
+                    validator_weight_sum(weights, sets.iter().map(|(_, _, divisor)| *divisor)),
+                    2e-7 * seen.len() as f64,
+                ),
+            };
+            let error = (check_sum - 1.0).abs();
             if sum == 0.0 || (strict && error > tolerance) {
                 return Err(ImportError::invalid_data(format!(
                     "glTF skin weights at vertex {row} do not sum to one"
@@ -657,7 +677,7 @@ impl MeshReader<'_, '_> {
             }
             offsets.push(((row + 1) * row_width) as u32);
         }
-        if !strict && corrected != 0 {
+        if corrected != 0 && (!strict || policy != EncodingAware) {
             ctx.warn(Diagnostic::warning(
                 "gltf-skin-weight-rounding",
                 format!("normalized glTF skin weights on {corrected} vertices"),
@@ -669,4 +689,24 @@ impl MeshReader<'_, '_> {
             weights,
         })
     }
+}
+
+fn validator_weight_sum(
+    weights: &[f32],
+    divisors: impl Iterator<Item = Option<f64>> + Clone,
+) -> f64 {
+    let (sets, _) = weights.as_chunks::<4>();
+    let mut sum = 0.0;
+    for lane in 0..4 {
+        for (set, divisor) in sets.iter().zip(divisors.clone()) {
+            let weight = f64::from(set[lane]);
+            // U8 and U16 codes round-trip through the stored weights. Reconstruct the
+            // normalized double before addition, then narrow the running total to F32.
+            let weight = divisor.map_or(weight, |divisor| {
+                (weight * divisor).round() * divisor.recip()
+            });
+            sum = f64::from((sum + weight) as f32);
+        }
+    }
+    sum
 }

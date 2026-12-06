@@ -32,7 +32,10 @@ pub use draco::{
 pub use extensions::{
     GltfExtensionContext, GltfExtensionHost, GltfExtensionSite, GltfImportExtension,
 };
-pub use options::{GltfOptions, GltfSceneSelection, GltfTangentsWithoutNormals};
+pub use options::{
+    GltfOptions, GltfSceneSelection, GltfSkinWeightSumPolicy, GltfStrictTolerances,
+    GltfTangentsWithoutNormals,
+};
 pub use provenance::{
     animation_source_index, camera_source_index, image_source_index, light_source_index,
     material_source_index, mesh_source_index, node_source_index, skin_source_index,
@@ -50,6 +53,7 @@ use baozi_import::{
 
 use crate::{
     extensions::{GltfExtensionSite::Animation, ImportExtensions},
+    resources::DecodeContext,
     schema::{Document, ExtensionInspection, InspectionError, supports_extension},
 };
 
@@ -128,6 +132,8 @@ impl FormatImporter for GltfImporter {
     }
 
     fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
+        let strict_tolerances = ctx.strict_tolerances();
+        strict_tolerances.validate()?;
         let bytes = ctx.read_primary()?;
         let (json, bin) = glb::split(&bytes, ctx)?;
         let json = json_payload(json, ctx)?;
@@ -135,6 +141,7 @@ impl FormatImporter for GltfImporter {
         let mut inspection = schema::inspect_json(
             json,
             ctx.mode(),
+            strict_tolerances.node_rotation_component_bounds,
             ctx.limits().max_diagnostics,
             &extensions,
             &ctx.budget(),

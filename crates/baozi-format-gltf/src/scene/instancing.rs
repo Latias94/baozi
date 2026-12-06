@@ -93,6 +93,7 @@ pub(super) fn read(
     }
 
     let strict = ctx.mode() == ImportMode::Strict;
+    let configured = ctx.strict_tolerances().instance_rotation_length;
     let mut repaired_rotation = false;
     for (name, field) in [
         ("TRANSLATION", Field::Translation),
@@ -123,19 +124,20 @@ pub(super) fn read(
                 Field::Rotation => {
                     let authored = std::array::from_fn(|lane| values[lane] as f32);
                     let length = quaternion_length(authored);
+                    let error = (length - 1.0).abs();
                     let unit = is_unit(length);
                     // Normalized integer lanes can round a unit quaternion
                     // off the sphere. Accept that error, then restore unit length.
-                    let rounded =
-                        tolerance.is_some_and(|tolerance| (length - 1.0).abs() <= tolerance);
-                    if !unit && !rounded {
-                        if strict {
-                            return Err(invalid(format!(
-                                "ROTATION accessor {index} element {row} must be a unit quaternion"
-                            )));
-                        }
-                        repaired_rotation = true;
+                    let rounded = tolerance.is_some_and(|tolerance| error <= tolerance);
+                    if strict
+                        && (length == 0.0
+                            || configured.map_or(!unit && !rounded, |tolerance| error > tolerance))
+                    {
+                        return Err(invalid(format!(
+                            "ROTATION accessor {index} element {row} must be a unit quaternion"
+                        )));
                     }
+                    repaired_rotation |= !unit && !rounded;
                     *rotation = if tolerance.is_none() && unit {
                         authored.into()
                     } else if length == 0.0 {
@@ -152,7 +154,11 @@ pub(super) fn read(
     }
     if repaired_rotation {
         ctx.warn(Diagnostic::warning(
-            "gltf-instancing-rotation",
+            if strict {
+                "gltf-instance-rotation"
+            } else {
+                "gltf-instancing-rotation"
+            },
             "normalized non-unit glTF instance rotation quaternions",
         ));
     }

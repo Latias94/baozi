@@ -589,6 +589,8 @@ fn normalize_rotations(
     let rounding_tolerance = component
         .normalization_divisor()
         .map(|divisor| divisor.recip() + f64::from(f32::EPSILON));
+    let strict = ctx.mode() == ImportMode::Strict;
+    let configured = ctx.strict_tolerances().animation_rotation_length;
     let mut repaired = false;
     // Only the middle value of each cubic triplet is a rotation.
     for value in values
@@ -597,15 +599,22 @@ fn normalize_rotations(
         .step_by(stride)
     {
         let length = quaternion_length(*value);
-        if length == 1.0 || (rounding_tolerance.is_none() && is_unit(length)) {
-            continue;
-        }
-        let expected_rounding =
-            rounding_tolerance.is_some_and(|tolerance| (length - 1.0).abs() <= tolerance);
-        if !length.is_finite() || (!expected_rounding && ctx.mode() == ImportMode::Strict) {
+        let error = (length - 1.0).abs();
+        let preserve = length == 1.0 || (rounding_tolerance.is_none() && is_unit(length));
+        let expected_rounding = rounding_tolerance.is_some_and(|tolerance| error <= tolerance);
+        if !length.is_finite()
+            || (strict
+                && (length == 0.0
+                    || configured.map_or(!preserve && !expected_rounding, |tolerance| {
+                        error > tolerance
+                    })))
+        {
             return Err(ImportError::invalid_data(
                 "animation rotation sample must be a finite unit quaternion",
             ));
+        }
+        if preserve {
+            continue;
         }
         *value = if length == 0.0 {
             Quat::IDENTITY.to_array()

@@ -2,6 +2,7 @@ use baozi_core::{
     AnimationInterpolation, AnimationTarget, AnimationValues, LogicalMesh, MeshInstanceId,
     MorphDelta, MorphMode, SkinId, TopologyKind,
 };
+use baozi_format_gltf::GltfOptions;
 use baozi_gltf_conformance_consumer::importer;
 use baozi_import::{AssetPath, ImportErrorKind, ImportMode, MemoryAssetIo};
 use gltf::animation::{
@@ -99,6 +100,19 @@ fn khronos_simple_skin_matches_skinning_streams_and_recovered_rotations() {
         .with_mode(ImportMode::Lenient)
         .read_asset(&io, &source)
         .unwrap();
+    let khronos = importer()
+        .unwrap()
+        .with_mode(ImportMode::Strict)
+        .with_option(GltfOptions::khronos_validator())
+        .read_asset(&io, &source)
+        .unwrap();
+    assert_eq!(khronos.scene, report.scene);
+    assert!(
+        khronos
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "gltf-animation-rotation")
+    );
     let reference = gltf::Gltf::from_slice(files[0].1).unwrap();
     let get_buffer = |buffer| buffer_by_uri(buffer, &files);
     let source_mesh = reference.meshes().next().unwrap();

@@ -1,6 +1,6 @@
 use baozi_core::{MetadataMap, MetadataValue};
 use baozi_format_gltf::GltfImporter;
-use baozi_import::{FormatRegistry, ImportLimits, ImportMode, Importer};
+use baozi_import::{DiagnosticSubject, FormatRegistry, ImportLimits, ImportMode, Importer};
 use serde_json::{Value, json};
 
 const XMP: &str = "KHR_xmp_json_ld";
@@ -252,4 +252,19 @@ fn xmp_fanout_respects_max_total_bytes_budget() {
         ),
         "{error}"
     );
+}
+
+#[test]
+fn invalid_mesh_xmp_identifies_its_source_mesh_and_referring_node() {
+    let mut doc = full_xmp_document();
+    doc["meshes"][0]["extensions"][XMP]["packet"] = json!(99);
+    assert!(read(ImportMode::Strict, &doc).is_err());
+    let report = read(ImportMode::Lenient, &doc).unwrap();
+    let warning = report
+        .diagnostics
+        .iter()
+        .find(|diag| diag.code == "gltf-xmp")
+        .unwrap();
+    assert!(warning.message.contains("on mesh 0"));
+    assert_eq!(warning.subject, Some(DiagnosticSubject::Node { node: 0 }));
 }

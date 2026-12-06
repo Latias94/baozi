@@ -134,3 +134,30 @@ a UTF-8 BOM, null optional fields, backslashes in relative URIs, extra GLB BIN p
 bounded color rounding. Integer fields accept decimal and exponent notation when the value is
 an exact integer. Structural ranges and limits apply in both modes.
 [Differential checks](../../tools/consumers/gltf-conformance/README.md)
+
+### Strict numeric tolerances
+
+`GltfOptions::default()` uses Baozi's original Strict tolerances. To opt into numeric rules
+from Khronos `glTF-Validator 2.0.0-dev.3.10`, use the preset with Strict mode.
+[Validator release](https://github.com/KhronosGroup/glTF-Validator/releases/tag/2.0.0-dev.3.10)
+
+```rust
+let importer = importer
+    .with_mode(ImportMode::Strict)
+    .with_option(GltfOptions::khronos_validator());
+```
+
+The preset allows a unit-length error of `0.00674` for normals and tangent XYZ and `0.00769`
+for node and animation rotations. Authored node rotation components must be in `[-1, 1]`.
+Skin weight sums use F32 accumulation and a tolerance of `2e-7` per nonzero weight.
+Accepted directions, rotations and weights that require rounding recovery are normalized
+with a warning. Zero lengths, zero weight sums and invalid tangent signs still fail Strict
+validation.
+
+Use `GltfOptions::with_strict_tolerances` with either `GltfStrictTolerances::default()` or
+`GltfStrictTolerances::khronos_validator()` and the individual builders to customize a profile.
+Both profiles check F32 accessor extrema and every F32 `COLOR_n` set exactly. The Validator
+enforces the color range on `COLOR_0`. Baozi uses encoding-aware instance rotation checks
+and a `1e-6` node matrix orthogonality tolerance in both profiles. Explicit overrides can
+accept bounded discrepancies in these checks and emit warnings. All configured tolerances
+must be finite and nonnegative.

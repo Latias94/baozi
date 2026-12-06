@@ -82,17 +82,26 @@ impl XmpPackets {
         extensions: Option<&Extensions>,
         ctx: &mut impl DecodeContext,
     ) -> Result<Option<MetadataValue>, ImportError> {
+        self.resolve_at(extensions, format_args!(""), ctx)
+    }
+
+    pub(crate) fn resolve_at(
+        &self,
+        extensions: Option<&Extensions>,
+        host: std::fmt::Arguments<'_>,
+        ctx: &mut impl DecodeContext,
+    ) -> Result<Option<MetadataValue>, ImportError> {
         let Some(raw) = extensions.and_then(|exts| exts.get(NAME)) else {
             return Ok(None);
         };
-        let Some(index) = parse_reference(raw.get(), ctx)? else {
+        let Some(index) = parse_reference(raw.get(), host, ctx)? else {
             return Ok(None);
         };
         let Some(slot) = self.packets.get(index) else {
             report(
                 ctx,
                 format!(
-                    "{NAME}: packet index {index} is out of range (have {})",
+                    "{NAME}{host}: packet index {index} is out of range (have {})",
                     self.packets.len()
                 ),
             )?;
@@ -157,7 +166,7 @@ impl XmpPackets {
         let Some(raw) = extensions.and_then(|exts| exts.get(NAME)) else {
             return Ok(());
         };
-        let Some(index) = parse_reference(raw.get(), ctx)? else {
+        let Some(index) = parse_reference(raw.get(), format_args!(""), ctx)? else {
             return Ok(());
         };
         if index >= self.packets.len() {
@@ -195,9 +204,6 @@ fn parse_packet(
                 "{NAME}: packets[{index}].@context must be an object mapping prefixes to URI strings"
             ),
         )?;
-        if ctx.mode() == ImportMode::Strict {
-            return Ok(None);
-        }
     }
     let bytes = estimate_json_bytes(&packet);
     let charge = ctx.reserve_bytes(DECODED_BYTES, bytes)?;
@@ -206,25 +212,32 @@ fn parse_packet(
     Ok(Some(PacketEntry { value, bytes }))
 }
 
-fn parse_reference(raw: &str, ctx: &mut impl DecodeContext) -> Result<Option<usize>, ImportError> {
+fn parse_reference(
+    raw: &str,
+    host: std::fmt::Arguments<'_>,
+    ctx: &mut impl DecodeContext,
+) -> Result<Option<usize>, ImportError> {
     let parsed: RawXmpRef = match serde_json::from_str(raw) {
         Ok(parsed) => parsed,
         Err(error) => {
-            report(ctx, format!("{NAME}: invalid host reference ({error})"))?;
+            report(
+                ctx,
+                format!("{NAME}{host}: invalid host reference ({error})"),
+            )?;
             return Ok(None);
         }
     };
     if parsed.packets.is_some() {
         report(
             ctx,
-            format!("{NAME}: host reference must declare packet, not packets"),
+            format!("{NAME}{host}: host reference must declare packet, not packets"),
         )?;
         return Ok(None);
     }
     let Some(index) = parsed.packet else {
         report(
             ctx,
-            format!("{NAME}: host reference is missing packet index"),
+            format!("{NAME}{host}: host reference is missing packet index"),
         )?;
         return Ok(None);
     };

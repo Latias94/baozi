@@ -23,12 +23,14 @@ use baozi_import::{
 
 use crate::budget::DECODED_BYTES;
 use crate::schema::{Document, item};
+use crate::{GltfOptions, GltfStrictTolerances};
 
 type Bytes = SharedBytes;
 type UriData = (Bytes, Option<String>);
 
 pub(crate) trait DecodeContext {
     fn mode(&self) -> ImportMode;
+    fn strict_tolerances(&self) -> GltfStrictTolerances;
     fn check_cancelled(&self) -> Result<(), ImportError>;
     fn warn(&mut self, diagnostic: Diagnostic);
     fn reserve_decoded(&self, length: u64) -> Result<ByteReservation, ImportError>;
@@ -55,6 +57,10 @@ impl<C: DecodeContext> DecodeContext for SubjectContext<'_, C> {
         self.inner.mode()
     }
 
+    fn strict_tolerances(&self) -> GltfStrictTolerances {
+        self.inner.strict_tolerances()
+    }
+
     fn check_cancelled(&self) -> Result<(), ImportError> {
         self.inner.check_cancelled()
     }
@@ -75,6 +81,12 @@ impl<C: DecodeContext> DecodeContext for SubjectContext<'_, C> {
 impl DecodeContext for ImportContext<'_> {
     fn mode(&self) -> ImportMode {
         self.mode()
+    }
+
+    fn strict_tolerances(&self) -> GltfStrictTolerances {
+        self.option::<GltfOptions>()
+            .map(|options| options.strict_tolerances)
+            .unwrap_or_default()
     }
 
     fn check_cancelled(&self) -> Result<(), ImportError> {

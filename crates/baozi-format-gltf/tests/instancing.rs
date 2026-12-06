@@ -2,9 +2,10 @@ use std::f32::consts::FRAC_1_SQRT_2;
 use std::mem::size_of;
 
 use baozi_core::{Aabb, AuthoredTransform, MeshInstanceId, NodeId, SkinId, TopologyKind};
-use baozi_format_gltf::GltfImporter;
+use baozi_format_gltf::{GltfImporter, GltfOptions, GltfStrictTolerances};
 use baozi_import::{
-    FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportReport, Importer,
+    DiagnosticSubject, FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode,
+    ImportReport, Importer,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -199,6 +200,51 @@ fn repairs_zero_rotations_with_one_diagnostic_only_in_lenient_mode() {
             .as_deref(),
         Some([AuthoredTransform::IDENTITY; 2].as_slice())
     );
+}
+
+#[test]
+fn strict_instance_rotation_repair_requires_its_own_tolerance() {
+    let build = |w| {
+        let mut doc = document(json!({"ROTATION": 1}));
+        let view = inline_view(&mut doc, &[0.0, 0.0, 0.0, w].map(f32::to_le_bytes).concat());
+        append(
+            &mut doc,
+            "accessors",
+            json!({"bufferView": view, "count": 1, "type": "VEC4", "componentType": 5126}),
+        );
+        doc
+    };
+    let doc = build(0.994);
+    assert!(read(&importer(), &doc).is_err());
+    assert!(
+        read(
+            &importer().with_option(GltfOptions::khronos_validator()),
+            &doc
+        )
+        .is_err()
+    );
+    let configured = importer().with_option(
+        GltfOptions::khronos_validator().with_strict_tolerances(
+            GltfStrictTolerances::khronos_validator()
+                .with_instance_rotation_length_tolerance(0.007),
+        ),
+    );
+    let report = read(&configured, &doc).unwrap();
+    assert_eq!(
+        report.scene.mesh_instances[0]
+            .instance_transforms
+            .as_deref(),
+        Some([AuthoredTransform::IDENTITY].as_slice()),
+    );
+    assert_eq!(report.diagnostics[0].code, "gltf-instance-rotation");
+    assert_eq!(
+        report.diagnostics[0].subject,
+        Some(DiagnosticSubject::Node { node: 0 })
+    );
+    for w in [0.992, 0.0, f32::INFINITY] {
+        let error = read(&configured, &build(w)).unwrap_err();
+        assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
+    }
 }
 
 #[test]
