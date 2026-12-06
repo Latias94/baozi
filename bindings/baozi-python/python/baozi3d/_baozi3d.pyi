@@ -9,6 +9,7 @@ from ._typing import (
     AuditTarget,
     ContactClassification,
     ContactUnknownReason,
+    GltfStrictPreset,
     ImportLimits,
     ModelBudget,
     ParamValue,
@@ -66,6 +67,9 @@ __all__ = [
     "load_file",
     "canonicalize_recipe_json",
     "compile_recipe_json",
+    "compile_recipe_text",
+    "format_recipe_bzi",
+    "parse_bzi_to_recipe_json",
     "_check_model_encoding",
     "_validate_polyline",
     "_path_arc",
@@ -86,6 +90,7 @@ def load_file(
     path: str | PathLike[str],
     *,
     mode: _Mode = "lenient",
+    gltf_strict_preset: GltfStrictPreset | None = None,
     limits: ImportLimits | None = None,
     pipeline: PipelineOptions | None = None,
     pack_uvs: PackUvsOptions | bool | None = None,
@@ -97,6 +102,7 @@ def load_bytes(
     data: bytes,
     *,
     mode: _Mode = "lenient",
+    gltf_strict_preset: GltfStrictPreset | None = None,
     limits: ImportLimits | None = None,
     pipeline: PipelineOptions | None = None,
     pack_uvs: PackUvsOptions | bool | None = None,
@@ -520,6 +526,8 @@ class CompiledModel:
     def stats(self) -> dict[str, int]: ...
     @property
     def mating_relations(self) -> tuple[ContactMatingExemption, ...]: ...
+    @property
+    def cleanup_reports(self) -> list[dict[str, Any]]: ...
     def audit(
         self,
         *,
@@ -824,6 +832,32 @@ def _path_catmull_rom(control_points: Sequence[Sequence[float]], closed: bool,
 def canonicalize_recipe_json(recipe_json: str, *, params: Mapping[str, ParamValue] | None = None, budget: ModelBudget | None = None) -> tuple[str, str]: ...
 def compile_recipe_json(
     recipe_json: str,
+    *,
+    params: Mapping[str, ParamValue] | None = None,
+    budget: ModelBudget | None = None,
+    engine: Literal["auto", "exact", "robust"] = "auto",
+    validate_f32_precision: bool = False,
+    smooth_angle_deg: float = 45.0,
+    check_coarse_overlap: bool = False,
+    embed_mating_metadata: bool = False,
+    assets: dict[str, Scene] | None = None,
+    cancellation: CancellationToken | None = None,
+) -> CompiledModel: ...
+def parse_bzi_to_recipe_json(
+    source: str,
+    *,
+    params: Mapping[str, ParamValue] | None = None,
+    budget: ModelBudget | None = None,
+) -> str: ...
+def format_recipe_bzi(
+    recipe_json: str,
+    *,
+    params: Mapping[str, ParamValue] | None = None,
+    template: bool = False,
+    budget: ModelBudget | None = None,
+) -> str: ...
+def compile_recipe_text(
+    source: str,
     *,
     params: Mapping[str, ParamValue] | None = None,
     budget: ModelBudget | None = None,
