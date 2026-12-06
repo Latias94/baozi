@@ -63,6 +63,8 @@ baozi convert model.gltf model.glb --scene 1 --optimize --compress meshopt --thr
 
 `inspect`, `validate`, `diff`, `lint`, `render`, and `convert` accept `--strict` to enable stricter
 importer checks and let you override these limits. `diff` applies the limits independently to each input.
+Strict glTF imports default to `khronos-validator`. Use `--strict --gltf-strict-preset exact`
+for the 0.1.x numeric rules. The same flags apply to imports from `build` recipes.
 
 | Option | Import limit |
 | --- | --- |
@@ -244,9 +246,10 @@ declarations. Intersections are red, unknown results magenta, near gaps amber, a
 exempted mating teal. Per-output JSON includes `contacts` for this mode.
 
 One unique mode writes directly to `OUTPUT`. Multiple modes write `preview-clay.png`,
-`preview-normals.png`, and so on for `OUTPUT=preview.png`. An existing directory receives
-`clay.png`, `normals.png`, and so on. Other paths are filename prefixes. Missing parent directories
-are created as needed. For animated inputs use `--pose-at SEC` and optional `--clip <NAME|INDEX>`.
+`preview-normals.png`, and so on for `OUTPUT=preview.png`. A path ending in `/`, such as `quad/`,
+or an existing directory receives `clay.png`, `normals.png`, and so on. Missing parent directories
+are created during publication. The same naming applies to `--render` on `build`, `apply`, and
+`session build`. For animated inputs use `--pose-at SEC` and optional `--clip <NAME|INDEX>`.
 
 `--max-triangles`, `--max-vertices`, and `--max-instances` cap geometry expanded across placements.
 `--max-vertices` also caps imported vertices. `--max-memory-mb` sets the preview working memory
@@ -271,7 +274,7 @@ and target lists are sorted alphabetically.
 
 ## Build from a recipe
 
-`build RECIPE --out OUTPUT` compiles a Recipe v1 JSON file. Save this as `box.recipe.json`.
+`build RECIPE --out OUTPUT` detects Recipe v1 JSON and `bzi 1` text. Save this example as `box.recipe.json`.
 `defs` maps names to operations with snake_case `op` tags. `roots` places those definitions
 in the scene by `source`. By default the box is one meter per side, and `ground` places its base at `Y = 0`.
 
@@ -298,7 +301,8 @@ single-segment chamfer to selected convex edges.
 
 - Declare `float`, `int`, `uint`, `bool`, or `string` values in `params`. Reference a value with
   `{"$param":"width"}` or compute a numeric field with `{"$expr":"width / 2"}`.
-  Repeat `--param KEY=VALUE` once per overridden key. Omitted keys use their declared defaults.
+  Repeat `--param KEY=VALUE` once per overridden key. For BZI text, each argument replaces the
+  corresponding `override KEY = VALUE`. Remaining parameters use their authored overrides or defaults.
 - `--pack-uvs` uses the same atlas settings as `convert`. Use `--uv-destination replace:0`
   to deliver a packed UV0 on an untextured procedural mesh.
 - The output extension selects `.glb`, `.gltf`, `.obj`, `.stl`, `.ply`, `.3mf`, or `.usdz`.
@@ -315,7 +319,8 @@ single-segment chamfer to selected convex edges.
   within that root. `FsAssetIo` relies on a stable directory tree throughout the build. Keep
   directories and symlinks in the asset tree in place until the build finishes.
 - `--lint` audits the final scene. Use `--fail-on error|warning|info` with `--lint` to stop before
-  publication when findings reach the threshold. The default threshold is `error`. Use
+  publication when findings reach the threshold, including `condition_external` cleanup diagnostics.
+  The default threshold is `error`. Use
   `--check-contacts` with `--lint` to enable contact auditing and optionally `--warn-on-near-gap`.
   `--contact-tolerance` and `--near-gap` require contact auditing or `--render` with contact mode.
   Both lint and contact previews use the compiled mating declarations
@@ -356,8 +361,8 @@ When sampled, `pose_at` is the requested time and `clip` identifies any resolved
 
 ## Recipe sessions
 
-Use a session for incremental Recipe v1 work and revision history. `apply` accepts `.bzi` and
-`.json` Recipe v1 files, including templates with `--param KEY=VALUE` overrides. Run
+Use a session for incremental Recipe v1 work and revision history. `apply` detects Recipe v1 JSON
+and `bzi 1` text in `.bzi` and `.json` files. Both support `--param KEY=VALUE` overrides. Run
 `session init DIR` for an empty store, or let `apply --init` create it as needed.
 
 ```sh
@@ -375,15 +380,16 @@ Use `--ops-file FILE`, `--ops-file -` for stdin, or `--ops-json JSON` for typed 
 `--set defs.NAME.FIELD=VALUE` also accepts JSON pointers such as `defs.body./size/0=250mm`.
 Length fields accept `mm`, `cm`, `m`, and `in`. Assignments apply in order. Append a JSON value to
 an array with `--set 'defs.NAME./ARRAY/+=VALUE'`. Use `--set param.NAME=VALUE` to update an attached
-template parameter. Structural edits detach the template. `checkout-recipe --template` exports
-the original template and its override map, or reports `template_detached`. A regular checkout
-writes expanded recipe JSON for Git.
+template parameter. Structural edits detach the template. `checkout-recipe` defaults to expanded
+JSON. Add `--format bzi` for text and `--template` to retain parameter declarations and overrides.
+Checking out a detached template reports `template_detached`.
 
 `apply`, `session edit`, `session lint`, and `session build --lint` use strict verification by
 default. Strict verification rejects reported export losses, including conversion of double-precision
 positions to glTF `f32` positions. Use `--no-strict` to allow those losses while keeping the audit,
 or `--strict` to request strict verification explicitly. With `apply` and `session edit`, explicit
-`--strict` also selects the strict import policy for native assets.
+`--strict` also selects the strict import policy for native assets. Use `--gltf-strict-preset`
+with `--strict` or with an inherited strict import policy.
 
 For a session build, use `--pose-at SEC` to sample a pose for previews and lint. Choose the
 clip with `--clip NAME|INDEX`. Use `--lint` to request verification, `--fail-on LEVEL` to set

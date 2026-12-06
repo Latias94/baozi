@@ -43,6 +43,7 @@ pub(super) fn run_with_contacts(
     let importer = with_import_progress(
         importer(
             args.import.strict,
+            args.import.gltf_strict_preset,
             (&args.import.limits).into(),
             args.scene,
             cancellation,
@@ -89,7 +90,7 @@ pub(super) fn run_with_contacts(
                 Severity::Warning => AuditSeverity::Warning,
                 Severity::Info => AuditSeverity::Info,
             },
-            code: diagnostic.code,
+            code: diagnostic.code.into(),
             message: diagnostic.message,
             metric: None,
             hint: None,
@@ -238,7 +239,7 @@ pub(super) struct LintReport<'a> {
 pub(super) struct Finding {
     #[serde(serialize_with = "severity_json")]
     pub(super) severity: AuditSeverity,
-    pub(super) code: &'static str,
+    pub(super) code: std::borrow::Cow<'static, str>,
     pub(super) message: String,
     pub(super) metric: Option<f64>,
     pub(super) hint: Option<String>,
@@ -248,7 +249,7 @@ impl From<AuditFinding> for Finding {
     fn from(finding: AuditFinding) -> Self {
         Self {
             severity: finding.severity,
-            code: finding.code,
+            code: finding.code.into(),
             message: finding.message,
             metric: finding.metric,
             hint: finding.hint,
@@ -332,7 +333,7 @@ fn simulate_export(
                         };
                         findings.push(Finding {
                             severity,
-                            code,
+                            code: code.into(),
                             message: format!("{}: {}", diagnostic.code, diagnostic.message),
                             metric: None,
                             hint: None,
@@ -354,7 +355,7 @@ fn simulate_export(
                 let message = error.to_string();
                 findings.push(Finding {
                     severity: AuditSeverity::Error,
-                    code: "export.simulation_failed",
+                    code: "export.simulation_failed".into(),
                     message: format!("{code}: {message}"),
                     metric: None,
                     hint: None,

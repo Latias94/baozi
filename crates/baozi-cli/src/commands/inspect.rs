@@ -22,6 +22,7 @@ pub(super) fn run(
 ) -> Result<(), Box<dyn Error>> {
     let importer = importer(
         args.import.strict,
+        args.import.gltf_strict_preset,
         (&args.import.limits).into(),
         args.scene,
         cancellation,

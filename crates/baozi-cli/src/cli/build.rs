@@ -6,12 +6,13 @@ use baozi::model::csg::CsgEngineKind;
 use clap::{Args, ValueEnum};
 
 use super::{
-    EngineTarget, FailOn, NormalHandedness, RenderLayout, RenderMode, RenderView, finite_seconds,
+    EngineTarget, FailOn, GltfStrictPresetArg, NormalHandedness, RenderLayout, RenderMode,
+    RenderView, finite_seconds,
 };
 
 #[derive(Args)]
 pub(crate) struct BuildArgs {
-    /// Input Recipe v1 JSON file.
+    /// Input Recipe v1 JSON or bzi 1 text file.
     #[arg(value_name = "RECIPE")]
     pub(crate) recipe: PathBuf,
     /// Override a declared recipe parameter. Repeat once per key.
@@ -45,6 +46,9 @@ pub(crate) struct BuildArgs {
     /// Reject recoverable import problems and export losses.
     #[arg(long)]
     pub(crate) strict: bool,
+    /// Numeric preset for strict glTF imports [default: khronos-validator].
+    #[arg(long, value_enum, requires = "strict")]
+    pub(crate) gltf_strict_preset: Option<GltfStrictPresetArg>,
     /// Audit the final scene before publishing.
     #[arg(long)]
     pub(crate) lint: bool,
@@ -56,7 +60,7 @@ pub(crate) struct BuildArgs {
     /// Stop publication when lint reaches this severity [default: error with --lint].
     #[arg(long, value_enum)]
     pub(crate) fail_on: Option<FailOn>,
-    /// PNG path for one mode, or a filename prefix or existing directory for multiple modes.
+    /// PNG path for one mode. With multiple modes, use a prefix or a directory such as quad/.
     #[arg(long, value_name = "PATH")]
     pub(crate) render: Option<PathBuf>,
     /// One or more comma-separated modes [default with --render: clay].

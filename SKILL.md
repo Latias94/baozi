@@ -48,6 +48,21 @@ Check `diagnostics`, the lint findings, and `planned_files`. A dry run returns a
 
 Use `sweep` for a profile along a path and `loft` for a solid between sections. Use `shell` for walls, `deform` for bend, twist, or taper, and `bevel_edges` for a single-segment chamfer. Use `--param KEY=VALUE` once per override and check the defaults and overrides in `resolved_params`.
 
+Baozi 0.2.0 `build` and `apply` detect Recipe v1 JSON and `bzi 1` text by content. Text supports named definitions, pipes, unit suffixes, and typed parameters. For example, save a kitbash recipe beside `scan.glb`, or select its asset directory with `--asset-root`.
+
+```text
+bzi 1
+param height: float = 1.5m [0.5m..3m]
+override height = 1.8m
+statue = external_part("scan.glb")
+    | condition_external {steps: [remove_degenerates {}, weld_vertices {}, fix_infacing_normals {}]}
+    | fit_bounds {target_extent_m: $height}
+proxy = collision_proxy {source: statue, kind: box, margin_m: 5mm}
+root {source: statue}
+```
+
+`fit_bounds` scales the longest referenced extent to the target and grounds the result by default. Place `proxy` as a root in a collider-only recipe to deliver its enclosing geometry separately. `--param height=1.5` overrides that key in the text file. Use `build --lint --fail-on warning` to gate delivery on cleanup warnings and inspect step results in `cleanup`.
+
 Recipe v1 also supports crease-aware `subdivide`, nested `children` with `on_top` or `socket` attachments, `skeletons` and `skin`, procedural PBR `textures`, and `motions` such as `spin`, `oscillate`, and `orbit`. Use named placements or joints as animation targets.
 
 `build` and `convert` both accept `--pack-uvs`. The default appends an unbound atlas from UV0. Use `--uv-destination replace:0` to pack untextured procedural UV0 in place. Adjust `--uv-padding`, `--uv-resolution`, or `--uv-scope` with packing enabled.
@@ -58,7 +73,7 @@ For engine targets, PNG previews, and external asset resolution, see the build r
 
 ## Edit recipes in an M5 session
 
-Use `baozi describe --category edit_ops --json` to discover valid edits. Start with the Recipe v1 file above. Both `.bzi` and `.json` carry the same recipe format.
+Use `baozi describe --category edit_ops --json` to discover valid edits. Start with either Recipe v1 syntax above.
 
 ```sh
 baozi apply box.recipe.json --session work.session --init --json
@@ -67,12 +82,14 @@ baozi session edit --session work.session --set param.width=1.8 --json
 baozi session inspect --session work.session --part body --json
 baozi session lint --session work.session --target web --check-contacts --json
 baozi session build --session work.session --out box.glb --lint --no-strict --json
-baozi checkout-recipe --session work.session --out box.bzi --json
+baozi checkout-recipe --session work.session --out box.bzi --format bzi --template --json
 ```
 
 Pass structured batches as JSON arrays with `--ops-file edits.json`, or pipe the array to `--ops-file -`. For a structural edit such as `--set defs.body./size/0=250mm`, check `changed_parts.template_changed` before trying another parameter edit. Use `checkpoint initial --overwrite` to move the saved checkpoint to the current state. Use `undo` to restore the previous content state or `rollback --checkpoint initial` to restore the saved state. Both restorations append a commit. To guard a mutation, pass `--expected-head` with the `store_instance_id:commit_seq:recipe_rev` from the latest receipt. Use `none` for an empty state.
 
 `apply`, `session edit`, `session lint`, and `session build --lint` verify strictly by default. Use `--no-strict` to allow reported export losses such as glTF position conversion. Explicit `--strict` on `apply` or `session edit` also selects strict asset import. Use `session build --pose-at SEC` with optional `--clip NAME|INDEX` to sample previews and lint. Use `--lint --fail-on LEVEL --check-contacts` to configure the gate. Export baking with `--bake-at SEC` requires `--out`.
+
+`checkout-recipe` defaults to JSON. Use `--format bzi` for text and `--template` to retain parameter declarations and overrides. Strict glTF import defaults to `khronos-validator`. Use `--strict --gltf-strict-preset exact` for the 0.1.x numeric rules. `apply` and `session edit` can also select a preset when the session already imports strictly. [Strict numeric tolerances](docs/formats/gltf.md#strict-numeric-tolerances)
 
 Use `--dry-run` on `apply`, `session edit`, or `session build` to preflight real output paths and return `data.planned_artifacts` without creating files. An edit's `--message MSG` is recorded in `data.message` and commit history. Reuse the original `--request-id`, message, and precondition to replay the same mutation.
 
@@ -97,10 +114,12 @@ Add `--check-contacts` for narrow-phase penetration, touch, and clearance checks
 ### 2. Render geometry previews
 
 ```sh
-baozi render input.glb preview.png --layout quad --mode clay,normals,albedo --json
+baozi render input.glb quad/ --layout quad --mode clay,normals,albedo --json
 ```
 
 Open the previews to check silhouette, orientation, ground contact, and backfaces in front, right, top, and isometric views. `wireframe` shows triangle edges and `meshlets` colors meshlet partitions. `albedo` shows material and vertex colors, available base-color or diffuse textures, and alpha cutouts. Use `--mode shaded` to inspect PBR textures and `--mode contact` to see penetration in red, unknown in magenta, near gaps in amber, and contact or exempted mating in teal. Both `baozi render` and `baozi build --render` support these modes.
+
+With multiple modes, a trailing `/` or an existing directory writes one `<mode>.png` per mode. Use `--render quad/ --mode shaded,normals` on `build`, `apply`, or `session build` to select the same naming. Dry runs plan these paths without creating the directory.
 
 Use `--pose-at SEC --clip <NAME|INDEX>` on `lint`, `render`, `build`, or `diff` to sample a pose. Bare decimal indices are zero-based. Use `--clip name:0` for a clip literally named `0`. `convert --bake-frame` uses the same syntax with `--bake-clip`.
 

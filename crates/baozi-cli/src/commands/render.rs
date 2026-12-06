@@ -35,6 +35,7 @@ pub(super) fn run(
     let importer = with_import_progress(
         importer(
             args.import.strict,
+            args.import.gltf_strict_preset,
             (&args.import.limits).into(),
             args.scene,
             cancellation,
@@ -278,7 +279,13 @@ pub(super) fn output_path(
     if !multiple {
         return Ok(path.to_owned());
     }
-    if path.is_dir() {
+    if path
+        .as_os_str()
+        .as_encoded_bytes()
+        .last()
+        .is_some_and(|byte| matches!(byte, b'/' | b'\\'))
+        || path.is_dir()
+    {
         return Ok(path.join(format!("{mode}.png")));
     }
     if let Some(extension) = path

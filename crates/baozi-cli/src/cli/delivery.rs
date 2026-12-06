@@ -262,7 +262,7 @@ pub(crate) enum RenderMode {
 #[derive(Args)]
 pub(crate) struct RenderArgs {
     pub(crate) input: PathBuf,
-    /// PNG path for one mode, or a filename prefix or existing directory for multiple modes.
+    /// PNG path for one mode. With multiple modes, use a prefix or a directory such as quad/.
     pub(crate) output: PathBuf,
     /// Arrange four panels (default), or one panel when --view is given.
     #[arg(long, value_enum)]

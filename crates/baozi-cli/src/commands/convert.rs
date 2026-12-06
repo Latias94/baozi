@@ -158,7 +158,13 @@ impl ConvertArgs {
             count => Some(ThreadPoolBuilder::new().num_threads(count).build()?),
         }
         .map(Arc::new);
-        let mut importer = importer(self.import.strict, limits, self.scene, cancellation);
+        let mut importer = importer(
+            self.import.strict,
+            self.import.gltf_strict_preset,
+            limits,
+            self.scene,
+            cancellation,
+        );
         if let Some(pool) = &pool {
             importer = importer.with_thread_pool(Arc::clone(pool));
         }

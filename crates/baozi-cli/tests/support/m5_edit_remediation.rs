@@ -3,12 +3,13 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use baozi::session::{
-    EditOp, EditRequest, ExpectedHead, FsStore, HistoryRequest, MemoryStore, RecipeRevision,
-    Session, SessionBudget, SessionControl, SessionError, SessionRequest,
+    AssetIngest, BaoziSessionHost, EditOp, EditRequest, ExpectedHead, FsStore, HistoryRequest,
+    ImportPolicyRecord, MemoryStore, RecipeRevision, Session, SessionBudget, SessionControl,
+    SessionError, SessionRequest,
 };
 use serde_json::{json, value::to_raw_value};
 
-use super::{apply_box, block, expected, session, write_recipe};
+use super::{apply_box, block, exit, expected, run, session, write_recipe};
 
 #[test]
 fn set_replays_on_the_original_baseline_after_template_detachment() {
@@ -226,7 +227,7 @@ fn edit_validation_defaults_to_strict_and_import_policy_is_inherited() {
     ];
     let strict = session(dir, &[&edit[..], &["--strict"]].concat(), 0);
     assert!(import_strict());
-    assert_eq!(default["audit_profile_key"], strict["audit_profile_key"]);
+    assert_ne!(default["audit_profile_key"], strict["audit_profile_key"]);
 
     let no_strict = session(dir, &[&edit[..], &["--no-strict"]].concat(), 0);
     assert_ne!(no_strict["audit_profile_key"], strict["audit_profile_key"]);
@@ -234,6 +235,109 @@ fn edit_validation_defaults_to_strict_and_import_policy_is_inherited() {
     let inherited = session(dir, &edit, 0);
     assert_eq!(inherited["audit_profile_key"], strict["audit_profile_key"]);
     assert!(import_strict());
+}
+
+#[test]
+fn gltf_preset_edits_use_the_transaction_baseline_and_keep_format_requirements() {
+    let temporary = tempfile::tempdir().unwrap();
+    let dir = temporary.path().canonicalize().unwrap();
+    let engine = Session::new(FsStore::init(dir.join("work")).unwrap()).with_host(BaoziSessionHost);
+    let control = SessionControl::default();
+    let seed = |id, format| {
+        let mut recipe = block();
+        recipe["defs"]["scan"] = json!({"op": "external_part", "logical_ref": "scan.obj"});
+        let mut request = EditRequest::new(
+            id,
+            ExpectedHead::ForceLatest,
+            vec![EditOp::ReplaceRecipe {
+                recipe: to_raw_value(&recipe).unwrap(),
+                params: Default::default(),
+                refresh_assets: false,
+            }],
+        );
+        request.asset_ingest = Some(AssetIngest {
+            files: [(
+                "scan.obj".into(),
+                b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".to_vec(),
+            )]
+            .into(),
+            ..AssetIngest::default()
+        });
+        request.import_policy = Some(ImportPolicyRecord {
+            required_formats: vec![String::from(format)],
+            ..ImportPolicyRecord::default()
+        });
+        assert!(
+            engine
+                .execute(SessionRequest::Edit(request), &control)
+                .unwrap()
+                .committed
+        );
+    };
+    seed("seed", "obj");
+    let policy =
+        || session(&dir, &["session", "inspect"], 0)["data"]["revision"]["import_policy"].clone();
+    assert_eq!(policy()["explicit_required_formats"], json!(["obj"]));
+    write_recipe(&dir, "box.bzi", &block());
+    let edit = ["session", "edit", "--set", "defs.block.size.0=2"];
+    let exact_flags = ["--gltf-strict-preset", "exact"];
+    let rejected = session(&dir, &[&edit[..], &exact_flags].concat(), 1);
+    assert_eq!(rejected["error_kind"], "invalid_request");
+    assert!(rejected["message"].as_str().unwrap().contains("strict"));
+    exit(
+        &run(
+            &dir,
+            &[
+                &edit[..],
+                &["--session", "work", "--no-strict"],
+                &exact_flags,
+            ]
+            .concat(),
+        ),
+        2,
+    );
+
+    let apply = [
+        "apply",
+        "box.bzi",
+        "--strict",
+        "--request-id",
+        "strict-apply",
+    ];
+    let strict = session(&dir, &apply, 0);
+    assert_eq!(policy()["gltf_strict_preset"], "khronos_validator");
+    assert_eq!(policy()["required_formats"], json!(["obj"]));
+    assert_eq!(policy()["image_load_policy"], "load");
+
+    let exact_edit = [&edit[..], &exact_flags, &["--request-id", "exact-edit"]].concat();
+    let exact = session(&dir, &exact_edit, 0);
+    assert_ne!(exact["audit_profile_key"], strict["audit_profile_key"]);
+    assert_eq!(policy()["gltf_strict_preset"], "exact");
+    assert_eq!(policy()["required_formats"], json!(["obj"]));
+    let inherited = session(&dir, &edit, 0);
+    assert_eq!(inherited["audit_profile_key"], exact["audit_profile_key"]);
+    let khronos = session(
+        &dir,
+        &[
+            "apply",
+            "box.bzi",
+            "--gltf-strict-preset",
+            "khronos-validator",
+        ],
+        0,
+    );
+    assert_eq!(khronos["audit_profile_key"], strict["audit_profile_key"]);
+
+    seed("advance", "ply");
+    for (args, original) in [(&apply[..], strict), (&exact_edit, exact)] {
+        let replay = session(&dir, args, 0);
+        assert_eq!(replay["replayed"], true);
+        assert_eq!(replay["baseline_head"], original["baseline_head"]);
+        assert_eq!(replay["head"], original["head"]);
+    }
+    assert_eq!(policy()["required_formats"], json!(["obj", "ply"]));
+    assert_eq!(policy()["explicit_required_formats"], json!(["ply"]));
+    assert_eq!(policy()["strict"], false);
 }
 
 #[test]

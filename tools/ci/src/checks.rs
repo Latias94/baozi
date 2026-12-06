@@ -220,6 +220,8 @@ impl Plan<'_> {
             self.cargo(&["check", "--locked", "-p", package, "--no-default-features"]);
         }
         for features in [
+            "model,postprocess",
+            "model",
             "session,export-gltf",
             "session,export-stl",
             "session,image-codec",

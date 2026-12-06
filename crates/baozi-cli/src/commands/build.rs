@@ -1,9 +1,10 @@
 //! Compile recipes, condition the final scene, and publish the complete build.
 
 mod assets;
+mod cleanup;
 mod publish;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
@@ -17,15 +18,23 @@ use baozi::export::formats::gltf::{GltfBufferLayout, GltfImageLayout};
 use baozi::export::{ExportMode, Exporter};
 use baozi::model::csg::CsgControl;
 use baozi::model::lower::validate_f32_quantization_safety;
-use baozi::model::recipe::{ParamValue, compute_build_key};
-use baozi::model::{CompileOptions, DiagnosticSeverity, ModelBudget, compile_recipe};
+use baozi::model::recipe::text::{
+    RecipeFormat, TextError, detect_recipe_format, recipe_source_payload,
+};
+use baozi::model::recipe::{ParamValue, TemplateBudget, compute_build_key};
+use baozi::model::{
+    CompileOptions, DiagnosticSeverity, ExternalCleanupReport, ModelBudget, Recipe, compile_recipe,
+};
+use baozi::model_cleanup::CLEANUP_ADAPTER_TAG;
 use baozi::postprocess::{PackUvs, UvPackDestination, UvPackScope, UvTexelDensity};
+use baozi::session::GltfStrictPresetRecord;
 use baozi::{CancellationToken, ImportLimits, PassContext, Scene, Severity};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{
-    Outcome, contact, convert, lint, mating, paths::FileIdentity, pose, render, summary_counts,
+    Outcome, contact, convert, lint, mating, paths::FileIdentity, pose, recipe_input, render,
+    summary_counts,
 };
 use crate::cli::{BuildArgs, FailOn, RenderMode};
 use crate::output::{OutputContext, diagnostic_json, diagnostics_json};
@@ -46,6 +55,8 @@ struct BuildReport {
     clip: Option<Value>,
     counts: BTreeMap<&'static str, usize>,
     diagnostics: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    cleanup: Vec<ExternalCleanupReport>,
     lint: Option<Value>,
     renders: Vec<Value>,
     planned_files: Vec<String>,
@@ -68,6 +79,7 @@ pub(super) fn run(
         clip: None,
         counts: BTreeMap::new(),
         diagnostics: Vec::new(),
+        cleanup: Vec::new(),
         lint: None,
         renders: Vec::new(),
         planned_files: Vec::new(),
@@ -75,11 +87,20 @@ pub(super) fn run(
     };
     let result = build(&args, cancellation, output, &mut report);
     if let Err(error) = &result {
+        let location = error.downcast_ref::<TextError>().and_then(|error| {
+            let position = error.position?;
+            Some(json!({
+                "path": report.recipe,
+                "line": position.line,
+                "column": position.column,
+                "byte_span": error.span.map(|span| [span.start, span.end]),
+            }))
+        });
         report.diagnostics.push(diagnostic_json(
             Severity::Error,
             "build.failed",
             &error.to_string(),
-            None,
+            location,
         ));
     }
     if args.json {
@@ -115,11 +136,13 @@ fn build(
             .to_owned(),
     };
     let budget = ModelBudget::default();
-    let pairs = param_pairs(&args.params)?;
-    let resolved = assets::read_recipe(&recipe_path, &pairs, &budget)
+    let pairs = recipe_input::param_pairs(&args.params)?;
+    let bytes = assets::read_recipe(&recipe_path, &budget)
         .map_err(|error| format!("read recipe {}: {error}", args.recipe.display()))?;
-    report.resolved_params = resolved.resolved_params;
-    let mut resolver = assets::Resolver::new(asset_root, recipe_path, args.strict, cancellation)?;
+    let strict_preset = args
+        .strict
+        .then(|| args.gltf_strict_preset.unwrap_or_default());
+    let mut resolver = assets::Resolver::new(asset_root, recipe_path, strict_preset, cancellation)?;
     let control = CsgControl {
         cancel: Some(cancellation),
         deadline: None,
@@ -131,7 +154,40 @@ fn build(
         embed_mating_metadata: args.embed_mating_metadata,
         ..CompileOptions::default()
     };
-    let mut compiled = compile_recipe(&resolved.recipe, &budget, &options, &mut resolver, control)?;
+    let templates = TemplateBudget::default();
+    let mut compiled = match detect_recipe_format(&bytes) {
+        RecipeFormat::Json => {
+            let resolved = Recipe::from_json_with_cli_params(
+                recipe_source_payload(&bytes),
+                &pairs,
+                &budget,
+                &templates,
+            )
+            .map_err(|error| format!("read recipe {}: {error}", args.recipe.display()))?;
+            report.resolved_params = resolved.resolved_params;
+            compile_recipe(&resolved.recipe, &budget, &options, &mut resolver, control)?
+        }
+        RecipeFormat::BziText => {
+            let (source, mut parsed) = recipe_input::parse_bzi(&bytes, &budget, &templates)?;
+            if !pairs.is_empty() {
+                let declared = recipe_input::declarations(&parsed.template_json)?;
+                parsed
+                    .param_overrides
+                    .extend(recipe_input::overrides(&declared, &pairs)?);
+                parsed.resolved = Recipe::from_json_with_params_budgeted(
+                    parsed.template_json.as_bytes(),
+                    &parsed.param_overrides,
+                    &budget,
+                    &templates,
+                )?;
+            }
+            let compiled = parsed.compile(source, &budget, &options, &mut resolver, control);
+            report.resolved_params = parsed.resolved.resolved_params;
+            compiled?
+        }
+    };
+    report.cleanup = std::mem::take(&mut compiled.cleanup_reports);
+    let mut extra_findings = cleanup::findings(&report.cleanup, &mut report.diagnostics, output)?;
     let mut context = PassContext::default().with_cancellation(cancellation.clone());
     let (pipeline, compression, normal_handedness) =
         convert::build_delivery(args, ImportLimits::default(), &mut context);
@@ -141,6 +197,12 @@ fn build(
         "normal_handedness": normal_handedness,
         "strict": args.strict,
     });
+    if let Some(preset) = strict_preset {
+        key_options["gltf_strict_preset"] = json!(GltfStrictPresetRecord::from(preset));
+    }
+    if !report.cleanup.is_empty() {
+        key_options["cleanup_adapter_version"] = json!(CLEANUP_ADAPTER_TAG);
+    }
     if matches!(extension.as_str(), "gltf" | "obj") {
         key_options["filename"] = json!(filename);
     }
@@ -188,7 +250,9 @@ fn build(
     }
     let scene = &compiled.scene;
     report.counts = summary_counts(scene).into();
-    report.diagnostics = diagnostics_json(&resolver.diagnostics);
+    report
+        .diagnostics
+        .extend(diagnostics_json(&resolver.diagnostics));
     for diagnostic in &resolver.diagnostics {
         output.diagnostic("import", diagnostic.severity, diagnostic)?;
     }
@@ -232,12 +296,26 @@ fn build(
     }
     let mut contact_analysis = None;
     if args.lint {
+        if let Some(message) = dropped_mating {
+            output.diagnostic(
+                "lint",
+                Severity::Warning,
+                format_args!("warning[{}]: {message}", mating::UNMAPPED_CODE),
+            )?;
+            extra_findings.push(lint::Finding {
+                severity: AuditSeverity::Warning,
+                code: mating::UNMAPPED_CODE.into(),
+                message,
+                metric: None,
+                hint: None,
+            });
+        }
         let (passed, audit, analysis) = audit(
             args,
             scene,
             pose,
             &contacts,
-            dropped_mating,
+            extra_findings,
             cancellation,
             output,
         )?;
@@ -307,23 +385,6 @@ fn build(
     Ok(Outcome::Success)
 }
 
-fn param_pairs(entries: &[String]) -> Result<Vec<(String, String)>, String> {
-    let mut seen = BTreeSet::new();
-    entries
-        .iter()
-        .map(|entry| {
-            let (key, value) = entry
-                .split_once('=')
-                .filter(|(key, _)| !key.is_empty())
-                .ok_or_else(|| format!("expected --param KEY=VALUE, got {entry:?}"))?;
-            if !seen.insert(key) {
-                return Err(format!("duplicate --param key {key:?}"));
-            }
-            Ok((key.to_owned(), value.to_owned()))
-        })
-        .collect()
-}
-
 fn packing_key_options(pack: PackUvs) -> Result<Value, &'static str> {
     let destination = match pack.destination {
         UvPackDestination::AutoNewSet => "auto".to_string(),
@@ -379,7 +440,7 @@ fn audit(
     scene: &Scene,
     pose: Option<&ScenePose>,
     contacts: &ContactAuditConfig,
-    dropped_mating: Option<String>,
+    extra_findings: Vec<lint::Finding>,
     cancellation: &CancellationToken,
     output: &mut OutputContext,
 ) -> Result<(bool, Value, Option<ContactAnalysis>), Box<dyn Error>> {
@@ -417,19 +478,6 @@ fn audit(
         .into_iter()
         .map(lint::Finding::from)
         .collect();
-    if let Some(message) = dropped_mating {
-        findings.push(lint::Finding {
-            severity: AuditSeverity::Warning,
-            code: mating::UNMAPPED_CODE,
-            message,
-            metric: None,
-            hint: None,
-        });
-    }
-    let fail_on = args.fail_on.unwrap_or(FailOn::Error);
-    let passed = !findings
-        .iter()
-        .any(|finding| fail_on.reached(finding.severity));
     for finding in &findings {
         let severity = match finding.severity.as_str() {
             "error" => Severity::Error,
@@ -447,6 +495,11 @@ fn audit(
             ),
         )?;
     }
+    findings.extend(extra_findings);
+    let fail_on = args.fail_on.unwrap_or(FailOn::Error);
+    let passed = !findings
+        .iter()
+        .any(|finding| fail_on.reached(finding.severity));
     let mut audit = json!({
             "target": audited.target.as_str(),
             "fail_on": fail_on,
