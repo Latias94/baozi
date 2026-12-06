@@ -1,5 +1,6 @@
 use baozi::{
     ImportLimits, Scene,
+    image_codec::DecodeLimits,
     scene::{
         AlphaMode as BaoziAlphaMode, BlendMode, Image as BaoziImage, Material, MaterialId, Sampler,
         ShadingModel, TextureBinding, TextureRole,
@@ -28,9 +29,16 @@ impl MaterialAssets {
         self,
         images: Vec<BaoziImage>,
         samplers: &[Sampler],
+        limits: &ImportLimits,
         context: &mut LoadContext<'_>,
     ) -> Result<(), BaoziLoadError> {
-        textures::finish_images(&self.uploads, images, samplers, context)
+        textures::finish_images(
+            &self.uploads,
+            images,
+            samplers,
+            DecodeLimits::from_import_limits(*limits),
+            context,
+        )
     }
 }
 

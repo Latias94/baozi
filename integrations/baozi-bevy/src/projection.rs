@@ -55,7 +55,7 @@ pub(crate) fn scene(
             report.animations = animations.entries;
         }
     }
-    materials.finish_images(source.images, &source.samplers, context)?;
+    materials.finish_images(source.images, &source.samplers, limits, context)?;
     if let Some(report) = report {
         labeled(context, "Report".into(), report);
     }

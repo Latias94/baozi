@@ -318,8 +318,12 @@ pub(super) struct ImageUpload {
 }
 
 impl ImageUpload {
-    fn pixels(&self, images: &[BaoziImage]) -> Result<Vec<u8>, BaoziLoadError> {
-        let decode = |image: ImageId| rgba8(&images[image.index()]);
+    fn pixels(
+        &self,
+        images: &[BaoziImage],
+        limits: DecodeLimits,
+    ) -> Result<Vec<u8>, BaoziLoadError> {
+        let decode = |image: ImageId| rgba8(&images[image.index()], limits);
         match self.key.source {
             ImageSource::Direct(image) => Ok(decode(image)?.into_vec()),
             ImageSource::Rewritten(image, rewrite) => Ok(decode(image)?
@@ -386,7 +390,7 @@ fn texture_label(index: usize) -> String {
     format!("Texture{index}")
 }
 
-fn rgba8(image: &BaoziImage) -> Result<SharedBytes, BaoziLoadError> {
+fn rgba8(image: &BaoziImage, limits: DecodeLimits) -> Result<SharedBytes, BaoziLoadError> {
     if let ImageData::Pixels {
         format: PixelFormat::Rgba8,
         bytes,
@@ -395,7 +399,7 @@ fn rgba8(image: &BaoziImage) -> Result<SharedBytes, BaoziLoadError> {
     {
         return Ok(bytes.clone());
     }
-    decode_image_rgba8(image, DecodeLimits::default(), &CancellationToken::new())
+    decode_image_rgba8(image, limits, &CancellationToken::new())
         .map(|decoded| decoded.bytes)
         .map_err(|error| {
             BaoziLoadError::Projection(format!("could not expand pixel data: {error}"))
@@ -443,6 +447,7 @@ pub(super) fn finish_images(
     uploads: &[ImageUpload],
     images: Vec<BaoziImage>,
     samplers: &[Sampler],
+    limits: DecodeLimits,
     context: &mut LoadContext<'_>,
 ) -> Result<(), BaoziLoadError> {
     // Keep the final distinct direct upload pending until every other upload has read the pixels.
@@ -459,7 +464,7 @@ pub(super) fn finish_images(
         {
             continue;
         }
-        upload.write(index, upload.pixels(&images)?, samplers, context);
+        upload.write(index, upload.pixels(&images, limits)?, samplers, context);
     }
     for (image, index) in images.into_iter().zip(last_direct.into_iter().flatten()) {
         let Some(index) = index else { continue };
@@ -469,7 +474,7 @@ pub(super) fn finish_images(
                 bytes,
                 ..
             } => bytes,
-            _ => rgba8(&image)?,
+            _ => rgba8(&image, limits)?,
         };
         uploads[index].write(index, bytes.into_vec(), samplers, context);
     }
@@ -547,9 +552,12 @@ mod tests {
                 .unwrap();
             common = Some(input.transform);
             assert_eq!(
-                rgba8(&scene.images[input.image_id.index()])
-                    .unwrap()
-                    .as_ref(),
+                rgba8(
+                    &scene.images[input.image_id.index()],
+                    DecodeLimits::default()
+                )
+                .unwrap()
+                .as_ref(),
                 [64, 128, 192, 255]
             );
         }
