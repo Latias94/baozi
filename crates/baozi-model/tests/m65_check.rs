@@ -1,0 +1,281 @@
+use std::collections::BTreeMap;
+
+use baozi_core::CancellationToken;
+use baozi_model::csg::CsgControl;
+use baozi_model::recipe::TemplateBudget;
+use baozi_model::recipe::text::{
+    LoopIterValue, NullResolver, SourceResolver, TextCheckReport, TextDiagnosticSeverity,
+    TextParseBudget, check_recipe_bzi, check_recipe_bzi_with_cli_params,
+    parse_recipe_bzi_with_control,
+};
+use baozi_model::{ModelBudget, ModelError, ModelErrorKind};
+
+fn check(source: &str) -> TextCheckReport {
+    check_with_limits(source, &TextParseBudget::default())
+}
+
+fn check_with_limits(source: &str, limits: &TextParseBudget) -> TextCheckReport {
+    check_recipe_bzi(
+        source,
+        &BTreeMap::new(),
+        &ModelBudget::default(),
+        limits,
+        &TemplateBudget::default(),
+        CsgControl::default(),
+        &NullResolver,
+    )
+}
+
+#[test]
+fn untaken_and_empty_blocks_are_type_checked_but_never_executed() {
+    let report = check(
+        "bzi 1\nif false { let invalid = 10mm + 1 }\nfor ix in 0..0 { let invalid: bool = 1m }",
+    );
+    assert!(report.lowered_digest.is_none());
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "bzi.dimension_mismatch")
+    );
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == TextDiagnosticSeverity::Error)
+            .count()
+            >= 2
+    );
+    let report =
+        check("bzi 1\nif false { let never = 1.0 / 0.0 }\nassert true || (1.0 / 0.0 > 0.0)");
+    assert!(report.lowered_digest.is_some(), "{:#?}", report.diagnostics);
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "bzi.math_domain_error")
+    );
+}
+
+#[test]
+fn exclusive_definitions_and_hoisted_unit_overrides_produce_the_parse_digest() {
+    let source = r#"bzi 1
+if width > 15mm { block = box(width, 1m, 1m) }
+else { block = box(15mm, 1m, 1m) }
+root {source: block}
+param width: length = 10mm [0m..1m]
+override width = float(0.02)
+"#;
+    let budget = ModelBudget::default();
+    let limits = TextParseBudget::default();
+    let template_limits = TemplateBudget::default();
+    let parsed = parse_recipe_bzi_with_control(
+        source,
+        &budget,
+        &limits,
+        &template_limits,
+        CsgControl::default(),
+        &NullResolver,
+    )
+    .unwrap();
+    let report = check_recipe_bzi_with_cli_params(
+        source,
+        &[("width".into(), "2cm".into())],
+        &budget,
+        &limits,
+        &template_limits,
+        CsgControl::default(),
+        &NullResolver,
+    );
+    assert_eq!(
+        report.lowered_digest,
+        Some(parsed.recipe().digest().unwrap()),
+        "{:#?}",
+        report.diagnostics
+    );
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "bzi.duplicate_name" || d.code == "bzi.constant_condition")
+    );
+}
+
+#[test]
+fn retention_does_not_hide_errors_and_recovery_reaches_later_statements() {
+    let source = "bzi 1\nparam count: uint =\nassert ;\nlet later: bool = 1m\n";
+    let report = check(source);
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == TextDiagnosticSeverity::Error)
+            .count()
+            >= 2
+    );
+    let report = check_with_limits(
+        source,
+        &TextParseBudget {
+            max_diagnostics: 0,
+            ..Default::default()
+        },
+    );
+    assert!(report.diagnostics.is_empty());
+    assert!(report.dropped_diagnostics >= 2);
+    assert_eq!(
+        report.max_dropped_severity,
+        Some(TextDiagnosticSeverity::Error)
+    );
+    assert!(report.lowered_digest.is_none());
+}
+
+#[test]
+fn lints_are_positioned_and_pure_definition_libraries_are_exempt() {
+    let source = "\u{feff}# 你好\r\nbzi 1\r\n\
+        param unused: float = 1.0\r\n\
+        fn unused_fn(unused_arg: int) -> int { 4 }\r\n\
+        part unused_part() -> shape { box(1m, 1m, 1m) }\r\n\
+        let label = \"renamed\"\r\n\
+        name = label\r\n\
+        let rounded = round(15mm)\r\n\
+        let equals = 0.5 == 0.5\r\n\
+        if false { let label = \"shadow\" }\r\n\
+        for unused_ix in 2..1 {}\r\n\
+        use = box(1,1m,1m)\r\n\
+        live = box(1m,1m,1m)\r\n\
+        material unused_material {}\r\n\
+        root {source: live}\r\n";
+    let report = check(source);
+    assert!(report.lowered_digest.is_some(), "{:#?}", report.diagnostics);
+    for expected in [
+        "bzi.unused_param",
+        "bzi.unused_fn",
+        "bzi.unused_argument",
+        "bzi.unused_part",
+        "bzi.unused_let",
+        "bzi.unused_loop_var",
+        "bzi.unused_def",
+        "bzi.unused_material",
+        "bzi.shadowed_binding",
+        "bzi.constant_condition",
+        "bzi.empty_loop",
+        "bzi.reserved_keyword",
+        "bzi.unquoted_name_shadow",
+        "bzi.float_equality",
+        "bzi.implicit_unit_literal",
+        "bzi.submeter_rounding_hint",
+    ] {
+        let diagnostic = report
+            .diagnostics
+            .iter()
+            .find(|d| d.code == expected)
+            .unwrap_or_else(|| panic!("missing {expected}: {:#?}", report.diagnostics));
+        assert!(diagnostic.span.is_some() && diagnostic.location.is_some());
+    }
+    let library = check("bzi 1\npart = box(1m,1m,1m)");
+    assert!(
+        !library
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "bzi.unused_def")
+    );
+}
+
+#[test]
+fn reports_signed_and_unsigned_active_loop_values_with_their_names() {
+    let report =
+        check("bzi 1\nparam end: uint = 2\nfor ix in -1..1 { for j in 1..end { assert ix >= 0 } }");
+    let error = report
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "bzi.assertion_failed")
+        .unwrap_or_else(|| panic!("{:#?}", report.diagnostics));
+    assert_eq!(
+        error.loop_iterations,
+        [
+            ("ix".to_owned(), LoopIterValue::Signed(-1)),
+            ("j".to_owned(), LoopIterValue::Unsigned(1)),
+        ]
+    );
+    assert_eq!(
+        serde_json::to_string(&error.loop_iterations).unwrap(),
+        r#"[["ix",-1],["j",1]]"#
+    );
+}
+
+#[test]
+fn external_anchor_validation_is_deferred_and_module_resolution_is_never_called() {
+    struct NoIo;
+    impl SourceResolver for NoIo {
+        fn resolve(&self, logical_ref: &str) -> Result<Option<String>, ModelError> {
+            panic!("unexpected source resolution: {logical_ref}");
+        }
+    }
+    let source = r#"bzi 1
+external = external_part(unavailable)
+piece = box(1m,1m,1m)
+joined = external | attach_socket {target_socket: anchor(top_center), child: piece, child_socket: anchor(bottom_center)}
+root {source: joined}
+"#;
+    let report = check_recipe_bzi(
+        source,
+        &BTreeMap::new(),
+        &ModelBudget::default(),
+        &TextParseBudget::default(),
+        &TemplateBudget::default(),
+        CsgControl::default(),
+        &NoIo,
+    );
+    assert!(report.lowered_digest.is_some(), "{:#?}", report.diagnostics);
+    let invalid = check(&source.replace("anchor(top_center)", "named(missing)"));
+    assert!(invalid.lowered_digest.is_none());
+    assert!(
+        invalid
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == TextDiagnosticSeverity::Error)
+    );
+}
+
+#[test]
+fn natural_and_legacy_evaluation_share_one_budget_and_control() {
+    let source = "bzi 1\nparam w: float = 1.0\nlet n = 1 + 2\npart = box($(w + 2),1m,1m)";
+    assert!(check(source).lowered_digest.is_some());
+    let limited = check_with_limits(
+        source,
+        &TextParseBudget {
+            max_eval_steps: 4,
+            ..Default::default()
+        },
+    );
+    assert!(limited.lowered_digest.is_none());
+    assert!(
+        limited
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "bzi.budget_exceeded")
+    );
+    let cancel = CancellationToken::default();
+    cancel.cancel();
+    let control = CsgControl {
+        cancel: Some(&cancel),
+        deadline: None,
+    };
+    let budget = ModelBudget::default();
+    let limits = TextParseBudget::default();
+    let templates = TemplateBudget::default();
+    let report = check_recipe_bzi(
+        source,
+        &BTreeMap::new(),
+        &budget,
+        &limits,
+        &templates,
+        control,
+        &NullResolver,
+    );
+    assert_eq!(report.diagnostics[0].code, "bzi.cancelled");
+    let error =
+        parse_recipe_bzi_with_control(source, &budget, &limits, &templates, control, &NullResolver)
+            .unwrap_err();
+    assert_eq!(error.error.kind, ModelErrorKind::Cancelled);
+}

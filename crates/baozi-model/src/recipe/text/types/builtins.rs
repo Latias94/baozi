@@ -1,0 +1,259 @@
+use super::arithmetic::{common_number, require};
+use super::{Dim, Ty, TypeError, Typed, Val, math};
+
+const FLOAT: Ty = Ty::Number(Dim::FLOAT);
+const ANGLE: Ty = Ty::Number(Dim::ANGLE);
+
+#[derive(Clone, Copy)]
+enum Builtin {
+    Sin,
+    Cos,
+    Tan,
+    Asin,
+    Acos,
+    Atan2,
+    Hypot,
+    Sqrt,
+    Lerp,
+    ApproxEq,
+    Abs,
+    Floor,
+    Ceil,
+    Round,
+    Min,
+    Max,
+    Clamp,
+}
+
+impl Builtin {
+    fn named(name: &str) -> Option<Self> {
+        Some(match name {
+            "sin" => Self::Sin,
+            "cos" => Self::Cos,
+            "tan" => Self::Tan,
+            "asin" => Self::Asin,
+            "acos" => Self::Acos,
+            "atan2" => Self::Atan2,
+            "hypot" => Self::Hypot,
+            "sqrt" => Self::Sqrt,
+            "lerp" => Self::Lerp,
+            "approx_eq" => Self::ApproxEq,
+            "abs" => Self::Abs,
+            "floor" => Self::Floor,
+            "ceil" => Self::Ceil,
+            "round" => Self::Round,
+            "min" => Self::Min,
+            "max" => Self::Max,
+            "clamp" => Self::Clamp,
+            _ => return None,
+        })
+    }
+
+    fn arity(self) -> usize {
+        match self {
+            Self::Atan2 | Self::Hypot | Self::Min | Self::Max => 2,
+            Self::Lerp | Self::ApproxEq | Self::Clamp => 3,
+            _ => 1,
+        }
+    }
+
+    fn signature<'a>(
+        self,
+        name: &str,
+        mut args: impl ExactSizeIterator<Item = &'a Ty>,
+    ) -> Result<Ty, TypeError> {
+        if args.len() != self.arity() {
+            return Err(TypeError::new(
+                "bzi.invalid_arity",
+                format!(
+                    "`{name}` expects {} arguments, found {}",
+                    self.arity(),
+                    args.len()
+                ),
+            ));
+        }
+        match (self, args.next(), args.next(), args.next()) {
+            (Self::Sin | Self::Cos | Self::Tan, Some(a), None, None) => {
+                require(&ANGLE, a)?;
+                Ok(FLOAT)
+            }
+            (Self::Asin | Self::Acos, Some(a), None, None) => {
+                require(&FLOAT, a)?;
+                Ok(ANGLE)
+            }
+            (Self::Sqrt, Some(a), None, None) => {
+                let Dim { len, ang } = a.numeric_dim()?;
+                if ang != 0 || len % 2 != 0 {
+                    return Err(TypeError::new(
+                        "bzi.dimension_mismatch",
+                        "sqrt requires an even length exponent and no angle dimension",
+                    ));
+                }
+                Ok(Ty::Number(Dim { len: len / 2, ang }))
+            }
+            (Self::Hypot | Self::Atan2, Some(a), Some(b), None) => {
+                let dim = common_number(a, b)?.numeric_dim()?;
+                if dim.ang != 0 {
+                    return Err(TypeError::new(
+                        "bzi.dimension_mismatch",
+                        format!("`{name}` requires equal dimensions with no angle exponent"),
+                    ));
+                }
+                Ok(if matches!(self, Self::Atan2) {
+                    ANGLE
+                } else {
+                    Ty::Number(dim)
+                })
+            }
+            (Self::Lerp, Some(a), Some(b), Some(t)) => {
+                require(&FLOAT, t)?;
+                Ok(Ty::Number(common_number(a, b)?.numeric_dim()?))
+            }
+            (Self::ApproxEq, Some(a), Some(b), Some(tol)) => {
+                common_three(a, b, tol)?;
+                Ok(Ty::Bool)
+            }
+            (Self::Abs, Some(a), None, None) => {
+                a.numeric_dim()?;
+                Ok(a.collapse())
+            }
+            (Self::Floor | Self::Ceil | Self::Round, Some(a), None, None) => match a {
+                Ty::Number(Dim::FLOAT) => Ok(Ty::Int),
+                Ty::Number(Dim::LENGTH | Dim::ANGLE) => Ok(a.clone()),
+                _ if a.is_integer() => Ok(a.collapse()),
+                _ => Err(TypeError::new(
+                    "bzi.type_mismatch",
+                    format!("`{name}` requires an integer, float, length, or angle, found {a}"),
+                )),
+            },
+            (Self::Min | Self::Max, Some(a), Some(b), None) => Ok(common_number(a, b)?.collapse()),
+            (Self::Clamp, Some(a), Some(lo), Some(hi)) => Ok(common_three(a, lo, hi)?.collapse()),
+            _ => Err(TypeError::invalid_value()),
+        }
+    }
+
+    fn rounding(self, value: Typed) -> Result<Val, TypeError> {
+        let Val::Number(number) = value.value else {
+            return Ok(value.value);
+        };
+        if value.ty == FLOAT {
+            Ok(Val::Int(match self {
+                Self::Floor => math::floor_i64(number)?,
+                Self::Ceil => math::ceil_i64(number)?,
+                Self::Round => math::round_i64(number)?,
+                _ => return Err(TypeError::invalid_value()),
+            }))
+        } else {
+            Ok(Val::Number(match self {
+                Self::Floor => math::floor_f64(number)?,
+                Self::Ceil => math::ceil_f64(number)?,
+                Self::Round => math::round_f64(number)?,
+                _ => return Err(TypeError::invalid_value()),
+            }))
+        }
+    }
+}
+
+pub(in crate::recipe::text) fn is_builtin(name: &str) -> bool {
+    Builtin::named(name).is_some()
+}
+
+pub(in crate::recipe::text) fn type_builtin(name: &str, args: &[Ty]) -> Result<Ty, TypeError> {
+    builtin(name)?.signature(name, args.iter())
+}
+
+pub(in crate::recipe::text) fn eval_builtin(
+    name: &str,
+    args: Vec<Typed>,
+) -> Result<Typed, TypeError> {
+    use Builtin as B;
+
+    let builtin = builtin(name)?;
+    let ty = builtin.signature(name, args.iter().map(|arg| &arg.ty))?;
+    let mut args = args.into_iter();
+    let value = match (builtin, args.next(), args.next(), args.next()) {
+        (B::Sin, Some(a), None, None) => Val::Number(math::sin_deg(a.value.number()?)?),
+        (B::Cos, Some(a), None, None) => Val::Number(math::cos_deg(a.value.number()?)?),
+        (B::Tan, Some(a), None, None) => Val::Number(math::tan_deg(a.value.number()?)?),
+        (B::Asin, Some(a), None, None) => Val::Number(math::asin_deg(a.value.number()?)?),
+        (B::Acos, Some(a), None, None) => Val::Number(math::acos_deg(a.value.number()?)?),
+        (B::Sqrt, Some(a), None, None) => Val::Number(math::sqrt(a.value.number()?)?),
+        (B::Hypot, Some(a), Some(b), None) => {
+            Val::Number(math::hypot(a.value.number()?, b.value.number()?)?)
+        }
+        (B::Atan2, Some(a), Some(b), None) => {
+            Val::Number(math::atan2_deg(a.value.number()?, b.value.number()?)?)
+        }
+        (B::Lerp, Some(a), Some(b), Some(t)) => Val::Number(math::lerp(
+            a.value.number()?,
+            b.value.number()?,
+            t.value.number()?,
+        )?),
+        (B::ApproxEq, Some(a), Some(b), Some(tol)) => Val::Bool(math::approx_eq(
+            a.value.number()?,
+            b.value.number()?,
+            tol.value.number()?,
+        )?),
+        (B::Abs, Some(a), None, None) => match a.value {
+            Val::Int(value) => Val::Int(math::checked_abs_i64(value)?),
+            Val::Uint(value) => Val::Uint(value),
+            Val::Number(value) => Val::Number(math::finite(value.abs())?),
+            _ => return Err(TypeError::invalid_value()),
+        },
+        (B::Floor | B::Ceil | B::Round, Some(a), None, None) => builtin.rounding(a)?,
+        (B::Min | B::Max, Some(a), Some(b), None) => extremum(
+            a.coerce(&ty)?.value,
+            b.coerce(&ty)?.value,
+            matches!(builtin, B::Min),
+        )?,
+        (B::Clamp, Some(a), Some(lo), Some(hi)) => clamp(
+            a.coerce(&ty)?.value,
+            lo.coerce(&ty)?.value,
+            hi.coerce(&ty)?.value,
+        )?,
+        _ => return Err(TypeError::invalid_value()),
+    };
+    Ok(Typed { ty, value })
+}
+
+fn builtin(name: &str) -> Result<Builtin, TypeError> {
+    Builtin::named(name)
+        .ok_or_else(|| TypeError::new("bzi.unknown_builtin", format!("unknown builtin `{name}`")))
+}
+
+fn common_three(a: &Ty, b: &Ty, c: &Ty) -> Result<Ty, TypeError> {
+    if [a, b, c].contains(&&FLOAT) {
+        for arg in [a, b, c] {
+            require(&FLOAT, arg)?;
+        }
+        Ok(FLOAT)
+    } else {
+        common_number(&common_number(a, b)?, c)
+    }
+}
+
+fn extremum(a: Val, b: Val, min: bool) -> Result<Val, TypeError> {
+    Ok(match (a, b) {
+        (Val::Int(a), Val::Int(b)) => Val::Int(if min { a.min(b) } else { a.max(b) }),
+        (Val::Uint(a), Val::Uint(b)) => Val::Uint(if min { a.min(b) } else { a.max(b) }),
+        (Val::Number(a), Val::Number(b)) => Val::Number(if min {
+            math::min_f64(a, b)?
+        } else {
+            math::max_f64(a, b)?
+        }),
+        _ => return Err(TypeError::invalid_value()),
+    })
+}
+
+fn clamp(value: Val, lo: Val, hi: Val) -> Result<Val, TypeError> {
+    Ok(match (value, lo, hi) {
+        (Val::Int(value), Val::Int(lo), Val::Int(hi)) => Val::Int(math::clamp_i64(value, lo, hi)?),
+        (Val::Uint(value), Val::Uint(lo), Val::Uint(hi)) => {
+            Val::Uint(math::clamp_u64(value, lo, hi)?)
+        }
+        (Val::Number(value), Val::Number(lo), Val::Number(hi)) => {
+            Val::Number(math::clamp_f64(value, lo, hi)?)
+        }
+        _ => return Err(TypeError::invalid_value()),
+    })
+}

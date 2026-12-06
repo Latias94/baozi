@@ -17,16 +17,23 @@ use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::external::ExternalAssetResolver;
 
+mod check;
+pub(crate) mod cst;
 pub(super) mod decode;
 mod format;
 mod lexer;
 mod lower;
 pub(crate) mod math;
 mod parser;
-mod rules;
 mod span;
+mod sugar;
+mod types;
 mod units;
 
+pub use check::{
+    LoopIterValue, TextCheckReport, TextCheckStats, TextDiagnostic, TextDiagnosticSeverity,
+    check_recipe_bzi, check_recipe_bzi_with_cli_params,
+};
 pub use format::{format_recipe_bzi, format_template_bzi};
 pub use span::{
     ExpressionTokenSpan, PathSegment, TextError, TextOrigin, TextPosition, TextSourceMap, TextSpan,
@@ -36,6 +43,22 @@ pub use span::{
 pub const MAX_LOOP_ITERATIONS: usize = 256;
 /// Maximum total expanded iterations, including nested loops and empty bodies.
 pub const MAX_TOTAL_LOOP_ITERATIONS: usize = 4_096;
+
+/// Synchronous source provider for future BZI module imports.
+pub trait SourceResolver {
+    /// Returns the UTF-8 source for a logical module, or `None` when unavailable.
+    fn resolve(&self, logical_ref: &str) -> Result<Option<String>, ModelError>;
+}
+
+/// Default module source provider. BZI 1 does not perform module resolution.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NullResolver;
+
+impl SourceResolver for NullResolver {
+    fn resolve(&self, _logical_ref: &str) -> Result<Option<String>, ModelError> {
+        Ok(None)
+    }
+}
 
 /// Input syntax identified by the first non-whitespace byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +106,18 @@ pub struct TextParseBudget {
     pub max_resolved_json_bytes: usize,
     /// Maximum bytes emitted by the formatter before delivery.
     pub max_formatted_bytes: usize,
+    /// Maximum nested function and part calls.
+    pub max_call_depth: usize,
+    /// Maximum total active part instantiations.
+    pub max_part_instantiations: usize,
+    /// Maximum total active pure function calls.
+    pub max_fn_calls: usize,
+    /// Maximum total natural and legacy expression evaluation steps.
+    pub max_eval_steps: usize,
+    /// Maximum number of retained check diagnostics.
+    pub max_diagnostics: usize,
+    /// Maximum UTF-8 length of an expanded definition name.
+    pub max_def_name_bytes: usize,
 }
 
 impl TextParseBudget {
@@ -98,6 +133,12 @@ impl TextParseBudget {
             max_lowered_json_bytes: budget.max_recipe_bytes,
             max_resolved_json_bytes: budget.max_recipe_bytes,
             max_formatted_bytes: budget.max_recipe_bytes,
+            max_call_depth: 16,
+            max_part_instantiations: 512,
+            max_fn_calls: 4_096,
+            max_eval_steps: 65_536,
+            max_diagnostics: 256,
+            max_def_name_bytes: 512,
         }
     }
 
@@ -188,6 +229,48 @@ pub fn parse_recipe_bzi_with_params(
     )
 }
 
+/// Parses BZI with cooperative cancellation and a synchronous module boundary.
+pub fn parse_recipe_bzi_with_control(
+    source: &str,
+    budget: &ModelBudget,
+    limits: &TextParseBudget,
+    template_limits: &TemplateBudget,
+    control: CsgControl<'_>,
+    resolver: &dyn SourceResolver,
+) -> Result<ParsedBziRecipe, TextError> {
+    parse_recipe_bzi_with_params_with_control(
+        source,
+        &BTreeMap::new(),
+        budget,
+        limits,
+        template_limits,
+        control,
+        resolver,
+    )
+}
+
+/// Parses BZI using typed overrides and cooperative cancellation.
+pub fn parse_recipe_bzi_with_params_with_control(
+    source: &str,
+    external_overrides: &BTreeMap<String, ParamValue>,
+    budget: &ModelBudget,
+    limits: &TextParseBudget,
+    template_limits: &TemplateBudget,
+    control: CsgControl<'_>,
+    _resolver: &dyn SourceResolver,
+) -> Result<ParsedBziRecipe, TextError> {
+    parse_inner(
+        source,
+        Overrides::Typed(external_overrides),
+        &mut ModelLedger::new(budget),
+        limits,
+        template_limits,
+        control,
+        false,
+    )
+    .map_err(|error| error.with_source(source))
+}
+
 /// Parses CLI-style `(name, value)` pairs against the BZI parameter declarations.
 /// Values use the same syntax as [`ParamValue::parse_cli_value`]. Pass the part after
 /// `=` verbatim, including for string parameters. Unknown and duplicate names are errors.
@@ -209,6 +292,28 @@ pub fn parse_recipe_bzi_with_raw_params(
     )
 }
 
+/// Parses BZI using CLI text overrides and cooperative cancellation.
+pub fn parse_recipe_bzi_with_raw_params_with_control(
+    source: &str,
+    raw_pairs: &[(String, String)],
+    budget: &ModelBudget,
+    limits: &TextParseBudget,
+    template_limits: &TemplateBudget,
+    control: CsgControl<'_>,
+    _resolver: &dyn SourceResolver,
+) -> Result<ParsedBziRecipe, TextError> {
+    parse_inner(
+        source,
+        Overrides::Cli(raw_pairs),
+        &mut ModelLedger::new(budget),
+        limits,
+        template_limits,
+        control,
+        false,
+    )
+    .map_err(|error| error.with_source(source))
+}
+
 pub(super) fn parse_with_ledger(
     source: &str,
     external: Overrides<'_>,
@@ -223,6 +328,7 @@ pub(super) fn parse_with_ledger(
         ledger,
         limits,
         template_limits,
+        CsgControl::default(),
         source_already_charged,
     )
     .map_err(|error| error.with_source(source))
@@ -234,8 +340,47 @@ fn parse_inner(
     ledger: &mut ModelLedger,
     limits: &TextParseBudget,
     template_limits: &TemplateBudget,
+    control: CsgControl<'_>,
     source_already_charged: bool,
 ) -> Result<ParsedBziRecipe, TextError> {
+    charge_source(source, ledger, limits, control, source_already_charged)?;
+    let before_syntax = ledger.usage().memory_bytes;
+    let document = parser::parse_document(source, ledger, limits, control, false)?;
+    let syntax_bytes = ledger.usage().memory_bytes - before_syntax;
+    let options = lower::Options {
+        limits,
+        template_limits,
+        control,
+        external,
+    };
+    let lowered = lower::lower(
+        source,
+        &document.tokens,
+        &document.statements,
+        ledger,
+        options,
+        None,
+    )
+    .map_err(|mut error| {
+        error.position = error
+            .span
+            .and_then(|span| document.position(source, span.start));
+        error
+    })?
+    .expect("fail-fast lowering either succeeds or returns an error");
+    drop(document);
+    ledger.release_memory(syntax_bytes);
+    finish(lowered, ledger, limits, template_limits, control)
+}
+
+fn charge_source(
+    source: &str,
+    ledger: &mut ModelLedger,
+    limits: &TextParseBudget,
+    control: CsgControl<'_>,
+    source_already_charged: bool,
+) -> Result<(), TextError> {
+    control.check()?;
     check_limit(
         source.len(),
         limits
@@ -246,33 +391,39 @@ fn parse_inner(
     if !source_already_charged {
         ledger.charge_memory(source.len())?;
     }
-    let before_syntax = ledger.usage().memory_bytes;
-    let tokens = lexer::lex(source, ledger, limits)?;
-    let statements = parser::parse(source, &tokens, ledger, limits)?;
-    let syntax_bytes = ledger.usage().memory_bytes - before_syntax;
+    Ok(())
+}
+
+fn finish(
+    lowered: lower::Lowered,
+    ledger: &mut ModelLedger,
+    limits: &TextParseBudget,
+    template_limits: &TemplateBudget,
+    control: CsgControl<'_>,
+) -> Result<ParsedBziRecipe, TextError> {
     let lower::Lowered {
         value,
-        mut overrides,
+        overrides,
+        selected,
         source_map,
-        json_bytes,
-    } = lower::lower(source, &tokens, &statements, ledger, limits)?;
-    drop((statements, tokens));
-    ledger.release_memory(syntax_bytes);
+        stats,
+    } = lowered;
     check_lowered_depth(&value, 0)?;
-    let template_json = write_json(&value, ledger, json_bytes)?;
-    debug_assert_eq!(template_json.len(), json_bytes);
+    let template_json = write_json(&value, ledger, limits.lowered_json_limit(ledger.budget()))?;
     let mut template_limits = template_limits.clone();
     template_limits.max_expanded_bytes = template_limits
         .max_expanded_bytes
         .min(limits.max_resolved_json_bytes)
         .min(ledger.budget().max_recipe_bytes);
+    template_limits.max_eval_steps = template_limits.max_eval_steps.min(limits.max_eval_steps);
     let resolved = super::params::resolve_text(
         value,
-        &mut overrides,
-        external,
+        selected,
         ledger,
         &template_limits,
         &source_map,
+        control,
+        stats.eval_steps,
     )?;
     Ok(ParsedBziRecipe {
         template_json,

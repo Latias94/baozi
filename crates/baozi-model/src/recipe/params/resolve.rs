@@ -6,6 +6,7 @@ use super::expression::{Numeric, evaluate_located};
 use super::schema::{NodeFields, ROOT, Scalar, Shape};
 use super::{ParamDecl, ParamValue, ResolvedRecipe, TemplateBudget, charge, invalid};
 use crate::budget::{ModelBudget, ModelLedger};
+use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::recipe::canonical;
 use crate::recipe::text::{PathSegment, TextError, TextSourceMap, decode};
@@ -23,6 +24,25 @@ impl Overrides<'_> {
             Self::Cli(pairs) => pairs.iter().any(|(key, _)| key == name),
         }
     }
+
+    pub(in crate::recipe) fn select_text(
+        self,
+        embedded: &mut BTreeMap<String, ParamValue>,
+        declarations: BTreeMap<String, ParamDecl>,
+        ledger: &mut ModelLedger,
+        limits: &TemplateBudget,
+        source_map: &TextSourceMap,
+    ) -> Result<BTreeMap<String, ParamValue>, TextError> {
+        merge_overrides(embedded, self, &declarations, ledger, limits)?;
+        select_values(
+            declarations,
+            self,
+            Overrides::Typed(embedded),
+            ledger,
+            limits,
+            Some(source_map),
+        )
+    }
 }
 
 pub(in crate::recipe) fn resolve(
@@ -39,22 +59,40 @@ pub(in crate::recipe) fn resolve(
 }
 
 pub(in crate::recipe) fn resolve_text(
-    value: Value,
-    embedded: &mut BTreeMap<String, ParamValue>,
-    overrides: Overrides<'_>,
+    mut value: Value,
+    selected: BTreeMap<String, ParamValue>,
     ledger: &mut ModelLedger,
     limits: &TemplateBudget,
     source_map: &TextSourceMap,
+    control: CsgControl<'_>,
+    steps: usize,
 ) -> Result<ResolvedRecipe, TextError> {
-    resolve_value(
-        value,
-        overrides,
-        Some(embedded),
-        ledger,
+    let is_template = value
+        .as_object_mut()
+        .and_then(|root| root.remove("params"))
+        .is_some();
+    let mut resolver = Resolver {
+        params: &selected,
         limits,
-        false,
-        Some(source_map),
-    )
+        limit_expansion: true,
+        expanded: 0,
+        substitutions: 0,
+        steps,
+        ledger,
+        account_work: true,
+        control,
+    };
+    resolver
+        .walk(&mut value, ROOT)
+        .map_err(|error| error.locate(Some(source_map)))?;
+    resolver.ledger.charge_work(resolver.steps - steps)?;
+    let had_template_markers = is_template || resolver.substitutions != 0;
+    let recipe = decode::recipe(source_map, &value, ledger)?;
+    Ok(ResolvedRecipe {
+        recipe,
+        resolved_params: selected,
+        had_template_markers,
+    })
 }
 
 fn resolve_value(
@@ -100,6 +138,52 @@ fn resolve_value(
     } else {
         overrides
     };
+    let selected = select_values(
+        decls,
+        overrides,
+        effective_overrides,
+        ledger,
+        limits,
+        source_map,
+    )?;
+    let mut resolver = Resolver {
+        params: &selected,
+        limits,
+        limit_expansion: !legacy || is_template,
+        expanded: 0,
+        substitutions: 0,
+        steps: 0,
+        ledger,
+        account_work: source_map.is_some(),
+        control: CsgControl::default(),
+    };
+    resolver
+        .walk(&mut value, ROOT)
+        .map_err(|error| error.locate(source_map))?;
+    if source_map.is_some() {
+        resolver.ledger.charge_work(resolver.steps)?;
+    }
+    let had_template_markers = is_template || resolver.substitutions != 0;
+    let recipe = if let Some(map) = source_map {
+        decode::recipe(map, &value, ledger)?
+    } else {
+        canonical::finish(value)?
+    };
+    Ok(ResolvedRecipe {
+        recipe,
+        resolved_params: selected,
+        had_template_markers,
+    })
+}
+
+fn select_values(
+    decls: BTreeMap<String, ParamDecl>,
+    overrides: Overrides<'_>,
+    effective_overrides: Overrides<'_>,
+    ledger: &mut ModelLedger,
+    limits: &TemplateBudget,
+    source_map: Option<&TextSourceMap>,
+) -> Result<BTreeMap<String, ParamValue>, TextError> {
     let mut selected = BTreeMap::new();
     let mut override_bytes = 0;
     match effective_overrides {
@@ -124,7 +208,12 @@ fn resolve_value(
                 if source_map.is_some() {
                     ledger.charge_buffer(12, size_of::<(String, ParamValue, usize)>())?;
                 }
-                let value = value.clone().normalized_for(decl.kind);
+                let value = match (source_map, decl.kind, value) {
+                    (Some(_), super::ParamKind::Float, ParamValue::Float(number)) => {
+                        ParamValue::Float(*number)
+                    }
+                    _ => value.clone().normalized_for(decl.kind),
+                };
                 check_override(decl, name, &value).map_err(locate)?;
                 selected.insert(name.clone(), value);
             }
@@ -150,33 +239,7 @@ fn resolve_value(
         }
         selected.entry(name).or_insert(decl.default);
     }
-    let mut resolver = Resolver {
-        params: &selected,
-        limits,
-        limit_expansion: !legacy || is_template,
-        expanded: 0,
-        substitutions: 0,
-        steps: 0,
-        ledger,
-        account_work: source_map.is_some(),
-    };
-    resolver
-        .walk(&mut value, ROOT)
-        .map_err(|error| error.locate(source_map))?;
-    if source_map.is_some() {
-        resolver.ledger.charge_work(resolver.steps)?;
-    }
-    let had_template_markers = is_template || resolver.substitutions != 0;
-    let recipe = if let Some(map) = source_map {
-        decode::recipe(map, &value, ledger)?
-    } else {
-        canonical::finish(value)?
-    };
-    Ok(ResolvedRecipe {
-        recipe,
-        resolved_params: selected,
-        had_template_markers,
-    })
+    Ok(selected)
 }
 
 fn merge_overrides(
@@ -290,6 +353,7 @@ struct Resolver<'a> {
     steps: usize,
     ledger: &'a mut ModelLedger,
     account_work: bool,
+    control: CsgControl<'a>,
 }
 
 impl Resolver<'_> {
@@ -320,6 +384,7 @@ impl Resolver<'_> {
 
     fn walk(&mut self, value: &mut Value, shape: Shape) -> Result<(), ResolveError> {
         if self.account_work {
+            self.control.check()?;
             self.ledger.charge_work(1)?;
         }
         if let Some(object) = value.as_object()

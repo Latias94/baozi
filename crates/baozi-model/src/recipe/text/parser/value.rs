@@ -1,232 +1,641 @@
-//! Iterative parsing of compound values at the full Recipe v1 nesting limit.
-
 use super::*;
-use crate::budget::product;
 
-struct Frame {
+#[derive(Clone, Copy)]
+pub(super) enum Mode {
+    Block,
+    Header,
+    Named,
+    Delimited,
+    ParamDefault,
+}
+
+impl Mode {
+    pub(super) const BLOCK: Self = Self::Block;
+    pub(super) const HEADER: Self = Self::Header;
+    pub(super) const NAMED: Self = Self::Named;
+    pub(super) const DELIMITED: Self = Self::Delimited;
+    pub(super) const PARAM_DEFAULT: Self = Self::ParamDefault;
+}
+
+#[derive(Clone, Copy)]
+struct Request {
+    depth: usize,
+    mode: Mode,
+    min_power: u8,
+    splice: bool,
+}
+
+impl Request {
+    fn new(depth: usize, mode: Mode) -> Self {
+        Self {
+            depth,
+            mode,
+            min_power: 0,
+            splice: false,
+        }
+    }
+}
+
+struct Parsed {
+    value: Value,
+    height: usize,
+    comparison: bool,
+    splice: bool,
+    marker: Option<TextSpan>,
+}
+
+impl Parsed {
+    fn new(kind: Form, span: TextSpan) -> Self {
+        let marker = matches!(kind, Form::Param(_) | Form::Expr(_)).then_some(span);
+        Self {
+            value: Value { kind, span },
+            height: 0,
+            comparison: false,
+            splice: false,
+            marker,
+        }
+    }
+}
+
+enum Work {
+    Start(Request),
+    Continue(Request),
+    Unary(Request, Token),
+    Binary(Request, Parsed, Token),
+    Index(Request, Parsed),
+    Group(Request, Token),
+    List(List),
+    Member(List, Member),
+}
+
+struct List {
+    request: Request,
     start: Token,
-    child_depth: usize,
-    contents: Contents,
+    body: ListBody,
+    height: usize,
+    marker: Option<TextSpan>,
 }
 
-enum Contents {
-    Record {
-        tag: Option<Token>,
-        fields: Vec<Field>,
-        pending: Option<Key>,
-    },
-    Array {
-        repeat: Option<(Token, Range<u64>)>,
-        items: Vec<Item<Value>>,
-    },
-    Call(Vec<Value>),
+enum ListBody {
+    Record(Option<Token>, Vec<Field>),
+    Array(Vec<Item<Value>>),
+    Call(Token, Vec<Value>),
 }
 
-enum Complete {
-    Value(Value),
-    Repeat(Repeat<Value>),
+enum Member {
+    Field(Token),
+    Element,
+    Argument(Option<Token>),
 }
 
-impl Frame {
+impl ListBody {
     fn end(&self) -> Kind {
-        match self.contents {
-            Contents::Record { .. }
-            | Contents::Array {
-                repeat: Some(_), ..
-            } => Kind::CloseBrace,
-            Contents::Array { repeat: None, .. } => Kind::CloseBracket,
-            Contents::Call(_) => Kind::CloseParen,
+        match self {
+            Self::Record(..) => Kind::CloseBrace,
+            Self::Array(_) => Kind::CloseBracket,
+            Self::Call(..) => Kind::CloseParen,
         }
     }
 
-    fn separator(&self, parser: &mut Parser<'_, '_>) -> Result<(), TextError> {
-        match self.contents {
-            Contents::Array {
-                repeat: Some(_), ..
-            } => {
-                parser.take(Kind::Comma);
-            }
-            _ => {
-                parser.expect(Kind::Comma, "expected `,` or the closing delimiter")?;
+    fn finish(self) -> Form {
+        match self {
+            Self::Record(None, fields) => Form::Record(fields),
+            Self::Record(Some(tag), fields) => Form::Tagged(tag, fields),
+            Self::Array(items) => Form::Array(items),
+            Self::Call(head, args) => Form::Call(head, args),
+        }
+    }
+}
+
+pub(super) fn binding_power(kind: Kind) -> Option<u8> {
+    Some(match kind {
+        Kind::Pipe => 1,
+        Kind::OrOr => 2,
+        Kind::AndAnd => 3,
+        Kind::EqualEqual
+        | Kind::NotEqual
+        | Kind::Less
+        | Kind::LessEqual
+        | Kind::Greater
+        | Kind::GreaterEqual => 4,
+        Kind::Plus | Kind::Minus => 5,
+        Kind::Star | Kind::Slash => 6,
+        _ => return None,
+    })
+}
+
+const COMPARE: u8 = 4;
+const PREFIX: u8 = 7;
+
+impl Parser<'_, '_, '_> {
+    pub(super) fn value(&mut self, depth: usize, mode: Mode) -> Result<Value, TextError> {
+        self.parse_value(Request::new(depth, mode))
+            .map(|parsed| parsed.value)
+    }
+
+    fn parse_value(&mut self, request: Request) -> Result<Parsed, TextError> {
+        let mut work = Vec::new();
+        let result = self.run_value(request, &mut work);
+        let stack_bytes = product(work.capacity(), size_of::<Work>())?;
+        drop(work);
+        self.ledger.release_memory(stack_bytes);
+        result
+    }
+
+    fn run_value(&mut self, request: Request, work: &mut Vec<Work>) -> Result<Parsed, TextError> {
+        let mut output = None;
+        push(work, Work::Start(request), self.ledger)?;
+        while let Some(task) = work.pop() {
+            self.step()?;
+            match task {
+                Work::Start(request) => self.start_value(request, work, &mut output)?,
+                Work::Continue(request) => {
+                    let left = output.take().expect("parsed operand");
+                    output = self.continue_value(request, left, work)?;
+                }
+                Work::Unary(request, operator) => {
+                    let operand = output.take().expect("parsed unary operand");
+                    self.reject_marker(operand.marker)?;
+                    let span = TextSpan::new(operator.span.start, operand.value.span.end);
+                    let mut parsed =
+                        Parsed::new(Form::Unary(operator.kind, self.boxed(operand.value)?), span);
+                    parsed.height = operand.height + 1;
+                    self.depth(request.depth + parsed.height)?;
+                    output = Some(parsed);
+                }
+                Work::Binary(request, left, operator) => {
+                    let right = output.take().expect("parsed binary operand");
+                    output = Some(self.binary(request, left, operator, right)?);
+                }
+                Work::Index(request, left) => {
+                    let index = output.take().expect("parsed index");
+                    self.reject_marker(left.marker.or(index.marker))?;
+                    let close =
+                        self.expect_lines(Kind::CloseBracket, "expected `]` after index")?;
+                    let span = TextSpan::new(left.value.span.start, close.span.end);
+                    let height = left.height.max(index.height) + 1;
+                    self.depth(request.depth + height)?;
+                    let mut parsed = Parsed::new(
+                        Form::Index(self.boxed(left.value)?, self.boxed(index.value)?),
+                        span,
+                    );
+                    parsed.height = height;
+                    output = Some(parsed);
+                }
+                Work::Group(request, open) => {
+                    let parsed = output.as_mut().expect("parsed grouped value");
+                    let close = self.expect_lines(Kind::CloseParen, "expected `)` after value")?;
+                    parsed.value.span = TextSpan::new(open.span.start, close.span.end);
+                    parsed.comparison = false;
+                    self.depth(request.depth + parsed.height)?;
+                }
+                Work::List(list) => self.list_value(list, false, work, &mut output)?,
+                Work::Member(mut list, member) => {
+                    let child = output.take().expect("parsed list member");
+                    self.append_member(&mut list, member, child)?;
+                    self.list_value(list, true, work, &mut output)?;
+                }
             }
         }
+        Ok(output.expect("parsed value"))
+    }
+
+    fn start_value(
+        &mut self,
+        request: Request,
+        work: &mut Vec<Work>,
+        output: &mut Option<Parsed>,
+    ) -> Result<(), TextError> {
+        self.depth(request.depth)?;
+        let start = self.peek();
+        push(work, Work::Continue(request), self.ledger)?;
+        if request.splice && self.loop_clause() {
+            let repeat = self.value_repeat(request.depth)?;
+            let mut items = Vec::new();
+            push(&mut items, Item::For(repeat), self.ledger)?;
+            let mut parsed = Parsed::new(Form::Array(items), self.span_from(start));
+            parsed.splice = true;
+            *output = Some(parsed);
+            return Ok(());
+        }
+        if self.if_clause_at(self.cursor) {
+            let conditional = self.conditional(request.depth, Self::splice_block)?;
+            let is_value = conditional_has_value(&conditional);
+            let mut parsed = Parsed::new(Form::If(self.boxed(conditional)?), self.span_from(start));
+            parsed.splice = request.splice && !is_value;
+            *output = Some(parsed);
+            return Ok(());
+        }
+        let kind = match start.kind {
+            Kind::OpenBrace => {
+                self.next();
+                return self.start_list(request, start, ListBody::Record(None, Vec::new()), work);
+            }
+            Kind::OpenBracket => {
+                self.next();
+                self.depth(request.depth + 1)?;
+                return self.start_list(request, start, ListBody::Array(Vec::new()), work);
+            }
+            Kind::OpenParen => {
+                self.next();
+                self.lines();
+                push(work, Work::Group(request, start), self.ledger)?;
+                let request = Request::new(request.depth + 1, Mode::DELIMITED);
+                return push(work, Work::Start(request), self.ledger).map_err(Into::into);
+            }
+            Kind::Ident => {
+                return self.ident_value(request, work, output);
+            }
+            Kind::String => {
+                self.next();
+                Form::Scalar(start)
+            }
+            Kind::Number => {
+                self.next();
+                Form::Number {
+                    token: start,
+                    negative: false,
+                }
+            }
+            Kind::Minus | Kind::Bang => {
+                self.next();
+                self.lines();
+                if start.kind == Kind::Minus && self.peek().kind == Kind::Number {
+                    Form::Number {
+                        token: self.next(),
+                        negative: true,
+                    }
+                } else {
+                    push(work, Work::Unary(request, start), self.ledger)?;
+                    return push(
+                        work,
+                        Work::Start(Request {
+                            depth: request.depth + 1,
+                            min_power: PREFIX,
+                            splice: false,
+                            ..request
+                        }),
+                        self.ledger,
+                    )
+                    .map_err(Into::into);
+                }
+            }
+            Kind::Mark => {
+                if !self.allow_markers {
+                    return Err(
+                        self.invalid(start.span, "legacy `$` is not allowed here; drop `$`")
+                    );
+                }
+                self.next();
+                self.lines();
+                let open = self.peek();
+                if self.take(Kind::OpenParen) {
+                    self.frozen(start, open, request.depth)?
+                } else {
+                    Form::Param(self.name()?)
+                }
+            }
+            _ => return Err(self.invalid(start.span, "expected a BZI value")),
+        };
+        *output = Some(Parsed::new(kind, self.span_from(start)));
         Ok(())
     }
 
-    fn append(&mut self, complete: Complete, ledger: &mut ModelLedger) -> Result<(), TextError> {
-        match (&mut self.contents, complete) {
-            (
-                Contents::Record {
-                    fields, pending, ..
-                },
-                Complete::Value(value),
-            ) => {
+    fn ident_value(
+        &mut self,
+        request: Request,
+        work: &mut Vec<Work>,
+        output: &mut Option<Parsed>,
+    ) -> Result<(), TextError> {
+        let head = if matches!(request.mode, Mode::Header) {
+            self.next()
+        } else {
+            self.name()?
+        };
+        if !matches!(head.text(self.source), "true" | "false" | "null") {
+            let across_lines = matches!(request.mode, Mode::Named | Mode::Delimited);
+            let suffix = if across_lines {
+                self.significant(self.cursor)
+            } else {
+                self.cursor
+            };
+            let body = match self.at(suffix).kind {
+                Kind::OpenParen => Some(ListBody::Call(head, Vec::new())),
+                Kind::OpenBrace if !matches!(request.mode, Mode::Header) => {
+                    Some(ListBody::Record(Some(head), Vec::new()))
+                }
+                _ => None,
+            };
+            if let Some(body) = body {
+                self.cursor = suffix + 1;
+                return self.start_list(request, head, body, work);
+            }
+        }
+        *output = Some(Parsed::new(Form::Scalar(head), head.span));
+        Ok(())
+    }
+
+    fn continue_value(
+        &mut self,
+        request: Request,
+        left: Parsed,
+        work: &mut Vec<Work>,
+    ) -> Result<Option<Parsed>, TextError> {
+        if left.splice {
+            return Ok(Some(left));
+        }
+        let next = self.significant(self.cursor);
+        let candidate = self.at(next);
+        if next != self.cursor
+            && !matches!(request.mode, Mode::Delimited)
+            && candidate.kind != Kind::Pipe
+        {
+            return Ok(Some(left));
+        }
+        if candidate.kind == Kind::OpenBracket && !matches!(request.mode, Mode::ParamDefault) {
+            self.cursor = next + 1;
+            self.lines();
+            push(work, Work::Continue(request), self.ledger)?;
+            push(work, Work::Index(request, left), self.ledger)?;
+            let index = Request::new(request.depth + 1, Mode::DELIMITED);
+            push(work, Work::Start(index), self.ledger)?;
+        } else if let Some(power) = binding_power(candidate.kind)
+            && power >= request.min_power
+        {
+            if power == COMPARE && left.comparison {
+                return Err(self.invalid(candidate.span, "comparison chains require parentheses"));
+            }
+            self.cursor = next + 1;
+            self.lines();
+            push(work, Work::Continue(request), self.ledger)?;
+            push(work, Work::Binary(request, left, candidate), self.ledger)?;
+            push(
+                work,
+                Work::Start(Request {
+                    depth: request.depth + usize::from(candidate.kind != Kind::Pipe),
+                    min_power: power + 1,
+                    splice: false,
+                    ..request
+                }),
+                self.ledger,
+            )?;
+        } else {
+            return Ok(Some(left));
+        }
+        Ok(None)
+    }
+
+    fn binary(
+        &mut self,
+        request: Request,
+        left: Parsed,
+        operator: Token,
+        right: Parsed,
+    ) -> Result<Parsed, TextError> {
+        self.reject_marker(left.marker.or(right.marker))?;
+        let span = TextSpan::new(left.value.span.start, right.value.span.end);
+        let (kind, height) = if operator.kind == Kind::Pipe {
+            let mut height = left.height.max(right.height + 1);
+            let mut stages = match left.value.kind {
+                Form::Pipe(stages) => stages,
+                _ => {
+                    let mut stages = Vec::new();
+                    height = height.max(left.height + 1);
+                    push(&mut stages, left.value, self.ledger)?;
+                    stages
+                }
+            };
+            check_limit(
+                stages.len() + 1,
+                self.limits.max_pipe_stages,
+                "definition pipe stages",
+            )
+            .map_err(|error| TextError::at(error, operator.span))?;
+            push(&mut stages, right.value, self.ledger)?;
+            (Form::Pipe(stages), height)
+        } else {
+            let height = left.height.max(right.height) + 1;
+            let left = self.boxed(left.value)?;
+            let right = self.boxed(right.value)?;
+            (Form::Binary(operator.kind, left, right), height)
+        };
+        self.depth(request.depth + height)?;
+        let mut parsed = Parsed::new(kind, span);
+        parsed.height = height;
+        parsed.comparison = binding_power(operator.kind) == Some(COMPARE);
+        Ok(parsed)
+    }
+
+    fn reject_marker(&mut self, marker: Option<TextSpan>) -> Result<(), TextError> {
+        if let Some(span) = marker {
+            Err(self.invalid(
+                span,
+                "legacy `$` is not allowed in a compound expression; drop `$`",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn start_list(
+        &mut self,
+        request: Request,
+        start: Token,
+        body: ListBody,
+        work: &mut Vec<Work>,
+    ) -> Result<(), TextError> {
+        push(
+            work,
+            Work::List(List {
+                request,
+                start,
+                body,
+                height: 0,
+                marker: None,
+            }),
+            self.ledger,
+        )?;
+        Ok(())
+    }
+
+    fn list_value(
+        &mut self,
+        list: List,
+        after_member: bool,
+        work: &mut Vec<Work>,
+        output: &mut Option<Parsed>,
+    ) -> Result<(), TextError> {
+        self.lines();
+        let end = list.body.end();
+        if after_member && self.peek().kind != end {
+            self.expect(Kind::Comma, "expected `,` or the closing delimiter")?;
+            self.lines();
+        }
+        if self.take(end) {
+            let mut parsed = Parsed::new(list.body.finish(), self.span_from(list.start));
+            parsed.height = list.height;
+            parsed.marker = list.marker;
+            *output = Some(parsed);
+            return Ok(());
+        }
+        let mut child = Request::new(list.request.depth + 1, Mode::DELIMITED);
+        let member = match &list.body {
+            ListBody::Record(..) => {
+                let key = self.name()?;
+                self.expect_lines(Kind::Colon, "expected `:` after field name")?;
+                self.lines();
+                Member::Field(key)
+            }
+            ListBody::Array(_) => {
+                child.splice = true;
+                Member::Element
+            }
+            ListBody::Call(..) => {
+                let (key, end) = self.joined_name(self.cursor);
+                let colon = self.significant(end);
+                let named = matches!(key.kind, Kind::Ident | Kind::String)
+                    && self.at(colon).kind == Kind::Colon;
+                if named {
+                    self.cursor = colon + 1;
+                    self.lines();
+                }
+                child.splice = !named;
+                Member::Argument(named.then_some(key))
+            }
+        };
+        push(work, Work::Member(list, member), self.ledger)?;
+        push(work, Work::Start(child), self.ledger)?;
+        Ok(())
+    }
+
+    fn append_member(
+        &mut self,
+        list: &mut List,
+        member: Member,
+        child: Parsed,
+    ) -> Result<(), TextError> {
+        list.height = list.height.max(child.height + 1);
+        let span = child.value.span;
+        match (&mut list.body, member) {
+            (ListBody::Record(_, fields), Member::Field(key)) => {
                 push(
                     fields,
                     Field {
-                        key: pending.take().expect("record field name"),
-                        value,
+                        key: Key::Token(key),
+                        value: child.value,
                     },
-                    ledger,
+                    self.ledger,
                 )?;
             }
-            (Contents::Array { items, .. }, Complete::Value(value)) => {
-                push(items, Item::Entry(value), ledger)?
+            (ListBody::Array(items), Member::Element) => {
+                list.marker = list.marker.or(child.marker);
+                if child.splice {
+                    let item = self.take_splice(child.value)?;
+                    push(items, item, self.ledger)?;
+                } else {
+                    push(items, Item::Entry(child.value), self.ledger)?;
+                }
             }
-            (Contents::Array { items, .. }, Complete::Repeat(repeat)) => {
-                push(items, Item::For(repeat), ledger)?
+            (ListBody::Call(_, args), Member::Argument(name)) => {
+                let value = if let Some(key) = name {
+                    Value {
+                        span: TextSpan::new(key.span.start, span.end),
+                        kind: Form::NamedArg(key, self.boxed(child.value)?),
+                    }
+                } else if child.splice && matches!(child.value.kind, Form::If(_)) {
+                    let item = self.take_splice(child.value)?;
+                    let mut items = Vec::new();
+                    push(&mut items, item, self.ledger)?;
+                    Value {
+                        kind: Form::Array(items),
+                        span,
+                    }
+                } else {
+                    child.value
+                };
+                push(args, value, self.ledger)?;
             }
-            (Contents::Call(args), Complete::Value(value)) => push(args, value, ledger)?,
-            _ => unreachable!("loop body belongs to an array"),
+            _ => unreachable!("list member matches its container"),
         }
         Ok(())
     }
 
-    fn finish(self, end: usize) -> Complete {
-        let kind = match self.contents {
-            Contents::Record {
-                tag: None, fields, ..
-            } => Form::Record(fields),
-            Contents::Record {
-                tag: Some(tag),
-                fields,
-                ..
-            } => Form::Tagged(tag, fields),
-            Contents::Array {
-                repeat: None,
-                items,
-            } => Form::Array(items),
-            Contents::Array {
-                repeat: Some((variable, range)),
-                items,
-            } => {
-                return Complete::Repeat(Repeat {
-                    variable,
-                    range,
-                    body: items,
-                });
+    fn take_splice(&mut self, value: Value) -> Result<Item<Value>, TextError> {
+        Ok(match value.kind {
+            Form::If(conditional) => {
+                self.ledger.release_memory(size_of::<Conditional<Value>>());
+                Item::If(*conditional)
             }
-            Contents::Call(args) => Form::Call(self.start, args),
-        };
-        Complete::Value(Value {
-            kind,
-            span: TextSpan::new(self.start.span.start, end),
+            Form::Array(mut body) => {
+                let item = body.pop().expect("single splice item");
+                let bytes = product(body.capacity(), size_of::<Item<Value>>())?;
+                drop(body);
+                self.ledger.release_memory(bytes);
+                item
+            }
+            _ => unreachable!("only `for` or `if` may splice"),
         })
+    }
+
+    fn value_repeat(&mut self, depth: usize) -> Result<Repeat<Value>, TextError> {
+        let (variable, start, end) = self.loop_header(depth)?;
+        let body = self.splice_block(depth + 1)?;
+        Ok(Repeat {
+            variable,
+            start,
+            end,
+            body,
+        })
+    }
+
+    fn splice_block(&mut self, depth: usize) -> Result<Vec<Item<Value>>, TextError> {
+        self.depth(depth)?;
+        let mut items = Vec::new();
+        loop {
+            self.lines();
+            if self.take(Kind::CloseBrace) {
+                return Ok(items);
+            }
+            self.step()?;
+            let item = if self.let_clause() {
+                let (name, ty, value) = self.let_binding(depth)?;
+                Item::Let { name, ty, value }
+            } else if self.assert_clause() {
+                let (condition, message) = self.assertion(depth, true)?;
+                Item::Assert { condition, message }
+            } else {
+                let value = self.parse_value(Request {
+                    splice: true,
+                    ..Request::new(depth, Mode::BLOCK)
+                })?;
+                if value.splice {
+                    self.take_splice(value.value)?
+                } else {
+                    self.block_ambiguity()?;
+                    Item::Entry(value.value)
+                }
+            };
+            push(&mut items, item, self.ledger)?;
+            match self.peek().kind {
+                Kind::Comma | Kind::Semicolon => {
+                    self.next();
+                }
+                Kind::Newline | Kind::CloseBrace => {}
+                _ => return Err(self.invalid(self.peek().span, "expected a splice item separator")),
+            }
+        }
+    }
+
+    fn span_from(&self, token: Token) -> TextSpan {
+        TextSpan::new(token.span.start, self.last_end())
     }
 }
 
-impl Parser<'_, '_> {
-    pub(super) fn value(&mut self, depth: usize) -> Result<Value, TextError> {
-        let mut stack = Vec::new();
-        let mut complete = self.begin_value(depth, &mut stack)?;
-        while let Some(frame) = stack.last_mut() {
-            let end = frame.end();
-            if let Some(child) = complete.take() {
-                frame.append(child, self.ledger)?;
-                if self.take(end) {
-                    complete = Some(stack.pop().expect("compound value").finish(self.last_end()));
-                    continue;
-                }
-                frame.separator(self)?;
-            }
-            if self.take(end) {
-                complete = Some(stack.pop().expect("compound value").finish(self.last_end()));
-                continue;
-            }
-            let child_depth = frame.child_depth;
-            if let Contents::Record { pending, .. } = &mut frame.contents {
-                *pending = Some(Key::Token(self.name()?));
-                self.expect(Kind::Colon, "expected `:` after field name")?;
-            } else if matches!(frame.contents, Contents::Array { .. }) && self.loop_clause() {
-                let (variable, range) = self.loop_header()?;
-                self.depth(child_depth + 1)?;
-                push(
-                    &mut stack,
-                    Frame {
-                        start: variable,
-                        child_depth: child_depth + 1,
-                        contents: Contents::Array {
-                            repeat: Some((variable, range)),
-                            items: Vec::new(),
-                        },
-                    },
-                    self.ledger,
-                )?;
-                continue;
-            }
-            complete = self.begin_value(child_depth, &mut stack)?;
+fn conditional_has_value(conditional: &Conditional<Value>) -> bool {
+    matches!(conditional.yes.as_slice(), [Item::Entry(_)])
+        && match conditional.no.as_slice() {
+            [Item::Entry(_)] => true,
+            [Item::If(nested)] => conditional_has_value(nested),
+            _ => false,
         }
-        let bytes = product(stack.capacity(), size_of::<Frame>())?;
-        drop(stack);
-        self.ledger.release_memory(bytes);
-        let Some(Complete::Value(value)) = complete else {
-            unreachable!("parsed value")
-        };
-        Ok(value)
-    }
-
-    fn begin_value(
-        &mut self,
-        depth: usize,
-        stack: &mut Vec<Frame>,
-    ) -> Result<Option<Complete>, TextError> {
-        self.depth(depth)?;
-        let start = self.next();
-        let record = |tag| Contents::Record {
-            tag,
-            fields: Vec::new(),
-            pending: None,
-        };
-        let compound = match start.kind {
-            Kind::OpenBrace => Some(record(None)),
-            Kind::OpenBracket => {
-                self.depth(depth + 1)?;
-                Some(Contents::Array {
-                    repeat: None,
-                    items: Vec::new(),
-                })
-            }
-            Kind::Ident if !self.value_keyword(start) && self.take(Kind::OpenBrace) => {
-                Some(record(Some(start)))
-            }
-            Kind::Ident if !self.value_keyword(start) && self.take(Kind::OpenParen) => {
-                Some(Contents::Call(Vec::new()))
-            }
-            _ => None,
-        };
-        if let Some(contents) = compound {
-            push(
-                stack,
-                Frame {
-                    start,
-                    child_depth: depth + 1,
-                    contents,
-                },
-                self.ledger,
-            )?;
-            return Ok(None);
-        }
-        let kind = match start.kind {
-            Kind::Ident | Kind::String => Form::Scalar(start),
-            Kind::Number => Form::Number {
-                token: start,
-                negative: false,
-            },
-            Kind::Minus => Form::Number {
-                token: self.expect(Kind::Number, "expected a number after `-`")?,
-                negative: true,
-            },
-            Kind::Mark if self.take(Kind::OpenParen) => Form::Expr(self.expression(depth)?),
-            Kind::Mark => Form::Param(self.name()?),
-            _ => return Err(TextError::invalid(start.span, "expected a BZI value")),
-        };
-        Ok(Some(Complete::Value(Value {
-            kind,
-            span: TextSpan::new(start.span.start, self.last_end()),
-        })))
-    }
-
-    fn last_end(&self) -> usize {
-        self.tokens[self.cursor - 1].span.end
-    }
 }
