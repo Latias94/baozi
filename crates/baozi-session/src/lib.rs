@@ -5,6 +5,7 @@
 mod artifact;
 mod assets;
 mod audit;
+mod bounded_bytes;
 mod build;
 mod control;
 mod diagnostics;

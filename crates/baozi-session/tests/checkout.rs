@@ -311,6 +311,53 @@ fn bzi_template_checkout_enforces_stricter_session_template_limits() {
 }
 
 #[test]
+fn cst_checkout_budgets_canonical_json_after_readback() {
+    let session = Session::new(MemoryStore::new());
+    let revision = commit(
+        &session,
+        r#"{"tool":"edit","request_id":"empty-bzi","expected_head":"force_latest",
+            "ops":[{"op":"replace_recipe","recipe":"bzi 1\n"}]}"#,
+    );
+    let model = ModelBudget {
+        max_recipe_bytes: revision.recipe_canonical_json.len() - 1,
+        ..ModelBudget::default()
+    };
+    let error = revision
+        .checkout_with_format(true, CheckoutRecipeFormat::Bzi, &model, usize::MAX)
+        .unwrap_err();
+    assert_eq!(error.kind, SessionErrorKind::BudgetExceeded);
+    assert!(error.message.contains("canonical recipe"), "{error}");
+    assert_eq!(checkout(&session, &revision, true), b"bzi 1\n");
+}
+
+#[test]
+fn escaped_bzi_json_checkout_envelope_obeys_artifact_budget() {
+    let source = format!("bzi 1\n{}", "# \"\\\n".repeat(512));
+    let session = Session::new(MemoryStore::new());
+    let revision = commit(
+        &session,
+        &json!({"tool":"edit","request_id":"escape-bzi","expected_head":"force_latest",
+            "ops":[{"op":"replace_recipe","recipe":source}]})
+        .to_string(),
+    );
+    let expected = revision.checkout(true).unwrap();
+    assert!(expected.len() > source.len() * 3 / 2);
+    let format = |limit| {
+        revision.checkout_with_format(
+            true,
+            CheckoutRecipeFormat::Json,
+            &ModelBudget::default(),
+            limit,
+        )
+    };
+    assert_eq!(format(expected.len()).unwrap(), expected);
+    assert_eq!(
+        format(expected.len() - 1).unwrap_err().kind,
+        SessionErrorKind::BudgetExceeded
+    );
+}
+
+#[test]
 fn default_output_options_preserve_m5_wire_bytes() {
     let legacy_export = r#"{"filename":"model.glb","format":null,"bake_at":null}"#;
     let export: ExportSpec = serde_json::from_str(legacy_export).unwrap();

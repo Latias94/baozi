@@ -1,5 +1,5 @@
 use super::*;
-use crate::{EditOp, ExpectedHead, MemoryStore, SessionBudget};
+use crate::{EditOp, ExpectedHead, MemoryStore, SessionBudget, SessionErrorKind};
 
 // Bytes and digest captured from M5, including a Strict policy and a default JSON checkout.
 const M5_REQUEST: &str = concat!(
@@ -170,6 +170,15 @@ fn dual_template_revisions_fail_serialization_and_cas_readback() {
     let mut bytes = serde_json::to_value(&revision).unwrap();
     bytes["template_bzi_source"] = serde_json::json!("bzi 1");
     revision.template_bzi_source = Some("bzi 1".into());
+    use serde::{Deserialize as _, Serialize as _};
+    let direct_write =
+        RecipeRevision::serialize(&revision, &mut serde_json::Serializer::new(Vec::new()));
+    let encoded = bytes.to_string();
+    let direct_read =
+        RecipeRevision::deserialize(&mut serde_json::Deserializer::from_str(&encoded));
+    for error in [direct_write.unwrap_err(), direct_read.unwrap_err()] {
+        assert!(error.to_string().contains("both JSON and BZI templates"));
+    }
     assert!(serde_json::to_vec(&revision).is_err());
     assert!(encode_revision(&revision, &InputProtection::default()).is_err());
     for value in [
@@ -184,6 +193,49 @@ fn dual_template_revisions_fail_serialization_and_cas_readback() {
             "{error}"
         );
     }
+}
+
+#[test]
+fn bzi_source_budget_counts_decoded_utf8_before_digest_or_edit_decoding() {
+    // The raw token is wider than the limit, but decodes to exactly 256 bytes.
+    let escaped = "a".repeat(256 - "bzi 1\n# é€😀\t\\\"".len());
+    let raw = format!(r#""bzi 1\n# \u00e9\u20ac\ud83d\ude00\t\\\"{escaped}""#);
+    let request = |recipe| {
+        let frame = format!(
+            r#"{{"tool":"edit","request_id":"source-size","expected_head":"force_latest","ops":[{{"op":"replace_recipe","recipe":{recipe}}}]}}"#
+        );
+        serde_json::from_str::<SessionRequest>(&frame).unwrap()
+    };
+    let budget = SessionBudget {
+        model: baozi_model::ModelBudget {
+            max_recipe_bytes: 256,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let session = Session::new(MemoryStore::new()).with_budget(budget.clone());
+    let escaped_request = request(&raw);
+    let literal = serde_json::to_string(&format!("bzi 1\n# é€😀\t\\\"{escaped}")).unwrap();
+    assert_eq!(
+        session.intent_digest(&escaped_request).unwrap(),
+        session.intent_digest(&request(&literal)).unwrap(),
+    );
+    let SessionRequest::Edit(edit) = escaped_request else {
+        unreachable!()
+    };
+    crate::edit::apply_ops(None, &edit.ops, &budget, None).unwrap();
+
+    // RawValue accepts an unpaired surrogate lexeme, but decoding would reject it.
+    // The byte limit is already exceeded by the prefix before decoding reaches it.
+    let oversized = format!(r#"{}x\ud800""#, &raw[..raw.len() - 1]);
+    let oversized_request = request(&oversized);
+    let error = session.intent_digest(&oversized_request).unwrap_err();
+    assert_eq!(error.kind, SessionErrorKind::BudgetExceeded);
+    let SessionRequest::Edit(edit) = oversized_request else {
+        unreachable!()
+    };
+    let error = crate::edit::apply_ops(None, &edit.ops, &budget, None).unwrap_err();
+    assert_eq!(error.kind, SessionErrorKind::BudgetExceeded);
 }
 
 #[test]

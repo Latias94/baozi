@@ -115,6 +115,26 @@ fn describe_replacement_accepts_object_or_string_and_exposes_parameter_shapes() 
 }
 
 #[test]
+fn describe_leaves_generic_float_overrides_without_a_fixed_unit() {
+    let edit = registry::describe(Some("set_param")).unwrap();
+    let variants = edit["edit_ops"][0]["schema"]["properties"]["value"]["anyOf"]
+        .as_array()
+        .unwrap();
+    let float = variants
+        .iter()
+        .find(|slot| slot["type"] == "number")
+        .unwrap();
+    assert_eq!(float, &json!({"type": "number"}));
+    let tagged_float = variants
+        .iter()
+        .filter_map(|slot| slot["oneOf"].as_array())
+        .flatten()
+        .find(|slot| slot["properties"]["kind"]["const"] == "float")
+        .unwrap();
+    assert_eq!(tagged_float["properties"]["value"], *float);
+}
+
+#[test]
 fn describe_oscillation_amplitude_dispatches_units_from_the_channel() {
     let description = registry::describe(Some("upsert_motion")).unwrap();
     let motion = description["edit_ops"][0]["schema"]["$defs"]["motion"]["oneOf"]

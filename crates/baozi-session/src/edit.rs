@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use baozi_import::Diagnostic;
@@ -5,7 +6,7 @@ use baozi_model::csg::CsgControl;
 use baozi_model::material::MaterialDef;
 use baozi_model::recipe::text::{ParsedBziRecipe, TextError};
 use baozi_model::recipe::{
-    AnimationTrackDef, InstanceNode, MotionDef, NodeDef, ParamValue, TransformDef,
+    AnimationTrackDef, InstanceNode, MotionDef, NodeDef, ParamValue, TemplateBudget, TransformDef,
 };
 use baozi_model::rig::SkeletonDef;
 use baozi_model::texture::TextureDef;
@@ -25,12 +26,14 @@ use crate::{
 
 mod asset_changes;
 pub(crate) mod patch;
+mod recipe_source;
 mod references;
 mod slots;
 #[cfg(test)]
 pub(crate) mod tests;
 
 pub use patch::apply_patch_def_field;
+pub(crate) use recipe_source::decode_bzi_source;
 use slots::MaterialSlots;
 
 /// Selects a root in the ordered list before the operation runs.
@@ -95,7 +98,7 @@ operations! {
     ReplaceRecipe {
         /// Original recipe JSON object or a JSON string carrying BZI 1 source.
         recipe: Box<RawValue>,
-        /// Explicit overrides. BZI requires the declared parameter kind, including `uint` tags.
+        /// Explicit overrides. BZI also accepts non-negative integers for `uint` declarations.
         #[serde(default, deserialize_with = "deserialize_overrides")]
         params: BTreeMap<String, ParamValue>,
         /// Re-ingest the final recipe's external assets.
@@ -106,7 +109,7 @@ operations! {
     SetParam {
         /// Declared parameter name.
         name: String,
-        /// New parameter value, matching the declared kind for BZI templates.
+        /// New parameter value. BZI also accepts non-negative integers for `uint` declarations.
         #[serde(deserialize_with = "deserialize_override")]
         value: ParamValue,
     },
@@ -334,19 +337,14 @@ impl EditCandidate {
 
     fn resolve_json(
         &mut self,
-        source: &str,
+        source: Cow<'_, str>,
         overrides: &BTreeMap<String, ParamValue>,
-        budget: &SessionBudget,
+        templates: &TemplateBudget,
+        bzi_budget: &mut BziBudget,
     ) -> Result<(), SessionError> {
-        let resolved = Recipe::from_json_with_params_budgeted(
-            source.as_bytes(),
-            overrides,
-            &budget.model,
-            &budget.templates,
-        )
-        .map_err(invalid_model)?;
+        let resolved = bzi_budget.resolve_json(&source, overrides, templates)?;
         self.recipe = resolved.recipe;
-        self.template_source_json = resolved.had_template_markers.then(|| source.to_owned());
+        self.template_source_json = resolved.had_template_markers.then(|| source.into_owned());
         self.template_bzi_source = None;
         self.bzi_expansion = None;
         self.param_overrides.clone_from(overrides);
@@ -444,9 +442,11 @@ pub(crate) fn apply_ops_with_control(
                 candidate.bzi_activated_refs.clear();
                 let raw = recipe.get();
                 match raw.trim_ascii_start().as_bytes().first() {
-                    Some(b'{') => candidate.resolve_json(raw, params, budget)?,
+                    Some(b'{') => {
+                        candidate.resolve_json(raw.into(), params, &budget.templates, bzi_budget)?
+                    }
                     Some(b'"') => {
-                        let source: String = serde_json::from_str(raw).map_err(invalid_edit)?;
+                        let source = decode_bzi_source(recipe, budget.model.max_recipe_bytes)?;
                         let parsed =
                             bzi_budget.expand(&source, params, &budget.templates, control)?;
                         candidate.install_bzi(parsed);
@@ -470,11 +470,13 @@ pub(crate) fn apply_ops_with_control(
                     candidate.track_bzi_asset_activations(parsed.recipe());
                     candidate.install_bzi(parsed);
                 } else {
-                    let source = candidate
-                        .template_source_json
-                        .clone()
-                        .ok_or_else(detached)?;
-                    candidate.resolve_json(&source, &overrides, budget)?;
+                    let source = candidate.template_source_json.take().ok_or_else(detached)?;
+                    candidate.resolve_json(
+                        source.into(),
+                        &overrides,
+                        &budget.templates,
+                        bzi_budget,
+                    )?;
                 }
                 slots = MaterialSlots::new(&mut candidate.recipe)?;
             }
@@ -489,6 +491,7 @@ pub(crate) fn apply_ops_with_control(
                 candidate.detach_template();
             }
         }
+        candidate.prune_bzi_asset_activations();
     }
     let remapped = slots.finish(&mut candidate.recipe)?;
     if remapped != 0 {

@@ -224,6 +224,9 @@ pub(in crate::registry) fn slot_schema(slot: &SlotDescriptor) -> Value {
             schema["maxItems"] = json!(max);
         }
     }
+    if let Some(description) = slot.description {
+        schema["description"] = json!(description);
+    }
     schema
 }
 
