@@ -35,9 +35,9 @@ pub struct WasmSession {
 
 #[wasm_bindgen]
 impl WasmSession {
-    /// Creates a fresh, isolated session with optional lower resource ceilings.
+    /// Creates a session with a host-generated 64-character lowercase hex store ID.
     #[wasm_bindgen(constructor)]
-    pub fn new(options: JsValue) -> Result<WasmSession, JsValue> {
+    pub fn new(instance_id: String, options: JsValue) -> Result<WasmSession, JsValue> {
         let options: SessionOptions = decode_options(options)?;
         let mut budget = SessionBudget::default();
         budget.max_request_bytes = bounded_limit(
@@ -62,7 +62,8 @@ impl WasmSession {
                 .max_asset_bytes
                 .min(ImportLimits::default().max_file_bytes as usize),
         )?;
-        let session = Session::new(MemoryStore::new())
+        let store = MemoryStore::with_instance_id(instance_id).map_err(session_failure)?;
+        let session = Session::new(store)
             .with_host(BaoziSessionHost)
             .with_budget(budget);
         Ok(Self {
@@ -192,18 +193,25 @@ impl WasmSession {
             )));
         }
         let mut seen = BTreeSet::new();
-        let mut validated = Vec::with_capacity(paths.len());
-        let mut remaining = budget.max_asset_bytes;
-        for (index, path) in paths.iter().enumerate() {
+        for path in &paths {
             let normalized = bundle_path(path).map_err(|error| invalid(error.message()))?;
-            if normalized.as_str() != path || path.contains(':') {
+            if normalized.as_str() != path
+                || normalized.is_uri()
+                || path.contains(['\\', ':', '\0'])
+                || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+            {
                 return Err(invalid(format!(
-                    "expected a normalized asset path, got {path:?}"
+                    "expected a normalized relative asset file path, got {path:?}"
                 )));
             }
             if !seen.insert(path) {
                 return Err(invalid(format!("duplicate asset path {path:?}")));
             }
+        }
+
+        let mut validated = Vec::with_capacity(paths.len());
+        let mut remaining = budget.max_asset_bytes;
+        for (index, path) in paths.iter().enumerate() {
             let payload = payloads
                 .get(index as u32)
                 .dyn_into::<Uint8Array>()

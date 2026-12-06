@@ -65,8 +65,14 @@
       "types": "./dist/node.d.ts",
       "default": "./dist/node.js"
     },
-    "./wasm": "./dist/wasm/baozi_wasm_bg.wasm",
-    "./web/baozi_wasm_bg.wasm": "./dist/wasm/baozi_wasm_bg.wasm"
+    "./wasm": {
+      "types": "./dist/wasm-module.d.ts",
+      "default": "./dist/wasm/baozi_wasm_bg.wasm"
+    },
+    "./web/baozi_wasm_bg.wasm": {
+      "types": "./dist/wasm-module.d.ts",
+      "default": "./dist/wasm/baozi_wasm_bg.wasm"
+    }
   },
   "scripts": {
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.session.json",
@@ -78,6 +84,7 @@
     "prepack": "node scripts/build.mjs --check"
   },
   "devDependencies": {
+    "rollup": "4.69.1",
     "typescript": "^5.9.3"
   },
   "publishConfig": {
