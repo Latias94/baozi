@@ -6,6 +6,7 @@ import json
 import pickle
 import struct
 import tempfile
+import tracemalloc
 import unittest
 from collections import UserDict
 from dataclasses import FrozenInstanceError
@@ -439,6 +440,98 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(json.loads(overlaid)["defs"]["body"]["size"], [1.25, 2.0, 0.5])
         self.assertNotIn("params", json.loads(overlaid))
 
+    def test_bzi_caller_overrides_precede_expression_resolution(self):
+        template = """bzi 1
+param d: float = 0.0
+part = box($(1 / d), 1, 1)
+root {source: part}
+"""
+        for source in (template, template + "override d = 0.0\n"):
+            with self.subTest(source=source):
+                params = {"d": 2.0}
+                canonical = model.parse_bzi_to_recipe_json(source, params=params)
+                self.assertEqual(json.loads(canonical)["defs"]["part"]["size"], [0.5, 1.0, 1.0])
+                compiled = model.compile_recipe_text(source, params=params)
+                self.assertEqual(compiled.build_key, compile_recipe_json(canonical).build_key)
+
+        valid = template.replace("= 0.0", "= 2.0")
+        for entry in (model.parse_bzi_to_recipe_json, model.compile_recipe_text):
+            with self.subTest(entry=entry):
+                with self.assertRaisesRegex(model.BaoziModelError, "3:16:.*division by zero") as error:
+                    entry(valid, params={"d": 0.0})
+                self.assertTrue(error.exception.message.startswith("3:16: "))
+                self.assertEqual(error.exception.code, "model.invalid_recipe")
+
+    def test_parse_bzi_bounds_expanded_canonical_json(self):
+        source = "bzi 1\n"
+        canonical = model.parse_bzi_to_recipe_json(source)
+        size = len(canonical.encode("utf-8"))
+        self.assertGreater(size, 20)
+        with self.assertRaises(BaoziLimitExceededError) as limit:
+            model.parse_bzi_to_recipe_json(source, budget={"max_recipe_bytes": 20})
+        self.assertEqual(limit.exception.code, "model.budget_exceeded")
+        self.assertEqual(model.parse_bzi_to_recipe_json(source, budget={"max_recipe_bytes": size}), canonical)
+
+    def test_recipe_input_budgets_count_utf8_before_encoding(self):
+        class StringSubclass(str):
+            def __len__(self):
+                raise AssertionError("recipe intake must use the built-in string length")
+
+            def __getitem__(self, key):
+                raise AssertionError("recipe intake must use built-in string slicing")
+
+        for entry in (model.parse_bzi_to_recipe_json, model.compile_recipe_text,
+                      model.format_recipe_bzi, canonicalize_recipe_json, compile_recipe_json):
+            for source in ("a" * 17, "袋" * 6, "😀" * 5, " " * 16 + "\ud800"):
+                with self.subTest(entry=entry, source=source):
+                    with self.assertRaises(BaoziLimitExceededError) as limit:
+                        entry(StringSubclass(source), budget={"max_recipe_bytes": 16})
+                    self.assertEqual(limit.exception.code, "model.budget_exceeded")
+
+        # An oversized suffix must be detected before it is copied. The valid
+        # prefix also exercises slices crossing ASCII and multibyte boundaries.
+        canonical = model.parse_bzi_to_recipe_json(BZI_TEMPLATE)
+        source = StringSubclass(BZI_TEMPLATE + "# " + "a袋😀" * 6_000 + "\n")
+        size = len(source.encode("utf-8"))
+        self.assertEqual(model.parse_bzi_to_recipe_json(source, budget={"max_recipe_bytes": size}), canonical)
+        with self.assertRaises(BaoziLimitExceededError):
+            model.parse_bzi_to_recipe_json(source, budget={"max_recipe_bytes": size - 1})
+
+    def test_recipe_input_utf8_encoding_has_bounded_temporary_allocations(self):
+        max_bytes = 1024 * 1024
+        # The code points fit the admission check, but UTF-8 needs 2 MiB.
+        oversized = "😀" * (max_bytes // 2)
+        for entry in (model.parse_bzi_to_recipe_json, model.compile_recipe_text,
+                      model.format_recipe_bzi, canonicalize_recipe_json, compile_recipe_json):
+            with self.subTest(entry=entry):
+                tracemalloc.start()
+                try:
+                    before, _ = tracemalloc.get_traced_memory()
+                    tracemalloc.reset_peak()
+                    with self.assertRaises(BaoziLimitExceededError) as limit:
+                        entry(oversized, budget={"max_recipe_bytes": max_bytes})
+                    _, peak = tracemalloc.get_traced_memory()
+                finally:
+                    tracemalloc.stop()
+                self.assertEqual(limit.exception.code, "model.budget_exceeded")
+                self.assertLess(peak - before, 512 * 1024)
+
+        # One non-BMP character can make CPython reserve four bytes per code
+        # point, even though the actual UTF-8 source fits the requested limit.
+        canonical = model.parse_bzi_to_recipe_json(BZI_TEMPLATE)
+        source = BZI_TEMPLATE + "# " + "a" * max_bytes + "😀\n"
+        size = len(source.encode("utf-8"))
+        tracemalloc.start()
+        try:
+            before, _ = tracemalloc.get_traced_memory()
+            tracemalloc.reset_peak()
+            resolved = model.parse_bzi_to_recipe_json(source, budget={"max_recipe_bytes": size})
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(resolved, canonical)
+        self.assertLess(peak - before, size + 512 * 1024)
+
     def test_format_bzi_resolved_and_template_round_trips(self):
         solid = model.Solid.box((model.ParamRef("width"), model.ParamRef("height"), 0.5)).with_params(
             width=model.Param.float(1.0), height=model.Param.float(1.0),
@@ -475,7 +568,7 @@ class ModelTests(unittest.TestCase):
         kwargs = {"params": {"width": 2.0}, "engine": "exact", "validate_f32_precision": True,
                   "smooth_angle_deg": 30.0, "check_coarse_overlap": True, "embed_mating_metadata": True}
         expected = compile_recipe_json(template, **kwargs)
-        for source in (template, "\ufeff \r\n" + template):
+        for source in (template, "\ufeff \r\n" + template, "\ufeff\f  " + template, "\f " + template):
             built = model.compile_recipe_text(source, **kwargs)
             self.assertEqual((built.recipe_digest, built.build_key), (expected.recipe_digest, expected.build_key))
 
@@ -503,6 +596,23 @@ root {source: base}
         with self.assertRaises(BaoziCancelledError):
             model.compile_recipe_text(source, cancellation=token)
 
+    def test_bzi_errors_include_nested_loop_iterations(self):
+        source = """bzi 1
+for i in 2..4 {
+  for j in 0..2 {
+    part_{i}_{j} = box($(1 / (i - j - 1)), 1, 1)
+  }
+}
+"""
+        for entry in (model.parse_bzi_to_recipe_json, model.compile_recipe_text):
+            with self.subTest(entry=entry):
+                with self.assertRaisesRegex(
+                    model.BaoziModelError, r"4:28:.*division by zero.*loop iterations \[2, 1\]"
+                ) as error:
+                    entry(source)
+                self.assertIn("loop iterations [2, 1]", error.exception.message)
+                self.assertEqual(error.exception.code, "model.invalid_recipe")
+
     def test_external_cleanup_fit_and_collision_proxy(self):
         asset = load_bytes("scan.obj", b"""o patch
 v 4 2 3
@@ -527,6 +637,17 @@ root {source: proxy}
         self.assertEqual(report["logical_ref"], "scan.obj")
         self.assertEqual(report["def_name"], "proxy.__pipe_1")
         self.assertTrue(report["adapter_tag"].startswith("baozi/model-cleanup/v1/"))
+        assets = {"scan.obj": asset}
+        self.assertEqual(compiled.build_key, model.compile_recipe_text(source, assets=assets).build_key)
+        canonical = model.parse_bzi_to_recipe_json(source)
+        self.assertEqual(compiled.build_key, compile_recipe_json(canonical, assets=assets).build_key)
+        single_step = source.replace("remove_degenerates {}, remove_degenerates {}, fix_infacing_normals {}",
+                                     "remove_degenerates {}")
+        uncleaned_source = "\n".join(line for line in source.splitlines() if "| condition_external" not in line)
+        self.assertNotEqual(compiled.build_key, model.compile_recipe_text(single_step, assets=assets).build_key)
+        uncleaned = model.compile_recipe_text(uncleaned_source, assets=assets)
+        self.assertEqual(uncleaned.cleanup_reports, [])
+        self.assertNotEqual(compiled.build_key, uncleaned.build_key)
         removed, unchanged, skipped = report["steps"]
         self.assertEqual([(step["step_index"], step["step_name"], step["status"]) for step in report["steps"]],
                          [(0, "remove_degenerates", "applied"), (1, "remove_degenerates", "no_change"),
