@@ -57,7 +57,8 @@ export class BaoziError extends Error {
 
 export type Mode = "lenient" | "strict";
 
-type WasmModule = typeof globalThis extends {
+/** A compiled WebAssembly module, when the host provides WebAssembly types. */
+export type WasmModule = typeof globalThis extends {
   WebAssembly: { Module: { prototype: infer Module } };
 } ? Module & object : never;
 
@@ -316,7 +317,8 @@ function limitExceeded(message: string): BaoziError {
   return new BaoziError("limitExceeded", "import.limit_exceeded", message);
 }
 
-function inputView(data: unknown, operation = "loadBytes"): Uint8Array {
+/** @internal */
+export function inputView(data: unknown, operation = "loadBytes"): Uint8Array {
   try {
     if (typedArrayTag.call(data) !== "Uint8Array") {
       throw invalidOptions(`${operation} expects a Uint8Array.`);
