@@ -1,10 +1,25 @@
-import { BaoziError, inputView } from "./index.js";
+import { BaoziError, callWasm, inputView } from "./index.js";
 
 const MIB = 1024 * 1024;
 const MAX_SOURCE_BYTES = 4 * MIB;
 const MAX_REQUEST_BYTES = 16 * MIB;
 const MAX_ASSET_FILES = 4096;
 const MAX_CHUNK_BYTES = 4 * MIB;
+
+/** A BZI parameter value. Integers outside the JS safe range use decimal strings. */
+export type BziParamValue = number | string | boolean;
+
+/** An entry in the `params` array of the JSON returned by `checkRecipeBzi`. */
+export interface BziParamSummary {
+  name: string;
+  kind: "float" | "int" | "uint" | "bool" | "string";
+  dimension: string;
+  default: BziParamValue | null;
+  override: BziParamValue | null;
+  effective: BziParamValue | null;
+  min: BziParamValue | null;
+  max: BziParamValue | null;
+}
 
 export interface SourceOptions {
   /** Maximum UTF-8 source and formatted output lengths, up to 4 MiB each. */
@@ -49,7 +64,7 @@ export interface SessionHandle extends Disposable {
 export interface RawSessionBindings {
   checkRecipeBzi(source: string, options?: SourceOptions): string;
   formatSourceBzi(source: string, options?: SourceOptions): string;
-  WasmSession: new (options?: SessionOptions) => Omit<SessionHandle, typeof Symbol.dispose>;
+  WasmSession: new (instanceId: string, options?: SessionOptions) => Omit<SessionHandle, typeof Symbol.dispose>;
 }
 
 /** @internal */
@@ -97,13 +112,29 @@ function utf8Length(value: string, ceiling: number, label: string): number {
   return bytes;
 }
 
+let fallbackSequence = 0n;
+
+function newStoreInstanceId(): string {
+  const bytes = new Uint8Array(32);
+  if (typeof globalThis.crypto?.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    // Store IDs distinguish generations. Mix host entropy and a local counter when Web Crypto is absent.
+    for (let index = 0; index < 16; index++) bytes[index] = Math.floor(Math.random() * 256);
+    const suffix = new DataView(bytes.buffer);
+    suffix.setBigUint64(16, BigInt(Date.now()));
+    suffix.setBigUint64(24, ++fallbackSequence);
+  }
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 /** @internal */
 export function createSessionApi(bindings: RawSessionBindings, ready?: (operation: string) => void): SessionApi {
   function runSource(operation: "checkRecipeBzi" | "formatSourceBzi", source: string, options?: SourceOptions): string {
     ready?.(operation);
     options = optionsObject(options);
     utf8Length(source, limit("maxSourceBytes", options?.maxSourceBytes, MAX_SOURCE_BYTES), "source");
-    return bindings[operation](source, options);
+    return callWasm(() => bindings[operation](source, options));
   }
 
   class BoundSessionHandle implements SessionHandle {
@@ -116,7 +147,8 @@ export function createSessionApi(bindings: RawSessionBindings, ready?: (operatio
       options = optionsObject(options);
       this.#requestLimit = limit("maxRequestBytes", options?.maxRequestBytes, MAX_REQUEST_BYTES);
       this.#fileLimit = limit("maxAssetFiles", options?.maxAssetFiles, MAX_ASSET_FILES);
-      this.#raw = new bindings.WasmSession(options);
+      const instanceId = newStoreInstanceId();
+      this.#raw = callWasm(() => new bindings.WasmSession(instanceId, options));
     }
 
     #handle() {
@@ -129,7 +161,7 @@ export function createSessionApi(bindings: RawSessionBindings, ready?: (operatio
     #run(tool: "edit" | "history" | "query" | "build", requestJson: string): string {
       const raw = this.#handle();
       utf8Length(requestJson, this.#requestLimit, "request JSON");
-      return raw[tool](requestJson);
+      return callWasm(() => raw[tool](requestJson));
     }
 
     edit(requestJson: string): string { return this.#run("edit", requestJson); }
@@ -163,7 +195,7 @@ export function createSessionApi(bindings: RawSessionBindings, ready?: (operatio
           throw new BaoziError("options", "invalid_request", `Expected a valid Uint8Array for asset ${path}.`, [], { cause });
         }
       }
-      return this.#handle().editWithAssets(requestJson, checkedPaths, checkedPayloads);
+      return callWasm(() => this.#handle().editWithAssets(requestJson, checkedPaths, checkedPayloads));
     }
 
     readArtifactChunk(artifactId: string, storeInstanceId: string, offset?: number, maxBytes?: number): ArtifactChunk {
@@ -172,11 +204,11 @@ export function createSessionApi(bindings: RawSessionBindings, ready?: (operatio
       utf8Length(storeInstanceId, 64, "store instance ID");
       optionalInteger(offset, "offset", 0, Number.MAX_SAFE_INTEGER);
       optionalInteger(maxBytes, "maxBytes", 1, MAX_CHUNK_BYTES);
-      return raw.readArtifactChunk(artifactId, storeInstanceId, offset, maxBytes);
+      return callWasm(() => raw.readArtifactChunk(artifactId, storeInstanceId, offset, maxBytes));
     }
 
     free(): void {
-      this.#raw?.free();
+      callWasm(() => this.#raw?.free());
       this.#raw = undefined;
     }
 

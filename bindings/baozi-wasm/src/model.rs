@@ -115,8 +115,8 @@ pub fn check_recipe_bzi(source: &str, options: JsValue) -> Result<String, JsValu
                 "default": param.default_value.map(param_json),
                 "override": param.override_value.map(param_json),
                 "effective": param.effective_value.map(param_json),
-                "min": param.min,
-                "max": param.max,
+                "min": param.min.map(param_json),
+                "max": param.max.map(param_json),
             })
         })
         .collect();

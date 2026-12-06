@@ -137,7 +137,7 @@ entry also works when your bundler does not select the `workerd` condition autom
 
 ```js
 import { initSync, loadBytes } from "@baozi3d/wasm/workerd";
-import wasmModule from "@baozi3d/wasm/wasm";
+import wasmModule from "@baozi3d/wasm/web/baozi_wasm_bg.wasm";
 
 initSync(wasmModule);
 
@@ -156,6 +156,9 @@ export default {
 ```
 
 `@baozi3d/wasm/wasm` and `@baozi3d/wasm/web/baozi_wasm_bg.wasm` resolve to the same binary.
+Use the `.wasm` suffix with Wrangler's default `CompiledWasm` rule. The web and workerd
+entries share the same initialized instance. `initSync` throws `wasm.initialization_in_progress`
+while web `init()` is pending.
 
 ## Opt-in modeling and sessions
 
@@ -207,6 +210,9 @@ stats. Diagnostic lines and columns are 1-based and `byteSpan` uses half-open UT
 offsets into the original source. Integers outside JavaScript's safe range are decimal
 strings in parameter metadata. BZI source and formatter output each have a default limit of
 4 MiB. `maxSourceBytes` and `maxDiagnostics` can lower the corresponding bounds.
+
+`npm run test:session` rebuilds and tests all three flavors. Set `BAOZI_WASM_FLAVORS` to a
+comma-separated list to select flavors. Pass `-- --no-build` to test flavors you just built.
 
 `edit`, `history`, `query`, and `build` take raw JSON arguments for their respective tools
 and return raw JSON receipts. Supply only the tool arguments, with no `tool` field. Pass an

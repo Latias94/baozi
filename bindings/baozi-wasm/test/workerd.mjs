@@ -4,6 +4,8 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 
 import init, * as worker from "@baozi3d/wasm/workerd";
+import * as web from "@baozi3d/wasm/web";
+import { startupModule } from "./wasm-fixtures.mjs";
 
 const obj = new TextEncoder().encode("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
 
@@ -37,12 +39,45 @@ test("sync worker entry retries an unrelated WASM module and exports OBJ to GLB 
   assert.equal(init, worker.initSync);
   assert.throws(() => worker.loadBytes("triangle.obj", obj), { code: "wasm.uninitialized" });
   assert.throws(() => init(obj), { code: "options.invalid" });
-  const empty = new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
-  assert.throws(() => init(empty), { code: "wasm.initialization" });
+  const incompatible = startupModule();
+  new WebAssembly.Instance(incompatible).exports.__wbindgen_start();
+  assert.throws(() => init(incompatible), (error) => {
+    assert(error instanceof worker.BaoziError);
+    assert.equal(error.kind, "internal");
+    assert.equal(error.code, "wasm.initialization");
+    assert.match(error.message, /missing .* export/);
+    return true;
+  });
   assert.throws(() => worker.loadBytes("triangle.obj", obj), { code: "wasm.uninitialized" });
-  assert.equal(init(new WebAssembly.Module(await readFile(new URL(import.meta.resolve("@baozi3d/wasm/wasm"))))), undefined);
+  const module = new WebAssembly.Module(await readFile(new URL(import.meta.resolve("@baozi3d/wasm/wasm"))));
+  assert.equal(init(module), undefined);
+  const raw = await import("../dist/wasm/web/baozi_wasm.js");
+  const published = await raw.default();
+  const { scene } = web.loadBytes("triangle.obj", obj);
+  t.after(() => scene.free());
+  await web.init(incompatible);
+  worker.initSync(incompatible);
+  assert.strictEqual(await raw.default(), published);
+  assert.equal(scene.summary().meshes, 1);
   glb(worker.loadBytes("triangle.obj", obj));
   glb(worker.loadBundle("triangle.obj", { "triangle.obj": obj }));
   glb(await worker.loadFileList([{ name: "triangle.obj", arrayBuffer: async () => obj.buffer }]));
   assert.equal(fetches, 0);
+});
+
+test("generated web glue releases module, instance, exports and views after startup traps", async () => {
+  const path = new URL("../dist/wasm/web/baozi_wasm.js", import.meta.url);
+  const source = await readFile(path, "utf8");
+  const views = [...source.matchAll(/^let (cached\w+Memory\w*) = null;/gm)].map(([, name]) => name);
+  assert(views.length > 0);
+  // Give each view a value during the failing startup so the catch must actively reset it.
+  const startup = "        wasm.__wbindgen_start();";
+  assert(source.includes(startup));
+  const instrumented = source.replace(startup, `${views.map((name) => `${name} = {};`).join("\n")}\n${startup}`);
+  const state = `export const state = () => [wasm, wasmInstance, wasmModule, ${views.join(", ")}];`;
+  const glue = await import(`data:text/javascript;base64,${Buffer.from(`${instrumented}\n${state}`).toString("base64")}`);
+  assert.throws(() => glue.initSync({ module: startupModule({ trap: true }) }), WebAssembly.RuntimeError);
+  assert.deepEqual(glue.state(), [undefined, undefined, undefined, ...views.map(() => null)]);
+  const module = new WebAssembly.Module(await readFile(new URL(import.meta.resolve("@baozi3d/wasm/wasm"))));
+  assert.equal(typeof glue.initSync({ module }).wasmscene_load, "function");
 });

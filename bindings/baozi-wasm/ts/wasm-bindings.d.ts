@@ -16,3 +16,7 @@ declare module "*/wasm/web/baozi_wasm.js" {
     module_or_path: import("./index.js").InitInput;
   }): Promise<unknown>;
 }
+
+declare module "*/wasm/required-exports.js" {
+  export const requiredExports: readonly WebAssembly.ModuleExportDescriptor[];
+}

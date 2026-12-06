@@ -34,7 +34,10 @@ function checkPackage(directory, flavor) {
   if (flavor !== "default") entries.push("session", "session-workerd");
   const required = [
     ...entries.flatMap((name) => [`${name}.js`, `${name}.d.ts`]),
+    "web-init.js",
+    "wasm-module.d.ts",
     join("wasm", binary),
+    join("wasm", "required-exports.js"),
     join("wasm", bundlerImports),
     ...targets.map((target) => join("wasm", target, `${wasmName}.js`)),
     join("wasm", "nodejs", "package.json"),
@@ -85,6 +88,8 @@ function makeWebInitRetryable(glue) {
     `    ${startup}`,
     "    } catch (error) {",
     "        wasm = undefined;",
+    "        wasmInstance = undefined;",
+    "        wasmModule = undefined;",
     ...resetViews.map((line) => `    ${line}`),
     "        throw error;",
     "    }",
@@ -148,6 +153,10 @@ function build(destination, flavor, offline) {
     const config = optIn ? "tsconfig.session.json" : "tsconfig.json";
     execFileSync(process.execPath, [tsc, "-p", config, "--outDir", output], { cwd: root, stdio: "inherit" });
     for (const target of targets) buildTarget(target, work, output, offline, flavors.get(flavor));
+    const module = new WebAssembly.Module(readFileSync(join(output, "wasm", binary)));
+    const requiredExports = WebAssembly.Module.exports(module);
+    writeFileSync(join(output, "wasm", "required-exports.js"), `export const requiredExports = ${JSON.stringify(requiredExports)};\n`);
+    writeFileSync(join(output, "wasm-module.d.ts"), `import type { WasmModule } from "./index.js";\ndeclare const module: WasmModule;\nexport default module;\n`);
     if (optIn) {
       // Keep the shared scene implementation available while adding opt-in APIs to each entry.
       for (const file of readdirSync(output).filter((name) => /\.(?:js|d\.ts)$/.test(name))) {
@@ -168,6 +177,17 @@ function build(destination, flavor, offline) {
           writeFileSync(path, `${readFileSync(path, "utf8")}\nexport * from "./${session}.js";\n`);
         }
       }
+      writeFileSync(join(output, "package.json"), `${JSON.stringify({
+        type: "module",
+        sideEffects: [
+          "./bundler.js",
+          "./node.js",
+          `./wasm/bundler/${wasmName}.js`,
+          `./wasm/nodejs/${wasmName}.js`,
+          `./wasm/${bundlerImports}`,
+          `./wasm/${binary}`,
+        ],
+      }, null, 2)}\n`);
     }
     checkPackage(output, flavor);
 

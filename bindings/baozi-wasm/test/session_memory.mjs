@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
+import { assertBundledApi } from "./bundle-flavor.mjs";
+import { requestedFlavors } from "./flavors.mjs";
+import { startupModule } from "./wasm-fixtures.mjs";
 
 const bzi = `bzi 1
 param width: length = 120mm [80mm..200mm]
 param seed: uint = 9007199254740993
+param hi: uint = 9007199254740993 [9007199254740992..9007199254740995]
 override seed = uint(18446744073709551615)
 stock = box(width, 20mm, 40mm)
 root {source: stock}
@@ -52,10 +56,23 @@ function sessionFor(t, SessionHandle, options) {
   return session;
 }
 
-for (const flavor of ["preview", "preview-csg"]) {
+const flavors = requestedFlavors().map((flavor) => {
   const root = new URL(`../pkg/flavors/${flavor}/`, import.meta.url);
-  if (flavor === "preview-csg" && !existsSync(new URL("index.js", root))) continue;
-  const { checkRecipeBzi, formatSourceBzi, loadBytes, SessionHandle } = await import(new URL("index.js", root));
+  if (!existsSync(new URL("index.js", root))) {
+    throw new Error(`Requested WASM flavor ${flavor} is missing. Run npm run build -- --flavor ${flavor}.`);
+  }
+  return { flavor, root };
+});
+
+for (const { flavor, root } of flavors) {
+  const { BaoziError, checkRecipeBzi, formatSourceBzi, loadBytes, SessionHandle } = await import(new URL("index.js", root));
+  const hasError = (kind, code, message) => (error) => {
+    assert(error instanceof BaoziError);
+    assert.equal(error.kind, kind);
+    assert.equal(error.code, code);
+    if (message) assert.match(error.message, message);
+    return true;
+  };
 
   test(`${flavor}: BZI diagnostics, exact params, formatter, and UTF-8 limits`, () => {
     const report = JSON.parse(checkRecipeBzi(bzi));
@@ -65,6 +82,7 @@ for (const flavor of ["preview", "preview-csg"]) {
     assert.equal(report.maxDroppedSeverity, null);
     assert(report.stats.usage.recipeBytes >= Buffer.byteLength(bzi));
     assert.deepEqual(report.params, [
+      { name: "hi", kind: "uint", dimension: "count", default: "9007199254740993", override: null, effective: "9007199254740993", min: "9007199254740992", max: "9007199254740995" },
       { name: "seed", kind: "uint", dimension: "count", default: "9007199254740993", override: "18446744073709551615", effective: "18446744073709551615", min: null, max: null },
       { name: "width", kind: "float", dimension: "length_meters", default: 0.12, override: null, effective: 0.12, min: 0.08, max: 0.2 },
     ]);
@@ -92,13 +110,17 @@ for (const flavor of ["preview", "preview-csg"]) {
     assert.equal(formatSourceBzi(formatted), formatted);
     assert.equal(JSON.parse(checkRecipeBzi(formatted)).passed, true);
     for (const call of [checkRecipeBzi, formatSourceBzi]) {
-      assert.throws(() => call(unformatted, { maxSourceBytes: Buffer.byteLength(unformatted) - 1 }), { code: "binding.utf8_limit" });
-      assert.throws(() => call("🥟".repeat(1_048_577)), { code: "binding.utf8_limit" });
+      assert.throws(() => call(unformatted, { maxSourceBytes: Buffer.byteLength(unformatted) - 1 }), hasError("limitExceeded", "binding.utf8_limit"));
+      assert.throws(() => call("🥟".repeat(1_048_577)), hasError("limitExceeded", "binding.utf8_limit"));
+      assert.throws(() => call(bzi, { unexpected: true }), hasError("options", "options.invalid"));
     }
+    assert.throws(() => formatSourceBzi("bzi 1\nstock = box("), hasError("validation", "bzi.format"));
   });
 
   test(`${flavor}: fixed raw tool arguments preserve duplicate keys and numeric lexemes`, (t) => {
     const session = sessionFor(t, SessionHandle);
+    assert.throws(() => new SessionHandle({ maxAssetBytes: -1 }), hasError("options", "options.invalid"));
+    assert.throws(() => session.history("{"), hasError("session", "invalid_request"));
     const rawEdit = (recipe) => `{"request_id":"raw","expected_head":"force_latest","ops":[{"op":"replace_recipe","recipe":${recipe}}]}`;
     const source = rawEdit('{"schema_version":1,"defs":{"stock":{"op":"box","size":[1.0000000000000002,2,3]}},"roots":[{"source":"stock"}]}');
     assert.throws(() => session.query(source), { code: "invalid_request" });
@@ -130,7 +152,7 @@ for (const flavor of ["preview", "preview-csg"]) {
     const undo = committed(session.history(JSON.stringify({ action: "undo", request_id: "undo", expected_head: expected(second.head) })));
     assert.equal(undo.head.recipe_rev, first.head.recipe_rev);
     assert.equal(undo.head.commit_seq, 3);
-    assert.throws(() => session.edit(JSON.stringify(editArgs("stale", [setWidth], expected(first.head)))), { code: "head_conflict" });
+    assert.throws(() => session.edit(JSON.stringify(editArgs("stale", [setWidth], expected(first.head)))), hasError("session", "head_conflict"));
     const redo = committed(session.history(JSON.stringify({
       action: "rollback", request_id: "redo", expected_head: expected(undo.head), target: { commit: second.head.head_commit },
     })));
@@ -148,25 +170,25 @@ for (const flavor of ["preview", "preview-csg"]) {
     }
     session[Symbol.dispose]();
     session.free();
-    assert.throws(() => session.history('{"action":"status"}'), { code: "session.freed" });
+    assert.throws(() => session.history('{"action":"status"}'), hasError("internal", "session.freed"));
   });
 
-  test(`${flavor}: binary kitbash, GLB and PNG build, and checked artifact chunks`, (t) => {
+  test(`${flavor}: binary kitbash, GLB${flavor === "session" ? "" : " and PNG"} build, and checked artifact chunks`, (t) => {
     const session = sessionFor(t, SessionHandle);
     const kitbash = `bzi 1\npart_mesh = external_part("parts/triangle.glb")\nstock = box(1,1,1) | translate(2,0,0)\nroot {source: part_mesh}\nroot {source: stock}\n`;
     const request = JSON.stringify(editArgs("kitbash", [replace(kitbash)]));
     const path = "parts/triangle.glb";
-    assert.throws(() => session.editWithAssets(request, [path, path], [fixture, fixture]), { code: "invalid_request" });
-    assert.throws(() => session.editWithAssets(request, [path], [[1, 2]]), { code: "invalid_request" });
-    assert.throws(() => session.editWithAssets(JSON.stringify(editArgs("empty", [])), [path], [fixture]), { code: "invalid_request" });
+    assert.throws(() => session.editWithAssets(request, [path], [[1, 2]]), hasError("options", "invalid_request"));
+    assert.throws(() => session.editWithAssets(JSON.stringify(editArgs("empty", [])), [path], [fixture]), hasError("session", "invalid_request"));
     const edited = committed(session.editWithAssets(request, [path], [fixture]));
     assert.equal(edited.head.commit_seq, 1);
-    const receipt = JSON.parse(session.build(JSON.stringify({
-      exports: [{ filename: "kitbash.glb" }],
-      renders: ["clay", "shaded"].map((mode) => ({ filename: `${mode}.png`, mode, size: 64, view: "iso" })),
-    })));
+    const build = { exports: [{ filename: "kitbash.glb" }] };
+    if (flavor !== "session") {
+      build.renders = ["clay", "shaded"].map((mode) => ({ filename: `${mode}.png`, mode, size: 64, view: "iso" }));
+    }
+    const receipt = JSON.parse(session.build(JSON.stringify(build)));
     assert.deepEqual(receipt.gate_failures, []);
-    assert.equal(receipt.artifacts.length, 3);
+    assert.equal(receipt.artifacts.length, flavor === "session" ? 1 : 3);
     const glb = receipt.artifacts.find(({ role }) => role === "export");
     const bytes = artifactBytes(session, glb);
     assert.equal(Buffer.from(bytes.subarray(0, 4)).toString(), "glTF");
@@ -178,9 +200,14 @@ for (const flavor of ["preview", "preview-csg"]) {
       assert.deepEqual(Array.from(png.subarray(0, 8)), pngMagic);
       assert.equal(Buffer.from(png).readUInt32BE(16), 64);
       assert.equal(Buffer.from(png).readUInt32BE(20), 64);
+      const tail = session.readArtifactChunk(artifact.artifact_id, artifact.store_instance_id, 8, png.length - 8);
+      assert.equal(tail.eof, true);
+      assert.deepEqual(tail.bytes, png.subarray(8));
     }
-    assert.notEqual(receipt.artifacts.find(({ filename }) => filename === "clay.png").sha256,
-      receipt.artifacts.find(({ filename }) => filename === "shaded.png").sha256);
+    if (flavor !== "session") {
+      assert.notEqual(receipt.artifacts.find(({ filename }) => filename === "clay.png").sha256,
+        receipt.artifacts.find(({ filename }) => filename === "shaded.png").sha256);
+    }
     const read = (offset, max) => session.readArtifactChunk(glb.artifact_id, glb.store_instance_id, offset, max);
     const prefix = read(0, 4);
     assert.deepEqual(prefix.bytes, bytes.subarray(0, 4));
@@ -194,7 +221,19 @@ for (const flavor of ["preview", "preview-csg"]) {
     }
     for (const max of [0, 1.5, 4_194_305]) assert.throws(() => read(0, max), { code: "invalid_request" });
     const another = sessionFor(t, SessionHandle);
-    assert.throws(() => another.readArtifactChunk(glb.artifact_id, glb.store_instance_id), { code: "store_instance_mismatch" });
+    assert.throws(() => another.readArtifactChunk(glb.artifact_id, glb.store_instance_id), hasError("session", "store_instance_mismatch"));
+  });
+
+  test(`${flavor}: validates all asset names before payload budgets or copies`, (t) => {
+    const session = sessionFor(t, SessionHandle, { maxAssetBytes: 0 });
+    const request = JSON.stringify(editArgs("bad-paths", [replace(bzi)]));
+    for (const path of ["", "/mesh.glb", ".", "dir/./mesh.glb", "../mesh.glb", "dir//mesh.glb", "dir\\mesh.glb", "C:mesh.glb", "dir/"]) {
+      assert.throws(() => session.editWithAssets(request, ["valid.glb", path], [fixture, fixture]),
+        hasError("session", "invalid_request", /asset .*path/));
+    }
+    assert.throws(() => session.editWithAssets(request, ["mesh.glb", "mesh.glb"], [fixture, fixture]),
+      hasError("session", "invalid_request", /duplicate asset path/));
+    assert.equal(JSON.parse(session.history('{"action":"status"}')).head.commit_seq, 0);
   });
 
   test(`${flavor}: binary ingest validates asset and serialized intent budgets`, (t) => {
@@ -217,7 +256,7 @@ for (const flavor of ["preview", "preview-csg"]) {
     const session = sessionFor(t, SessionHandle);
     const source = "bzi 1\nstock = box(2,2,2)\ncutter = box(1,4,1)\npiece = stock | difference(cutter)\nroot {source: piece}\n";
     const request = JSON.stringify(editArgs("boolean", [replace(source)]));
-    if (flavor === "preview") {
+    if (flavor !== "preview-csg") {
       assert.throws(() => session.edit(request), { code: "unsupported_feature" });
       assert.equal(JSON.parse(session.history('{"action":"status"}')).head.commit_seq, 0);
       return;
@@ -232,20 +271,84 @@ for (const flavor of ["preview", "preview-csg"]) {
     assert(Math.abs(Math.abs(quality.signedVolume) - 6) < 1e-6, JSON.stringify(quality));
   });
 
-  test(`${flavor}: synchronous worker and asynchronous web session entry points`, async () => {
+  test(`${flavor}: web and workerd share initialization and preserve live handles`, async (t) => {
     const worker = await import(new URL("workerd.js", root));
     const web = await import(new URL("web.js", root));
     assert.throws(() => new worker.SessionHandle(), { code: "wasm.uninitialized" });
     assert.throws(() => web.checkRecipeBzi(bzi), { code: "wasm.uninitialized" });
-    const module = new WebAssembly.Module(readFileSync(new URL("wasm/baozi_wasm_bg.wasm", root)));
-    worker.initSync(module);
-    const session = new worker.SessionHandle();
-    try {
-      committed(session.edit(JSON.stringify(editArgs("worker", [replace(bzi)]))));
-    } finally {
-      session.free();
+    assert.throws(() => worker.initSync(startupModule()), hasError("internal", "wasm.initialization", /missing .* export/));
+    const bytes = readFileSync(new URL("wasm/baozi_wasm_bg.wasm", root));
+    const firstModule = new WebAssembly.Module(bytes);
+    const secondModule = new WebAssembly.Module(bytes);
+    let resolve;
+    const promise = new Promise((done) => { resolve = done; });
+    const pending = web.init({
+      get then() {
+        assert.throws(() => worker.initSync(secondModule), hasError("internal", "wasm.initialization_in_progress"));
+        return promise.then.bind(promise);
+      },
+    });
+    assert.strictEqual(web.init(secondModule), pending);
+    assert.throws(() => worker.initSync(secondModule), hasError("internal", "wasm.initialization_in_progress"));
+    assert.throws(() => new worker.SessionHandle(), hasError("internal", "wasm.uninitialized"));
+    resolve(firstModule);
+    await pending;
+
+    const raw = await import(new URL("wasm/web/baozi_wasm.js", root));
+    const published = await raw.default();
+    for (const entry of [worker, web]) {
+      const session = sessionFor(t, entry.SessionHandle);
+      const { head } = committed(session.edit(JSON.stringify(editArgs("worker", [replace(bzi)]))));
+      const { scene } = entry.loadBytes("triangle.glb", fixture);
+      t.after(() => scene.free());
+
+      worker.initSync(secondModule);
+      await web.init(startupModule());
+      assert.strictEqual(await raw.default(), published);
+      assert.deepEqual(JSON.parse(session.history('{"action":"status"}')).head, head);
+      assert.equal(scene.summary().meshes, 1);
     }
-    await web.init(module);
     assert.equal(JSON.parse(web.checkRecipeBzi(bzi)).passed, true);
+  });
+
+  test(`${flavor}: store generations isolate identical histories across WASM instances`, async (t) => {
+    // Node and the shared web/workerd glue instantiate separate copies of this flavor.
+    const worker = await import(new URL("workerd.js", root));
+    worker.initSync(new WebAssembly.Module(readFileSync(new URL("wasm/baozi_wasm_bg.wasm", root))));
+    for (const useCrypto of [true, false]) {
+      if (!useCrypto) {
+        const descriptor = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+        Object.defineProperty(globalThis, "crypto", { configurable: true, value: undefined });
+        t.after(() => {
+          if (descriptor) Object.defineProperty(globalThis, "crypto", descriptor);
+          else delete globalThis.crypto;
+        });
+      }
+      const edit = JSON.stringify(editArgs("identical", [replace(bzi)]));
+      const pair = [SessionHandle, worker.SessionHandle].map((Handle) => {
+        const session = sessionFor(t, Handle);
+        const { head } = committed(session.edit(edit));
+        const receipt = JSON.parse(session.build('{"exports":[{"filename":"same.glb"}]}'));
+        assert.deepEqual(receipt.gate_failures, []);
+        return { session, head, artifact: receipt.artifacts[0] };
+      });
+      const [first, second] = pair;
+      assert.equal(first.head.commit_seq, second.head.commit_seq);
+      assert.equal(first.head.recipe_rev, second.head.recipe_rev);
+      assert.notEqual(first.head.store_instance_id, second.head.store_instance_id);
+      assert.equal(first.artifact.sha256, second.artifact.sha256);
+      for (const [local, remote] of [pair, [...pair].reverse()]) {
+        assert.match(local.head.store_instance_id, /^[a-f0-9]{64}$/);
+        assert.throws(() => local.session.edit(JSON.stringify(editArgs("foreign", [replace(bzi)], expected(remote.head)))),
+          hasError("session", "store_instance_mismatch"));
+        assert.throws(() => local.session.readArtifactChunk(remote.artifact.artifact_id, remote.artifact.store_instance_id),
+          hasError("session", "store_instance_mismatch"));
+        artifactBytes(local.session, local.artifact);
+      }
+    }
+  });
+
+  test(`${flavor}: tree-shaken bundler preserves WASM startup and named APIs`, async () => {
+    await assertBundledApi(root, bzi);
   });
 }
