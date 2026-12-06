@@ -1,4 +1,8 @@
 use baozi_model::recipe::NodeDef;
+use baozi_model::recipe::metadata::{
+    self, Discriminator, FieldDescriptor, FieldShape, RecordDescriptor, RecordKind, ScalarWidth,
+    SlotDescriptor, ValueDimension,
+};
 use serde_json::{Number, Value};
 
 use crate::edit::patch::{array_index, parse_path};
@@ -12,25 +16,26 @@ use crate::{SessionError, SessionErrorKind};
 pub fn parse_patch_value(node: &NodeDef, path: &str, input: &str) -> Result<Value, SessionError> {
     let segments = parse_path(path)?;
     let current = serde_json::to_value(node).map_err(invalid)?;
-    let operation = super::entries()
-        .into_iter()
-        .find(|op| current["op"].as_str() == Some(op.name))
-        .ok_or_else(|| invalid("unknown definition operation"))?;
-    let root = &operation.schema;
-    let field = field_at(root, root, Some(&current), &segments)
-        .ok_or_else(|| invalid(format!("definition field {path:?} does not exist")))?;
-    if is_meter(field)
+    let field = record_at(
+        metadata::record(RecordKind::Node),
+        Some(&current),
+        &segments,
+    )
+    .ok_or_else(|| invalid(format!("definition field {path:?} does not exist")))?;
+    if field.dimension == ValueDimension::LengthMeters
+        && matches!(
+            field.shape,
+            FieldShape::Scalar(ScalarWidth::F32 | ScalarWidth::F64)
+        )
         && let Some(value) = length(input)?
     {
         return Ok(value);
     }
-    let text_only = allows(field, "string")
-        && !["array", "object", "integer", "number", "boolean"]
-            .into_iter()
-            .any(|kind| allows(field, kind));
-    if text_only
-        && !input.trim_start().starts_with('"')
-        && !(input == "null" && allows(field, "null"))
+    if matches!(
+        field.shape,
+        FieldShape::Scalar(ScalarWidth::String) | FieldShape::Enum(_)
+    ) && !input.trim_start().starts_with('"')
+        && !(input == "null" && field.nullable)
     {
         return Ok(Value::String(input.to_owned()));
     }
@@ -59,103 +64,76 @@ fn length(input: &str) -> Result<Option<Value>, SessionError> {
         .ok_or_else(|| invalid(format!("invalid length {input:?}")))
 }
 
-fn field_at<'s>(
-    root: &'s Value,
-    schema: &'s Value,
+struct PatchSlot {
+    shape: FieldShape,
+    dimension: ValueDimension,
+    nullable: bool,
+}
+
+fn record_at(
+    record: &RecordDescriptor,
     current: Option<&Value>,
     path: &[String],
-) -> Option<&'s Value> {
-    if let Some(reference) = schema
-        .get("$ref")
-        .and_then(Value::as_str)
-        .and_then(|reference| reference.strip_prefix('#'))
-    {
-        return field_at(root, root.pointer(reference)?, current, path);
+) -> Option<PatchSlot> {
+    let (name, rest) = path.split_first()?;
+    match record.discriminator {
+        Discriminator::None => field_at(record.field(None, name)?, current, rest),
+        Discriminator::Internal(tag) => match current {
+            Some(value) => {
+                let variant = value.get(tag.name)?.as_str()?;
+                field_at(record.field(Some(variant), name)?, current, rest)
+            }
+            None => record
+                .variants
+                .iter()
+                .find_map(|variant| field_at(record.field(Some(variant.name), name)?, None, rest)),
+        },
+        Discriminator::External => {
+            if current.is_some_and(|value| value.get(name).is_none()) {
+                return None;
+            }
+            field_at(record.field(None, name)?, current, rest)
+        }
     }
-    let Some((first, rest)) = path.split_first() else {
-        return Some(schema);
+}
+
+fn field_at(field: &FieldDescriptor, parent: Option<&Value>, rest: &[String]) -> Option<PatchSlot> {
+    if rest.is_empty() {
+        let sibling = field.dimension_dispatch.and_then(|dispatch| {
+            dispatch
+                .sibling_path
+                .iter()
+                .try_fold(parent?, |value, &key| value.get(key))?
+                .as_str()
+        });
+        return Some(PatchSlot {
+            shape: field.slot.shape,
+            dimension: field.dimension_with_sibling(sibling),
+            nullable: field.nullable,
+        });
+    }
+    let current = parent.and_then(|value| value.get(field.name));
+    if field.nullable && current.is_some_and(Value::is_null) {
+        return None;
+    }
+    slot_at(&field.slot, current, rest)
+}
+
+fn slot_at(slot: &SlotDescriptor, current: Option<&Value>, path: &[String]) -> Option<PatchSlot> {
+    let Some((name, rest)) = path.split_first() else {
+        return Some(PatchSlot {
+            shape: slot.shape,
+            dimension: slot.dimension,
+            nullable: false,
+        });
     };
-    if let Some(variants) = alternatives(schema) {
-        return variants
-            .iter()
-            .filter(|variant| current.is_none_or(|value| shape_matches(variant, value)))
-            .find_map(|variant| field_at(root, variant, current, path));
-    }
-    match schema.get("type").and_then(Value::as_str)? {
-        "array" => {
-            let index = array_index(first)?;
-            let item = current?.get(index)?;
-            field_at(root, schema.get("items")?, Some(item), rest)
+    match slot.shape {
+        FieldShape::Record(kind) => record_at(metadata::record(kind), current, path),
+        FieldShape::FixedArray { element, .. } | FieldShape::Array(element) => {
+            let item = current?.as_array()?.get(array_index(name)?)?;
+            slot_at(element, Some(item), rest)
         }
-        "object" => {
-            let child = schema
-                .get("properties")
-                .and_then(|properties| properties.get(first))
-                .or_else(|| {
-                    schema
-                        .get("additionalProperties")
-                        .filter(|schema| schema.is_object())
-                })?;
-            field_at(
-                root,
-                child,
-                current.and_then(|value| value.get(first)),
-                rest,
-            )
-        }
+        FieldShape::Map(item) => slot_at(item, current.and_then(|value| value.get(name)), rest),
         _ => None,
     }
-}
-
-fn alternatives(schema: &Value) -> Option<&Vec<Value>> {
-    schema
-        .get("oneOf")
-        .or_else(|| schema.get("anyOf"))?
-        .as_array()
-}
-
-fn shape_matches(schema: &Value, value: &Value) -> bool {
-    if let Some(constant) = schema.get("const") {
-        return value == constant;
-    }
-    if schema.get("type").and_then(Value::as_str) == Some("object") {
-        let Some(object) = value.as_object() else {
-            return false;
-        };
-        let required = schema.get("required").and_then(Value::as_array);
-        return required
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .all(|key| {
-                object.get(key).is_some_and(|actual| {
-                    schema["properties"][key]
-                        .get("const")
-                        .is_none_or(|expected| expected == actual)
-                })
-            });
-    }
-    if let Some(kind) = schema.get("type").and_then(Value::as_str) {
-        return match kind {
-            "array" => value.is_array(),
-            "boolean" => value.is_boolean(),
-            "integer" | "number" => value.is_number(),
-            "null" => value.is_null(),
-            "string" => value.is_string(),
-            _ => false,
-        };
-    }
-    // A reference alone has no local discriminant.
-    true
-}
-
-fn allows(schema: &Value, kind: &str) -> bool {
-    schema.get("type").and_then(Value::as_str) == Some(kind)
-        || alternatives(schema)
-            .is_some_and(|variants| variants.iter().any(|schema| allows(schema, kind)))
-}
-
-fn is_meter(schema: &Value) -> bool {
-    schema.get("x-baozi-unit").and_then(Value::as_str) == Some("m")
-        || alternatives(schema).is_some_and(|variants| variants.iter().any(is_meter))
 }
