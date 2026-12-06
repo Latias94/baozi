@@ -44,7 +44,10 @@ pub use override_patch::{
     patch_bzi_overrides, patch_bzi_overrides_with_control, patch_bzi_overrides_with_ledger,
 };
 pub(super) use parameters::material_slots::remap_material_slot;
-pub use parameters::{BziParamDeclInfo, parse_bzi_cli_param_value, parse_bzi_param_declarations};
+pub use parameters::{
+    BziParamDeclInfo, BziParamSummary, parse_bzi_cli_param_value, parse_bzi_param_declarations,
+    summarize_bzi_params,
+};
 pub use span::{
     ExpressionTokenSpan, PathSegment, TextError, TextOrigin, TextPosition, TextSourceMap, TextSpan,
 };

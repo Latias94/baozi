@@ -1,0 +1,63 @@
+bzi 1
+param width: length = 120mm [80mm..200mm]
+param bolt_count: uint = 4 [2..8]
+param tilt: angle = 30deg [0deg..60deg]
+param has_brace: bool = true
+
+assert width >= 80mm, "bracket width must be at least 80mm"
+assert bolt_count >= 2, "at least two bolts required"
+
+material steel { base_color: [0.68, 0.72, 0.78, 1], metallic: 0.85, roughness: 0.28 }
+material brass { base_color: [0.84, 0.66, 0.28, 1], metallic: 0.9, roughness: 0.24 }
+material accent { base_color: [0.18, 0.56, 0.82, 1], metallic: 0.2, roughness: 0.4 }
+
+fn span_chord(span: length, angle_deg: angle) -> length {
+    hypot(span * cos(angle_deg), span * sin(angle_deg))
+}
+
+part stud(radius: length, height: length) -> shape {
+    material pin_mat { base_color: [0.88, 0.78, 0.35, 1], metallic: 0.88, roughness: 0.22 }
+    cylinder(radius, height, 24) |
+    paint(all, pin_mat)
+}
+
+let depth = 64mm
+let plate_h = 14mm
+let pitch_r = sqrt(width * width + depth * depth) * 0.22
+let brace_angle = atan2(plate_h, width * 0.5)
+let chord = span_chord(pitch_r, tilt)
+assert chord > 10mm, "pitch chord must remain positive"
+
+base_plate = box(width, plate_h, depth) | paint(all, steel)
+top_cap = box(width * 0.36, 12mm, depth * 0.42)
+|
+    paint(all, brass)
+|
+    translate(0, 32mm, 0)
+hub_finial = revolve { points_rz: [[0, 0], [10mm, 0], [8mm, 12mm], [0, 14mm]], segments: 24, } |
+    paint(all, accent)
+crown_stack = top_cap | place_on_top(hub_finial, 4mm)
+
+root { source: base_plate, name: "base_plate" }
+root { source: crown_stack, name: "crown_stack" }
+
+for i in 0..bolt_count {
+    let theta = i *
+    (360deg / bolt_count) +
+    tilt
+    stud_{i} = stud(4mm, 12mm)
+    |
+    translate(pitch_r * cos(theta), 16mm, pitch_r * sin(theta))
+    root { source: stud_{i}, name: "stud_{i}" }
+}
+
+if has_brace {
+    brace = box(width * 0.4, 6mm, 10mm)
+    |
+    paint(all, accent)
+    |
+    rotate_z(brace_angle)
+    |
+    translate(0, 68mm, 0)
+    root { source: brace, name: "brace" }
+}

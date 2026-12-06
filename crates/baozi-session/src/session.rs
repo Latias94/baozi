@@ -99,6 +99,33 @@ impl Session {
         self.store.head(control)
     }
 
+    /// Reads one checked raw byte slice of a retained artifact in the current store generation.
+    ///
+    /// Shares store-generation validation, reachability lookup, and chunk-size bounds
+    /// (default 256 KiB, valid `1..=4 MiB`) with `query.read_artifact`.
+    pub fn read_artifact_chunk(
+        &self,
+        artifact_id: &str,
+        store_instance_id: &str,
+        offset: u64,
+        max_bytes: Option<usize>,
+        control: &SessionControl,
+    ) -> Result<crate::ArtifactChunkBytes, SessionError> {
+        control.check()?;
+        let maint = self.store.maint(false, control)?;
+        let head = maint.commit(false, control)?.read_head()?;
+        if store_instance_id != head.public.store_instance_id {
+            return Err(SessionError::new(
+                SessionErrorKind::StoreInstanceMismatch,
+                "artifact belongs to a different store generation",
+            ));
+        }
+        let artifacts =
+            crate::query::lookup_artifacts(&maint, &head, &[artifact_id.to_owned()], control)?;
+        let limit = max_bytes.unwrap_or_else(crate::artifact::default_chunk_limit);
+        crate::artifact::chunk_raw(&maint, &artifacts[0], offset, limit)
+    }
+
     /// Size-checks a JSON request, then dispatches it through the session engine.
     pub fn execute_json(
         &self,
