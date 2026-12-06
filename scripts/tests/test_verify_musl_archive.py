@@ -2,6 +2,7 @@ from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 from io import BytesIO, StringIO
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -14,16 +15,20 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import verify_musl_archive as verifier
+from bundle_cli_licenses import musl_runtime_notice
+from package_cli import COMPLETIONS, MAN_PAGES, SUPPORT_DIRS, TEXT_FILES
 
 
 ELF = """ELF Header:
   Class:                             ELF64
   Type:                              DYN (Position-Independent Executable file)
   Machine:                           Advanced Micro Devices X86-64
+  Entry point address:               0x4010
 
 Program Headers:
   Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align
   LOAD           0x000000 0x0000000000000000 0x0000000000000000 0x003820 0x003820 R   0x1000
+  LOAD           0x004000 0x0000000000004000 0x0000000000004000 0x001000 0x001100 R E 0x1000
 
 Dynamic section at offset 0x2e08 contains 2 entries:
   Tag        Type                         Name/Value
@@ -33,13 +38,21 @@ Dynamic section at offset 0x2e08 contains 2 entries:
 STATIC_EXEC = ELF.split("Dynamic section at offset", 1)[0].replace(
     "DYN (Position-Independent Executable file)", "EXEC (Executable file)",
 ) + "There is no dynamic section in this file.\n"
-NOTICE = b"musl libc (statically linked runtime)\nCopyright 2005-2020 Rich Felker, et al.\n"
+NOTICE = musl_runtime_notice().encode("utf-8")
 
 
 class ReadelfTests(unittest.TestCase):
     def test_accepts_both_static_pie_and_exec(self):
         verifier.verify_readelf(ELF)
         verifier.verify_readelf(STATIC_EXEC)
+
+    def test_rejects_shared_library_and_entry_outside_executable_load(self):
+        shared = ELF.replace("Position-Independent Executable file", "Shared object file").replace(
+            "0x4010", "0x0",
+        ).replace("Flags: PIE", "Flags: NOW")
+        for report in (shared, ELF.replace("0x4010", "0x1000"), ELF.replace("0x4010", "0x5000")):
+            with self.subTest(report=report), self.assertRaisesRegex(ValueError, "static PIE entry point"):
+                verifier.verify_readelf(report)
 
     def test_rejects_interpreter_and_needed_independently(self):
         interp = ELF.replace("  LOAD", "  INTERP         0x000318\n  LOAD")
@@ -71,16 +84,20 @@ class ArchiveTests(unittest.TestCase):
         self.archive = self.work / "release.tar.gz"
         self.extracted = self.work / "baozi"
 
-    def make_archive(self, *, notice=NOTICE, mode=0o755, extra=()):
+    def make_archive(self, *, notice=NOTICE, mode=0o755, extra=(), omit=()):
         with tarfile.open(self.archive, "w:gz") as archive:
-            wrapper = tarfile.TarInfo(self.wrapper)
-            wrapper.type = tarfile.DIRTYPE
-            archive.addfile(wrapper)
+            for name in (self.wrapper, *(f"{self.wrapper}/{directory}" for directory in SUPPORT_DIRS)):
+                directory = tarfile.TarInfo(name)
+                directory.type = tarfile.DIRTYPE
+                directory.mode = 0o755
+                archive.addfile(directory)
+            support = (*TEXT_FILES, *COMPLETIONS.values(), *(f"man/{page}" for page in MAN_PAGES))
             for name, data, permissions in (
                 ("baozi", b"binary", mode),
                 ("THIRD_PARTY_LICENSES.txt", notice, 0o644),
+                *((name, b"release support file\n", 0o644) for name in support),
             ):
-                if data is None:
+                if data is None or name in omit:
                     continue
                 member = tarfile.TarInfo(f"{self.wrapper}/{name}")
                 member.size = len(data)
@@ -91,22 +108,38 @@ class ArchiveTests(unittest.TestCase):
 
     def test_extracts_executable_only(self):
         self.make_archive()
+        with tarfile.open(self.archive, "r:gz") as archive:
+            self.assertTrue(archive.getmember(f"{self.wrapper}/baozi").mode & 0o111)
         verifier.extract_binary(self.archive, self.extracted, self.version)
         self.assertEqual(self.extracted.read_bytes(), b"binary")
-        self.assertTrue(self.extracted.stat().st_mode & 0o111)
+        if os.name == "posix":
+            self.assertTrue(self.extracted.stat().st_mode & 0o111)
         self.assertEqual(set(self.work.iterdir()), {self.archive, self.extracted})
 
-    def test_rejects_missing_license_and_each_missing_marker(self):
-        for notice in (None, b"musl libc", b"Rich Felker"):
+    def test_rejects_missing_license_and_truncated_pinned_copyright(self):
+        stub = b"musl libc (statically linked runtime)\nCopyright 2005-2020 Rich Felker, et al.\n"
+        for notice in (None, stub, NOTICE[:-100]):
             with self.subTest(notice=notice), self.assertRaisesRegex(ValueError, "THIRD_PARTY_LICENSES.txt"):
                 self.make_archive(notice=notice)
                 verifier.extract_binary(self.archive, self.extracted, self.version)
+            self.assertFalse(self.extracted.exists())
+
+    def test_rejects_incomplete_release_archive(self):
+        for name in ("man/baozi.1", "completions/baozi.bash", "THIRD_PARTY_NOTICES.md"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "expected members"):
+                self.make_archive(omit=[name])
+                verifier.extract_binary(self.archive, self.extracted, self.version)
+            self.assertFalse(self.extracted.exists())
 
     def test_rejects_wrong_wrapper_or_non_executable(self):
         self.make_archive(mode=0o644)
-        with self.assertRaisesRegex(ValueError, "executable baozi"):
+        with self.assertRaisesRegex(ValueError, "not marked executable"):
             verifier.extract_binary(self.archive, self.extracted, self.version)
-        with self.assertRaisesRegex(ValueError, "unexpected archive path"):
+        self.make_archive(mode=0o700)
+        with self.assertRaisesRegex(ValueError, "invalid file or directory"):
+            verifier.extract_binary(self.archive, self.extracted, self.version)
+        self.make_archive()
+        with self.assertRaisesRegex(ValueError, "invalid file or directory"):
             verifier.extract_binary(self.archive, self.extracted, "9.0.0")
 
     def test_rejects_duplicate_traversal_and_links_before_copying(self):
@@ -114,9 +147,9 @@ class ArchiveTests(unittest.TestCase):
         link.type = tarfile.SYMTYPE
         link.linkname = "baozi"
         for member, error in (
-            (tarfile.TarInfo(f"{self.wrapper}/baozi"), "duplicate archive member"),
-            (tarfile.TarInfo(f"{self.wrapper}/../escape"), "unexpected archive path"),
-            (link, "unexpected archive member type"),
+            (tarfile.TarInfo(f"{self.wrapper}/baozi"), "not marked executable"),
+            (tarfile.TarInfo(f"{self.wrapper}/../escape"), "invalid file or directory"),
+            (link, "invalid file or directory"),
         ):
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
                 self.make_archive(extra=[member])
@@ -158,7 +191,7 @@ class ArchiveTests(unittest.TestCase):
             verifier.main(["--archive", str(self.archive), "--expected-version", self.version])
         self.assertEqual(exit_code.exception.code, 1)
         self.assertIn("musl archive verification failed", stderr.getvalue())
-        self.assertIn("THIRD_PARTY_LICENSES.txt", stderr.getvalue())
+        self.assertIn("musl libc COPYRIGHT notice", stderr.getvalue())
 
 
 class CliChecksTests(unittest.TestCase):
@@ -172,15 +205,19 @@ class CliChecksTests(unittest.TestCase):
         ("session", "edit", "--session", "/work/sess", "--set", "param.width=140mm", "--json"),
         ("session", "inspect", "--session", "/work/sess", "--json"),
         ("session", "build", "--session", "/work/sess", "--out", "/work/out.glb", "--json"),
+        ("inspect", "/work/out.glb", "--json"),
     )
     responses = (
-        b"baozi 1.2.3\n", b'{}', b'{"passed":true}', b"", b'{"committed":true}',
+        b"baozi 1.2.3\n", b'{"importers":[{"id":"gltf"}],"exporters":[{"id":"gltf"}]}',
+        b'{"passed":true}', b"", b'{"committed":true}',
         b'{"data":{"revision":{"recipe_digest":"before"}}}',
         b'{"committed":true,"head":{"commit_seq":2}}',
         b'{"data":{"revision":{"recipe_digest":"after"}}}', b'{}',
+        b'{"format":"gltf","counts":{"meshes":1,"triangles":1}}',
     )
+    triangle = (verifier.ROOT / "fuzz/corpus/gltf_import/triangle.glb").read_bytes()
 
-    def exercise(self, *, override=None, glb=b"glTF" + bytes(125)):
+    def exercise(self, *, override=None, glb=triangle):
         with tempfile.TemporaryDirectory() as temporary:
             work = Path(temporary)
             pending = iter(enumerate(zip(self.commands, self.responses)))
@@ -195,32 +232,39 @@ class CliChecksTests(unittest.TestCase):
                     self.assertIn(b"box(width,", fixture)
                 if args[:2] == ("session", "build") and glb is not None:
                     (work / "out.glb").write_bytes(glb)
+                if args[0] == "inspect" and (glb is None or (work / "out.glb").read_bytes() != self.triangle):
+                    raise ValueError("baozi inspect /work/out.glb exited 1")
                 return override[1] if override is not None and index == override[0] else response
 
             verifier.run_cli_checks(run, work, "1.2.3")
             self.assertIsNone(next(pending, None))
 
-    def test_runs_the_session_lifecycle_and_reads_the_host_glb(self):
+    def test_runs_the_session_lifecycle_and_inspects_exported_glb(self):
         self.exercise()
 
     def test_rejects_bad_status_head_and_inspection_receipts(self):
         for index, response, error in (
             (0, b"baozi 9.0.0\n", "expected baozi 1.2.3"),
             (1, b"noise", "formats: invalid JSON"),
+            (1, b'{}', "formats: expected non-empty importers"),
+            (1, b'{"importers":[{"id":"gltf"}],"exporters":[]}', "formats: expected non-empty exporters"),
+            (1, b'{"importers":[{"id":"gltf"}],"exporters":[{"id":"stl"}]}', "formats: missing gltf exporter"),
             (2, b'{"passed":1}', "passed == true"),
             (4, b'{"committed":false}', "apply: expected committed"),
             (5, b'{"data":{"revision":{}}}', "missing data.revision.recipe_digest"),
             (6, b'{"committed":false,"head":{"commit_seq":2}}', "session edit: expected committed"),
             (6, b'{"committed":true,"head":{"commit_seq":2.0}}', "head.commit_seq == 2"),
             (7, self.responses[5], "recipe_digest did not change"),
+            (9, b'noise', "inspect /work/out.glb: invalid JSON"),
+            (9, b'{"format":"gltf","counts":{"meshes":0,"triangles":1}}', "positive counts.meshes"),
+            (9, b'{"format":"gltf","counts":{"meshes":1,"triangles":true}}', "positive counts.triangles"),
         ):
             with self.subTest(index=index, response=response), self.assertRaisesRegex(ValueError, error):
                 self.exercise(override=(index, response))
 
-    def test_rejects_missing_short_or_wrong_magic_glb(self):
-        for glb, error in ((None, "larger than 128"), (b"glTF" + bytes(124), "larger than 128"),
-                           (b"nope" + bytes(125), "glTF magic")):
-            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+    def test_rejects_missing_or_invalid_glb_including_padding_with_valid_magic(self):
+        for glb in (None, b"nope" + bytes(125), b"glTF" + bytes(125)):
+            with self.subTest(glb=glb), self.assertRaisesRegex(ValueError, "baozi inspect /work/out.glb exited 1"):
                 self.exercise(glb=glb)
 
 
@@ -236,7 +280,26 @@ def history_frame(sequence=2, is_error=False):
     return json.dumps({"jsonrpc": "2.0", "id": "status", "result": result}).encode() + b"\n"
 
 
+def initialize_frame(**overrides):
+    result = {"protocolVersion": verifier.PROTOCOL_VERSION, "capabilities": {"tools": {}},
+              "serverInfo": {"name": "baozi", "version": "1.2.3"}, **overrides}
+    return json.dumps({"jsonrpc": "2.0", "id": "init", "result": result}).encode() + b"\n"
+
+
 class McpTests(unittest.TestCase):
+    def test_initialize_requires_protocol_tools_and_server_identity(self):
+        verifier.verify_initialize_frame(initialize_frame())
+        for override, error in (
+            ({"protocolVersion": ""}, "unexpected protocol version"),
+            ({"capabilities": {}}, "missing capabilities.tools"),
+            ({"capabilities": {"tools": True}}, "missing capabilities.tools"),
+            ({"serverInfo": None}, "missing serverInfo.name"),
+            ({"serverInfo": {"name": " ", "version": "1"}}, "missing serverInfo.name"),
+            ({"serverInfo": {"name": "baozi"}}, "missing serverInfo.version"),
+        ):
+            with self.subTest(override=override), self.assertRaisesRegex(ValueError, error):
+                verifier.verify_initialize_frame(initialize_frame(**override))
+
     def test_framing_length_digest_and_order(self):
         self.assertEqual(
             verifier.TOOLS_FRAME_SHA256, "00ca7c1c28e9b0b0e1cb9c5397c6fcf6641767bbe13d51af712fb708170e265b",
@@ -266,6 +329,8 @@ class McpTests(unittest.TestCase):
             (history_frame().replace(b'"status"', b'"unexpected-id"'), "unexpected response id"),
             (history_frame().replace(b'"2.0"', b'"1.0"'), "expected jsonrpc 2.0"),
             (history_frame().replace(b'"text": "{', b'"text": "oops{'), "invalid JSON"),
+            (history_frame().replace(b'"type": "text", ', b''), "expected one text content item"),
+            (history_frame().replace(b'"type": "text"', b'"type": "image"'), "expected one text content item"),
         ):
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
                 verifier.verify_history_frame(frame)
@@ -291,7 +356,7 @@ class McpTests(unittest.TestCase):
                 'protocolVersion': '2025-03-26', 'capabilities': {{}},
                 'clientInfo': {{'name': 'musl-verify', 'version': '1'}},
             }}
-            send(b'{{"jsonrpc":"2.0","id":"init","result":{{"protocolVersion":"2025-03-26"}}}}\\n')
+            send({initialize_frame()!r})
             receive('notifications/initialized')
             assert receive('tools/list', 'tools')['params'] == {{}}
             send({frame!r})
@@ -336,7 +401,9 @@ class DockerTests(unittest.TestCase):
             (work / "part.bzi").write_bytes(b"fixture")
 
             success = subprocess.CompletedProcess([], 0, stderr="")
-            with patch.object(verifier.subprocess, "run", return_value=success) as run:
+            with patch.object(verifier, "docker_user_args", return_value=[]), patch.object(
+                verifier.subprocess, "run", return_value=success,
+            ) as run:
                 with patch.object(verifier, "run_cli_checks"), patch.object(verifier, "run_mcp") as mcp:
                     verifier.verify_docker(context, work, "1.2.3")
 
@@ -353,18 +420,27 @@ class DockerTests(unittest.TestCase):
             self.assertIn("-i", command)
             self.assertEqual(command[-5:], [f"{work}:/work", build[6], "mcp", "--session", "/work/sess"])
 
-    def test_uses_linux_uid_gid_and_cleans_up_failed_interactive_container(self):
+    def test_linux_uid_gid_mapping_for_rootful_and_rootless_docker(self):
         work = Path("/host/work")
-        with patch.object(verifier.sys, "platform", "linux"), patch.object(verifier, "docker_cleanup") as cleanup:
-            with patch.object(verifier.os, "getuid", return_value=1234, create=True):
-                with patch.object(verifier.os, "getgid", return_value=5678, create=True):
-                    with self.assertRaisesRegex(ValueError, "MCP failure"):
-                        with verifier.docker_container("image", work, interactive=True) as command:
-                            self.assertEqual(command[:4], ["docker", "run", "--rm", "--name"])
-                            self.assertEqual(command[5:], [
-                                "--platform", "linux/amd64", "-i", "--user", "1234:5678", "-v", f"{work}:/work", "image",
-                            ])
-                            raise ValueError("MCP failure")
+        for security, expected in (("[name=seccomp]", ["--user", "1234:5678"]), ("[name=seccomp name=rootless]", [])):
+            info = subprocess.CompletedProcess([], 0, stdout=security)
+            with self.subTest(security=security), patch.object(verifier.sys, "platform", "linux"), patch.object(
+                verifier.os, "getuid", return_value=1234, create=True,
+            ), patch.object(verifier.os, "getgid", return_value=5678, create=True), patch.object(
+                verifier.subprocess, "run", return_value=info,
+            ) as run:
+                with verifier.docker_container("image", work, verifier.docker_user_args(), interactive=True) as command:
+                    self.assertEqual(command[:4], ["docker", "run", "--rm", "--name"])
+                    self.assertEqual(command[5:], [
+                        "--platform", "linux/amd64", "-i", *expected, "-v", f"{work}:/work", "image",
+                    ])
+                self.assertEqual(run.call_args.args[0], ["docker", "info", "--format", "{{.SecurityOptions}}"])
+
+    def test_cleans_up_failed_interactive_container(self):
+        with patch.object(verifier, "docker_cleanup") as cleanup:
+            with self.assertRaisesRegex(ValueError, "MCP failure"):
+                with verifier.docker_container("image", Path("/host/work"), [], interactive=True) as command:
+                    raise ValueError("MCP failure")
         cleanup.assert_called_once_with("container", "rm", "-f", command[4], missing="No such container")
 
 

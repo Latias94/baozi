@@ -1,4 +1,4 @@
-"""Qualify the static Linux Baozi CLI archive and run it in a scratch image."""
+"""Qualify the static Linux Baozi CLI archive in a scratch image (Python 3.11+)."""
 
 from __future__ import annotations
 
@@ -20,10 +20,12 @@ import time
 import uuid
 import zlib
 
+from bundle_cli_licenses import check_musl_runtime_notice
+from package_cli import LICENSE_BUNDLE, check_members, wrapper_name
+
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-unknown-linux-musl"
-LICENSE_BUNDLE = "THIRD_PARTY_LICENSES.txt"
 FIXTURE = b"""bzi 1
 param width: length = 120mm
 block = box(width, 30mm, 10mm)
@@ -43,7 +45,6 @@ def require(condition: bool, message: str) -> None:
 
 
 def workspace_version(manifest: Path) -> str:
-    # Read the single version field from this manifest on Python 3.9 and 3.10 too.
     in_package = False
     for line in manifest.read_text(encoding="utf-8").splitlines():
         table = re.fullmatch(r"\s*\[([^\[\]]+)\]\s*(?:#.*)?", line)
@@ -57,42 +58,17 @@ def workspace_version(manifest: Path) -> str:
 
 
 def extract_binary(archive: Path, destination: Path, version: str) -> None:
-    wrapper = f"baozi-{version}-{TARGET}"
-    members = {}
+    wrapper = wrapper_name(version, TARGET)
+    check_members(archive, version, TARGET)
     with tarfile.open(archive, "r:gz") as packed:
-        for member in packed:
-            parts = member.name.split("/")
-            valid_path = parts[0] == wrapper and not any(
-                part in ("", ".", "..") or "\\" in part for part in parts
-            )
-            require(valid_path, f"unexpected archive path: {member.name!r}")
-            require(member.name not in members, f"duplicate archive member: {member.name!r}")
-            require(member.isdir() or member.isfile(), f"unexpected archive member type: {member.name!r}")
-            members[member.name] = member
-
-        directories = {member.name for member in members.values() if member.isdir()}
-        require(wrapper in directories, f"missing archive directory {wrapper!r}")
-        for name in members:
-            parent, separator, _ = name.rpartition("/")
-            require(not separator or parent in directories, f"missing archive directory {parent!r}")
-
-        binary = members.get(f"{wrapper}/baozi")
-        require(
-            binary is not None and binary.isfile() and binary.size > 0 and bool(binary.mode & 0o111),
-            "archive must contain an executable baozi file",
-        )
-        licenses = members.get(f"{wrapper}/{LICENSE_BUNDLE}")
-        require(licenses is not None and licenses.isfile(), f"archive is missing {LICENSE_BUNDLE}")
-        with packed.extractfile(licenses) as stream:
-            notice = stream.read().decode("utf-8")
-        require(
-            "musl libc" in notice and "Rich Felker" in notice,
-            f"{LICENSE_BUNDLE} is missing the musl libc or Rich Felker notice",
-        )
-        # Copy only the payload into a caller-controlled directory and ignore tar metadata.
+        with packed.extractfile(f"{wrapper}/{LICENSE_BUNDLE}") as stream:
+            check_musl_runtime_notice(stream.read().decode("utf-8"))
+        binary = packed.getmember(f"{wrapper}/baozi")
+        # Copy only the validated binary to the Docker context.
         with packed.extractfile(binary) as source, destination.open("xb") as output:
             shutil.copyfileobj(source, output)
-        destination.chmod(0o755)
+        if os.name == "posix":
+            destination.chmod(binary.mode)
 
 
 def verify_readelf(report: str) -> None:
@@ -112,6 +88,20 @@ def verify_readelf(report: str) -> None:
     )
     require(not re.search(r"(?m)^[ \t]*INTERP(?:[ \t]|$)", report), "readelf: INTERP program header present")
     require(not re.search(r"(?m)^[ \t]*0x[0-9a-fA-F]+[ \t]+\(NEEDED\)", report), "readelf: NEEDED dynamic entry present")
+    if re.search(r"(?m)^[ \t]*Type:[ \t]*DYN\b", report):
+        entry = re.search(r"(?m)^[ \t]*Entry point address:[ \t]*(0x[0-9a-fA-F]+)[ \t]*$", report)
+        address = int(entry[1], 16) if entry else 0
+        # readelf -W emits one row per segment. Use the file-backed extent so
+        # an entry point into zero-filled memory cannot qualify as executable.
+        loads = re.findall(
+            r"(?m)^[ \t]*LOAD[ \t]+0x[0-9a-fA-F]+[ \t]+(0x[0-9a-fA-F]+)[ \t]+"
+            r"0x[0-9a-fA-F]+[ \t]+(0x[0-9a-fA-F]+)[ \t]+0x[0-9a-fA-F]+[ \t]+([RWE \t]*)[ \t]+0x",
+            report,
+        )
+        require(address != 0 and any(
+            "E" in flags and int(start, 16) <= address < int(start, 16) + int(size, 16)
+            for start, size, flags in loads
+        ), "readelf: static PIE entry point must be inside a file-backed executable LOAD segment")
 
 
 def readelf(binary: Path) -> str:
@@ -151,7 +141,13 @@ def run_cli_checks(run, work: Path, version: str) -> None:
 
     reported = run("--version").strip()
     require(reported == f"baozi {version}".encode(), f"expected baozi {version}, got {reported!r}")
-    receipt("formats")
+    formats = receipt("formats")
+    for key in ("importers", "exporters"):
+        entries = formats.get(key)
+        require(isinstance(entries, list) and entries and all(
+            isinstance(field(entry, "id"), str) and field(entry, "id").strip() for entry in entries
+        ), f"formats: expected non-empty {key}")
+    require(any(entry["id"] == "gltf" for entry in formats["exporters"]), "formats: missing gltf exporter")
 
     (work / "part.bzi").write_bytes(FIXTURE)
     part = "/work/part.bzi"
@@ -174,10 +170,11 @@ def run_cli_checks(run, work: Path, version: str) -> None:
     require(inspect_digest() != before, "session inspect: recipe_digest did not change after editing width")
 
     receipt("session", "build", *session, "--out", "/work/out.glb")
-    output = work / "out.glb"
-    require(output.is_file() and output.stat().st_size > 128, "session build: expected out.glb larger than 128 bytes")
-    with output.open("rb") as stream:
-        require(stream.read(4) == b"glTF", "session build: out.glb is missing glTF magic")
+    geometry = receipt("inspect", "/work/out.glb")
+    require(geometry.get("format") == "gltf", "inspect out.glb: expected gltf format")
+    for name in ("meshes", "triangles"):
+        count = field(geometry, "counts", name)
+        require(type(count) is int and count > 0, f"inspect out.glb: expected positive counts.{name}")
 
 
 def mcp_result(frame: bytes, request_id: str) -> dict:
@@ -204,9 +201,19 @@ def verify_history_frame(frame: bytes) -> None:
     result = mcp_result(frame, "status")
     require(result.get("isError") is False, "MCP history status: expected isError == false")
     content = result.get("content")
-    text = field(content[0], "text") if isinstance(content, list) and content else None
-    require(isinstance(text, str), "MCP history status: missing content[0].text")
-    verify_head(json_object(text, "MCP history status"), "MCP history status")
+    require(isinstance(content, list) and len(content) == 1 and field(content[0], "type") == "text"
+            and isinstance(field(content[0], "text"), str), "MCP history status: expected one text content item")
+    verify_head(json_object(content[0]["text"], "MCP history status"), "MCP history status")
+
+
+def verify_initialize_frame(frame: bytes) -> None:
+    initialized = mcp_result(frame, "init")
+    require(initialized.get("protocolVersion") == PROTOCOL_VERSION, "MCP initialize: unexpected protocol version")
+    require(isinstance(field(initialized, "capabilities", "tools"), dict),
+            "MCP initialize: missing capabilities.tools object")
+    for name in ("name", "version"):
+        value = field(initialized, "serverInfo", name)
+        require(isinstance(value, str) and value.strip(), f"MCP initialize: missing serverInfo.{name}")
 
 
 def exchange_mcp(process: subprocess.Popen) -> None:
@@ -226,8 +233,7 @@ def exchange_mcp(process: subprocess.Popen) -> None:
             "capabilities": {},
             "clientInfo": {"name": "musl-verify", "version": "1"},
         })
-        initialized = mcp_result(receive(), "init")
-        require(initialized.get("protocolVersion") == PROTOCOL_VERSION, "MCP initialize: unexpected protocol version")
+        verify_initialize_frame(receive())
         send("notifications/initialized")
         send("tools/list", id="tools", params={})
         verify_tools_frame(receive())
@@ -276,15 +282,21 @@ def docker_cleanup(*args: str, missing: str) -> None:
         print(f"Docker cleanup failed: {error}", file=sys.stderr)
 
 
+def docker_user_args() -> list[str]:
+    if not sys.platform.startswith("linux") or os.getuid() == 0:
+        return []
+    info = subprocess.run(["docker", "info", "--format", "{{.SecurityOptions}}"],
+                          check=True, capture_output=True, text=True, timeout=30)
+    return [] if "rootless" in info.stdout else ["--user", f"{os.getuid()}:{os.getgid()}"]
+
+
 @contextmanager
-def docker_container(image: str, work: Path, *, interactive: bool = False):
+def docker_container(image: str, work: Path, user_args: list[str], *, interactive: bool = False):
     name = f"baozi-musl-{uuid.uuid4().hex}"
     command = ["docker", "run", "--rm", "--name", name, "--platform", "linux/amd64"]
     if interactive:
         command.append("-i")
-    if sys.platform.startswith("linux") and os.getuid() != 0:
-        command.extend(["--user", f"{os.getuid()}:{os.getgid()}"])
-    command.extend(["-v", f"{work}:/work", image])
+    command.extend([*user_args, "-v", f"{work}:/work", image])
     try:
         yield command
     except BaseException:
@@ -293,6 +305,7 @@ def docker_container(image: str, work: Path, *, interactive: bool = False):
 
 
 def verify_docker(context: Path, work: Path, version: str) -> None:
+    user_args = docker_user_args()
     (context / "Dockerfile").write_bytes(b'FROM scratch\nCOPY baozi /baozi\nENTRYPOINT ["/baozi"]\n')
     image = f"baozi-musl-verify:{uuid.uuid4().hex}"
     try:
@@ -302,7 +315,7 @@ def verify_docker(context: Path, work: Path, version: str) -> None:
         )
 
         def run(*args: str) -> bytes:
-            with docker_container(image, work) as command:
+            with docker_container(image, work, user_args) as command:
                 result = subprocess.run([*command, *args], stdout=subprocess.PIPE, timeout=30)
                 if result.returncode:
                     output = result.stdout.decode("utf-8", errors="replace").strip()
@@ -310,7 +323,7 @@ def verify_docker(context: Path, work: Path, version: str) -> None:
                 return result.stdout
 
         run_cli_checks(run, work, version)
-        with docker_container(image, work, interactive=True) as command:
+        with docker_container(image, work, user_args, interactive=True) as command:
             run_mcp([*command, "mcp", "--session", "/work/sess"])
     finally:
         docker_cleanup("image", "rm", image, missing="No such image")

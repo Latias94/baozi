@@ -19,6 +19,7 @@ const BEVY_MSRV: &str = "1.97.1";
 const FUZZ_NIGHTLY: &str = "nightly-2026-10-28";
 const WASM: &str = "wasm32-unknown-unknown";
 const WASM_BINDING: &str = "bindings/baozi-wasm";
+const WASM_FLAVORS: [&str; 3] = ["session", "preview", "preview-csg"];
 const PYTHON_BINDING: &str = "bindings/baozi-python";
 const BEVY: &str = "integrations/baozi-bevy";
 const WEB_WASM: &str = "web/demo/wasm";
@@ -558,9 +559,13 @@ impl Plan<'_> {
         for script in ["typecheck", "build", "test:types", "test"] {
             self.npm(WASM_BINDING, &["run", script]);
         }
-        self.command("node", &["scripts/build.mjs", "--flavor", "preview"])
+        for flavor in WASM_FLAVORS {
+            self.command("node", &["scripts/build.mjs", "--flavor", flavor])
+                .current_dir(&directory);
+        }
+        self.command("node", &["--test", "test/session_memory.mjs"])
+            .env("BAOZI_WASM_FLAVORS", WASM_FLAVORS.join(","))
             .current_dir(directory);
-        self.npm(WASM_BINDING, &["run", "test:session"]);
     }
 
     fn integrations(&mut self) {

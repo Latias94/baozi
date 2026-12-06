@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: proposed
 date: 2026-12-07
 authors:
   - Antigravity
@@ -8,7 +8,7 @@ decision_type: architecture
 depends_on:
   - docs/adr/0034-supported-targets-and-portability.md
   - docs/adr/0052-headless-procedural-modeling-kernel.md
-tracers:
+evidence:
   - bindings/baozi-wasm/ts/workerd.ts
   - crates/baozi-model/tests/fixtures/portable_v1_bracket.bzi
   - scripts/verify_musl_archive.py
@@ -67,13 +67,14 @@ flowchart LR
 
 ### Static Linux CLI archive
 
-The release bundle includes `x86_64-unknown-linux-musl` as the fourth native CLI archive, alongside
+The proposed release bundle includes `x86_64-unknown-linux-musl` as the fourth native CLI archive, alongside
 the glibc Linux, macOS, and Windows archives in `SHA256SUMS`. Archive qualification checks the musl
-license notice and requires an x86-64 ELF64 executable or static PIE with zero `INTERP` program
-headers and zero `NEEDED` dynamic entries. The runtime check executes the packaged binary in
+license notice in full and requires an x86-64 ELF64 executable or static PIE with an executable
+entry point, zero `INTERP` program headers, and zero `NEEDED` dynamic entries. The runtime check executes the packaged binary in
 `FROM scratch` with a mounted work directory. It exercises version and format reporting, `.bzi 1`
-check and format, session initialization and parameter edit, changed recipe digest, and GLB output.
-It also checks the pinned 4,416-byte MCP `tools/list` frame including its trailing LF, the wire
+check and format, session initialization and parameter edit, changed recipe digest, and GLB export
+and inspection. It checks the MCP initialization response, the pinned 4,416-byte `tools/list`
+frame including its trailing LF, the wire
 order `edit`, `history`, `query`, `build`, and history status at commit sequence 2. This evidence
 qualifies the archive for the exercised workflows. Native Tested qualification follows the separate
 matrix in ADR 0034. [CLI archive workflow](../../.github/workflows/release.yml)
@@ -81,23 +82,33 @@ matrix in ADR 0034. [CLI archive workflow](../../.github/workflows/release.yml)
 ### `portable-v1` parity
 
 The harness passes the exact raw UTF-8 bytes of the CSG-free `.bzi 1` bracket to the native CLI,
-Python `baozi3d`, and the WASM `preview` flavor in Node and real workerd. All four runtimes come
-from the same checkout and revision. [Shared fixture](../../crates/baozi-model/tests/fixtures/portable_v1_bracket.bzi)
+Python `baozi3d`, and the WASM `preview` flavor in Node and real workerd. Build the CLI, Python
+wheel, and WASM package from the reviewed revision and pass their paths explicitly. The report
+records the checkout commit, CLI binary SHA-256 and version, Python module path and distribution
+version, preview WASM SHA-256, and workerd version. Qualification requires `status: "qualified"`
+and all six runtime pairs. The three-runtime check reports `status: "partial"` when it passes.
+[Shared fixture](../../crates/baozi-model/tests/fixtures/portable_v1_bracket.bzi)
 
 | Class | Pass criteria |
 | --- | --- |
 | A — Bit-exact | Match the formatted source SHA-256, the check result (`passed`, parameter names, diagnostic count), and the canonical `recipe_digest` for both defaults and the `bolt_count=6`, `width=150mm` overrides. |
 | B — Structural and semantic | Match mesh, instance, and material counts, stored and evaluated vertex and triangle counts, and watertightness. Both AABB extrema agree within `1e-5` m per component. Contact verification must pass the checks below. |
-| C — Preview and GLB tolerance | Independently re-import each exported GLB and require exact mesh, vertex, and triangle counts and AABB extrema within `1e-5` m per component. Compare the `rest` single-view `iso` `256 × 256` clay and shaded PNGs as RGBA8. |
+| C — Source-to-GLB round trip | Re-import each runtime's GLB and require exact mesh, instance, and triangle counts and watertightness against its source scene, with AABB extrema within `1e-5` m per component. GLB export can split shared vertices at hard normal and UV seams. |
+| C — Cross-runtime GLB re-import | Across all four runtimes, require exact mesh, instance, material, vertex, and triangle counts and watertightness for the re-imports, with AABB extrema within `1e-5` m per component. |
+| C — Preview | Compare the `rest` single-view `iso` `256 × 256` clay and shaded PNGs as RGBA8. |
+
+Class A compares the declared parameter names reported by WASM with the full set probed through
+the CLI and Python check APIs. Both probe-based checks must reject an undeclared parameter.
 
 Class B runs with `contact_config` set to `enabled: true`, `near_gap_threshold_meters: 0.03`,
-and `fail_on_unknown: true`. The base plate and the cap authored as `top_cap` inside `crown_stack`
-must have a checked clearance verdict. Require `body_count > 0`, `budget_incomplete == false`,
+and `fail_on_unknown: true`. The explicit roots `/base_plate` and `/top_cap` must have a
+`contact.near_gap` verdict at `0.019` m within `1e-5` m. Require `body_count > 0`, `budget_incomplete == false`,
 `unexamined_pairs == 0`, zero `unknown` and `intersecting` statuses, and identical `status_counts`
 across runtimes. A missing or unchecked target pair fails qualification.
 
-Class C derives each non-empty foreground mask from RGB against the deterministic corner
-background. It requires mask IoU of at least `0.999` and maximum absolute delta of at most `1`
+Class C renders with `show_grid: false` and `show_overlay: false` and derives each non-empty
+geometry foreground mask from RGB against the deterministic corner background. It requires mask
+IoU of at least `0.999` and maximum absolute delta of at most `1`
 across all RGBA8 channels. The report records foreground counts, intersection and union counts,
 IoU, and the largest channel delta with its `(x, y, channel)` coordinate.
 
@@ -121,40 +132,25 @@ IoU, and the largest channel delta with its `(x, y, channel)` coordinate.
 
 ## Evidence
 
-All four runtimes built from the merged M7 checkout (`afe11cc29bccd5160f20f5cdad9a01556c660e2a`) —
-native `baozi` CLI, Python 3.13 `baozi3d`, WASM `preview` in Node, and WASM `preview` in real
-`workerd 2026-08-15` — passed `scripts/verify_portable_v1_parity.py --require-workerd` across all
-six pairwise comparisons with zero failures:
+A historical four-runtime run at `afe11cc29bccd5160f20f5cdad9a01556c660e2a` passed all six
+comparisons with the native CLI, Python 3.13, Node, and `workerd 2026-08-15`. That run used the
+previous fixture and default render decorations. Its default scene had 266 stored vertices and
+588 after GLB re-import. The override scene had 362 stored vertices and 784 after re-import.
 
-- **Class A (bit-exact across all four runtimes)**:
-  - Fixture & formatted SHA-256: `2751392120154be7573e747a0ac0a47ba02ec70d89e3a6ef99bb41fe3a6e83b4`
-  - Check result: `passed: true`, `diagnostics_count: 0`, `param_names: ["bolt_count", "has_brace", "tilt", "width"]`
-  - Default `recipe_digest`: `6ce8aeaabbe980ad9a04f78b1ea7a1e74fe5324f4f1f0bab5b8ac60828806241`
-  - Override (`bolt_count=6`, `width=150mm`) `recipe_digest`: `1f4a3a35554ea7f7d320f470fc01106c08d49c951393d4248d56967aad7d677a`
-- **Class B (structural & semantic parity across all four runtimes)**:
-  - Default: 8 meshes, 8 instances, 500 evaluated/stored triangles, 266 vertices, watertight,
-    `scene_bounds_max_delta_meters = 0.0`, contacts (`body_count = 8`, `disjoint = 12`,
-    `near_gap = 16`, `intersecting = 0`, `unknown = 0`, `unexamined_pairs = 0`,
-    `budget_incomplete = false`, target pair `/base_plate <-> node:2` gap `0.019 m` `contact.near_gap`).
-  - Override: 10 meshes, 10 instances, 684 evaluated/stored triangles, 362 vertices, watertight,
-    `scene_bounds_max_delta_meters = 0.0`, contacts (`body_count = 10`, `disjoint = 17`,
-    `near_gap = 28`, `intersecting = 0`, `unknown = 0`, `unexamined_pairs = 0`,
-    `budget_incomplete = false`).
-- **Class C (GLB re-import & decoded RGBA8 preview parity across all four runtimes)**:
-  - Exported GLB re-imports match exact mesh/triangle/vertex counts with cross-runtime bounds delta `0.0 m`.
-  - Fixed `rest` single-view `iso` `256 × 256` `clay` and `shaded` RGBA8 renders match across all
-    six runtime pairs with `mask_iou = 1.0` and `max_channel_delta = 0` (`30,446` foreground pixels
-    for defaults; `24,457` foreground pixels for overrides).
-- **Default package & edge runtime checks**:
-  - `bindings/baozi-wasm` default and `--no-default-features` Cargo trees exclude `baozi-model`,
-    `baozi-session`, `manifold-rust`, and `baozi-image-codec`.
-  - Default npm package builds exactly one shared `.wasm` binary and passes `npm test` (57/57),
-    `npm run test:session` (14/14), and `npm run test:workerd-runtime` (`workerd 2026-08-15` `[ PASS ] baozi`,
-    including wrong-module retry recovery with `fetch` throwing).
-- **Static Linux `musl` archive**:
-  - Verified locally via `bundle_cli_licenses.py --target x86_64-unknown-linux-musl --check` and
-    `scripts/tests/test_verify_musl_archive.py`; `FROM scratch` ELF, recipe, session, GLB, and
-    4,416-byte MCP stdio execution are gated on Linux runners in `validation-jobs.yml` and `release.yml`.
+The full pinned musl notice and the archive verifier's unit tests can be checked locally. Linux
+archive execution is wired into the `musl-qualification` job and the CLI artifact workflow.
+The passing Linux `FROM scratch` run on `main` is pending.
+[Full Validation workflow](../../.github/workflows/validation-jobs.yml)
 
-Reviewed and accepted on 2026-12-07 under autonomous milestone approval for M7 (`feat/m7-web-edge-parity`).
+## Promotion requirements
+
+1. Record a passing Linux `musl-qualification` CI run on `main`, including the run ID, reviewed
+   revision, target triple, archive SHA-256, and `FROM scratch` CLI and MCP result. Rebuild the
+   candidate artifacts and re-run `scripts/verify_portable_v1_parity.py --require-workerd` on the
+   updated fixture with `/base_plate` and `/top_cap` as explicit roots. Record the qualified
+   report, including the fixture SHA-256 and all six runtime pairs.
+2. Retain an explicit approval record from maintainer `Latias94` naming the approver, approval
+   date, reviewed revision, and exact scope of the decision. Promote the ADR and update the index
+   together in the reviewed change.
+
 [ADR governance](../contributing/adr-governance.md#controlled-trials-and-promotion)
