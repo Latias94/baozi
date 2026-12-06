@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Optional, Union
+from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional, Union
 
 import numpy as np
 from numpy.typing import NDArray
@@ -16,6 +16,8 @@ from baozi3d import (
     AuditReport,
     AuditTarget,
     BaoziError,
+    BaoziInvalidInputError,
+    BaoziSessionError,
     Bounds,
     CancellationToken,
     ContactAuditReport,
@@ -42,6 +44,7 @@ from baozi3d import (
     ProgressEvent,
     Scene,
     SceneSpace,
+    Session,
     SourceLocation,
     TexcoordInfo,
     load_bytes,
@@ -185,6 +188,27 @@ def error_details(error: BaoziError) -> None:
     assert_type(error.code, str)
     assert_type(error.diagnostics, list[Diagnostic])
     assert_type(BaoziError("message").diagnostics, list[Diagnostic])
+
+
+def session_smoke(path: Path) -> None:
+    session = assert_type(Session.init(path, asset_root=path, export_root=str(path)), Session)
+    reader = assert_type(Session.open(str(path), read_only=True, asset_root=path, export_root=path), Session)
+    assert_type(Session.in_memory(read_only=False), Session)
+    token = CancellationToken()
+    assert_type(reader.head(cancellation=token), dict[str, Any])
+    request: Mapping[str, Any] = {"tool": "history", "action": "status"}
+    raw = '{"tool":"history","action":"status"}'
+    assert_type(reader.execute(request, cancellation=token, read_only=True, asset_root=path,
+                               export_root=str(path), lock_timeout_ms=50), dict[str, Any])
+    assert_type(reader.execute(raw), dict[str, Any])
+    assert_type(reader.execute_json(raw, cancellation=token, read_only=True, asset_root=str(path),
+                                    export_root=path, lock_timeout_ms=50), str)
+    assert_type(session.gc(cancellation=token), dict[str, Any])
+    assert_type(session.recover(recreate=True, cancellation=token), dict[str, Any])
+    assert_type(Session.describe(), dict[str, Any])
+    assert_type(Session.describe("box"), dict[str, Any])
+    error: BaoziSessionError = BaoziInvalidInputError("invalid session request")
+    assert_type(error.code, str)
 
 
 def model_smoke(scene: Scene) -> None:

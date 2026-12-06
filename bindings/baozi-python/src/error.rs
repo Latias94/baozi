@@ -1,5 +1,6 @@
 use baozi::model::{ModelError, ModelErrorKind};
 use baozi::scene::ValidationError;
+use baozi::session::{SessionError, SessionErrorKind};
 use baozi::{
     EvalError, ExportError, ExportErrorKind, ImportError, ImportErrorKind, PostProcessError,
     PostProcessErrorKind,
@@ -65,6 +66,18 @@ create_exception!(
     BaoziError,
     "The operation was cancelled."
 );
+create_exception!(
+    baozi3d,
+    BaoziSessionError,
+    BaoziError,
+    "A session operation failed."
+);
+create_exception!(
+    baozi3d,
+    BaoziInvalidInputError,
+    BaoziSessionError,
+    "A session request had invalid input."
+);
 
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
@@ -100,6 +113,11 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         py.get_type::<BaoziLimitExceededError>(),
     )?;
     module.add("BaoziCancelledError", py.get_type::<BaoziCancelledError>())?;
+    module.add("BaoziSessionError", py.get_type::<BaoziSessionError>())?;
+    module.add(
+        "BaoziInvalidInputError",
+        py.get_type::<BaoziInvalidInputError>(),
+    )?;
     Ok(())
 }
 
@@ -112,6 +130,20 @@ fn details(py: Python<'_>, error: PyErr, code: &str, rows: Vec<Py<Diagnostic>>) 
         Ok(()) => error,
         Err(error) => error,
     }
+}
+
+pub(crate) fn session(py: Python<'_>, error: SessionError) -> PyErr {
+    let code = format!("session.{}", error.code());
+    let message = error.to_string();
+    let exception = match error.kind {
+        SessionErrorKind::Cancelled => BaoziCancelledError::new_err(message),
+        SessionErrorKind::BudgetExceeded => BaoziLimitExceededError::new_err(message),
+        SessionErrorKind::InvalidRequest | SessionErrorKind::ValidationFailed => {
+            BaoziInvalidInputError::new_err(message)
+        }
+        _ => BaoziSessionError::new_err(message),
+    };
+    details(py, exception, &code, Vec::new())
 }
 
 pub(crate) fn model(py: Python<'_>, error: ModelError) -> PyErr {

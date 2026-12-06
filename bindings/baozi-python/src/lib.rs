@@ -17,6 +17,7 @@ mod path;
 mod profile;
 mod report;
 mod scene;
+mod session;
 
 use std::path::PathBuf;
 
@@ -109,6 +110,7 @@ fn _baozi3d(module: &Bound<'_, PyModule>) -> PyResult<()> {
     error::register(module)?;
     audit::register(module)?;
     module.add_class::<CancellationToken>()?;
+    module.add_class::<session::Session>()?;
     module.add_class::<ProgressEvent>()?;
     module.add_class::<ImportReport>()?;
     module.add_class::<ExportBytesResult>()?;
@@ -140,7 +142,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn embedded_python_model_api() {
+    fn embedded_python_model_and_session_apis() {
         Python::initialize();
         Python::attach(|py| {
             let module = PyModule::new(py, "_baozi3d").unwrap();
@@ -162,7 +164,9 @@ mod tests {
 sys.dont_write_bytecode = True
 import unittest
 import test_model
+import test_session
 suite = unittest.defaultTestLoader.loadTestsFromModule(test_model)
+suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(test_session))
 result = unittest.TextTestRunner(verbosity=2).run(suite)
 assert result.wasSuccessful()
 ",
@@ -171,7 +175,7 @@ assert result.wasSuccessful()
             );
             if let Err(err) = result {
                 err.print(py);
-                panic!("embedded model API tests failed");
+                panic!("embedded model or session API tests failed");
             }
         });
     }

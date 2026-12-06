@@ -1,6 +1,6 @@
 import builtins
 from os import PathLike
-from typing import Literal, Mapping, NoReturn, Sequence, TypedDict, final
+from typing import Any, Literal, Mapping, NoReturn, Sequence, TypedDict, final
 
 import numpy as np
 from numpy.typing import NDArray
@@ -27,12 +27,14 @@ __all__ = [
     "BaoziEvalError",
     "BaoziExportError",
     "BaoziImportError",
+    "BaoziInvalidInputError",
     "BaoziLimitExceededError",
     "BaoziModelError",
     "CompiledModel",
     "ModelDiagnostic",
     "Profile2D",
     "BaoziPostProcessError",
+    "BaoziSessionError",
     "BaoziValidationError",
     "Bounds",
     "CancellationToken",
@@ -57,6 +59,7 @@ __all__ = [
     "ReadOnlyBuffer",
     "Scene",
     "SceneSpace",
+    "Session",
     "SourceLocation",
     "TexcoordInfo",
     "load_bytes",
@@ -107,6 +110,54 @@ class CancellationToken:
     def cancel(self) -> None: ...
     @property
     def is_cancelled(self) -> bool: ...
+
+@final
+class Session:
+    def __new__(cls, _forbidden: NoReturn, /) -> Session: ...
+    @staticmethod
+    def init(
+        path: str | PathLike[str],
+        *,
+        asset_root: str | PathLike[str] | None = None,
+        export_root: str | PathLike[str] | None = None,
+    ) -> Session: ...
+    @staticmethod
+    def open(
+        path: str | PathLike[str],
+        *,
+        read_only: bool = False,
+        asset_root: str | PathLike[str] | None = None,
+        export_root: str | PathLike[str] | None = None,
+    ) -> Session: ...
+    @staticmethod
+    def in_memory(*, read_only: bool = False) -> Session: ...
+    def head(self, *, cancellation: CancellationToken | None = None) -> dict[str, Any]: ...
+    def execute_json(
+        self,
+        request_json: str,
+        *,
+        cancellation: CancellationToken | None = None,
+        read_only: bool | None = None,
+        asset_root: str | PathLike[str] | None = None,
+        export_root: str | PathLike[str] | None = None,
+        lock_timeout_ms: int | None = None,
+    ) -> str: ...
+    def execute(
+        self,
+        request: Mapping[str, Any] | str,
+        *,
+        cancellation: CancellationToken | None = None,
+        read_only: bool | None = None,
+        asset_root: str | PathLike[str] | None = None,
+        export_root: str | PathLike[str] | None = None,
+        lock_timeout_ms: int | None = None,
+    ) -> dict[str, Any]: ...
+    def gc(self, *, cancellation: CancellationToken | None = None) -> dict[str, Any]: ...
+    def recover(
+        self, *, recreate: bool = False, cancellation: CancellationToken | None = None,
+    ) -> dict[str, Any]: ...
+    @staticmethod
+    def describe(op: str | None = None) -> dict[str, Any]: ...
 
 @final
 class ProgressEvent:
@@ -445,6 +496,8 @@ class BaoziExportError(BaoziError): ...
 class BaoziLimitExceededError(BaoziError): ...
 class BaoziCancelledError(BaoziError): ...
 class BaoziModelError(BaoziError): ...
+class BaoziSessionError(BaoziError): ...
+class BaoziInvalidInputError(BaoziSessionError): ...
 
 
 @final

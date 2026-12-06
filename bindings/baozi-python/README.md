@@ -88,6 +88,28 @@ The explicit selection also works with literal names, including authored sockets
 built-in anchors. `Assembly.add(..., parent="base")` selects a previously registered placement
 by its literal name when the method is called.
 
+## Author recipes in a session
+
+```python
+import baozi3d
+
+session = baozi3d.Session.in_memory()
+receipt = session.execute({
+    "tool": "edit",
+    "request_id": "initial-recipe",
+    "expected_head": "force_latest",
+    "ops": [{"op": "replace_recipe", "recipe": {"schema_version": 1}}],
+})
+if receipt["committed"]:
+    print(session.head()["commit_id"])
+```
+
+Use `Session.init(path)` to initialize a directory and `Session.open(path)` to reopen it. Use `read_only=True` with `open` or `in_memory` to keep the handle read-only. Pass `asset_root` and `export_root` to authorize native ingest and materialization. Both execution methods accept per-call roots, `read_only=True`, and `lock_timeout_ms`.
+
+`execute_json` takes the original request string and returns the compact JSON receipt. `execute` accepts a mapping of JSON values or the same original string and returns a dictionary. Use raw JSON to preserve exact numeric spellings for recipe parsing and request replay. `head()` exposes `store_instance_id`, `commit_seq`, `recipe_rev`, and `commit_id`. Receipts use the session protocol's `head_commit` field. `Session.describe()` lists the tools and operations, and `Session.describe("box")` returns the matching schema and example.
+
+Session operations release the GIL. Pass a shared `CancellationToken` to `head`, `execute`, `execute_json`, `gc`, or `recover` to request cancellation from another thread. `gc()` sweeps unreferenced objects and abandoned temporary files. `recover(recreate=True)` rotates the store generation. Session exceptions carry stable codes such as `session.head_conflict`, `session.invalid_request`, and `session.cancelled`. A rejected verification returns a receipt with `committed=False` and `gate_failures`, including available witness coordinates.
+
 ## Export scenes
 
 `Scene.export_bytes(name, *, mode="lenient")` returns an `ExportBytesResult` with read-only `bytes`, `format`, and `diagnostics` properties. Use `result.bytes` or `bytes(result)` to get the self-contained payload. `Scene.export_file(path, *, mode="lenient")` returns an `ExportReport` with `format`, `diagnostics`, and `written_sidecars`.
@@ -124,7 +146,7 @@ Baozi loads NumPy when an array accessor first needs it. The first request for e
 
 ## Errors and typing
 
-`BaoziError` is the base for `BaoziImportError`, `BaoziValidationError`, `BaoziPostProcessError`, `BaoziEvalError`, `BaoziExportError`, `BaoziLimitExceededError`, and `BaoziCancelledError`. Exceptions raised by Baozi expose a machine-readable `code` and a list of `diagnostics`. Directly constructed exceptions start with an empty code and their own empty diagnostic list. Diagnostics have a severity, code, message, and optional `SourceLocation` with a path, line, column, and byte range. The import and export modes are `lenient` and `strict`.
+`BaoziError` is the base for `BaoziImportError`, `BaoziValidationError`, `BaoziPostProcessError`, `BaoziEvalError`, `BaoziExportError`, `BaoziModelError`, `BaoziSessionError`, `BaoziLimitExceededError`, and `BaoziCancelledError`. `BaoziInvalidInputError` is a subclass of `BaoziSessionError`. Exceptions raised by Baozi expose a machine-readable `code` and a list of `diagnostics`. Directly constructed exceptions start with an empty code and their own empty diagnostic list. Diagnostics have a severity, code, message, and optional `SourceLocation` with a path, line, column, and byte range. The import and export modes are `lenient` and `strict`.
 
 The package includes PEP 561 type information. From an active virtual environment in this directory, build the extension and run the Python checks with the repository's corpus fixtures available.
 
