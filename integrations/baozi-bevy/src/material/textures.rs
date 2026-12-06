@@ -2,7 +2,11 @@ use std::collections::HashMap;
 
 use baozi::{
     CancellationToken, ImportLimits, Scene, SharedBytes,
-    image_codec::{DecodeLimits, decode_image_rgba8},
+    image_codec::{
+        DecodeImagesToRaw, DecodeLimits, ImageContainerFormat, decode_image_rgba8,
+        inspect_image_data,
+    },
+    postprocess::{PassContext, PostProcessError, PostProcessPass},
     scene::{
         ColorInterpretation, Image as BaoziImage, ImageData, ImageId, Material, MipmapFilter,
         PixelFormat, Sampler, SamplerId, TexelFilter, TextureAddressMode, TextureBinding,
@@ -21,6 +25,71 @@ use bevy::{
 use crate::{BaoziLoadError, report::ProjectionDiagnostics};
 
 use super::warn_binding;
+
+pub(crate) struct DecodeImages {
+    decoder: DecodeImagesToRaw,
+    max_output_bytes: u64,
+}
+
+impl DecodeImages {
+    pub(crate) fn new(limits: ImportLimits) -> Self {
+        const DEFAULT_DECODED_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
+        let max_output_bytes = limits.max_image_bytes.min(DEFAULT_DECODED_IMAGE_BYTES);
+        Self {
+            decoder: DecodeImagesToRaw::new()
+                .with_limits(DecodeLimits::from_import_limits(limits))
+                .with_max_output_bytes(max_output_bytes as usize),
+            max_output_bytes,
+        }
+    }
+}
+
+impl PostProcessPass for DecodeImages {
+    fn name(&self) -> &'static str {
+        self.decoder.name()
+    }
+
+    fn run(
+        &self,
+        scene: &mut Scene,
+        context: &mut PassContext<'_>,
+    ) -> Result<(), PostProcessError> {
+        let mut remaining = self.max_output_bytes;
+        // Reserve the aggregate output from headers before the codec can enter either decode path.
+        for (index, image) in scene.images.iter().enumerate() {
+            context.check_cancelled()?;
+            if !matches!(image.data, ImageData::Encoded { .. }) {
+                continue;
+            }
+            let metadata = inspect_image_data(&image.data);
+            if matches!(
+                metadata.format,
+                ImageContainerFormat::Ktx2 | ImageContainerFormat::Unknown
+            ) {
+                return Err(PostProcessError::invalid(
+                    "unsupported encoded image format",
+                ));
+            }
+            let over_budget = || {
+                PostProcessError::invalid(format!(
+                    "decoded image {index} exceeds the remaining output budget of {remaining} bytes"
+                ))
+            };
+            let bytes = match metadata.decoded_rgba_bytes_estimate {
+                Some(bytes) => bytes,
+                None if metadata.width.is_some() => return Err(over_budget()),
+                None => {
+                    return Err(PostProcessError::invalid(format!(
+                        "could not read dimensions from {} image {index}",
+                        metadata.format.as_str()
+                    )));
+                }
+            };
+            remaining = remaining.checked_sub(bytes).ok_or_else(over_budget)?;
+        }
+        self.decoder.run(scene, context)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Slot {

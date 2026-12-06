@@ -12,6 +12,7 @@ use crate::{BaoziLoadError, labeled, report::ProjectionDiagnostics};
 
 mod textures;
 
+pub(crate) use textures::DecodeImages;
 use textures::{ImagePlan, ImageUpload, Slot};
 
 pub(crate) struct MaterialAssets {

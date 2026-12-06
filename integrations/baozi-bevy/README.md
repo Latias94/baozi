@@ -66,7 +66,8 @@ Use `BaoziPlugin::with_importer(Arc<Importer>)` to share a configured Baozi impo
 loader. The importer's limits apply to dependency discovery, import, and default image decoding.
 An explicit `BaoziPlugin::with_limits(...)` overrides those limits regardless of builder order.
 When registering a loader directly, `BaoziAssetLoader::with_importer(...)` accepts either an
-owned `Importer` or an `Arc<Importer>`.
+owned `Importer` or an `Arc<Importer>`. After initializing the Bevy asset types, call
+`loader.register(&mut app)` to enable bounded reads for external sidecars.
 
 The default importer uses Lenient mode. With the `format-gltf` feature, both `BaoziPlugin` and
 `BaoziAssetLoader` offer `with_strict_gltf(preset)`. It enables Strict mode for all formats
