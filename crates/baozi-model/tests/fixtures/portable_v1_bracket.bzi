@@ -34,11 +34,13 @@ top_cap = box(width * 0.36, 12mm, depth * 0.42)
     paint(all, brass)
 |
     translate(0, 32mm, 0)
+pedestal = cylinder(8mm, 6mm, 24) | paint(all, accent) | translate(0, 44mm, 0)
 hub_finial = revolve { points_rz: [[0, 0], [10mm, 0], [8mm, 12mm], [0, 14mm]], segments: 24, } |
     paint(all, accent)
-crown_stack = top_cap | place_on_top(hub_finial, 4mm)
+crown_stack = pedestal | place_on_top(hub_finial, 2mm)
 
 root { source: base_plate, name: "base_plate" }
+root { source: top_cap, name: "top_cap" }
 root { source: crown_stack, name: "crown_stack" }
 
 for i in 0..bolt_count {

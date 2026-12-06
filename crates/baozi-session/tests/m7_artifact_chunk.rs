@@ -98,6 +98,60 @@ fn read_artifact_chunk_matches_query_read_artifact_and_enforces_bounds() {
     }
     assert_eq!(assembled.as_slice(), SAMPLE_BRACKET_BZI.as_bytes());
 
+    let total_len = usize::try_from(artifact.byte_len).unwrap();
+    let whole = session
+        .read_artifact_bytes(
+            &artifact.artifact_id,
+            &artifact.store_instance_id,
+            total_len,
+            &control,
+        )
+        .unwrap();
+    assert_eq!(whole.filename, "bracket.bzi");
+    assert_eq!(whole.role, ArtifactRole::Recipe);
+    assert_eq!(whole.offset, 0);
+    assert_eq!(whole.total_bytes, artifact.byte_len);
+    assert_eq!(whole.sha256, artifact.sha256);
+    assert!(whole.eof);
+    assert_eq!(whole.bytes, assembled);
+
+    assert_eq!(
+        session
+            .read_artifact_bytes(
+                &artifact.artifact_id,
+                &artifact.store_instance_id,
+                total_len.saturating_sub(1),
+                &control,
+            )
+            .unwrap_err()
+            .kind,
+        SessionErrorKind::BudgetExceeded
+    );
+    assert_eq!(
+        session
+            .read_artifact_bytes(
+                &artifact.artifact_id,
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                total_len,
+                &control,
+            )
+            .unwrap_err()
+            .kind,
+        SessionErrorKind::StoreInstanceMismatch
+    );
+    assert_eq!(
+        session
+            .read_artifact_bytes(
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                &artifact.store_instance_id,
+                total_len,
+                &control,
+            )
+            .unwrap_err()
+            .kind,
+        SessionErrorKind::NotFound
+    );
+
     let tail = session
         .read_artifact_chunk(
             &artifact.artifact_id,

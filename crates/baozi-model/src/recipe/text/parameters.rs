@@ -41,10 +41,10 @@ pub struct BziParamSummary {
     pub override_value: Option<ParamValue>,
     /// Effective resolved value when lowering succeeded.
     pub effective_value: Option<ParamValue>,
-    /// Optional numeric minimum bound when declared.
-    pub min: Option<f64>,
-    /// Optional numeric maximum bound when declared.
-    pub max: Option<f64>,
+    /// Optional numeric minimum bound when declared, retaining integer precision.
+    pub min: Option<ParamValue>,
+    /// Optional numeric maximum bound when declared, retaining integer precision.
+    pub max: Option<ParamValue>,
 }
 
 /// Summarizes declared `bzi 1` parameters, bounds, defaults, and active overrides.
@@ -94,14 +94,13 @@ pub fn summarize_bzi_params(
                 .and_then(|value| json_to_param_value(info.kind, value));
             let min = entry
                 .and_then(|map| map.get("min"))
-                .and_then(serde_json::Value::as_f64);
+                .and_then(|value| json_to_param_value(info.kind, value));
             let max = entry
                 .and_then(|map| map.get("max"))
-                .and_then(serde_json::Value::as_f64);
+                .and_then(|value| json_to_param_value(info.kind, value));
             let override_value = parsed
                 .as_ref()
-                .and_then(|item| item.param_overrides.get(&name).cloned())
-                .or_else(|| overrides.get(&name).cloned());
+                .and_then(|item| item.param_overrides.get(&name).cloned());
             let effective_value = parsed
                 .as_ref()
                 .and_then(|item| item.resolved.resolved_params.get(&name).cloned());

@@ -193,6 +193,41 @@ pub(crate) fn chunk_raw(
     })
 }
 
+pub(crate) fn read_all_raw(
+    store: &Maintenance<'_>,
+    artifact: &SessionArtifactRef,
+    max_bytes: usize,
+) -> Result<ArtifactChunkBytes, SessionError> {
+    if artifact.byte_len > max_bytes as u64 {
+        return Err(SessionError::new(
+            crate::SessionErrorKind::BudgetExceeded,
+            "artifact exceeds the requested read byte limit",
+        ));
+    }
+    let limit = usize::try_from(artifact.byte_len).map_err(|_| {
+        SessionError::new(
+            crate::SessionErrorKind::BudgetExceeded,
+            "artifact exceeds addressable memory",
+        )
+    })?;
+    let bytes = store.artifact_chunk(
+        &artifact.object_id,
+        artifact.byte_len,
+        &artifact.sha256,
+        0,
+        limit,
+    )?;
+    Ok(ArtifactChunkBytes {
+        filename: artifact.filename.clone(),
+        role: artifact.role,
+        offset: 0,
+        total_bytes: artifact.byte_len,
+        eof: true,
+        sha256: artifact.sha256.clone(),
+        bytes,
+    })
+}
+
 pub(crate) fn chunk(
     store: &Maintenance<'_>,
     artifact: &SessionArtifactRef,

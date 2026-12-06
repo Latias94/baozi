@@ -51,8 +51,8 @@ fn portable_v1_bracket_fixture_is_formatted_valid_and_parametric() {
     assert_eq!(width.dimension, ValueDimension::LengthMeters);
     assert_eq!(width.default_value, Some(ParamValue::Float(0.12)));
     assert_eq!(width.effective_value, Some(ParamValue::Float(0.12)));
-    assert_eq!(width.min, Some(0.08));
-    assert_eq!(width.max, Some(0.2));
+    assert_eq!(width.min, Some(ParamValue::Float(0.08)));
+    assert_eq!(width.max, Some(ParamValue::Float(0.2)));
 
     let mut overrides = BTreeMap::new();
     overrides.insert("bolt_count".into(), ParamValue::Uint(6));
@@ -105,9 +105,11 @@ fn check_report_passed_never_hides_dropped_errors_and_summary_falls_back() {
     assert!(report.diagnostics.is_empty());
     assert!(!report.passed(), "dropped errors must fail passed()");
 
+    let mut failing_overrides = BTreeMap::new();
+    failing_overrides.insert("width".into(), ParamValue::Float(0.18));
     let params = summarize_bzi_params(
         broken,
-        &BTreeMap::new(),
+        &failing_overrides,
         &budget,
         &text_budget,
         &template_budget,
@@ -116,5 +118,43 @@ fn check_report_passed_never_hides_dropped_errors_and_summary_falls_back() {
     assert_eq!(params.len(), 1);
     assert_eq!(params[0].name, "width");
     assert_eq!(params[0].dimension, ValueDimension::LengthMeters);
+    assert_eq!(params[0].override_value, None);
     assert_eq!(params[0].effective_value, None);
+}
+
+#[test]
+fn summarize_bzi_params_preserves_lossless_64bit_integer_bounds() {
+    let budget = ModelBudget::default();
+    let text_budget = TextParseBudget::for_model(&budget);
+    let template_budget = TemplateBudget::default();
+    let source = concat!(
+        "bzi 1\n",
+        "param hi: uint = 9007199254740993 [9007199254740992..9007199254740995]\n",
+        "param lo: int = -9007199254740993 [-9007199254740995..-9007199254740992]\n",
+        "body = box(10mm, 10mm, 10mm)\n",
+    );
+
+    let params = summarize_bzi_params(
+        source,
+        &BTreeMap::new(),
+        &budget,
+        &text_budget,
+        &template_budget,
+        CsgControl::default(),
+    );
+    let hi = params.iter().find(|entry| entry.name == "hi").unwrap();
+    assert_eq!(hi.min, Some(ParamValue::Uint(9_007_199_254_740_992)));
+    assert_eq!(hi.max, Some(ParamValue::Uint(9_007_199_254_740_995)));
+    assert_eq!(
+        hi.effective_value,
+        Some(ParamValue::Uint(9_007_199_254_740_993))
+    );
+
+    let lo = params.iter().find(|entry| entry.name == "lo").unwrap();
+    assert_eq!(lo.min, Some(ParamValue::Int(-9_007_199_254_740_995)));
+    assert_eq!(lo.max, Some(ParamValue::Int(-9_007_199_254_740_992)));
+    assert_eq!(
+        lo.effective_value,
+        Some(ParamValue::Int(-9_007_199_254_740_993))
+    );
 }
