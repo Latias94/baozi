@@ -253,48 +253,39 @@ fn bounded_recipe_bytes<'py>(
     source: &Bound<'py, PyString>,
     budget: &ModelBudget,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let py = source.py();
-    let mut ledger = ModelLedger::new(budget);
-    let mut charge = |bytes| {
-        ledger
+    let limit = budget.max_recipe_bytes.min(budget.max_memory_bytes);
+    bounded_utf8_bytes(source, limit, budget.max_memory_bytes)?.map_err(|bytes| {
+        let mut ledger = ModelLedger::new(budget);
+        let err = ledger
             .charge_recipe_bytes(bytes)
             .and_then(|()| ledger.charge_memory(bytes))
-            .map_err(|err| error::model(py, err))
-    };
-    // The true code point count is a lower bound on UTF-8 bytes, even for str subclasses.
+            .expect_err("UTF-8 input exceeds the recipe or memory budget");
+        error::model(source.py(), err)
+    })
+}
+
+fn bounded_utf8_bytes<'py>(
+    source: &Bound<'py, PyString>,
+    limit: usize,
+    memory_limit: usize,
+) -> PyResult<Result<Bound<'py, PyBytes>, usize>> {
     let code_points = source.code_point_len()?;
-    charge(code_points)?;
-    let limit = budget.max_recipe_bytes.min(budget.max_memory_bytes);
     // The core parser bills the encoded input buffer. Borrow immutable Python
     // bytes directly to avoid the extra Rust copy made by abi3-py39 to_cow().
     if code_points <= limit / 4 {
-        return source.encode_utf8();
+        return source.encode_utf8().map(Ok);
     }
-
-    // A slice and its UTF-8 encoding can each use four bytes per code point.
-    let chunk_size = (limit / 8).clamp(1, 16_384);
-    let get_slice = py.get_type::<PyString>().getattr("__getitem__")?;
-    let slice_type = py.get_type::<PySlice>();
-    let encode_chunk = |start, end| {
-        let slice = slice_type.call1((start, end, 1))?;
-        let chunk = get_slice.call1((source, slice))?.cast_into::<PyString>()?;
-        chunk.encode_utf8()
+    let size = match bounded_utf8_size(source, code_points, limit)? {
+        Ok(size) => size,
+        Err(bytes) => return Ok(Err(bytes)),
     };
-    // Count the actual UTF-8 bytes before allocating the full output.
-    for start in (0..code_points).step_by(chunk_size) {
-        let end = start.saturating_add(chunk_size).min(code_points);
-        let bytes = encode_chunk(start, end)?;
-        charge(bytes.as_bytes().len() - (end - start))?;
-    }
 
     // CPython can reserve four bytes per code point when encoding a mixed-width
     // string. Fill the exact-sized buffer by slices after the length check.
-    let size = ledger.usage().recipe_bytes;
-    let chunk_size = chunk_size.min(((budget.max_memory_bytes - size) / 8).max(1));
-    PyBytes::new_with(py, size, |mut output| {
-        for start in (0..code_points).step_by(chunk_size) {
-            let end = start.saturating_add(chunk_size).min(code_points);
-            let encoded = encode_chunk(start, end)?;
+    let chunk_size = utf8_chunk_size(limit.min(memory_limit - size));
+    PyBytes::new_with(source.py(), size, |mut output| {
+        for chunk in utf8_chunks(source, code_points, chunk_size)? {
+            let (encoded, _) = chunk?;
             let bytes = encoded.as_bytes();
             let (head, tail) = output.split_at_mut(bytes.len());
             head.copy_from_slice(bytes);
@@ -302,6 +293,48 @@ fn bounded_recipe_bytes<'py>(
         }
         Ok(())
     })
+    .map(Ok)
+}
+
+fn bounded_utf8_size(
+    source: &Bound<'_, PyString>,
+    code_points: usize,
+    limit: usize,
+) -> PyResult<Result<usize, usize>> {
+    // Each unscanned code point contributes at least one UTF-8 byte.
+    let mut size = code_points;
+    if size > limit {
+        return Ok(Err(size));
+    }
+    for chunk in utf8_chunks(source, code_points, utf8_chunk_size(limit))? {
+        let (encoded, points) = chunk?;
+        size = size.saturating_add(encoded.as_bytes().len() - points);
+        if size > limit {
+            return Ok(Err(size));
+        }
+    }
+    Ok(Ok(size))
+}
+
+fn utf8_chunk_size(bytes: usize) -> usize {
+    // A slice and its UTF-8 encoding can each use four bytes per code point.
+    (bytes / 8).clamp(1, 16_384)
+}
+
+fn utf8_chunks<'a, 'py>(
+    source: &'a Bound<'py, PyString>,
+    code_points: usize,
+    chunk_size: usize,
+) -> PyResult<impl Iterator<Item = PyResult<(Bound<'py, PyBytes>, usize)>> + 'a> {
+    let py = source.py();
+    let get_slice = py.get_type::<PyString>().getattr("__getitem__")?;
+    let slice_type = py.get_type::<PySlice>();
+    Ok((0..code_points).step_by(chunk_size).map(move |start| {
+        let end = start.saturating_add(chunk_size).min(code_points);
+        let slice = slice_type.call1((start, end, 1))?;
+        let chunk = get_slice.call1((source, slice))?.cast_into::<PyString>()?;
+        Ok((chunk.encode_utf8()?, end - start))
+    }))
 }
 
 /// Checks the cumulative work of one Python recipe encoder.
@@ -383,13 +416,12 @@ fn override_budget_error(py: Python<'_>) -> PyErr {
 }
 
 fn override_text(text: &Bound<'_, PyString>, remaining: &mut usize) -> PyResult<String> {
-    let py = text.py();
-    let limit_error = || override_budget_error(py);
-    if text.code_point_len()? > *remaining {
-        return Err(limit_error());
+    let code_points = text.code_point_len()?;
+    if code_points > *remaining / 4 && bounded_utf8_size(text, code_points, *remaining)?.is_err() {
+        return Err(override_budget_error(text.py()));
     }
     let text = text.to_cow()?;
-    *remaining = remaining.checked_sub(text.len()).ok_or_else(limit_error)?;
+    *remaining -= text.len();
     Ok(text.into_owned())
 }
 
@@ -536,7 +568,7 @@ fn compile_source(
                     RecipeFormat::Json => text::recipe_source_payload(bytes),
                     RecipeFormat::BziText => {
                         let source = std::str::from_utf8(bytes).expect("Python encoded UTF-8");
-                        return bzi::parse_bzi(source, &overrides, &budget)?
+                        return bzi::parse_bzi(source, &overrides, &budget, control)?
                             .compile(source, &budget, &options, &mut resolver, control)
                             .map_err(bzi::model_text_error);
                     }

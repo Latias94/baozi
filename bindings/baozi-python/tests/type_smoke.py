@@ -52,6 +52,7 @@ from baozi3d import (
     load_file,
 )
 from baozi3d._baozi3d import ReadOnlyBuffer
+from baozi3d._typing import ParamValue
 
 if TYPE_CHECKING:
     ReadOnlyBuffer()  # type: ignore[call-arg]
@@ -268,11 +269,12 @@ def model_text_smoke(scene: Scene, source: str, recipe: str) -> None:
     budget = ModelBudget(max_recipe_bytes=32_000)
     text_budget = model.TextParseBudget(max_diagnostics=16, max_call_depth=8, max_eval_steps=8192)
     template_budget = model.TemplateBudget(max_expr_bytes=256)
-    params: Mapping[str, object] = {"size": 2.0}
+    params: Mapping[str, ParamValue] = {"size": 2.0}
     check = assert_type(model.check_recipe_bzi(source, params=params, budget=budget,
                                                text_budget=text_budget, template_budget=template_budget),
                         model.TextCheckReport)
     assert_type(model.check_recipe_bzi(source, cli_params=[("size", "2m")]), model.TextCheckReport)
+    assert_type(model.check_recipe_bzi(source), model.TextCheckReport)
     assert_type(check["lowered_digest"], Optional[str])
     assert_type(check["dropped_diagnostics"], int)
     assert_type(check["max_dropped_severity"], Optional[Literal["info", "warning", "error"]])
@@ -288,6 +290,8 @@ def model_text_smoke(scene: Scene, source: str, recipe: str) -> None:
     assert_type(model.format_source_bzi(source, budget=budget, text_budget=text_budget), str)
     if TYPE_CHECKING:
         model.check_recipe_bzi(source, cli_params=[("size", 2.0)])  # type: ignore[list-item]
+        model.check_recipe_bzi(source, params={}, cli_params=[])  # type: ignore[call-overload]
+        model.check_recipe_bzi(source, params={"size": object()})  # type: ignore[dict-item]
         model.format_source_bzi(source, text_budget={"max_unknown": 4})  # type: ignore[arg-type]
     resolved = assert_type(model.parse_bzi_to_recipe_json(source, params={"size": 2.0}, budget=budget), str)
     assert_type(model.format_recipe_bzi(resolved), str)

@@ -1,6 +1,6 @@
 import builtins
 from os import PathLike
-from typing import Any, Literal, Mapping, NoReturn, Sequence, TypedDict, final
+from typing import Any, Literal, Mapping, NoReturn, Sequence, TypedDict, final, overload
 
 import numpy as np
 from numpy.typing import NDArray
@@ -861,11 +861,22 @@ def format_recipe_bzi(
     template: bool = False,
     budget: ModelBudget | None = None,
 ) -> str: ...
+@overload
 def check_recipe_bzi(
     source: str,
     *,
-    params: Mapping[str, object] | None = None,
-    cli_params: Sequence[tuple[str, str]] | None = None,
+    params: Mapping[str, ParamValue] | None = None,
+    cli_params: None = None,
+    budget: ModelBudget | None = None,
+    text_budget: TextParseBudget | None = None,
+    template_budget: TemplateBudget | None = None,
+) -> TextCheckReport: ...
+@overload
+def check_recipe_bzi(
+    source: str,
+    *,
+    params: None = None,
+    cli_params: Sequence[tuple[str, str]],
     budget: ModelBudget | None = None,
     text_budget: TextParseBudget | None = None,
     template_budget: TemplateBudget | None = None,

@@ -5,12 +5,19 @@ import json
 import math
 import re
 import struct
+import threading
+import time
 from collections import UserDict
+from functools import lru_cache
+from typing import Optional, get_type_hints
 
 import numpy as np
 import pytest
 
-from baozi3d import BaoziLimitExceededError, BaoziModelError, BaoziSessionError, Session, load_bytes, model
+from baozi3d import (
+    BaoziCancelledError, BaoziLimitExceededError, BaoziModelError, BaoziSessionError,
+    CancellationToken, Session, load_bytes, model,
+)
 
 
 FLANGE = """bzi 1
@@ -69,6 +76,34 @@ def test_check_flange_matches_parser_and_compiler():
         model.check_recipe_bzi(FLANGE, params=params, cli_params=[("outer_r", "90mm")])
 
 
+def test_check_cli_length_rejects_malformed_number():
+    source = """bzi 1
+param outer_r: length = 45mm [10mm..100mm]
+flange = cylinder(outer_r, 10mm, 32)
+root {source: flange}
+"""
+    report = model.check_recipe_bzi(source, cli_params=[("outer_r", "1x2mm")])
+    assert report["lowered_digest"] is None
+    assert any(row["severity"] == "error" and "outer_r" in row["message"]
+               for row in report["diagnostics"])
+    expected = model.compile_recipe_text(source, params={"outer_r": 0.012}).recipe_digest
+    for value in ("12mm", "1.2e1mm"):
+        assert model.check_recipe_bzi(source, cli_params=[("outer_r", value)])["lowered_digest"] == expected
+
+
+def test_bzi_report_type_hints_can_be_resolved():
+    diagnostic = get_type_hints(model.TextDiagnostic)
+    assert diagnostic["byte_span"] == Optional[model.TextByteSpan]
+    for name in ("line", "column"):
+        assert diagnostic[name] == Optional[int]
+    assert diagnostic["hint"] == Optional[str]
+
+    report = get_type_hints(model.TextCheckReport)
+    assert report["max_dropped_severity"] == Optional[diagnostic["severity"]]
+    assert report["lowered_digest"] == Optional[str]
+    assert report["diagnostics"] == list[model.TextDiagnostic]
+
+
 @pytest.mark.parametrize(("body", "code"), [
     ("if false { let wrong = 10mm + 45deg }\n", "bzi.dimension_mismatch"),
     ("assert false, \"bolt spacing\"\n", "bzi.assertion_failed"),
@@ -106,6 +141,54 @@ for ix in -1..1 {
     assert error["loop_iterations"] == [("ix", -1), ("j", 2**64 - 2)]
 
 
+@pytest.mark.parametrize("entry", [model.parse_bzi_to_recipe_json, model.compile_recipe_text])
+def test_bzi_exception_retains_signed_loop_indices(entry):
+    source = "bzi 1\nfor i in -1..1 { assert i >= 0, \"negative iteration\" }\n"
+    with pytest.raises(BaoziModelError, match=r"negative iteration.*loop iterations \[-1\]"):
+        entry(source)
+
+
+def test_compile_bzi_can_cancel_active_expansion():
+    # Keep optimized lowering active long enough for the cancellation thread to run.
+    definitions = "\n".join(f"        piece_{kind}_{{i}}_{{j}} = box(size, 1m, 1m)" for kind in range(8))
+    source = f"""bzi 1
+param size: length = 1m
+for i in 0..240 {{
+    for j in 0..16 {{
+{definitions}
+    }}
+}}
+assert false, "expansion reached the end"
+"""
+    budget = {"max_nodes": 32_768, "max_recipe_bytes": 8 << 20}
+    with pytest.raises(BaoziModelError, match="expansion reached the end"):
+        model.compile_recipe_text(source, budget=budget)
+
+    token = CancellationToken()
+    ready = threading.Event()
+
+    class Overrides(UserDict):
+        def __getitem__(self, key):
+            # Override extraction runs just before the compiler releases the GIL.
+            ready.set()
+            return super().__getitem__(key)
+
+    def cancel():
+        ready.wait()
+        time.sleep(0.005)
+        token.cancel()
+
+    worker = threading.Thread(target=cancel)
+    worker.start()
+    try:
+        with pytest.raises(BaoziCancelledError, match=r"loop iterations \[\d+(?:, \d+)?\]") as failure:
+            model.compile_recipe_text(source, params=Overrides(size=1.0), budget=budget, cancellation=token)
+        assert failure.value.code == "model.cancelled"
+    finally:
+        ready.set()
+        worker.join()
+
+
 def test_check_static_lints_do_not_prevent_lowering():
     source = """bzi 1
 param unused: float = 1.0
@@ -139,6 +222,44 @@ def test_check_text_budget_is_forwarded(text_budget):
     assert any(row["code"] == "bzi.budget_exceeded" for row in report["diagnostics"])
 
 
+@pytest.mark.parametrize("budget", [
+    {}, {"max_recipe_bytes": 16}, {"max_memory_bytes": 16},
+])
+def test_source_budget_rejects_large_input(budget):
+    source = "a" * (1024 * 1024)
+    max_source_bytes = 1024 * 1024 if budget else 16
+    limits = {"max_source_bytes": max_source_bytes}
+    report = model.check_recipe_bzi(source, budget=budget, text_budget=limits)
+    assert report["lowered_digest"] is None
+    assert [(row["code"], row["severity"]) for row in report["diagnostics"]] == [
+        ("bzi.budget_exceeded", "error"),
+    ]
+    hidden = model.check_recipe_bzi(source, budget=budget, text_budget={**limits, "max_diagnostics": 0})
+    assert hidden["lowered_digest"] is None
+    assert hidden["diagnostics"] == []
+    assert hidden["dropped_diagnostics"] == 1
+    assert hidden["max_dropped_severity"] == "error"
+    with pytest.raises(BaoziLimitExceededError):
+        model.format_source_bzi(source, budget=budget, text_budget=limits)
+
+
+@pytest.mark.parametrize("source", ["a" * 16 + "\ud800", "😀" * 8 + "\ud800"])
+def test_source_budget_precedes_full_utf8_encoding(source):
+    # Full encoding would reject the trailing surrogate before seeing the budget.
+    limits = {"max_source_bytes": 16}
+    report = model.check_recipe_bzi(source, text_budget=limits)
+    assert [row["code"] for row in report["diagnostics"]] == ["bzi.budget_exceeded"]
+    with pytest.raises(BaoziLimitExceededError):
+        model.format_source_bzi(source, text_budget=limits)
+
+
+def test_source_budget_allows_exact_utf8_size():
+    source = "bzi 1\n# café 😀\n"
+    limits = {"max_source_bytes": len(source.encode())}
+    assert model.check_recipe_bzi(source, text_budget=limits)["lowered_digest"] is not None
+    assert model.format_source_bzi(source, text_budget=limits) == source
+
+
 def test_check_template_budget_is_forwarded():
     report = model.check_recipe_bzi(FLANGE, template_budget={"max_params": 0})
     assert report["lowered_digest"] is None
@@ -152,6 +273,26 @@ def test_check_template_budget_is_forwarded():
 def test_check_bounds_override_copies(kwargs):
     with pytest.raises(BaoziLimitExceededError, match="parameter overrides"):
         model.check_recipe_bzi(FLANGE, template_budget={"max_override_bytes": 7}, **kwargs)
+
+
+@pytest.mark.parametrize("kind", ["params", "cli_params"])
+@pytest.mark.parametrize("suffix", ["", "\ud800"])
+def test_check_bounds_multibyte_override_copies(kind, suffix):
+    value = "😀" * 524_288 + suffix
+    overrides = {"outer_r": value} if kind == "params" else [("outer_r", value)]
+    with pytest.raises(BaoziLimitExceededError, match="parameter overrides"):
+        model.check_recipe_bzi(FLANGE, template_budget={"max_override_bytes": 1_048_576},
+                               **{kind: overrides})
+
+
+def test_check_allows_overrides_at_exact_utf8_size():
+    source = 'bzi 1\nparam label: string = "default"\n'
+    value = "é😀"
+    budget = {"max_override_bytes": len("label".encode()) + len(value.encode())}
+    typed = model.check_recipe_bzi(source, params={"label": value}, template_budget=budget)
+    cli = model.check_recipe_bzi(source, cli_params=[("label", value)], template_budget=budget)
+    assert typed["lowered_digest"] is not None
+    assert cli["lowered_digest"] == typed["lowered_digest"]
 
 
 def test_check_needs_no_external_asset_io(tmp_path, monkeypatch):
@@ -245,17 +386,27 @@ def checkout(session, recipe_format):
 
 def check_flange_geometry(session, receipt, bolt_count, with_boss):
     scene = load_bytes("flange.glb", read_artifact(session, receipt, "flange.glb"), mode="strict").scene
-    bounds = scene.compute_bounds()
-    assert bounds is not None
-    assert bounds.max[1] == pytest.approx(0.015 if with_boss else 0.005)
-    projected = []
-    for mesh in scene.meshes:
-        for primitive in mesh.primitives:
-            positions = primitive.positions().astype(np.float64)
-            indices = primitive.indices()
-            corners = positions if indices is None else positions[indices]
-            projected.append(corners.reshape(-1, 3, 3)[:, :, [0, 2]])
-    triangles = np.concatenate(projected)
+    meshes = scene.meshes
+    nodes = {node.id: node for node in scene.nodes}
+
+    @lru_cache(maxsize=None)
+    def world_transform(node_id):
+        node = nodes[node_id]
+        local = np.array(node.local_transform, dtype=np.float64).T  # Stored in columns.
+        return local if node.parent is None else world_transform(node.parent) @ local
+
+    world_triangles = []
+    for node in nodes.values():
+        transform = world_transform(node.id)
+        for mesh_id in node.meshes:
+            for primitive in meshes[mesh_id].primitives:
+                positions = primitive.positions().astype(np.float64)
+                positions = positions @ transform[:3, :3].T + transform[:3, 3]
+                indices = primitive.indices()
+                corners = positions if indices is None else positions[indices]
+                world_triangles.append(corners.reshape(-1, 3, 3))
+    world_triangles = np.concatenate(world_triangles)
+    triangles = world_triangles[:, :, [0, 2]]
     origin = triangles[:, 0]
     first, second = triangles[:, 1] - origin, triangles[:, 2] - origin
 
@@ -265,12 +416,24 @@ def check_flange_geometry(session, receipt, bolt_count, with_boss):
     area = cross(first, second)
     valid = np.abs(area) > 1e-15
 
+    origin, first, second, area = origin[valid], first[valid], second[valid], area[valid]
+    y0, y1, y2 = world_triangles[valid, :, 1].T
+
+    def top_y(radius, angle):
+        point = np.array([radius * math.cos(angle), radius * math.sin(angle)]) - origin
+        along_first = cross(point, second) / area
+        along_second = cross(first, point) / area
+        hits = ((along_first >= -1e-10) & (along_second >= -1e-10)
+                & (along_first + along_second <= 1 + 1e-10))
+        return np.max(y0[hits] + along_first[hits] * (y1[hits] - y0[hits])
+                      + along_second[hits] * (y2[hits] - y0[hits]), initial=-np.inf)
+
+    deck_y = top_y(0.025, 0)
+    assert deck_y == pytest.approx(0.005)
+    assert top_y(0, 0) - deck_y == pytest.approx(0.010 if with_boss else 0.0)
+
     def covered(radius, angle):
-        point = np.array([radius * math.cos(angle), radius * math.sin(angle)]) - origin[valid]
-        along_first = cross(point, second[valid]) / area[valid]
-        along_second = cross(first[valid], point) / area[valid]
-        return np.any((along_first >= -1e-10) & (along_second >= -1e-10)
-                      & (along_first + along_second <= 1 + 1e-10))
+        return np.isfinite(top_y(radius, angle))
 
     samples = [covered(0.031, math.tau * (index + 0.37) / 720) for index in range(720)]
     assert sum(not hit and samples[index - 1] for index, hit in enumerate(samples)) == bolt_count

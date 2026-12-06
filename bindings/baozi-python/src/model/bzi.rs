@@ -5,16 +5,17 @@ use std::fmt::Write;
 use baozi::model::csg::CsgControl;
 use baozi::model::recipe::params::{ParamValue, TemplateBudget};
 use baozi::model::recipe::text::{
-    self, LoopIterValue, NullResolver, ParsedBziRecipe, TextCheckReport, TextDiagnosticSeverity,
-    TextError, TextParseBudget,
+    self, LoopIterValue, NullResolver, ParsedBziRecipe, TextCheckReport, TextDiagnostic,
+    TextDiagnosticSeverity, TextError, TextParseBudget,
 };
-use baozi::model::{ModelBudget, ModelError, Recipe};
+use baozi::model::{ModelBudget, ModelError, ModelErrorKind, Recipe};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyMapping, PySequence, PyString, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PyMapping, PySequence, PyString, PyTuple};
 
 use super::{
-    bounded_recipe_bytes, model_budget, override_budget_error, override_text, param_values,
+    bounded_recipe_bytes, bounded_utf8_bytes, model_budget, override_budget_error, override_text,
+    param_values,
 };
 use crate::{error, options::limit_value};
 
@@ -32,7 +33,10 @@ fn parse_bzi_to_recipe_json(
     let source = std::str::from_utf8(source_bytes.as_bytes()).expect("Python encoded UTF-8");
     let overrides = param_values(params, &TemplateBudget::default())?;
     let recipe = py
-        .detach(|| parse_bzi(source, &overrides, &budget).map(|parsed| parsed.resolved.recipe))
+        .detach(|| {
+            parse_bzi(source, &overrides, &budget, CsgControl::default())
+                .map(|parsed| parsed.resolved.recipe)
+        })
         .map_err(|err| error::model(py, err))?;
     // Parsing-only metadata and input buffers can be released before serialization.
     drop(source_bytes);
@@ -77,25 +81,28 @@ pub(super) fn parse_bzi(
     source: &str,
     overrides: &BTreeMap<String, ParamValue>,
     budget: &ModelBudget,
+    control: CsgControl<'_>,
 ) -> Result<ParsedBziRecipe, ModelError> {
-    text::parse_recipe_bzi_with_params(
+    text::parse_recipe_bzi_with_params_with_control(
         source,
         overrides,
         budget,
         &TextParseBudget::for_model(budget),
         &TemplateBudget::default(),
+        control,
+        &NullResolver,
     )
     .map_err(model_text_error)
 }
 
 pub(super) fn model_text_error(error: TextError) -> ModelError {
-    let TextError {
-        error,
-        position,
-        loop_iterations,
-        ..
-    } = error;
-    let mut error = *error;
+    let loop_iterations: Vec<_> = error
+        .iteration_context()
+        .iter()
+        .map(|&(_, index)| iteration_index(index))
+        .collect();
+    let position = error.position;
+    let mut error = error.into_model_error();
     if let Some(position) = position {
         error.message = format!("{}:{}: {}", position.line, position.column, error.message);
     }
@@ -104,6 +111,52 @@ pub(super) fn model_text_error(error: TextError) -> ModelError {
             .expect("writing to String cannot fail");
     }
     error
+}
+
+fn iteration_index(index: LoopIterValue) -> i128 {
+    match index {
+        LoopIterValue::Signed(value) => i128::from(value),
+        LoopIterValue::Unsigned(value) => i128::from(value),
+    }
+}
+
+fn bounded_bzi_bytes<'py>(
+    source: &Bound<'py, PyString>,
+    budget: &ModelBudget,
+    limits: &TextParseBudget,
+) -> PyResult<Result<Bound<'py, PyBytes>, ModelError>> {
+    let limit = limits
+        .max_source_bytes
+        .min(budget.max_recipe_bytes)
+        .min(budget.max_memory_bytes);
+    Ok(
+        bounded_utf8_bytes(source, limit, budget.max_memory_bytes)?.map_err(|bytes| {
+            ModelError::new(
+                ModelErrorKind::BudgetExceeded,
+                format!("BZI source bytes: {bytes} exceeds limit {limit}"),
+            )
+        }),
+    )
+}
+
+fn source_budget_report(error: ModelError, max_diagnostics: usize) -> TextCheckReport {
+    let severity = TextDiagnosticSeverity::Error;
+    let mut report = TextCheckReport::default();
+    if max_diagnostics == 0 {
+        report.dropped_diagnostics = 1;
+        report.max_dropped_severity = Some(severity);
+    } else {
+        report.diagnostics.push(TextDiagnostic {
+            code: "bzi.budget_exceeded",
+            severity,
+            message: error.message,
+            span: None,
+            location: None,
+            loop_iterations: Vec::new(),
+            hint: None,
+        });
+    }
+    report
 }
 
 /// Checks BZI source and returns diagnostics and lowering statistics without loading assets.
@@ -126,7 +179,10 @@ fn check_recipe_bzi<'py>(
     let budget = model_budget(budget)?;
     let limits = text_limits(text_budget, &budget)?;
     let template_limits = template_limits(template_budget)?;
-    let source_bytes = bounded_recipe_bytes(source, &budget)?;
+    let source_bytes = match bounded_bzi_bytes(source, &budget, &limits)? {
+        Ok(bytes) => bytes,
+        Err(err) => return check_report(py, source_budget_report(err, limits.max_diagnostics)),
+    };
     let source = std::str::from_utf8(source_bytes.as_bytes()).expect("Python encoded UTF-8");
     let control = CsgControl::default();
     let report = if let Some(pairs) = cli_params {
@@ -171,7 +227,8 @@ fn format_source_bzi(
 ) -> PyResult<String> {
     let budget = model_budget(budget)?;
     let limits = text_limits(text_budget, &budget)?;
-    let source_bytes = bounded_recipe_bytes(source, &budget)?;
+    let source_bytes =
+        bounded_bzi_bytes(source, &budget, &limits)?.map_err(|err| error::model(py, err))?;
     let source = std::str::from_utf8(source_bytes.as_bytes()).expect("Python encoded UTF-8");
     py.detach(|| text::format_source_bzi(source, &budget, &limits))
         .map_err(|err| error::model(py, model_text_error(err)))
@@ -292,13 +349,9 @@ fn check_report(py: Python<'_>, report: TextCheckReport) -> PyResult<Bound<'_, P
         diagnostic.set_item("column", row.location.map(|position| position.column))?;
         let iterations = PyList::new(
             py,
-            row.loop_iterations.into_iter().map(|(name, index)| {
-                let index = match index {
-                    LoopIterValue::Signed(value) => i128::from(value),
-                    LoopIterValue::Unsigned(value) => i128::from(value),
-                };
-                (name, index)
-            }),
+            row.loop_iterations
+                .into_iter()
+                .map(|(name, index)| (name, iteration_index(index))),
         )?;
         diagnostic.set_item("loop_iterations", iterations)?;
         diagnostic.set_item("hint", row.hint)?;
