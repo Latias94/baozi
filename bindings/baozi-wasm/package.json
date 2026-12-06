@@ -28,6 +28,10 @@
   ],
   "exports": {
     ".": {
+      "workerd": {
+        "types": "./dist/workerd.d.ts",
+        "default": "./dist/workerd.js"
+      },
       "bundler": {
         "types": "./dist/bundler.d.ts",
         "default": "./dist/bundler.js"
@@ -45,6 +49,10 @@
         "default": "./dist/web.js"
       }
     },
+    "./workerd": {
+      "types": "./dist/workerd.d.ts",
+      "default": "./dist/workerd.js"
+    },
     "./bundler": {
       "types": "./dist/bundler.d.ts",
       "default": "./dist/bundler.js"
@@ -57,12 +65,15 @@
       "types": "./dist/node.d.ts",
       "default": "./dist/node.js"
     },
+    "./wasm": "./dist/wasm/baozi_wasm_bg.wasm",
     "./web/baozi_wasm_bg.wasm": "./dist/wasm/baozi_wasm_bg.wasm"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.session.json",
     "build": "node scripts/build.mjs",
-    "test": "node --test test/smoke.mjs",
+    "test": "node --test test/smoke.mjs test/workerd.mjs",
+    "test:workerd-runtime": "node test/workerd_runtime.mjs",
+    "test:session": "node test/run_session.mjs",
     "test:types": "tsc --noEmit -p test/tsconfig.json",
     "prepack": "node scripts/build.mjs --check"
   },

@@ -7,6 +7,14 @@ import {
 import { loadBundle as loadBundlerBundle, loadFileList as loadBundlerFiles } from "@baozi3d/wasm/bundler";
 import { init as initNode, loadBundle as loadNodeBundle, loadBytes as loadNode, loadFileList as loadNodeFiles } from "@baozi3d/wasm/node";
 import { init as initWeb, loadBundle as loadWebBundle, loadFileList as loadWebFiles } from "@baozi3d/wasm/web";
+import initWorker, { initSync, loadBytes as loadWorkerBytes, type WasmModule } from "@baozi3d/wasm/workerd";
+
+export function inspectWorker(module: WasmModule, bytes: Uint8Array): number {
+  initWorker(module);
+  initSync(module);
+  using scene = loadWorkerBytes("mesh.obj", bytes).scene;
+  return scene.summary().meshes;
+}
 
 export async function inspect(bytes: Uint8Array): Promise<{
   name: string | null;

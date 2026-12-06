@@ -51,7 +51,8 @@ export function init(input?: InitInput | Promise<InitInput>): Promise<void> {
 
 export default init;
 
-function requireInitialized(operation: string): void {
+/** @internal */
+export function requireInitialized(operation: string): void {
   if (!initialized) {
     throw new BaoziError("internal", "wasm.uninitialized", `Call and await init() before ${operation}().`);
   }

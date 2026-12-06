@@ -6,10 +6,19 @@ use std::rc::Rc;
 
 mod error;
 mod export;
+#[cfg(feature = "model")]
+mod model;
 mod options;
 mod progress;
 mod report;
 mod scene;
+#[cfg(feature = "session")]
+mod session;
+
+#[cfg(feature = "model")]
+pub use model::{check_recipe_bzi, format_source_bzi};
+#[cfg(feature = "session")]
+pub use session::WasmSession;
 
 use baozi::eval::meshlets;
 use baozi::eval::quality::analyze_scene_quality;

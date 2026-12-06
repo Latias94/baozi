@@ -16,12 +16,21 @@ resolver = "3"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = []
+model = ["baozi/model"]
+session = ["model", "baozi/session"]
+model-csg = ["model", "baozi/model-csg"]
+image-codec = ["baozi/image-codec"]
+preview = ["session", "image-codec"]
+
 [dependencies]
 baozi = { path = "../../crates/baozi", version = "0.2.0", default-features = false, features = [
     "all-formats", "postprocess", "archive", "export", "eval", "draco",
 ] }
 js-sys = "0.3"
 serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
 serde-wasm-bindgen = "0.6"
 wasm-bindgen = "0.2"
 

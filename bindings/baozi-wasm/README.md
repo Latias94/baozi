@@ -128,6 +128,106 @@ inspectScene();
 
 With Rollup, emit or serve `@baozi3d/wasm/web/baozi_wasm_bg.wasm` as a binary asset and pass its URL to `init`. The same web entry works in a module worker. `@baozi3d/wasm/bundler` and the opt-in `bundler` export condition initialize automatically in bundlers configured for WASM ESM imports.
 
+## Cloudflare Workers and workerd
+
+Import the compiled module as a static WASM asset and call `initSync` once per isolate. The
+initializer takes a `WebAssembly.Module` and performs no network requests. If startup fails,
+you can retry with the correct module in the same isolate. The explicit `@baozi3d/wasm/workerd`
+entry also works when your bundler does not select the `workerd` condition automatically.
+
+```js
+import { initSync, loadBytes } from "@baozi3d/wasm/workerd";
+import wasmModule from "@baozi3d/wasm/wasm";
+
+initSync(wasmModule);
+
+export default {
+  async fetch(request) {
+    const { scene } = loadBytes("model.obj", new Uint8Array(await request.arrayBuffer()));
+    try {
+      return new Response(scene.exportBytes("model.glb").bytes, {
+        headers: { "Content-Type": "model/gltf-binary" },
+      });
+    } finally {
+      scene.free();
+    }
+  },
+};
+```
+
+`@baozi3d/wasm/wasm` and `@baozi3d/wasm/web/baozi_wasm_bg.wasm` resolve to the same binary.
+
+## Opt-in modeling and sessions
+
+The published package contains one shared WASM binary for scene import and export. To use
+modeling from a source checkout, build a flavor in `bindings/baozi-wasm/` with
+`npm run build -- --flavor <flavor>`. Each flavor writes its own bindings and one binary
+to `pkg/flavors/<flavor>/`.
+
+| Flavor | Cargo features | Capabilities |
+| --- | --- | --- |
+| `session` | `session` | BZI checking and formatting, in-memory sessions, GLB build and asset ingest |
+| `preview` | `preview` | Session capabilities plus image codecs and PNG previews |
+| `preview-csg` | `preview,model-csg` | Preview capabilities plus manifold Boolean geometry |
+
+For direct Cargo builds, `model` enables BZI checking and formatting, `session` adds the
+session engine, `model-csg` enables Booleans, and `image-codec` enables image codecs.
+`preview` combines `session` and `image-codec`. The default feature set is empty.
+
+Each flavor's `index.js` and `node.js` initialize on import in Node. In browsers call and
+await `init()` from `web.js`. In workerd call `initSync()` from `workerd.js` with the
+compiled `wasm/baozi_wasm_bg.wasm` from that flavor.
+
+```js
+import { checkRecipeBzi, formatSourceBzi, SessionHandle } from "./pkg/flavors/preview/index.js";
+
+const source = "bzi 1\nstock = box(1, 1, 1)\nroot {source: stock}\n";
+const check = JSON.parse(checkRecipeBzi(source));
+if (!check.passed) throw new Error(JSON.stringify(check.diagnostics));
+
+const session = new SessionHandle();
+try {
+  const edit = JSON.parse(session.edit(JSON.stringify({
+    request_id: "first-edit",
+    expected_head: "force_latest",
+    ops: [{ op: "replace_recipe", recipe: formatSourceBzi(source) }],
+  })));
+  if (!edit.committed) throw new Error(JSON.stringify(edit.gate_failures));
+  const result = JSON.parse(session.build('{"exports":[{"filename":"part.glb"}]}'));
+  const artifact = result.artifacts[0];
+  const firstChunk = session.readArtifactChunk(artifact.artifact_id, artifact.store_instance_id);
+  console.log(firstChunk.bytes);
+} finally {
+  session.free();
+}
+```
+
+`checkRecipeBzi` returns a JSON string with diagnostics, parameter metadata, and expansion
+stats. Diagnostic lines and columns are 1-based and `byteSpan` uses half-open UTF-8 byte
+offsets into the original source. Integers outside JavaScript's safe range are decimal
+strings in parameter metadata. BZI source and formatter output each have a default limit of
+4 MiB. `maxSourceBytes` and `maxDiagnostics` can lower the corresponding bounds.
+
+`edit`, `history`, `query`, and `build` take raw JSON arguments for their respective tools
+and return raw JSON receipts. Supply only the tool arguments, with no `tool` field. Pass an
+existing JSON string directly to preserve exact numeric lexemes and duplicate-key validation.
+`editWithAssets(requestJson, paths, payloads)` takes normalized relative paths and parallel
+`Uint8Array` payloads. The Rust session still encodes those bytes as JSON for the intent
+digest, so the serialized intent can hit the request limit before the binary asset limit.
+
+Each `SessionHandle` owns a transient `MemoryStore`. By default, the session allows 16 MiB
+per raw request and per serialized intent, 256 edit operations per request, 4,096 asset
+files and 256 MiB of asset bytes per request, and 128 generated artifacts totaling up to
+256 MiB per edit or build. The handle accepts lower `maxRequestBytes`, `maxAssetFiles`,
+`maxAssetBytes`, and `maxAssetFileBytes` limits. The store retains up to 1,024 named
+checkpoints, 1,024 full idempotency receipts, 16,384 additional idempotency records, and
+64 standalone build pins. These are operation and retention limits. Reachable history can
+grow across edits. Call `free()` or use `Symbol.dispose` to release the whole session.
+
+Artifact chunks own their `Uint8Array` buffers. Read them using the receipt's artifact and
+store generation IDs. The default chunk size is 256 KiB and explicit sizes range from
+1 byte to 4 MiB. A read at `offset === totalBytes` returns an empty chunk with `eof: true`.
+
 ## Scene lifetimes
 
 Call `scene.free()` when finished. On runtimes with `Symbol.dispose`, TypeScript 5.2+ also supports `using scene = loadBytes(name, bytes).scene`. Garbage collection provides a fallback when `FinalizationRegistry` is available. Repeated disposal is safe. Later scene operations throw a `BaoziError` with code `scene.disposed`.
