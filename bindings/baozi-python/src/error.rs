@@ -90,6 +90,8 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     self.diagnostics = []
     self.message = str(self)
     self.node = None
+    self.original_commit_seq = None
+    self.original_commit_id = None
 ",
         Some(&scope),
         None,
@@ -143,6 +145,13 @@ pub(crate) fn session(py: Python<'_>, error: SessionError) -> PyErr {
         }
         _ => BaoziSessionError::new_err(message),
     };
+    let value = exception.value(py);
+    if let Err(err) = value
+        .setattr("original_commit_seq", error.original_commit_seq)
+        .and_then(|()| value.setattr("original_commit_id", error.original_commit_id))
+    {
+        return err;
+    }
     details(py, exception, &code, Vec::new())
 }
 

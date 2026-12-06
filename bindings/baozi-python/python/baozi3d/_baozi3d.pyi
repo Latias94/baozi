@@ -128,6 +128,7 @@ class Session:
         read_only: bool = False,
         asset_root: str | PathLike[str] | None = None,
         export_root: str | PathLike[str] | None = None,
+        cancellation: CancellationToken | None = None,
     ) -> Session: ...
     @staticmethod
     def in_memory(*, read_only: bool = False) -> Session: ...
@@ -486,6 +487,8 @@ class BaoziError(Exception):
     diagnostics: list[Diagnostic]
     message: str
     node: str | None
+    original_commit_seq: int | None
+    original_commit_id: str | None
     def __init__(self, /, *args: object) -> None: ...
 
 class BaoziImportError(BaoziError): ...

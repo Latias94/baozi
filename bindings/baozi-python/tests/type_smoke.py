@@ -192,9 +192,10 @@ def error_details(error: BaoziError) -> None:
 
 def session_smoke(path: Path) -> None:
     session = assert_type(Session.init(path, asset_root=path, export_root=str(path)), Session)
-    reader = assert_type(Session.open(str(path), read_only=True, asset_root=path, export_root=path), Session)
-    assert_type(Session.in_memory(read_only=False), Session)
     token = CancellationToken()
+    reader = assert_type(Session.open(str(path), read_only=True, asset_root=path, export_root=path,
+                                      cancellation=token), Session)
+    assert_type(Session.in_memory(read_only=False), Session)
     assert_type(reader.head(cancellation=token), dict[str, Any])
     request: Mapping[str, Any] = {"tool": "history", "action": "status"}
     raw = '{"tool":"history","action":"status"}'
@@ -209,6 +210,8 @@ def session_smoke(path: Path) -> None:
     assert_type(Session.describe("box"), dict[str, Any])
     error: BaoziSessionError = BaoziInvalidInputError("invalid session request")
     assert_type(error.code, str)
+    assert_type(error.original_commit_seq, Optional[int])
+    assert_type(error.original_commit_id, Optional[str])
 
 
 def model_smoke(scene: Scene) -> None:

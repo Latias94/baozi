@@ -9,8 +9,10 @@ import os
 import tempfile
 import threading
 import time
+import tracemalloc
 import unittest
 from collections import UserDict
+from collections.abc import Mapping
 from concurrent.futures import Future
 from pathlib import Path
 
@@ -200,6 +202,8 @@ class SessionTests(unittest.TestCase):
         with self.assertRaises(BaoziSessionError) as conflict:
             session.execute(stale)
         self.assertEqual(conflict.exception.code, "session.head_conflict")
+        self.assertIsNone(conflict.exception.original_commit_seq)
+        self.assertIsNone(conflict.exception.original_commit_id)
         checkpoint = session.execute(history("checkpoint_create", "checkpoint", name="first"))
         self.assertTrue(checkpoint["committed"])
         self.assertEqual(checkpoint["head"]["recipe_rev"], a["head"]["recipe_rev"])
@@ -323,6 +327,236 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(limit.exception.code, "session.budget_exceeded")
         self.assertEqual(session.head()["commit_seq"], 0)
 
+    def test_request_utf8_encoding_has_bounded_temporary_allocations(self):
+        session = Session.in_memory()
+        # Five million code points fit the admission check, but require 20 MiB of UTF-8.
+        oversized = "😀" * (5 * 1024 * 1024)
+        # JSON escaping can also expand a string past the budget.
+        escaped = "\0" * ((16 * 1024 * 1024) // 6 + 1)
+        for label, execute, request in (
+            ("raw", session.execute_json, oversized),
+            ("raw via execute", session.execute, oversized),
+            ("mapping UTF-8", session.execute, {"value": oversized}),
+            ("mapping escapes", session.execute, {"value": escaped}),
+        ):
+            with self.subTest(input=label):
+                tracemalloc.start()
+                try:
+                    before, _ = tracemalloc.get_traced_memory()
+                    tracemalloc.reset_peak()
+                    with self.assertRaises(BaoziLimitExceededError) as limit:
+                        execute(request)
+                    _, peak = tracemalloc.get_traced_memory()
+                finally:
+                    tracemalloc.stop()
+                self.assertEqual(limit.exception.code, "session.budget_exceeded")
+                # Allow allocator and exception overhead while ruling out a full UTF-8 copy.
+                self.assertLess(peak - before, 4 * 1024 * 1024)
+        self.assertEqual(session.head()["commit_seq"], 0)
+
+    def test_execute_traverses_mapping_items_directly(self):
+        class ItemMapping(Mapping):
+            def __init__(self, data):
+                self.data = data
+                self.key_iterations = 0
+
+            def __len__(self):
+                return len(self.data)
+
+            def __iter__(self):
+                self.key_iterations += 1
+                return iter(self.data)
+
+            def __getitem__(self, key):
+                return self.data[key]
+
+            def items(self):
+                return iter(self.data.items())
+
+        session = Session.in_memory()
+        request = ItemMapping(READ_STATUS)
+        self.assertEqual(session.execute(request), session.execute(STATUS))
+        self.assertEqual(request.key_iterations, 0)
+
+        recipe = ItemMapping({"schema_version": 1, "defs": {}, "roots": []})
+        receipt = session.execute(edit("mapping", {"op": "replace_recipe", "recipe": recipe}))
+        self.assertTrue(receipt["committed"], receipt["gate_failures"])
+        self.assertEqual(recipe.key_iterations, 0)
+
+    def test_execute_stops_traversal_at_the_request_budget(self):
+        class LazyMapping(Mapping):
+            def __init__(self, payload):
+                self.payload = payload
+                self.reads = 0
+
+            def __len__(self):
+                return 1000
+
+            def __iter__(self):
+                return (str(index) for index in range(len(self)))
+
+            def __getitem__(self, key):
+                self.reads += 1
+                if self.reads > 8:
+                    raise AssertionError("read past the request byte budget")
+                return self.payload
+
+        session = Session.in_memory()
+        payload = "x" * (2 * 1024 * 1024)
+        lazy = LazyMapping(payload)
+        for request in (
+            lazy,
+            {"values": [payload] * 8 + [object()]},
+            {**{str(index): payload for index in range(8)}, "unvisited": object()},
+        ):
+            with self.assertRaises(BaoziLimitExceededError) as limit:
+                session.execute(request)
+            self.assertEqual(limit.exception.code, "session.budget_exceeded")
+        self.assertEqual(lazy.reads, 8)
+        self.assertEqual(session.head()["commit_seq"], 0)
+
+    def test_execute_rejects_non_string_keys_at_every_depth(self):
+        session = Session.in_memory()
+        for request in (
+            {1: "x"},
+            edit("invalid-key", replace_recipe({1: {"op": "box", "size": [1, 1, 1]}})),
+            {"nested": UserDict({False: "x"})},
+        ):
+            with self.assertRaises(BaoziInvalidInputError) as invalid:
+                session.execute(request)
+            self.assertEqual(invalid.exception.code, "session.invalid_request")
+        self.assertEqual(session.head()["commit_seq"], 0)
+
+    def test_surrogates_preserve_the_unicode_encoding_error(self):
+        session = Session.in_memory()
+        for execute, request in (
+            (session.execute_json, "\ud800"),
+            (session.execute, " " * (4 * 1024 * 1024) + "\ud800"),
+            (session.execute, {"value": "x" * 16_384 + "\ud800"}),
+            (session.execute, {"\ud800": 1}),
+        ):
+            with self.assertRaises(BaoziInvalidInputError) as invalid:
+                execute(request)
+            self.assertEqual(invalid.exception.code, "session.invalid_request")
+            self.assertIsInstance(invalid.exception.__cause__, UnicodeEncodeError)
+        self.assertEqual(session.head()["commit_seq"], 0)
+
+    def test_execute_rejects_cycles_and_excessive_nesting(self):
+        session = Session.in_memory()
+        circular_dict = {}
+        circular_dict["self"] = circular_dict
+        circular_list = []
+        circular_list.append(circular_list)
+        circular_mapping = UserDict()
+        circular_mapping["self"] = circular_mapping
+        nested = None
+        for _ in range(300):
+            nested = [nested]
+        for request in (circular_dict, {"list": circular_list}, circular_mapping, {"deep": nested}):
+            with self.assertRaises(BaoziInvalidInputError) as invalid:
+                session.execute(request)
+            self.assertEqual(invalid.exception.code, "session.invalid_request")
+        self.assertEqual(session.head()["commit_seq"], 0)
+
+    def test_execute_rejects_non_json_values(self):
+        session = Session.in_memory()
+        for number in (float("nan"), float("inf"), -float("inf")):
+            with self.assertRaisesRegex(BaoziInvalidInputError, "finite") as invalid:
+                session.execute({"value": number})
+            self.assertEqual(invalid.exception.code, "session.invalid_request")
+        for value in (object(), {1}, b"bytes", bytearray()):
+            with self.subTest(value=type(value).__name__):
+                with self.assertRaises(BaoziInvalidInputError) as invalid:
+                    session.execute({"value": value})
+                self.assertEqual(invalid.exception.code, "session.invalid_request")
+        self.assertEqual(session.head()["commit_seq"], 0)
+
+    def test_mapping_preserves_python_interrupt_and_memory_errors(self):
+        class BrokenItems(UserDict):
+            def items(self):
+                yield "tool", "history"
+                raise failure
+
+        session = Session.in_memory()
+        for failure in (KeyboardInterrupt(), MemoryError("mapping allocation failed")):
+            with self.assertRaises(type(failure)) as raised:
+                session.execute(BrokenItems(READ_STATUS))
+            self.assertIs(raised.exception, failure)
+
+    def test_mapping_scalar_encoding_preserves_raw_recipe_intent(self):
+        session = Session.in_memory()
+        shared = [1.0, 0.25, 1.5]
+        request = edit("scalars", replace_recipe({"box": {"op": "box", "size": shared}}, [
+            {"source": "box", "transform": {"scale": shared, "translate": [1e-7, 0, -0.0]}},
+        ]))
+        request["ops"][0]["recipe"]["name"] = '雪😀"\\\n\t\x00'
+        applied = session.execute(request)
+        self.assertTrue(applied["committed"], applied["gate_failures"])
+        raw = json.dumps(request, ensure_ascii=False, separators=(",", ":"))
+        self.assertTrue(json.loads(session.execute_json(raw))["replayed"])
+
+    def test_expired_receipt_exposes_original_commit_identity(self):
+        session = Session.in_memory()
+        first = history("checkpoint_create", "first", name="mark")
+        original = session.execute(first)
+        self.assertTrue(original["committed"])
+        # SessionBudget retains 1,024 complete receipts, then keeps their tombstones.
+        for index in range(1023):
+            receipt = session.execute(history("checkpoint_create", str(index), name="mark", overwrite=True))
+            self.assertTrue(receipt["committed"])
+        self.assertTrue(session.execute(first)["replayed"])
+        self.assertTrue(session.execute(history("checkpoint_create", "prune", name="mark", overwrite=True))["committed"])
+        head = session.head()
+        with self.assertRaises(BaoziSessionError) as expired:
+            session.execute(first)
+        self.assertEqual(expired.exception.code, "session.idempotency_expired")
+        self.assertEqual(expired.exception.original_commit_seq, original["head"]["commit_seq"])
+        self.assertEqual(expired.exception.original_commit_id, original["head"]["head_commit"])
+        self.assertEqual(session.head(), head)
+        for error in (BaoziSessionError("plain"), BaoziInvalidInputError("invalid")):
+            self.assertIsNone(error.original_commit_seq)
+            self.assertIsNone(error.original_commit_id)
+
+    def assert_maintenance_locked(self, path):
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            with (path / "MAINT.lock").open("r+b") as maint_lock:
+                if not try_exclusive_lock(maint_lock):
+                    return
+            time.sleep(0.01)
+        self.fail("session operation did not enter the native lock wait while Python could run")
+
+    def test_open_can_cancel_a_lock_wait(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory).resolve() / "session"
+            initial = Session.init(path).head()
+            for read_only in (False, True):
+                with self.subTest(read_only=read_only):
+                    token = CancellationToken()
+                    outcome = Future()
+
+                    def open_session():
+                        try:
+                            outcome.set_result(Session.open(path, read_only=read_only, cancellation=token))
+                        except BaseException as error:
+                            outcome.set_exception(error)
+
+                    with (path / "COMMIT.lock").open("r+b") as commit_lock:
+                        self.assertTrue(try_exclusive_lock(commit_lock))
+                        worker = threading.Thread(target=open_session, daemon=True)
+                        worker.start()
+                        try:
+                            # Observing MAINT proves open acquired it and is waiting for COMMIT.
+                            self.assert_maintenance_locked(path)
+                        finally:
+                            token.cancel()
+                            worker.join(timeout=3)
+                        self.assertFalse(worker.is_alive(), "open did not exit after cancellation")
+                        with self.assertRaises(BaoziCancelledError) as cancelled:
+                            outcome.result(timeout=0)
+                        self.assertEqual(cancelled.exception.code, "session.cancelled")
+                    self.assertEqual(Session.open(path, read_only=read_only).head(), initial)
+
     def test_concurrent_calls_can_cancel_a_lock_wait(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory).resolve() / "session"
@@ -342,14 +576,7 @@ class SessionTests(unittest.TestCase):
                 worker.start()
                 try:
                     # Once the worker holds MAINT, it is inside the native call waiting for COMMIT.
-                    deadline = time.monotonic() + 4
-                    while time.monotonic() < deadline:
-                        with (path / "MAINT.lock").open("r+b") as maint_lock:
-                            if not try_exclusive_lock(maint_lock):
-                                break
-                        time.sleep(0.01)
-                    else:
-                        self.fail("session request did not enter the native lock wait while Python could run")
+                    self.assert_maintenance_locked(path)
 
                     with self.assertRaises(BaoziSessionError) as blocked:
                         session.execute_json(STATUS, lock_timeout_ms=0)
