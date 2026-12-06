@@ -6,9 +6,13 @@ use baozi::session::{
     SessionErrorKind, Store, registry,
 };
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyMapping, PyString};
+use pyo3::types::{PyDict, PyString};
 
 use crate::{control::CancellationToken, error};
+
+mod request;
+#[cfg(test)]
+mod tests;
 
 /// A transactional authoring session that can be shared across Python threads.
 #[pyclass(frozen, module = "baozi3d._baozi3d")]
@@ -35,14 +39,34 @@ impl Session {
     }
 
     fn control(&self, cancellation: Option<&Bound<'_, CancellationToken>>) -> SessionControl {
-        let mut control = SessionControl {
-            read_only: self.read_only,
-            ..SessionControl::default()
-        };
-        if let Some(token) = cancellation {
-            control.cancellation = token.get().0.clone();
+        session_control(self.read_only, cancellation)
+    }
+
+    #[allow(clippy::too_many_arguments, reason = "shared Python execution options")]
+    fn execute_request(
+        &self,
+        py: Python<'_>,
+        bytes: Vec<u8>,
+        cancellation: Option<&Bound<'_, CancellationToken>>,
+        read_only: Option<bool>,
+        asset_root: Option<PathBuf>,
+        export_root: Option<PathBuf>,
+        lock_timeout_ms: Option<u64>,
+    ) -> PyResult<String> {
+        let mut control = self.control(cancellation);
+        control.read_only |= read_only.unwrap_or(false);
+        control.asset_root = asset_root.or_else(|| self.asset_root.clone());
+        control.export_root = export_root.or_else(|| self.export_root.clone());
+        if let Some(ms) = lock_timeout_ms {
+            control.lock_timeout = Duration::from_millis(ms);
         }
-        control
+        py.detach(move || {
+            let request = std::str::from_utf8(&bytes)
+                .map_err(|err| SessionError::new(SessionErrorKind::InvalidRequest, err))?;
+            let receipt = self.session.execute_json(request, &control)?;
+            serde_json::to_string(&receipt).map_err(encode_error)
+        })
+        .map_err(|err| error::session(py, err))
     }
 }
 
@@ -70,20 +94,18 @@ impl Session {
 
     /// Opens a persistent session and validates its committed state.
     #[staticmethod]
-    #[pyo3(signature = (path, *, read_only=false, asset_root=None, export_root=None))]
+    #[pyo3(signature = (path, *, read_only=false, asset_root=None, export_root=None, cancellation=None))]
     fn open(
         py: Python<'_>,
         path: PathBuf,
         read_only: bool,
         asset_root: Option<PathBuf>,
         export_root: Option<PathBuf>,
+        cancellation: Option<&Bound<'_, CancellationToken>>,
     ) -> PyResult<Self> {
+        let control = session_control(read_only, cancellation);
         py.detach(|| {
-            let store = if read_only {
-                FsStore::open_read_only(path)
-            } else {
-                FsStore::open(path)
-            }?;
+            let store = FsStore::open_with_control(path, read_only, &control)?;
             Ok(Self::new(store, read_only, asset_root, export_root))
         })
         .map_err(|err| error::session(py, err))
@@ -128,32 +150,16 @@ impl Session {
         export_root: Option<PathBuf>,
         lock_timeout_ms: Option<u64>,
     ) -> PyResult<String> {
-        let limit = self.session.budget().max_request_bytes;
-        // Each code point takes at least one UTF-8 byte. This bounds the ABI3 encoding
-        // before allocation, including on Python 3.9.
-        if request_json.code_point_len()? > limit {
-            return Err(request_limit(py));
-        }
-        let utf8 = request_json.encode_utf8()?;
-        let bytes = utf8.as_bytes();
-        if bytes.len() > limit {
-            return Err(request_limit(py));
-        }
-        let mut control = self.control(cancellation);
-        control.read_only |= read_only.unwrap_or(false);
-        control.asset_root = asset_root.or_else(|| self.asset_root.clone());
-        control.export_root = export_root.or_else(|| self.export_root.clone());
-        if let Some(ms) = lock_timeout_ms {
-            control.lock_timeout = Duration::from_millis(ms);
-        }
-        // The immutable Python bytes stay alive until the detached operation returns.
-        py.detach(|| {
-            let request = std::str::from_utf8(bytes)
-                .map_err(|err| SessionError::new(SessionErrorKind::InvalidRequest, err))?;
-            let receipt = self.session.execute_json(request, &control)?;
-            serde_json::to_string(&receipt).map_err(encode_error)
-        })
-        .map_err(|err| error::session(py, err))
+        let bytes = request::encode_text(request_json, self.session.budget().max_request_bytes)?;
+        self.execute_request(
+            py,
+            bytes,
+            cancellation,
+            read_only,
+            asset_root,
+            export_root,
+            lock_timeout_ms,
+        )
     }
 
     /// Executes a JSON string or a mapping of JSON values and returns the decoded receipt.
@@ -169,22 +175,28 @@ impl Session {
         export_root: Option<PathBuf>,
         lock_timeout_ms: Option<u64>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let encoded;
-        let request_json = if let Ok(text) = request.cast::<PyString>() {
-            text
+        let receipt = if let Ok(text) = request.cast::<PyString>() {
+            self.execute_json(
+                py,
+                text,
+                cancellation,
+                read_only,
+                asset_root,
+                export_root,
+                lock_timeout_ms,
+            )?
         } else {
-            encoded = encode_mapping(py, request.cast::<PyMapping>()?)?;
-            &encoded
+            let bytes = request::encode_mapping(request, self.session.budget().max_request_bytes)?;
+            self.execute_request(
+                py,
+                bytes,
+                cancellation,
+                read_only,
+                asset_root,
+                export_root,
+                lock_timeout_ms,
+            )?
         };
-        let receipt = self.execute_json(
-            py,
-            request_json,
-            cancellation,
-            read_only,
-            asset_root,
-            export_root,
-            lock_timeout_ms,
-        )?;
         decode_dict(py, &receipt)
     }
 
@@ -231,36 +243,22 @@ impl Session {
     }
 }
 
-fn request_limit(py: Python<'_>) -> PyErr {
-    error::session(
-        py,
-        SessionError::new(
-            SessionErrorKind::BudgetExceeded,
-            "request byte budget exceeded",
-        ),
-    )
+fn session_control(
+    read_only: bool,
+    cancellation: Option<&Bound<'_, CancellationToken>>,
+) -> SessionControl {
+    let mut control = SessionControl {
+        read_only,
+        ..SessionControl::default()
+    };
+    if let Some(token) = cancellation {
+        control.cancellation = token.get().0.clone();
+    }
+    control
 }
 
 fn encode_error(error: serde_json::Error) -> SessionError {
     SessionError::new(SessionErrorKind::Io, error)
-}
-
-fn encode_mapping<'py>(
-    py: Python<'py>,
-    mapping: &Bound<'py, PyMapping>,
-) -> PyResult<Bound<'py, PyString>> {
-    let object = if mapping.is_instance_of::<PyDict>() {
-        mapping.as_any().clone()
-    } else {
-        py.get_type::<PyDict>().call1((mapping,))?
-    };
-    let options = PyDict::new(py);
-    options.set_item("ensure_ascii", false)?;
-    options.set_item("separators", (",", ":"))?;
-    Ok(py
-        .import("json")?
-        .call_method("dumps", (object,), Some(&options))?
-        .cast_into::<PyString>()?)
 }
 
 fn decode_dict<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyDict>> {

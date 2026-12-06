@@ -180,7 +180,6 @@ jobs:
           python -m pip install "$NUMPY_REQUIREMENT" 'pytest>=8,<9' dist/*.whl
           python -m pytest
       - name: Verify the PEP 561 stubs
-        if: matrix.entry.python == '3.13'
         run: |
           source .venv/bin/activate
           python -m pip install 'mypy>=1.15,<2'
