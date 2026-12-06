@@ -1,0 +1,161 @@
+use std::ops::Bound::{Excluded, Included, Unbounded};
+
+use super::BareNameRule::TextLiteral;
+use super::DefaultHint::{Bool, EmptyArray, EmptyObject, Float, String, Vector};
+use super::RecordKind as R;
+use super::ValueDimension::{AreaSquareMeters, Other};
+use super::slots::*;
+use super::{
+    FieldDescriptor, RecordDescriptor, ScalarWidth, SlotDescriptor, ValueConstraint,
+    VariantDescriptor,
+};
+
+pub(super) static PLACEMENT: RecordDescriptor = RecordDescriptor::plain(&[
+    req("source", DEF_REF),
+    nullable("name", STRING),
+    opt("transform", rec(R::Transform), EmptyObject),
+    opt("ground", BOOL, Bool(false)),
+    nullable("material", MATERIAL_REF),
+    opt("children", array(&rec(R::Placement)), EmptyArray),
+    nullable("attach", rec(R::Attach)),
+    nullable("skin", rec(R::Skin)),
+]);
+
+pub(super) static TRANSFORM: RecordDescriptor = RecordDescriptor::plain(&[
+    opt("translate", LENGTH3, Vector(&[0.0; 3])),
+    opt("rotate_deg", fixed(3, &DEGREES), Vector(&[0.0; 3])),
+    opt("scale", VEC3, Vector(&[1.0; 3])),
+]);
+
+pub(super) static PROFILE: RecordDescriptor = RecordDescriptor::plain(&[
+    req("outer", LENGTH_PAIRS),
+    opt("holes", array(&LENGTH_PAIRS), EmptyArray),
+]);
+
+pub(super) static PATH: RecordDescriptor = RecordDescriptor::plain(&[
+    req("points", array(&LENGTH3)),
+    opt("closed", BOOL, Bool(false)),
+    nullable("up_hint", VEC3),
+    opt("twist_deg", DEGREES, Float(0.0)),
+]);
+
+pub(super) static LOFT_SECTION: RecordDescriptor = RecordDescriptor::plain(&[
+    req("profile", rec(R::Profile)),
+    opt("transform", rec(R::Transform), EmptyObject),
+    nullable("seam_index", USIZE),
+]);
+
+pub(super) static DEFORM: RecordDescriptor = tagged!(
+    "kind", &[req("axis", AXIS.literal())],
+    "bend" => &[req("bend_axis", AXIS.literal()), req("angle_deg", DEGREES)],
+    "twist" => &[req("angle_deg", DEGREES)],
+    "taper" => &[req("scale_start", fixed(2, &F64)), req("scale_end", fixed(2, &F64))],
+);
+
+const FACE: SlotDescriptor = rec(R::FaceSelector);
+pub(super) static FACE_SELECTOR: RecordDescriptor = RecordDescriptor::external(&[
+    VariantDescriptor::new("all", &[]),
+    external!("facing", rec(R::SelectorFacing)),
+    external!("in_box", rec(R::SelectorBox)),
+    external!("tag", STRING),
+    external!("material", U32),
+    external!("area_gt", numeric(ScalarWidth::F64, AreaSquareMeters)),
+    external!("and", array(&FACE)),
+    external!("or", array(&FACE)),
+    external!("not", FACE),
+]);
+
+const EDGE: SlotDescriptor = rec(R::EdgeSelector);
+pub(super) static EDGE_SELECTOR: RecordDescriptor = RecordDescriptor::external(&[
+    VariantDescriptor::new("all", &[]),
+    VariantDescriptor::new("convex", &[]),
+    VariantDescriptor::new("concave", &[]),
+    external!("dihedral_angle_gt", DEGREES),
+    external!("face_tag", rec(R::SelectorFaceTag)),
+    external!("and", array(&EDGE)),
+    external!("or", array(&EDGE)),
+    external!("not", EDGE),
+]);
+
+pub(super) static SELECTOR_BOX: RecordDescriptor =
+    RecordDescriptor::plain(&[req("min", LENGTH3), req("max", LENGTH3)]);
+
+pub(super) static SELECTOR_FACING: RecordDescriptor =
+    RecordDescriptor::plain(&[req("dir", VEC3), req("angle_tol_deg", DEGREES)]);
+
+pub(super) static SELECTOR_FACE_TAG: RecordDescriptor = RecordDescriptor::plain(&[
+    req("tag", STRING),
+    req("match_mode", tokens(&["any", "both"])),
+]);
+
+pub(super) static CREASE: RecordDescriptor = RecordDescriptor::plain(&[
+    req("selector", EDGE),
+    req("weight", F64),
+    opt("assertion", rec(R::Assertion), String("none")),
+]);
+
+pub(super) static ASSERTION: RecordDescriptor = RecordDescriptor::external(&[
+    VariantDescriptor::new("none", &[]),
+    VariantDescriptor::new("non_empty", &[]),
+    external!("exact_count", USIZE),
+]);
+
+pub(super) static SOCKET_DEF: RecordDescriptor = RecordDescriptor::plain(&[
+    req("name", STRING),
+    req("origin", LENGTH3),
+    req("up", VEC3),
+    req("forward", VEC3),
+]);
+
+pub(super) static SOCKET_REF: RecordDescriptor = RecordDescriptor::external(&[
+    external!("named", STRING),
+    external!(
+        "anchor",
+        tokens(&[
+            "center",
+            "bottom_center",
+            "top_center",
+            "min_x",
+            "max_x",
+            "min_y",
+            "max_y",
+            "min_z",
+            "max_z"
+        ])
+        .with_bare_name(TextLiteral)
+    ),
+]);
+
+const GAP: FieldDescriptor = opt("gap", METERS, Float(0.0));
+pub(super) static ATTACH: RecordDescriptor = tagged!(
+    "kind", &[GAP],
+    "on_top" => &[],
+    "socket" => &[req("parent_socket", rec(R::SocketRef)), req("child_socket", rec(R::SocketRef))],
+);
+
+// The wire value is f64. A nonzero value must narrow to a finite, nonzero f32.
+const MAX_ERROR: SlotDescriptor =
+    numeric(ScalarWidth::F64, Other).with_constraint(ValueConstraint::Number {
+        min: Excluded(f32::from_bits(1) as f64 / 2.0),
+        max: Included(f32::MAX as f64),
+        allow_zero: true,
+    });
+
+pub(super) static CLEANUP: RecordDescriptor = tagged!(
+    "step", &[],
+    "remove_degenerates" => &[],
+    "weld_vertices" => &[],
+    "fix_infacing_normals" => &[],
+    "simplify" => &[
+        nullable("target_ratio", F64.number_range(Excluded(0.0), Included(1.0))).exactly_one("simplify_target"),
+        nullable("target_triangles", U32.number_range(Included(1.0), Unbounded)).exactly_one("simplify_target"),
+        nullable("max_error", MAX_ERROR),
+        opt("lock_boundaries", BOOL, Bool(true)),
+        opt("lock_seams", BOOL, Bool(true)),
+    ],
+    "recompute_normals" => &[
+        nullable("smooth_angle_deg", DEGREES.number_range(Included(0.0), Included(180.0))),
+        opt("overwrite_existing", BOOL, Bool(false)),
+        opt("recompute_tangents", BOOL, Bool(false)),
+    ],
+);
