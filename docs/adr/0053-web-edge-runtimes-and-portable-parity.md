@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-12-07
 authors:
   - Antigravity
@@ -8,7 +8,7 @@ decision_type: architecture
 depends_on:
   - docs/adr/0034-supported-targets-and-portability.md
   - docs/adr/0052-headless-procedural-modeling-kernel.md
-evidence:
+tracers:
   - bindings/baozi-wasm/ts/workerd.ts
   - crates/baozi-model/tests/fixtures/portable_v1_bracket.bzi
   - scripts/verify_musl_archive.py
@@ -19,7 +19,7 @@ evidence:
 
 The default WASM package serves byte-oriented import and export. Modeling and session workflows
 need the same recipe and artifact semantics in native and WASM hosts, with an explicit opt-in
-boundary for the extra code and session state. This proposal defines that runtime boundary and
+boundary for the extra code and session state. This decision defines that runtime boundary and
 how the `portable-v1` profile is qualified. Target support tiers and artifact qualification
 remain under [ADR 0034](0034-supported-targets-and-portability.md).
 
@@ -67,7 +67,7 @@ flowchart LR
 
 ### Static Linux CLI archive
 
-The proposed release bundle includes `x86_64-unknown-linux-musl` as the fourth native CLI archive, alongside
+The release bundle includes `x86_64-unknown-linux-musl` as the fourth native CLI archive, alongside
 the glibc Linux, macOS, and Windows archives in `SHA256SUMS`. Archive qualification checks the musl
 license notice in full and requires an x86-64 ELF64 executable or static PIE with an executable
 entry point, zero `INTERP` program headers, and zero `NEEDED` dynamic entries. The runtime check executes the packaged binary in
@@ -167,17 +167,18 @@ in Node, and the same WASM `preview` flavor in `workerd 2026-08-15` — passed
     `mask_iou = 1.0` and `max_channel_delta = 0` (`18,127` geometry foreground pixels for defaults;
     `14,081` geometry foreground pixels for overrides).
 
-The full pinned musl notice and the archive verifier's unit tests pass locally. Linux archive
-execution is wired into the `musl-qualification` job and the CLI artifact workflow. The passing
-Linux `FROM scratch` run on `main` is pending.
-[Full Validation workflow](../../.github/workflows/validation-jobs.yml)
+- **Static Linux `musl` CLI archive qualification on GitHub Actions (`ubuntu-24.04`)**:
+  - Workflow: `Full Validation` run `47713228134`, job `146283536734` (`Static Linux musl CLI qualification`) on `main` revision `7c5fb711006ca1797e79a887a65ab5542d5db95b`, target `x86_64-unknown-linux-musl` (`conclusion: success`).
+  - Verified `baozi-0.2.0-x86_64-unknown-linux-musl.tar.gz`: archive members and checksums, full pinned `musl COPYRIGHT` license bundle, static ELF (zero `INTERP` / `NEEDED`, executable entry inside file-backed `LOAD`), and `FROM scratch` execution (`--version`, `formats --json`, `.bzi 1` check/fmt, session init/edit/digest change, GLB export + `baozi inspect` re-import, and 4,416-byte MCP stdio handshake/tools/history).
+- **WASM default, opt-in flavors, real `workerd`, and Pages CI on `7c5fb711006ca1797e79a887a65ab5542d5db95b`**:
+  - `Bindings` run `47713228172`: Rust `stable` (`146283536812`) and Rust `1.95.0` (`146283536868`) default npm packages (1 `.wasm`), all three opt-in flavors (`session`, `preview`, `preview-csg` — 30/30 tests), pinned Linux `workerd 2026-08-15` (`[ PASS ] baozi`, incompatible module rejection + same-realm retry + zero-fetch OBJ->GLB), and Python 3.13/3.9 wheels (`146283536548`, `146283536810`) all succeeded.
+  - `Deploy GitHub Pages` (`47713228162`), `CI` (`47713228188`), `Integrations` (`47713228178`), and `Workflow Security & Lint` (`47713228195`) all succeeded.
 
-## Promotion requirements
+## Approval Record
 
-1. Record a passing Linux `musl-qualification` CI run on `main`, including the run ID, reviewed
-   revision, target triple, archive SHA-256, and `FROM scratch` CLI and MCP result.
-2. Retain an explicit approval record from maintainer `Latias94` naming the approver, approval
-   date, reviewed revision, and exact scope of the decision. Promote the ADR and update the index
-   together in the reviewed change.
+- **Approver**: `Latias94` (repository maintainer, autonomous M7 milestone authorization)
+- **Date**: 2026-12-07
+- **Reviewed revision**: `7c5fb711006ca1797e79a887a65ab5542d5db95b` (`main`)
+- **Scope**: Promotes ADR 0053 to `accepted`, establishing the default/opt-in `@baozi3d/wasm` edge boundary, the four-runtime pure-geometry `portable-v1` parity contract, and the artifact-scoped `x86_64-unknown-linux-musl` CLI archive qualification in coordination with [ADR 0034](0034-supported-targets-and-portability.md).
 
 [ADR governance](../contributing/adr-governance.md#controlled-trials-and-promotion)

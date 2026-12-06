@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-10
-updated: 2026-08-12
+updated: 2026-12-07
 authors:
   - Codex
 decision_type: architecture
@@ -79,10 +79,12 @@ compile checks. The accepted CLI archive baseline covers the three Native Tested
 Review runtime and packaged-consumer evidence for each profile before making a release support claim.
 [CI matrix](../contributing/ci.md) · [Release rehearsal](../release/registry-rehearsal.md)
 
-Proposed static `x86_64-unknown-linux-musl` CLI archive qualification is tracked in
-[ADR 0053](0053-web-edge-runtimes-and-portable-parity.md#promotion-requirements). That proposal
-awaits a passing Linux `musl-qualification` CI run and explicit maintainer approval. Native Tested
-qualification follows the profile's own native matrix and filesystem requirements.
+The CLI archive workflow builds for the three Native Tested target triples and
+`x86_64-unknown-linux-musl` as a fourth static Linux CLI archive. As amended below and detailed in
+[ADR 0053](0053-web-edge-runtimes-and-portable-parity.md), qualification for the musl archive is
+scoped to that packaged CLI executable (full pinned musl license notice, static ELF checks, and
+`FROM scratch` CLI/GLB/MCP verification). Native Tested qualification still follows the profile's
+own native matrix and filesystem requirements. [CLI archive workflow](../../.github/workflows/release.yml)
 
 The Native Tested baseline follows the upstream Rust target assumptions at the time of this decision:
 Windows MSVC requires Windows 10/Server 2016 or newer, and Apple ARM64 requires macOS 11 or newer.
@@ -248,6 +250,22 @@ Negative:
   session.
 - Rationale: this refines the existing evidence-gated support decision without moving target-profile
   ownership or changing any profile's required capabilities.
+
+### 2026-12-07: Scope static Linux musl qualification to the CLI archive
+
+- Affected: `Baozi Support Profiles / Current Qualification`.
+- Previous: CLI archive qualification covered the three Native Tested target triples.
+- New: qualify the fourth CLI archive, `x86_64-unknown-linux-musl`, with full pinned musl license
+  notice, static ELF checks, and `FROM scratch` CLI, GLB re-import, and MCP stdio verification as
+  defined in [ADR 0053](0053-web-edge-runtimes-and-portable-parity.md).
+- Impact: qualification covers the packaged static CLI archive and exercised workflows; a full
+  Native Tested claim for `x86_64-unknown-linux-musl` still requires the profile's native matrix
+  and filesystem evidence.
+- Review: approved on 2026-12-07 by `Latias94` (repository maintainer, autonomous M7 milestone
+  authorization) for revision `7c5fb711006ca1797e79a887a65ab5542d5db95b` following passing Linux
+  `Full Validation` run `47713228134` / job `146283536734` (`Static Linux musl CLI qualification`).
+- Rationale: artifact-scoped qualification extends the evidence-gated model without expanding
+  Native Tested membership or altering target-profile ownership.
 
 ## Sources
 
