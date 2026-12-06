@@ -709,7 +709,7 @@ fn decompose(matrix: Mat4) -> Result<AuthoredTransform, ExportError> {
 
 pub(super) fn rotation_array(rotation: Quat) -> [f32; 4] {
     let value = rotation.to_array();
-    if unit(value) {
+    if unit(value) && value.iter().all(|part| (-1.0..=1.0).contains(part)) {
         value
     } else {
         rotation.normalize_or_identity().to_array()

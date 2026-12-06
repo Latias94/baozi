@@ -6,8 +6,8 @@ use std::marker::PhantomData;
 use std::path::PathBuf;
 
 use baozi_import::{
-    Diagnostic, ImageLoadPolicy, ImportError, ImportErrorKind, ImportLimits, ImportMode,
-    ImportOptions, IoError, Severity,
+    Diagnostic, GltfStrictPreset, ImageLoadPolicy, ImportError, ImportErrorKind, ImportLimits,
+    ImportMode, ImportOptions, IoError, Severity,
 };
 use baozi_model::external::{ExternalAssetRequest, ExternalAssetResolver, ResolvedExternalAsset};
 use baozi_model::recipe::NodeDef;
@@ -18,7 +18,10 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::materialize::protection::InputProtection;
 use crate::revision::invalid_model;
 use crate::store::{self, Maintenance};
-use crate::{SessionBudget, SessionControl, SessionError, SessionErrorKind as Kind, SessionHost};
+use crate::{
+    GltfStrictPresetRecord, SessionBudget, SessionControl, SessionError, SessionErrorKind as Kind,
+    SessionHost,
+};
 
 mod graph;
 mod lock;
@@ -64,6 +67,11 @@ pub enum ImportImageLoadPolicy {
 pub struct ImportPolicyRecord {
     /// Treat recoverable import problems as errors.
     pub strict: bool,
+    /// Numeric preset for Strict glTF imports. Must be omitted or null in Lenient mode.
+    /// A new explicit Strict policy defaults to Khronos Validator. A stored Strict revision
+    /// with this field omitted replays using Exact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gltf_strict_preset: Option<GltfStrictPresetRecord>,
     /// Persisted image loading behavior.
     pub image_load_policy: ImportImageLoadPolicy,
     /// Explicit format requirements on input, or all requirements in a stored revision.
@@ -74,6 +82,22 @@ pub struct ImportPolicyRecord {
 }
 
 impl ImportPolicyRecord {
+    /// Returns the Strict glTF preset for a stored policy, using Exact for legacy revisions.
+    pub fn effective_gltf_strict_preset(&self) -> Option<GltfStrictPreset> {
+        self.strict.then(|| {
+            self.gltf_strict_preset
+                .unwrap_or(GltfStrictPresetRecord::Exact)
+                .into()
+        })
+    }
+
+    pub(crate) fn effective_policy(&self) -> Self {
+        Self {
+            gltf_strict_preset: self.effective_gltf_strict_preset().map(Into::into),
+            ..self.clone()
+        }
+    }
+
     fn explicit_formats(&self) -> &[String] {
         self.explicit_required_formats
             .as_deref()
@@ -542,6 +566,9 @@ fn import_scope(
         })
         .with_limits(limits)
         .with_cancellation(ctx.control.cancellation.clone());
+    if let Some(preset) = ctx.policy.effective_gltf_strict_preset() {
+        options = options.with_option(preset);
+    }
     if let Some(locked) = locked {
         options = options.with_format_id(&locked.format_id);
     }

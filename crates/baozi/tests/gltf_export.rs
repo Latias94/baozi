@@ -20,6 +20,7 @@ use baozi::export::{
     ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, ExportMode, ExportOption,
     ExportOptions, ExportRegistry, Exporter, FormatExporter,
 };
+use baozi::formats::gltf::GltfStrictPreset;
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
     AnisotropyFactors, AttributeDomain, AuthoredTransform, Camera, ColorChannel,
@@ -57,6 +58,44 @@ fn importer() -> Importer {
 
 fn exporter() -> Exporter {
     Exporter::default().with_mode(ExportMode::Strict)
+}
+
+#[test]
+fn repaired_node_rotation_roundtrips_under_both_facade_strict_presets() {
+    let authored = br#"{
+        "asset":{"version":"2.0"}, "scene":0,
+        "scenes":[{"nodes":[0]}], "nodes":[{"rotation":[0,0,0,1.0000001]}]
+    }"#;
+    let scene = baozi::Importer::default()
+        .with_mode(ImportMode::Lenient)
+        .read_bytes("authored.gltf", authored)
+        .unwrap()
+        .scene;
+    assert_eq!(
+        scene.nodes[0].transform,
+        AuthoredTransform::Trs {
+            translation: Vec3::ZERO,
+            rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.000_000_1),
+            scale: Vec3::ONE,
+        }
+    );
+
+    for filename in ["rotation.gltf", "rotation.glb"] {
+        let (bytes, report) = exporter().export_to_bytes(filename, &scene).unwrap();
+        assert!(report.diagnostics.is_empty());
+        for preset in [GltfStrictPreset::KhronosValidator, GltfStrictPreset::Exact] {
+            let imported = baozi::Importer::default()
+                .with_mode(ImportMode::Strict)
+                .with_option(preset)
+                .read_bytes(filename, &bytes)
+                .unwrap_or_else(|error| panic!("{filename} with {preset:?}: {error}"));
+            assert_eq!(
+                imported.scene.nodes[0].transform,
+                AuthoredTransform::IDENTITY
+            );
+            assert!(imported.diagnostics.is_empty());
+        }
+    }
 }
 
 fn without_source_indices(mut scene: Scene) -> Scene {

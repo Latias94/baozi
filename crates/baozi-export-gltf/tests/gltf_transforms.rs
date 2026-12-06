@@ -19,6 +19,35 @@ fn scene(matrix: Mat4) -> Scene {
 }
 
 #[test]
+fn node_rotation_export_bounds_components_and_preserves_valid_precision() {
+    let mut scene = scene(Mat4::IDENTITY);
+    let unmodified = [0.5, 0.5, 0.5, 0.500_000_5];
+    for (input, expected) in [
+        ([0.0, 0.0, 0.0, 1.000_000_1], [0.0, 0.0, 0.0, 1.0]),
+        ([-1.000_000_1, 0.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0]),
+        (unmodified, unmodified),
+    ] {
+        scene.nodes[0].transform = AuthoredTransform::Trs {
+            translation: Vec3::ZERO,
+            rotation: Quat::from(input),
+            scale: Vec3::ONE,
+        };
+        let (bytes, report) = common::exporter()
+            .export_to_bytes_with(
+                "rotation.gltf",
+                &scene,
+                &ExportOptions::new().with_mode(ExportMode::Strict),
+            )
+            .unwrap();
+        assert!(report.diagnostics.is_empty());
+        let doc: Value = serde_json::from_slice(&bytes).unwrap();
+        let rotation =
+            serde_json::from_value::<[f32; 4]>(doc["nodes"][0]["rotation"].clone()).unwrap();
+        assert_eq!(rotation.map(f32::to_bits), expected.map(f32::to_bits));
+    }
+}
+
+#[test]
 fn sheared_matrix_is_a_strict_loss_and_lenient_export_writes_trs() {
     let scene = scene(Mat4::from_cols_array_2d([
         [1.0, 0.0, 0.0, 0.0],

@@ -37,22 +37,32 @@ pub(crate) struct SceneBuild {
     pub(crate) findings: Findings,
     pub(crate) input_protection: InputProtection,
     pub(crate) validate_f32_export_precision: bool,
+    import_policy: ImportPolicyRecord,
 }
 
 pub(crate) struct PreparedScene {
     pub(crate) build: SceneBuild,
     pub(crate) pose: Option<ScenePose>,
-    pub(crate) pose_key: serde_json::Value,
+    pub(crate) pose_key: AuditSceneProfile,
     pub(crate) contacts: Option<ContactAnalysis>,
     pub(crate) delivery: DeliverySpec,
 }
 
+pub(crate) struct AuditSceneProfile {
+    pose: serde_json::Value,
+    import_policy: ImportPolicyRecord,
+}
+
 impl PreparedScene {
-    pub(crate) fn new(build: SceneBuild, delivery: DeliverySpec) -> Self {
+    pub(crate) fn new(mut build: SceneBuild, delivery: DeliverySpec) -> Self {
+        let import_policy = std::mem::take(&mut build.import_policy);
         Self {
             build,
             pose: None,
-            pose_key: serde_json::Value::Null,
+            pose_key: AuditSceneProfile {
+                pose: serde_json::Value::Null,
+                import_policy,
+            },
             contacts: None,
             delivery,
         }
@@ -166,6 +176,7 @@ impl Evaluation<'_, '_> {
             findings,
             input_protection: assets.input_protection,
             validate_f32_export_precision: revision.compile_profile.validate_f32_export_precision,
+            import_policy: revision.import_policy.effective_policy(),
         })
     }
 
@@ -184,7 +195,7 @@ impl Evaluation<'_, '_> {
             strict,
             build.validate_f32_export_precision,
         )?;
-        (prepared.pose, prepared.pose_key) = if matches!(pose_request, PoseRequest::Rest {}) {
+        (prepared.pose, prepared.pose_key.pose) = if matches!(pose_request, PoseRequest::Rest {}) {
             (None, serde_json::json!("rest"))
         } else {
             let (pose, key) = self.sample(&build.scene, pose_request)?;
@@ -394,18 +405,19 @@ impl Evaluation<'_, '_> {
         verify: &VerifySpec,
         delivery: &DeliverySpec,
         outputs: &BuildOutputs,
-        pose_key: &serde_json::Value,
+        pose_key: &AuditSceneProfile,
         lint: bool,
     ) -> Result<String, SessionError> {
         let profile = serde_json::json!({
-            "version": "baozi-session-audit-profile-v2",
+            "version": "baozi-session-audit-profile-v3",
             "fail_on": verify.fail_on,
             "strict": verify.strict,
             "max_texture_size": verify.max_texture_size,
             "for_export": verify.for_export,
             "contact_config": verify.contact_config,
             "delivery": delivery,
-            "pose_key": pose_key,
+            "pose_key": pose_key.pose,
+            "import_policy": pose_key.import_policy,
             "lint": lint,
             "host_capabilities": self.host.capabilities_tag(),
             "model_kernel": baozi_model::CRATE_VERSION,

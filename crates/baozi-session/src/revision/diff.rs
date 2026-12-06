@@ -78,7 +78,7 @@ impl ParamChanges {
 pub struct AssetChanges {
     /// Changed asset references, keyed by logical reference.
     pub scopes: KeyChanges,
-    /// Whether the recorded import policy changed.
+    /// Whether the effective import policy changed.
     pub import_policy_changed: bool,
     /// Whether the native source subdirectory under the host's grant changed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -160,8 +160,12 @@ impl ChangedParts {
             skeletons: KeyChanges::between(&old_recipe.skeletons, &new_recipe.skeletons)?,
             assets: AssetChanges {
                 scopes: KeyChanges::between(&old_assets.assets, &new_assets.assets)?,
-                import_policy_changed: old.map_or(&default_import, |rev| &rev.import_policy)
-                    != new.map_or(&default_import, |rev| &rev.import_policy),
+                import_policy_changed: old
+                    .map_or(&default_import, |rev| &rev.import_policy)
+                    .effective_policy()
+                    != new
+                        .map_or(&default_import, |rev| &rev.import_policy)
+                        .effective_policy(),
                 authorized_root_prefix_changed: old_assets.authorized_root_prefix
                     != new_assets.authorized_root_prefix,
             },
