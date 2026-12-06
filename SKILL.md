@@ -16,6 +16,8 @@ baozi --version
 baozi formats --json
 baozi session --help
 baozi build --help
+baozi check --help
+baozi fmt --help
 baozi lint --help
 baozi render --help
 ```
@@ -48,20 +50,20 @@ Check `diagnostics`, the lint findings, and `planned_files`. A dry run returns a
 
 Use `sweep` for a profile along a path and `loft` for a solid between sections. Use `shell` for walls, `deform` for bend, twist, or taper, and `bevel_edges` for a single-segment chamfer. Use `--param KEY=VALUE` once per override and check the defaults and overrides in `resolved_params`.
 
-Baozi 0.2.0 `build` and `apply` detect Recipe v1 JSON and `bzi 1` text by content. Text supports named definitions, pipes, unit suffixes, and typed parameters. For example, save a kitbash recipe beside `scan.glb`, or select its asset directory with `--asset-root`.
+Run `baozi check model.bzi --json` for static diagnostics and `baozi fmt --check model.bzi` for formatting verification. `baozi fmt model.bzi` formats in place. Recipe v1 JSON also works with `check`, `build`, and `apply`. Use `length` and `angle` for physical BZI parameters. Save this example beside `scan.glb`, or select its directory with `--asset-root`. [BZI language reference](docs/bzi-language.md)
 
 ```text
 bzi 1
-param height: float = 1.5m [0.5m..3m]
+param height: length = 1.5m [0.5m..3m]
 override height = 1.8m
 statue = external_part("scan.glb")
     | condition_external {steps: [remove_degenerates {}, weld_vertices {}, fix_infacing_normals {}]}
-    | fit_bounds {target_extent_m: $height}
+    | fit_bounds {target_extent_m: height}
 proxy = collision_proxy {source: statue, kind: box, margin_m: 5mm}
 root {source: statue}
 ```
 
-`fit_bounds` scales the longest referenced extent to the target and grounds the result by default. Place `proxy` as a root in a collider-only recipe to deliver its enclosing geometry separately. `--param height=1.5` overrides that key in the text file. Use `build --lint --fail-on warning` to gate delivery on cleanup warnings and inspect step results in `cleanup`.
+`fit_bounds` scales the longest referenced extent to the target and grounds the result by default. Place `proxy` as a root in a collider-only recipe to deliver its enclosing geometry separately. `--param height=150cm` overrides that key in the text file. Use `build --lint --fail-on warning` to gate delivery on cleanup warnings and inspect step results in `cleanup`.
 
 Recipe v1 also supports crease-aware `subdivide`, nested `children` with `on_top` or `socket` attachments, `skeletons` and `skin`, procedural PBR `textures`, and `motions` such as `spin`, `oscillate`, and `orbit`. Use named placements or joints as animation targets.
 
@@ -89,7 +91,7 @@ Pass structured batches as JSON arrays with `--ops-file edits.json`, or pipe the
 
 `apply`, `session edit`, `session lint`, and `session build --lint` verify strictly by default. Use `--no-strict` to allow reported export losses such as glTF position conversion. Explicit `--strict` on `apply` or `session edit` also selects strict asset import. Use `session build --pose-at SEC` with optional `--clip NAME|INDEX` to sample previews and lint. Use `--lint --fail-on LEVEL --check-contacts` to configure the gate. Export baking with `--bake-at SEC` requires `--out`.
 
-`checkout-recipe` defaults to JSON. Use `--format bzi` for text and `--template` to retain parameter declarations and overrides. Strict glTF import defaults to `khronos-validator`. Use `--strict --gltf-strict-preset exact` for the 0.1.x numeric rules. `apply` and `session edit` can also select a preset when the session already imports strictly. [Strict numeric tolerances](docs/formats/gltf.md#strict-numeric-tolerances)
+`checkout-recipe` defaults to JSON. Use `--format bzi --template` to preserve BZI comments and declarations and write explicit overrides. `baozi build --session work.session --checkout-recipe box.bzi --template` infers BZI from the suffix. Edit typed BZI parameters with `--set param.height=150cm` or `--set param.angle=45deg`. Strict glTF import defaults to `khronos-validator`. Use `--strict --gltf-strict-preset exact` for the 0.1.x numeric rules. `apply` and `session edit` can also select a preset when the session already imports strictly. [Strict numeric tolerances](docs/formats/gltf.md#strict-numeric-tolerances)
 
 Use `--dry-run` on `apply`, `session edit`, or `session build` to preflight real output paths and return `data.planned_artifacts` without creating files. An edit's `--message MSG` is recorded in `data.message` and commit history. Reuse the original `--request-id`, message, and precondition to replay the same mutation.
 

@@ -48,9 +48,8 @@ Recipe v1 supports `sweep`, `loft`, `shell`, `deform`, `bevel_edges`, and crease
 as well as nested attachments, skeletal skinning, procedural PBR textures, and spin, oscillate,
 and orbit motions. Repeat `--param KEY=VALUE`
 for distinct declared parameters and inspect `resolved_params` in the build report.
-`build` and `apply` also detect `bzi 1` text after optional comments or a BOM. Use `name = op {field: value}`
-for definitions, `root {source: name}` for placements, `|` for source pipelines, and lengths like `80mm`
-or angles like `45deg`. Use `external_part("scan.glb") | condition_external {steps: [remove_degenerates {}]}
+`build` and `apply` accept `bzi 1` text after optional comments or a BOM. Use `baozi check model.bzi --json` for syntax, types, and references without geometry or asset reads. Use `baozi fmt --check model.bzi` to verify formatting or `baozi fmt model.bzi` to format in place. See [BZI 1 language](docs/bzi-language.md). Use `name = op {field: value}`
+for definitions, `root {source: name}` for placements, and `|` for pipes. Declare `length` and `angle` parameters and pass values such as `80mm` and `45deg`. Use `fn` for typed calculations and `part`, `if`, and `for` for parametric geometry. Use `external_part("scan.glb") | condition_external {steps: [remove_degenerates {}]}
 | fit_bounds {target_extent_m: 1.5m}` to clean and ground a scan. `collision_proxy {source: statue,
 kind: box, margin_m: 5mm}` generates an enclosing proxy. Place it as a root for a collider-only build.
 `--param KEY=VALUE` replaces the corresponding `override KEY = VALUE` in text. `build --lint --fail-on
@@ -72,8 +71,7 @@ with `--out` to bake the export. Use `--dry-run` on `apply`, `session edit`, or 
 to preflight output paths and report `data.planned_artifacts` without creating files.
 
 Use `checkpoint NAME` before a series of edits, `undo` to restore the preceding content state,
-and `rollback --checkpoint NAME` to restore the saved state. Use `checkout-recipe --out box.bzi`
-for JSON or add `--format bzi` for text. Add `--template` to keep parameter declarations and overrides.
+and `rollback --checkpoint NAME` to restore the saved state. Use `checkout-recipe --out box.bzi --format bzi --template` or `build --checkout-recipe box.bzi --template` to preserve authored BZI source with current overrides. MCP `replace_recipe` accepts a BZI source string.
 Pass `--session work.session` on each of these commands.
 `checkpoint NAME --overwrite` updates an existing checkpoint. `--message` on `apply`,
 `session edit`, `undo`, or `rollback` is part of the idempotent request. A commit records it

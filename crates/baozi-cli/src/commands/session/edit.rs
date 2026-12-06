@@ -6,9 +6,9 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use baozi::eval::ClipSelector as EvalClip;
-use baozi::model::recipe::NodeDef;
-use baozi::model::recipe::text::{RecipeFormat, recipe_source_payload};
-use baozi::model::{ModelError, ModelErrorKind, Recipe};
+use baozi::model::recipe::text::{RecipeFormat, TextError, recipe_source_payload};
+use baozi::model::recipe::{NodeDef, ParamKind, ParamValue};
+use baozi::model::{ModelErrorKind, Recipe};
 use baozi::session::{
     AssetIngest, BaselineEditPlan, ClipSelector, ContactConfig, EditOp, EditRequest,
     FindingSeverity, ImportPolicyRecord, PoseRequest, RecipeRevision, SessionBudget,
@@ -24,7 +24,6 @@ use crate::commands::{Outcome, recipe_input};
 use super::{CliResult, CliSession, Invocation, OpenMode, Reply, delivery, history, invalid};
 
 type Result<T> = std::result::Result<T, SessionError>;
-type RecipeErrorFormatter<'a> = dyn Fn(&ModelError) -> String + 'a;
 
 struct ImportFlags {
     strict: bool,
@@ -68,7 +67,7 @@ pub(super) fn apply(
             &cli.control.cancellation,
         )?;
         let pairs = recipe_input::param_pairs(&args.params).map_err(invalid)?;
-        let (recipe, overrides, bzi) = match format {
+        let (recipe, overrides) = match format {
             RecipeFormat::Json => {
                 let recipe = serde_json::from_slice::<Box<RawValue>>(recipe_source_payload(&bytes))
                     .map_err(invalid_recipe)?;
@@ -79,35 +78,38 @@ pub(super) fn apply(
                         recipe_input::declarations(recipe.get()).map_err(invalid_recipe)?;
                     recipe_input::overrides(&declared, &pairs).map_err(invalid)?
                 };
-                (recipe, overrides, None)
+                (recipe, overrides)
             }
             RecipeFormat::BziText => {
-                let (source, mut parsed) =
-                    recipe_input::parse_bzi(&bytes, &pairs, &budget.model, &budget.templates)
-                        .map_err(|error| {
-                            let kind = if error.error.kind == ModelErrorKind::BudgetExceeded {
-                                SessionErrorKind::BudgetExceeded
-                            } else {
-                                SessionErrorKind::InvalidRecipe
-                            };
-                            SessionError::new(kind, format!("{}:{error}", args.recipe.display()))
-                        })?;
+                let source = std::str::from_utf8(&bytes).map_err(invalid_recipe)?;
+                let overrides = {
+                    let (_, mut parsed) = recipe_input::parse_bzi(
+                        &bytes,
+                        &pairs,
+                        &budget.model,
+                        &budget.templates,
+                        &cli.control.cancellation,
+                    )
+                    .map_err(|error| bzi_error(error, Some(&args.recipe)))?;
+                    pairs
+                        .iter()
+                        .map(|(name, _)| {
+                            (
+                                name.clone(),
+                                parsed
+                                    .param_overrides
+                                    .remove(name)
+                                    .expect("parsed CLI override"),
+                            )
+                        })
+                        .collect()
+                };
                 (
-                    RawValue::from_string(std::mem::take(&mut parsed.template_json))
-                        .map_err(invalid_recipe)?,
-                    std::mem::take(&mut parsed.param_overrides),
-                    Some((source, parsed)),
+                    serde_json::value::to_raw_value(source).map_err(invalid_recipe)?,
+                    overrides,
                 )
             }
         };
-        let format_error = bzi.as_ref().map(|(source, parsed)| {
-            let path = &args.recipe;
-            move |error: &ModelError| {
-                let mut error = parsed.annotate_error(error.clone());
-                error.position = error.span.and_then(|span| span.start_position(source));
-                format!("{}:{error}", path.display())
-            }
-        });
         let mut request = EditRequest::new(
             request_id,
             expected_head,
@@ -132,10 +134,30 @@ pub(super) fn apply(
                 preset: gltf_strict_preset,
             },
             &[],
-            format_error
-                .as_ref()
-                .map(|format| format as &RecipeErrorFormatter<'_>),
         )
+        .map(|mut reply| {
+            if format == RecipeFormat::BziText
+                && let Some(failures) = reply.value["gate_failures"].as_array_mut()
+            {
+                for failure in failures {
+                    if matches!(
+                        failure["code"].as_str(),
+                        Some("invalid_recipe" | "compile_failed")
+                    ) && let Some(message) = failure["message"].as_str()
+                    {
+                        failure["message"] =
+                            Value::String(format!("{}:{message}", args.recipe.display()));
+                    }
+                }
+            }
+            reply
+        })
+        .map_err(|mut error| {
+            if format == RecipeFormat::BziText && error.kind == SessionErrorKind::InvalidRecipe {
+                error.message = format!("{}:{}", args.recipe.display(), error.message);
+            }
+            error
+        })
     })
 }
 
@@ -189,7 +211,6 @@ pub(super) fn edit(
                 preset: gltf_strict_preset,
             },
             &args.set,
-            None,
         )
     })
 }
@@ -201,7 +222,6 @@ fn finish(
     message: Option<String>,
     import: ImportFlags,
     assignments: &[String],
-    format_recipe_error: Option<&RecipeErrorFormatter<'_>>,
 ) -> CliResult {
     request.message = message;
     let plan = delivery::output_plan(cli, outputs, None)?;
@@ -209,7 +229,7 @@ fn finish(
     request.outputs.exports = plan.exports;
     request.materialize = plan.materialize;
     let resolves_policy = import.strict || import.preset.is_some();
-    if !resolves_policy && assignments.is_empty() && format_recipe_error.is_none() {
+    if !resolves_policy && assignments.is_empty() {
         return Reply::receipt(cli.execute(SessionRequest::Edit(request))?);
     }
     let requested_ops = std::mem::take(&mut request.ops);
@@ -232,9 +252,6 @@ fn finish(
                     strict: true,
                     ..ImportPolicyRecord::default()
                 });
-            }
-            if let Some(format) = format_recipe_error {
-                plan = plan.with_recipe_error_formatter(format);
             }
             Ok(plan)
         },
@@ -311,6 +328,8 @@ fn set_ops(
     })?;
     let mut recipe = revision.recipe(&budget.model)?;
     let mut template = revision.template_source_json.as_deref();
+    let mut bzi = revision.template_bzi_source.as_deref();
+    let mut param_edits = false;
     let mut declared = None;
     let mut overrides = revision.param_overrides.clone();
     let mut append_bytes_left = budget.max_request_bytes;
@@ -319,19 +338,24 @@ fn set_ops(
         control.check()?;
         let (target, input) = assignment.split_once('=').expect("validated assignment");
         if let Some(name) = target.strip_prefix("param.") {
-            let source = template.ok_or_else(|| {
-                SessionError::new(
-                    SessionErrorKind::TemplateDetached,
-                    "selected recipe has no attached template",
-                )
-            })?;
-            let declared = match &declared {
-                Some(declared) => declared,
-                None => {
-                    declared.insert(recipe_input::declarations(source).map_err(invalid_recipe)?)
-                }
+            let value = if let Some(source) = bzi {
+                bzi_param(source, revision, &overrides, name, input, budget, control)?
+            } else {
+                let source = template.ok_or_else(|| {
+                    SessionError::new(
+                        SessionErrorKind::TemplateDetached,
+                        "selected recipe has no attached template",
+                    )
+                })?;
+                let declared = match &declared {
+                    Some(declared) => declared,
+                    None => {
+                        declared.insert(recipe_input::declarations(source).map_err(invalid_recipe)?)
+                    }
+                };
+                recipe_input::param_value(declared, name, input).map_err(invalid)?
             };
-            let value = recipe_input::param_value(declared, name, input).map_err(invalid)?;
+            param_edits = true;
             overrides.insert(name.to_owned(), value.clone());
             ops.push(EditOp::SetParam {
                 name: name.into(),
@@ -340,8 +364,14 @@ fn set_ops(
             continue;
         }
         // The first field patch detaches the template. Preview preceding parameter edits once.
+        if bzi.take().is_some() && param_edits {
+            recipe = revision
+                .preview_bzi_expansion(&overrides, budget, control)?
+                .resolved
+                .recipe;
+        }
         if let Some(source) = template.take()
-            && declared.is_some()
+            && param_edits
         {
             recipe = Recipe::from_json_with_params_budgeted(
                 source.as_bytes(),
@@ -367,6 +397,67 @@ fn set_ops(
         )?);
     }
     Ok(ops)
+}
+
+fn bzi_param(
+    source: &str,
+    revision: &RecipeRevision,
+    overrides: &BTreeMap<String, ParamValue>,
+    name: &str,
+    input: &str,
+    budget: &SessionBudget,
+    control: &SessionControl,
+) -> Result<ParamValue> {
+    // Round-trip prior explicit values in base units, then let the BZI parser
+    // decode the new value against the authored declaration and active overrides.
+    let mut pairs: BTreeMap<_, _> = overrides
+        .iter()
+        .map(|(key, value)| {
+            let raw = match value {
+                ParamValue::Float(number) => format!("{number:e}"),
+                ParamValue::Int(number) => number.to_string(),
+                ParamValue::Uint(number) => number.to_string(),
+                ParamValue::Bool(flag) => flag.to_string(),
+                ParamValue::String(text) => text.clone(),
+            };
+            (key.clone(), raw)
+        })
+        .collect();
+    let input = if revision.resolved_params.get(name).map(ParamValue::kind) == Some(ParamKind::Uint)
+    {
+        input
+            .strip_prefix("uint(")
+            .and_then(|value| value.strip_suffix(')'))
+            .map_or(input, str::trim)
+    } else {
+        input
+    };
+    pairs.insert(name.to_owned(), input.to_owned());
+    let (_, mut parsed) = recipe_input::parse_bzi(
+        source.as_bytes(),
+        &pairs.into_iter().collect::<Vec<_>>(),
+        &budget.model,
+        &budget.templates,
+        &control.cancellation,
+    )
+    .map_err(|error| bzi_error(error, None))?;
+    Ok(parsed
+        .param_overrides
+        .remove(name)
+        .expect("parsed CLI override"))
+}
+
+fn bzi_error(error: TextError, path: Option<&Path>) -> SessionError {
+    let kind = match error.error.kind {
+        ModelErrorKind::BudgetExceeded => SessionErrorKind::BudgetExceeded,
+        ModelErrorKind::Cancelled => SessionErrorKind::Cancelled,
+        _ => SessionErrorKind::InvalidRecipe,
+    };
+    let message = match path {
+        Some(path) => format!("{}:{error}", path.display()),
+        None => error.to_string(),
+    };
+    SessionError::new(kind, message)
 }
 
 fn set_def(

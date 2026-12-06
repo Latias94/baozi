@@ -73,14 +73,13 @@ impl Server {
     }
 
     pub(super) fn list_tools(&mut self, id: Value, version: &str) -> Value {
+        // The fixed test ID "tools" occupies seven wire bytes, including the quotes.
+        let expected_bytes = 4_416 - b"\"tools\"".len() + id.to_string().len();
+        assert!(expected_bytes < 5_500);
         self.request_with(id, "tools/list", json!({}), |server| {
             let frame = server.receive_frame();
             assert!(frame.ends_with('\n'), "unterminated tools/list response");
-            let bytes = frame.len();
-            assert!(
-                bytes < 5500,
-                "{version} tools/list response is {bytes} bytes"
-            );
+            assert_eq!(frame.len(), expected_bytes, "{version} tools/list frame");
             serde_json::from_str(&frame).unwrap()
         })
     }
