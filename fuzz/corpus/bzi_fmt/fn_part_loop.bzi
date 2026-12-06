@@ -1,0 +1,9 @@
+bzi 1
+fn step(n:int)->int {n+1}
+part lug(i:int)->shape {
+  box(step(i)*10mm,20mm,10mm)
+}
+for i in 0..2 {
+  piece{i} = lug(i)
+}
+root { source: piece0 }

@@ -1,0 +1,22 @@
+bzi 1
+param outer_r: length = 45mm
+param bolt_count: uint = 6
+param has_keyway: bool = true
+
+assert outer_r > 20mm, "flange too small"
+assert bolt_count <= 12
+
+let pitch_r = outer_r * 0.72
+part bolt(i: uint) -> shape {
+    let a = i * (360deg / bolt_count)
+    cylinder(3mm, 20mm) | move(pitch_r * cos(a), 0m, pitch_r * sin(a))
+}
+
+base = cylinder(outer_r, 12mm)
+key = box(8mm, 20mm, 14mm) | move(12mm, 0m, 0m)
+flange = base | difference(
+    if has_keyway { key },
+    for i in 0..bolt_count { bolt(i) }
+)
+
+root { source: flange }

@@ -460,6 +460,12 @@ impl Guard {
         }
         Ok(metadata)
     }
+
+    pub(super) fn aliases_protected_input(&self, metadata: &Metadata) -> bool {
+        self.inputs
+            .iter()
+            .any(|(_, record)| record.aliases(metadata))
+    }
 }
 
 fn protect_session(

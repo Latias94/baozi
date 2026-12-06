@@ -134,6 +134,8 @@ fn replace(
     if current != source {
         return Err(input_changed().into());
     }
+    // Close the read/write probe handle before atomic rename; Windows refuses to replace an open file.
+    drop(input);
     publish(path, original, temp)
 }
 

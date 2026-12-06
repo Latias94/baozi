@@ -1,0 +1,6 @@
+bzi 1
+param ok:bool=false
+assert ok,"set ok"
+if ok{# empty
+}else {}
+p=box(1,2,,

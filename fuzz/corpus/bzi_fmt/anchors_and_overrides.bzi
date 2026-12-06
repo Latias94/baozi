@@ -1,0 +1,9 @@
+bzi 1
+param n:uint=1
+override n=uint(8)
+param x:float=0.0
+override x=float(-0.0)
+p=box(1 # comma
+,2,$(1+
+2)) // suffix
+root{source:p}

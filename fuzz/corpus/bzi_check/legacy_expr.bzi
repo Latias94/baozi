@@ -1,0 +1,6 @@
+bzi 1
+p = box($ # before paren
+(1 + # comment
+2), 2, 3)
+q = box {"si\u007ae": [for i in 1..4 { i }]}
+root { source: p }

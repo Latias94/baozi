@@ -233,6 +233,25 @@ mod tests {
     }
 
     #[test]
+    fn every_fuzz_target_has_a_non_empty_corpus_directory() {
+        let corpus_root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus");
+        for target in FUZZ_TARGETS {
+            let dir = corpus_root.join(target);
+            assert!(
+                dir.is_dir(),
+                "missing fuzz corpus directory {}",
+                dir.display()
+            );
+            assert!(
+                std::fs::read_dir(&dir).unwrap().next().is_some(),
+                "fuzz corpus directory {} is empty",
+                dir.display()
+            );
+        }
+    }
+
+    #[test]
     fn package_train_matches_the_registry_script_in_order() {
         let source = include_str!("../../../scripts/check_registry_state.py");
         let (_, order) = source.split_once("PUBLISH_ORDER = (").unwrap();

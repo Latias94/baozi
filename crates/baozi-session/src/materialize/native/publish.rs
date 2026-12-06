@@ -382,7 +382,20 @@ impl<'a> TempFile<'a> {
         fill: impl FnOnce(&mut File) -> Result<(), SessionError>,
     ) -> Result<Self, SessionError> {
         static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-        let (path, mut file) = loop {
+        // Hold freshly created temp files that inherit a deleted protected input's recycled
+        // inode open long enough for the OS to allocate an uncollided inode, then clean up.
+        struct RecycledProbes(Vec<(PathBuf, File)>);
+        impl Drop for RecycledProbes {
+            fn drop(&mut self) {
+                for (path, file) in self.0.drain(..) {
+                    drop(file);
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+        let max_probes = plan.guard.inputs.len().min(64);
+        let mut recycled = RecycledProbes(Vec::new());
+        let (path, mut file, identity) = loop {
             control.check()?;
             let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
             let path = parent.join(format!(
@@ -402,15 +415,32 @@ impl<'a> TempFile<'a> {
                 continue;
             }
             match create_private(&path) {
-                Ok(file) => break (path, file),
+                Ok(file) => {
+                    let identity = match file.metadata() {
+                        Ok(identity) => identity,
+                        Err(error) => {
+                            drop(file);
+                            let _ = fs::remove_file(&path);
+                            return Err(error.into());
+                        }
+                    };
+                    if plan.guard.aliases_protected_input(&identity)
+                        && recycled.0.len() < max_probes
+                    {
+                        recycled.0.push((path, file));
+                        continue;
+                    }
+                    break (path, file, identity);
+                }
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => (),
                 Err(error) => return Err(error.into()),
             }
         };
+        drop(recycled);
         let mut temp = Self {
             guard: &plan.guard,
             path,
-            identity: file.metadata()?,
+            identity,
         };
         temp.verify()?;
         let result = fill(&mut file).and_then(|()| Ok(file.sync_all()?));

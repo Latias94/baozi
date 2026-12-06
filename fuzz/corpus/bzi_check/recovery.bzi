@@ -1,0 +1,6 @@
+bzi 1
+param n: int = 2
+if false { let bad = 10mm + 1 }
+for i in 0..0 { let wrong: bool = 1m }
+broken = &
+p = box(1,
