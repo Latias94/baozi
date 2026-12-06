@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, fmt};
 
+use baozi_model::{ExternalCleanupReport, ExternalCleanupSeverity};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{SessionReceipt, store::sha256_hex};
@@ -23,6 +24,16 @@ impl From<baozi_import::Severity> for FindingSeverity {
             baozi_import::Severity::Info => Self::Info,
             baozi_import::Severity::Warning => Self::Warning,
             baozi_import::Severity::Error => Self::Error,
+        }
+    }
+}
+
+impl From<ExternalCleanupSeverity> for FindingSeverity {
+    fn from(value: ExternalCleanupSeverity) -> Self {
+        match value {
+            ExternalCleanupSeverity::Info => Self::Info,
+            ExternalCleanupSeverity::Warning => Self::Warning,
+            ExternalCleanupSeverity::Error => Self::Error,
         }
     }
 }
@@ -73,6 +84,11 @@ pub enum DiagnosticSubject {
         clip: String,
         /// Zero-based channel within the clip.
         channel: Option<usize>,
+    },
+    /// A logical mesh.
+    Mesh {
+        /// Zero-based mesh index.
+        mesh: usize,
     },
     /// A model primitive in one logical mesh.
     Primitive {
@@ -428,6 +444,50 @@ impl Findings {
                 self.gate(
                     "session.diagnostics_truncated",
                     format!("{stage} diagnostics were truncated"),
+                );
+            }
+        }
+    }
+
+    pub(crate) fn cleanup(&mut self, report: &ExternalCleanupReport, strict: bool) {
+        let scope = |subject| DiagnosticSubject::Asset {
+            logical_ref: report.logical_ref.clone(),
+            subject: Box::new(subject),
+        };
+        let definition = || DiagnosticSubject::Node {
+            node: report.def_name.clone(),
+        };
+        for step in &report.steps {
+            if step.dropped_diagnostics > 0 {
+                self.truncation(true, strict, "cleanup");
+                if let Some(severity) = step.max_dropped_severity {
+                    self.push(
+                        "session.cleanup_diagnostic_omitted",
+                        severity.into(),
+                        scope(definition()),
+                        format!(
+                            "Cleanup step {} ({}) omitted {} diagnostics",
+                            step.step_index, step.step_name, step.dropped_diagnostics,
+                        ),
+                    );
+                }
+            }
+            for diagnostic in &step.diagnostics {
+                let subject = match (diagnostic.source_mesh, diagnostic.source_primitive) {
+                    (Some(mesh), Some(primitive)) => DiagnosticSubject::Primitive {
+                        mesh: mesh as usize,
+                        primitive: primitive as usize,
+                    },
+                    (Some(mesh), None) => DiagnosticSubject::Mesh {
+                        mesh: mesh as usize,
+                    },
+                    (None, _) => definition(),
+                };
+                self.push(
+                    diagnostic.code.as_str(),
+                    diagnostic.severity.into(),
+                    scope(subject),
+                    diagnostic.message.as_str(),
                 );
             }
         }

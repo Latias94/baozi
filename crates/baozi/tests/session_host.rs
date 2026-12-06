@@ -7,6 +7,9 @@ use baozi::session::{
 };
 use baozi::{AssetPath, ImportErrorKind, ImportOptions, MemoryAssetIo, Scene, SceneSpace};
 
+#[cfg(all(feature = "export-gltf", feature = "format-gltf"))]
+#[path = "session_host/cleanup.rs"]
+mod cleanup;
 #[cfg(feature = "export-gltf")]
 #[path = "session_host/export.rs"]
 mod export;

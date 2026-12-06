@@ -1,4 +1,7 @@
 use baozi_eval::ContactMatingExemption;
+use baozi_model::{
+    ExternalCleanupControl, ExternalCleanupReport, ExternalCleanupStep, ModelError, ModelLedger,
+};
 use baozi_session::{
     DefaultSessionHost, DeliverySpec, HostDiagnostics, HostImport, SessionControl, SessionError,
     SessionHost,
@@ -35,6 +38,10 @@ impl SessionHost for BaoziSessionHost {
             ("fs", cfg!(all(feature = "fs", not(target_family = "wasm")))),
             ("image-codec", cfg!(feature = "image-codec")),
             ("model-csg", cfg!(feature = "model-csg")),
+            (
+                "model-cleanup",
+                cfg!(all(feature = "model", feature = "postprocess")),
+            ),
             (
                 "parallel",
                 cfg!(all(feature = "parallel", not(target_family = "wasm"))),
@@ -81,6 +88,25 @@ impl SessionHost for BaoziSessionHost {
             diagnostics_truncated,
             max_dropped_diagnostic_severity,
         })
+    }
+
+    fn condition_external(
+        &self,
+        scene: &mut Scene,
+        steps: &[ExternalCleanupStep],
+        def_name: &str,
+        logical_ref: &str,
+        ledger: &mut ModelLedger,
+        control: &ExternalCleanupControl<'_>,
+    ) -> Result<ExternalCleanupReport, ModelError> {
+        crate::model_cleanup::condition_external_scene(
+            scene,
+            steps,
+            def_name,
+            logical_ref,
+            ledger,
+            control,
+        )
     }
 
     fn condition_scene(

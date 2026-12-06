@@ -5,6 +5,8 @@
 pub mod formats;
 mod import_report;
 mod importer;
+#[cfg(all(feature = "model", feature = "postprocess"))]
+pub mod model_cleanup;
 #[cfg(feature = "session")]
 pub mod session;
 

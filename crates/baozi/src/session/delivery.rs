@@ -51,21 +51,30 @@ pub(super) fn condition_scene(
     let diagnostics_truncated = context.diagnostics_truncated();
     Ok(HostDiagnostics {
         diagnostics_truncated,
-        max_dropped_diagnostic_severity: diagnostics_truncated.then_some(Severity::Warning),
+        max_dropped_diagnostic_severity: context.max_dropped_severity().map(import_severity),
         diagnostics: context
             .into_diagnostics()
             .into_iter()
             .map(|diagnostic| {
-                let warning = Diagnostic::warning(diagnostic.code, diagnostic.message);
+                let mut mapped = Diagnostic::warning(diagnostic.code, diagnostic.message);
+                mapped.severity = import_severity(diagnostic.severity);
                 match diagnostic.subject {
                     Some(PostProcessDiagnosticSubject::Primitive { mesh, primitive }) => {
-                        warning.with_subject(DiagnosticSubject::Primitive { mesh, primitive })
+                        mapped.with_subject(DiagnosticSubject::Primitive { mesh, primitive })
                     }
-                    _ => warning,
+                    _ => mapped,
                 }
             })
             .collect(),
     })
+}
+
+fn import_severity(severity: baozi_postprocess::Severity) -> Severity {
+    match severity {
+        baozi_postprocess::Severity::Info => Severity::Info,
+        baozi_postprocess::Severity::Warning => Severity::Warning,
+        baozi_postprocess::Severity::Error => Severity::Error,
+    }
 }
 
 fn pipeline(scene: &Scene, delivery: &DeliverySpec) -> Result<Option<Pipeline>, SessionError> {

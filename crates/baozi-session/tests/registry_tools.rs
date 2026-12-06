@@ -69,9 +69,9 @@ fn every_tool_example_and_action_round_trips_in_both_request_envelopes() {
         json!({
             "action": "build", "delivery": {"target": "web", "pack_uvs": true, "uv_destination": {"new": 1}},
             "renders": [{"filename": "normal.png", "mode": "normals", "view": "iso", "size": 32}],
-            "exports": [{"filename": "model.glb", "bake_at": {"kind": "at_time", "time_seconds": 0.25}}],
+            "exports": [{"filename": "model.glb", "compress": "meshopt", "bake_at": {"kind": "at_time", "time_seconds": 0.25}}],
             "visual_diff": {"against": {"checkpoint": "before"}, "render": {"filename": "diff.png"}},
-            "checkout_recipe": {"filename": "recipe.bzi", "template": true, "asset_lock_filename": "lock.json"}
+            "checkout_recipe": {"filename": "recipe.bzi", "format": "bzi", "template": true, "asset_lock_filename": "lock.json"}
         }),
     );
     assert_round_trip(
@@ -95,6 +95,36 @@ fn every_tool_example_and_action_round_trips_in_both_request_envelopes() {
         &tagged_uint
     ));
     assert!(registry::parse_tool("edit", &to_raw_value(&tagged_uint).unwrap()).is_ok());
+}
+
+#[test]
+fn describe_and_parse_tool_agree_on_checkout_format_and_export_compression() {
+    use baozi_session::{CheckoutRecipeFormat, DeliveryCompression};
+
+    let described = registry::describe(Some("build")).unwrap();
+    let outputs = &described["tools"][0]["schema"]["oneOf"][0]["properties"];
+    assert_eq!(
+        outputs["exports"]["items"]["properties"]["compress"]["anyOf"][0]["enum"],
+        json!(["none", "quantize", "meshopt"])
+    );
+    assert_eq!(
+        outputs["checkout_recipe"]["anyOf"][0]["properties"]["format"]["enum"],
+        json!(["json", "bzi"])
+    );
+
+    let payload = to_raw_value(&json!({
+        "exports": [{"filename":"model.usdz", "compress":"none"}, {"filename":"model.glb", "compress":null}],
+        "checkout_recipe": {"filename":"model.bzi", "format":"bzi"},
+    })).unwrap();
+    let SessionRequest::Build(request) = registry::parse_tool("build", &payload).unwrap() else {
+        panic!("expected a build request");
+    };
+    assert_eq!(request.exports[0].compress, Some(DeliveryCompression::None));
+    assert_eq!(request.exports[1].compress, None);
+    assert_eq!(
+        request.checkout_recipe.unwrap().format,
+        CheckoutRecipeFormat::Bzi
+    );
 }
 
 #[test]
@@ -141,6 +171,14 @@ fn invalid_tool_arguments_are_rejected_by_both_schema_and_decoder() {
             json!({"delivery": {"target": "unreal", "normal_handedness": "direct-x"}}),
         ),
         ("build", json!({"checkout_recipe": {"template": true}})),
+        (
+            "build",
+            json!({"checkout_recipe": {"filename":"model.bzi", "format":"binary"}}),
+        ),
+        (
+            "build",
+            json!({"exports": [{"filename":"model.glb", "compress":"draco"}]}),
+        ),
         ("build", json!({"action": "materialize"})),
         (
             "build",

@@ -90,6 +90,7 @@ fn replay_skips_conflicting_external_paths_and_delivery_is_retriable() {
         filename: "model.bzi".into(),
         template: false,
         asset_lock_filename: None,
+        format: Default::default(),
     });
     let spec = MaterializeSpec {
         output_dir: destination,
@@ -174,6 +175,7 @@ fn superseded_automatic_delivery_conflicts_even_when_newer_output_already_matche
             filename: "model.bzi".into(),
             template: false,
             asset_lock_filename: None,
+            format: Default::default(),
         });
         request.materialize = Some(spec.clone());
         session

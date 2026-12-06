@@ -58,9 +58,15 @@ pub(super) fn output_properties() -> Value {
     json!({
         "delivery": delivery(),
         "renders": array(render(false)),
-        "exports": array(object(json!({ "filename": text(), "format": nullable(text()), "bake_at": nullable(pose()) }), &["filename"])),
+        "exports": array(object(json!({
+            "filename": text(), "format": nullable(text()), "bake_at": nullable(pose()),
+            "compress": nullable(string_enum(&["none", "quantize", "meshopt"])),
+        }), &["filename"])),
         "visual_diff": nullable(object(json!({ "against": revision(), "render": render(true) }), &["against", "render"])),
-        "checkout_recipe": nullable(object(json!({ "filename": text(), "template": flag(), "asset_lock_filename": nullable(text()) }), &["filename"])),
+        "checkout_recipe": nullable(object(json!({
+            "filename": text(), "template": flag(), "asset_lock_filename": nullable(text()),
+            "format": string_enum(&["json", "bzi"]),
+        }), &["filename"])),
     })
 }
 
