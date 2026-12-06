@@ -5,7 +5,7 @@ use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
 
-use super::{InstanceNode, NodeDef, Recipe, SCHEMA_VERSION};
+use super::{Recipe, SCHEMA_VERSION};
 use crate::budget::ModelLedger;
 use crate::builder::{check_json_depth, check_recipe_depth};
 use crate::error::{ModelError, ModelErrorKind};
@@ -13,7 +13,7 @@ use crate::error::{ModelError, ModelErrorKind};
 pub(super) fn parse_raw(bytes: &[u8], ledger: &mut ModelLedger) -> Result<Value, ModelError> {
     ledger.charge_recipe_bytes(bytes.len())?;
     ledger.charge_memory(bytes.len())?;
-    parse_raw_unbilled(bytes, ledger, ZeroSign::Normalize)
+    parse_raw_unbilled(bytes, ledger, ZeroSign::Normalize, true)
 }
 
 #[derive(Clone, Copy)]
@@ -26,13 +26,19 @@ pub(super) fn parse_raw_unbilled(
     bytes: &[u8],
     ledger: &mut ModelLedger,
     zero_sign: ZeroSign,
+    charge_structure: bool,
 ) -> Result<Value, ModelError> {
     let mut parser = JsonParser {
         remaining: bytes,
         ledger,
         zero_sign,
     };
-    let value = parser.value(0, Position::Root)?;
+    let position = if charge_structure {
+        Position::Root
+    } else {
+        Position::Other
+    };
+    let value = parser.value(0, position)?;
     parser.space();
     if !parser.remaining.is_empty() {
         return Err(parser.invalid());
@@ -53,37 +59,6 @@ pub(super) fn parse_raw_unbilled(
 
 pub(super) fn finish(value: Value) -> Result<Recipe, ModelError> {
     normalize(serde_json::from_value(value).map_err(invalid_json)?)
-}
-
-pub(crate) fn charge_recipe_structure(
-    recipe: &Recipe,
-    ledger: &mut ModelLedger,
-) -> Result<(), ModelError> {
-    check_recipe_depth(recipe)?;
-    ledger.charge_nodes(recipe.defs.len())?;
-    charge_placements(&recipe.roots, 1, ledger)?;
-    for node in recipe.defs.values() {
-        if let NodeDef::Group { children } = node {
-            charge_placements(children, 1, ledger)?;
-        }
-    }
-    Ok(())
-}
-
-fn charge_placements(
-    placements: &[InstanceNode],
-    depth: usize,
-    ledger: &mut ModelLedger,
-) -> Result<(), ModelError> {
-    if placements.is_empty() {
-        return Ok(());
-    }
-    ledger.check_depth(depth)?;
-    ledger.charge_nodes(placements.len())?;
-    for placement in placements {
-        charge_placements(&placement.children, depth + 1, ledger)?;
-    }
-    Ok(())
 }
 
 fn invalid_json(error: serde_json::Error) -> ModelError {
@@ -300,17 +275,22 @@ fn parse_number(token: &str, zero_sign: ZeroSign) -> Result<Number, ModelError> 
 }
 
 pub(super) fn json(recipe: &Recipe) -> Result<String, ModelError> {
-    encode(recipe, None)
+    encode(recipe, None, usize::MAX)
 }
 
 pub(super) fn json_bounded(
     recipe: &Recipe,
     ledger: &mut ModelLedger,
+    max_bytes: usize,
 ) -> Result<String, ModelError> {
-    encode(recipe, Some(ledger))
+    encode(recipe, Some(ledger), max_bytes)
 }
 
-fn encode(recipe: &Recipe, ledger: Option<&mut ModelLedger>) -> Result<String, ModelError> {
+fn encode(
+    recipe: &Recipe,
+    ledger: Option<&mut ModelLedger>,
+    max_bytes: usize,
+) -> Result<String, ModelError> {
     check_version(u64::from(recipe.schema_version))?;
     check_recipe_depth(recipe)?;
     for (name, material) in &recipe.materials {
@@ -321,13 +301,14 @@ fn encode(recipe: &Recipe, ledger: Option<&mut ModelLedger>) -> Result<String, M
     for (name, texture) in &recipe.textures {
         texture.validate().map_err(|error| error.at_node(name))?;
     }
-    let limit = ledger.as_ref().map_or(usize::MAX, |ledger| {
+    let limit = ledger.as_ref().map_or(max_bytes, |ledger| {
         let budget = ledger.budget();
         let usage = ledger.usage();
         budget
             .max_recipe_bytes
             .saturating_sub(usage.recipe_bytes)
             .min(budget.max_memory_bytes.saturating_sub(usage.memory_bytes))
+            .min(max_bytes)
     });
     let mut counter = CountingWriter { remaining: limit };
     write_canonical(&mut counter, recipe).map_err(bounded_json_error)?;

@@ -70,7 +70,13 @@ impl<'a> Lowerer<'a, '_> {
                     hidden: local,
                 })
             } else if matches!(&stage.kind, Form::Call(..) | Form::Tagged(..)) {
-                let name = self.counted_name(format_args!("{key}.__pipe_{index}"), span)?;
+                let limit = local.then_some(self.limits.max_def_name_bytes);
+                let name = write_name(
+                    format_args!("{key}.__pipe_{index}"),
+                    span,
+                    limit,
+                    self.ledger,
+                )?;
                 Some(Destination {
                     key: name,
                     key_span: Some(span),
@@ -244,7 +250,7 @@ impl<'a> Lowerer<'a, '_> {
     }
 
     fn hidden_name(&mut self, span: TextSpan, tag: &str) -> Result<String, TextError> {
-        let site = self.site_ordinal(syntax::SiteKind::Def, span);
+        let site = self.site_ordinal(syntax::SiteKind::Def, span)?;
         let path = HiddenName {
             owner: self.owner.as_deref().unwrap_or("__bzi"),
             loops: &self.scope,
@@ -253,7 +259,12 @@ impl<'a> Lowerer<'a, '_> {
             site,
             tag,
         };
-        write_name(format_args!("{path}"), span.start, self.limits, self.ledger)
+        write_name(
+            format_args!("{path}"),
+            span,
+            Some(self.limits.max_def_name_bytes),
+            self.ledger,
+        )
     }
 
     fn counted_name(
@@ -261,16 +272,24 @@ impl<'a> Lowerer<'a, '_> {
         name: std::fmt::Arguments<'_>,
         span: TextSpan,
     ) -> Result<String, TextError> {
-        write_name(name, span.start, self.limits, self.ledger)
+        write_name(
+            name,
+            span,
+            Some(self.limits.max_def_name_bytes),
+            self.ledger,
+        )
     }
 
-    pub(super) fn finish_graph(&mut self, root: &mut Map<String, Json>) -> Result<(), TextError> {
-        self.finish_materials(root)?;
+    pub(super) fn finish_graph(
+        &mut self,
+        root: &mut Map<String, Json>,
+    ) -> Result<Vec<u32>, TextError> {
+        let material_slots = self.finish_materials(root)?;
         if !self.defs.is_empty() {
             let defs = Json::Object(std::mem::take(&mut self.defs));
             self.insert_fixed(root, "defs", defs)?;
         }
-        Ok(())
+        Ok(material_slots)
     }
 }
 
@@ -324,8 +343,8 @@ impl std::fmt::Display for HiddenName<'_> {
 
 fn write_name(
     arguments: std::fmt::Arguments<'_>,
-    site: usize,
-    limits: &TextParseBudget,
+    span: TextSpan,
+    limit: Option<usize>,
     ledger: &mut ModelLedger,
 ) -> Result<String, TextError> {
     struct Count(usize);
@@ -337,12 +356,10 @@ fn write_name(
     }
     let mut count = Count(0);
     count.write_fmt(arguments).map_err(|_| overflow())?;
-    check_limit(
-        count.0,
-        limits.max_def_name_bytes,
-        "expanded definition name bytes",
-    )
-    .map_err(|error| TextError::at(error, TextSpan::new(site, site)))?;
+    if let Some(limit) = limit {
+        check_limit(count.0, limit, "expanded definition name bytes")
+            .map_err(|error| TextError::at(error, span))?;
+    }
     ledger.charge_memory(count.0)?;
     let mut name = String::with_capacity(count.0);
     name.write_fmt(arguments).expect("writing to String");

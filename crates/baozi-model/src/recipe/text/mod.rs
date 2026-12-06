@@ -27,6 +27,7 @@ mod lexer;
 mod lower;
 pub(crate) mod math;
 mod override_patch;
+mod parameters;
 mod parser;
 mod span;
 mod sugar;
@@ -35,13 +36,15 @@ mod units;
 
 pub use check::{
     LoopIterValue, TextCheckReport, TextCheckStats, TextDiagnostic, TextDiagnosticSeverity,
-    check_recipe_bzi, check_recipe_bzi_with_cli_params,
+    check_recipe_bzi, check_recipe_bzi_with_cli_params, check_recipe_graph,
 };
 pub use fmt_print::{format_source_bzi, format_source_bzi_with_control};
-pub use format::{format_recipe_bzi, format_template_bzi};
+pub use format::{format_recipe_bzi, format_recipe_bzi_with_ledger, format_template_bzi};
 pub use override_patch::{
     patch_bzi_overrides, patch_bzi_overrides_with_control, patch_bzi_overrides_with_ledger,
 };
+pub(super) use parameters::material_slots::remap_material_slot;
+pub use parameters::{BziParamDeclInfo, parse_bzi_cli_param_value, parse_bzi_param_declarations};
 pub use span::{
     ExpressionTokenSpan, PathSegment, TextError, TextOrigin, TextPosition, TextSourceMap, TextSpan,
 };
@@ -164,6 +167,7 @@ impl Default for TextParseBudget {
 #[derive(Debug)]
 pub struct ParsedBziRecipe {
     /// Compact v1 JSON retaining parameters and template markers.
+    /// Material slot markers use the authored palette from the BZI source.
     pub template_json: String,
     /// Merged embedded and caller-supplied overrides. Typed values retain their variants
     /// and float signs.
@@ -421,7 +425,14 @@ fn parse_inner_with_stats(
     drop(document);
     ledger.release_memory(syntax_bytes);
     let mut stats = lowered.stats;
-    let parsed = finish(lowered, ledger, limits, template_limits, control)?;
+    let parsed = finish(
+        lowered,
+        ledger,
+        limits,
+        template_limits,
+        control,
+        &mut stats,
+    )?;
     stats.usage = ledger.usage();
     Ok((parsed, stats))
 }
@@ -447,21 +458,38 @@ fn charge_source(
     Ok(())
 }
 
+pub(super) struct TextResolveContext<'a> {
+    pub(super) source_map: &'a TextSourceMap,
+    pub(super) control: CsgControl<'a>,
+    pub(super) steps: usize,
+}
+
 fn finish(
     lowered: lower::Lowered,
     ledger: &mut ModelLedger,
     limits: &TextParseBudget,
     template_limits: &TemplateBudget,
     control: CsgControl<'_>,
+    stats: &mut TextCheckStats,
 ) -> Result<ParsedBziRecipe, TextError> {
     let lower::Lowered {
-        value,
+        mut value,
         overrides,
         selected,
         source_map,
-        stats,
+        material_slots,
+        ..
     } = lowered;
     check_lowered_depth(&value, 0)?;
+    if !material_slots.is_empty() {
+        parameters::material_slots::remap_literal_material_slots(
+            &mut value,
+            super::params::ROOT,
+            &material_slots,
+            ledger,
+            control,
+        )?;
+    }
     let template_json = write_json(&value, ledger, limits.lowered_json_limit(ledger.budget()))?;
     let mut template_limits = template_limits.clone();
     template_limits.max_expanded_bytes = template_limits
@@ -474,10 +502,18 @@ fn finish(
         selected,
         ledger,
         &template_limits,
-        &source_map,
-        control,
-        stats.eval_steps,
-    )?;
+        &material_slots,
+        TextResolveContext {
+            source_map: &source_map,
+            control,
+            steps: stats.eval_steps,
+        },
+    );
+    let slot_bytes = material_slots.capacity() * size_of::<u32>();
+    drop(material_slots);
+    ledger.release_memory(slot_bytes);
+    let (resolved, steps) = resolved?;
+    stats.eval_steps = steps;
     Ok(ParsedBziRecipe {
         template_json,
         param_overrides: overrides,

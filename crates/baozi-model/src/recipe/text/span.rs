@@ -310,6 +310,13 @@ pub(super) struct DiagnosticDetails {
 }
 
 impl TextError {
+    /// Returns active loop names and their signed or unsigned values, outermost first.
+    pub fn iteration_context(&self) -> &[(String, LoopIterValue)] {
+        self.details
+            .as_ref()
+            .map_or(&[], |details| details.iteration_context.as_slice())
+    }
+
     /// Returns the underlying modeling failure, discarding its text location.
     pub fn into_model_error(self) -> ModelError {
         *self.error

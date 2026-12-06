@@ -2,24 +2,29 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::{ParsedBziRecipe, TextError, charge_map_entry};
+use super::super::charge_map_entry;
+use super::TextDiagnostic;
 use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind, ModelErrorSubject};
 use crate::recipe::{AttachToParent, InstanceNode, NodeDef, Recipe};
+use crate::rig::{invalid, validate_skeletons};
 use crate::socket::{BuiltInAnchor, Socket, SocketFrame, SocketRef};
+
+mod rigs;
+mod targets;
 
 #[cfg(test)]
 mod tests;
 
-pub(super) fn validate(
-    parsed: &ParsedBziRecipe,
+/// Checks structural references in a resolved recipe without evaluating geometry or loading assets.
+pub fn check_recipe_graph(
+    recipe: &Recipe,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
-) -> Result<(), TextError> {
-    Graph::new(parsed.recipe(), ledger, control)
-        .validate()
-        .map_err(|error| parsed.annotate_error(error))
+) -> Result<Vec<TextDiagnostic>, ModelError> {
+    Graph::new(recipe, ledger, control).validate()?;
+    Ok(Vec::new())
 }
 
 struct Graph<'recipe, 'ledger, 'control> {
@@ -37,28 +42,51 @@ struct Shape<'recipe> {
     socket_owner: Option<&'recipe str>,
     children: Children<'recipe>,
     may_have_bounds: bool,
+    kind: ShapeKind,
 }
 
 impl<'recipe> Shape<'recipe> {
-    const LEAF: Self = Self::new(Children::None, true);
+    const POLYGON: Self = Self {
+        socket_owner: None,
+        children: Children::None,
+        may_have_bounds: true,
+        kind: ShapeKind::Polygon,
+    };
 
-    const fn new(children: Children<'recipe>, may_have_bounds: bool) -> Self {
+    const fn assembly(children: Children<'recipe>, may_have_bounds: bool) -> Self {
         Self {
             socket_owner: None,
             children,
             may_have_bounds,
+            kind: ShapeKind::Assembly,
         }
     }
+
+    fn is_mesh(self) -> bool {
+        matches!(self.kind, ShapeKind::Polygon | ShapeKind::Solid)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShapeKind {
+    Polygon,
+    Solid,
+    External,
+    Assembly,
 }
 
 #[derive(Clone, Copy)]
 enum Children<'recipe> {
     None,
-    Group(&'recipe [InstanceNode]),
+    Group {
+        owner: &'recipe str,
+        placements: &'recipe [InstanceNode],
+    },
     Pair {
+        owner: &'recipe str,
         target: &'recipe str,
         child: &'recipe str,
-        nested: bool,
+        names: [Option<&'recipe str>; 2],
     },
     Array(&'recipe str, usize),
 }
@@ -103,8 +131,24 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
 
     fn validate(mut self) -> Result<(), ModelError> {
         self.control.check()?;
+        if self.recipe.schema_version != crate::RECIPE_SCHEMA_VERSION {
+            return Err(ModelError::new(
+                ModelErrorKind::UnsupportedSchemaVersion,
+                format!(
+                    "unsupported recipe schema version {}",
+                    self.recipe.schema_version
+                ),
+            ));
+        }
+        for (name, texture) in &self.recipe.textures {
+            self.step()?;
+            texture.validate().map_err(|error| error.at_node(name))?;
+        }
         for (name, material) in &self.recipe.materials {
             self.step()?;
+            material
+                .validate()
+                .map_err(|error| error.at_material(name))?;
             for slot in [
                 &material.base_color_texture,
                 &material.metallic_roughness_texture,
@@ -119,11 +163,12 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                     .map_err(|error| error.at_material(name))?;
             }
         }
+        validate_skeletons(&self.recipe.skeletons, self.ledger, self.control)?;
         for name in self.recipe.defs.keys() {
             self.definition(name, 1)?;
         }
         self.placements(&self.recipe.roots, None, None, 1)?;
-        Ok(())
+        self.validate_targets()
     }
 
     fn step(&mut self) -> Result<(), ModelError> {
@@ -167,10 +212,31 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
         depth: usize,
     ) -> Result<Shape<'recipe>, ModelError> {
         let shape = match node {
-            NodeDef::Transform { source, .. }
-            | NodeDef::Mirror { source, .. }
-            | NodeDef::ConditionExternal { source, .. }
-            | NodeDef::FitBounds { source, .. } => self.definition(source, depth)?,
+            NodeDef::Transform { source, .. } | NodeDef::Mirror { source, .. } => {
+                self.definition(source, depth)?
+            }
+            NodeDef::ConditionExternal { source, steps } => {
+                self.ledger.charge_work(steps.len())?;
+                crate::external::validate_cleanup_steps(steps)?;
+                let shape = self.definition(source, depth)?;
+                if shape.kind != ShapeKind::External {
+                    return Err(invalid("condition_external requires an external scene"));
+                }
+                shape
+            }
+            NodeDef::FitBounds {
+                source,
+                target_extent_m,
+                fit_box_m,
+                ..
+            } => {
+                if target_extent_m.is_some() == fit_box_m.is_some() {
+                    return Err(invalid(
+                        "fit_bounds requires exactly one of target_extent_m or fit_box_m",
+                    ));
+                }
+                self.source_with_bounds(source, "fit_bounds", depth)?
+            }
             NodeDef::Shell { source, .. }
             | NodeDef::Deform { source, .. }
             | NodeDef::BevelEdges { source, .. }
@@ -191,13 +257,16 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             NodeDef::ArrayLinear { source, count, .. }
             | NodeDef::ArrayRadial { source, count, .. } => {
                 let shape = self.definition(source, depth)?;
-                Shape::new(
+                Shape::assembly(
                     Children::Array(source, *count),
                     *count != 0 && shape.may_have_bounds,
                 )
             }
-            NodeDef::Group { children } => Shape::new(
-                Children::Group(children),
+            NodeDef::Group { children } => Shape::assembly(
+                Children::Group {
+                    owner: name,
+                    placements: children,
+                },
                 self.placements(children, Some(name), None, depth)?,
             ),
             NodeDef::AttachSocket {
@@ -208,8 +277,13 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                 target_name,
                 child_name,
             } => {
-                let nested = target_name.is_some() || child_name.is_some();
-                let pair = self.pair(target, child, nested, depth)?;
+                let pair = self.pair(
+                    name,
+                    target,
+                    child,
+                    [target_name.as_deref(), child_name.as_deref()],
+                    depth,
+                )?;
                 self.require_socket(target, target_socket)?;
                 self.require_socket(child, child_socket)?;
                 pair
@@ -221,26 +295,44 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                 child_name,
                 ..
             } => {
-                let nested = target_name.is_some() || child_name.is_some();
-                let pair = self.pair(target, child, nested, depth)?;
+                let pair = self.pair(
+                    name,
+                    target,
+                    child,
+                    [target_name.as_deref(), child_name.as_deref()],
+                    depth,
+                )?;
                 self.require_stack(target, child)?;
                 pair
             }
             NodeDef::Boolean { left, right, .. } => {
-                self.definition(left, depth)?;
-                self.definition(right, depth)?;
-                Shape::LEAF
+                let left = self.definition(left, depth)?;
+                let right = self.definition(right, depth)?;
+                if [left, right].iter().any(|shape| !shape.is_mesh()) {
+                    return Err(ModelError::new(
+                        ModelErrorKind::NonManifoldInput,
+                        "boolean operands require single compiled solids",
+                    ));
+                }
+                Shape {
+                    kind: ShapeKind::Solid,
+                    ..Shape::POLYGON
+                }
             }
             NodeDef::CollisionProxy { source, .. } => {
-                self.definition(source, depth)?;
-                Shape::LEAF
+                self.source_with_bounds(source, "collision_proxy", depth)?;
+                Shape::POLYGON
             }
             NodeDef::ExternalSolid { material, .. } => {
                 if let Some(material) = material {
                     require(&self.recipe.materials, "material", material)?;
                 }
-                Shape::LEAF
+                Shape::POLYGON
             }
+            NodeDef::ExternalPart { .. } => Shape {
+                kind: ShapeKind::External,
+                ..Shape::POLYGON
+            },
             NodeDef::Box { .. }
             | NodeDef::ChamferedBox { .. }
             | NodeDef::Cylinder { .. }
@@ -251,8 +343,7 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             | NodeDef::Sweep { .. }
             | NodeDef::Loft { .. }
             | NodeDef::Extrude { .. }
-            | NodeDef::Revolve { .. }
-            | NodeDef::ExternalPart { .. } => Shape::LEAF,
+            | NodeDef::Revolve { .. } => Shape::POLYGON,
         };
         Ok(shape)
     }
@@ -263,26 +354,46 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
         depth: usize,
     ) -> Result<Shape<'recipe>, ModelError> {
         let shape = self.definition(source, depth)?;
-        Ok(Shape {
-            socket_owner: shape.socket_owner,
-            ..Shape::LEAF
-        })
+        if shape.kind != ShapeKind::Polygon {
+            return Err(invalid("modifier requires a Track A polygon solid"));
+        }
+        Ok(shape)
+    }
+
+    fn source_with_bounds(
+        &mut self,
+        source: &'recipe str,
+        operation: &str,
+        depth: usize,
+    ) -> Result<Shape<'recipe>, ModelError> {
+        let shape = self.definition(source, depth)?;
+        if !shape.may_have_bounds {
+            return Err(invalid(format!(
+                "{operation} requires nonempty evaluated bounds"
+            )));
+        }
+        Ok(shape)
     }
 
     fn pair(
         &mut self,
+        owner: &'recipe str,
         target: &'recipe str,
         child: &'recipe str,
-        nested: bool,
+        names: [Option<&'recipe str>; 2],
         depth: usize,
     ) -> Result<Shape<'recipe>, ModelError> {
         let target_shape = self.definition(target, depth)?;
         let child_shape = self.definition(child, depth)?;
-        Ok(Shape::new(
+        for name in names.into_iter().flatten() {
+            targets::validate_name(name)?;
+        }
+        Ok(Shape::assembly(
             Children::Pair {
+                owner,
                 target,
                 child,
-                nested,
+                names,
             },
             target_shape.may_have_bounds || child_shape.may_have_bounds,
         ))
@@ -344,12 +455,18 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
         self.step()?;
         self.ledger.check_depth(depth)?;
         let instance = path.instance;
+        if let Some(name) = &instance.name {
+            targets::validate_name(name)?;
+        }
         let shape = self.definition(&instance.source, depth)?;
         if let Some(material) = &instance.material {
             require(&self.recipe.materials, "material", material)?;
         }
         if let Some(skin) = &instance.skin {
-            require(&self.recipe.skeletons, "skeleton", &skin.skeleton)?;
+            if !shape.is_mesh() {
+                return Err(invalid("skin binding requires a single compiled mesh"));
+            }
+            self.validate_skin(skin)?;
         }
         if let Some(attach) = &instance.attach {
             let parent = path.parent.filter(|_| !instance.ground).ok_or_else(|| {
@@ -375,7 +492,11 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             }
         }
         let children = self.placements(&instance.children, group, Some(path), depth + 1)?;
-        Ok(shape.may_have_bounds || children)
+        let may_have_bounds = shape.may_have_bounds || children;
+        if instance.ground && !may_have_bounds {
+            return Err(invalid("cannot ground a placement without bounds"));
+        }
+        Ok(may_have_bounds)
     }
 
     fn require_socket(
@@ -465,12 +586,14 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
     ) -> Result<SocketMatch, ModelError> {
         match children {
             Children::None | Children::Array(_, 0) => Ok(SocketMatch::Missing),
-            Children::Group(children) => self.placement_sockets(children, name, depth),
+            Children::Group { placements, .. } => self.placement_sockets(placements, name, depth),
             Children::Pair {
                 target,
                 child,
-                nested,
+                names,
+                ..
             } => {
+                let nested = names != [None; 2];
                 let found = self.find_socket(target, name, depth)?;
                 if !nested && found == SocketMatch::Ambiguous {
                     return Ok(found);

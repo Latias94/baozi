@@ -2,7 +2,8 @@ use super::DefaultHint::{Bool, EmptyArray, EmptyObject, Float, String};
 use super::RecordKind as R;
 use super::slots::*;
 use super::{
-    FieldDescriptor, RecordDescriptor, SlotDescriptor, ValueConstraint, VariantDescriptor,
+    FieldDescriptor, RecordDescriptor, ScalarWidth, SlotDescriptor, ValueConstraint,
+    ValueDimension, VariantDescriptor,
 };
 
 const RECIPE_FIELDS: [FieldDescriptor; 9] = [
@@ -43,6 +44,7 @@ const UINT_TYPE: &str = "uint";
 const FLOAT_TYPE: &str = "float";
 const BOOL_TYPE: &str = "bool";
 const STRING_TYPE: &str = "string";
+const FLOAT_OVERRIDE: SlotDescriptor = numeric(ScalarWidth::F64, ValueDimension::Other).literal();
 
 const fn parameter_fields(slot: SlotDescriptor, bound: SlotDescriptor) -> [FieldDescriptor; 3] {
     [
@@ -65,7 +67,7 @@ pub(super) static TYPED_PARAM_VALUE: RecordDescriptor = tagged!(
     "kind", &[],
     INT_TYPE => &[req("value", I64.literal())],
     UINT_TYPE => &[req("value", U64.literal())],
-    FLOAT_TYPE => &[req("value", F64.literal())],
+    FLOAT_TYPE => &[req("value", FLOAT_OVERRIDE)],
     BOOL_TYPE => &[req("value", BOOL.literal())],
     STRING_TYPE => &[req("value", STRING.literal())],
 );
@@ -73,7 +75,7 @@ pub(super) static TYPED_PARAM_VALUE: RecordDescriptor = tagged!(
 static PARAMETER_OVERRIDE: SlotDescriptor = any_of(&[
     I64.literal(),
     U64.literal(),
-    F64.literal(),
+    FLOAT_OVERRIDE,
     BOOL.literal(),
     STRING.literal(),
     rec(R::TypedParamValue),

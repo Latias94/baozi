@@ -128,12 +128,12 @@ impl<'a> Lowerer<'a, '_> {
         value: LoopIterValue,
     ) -> Result<(), TextError> {
         self.control.check()?;
+        let loop_site = self.site_ordinal(syntax::SiteKind::Loop, token.span)?;
         push(
             &mut self.scope,
             (token.text(self.source), value),
             self.ledger,
         )?;
-        let loop_site = self.site_ordinal(syntax::SiteKind::Loop, token.span);
         push(&mut self.loop_sites, loop_site, self.ledger)?;
         Ok(())
     }
@@ -238,20 +238,6 @@ impl<'a> Lowerer<'a, '_> {
         id: usize,
         span: TextSpan,
     ) -> Result<Json, TextError> {
-        let interior = range
-            .start
-            .checked_sub(1)
-            .and_then(|open| self.tokens.get(open))
-            .zip(self.tokens.get(range.end))
-            .map_or(0, |(open, close)| {
-                close.span.start.saturating_sub(open.span.end)
-            });
-        check_limit(
-            interior,
-            self.template_limits.max_expr_bytes,
-            "expression bytes",
-        )
-        .map_err(|error| TextError::at(error, span))?;
         self.json_bytes.add(2)?;
         self.json_bytes.field("$expr", false)?;
         let mut expression = String::new();
@@ -304,8 +290,6 @@ impl<'a> Lowerer<'a, '_> {
             }
             let start = expression.len();
             let raw = token.text(self.source);
-            let next_is_call =
-                index + 1 < range.end && self.tokens[index + 1].kind == Kind::OpenParen;
             if token.kind == Kind::Ident {
                 if !plain_ident(raw) {
                     return Err(TextError::invalid(
@@ -313,6 +297,10 @@ impl<'a> Lowerer<'a, '_> {
                         "expected a plain identifier in expression",
                     ));
                 }
+                let next_is_call = self.tokens[index + 1..range.end]
+                    .iter()
+                    .find(|token| token.kind != Kind::Newline)
+                    .is_some_and(|token| token.kind == Kind::OpenParen);
                 if (explicit || !next_is_call)
                     && let Some(value) = self.loop_value(raw)
                 {
@@ -336,6 +324,12 @@ impl<'a> Lowerer<'a, '_> {
             } else {
                 self.append(&mut expression, raw)?;
             }
+            check_limit(
+                expression.len(),
+                self.template_limits.max_expr_bytes,
+                "expression bytes",
+            )
+            .map_err(|error| TextError::at(error, span))?;
             push(
                 &mut map,
                 ExpressionTokenSpan {

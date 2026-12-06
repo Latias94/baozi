@@ -1,6 +1,5 @@
 //! Source-preserving edits to the document's explicit parameter overrides.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::{self, Write};
 
@@ -12,12 +11,11 @@ use crate::recipe::ParamKind;
 use super::cst::{CstDocument, CstKind, OverrideSpan, Trivia};
 use super::fmt_doc::{Output, document_eol, rewrite};
 use super::lexer::{Kind, Token};
-use super::parser::{Field, Form, Item, Key, Statement, Value};
+use super::parameters::{Decl, declarations, decode_text};
+use super::parser::{Form, Item, Statement, Value};
 use super::sugar::Dimension;
 use super::units::{self, Unit};
-use super::{
-    ParamValue, TemplateBudget, TextError, TextParseBudget, TextSpan, charge_map_entry, check_limit,
-};
+use super::{ParamValue, TemplateBudget, TextError, TextParseBudget, TextSpan, check_limit};
 
 /// Patches explicit BZI overrides without evaluating the document.
 ///
@@ -79,14 +77,6 @@ pub fn patch_bzi_overrides_with_ledger(
     })
 }
 
-struct Decl {
-    name: Token,
-    kind: ParamKind,
-    dimension: Dimension,
-    unit: Option<Unit>,
-    embedded: bool,
-}
-
 fn patch(
     source: &str,
     doc: &CstDocument,
@@ -94,7 +84,14 @@ fn patch(
     limits: &TemplateBudget,
     output: &mut Output<'_>,
 ) -> Result<(), TextError> {
-    let mut declarations = declarations(source, doc, limits, output)?;
+    let mut declarations = declarations(
+        source,
+        doc,
+        output.ledger,
+        output.control,
+        limits.max_params,
+        |decl| (decl, false),
+    )?;
     let mut bytes = 0usize;
     for (name, value) in overrides {
         output.step()?;
@@ -108,15 +105,15 @@ fn patch(
             .and_then(|n| n.checked_add(size))
             .ok_or_else(overflow)?;
         check_limit(bytes, limits.max_override_bytes, "BZI override bytes")?;
-        let decl = declarations.get(name.as_str()).ok_or_else(|| {
+        let (decl, _) = declarations.get(name.as_str()).ok_or_else(|| {
             invalid(
                 TextSpan::new(0, 0),
                 "unknown parameter in explicit override map",
             )
         })?;
-        if decl.kind != value.kind()
-            || matches!(value, ParamValue::Float(number) if !number.is_finite())
-        {
+        let compatible = decl.kind == value.kind()
+            || matches!((decl.kind, value), (ParamKind::Uint, ParamValue::Int(n)) if *n >= 0);
+        if !compatible || matches!(value, ParamValue::Float(number) if !number.is_finite()) {
             return Err(invalid(
                 decl.name.span,
                 "explicit override must match the declared parameter kind and be finite",
@@ -134,17 +131,17 @@ fn patch(
         let span = spans
             .next()
             .expect("every override statement has a CST span");
-        let name = decode_text(source, span.name, output)?;
+        let name = decode_text(source, span.name, output.ledger, output.control)?;
         let Some(next) = overrides.get(name.as_ref()) else {
             return Err(invalid(
                 span.name.span,
                 "source override is missing from the explicit override map",
             ));
         };
-        let decl = declarations
+        let (decl, embedded) = declarations
             .get_mut(name.as_ref())
             .expect("explicit overrides were checked");
-        if std::mem::replace(&mut decl.embedded, true) {
+        if std::mem::replace(embedded, true) {
             return Err(invalid(span.name.span, "duplicate source override"));
         }
         let authored = Authored::new(value)?;
@@ -160,8 +157,8 @@ fn patch(
     let eol = document_eol(source, doc, output.control, false)?;
     for (name, value) in overrides {
         output.step()?;
-        let decl = &declarations[name.as_str()];
-        if decl.embedded {
+        let (decl, embedded) = &declarations[name.as_str()];
+        if *embedded {
             continue;
         }
         if needs_eol {
@@ -178,170 +175,8 @@ fn patch(
     Ok(())
 }
 
-fn declarations<'source>(
-    source: &'source str,
-    doc: &CstDocument,
-    limits: &TemplateBudget,
-    output: &mut Output<'_>,
-) -> Result<BTreeMap<Cow<'source, str>, Decl>, TextError> {
-    let mut result = BTreeMap::new();
-    for item in &doc.statements {
-        output.step()?;
-        match item {
-            Item::Entry(Statement::Named {
-                collection: "params",
-                name,
-                value,
-            }) => {
-                declare(source, *name, value, limits, &mut result, output)?;
-            }
-            Item::Entry(Statement::Params(Value {
-                kind: Form::Record(fields),
-                ..
-            })) => {
-                for field in fields {
-                    if let Key::Token(name) = field.key {
-                        declare(source, name, &field.value, limits, &mut result, output)?;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(result)
-}
-
-fn declare<'source>(
-    source: &'source str,
-    name: Token,
-    value: &Value,
-    limits: &TemplateBudget,
-    declarations: &mut BTreeMap<Cow<'source, str>, Decl>,
-    output: &mut Output<'_>,
-) -> Result<(), TextError> {
-    output.step()?;
-    let Form::Record(fields) = &value.kind else {
-        return Err(invalid(
-            value.span,
-            "expected a parameter declaration record",
-        ));
-    };
-    let mut kind = None;
-    let mut dimension = Dimension::Other;
-    let mut default_unit = None;
-    let mut bounds_unit = None;
-    for Field { key, value } in fields {
-        output.step()?;
-        let key = match key {
-            Key::Fixed(key) => Cow::Borrowed(*key),
-            Key::Token(token) => decode_text(source, *token, output)?,
-        };
-        match (key.as_ref(), &value.kind) {
-            ("type", Form::Scalar(token)) => {
-                kind = Some(match decode_text(source, *token, output)?.as_ref() {
-                    "float" => ParamKind::Float,
-                    "length" => {
-                        dimension = Dimension::Length;
-                        ParamKind::Float
-                    }
-                    "angle" => {
-                        dimension = Dimension::Angle;
-                        ParamKind::Float
-                    }
-                    "int" => ParamKind::Int,
-                    "uint" => ParamKind::Uint,
-                    "bool" => ParamKind::Bool,
-                    "string" => ParamKind::String,
-                    _ => return Err(invalid(token.span, "unknown parameter kind")),
-                });
-            }
-            (key @ ("default" | "min" | "max"), Form::Number { token, .. }) => {
-                let (_, unit) = units::split(token.text(source))
-                    .map_err(|error| TextError::at(error, token.span))?;
-                if let Some(unit) = unit {
-                    if key == "default" {
-                        default_unit = Some(unit);
-                    } else {
-                        bounds_unit = bounds_unit.or(Some(unit));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    let kind = kind.ok_or_else(|| invalid(value.span, "expected a parameter kind"))?;
-    let unit = default_unit.or(bounds_unit);
-    if let Some(unit) = unit {
-        if dimension == Dimension::Other {
-            dimension = unit.dimension();
-        } else {
-            units::check(unit, dimension).map_err(|error| TextError::at(error, value.span))?;
-        }
-    }
-    let key = decode_text(source, name, output)?;
-    if declarations.contains_key(&key) {
-        return Err(invalid(name.span, "duplicate parameter declaration"));
-    }
-    check_limit(
-        declarations.len() + 1,
-        limits.max_params,
-        "BZI parameter declarations",
-    )?;
-    charge_map_entry::<Cow<'_, str>, Decl>(output.ledger)?;
-    declarations.insert(
-        key,
-        Decl {
-            name,
-            kind,
-            dimension,
-            unit,
-            embedded: false,
-        },
-    );
-    Ok(())
-}
-
 fn invalid(span: TextSpan, message: &'static str) -> TextError {
     TextError::invalid(span, message)
-}
-
-fn decode_text<'source>(
-    source: &'source str,
-    token: Token,
-    output: &mut Output<'_>,
-) -> Result<Cow<'source, str>, TextError> {
-    let raw = token.text(source);
-    let mut decoded = match token.kind {
-        Kind::String if raw.contains('\\') => {
-            output.ledger.charge_buffer(raw.len(), 2)?;
-            Cow::Owned(
-                serde_json::from_str::<String>(raw)
-                    .map_err(|_| invalid(token.span, "invalid JSON string"))?,
-            )
-        }
-        Kind::String => Cow::Borrowed(&raw[1..raw.len() - 1]),
-        _ => Cow::Borrowed(raw),
-    };
-    if decoded.contains(['{', '}']) {
-        output.ledger.charge_memory(decoded.len())?;
-        let mut unescaped = String::with_capacity(decoded.len());
-        let mut rest = decoded.as_ref();
-        while let Some(index) = rest.find(['{', '}']) {
-            output.step()?;
-            unescaped.push_str(&rest[..index + 1]);
-            let brace = rest.as_bytes()[index];
-            if rest.as_bytes().get(index + 1) != Some(&brace) {
-                return Err(invalid(
-                    token.span,
-                    "override names and values cannot depend on interpolation",
-                ));
-            }
-            rest = &rest[index + 2..];
-        }
-        unescaped.push_str(rest);
-        decoded = Cow::Owned(unescaped);
-    }
-    Ok(decoded)
 }
 
 struct Authored {
@@ -391,7 +226,7 @@ impl Authored {
                         && !(self.atom.kind == Kind::Ident
                             && matches!(raw, "true" | "false" | "null")) =>
                 {
-                    decode_text(source, self.atom, output)? == value.as_str()
+                    decode_text(source, self.atom, output.ledger, output.control)? == value.as_str()
                 }
                 _ => false,
             });
@@ -542,6 +377,9 @@ impl<'value> Literal<'value> {
                 Ok(())
             }
             ParamValue::Int(value) => {
+                if decl.kind == ParamKind::Uint {
+                    literal.head = Some("int");
+                }
                 literal.negative = *value < 0;
                 write!(literal.number, "{}", value.unsigned_abs())
             }

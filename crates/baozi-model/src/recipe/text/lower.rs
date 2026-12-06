@@ -29,6 +29,7 @@ pub(super) struct Lowered {
     pub(super) value: Json,
     pub(super) overrides: BTreeMap<String, ParamValue>,
     pub(super) selected: BTreeMap<String, ParamValue>,
+    pub(super) material_slots: Vec<u32>,
     pub(super) source_map: TextSourceMap,
     pub(super) stats: TextCheckStats,
 }
@@ -83,7 +84,7 @@ pub(super) fn lower<'a>(
         owner: None,
         local_depth: 0,
         stats: TextCheckStats::default(),
-        conditional_types: BTreeMap::new(),
+        expression_types: BTreeMap::new(),
         placement_depth: 0,
         site_ordinals: BTreeMap::new(),
     };
@@ -93,7 +94,12 @@ pub(super) fn lower<'a>(
     lowerer.origin(0, TextSpan::new(0, source.len()), None)?;
     let mut document = Map::new();
     lowerer.insert_fixed(&mut document, "schema_version", version)?;
-    let overrides = match lowerer.hoist(statements, &mut document, options.external) {
+    let overrides = match lowerer.hoist(
+        statements,
+        &mut document,
+        options.external,
+        diagnostics.is_some(),
+    ) {
         Ok(overrides) => overrides,
         Err(error)
             if !matches!(
@@ -119,11 +125,12 @@ pub(super) fn lower<'a>(
         lowerer.analyze(statements, &mut Diagnostics::fail_fast(source))?;
     }
     lowerer.statements(statements, &mut document)?;
-    lowerer.finish_graph(&mut document)?;
+    let material_slots = lowerer.finish_graph(&mut document)?;
     Ok(Some(Lowered {
         value: Json::Object(document),
         overrides,
         selected: lowerer.selected,
+        material_slots,
         source_map: lowerer.map,
         stats: lowerer.stats,
     }))
@@ -158,7 +165,7 @@ struct Lowerer<'a, 'ledger> {
     owner: Option<String>,
     local_depth: usize,
     stats: TextCheckStats,
-    conditional_types: BTreeMap<(usize, usize), Ty>,
+    expression_types: BTreeMap<(usize, usize), Ty>,
     placement_depth: usize,
     site_ordinals: BTreeMap<(syntax::SiteKind, usize, usize), usize>,
 }
@@ -172,11 +179,15 @@ struct CallFrame<'a> {
 }
 
 impl<'a> Lowerer<'a, '_> {
-    pub(super) fn site_ordinal(&self, kind: syntax::SiteKind, span: TextSpan) -> usize {
+    pub(super) fn site_ordinal(
+        &self,
+        kind: syntax::SiteKind,
+        span: TextSpan,
+    ) -> Result<usize, TextError> {
         self.site_ordinals
             .get(&(kind, span.start, span.end))
             .copied()
-            .unwrap_or(span.start)
+            .ok_or_else(|| TextError::invalid(span, "missing static expansion site"))
     }
     fn analyze(
         &mut self,
@@ -192,7 +203,7 @@ impl<'a> Lowerer<'a, '_> {
             self.control,
             diagnostics,
         )?;
-        self.conditional_types = diagnostics.take_conditional_types();
+        self.expression_types = diagnostics.take_expression_types();
         Ok(!diagnostics.has_error())
     }
 

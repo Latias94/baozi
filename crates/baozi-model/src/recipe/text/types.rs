@@ -12,6 +12,13 @@ mod builtins;
 pub(super) use arithmetic::{eval_binary, eval_unary, type_binary, type_unary};
 pub(super) use builtins::{eval_builtin, is_builtin, type_builtin};
 
+pub(super) fn is_reserved_callable(name: &str) -> bool {
+    is_builtin(name)
+        || super::sugar::boolean_shortcut(name).is_some()
+        || super::sugar::transform_shortcut(name).is_some()
+        || super::sugar::socket_pipe(name).is_some()
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Dim {
     pub(super) len: i8,

@@ -1,3 +1,4 @@
+use super::super::super::types::is_reserved_callable;
 use crate::recipe::text::lexer::is_reserved;
 
 use super::*;
@@ -39,17 +40,26 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         &mut self,
         visit: impl FnOnce(&mut Self) -> Result<T, TextError>,
     ) -> Result<T, TextError> {
-        push(&mut self.scopes, BTreeMap::new(), self.ledger)?;
+        self.open_scope()?;
         let result = visit(self);
+        self.close_scope(result.is_ok())?;
+        result
+    }
+
+    pub(super) fn open_scope(&mut self) -> Result<(), TextError> {
+        Ok(push(&mut self.scopes, BTreeMap::new(), self.ledger)?)
+    }
+
+    pub(super) fn close_scope(&mut self, report_unused: bool) -> Result<(), TextError> {
         let scope = self.scopes.pop().expect("scope just pushed");
-        if result.is_ok() {
+        if report_unused {
             for (name, binding) in scope {
                 if binding.role != Role::Def || self.caller.is_some() {
                     unused(self.out, self.ledger, name, &binding)?;
                 }
             }
         }
-        result
+        Ok(())
     }
 
     pub(super) fn newer_name(&mut self, token: Token) -> Result<(), TextError> {
@@ -157,7 +167,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         }
     }
 
-    pub(super) fn lookup(&mut self, name: &'ast str) -> Result<Option<(Role, Fact)>, TextError> {
+    pub(super) fn lookup_lexical(&mut self, name: &str) -> Result<Option<(Role, Fact)>, TextError> {
         for scope in self.scopes.iter_mut().rev() {
             if let Some(binding) = scope.get_mut(name) {
                 binding.used = true;
@@ -166,9 +176,6 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 }
                 let role = binding.role;
                 let fact = binding.fact.clone();
-                if self.caller.is_none() && matches!(role, Role::Def | Role::Material) {
-                    self.mark_global(name, role);
-                }
                 return Ok(Some((role, fact)));
             }
         }
@@ -178,6 +185,16 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             }
             charge_type_storage(self.ledger, ty)?;
             return Ok(Some((Role::Parameter, Symbol::of(ty.clone()))));
+        }
+        Ok(None)
+    }
+
+    pub(super) fn lookup(&mut self, name: &'ast str) -> Result<Option<(Role, Fact)>, TextError> {
+        if let Some((role, fact)) = self.lookup_lexical(name)? {
+            if self.caller.is_none() && matches!(role, Role::Def | Role::Material) {
+                self.mark_global(name, role);
+            }
+            return Ok(Some((role, fact)));
         }
         for (role, ty) in [(Role::Def, Ty::Shape), (Role::Material, Ty::Material)] {
             if let Some(binding) = self.globals.get_mut(&(name, role)) {
@@ -193,7 +210,10 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             self.tick(item_span(item))?;
             match item {
                 Item::Entry(Statement::Callable(declaration)) => self.signature(declaration)?,
-                Item::Entry(Statement::Define { name, .. }) => self.global(*name, Role::Def)?,
+                Item::Entry(Statement::Define { name, .. }) => {
+                    self.global(*name, Role::Def)?;
+                    self.collect_definition(*name)?;
+                }
                 Item::Entry(Statement::Named {
                     collection: "materials",
                     name,
@@ -220,8 +240,12 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     },
                 ) => self.has_roots = true,
                 Item::If(conditional) => {
-                    self.collect(&conditional.yes)?;
-                    self.collect(&conditional.no)?;
+                    self.in_branch(conditional.condition.span, true, |a| {
+                        a.collect(&conditional.yes)
+                    })?;
+                    self.in_branch(conditional.condition.span, false, |a| {
+                        a.collect(&conditional.no)
+                    })?;
                 }
                 Item::For(repeat) => self.collect(&repeat.body)?,
                 _ => {}
@@ -266,6 +290,13 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
     fn signature(&mut self, declaration: &'ast Callable) -> Result<(), TextError> {
         self.newer_name(declaration.name)?;
         let name = self.name(declaration.name);
+        if is_reserved_callable(name) {
+            return self.error(
+                "bzi.reserved_callable",
+                declaration.name.span,
+                "name is reserved for a built-in or geometry operation",
+            );
+        }
         if self.callable_ids.contains_key(name) {
             return self.error(
                 "bzi.duplicate_name",

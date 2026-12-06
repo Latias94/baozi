@@ -118,7 +118,7 @@ impl<'a> Lowerer<'a, '_> {
         }
         let frame = CallFrame {
             name,
-            site: self.site_ordinal(syntax::SiteKind::Call, span),
+            site: self.site_ordinal(syntax::SiteKind::Call, span)?,
             span,
             is_part: callable.is_part,
             loop_depth: self.scope.len(),
