@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import gc
 import json
 import struct
@@ -93,6 +94,50 @@ def test_import_formats(seed, format_id, mode, from_file):
     primary = next(asset for asset in report.observed_assets if asset.path == path.name)
     assert isinstance(primary, baozi3d.ObservedAsset)
     assert (primary.status, primary.bytes) == ("loaded", path.stat().st_size)
+
+
+@pytest.mark.parametrize("from_file", [False, True], ids=["bytes", "file"])
+@pytest.mark.parametrize(
+    ("attribute", "diagnostic", "exact_error"),
+    [("rotation", "gltf-node-rotation", "unit quaternion"),
+     ("normal", "gltf-direction-length", "non-unit direction")],
+)
+def test_gltf_strict_presets(from_file, attribute, diagnostic, exact_error, tmp_path):
+    document = json.loads((CORPUS / "gltf_import/triangle_data_uri.gltf").read_bytes())
+    document["accessors"][0].update(min=[0, 0, 0], max=[1, 1, 0])
+    binary = bytearray(base64.b64decode(document["buffers"][0].pop("uri").split(",", 1)[1]))
+    if attribute == "rotation":
+        document["nodes"][0]["rotation"] = [0.0, 0.0, 0.0, 0.994]
+    else:
+        offset = document["bufferViews"][1]["byteOffset"]
+        struct.pack_into("<9f", binary, offset, *([0.0, 0.0, 0.994] * 3))
+    header = json.dumps(document).encode()
+    header += b" " * (-len(header) % 4)
+    data = (struct.pack("<4sII", b"glTF", 2, 28 + len(header) + len(binary))
+            + struct.pack("<I4s", len(header), b"JSON") + header
+            + struct.pack("<I4s", len(binary), b"BIN\0") + binary)
+    path = tmp_path / "near-unit.glb"
+    path.write_bytes(data)
+
+    def load(**options):
+        if from_file:
+            return baozi3d.load_file(path, **options)
+        return baozi3d.load_bytes(path.name, data, **options)
+
+    for options in ({}, {"gltf_strict_preset": "khronos_validator"}):
+        report = load(mode="strict", **options)
+        report.scene.validate()
+        assert diagnostic in {row.code for row in report.diagnostics}
+        if attribute == "normal":
+            np.testing.assert_array_equal(report.scene.meshes[0].primitives[0].normals(),
+                                          [[0, 0, 1]] * 3)
+
+    with pytest.raises(baozi3d.BaoziImportError, match=exact_error):
+        load(mode="strict", gltf_strict_preset="exact")
+    with pytest.raises(ValueError, match="gltf_strict_preset requires mode='strict'"):
+        load(mode="lenient", gltf_strict_preset="khronos_validator")
+    with pytest.raises(ValueError, match="gltf_strict_preset"):
+        load(mode="strict", gltf_strict_preset="unknown")
 
 
 def test_file_sidecars_and_import_diagnostics(tmp_path):

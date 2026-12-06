@@ -31,6 +31,7 @@ from baozi3d import (
     Diagnostic,
     ExportBytesResult,
     ExportReport,
+    GltfStrictPreset,
     ImageAuditEntry,
     ImportLimits,
     ImportReport,
@@ -69,6 +70,11 @@ def smoke(path: Path, data: bytes) -> None:
         assert_type(event.path, Optional[str])
 
     report = assert_type(load_file(path, mode="strict", limits=limits, cancellation=token), ImportReport)
+    preset: GltfStrictPreset = "exact"
+    assert_type(load_file(path, mode="strict", gltf_strict_preset=preset), ImportReport)
+    assert_type(load_bytes("triangle.glb", data, mode="strict", gltf_strict_preset="khronos_validator"), ImportReport)
+    if TYPE_CHECKING:
+        load_file(path, mode="strict", gltf_strict_preset="permissive")  # type: ignore[arg-type]
     assert_type(load_bytes("triangle.obj", data, pipeline=pipeline, on_progress=progress), ImportReport)
     assert_type(report.format, str)
     assert_type(report.diagnostics, list[Diagnostic])
@@ -236,6 +242,7 @@ def model_smoke(scene: Scene) -> None:
     assert_type(compiled.build_key, str)
     assert_type(compiled.stats, dict[str, int])
     assert_type(compiled.sockets, dict[str, dict[str, list[float]]])
+    assert_type(compiled.cleanup_reports, list[dict[str, Any]])
     for diagnostic in compiled.diagnostics:
         assert_type(diagnostic, model.ModelDiagnostic)
         assert_type(diagnostic.severity, Literal["info", "warning"])
@@ -245,6 +252,25 @@ def model_smoke(scene: Scene) -> None:
     assert_type(error.code, str)
     assert_type(error.message, str)
     assert_type(error.node, Optional[str])
+
+
+def model_text_smoke(scene: Scene, source: str, recipe: str) -> None:
+    from baozi3d import ModelBudget, model
+
+    budget = ModelBudget(max_recipe_bytes=32_000)
+    resolved = assert_type(model.parse_bzi_to_recipe_json(source, params={"size": 2.0}, budget=budget), str)
+    assert_type(model.format_recipe_bzi(resolved), str)
+    assert_type(model.format_recipe_bzi(recipe, params={"size": 2.0}, template=True, budget=budget), str)
+    assert_type(model.compile_recipe_text(source, params={"size": 2.0}, budget=budget, engine="exact",
+                                         validate_f32_precision=True, smooth_angle_deg=30.0,
+                                         check_coarse_overlap=True, embed_mating_metadata=True,
+                                         assets={"scan.glb": scene}, cancellation=CancellationToken()),
+                model.CompiledModel)
+    cleaned = assert_type(model.Solid.external_part("scan.glb").condition_external([
+        {"step": "remove_degenerates"}, {"step": "simplify", "target_ratio": model.ParamRef("ratio")},
+    ]), model.Solid)
+    fitted = assert_type(cleaned.fit_bounds(target_extent_m=model.ParamRef("size"), ground_y=True), model.Solid)
+    assert_type(fitted.collision_proxy(kind="capsule", margin_m=0.05, segments=8), model.Solid)
 
 
 def m2_smoke(path: Path, scene: Scene) -> None:

@@ -8,15 +8,17 @@ use baozi::model::external::{
     ExternalAssetRequest, ExternalAssetResolver, MemoryAssetResolver, ResolvedExternalAsset,
 };
 use baozi::model::recipe::params::{ParamValue, TemplateBudget};
+use baozi::model::recipe::text::{self, ParsedBziRecipe, RecipeFormat, TextError, TextParseBudget};
 use baozi::model::socket::Socket;
 use baozi::model::{
-    CompileOptions, CompileStats, CompiledModel as CoreModel, DiagnosticSeverity, ModelBudget,
-    ModelError, ModelErrorKind, ModelLedger, Recipe, compile_recipe,
+    CompileOptions, CompileStats, CompiledModel as CoreModel, DiagnosticSeverity,
+    ExternalCleanupControl, ExternalCleanupReport, ExternalCleanupStep, ModelBudget, ModelError,
+    ModelErrorKind, ModelLedger, Recipe, compile_recipe,
 };
 use baozi::{ImportLimits, Scene as CoreScene};
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyMapping, PyString, PyTuple};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyMapping, PyString, PyTuple};
 
 use crate::audit::{self, AuditOptions, AuditReport, ContactMatingExemption, MatingSource};
 use crate::{control::CancellationToken, error, options::limit_value, scene::Scene};
@@ -33,6 +35,7 @@ pub(crate) struct CompiledModel {
     sockets: BTreeMap<String, Socket>,
     stats: CompileStats,
     mating_relations: Vec<ContactMatingExemption>,
+    cleanup_reports: Vec<ExternalCleanupReport>,
 }
 
 impl CompiledModel {
@@ -73,6 +76,7 @@ impl CompiledModel {
             sockets: built.sockets,
             stats: built.stats,
             mating_relations,
+            cleanup_reports: built.cleanup_reports,
         })
     }
 }
@@ -131,6 +135,21 @@ impl CompiledModel {
     #[getter]
     fn mating_relations<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         PyTuple::new(py, self.mating_relations.iter().cloned())
+    }
+
+    /// Returns per-step counts and source-geometry diagnostics for external cleanup.
+    #[getter]
+    fn cleanup_reports<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        if self.cleanup_reports.is_empty() {
+            return Ok(PyList::empty(py));
+        }
+        let json = py
+            .detach(|| serde_json::to_string(&self.cleanup_reports))
+            .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
+        Ok(py
+            .import("json")?
+            .call_method1("loads", (json,))?
+            .cast_into::<PyList>()?)
     }
 
     /// Audits the compiled scene, using its compiled relations when checking contacts.
@@ -327,6 +346,87 @@ fn canonicalize_recipe_json(
     .map_err(|err| error::model(py, err))
 }
 
+/// Parses `bzi 1` text and returns the canonical resolved v1 recipe JSON.
+#[pyfunction]
+#[pyo3(signature = (source, *, params=None, budget=None))]
+fn parse_bzi_to_recipe_json(
+    py: Python<'_>,
+    source: &str,
+    params: Option<&Bound<'_, PyMapping>>,
+    budget: Option<&Bound<'_, PyDict>>,
+) -> PyResult<String> {
+    let budget = model_budget(budget)?;
+    let overrides = params.is_some().then_some(param_values(params)?);
+    py.detach(|| {
+        parse_bzi(source, overrides, &budget)?
+            .recipe()
+            .to_canonical_json()
+    })
+    .map_err(|err| error::model(py, err))
+}
+
+/// Formats resolved or editable v1 recipe JSON as `bzi 1` text.
+#[pyfunction]
+#[pyo3(signature = (recipe_json, *, params=None, template=false, budget=None))]
+fn format_recipe_bzi(
+    py: Python<'_>,
+    recipe_json: &str,
+    params: Option<&Bound<'_, PyMapping>>,
+    template: bool,
+    budget: Option<&Bound<'_, PyDict>>,
+) -> PyResult<String> {
+    let budget = model_budget(budget)?;
+    let overrides = param_values(params)?;
+    let limits = TextParseBudget::for_model(&budget);
+    py.detach(|| {
+        if template {
+            text::format_template_bzi(recipe_json, &overrides, &budget, &limits)
+        } else {
+            let resolved =
+                Recipe::from_json_with_params(recipe_json.as_bytes(), &overrides, &budget)?;
+            text::format_recipe_bzi(&resolved.recipe, &budget, &limits)
+        }
+    })
+    .map_err(|err| error::model(py, err))
+}
+
+fn parse_bzi(
+    source: &str,
+    overrides: Option<BTreeMap<String, ParamValue>>,
+    budget: &ModelBudget,
+) -> Result<ParsedBziRecipe, ModelError> {
+    let mut parsed = text::parse_recipe_bzi(
+        source,
+        budget,
+        &TextParseBudget::for_model(budget),
+        &TemplateBudget::default(),
+    )
+    .map_err(model_text_error)?;
+    if let Some(overrides) = overrides {
+        parsed.param_overrides.extend(overrides);
+        parsed.resolved = Recipe::from_json_with_params(
+            parsed.template_json.as_bytes(),
+            &parsed.param_overrides,
+            budget,
+        )
+        .map_err(|err| {
+            let mut err = parsed.annotate_error(err);
+            err.position = err.span.and_then(|span| span.start_position(source));
+            model_text_error(err)
+        })?;
+    }
+    Ok(parsed)
+}
+
+fn model_text_error(error: TextError) -> ModelError {
+    let position = error.position;
+    let mut error = error.into_model_error();
+    if let Some(position) = position {
+        error.message = format!("{}:{}: {}", position.line, position.column, error.message);
+    }
+    error
+}
+
 /// Compiles bounded v1 recipe JSON using assets supplied by the caller.
 #[pyfunction]
 #[pyo3(signature = (recipe_json, *, params=None, budget=None, engine="auto", validate_f32_precision=false, smooth_angle_deg=45.0, check_coarse_overlap=false, embed_mating_metadata=false, assets=None, cancellation=None))]
@@ -344,6 +444,72 @@ fn compile_recipe_json(
     assets: Option<&Bound<'_, PyDict>>,
     cancellation: Option<&Bound<'_, CancellationToken>>,
 ) -> PyResult<CompiledModel> {
+    compile_source(
+        py,
+        RecipeSource::Json(recipe_json),
+        params,
+        budget,
+        engine,
+        validate_f32_precision,
+        smooth_angle_deg,
+        check_coarse_overlap,
+        embed_mating_metadata,
+        assets,
+        cancellation,
+    )
+}
+
+/// Compiles v1 JSON or `bzi 1` text, preserving BZI source locations on errors.
+#[pyfunction]
+#[pyo3(signature = (source, *, params=None, budget=None, engine="auto", validate_f32_precision=false, smooth_angle_deg=45.0, check_coarse_overlap=false, embed_mating_metadata=false, assets=None, cancellation=None))]
+#[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
+fn compile_recipe_text(
+    py: Python<'_>,
+    source: &str,
+    params: Option<&Bound<'_, PyMapping>>,
+    budget: Option<&Bound<'_, PyDict>>,
+    engine: &str,
+    validate_f32_precision: bool,
+    smooth_angle_deg: f64,
+    check_coarse_overlap: bool,
+    embed_mating_metadata: bool,
+    assets: Option<&Bound<'_, PyDict>>,
+    cancellation: Option<&Bound<'_, CancellationToken>>,
+) -> PyResult<CompiledModel> {
+    compile_source(
+        py,
+        RecipeSource::AutoDetect(source),
+        params,
+        budget,
+        engine,
+        validate_f32_precision,
+        smooth_angle_deg,
+        check_coarse_overlap,
+        embed_mating_metadata,
+        assets,
+        cancellation,
+    )
+}
+
+enum RecipeSource<'a> {
+    Json(&'a str),
+    AutoDetect(&'a str),
+}
+
+#[allow(clippy::too_many_arguments, reason = "shared Python compile options")]
+fn compile_source(
+    py: Python<'_>,
+    source: RecipeSource<'_>,
+    params: Option<&Bound<'_, PyMapping>>,
+    budget: Option<&Bound<'_, PyDict>>,
+    engine: &str,
+    validate_f32_precision: bool,
+    smooth_angle_deg: f64,
+    check_coarse_overlap: bool,
+    embed_mating_metadata: bool,
+    assets: Option<&Bound<'_, PyDict>>,
+    cancellation: Option<&Bound<'_, CancellationToken>>,
+) -> PyResult<CompiledModel> {
     let cancellation = cancellation.map(|token| token.get().0.clone());
     let control = CsgControl {
         cancel: cancellation.as_ref(),
@@ -351,7 +517,7 @@ fn compile_recipe_json(
     };
     control.check().map_err(|err| error::model(py, err))?;
     let budget = model_budget(budget)?;
-    let overrides = param_values(params)?;
+    let overrides = params.is_some().then_some(param_values(params)?);
     let default_engine = match engine {
         "auto" => CsgEngineKind::Auto,
         "exact" => CsgEngineKind::Exact,
@@ -373,8 +539,25 @@ fn compile_recipe_json(
     let built = py
         .detach(|| {
             control.check()?;
-            let recipe =
-                Recipe::from_json_with_params(recipe_json.as_bytes(), &overrides, &budget)?.recipe;
+            let json = match source {
+                RecipeSource::Json(json) => json,
+                RecipeSource::AutoDetect(source) => {
+                    match text::detect_recipe_format(source.as_bytes()) {
+                        RecipeFormat::Json => source.strip_prefix('\u{feff}').unwrap_or(source),
+                        RecipeFormat::BziText => {
+                            return parse_bzi(source, overrides, &budget)?
+                                .compile(source, &budget, &options, &mut resolver, control)
+                                .map_err(model_text_error);
+                        }
+                    }
+                }
+            };
+            let recipe = Recipe::from_json_with_params(
+                json.as_bytes(),
+                &overrides.unwrap_or_default(),
+                &budget,
+            )?
+            .recipe;
             compile_recipe(&recipe, &budget, &options, &mut resolver, control)
         })
         .map_err(|err| error::model(py, err))?;
@@ -424,6 +607,25 @@ impl ExternalAssetResolver for PythonAssets {
         }
         self.resolved.resolve(request, ledger)
     }
+
+    fn condition_external(
+        &self,
+        scene: &mut CoreScene,
+        steps: &[ExternalCleanupStep],
+        def_name: &str,
+        logical_ref: &str,
+        ledger: &mut ModelLedger,
+        control: &ExternalCleanupControl<'_>,
+    ) -> Result<ExternalCleanupReport, ModelError> {
+        baozi::model_cleanup::condition_external_scene(
+            scene,
+            steps,
+            def_name,
+            logical_ref,
+            ledger,
+            control,
+        )
+    }
 }
 
 struct AssetCharge<'a> {
@@ -445,6 +647,9 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<ModelDiagnostic>()?;
     module.add_function(wrap_pyfunction!(canonicalize_recipe_json, module)?)?;
     module.add_function(wrap_pyfunction!(compile_recipe_json, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_bzi_to_recipe_json, module)?)?;
+    module.add_function(wrap_pyfunction!(format_recipe_bzi, module)?)?;
+    module.add_function(wrap_pyfunction!(compile_recipe_text, module)?)?;
     module.add_function(wrap_pyfunction!(_check_model_encoding, module)?)?;
     Ok(())
 }
