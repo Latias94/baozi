@@ -27,9 +27,22 @@ const BEVEL_MARGIN: f64 = 1e-6;
 /// Creates an axis-aligned box with full extents `size`, centered at the origin.
 pub fn make_box(size: Vec3D) -> Result<PolyMesh, ModelError> {
     let half = box_half_extents(size)?;
+    make_box_between(half.map(|extent| -extent), half)
+}
+
+pub(crate) fn make_box_between(min: Vec3D, max: Vec3D) -> Result<PolyMesh, ModelError> {
+    if !(0..3).all(|axis| positive_finite(max[axis] - min[axis])) {
+        return Err(invalid_primitive("box extents must be finite and positive"));
+    }
     let mut mesh = MeshBuilder::new(8, 6);
     for corner in 0..8 {
-        mesh.positions.push(box_corner(half, corner));
+        mesh.positions.push(std::array::from_fn(|axis| {
+            if corner & (1 << axis) == 0 {
+                min[axis]
+            } else {
+                max[axis]
+            }
+        }));
     }
     for axis in 0..3 {
         for positive in [false, true] {

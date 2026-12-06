@@ -20,10 +20,14 @@ use crate::{LoftSection, Path3D};
 mod animation;
 mod assembly;
 mod canonical;
+mod conditioning;
 pub mod params;
+/// Parsing and formatting for the `.bzi 1` recipe language.
+pub mod text;
 
 pub use animation::*;
 pub use assembly::AttachToParent;
+pub use conditioning::{CollisionProxyKind, ExternalCleanupStep};
 pub use params::{ParamDecl, ParamKind, ParamValue, ResolvedRecipe, TemplateBudget};
 
 pub(crate) use canonical::charge_recipe_structure;
@@ -560,5 +564,43 @@ pub enum NodeDef {
         /// Optional material overriding the imported material assignments.
         #[serde(default)]
         material: Option<String>,
+    },
+    /// Applies ordered cleanup steps to an evaluated external scene.
+    ConditionExternal {
+        /// Definition evaluating to an external scene.
+        source: String,
+        /// One to thirty-two cleanup steps, run in order in source scene space.
+        steps: Vec<ExternalCleanupStep>,
+    },
+    /// Fits the evaluated bounds uniformly and optionally aligns them to the origin.
+    FitBounds {
+        /// Definition supplying the visible geometry.
+        source: String,
+        /// Sets the longest extent to this positive size in meters.
+        #[serde(default)]
+        target_extent_m: Option<f64>,
+        /// Fits within these positive X, Y, Z extents in meters.
+        #[serde(default)]
+        fit_box_m: Option<[f64; 3]>,
+        /// Centers the fitted bounds on X and Z.
+        #[serde(default = "default_true")]
+        center_xz: bool,
+        /// Places the bottom of the fitted bounds at Y = 0.
+        #[serde(default = "default_true")]
+        ground_y: bool,
+    },
+    /// Builds a closed polygon proxy enclosing the expanded evaluated bounds.
+    CollisionProxy {
+        /// Definition supplying the visible geometry.
+        source: String,
+        /// The shape of the enclosing proxy.
+        #[serde(default)]
+        kind: CollisionProxyKind,
+        /// Nonnegative padding on every side, in meters.
+        #[serde(default)]
+        margin_m: f64,
+        /// Circumferential subdivisions for a capsule, from 8 to 64.
+        #[serde(default = "conditioning::default_proxy_segments")]
+        segments: u32,
     },
 }

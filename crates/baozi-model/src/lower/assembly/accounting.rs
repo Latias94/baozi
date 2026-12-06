@@ -8,7 +8,7 @@ use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
 use crate::error::ModelError;
 
-pub(super) fn bill_scene_clone(
+pub(crate) fn bill_scene_clone(
     scene: &Scene,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,

@@ -233,14 +233,16 @@ impl ManifoldSolid {
         control: CsgControl<'_>,
     ) -> Result<Option<Aabb64>, ModelError> {
         control.check()?;
-        if *mat == IDENTITY || self.is_empty() {
-            return Ok(self.bounds);
-        }
         let mut bounds = None;
-        for (index, vertex) in self.manifold.as_impl().vert_pos.iter().enumerate() {
+        let mesh = self.manifold.as_impl();
+        for (index, corner) in mesh.halfedge.iter().enumerate() {
             if index.is_multiple_of(1024) {
                 control.check()?;
             }
+            if corner.start_vert < 0 {
+                continue;
+            }
+            let vertex = mesh.vert_pos[corner.start_vert as usize];
             let point = transform_point(mat, [vertex.x, vertex.y, vertex.z]);
             if !is_finite(point) {
                 return Err(ModelError::new(

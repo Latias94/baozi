@@ -12,10 +12,16 @@ use crate::material::MaterialSlotId;
 use crate::math::{Mat4D, cross, mul_scalar};
 use crate::recipe::hex_digest;
 
+mod cleanup;
 mod geometry;
 mod uv;
 mod winding;
 
+pub use crate::recipe::ExternalCleanupStep;
+pub use cleanup::{
+    ExternalCleanupControl, ExternalCleanupDiagnostic, ExternalCleanupReport,
+    ExternalCleanupSeverity, ExternalCleanupStepReport, ExternalCleanupStepStatus,
+};
 pub use geometry::{external_scene_bounds, extract_closed_solid_from_scene};
 pub(crate) use geometry::{extract_closed_solid_with_control, transformed_external_scene_bounds};
 pub(crate) use uv::{convert_external_material_uvs, convert_external_primitive_uvs};
@@ -55,6 +61,26 @@ pub trait ExternalAssetResolver {
         req: &ExternalAssetRequest,
         ledger: &mut ModelLedger,
     ) -> Result<ResolvedExternalAsset, ModelError>;
+
+    /// Conditions an evaluator-owned copy in source scene coordinates.
+    ///
+    /// The evaluator precharges the candidate clone. The host charges intermediate
+    /// allocations and work to `ledger`, polls `control`, and preserves the source
+    /// coordinate space. Diagnostics identify source entities before scene append.
+    fn condition_external(
+        &self,
+        _scene: &mut Scene,
+        _steps: &[ExternalCleanupStep],
+        _def_name: &str,
+        _logical_ref: &str,
+        _ledger: &mut ModelLedger,
+        control: &ExternalCleanupControl<'_>,
+    ) -> Result<ExternalCleanupReport, ModelError> {
+        control.check()?;
+        Err(asset_error(
+            "host does not support external mesh conditioning",
+        ))
+    }
 }
 
 /// Resolver for builds with external assets disabled.

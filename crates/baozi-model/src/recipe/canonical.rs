@@ -13,6 +13,13 @@ use crate::error::{ModelError, ModelErrorKind};
 pub(super) fn parse_raw(bytes: &[u8], ledger: &mut ModelLedger) -> Result<Value, ModelError> {
     ledger.charge_recipe_bytes(bytes.len())?;
     ledger.charge_memory(bytes.len())?;
+    parse_raw_unbilled(bytes, ledger)
+}
+
+pub(super) fn parse_raw_unbilled(
+    bytes: &[u8],
+    ledger: &mut ModelLedger,
+) -> Result<Value, ModelError> {
     let mut parser = JsonParser {
         remaining: bytes,
         ledger,

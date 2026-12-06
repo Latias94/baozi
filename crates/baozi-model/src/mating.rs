@@ -34,7 +34,7 @@ pub struct MatingRelation {
     pub footprint_min_uv: [f64; 2],
     /// Upper tangent coordinates relative to the plane point.
     pub footprint_max_uv: [f64; 2],
-    /// Signed authored separation in meters.
+    /// Signed separation in meters, including a fit applied to this assembly.
     pub expected_gap_meters: f64,
     /// Human-readable name for this declared interface.
     pub label: String,

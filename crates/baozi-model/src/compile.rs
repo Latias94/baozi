@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::budget::{ModelBudget, ModelLedger, ModelUsage};
 use crate::csg::{CsgControl, CsgEngineKind, ManifoldSolid};
 use crate::error::{DiagnosticSeverity, ModelDiagnostic, ModelError, ModelErrorKind};
-use crate::external::ExternalAssetResolver;
+use crate::external::{ExternalAssetResolver, ExternalCleanupReport};
 use crate::lower::{SceneLowerer, scene_error, validate_quantization};
 use crate::material::MaterialSlotId;
 use crate::math::{IDENTITY, Mat4D, invert_affine, mul, trs};
@@ -20,6 +20,7 @@ use crate::rig::SkinBindDef;
 use crate::socket::{Aabb64, Socket};
 
 mod bounds;
+mod conditioning;
 mod evaluate;
 mod graph;
 mod primitive_budget;
@@ -105,6 +106,8 @@ pub struct CompiledModel {
     pub sockets: BTreeMap<String, Socket>,
     /// Mating patches tied to the emitted target and child mesh nodes.
     pub mating_relations: Vec<MatingRelation>,
+    /// Reports for evaluated external cleanup definitions, in evaluation order.
+    pub cleanup_reports: Vec<ExternalCleanupReport>,
 }
 
 #[derive(Clone)]
@@ -112,7 +115,12 @@ pub(crate) enum Shape {
     Polygon(Arc<PolyMesh>, (usize, usize)),
     Solid(Arc<ManifoldSolid>),
     Group(Arc<[Placement]>),
-    External(Arc<Scene>),
+    External(Arc<ExternalShape>),
+}
+
+pub(crate) struct ExternalShape {
+    pub(crate) scene: Scene,
+    logical_ref: Arc<str>,
 }
 
 #[derive(Clone)]
@@ -121,6 +129,7 @@ pub(crate) struct Evaluated {
     pub(crate) mat: Mat4D,
     bounds: Option<Aabb64>,
     pub(crate) sockets: Arc<BTreeMap<String, Socket>>,
+    pub(crate) reconcile_mating: bool,
 }
 
 impl Evaluated {
@@ -130,6 +139,7 @@ impl Evaluated {
             mat: IDENTITY,
             bounds,
             sockets: Arc::default(),
+            reconcile_mating: false,
         }
     }
 
@@ -139,7 +149,7 @@ impl Evaluated {
         Ok(self)
     }
 
-    fn bounds(&self) -> Option<Aabb64> {
+    fn coarse_bounds(&self) -> Option<Aabb64> {
         self.bounds.map(|bounds| bounds.transform(&self.mat))
     }
 }
@@ -176,6 +186,7 @@ struct Evaluator<'a, 'control> {
     materials: BTreeMap<String, MaterialSlotId>,
     dependencies: BTreeMap<String, String>,
     diagnostics: Vec<ModelDiagnostic>,
+    cleanup_reports: Vec<ExternalCleanupReport>,
     scene: Scene,
 }
 
@@ -236,6 +247,7 @@ pub fn compile_recipe(
         materials,
         dependencies: BTreeMap::new(),
         diagnostics: Vec::new(),
+        cleanup_reports: Vec::new(),
         scene,
     };
     let roots = eval.instances(&recipe.roots, 1, None)?;
@@ -245,6 +257,7 @@ pub fn compile_recipe(
         scene,
         dependencies,
         mut diagnostics,
+        cleanup_reports,
         ..
     } = eval;
     let mut lowerer = SceneLowerer::new(scene, ledger, control, options.smooth_angle_deg);
@@ -254,7 +267,7 @@ pub fn compile_recipe(
     }
     lowerer.animations(&recipe.animations, &recipe.motions, &mut diagnostics)?;
     lowerer.validate_skin_animation_budget()?;
-    lowerer.finish_mating(options.embed_mating_metadata)?;
+    lowerer.finish_mating(options.embed_mating_metadata, &mut diagnostics)?;
     control.check()?;
     if let Some(cancel) = control.cancel {
         lowerer
@@ -283,6 +296,7 @@ pub fn compile_recipe(
         stats,
         sockets: lowerer.sockets,
         mating_relations: lowerer.mating_relations,
+        cleanup_reports,
     })
 }
 
@@ -336,7 +350,7 @@ impl Evaluator<'_, '_> {
             };
             let local_bounds = union_bounds(
                 value
-                    .bounds()
+                    .coarse_bounds()
                     .into_iter()
                     .chain(children.iter().filter_map(|child| child.bounds)),
             );
@@ -412,7 +426,7 @@ impl Evaluator<'_, '_> {
 
 impl Placement {
     fn implicit(value: Arc<Evaluated>, mat: Mat4D) -> Self {
-        let bounds = value.bounds().map(|bounds| bounds.transform(&mat));
+        let bounds = value.coarse_bounds().map(|bounds| bounds.transform(&mat));
         Self {
             value,
             mat,
