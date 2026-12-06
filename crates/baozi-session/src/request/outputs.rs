@@ -1,8 +1,8 @@
 use baozi_eval::preview::{PreviewConfig, PreviewLayout, PreviewMode, PreviewView};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{RevisionTarget, VerifySpec};
-use crate::{DeliverySpec, ExportSpec, MaterializeSpec};
+use crate::{DeliverySpec, ExportSpec, MaterializeSpec, SessionError, error::invalid};
 
 /// Color and surface mode for a recipe preview.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,7 +112,21 @@ pub struct VisualDiffSpec {
     /// Baseline to render at the same pose request as the candidate.
     pub against: RevisionTarget,
     /// Mode, view, dimensions and filename for the difference PNG.
+    #[serde(deserialize_with = "visual_render")]
     pub render: RenderSpec,
+}
+
+fn visual_render<'de, D: Deserializer<'de>>(de: D) -> Result<RenderSpec, D::Error> {
+    let render = RenderSpec::deserialize(de)?;
+    if !matches!(
+        render.mode,
+        RenderMode::Clay | RenderMode::Normals | RenderMode::Albedo
+    ) {
+        return Err(serde::de::Error::custom(
+            "visual comparison mode must be clay, normals, or albedo",
+        ));
+    }
+    Ok(render)
 }
 
 /// A deliverable containing the expanded recipe or its template and overrides.
@@ -174,26 +188,65 @@ pub struct BuildRequest {
     /// Recipe or commit from which to build or obtain artifacts.
     pub revision: RevisionTarget,
     /// Optional full lint and verification pass before publishing pins.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lint: Option<VerifySpec>,
     /// Pose for previews when lint is omitted.
+    #[serde(skip_serializing_if = "is_rest")]
     pub pose: super::PoseRequest,
     /// Delivery conditioning profile.
+    #[serde(skip_serializing_if = "is_default_delivery")]
     pub delivery: DeliverySpec,
     /// PNG preview requests.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub renders: Vec<RenderSpec>,
     /// Scene export requests.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exports: Vec<ExportSpec>,
     /// Optional requested visual comparison.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub visual_diff: Option<VisualDiffSpec>,
     /// Optional recipe checkout output.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub checkout_recipe: Option<CheckoutRecipeSpec>,
     /// Optional external destination for the generated or selected artifacts.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub materialize: Option<MaterializeSpec>,
     /// Explicit handles to deliver for a materialize action, from this generation.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub artifact_ids: Vec<String>,
 }
 
 impl BuildRequest {
+    pub(crate) fn validate_shape(&self) -> Result<(), SessionError> {
+        match self.action {
+            BuildAction::Materialize => {
+                if self.lint.is_some()
+                    || self.has_build_outputs()
+                    || !is_rest(&self.pose)
+                    || !is_default_delivery(&self.delivery)
+                {
+                    return Err(invalid(
+                        "materialize uses retained artifacts and cannot build outputs",
+                    ));
+                }
+                if self.materialize.is_none() {
+                    return Err(invalid("materialize requires an output directory"));
+                }
+            }
+            BuildAction::Build => {
+                if !self.artifact_ids.is_empty() {
+                    return Err(invalid("artifact_ids require action materialize"));
+                }
+                if self.materialize.is_some() && !self.has_build_outputs() {
+                    return Err(invalid(
+                        "materialization requires at least one build output",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn into_outputs(self) -> BuildOutputs {
         BuildOutputs {
             delivery: self.delivery,
@@ -216,4 +269,12 @@ impl BuildRequest {
             || self.materialize.is_some()
             || self.action == BuildAction::Materialize
     }
+}
+
+fn is_rest(pose: &super::PoseRequest) -> bool {
+    matches!(pose, super::PoseRequest::Rest {})
+}
+
+fn is_default_delivery(delivery: &DeliverySpec) -> bool {
+    *delivery == DeliverySpec::default()
 }

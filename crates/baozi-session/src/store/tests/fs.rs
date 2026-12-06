@@ -8,11 +8,13 @@ use std::time::{Duration, SystemTime};
 
 use tempfile::TempDir;
 
-use crate::history::{CommitAction, CommitRecord, HeadManifest, reachable};
+use crate::history::{CommitAction, CommitRecord, HeadManifest, ReceiptIndex, reachable};
 use crate::{SessionError, SessionHead};
 
 use super::super::{FaultPoint, FsStore};
 use super::{ObjectKind, SessionControl, SessionErrorKind, Store, artifact, object_id, sha256_hex};
+
+mod durability;
 
 struct Fixture {
     _tmp: TempDir,
@@ -51,6 +53,7 @@ fn commit_record(head: &SessionHead) -> CommitRecord {
         action: CommitAction::CheckpointCreate,
         artifacts: Vec::new(),
         build_key: None,
+        message: None,
         audit: None,
     }
 }
@@ -60,8 +63,12 @@ fn publish_record(store: &Store, record: &CommitRecord) -> Result<Option<String>
     let maint = store.maint(false, &control)?;
     let commit = maint.commit(true, &control)?;
     let mut head = commit.read_head()?;
+    let mut index = ReceiptIndex::load(&maint, &head)?;
     head.public.head_commit = Some(maint.put_json(ObjectKind::Commit, record)?);
     head.public.commit_seq = record.commit_seq;
+    head.public.recipe_rev.clone_from(&record.recipe_rev);
+    index.bind(&head.public);
+    head.receipt_index_object = Some(maint.put_json(ObjectKind::ReceiptIndex, &index)?);
     commit.write_head(&head)
 }
 
@@ -339,19 +346,17 @@ fn persistent_pins_use_sequence_order_and_sweep_retains_their_objects() {
     let commit = maint.commit(true, &control).unwrap();
     let first = artifact(&maint, &generation, b"first");
     let second = artifact(&maint, &generation, b"second");
-    maint
-        .pin(&generation, &[first.clone(), second.clone()], 2)
-        .unwrap();
-    // Give the earliest pin the newest mtime, then reopen before inserting a third pin.
-    for (artifact, time) in [(&first, 100), (&second, 10)] {
+    // Give the earliest legacy pin the newest mtime, then reopen before inserting a third pin.
+    for (sequence, artifact, time) in [(1, &first, 100), (2, &second, 10)] {
+        let path = fixture
+            .root
+            .join("pins")
+            .join(format!("{}.json", artifact.artifact_id));
+        let record = serde_json::json!({ "sequence": sequence, "artifact": artifact });
+        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
         File::options()
             .write(true)
-            .open(
-                fixture
-                    .root
-                    .join("pins")
-                    .join(format!("{}.json", artifact.artifact_id)),
-            )
+            .open(path)
             .unwrap()
             .set_times(
                 FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(time)),
@@ -382,20 +387,36 @@ fn persistent_pins_use_sequence_order_and_sweep_retains_their_objects() {
     );
     fs::write(fixture.root.join("tmp/.object.1.2.tmp"), b"orphan temp").unwrap();
     fs::write(fixture.root.join(".HEAD.1.2.tmp"), b"unpublished head").unwrap();
-    let report = maint.sweep(&generation, &BTreeSet::new(), false).unwrap();
+    fs::write(
+        fixture.root.join("pins/.INDEX.1.2.tmp"),
+        b"unpublished pin index",
+    )
+    .unwrap();
+    fs::write(
+        fixture
+            .object(&fourth.object_id)
+            .with_file_name(".object.1.2.tmp"),
+        b"abandoned same-bucket copy",
+    )
+    .unwrap();
+    let report = maint
+        .sweep(&generation, &BTreeSet::new(), false, &control)
+        .unwrap();
     assert_eq!(report.removed_objects, 2);
     assert_eq!(report.removed_pins, 0);
-    assert_eq!(report.removed_temps, 2);
+    assert_eq!(report.removed_temps, 4);
     assert!(!fixture.object(&first.object_id).exists());
     assert!(fixture.object(&second.object_id).exists());
     assert!(!fixture.object(&third.object_id).exists());
     assert!(fixture.object(&fourth.object_id).exists());
+    assert_eq!(fs::read_dir(fixture.root.join("pins")).unwrap().count(), 1);
 
     let cleared = maint
         .sweep(
             &generation,
             &BTreeSet::from([fourth.object_id.clone()]),
             true,
+            &control,
         )
         .unwrap();
     assert_eq!(cleared.removed_objects, 1);
@@ -447,11 +468,9 @@ fn sweep_after_a_publication_warning_discards_stale_pins_and_objects() {
         maint.pins(generation).unwrap().as_slice(),
         std::slice::from_ref(&live)
     );
-    assert_eq!(fs::read_dir(fixture.root.join("pins")).unwrap().count(), 2);
-
-    let marked = reachable(&maint, &visible).unwrap();
-    let report = maint.sweep(generation, &marked, false).unwrap();
-    assert_eq!(report.removed_objects, 2);
+    let marked = reachable(&maint, &visible, &control).unwrap();
+    let report = maint.sweep(generation, &marked, false, &control).unwrap();
+    assert_eq!(report.removed_objects, 3);
     assert_eq!(report.removed_pins, 1);
     assert!(fixture.object(&live.object_id).exists());
     assert!(!fixture.object(&previous).exists());
@@ -482,18 +501,18 @@ fn sweep_deletes_nothing_if_the_root_sync_fails() {
     maint
         .pin(&generation, std::slice::from_ref(&pinned), 1)
         .unwrap();
-    let pin_file = fixture
-        .root
-        .join("pins")
-        .join(format!("{}.json", pinned.artifact_id));
+    let pin_file = fixture.root.join("pins/INDEX");
     let temp_file = fixture.root.join("tmp/.object.1.2.tmp");
     fs::write(&temp_file, b"temp to sweep").unwrap();
 
     let original = fs::metadata(&fixture.root).unwrap().permissions();
     fs::set_permissions(&fixture.root, fs::Permissions::from_mode(0o300)).unwrap();
-    let attempt = File::open(&fixture.root)
-        .err()
-        .map(|error| (error, maint.sweep(&generation, &BTreeSet::new(), true)));
+    let attempt = File::open(&fixture.root).err().map(|error| {
+        (
+            error,
+            maint.sweep(&generation, &BTreeSet::new(), true, &control),
+        )
+    });
     fs::set_permissions(&fixture.root, original).unwrap();
     if let Some((error, report)) = attempt {
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);

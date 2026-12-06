@@ -16,6 +16,7 @@ pub struct ImportReport {
     pub diagnostics: Vec<Diagnostic>,
     /// Distinct resolved paths attempted during import, in first-seen order.
     pub observed_assets: Vec<ObservedAsset>,
+    pub(crate) nested_format_ids: Vec<String>,
     pub(crate) max_dropped_severity: Option<Severity>,
     /// Source IDs mapped through the configured pipeline's built-in compactions.
     #[cfg(feature = "postprocess")]
@@ -26,6 +27,11 @@ impl ImportReport {
     /// Moves the imported and optionally prepared scene out of the report.
     pub fn into_scene(self) -> Scene {
         self.scene
+    }
+
+    /// Returns the sorted, distinct format IDs selected by nested imports.
+    pub fn nested_format_ids(&self) -> &[String] {
+        &self.nested_format_ids
     }
 
     /// Returns whether the diagnostic limit caused import or preparation diagnostics to be omitted.
@@ -95,6 +101,7 @@ impl From<baozi_import::ImportReport> for ImportReport {
             format: report.format,
             diagnostics: report.diagnostics,
             observed_assets: report.observed_assets,
+            nested_format_ids: report.nested_format_ids,
             max_dropped_severity,
             #[cfg(feature = "postprocess")]
             postprocess_remap: None,
@@ -175,6 +182,7 @@ mod tests {
             format: FormatInfo::new("test", "Test", &[]),
             diagnostics: Vec::new(),
             observed_assets: Vec::new(),
+            nested_format_ids: Vec::new(),
             max_dropped_severity: None,
             #[cfg(feature = "postprocess")]
             postprocess_remap: None,

@@ -11,8 +11,8 @@ use crate::{SessionArtifactRef, SessionControl, SessionError, SessionHead};
 
 use super::pins::{Pin, updated_pins};
 use super::{
-    GcReport, MaintLock, ObjectKind, Store, check_instance_id, hex, memory_lock_error,
-    object_corrupted, object_id, try_memory_lock, wait_for_lock,
+    GcReport, MaintLock, ObjectKind, ReadLength, Store, check_instance_id, controlled_object_id,
+    hex, memory_lock_error, object_corrupted, try_memory_lock, wait_for_lock,
 };
 
 /// In-memory session storage that can be shared across handles and used on WebAssembly.
@@ -94,6 +94,7 @@ impl MemoryStore {
         kind: ObjectKind,
         id: &str,
         bytes: &[u8],
+        control: &SessionControl,
     ) -> Result<(), SessionError> {
         let existing = {
             let mut data = self.0.data.write().map_err(|_| memory_lock_error())?;
@@ -104,34 +105,49 @@ impl MemoryStore {
                 return Ok(());
             }
         };
-        if existing.len() != bytes.len() || object_id(kind, &existing) != id {
+        if existing.len() != bytes.len() || controlled_object_id(kind, &existing, control)? != id {
             return Err(object_corrupted(id));
         }
         Ok(())
     }
 
-    pub(super) fn get_object(&self, id: &str) -> Result<SharedBytes, SessionError> {
-        self.0
+    pub(super) fn get_object(
+        &self,
+        kind: ObjectKind,
+        id: &str,
+        length: ReadLength,
+        control: &SessionControl,
+    ) -> Result<SharedBytes, SessionError> {
+        let bytes = self
+            .0
             .data
             .read()
             .map_err(|_| memory_lock_error())?
             .objects
             .get(id)
             .cloned()
-            .ok_or_else(|| object_corrupted(id))
+            .ok_or_else(|| object_corrupted(id))?;
+        if !length.accepts(bytes.len() as u64) || controlled_object_id(kind, &bytes, control)? != id
+        {
+            return Err(object_corrupted(id));
+        }
+        Ok(bytes)
     }
 
-    pub(super) fn pins(&self, instance_id: &str) -> Result<Vec<SessionArtifactRef>, SessionError> {
-        Ok(self
-            .0
-            .data
-            .read()
-            .map_err(|_| memory_lock_error())?
-            .pins
-            .iter()
-            .filter(|pin| pin.belongs_to(instance_id))
-            .map(|pin| pin.artifact.clone())
-            .collect())
+    pub(super) fn pins(
+        &self,
+        instance_id: &str,
+        control: &SessionControl,
+    ) -> Result<Vec<SessionArtifactRef>, SessionError> {
+        let data = self.0.data.read().map_err(|_| memory_lock_error())?;
+        let mut pins = Vec::new();
+        for pin in &data.pins {
+            control.check()?;
+            if pin.belongs_to(instance_id) {
+                pins.push(pin.artifact.clone());
+            }
+        }
+        Ok(pins)
     }
 
     pub(super) fn pin(
@@ -150,19 +166,35 @@ impl MemoryStore {
         instance_id: &str,
         reachable: &BTreeSet<String>,
         clear_pins: bool,
+        control: &SessionControl,
     ) -> Result<GcReport, SessionError> {
         let mut data = self.0.data.write().map_err(|_| memory_lock_error())?;
         let Data { objects, pins } = &mut *data;
         let pin_count = pins.len();
-        pins.retain(|pin| !clear_pins && pin.belongs_to(instance_id));
-        let pinned: BTreeSet<_> = pins
-            .iter()
-            .map(|pin| pin.artifact.object_id.as_str())
-            .collect();
-        let initial = objects.len();
-        objects.retain(|id, _| reachable.contains(id) || pinned.contains(id.as_str()));
+        let mut active = Vec::new();
+        let mut pinned = BTreeSet::new();
+        for pin in pins.iter() {
+            control.check()?;
+            if !clear_pins && pin.belongs_to(instance_id) {
+                active.push(pin.clone());
+                pinned.insert(pin.artifact.object_id.as_str());
+            }
+        }
+        let mut unreachable = Vec::new();
+        for id in objects.keys() {
+            control.check()?;
+            if !reachable.contains(id) && !pinned.contains(id.as_str()) {
+                unreachable.push(id.clone());
+            }
+        }
+        control.check()?;
+        *pins = active;
+        for id in &unreachable {
+            control.check()?;
+            objects.remove(id);
+        }
         Ok(GcReport {
-            removed_objects: initial - objects.len(),
+            removed_objects: unreachable.len(),
             removed_pins: pin_count - pins.len(),
             removed_temps: 0,
         })

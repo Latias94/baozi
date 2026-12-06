@@ -4,13 +4,31 @@ use baozi_core::Scene;
 
 use crate::registry::{execute_selected, import_scene};
 use crate::util::alloc::try_reserve_exact;
-use crate::{AssetObservation, AssetPath, ImportError, ImportErrorKind, ImportLimits, IoError};
+use crate::{
+    AssetObservation, AssetPath, FormatInfo, ImportError, ImportErrorKind, ImportLimits,
+    ImportReport, IoError,
+};
 
 use super::{ImportContext, RelativeAccess, RelativeLoadError};
 
 const MAX_NESTED_DEPTH: usize = 32;
 
 impl ImportContext<'_> {
+    pub(crate) fn into_report(self, scene: Scene, format: FormatInfo) -> ImportReport {
+        ImportReport {
+            scene,
+            format,
+            diagnostics: self.diagnostics,
+            observed_assets: self.observations.finish(),
+            nested_format_ids: self
+                .nested_format_ids
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            max_dropped_severity: self.max_dropped_severity,
+        }
+    }
+
     /// Imports an already resolved asset through this import's I/O backend and format registry.
     /// The backend applies its [admission policy](crate::AssetIo::check_resolved_reference).
     /// The registry probes the child independently of any explicit format ID on the primary asset.
@@ -145,12 +163,14 @@ impl ImportContext<'_> {
             diagnostics: mem::take(&mut self.diagnostics),
             max_dropped_severity: self.max_dropped_severity,
             observations: mem::take(&mut self.observations),
+            nested_format_ids: mem::take(&mut self.nested_format_ids),
         };
         let result = (|| {
             let selected = registry.select_for_context(path, &mut child, None);
             child.check_cancelled()?;
-            let (_, result) =
+            let (format, result) =
                 execute_selected(selected?, &mut child, "nested_complete", import_scene);
+            child.nested_format_ids.insert(format.id);
             result
         })();
         if let Err(error) = &result
@@ -165,6 +185,7 @@ impl ImportContext<'_> {
         self.diagnostics = child.diagnostics;
         self.max_dropped_severity = child.max_dropped_severity;
         self.observations = child.observations;
+        self.nested_format_ids = child.nested_format_ids;
         result.map_err(|error| {
             if error.asset_path().is_some() {
                 error

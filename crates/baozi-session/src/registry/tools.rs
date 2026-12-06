@@ -20,6 +20,7 @@ fn edit() -> Operation {
             "verify": payloads::verify(),
             "outputs": object(payloads::output_properties(), &[]),
             "materialize": nullable(payloads::materialize()),
+            "message": nullable(text()),
         }),
         &["request_id", "expected_head", "ops"],
     );
@@ -43,6 +44,7 @@ fn edit() -> Operation {
             field("verify", Dimension::Other, false, false, &[]),
             field("outputs", Dimension::Other, false, false, &[]),
             field("materialize", Dimension::Other, false, true, &[]),
+            field("message", Dimension::Text, false, true, &[]),
         ],
         example: json!({ "request_id": "apply-template", "expected_head": "force_latest", "ops": [
             { "op": "replace_recipe", "recipe": { "schema_version": 1 } }
@@ -85,10 +87,10 @@ fn history() -> Operation {
             action("status", json!({}), &[]),
             action("log", json!({"before": nullable(count()), "limit": {"type": "integer", "minimum": 1, "maximum": 1024}}), &[]),
             action("checkpoint_list", json!({}), &[]),
-            mutation("checkpoint_create", json!({"name": text(), "note": nullable(text())}), &["name"]),
+            mutation("checkpoint_create", json!({"name": text(), "note": nullable(text()), "overwrite": flag()}), &["name"]),
             mutation("checkpoint_delete", json!({"name": text()}), &["name"]),
-            mutation("undo", json!({}), &[]),
-            mutation("rollback", json!({"target": revision()}), &["target"]),
+            mutation("undo", json!({"message": nullable(text())}), &[]),
+            mutation("rollback", json!({"target": revision(), "message": nullable(text())}), &["target"]),
         ] }),
         fields: vec![
             field("action", Dimension::Text, true, false, HISTORY_ACTIONS),
@@ -104,6 +106,8 @@ fn history() -> Operation {
             field("limit", Dimension::Count, false, false, &[]),
             field("name", Dimension::Text, false, false, &[]),
             field("note", Dimension::Text, false, true, &[]),
+            field("overwrite", Dimension::Boolean, false, false, &[]),
+            field("message", Dimension::Text, false, true, &[]),
             field(
                 "target",
                 Dimension::Other,
@@ -175,17 +179,32 @@ fn build() -> Operation {
         .as_object_mut()
         .expect("build output fields")
         .extend(Map::from_iter([
-            ("action".into(), string_enum(&["build", "materialize"])),
+            ("action".into(), json!({"const": "build"})),
             ("revision".into(), revision()),
             ("lint".into(), nullable(payloads::verify())),
             ("pose".into(), payloads::pose()),
             ("materialize".into(), nullable(payloads::materialize())),
-            ("artifact_ids".into(), array(id())),
         ]));
+    let mut generate = object(properties.clone(), &[]);
+    let non_null = |field: &str| properties[field]["anyOf"][0].clone();
+    generate["if"] = json!({
+        "type": "object", "required": ["materialize"],
+        "properties": {"materialize": payloads::materialize()},
+    });
+    generate["then"] = json!({"anyOf": [
+        {"type": "object", "required": ["renders"], "properties": {"renders": {"type": "array", "minItems": 1}}},
+        {"type": "object", "required": ["exports"], "properties": {"exports": {"type": "array", "minItems": 1}}},
+        {"type": "object", "required": ["visual_diff"], "properties": {"visual_diff": non_null("visual_diff")}},
+        {"type": "object", "required": ["checkout_recipe"], "properties": {"checkout_recipe": non_null("checkout_recipe")}},
+    ]});
     Operation {
         name: "build",
         description: "Build and pin artifacts from a revision or deliver retained artifacts to authorized paths.",
-        schema: object(properties, &[]),
+        schema: json!({"type": "object", "oneOf": [generate, action("materialize", json!({
+            "revision": revision(),
+            "materialize": payloads::materialize(),
+            "artifact_ids": array(id()),
+        }), &["materialize"])]}),
         fields: vec![
             field(
                 "action",

@@ -1,7 +1,7 @@
 use baozi_core::Scene;
-use baozi_eval::ContactMatingExemption;
 use baozi_eval::audit::ImageAuditInput;
 use baozi_eval::preview::{PreviewImage, PreviewMode, PreviewTextures};
+use baozi_eval::{ContactMatingExemption, ScenePose};
 use baozi_export::ExportedAssets;
 use baozi_import::{
     AssetIo, AssetPath, Diagnostic, ImportError, ImportErrorKind, ImportOptions, ObservedAsset,
@@ -158,6 +158,8 @@ pub struct HostImport {
     pub scene: Scene,
     /// ID of the format that imported the scene.
     pub format_id: String,
+    /// Format IDs selected while importing nested dependencies.
+    pub nested_format_ids: Vec<String>,
     /// Asset accesses observed by the importer, in first-seen order.
     pub observed_assets: Vec<ObservedAsset>,
     /// Retained import diagnostics in encounter order.
@@ -175,6 +177,8 @@ pub struct HostDiagnostics {
     pub diagnostics: Vec<Diagnostic>,
     /// Whether the operation omitted any diagnostics.
     pub diagnostics_truncated: bool,
+    /// Highest severity of an omitted diagnostic, when known.
+    pub max_dropped_diagnostic_severity: Option<Severity>,
 }
 
 /// Encoded asset bundle and its export diagnostics.
@@ -277,6 +281,7 @@ pub trait SessionHost: Send + Sync {
     fn preview_textures(
         &self,
         _scene: &Scene,
+        _pose: Option<&ScenePose>,
         _mode: PreviewMode,
         _max_bytes: usize,
         control: &SessionControl,

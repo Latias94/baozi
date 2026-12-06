@@ -3,7 +3,7 @@
 use baozi_image_codec::{DecodeLimits, TextureTranscoder};
 use baozi_postprocess::{PassContext, PostProcessPass};
 
-use super::{assert_invalid, encoded, rgba, scene};
+use super::{assert_invalid, assert_pixel_limit, encoded, rgba, scene};
 
 #[test]
 fn adobe_rgb_jpeg_decodes_without_color_conversion() {
@@ -123,11 +123,7 @@ fn jpeg_metadata_before_and_after_first_scan_shares_the_decode_budget() {
 
         let end = bytes.len() - 2;
         bytes.splice(end..end, segment(marker, prefix));
-        assert_invalid(
-            encoded(&bytes, Some("image/jpeg"), None),
-            bounded,
-            "pixel memory limit",
-        );
+        assert_pixel_limit(encoded(&bytes, Some("image/jpeg"), None), bounded);
     }
 }
 
@@ -139,12 +135,11 @@ fn jpeg_preflights_multiscan_planes_and_padded_mcu_scratch() {
         (0xc0, 8192, 1, &[0x42, 0x11, 0x11][..], 3, 65_536),
     ] {
         let bytes = jpeg_header_only(marker, width, height, sampling, first_scan);
-        assert_invalid(
+        assert_pixel_limit(
             encoded(&bytes, Some("image/jpeg"), None),
             TextureTranscoder::png()
                 .with_native_passthrough(false)
                 .with_limits(DecodeLimits::default().with_max_pixel_bytes(cap)),
-            "pixel memory limit",
         );
     }
 }
@@ -157,12 +152,11 @@ fn oversized_frame_is_rejected_before_a_second_scan_is_examined() {
         scan_end..scan_end,
         *b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00",
     );
-    assert_invalid(
+    assert_pixel_limit(
         encoded(&bytes, Some("image/jpeg"), None),
         TextureTranscoder::png()
             .with_native_passthrough(false)
             .with_limits(DecodeLimits::default().with_max_pixel_bytes(64)),
-        "pixel memory limit",
     );
 }
 
@@ -214,12 +208,11 @@ fn jpeg_subsampling_counts_wide_rows_and_progressive_planes() {
         let bytes = jpeg_with_tables(scan);
         let source = encoded(&bytes, Some("image/jpeg"), None);
         let codec = TextureTranscoder::png().with_native_passthrough(false);
-        assert_invalid(
+        assert_pixel_limit(
             source.clone(),
             codec
                 .clone()
                 .with_limits(DecodeLimits::default().with_max_pixel_bytes(peak - 1)),
-            "pixel memory",
         );
         let mut scene = scene([source]);
         codec
@@ -244,12 +237,11 @@ fn jpeg_subsampled_separate_scans_do_not_silently_return_partial_pixels() {
     let bytes = jpeg_with_tables(SEPARATE_SCAN);
     let source = encoded(&bytes, Some("image/jpeg"), None);
     let codec = TextureTranscoder::png().with_native_passthrough(false);
-    assert_invalid(
+    assert_pixel_limit(
         source.clone(),
         codec
             .clone()
             .with_limits(DecodeLimits::default().with_max_pixel_bytes(4255)),
-        "pixel memory",
     );
     assert_invalid(
         source,
@@ -304,12 +296,11 @@ fn grayscale_jpeg_uses_one_byte_per_sample_and_accepts_alignment_padding() {
         .with_max_pixel_bytes(coefficient_row + 6)
         .with_max_input_bytes(bytes.len());
     let codec = TextureTranscoder::png().with_native_passthrough(false);
-    assert_invalid(
+    assert_pixel_limit(
         source.clone(),
         codec
             .clone()
             .with_limits(limits.with_max_pixel_bytes(limits.max_pixel_bytes - 1)),
-        "pixel memory",
     );
     assert_invalid(
         source.clone(),
@@ -346,12 +337,11 @@ fn adobe_cmyk_and_ycck_become_opaque_rgb_even_with_passthrough_enabled() {
     ] {
         let source = encoded(bytes, Some("image/jpeg"), None);
         let codec = TextureTranscoder::png();
-        assert_invalid(
+        assert_pixel_limit(
             source.clone(),
             codec
                 .clone()
                 .with_limits(limits.with_max_pixel_bytes(limits.max_pixel_bytes - 1)),
-            "pixel memory",
         );
         let mut scene = scene([source]);
         codec

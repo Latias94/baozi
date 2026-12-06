@@ -99,7 +99,35 @@ fn rgb_raster_expansion_preserves_both_rows_and_the_decode_limit() {
 
     limits.max_pixel_bytes -= 1;
     let error = decode_image_rgba8(&image, limits, &token).unwrap_err();
-    assert!(error.to_string().contains("pixel memory limit of 41 bytes"));
+    assert!(
+        matches!(error.kind(), PostProcessErrorKind::LimitExceeded(message) if message.contains("pixel memory limit of 41 bytes")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn rgba16_png_working_budget_and_malformed_data_have_distinct_error_kinds() {
+    let mut png = fixture_png(png::ColorType::Rgba, png::BitDepth::Sixteen, &[255; 16]);
+    let token = CancellationToken::new();
+    let limits = DecodeLimits::default().with_max_pixel_bytes(24);
+    let image = Image::new(encoded(&png, Some("image/png"), None));
+    assert_eq!(
+        decode_image_rgba8(&image, limits, &token)
+            .unwrap()
+            .bytes
+            .as_ref(),
+        &[255; 8]
+    );
+    let error = decode_image_rgba8(&image, limits.with_max_pixel_bytes(23), &token).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        PostProcessErrorKind::LimitExceeded(_)
+    ));
+
+    png.truncate(png.len() - 12);
+    let malformed = Image::new(encoded(&png, Some("image/png"), None));
+    let error = decode_image_rgba8(&malformed, limits, &token).unwrap_err();
+    assert!(matches!(error.kind(), PostProcessErrorKind::Invalid(_)));
 }
 
 #[test]
@@ -110,10 +138,8 @@ fn owned_rgba_budget_rejects_large_png_from_its_header() {
     let error =
         decode_image_rgba8(&image, DecodeLimits::default(), &CancellationToken::new()).unwrap_err();
     assert!(
-        error
-            .to_string()
-            .contains("pixel memory limit of 134217728 bytes"),
-        "{error}"
+        matches!(error.kind(), PostProcessErrorKind::LimitExceeded(message) if message.contains("pixel memory limit of 134217728 bytes")),
+        "{error:?}"
     );
 }
 

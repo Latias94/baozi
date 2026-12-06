@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use baozi_eval::preview::{
     PreviewError, PreviewMode, VisualDiffConfig, VisualDiffMode, VisualDiffVerdict,
     compare_pose_visuals_with_textures, compare_scene_visuals_with_textures,
@@ -11,16 +9,15 @@ use baozi_eval::preview::{
 use crate::audit::{Evaluation, PreparedScene};
 use crate::diagnostics::Findings;
 use crate::error::{eval_error, invalid};
-use crate::history::{find_revision, read_revision};
+use crate::history::{find_revision, read_revision_with_inputs};
+use crate::materialize::protection::InputProtection;
 use crate::{RenderSpec, SessionError, SessionErrorKind, VerifySpec, VisualDiffSpec};
-
-use super::protected_inputs;
 
 pub(super) struct VisualOutput {
     pub(super) png: Vec<u8>,
     pub(super) report: serde_json::Value,
     pub(super) revision_id: String,
-    pub(super) input_paths: Vec<PathBuf>,
+    pub(super) input_protection: InputProtection,
 }
 
 impl Evaluation<'_, '_> {
@@ -48,7 +45,7 @@ impl Evaluation<'_, '_> {
                 .min(config.budget.max_memory_bytes);
             let textures =
                 self.host
-                    .preview_textures(scene, config.mode, max_bytes, self.control)?;
+                    .preview_textures(scene, pose, config.mode, max_bytes, self.control)?;
             check_texture_budget(
                 &mut prepared.build.findings,
                 textures.budget_exceeded || textures.decoded_bytes > max_bytes,
@@ -90,18 +87,16 @@ impl Evaluation<'_, '_> {
                 "visual comparison requires a baseline recipe",
             )
         })?;
-        let revision = read_revision(self.store, Some(revision_id))?.expect("presence checked");
+        let (revision, mut input_protection) =
+            read_revision_with_inputs(self.store, Some(revision_id))?.expect("presence checked");
         let build = self.compile_locked(&revision, verify.strict)?;
-        let mut baseline = self.prepare_scene(
-            build,
-            candidate.delivery.clone(),
-            &verify.pose,
-            verify.strict,
-        )?;
+        let mut baseline = PreparedScene::new(build, candidate.delivery.clone());
+        let preparation = self.prepare_scene(&mut baseline, &verify.pose, verify.strict);
         candidate
             .build
             .findings
             .observe_comparison(&mut baseline.build.findings);
+        preparation?;
         let left = &baseline.build.scene;
         let right = &candidate.build.scene;
         let preview_config = spec.render.preview_config();
@@ -134,13 +129,21 @@ impl Evaluation<'_, '_> {
                 .map_err(eval_error)?,
             );
         }
-        let left_textures =
-            self.host
-                .preview_textures(left, preview_config.mode, max_bytes, self.control)?;
+        let left_textures = self.host.preview_textures(
+            left,
+            baseline.pose.as_ref(),
+            preview_config.mode,
+            max_bytes,
+            self.control,
+        )?;
         let remaining = max_bytes.saturating_sub(left_textures.decoded_bytes);
-        let right_textures =
-            self.host
-                .preview_textures(right, preview_config.mode, remaining, self.control)?;
+        let right_textures = self.host.preview_textures(
+            right,
+            candidate.pose.as_ref(),
+            preview_config.mode,
+            remaining,
+            self.control,
+        )?;
         let exhausted = left_textures.budget_exceeded
             || right_textures.budget_exceeded
             || left_textures.decoded_bytes > max_bytes
@@ -181,15 +184,12 @@ impl Evaluation<'_, '_> {
             "baseline_commit": selected.id,
             "failure_reasons": diff.failure_reasons.iter().map(|reason| format!("{reason:?}")).collect::<Vec<_>>(),
         });
+        input_protection.merge(baseline.build.input_protection);
         Ok(VisualOutput {
             png,
             report: details,
             revision_id: revision_id.to_owned(),
-            input_paths: protected_inputs(
-                self.control,
-                Some(&revision),
-                baseline.build.input_paths,
-            ),
+            input_protection,
         })
     }
 }
@@ -212,9 +212,27 @@ fn check_texture_budget(findings: &mut Findings, exhausted: bool, strict: bool) 
 
 fn preview_error(error: PreviewError) -> SessionError {
     let kind = match error {
+        PreviewError::Eval(error) => return eval_error(error),
         PreviewError::BudgetExceeded { .. } => SessionErrorKind::BudgetExceeded,
         PreviewError::Cancelled => SessionErrorKind::Cancelled,
         _ => SessionErrorKind::ValidationFailed,
     };
     SessionError::new(kind, error)
+}
+
+#[cfg(test)]
+mod tests {
+    use baozi_eval::EvalError;
+
+    use super::*;
+
+    #[test]
+    fn preview_preserves_nested_evaluation_budget_errors() {
+        for error in [EvalError::LimitExceeded("geometry"), EvalError::Allocation] {
+            assert_eq!(
+                preview_error(error.into()).kind,
+                SessionErrorKind::BudgetExceeded
+            );
+        }
+    }
 }

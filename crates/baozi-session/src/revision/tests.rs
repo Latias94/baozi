@@ -47,11 +47,18 @@ fn revision_preserves_supplied_variants_and_checkout_replays_declared_values() {
     );
     let checkout: serde_json::Value =
         serde_json::from_slice(&stored.checkout(true).unwrap()).unwrap();
+    assert_eq!(checkout["param_overrides"]["seed"], 1);
+    assert_eq!(
+        checkout["param_overrides"]["other_seed"],
+        json!({"kind":"uint","value":2})
+    );
     let replayed = revision(
         json!([{"op":"replace_recipe","recipe":checkout["template_json"],"params":checkout["param_overrides"]}]),
     );
     assert_eq!(replayed.resolved_params, rev.resolved_params);
     assert_eq!(replayed.recipe_digest, rev.recipe_digest);
+    assert_eq!(replayed.param_overrides, rev.param_overrides);
+    assert_eq!(replayed, rev);
 }
 
 #[test]
@@ -175,6 +182,7 @@ fn diff_reports_asset_scopes_and_compile_identity_changes() {
         "model.glb".into(),
         LockedAsset {
             format_id: "glb".into(),
+            nested_format_ids: None,
             content_digest: "a".repeat(64),
             files: BTreeMap::from([(
                 "model.glb".into(),
@@ -205,4 +213,63 @@ fn stored_recipe_digest_mismatch_has_a_corruption_error() {
         rev.recipe(&ModelBudget::default()).unwrap_err().kind,
         SessionErrorKind::StoreCorrupted
     );
+}
+
+#[test]
+fn diff_reports_a_changed_ingest_prefix_with_identical_asset_scopes() {
+    let mut old = revision(json!([]));
+    old.asset_lock.authorized_root_prefix = Some("one".into());
+    let mut new = old.clone();
+    new.asset_lock.authorized_root_prefix = Some("two".into());
+    let parts = ChangedParts::between(Some(&old), Some(&new), &ModelBudget::default()).unwrap();
+    assert_eq!(
+        parts,
+        ChangedParts {
+            assets: AssetChanges {
+                authorized_root_prefix_changed: true,
+                ..AssetChanges::default()
+            },
+            ..ChangedParts::default()
+        }
+    );
+    assert!(!parts.assets.is_empty());
+    assert!(!parts.is_empty());
+    let legacy: AssetChanges = serde_json::from_value(json!({
+        "scopes": {"added": [], "removed": [], "modified": []},
+        "import_policy_changed": false
+    }))
+    .unwrap();
+    assert!(legacy.is_empty());
+}
+
+#[test]
+fn import_policy_replaces_derived_requirements_and_keeps_explicit_overlaps() {
+    let mut rev = revision(json!([]));
+    rev.asset_lock.assets.insert(
+        "assembly.urdf".into(),
+        LockedAsset {
+            format_id: "urdf".into(),
+            nested_format_ids: Some(vec!["stl".into()]),
+            content_digest: String::new(),
+            files: BTreeMap::new(),
+        },
+    );
+    rev.import_policy.required_formats = vec!["stl".into(), "custom".into()];
+    rev.import_policy.record_formats(&rev.asset_lock);
+    let stored: RecipeRevision =
+        serde_json::from_slice(&serde_json::to_vec(&rev).unwrap()).unwrap();
+    assert_eq!(
+        stored.import_policy.required_formats,
+        ["custom", "stl", "urdf"]
+    );
+    let mut inherited = stored.import_policy_for_edit();
+    inherited.record_formats(&AssetLockManifest::default());
+    assert_eq!(inherited.required_formats, ["custom", "stl"]);
+
+    let mut legacy = rev;
+    legacy.import_policy.explicit_required_formats = None;
+    let encoded = serde_json::to_vec(&legacy).unwrap();
+    let stored: RecipeRevision = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(serde_json::to_vec(&stored).unwrap(), encoded);
+    assert_eq!(stored.import_policy_for_edit().required_formats, ["custom"]);
 }

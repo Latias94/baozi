@@ -80,12 +80,17 @@ pub struct AssetChanges {
     pub scopes: KeyChanges,
     /// Whether the recorded import policy changed.
     pub import_policy_changed: bool,
+    /// Whether the native source subdirectory under the host's grant changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub authorized_root_prefix_changed: bool,
 }
 
 impl AssetChanges {
     /// Whether the dependency snapshot and import policy agree.
     pub fn is_empty(&self) -> bool {
-        self.scopes.is_empty() && !self.import_policy_changed
+        self.scopes.is_empty()
+            && !self.import_policy_changed
+            && !self.authorized_root_prefix_changed
     }
 }
 
@@ -142,6 +147,8 @@ impl ChangedParts {
         };
         let default_assets = crate::AssetLockManifest::default();
         let default_import = crate::ImportPolicyRecord::default();
+        let old_assets = old.map_or(&default_assets, |rev| &rev.asset_lock);
+        let new_assets = new.map_or(&default_assets, |rev| &rev.asset_lock);
         Ok(Self {
             name_changed: old_recipe.name != new_recipe.name,
             template_changed: old.and_then(|rev| rev.template_source_json.as_ref())
@@ -152,12 +159,11 @@ impl ChangedParts {
             textures: KeyChanges::between(&old_recipe.textures, &new_recipe.textures)?,
             skeletons: KeyChanges::between(&old_recipe.skeletons, &new_recipe.skeletons)?,
             assets: AssetChanges {
-                scopes: KeyChanges::between(
-                    &old.map_or(&default_assets, |rev| &rev.asset_lock).assets,
-                    &new.map_or(&default_assets, |rev| &rev.asset_lock).assets,
-                )?,
+                scopes: KeyChanges::between(&old_assets.assets, &new_assets.assets)?,
                 import_policy_changed: old.map_or(&default_import, |rev| &rev.import_policy)
                     != new.map_or(&default_import, |rev| &rev.import_policy),
+                authorized_root_prefix_changed: old_assets.authorized_root_prefix
+                    != new_assets.authorized_root_prefix,
             },
             roots_changed: differs(&old_recipe.roots, &new_recipe.roots)?,
             animations_changed: differs(&old_recipe.animations, &new_recipe.animations)?,

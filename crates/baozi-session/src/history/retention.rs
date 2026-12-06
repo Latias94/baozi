@@ -16,7 +16,16 @@ use super::HeadManifest;
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReceiptIndex {
     pub(crate) store_instance_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binding: Option<ReceiptIndexBinding>,
     pub(crate) entries: BTreeMap<String, ReceiptIndexEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReceiptIndexBinding {
+    commit_seq: u64,
+    commit_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -29,20 +38,72 @@ pub(crate) struct ReceiptIndexEntry {
 }
 
 impl ReceiptIndex {
-    pub(crate) fn load(store: &Maintenance<'_>, head: &HeadManifest) -> Result<Self, SessionError> {
-        let index = match &head.receipt_index_object {
-            Some(object) => store.read_json(ObjectKind::ReceiptIndex, object)?,
-            None => Self {
-                store_instance_id: head.public.store_instance_id.clone(),
-                entries: BTreeMap::new(),
-            },
+    pub(super) fn empty(head: &SessionHead) -> Self {
+        let mut index = Self {
+            store_instance_id: head.store_instance_id.clone(),
+            binding: None,
+            entries: BTreeMap::new(),
         };
-        if index.store_instance_id != head.public.store_instance_id {
+        index.bind(head);
+        index
+    }
+
+    pub(crate) fn bind(&mut self, head: &SessionHead) {
+        self.binding = Some(ReceiptIndexBinding {
+            commit_seq: head.commit_seq,
+            commit_id: head.head_commit.clone(),
+        });
+    }
+
+    pub(crate) fn load(store: &Maintenance<'_>, head: &HeadManifest) -> Result<Self, SessionError> {
+        let public = &head.public;
+        let index = match &head.receipt_index_object {
+            Some(object) => store.read_json::<Self>(ObjectKind::ReceiptIndex, object)?,
+            None if public.commit_seq == 0 && public.head_commit.is_none() => {
+                return Ok(Self::empty(public));
+            }
+            None => return Err(corrupt("non-genesis HEAD has no receipt index")),
+        };
+        if index.store_instance_id != public.store_instance_id {
             return Err(corrupt(
                 "receipt index belongs to a different store generation",
             ));
         }
+        if !index.matches_head(store, public)? {
+            return Err(corrupt("receipt index does not identify the current HEAD"));
+        }
         Ok(index)
+    }
+
+    fn matches_head(
+        &self,
+        store: &Maintenance<'_>,
+        head: &SessionHead,
+    ) -> Result<bool, SessionError> {
+        if head.commit_seq == 0 && !self.entries.is_empty() {
+            return Ok(false);
+        }
+        if let Some(binding) = &self.binding {
+            return Ok(
+                binding.commit_seq == head.commit_seq && binding.commit_id == head.head_commit
+            );
+        }
+        // Legacy indexes prove freshness only through an entry for the current tip.
+        // A nonempty history with no such evidence cannot be distinguished from a stale index.
+        let mut newest: Option<&ReceiptIndexEntry> = None;
+        for entry in self.entries.values() {
+            store.check_cancelled()?;
+            if newest.is_none_or(|previous| entry.commit_seq > previous.commit_seq) {
+                newest = Some(entry);
+            }
+        }
+        Ok(match newest {
+            Some(entry) => {
+                entry.commit_seq == head.commit_seq
+                    && head.head_commit.as_ref() == Some(&entry.commit_id)
+            }
+            None => head.commit_seq == 0 && head.head_commit.is_none(),
+        })
     }
 
     pub(crate) fn replay(

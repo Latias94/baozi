@@ -1,7 +1,7 @@
 use baozi_image_codec::{DecodeLimits, TextureTranscoder};
 use baozi_postprocess::{PassContext, PostProcessPass};
 
-use super::{assert_invalid, encoded, rgba, scene};
+use super::{assert_pixel_limit, encoded, rgba, scene};
 
 const VP8: &[u8] = &[
     0x50, 1, 0, 0x9d, 1, 0x2a, 17, 0, 3, 0, 0, 0, 0, 0x25, 0xa4, 0, 3, 0xc1, 0, 0, 0xfe, 0xfe,
@@ -40,10 +40,9 @@ fn assert_plane_budget(bytes: &[u8], bytes_needed: usize, pixel: [u8; 4]) {
                 .with_max_input_bytes(bytes.len()),
         )
     };
-    assert_invalid(
+    assert_pixel_limit(
         encoded(bytes, Some("image/webp"), None),
         transcoder(bytes_needed - 1),
-        "pixel memory",
     );
     let mut scene = scene([encoded(bytes, Some("image/webp"), None)]);
     transcoder(bytes_needed)

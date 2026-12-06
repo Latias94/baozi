@@ -1,3 +1,4 @@
+use baozi_eval::ScenePose;
 use baozi_eval::audit::ImageAuditInput;
 use baozi_eval::preview::{PreviewError, PreviewMode, PreviewTexture, PreviewTextures};
 
@@ -10,6 +11,7 @@ use super::{HostPreviewTextures, SessionControl, SessionError, SessionErrorKind,
 
 pub(super) fn preview_textures(
     scene: &Scene,
+    pose: Option<&ScenePose>,
     mode: PreviewMode,
     max_bytes: usize,
     control: &SessionControl,
@@ -18,7 +20,7 @@ pub(super) fn preview_textures(
     let limits = DecodeLimits::default();
     let ids = PreviewTextures::required_image_ids_for_mode(
         scene,
-        None,
+        pose,
         mode,
         Some(&control.cancellation),
     )
@@ -67,8 +69,10 @@ pub(super) fn preview_textures(
         let decoded = match decoded {
             Ok(decoded) => decoded,
             Err(error) => {
-                result.budget_exceeded |=
-                    matches!(error.kind(), PostProcessErrorKind::Allocation(_));
+                result.budget_exceeded |= matches!(
+                    error.kind(),
+                    PostProcessErrorKind::Allocation(_) | PostProcessErrorKind::LimitExceeded(_)
+                );
                 result.textures.unsupported_images.insert(id);
                 continue;
             }

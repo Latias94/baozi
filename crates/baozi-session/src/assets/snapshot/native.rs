@@ -1,11 +1,13 @@
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use baozi_core::{CancellationToken, SharedBytes};
 use baozi_import::{AssetPath, IoError};
 
 use crate::materialize::paths::{NativeRoot, excluded, same_identity};
+use crate::materialize::protection::{InputProtection, ProtectedInput};
 use crate::{SessionControl, SessionError, SessionErrorKind as Kind};
 
 use super::AssetName;
@@ -14,6 +16,7 @@ pub(super) struct NativeSource {
     grant: NativeRoot,
     root: PathBuf,
     prefix: Option<String>,
+    inputs: Mutex<InputProtection>,
 }
 
 impl NativeSource {
@@ -63,6 +66,7 @@ impl NativeSource {
             grant,
             root,
             prefix,
+            inputs: Mutex::default(),
         })
     }
 
@@ -70,8 +74,8 @@ impl NativeSource {
         self.prefix.as_deref()
     }
 
-    pub(super) fn path(&self, path: &AssetPath) -> PathBuf {
-        self.root.join(path.as_str())
+    pub(super) fn input_protection(&self) -> InputProtection {
+        self.inputs.lock().expect("native asset inputs").clone()
     }
 
     pub(super) fn snapshot(
@@ -80,8 +84,9 @@ impl NativeSource {
         limit: usize,
         cancellation: &CancellationToken,
     ) -> Result<Option<SharedBytes>, IoError> {
-        let path = self.path(path);
+        let path = self.root.join(path.as_str());
         let Some(before) = self.grant.metadata(&path).map_err(path_error)? else {
+            self.record(&path, None);
             return Ok(None);
         };
         if !before.is_file() {
@@ -136,7 +141,15 @@ impl NativeSource {
         {
             return Err(io::Error::other("asset changed while capturing snapshot").into());
         }
+        self.record(&path, Some(&opened));
         Ok(Some(bytes.into()))
+    }
+
+    fn record(&self, path: &Path, metadata: Option<&std::fs::Metadata>) {
+        self.inputs
+            .lock()
+            .expect("native asset inputs")
+            .insert(ProtectedInput::new(path, metadata));
     }
 }
 

@@ -1,14 +1,15 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::collections::BTreeMap;
 
 use crate::audit::Evaluation;
-use crate::build::{MaterializeFiles, RunOptions, deliver, preflight, protected_inputs};
+use crate::build::{MaterializeFiles, RunOptions, deliver, preflight};
 use crate::diagnostics::AuditSnapshot;
 use crate::edit::apply_ops;
 use crate::error::invalid;
 use crate::history::{
-    HeadManifest, ReceiptIndex, check_expected, find_revision, head_conflict, previous_content,
-    reachable_commit, read_revision,
+    HeadManifest, ReceiptIndex, check_expected, encode_revision, find_revision, head_conflict,
+    previous_content, reachable_commit, read_revision, read_revision_with_inputs,
 };
+use crate::materialize::{DeliveryScope, ObservedTargets, protection::InputProtection};
 use crate::store::{ObjectKind, object_id};
 use crate::{
     ChangedParts, CheckpointRecord, CommitAction, CommitRecord, EditRequest, ExpectedHead,
@@ -30,7 +31,8 @@ struct Candidate {
 struct Delivery {
     spec: MaterializeSpec,
     files: MaterializeFiles,
-    inputs: Vec<PathBuf>,
+    inputs: InputProtection,
+    observed: ObservedTargets,
 }
 
 impl Session {
@@ -41,6 +43,7 @@ impl Session {
         expected: &ExpectedHead,
         digest: String,
         control: &SessionControl,
+        dry_run: bool,
     ) -> Result<SessionReceipt, SessionError> {
         let maint = self.store.maint(false, control)?;
         let baseline = maint.commit(false, control)?.read_head()?;
@@ -61,6 +64,7 @@ impl Session {
             host: &*self.host,
             budget: &self.budget,
             control,
+            dry_run,
         };
         let mut receipt = SessionReceipt::new(baseline.public.clone());
         receipt.baseline_head = Some(baseline.public.clone());
@@ -79,6 +83,20 @@ impl Session {
             Ok(None) => return Ok(receipt),
             Err(error) => return evaluation.rejected(&mut receipt, error),
         };
+        let message = match request {
+            SessionRequest::Edit(edit) => edit.message.clone(),
+            SessionRequest::History(
+                HistoryRequest::Undo { message, .. } | HistoryRequest::Rollback { message, .. },
+            ) => message.clone(),
+            _ => None,
+        };
+        if let Some(message) = &message {
+            receipt.data["message"] = serde_json::json!(message);
+        }
+        if dry_run {
+            control.check()?;
+            return Ok(receipt);
+        }
         let record = CommitRecord {
             store_instance_id: baseline.public.store_instance_id.clone(),
             commit_seq,
@@ -88,6 +106,7 @@ impl Session {
             action: candidate.action,
             artifacts: receipt.artifacts.clone(),
             build_key: receipt.build_key.clone(),
+            message,
             audit: candidate.audit,
         };
         let mut next = HeadManifest {
@@ -118,24 +137,39 @@ impl Session {
                 &maint,
                 &self.budget,
             )?;
+            index.bind(&next.public);
             next.receipt_index_object = Some(maint.put_json(ObjectKind::ReceiptIndex, &index)?);
             control.check()?;
             receipt.durability_warning = guard.write_head(&next)?;
         }
-        drop(maint);
         if let Some(Delivery {
             spec,
             files,
             inputs,
+            observed,
         }) = candidate.delivery
         {
             receipt.materialization = Some(deliver(
-                self.store.root(),
+                &DeliveryScope {
+                    session_dir: self.store.root(),
+                    inputs: &inputs,
+                    control,
+                },
                 &spec,
                 &files,
-                &inputs,
+                &observed,
                 commit_seq,
-                control,
+                || {
+                    // A newer commit may have published matching bytes without replacing the
+                    // file. Check the committed tip while holding the publication locks too.
+                    if maint.commit(false, control)?.read_head()?.public != next.public {
+                        return Err(SessionError::new(
+                            SessionErrorKind::MaterializationConflict,
+                            "a newer commit superseded this automatic delivery",
+                        ));
+                    }
+                    Ok(())
+                },
             ));
         }
         Ok(receipt)
@@ -154,38 +188,45 @@ impl Session {
             ));
         }
         request.verify.validate()?;
-        let prior = read_revision(eval.store, eval.head.public.recipe_rev.as_deref())?;
-        let mut candidate = apply_ops(prior.as_ref(), &request.ops, &self.budget)?;
-        let prior_policy = prior.as_ref().map(|revision| &revision.import_policy);
+        let prior = read_revision_with_inputs(eval.store, eval.head.public.recipe_rev.as_deref())?;
+        let prior_revision = prior.as_ref().map(|(revision, _)| revision);
+        let mut candidate = apply_ops(prior_revision, &request.ops, &self.budget)?;
         let mut policy = request
             .import_policy
-            .as_ref()
-            .or(prior_policy)
-            .cloned()
+            .clone()
+            .or_else(|| prior_revision.map(RecipeRevision::import_policy_for_edit))
             .unwrap_or_default();
-        let mut assets = eval.assets(
+        let assets = eval.assets(
             &candidate.recipe,
             &policy,
-            prior.as_ref().map(|revision| &revision.asset_lock),
+            prior_revision,
             request.asset_ingest.as_ref(),
             candidate.refresh_assets,
         )?;
-        policy
-            .required_formats
-            .extend(assets.lock.format_ids().map(str::to_owned));
-        policy.required_formats.sort_unstable();
-        policy.required_formats.dedup();
-        assets.diagnostics.append(&mut candidate.diagnostics);
+        policy.record_formats(&assets.lock);
+        let mut inputs = assets.input_protection.clone();
+        let prior_inputs = prior.as_ref().map(|(_, inputs)| inputs);
+        if request.asset_ingest.is_none()
+            && !candidate.refresh_assets
+            && let Some(prior_inputs) = prior_inputs
+        {
+            inputs.merge(prior_inputs.clone());
+        }
+        inputs.add_paths(&eval.control.input_paths, eval.control)?;
         let recipe = std::mem::take(&mut candidate.recipe);
+        let diagnostics = std::mem::take(&mut candidate.diagnostics);
         let revision = candidate.finish(assets.lock.clone(), policy)?;
-        let revision_bytes = serde_json::to_vec(&revision).map_err(invalid)?;
+        let revision_bytes = encode_revision(&revision, &inputs)?;
         let revision_id = object_id(ObjectKind::RecipeRev, &revision_bytes);
         receipt.changed_parts = Some(ChangedParts::between(
-            prior.as_ref(),
+            prior_revision,
             Some(&revision),
             &self.budget.model,
         )?);
-        let scene = eval.compile(&recipe, &revision, assets, request.verify.strict)?;
+        let mut scene = eval.compile(&recipe, &revision, assets, request.verify.strict)?;
+        for diagnostic in diagnostics {
+            scene.findings.producer(diagnostic);
+        }
         let mut run = eval.evaluate(
             scene,
             &revision,
@@ -208,29 +249,41 @@ impl Session {
         if let Some(prior_id) = &eval.head.public.recipe_rev {
             run.artifacts.add_source_revision(prior_id);
         }
+        if let Some(prior_inputs) = prior_inputs {
+            inputs.merge(prior_inputs.clone());
+        }
+        inputs.merge(run.input_protection);
         let mut delivery = None;
         if let Some(spec) = &request.materialize {
-            let inputs = protected_inputs(eval.control, Some(&revision), run.input_paths);
-            let inputs = protected_inputs(eval.control, prior.as_ref(), inputs);
-            let files = preflight(
-                self.store.root(),
-                &request.materialize,
+            let (files, observed) = preflight(
+                &DeliveryScope {
+                    session_dir: self.store.root(),
+                    inputs: &inputs,
+                    control: eval.control,
+                },
+                spec,
                 &run.artifacts,
-                &inputs,
-                eval.control,
             )?;
-            delivery = Some(Delivery {
-                spec: spec.clone(),
-                files,
-                inputs,
-            });
+            if !eval.dry_run {
+                delivery = Some(Delivery {
+                    spec: spec.clone(),
+                    files,
+                    inputs: inputs.clone(),
+                    observed,
+                });
+            }
         }
         eval.control.check()?;
-        eval.store
-            .put_object(ObjectKind::RecipeRev, &revision_bytes)?;
-        receipt.artifacts = run
-            .artifacts
-            .stage(eval.store, &eval.head.public.store_instance_id)?;
+        if !eval.dry_run {
+            eval.store
+                .put_object(ObjectKind::RecipeRev, &revision_bytes)?;
+        }
+        receipt.artifacts = run.artifacts.stage(
+            eval.store,
+            &eval.head.public.store_instance_id,
+            &inputs,
+            eval.dry_run,
+        )?;
         let undo_target = if eval.head.public.recipe_rev.is_some() {
             previous_content(eval.store, eval.head)?
         } else {
@@ -256,7 +309,12 @@ impl Evaluation<'_, '_> {
     ) -> Result<Candidate, SessionError> {
         let mut checkpoints = self.head.checkpoints.clone();
         let (action, restore, undo_target) = match request {
-            HistoryRequest::CheckpointCreate { name, note, .. } => {
+            HistoryRequest::CheckpointCreate {
+                name,
+                note,
+                overwrite,
+                ..
+            } => {
                 if name.is_empty()
                     || name.len() > 256
                     || name.contains('\0')
@@ -264,10 +322,11 @@ impl Evaluation<'_, '_> {
                 {
                     return Err(invalid("invalid checkpoint name or note size"));
                 }
-                if checkpoints.contains_key(name) {
+                let exists = checkpoints.contains_key(name);
+                if exists && !overwrite {
                     return Err(invalid(format!("checkpoint {name:?} already exists")));
                 }
-                if checkpoints.len() >= self.budget.max_checkpoints {
+                if !exists && checkpoints.len() >= self.budget.max_checkpoints {
                     return Err(SessionError::new(
                         SessionErrorKind::BudgetExceeded,
                         "checkpoint budget exceeded",

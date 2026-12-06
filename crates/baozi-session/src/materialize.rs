@@ -1,10 +1,11 @@
 //! Authorized native delivery of immutable session artifacts.
 
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::SessionError;
+use protection::InputProtection;
 
 /// Output location and collision policy for native artifact delivery.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +16,9 @@ pub struct MaterializeSpec {
     /// Replace existing files whose bytes differ from the requested artifacts.
     #[serde(default)]
     pub overwrite: bool,
+    /// Override a retained or generated artifact's destination by its logical filename.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub target_filenames: BTreeMap<String, String>,
 }
 
 /// Overall result of a materialization attempt.
@@ -84,6 +88,15 @@ impl MaterializationReport {
 mod native;
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub(crate) mod paths;
+pub(crate) mod protection;
+
+pub(crate) struct DeliveryScope<'a> {
+    pub(crate) session_dir: Option<&'a std::path::Path>,
+    pub(crate) inputs: &'a InputProtection,
+    pub(crate) control: &'a crate::SessionControl,
+}
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+pub(crate) use native::{ObservedTargets, deliver_generated, deliver_retained, observe_generated};
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub use native::{exclude_session_path, materialize, preflight_materialization};
 
@@ -93,9 +106,10 @@ mod unsupported {
 
     use baozi_core::SharedBytes;
 
+    use crate::{SessionArtifactRef, store::Maintenance};
     use crate::{SessionControl, SessionError, SessionErrorKind};
 
-    use super::{MaterializationReport, MaterializeSpec};
+    use super::{DeliveryScope, MaterializationReport, MaterializeSpec};
 
     /// Checks a destination against the session directory on filesystem hosts.
     pub fn exclude_session_path(
@@ -128,6 +142,39 @@ mod unsupported {
         Err(unavailable())
     }
 
+    pub(crate) struct ObservedTargets;
+
+    pub(crate) fn observe_generated(
+        scope: &DeliveryScope<'_>,
+        _spec: &MaterializeSpec,
+        _files: &[(String, SharedBytes)],
+    ) -> Result<ObservedTargets, SessionError> {
+        let _ = (scope.session_dir, scope.inputs, scope.control);
+        Err(unavailable())
+    }
+
+    pub(crate) fn deliver_generated(
+        _scope: &DeliveryScope<'_>,
+        _spec: &MaterializeSpec,
+        _files: &[(String, SharedBytes)],
+        _observed: &ObservedTargets,
+        _commit_seq: u64,
+        _confirm_head: impl FnOnce() -> Result<(), SessionError>,
+    ) -> Result<MaterializationReport, SessionError> {
+        Err(unavailable())
+    }
+
+    pub(crate) fn deliver_retained(
+        _scope: &DeliveryScope<'_>,
+        _spec: &MaterializeSpec,
+        _artifacts: &[SessionArtifactRef],
+        _store: &Maintenance<'_>,
+        _commit_seq: u64,
+        _dry_run: bool,
+    ) -> Result<Option<MaterializationReport>, SessionError> {
+        Err(unavailable())
+    }
+
     fn unavailable() -> SessionError {
         SessionError::new(
             SessionErrorKind::UnsupportedFeature,
@@ -136,6 +183,10 @@ mod unsupported {
     }
 }
 
+#[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
+pub(crate) use unsupported::{
+    ObservedTargets, deliver_generated, deliver_retained, observe_generated,
+};
 #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
 pub use unsupported::{exclude_session_path, materialize, preflight_materialization};
 
@@ -165,6 +216,7 @@ mod tests {
         let spec = MaterializeSpec {
             output_dir: PathBuf::from("output"),
             overwrite: true,
+            target_filenames: Default::default(),
         };
         let control = crate::SessionControl::default();
         assert_eq!(

@@ -244,18 +244,13 @@ pub(super) fn findings(
             None,
         );
     }
-    let diagnostics = contact.diagnostics;
-    let budget_incomplete = contact.budget_incomplete
-        || diagnostics.mating_budget_exceeded
-        || contact.unexamined_pairs != 0;
+    let budget_incomplete = contact.budget_incomplete || contact.unexamined_pairs != 0;
     if counts.unknown != 0 || budget_incomplete {
         let message = if counts.unknown != 0 {
             format!(
                 "Contact analysis is incomplete ({} unknown pairs, {} unexamined within limits)",
                 counts.unknown, contact.unexamined_pairs
             )
-        } else if diagnostics.mating_budget_exceeded {
-            "Contact mating analysis exceeded its budget".to_owned()
         } else {
             "Contact analysis exceeded its budget".to_owned()
         };
@@ -287,6 +282,7 @@ pub(super) fn findings(
             None,
         );
     }
+    let diagnostics = contact.diagnostics;
     if diagnostics.invalid_mating_exemptions > 0 {
         report.push_finding(
             AuditSeverity::Warning,

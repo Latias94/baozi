@@ -14,6 +14,8 @@ pub struct ImportReport {
     pub diagnostics: Vec<Diagnostic>,
     /// Distinct resolved paths attempted during import, in first-seen order.
     pub observed_assets: Vec<ObservedAsset>,
+    /// Sorted, distinct format IDs selected by nested imports, including recovered failures.
+    pub nested_format_ids: Vec<String>,
     pub(crate) max_dropped_severity: Option<Severity>,
 }
 
@@ -90,6 +92,7 @@ mod tests {
             format: FormatInfo::new("test", "Test", &[]),
             diagnostics: vec![Diagnostic::info("info", "informational only")],
             observed_assets: Vec::new(),
+            nested_format_ids: Vec::new(),
             max_dropped_severity: None,
         };
         assert!(!report.has_warnings());

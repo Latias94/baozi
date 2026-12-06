@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
-use std::path::PathBuf;
 use std::sync::Mutex;
 
 use baozi_core::SharedBytes;
 use baozi_import::{AssetHandle, AssetIo, AssetPath, ImportLimits, IoError};
 
+use crate::materialize::protection::InputProtection;
 use crate::{SessionBudget, SessionControl, SessionError, SessionErrorKind as Kind};
 
 use super::{AssetIngest, backend_error, unpinned};
@@ -197,13 +197,12 @@ impl<'a> Capture<'a> {
         Ok(bytes)
     }
 
-    pub(super) fn input_paths(&self) -> Vec<PathBuf> {
+    pub(super) fn input_protection(&self) -> InputProtection {
         #[cfg(all(feature = "fs", not(target_family = "wasm")))]
         if let Source::Native(source) = &self.source {
-            let cache = self.cache.lock().expect("asset snapshot cache");
-            return cache.keys().map(|path| source.path(path)).collect();
+            return source.input_protection();
         }
-        Vec::new()
+        InputProtection::default()
     }
 
     pub(super) fn authorized_root_prefix(&self) -> Option<&str> {
@@ -223,7 +222,7 @@ impl<'a> Capture<'a> {
             .flatten()
         {
             ctx.control.check()?;
-            ctx.store.put_object(super::ObjectKind::Asset, bytes)?;
+            ctx.store.put_object(crate::ObjectKind::Asset, bytes)?;
         }
         Ok(())
     }

@@ -165,6 +165,7 @@ pub(super) fn checkpoint(
                 expected_head,
                 name: args.name.expect("checkpoint action required"),
                 note: args.note,
+                overwrite: false,
             }
         };
         match cli.execute(SessionRequest::History(request)) {
@@ -192,6 +193,7 @@ pub(super) fn undo(
         let receipt = cli.execute(SessionRequest::History(HistoryRequest::Undo {
             request_id,
             expected_head,
+            message: None,
         }))?;
         Ok(Reply::receipt(receipt)?.with_message(args.message))
     })
@@ -217,6 +219,7 @@ pub(super) fn rollback(
             request_id,
             expected_head,
             target,
+            message: None,
         }))?;
         Ok(Reply::receipt(receipt)?.with_message(args.undo.message))
     })

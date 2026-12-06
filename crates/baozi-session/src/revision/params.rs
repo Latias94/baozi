@@ -5,8 +5,8 @@ use serde::de::{DeserializeOwned, Error};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
-// Plain edit JSON uses integers without a signedness tag. Stored revisions and
-// diffs retain the exact variant, including small unsigned integers from Rust.
+// Stored revisions and diffs retain the exact variant. Edit JSON also accepts
+// tags so checkout can disambiguate small unsigned integers from Rust.
 #[derive(Serialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 enum TypedParam<S> {
@@ -64,6 +64,7 @@ pub(crate) fn deserialize_overrides<'de, D: Deserializer<'de>>(
 fn parse_override<E: Error>(raw: &RawValue) -> Result<ParamValue, E> {
     let token = raw.get();
     match token.as_bytes().first() {
+        Some(b'{') => decode::<TypedParam<String>, E>(raw).map(Into::into),
         Some(b'"') => decode(raw).map(ParamValue::String),
         Some(b't' | b'f') => decode(raw).map(ParamValue::Bool),
         Some(b'-' | b'0'..=b'9') => {
@@ -77,8 +78,32 @@ fn parse_override<E: Error>(raw: &RawValue) -> Result<ParamValue, E> {
             }
             parse_float(raw).map(ParamValue::Float)
         }
-        _ => Err(E::custom("expected a scalar parameter value")),
+        _ => Err(E::custom("expected a scalar or tagged parameter value")),
     }
+}
+
+pub(super) fn serialize_checkout_overrides<S: Serializer>(
+    values: &BTreeMap<String, ParamValue>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    struct CheckoutValue<'a>(&'a ParamValue);
+
+    impl Serialize for CheckoutValue<'_> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            if let ParamValue::Uint(value) = self.0
+                && i64::try_from(*value).is_ok()
+            {
+                return TypedParam::from(self.0).serialize(serializer);
+            }
+            self.0.serialize(serializer)
+        }
+    }
+
+    serializer.collect_map(
+        values
+            .iter()
+            .map(|(name, value)| (name, CheckoutValue(value))),
+    )
 }
 
 fn parse_float<E: Error>(raw: &RawValue) -> Result<f64, E> {

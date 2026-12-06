@@ -136,6 +136,7 @@ fn nested_relative_probes_and_rewinds_the_child_with_inherited_options() {
         .read_asset(&StreamedAssets, &path("robot/model"))
         .unwrap();
     assert_eq!(report.format, BUNDLE);
+    assert_eq!(report.nested_format_ids, [PART.id]);
     assert_eq!(report.scene.name.as_deref(), Some("decoded mesh"));
     assert_eq!(
         report.observed_assets,
@@ -237,6 +238,34 @@ fn reference_bundle(ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
     } else {
         ctx.import_nested_relative(std::str::from_utf8(&bytes).unwrap())
     }
+}
+
+#[test]
+fn nested_format_ids_include_descendants_and_recovered_decoders_once() {
+    let io = memory(&[
+        ("root.bundle", b"root"),
+        ("child.bundle", b"leaf.part"),
+        ("leaf.part", b"leaf"),
+        ("broken.bad", b"broken"),
+    ]);
+    let report = bundle(|ctx| {
+        if ctx.source_path().as_str() == "root.bundle" {
+            ctx.import_nested_relative("child.bundle")?;
+            ctx.import_nested_relative("leaf.part")?;
+            ctx.import_nested_relative("broken.bad").unwrap_err();
+            Ok(Scene::new())
+        } else {
+            reference_bundle(ctx)
+        }
+    })
+    .with_format(Plugin(PART, |_: &mut ImportContext<'_>| Ok(Scene::new())))
+    .with_format(Plugin(
+        FormatInfo::new("broken", "Broken", &["bad"]),
+        |_: &mut ImportContext<'_>| Err(ImportError::invalid_data("broken nested asset")),
+    ))
+    .read_asset(&io, &path("root.bundle"))
+    .unwrap();
+    assert_eq!(report.nested_format_ids, ["broken", BUNDLE.id, PART.id]);
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use baozi_model::csg::CsgEngineKind;
 use baozi_model::recipe::ParamValue;
@@ -104,6 +104,24 @@ pub struct RecipeRevision {
 }
 
 impl RecipeRevision {
+    pub(crate) fn import_policy_for_edit(&self) -> ImportPolicyRecord {
+        let mut policy = self.import_policy.clone();
+        policy.required_formats = match policy.explicit_required_formats.take() {
+            Some(explicit) => explicit,
+            None => {
+                // Old revisions stored a union only. The surviving lock supplies its known
+                // inferred requirements, and the other entries remain explicit.
+                let locked = self.asset_lock.format_ids().collect::<BTreeSet<_>>();
+                policy
+                    .required_formats
+                    .into_iter()
+                    .filter(|id| !locked.contains(id.as_str()))
+                    .collect()
+            }
+        };
+        policy
+    }
+
     /// Decode the committed Recipe v1 graph under the supplied model budget.
     pub fn recipe(&self, budget: &ModelBudget) -> Result<Recipe, SessionError> {
         let recipe = Recipe::from_json_bounded(self.recipe_canonical_json.as_bytes(), budget)
@@ -126,7 +144,8 @@ impl RecipeRevision {
     /// Export the canonical recipe or an envelope with the attached template and its overrides.
     ///
     /// An envelope's `template_json` and `param_overrides` can be used as the
-    /// `recipe` and `params` payload of a `replace_recipe` operation.
+    /// `recipe` and `params` payload of a `replace_recipe` operation. Unsigned
+    /// overrides that also fit in a signed integer use a `kind` and `value` tag.
     pub fn checkout(&self, template: bool) -> Result<Vec<u8>, SessionError> {
         if !template {
             return Ok(self.recipe_canonical_json.as_bytes().to_vec());
@@ -134,6 +153,7 @@ impl RecipeRevision {
         #[derive(Serialize)]
         struct Checkout<'a> {
             template_json: &'a RawValue,
+            #[serde(serialize_with = "params::serialize_checkout_overrides")]
             param_overrides: &'a BTreeMap<String, ParamValue>,
         }
 

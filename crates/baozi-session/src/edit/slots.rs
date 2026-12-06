@@ -6,6 +6,7 @@ use baozi_model::material::{MaterialDef, MaterialSlotId};
 use baozi_model::recipe::NodeDef;
 use baozi_model::selector::FaceSelector;
 
+use crate::assets::placed_external_definitions;
 use crate::{SessionError, SessionErrorKind};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -24,6 +25,7 @@ enum Binding {
 /// surviving material simply because an edit gave the two the same slot number.
 pub(super) struct MaterialSlots {
     palette: Vec<String>,
+    imported_sources: Vec<String>,
     bindings: Vec<Binding>,
     ids: BTreeMap<Binding, u32>,
 }
@@ -32,6 +34,7 @@ impl MaterialSlots {
     pub(super) fn new(recipe: &mut Recipe) -> Result<Self, SessionError> {
         let mut slots = Self {
             palette: Vec::new(),
+            imported_sources: imported_sources(recipe).map(str::to_owned).collect(),
             bindings: Vec::new(),
             ids: BTreeMap::new(),
         };
@@ -95,6 +98,12 @@ impl MaterialSlots {
             .defs
             .values()
             .any(|def| matches!(def, NodeDef::ExternalSolid { material: None, .. }));
+        let can_shift_imported_slots = !self.imported_sources.is_empty()
+            && self
+                .imported_sources
+                .iter()
+                .map(String::as_str)
+                .eq(imported_sources(recipe));
         let mut remapped = 0;
         for (definition, def) in &mut recipe.defs {
             visit(def, |path, slot| {
@@ -122,6 +131,18 @@ impl MaterialSlots {
                     } if has_imported_slots && *palette_size == final_slots.len() => {
                         (*authored_slot, *authored_slot)
                     }
+                    Binding::Unassigned {
+                        authored_slot,
+                        palette_size,
+                    } if can_shift_imported_slots => {
+                        let offset = *authored_slot as usize - *palette_size;
+                        let index = final_slots
+                            .len()
+                            .checked_add(offset)
+                            .ok_or_else(slot_overflow)?;
+                        let new = slot_number(index)?;
+                        (new, *authored_slot)
+                    }
                     Binding::Unassigned { authored_slot, .. }
                         if !has_imported_slots
                             && (*authored_slot as usize) <= final_slots.len() =>
@@ -147,13 +168,28 @@ impl MaterialSlots {
     }
 }
 
+fn imported_sources(recipe: &Recipe) -> impl Iterator<Item = &str> {
+    placed_external_definitions(recipe)
+        .into_iter()
+        .filter_map(|def| match def {
+            NodeDef::ExternalSolid {
+                logical_ref,
+                material: None,
+                ..
+            } => Some(logical_ref.as_str()),
+            _ => None,
+        })
+}
+
 fn slot_number(index: usize) -> Result<u32, SessionError> {
-    u32::try_from(index).map_err(|_| {
-        SessionError::new(
-            SessionErrorKind::BudgetExceeded,
-            "too many material slot bindings",
-        )
-    })
+    u32::try_from(index).map_err(|_| slot_overflow())
+}
+
+fn slot_overflow() -> SessionError {
+    SessionError::new(
+        SessionErrorKind::BudgetExceeded,
+        "too many material slot bindings",
+    )
 }
 
 fn invalid_slot(def: &str, path: &str, message: String) -> SessionError {
@@ -220,4 +256,57 @@ fn walk_items(
         path.truncate(len);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, to_value};
+
+    use crate::edit::tests::{revision, run};
+
+    use super::*;
+
+    #[test]
+    fn imported_slots_shift_with_the_named_palette_if_import_order_agrees() {
+        let baseline = revision(json!([{"op":"replace_recipe","recipe":{
+            "schema_version":1, "materials":{"named":{}},
+            "defs":{
+                "a":{"op":"external_solid","logical_ref":"a.stl"},
+                "b":{"op":"external_solid","logical_ref":"b.stl"},
+                "tag":{"op":"tag_faces","source":"a","tag":"cap","selector":{"material":3}}
+            },
+            "roots":[{"source":"b","children":[{"source":"tag"}]}]
+        }}]));
+        let add = json!({"op":"upsert_material","name":"new","material":{}});
+        let candidate = run(json!([add.clone()]), Some(&baseline)).unwrap();
+        assert_eq!(
+            to_value(&candidate.recipe.defs["tag"]).unwrap()["selector"],
+            json!({"material":4})
+        );
+        assert_eq!(
+            candidate.diagnostics[0].code,
+            "session.material_slot_remapped"
+        );
+
+        let candidate = run(
+            json!([{"op":"remove_material","name":"named"}]),
+            Some(&baseline),
+        )
+        .unwrap();
+        assert_eq!(
+            to_value(&candidate.recipe.defs["tag"]).unwrap()["selector"],
+            json!({"material":2})
+        );
+
+        let error = run(
+            json!([
+                {"op":"upsert_root","target":{"index":0},"root":{"source":"tag"}},
+                {"op":"upsert_root","target":"append","root":{"source":"b"}},
+                add
+            ]),
+            Some(&baseline),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, SessionErrorKind::InvalidRecipe);
+    }
 }

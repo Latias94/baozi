@@ -19,8 +19,19 @@ pub(super) fn definitions() -> Definitions {
 }
 
 pub(super) fn param_value() -> Schema {
+    let typed = |kind: &str, value: serde_json::Value| {
+        json!({"type": "object", "required": ["kind", "value"], "additionalProperties": false,
+            "properties": {"kind": {"const": kind}, "value": value}})
+    };
     Schema::new(
-        json!({"type": ["number", "boolean", "string"]}),
+        json!({"anyOf": [
+            {"type": ["number", "boolean", "string"]},
+            typed("int", json!({"type": "integer", "minimum": i64::MIN, "maximum": i64::MAX})),
+            typed("uint", json!({"type": "integer", "minimum": 0, "maximum": u64::MAX})),
+            typed("float", json!({"type": "number"})),
+            typed("bool", json!({"type": "boolean"})),
+            typed("string", json!({"type": "string"}))
+        ]}),
         Dimension::Other,
     )
 }

@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
-use crate::{ArtifactRole, SessionArtifactRef, SessionErrorKind};
+use crate::history::ReceiptIndex;
+use crate::{ArtifactRole, Session, SessionArtifactRef, SessionErrorKind};
 
 use super::{
     Maintenance, MemoryStore, ObjectKind, SessionControl, Store, object_id, sha256_hex, valid_id,
@@ -20,6 +21,7 @@ fn object_addresses_match_the_wire_format() {
         ObjectKind::Artifact,
         ObjectKind::Receipt,
         ObjectKind::ReceiptIndex,
+        ObjectKind::InputProtection,
     ];
     assert_eq!(
         kinds
@@ -27,7 +29,7 @@ fn object_addresses_match_the_wire_format() {
             .into_iter()
             .collect::<BTreeSet<_>>()
             .len(),
-        6
+        7
     );
     for invalid in [
         "",
@@ -140,7 +142,9 @@ fn memory_caps_pins_and_preserves_pinned_objects_during_sweep() {
         maint.pins(&generation).unwrap().as_slice(),
         std::slice::from_ref(&live)
     );
-    let first = maint.sweep(&generation, &BTreeSet::new(), false).unwrap();
+    let first = maint
+        .sweep(&generation, &BTreeSet::new(), false, &control)
+        .unwrap();
     assert_eq!(first.removed_objects, 1);
     assert_eq!(first.removed_pins, 0);
     assert_eq!(
@@ -155,10 +159,32 @@ fn memory_caps_pins_and_preserves_pinned_objects_during_sweep() {
             .is_err()
     );
 
-    let cleared = maint.sweep(&generation, &BTreeSet::new(), true).unwrap();
+    let cleared = maint
+        .sweep(&generation, &BTreeSet::new(), true, &control)
+        .unwrap();
     assert_eq!(cleared.removed_objects, 1);
     assert_eq!(cleared.removed_pins, 1);
     assert!(maint.pins(&generation).unwrap().is_empty());
+}
+
+#[test]
+fn recreate_at_genesis_binds_an_empty_index_in_a_distinct_generation() {
+    let control = SessionControl::default();
+    let explicit = "a".repeat(64);
+    let store = Store::from(MemoryStore::with_instance_id(explicit.clone()).unwrap());
+    let recovered = Session::new(store.clone()).recover(true, &control).unwrap();
+    assert!(recovered.recreated);
+    assert_eq!(recovered.head.commit_seq, 0);
+    assert_ne!(recovered.head.store_instance_id, explicit);
+    let maint = store.maint(false, &control).unwrap();
+    let head = maint.commit(false, &control).unwrap().read_head().unwrap();
+    assert!(head.receipt_index_object.is_some());
+    assert!(
+        ReceiptIndex::load(&maint, &head)
+            .unwrap()
+            .entries
+            .is_empty()
+    );
 }
 
 fn artifact(maint: &Maintenance<'_>, instance_id: &str, payload: &[u8]) -> SessionArtifactRef {
@@ -171,6 +197,7 @@ fn artifact(maint: &Maintenance<'_>, instance_id: &str, payload: &[u8]) -> Sessi
         byte_len: payload.len() as u64,
         sha256: sha256_hex(payload),
         source_revisions: Vec::new(),
+        input_protection: None,
     };
     artifact.rotate(instance_id);
     artifact

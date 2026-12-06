@@ -219,6 +219,21 @@ impl Plan<'_> {
         for package in ["baozi-format-mesh", "baozi-format-robotics"] {
             self.cargo(&["check", "--locked", "-p", package, "--no-default-features"]);
         }
+        for features in [
+            "session,export-gltf",
+            "session,export-stl",
+            "session,image-codec",
+        ] {
+            self.cargo(&[
+                "check",
+                "--locked",
+                "-p",
+                "baozi",
+                "--no-default-features",
+                "--features",
+                features,
+            ]);
+        }
         self.cargo(&[
             "test",
             "--locked",

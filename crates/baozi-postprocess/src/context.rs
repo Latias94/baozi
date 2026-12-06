@@ -6,6 +6,19 @@ use baozi_core::{
 
 use crate::{CancellationToken, PostProcessError, PostProcessErrorKind};
 
+/// Scene entity associated with a post-process diagnostic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PostProcessDiagnosticSubject {
+    /// A primitive in the scene being processed.
+    Primitive {
+        /// Mesh arena index at the time the diagnostic was emitted.
+        mesh: usize,
+        /// Primitive index within the mesh at the time the diagnostic was emitted.
+        primitive: usize,
+    },
+}
+
 /// A recoverable condition reported by a post-process pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -16,6 +29,8 @@ pub struct PostProcessDiagnostic {
     pub code: &'static str,
     /// Human-readable description of the condition.
     pub message: String,
+    /// Scene entity associated with the condition, when known.
+    pub subject: Option<PostProcessDiagnosticSubject>,
 }
 
 impl PostProcessDiagnostic {
@@ -25,6 +40,7 @@ impl PostProcessDiagnostic {
             pass,
             code,
             message: message.into(),
+            subject: None,
         }
     }
 
@@ -328,9 +344,31 @@ impl<'a> PassContext<'a> {
         code: &'static str,
         message: impl Into<String>,
     ) {
+        self.record_warning(pass, code, None, message);
+    }
+
+    /// Records a warning associated with a scene entity, subject to the diagnostic limit.
+    pub fn warn_with_subject(
+        &mut self,
+        pass: &'static str,
+        code: &'static str,
+        subject: PostProcessDiagnosticSubject,
+        message: impl Into<String>,
+    ) {
+        self.record_warning(pass, code, Some(subject), message);
+    }
+
+    fn record_warning(
+        &mut self,
+        pass: &'static str,
+        code: &'static str,
+        subject: Option<PostProcessDiagnosticSubject>,
+        message: impl Into<String>,
+    ) {
         if self.diagnostics.len() < self.max_diagnostics {
-            self.diagnostics
-                .push(PostProcessDiagnostic::new(pass, code, message));
+            let mut diagnostic = PostProcessDiagnostic::new(pass, code, message);
+            diagnostic.subject = subject;
+            self.diagnostics.push(diagnostic);
         } else {
             self.diagnostics_truncated = true;
         }

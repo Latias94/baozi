@@ -6,6 +6,71 @@ mod support;
 use support::{apply, edit, history, raw, run};
 
 #[test]
+fn checkpoint_overwrite_and_commit_messages_are_atomic_intents() {
+    let session = Session::new(MemoryStore::new()).with_budget(SessionBudget {
+        max_checkpoints: 1,
+        ..SessionBudget::default()
+    });
+    let control = SessionControl::default();
+    let mut edit = match edit("write", ExpectedHead::ForceLatest, "A") {
+        SessionRequest::Edit(edit) => edit,
+        _ => unreachable!(),
+    };
+    edit.message = Some("first message".into());
+    let first = session
+        .execute(SessionRequest::Edit(edit.clone()), &control)
+        .unwrap();
+    assert_eq!(first.data["message"], "first message");
+    assert!(
+        session
+            .execute(SessionRequest::Edit(edit.clone()), &control)
+            .unwrap()
+            .replayed
+    );
+    edit.message = Some("different".into());
+    assert_eq!(
+        session
+            .execute(SessionRequest::Edit(edit), &control)
+            .unwrap_err()
+            .kind,
+        SessionErrorKind::IdempotencyConflict
+    );
+    history(
+        &session,
+        json!({"action":"checkpoint_create", "name":"mark", "request_id":"create"}),
+    );
+    let second = apply(&session, "second", "B");
+    let replaced = history(
+        &session,
+        json!({"action":"checkpoint_create", "name":"mark", "request_id":"replace", "overwrite":true, "note":"updated"}),
+    );
+    assert_eq!(replaced.head.commit_seq, second.head.commit_seq + 1);
+    let error = session.execute_json(r#"{"tool":"history", "action":"checkpoint_create", "name":"mark", "request_id":"replace", "expected_head":"force_latest"}"#, &control).unwrap_err();
+    assert_eq!(error.kind, SessionErrorKind::IdempotencyConflict);
+    let list = run(
+        &session,
+        json!({"tool":"history", "action":"checkpoint_list"}),
+    );
+    assert_eq!(
+        list.data["checkpoints"]["mark"]["commit_seq"],
+        second.head.commit_seq
+    );
+    assert_eq!(list.data["checkpoints"]["mark"]["note"], "updated");
+    history(
+        &session,
+        json!({"action":"undo", "request_id":"undo", "message":"undo second"}),
+    );
+    history(
+        &session,
+        json!({"action":"rollback", "request_id":"restore", "target": {"checkpoint":"mark"}, "message":"back to mark"}),
+    );
+    let log = run(&session, json!({"tool":"history", "action":"log"}));
+    assert_eq!(log.data["commits"][0]["message"], "back to mark");
+    assert_eq!(log.data["commits"][1]["message"], "undo second");
+    assert_eq!(log.data["commits"][5]["message"], "first message");
+}
+
+#[test]
 fn physical_sequence_prevents_aba_and_undo_crosses_checkpoints_to_genesis() {
     let session = Session::new(MemoryStore::new());
     let genesis = session.head(&SessionControl::default()).unwrap();
@@ -44,6 +109,7 @@ fn physical_sequence_prevents_aba_and_undo_crosses_checkpoints_to_genesis() {
             SessionRequest::History(HistoryRequest::Undo {
                 request_id: "past-genesis".into(),
                 expected_head: undo_empty.head.expected(),
+                message: None,
             }),
             &SessionControl::default(),
         )

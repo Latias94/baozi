@@ -32,7 +32,7 @@ impl From<baozi_import::Severity> for FindingSeverity {
 pub struct ContactEndpoint {
     /// Stable node path, node ID, or unplaced mesh identity.
     pub node_path_or_id: String,
-    /// Owning scene mesh instance, when the body is placed.
+    /// Mesh instance ordinal within a stable node path, or the scene instance ID on fallback.
     pub instance_id: Option<u32>,
     /// Zero-based placement within the mesh instance.
     pub placement_index: usize,
@@ -44,6 +44,13 @@ pub struct ContactEndpoint {
 pub enum DiagnosticSubject {
     /// The scene or operation as a whole.
     Scene,
+    /// A diagnostic scoped to a recipe's external reference.
+    Asset {
+        /// Exact logical reference in the recipe.
+        logical_ref: String,
+        /// Entity or location reported inside this import.
+        subject: Box<DiagnosticSubject>,
+    },
     /// A named definition or node.
     Node {
         /// Authored name or stable node identity.
@@ -367,6 +374,14 @@ impl Findings {
     }
 
     pub(crate) fn producer(&mut self, diagnostic: baozi_import::Diagnostic) {
+        self.producer_scoped(diagnostic, None);
+    }
+
+    pub(crate) fn producer_scoped(
+        &mut self,
+        diagnostic: baozi_import::Diagnostic,
+        logical_ref: Option<String>,
+    ) {
         use baozi_import::DiagnosticSubject as Subject;
         let subject = match diagnostic.subject {
             Some(Subject::Animation { clip, channel }) => DiagnosticSubject::Animation {
@@ -391,6 +406,13 @@ impl Findings {
                     }
                 }),
         };
+        let subject = match logical_ref {
+            Some(logical_ref) => DiagnosticSubject::Asset {
+                logical_ref,
+                subject: Box::new(subject),
+            },
+            None => subject,
+        };
         self.push(
             diagnostic.code,
             diagnostic.severity.into(),
@@ -408,6 +430,22 @@ impl Findings {
                     format!("{stage} diagnostics were truncated"),
                 );
             }
+        }
+    }
+
+    pub(crate) fn host(&mut self, diagnostics: crate::HostDiagnostics, strict: bool, stage: &str) {
+        self.truncation(diagnostics.diagnostics_truncated, strict, stage);
+        if let Some(severity) = diagnostics.max_dropped_diagnostic_severity {
+            self.incomplete();
+            self.push(
+                "session.host_diagnostic_omitted",
+                severity.into(),
+                DiagnosticSubject::Scene,
+                format!("A {stage} diagnostic at this severity was omitted by the producer"),
+            );
+        }
+        for diagnostic in diagnostics.diagnostics {
+            self.producer(diagnostic);
         }
     }
 

@@ -1,5 +1,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+use std::io::Write;
 use std::path::Path;
 use std::sync::{MutexGuard, RwLockReadGuard, RwLockWriteGuard, TryLockError, TryLockResult};
 
@@ -18,8 +20,29 @@ mod pins;
 mod tests;
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+pub(crate) use fs::checked_root;
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub use fs::{FaultInjector, FaultPoint, FsStore};
 pub use memory::MemoryStore;
+
+const MAX_STRUCTURED_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_UNSIZED_PAYLOAD_BYTES: u64 = 256 * 1024 * 1024;
+const IO_BLOCK_BYTES: usize = 32 * 1024;
+
+#[derive(Clone, Copy)]
+enum ReadLength {
+    Exact(u64),
+    AtMost(u64),
+}
+
+impl ReadLength {
+    fn accepts(self, byte_len: u64) -> bool {
+        match self {
+            Self::Exact(expected) => byte_len == expected,
+            Self::AtMost(max) => byte_len <= max,
+        }
+    }
+}
 
 /// Domain of an immutable object in a session store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +60,8 @@ pub enum ObjectKind {
     Receipt,
     /// Lookup table for committed request IDs.
     ReceiptIndex,
+    /// Native input identities and paths protected during artifact delivery.
+    InputProtection,
 }
 
 impl ObjectKind {
@@ -48,7 +73,12 @@ impl ObjectKind {
             Self::Artifact => b"artifact",
             Self::Receipt => b"receipt",
             Self::ReceiptIndex => b"receipt_index",
+            Self::InputProtection => b"input_protection",
         }
+    }
+
+    fn is_payload(self) -> bool {
+        matches!(self, Self::Asset | Self::Artifact)
     }
 }
 
@@ -68,11 +98,25 @@ fn object_hash(kind: ObjectKind, byte_len: u64) -> Sha256 {
     hash
 }
 
+fn controlled_object_id(
+    kind: ObjectKind,
+    bytes: &[u8],
+    control: &SessionControl,
+) -> Result<String, SessionError> {
+    let mut hash = object_hash(kind, bytes.len() as u64);
+    for block in bytes.chunks(IO_BLOCK_BYTES) {
+        control.check()?;
+        hash.update(block);
+    }
+    control.check()?;
+    Ok(hex(&hash.finalize()))
+}
+
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut text = String::with_capacity(bytes.len() * 2);
     for &byte in bytes {
@@ -175,19 +219,24 @@ impl Store {
         Ok(maint.commit(false, control)?.read_head()?.public)
     }
 
-    pub(crate) fn new_instance_id(&self) -> Result<String, SessionError> {
-        match self {
-            Self::Memory(_) => Ok(memory::new_instance_id()),
-            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            Self::Fs(store) => store.new_instance_id(),
+    pub(crate) fn new_instance_id(&self, current: &str) -> Result<String, SessionError> {
+        loop {
+            let id = match self {
+                Self::Memory(_) => memory::new_instance_id(),
+                #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+                Self::Fs(store) => store.new_instance_id()?,
+            };
+            if id != current {
+                return Ok(id);
+            }
         }
     }
 
-    pub(crate) fn maint(
-        &self,
+    pub(crate) fn maint<'a>(
+        &'a self,
         exclusive: bool,
-        control: &SessionControl,
-    ) -> Result<Maintenance<'_>, SessionError> {
+        control: &'a SessionControl,
+    ) -> Result<Maintenance<'a>, SessionError> {
         control.check()?;
         let read_only = control.read_only || self.is_read_only();
         check_writable(exclusive && read_only)?;
@@ -203,6 +252,7 @@ impl Store {
             _lock: lock,
             exclusive,
             read_only,
+            control,
         })
     }
 }
@@ -234,9 +284,14 @@ pub(crate) struct Maintenance<'a> {
     _lock: MaintLock<'a>,
     exclusive: bool,
     read_only: bool,
+    control: &'a SessionControl,
 }
 
 impl Maintenance<'_> {
+    pub(crate) fn check_cancelled(&self) -> Result<(), SessionError> {
+        self.control.check()
+    }
+
     pub(crate) fn commit(
         &self,
         exclusive: bool,
@@ -252,7 +307,11 @@ impl Maintenance<'_> {
                 _file: store.lock_commit(exclusive, control)?,
             },
         };
-        Ok(CommitGuard { lock, exclusive })
+        Ok(CommitGuard {
+            lock,
+            exclusive,
+            control: self.control,
+        })
     }
 
     pub(crate) fn put_object(
@@ -261,11 +320,12 @@ impl Maintenance<'_> {
         bytes: &[u8],
     ) -> Result<String, SessionError> {
         check_writable(self.read_only)?;
-        let id = object_id(kind, bytes);
+        check_structured_size(kind, bytes.len())?;
+        let id = controlled_object_id(kind, bytes, self.control)?;
         match self.store {
-            Store::Memory(store) => store.put_object(kind, &id, bytes)?,
+            Store::Memory(store) => store.put_object(kind, &id, bytes, self.control)?,
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            Store::Fs(store) => store.put_object(kind, &id, bytes)?,
+            Store::Fs(store) => store.put_object(kind, &id, bytes, self.control)?,
         }
         Ok(id)
     }
@@ -275,16 +335,41 @@ impl Maintenance<'_> {
         kind: ObjectKind,
         id: &str,
     ) -> Result<SharedBytes, SessionError> {
-        check_object_id(id)?;
-        let bytes = match self.store {
-            Store::Memory(store) => store.get_object(id)?,
-            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            Store::Fs(store) => store.get_object(id)?,
+        let max = if kind.is_payload() {
+            MAX_UNSIZED_PAYLOAD_BYTES
+        } else {
+            MAX_STRUCTURED_BYTES
         };
-        if object_id(kind, &bytes) != id {
+        self.get_object_with_length(kind, id, ReadLength::AtMost(max), self.control)
+    }
+
+    pub(crate) fn get_object_sized(
+        &self,
+        kind: ObjectKind,
+        id: &str,
+        byte_len: u64,
+        control: &SessionControl,
+    ) -> Result<SharedBytes, SessionError> {
+        if !kind.is_payload() && byte_len > MAX_STRUCTURED_BYTES {
             return Err(object_corrupted(id));
         }
-        Ok(bytes)
+        self.get_object_with_length(kind, id, ReadLength::Exact(byte_len), control)
+    }
+
+    fn get_object_with_length(
+        &self,
+        kind: ObjectKind,
+        id: &str,
+        length: ReadLength,
+        control: &SessionControl,
+    ) -> Result<SharedBytes, SessionError> {
+        control.check()?;
+        check_object_id(id)?;
+        match self.store {
+            Store::Memory(store) => store.get_object(kind, id, length, control),
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            Store::Fs(store) => store.get_object(kind, id, length, control),
+        }
     }
 
     pub(crate) fn put_json(
@@ -300,7 +385,9 @@ impl Maintenance<'_> {
         kind: ObjectKind,
         id: &str,
     ) -> Result<T, SessionError> {
-        decode_json(&self.get_object(kind, id)?, id)
+        let value = decode_json(&self.get_object(kind, id)?, id)?;
+        self.control.check()?;
+        Ok(value)
     }
 
     /// A zero limit verifies the entire artifact without returning any of it.
@@ -312,34 +399,107 @@ impl Maintenance<'_> {
         offset: u64,
         limit: usize,
     ) -> Result<Vec<u8>, SessionError> {
-        check_object_id(id)?;
         let remaining = byte_len.checked_sub(offset).ok_or_else(|| {
             SessionError::new(
                 SessionErrorKind::InvalidRequest,
                 "artifact offset exceeds its length",
             )
         })?;
-        let size = remaining.min(limit as u64) as usize;
-        match self.store {
-            Store::Memory(_) => {
-                let bytes = self.get_object(ObjectKind::Artifact, id)?;
-                if bytes.len() as u64 != byte_len || sha256_hex(&bytes) != raw_sha256 {
-                    return Err(object_corrupted(id));
+        let end = offset + remaining.min(limit as u64);
+        let mut bytes = Vec::new();
+        self.visit_data(
+            ObjectKind::Artifact,
+            id,
+            byte_len,
+            raw_sha256,
+            self.control,
+            |position, block| {
+                let from = position.max(offset);
+                let to = (position + block.len() as u64).min(end);
+                if from < to {
+                    bytes.extend_from_slice(
+                        &block[(from - position) as usize..(to - position) as usize],
+                    );
                 }
-                let start = offset as usize;
-                Ok(bytes[start..start + size].to_vec())
+                Ok(())
+            },
+        )?;
+        Ok(bytes)
+    }
+
+    /// Streams to private staging. The caller publishes the staged bytes only after verification.
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub(crate) fn copy_artifact(
+        &self,
+        id: &str,
+        byte_len: u64,
+        raw_sha256: &str,
+        writer: &mut dyn Write,
+        control: &SessionControl,
+    ) -> Result<(), SessionError> {
+        self.visit_data(
+            ObjectKind::Artifact,
+            id,
+            byte_len,
+            raw_sha256,
+            control,
+            |_, block| Ok(writer.write_all(block)?),
+        )
+    }
+
+    pub(crate) fn verify_data(
+        &self,
+        kind: ObjectKind,
+        id: &str,
+        byte_len: u64,
+        raw_sha256: &str,
+        control: &SessionControl,
+    ) -> Result<(), SessionError> {
+        self.visit_data(kind, id, byte_len, raw_sha256, control, |_, _| Ok(()))
+    }
+
+    fn visit_data(
+        &self,
+        kind: ObjectKind,
+        id: &str,
+        byte_len: u64,
+        raw_sha256: &str,
+        control: &SessionControl,
+        mut on_block: impl FnMut(u64, &[u8]) -> Result<(), SessionError>,
+    ) -> Result<(), SessionError> {
+        control.check()?;
+        check_object_id(id)?;
+        let mut raw = Sha256::new();
+        let mut visit = |position, block: &[u8]| {
+            raw.update(block);
+            on_block(position, block)
+        };
+        match self.store {
+            Store::Memory(store) => {
+                let data = store.get_object(kind, id, ReadLength::Exact(byte_len), control)?;
+                let mut position = 0;
+                for block in data.chunks(IO_BLOCK_BYTES) {
+                    control.check()?;
+                    visit(position, block)?;
+                    position += block.len() as u64;
+                }
             }
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            Store::Fs(store) => store.artifact_chunk(id, byte_len, raw_sha256, offset, size),
+            Store::Fs(store) => store.visit_object(kind, id, byte_len, control, visit)?,
         }
+        control.check()?;
+        if hex(&raw.finalize()) != raw_sha256 {
+            return Err(object_corrupted(id));
+        }
+        Ok(())
     }
 
     /// Snapshot pins while holding COMMIT.
     pub(crate) fn pins(&self, instance_id: &str) -> Result<Vec<SessionArtifactRef>, SessionError> {
         match self.store {
-            Store::Memory(store) => store.pins(instance_id),
+            Store::Memory(store) => store.pins(instance_id, self.control),
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            Store::Fs(store) => store.pins(instance_id),
+            Store::Fs(store) => store.pins(instance_id, self.control),
         }
     }
 
@@ -349,12 +509,16 @@ impl Maintenance<'_> {
         instance_id: &str,
         artifacts: &[SessionArtifactRef],
         max_ephemeral_pins: usize,
-    ) -> Result<(), SessionError> {
+    ) -> Result<Option<String>, SessionError> {
         check_writable(self.read_only)?;
         match self.store {
-            Store::Memory(store) => store.pin(instance_id, artifacts, max_ephemeral_pins),
+            Store::Memory(store) => {
+                self.control.check()?;
+                store.pin(instance_id, artifacts, max_ephemeral_pins)?;
+                Ok(None)
+            }
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            Store::Fs(store) => store.pin(instance_id, artifacts, max_ephemeral_pins),
+            Store::Fs(store) => store.pin(instance_id, artifacts, max_ephemeral_pins, self.control),
         }
     }
 
@@ -364,7 +528,9 @@ impl Maintenance<'_> {
         instance_id: &str,
         reachable: &BTreeSet<String>,
         clear_pins: bool,
+        control: &SessionControl,
     ) -> Result<GcReport, SessionError> {
+        control.check()?;
         check_writable(self.read_only)?;
         if !self.exclusive {
             return Err(SessionError::new(
@@ -373,9 +539,9 @@ impl Maintenance<'_> {
             ));
         }
         match self.store {
-            Store::Memory(store) => store.sweep(instance_id, reachable, clear_pins),
+            Store::Memory(store) => store.sweep(instance_id, reachable, clear_pins, control),
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            Store::Fs(store) => store.sweep(instance_id, reachable, clear_pins),
+            Store::Fs(store) => store.sweep(instance_id, reachable, clear_pins, control),
         }
     }
 }
@@ -383,29 +549,46 @@ impl Maintenance<'_> {
 pub(crate) struct CommitGuard<'a> {
     lock: CommitLock<'a>,
     exclusive: bool,
+    control: &'a SessionControl,
 }
 
 impl CommitGuard<'_> {
     pub(crate) fn read_head(&self) -> Result<HeadManifest, SessionError> {
+        self.control.check()?;
         match &self.lock {
             CommitLock::Memory(head) => Ok(head.borrow().clone()),
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            CommitLock::Fs { store, .. } => store.read_head(),
+            CommitLock::Fs { store, .. } => store.read_head(self.control),
         }
     }
 
     /// Returns a warning for failures after the new head became visible.
     pub(crate) fn write_head(&self, head: &HeadManifest) -> Result<Option<String>, SessionError> {
         check_writable(!self.exclusive)?;
+        self.control.check()?;
         match &self.lock {
             CommitLock::Memory(current) => {
                 current.replace(head.clone());
                 Ok(None)
             }
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            CommitLock::Fs { store, .. } => store.write_head(head),
+            CommitLock::Fs { store, .. } => store.write_head(head, self.control),
         }
     }
+}
+
+fn check_structured_size(kind: ObjectKind, byte_len: usize) -> Result<(), SessionError> {
+    if !kind.is_payload() && byte_len as u64 > MAX_STRUCTURED_BYTES {
+        return Err(structured_size_error());
+    }
+    Ok(())
+}
+
+fn structured_size_error() -> SessionError {
+    SessionError::new(
+        SessionErrorKind::BudgetExceeded,
+        "structured session record exceeds the 64 MiB storage limit",
+    )
 }
 
 fn check_writable(read_only: bool) -> Result<(), SessionError> {

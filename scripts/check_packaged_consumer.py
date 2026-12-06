@@ -126,24 +126,10 @@ def check(package_dir: Path, directory: Path, cargo: list[str]) -> None:
     for example in EXAMPLES:
         name = f"{example}.rs"
         shutil.copyfile(facade / "examples" / name, examples / name)
-    (examples / "session_memory_store.rs").write_text(
-        'fn main() {\n'
-        '    use baozi_session::{MemoryStore, Session, SessionControl};\n'
-        '    let session = Session::new(MemoryStore::new());\n'
-        '    let control = SessionControl::default();\n'
-        '    let request = r#"{"tool":"edit","request_id":"smoke","expected_head":"force_latest",\n'
-        '        "ops":[{"op":"replace_recipe","recipe":{"schema_version":1}}]}"#;\n'
-        '    let receipt = session.execute_json(request, &control).unwrap();\n'
-        '    assert!(receipt.committed);\n'
-        '    assert_eq!(session.head(&control).unwrap().commit_seq, 1);\n'
-        '}\n',
-        encoding="utf-8",
-    )
     (consumer / "Cargo.toml").write_text(
         '[workspace]\n\n[package]\nname = "baozi-package-smoke"\nversion = "0.0.0"\n'
         'edition = "2024"\nrust-version = "1.95"\npublish = false\n\n'
         f'[dependencies]\nbaozi = {{ version = "={version}", features = {json.dumps(features)} }}\n'
-        f'baozi-session = {{ version = "={version}", default-features = false }}\n'
         f"{overrides}",
         encoding="utf-8",
     )
@@ -157,12 +143,40 @@ def check(package_dir: Path, directory: Path, cargo: list[str]) -> None:
     resolve(cargo, cli, archives, {"baozi-cli", "baozi", "baozi-session"})
 
     run = [*cargo, "run", "--locked", "--offline"]
-    for example in (*EXAMPLES, "session_memory_store"):
+    for example in EXAMPLES:
         subprocess.run([*run, "--example", example], cwd=consumer, check=True)
     for name, magic in (("retro.glb", b"glTF"), ("retro.usdz", b"PK\x03\x04")):
         with (consumer / name).open("rb") as asset:
             if asset.read(len(magic)) != magic:
                 raise SystemExit(f"Packaged retro_archive produced an invalid {name} header")
+
+    session_consumer = directory / "session-consumer"
+    (session_consumer / "src").mkdir(parents=True)
+    (session_consumer / "src" / "main.rs").write_text(
+        'fn main() {\n'
+        '    use baozi_session::{MemoryStore, Session, SessionControl};\n'
+        '    let session = Session::new(MemoryStore::new());\n'
+        '    let control = SessionControl::default();\n'
+        '    let request = r#"{"tool":"edit","request_id":"smoke","expected_head":"force_latest",\n'
+        '        "ops":[{"op":"replace_recipe","recipe":{"schema_version":1}}]}"#;\n'
+        '    let receipt = session.execute_json(request, &control).unwrap();\n'
+        '    assert!(receipt.committed);\n'
+        '    assert_eq!(session.head(&control).unwrap().commit_seq, 1);\n'
+        '}\n',
+        encoding="utf-8",
+    )
+    session_name = "baozi-session-package-smoke"
+    (session_consumer / "Cargo.toml").write_text(
+        f'[workspace]\n\n[package]\nname = "{session_name}"\nversion = "0.0.0"\n'
+        'edition = "2024"\nrust-version = "1.95"\npublish = false\n\n'
+        f'[dependencies]\nbaozi-session = {{ version = "={version}", default-features = false }}\n'
+        f"{overrides}",
+        encoding="utf-8",
+    )
+    shutil.copyfile(archives["baozi-session"] / "Cargo.lock", session_consumer / "Cargo.lock")
+    local = {**archives, session_name: session_consumer.resolve()}
+    resolve(cargo, session_consumer, local, {session_name, "baozi-session"})
+    subprocess.run(run, cwd=session_consumer, check=True)
 
     cli_run = [*run, "--bin", "baozi", "--"]
     help_text = subprocess.check_output([*cli_run, "--help"], cwd=cli)
