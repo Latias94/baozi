@@ -223,6 +223,8 @@ pub(super) fn output_plan(
                 ViewArg::Bottom => RenderView::Bottom,
             }),
             size: args.size,
+            show_grid: None,
+            show_overlay: None,
         })
         .collect();
     Ok(OutputPlan {

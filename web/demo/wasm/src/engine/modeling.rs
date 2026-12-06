@@ -200,6 +200,8 @@ impl WorkbenchSession {
                         mode,
                         view: Some(RenderView::Iso),
                         size: Some(512),
+                        show_grid: None,
+                        show_overlay: None,
                     }],
                     ..BuildOutputs::default()
                 },

@@ -88,6 +88,12 @@ pub struct RenderSpec {
     /// Optional square image size in pixels.
     #[serde(default)]
     pub size: Option<u32>,
+    /// Optional override for drawing the reference ground grid (`None` uses the layout default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_grid: Option<bool>,
+    /// Optional override for drawing view overlays and labels (`None` uses the layout default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_overlay: Option<bool>,
 }
 
 impl RenderSpec {
@@ -99,6 +105,12 @@ impl RenderSpec {
         if let Some(size) = self.size {
             config.width = size;
             config.height = size;
+        }
+        if let Some(show_grid) = self.show_grid {
+            config.show_grid = show_grid;
+        }
+        if let Some(show_overlay) = self.show_overlay {
+            config.show_overlay = show_overlay;
         }
         config.mode = self.mode.into();
         config
@@ -124,6 +136,11 @@ fn visual_render<'de, D: Deserializer<'de>>(de: D) -> Result<RenderSpec, D::Erro
     ) {
         return Err(serde::de::Error::custom(
             "visual comparison mode must be clay, normals, or albedo",
+        ));
+    }
+    if render.show_grid.is_some() || render.show_overlay.is_some() {
+        return Err(serde::de::Error::custom(
+            "visual comparison does not support show_grid or show_overlay",
         ));
     }
     Ok(render)

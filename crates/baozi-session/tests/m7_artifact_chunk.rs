@@ -245,3 +245,24 @@ fn read_artifact_chunk_matches_query_read_artifact_and_enforces_bounds() {
         SessionErrorKind::NotFound
     );
 }
+
+#[test]
+fn render_spec_accepts_show_grid_and_show_overlay_overrides() {
+    let default_render: baozi_session::RenderSpec =
+        serde_json::from_str(r#"{"filename":"clay.png","mode":"clay","view":"iso","size":256}"#)
+            .unwrap();
+    assert_eq!(default_render.show_grid, None);
+    assert_eq!(default_render.show_overlay, None);
+
+    let geometry_only: baozi_session::RenderSpec = serde_json::from_str(
+        r#"{"filename":"clay.png","mode":"clay","view":"iso","size":256,"show_grid":false,"show_overlay":false}"#,
+    )
+    .unwrap();
+    assert_eq!(geometry_only.show_grid, Some(false));
+    assert_eq!(geometry_only.show_overlay, Some(false));
+
+    let bad_diff: Result<baozi_session::VisualDiffSpec, _> = serde_json::from_str(
+        r#"{"against":"head","render":{"filename":"diff.png","mode":"clay","show_grid":false}}"#,
+    );
+    assert!(bad_diff.is_err());
+}
