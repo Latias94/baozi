@@ -1,19 +1,21 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use baozi_import::Diagnostic;
-use baozi_model::Recipe;
+use baozi_model::csg::CsgControl;
 use baozi_model::material::MaterialDef;
+use baozi_model::recipe::text::{ParsedBziRecipe, TextError};
 use baozi_model::recipe::{
     AnimationTrackDef, InstanceNode, MotionDef, NodeDef, ParamValue, TransformDef,
 };
 use baozi_model::rig::SkeletonDef;
 use baozi_model::texture::TextureDef;
+use baozi_model::{ModelError, Recipe};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, value::RawValue};
 use sha2::{Digest, Sha256};
 
 use crate::revision::{
-    deserialize_override, deserialize_overrides, digest_recipe_json, invalid_model,
+    BziBudget, deserialize_override, deserialize_overrides, digest_recipe_json, invalid_model,
 };
 use crate::session::RecipeErrorFormatter;
 use crate::{
@@ -21,6 +23,7 @@ use crate::{
     SessionError, SessionErrorKind,
 };
 
+mod asset_changes;
 pub(crate) mod patch;
 mod references;
 mod slots;
@@ -90,9 +93,9 @@ macro_rules! operations {
 operations! {
     /// Replace the recipe and install its template, if present.
     ReplaceRecipe {
-        /// Original recipe JSON, including the source spelling of numbers.
+        /// Original recipe JSON object or a JSON string carrying BZI 1 source.
         recipe: Box<RawValue>,
-        /// Explicit parameter overrides.
+        /// Explicit overrides. BZI requires the declared parameter kind, including `uint` tags.
         #[serde(default, deserialize_with = "deserialize_overrides")]
         params: BTreeMap<String, ParamValue>,
         /// Re-ingest the final recipe's external assets.
@@ -103,7 +106,7 @@ operations! {
     SetParam {
         /// Declared parameter name.
         name: String,
-        /// New parameter value.
+        /// New parameter value, matching the declared kind for BZI templates.
         #[serde(deserialize_with = "deserialize_override")]
         value: ParamValue,
     },
@@ -258,6 +261,10 @@ fn existing_root_target<'de, D: Deserializer<'de>>(
 }
 
 impl EditOp {
+    pub(crate) fn has_bzi_payload(&self) -> bool {
+        matches!(self, Self::ReplaceRecipe { recipe, .. } if recipe.get().trim_ascii_start().starts_with('"'))
+    }
+
     pub(crate) fn intent(&self, hash: &mut Sha256) {
         fn param(hash: &mut Sha256, value: &ParamValue) {
             let tag: u8 = match value {
@@ -296,6 +303,9 @@ pub(crate) struct EditCandidate {
     pub(crate) refresh_assets: bool,
     pub(crate) compile_profile: CompileProfile,
     template_source_json: Option<String>,
+    template_bzi_source: Option<String>,
+    pub(crate) bzi_expansion: Option<ParsedBziRecipe>,
+    bzi_activated_refs: BTreeSet<String>,
     param_overrides: BTreeMap<String, ParamValue>,
     resolved_params: BTreeMap<String, ParamValue>,
     recipe_canonical_json: String,
@@ -311,6 +321,7 @@ impl EditCandidate {
             recipe_digest: digest_recipe_json(&self.recipe_canonical_json),
             recipe_canonical_json: self.recipe_canonical_json,
             template_source_json: self.template_source_json,
+            template_bzi_source: self.template_bzi_source,
             param_overrides: self.param_overrides,
             resolved_params: self.resolved_params,
             asset_lock,
@@ -321,7 +332,7 @@ impl EditCandidate {
         })
     }
 
-    fn resolve(
+    fn resolve_json(
         &mut self,
         source: &str,
         overrides: &BTreeMap<String, ParamValue>,
@@ -336,14 +347,27 @@ impl EditCandidate {
         .map_err(invalid_model)?;
         self.recipe = resolved.recipe;
         self.template_source_json = resolved.had_template_markers.then(|| source.to_owned());
+        self.template_bzi_source = None;
+        self.bzi_expansion = None;
         self.param_overrides.clone_from(overrides);
         self.resolved_params = resolved.resolved_params;
         Ok(())
     }
 
+    fn install_bzi(&mut self, mut parsed: ParsedBziRecipe) {
+        self.recipe = std::mem::take(&mut parsed.resolved.recipe);
+        self.param_overrides = std::mem::take(&mut parsed.param_overrides);
+        self.resolved_params = std::mem::take(&mut parsed.resolved.resolved_params);
+        self.template_source_json = None;
+        self.bzi_expansion = Some(parsed);
+    }
+
     fn detach_template(&mut self) {
         const CODE: &str = "session.template_detached";
-        if self.template_source_json.take().is_some() {
+        let json = self.template_source_json.take();
+        let bzi = self.template_bzi_source.take();
+        self.bzi_expansion = None;
+        if json.is_some() || bzi.is_some() {
             self.param_overrides.clear();
             self.resolved_params.clear();
             if !self
@@ -360,11 +384,40 @@ impl EditCandidate {
     }
 }
 
+pub(crate) fn locate_bzi_error(
+    parsed: &ParsedBziRecipe,
+    source: &str,
+    error: &ModelError,
+) -> String {
+    let mut error: TextError = parsed.annotate_error(error.clone());
+    error.position = error.span.and_then(|span| span.start_position(source));
+    error.to_string()
+}
+
+#[cfg(test)]
 pub(crate) fn apply_ops(
     baseline: Option<&RecipeRevision>,
     ops: &[EditOp],
     budget: &SessionBudget,
     format_recipe_error: Option<&RecipeErrorFormatter<'_>>,
+) -> Result<EditCandidate, SessionError> {
+    apply_ops_with_control(
+        baseline,
+        ops,
+        budget,
+        format_recipe_error,
+        &mut BziBudget::new(&budget.model),
+        CsgControl::default(),
+    )
+}
+
+pub(crate) fn apply_ops_with_control(
+    baseline: Option<&RecipeRevision>,
+    ops: &[EditOp],
+    budget: &SessionBudget,
+    format_recipe_error: Option<&RecipeErrorFormatter<'_>>,
+    bzi_budget: &mut BziBudget,
+    control: CsgControl<'_>,
 ) -> Result<EditCandidate, SessionError> {
     let mut candidate = EditCandidate {
         recipe: baseline.map_or_else(|| Ok(Recipe::default()), |rev| rev.recipe(&budget.model))?,
@@ -372,30 +425,57 @@ pub(crate) fn apply_ops(
         refresh_assets: false,
         compile_profile: baseline.map_or_else(CompileProfile::default, |rev| rev.compile_profile),
         template_source_json: baseline.and_then(|rev| rev.template_source_json.clone()),
+        template_bzi_source: baseline.and_then(|rev| rev.template_bzi_source.clone()),
+        bzi_expansion: None,
+        bzi_activated_refs: BTreeSet::new(),
         param_overrides: baseline.map_or_else(BTreeMap::new, |rev| rev.param_overrides.clone()),
         resolved_params: baseline.map_or_else(BTreeMap::new, |rev| rev.resolved_params.clone()),
         recipe_canonical_json: String::new(),
     };
     let mut slots = MaterialSlots::new(&mut candidate.recipe)?;
     for op in ops {
+        control.check().map_err(invalid_model)?;
         match op {
             EditOp::ReplaceRecipe {
                 recipe,
                 params,
                 refresh_assets,
             } => {
-                candidate.resolve(recipe.get(), params, budget)?;
+                candidate.bzi_activated_refs.clear();
+                let raw = recipe.get();
+                match raw.trim_ascii_start().as_bytes().first() {
+                    Some(b'{') => candidate.resolve_json(raw, params, budget)?,
+                    Some(b'"') => {
+                        let source: String = serde_json::from_str(raw).map_err(invalid_edit)?;
+                        let parsed =
+                            bzi_budget.expand(&source, params, &budget.templates, control)?;
+                        candidate.install_bzi(parsed);
+                        candidate.template_bzi_source = Some(source);
+                    }
+                    _ => {
+                        return Err(invalid_edit(
+                            "recipe must be a JSON object or BZI source string",
+                        ));
+                    }
+                }
                 candidate.refresh_assets |= refresh_assets;
                 slots = MaterialSlots::new(&mut candidate.recipe)?;
             }
             EditOp::SetParam { name, value } => {
-                let source = candidate
-                    .template_source_json
-                    .clone()
-                    .ok_or_else(detached)?;
                 let mut overrides = candidate.param_overrides.clone();
                 overrides.insert(name.clone(), value.clone());
-                candidate.resolve(&source, &overrides, budget)?;
+                if let Some(source) = &candidate.template_bzi_source {
+                    let parsed =
+                        bzi_budget.expand(source, &overrides, &budget.templates, control)?;
+                    candidate.track_bzi_asset_activations(parsed.recipe());
+                    candidate.install_bzi(parsed);
+                } else {
+                    let source = candidate
+                        .template_source_json
+                        .clone()
+                        .ok_or_else(detached)?;
+                    candidate.resolve_json(&source, &overrides, budget)?;
+                }
                 slots = MaterialSlots::new(&mut candidate.recipe)?;
             }
             EditOp::SetCompileProfile { profile } => {
@@ -426,7 +506,19 @@ pub(crate) fn apply_ops(
     candidate.recipe =
         Recipe::from_json_bounded(candidate.recipe_canonical_json.as_bytes(), &budget.model)
             .map_err(invalid_model)?;
-    references::validate(&candidate.recipe, &budget.model, format_recipe_error)?;
+    if let Some((parsed, source)) = candidate
+        .bzi_expansion
+        .as_ref()
+        .zip(candidate.template_bzi_source.as_deref())
+    {
+        references::validate(
+            &candidate.recipe,
+            &budget.model,
+            Some(&|error| locate_bzi_error(parsed, source, error)),
+        )?;
+    } else {
+        references::validate(&candidate.recipe, &budget.model, format_recipe_error)?;
+    }
     Ok(candidate)
 }
 

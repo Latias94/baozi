@@ -5,6 +5,20 @@ use serde::de::{DeserializeOwned, Error};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 
+pub(super) fn same_values(
+    left: &BTreeMap<String, ParamValue>,
+    right: &BTreeMap<String, ParamValue>,
+) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|((a, lhs), (b, rhs))| {
+            a == b
+                && match (lhs, rhs) {
+                    (ParamValue::Float(x), ParamValue::Float(y)) => x.to_bits() == y.to_bits(),
+                    _ => lhs == rhs,
+                }
+        })
+}
+
 // Stored revisions and diffs retain the exact variant. Edit JSON also accepts
 // tags so checkout can disambiguate small unsigned integers from Rust.
 #[derive(Serialize)]

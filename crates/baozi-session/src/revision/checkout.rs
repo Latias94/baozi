@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use baozi_model::ModelBudget;
 use baozi_model::recipe::ParamValue;
+use baozi_model::{ModelBudget, ModelError, ModelErrorKind};
 
 use crate::{SessionError, SessionErrorKind};
 
@@ -12,6 +12,15 @@ pub(super) fn bzi_size_error(limit: usize) -> SessionError {
         SessionErrorKind::BudgetExceeded,
         format!("formatted BZI bytes exceed limit {limit}"),
     )
+}
+
+pub(super) fn legacy_readback_error(mut error: ModelError) -> SessionError {
+    if error.kind == ModelErrorKind::BudgetExceeded
+        && let Some(detail) = error.message.strip_prefix("parameter declarations:")
+    {
+        error.message = format!("parameter declaration count:{detail}");
+    }
+    super::invalid_model(error)
 }
 
 pub(super) fn readback_model_budget(caller: &ModelBudget) -> ModelBudget {
