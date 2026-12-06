@@ -15,7 +15,8 @@ use baozi_core::{
 use serde_json::{Value, json};
 
 use super::{
-    Builder, CHECK_ROWS, GltfExtensionTarget as Target, any_in_chunks, bounds,
+    Builder, CHECK_ROWS, GltfExtensionTarget as Target, UNIT_LENGTH_TOLERANCE, any_in_chunks,
+    bounds,
     geometry::MaterialUses,
     graph::{Graph, rotation_array},
     map_in_chunks,
@@ -314,7 +315,7 @@ fn write_sampler(
                 for chunk in values.to_mut().chunks_mut(chunk_size) {
                     builder.ctx.check_cancelled()?;
                     for value in chunk.iter_mut().skip(sample_offset).step_by(stride) {
-                        *value = rotation_array(Quat::from(*value));
+                        *value = rotation_array(Quat::from(*value), UNIT_LENGTH_TOLERANCE);
                     }
                 }
             }

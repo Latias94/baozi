@@ -16,7 +16,7 @@ workspace. Rendering apps provide their own window, renderer, camera, and lights
 
 ```toml
 [dependencies]
-baozi-bevy = "0.1"
+baozi-bevy = "0.2"
 bevy = "0.20"
 ```
 
@@ -52,14 +52,45 @@ load FBX, OpenUSD, OBJ, or other formats without disabling `GltfPlugin`:
 
 ```toml
 [dependencies]
-baozi-bevy = { version = "0.1", default-features = false, features = ["format-fbx", "format-usd", "format-obj"] }
+baozi-bevy = { version = "0.2", default-features = false, features = ["format-fbx", "format-usd", "format-obj"] }
 ```
 
 When you do enable `format-gltf` (included in `default`) alongside `DefaultPlugins` and want
-Baozi to own `.gltf` and `.glb` (including labeled subassets), disable Bevy's built-in loader:
-`DefaultPlugins.build().disable::<bevy::gltf::GltfPlugin>()`. You can also customize budgets or
-override registered extensions at runtime via `BaoziPlugin::default().with_limits(...)` and
-`.with_extensions(...)`.
+Baozi to own `.gltf` and `.glb` (including labeled subassets), disable Bevy's built-in loader with
+`DefaultPlugins.build().disable::<bevy::gltf::GltfPlugin>()`. To override the registered
+extensions, call `BaoziPlugin::with_extensions(...)`.
+
+### Configure import limits and glTF validation
+
+Use `BaoziPlugin::with_importer(Arc<Importer>)` to share a configured Baozi importer with the
+loader. The importer's limits apply to dependency discovery, import, and default image decoding.
+An explicit `BaoziPlugin::with_limits(...)` overrides those limits regardless of builder order.
+When registering a loader directly, `BaoziAssetLoader::with_importer(...)` accepts either an
+owned `Importer` or an `Arc<Importer>`. After initializing the Bevy asset types, call
+`loader.register(&mut app)` to enable bounded reads for external sidecars.
+
+The default importer uses Lenient mode. With the `format-gltf` feature, both `BaoziPlugin` and
+`BaoziAssetLoader` offer `with_strict_gltf(preset)`. It enables Strict mode for all formats
+handled by the loader and selects the numeric tolerances for glTF. In Baozi 0.2.0, glTF defaults
+to Khronos Validator tolerances in Strict mode. Choose `GltfStrictPreset::Exact` to use Baozi's
+0.1.x checks. Explicit tolerances set on the importer with `GltfOptions::with_strict_tolerances(...)`
+or `GltfOptions::khronos_validator()` take precedence over the preset.
+
+Add `baozi = { version = "0.2", default-features = false }` to your app's dependencies to use
+the importer and preset types directly.
+
+```rust
+use std::sync::Arc;
+
+use baozi::{ImportLimits, Importer, formats::gltf::GltfStrictPreset};
+use baozi_bevy::BaoziPlugin;
+
+let limits = ImportLimits::default().with_max_image_bytes(32 * 1024 * 1024);
+let importer = Arc::new(Importer::default().with_limits(limits));
+let plugin = BaoziPlugin::new()
+    .with_importer(importer)
+    .with_strict_gltf(GltfStrictPreset::Exact);
+```
 
 ### Cargo features
 

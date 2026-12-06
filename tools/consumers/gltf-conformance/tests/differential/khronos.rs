@@ -2,7 +2,7 @@ use baozi_core::{
     AnimationInterpolation, AnimationTarget, AnimationValues, LogicalMesh, MeshInstanceId,
     MorphDelta, MorphMode, SkinId, TopologyKind,
 };
-use baozi_format_gltf::GltfOptions;
+use baozi_format_gltf::{GltfOptions, GltfStrictPreset};
 use baozi_gltf_conformance_consumer::importer;
 use baozi_import::{AssetPath, ImportErrorKind, ImportMode, MemoryAssetIo};
 use gltf::animation::{
@@ -84,28 +84,25 @@ fn khronos_simple_skin_matches_skinning_streams_and_recovered_rotations() {
         io.insert(AssetPath::new(path).unwrap(), bytes);
     }
     let source = AssetPath::new("SimpleSkin.gltf").unwrap();
-    let error = importer()
-        .unwrap()
-        .with_mode(ImportMode::Strict)
-        .read_asset(&io, &source)
-        .unwrap_err();
-    assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
-    assert!(
-        error.to_string().contains("finite unit quaternion"),
-        "{error}"
-    );
+    let strict = || importer().unwrap().with_mode(ImportMode::Strict);
+    for exact in [
+        strict().with_option(GltfOptions::exact_strict()),
+        strict().with_option(GltfStrictPreset::Exact),
+    ] {
+        let error = exact.read_asset(&io, &source).unwrap_err();
+        assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
+        assert!(
+            error.to_string().contains("finite unit quaternion"),
+            "{error}"
+        );
+    }
 
     let report = importer()
         .unwrap()
         .with_mode(ImportMode::Lenient)
         .read_asset(&io, &source)
         .unwrap();
-    let khronos = importer()
-        .unwrap()
-        .with_mode(ImportMode::Strict)
-        .with_option(GltfOptions::khronos_validator())
-        .read_asset(&io, &source)
-        .unwrap();
+    let khronos = strict().read_asset(&io, &source).unwrap();
     assert_eq!(khronos.scene, report.scene);
     assert!(
         khronos

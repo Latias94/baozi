@@ -1,11 +1,12 @@
 use baozi_core::{
     Aabb, AlphaMode, AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget,
-    AnimationValues, AttributeDomain, BlendMode, Material, MaterialVariant, MorphDelta,
-    MorphTargetDeltas, MorphTargetInfo, Positions, Primitive, TangentAttribute, TangentBasis,
-    TopologyKind, TransmissionFactors, TypedAttribute,
+    AnimationValues, AttributeDomain, BlendMode, Material, MaterialVariant, MetadataValue,
+    MorphDelta, MorphTargetDeltas, MorphTargetInfo, Positions, Primitive, TangentAttribute,
+    TangentBasis, TopologyKind, TransmissionFactors, TypedAttribute,
 };
 use baozi_postprocess::{
-    OptimizeVertexCache, PassContext, PostProcessErrorKind, PostProcessPass, UnifyAndJoinVertices,
+    OptimizeVertexCache, PassContext, PostProcessBudget, PostProcessErrorKind, PostProcessPass,
+    UnifyAndJoinVertices,
 };
 
 use super::scene_with;
@@ -93,6 +94,207 @@ fn vertex_only_unification_compacts_unused_rows_without_lowering_strips() {
     assert_eq!(result.smoothing_groups.as_deref(), Some(&[7, 11][..]));
     assert_eq!(result.bounds, None);
     scene.validate().unwrap();
+}
+
+#[test]
+fn welding_enforces_context_limits_across_primitives_and_on_direct_unification() {
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        Positions::F32(vec![
+            [0.; 3],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0.; 3],
+            [-1., 0., 0.],
+            [100.; 3],
+        ]),
+    );
+    primitive.indices = Some(vec![0, 1, 2, 3, 2, 4]);
+    let source = scene_with(primitive.clone());
+    let budget = PostProcessBudget {
+        max_vertices: 4,
+        max_indices: 6,
+        max_memory_bytes: 64 * 1024,
+        ..PostProcessBudget::default()
+    };
+    for (limit, message) in [
+        (
+            PostProcessBudget {
+                max_vertices: 3,
+                ..budget
+            },
+            "vertex limit",
+        ),
+        (
+            PostProcessBudget {
+                max_indices: 5,
+                ..budget
+            },
+            "index limit",
+        ),
+        (
+            PostProcessBudget {
+                max_memory_bytes: 1,
+                ..budget
+            },
+            "memory budget",
+        ),
+    ] {
+        let mut scene = source.clone();
+        let mut context = PassContext::new().with_budget(limit);
+        let error = UnifyAndJoinVertices
+            .run(&mut scene, &mut context)
+            .unwrap_err();
+        assert!(
+            matches!(error.kind(), PostProcessErrorKind::LimitExceeded(reason) if reason.contains(message))
+        );
+        assert_eq!(scene, source);
+        let error =
+            UnifyAndJoinVertices::unify_primitive(&primitive, 100, 100, &context).unwrap_err();
+        assert!(
+            matches!(error.kind(), PostProcessErrorKind::LimitExceeded(reason) if reason.contains(message))
+        );
+    }
+
+    let mut scene = source.clone();
+    let mut context = PassContext::new().with_budget(budget);
+    let stats = UnifyAndJoinVertices
+        .run_with_stats(&mut scene, &mut context)
+        .unwrap();
+    let output = &scene.meshes[0].primitives[0];
+    assert_eq!(stats.primitives_updated, 1);
+    assert_eq!(stats.vertices_merged, 1);
+    assert_eq!(stats.vertices_removed_unreferenced, 1);
+    assert_eq!(stats.vertices_split, 0);
+    assert_eq!(stats.vertices_before, 6);
+    assert_eq!(stats.vertices_after, 4);
+    assert_eq!(output.indices.as_deref().unwrap(), &[0, 1, 2, 0, 2, 3]);
+    assert_eq!(
+        UnifyAndJoinVertices::unify_primitive(&primitive, 4, 6, &context).unwrap(),
+        *output
+    );
+    scene.validate().unwrap();
+
+    let mut two = source;
+    two.meshes[0].primitives.push(primitive.clone());
+    let mut context = PassContext::new().with_budget(PostProcessBudget {
+        max_vertices: 7,
+        max_indices: 12,
+        ..budget
+    });
+    let error = UnifyAndJoinVertices
+        .run(&mut two, &mut context)
+        .unwrap_err();
+    assert!(
+        matches!(error.kind(), PostProcessErrorKind::LimitExceeded(reason) if reason.contains("vertex limit"))
+    );
+    assert_eq!(two.meshes[0].primitives, [output.clone(), primitive]);
+}
+
+#[test]
+fn welding_reports_merges_even_when_corner_promotion_offsets_them() {
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        Positions::F32(vec![
+            [0.; 3],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0.; 3],
+            [-1., 0., 0.],
+        ]),
+    );
+    primitive.indices = Some(vec![0, 1, 2, 3, 2, 4]);
+    let mut normals = vec![[0., 0., 1.]; 6];
+    normals[4] = [0., 1., 0.];
+    primitive.normals = Some(TypedAttribute::new(AttributeDomain::Corner, normals));
+    let mut scene = scene_with(primitive);
+    let mut context = PassContext::new();
+
+    let stats = UnifyAndJoinVertices
+        .run_with_stats(&mut scene, &mut context)
+        .unwrap();
+
+    assert_eq!(stats.primitives_updated, 1);
+    assert_eq!(stats.vertices_before, 5);
+    assert_eq!(stats.vertices_after, 5);
+    assert_eq!(stats.vertices_merged, 1);
+    assert_eq!(stats.vertices_split, 1);
+    assert_eq!(stats.vertices_removed_unreferenced, 0);
+    assert_eq!(
+        scene.meshes[0].primitives[0].indices.as_deref().unwrap(),
+        &[0, 1, 2, 0, 3, 4]
+    );
+    scene.validate().unwrap();
+}
+
+#[test]
+fn welding_counts_distinct_source_to_output_relations_in_either_corner_order() {
+    let x = [0., 0., 1.];
+    let y = [0., 1., 0.];
+    let mut stats = [[0; 5]; 2];
+    for (order, (indices, normals)) in [([0, 0, 1, 1], [x, y, x, x]), ([1, 0, 0, 1], [x, x, y, x])]
+        .into_iter()
+        .enumerate()
+    {
+        let mut primitive = Primitive::new(TopologyKind::Points, vec![[0.; 3]; 3].into());
+        primitive.indices = Some(indices.to_vec());
+        primitive.normals = Some(TypedAttribute::new(
+            AttributeDomain::Corner,
+            normals.to_vec(),
+        ));
+        let mut scene = scene_with(primitive);
+        let outcome = UnifyAndJoinVertices
+            .run_with_stats(&mut scene, &mut PassContext::new())
+            .unwrap();
+        stats[order] = [
+            outcome.vertices_before,
+            outcome.vertices_after,
+            outcome.vertices_split,
+            outcome.vertices_merged,
+            outcome.vertices_removed_unreferenced,
+        ];
+        scene.validate().unwrap();
+    }
+    assert_eq!(stats, [[3, 2, 1, 1, 1]; 2]);
+}
+
+#[test]
+fn unchanged_in_place_welding_does_not_reserve_an_owned_metadata_copy() {
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]].into(),
+    );
+    primitive.indices = Some(vec![0, 1, 2]);
+    primitive.metadata.insert(
+        "payload".into(),
+        MetadataValue::String("a".repeat(32 * 1024)),
+    );
+    let mut scene = scene_with(primitive.clone());
+    let mut context = PassContext::new().with_budget(PostProcessBudget {
+        max_memory_bytes: 4096,
+        ..PostProcessBudget::default()
+    });
+    let stats = UnifyAndJoinVertices
+        .run_with_stats(&mut scene, &mut context)
+        .unwrap();
+    assert_eq!(stats.primitives_updated, 0);
+    assert_eq!(scene.meshes[0].primitives[0], primitive);
+    let error = UnifyAndJoinVertices::unify_primitive(&primitive, 3, 3, &context).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        PostProcessErrorKind::LimitExceeded(_)
+    ));
+
+    primitive.indices = Some(vec![0, 1, 1]);
+    let mut scene = scene_with(primitive.clone());
+    let error = UnifyAndJoinVertices
+        .run(&mut scene, &mut context)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        PostProcessErrorKind::LimitExceeded(_)
+    ));
+    assert_eq!(scene.meshes[0].primitives[0], primitive);
 }
 
 #[test]

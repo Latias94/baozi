@@ -13,9 +13,24 @@ use crate::error::{ModelError, ModelErrorKind};
 pub(super) fn parse_raw(bytes: &[u8], ledger: &mut ModelLedger) -> Result<Value, ModelError> {
     ledger.charge_recipe_bytes(bytes.len())?;
     ledger.charge_memory(bytes.len())?;
+    parse_raw_unbilled(bytes, ledger, ZeroSign::Normalize)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ZeroSign {
+    Normalize,
+    Preserve,
+}
+
+pub(super) fn parse_raw_unbilled(
+    bytes: &[u8],
+    ledger: &mut ModelLedger,
+    zero_sign: ZeroSign,
+) -> Result<Value, ModelError> {
     let mut parser = JsonParser {
         remaining: bytes,
         ledger,
+        zero_sign,
     };
     let value = parser.value(0, Position::Root)?;
     parser.space();
@@ -116,6 +131,7 @@ impl Position {
 struct JsonParser<'a, 'b> {
     remaining: &'a [u8],
     ledger: &'b mut ModelLedger,
+    zero_sign: ZeroSign,
 }
 
 impl JsonParser<'_, '_> {
@@ -199,7 +215,7 @@ impl JsonParser<'_, '_> {
                 let token = std::str::from_utf8(token).map_err(|_| self.invalid())?;
                 // Validate JSON number grammar before parsing the original decimal token.
                 let _: &RawValue = serde_json::from_str(token).map_err(invalid_json)?;
-                parse_number(token).map(Value::Number)
+                parse_number(token, self.zero_sign).map(Value::Number)
             }
             Some(b't') => self.literal(b"true", Value::Bool(true)),
             Some(b'f') => self.literal(b"false", Value::Bool(false)),
@@ -261,7 +277,7 @@ impl JsonParser<'_, '_> {
     }
 }
 
-fn parse_number(token: &str) -> Result<Number, ModelError> {
+fn parse_number(token: &str, zero_sign: ZeroSign) -> Result<Number, ModelError> {
     if let Ok(value) = token.parse::<u64>() {
         return Ok(value.into());
     }
@@ -272,7 +288,14 @@ fn parse_number(token: &str) -> Result<Number, ModelError> {
     token
         .parse::<f64>()
         .ok()
-        .and_then(|value| Number::from_f64(if value == 0.0 { 0.0 } else { value }))
+        .and_then(|value| {
+            let value = if matches!(zero_sign, ZeroSign::Normalize) && value == 0.0 {
+                0.0
+            } else {
+                value
+            };
+            Number::from_f64(value)
+        })
         .ok_or_else(nonfinite)
 }
 
@@ -291,7 +314,9 @@ fn encode(recipe: &Recipe, ledger: Option<&mut ModelLedger>) -> Result<String, M
     check_version(u64::from(recipe.schema_version))?;
     check_recipe_depth(recipe)?;
     for (name, material) in &recipe.materials {
-        material.validate().map_err(|error| error.at_node(name))?;
+        material
+            .validate()
+            .map_err(|error| error.at_material(name))?;
     }
     for (name, texture) in &recipe.textures {
         texture.validate().map_err(|error| error.at_node(name))?;

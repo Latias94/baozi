@@ -6,7 +6,10 @@ use crate::error::{ModelError, ModelErrorKind};
 use crate::material::MaterialDef;
 use crate::ops::{DeformKind, ShellDirection};
 use crate::profile::Profile2D;
-use crate::recipe::{AnimationTrackDef, InstanceNode, NodeDef, Recipe, TrackValues, TransformDef};
+use crate::recipe::{
+    AnimationTrackDef, ExternalCleanupStep, InstanceNode, NodeDef, Recipe, TrackValues,
+    TransformDef,
+};
 use crate::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
 use crate::{LoftSection, Path3D};
 
@@ -396,7 +399,9 @@ fn normalize_numbers<'a, T: 'a + Copy + Into<f64> + From<f32>>(
 
 pub(crate) fn normalize_fields(recipe: &mut Recipe) -> Result<(), ModelError> {
     for (name, material) in &mut recipe.materials {
-        material.validate().map_err(|error| error.at_node(name))?;
+        material
+            .validate()
+            .map_err(|error| error.at_material(name))?;
         normalize_numbers(
             material
                 .base_color
@@ -406,7 +411,7 @@ pub(crate) fn normalize_fields(recipe: &mut Recipe) -> Result<(), ModelError> {
         )?;
     }
     for (name, node) in &mut recipe.defs {
-        normalize_node(node).map_err(|error| error.at_node(name))?;
+        normalize_node(node).map_err(|error| error.at_definition(name))?;
     }
     normalize_placements(&mut recipe.roots)?;
     for track in &mut recipe.animations {
@@ -596,6 +601,31 @@ fn normalize_node(node: &mut NodeDef) -> Result<(), ModelError> {
         }),
         NodeDef::Group { children } => normalize_placements(children),
         NodeDef::PlaceOnTop { gap, .. } => normalize_numbers([gap]),
+        NodeDef::ConditionExternal { steps, .. } => {
+            steps.iter_mut().try_for_each(|step| match step {
+                ExternalCleanupStep::Simplify {
+                    target_ratio,
+                    max_error,
+                    ..
+                } => normalize_numbers(target_ratio.iter_mut().chain(max_error)),
+                ExternalCleanupStep::RecomputeNormals {
+                    smooth_angle_deg, ..
+                } => normalize_numbers(smooth_angle_deg),
+                ExternalCleanupStep::RemoveDegenerates {}
+                | ExternalCleanupStep::WeldVertices {}
+                | ExternalCleanupStep::FixInfacingNormals {} => Ok(()),
+            })
+        }
+        NodeDef::FitBounds {
+            target_extent_m,
+            fit_box_m,
+            ..
+        } => normalize_numbers(
+            target_extent_m
+                .iter_mut()
+                .chain(fit_box_m.iter_mut().flatten()),
+        ),
+        NodeDef::CollisionProxy { margin_m, .. } => normalize_numbers([margin_m]),
         NodeDef::Mirror { .. }
         | NodeDef::Boolean { .. }
         | NodeDef::AttachSocket { .. }

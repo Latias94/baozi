@@ -3,7 +3,8 @@ use baozi_core::{
     TopologyKind, TypedAttribute,
 };
 use baozi_postprocess::{
-    GenerateNormals, NormalMode, PassContext, Pipeline, PostProcessErrorKind, PostProcessPass,
+    GenerateNormals, NormalMode, PassContext, Pipeline, PostProcessDiagnosticSubject,
+    PostProcessErrorKind, PostProcessPass,
 };
 
 fn material_split(extent: f64, groups: [Option<u32>; 2]) -> Scene {
@@ -297,6 +298,13 @@ fn identical_directions_still_validate_groups_and_report_degenerate_faces() {
     assert_eq!(&normals[..6], &[[0., 0., 1.]; 6]);
     assert_eq!(&normals[6..], &[[0., 1., 0.]; 3]);
     assert_eq!(warnings.len(), 1);
+    assert_eq!(
+        warnings[0].subject,
+        Some(PostProcessDiagnosticSubject::Primitive {
+            mesh: 0,
+            primitive: 0
+        })
+    );
     assert_eq!(
         warnings[0].message,
         "used fallback normals for 1 degenerate faces and 0 corners with cancelling contributions"

@@ -2,8 +2,9 @@ use std::sync::Mutex;
 
 use baozi_core::{FrontFaceWinding, Scene, TopologyKind};
 use baozi_postprocess::{
-    CancellationToken, OptimizeMeshes, PassContext, PassStage, Pipeline, PostProcessError,
-    PostProcessErrorKind, PostProcessFlags as Flags, PostProcessPass, PostProcessProgress,
+    CancellationToken, OptimizeMeshes, PassContext, PassStage, Pipeline, PostProcessDiagnostic,
+    PostProcessError, PostProcessErrorKind, PostProcessFlags as Flags, PostProcessPass,
+    PostProcessProgress, Severity,
 };
 
 use super::{polygon, scene_with};
@@ -62,6 +63,25 @@ fn cancelled_pipeline_validation_has_a_distinct_error_kind() {
     assert!(matches!(error.kind(), PostProcessErrorKind::Cancelled));
     let error = PostProcessError::from(baozi_core::ValidationError::Cancelled);
     assert!(matches!(error.kind(), PostProcessErrorKind::Cancelled));
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn an_expired_deadline_stops_the_pipeline_before_progress_or_edits() {
+    let original = quad_scene();
+    let mut scene = original.clone();
+    let progress = |_: PostProcessProgress<'_>| panic!("expired deadline before progress");
+    let mut context = PassContext::new()
+        .with_deadline(std::time::Instant::now())
+        .with_progress(&progress);
+
+    let error = Pipeline::new()
+        .with(Mark("would edit"))
+        .run_with(&mut scene, &mut context)
+        .unwrap_err();
+
+    assert!(matches!(error.kind(), PostProcessErrorKind::Cancelled));
+    assert_eq!(scene, original);
 }
 
 #[test]
@@ -286,4 +306,29 @@ fn diagnostics_display_explicit_codes_and_keep_existing_defaults() {
         warnings[1].to_string(),
         "warning[uv.empty_chart]: empty chart"
     );
+}
+
+#[test]
+fn diagnostic_limits_report_the_count_and_highest_omitted_severity() {
+    let mut context = PassContext::new().with_max_diagnostics(2);
+    let report = |severity| {
+        PostProcessDiagnostic::new("test", "test.condition", "condition").with_severity(severity)
+    };
+    context.record_diagnostic(report(Severity::Warning));
+    context.record_diagnostic(report(Severity::Error));
+    context.record_diagnostic(report(Severity::Info));
+    assert_eq!(context.dropped_diagnostics(), 1);
+    assert_eq!(context.max_dropped_severity(), Some(Severity::Info));
+    context.warn("test", "warning occurred");
+    assert_eq!(context.max_dropped_severity(), Some(Severity::Warning));
+
+    let mut context = context.with_max_diagnostics(1);
+    context.record_diagnostic(report(Severity::Info));
+    assert_eq!(context.dropped_diagnostics(), 4);
+    assert_eq!(context.max_dropped_severity(), Some(Severity::Error));
+    let report = context.into_report();
+    assert_eq!(report.diagnostics().len(), 1);
+    assert_eq!(report.diagnostics()[0].severity, Severity::Warning);
+    assert_eq!(report.dropped_diagnostics(), 4);
+    assert_eq!(report.max_dropped_severity(), Some(Severity::Error));
 }

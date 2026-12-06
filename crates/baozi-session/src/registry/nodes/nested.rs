@@ -1,4 +1,6 @@
-use serde_json::json;
+use serde_json::{Value, json};
+
+use crate::registry::{Dimension, Field, Operation};
 
 use super::schema::*;
 
@@ -30,6 +32,183 @@ pub(super) fn definitions() -> Definitions {
 
 pub(super) fn axis() -> Schema {
     choice(AXES)
+}
+
+pub(super) fn kitbash_entries(defs: &Definitions) -> [Operation; 3] {
+    let source = || req("source", text());
+    let positive_length = || meters().with_keyword("exclusiveMinimum", json!(0));
+    let (steps, step_fields) = cleanup_steps();
+    let mut condition = entry(
+        "condition_external",
+        "Run an ordered sequence of mesh cleanup steps on an evaluated external scene",
+        vec![source(), req("steps", steps)],
+        json!({"source": "scan", "steps": [
+            {"step": "remove_degenerates"},
+            {"step": "weld_vertices"},
+            {"step": "fix_infacing_normals"},
+            {"step": "simplify", "target_ratio": 0.5, "max_error": 0.01},
+            {"step": "recompute_normals", "smooth_angle_deg": 30, "recompute_tangents": true}
+        ]}),
+        defs,
+    );
+    condition.fields.extend(step_fields);
+    let mut fit = entry(
+        "fit_bounds",
+        "Uniformly scale a shape using its evaluated bounds, with optional centering and grounding",
+        vec![
+            source(),
+            opt(
+                "target_extent_m",
+                nullable(positive_length()).defaulted(json!(null)),
+            ),
+            opt(
+                "fit_box_m",
+                nullable(vector(3, positive_length())).defaulted(json!(null)),
+            ),
+            opt("center_xz", boolean().defaulted(json!(true))),
+            opt("ground_y", boolean().defaulted(json!(true))),
+        ],
+        json!({"source": "body", "fit_box_m": [1, 2, 3], "ground_y": false}),
+        defs,
+    );
+    fit.schema["allOf"] = require_one_value("target_extent_m", "fit_box_m");
+    let proxy = entry(
+        "collision_proxy",
+        "Replace a shape with a closed box or capsule enclosing its evaluated bounds",
+        vec![
+            source(),
+            opt("kind", choice(&["box", "capsule"]).defaulted(json!("box"))),
+            opt(
+                "margin_m",
+                meters()
+                    .with_keyword("minimum", json!(0))
+                    .defaulted(json!(0)),
+            ),
+            opt(
+                "segments",
+                integer(64)
+                    .with_keyword("minimum", json!(8))
+                    .defaulted(json!(16)),
+            ),
+        ],
+        json!({"source": "body", "kind": "capsule", "margin_m": 0.02, "segments": 16}),
+        defs,
+    );
+    [condition, fit, proxy]
+}
+
+fn cleanup_steps() -> (Schema, Vec<Field>) {
+    const STEPS: &[&str] = &[
+        "remove_degenerates",
+        "weld_vertices",
+        "fix_infacing_normals",
+        "simplify",
+        "recompute_normals",
+    ];
+    let max_error = Schema::new(
+        json!({
+            "type": "number", "minimum": 0, "maximum": f64::from(f32::MAX),
+            "description": "Maximum error in source mesh-local units",
+            "anyOf": [{"const": 0}, {"exclusiveMinimum": f64::from(f32::from_bits(1)) / 2.0}]
+        }),
+        Dimension::Other,
+    );
+    let simplify = [
+        (
+            "steps.*.target_ratio",
+            opt(
+                "target_ratio",
+                nullable(
+                    scalar()
+                        .with_keyword("exclusiveMinimum", json!(0))
+                        .with_keyword("maximum", json!(1)),
+                )
+                .defaulted(json!(null)),
+            ),
+        ),
+        (
+            "steps.*.target_triangles",
+            opt(
+                "target_triangles",
+                nullable(u32_count().with_keyword("minimum", json!(1))).defaulted(json!(null)),
+            ),
+        ),
+        (
+            "steps.*.max_error",
+            opt("max_error", nullable(max_error).defaulted(json!(null))),
+        ),
+        (
+            "steps.*.lock_boundaries",
+            opt("lock_boundaries", boolean().defaulted(json!(true))),
+        ),
+        (
+            "steps.*.lock_seams",
+            opt("lock_seams", boolean().defaulted(json!(true))),
+        ),
+    ];
+    let normals = [
+        (
+            "steps.*.smooth_angle_deg",
+            opt(
+                "smooth_angle_deg",
+                nullable(
+                    degrees()
+                        .with_keyword("minimum", json!(0))
+                        .with_keyword("maximum", json!(180)),
+                )
+                .defaulted(json!(null)),
+            ),
+        ),
+        (
+            "steps.*.overwrite_existing",
+            opt("overwrite_existing", boolean().defaulted(json!(false))),
+        ),
+        (
+            "steps.*.recompute_tangents",
+            opt("recompute_tangents", boolean().defaulted(json!(false))),
+        ),
+    ];
+    let mut fields = vec![req("step", choice(STEPS)).metadata_at("steps.*.step")];
+    fields.extend(
+        simplify
+            .iter()
+            .chain(&normals)
+            .map(|(path, field)| field.metadata_at(path)),
+    );
+    let simplify = tagged(
+        "step",
+        "simplify",
+        simplify.into_iter().map(|(_, field)| field),
+    )
+    .with_keyword(
+        "allOf",
+        require_one_value("target_ratio", "target_triangles"),
+    );
+    let steps = one_of([
+        tagged("step", "remove_degenerates", []),
+        tagged("step", "weld_vertices", []),
+        tagged("step", "fix_infacing_normals", []),
+        simplify,
+        tagged(
+            "step",
+            "recompute_normals",
+            normals.into_iter().map(|(_, field)| field),
+        ),
+    ]);
+    let steps = array(steps)
+        .with_keyword("minItems", json!(1))
+        .with_keyword("maxItems", json!(32));
+    (steps, fields)
+}
+
+fn require_one_value(first: &str, second: &str) -> Value {
+    // Keep the field schemas on the tagged object for patch path lookup.
+    let has_value = |name: &str| {
+        json!({
+            "required": [name], "properties": {(name): {"not": {"type": "null"}}}
+        })
+    };
+    json!([{"oneOf": [has_value(first), has_value(second)]}])
 }
 
 fn transform() -> Schema {
@@ -96,7 +275,7 @@ fn face_selector() -> Schema {
             "area_gt",
             Schema::new(
                 json!({"type": "number", "x-baozi-unit": "m²"}),
-                crate::registry::Dimension::Other,
+                Dimension::Other,
             ),
         )]),
         object([req("and", array(reference("face_selector")))]),

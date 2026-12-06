@@ -41,19 +41,20 @@ fn repr_option(value: Option<impl std::fmt::Debug>) -> String {
 
 /// Loads a file and resolves related assets relative to its directory.
 #[pyfunction]
-#[pyo3(signature = (path, *, mode="lenient", limits=None, pipeline=None, pack_uvs=None, cancellation=None, on_progress=None))]
+#[pyo3(signature = (path, *, mode="lenient", gltf_strict_preset=None, limits=None, pipeline=None, pack_uvs=None, cancellation=None, on_progress=None))]
 #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
 fn load_file(
     py: Python<'_>,
     path: PathBuf,
     mode: &str,
+    gltf_strict_preset: Option<&str>,
     limits: Option<&Bound<'_, PyDict>>,
     pipeline: Option<&Bound<'_, PyDict>>,
     pack_uvs: Option<&Bound<'_, PyAny>>,
     cancellation: Option<&Bound<'_, CancellationToken>>,
     on_progress: Option<Py<PyAny>>,
 ) -> PyResult<ImportReport> {
-    let options = LoadOptions::parse(mode, limits, pipeline, pack_uvs)?;
+    let options = LoadOptions::parse(mode, gltf_strict_preset, limits, pipeline, pack_uvs)?;
     let control = OperationControl::new(py, cancellation, on_progress)?;
     let report = py.detach(|| control.importer(options.importer()).read_file(path));
     control.check_callback(py)?;
@@ -63,20 +64,21 @@ fn load_file(
 
 /// Loads a self-contained byte string using its name as a format hint.
 #[pyfunction]
-#[pyo3(signature = (name, data, *, mode="lenient", limits=None, pipeline=None, pack_uvs=None, cancellation=None, on_progress=None))]
+#[pyo3(signature = (name, data, *, mode="lenient", gltf_strict_preset=None, limits=None, pipeline=None, pack_uvs=None, cancellation=None, on_progress=None))]
 #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
 fn load_bytes(
     py: Python<'_>,
     name: String,
     data: &Bound<'_, PyBytes>,
     mode: &str,
+    gltf_strict_preset: Option<&str>,
     limits: Option<&Bound<'_, PyDict>>,
     pipeline: Option<&Bound<'_, PyDict>>,
     pack_uvs: Option<&Bound<'_, PyAny>>,
     cancellation: Option<&Bound<'_, CancellationToken>>,
     on_progress: Option<Py<PyAny>>,
 ) -> PyResult<ImportReport> {
-    let options = LoadOptions::parse(mode, limits, pipeline, pack_uvs)?;
+    let options = LoadOptions::parse(mode, gltf_strict_preset, limits, pipeline, pack_uvs)?;
     let control = OperationControl::new(py, cancellation, on_progress)?;
     let input = data.as_bytes();
     let input_limit = options

@@ -20,7 +20,7 @@ pub enum ArtifactRole {
     Preview,
     /// A visual comparison image.
     VisualDiff,
-    /// Recipe checkout JSON.
+    /// Recipe checkout.
     Recipe,
     /// Asset lock exported with a recipe checkout.
     AssetLock,
@@ -216,6 +216,10 @@ pub(crate) struct StagedArtifacts {
 }
 
 impl StagedArtifacts {
+    pub(crate) fn remaining_bytes(&self, budget: &SessionBudget) -> usize {
+        budget.max_artifact_bytes - self.bytes
+    }
+
     pub(crate) fn add_source_revision(&mut self, revision: &str) {
         self.sources.insert(revision.to_owned());
     }

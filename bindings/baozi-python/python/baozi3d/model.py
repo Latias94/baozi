@@ -24,6 +24,9 @@ from ._baozi3d import (
     ModelDiagnostic as ModelDiagnostic,
     Profile2D as Profile2D,
     Scene,
+    compile_recipe_text as compile_recipe_text,
+    format_recipe_bzi as format_recipe_bzi,
+    parse_bzi_to_recipe_json as parse_bzi_to_recipe_json,
 )
 from ._typing import ModelBudget as ModelBudget
 from ._typing import ParamKind as ParamKind, ParamValue as _Value
@@ -35,6 +38,7 @@ __all__ = [
     "ModelBudget", "ModelDiagnostic", "Profile2D", "Socket", "SocketRef", "Solid",
     "AlphaMode", "Attach", "CreaseRule", "Joint", "Motion", "ScalarPattern", "Skeleton",
     "SkinBind", "Texture", "TextureSlot",
+    "compile_recipe_text", "format_recipe_bzi", "parse_bzi_to_recipe_json",
 ]
 
 _ZERO = (0.0, 0.0, 0.0)
@@ -993,6 +997,24 @@ class Solid:
 
     def _derive(self, op: str, **fields: object) -> Solid:
         return replace(Solid._op(op, **fields), _sources=(("source", self),), _sockets=self._sockets)
+
+    def condition_external(self, steps: abc.Sequence[abc.Mapping[str, object]]) -> Solid:
+        """Apply ordered Recipe v1 cleanup step records to an external part."""
+        return self._derive("condition_external", steps=[dict(step) for step in steps])
+
+    def fit_bounds(self, *, target_extent_m: _Number | None = None,
+                   fit_box_m: abc.Sequence[_Number] | None = None,
+                   center_xz: _Flag = True, ground_y: _Flag = True) -> Solid:
+        """Uniformly fit evaluated geometry to a target extent or a box in meters."""
+        return self._derive("fit_bounds", target_extent_m=target_extent_m,
+                            fit_box_m=_vector(fit_box_m) if fit_box_m is not None else None,
+                            center_xz=center_xz, ground_y=ground_y)
+
+    def collision_proxy(self, *, kind: Literal["box", "capsule"] | ParamRef = "box",
+                        margin_m: _Number = 0.0, segments: _Count = 16) -> Solid:
+        """Build a closed proxy around the evaluated geometry with a margin in meters."""
+        return replace(self._derive("collision_proxy", kind=kind, margin_m=margin_m, segments=segments),
+                       _sockets=())
 
     def _boolean(self, other: Solid, operation: str, engine: Literal["auto", "exact", "robust"]) -> Solid:
         # Auto inherits the compile option; exact and robust are local overrides.

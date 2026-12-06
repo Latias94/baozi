@@ -2,7 +2,7 @@
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum PostProcessErrorKind {
-    /// An operation observed a cancellation request.
+    /// An operation observed a cancellation request or reached its deadline.
     #[error("post-processing cancelled")]
     Cancelled,
     /// Invalid pass configuration or source data.

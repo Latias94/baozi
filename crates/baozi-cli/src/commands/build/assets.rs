@@ -1,51 +1,32 @@
 //! Confine external imports to a single root and fingerprint the files they observed.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use baozi::import::{SharedByteBudget, io::AssetHandle};
 use baozi::model::external::{ExternalAssetRequest, ExternalAssetResolver, ResolvedExternalAsset};
-use baozi::model::recipe::{ResolvedRecipe, TemplateBudget, compute_build_key};
-use baozi::model::{ModelBudget, ModelError, ModelErrorKind, ModelLedger, Recipe};
+use baozi::model::recipe::compute_build_key;
+use baozi::model::{
+    ExternalCleanupControl, ExternalCleanupReport, ExternalCleanupStep, ModelError, ModelErrorKind,
+    ModelLedger,
+};
+use baozi::model_cleanup::condition_external_scene;
 use baozi::{
     AssetIo, AssetObservation, AssetPath, CancellationToken, Diagnostic, ExternalRefPolicy,
-    FsAssetIo, ImportLimits, IoError, SharedBytes,
+    FsAssetIo, ImportLimits, IoError, Scene, SharedBytes,
 };
 
+use crate::cli::GltfStrictPresetArg;
 use crate::commands::{importer, paths::canonical_destination};
-
-pub(super) fn read_recipe(
-    path: &Path,
-    raw_pairs: &[(String, String)],
-    budget: &ModelBudget,
-) -> Result<ResolvedRecipe, ModelError> {
-    if !fs::metadata(path).map_err(recipe_io_error)?.is_file() {
-        return Err(recipe_io_error(io::Error::other("expected a regular file")));
-    }
-    let mut file = File::open(path).map_err(recipe_io_error)?;
-    if !file.metadata().map_err(recipe_io_error)?.is_file() {
-        return Err(recipe_io_error(io::Error::other("expected a regular file")));
-    }
-    let mut bytes = Vec::new();
-    (&mut file)
-        .take(budget.max_recipe_bytes as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(recipe_io_error)?;
-    Recipe::from_json_with_cli_params(&bytes, raw_pairs, budget, &TemplateBudget::default())
-}
-
-fn recipe_io_error(error: io::Error) -> ModelError {
-    ModelError::new(ModelErrorKind::InvalidRecipe, error.to_string())
-}
 
 pub(super) struct Resolver<'a> {
     io: SnapshotIo<'a>,
     pub(super) resolved_inputs: Vec<PathBuf>,
     pub(super) diagnostics: Vec<Diagnostic>,
-    strict: bool,
+    strict_preset: Option<GltfStrictPresetArg>,
     cancellation: &'a CancellationToken,
 }
 
@@ -53,7 +34,7 @@ impl<'a> Resolver<'a> {
     pub(super) fn new(
         root: PathBuf,
         recipe: PathBuf,
-        strict: bool,
+        strict_preset: Option<GltfStrictPresetArg>,
         cancellation: &'a CancellationToken,
     ) -> io::Result<Self> {
         if !root.is_dir() {
@@ -72,7 +53,7 @@ impl<'a> Resolver<'a> {
             },
             resolved_inputs: vec![recipe],
             diagnostics: Vec::new(),
-            strict,
+            strict_preset,
             cancellation,
         })
     }
@@ -131,8 +112,14 @@ impl ExternalAssetResolver for Resolver<'_> {
         let cache = self.io.cache.get_mut().expect("asset cache mutex");
         cache.max_file = limits.max_file_bytes;
         cache.remaining = limits.max_total_bytes;
-        let result =
-            importer(self.strict, limits, None, self.cancellation).read_asset(&self.io, &path);
+        let result = importer(
+            self.strict_preset.is_some(),
+            self.strict_preset,
+            limits,
+            None,
+            self.cancellation,
+        )
+        .read_asset(&self.io, &path);
         if let Some(refusal) = self.io.refusal.get_mut().expect("asset IO mutex").take() {
             return Err(asset_error(&path, refusal));
         }
@@ -150,6 +137,18 @@ impl ExternalAssetResolver for Resolver<'_> {
             content_digest: compute_build_key(path.as_str(), &digests, "kitbash dependencies v1"),
             logical_ref: path.as_str().to_owned(),
         })
+    }
+
+    fn condition_external(
+        &self,
+        scene: &mut Scene,
+        steps: &[ExternalCleanupStep],
+        def_name: &str,
+        logical_ref: &str,
+        ledger: &mut ModelLedger,
+        control: &ExternalCleanupControl<'_>,
+    ) -> Result<ExternalCleanupReport, ModelError> {
+        condition_external_scene(scene, steps, def_name, logical_ref, ledger, control)
     }
 }
 
@@ -371,7 +370,7 @@ mod tests {
         let edited = b"v 0 0 0\nv 2 0 0\nv 0 1 0\nf 1 2 3\n";
         fs::write(&file, original).unwrap();
         let cancellation = CancellationToken::new();
-        let mut resolver = Resolver::new(root, file.clone(), false, &cancellation).unwrap();
+        let mut resolver = Resolver::new(root, file.clone(), None, &cancellation).unwrap();
         let limits = ImportLimits::default();
         let cache = resolver.io.cache.get_mut().unwrap();
         cache.max_file = original.len() as u64 - 1;
@@ -381,7 +380,7 @@ mod tests {
             Err(IoError::LimitExceeded { .. })
         ));
         resolver.io.cache.get_mut().unwrap().max_file = limits.max_file_bytes;
-        let report = importer(false, limits, None, &cancellation)
+        let report = importer(false, None, limits, None, &cancellation)
             .read_asset(&resolver.io, &path)
             .unwrap();
         let observed = &report.observed_assets[0];

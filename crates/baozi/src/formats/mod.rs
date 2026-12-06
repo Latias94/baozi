@@ -8,6 +8,7 @@ pub use baozi_format_bvh as bvh;
 pub use baozi_format_collada as collada;
 #[cfg(feature = "format-fbx")]
 pub use baozi_format_fbx as fbx;
+/// glTF and GLB import, including [`gltf::GltfStrictPreset`] for Strict validation.
 #[cfg(feature = "format-gltf")]
 pub use baozi_format_gltf as gltf;
 #[cfg(feature = "format-obj")]

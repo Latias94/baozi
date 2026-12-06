@@ -47,6 +47,8 @@ fitted.export_file(Path("model.usdz"))
 
 `load_file(path, *, mode="lenient", limits=None, pipeline=None)` accepts a string or `PathLike[str]` and resolves dependencies through the native filesystem relative to the model directory. `load_bytes(name, data, *, mode="lenient", limits=None, pipeline=None)` accepts `bytes` and uses `name` as a format hint. Use it for self-contained assets. A sidecar unavailable to `load_bytes` is observed as `failed`. A missing file resolved through `load_file` is observed as `missing`.
 
+In Baozi 0.2.0, Strict glTF and GLB imports default to the `"khronos_validator"` preset. It accepts and normalizes near-unit directions and rotations within the Khronos Validator tolerances. To require the tighter unit checks, pass `mode="strict", gltf_strict_preset="exact"` to either loader. `GltfStrictPreset` types both preset names. Supplying a preset in lenient mode raises `ValueError`.
+
 The import plugins support OBJ/MTL, PLY, STL, glTF/GLB/VRM, 3MF, FBX, COLLADA, USD/USDZ, BVH, URDF, and MJCF within Baozi's format profiles. Both loaders return `ImportReport` with the `scene`, a format ID, `diagnostics`, and `observed_assets`. Use `has_warnings` and `has_errors` to check for the corresponding diagnostic severities. Each observation contains a path, status, and byte count when loaded. [Format profiles](https://github.com/Latias94/baozi/blob/main/docs/formats/support-matrix.md)
 
 `ImportLimits` and `PipelineOptions` are typed dictionaries. Integer limit values override the corresponding defaults. Pipeline keys enable the selected passes.
@@ -88,6 +90,54 @@ The explicit selection also works with literal names, including authored sockets
 built-in anchors. `Assembly.add(..., parent="base")` selects a previously registered placement
 by its literal name when the method is called.
 
+## Read, write, and compile `.bzi` recipes
+
+The `baozi3d.model` text helpers use the same Recipe v1 schema as JSON. A `.bzi` document begins with `bzi 1` and supports units such as `cm`, parameters, and operation pipelines.
+
+```python
+from baozi3d import model
+
+source = """bzi 1
+param width: float = 1m
+override width = 80cm
+body = box($width, 25cm, 50cm)
+root {source: body}
+"""
+
+params = {"width": 1.2}
+recipe_json = model.parse_bzi_to_recipe_json(source, params=params)
+resolved_bzi = model.format_recipe_bzi(recipe_json)
+compiled = model.compile_recipe_text(source, params=params)
+```
+
+`parse_bzi_to_recipe_json` returns canonical resolved JSON. `compile_recipe_text` detects Recipe v1 JSON and `bzi 1` text and accepts the usual modeling options, including `assets` and `cancellation`. For BZI, explicit `params` override embedded `override` values by key. Each helper accepts a `ModelBudget`. BZI errors include a one-based `line:column` when a source location is available, and exceeded limits raise `BaoziLimitExceededError`.
+
+Pass `template=True` to `format_recipe_bzi` with unresolved recipe JSON, such as `Assembly.to_template_json()`, to retain editable parameter declarations and expressions. Supplied `params` become `override` statements in the output. The default `template=False` resolves parameters before formatting.
+
+## Clean up external geometry
+
+Supply imported scene snapshots through `assets` when compiling a recipe that references external geometry.
+
+```python
+import baozi3d
+from baozi3d import model
+
+scan = baozi3d.load_file("scan.glb").scene
+fitted = (model.Solid.external_part("scan.glb")
+          .condition_external([
+              {"step": "remove_degenerates"},
+              {"step": "weld_vertices"},
+              {"step": "recompute_normals", "overwrite_existing": True},
+          ])
+          .fit_bounds(target_extent_m=1.0))
+proxy = fitted.collision_proxy(kind="box", margin_m=0.02)
+compiled = proxy.compile(assets={"scan.glb": scan})
+```
+
+`condition_external` applies recipe steps in the asset's source space. `fit_bounds` scales evaluated geometry uniformly to `target_extent_m` or `fit_box_m` and can center and ground it. `collision_proxy` generates an enclosing box or capsule. All three operations also work in `.bzi` text and Recipe v1 JSON.
+
+`CompiledModel.cleanup_reports` returns a list of dictionaries with the asset reference, cleanup definition name, adapter tag, and ordered step reports. Steps include `status` (`applied`, `no_change`, `skipped`, or `partial`), before and after triangle and vertex counts, diagnostics with source mesh or primitive IDs when available, and dropped-diagnostic counts and severity. Compiles without external cleanup return an empty list.
+
 ## Author recipes in a session
 
 ```python
@@ -107,6 +157,10 @@ if receipt["committed"]:
 Use `Session.init(path)` to initialize a directory and `Session.open(path)` to reopen it. Use `read_only=True` with `open` or `in_memory` to keep the handle read-only. Pass `asset_root` and `export_root` to authorize native ingest and materialization. Both execution methods accept per-call roots, `read_only=True`, and `lock_timeout_ms`.
 
 `execute_json` takes the original request string and returns the compact JSON receipt. `execute` accepts a mapping of JSON values or the same original string and returns a dictionary. Both enforce the request byte budget during encoding. Mapping keys must be strings, numbers must be finite, and containers must be acyclic. Use raw JSON to preserve exact numeric spellings for recipe parsing and request replay. `head()` exposes `store_instance_id`, `commit_seq`, `recipe_rev`, and `commit_id`. Receipts use the session protocol's `head_commit` field. `Session.describe()` lists the tools and operations, and `Session.describe("box")` returns the matching schema and example.
+
+Set `import_policy={"strict": True, "gltf_strict_preset": "exact"}` on an edit to select the Exact glTF preset for external assets. Newly specified Strict policies use `"khronos_validator"` by default. Stored Strict policies from before M6 with the preset omitted replay as Exact.
+
+Session receipts include external cleanup reports in `receipt["data"]["cleanup"]` when the build runs cleanup. In edit `outputs`, set `checkout_recipe` to `{"filename": "recipe.bzi", "format": "bzi"}` to produce text. Add `"template": True` to keep the editable template and its overrides. Set `compress` on individual `exports` entries to override the compression from `delivery` or the target's default, for example `{"filename": "packed.glb", "compress": "meshopt"}`.
 
 Native session operations release the GIL. Pass a shared `CancellationToken` to `Session.open`, `head`, `execute`, `execute_json`, `gc`, or `recover` to request cancellation from another thread. `gc()` sweeps unreferenced objects and abandoned temporary files. `recover(recreate=True)` rotates the store generation. Session exceptions carry stable codes such as `session.head_conflict`, `session.invalid_request`, and `session.cancelled`. An exception with `code == "session.idempotency_expired"` exposes the original commit through `original_commit_seq` and `original_commit_id`. A rejected verification returns a receipt with `committed=False` and `gate_failures`, including available witness coordinates.
 

@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import struct
 import tempfile
 import threading
 import time
@@ -23,6 +24,8 @@ from baozi3d import (
     BaoziSessionError,
     CancellationToken,
     Session,
+    load_bytes,
+    model,
 )
 
 
@@ -291,6 +294,89 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(len(data), first["total_bytes"])
         self.assertEqual(hashlib.sha256(data).hexdigest(), artifact["sha256"])
         self.assertEqual(rest["sha256"], artifact["sha256"])
+
+    def test_import_policy_selects_the_gltf_strict_preset(self):
+        seed = Path(__file__).resolve().parents[3] / "fuzz/corpus/gltf_import/triangle_data_uri.gltf"
+        document = json.loads(seed.read_bytes())
+        document["accessors"][0].update(min=[0, 0, 0], max=[1, 1, 0])
+        document["nodes"][0]["rotation"] = [0.0, 0.0, 0.0, 0.994]
+        name = "near-unit.gltf"
+        session = Session.in_memory()
+
+        def apply(preset, strict=True):
+            return session.execute(edit(
+                preset, replace_recipe({"mesh": {"op": "external_part", "logical_ref": name}}, [{"source": "mesh"}]),
+                asset_ingest={"files": {name: list(json.dumps(document).encode())}},
+                import_policy={"strict": strict, "gltf_strict_preset": preset}, verify={"strict": False},
+            ))
+
+        accepted = apply("khronos_validator")
+        self.assertTrue(accepted["committed"], accepted["gate_failures"])
+        revision = session.execute({"tool": "query", "action": "inspect"})["data"]["revision"]
+        self.assertEqual(revision["import_policy"]["gltf_strict_preset"], "khronos_validator")
+        baseline = session.head()
+        exact = apply("exact")
+        self.assertFalse(exact["committed"])
+        (failure,) = exact["gate_failures"]
+        self.assertEqual(failure["code"], "compile_failed")
+        self.assertIn("unit quaternion", failure["message"])
+        with self.assertRaisesRegex(BaoziInvalidInputError, "gltf_strict_preset requires strict imports"):
+            apply("exact", strict=False)
+        self.assertEqual(session.head(), baseline)
+
+    def test_cleanup_receipt_bzi_checkout_and_per_export_compression(self):
+        session = Session.in_memory()
+        recipe = replace_recipe({
+            "mesh": {"op": "external_part", "logical_ref": "triangle.obj"},
+            "cleaned": {"op": "condition_external", "source": "mesh", "steps": [
+                {"step": "fix_infacing_normals"}, {"step": "recompute_normals"},
+            ]},
+        }, [{"source": "cleaned"}])
+        receipt = session.execute(edit(
+            "clean-and-export", recipe, asset_ingest={"files": {"triangle.obj": list(TRIANGLE)}},
+            verify={"strict": False},
+            outputs={
+                "checkout_recipe": {"filename": "recipe.bzi", "format": "bzi"},
+                "delivery": {"compress": "meshopt"},
+                "exports": [{"filename": "plain.glb", "compress": "none"},
+                            {"filename": "packed.glb", "compress": "meshopt"}],
+            },
+        ))
+        self.assertTrue(receipt["committed"], receipt["gate_failures"])
+        (report,) = receipt["data"]["cleanup"]
+        self.assertEqual((report["def_name"], report["logical_ref"]), ("cleaned", "triangle.obj"))
+        skipped, recomputed = report["steps"]
+        self.assertEqual((skipped["status"], recomputed["status"]), ("skipped", "applied"))
+        self.assertEqual((recomputed["triangles_before"], recomputed["triangles_after"]), (1, 1))
+        (warning,) = skipped["diagnostics"]
+        self.assertEqual(warning["code"], "fix_normals.skipped_open_shell")
+        self.assertEqual(warning["source_mesh"], 0)
+
+        artifacts = {artifact["filename"]: artifact for artifact in receipt["artifacts"]}
+
+        def read_artifact(name):
+            artifact = artifacts[name]
+            chunk = session.execute({
+                "tool": "query", "action": "read_artifact", "store_instance_id": artifact["store_instance_id"],
+                "artifact_id": artifact["artifact_id"], "max_bytes": artifact["byte_len"],
+            })["artifact_chunk"]
+            self.assertTrue(chunk["eof"])
+            return base64.b64decode(chunk["data_base64"])
+
+        checkout = read_artifact("recipe.bzi").decode()
+        self.assertTrue(checkout.startswith("bzi 1\n"))
+        revision = session.execute({"tool": "query", "action": "inspect"})["data"]["revision"]
+        self.assertEqual(model.parse_bzi_to_recipe_json(checkout), revision["recipe_canonical_json"])
+
+        for filename, compressed in [("plain.glb", False), ("packed.glb", True)]:
+            with self.subTest(filename=filename):
+                data = read_artifact(filename)
+                self.assertEqual(data[:4], b"glTF")
+                length = struct.unpack_from("<I", data, 12)[0]
+                document = json.loads(data[20:20 + length])
+                self.assertEqual("EXT_meshopt_compression" in document.get("extensionsUsed", []), compressed)
+                scene = load_bytes(filename, data, mode="strict").scene
+                self.assertEqual(scene.quality().triangle_count, 1)
 
     def test_host_roots_are_forwarded_from_constructor_and_call(self):
         with tempfile.TemporaryDirectory() as directory:

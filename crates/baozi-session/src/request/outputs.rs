@@ -129,11 +129,29 @@ fn visual_render<'de, D: Deserializer<'de>>(de: D) -> Result<RenderSpec, D::Erro
     Ok(render)
 }
 
+/// Encoding of an expanded recipe or template checkout.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckoutRecipeFormat {
+    /// Canonical recipe JSON or a JSON envelope containing the template and overrides.
+    #[default]
+    Json,
+    /// Text in the `bzi 1` recipe language.
+    Bzi,
+}
+
+impl CheckoutRecipeFormat {
+    /// Returns whether this is the default JSON encoding.
+    pub const fn is_json(&self) -> bool {
+        matches!(self, Self::Json)
+    }
+}
+
 /// A deliverable containing the expanded recipe or its template and overrides.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckoutRecipeSpec {
-    /// Logical filename for the recipe JSON.
+    /// Logical filename for the recipe checkout.
     pub filename: String,
     /// Check out the original template and override map.
     #[serde(default)]
@@ -141,6 +159,9 @@ pub struct CheckoutRecipeSpec {
     /// Optional companion filename for the asset lock manifest.
     #[serde(default)]
     pub asset_lock_filename: Option<String>,
+    /// Output encoding, independent of the filename extension.
+    #[serde(default, skip_serializing_if = "CheckoutRecipeFormat::is_json")]
+    pub format: CheckoutRecipeFormat,
 }
 
 /// Output plan shared by verified edits and standalone builds.

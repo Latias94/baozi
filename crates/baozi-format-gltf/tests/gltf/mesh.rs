@@ -8,7 +8,7 @@ use baozi_import::{
 };
 use serde_json::{Value, json};
 
-use super::{glb, importer, point_document, read};
+use super::{exact_importer, glb, importer, point_document, read};
 
 struct Geometry {
     doc: Value,
@@ -211,6 +211,7 @@ fn quantized_mesh_preserves_decoded_positions_normals_tangents_and_uvs() {
 
 #[test]
 fn direction_repair_is_component_aware_and_lenient_for_any_nonzero_length() {
+    let exact = exact_importer();
     let strict = importer().with_mode(ImportMode::Strict);
     for (component, bytes, normalized) in [
         (5120, signed_bytes(5120, &[126, 0, 0]), true),
@@ -232,7 +233,7 @@ fn direction_repair_is_component_aware_and_lenient_for_any_nonzero_length() {
             json!({"type":"VEC3","count":1,"componentType":component,"normalized":normalized}),
             &bytes,
         );
-        let error = mesh.read(&strict).unwrap_err();
+        let error = mesh.read(&exact).unwrap_err();
         assert!(error.to_string().contains("non-unit direction"), "{error}");
         let report = mesh.read(&importer()).unwrap();
         let primitive = &report.scene.meshes[0].primitives[0];
@@ -250,15 +251,19 @@ fn direction_repair_is_component_aware_and_lenient_for_any_nonzero_length() {
                 .iter()
                 .any(|diag| diag.code == "gltf-direction-length")
         );
+        if component == 5122 {
+            assert_eq!(mesh.read(&strict).unwrap(), report);
+        } else {
+            let error = mesh.read(&strict).unwrap_err();
+            assert!(error.to_string().contains("non-unit direction"), "{error}");
+        }
     }
 }
 
 #[test]
 fn khronos_normals_recover_only_bounded_nonzero_length_errors() {
+    let exact = exact_importer();
     let strict = importer().with_mode(ImportMode::Strict);
-    let khronos = importer()
-        .with_mode(ImportMode::Strict)
-        .with_option(GltfOptions::khronos_validator());
     for length in [0.999_952_434_f64 as f32, 1.005, 1.0068, 0.0, f32::INFINITY] {
         let mut mesh = Geometry::new();
         mesh.attribute(
@@ -266,9 +271,9 @@ fn khronos_normals_recover_only_bounded_nonzero_length_errors() {
             json!({"type":"VEC3","count":1,"componentType":5126}),
             &[0.0, 0.0, length].map(f32::to_le_bytes).concat(),
         );
-        assert!(mesh.read(&strict).is_err(), "normal length {length}");
+        assert!(mesh.read(&exact).is_err(), "normal length {length}");
         if (0.99..=1.005).contains(&length) {
-            let report = mesh.read(&khronos).unwrap();
+            let report = mesh.read(&strict).unwrap();
             assert_eq!(
                 report.scene.meshes[0].primitives[0]
                     .normals
@@ -286,7 +291,7 @@ fn khronos_normals_recover_only_bounded_nonzero_length_errors() {
                 }),
             );
         } else {
-            let error = mesh.read(&khronos).unwrap_err();
+            let error = mesh.read(&strict).unwrap_err();
             assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
         }
     }
@@ -303,29 +308,26 @@ fn direction_preset_can_be_tighter_than_the_legacy_integer_tolerance() {
         json!({"type":"VEC3","count":1,"componentType":5120,"normalized":true}),
         &[77, 75, 66],
     );
-    let strict = importer().with_mode(ImportMode::Strict);
-    let report = mesh.read(&strict).unwrap();
+    let report = mesh.read(&exact_importer()).unwrap();
     assert!(report.diagnostics.is_empty());
     let error = mesh
-        .read(&strict.with_option(GltfOptions::khronos_validator()))
+        .read(&importer().with_mode(ImportMode::Strict))
         .unwrap_err();
     assert!(error.to_string().contains("non-unit direction"), "{error}");
 }
 
 #[test]
 fn strict_tangent_tolerance_repairs_xyz_and_requires_valid_handedness() {
+    let exact = exact_importer();
     let strict = importer().with_mode(ImportMode::Strict);
-    let preset = importer()
-        .with_mode(ImportMode::Strict)
-        .with_option(GltfOptions::khronos_validator());
     let normals_only = importer().with_mode(ImportMode::Strict).with_option(
         GltfOptions::default().with_strict_tolerances(
-            GltfStrictTolerances::default().with_normal_length_tolerance(1.0),
+            GltfStrictTolerances::exact().with_normal_length_tolerance(1.0),
         ),
     );
     let tangents_only = importer().with_mode(ImportMode::Strict).with_option(
         GltfOptions::default().with_strict_tolerances(
-            GltfStrictTolerances::default().with_tangent_length_tolerance(0.006),
+            GltfStrictTolerances::exact().with_tangent_length_tolerance(0.006),
         ),
     );
     for (length, sign) in [(1.005, -1.0), (1.005, 0.0), (0.0, 1.0), (1.0068, 1.0)] {
@@ -340,9 +342,9 @@ fn strict_tangent_tolerance_repairs_xyz_and_requires_valid_handedness() {
             json!({"type":"VEC4","count":1,"componentType":5126}),
             &[length, 0.0, 0.0, sign].map(f32::to_le_bytes).concat(),
         );
-        assert!(mesh.read(&strict).is_err());
+        assert!(mesh.read(&exact).is_err());
         assert!(mesh.read(&normals_only).is_err());
-        for configured in [&preset, &tangents_only] {
+        for configured in [&strict, &tangents_only] {
             if (length, sign) == (1.005, -1.0) {
                 let report = mesh.read(configured).unwrap();
                 assert_eq!(
@@ -426,10 +428,8 @@ fn joint_indices_paired_with_zero_weight_do_not_reach_scene_validation() {
 
 #[test]
 fn skin_weight_rounding_scales_with_row_width_and_lenient_repairs_positive_sums() {
+    let exact = exact_importer();
     let strict = importer().with_mode(ImportMode::Strict);
-    let khronos = importer()
-        .with_mode(ImportMode::Strict)
-        .with_option(GltfOptions::khronos_validator());
     let u8_weights = skinned_geometry(&[([0, 1, 2, 3], [33, 33, 32, 32]), ([4, 5, 6, 7], [32; 4])]);
     let u8_rounding = skinned_geometry(&[([0, 1, 2, 3], [64; 4])]);
     let mut u16_weights = skinned_geometry(&[([0, 1, 2, 3], [255, 0, 0, 0])]);
@@ -443,7 +443,7 @@ fn skin_weight_rounding_scales_with_row_width_and_lenient_repairs_positive_sums(
         &lanes,
     );
     for mesh in [u8_weights, u8_rounding, u16_weights] {
-        let report = mesh.read(&strict).unwrap();
+        let report = mesh.read(&exact).unwrap();
         let rows = report.scene.meshes[0].primitives[0]
             .influences
             .as_ref()
@@ -455,13 +455,15 @@ fn skin_weight_rounding_scales_with_row_width_and_lenient_repairs_positive_sums(
                 .iter()
                 .all(|diagnostic| diagnostic.code != "gltf-skin-weight-rounding")
         );
-        let error = mesh.read(&khronos).unwrap_err();
+        let error = mesh.read(&strict).unwrap_err();
         assert!(error.to_string().contains("do not sum to one"), "{error}");
     }
 
     let narrow = skinned_geometry(&[([0, 1, 2, 3], [65, 65, 64, 64])]);
-    let error = narrow.read(&strict).unwrap_err();
-    assert!(error.to_string().contains("do not sum to one"), "{error}");
+    for configured in [&exact, &strict] {
+        let error = narrow.read(configured).unwrap_err();
+        assert!(error.to_string().contains("do not sum to one"), "{error}");
+    }
     let underweight = skinned_geometry(&[([0, 1, 2, 3], [32, 32, 0, 0])]);
     let report = underweight.read(&importer()).unwrap();
     let rows = report.scene.meshes[0].primitives[0]
@@ -481,24 +483,22 @@ fn skin_weight_rounding_scales_with_row_width_and_lenient_repairs_positive_sums(
 
 #[test]
 fn strict_skin_sum_policies_use_active_weights_and_their_own_thresholds() {
+    let exact = exact_importer();
     let strict = importer().with_mode(ImportMode::Strict);
-    let khronos = importer()
-        .with_mode(ImportMode::Strict)
-        .with_option(GltfOptions::khronos_validator());
     let fixed = |tolerance| {
         importer().with_mode(ImportMode::Strict).with_option(
             GltfOptions::default().with_strict_tolerances(
-                GltfStrictTolerances::default()
+                GltfStrictTolerances::exact()
                     .with_skin_weight_sum_policy(GltfSkinWeightSumPolicy::Fixed(tolerance)),
             ),
         )
     };
     let four = float_skinned_geometry(&[([0, 1, 2, 3], [0.25, 0.25, 0.25, 0.250_000_6])]);
-    for configured in [&strict, &fixed(5e-7)] {
+    for configured in [&exact, &fixed(5e-7)] {
         let error = four.read(configured).unwrap_err();
         assert!(error.to_string().contains("do not sum to one"), "{error}");
     }
-    for configured in [&khronos, &fixed(6e-7)] {
+    for configured in [&strict, &fixed(6e-7)] {
         let report = four.read(configured).unwrap();
         let rows = report.scene.meshes[0].primitives[0]
             .influences
@@ -520,7 +520,7 @@ fn strict_skin_sum_policies_use_active_weights_and_their_own_thresholds() {
     }
 
     let single = float_skinned_geometry(&[([0; 4], [0.999_999_7, 0.0, 0.0, 0.0])]);
-    for configured in [&strict, &fixed(3e-7)] {
+    for configured in [&exact, &fixed(3e-7)] {
         let report = single.read(configured).unwrap();
         let rows = report.scene.meshes[0].primitives[0]
             .influences
@@ -529,7 +529,7 @@ fn strict_skin_sum_policies_use_active_weights_and_their_own_thresholds() {
         assert_eq!(rows.weights[0].to_bits(), 0.999_999_7_f32.to_bits());
         assert!(report.diagnostics.is_empty());
     }
-    for configured in [&khronos, &fixed(2e-7)] {
+    for configured in [&strict, &fixed(2e-7)] {
         let error = single.read(configured).unwrap_err();
         assert!(error.to_string().contains("do not sum to one"), "{error}");
     }
@@ -541,7 +541,7 @@ fn strict_skin_sum_policies_use_active_weights_and_their_own_thresholds() {
         ([0; 4], [0.5, 0.5, 0.0, 0.0]),
     ] {
         let mesh = float_skinned_geometry(&[(joints, weights)]);
-        for configured in [&strict, &khronos, &fixed(1.0)] {
+        for configured in [&exact, &strict, &fixed(1.0)] {
             let error = mesh.read(configured).unwrap_err();
             assert!(matches!(error.kind(), ImportErrorKind::InvalidData { .. }));
         }
@@ -711,15 +711,12 @@ fn float_color_clamping_requires_lenient_mode_or_an_explicit_strict_tolerance() 
         &bytes,
     );
     let strict = importer().with_mode(ImportMode::Strict);
-    let khronos = importer()
-        .with_mode(ImportMode::Strict)
-        .with_option(GltfOptions::khronos_validator());
     let configured = importer().with_mode(ImportMode::Strict).with_option(
-        GltfOptions::khronos_validator().with_strict_tolerances(
-            GltfStrictTolerances::khronos_validator().with_f32_color_rounding_tolerance(1e-6),
+        GltfOptions::default().with_strict_tolerances(
+            GltfStrictTolerances::exact().with_f32_color_rounding_tolerance(1e-6),
         ),
     );
-    for exact in [&strict, &khronos] {
+    for exact in [&strict, &exact_importer()] {
         let error = mesh.read(exact).unwrap_err();
         assert!(error.to_string().contains("color is outside"), "{error}");
     }
@@ -748,19 +745,15 @@ fn strict_f32_extrema_use_an_explicit_relative_tolerance() {
         &[x, 0.0, 0.0].map(f32::to_le_bytes).concat(),
     );
     let strict = importer().with_mode(ImportMode::Strict);
-    let khronos = importer()
-        .with_mode(ImportMode::Strict)
-        .with_option(GltfOptions::khronos_validator());
     let configured = |tolerance| {
         importer().with_mode(ImportMode::Strict).with_option(
-            GltfOptions::khronos_validator().with_strict_tolerances(
-                GltfStrictTolerances::khronos_validator()
-                    .with_f32_extrema_relative_tolerance(tolerance),
+            GltfOptions::default().with_strict_tolerances(
+                GltfStrictTolerances::exact().with_f32_extrema_relative_tolerance(tolerance),
             ),
         )
     };
-    for exact in [&strict, &khronos, &configured(1e-8)] {
-        let error = mesh.read(exact).unwrap_err();
+    for configured in [&strict, &exact_importer(), &configured(1e-8)] {
+        let error = mesh.read(configured).unwrap_err();
         assert!(error.to_string().contains("min/max"), "{error}");
     }
     let report = mesh.read(&configured(1e-6)).unwrap();

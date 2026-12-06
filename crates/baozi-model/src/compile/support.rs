@@ -68,7 +68,8 @@ impl Evaluator<'_, '_> {
                 }
             }
             Shape::Group(children) => self.probe_children(children, &mat, probe, depth + 1)?,
-            Shape::External(scene) => {
+            Shape::External(external) => {
+                let scene = &external.scene;
                 let visible = mating_visibility(scene, &mut self.ledger, self.control)?;
                 self.ledger
                     .charge_buffer(scene.nodes.len(), 3 * size_of::<Mat4D>())?;

@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, fmt};
 
+use baozi_model::{ExternalCleanupReport, ExternalCleanupSeverity, ExternalCleanupStepReport};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{SessionReceipt, store::sha256_hex};
@@ -25,6 +26,29 @@ impl From<baozi_import::Severity> for FindingSeverity {
             baozi_import::Severity::Error => Self::Error,
         }
     }
+}
+
+impl From<ExternalCleanupSeverity> for FindingSeverity {
+    fn from(value: ExternalCleanupSeverity) -> Self {
+        match value {
+            ExternalCleanupSeverity::Info => Self::Info,
+            ExternalCleanupSeverity::Warning => Self::Warning,
+            ExternalCleanupSeverity::Error => Self::Error,
+        }
+    }
+}
+
+/// Returns the highest reported severity among omitted cleanup diagnostics.
+///
+/// A positive omission count without severity metadata is treated as a warning.
+/// A zero count returns `None`, regardless of the reported severity.
+pub fn cleanup_omission_severity(
+    step: &ExternalCleanupStepReport,
+) -> Option<ExternalCleanupSeverity> {
+    (step.dropped_diagnostics > 0).then(|| {
+        step.max_dropped_severity
+            .unwrap_or(ExternalCleanupSeverity::Warning)
+    })
 }
 
 /// Identity of one body in a physical contact pair.
@@ -74,6 +98,11 @@ pub enum DiagnosticSubject {
         /// Zero-based channel within the clip.
         channel: Option<usize>,
     },
+    /// A logical mesh.
+    Mesh {
+        /// Zero-based mesh index.
+        mesh: usize,
+    },
     /// A model primitive in one logical mesh.
     Primitive {
         /// Zero-based mesh index.
@@ -97,6 +126,17 @@ pub enum DiagnosticSubject {
         a: ContactEndpoint,
         /// Second endpoint in canonical order.
         b: ContactEndpoint,
+    },
+    /// A diagnostic scoped to one external cleanup step in a recipe definition.
+    Cleanup {
+        /// Exact logical reference in the recipe.
+        logical_ref: String,
+        /// Authored name of the cleanup definition.
+        def_name: String,
+        /// Zero-based index of the authored cleanup step.
+        step_index: usize,
+        /// Entity reported by the step, or the whole step when no entity is known.
+        subject: Box<DiagnosticSubject>,
     },
 }
 
@@ -264,6 +304,8 @@ pub enum DeltaMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct AuditSnapshot {
     pub(crate) profile_key: String,
+    #[serde(skip)]
+    pub(crate) legacy_profile_key: Option<String>,
     pub(crate) recipe_rev: Option<String>,
     pub(crate) complete: bool,
     pub(crate) findings: Vec<Finding>,
@@ -279,8 +321,15 @@ impl AuditSnapshot {
         receipt.audit_profile_key = Some(self.profile_key.clone());
         receipt.audited_recipe_rev.clone_from(&self.recipe_rev);
         receipt.finding_set_complete = self.complete;
+        let policy_matches = receipt
+            .changed_parts
+            .as_ref()
+            .is_none_or(|parts| !parts.assets.import_policy_changed);
         let same_profile = reference.filter(|old| {
-            old.profile_key == self.profile_key && old.recipe_rev.as_deref() == baseline_rev
+            policy_matches
+                && (old.profile_key == self.profile_key
+                    || self.legacy_profile_key.as_ref() == Some(&old.profile_key))
+                && old.recipe_rev.as_deref() == baseline_rev
         });
         match same_profile {
             Some(old) if self.complete && old.complete => {
@@ -433,6 +482,47 @@ impl Findings {
         }
     }
 
+    pub(crate) fn cleanup(&mut self, report: &ExternalCleanupReport, strict: bool) {
+        for step in &report.steps {
+            let scope = |subject| DiagnosticSubject::Cleanup {
+                logical_ref: report.logical_ref.clone(),
+                def_name: report.def_name.clone(),
+                step_index: step.step_index,
+                subject: Box::new(subject),
+            };
+            if let Some(severity) = cleanup_omission_severity(step) {
+                self.truncation(true, strict, "cleanup");
+                self.push(
+                    "session.cleanup_diagnostic_omitted",
+                    severity.into(),
+                    scope(DiagnosticSubject::Scene),
+                    format!(
+                        "Cleanup step {} ({}) omitted {} diagnostics",
+                        step.step_index, step.step_name, step.dropped_diagnostics,
+                    ),
+                );
+            }
+            for diagnostic in &step.diagnostics {
+                let subject = match (diagnostic.source_mesh, diagnostic.source_primitive) {
+                    (Some(mesh), Some(primitive)) => DiagnosticSubject::Primitive {
+                        mesh: mesh as usize,
+                        primitive: primitive as usize,
+                    },
+                    (Some(mesh), None) => DiagnosticSubject::Mesh {
+                        mesh: mesh as usize,
+                    },
+                    (None, _) => DiagnosticSubject::Scene,
+                };
+                self.push(
+                    diagnostic.code.as_str(),
+                    diagnostic.severity.into(),
+                    scope(subject),
+                    diagnostic.message.as_str(),
+                );
+            }
+        }
+    }
+
     pub(crate) fn host(&mut self, diagnostics: crate::HostDiagnostics, strict: bool, stage: &str) {
         self.truncation(diagnostics.diagnostics_truncated, strict, stage);
         if let Some(severity) = diagnostics.max_dropped_diagnostic_severity {
@@ -452,6 +542,7 @@ impl Findings {
     pub(crate) fn finish(
         mut self,
         profile_key: String,
+        legacy_profile_key: Option<String>,
         recipe_rev: Option<String>,
         fail_on: FindingSeverity,
     ) -> (AuditSnapshot, Vec<GateFailure>) {
@@ -464,6 +555,7 @@ impl Findings {
         (
             AuditSnapshot {
                 profile_key,
+                legacy_profile_key,
                 recipe_rev,
                 complete: self.complete,
                 findings: self.entries,

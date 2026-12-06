@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use baozi::formats::gltf::GltfStrictPreset;
 use baozi::postprocess::{
     NormalizeAnchor, NormalizeMode, NormalizeScene, PackUvs, UvPackDestination, UvPackScope,
     UvTexelDensity,
@@ -16,6 +17,7 @@ use crate::error;
 #[derive(Clone, Copy)]
 pub(crate) struct LoadOptions {
     mode: ImportMode,
+    gltf_strict_preset: Option<GltfStrictPreset>,
     pub limits: ImportLimits,
     passes: PipelineOptions,
 }
@@ -23,6 +25,7 @@ pub(crate) struct LoadOptions {
 impl LoadOptions {
     pub fn parse(
         mode: &str,
+        gltf_strict_preset: Option<&str>,
         limits: Option<&Bound<'_, PyDict>>,
         pipeline: Option<&Bound<'_, PyDict>>,
         pack_uvs: Option<&Bound<'_, PyAny>>,
@@ -32,17 +35,36 @@ impl LoadOptions {
         } else {
             ImportMode::Lenient
         };
+        let gltf_strict_preset = match gltf_strict_preset {
+            None => None,
+            Some(_) if mode != ImportMode::Strict => {
+                return Err(PyValueError::new_err(
+                    "gltf_strict_preset requires mode='strict'",
+                ));
+            }
+            Some("khronos_validator") => Some(GltfStrictPreset::KhronosValidator),
+            Some("exact") => Some(GltfStrictPreset::Exact),
+            Some(_) => {
+                return Err(PyValueError::new_err(
+                    "gltf_strict_preset must be 'khronos_validator' or 'exact'",
+                ));
+            }
+        };
         Ok(Self {
             mode,
+            gltf_strict_preset,
             limits: import_limits(limits)?,
             passes: PipelineOptions::parse(pipeline, pack_uvs)?,
         })
     }
 
     pub fn importer(self) -> Importer {
-        let importer = Importer::default()
+        let mut importer = Importer::default()
             .with_mode(self.mode)
             .with_limits(self.limits);
+        if let Some(preset) = self.gltf_strict_preset {
+            importer = importer.with_option(preset);
+        }
         match self.passes.pipeline() {
             Some(pipeline) => importer.with_postprocess(pipeline),
             None => importer,

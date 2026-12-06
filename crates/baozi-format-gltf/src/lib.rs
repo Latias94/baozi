@@ -24,6 +24,7 @@ mod variants;
 pub mod vrm;
 mod xmp;
 
+pub use baozi_import::GltfStrictPreset;
 pub use draco::{
     DracoAccessorFormat, DracoAccessorRequest, DracoAccessorShape, DracoAttributeRequest,
     DracoComponentType, DracoDecodeRequest, DracoDecodedAccessor, DracoDecodedPrimitive,

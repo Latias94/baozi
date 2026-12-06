@@ -60,18 +60,21 @@ impl<'a> SocketLookup<'a> {
                     self.count(source, name, false, depth + 1)?
                 }
             }
-            NodeDef::Transform { source, .. } | NodeDef::Mirror { source, .. } => {
-                self.count(source, name, local, depth + 1)?
-            }
+            NodeDef::Transform { source, .. }
+            | NodeDef::Mirror { source, .. }
+            | NodeDef::ConditionExternal { source, .. }
+            | NodeDef::FitBounds { source, .. } => self.count(source, name, local, depth + 1)?,
             NodeDef::Shell { source, .. }
             | NodeDef::Deform { source, .. }
             | NodeDef::BevelEdges { source, .. }
             | NodeDef::Subdivide { source, .. }
             | NodeDef::PaintMaterial { source, .. }
-            | NodeDef::TagFaces { source, .. }
-                if local =>
-            {
-                self.count(source, name, true, depth + 1)?
+            | NodeDef::TagFaces { source, .. } => {
+                if local {
+                    self.count(source, name, true, depth + 1)?
+                } else {
+                    0
+                }
             }
             NodeDef::ArrayLinear { source, count, .. }
             | NodeDef::ArrayRadial { source, count, .. } => {
@@ -87,7 +90,22 @@ impl<'a> SocketLookup<'a> {
                 self.count(target, name, true, depth + 1)?
                     + self.count(child, name, true, depth + 1)?
             }
-            _ => 0,
+            // A collision proxy is a fresh mesh with no sockets from its source.
+            NodeDef::CollisionProxy { .. }
+            | NodeDef::Boolean { .. }
+            | NodeDef::Box { .. }
+            | NodeDef::ChamferedBox { .. }
+            | NodeDef::Cylinder { .. }
+            | NodeDef::Cone { .. }
+            | NodeDef::Sphere { .. }
+            | NodeDef::Capsule { .. }
+            | NodeDef::Torus { .. }
+            | NodeDef::Extrude { .. }
+            | NodeDef::Revolve { .. }
+            | NodeDef::Sweep { .. }
+            | NodeDef::Loft { .. }
+            | NodeDef::ExternalPart { .. }
+            | NodeDef::ExternalSolid { .. } => 0,
         }
         .min(2);
         self.ledger

@@ -21,6 +21,9 @@ use baozi::{ImportError, Importer, Scene};
 
 use super::PARSER_LIMITS;
 
+#[path = "../src/support/model_eval_support.rs"]
+mod text;
+
 const RECIPE_BUDGET: ModelBudget = ModelBudget {
     max_recipe_bytes: 16 * 1024,
     max_nodes: 64,
@@ -46,7 +49,11 @@ const MAX_INSTANCES: usize = 128;
 type Previews = [Result<PreviewOutput, PreviewError>; 2];
 
 pub fn fuzz_model_recipe_compile(data: &[u8]) {
+    if let Some(recipe) = text::exercise_bzi(data) {
+        let _ = compile_and_audit(&recipe);
+    }
     if let Ok(recipe) = Recipe::from_json_bounded(data, &RECIPE_BUDGET) {
+        text::exercise_resolved(&recipe);
         let _ = compile_and_audit(&recipe);
     }
     let overrides = BTreeMap::from([("wall".into(), ParamValue::Float(0.125))]);
@@ -84,6 +91,7 @@ fn compile_and_audit(recipe: &Recipe) -> Result<CompiledModel, ModelError> {
 }
 
 pub fn fuzz_eval_audit_preview(data: &[u8]) {
+    let _ = text::exercise_bzi(data);
     let _ = import_and_preview(data);
 }
 
@@ -208,6 +216,14 @@ mod tests {
         let digest = recipe.digest().unwrap();
         assert_eq!(roundtrip.digest().unwrap(), digest);
         assert_eq!(compile_and_audit(&recipe).unwrap().recipe_digest, digest);
+    }
+
+    #[test]
+    fn text_recipe_seed_compiles() {
+        let seed = b"bzi 1\nparam width {type: float, default: 1.0}\n\
+                     override width = float(1.2)\npart = box($width, 1, 1)\nroot {source: part}";
+        let recipe = text::exercise_bzi(seed).expect("BZI seed must parse and roundtrip");
+        compile_and_audit(&recipe).unwrap();
     }
 
     #[test]

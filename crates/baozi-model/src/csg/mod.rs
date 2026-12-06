@@ -57,7 +57,7 @@ pub enum CsgEngineKind {
 pub struct CsgControl<'a> {
     /// Optional flag polled during modeling.
     pub cancel: Option<&'a CancellationToken>,
-    /// Optional monotonic deadline.
+    /// Optional monotonic deadline on targets with a native clock.
     pub deadline: Option<Instant>,
 }
 
@@ -70,6 +70,7 @@ impl CsgControl<'_> {
                 "modeling was cancelled",
             ));
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if self
             .deadline
             .is_some_and(|deadline| Instant::now() >= deadline)

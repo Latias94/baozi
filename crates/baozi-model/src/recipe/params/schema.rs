@@ -1,7 +1,7 @@
 use serde_json::{Map as JsonMap, Value};
 
 #[derive(Clone, Copy)]
-pub(super) enum Scalar {
+pub(in crate::recipe) enum Scalar {
     Float,
     Float32,
     U32,
@@ -12,7 +12,7 @@ pub(super) enum Scalar {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Shape {
+pub(in crate::recipe) enum Shape {
     Scalar(Scalar),
     Array(&'static Shape),
     Map(&'static Shape),
@@ -40,7 +40,7 @@ const SOCKET: Shape = Record(socket);
 const TRACK: Shape = Record(track);
 const SELECTOR: Shape = Shape::Selector;
 
-pub(super) const ROOT: Shape = Record(recipe);
+pub(in crate::recipe) const ROOT: Shape = Record(recipe);
 
 fn recipe(key: &str) -> Shape {
     match key {
@@ -207,6 +207,17 @@ fn attach(key: &str) -> Shape {
     }
 }
 
+fn cleanup_step(key: &str) -> Shape {
+    match key {
+        "target_ratio" | "max_error" | "smooth_angle_deg" => F64,
+        "target_triangles" => Leaf(U32),
+        "lock_boundaries" | "lock_seams" | "overwrite_existing" | "recompute_tangents" => {
+            Leaf(Bool)
+        }
+        _ => Literal,
+    }
+}
+
 fn skeleton(key: &str) -> Shape {
     if key == "joints" {
         Array(&Record(joint))
@@ -305,14 +316,14 @@ fn selector_fields(key: &str) -> Shape {
     }
 }
 
-pub(super) struct NodeFields {
+pub(in crate::recipe) struct NodeFields {
     allowed: &'static [&'static str],
     mirror: bool,
     edge_selector: bool,
 }
 
 impl NodeFields {
-    pub(super) fn new(op: &str) -> Self {
+    pub(in crate::recipe) fn new(op: &str) -> Self {
         let allowed: &'static [&'static str] = match op {
             "box" => &["size"],
             "chamfered_box" => &["size", "chamfer"],
@@ -360,6 +371,15 @@ impl NodeFields {
             ],
             "external_part" => &["logical_ref"],
             "external_solid" => &["logical_ref", "node_filter", "material"],
+            "condition_external" => &["source", "steps"],
+            "fit_bounds" => &[
+                "source",
+                "target_extent_m",
+                "fit_box_m",
+                "center_xz",
+                "ground_y",
+            ],
+            "collision_proxy" => &["source", "kind", "margin_m", "segments"],
             _ => &[],
         };
         Self {
@@ -369,12 +389,16 @@ impl NodeFields {
         }
     }
 
-    pub(super) fn field(&self, key: &str) -> Shape {
+    pub(in crate::recipe) fn accepts_source(&self) -> bool {
+        self.allowed.contains(&"source")
+    }
+
+    pub(in crate::recipe) fn field(&self, key: &str) -> Shape {
         if !self.allowed.contains(&key) {
             return Literal;
         }
         match key {
-            "size" | "step" => VECTOR,
+            "size" | "step" | "fit_box_m" => VECTOR,
             "axis" if self.mirror => Leaf(Text),
             "axis" => VECTOR,
             "chamfer" | "radius_bottom" | "radius_top" | "height" | "radius"
@@ -385,13 +409,13 @@ impl NodeFields {
             "count" => Leaf(Usize),
             "source" | "material" | "tag" | "operation" | "left" | "right" | "engine"
             | "target" | "child" | "logical_ref" | "node_filter" | "target_name" | "child_name"
-            | "scheme" => Leaf(Text),
+            | "scheme" | "kind" => Leaf(Text),
             "path" => Record(path),
             "deform" => Record(deform),
             "sections" => Array(&Record(section)),
-            "closed" | "smooth_normals" => Leaf(Bool),
+            "closed" | "smooth_normals" | "center_xz" | "ground_y" => Leaf(Bool),
             "creases" => Array(&Record(crease)),
-            "width" | "thickness" | "scale_end" => F64,
+            "width" | "thickness" | "scale_end" | "target_extent_m" | "margin_m" => F64,
             "resample_segments" => Leaf(U32),
             "profile" => Record(profile),
             "points_rz" => POINTS,
@@ -400,6 +424,7 @@ impl NodeFields {
             "selector" | "open_faces" => Shape::Selector,
             "assertion" => Shape::Assertion,
             "sockets" => Array(&SOCKET),
+            "steps" => Array(&Record(cleanup_step)),
             "children" => Array(&PLACEMENT),
             "target_socket" | "child_socket" => Shape::SocketRef,
             _ => Literal,
@@ -408,7 +433,7 @@ impl NodeFields {
 }
 
 impl Shape {
-    pub(super) fn field(self, key: &str) -> Shape {
+    pub(in crate::recipe) fn field(self, key: &str) -> Shape {
         match self {
             Self::Map(shape) => *shape,
             Self::Record(fields) => fields(key),

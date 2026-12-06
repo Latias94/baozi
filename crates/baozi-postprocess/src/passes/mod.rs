@@ -38,29 +38,31 @@ pub(crate) mod vertex_map;
 
 pub use bake_uv_transforms::BakeTextureTransforms;
 pub use bone_weights::LimitBoneWeights;
-pub use bounds::GenerateBounds;
+pub use bounds::{GenerateBounds, GenerateBoundsStats, GenerateReferencedBounds};
 pub use cache_opt::OptimizeVertexCache;
 pub use convert_materials::ConvertMaterialsToMetallicRoughness;
 #[cfg(feature = "fingerprint")]
 pub use fingerprint::canonical_geometry_hash;
-pub use fix_normals::FixInfacingNormals;
-pub use join_vertices::UnifyAndJoinVertices;
+pub use fix_normals::{FixInfacingNormals, FixInfacingNormalsStats};
+pub use join_vertices::{UnifyAndJoinVertices, UnifyAndJoinVerticesStats};
 pub use lod::{LodEntry, LodLevelSpec, build_lod_chain, into_lod_chain};
 pub use narrow_positions::NarrowPositionsToF32;
 pub use normalize::{NormalizeAnchor, NormalizeMode, NormalizeScene};
-pub use normals::{GenerateNormals, NormalMode};
+pub use normals::{GenerateNormals, GenerateNormalsStats, NormalMode};
 pub use optimize_graph::OptimizeGraph;
 pub use optimize_meshes::OptimizeMeshes;
 pub use overdraw::OptimizeOverdraw;
 pub use pack_uvs::{PackUvs, UvPackDestination, UvPackLimits, UvPackScope, UvTexelDensity};
 pub use pretransform::PreTransformVertices;
 pub use redundant_materials::RemoveRedundantMaterials;
-pub use sanitize::{RemoveDegenerates, SanitizeInvalidData};
-pub use simplify::SimplifyMesh;
+pub use sanitize::{
+    RemoveDegenerates, RemoveDegeneratesStats, SanitizeInvalidData, SanitizeInvalidDataStats,
+};
+pub use simplify::{SimplifyMesh, SimplifyMeshStats};
 pub use space::{ConvertSpace, FlipUVs};
 pub use split_bones::SplitByBoneCount;
 pub use split_meshes::SplitLargeMeshes;
-pub use tangents::{GenerateBakedTextureTangents, GenerateTangents};
+pub use tangents::{GenerateBakedTextureTangents, GenerateTangents, GenerateTangentsStats};
 pub use transcode_images::{
     ImageTextureUsage, ImageTranscodeRequest, ImageTranscoder, TranscodeImages, TranscodedImage,
 };

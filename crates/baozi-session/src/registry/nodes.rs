@@ -56,7 +56,7 @@ fn entries_with(defs: &Definitions) -> Vec<Operation> {
         ]
     };
     let sketch = json!({"outer": [[0, 0], [1, 0], [0, 1]]});
-    vec![
+    let mut entries = vec![
         make(
             "box",
             "Make an origin-centered box",
@@ -327,5 +327,7 @@ fn entries_with(defs: &Definitions) -> Vec<Operation> {
             ],
             json!({"logical_ref": "parts/body.glb", "node_filter": "Body"}),
         ),
-    ]
+    ];
+    entries.extend(nested::kitbash_entries(defs));
+    entries
 }

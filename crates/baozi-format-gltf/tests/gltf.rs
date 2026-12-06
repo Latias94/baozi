@@ -1,9 +1,11 @@
 use baozi_core::*;
 use baozi_format_gltf::{
-    GltfImporter, GltfOptions, GltfSceneSelection, GltfSkinWeightSumPolicy, GltfStrictTolerances,
+    GltfImporter, GltfOptions, GltfSceneSelection, GltfSkinWeightSumPolicy, GltfStrictPreset,
+    GltfStrictTolerances,
 };
 use baozi_import::{
-    FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportReport, Importer,
+    FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportOptions,
+    ImportReport, Importer,
 };
 use serde_json::{Value, json};
 
@@ -13,8 +15,81 @@ fn importer() -> Importer {
     Importer::new(formats)
 }
 
+fn exact_importer() -> Importer {
+    importer()
+        .with_mode(ImportMode::Strict)
+        .with_option(GltfOptions::exact_strict())
+}
+
 fn read(importer: &Importer, document: &Value) -> Result<ImportReport, ImportError> {
     importer.read_bytes("model.gltf", &serde_json::to_vec(document).unwrap())
+}
+
+#[test]
+fn strict_presets_resolve_in_order_of_precedence() {
+    let document = json!({
+        "asset":{"version":"2.0"}, "scene":0,
+        "scenes":[{"nodes":[0]}], "nodes":[{"rotation":[0,0,0,0.994]}]
+    });
+    let strict = || importer().with_mode(ImportMode::Strict);
+    assert_eq!(
+        GltfStrictTolerances::default(),
+        GltfStrictTolerances::khronos_validator()
+    );
+    assert_eq!(GltfOptions::default().strict_tolerances, None);
+    let default_report = read(&strict(), &document).unwrap();
+    assert_eq!(default_report.diagnostics[0].code, "gltf-node-rotation");
+    for configured in [
+        strict().with_option(GltfOptions::default()),
+        strict().with_option(GltfOptions::khronos_validator()),
+        strict().with_option(GltfStrictPreset::KhronosValidator),
+        strict()
+            .with_option(GltfOptions::khronos_validator())
+            .with_option(GltfStrictPreset::Exact),
+    ] {
+        assert_eq!(read(&configured, &document).unwrap(), default_report);
+    }
+    for configured in [
+        exact_importer(),
+        strict().with_option(GltfStrictPreset::Exact),
+        strict()
+            .with_option(GltfOptions::default().with_scene_selection(GltfSceneSelection::Index(0)))
+            .with_option(GltfStrictPreset::Exact),
+        exact_importer().with_option(GltfStrictPreset::KhronosValidator),
+    ] {
+        let error = read(&configured, &document).unwrap_err();
+        assert!(
+            error.to_string().contains("finite unit quaternion"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn strict_preset_builders_compose_with_scene_selection() {
+    let document = json!({
+        "asset":{"version":"2.0"}, "scene":0,
+        "scenes":[{"nodes":[0]}, {"name":"selected", "nodes":[1]}],
+        "nodes":[{}, {"rotation":[0,0,0,0.994]}]
+    });
+    let options = ImportOptions::new()
+        .with_mode(ImportMode::Strict)
+        .with_option(GltfOptions::default().with_scene_selection(GltfSceneSelection::Index(1)));
+    let selected = importer().with_options(options.clone());
+    assert_eq!(
+        read(&selected, &document).unwrap().scene.name.as_deref(),
+        Some("selected")
+    );
+    for configured in [
+        selected.with_gltf_strict_preset(GltfStrictPreset::Exact),
+        importer().with_options(options.with_gltf_strict_preset(GltfStrictPreset::Exact)),
+    ] {
+        let error = read(&configured, &document).unwrap_err();
+        assert!(
+            error.to_string().contains("finite unit quaternion"),
+            "{error}"
+        );
+    }
 }
 
 #[test]
@@ -137,7 +212,7 @@ fn invalid_strict_tolerances_fail_even_without_matching_asset_data() {
     let document = json!({"asset": {"version": "2.0"}});
     for (field, builder) in fields {
         for invalid in [f64::NAN, f64::INFINITY, -1.0] {
-            let tolerances = builder(GltfStrictTolerances::default(), invalid);
+            let tolerances = builder(GltfStrictTolerances::exact(), invalid);
             let options = GltfOptions::default().with_strict_tolerances(tolerances);
             let strict = importer()
                 .with_mode(ImportMode::Strict)

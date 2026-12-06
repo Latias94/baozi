@@ -19,6 +19,49 @@ fn scene(matrix: Mat4) -> Scene {
 }
 
 #[test]
+fn node_rotation_export_bounds_components_and_preserves_valid_precision() {
+    let mut scene = scene(Mat4::IDENTITY);
+    let unmodified = [0.5, 0.5, 0.5, 0.500_000_5];
+    let near_unit = [0.0, 0.0, 0.0, 0.999_999_4];
+    let exporter = common::exporter();
+    let options = ExportOptions::new().with_mode(ExportMode::Strict);
+    for (input, expected) in [
+        ([0.0, 0.0, 0.0, 1.000_000_1], [0.0, 0.0, 0.0, 1.0]),
+        ([-1.000_000_1, 0.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0]),
+        (unmodified, unmodified),
+        (near_unit, near_unit),
+    ] {
+        scene.nodes[0].transform = AuthoredTransform::Trs {
+            translation: Vec3::ZERO,
+            rotation: Quat::from(input),
+            scale: Vec3::ONE,
+        };
+        for name in ["rotation.gltf", "rotation.glb"] {
+            let (bytes, report) = exporter
+                .export_to_bytes_with(name, &scene, &options)
+                .unwrap();
+            assert!(report.diagnostics.is_empty());
+            let json_bytes = if name.ends_with(".glb") {
+                assert_eq!(&bytes[..4], b"glTF");
+                assert_eq!(&bytes[16..20], b"JSON");
+                let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+                &bytes[20..20 + len]
+            } else {
+                &bytes
+            };
+            let doc: Value = serde_json::from_slice(json_bytes).unwrap();
+            let rotation =
+                serde_json::from_value::<[f32; 4]>(doc["nodes"][0]["rotation"].clone()).unwrap();
+            assert_eq!(
+                rotation.map(f32::to_bits),
+                expected.map(f32::to_bits),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
 fn sheared_matrix_is_a_strict_loss_and_lenient_export_writes_trs() {
     let scene = scene(Mat4::from_cols_array_2d([
         [1.0, 0.0, 0.0, 0.0],

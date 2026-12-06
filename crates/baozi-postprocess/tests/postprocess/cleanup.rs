@@ -38,11 +38,14 @@ fn sanitize_zeroes_only_non_finite_morph_direction_rows() {
             })),
     );
     let mut scene = scene_with_morph(primitive);
+    scene.meshes[0].primitives[0].bounds = Some(Aabb::new([1.; 3].into(), [0.; 3].into()));
 
-    let warnings = Pipeline::new()
-        .with(SanitizeInvalidData)
-        .run(&mut scene)
+    let mut context = PassContext::new().with_max_diagnostics(1);
+    let stats = SanitizeInvalidData
+        .run_with_stats(&mut scene, &mut context)
         .unwrap();
+    assert_eq!(stats.primitives_sanitized, 1);
+    assert_eq!(context.dropped_diagnostics(), 1);
 
     let target = &scene.meshes[0].primitives[0].morph_deltas[0];
     assert_eq!(
@@ -61,8 +64,22 @@ fn sanitize_zeroes_only_non_finite_morph_direction_rows() {
             values: vec![[0., 1., 0.], [0.; 3], [-0.5, 0., 0.]],
         })
     );
-    assert_eq!(warnings.len(), 1);
-    assert_eq!(warnings[0].pass, "sanitize_invalid_data");
+    assert_eq!(scene.meshes[0].primitives[0].bounds, None);
+    assert_eq!(context.diagnostics()[0].pass, "sanitize_invalid_data");
+    assert_eq!(
+        context.diagnostics()[0].subject,
+        Some(PostProcessDiagnosticSubject::Primitive {
+            mesh: 0,
+            primitive: 0,
+        })
+    );
+    assert_eq!(
+        SanitizeInvalidData
+            .run_with_stats(&mut scene, &mut context)
+            .unwrap(),
+        SanitizeInvalidDataStats::default()
+    );
+    scene.validate().unwrap();
 }
 
 #[test]
@@ -100,6 +117,13 @@ fn sanitize_clears_invalid_bounds_and_preserves_valid_bounds() {
     assert_eq!(warnings.len(), 4);
     for (index, warning) in warnings.iter().enumerate() {
         assert_eq!(warning.pass, "sanitize_invalid_data");
+        assert_eq!(
+            warning.subject,
+            Some(PostProcessDiagnosticSubject::Primitive {
+                mesh: 0,
+                primitive: index + 1,
+            })
+        );
         assert!(
             warning
                 .message
@@ -187,6 +211,13 @@ fn remove_degenerates_keeps_pose_dependent_faces_and_aligned_attributes() {
     assert_eq!(result.morph_deltas, [morph]);
     assert_eq!(warnings.len(), 1);
     assert_eq!(warnings[0].pass, "remove_degenerates");
+    assert_eq!(
+        warnings[0].subject,
+        Some(PostProcessDiagnosticSubject::Primitive {
+            mesh: 0,
+            primitive: 0,
+        })
+    );
     assert!(warnings[0].message.contains("removed 1 degenerate faces"));
 
     Pipeline::realtime_quality().run(&mut quality).unwrap();
@@ -258,6 +289,264 @@ fn remove_degenerates_keeps_faces_with_skinning_attributes_or_any_skinned_instan
     scene.validate().unwrap();
 }
 
+#[test]
+fn triangulation_and_cleanup_keep_deformable_collinear_triangle_faces() {
+    let mut primitive = Primitive::new(
+        TopologyKind::Polygons,
+        vec![[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]].into(),
+    );
+    primitive.indices = Some(vec![2, 0, 1]);
+    primitive.polygon_face_sizes = Some(vec![3]);
+    primitive.smoothing_groups = Some(vec![7]);
+
+    let mut morph = primitive.clone();
+    morph.morph_deltas.push(
+        MorphTargetDeltas::default().with_positions(Some(MorphDelta::Dense(vec![
+            [0.; 3],
+            [0., 1., 0.],
+            [0.; 3],
+        ]))),
+    );
+    let mut influenced = primitive.clone();
+    influenced.influences = Some(InfluenceRows::new(
+        vec![0, 1, 2, 3],
+        vec![0, 0, 1],
+        vec![1.; 3],
+    ));
+    let mut instanced = scene_with(primitive);
+    let node = instanced.add_root_node(Node::new());
+    let joint = instanced.add_child_node(node, Node::new()).unwrap();
+    let skin = instanced.add_skin(Skin::new(vec![joint], vec![Mat4::IDENTITY]));
+    let instance = instanced.add_mesh_instance(node, MeshId(0)).unwrap();
+    instanced[instance].skin = Some(skin);
+
+    for mut scene in [scene_with_morph(morph), scene_with(influenced), instanced] {
+        let mut context = PassContext::new();
+        Triangulate.run(&mut scene, &mut context).unwrap();
+        let removed = RemoveDegenerates
+            .run_and_drop_empty_primitives(&mut scene, &mut context)
+            .unwrap();
+        assert_eq!(removed, RemoveDegeneratesStats::default());
+        let result = &scene.meshes[0].primitives[0];
+        assert_eq!(result.topology, TopologyKind::Triangles);
+        assert_eq!(result.indices.as_deref(), Some(&[2, 0, 1][..]));
+        assert_eq!(result.smoothing_groups.as_deref(), Some(&[7][..]));
+        assert!(context.diagnostics().is_empty());
+        scene.validate().unwrap();
+    }
+}
+
+#[test]
+fn triangulation_preserves_a_deformable_polygon_when_any_face_cannot_be_lowered() {
+    let mut primitive = Primitive::new(
+        TopologyKind::Polygons,
+        vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [1., 1., 0.],
+            [0., 1., 0.],
+            [2., 0., 0.],
+            [3., 0., 0.],
+            [4., 0., 0.],
+        ]
+        .into(),
+    );
+    primitive.indices = Some(vec![0, 1, 2, 3, 0, 1, 4, 5, 6]);
+    primitive.polygon_face_sizes = Some(vec![4, 5]);
+    primitive.morph_deltas.push(
+        MorphTargetDeltas::default().with_positions(Some(MorphDelta::Dense(vec![[0., 1., 0.]; 7]))),
+    );
+    let mut scene = scene_with_morph(primitive.clone());
+    let mut context = PassContext::new();
+    Triangulate.run(&mut scene, &mut context).unwrap();
+    assert_eq!(scene.meshes[0].primitives[0], primitive);
+    let [warning] = context.diagnostics() else {
+        panic!("expected one triangulation warning");
+    };
+    assert_eq!(warning.severity, Severity::Warning);
+    assert_eq!(
+        warning.subject,
+        Some(PostProcessDiagnosticSubject::Primitive {
+            mesh: 0,
+            primitive: 0,
+        })
+    );
+    let removed = RemoveDegenerates
+        .run_and_drop_empty_primitives(&mut scene, &mut context)
+        .unwrap();
+    assert_eq!(removed, RemoveDegeneratesStats::default());
+    assert_eq!(scene.meshes[0].primitives[0], primitive);
+    scene.validate().unwrap();
+}
+
+#[test]
+fn expanding_existing_triangles_only_requires_memory_headroom() {
+    for topology in [TopologyKind::TriangleStrip, TopologyKind::TriangleFan] {
+        let source = scene_with(Primitive::new(
+            topology,
+            vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 1., 0.]].into(),
+        ));
+        let no_geometry_growth = PostProcessBudget {
+            max_vertices: 0,
+            max_indices: 0,
+            ..PostProcessBudget::default()
+        };
+        let mut scene = source.clone();
+        let mut context = PassContext::new().with_budget(PostProcessBudget {
+            max_memory_bytes: 1,
+            ..no_geometry_growth
+        });
+        let error = Triangulate.run(&mut scene, &mut context).unwrap_err();
+        assert!(
+            matches!(error.kind(), PostProcessErrorKind::LimitExceeded(message)
+            if message.contains("memory budget")),
+            "{error}"
+        );
+        assert_eq!(scene, source);
+
+        let mut context = PassContext::new().with_budget(no_geometry_growth);
+        Triangulate.run(&mut scene, &mut context).unwrap();
+        let primitive = &scene.meshes[0].primitives[0];
+        assert_eq!(primitive.topology, TopologyKind::Triangles);
+        assert_eq!(primitive.face_count(), 2);
+        assert_eq!(
+            primitive.positions,
+            source.meshes[0].primitives[0].positions
+        );
+    }
+}
+
+#[test]
+fn triangulation_checks_quad_output_and_working_memory_before_reading_positions() {
+    let mut quad = Primitive::new(
+        TopologyKind::Polygons,
+        vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]].into(),
+    );
+    quad.polygon_face_sizes = Some(vec![4]);
+    let limits = PostProcessBudget {
+        max_vertices: 0,
+        max_indices: 6,
+        ..PostProcessBudget::default()
+    };
+    let run = |scene: &mut Scene, budget| {
+        Triangulate.run(scene, &mut PassContext::new().with_budget(budget))
+    };
+    let mut scene = scene_with(quad.clone());
+    run(&mut scene, limits).unwrap();
+    assert_eq!(scene.meshes[0].primitives[0].positions, quad.positions);
+    assert_eq!(scene.meshes[0].primitives[0].face_count(), 2);
+
+    let mut two_quads = scene_with(quad.clone());
+    two_quads.meshes[0].primitives.push(quad.clone());
+    let error = run(&mut two_quads, limits).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        PostProcessErrorKind::LimitExceeded(_)
+    ));
+    assert_eq!(
+        two_quads.meshes[0].primitives[0],
+        scene.meshes[0].primitives[0]
+    );
+    assert_eq!(two_quads.meshes[0].primitives[1], quad);
+
+    let source = scene_with(quad.clone());
+    let mut scene = source.clone();
+    let no_triangles = PostProcessBudget {
+        max_indices: 0,
+        ..limits
+    };
+    let error = run(&mut scene, no_triangles).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        PostProcessErrorKind::LimitExceeded(_)
+    ));
+    assert_eq!(scene, source);
+
+    // If budgeting runs after reading the polygon, this index produces Invalid instead.
+    quad.indices = Some(vec![0, 1, 2, 4]);
+    let source = scene_with(quad);
+    for budget in [
+        no_triangles,
+        PostProcessBudget {
+            max_memory_bytes: 1,
+            ..limits
+        },
+    ] {
+        let mut scene = source.clone();
+        let error = run(&mut scene, budget).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            PostProcessErrorKind::LimitExceeded(_)
+        ));
+        assert_eq!(scene, source);
+    }
+}
+
+#[test]
+fn referenced_bounds_exclude_removed_faces_and_empty_primitives() {
+    let near = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+    let distant = [[100., 0., 0.], [101., 0., 0.], [102., 0., 0.]];
+    let triangles = |points| Primitive::new(TopologyKind::Triangles, Positions::F32(points));
+    let mut source = scene_with(triangles([near, distant].concat()));
+    source.meshes[0]
+        .primitives
+        .push(triangles(distant.to_vec()));
+    let mut context = PassContext::new();
+    let mut scene = source.clone();
+
+    let stats = RemoveDegenerates
+        .run_with_stats(&mut scene, &mut context)
+        .unwrap();
+    assert_eq!(stats.faces_removed, 2);
+    assert_eq!(stats.triangles_removed, 2);
+    assert_eq!(stats.primitives_emptied, 1);
+    assert_eq!(stats.empty_primitives_removed, 0);
+    assert_eq!(scene.meshes[0].primitives[0].positions.len(), 6);
+    assert_eq!(scene.meshes[0].primitives[1].corner_count(), 0);
+    let stats = GenerateBounds
+        .run_with_stats(&mut scene, &mut context)
+        .unwrap();
+    assert_eq!(stats.primitives_updated, 2);
+    assert_eq!(stats.primitives_unchanged, 0);
+    assert_eq!(scene.meshes[0].primitives[0].bounds.unwrap().max.x, 102.);
+    assert!(scene.meshes[0].primitives[1].bounds.is_some());
+    let stats = GenerateBounds
+        .run_with_stats(&mut scene, &mut context)
+        .unwrap();
+    assert_eq!(stats.primitives_updated, 0);
+    assert_eq!(stats.primitives_unchanged, 2);
+
+    let bounds = GenerateBounds::referenced_only();
+    let stats = bounds.run_with_stats(&mut scene, &mut context).unwrap();
+    assert_eq!(stats.primitives_updated, 2);
+    assert_eq!(stats.primitives_unchanged, 0);
+    let near_bounds = Some(Aabb::new([0.; 3].into(), [1., 1., 0.].into()));
+    assert_eq!(scene.meshes[0].primitives[0].bounds, near_bounds);
+    assert_eq!(scene.meshes[0].primitives[1].bounds, None);
+    let stats = bounds.run_with_stats(&mut scene, &mut context).unwrap();
+    assert_eq!(stats.primitives_updated, 0);
+    assert_eq!(stats.primitives_unchanged, 2);
+
+    let mut context = PassContext::new();
+    let stats = RemoveDegenerates
+        .run_and_drop_empty_primitives(&mut source, &mut context)
+        .unwrap();
+    assert_eq!(stats.triangles_removed, 2);
+    assert_eq!(stats.primitives_emptied, 1);
+    assert_eq!(stats.empty_primitives_removed, 1);
+    assert!(context.diagnostics().iter().any(|d| {
+        d.code == "remove_degenerates.empty_primitive"
+            && d.subject
+                == Some(PostProcessDiagnosticSubject::Primitive {
+                    mesh: 0,
+                    primitive: 1,
+                })
+    }));
+    Pipeline::new().with(bounds).run(&mut source).unwrap();
+    assert_eq!(source.meshes[0].primitives.len(), 1);
+    assert_eq!(source.meshes[0].primitives[0].bounds, near_bounds);
+}
+
 const OUTWARD_TETRAHEDRON: [[u32; 3]; 4] = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
 const INWARD_TETRAHEDRON: [[u32; 3]; 4] = [[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]];
 const TETRAHEDRON_NORMALS: [[f32; 3]; 4] =
@@ -289,10 +578,11 @@ fn infacing_repair_flips_a_sparsely_indexed_inward_shell() {
     );
     let mut scene = scene_with(primitive);
 
-    Pipeline::new()
-        .with(FixInfacingNormals)
-        .run(&mut scene)
+    let stats = FixInfacingNormals
+        .run_with_stats(&mut scene, &mut PassContext::new())
         .unwrap();
+    assert_eq!(stats.shells_fixed, 1);
+    assert_eq!(stats.nesting_work_used, 0);
 
     let repaired = &scene.meshes[0].primitives[0];
     assert_eq!(repaired.positions, positions);
@@ -408,10 +698,28 @@ fn infacing_repair_flips_only_the_inward_closed_shell() {
     });
     let mut scene = scene_with(primitive);
 
-    Pipeline::new()
-        .with(FixInfacingNormals)
-        .run(&mut scene)
+    let original = scene.clone();
+    let mut context = PassContext::new();
+    let stats = FixInfacingNormals
+        .run_with_stats(&mut scene, &mut context)
         .unwrap();
+    assert_eq!(stats.shells_fixed, 1);
+    assert_eq!(stats.shells_unchanged, 1);
+    assert_eq!(stats.shells_skipped_geometry, 2);
+    assert_eq!(stats.shells_skipped_budget, 0);
+    assert_eq!(stats.faces_flipped, 4);
+    let diagnostics = context.diagnostics();
+    assert_eq!(
+        diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(),
+        [
+            "fix_normals.skipped_open_shell",
+            "fix_normals.skipped_non_manifold",
+        ]
+    );
+    assert!(diagnostics.iter().all(|d| {
+        d.subject == Some(PostProcessDiagnosticSubject::Mesh(MeshId(0)))
+            && d.severity == Severity::Warning
+    }));
 
     let repaired = &scene.meshes[0].primitives[0];
     let repaired_indices = repaired.indices.as_deref().unwrap();
@@ -451,6 +759,82 @@ fn infacing_repair_flips_only_the_inward_closed_shell() {
         ]
     );
     assert_eq!(&repaired_uvs[12..], &texcoords[12..]);
+
+    let mut limited = original.clone();
+    let mut context = PassContext::new().with_budget(PostProcessBudget {
+        max_nesting_work: 0,
+        ..PostProcessBudget::default()
+    });
+    let stats = FixInfacingNormals
+        .run_with_stats(&mut limited, &mut context)
+        .unwrap();
+    assert_eq!(stats.shells_fixed, 0);
+    assert_eq!(stats.shells_unchanged, 0);
+    assert_eq!(stats.shells_skipped_geometry, 2);
+    assert_eq!(stats.shells_skipped_budget, 2);
+    assert_eq!(stats.nesting_work_used, 0);
+    assert_eq!(stats.faces_flipped, 0);
+    assert_eq!(limited, original);
+    assert_eq!(
+        context
+            .diagnostics()
+            .iter()
+            .map(|d| d.code)
+            .collect::<Vec<_>>(),
+        [
+            "fix_normals.skipped_open_shell",
+            "fix_normals.skipped_non_manifold",
+            "fix_normals.budget_exhausted",
+            "fix_normals.budget_exhausted",
+        ]
+    );
+    scene.validate().unwrap();
+}
+
+#[test]
+fn infacing_repair_distinguishes_non_orientable_and_zero_volume_shells() {
+    // Three triangulated quads with the last one joined back to the first in reverse.
+    let mut mobius = Primitive::new(
+        TopologyKind::Triangles,
+        Positions::F32(
+            (0..6)
+                .map(|i| {
+                    let t = i as f32;
+                    [t, t * t, t * t * t]
+                })
+                .collect(),
+        ),
+    );
+    mobius.indices = Some(vec![0, 1, 3, 0, 3, 2, 2, 3, 5, 2, 5, 4, 4, 5, 0, 4, 0, 1]);
+    let mut flat_tetrahedron = Primitive::new(
+        TopologyKind::Triangles,
+        Positions::F32(vec![[0., 0., 1.], [1., 0., 1.], [0., 1., 1.], [1., 1., 1.]]),
+    );
+    flat_tetrahedron.indices = Some(OUTWARD_TETRAHEDRON.as_flattened().to_vec());
+    let mut scene = scene_with(mobius);
+    scene.meshes[0].primitives.push(flat_tetrahedron);
+    let original = scene.clone();
+    let mut context = PassContext::new();
+
+    let stats = FixInfacingNormals
+        .run_with_stats(&mut scene, &mut context)
+        .unwrap();
+
+    assert_eq!(scene, original);
+    assert_eq!(stats.shells_skipped_geometry, 2);
+    assert_eq!(stats.shells_skipped_budget, 0);
+    assert_eq!(stats.faces_flipped, 0);
+    assert_eq!(
+        context
+            .diagnostics()
+            .iter()
+            .map(|d| d.code)
+            .collect::<Vec<_>>(),
+        [
+            "fix_normals.skipped_non_orientable",
+            "fix_normals.skipped_zero_volume"
+        ]
+    );
 }
 
 #[test]

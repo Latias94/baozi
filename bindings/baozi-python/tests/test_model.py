@@ -6,6 +6,7 @@ import json
 import pickle
 import struct
 import tempfile
+import tracemalloc
 import unittest
 from collections import UserDict
 from dataclasses import FrozenInstanceError
@@ -18,6 +19,16 @@ from baozi3d import (
 )
 from baozi3d import _baozi3d, model
 from baozi3d._baozi3d import canonicalize_recipe_json, compile_recipe_json
+
+
+BZI_TEMPLATE = """bzi 1
+param width: float = 1m
+param height: float = 1m
+override width = 75cm
+override height = 2m
+body = box($width, $height, 50cm)
+root {source: body}
+"""
 
 
 class ModelTests(unittest.TestCase):
@@ -419,6 +430,264 @@ class ModelTests(unittest.TestCase):
             canonicalize_recipe_json(recipe, budget={"max_recipe_bytes": 1})
         with self.assertRaises(ValueError):
             compile_recipe_json(recipe, budget={"unknown": 1})
+
+    def test_parse_bzi_resolves_and_overlays_parameters(self):
+        canonical = model.parse_bzi_to_recipe_json(BZI_TEMPLATE)
+        self.assertEqual(canonical, canonicalize_recipe_json(canonical)[0])
+        self.assertEqual(json.loads(canonical)["defs"]["body"]["size"], [0.75, 2.0, 0.5])
+        self.assertEqual(model.parse_bzi_to_recipe_json(BZI_TEMPLATE, params={}), canonical)
+        overlaid = model.parse_bzi_to_recipe_json(BZI_TEMPLATE, params=UserDict(width=1.25))
+        self.assertEqual(json.loads(overlaid)["defs"]["body"]["size"], [1.25, 2.0, 0.5])
+        self.assertNotIn("params", json.loads(overlaid))
+
+    def test_bzi_caller_overrides_precede_expression_resolution(self):
+        template = """bzi 1
+param d: float = 0.0
+part = box($(1 / d), 1, 1)
+root {source: part}
+"""
+        for source in (template, template + "override d = 0.0\n"):
+            with self.subTest(source=source):
+                params = {"d": 2.0}
+                canonical = model.parse_bzi_to_recipe_json(source, params=params)
+                self.assertEqual(json.loads(canonical)["defs"]["part"]["size"], [0.5, 1.0, 1.0])
+                compiled = model.compile_recipe_text(source, params=params)
+                self.assertEqual(compiled.build_key, compile_recipe_json(canonical).build_key)
+
+        valid = template.replace("= 0.0", "= 2.0")
+        for entry in (model.parse_bzi_to_recipe_json, model.compile_recipe_text):
+            with self.subTest(entry=entry):
+                with self.assertRaisesRegex(model.BaoziModelError, "3:16:.*division by zero") as error:
+                    entry(valid, params={"d": 0.0})
+                self.assertTrue(error.exception.message.startswith("3:16: "))
+                self.assertEqual(error.exception.code, "model.invalid_recipe")
+
+    def test_parse_bzi_bounds_expanded_canonical_json(self):
+        source = "bzi 1\n"
+        canonical = model.parse_bzi_to_recipe_json(source)
+        size = len(canonical.encode("utf-8"))
+        self.assertGreater(size, 20)
+        with self.assertRaises(BaoziLimitExceededError) as limit:
+            model.parse_bzi_to_recipe_json(source, budget={"max_recipe_bytes": 20})
+        self.assertEqual(limit.exception.code, "model.budget_exceeded")
+        self.assertEqual(model.parse_bzi_to_recipe_json(source, budget={"max_recipe_bytes": size}), canonical)
+
+    def test_recipe_input_budgets_count_utf8_before_encoding(self):
+        class StringSubclass(str):
+            def __len__(self):
+                raise AssertionError("recipe intake must use the built-in string length")
+
+            def __getitem__(self, key):
+                raise AssertionError("recipe intake must use built-in string slicing")
+
+        for entry in (model.parse_bzi_to_recipe_json, model.compile_recipe_text,
+                      model.format_recipe_bzi, canonicalize_recipe_json, compile_recipe_json):
+            for source in ("a" * 17, "袋" * 6, "😀" * 5, " " * 16 + "\ud800"):
+                with self.subTest(entry=entry, source=source):
+                    with self.assertRaises(BaoziLimitExceededError) as limit:
+                        entry(StringSubclass(source), budget={"max_recipe_bytes": 16})
+                    self.assertEqual(limit.exception.code, "model.budget_exceeded")
+
+        # An oversized suffix must be detected before it is copied. The valid
+        # prefix also exercises slices crossing ASCII and multibyte boundaries.
+        canonical = model.parse_bzi_to_recipe_json(BZI_TEMPLATE)
+        source = StringSubclass(BZI_TEMPLATE + "# " + "a袋😀" * 6_000 + "\n")
+        size = len(source.encode("utf-8"))
+        self.assertEqual(model.parse_bzi_to_recipe_json(source, budget={"max_recipe_bytes": size}), canonical)
+        with self.assertRaises(BaoziLimitExceededError):
+            model.parse_bzi_to_recipe_json(source, budget={"max_recipe_bytes": size - 1})
+
+    def test_recipe_input_utf8_encoding_has_bounded_temporary_allocations(self):
+        max_bytes = 1024 * 1024
+        # The code points fit the admission check, but UTF-8 needs 2 MiB.
+        oversized = "😀" * (max_bytes // 2)
+        for entry in (model.parse_bzi_to_recipe_json, model.compile_recipe_text,
+                      model.format_recipe_bzi, canonicalize_recipe_json, compile_recipe_json):
+            with self.subTest(entry=entry):
+                tracemalloc.start()
+                try:
+                    before, _ = tracemalloc.get_traced_memory()
+                    tracemalloc.reset_peak()
+                    with self.assertRaises(BaoziLimitExceededError) as limit:
+                        entry(oversized, budget={"max_recipe_bytes": max_bytes})
+                    _, peak = tracemalloc.get_traced_memory()
+                finally:
+                    tracemalloc.stop()
+                self.assertEqual(limit.exception.code, "model.budget_exceeded")
+                self.assertLess(peak - before, 512 * 1024)
+
+        # One non-BMP character can make CPython reserve four bytes per code
+        # point, even though the actual UTF-8 source fits the requested limit.
+        canonical = model.parse_bzi_to_recipe_json(BZI_TEMPLATE)
+        source = BZI_TEMPLATE + "# " + "a" * max_bytes + "😀\n"
+        size = len(source.encode("utf-8"))
+        tracemalloc.start()
+        try:
+            before, _ = tracemalloc.get_traced_memory()
+            tracemalloc.reset_peak()
+            resolved = model.parse_bzi_to_recipe_json(source, budget={"max_recipe_bytes": size})
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(resolved, canonical)
+        self.assertLess(peak - before, size + 512 * 1024)
+
+    def test_format_bzi_resolved_and_template_round_trips(self):
+        solid = model.Solid.box((model.ParamRef("width"), model.ParamRef("height"), 0.5)).with_params(
+            width=model.Param.float(1.0), height=model.Param.float(1.0),
+        )
+        template = solid.to_template_json()
+        params = {"width": 0.75, "height": 2.0}
+        canonical = model.Solid.box((0.75, 2.0, 0.5)).to_recipe_json()
+        resolved = model.format_recipe_bzi(template, params=params)
+        self.assertTrue(resolved.startswith("bzi 1\n"))
+        self.assertNotIn("override ", resolved)
+        self.assertEqual(model.parse_bzi_to_recipe_json(resolved), canonical)
+
+        editable = model.format_recipe_bzi(template, params=params, template=True)
+        self.assertIn("override width = float(0.75)", editable)
+        self.assertIn("param width ", editable)
+        self.assertEqual(model.parse_bzi_to_recipe_json(editable), canonical)
+        self.assertEqual(model.parse_bzi_to_recipe_json(editable, params={"width": 1.25}),
+                         model.Solid.box((1.25, 2.0, 0.5)).to_recipe_json())
+        with self.assertRaises(BaoziLimitExceededError) as limit:
+            model.format_recipe_bzi(template, params=params, template=True, budget={"max_recipe_bytes": 5})
+        self.assertEqual(limit.exception.code, "model.budget_exceeded")
+
+    def test_compile_recipe_text_overlays_params_and_matches_json_compilation(self):
+        compiled = model.compile_recipe_text(BZI_TEMPLATE, params={"width": 1.25})
+        bounds = compiled.scene.compute_bounds()
+        self.assertEqual(tuple(hi - lo for lo, hi in zip(bounds.min, bounds.max)), (1.25, 2.0, 0.5))
+        self.assertEqual(compiled.cleanup_reports, [])
+        canonical = model.parse_bzi_to_recipe_json(BZI_TEMPLATE, params={"width": 1.25})
+        self.assertEqual(compiled.build_key, compile_recipe_json(canonical).build_key)
+
+        template = model.Solid.box((model.ParamRef("width"), 1, 1)).with_params(
+            width=model.Param.float(1.0),
+        ).to_template_json()
+        kwargs = {"params": {"width": 2.0}, "engine": "exact", "validate_f32_precision": True,
+                  "smooth_angle_deg": 30.0, "check_coarse_overlap": True, "embed_mating_metadata": True}
+        expected = compile_recipe_json(template, **kwargs)
+        for source in (template, "\ufeff \r\n" + template, "\ufeff\f  " + template, "\f " + template):
+            built = model.compile_recipe_text(source, **kwargs)
+            self.assertEqual((built.recipe_digest, built.build_key), (expected.recipe_digest, expected.build_key))
+
+    def test_bzi_errors_keep_source_positions_and_limits(self):
+        invalid = '\ufeff# comment\r\nbzi 1\r\nname = "袋"\r\n"袋" = box($(1m + missing), 1, 1)'
+        for parse in (model.parse_bzi_to_recipe_json, model.compile_recipe_text):
+            with self.subTest(parse=parse), self.assertRaisesRegex(model.BaoziModelError, "4:18:.*missing") as error:
+                parse(invalid)
+            self.assertIn("4:18:", error.exception.message)
+            with self.assertRaises(BaoziLimitExceededError) as limit:
+                parse(BZI_TEMPLATE, budget={"max_recipe_bytes": 8})
+            self.assertEqual(limit.exception.code, "model.budget_exceeded")
+
+        source = """bzi 1
+param extent: float = 1.0
+base = box(1,1,1) | fit_bounds {target_extent_m: $extent}
+root {source: base}
+"""
+        with self.assertRaisesRegex(model.BaoziModelError, "3:21:.*target dimensions") as failure:
+            model.compile_recipe_text(source, params={"extent": 0.0})
+        self.assertEqual(failure.exception.code, "model.invalid_recipe")
+        self.assertEqual(failure.exception.node, "base")
+        token = CancellationToken()
+        token.cancel()
+        with self.assertRaises(BaoziCancelledError):
+            model.compile_recipe_text(source, cancellation=token)
+
+    def test_bzi_errors_include_nested_loop_iterations(self):
+        source = """bzi 1
+for i in 2..4 {
+  for j in 0..2 {
+    part_{i}_{j} = box($(1 / (i - j - 1)), 1, 1)
+  }
+}
+"""
+        for entry in (model.parse_bzi_to_recipe_json, model.compile_recipe_text):
+            with self.subTest(entry=entry):
+                with self.assertRaisesRegex(
+                    model.BaoziModelError, r"4:28:.*division by zero.*loop iterations \[2, 1\]"
+                ) as error:
+                    entry(source)
+                self.assertIn("loop iterations [2, 1]", error.exception.message)
+                self.assertEqual(error.exception.code, "model.invalid_recipe")
+
+    def test_external_cleanup_fit_and_collision_proxy(self):
+        asset = load_bytes("scan.obj", b"""o patch
+v 4 2 3
+v 6 2 3
+v 4 3 3
+f 1 2 3
+o sliver
+v 50 0 0
+v 60 0 0
+v 70 0 0
+f 4 5 6
+""").scene
+        source = """bzi 1
+proxy = external_part("scan.obj")
+    | condition_external {steps: [remove_degenerates {}, remove_degenerates {}, fix_infacing_normals {}]}
+    | fit_bounds {target_extent_m: 4m}
+    | collision_proxy {margin_m: 12.5cm}
+root {source: proxy}
+"""
+        compiled = model.compile_recipe_text(source, assets={"scan.obj": asset})
+        (report,) = compiled.cleanup_reports
+        self.assertEqual(report["logical_ref"], "scan.obj")
+        self.assertEqual(report["def_name"], "proxy.__pipe_1")
+        self.assertTrue(report["adapter_tag"].startswith("baozi/model-cleanup/v1/"))
+        assets = {"scan.obj": asset}
+        self.assertEqual(compiled.build_key, model.compile_recipe_text(source, assets=assets).build_key)
+        canonical = model.parse_bzi_to_recipe_json(source)
+        self.assertEqual(compiled.build_key, compile_recipe_json(canonical, assets=assets).build_key)
+        single_step = source.replace("remove_degenerates {}, remove_degenerates {}, fix_infacing_normals {}",
+                                     "remove_degenerates {}")
+        uncleaned_source = "\n".join(line for line in source.splitlines() if "| condition_external" not in line)
+        self.assertNotEqual(compiled.build_key, model.compile_recipe_text(single_step, assets=assets).build_key)
+        uncleaned = model.compile_recipe_text(uncleaned_source, assets=assets)
+        self.assertEqual(uncleaned.cleanup_reports, [])
+        self.assertNotEqual(compiled.build_key, uncleaned.build_key)
+        removed, unchanged, skipped = report["steps"]
+        self.assertEqual([(step["step_index"], step["step_name"], step["status"]) for step in report["steps"]],
+                         [(0, "remove_degenerates", "applied"), (1, "remove_degenerates", "no_change"),
+                          (2, "fix_infacing_normals", "skipped")])
+        self.assertEqual((removed["triangles_before"], removed["triangles_after"]), (2, 1))
+        self.assertEqual((removed["vertices_before"], removed["vertices_after"]), (6, 3))
+        for step in (unchanged, skipped):
+            self.assertEqual((step["triangles_before"], step["triangles_after"]), (1, 1))
+            self.assertEqual((step["vertices_before"], step["vertices_after"]), (3, 3))
+        for step in report["steps"]:
+            self.assertEqual(step["dropped_diagnostics"], 0)
+            self.assertIsNone(step["max_dropped_severity"])
+        (empty,) = [row for row in removed["diagnostics"] if row["code"] == "remove_degenerates.empty_primitive"]
+        self.assertEqual((empty["source_mesh"], empty["source_primitive"]), (1, 0))
+        (warning,) = skipped["diagnostics"]
+        self.assertEqual((warning["code"], warning["severity"]), ("fix_normals.skipped_open_shell", "warning"))
+        self.assertTrue(warning["message"])
+        self.assertEqual(warning["source_mesh"], 0)
+        self.assertIsNone(warning["source_primitive"])
+        report["steps"].clear()
+        self.assertEqual(len(compiled.cleanup_reports[0]["steps"]), 3)
+        self.assertEqual(asset.quality().triangle_count, 2)
+        bounds = compiled.scene.compute_bounds()
+        self.assertEqual(tuple(bounds.min), (-2.125, -0.125, -0.125))
+        self.assertEqual(tuple(bounds.max), (2.125, 2.125, 0.125))
+        quality = compiled.scene.quality()
+        self.assertTrue(quality.is_watertight)
+        self.assertEqual(quality.triangle_count, 12)
+
+        proxy = (model.Solid.external_part("scan.obj")
+                 .condition_external([{"step": "remove_degenerates"}])
+                 .fit_bounds(fit_box_m=(4, model.ParamRef("height"), 4))
+                 .collision_proxy(margin_m=0.125)
+                 .with_params(height=model.Param.float(2)))
+        from_builder = proxy.compile(assets={"scan.obj": asset})
+        self.assertEqual(from_builder.cleanup_reports[0]["steps"], [removed])
+        self.assertEqual(tuple(from_builder.scene.compute_bounds().max), tuple(bounds.max))
+        with self.assertRaises(BaoziLimitExceededError) as limit:
+            proxy.compile(assets={"scan.obj": asset}, budget={"max_nodes": 4})
+        self.assertEqual(limit.exception.code, "model.budget_exceeded")
 
     def test_painted_boolean_exports_both_leaf_materials(self):
         body = model.Solid.chamfered_box((4, 2, 3), 0.2).paint(

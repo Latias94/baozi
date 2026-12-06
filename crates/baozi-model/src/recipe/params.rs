@@ -11,7 +11,8 @@ mod expression;
 mod resolve;
 mod schema;
 
-pub(super) use resolve::{Overrides, resolve};
+pub(super) use resolve::{Overrides, resolve, resolve_text};
+pub(super) use schema::{NodeFields, ROOT, Scalar, Shape};
 
 /// The declared type of a recipe parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

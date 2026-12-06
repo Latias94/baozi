@@ -156,6 +156,91 @@ fn explicit_format_imports_use_per_call_options() {
     );
 }
 
+#[cfg(feature = "format-gltf")]
+#[test]
+fn strict_gltf_preset_composes_with_scene_selection() {
+    use baozi::formats::gltf::{GltfOptions, GltfSceneSelection, GltfStrictPreset};
+
+    let document = br#"{
+        "asset":{"version":"2.0"}, "scene":0,
+        "scenes":[{"nodes":[0]}, {"name":"selected", "nodes":[1]}],
+        "nodes":[{}, {"rotation":[0,0,0,0.994]}]
+    }"#;
+    let importer = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .with_option(GltfOptions::default().with_scene_selection(GltfSceneSelection::Index(1)));
+    let report = importer.read_bytes("model.gltf", document).unwrap();
+    assert_eq!(report.scene.name.as_deref(), Some("selected"));
+
+    let error = importer
+        .with_gltf_strict_preset(GltfStrictPreset::Exact)
+        .read_bytes("model.gltf", document)
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("finite unit quaternion"),
+        "{error}"
+    );
+}
+
+#[cfg(feature = "postprocess")]
+#[test]
+fn import_report_preserves_retained_and_dropped_postprocess_severities() {
+    use baozi::postprocess::{PostProcessDiagnostic, PostProcessPass, Severity as PassSeverity};
+    use baozi::{ImportLimits, PassContext, Pipeline, PostProcessError, Severity};
+
+    struct ReportDiagnostics;
+
+    impl PostProcessPass for ReportDiagnostics {
+        fn name(&self) -> &'static str {
+            "test.prepare"
+        }
+
+        fn run(&self, _: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
+            for (code, severity) in [
+                ("test.error", PassSeverity::Error),
+                ("test.warning", PassSeverity::Warning),
+                ("test.info", PassSeverity::Info),
+            ] {
+                ctx.record_diagnostic(
+                    PostProcessDiagnostic::new(self.name(), code, code).with_severity(severity),
+                );
+            }
+            Ok(())
+        }
+    }
+
+    let bytes = b"asset";
+    let expected = [
+        ("fixture.recovery", Severity::Warning),
+        ("test.error", Severity::Error),
+        ("test.warning", Severity::Warning),
+        ("test.info", Severity::Info),
+    ];
+    for (limit, dropped) in [
+        (1, Some(Severity::Error)),
+        (2, Some(Severity::Warning)),
+        (3, Some(Severity::Info)),
+        (4, None),
+    ] {
+        let report = Importer::new(FormatRegistry::new())
+            .with_format(Fixture(bytes.as_slice().into()))
+            .with_limits(ImportLimits::default().with_max_diagnostics(limit))
+            .with_postprocess(Pipeline::new().with(ReportDiagnostics))
+            .read_bytes("model.fixture", bytes)
+            .unwrap();
+        assert_eq!(
+            report
+                .diagnostics
+                .iter()
+                .map(|diagnostic| (diagnostic.code, diagnostic.severity))
+                .collect::<Vec<_>>(),
+            expected[..limit]
+        );
+        assert_eq!(report.has_errors(), limit >= 2);
+        assert_eq!(report.max_dropped_diagnostic_severity(), dropped);
+    }
+}
+
 #[cfg(all(feature = "format-gltf", feature = "postprocess"))]
 #[test]
 fn report_maps_imported_material_ids_through_the_pipeline() {

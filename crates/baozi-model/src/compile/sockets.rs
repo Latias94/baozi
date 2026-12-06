@@ -6,7 +6,7 @@ use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::math::{IDENTITY, Mat4D, mul};
-use crate::socket::{SocketFrame, SocketRef};
+use crate::socket::{BuiltInAnchor, SocketFrame, SocketRef};
 
 #[derive(Clone, Copy)]
 enum SocketMatch {
@@ -70,20 +70,28 @@ impl Evaluator<'_, '_> {
                     )),
                 }
             }
-            SocketRef::Anchor(anchor) => {
-                let bounds = value.bounds().ok_or_else(|| {
-                    ModelError::new(
-                        ModelErrorKind::MissingSocket,
-                        format!("cannot resolve {anchor:?} on empty bounds"),
-                    )
-                })?;
-                SocketFrame::new(
-                    bounds.anchor_point(*anchor),
-                    [0.0, 1.0, 0.0],
-                    [0.0, 0.0, 1.0],
-                )
-            }
+            SocketRef::Anchor(anchor) => self.anchor_frame(value, *anchor),
         }
+    }
+
+    pub(super) fn anchor_frame(
+        &mut self,
+        value: &Evaluated,
+        anchor: BuiltInAnchor,
+    ) -> Result<SocketFrame, ModelError> {
+        let bounds = self
+            .placed_bounds(value, &[], &IDENTITY, 1)?
+            .ok_or_else(|| {
+                ModelError::new(
+                    ModelErrorKind::MissingSocket,
+                    format!("cannot resolve {anchor:?} on empty bounds"),
+                )
+            })?;
+        SocketFrame::new(
+            bounds.anchor_point(anchor),
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        )
     }
 }
 

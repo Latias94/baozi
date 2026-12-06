@@ -1,7 +1,9 @@
 use std::{
+    cell::Cell,
     sync::{
         Arc, Barrier,
         atomic::{AtomicUsize, Ordering},
+        mpsc,
     },
     time::Duration,
 };
@@ -129,6 +131,88 @@ fn same_request_is_rechecked_before_commit_cas() {
     assert_eq!(left.head, right.head);
     assert_ne!(left.replayed, right.replayed);
     assert!(left.committed && right.committed);
+}
+
+#[test]
+fn resolved_force_latest_retry_replays_the_winning_baseline_policy() {
+    struct FormatHost;
+    impl SessionHost for FormatHost {
+        fn supports_import_format(&self, id: &str) -> bool {
+            matches!(id, "obj" | "ply")
+        }
+    }
+
+    let session = Session::new(MemoryStore::new()).with_host(FormatHost);
+    let control = SessionControl::default();
+    apply(&session, "base", "base");
+    let change_policy = |format: &str| {
+        let mut request = EditRequest::new(
+            format,
+            ExpectedHead::ForceLatest,
+            vec![EditOp::SetName {
+                name: Some(format.into()),
+            }],
+        );
+        request.import_policy = Some(ImportPolicyRecord {
+            required_formats: vec![format.into()],
+            ..ImportPolicyRecord::default()
+        });
+        let receipt = session
+            .execute(SessionRequest::Edit(request), &control)
+            .unwrap();
+        assert!(receipt.committed);
+        receipt.head
+    };
+    change_policy("obj");
+
+    let resolve = |revision: Option<&RecipeRevision>| {
+        let mut policy = revision.unwrap().import_policy.clone();
+        policy.strict = true;
+        Ok(BaselineEditPlan::new(
+            vec![EditOp::SetName {
+                name: Some("same edit".into()),
+            }],
+            Some(policy),
+        ))
+    };
+    let request = EditRequest::new("duplicate", ExpectedHead::ForceLatest, Vec::new());
+    let (arrived_send, arrived_receive) = mpsc::channel();
+    let (resume_send, resume_receive) = mpsc::channel();
+    let retry = {
+        let session = session.clone();
+        let request = request.clone();
+        std::thread::spawn(move || {
+            let first = Cell::new(true);
+            session.execute_edit_with_baseline_plan(
+                request,
+                &SessionControl::default(),
+                false,
+                |revision| {
+                    if first.replace(false) {
+                        assert_eq!(revision.unwrap().import_policy.required_formats, ["obj"]);
+                        arrived_send.send(()).unwrap();
+                        resume_receive.recv_timeout(Duration::from_secs(5)).unwrap();
+                    } else {
+                        assert_eq!(revision.unwrap().import_policy.required_formats, ["ply"]);
+                    }
+                    resolve(revision)
+                },
+            )
+        })
+    };
+    arrived_receive
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    let winning_baseline = change_policy("ply");
+    let winner = session
+        .execute_edit_with_baseline_plan(request, &control, false, resolve)
+        .unwrap();
+    assert!(winner.committed && !winner.replayed);
+    resume_send.send(()).unwrap();
+    let replay = retry.join().unwrap().unwrap();
+    assert!(replay.committed && replay.replayed);
+    assert_eq!(replay.head, winner.head);
+    assert_eq!(replay.baseline_head.as_ref(), Some(&winning_baseline));
 }
 
 struct PausedHost {

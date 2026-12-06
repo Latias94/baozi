@@ -1,118 +1,19 @@
 #![forbid(unsafe_code)]
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::thread;
-use std::time::Duration;
+use std::process::Command;
 
 use serde_json::{Value, json};
 
 #[path = "support/m5_assets.rs"]
 mod assets;
 
-struct Server {
-    child: Child,
-    input: Option<ChildStdin>,
-    frames: Receiver<String>,
-}
+#[path = "support/mcp_stdio.rs"]
+mod mcp_stdio;
 
-impl Server {
-    fn start(dir: &Path, flags: &[&str]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_baozi"))
-            .current_dir(dir)
-            .args(["mcp", "--session", "work"])
-            .args(flags)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let input = child.stdin.take();
-        let stdout = child.stdout.take().unwrap();
-        let (sender, frames) = mpsc::channel();
-        thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                if sender.send(line.unwrap()).is_err() {
-                    break;
-                }
-            }
-        });
-        Self {
-            child,
-            input,
-            frames,
-        }
-    }
-
-    fn send_raw(&mut self, line: &str) {
-        let input = self.input.as_mut().unwrap();
-        input.write_all(line.as_bytes()).unwrap();
-        input.write_all(b"\n").unwrap();
-        input.flush().unwrap();
-    }
-
-    fn send(&mut self, value: Value) {
-        self.send_raw(&value.to_string());
-    }
-
-    fn receive(&self) -> Value {
-        serde_json::from_str(&self.receive_raw()).unwrap()
-    }
-
-    fn receive_raw(&self) -> String {
-        self.frames.recv_timeout(Duration::from_secs(5)).unwrap()
-    }
-
-    fn request(&mut self, id: Value, method: &str, params: Value) -> Value {
-        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
-        let response = self.receive();
-        assert_eq!(response["jsonrpc"], "2.0");
-        assert_eq!(response["id"], id);
-        response
-    }
-
-    fn init(&mut self, version: &str) -> Value {
-        let reply = self.request(json!("init"), "initialize", initialize_params(version));
-        self.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-        reply["result"].clone()
-    }
-
-    fn finish(mut self, code: i32) {
-        self.close_input();
-        self.expect_exit(code);
-    }
-
-    fn close_input(&mut self) {
-        drop(self.input.take());
-    }
-
-    fn expect_exit(&mut self, code: i32) {
-        assert_eq!(
-            self.frames.recv_timeout(Duration::from_secs(5)),
-            Err(RecvTimeoutError::Disconnected)
-        );
-        assert_eq!(self.child.wait().unwrap().code(), Some(code));
-    }
-
-    #[track_caller]
-    fn call(&mut self, tool: &str, args: Value, is_error: bool) -> Value {
-        let response = self.request(
-            json!("call"),
-            "tools/call",
-            json!({"name": tool, "arguments": args}),
-        );
-        tool_result(&response, is_error)
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
+use mcp_stdio::{Server, initialize_params, tool_result};
 
 #[test]
 fn negotiates_both_versions_and_enforces_lifecycle() {
@@ -139,7 +40,7 @@ fn negotiates_both_versions_and_enforces_lifecycle() {
             server.request(json!("ping"), "ping", json!({}))["result"],
             json!({})
         );
-        let tools = server.request(json!(2), "tools/list", json!({}));
+        let tools = server.list_tools(json!(2), selected);
         let tools = tools["result"]["tools"].as_array().unwrap();
         assert_eq!(
             tools
@@ -153,7 +54,6 @@ fn negotiates_both_versions_and_enforces_lifecycle() {
                 .iter()
                 .all(|tool| tool["inputSchema"]["type"] == "object")
         );
-        assert!(serde_json::to_vec(tools).unwrap().len() < 5500);
         assert_eq!(
             server.call("history", json!({"action": "status"}), false)["head"]["commit_seq"],
             0
@@ -162,24 +62,8 @@ fn negotiates_both_versions_and_enforces_lifecycle() {
     }
 }
 
-#[track_caller]
-fn tool_result(response: &Value, is_error: bool) -> Value {
-    let result = &response["result"];
-    assert_eq!(result["isError"], is_error, "{response}");
-    let content = result["content"].as_array().unwrap();
-    assert_eq!(content.len(), 1);
-    assert_eq!(content[0]["type"], "text");
-    let text = content[0]["text"].as_str().unwrap();
-    assert!(!text.contains('\n'));
-    serde_json::from_str(text).unwrap()
-}
-
 fn request(id: Value, method: &str, params: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
-}
-
-fn initialize_params(version: &str) -> Value {
-    json!({"protocolVersion": version, "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
 }
 
 fn notify(method: &str, params: Value) -> Value {

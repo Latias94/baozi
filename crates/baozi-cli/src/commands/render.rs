@@ -5,7 +5,7 @@ pub(super) mod textures;
 use std::error::Error;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use baozi::CancellationToken;
@@ -35,6 +35,7 @@ pub(super) fn run(
     let importer = with_import_progress(
         importer(
             args.import.strict,
+            args.import.gltf_strict_preset,
             (&args.import.limits).into(),
             args.scene,
             cancellation,
@@ -59,10 +60,12 @@ pub(super) fn run(
     let modes = unique_modes(&args.modes);
     let mut planned = Vec::with_capacity(modes.len());
     let multiple = modes.len() > 1;
+    reject_parent_traversal(&args.output)?;
     for mode in modes {
         let mode_name = mode.as_str();
         let path = output_path(&args.output, mode_name, multiple)?;
-        if same_file_path(&args.input, &path)? {
+        let destination = checked_png_path(&path)?;
+        if same_file_path(&args.input, &destination)? {
             return Err(format!(
                 "refusing to overwrite input asset {} with rendered PNG {}",
                 args.input.display(),
@@ -70,10 +73,10 @@ pub(super) fn run(
             )
             .into());
         }
-        planned.push((mode, mode_name, path));
+        planned.push((mode, mode_name, path, destination));
     }
     let mut outputs = Vec::new();
-    for (mode, mode_name, path) in planned {
+    for (mode, mode_name, path, destination) in planned {
         let config = config.with_mode(mode.into());
         if progress {
             OutputContext::progress("render", mode_name, None);
@@ -85,7 +88,7 @@ pub(super) fn run(
         if cancellation.is_cancelled() {
             return Err(PreviewError::Cancelled.into());
         }
-        write_png(&path, &bytes)?;
+        write_png(&destination, &bytes)?;
         if args.json {
             outputs.push(output_json(mode_name, &path, bytes.len(), &report));
         } else if !output.quiet() {
@@ -278,7 +281,15 @@ pub(super) fn output_path(
     if !multiple {
         return Ok(path.to_owned());
     }
-    if path.is_dir() {
+    if path
+        .as_os_str()
+        .as_encoded_bytes()
+        .last()
+        .is_some_and(|byte| matches!(byte, b'/' | b'\\'))
+        || path.is_dir()
+    {
+        #[cfg(unix)]
+        let path = trim_backslash_marker(path);
         return Ok(path.join(format!("{mode}.png")));
     }
     if let Some(extension) = path
@@ -306,20 +317,130 @@ pub(super) fn output_path(
     Ok(path.with_file_name(name))
 }
 
-fn write_png(path: &Path, bytes: &[u8]) -> Result<(), Box<dyn Error>> {
-    static NEXT_TMP: AtomicUsize = AtomicUsize::new(0);
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty());
-    if let Some(parent) = parent {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("create output directory {}: {error}", parent.display()))?;
+#[cfg(unix)]
+fn trim_backslash_marker(path: &Path) -> &Path {
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = path.as_os_str().as_bytes();
+    let end = bytes
+        .iter()
+        .rposition(|&byte| byte != b'\\')
+        .map_or(0, |index| index + 1);
+    Path::new(std::ffi::OsStr::from_bytes(&bytes[..end]))
+}
+
+fn reject_parent_traversal(path: &Path) -> io::Result<()> {
+    // Windows can collapse `..` when making a path absolute.
+    if path.components().any(|part| part == Component::ParentDir) {
+        return Err(io::Error::other(format!(
+            "parent traversal in render output {}",
+            path.display()
+        )));
     }
-    let dir = parent.unwrap_or_else(|| Path::new("."));
+    Ok(())
+}
+
+fn checked_png_path(path: &Path) -> io::Result<PathBuf> {
+    reject_parent_traversal(path)?;
+    let spelling = path.as_os_str().as_encoded_bytes();
+    if !path.file_name().is_some_and(|name| {
+        spelling.ends_with(name.as_encoded_bytes()) && !spelling.ends_with(b"\\")
+    }) {
+        return Err(io::Error::other(format!(
+            "expected an output filename for {}",
+            path.display()
+        )));
+    }
+
+    let absolute = std::path::absolute(path)?;
+    #[cfg(target_os = "macos")]
+    let absolute = resolve_system_temp_alias(absolute);
+
+    // Inspect prefixes from the root down using their native spelling. Components
+    // remove trailing separators that could make symlink_metadata follow a link.
+    let ancestors: Vec<_> = absolute.components().as_path().ancestors().collect();
+    for (index, current) in ancestors.into_iter().enumerate().rev() {
+        if current.file_name().is_none() {
+            continue;
+        }
+        match fs::symlink_metadata(current) {
+            Ok(next) if is_redirect(&next) => {
+                return Err(io::Error::other(format!(
+                    "symlink or reparse point in render output {}",
+                    current.display()
+                )));
+            }
+            Ok(next) if index == 0 && !next.is_file() => {
+                return Err(io::Error::other(format!(
+                    "output is not a regular file: {}",
+                    current.display()
+                )));
+            }
+            Ok(next) if index != 0 && !next.is_dir() => {
+                return Err(io::Error::other(format!(
+                    "expected a render output directory at {}",
+                    current.display()
+                )));
+            }
+            Ok(_) => {}
+            // Descendants of a missing component cannot yet exist.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(error) => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("inspect render output {}: {error}", current.display()),
+                ));
+            }
+        }
+    }
+    Ok(absolute)
+}
+
+fn is_redirect(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    metadata.is_symlink()
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_system_temp_alias(path: PathBuf) -> PathBuf {
+    // macOS exposes these root aliases for system temporary directories. Check
+    // their expected targets and inspect the physical path's components as usual.
+    for (alias, target) in [("/tmp", "/private/tmp"), ("/var", "/private/var")] {
+        if let Ok(suffix) = path.strip_prefix(alias)
+            && fs::read_link(alias).is_ok_and(|link| Path::new("/").join(link) == Path::new(target))
+        {
+            return Path::new(target).join(suffix);
+        }
+    }
+    path
+}
+
+fn write_png(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static NEXT_TMP: AtomicUsize = AtomicUsize::new(0);
+    let path = checked_png_path(path)?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("missing render output directory"))?;
+    fs::create_dir_all(dir).map_err(|error| {
+        io::Error::other(format!(
+            "create output directory {}: {error}",
+            dir.display()
+        ))
+    })?;
     let pid = std::process::id();
     let (mut file, tmp_path) = loop {
+        checked_png_path(&path)?;
         let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
         let candidate = dir.join(format!(".baozi-render-{pid}-{seq}.tmp"));
+        // Exclusive creation also rejects a symlink at the temporary filename.
         match OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -328,23 +449,29 @@ fn write_png(path: &Path, bytes: &[u8]) -> Result<(), Box<dyn Error>> {
             Ok(file) => break (file, candidate),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
-                return Err(
-                    format!("create temporary PNG {}: {error}", candidate.display()).into(),
-                );
+                return Err(io::Error::other(format!(
+                    "create temporary PNG {}: {error}",
+                    candidate.display()
+                )));
             }
         }
     };
     let write_result = file.write_all(bytes).and_then(|()| file.flush());
     drop(file);
-    if let Err(error) = write_result {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("write PNG {}: {error}", path.display()).into());
+    let result = write_result
+        .map_err(|error| io::Error::other(format!("write PNG {}: {error}", path.display())))
+        .and_then(|()| {
+            // Path-based std operations resolve the names again after these checks.
+            checked_png_path(&tmp_path)?;
+            checked_png_path(&path)?;
+            fs::rename(&tmp_path, &path).map_err(|error| {
+                io::Error::other(format!("replace PNG {}: {error}", path.display()))
+            })
+        });
+    if result.is_err() && checked_png_path(&tmp_path).is_ok() {
+        let _ = fs::remove_file(tmp_path);
     }
-    if let Err(error) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("replace PNG {}: {error}", path.display()).into());
-    }
-    Ok(())
+    result
 }
 
 fn write_summary(

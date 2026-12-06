@@ -28,18 +28,182 @@ fn export_propagates_the_severity_of_dropped_warnings() {
     let node = scene.add_root_node(Node::new());
     let mesh = scene.add_mesh(LogicalMesh::new(vec![triangle()]));
     scene.add_mesh_instance(node, mesh).unwrap();
+    assert!(!export_scene(&scene, "triangle.gltf").loss_occurred);
     for index in 0..1025 {
         scene[node]
             .metadata
             .insert(format!("EXT_test_loss_{index}"), MetadataValue::Bool(true));
     }
     let exported = export_scene(&scene, "triangle.gltf");
+    assert!(exported.loss_occurred);
     assert!(exported.diagnostics.diagnostics_truncated);
     assert_eq!(exported.diagnostics.diagnostics.len(), 1024);
     assert_eq!(
         exported.diagnostics.max_dropped_diagnostic_severity,
         Some(Severity::Warning)
     );
+}
+
+#[cfg(feature = "export-usd")]
+#[test]
+fn web_build_selects_compression_per_export_and_reports_losses() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use baozi::eval::ContactMatingExemption;
+    use baozi::session::{
+        BuildRequest, DeliveryCompression as Compression, DeliveryTarget, HostDiagnostics,
+        MemoryStore, QueryKind, Session, SessionArtifactRef, SessionError, SessionErrorKind,
+        SessionRequest,
+    };
+    use base64::Engine as _;
+    use serde_json::{Value, json};
+
+    struct CountingHost(Arc<AtomicUsize>);
+    impl SessionHost for CountingHost {
+        fn condition_scene(
+            &self,
+            scene: &mut Scene,
+            delivery: &DeliverySpec,
+            mating: &mut Vec<ContactMatingExemption>,
+            control: &SessionControl,
+        ) -> Result<HostDiagnostics, SessionError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            BaoziSessionHost.condition_scene(scene, delivery, mating, control)
+        }
+
+        fn export_scene(
+            &self,
+            scene: &Scene,
+            spec: &ExportSpec,
+            delivery: &DeliverySpec,
+            strict: bool,
+            control: &SessionControl,
+        ) -> Result<HostExport, SessionError> {
+            BaoziSessionHost.export_scene(scene, spec, delivery, strict, control)
+        }
+    }
+
+    fn meshopt_glb(glb: &[u8]) -> bool {
+        assert_eq!(&glb[..4], b"glTF");
+        let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let gltf: Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+        gltf["extensionsUsed"].as_array().is_some_and(|extensions| {
+            extensions
+                .iter()
+                .any(|extension| extension == "EXT_meshopt_compression")
+        })
+    }
+
+    let conditioned = Arc::new(AtomicUsize::new(0));
+    let session = Session::new(MemoryStore::new()).with_host(CountingHost(conditioned.clone()));
+    let control = SessionControl::default();
+    let revision = session
+        .execute_json(
+            r#"{
+        "tool":"edit", "request_id":"delivery", "expected_head":"force_latest",
+        "ops":[{"op":"replace_recipe","recipe":{
+            "schema_version":1,"defs":{"block":{"op":"box","size":[1,1,1]}},
+            "roots":[{"source":"block"}]
+        }}]
+    }"#,
+            &control,
+        )
+        .unwrap();
+    assert!(revision.committed, "{:?}", revision.gate_failures);
+    let spec = |filename: &str, compress| ExportSpec {
+        filename: filename.into(),
+        compress,
+        ..ExportSpec::default()
+    };
+    let build = |exports, compress| {
+        session.execute(
+            SessionRequest::Build(BuildRequest {
+                delivery: DeliverySpec {
+                    target: DeliveryTarget::Web,
+                    compress,
+                    ..DeliverySpec::default()
+                },
+                exports,
+                ..BuildRequest::default()
+            }),
+            &control,
+        )
+    };
+    let bytes = |artifact: &SessionArtifactRef| {
+        let receipt = session
+            .execute(
+                SessionRequest::Query(QueryKind::ReadArtifact {
+                    store_instance_id: artifact.store_instance_id.clone(),
+                    artifact_id: artifact.artifact_id.clone(),
+                    offset: 0,
+                    max_bytes: artifact.byte_len as usize,
+                }),
+                &control,
+            )
+            .unwrap();
+        base64::engine::general_purpose::STANDARD
+            .decode(receipt.artifact_chunk.unwrap().data_base64)
+            .unwrap()
+    };
+
+    let mixed = build(vec![spec("mesh.glb", None), spec("mesh.usdz", None)], None).unwrap();
+    assert!(!mixed.rejected(), "{:?}", mixed.gate_failures);
+    assert_eq!(mixed.artifacts.len(), 2);
+    assert!(meshopt_glb(&bytes(&mixed.artifacts[0])));
+    assert!(bytes(&mixed.artifacts[1]).starts_with(b"PK\x03\x04"));
+    assert_eq!(
+        mixed.data["exports"],
+        json!([
+            {"filename": "mesh.glb", "loss_occurred": true},
+            {"filename": "mesh.usdz", "loss_occurred": true},
+        ]),
+        "{:?}",
+        mixed.new_findings
+    );
+    for code in ["gltf.position_precision", "usd.tangent_frame"] {
+        assert!(
+            mixed
+                .new_findings
+                .iter()
+                .any(|finding| finding.code == code)
+        );
+    }
+
+    for (per_export, delivery) in [
+        (Some(Compression::Meshopt), None),
+        (None, Some(Compression::Meshopt)),
+    ] {
+        let error = build(vec![spec("unsupported.usdz", per_export)], delivery).unwrap_err();
+        assert_eq!(error.kind, SessionErrorKind::InvalidRequest);
+        assert_eq!(
+            error.message,
+            "geometry compression requires glTF or GLB output"
+        );
+    }
+    let native = build(
+        vec![spec("native.usdz", Some(Compression::None))],
+        Some(Compression::Meshopt),
+    )
+    .unwrap();
+    assert!(!native.rejected(), "{:?}", native.gate_failures);
+    assert!(bytes(&native.artifacts[0]).starts_with(b"PK\x03\x04"));
+
+    conditioned.store(0, Ordering::Relaxed);
+    let overridden = build(
+        vec![
+            spec("compressed.glb", None),
+            spec("plain.glb", Some(Compression::None)),
+        ],
+        Some(Compression::Meshopt),
+    )
+    .unwrap();
+    assert!(!overridden.rejected(), "{:?}", overridden.gate_failures);
+    assert_eq!(conditioned.load(Ordering::Relaxed), 1);
+    assert!(meshopt_glb(&bytes(&overridden.artifacts[0])));
+    assert!(!meshopt_glb(&bytes(&overridden.artifacts[1])));
 }
 
 #[cfg(feature = "format-gltf")]

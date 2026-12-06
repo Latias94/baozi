@@ -127,23 +127,28 @@ pub(crate) fn make_capsule_with_budget(
             "invalid capsule radius or straight-section height",
         ));
     }
-    let half = cylinder_height / 2.0;
-    let mut points = Vec::with_capacity(2 * latitudes + 2);
-    points.push([0.0, -half - radius]);
-    for step in 1..latitudes {
-        let angle = FRAC_PI_2 * (step as f64 / latitudes as f64 - 1.0);
-        points.push([radius * angle.cos(), -half + radius * angle.sin()]);
-    }
-    points.push([radius, -half]);
-    if cylinder_height > 0.0 {
-        points.push([radius, half]);
-    }
-    for step in 1..latitudes {
-        let angle = FRAC_PI_2 * step as f64 / latitudes as f64;
-        points.push([radius * angle.cos(), half + radius * angle.sin()]);
-    }
-    points.push([0.0, half + radius]);
+    let points: Vec<_> = capsule_profile(radius, cylinder_height, latitudes).collect();
     build_surface(&points, count, false, false, budget)
+}
+
+pub(crate) fn capsule_profile(
+    radius: f64,
+    cylinder_height: f64,
+    latitudes: usize,
+) -> impl Iterator<Item = [f64; 2]> {
+    let half = cylinder_height / 2.0;
+    std::iter::once([0.0, -half - radius])
+        .chain((1..latitudes).map(move |step| {
+            let angle = FRAC_PI_2 * (step as f64 / latitudes as f64 - 1.0);
+            [radius * angle.cos(), -half + radius * angle.sin()]
+        }))
+        .chain(std::iter::once([radius, -half]))
+        .chain((cylinder_height > 0.0).then_some([radius, half]))
+        .chain((1..latitudes).map(move |step| {
+            let angle = FRAC_PI_2 * step as f64 / latitudes as f64;
+            [radius * angle.cos(), half + radius * angle.sin()]
+        }))
+        .chain(std::iter::once([0.0, half + radius]))
 }
 
 /// Creates a centered Y-axis ring torus with a nonzero central hole.
@@ -328,11 +333,8 @@ impl Ring {
         if pole {
             mesh.positions.push([0.0, height, 0.0]);
         } else {
-            for i in 0..count {
-                let angle = TAU * i as f64 / count as f64;
-                mesh.positions
-                    .push([radius * angle.cos(), height, radius * angle.sin()]);
-            }
+            mesh.positions
+                .extend((0..count).map(|i| ring_position([radius, height], i, count)));
         }
         Self {
             start,
@@ -345,6 +347,11 @@ impl Ring {
     fn at(self, i: usize) -> usize {
         self.start + if self.pole { 0 } else { i }
     }
+}
+
+pub(crate) fn ring_position([radius, height]: [f64; 2], index: usize, count: usize) -> [f64; 3] {
+    let angle = TAU * index as f64 / count as f64;
+    [radius * angle.cos(), height, radius * angle.sin()]
 }
 
 /// Wraps the vertex index around each ring while preserving U=1 on the last face.

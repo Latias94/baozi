@@ -7,6 +7,10 @@ use baozi_import::{
     AssetIo, AssetPath, Diagnostic, ImportError, ImportErrorKind, ImportOptions, ObservedAsset,
     Severity,
 };
+use baozi_model::{
+    ExternalCleanupControl, ExternalCleanupReport, ExternalCleanupStep, ModelError, ModelErrorKind,
+    ModelLedger,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{PoseRequest, SessionControl, SessionError, SessionErrorKind};
@@ -21,6 +25,9 @@ pub struct ExportSpec {
     pub format: Option<String>,
     /// Sample and bake a pose before encoding. When omitted, preserve authored animations.
     pub bake_at: Option<PoseRequest>,
+    /// Override delivery compression for this export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compress: Option<DeliveryCompression>,
 }
 
 impl ExportSpec {
@@ -135,6 +142,7 @@ pub struct DeliverySpec {
 
 impl DeliverySpec {
     /// Copies the delivery settings with the output format selected by an export request.
+    /// The encoder applies any per-export compression override separately.
     #[must_use]
     pub fn for_export(&self, spec: &ExportSpec) -> Self {
         Self {
@@ -188,6 +196,8 @@ pub struct HostExport {
     pub assets: ExportedAssets,
     /// Diagnostics from the encoder.
     pub diagnostics: HostDiagnostics,
+    /// Whether the encoder reported representation loss, including omitted diagnostics.
+    pub loss_occurred: bool,
 }
 
 /// Decoded image data for a preview and its budget status.
@@ -228,6 +238,23 @@ pub trait SessionHost: Send + Sync {
             None => ImportErrorKind::UnknownFormat(path.clone()),
         }
         .into())
+    }
+
+    /// Conditions an evaluator-owned external scene in its original coordinate space.
+    fn condition_external(
+        &self,
+        _scene: &mut Scene,
+        _steps: &[ExternalCleanupStep],
+        _def_name: &str,
+        _logical_ref: &str,
+        _ledger: &mut ModelLedger,
+        control: &ExternalCleanupControl<'_>,
+    ) -> Result<ExternalCleanupReport, ModelError> {
+        control.check()?;
+        Err(ModelError::new(
+            ModelErrorKind::ExternalAssetError,
+            "host does not support external mesh conditioning",
+        ))
     }
 
     /// Applies delivery passes and reconciles surviving mating declarations with the scene.

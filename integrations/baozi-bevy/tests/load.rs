@@ -5,13 +5,20 @@
     feature = "format-ply"
 ))]
 
+#[path = "load/sidecars.rs"]
+mod sidecars;
+
 use std::{
     path::Path,
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
 
-use baozi::{AssetObservation, ImportLimits, Severity};
+use baozi::{
+    AssetObservation, ImportLimits, Importer, Severity,
+    formats::gltf::{GltfOptions, GltfStrictPreset},
+};
 use baozi_bevy::{BaoziAssetLoader, BaoziPlugin, BaoziSceneReport};
 use bevy::{
     animation::{
@@ -67,16 +74,11 @@ fn obj_loads_as_a_spawnable_scene() {
 
 #[test]
 fn manually_registered_loader_still_loads_without_a_report_asset_type() {
-    let mut app = app_with_assets(&[("triangle.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")]);
-    app.add_plugins(bevy::world_serialization::WorldSerializationPlugin)
-        .init_asset::<Mesh>()
-        .init_asset::<Image>()
-        .init_asset::<SkinnedMeshInverseBindposes>()
-        .init_asset::<StandardMaterial>()
-        .register_asset_loader(BaoziAssetLoader::new());
+    let mut app =
+        app_with_loader_assets(&[("triangle.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")]);
+    app.register_asset_loader(BaoziAssetLoader::new());
     app.finish();
     app.cleanup();
-
     let scene: Handle<WorldAsset> = load(&mut app, "test://triangle.obj");
     assert!(
         app.world()
@@ -511,6 +513,63 @@ fn scene_report_records_import_conditioning_and_projection_warnings() {
             ("surface.mtl", AssetObservation::loaded(mtl.len() as u64)),
             ("paint.png", AssetObservation::loaded(PAINT.len() as u64)),
         ],
+    );
+}
+
+#[test]
+fn scene_report_preserves_postprocess_diagnostic_severity() {
+    use baozi::{
+        Pipeline, Scene, SceneSpace,
+        postprocess::{
+            PassContext, PostProcessDiagnostic, PostProcessError, PostProcessPass,
+            Severity as PassSeverity,
+        },
+    };
+
+    struct ReportDiagnostics;
+
+    impl PostProcessPass for ReportDiagnostics {
+        fn name(&self) -> &'static str {
+            "report_diagnostics"
+        }
+
+        fn run(&self, _: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
+            for (code, severity) in [
+                ("test.info", PassSeverity::Info),
+                ("test.warning", PassSeverity::Warning),
+                ("test.error", PassSeverity::Error),
+            ] {
+                ctx.record_diagnostic(
+                    PostProcessDiagnostic::new(self.name(), code, "test diagnostic")
+                        .with_severity(severity),
+                );
+            }
+            Ok(())
+        }
+    }
+
+    let mut app = headless_with_loader(
+        &[("triangle.obj", b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")],
+        BaoziAssetLoader::new()
+            .with_pipeline(Pipeline::for_gpu(SceneSpace::WGPU).with(ReportDiagnostics))
+            .with_scene_reports(),
+    );
+    app.init_asset::<BaoziSceneReport>();
+    let report = load::<BaoziSceneReport>(&mut app, "test://triangle.obj#Report");
+    let assets = app.world().resource::<Assets<BaoziSceneReport>>();
+    let report = assets.get(&report).unwrap();
+    assert_eq!(
+        report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code.starts_with("test."))
+            .map(|diagnostic| (diagnostic.code, diagnostic.severity))
+            .collect::<Vec<_>>(),
+        [
+            ("test.info", Severity::Info),
+            ("test.warning", Severity::Warning),
+            ("test.error", Severity::Error),
+        ]
     );
 }
 
@@ -983,28 +1042,229 @@ fn plugin_with_limits_rejects_oversized_asset() {
     assert_load_failure(&mut app, "test://triangle.obj", "primary file bytes");
 }
 
-#[test]
-fn plugin_with_limits_rejects_decoded_images_over_budget() {
+const IMAGE_BUDGET_FIXTURE: &[(&str, &[u8])] = {
     const PNG_16X16: &[u8] = &[
         137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 16, 0, 0, 0, 16, 8,
         6, 0, 0, 0, 31, 243, 255, 97, 0, 0, 0, 25, 73, 68, 65, 84, 120, 156, 99, 80, 104, 248, 255,
         159, 18, 204, 48, 106, 192, 168, 1, 163, 6, 12, 23, 3, 0, 181, 177, 158, 31, 247, 11, 14,
         249, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
     ];
+    &[
+        ("textured.obj", b"mtllib surface.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl Paint\nf 1/1 2/2 3/3\n"),
+        ("surface.mtl", b"newmtl Paint\nmap_Kd paint.png\n"),
+        ("paint.png", PNG_16X16),
+    ]
+};
+
+#[test]
+fn plugin_with_limits_rejects_decoded_images_over_budget() {
     let limits = ImportLimits::default().with_max_image_bytes(128);
-    let mut app = headless_with_plugin(
-        &[
-            ("textured.obj", b"mtllib surface.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl Paint\nf 1/1 2/2 3/3\n"),
-            ("surface.mtl", b"newmtl Paint\nmap_Kd paint.png\n"),
-            ("paint.png", PNG_16X16),
+    let mut app =
+        headless_with_plugin(IMAGE_BUDGET_FIXTURE, BaoziPlugin::new().with_limits(limits));
+    assert_load_failure(
+        &mut app,
+        "test://textured.obj",
+        "exceeds the remaining output budget of 128 bytes",
+    );
+
+    // Preserve IHDR but corrupt the start of the compressed IDAT payload.
+    let mut corrupted = IMAGE_BUDGET_FIXTURE[2].1.to_vec();
+    corrupted[41] = 0;
+    let files = [
+        IMAGE_BUDGET_FIXTURE[0],
+        IMAGE_BUDGET_FIXTURE[1],
+        ("paint.png", corrupted.as_slice()),
+    ];
+    let mut limited = headless_with_plugin(&files, BaoziPlugin::new().with_limits(limits));
+    assert_load_failure(
+        &mut limited,
+        "test://textured.obj",
+        "exceeds the remaining output budget of 128 bytes",
+    );
+    let mut permitted = headless_with_plugin(
+        &files,
+        BaoziPlugin::new().with_limits(limits.with_max_image_bytes(1024)),
+    );
+    assert_load_failure(&mut permitted, "test://textured.obj", "PNG");
+}
+
+#[test]
+fn embedded_and_external_images_share_the_decoded_output_budget() {
+    let mut buffer = Vec::new();
+    floats(&mut buffer, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+    floats(&mut buffer, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+    let png = IMAGE_BUDGET_FIXTURE[2].1;
+    let image_offset = buffer.len();
+    buffer.extend_from_slice(png);
+    let gltf = r#"{
+        "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+        "nodes":[{"mesh":0}],"meshes":[{"primitives":[{
+            "attributes":{"POSITION":0,"TEXCOORD_0":1},"material":0
+        }]}],
+        "accessors":[
+            {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+            {"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"}
         ],
-        BaoziPlugin::new().with_limits(limits),
+        "buffers":[{"uri":"scene.bin","byteLength":BUFFER_LEN}],
+        "bufferViews":[
+            {"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":24},
+            {"buffer":0,"byteOffset":PNG_OFFSET,"byteLength":PNG_LEN}
+        ],
+        "images":[{"bufferView":2,"mimeType":"image/png"},{"uri":"paint.png"}],
+        "textures":[{"source":0},{"source":1}],
+        "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},
+                       "emissiveFactor":[1,1,1],"emissiveTexture":{"index":1}}]
+    }"#
+    .replace("BUFFER_LEN", &buffer.len().to_string())
+    .replace("PNG_OFFSET", &image_offset.to_string())
+    .replace("PNG_LEN", &png.len().to_string());
+    let plugin = BaoziPlugin::new();
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    let plugin = plugin.with_importer(Arc::new(
+        Importer::default().with_thread_pool(Arc::new(
+            baozi::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .build()
+                .unwrap(),
+        )),
+    ));
+
+    let fixture = |buffer| {
+        [
+            ("textured.gltf", gltf.as_bytes()),
+            ("scene.bin", buffer),
+            ("paint.png", PAINT),
+        ]
+    };
+    let mut corrupted = buffer.clone();
+    corrupted[image_offset + 41] = 0;
+    let mut limited = headless_with_plugin(
+        &fixture(&corrupted),
+        plugin
+            .clone()
+            .with_limits(ImportLimits::default().with_max_image_bytes(1027)),
+    );
+    assert_load_failure(
+        &mut limited,
+        "test://textured.gltf",
+        "decoded image 1 exceeds the remaining output budget of 3 bytes",
+    );
+
+    let mut permitted = headless_with_plugin(
+        &fixture(&buffer),
+        plugin.with_limits(ImportLimits::default().with_max_image_bytes(1028)),
+    );
+    for (path, size) in [
+        ("test://textured.gltf#Texture0", 16),
+        ("test://textured.gltf#Texture1", 1),
+    ] {
+        let handle = load::<Image>(&mut permitted, path);
+        let images = permitted.world().resource::<Assets<Image>>();
+        let image = images.get(&handle).unwrap();
+        assert_eq!((image.width(), image.height()), (size, size));
+    }
+}
+
+#[test]
+fn loader_with_owned_importer_preserves_image_decode_budget() {
+    let importer =
+        Importer::default().with_limits(ImportLimits::default().with_max_image_bytes(128));
+    let mut app = headless_with_loader(
+        IMAGE_BUDGET_FIXTURE,
+        BaoziAssetLoader::new().with_importer(importer),
     );
     assert_load_failure(
         &mut app,
         "test://textured.obj",
         "exceeds the remaining output budget of 128 bytes",
     );
+}
+
+#[test]
+fn plugin_with_shared_importer_preserves_image_decode_budget_until_overridden() {
+    let limits = ImportLimits::default().with_max_image_bytes(128);
+    let importer = Arc::new(Importer::default().with_limits(limits));
+    let plugin = BaoziPlugin::new().with_importer(Arc::clone(&importer));
+    let mut limited = headless_with_plugin(IMAGE_BUDGET_FIXTURE, plugin.clone());
+    assert_load_failure(
+        &mut limited,
+        "test://textured.obj",
+        "exceeds the remaining output budget of 128 bytes",
+    );
+
+    let mut overridden = headless_with_plugin(
+        IMAGE_BUDGET_FIXTURE,
+        plugin.with_limits(limits.with_max_image_bytes(1024)),
+    );
+    let image: Handle<Image> = load(&mut overridden, "test://textured.obj#Texture0");
+    let images = overridden.world().resource::<Assets<Image>>();
+    let image = images.get(&image).unwrap();
+    assert_eq!((image.width(), image.height()), (16, 16));
+    assert_eq!(image.data.as_ref().map(Vec::len), Some(16 * 16 * 4));
+    assert_eq!(importer.limits().max_image_bytes, 128);
+}
+
+#[test]
+fn plugin_with_limits_overrides_shared_importer_during_discovery_and_import() {
+    let importer =
+        Arc::new(Importer::default().with_limits(ImportLimits::default().with_max_file_bytes(8)));
+    let mut app = headless_with_plugin(
+        IMAGE_BUDGET_FIXTURE,
+        BaoziPlugin::new()
+            .with_limits(ImportLimits::default())
+            .with_importer(importer),
+    );
+    let _: Handle<WorldAsset> = load(&mut app, "test://textured.obj");
+}
+
+const NEAR_UNIT_GLTF: &str = r#"{
+    "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+    "nodes":[{"rotation":[0,0,0,0.994]}]
+}"#;
+const ROTATION_ERROR: &str = "rotation must be a finite unit quaternion";
+
+#[test]
+fn plugin_with_strict_gltf_enables_strict_mode_and_applies_the_preset() {
+    let outside_khronos_tolerance = NEAR_UNIT_GLTF.replace("0.994", "0.98");
+    let mut khronos = headless_with_plugin(
+        &[
+            ("rotation.gltf", NEAR_UNIT_GLTF.as_bytes()),
+            ("short_rotation.gltf", outside_khronos_tolerance.as_bytes()),
+        ],
+        BaoziPlugin::new().with_strict_gltf(GltfStrictPreset::KhronosValidator),
+    );
+    let _: Handle<WorldAsset> = load(&mut khronos, "test://rotation.gltf");
+    assert_load_failure(&mut khronos, "test://short_rotation.gltf", ROTATION_ERROR);
+
+    let mut exact = headless_with_plugin(
+        &[("rotation.gltf", NEAR_UNIT_GLTF.as_bytes())],
+        BaoziPlugin::new().with_strict_gltf(GltfStrictPreset::Exact),
+    );
+    assert_load_failure(&mut exact, "test://rotation.gltf", ROTATION_ERROR);
+}
+
+#[test]
+fn importer_gltf_tolerances_take_precedence_over_plugin_preset() {
+    let importer = Arc::new(Importer::default().with_option(GltfOptions::khronos_validator()));
+    let mut app = headless_with_plugin(
+        &[("rotation.gltf", NEAR_UNIT_GLTF.as_bytes())],
+        BaoziPlugin::new()
+            .with_importer(importer)
+            .with_strict_gltf(GltfStrictPreset::Exact),
+    );
+    let _: Handle<WorldAsset> = load(&mut app, "test://rotation.gltf");
+}
+
+#[test]
+fn loader_strict_gltf_overrides_shared_importer_mode_and_preset() {
+    let importer = Arc::new(Importer::default().with_option(GltfStrictPreset::KhronosValidator));
+    let mut app = headless_with_loader(
+        &[("rotation.gltf", NEAR_UNIT_GLTF.as_bytes())],
+        BaoziAssetLoader::new()
+            .with_strict_gltf(GltfStrictPreset::Exact)
+            .with_importer(importer),
+    );
+    assert_load_failure(&mut app, "test://rotation.gltf", ROTATION_ERROR);
 }
 
 #[test]
@@ -1032,18 +1292,40 @@ fn headless_with_plugin(files: &[(&str, &[u8])], plugin: BaoziPlugin) -> App {
     app
 }
 
+fn headless_with_loader(files: &[(&str, &[u8])], loader: BaoziAssetLoader) -> App {
+    let mut app = app_with_loader_assets(files);
+    loader.register(&mut app);
+    app.finish();
+    app.cleanup();
+    app
+}
+
+fn app_with_loader_assets(files: &[(&str, &[u8])]) -> App {
+    let mut app = app_with_assets(files);
+    app.add_plugins(bevy::world_serialization::WorldSerializationPlugin)
+        .init_asset::<Mesh>()
+        .init_asset::<Image>()
+        .init_asset::<SkinnedMeshInverseBindposes>()
+        .init_asset::<StandardMaterial>();
+    app
+}
+
 fn app_with_assets(files: &[(&str, &[u8])]) -> App {
     let dir = Dir::default();
     for (path, data) in files {
         dir.insert_asset(Path::new(path), data.to_vec());
     }
+    app_with_source(
+        AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: dir.clone() })),
+        AssetPlugin::default(),
+    )
+}
+
+fn app_with_source(source: AssetSourceBuilder, plugin: AssetPlugin) -> App {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
-        .register_asset_source(
-            AssetSourceId::Name("test".into()),
-            AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: dir.clone() })),
-        )
-        .add_plugins((AssetPlugin::default(), TransformPlugin, VisibilityPlugin));
+        .register_asset_source(AssetSourceId::Name("test".into()), source)
+        .add_plugins((plugin, TransformPlugin, VisibilityPlugin));
     app
 }
 

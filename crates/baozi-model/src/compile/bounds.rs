@@ -1,4 +1,5 @@
 use super::{Evaluated, Evaluator, Placement, Shape};
+use crate::budget::product;
 use crate::error::ModelError;
 use crate::external::transformed_external_scene_bounds;
 use crate::math::{Mat4D, is_finite, mul, transform_point};
@@ -29,12 +30,13 @@ impl Evaluator<'_, '_> {
         match &value.shape {
             Shape::Polygon(mesh, _) => {
                 self.ledger.charge_geometry(mesh.positions.len(), 0)?;
+                self.ledger.charge_work(mesh.half_edges().len())?;
                 let mut bounds = None;
-                for (index, &point) in mesh.positions.iter().enumerate() {
+                for (index, edge) in mesh.half_edges().iter().enumerate() {
                     if index.is_multiple_of(1024) {
                         self.control.check()?;
                     }
-                    let point = transform_point(&mat, point);
+                    let point = transform_point(&mat, mesh.positions[edge.origin.0 as usize]);
                     if !is_finite(point) {
                         return Err(ModelError::singular_transform(
                             "placed geometry bounds exceed finite coordinates",
@@ -46,10 +48,18 @@ impl Evaluator<'_, '_> {
                 }
                 Ok(bounds)
             }
-            Shape::Solid(solid) => solid.transformed_bounds(&mat, self.control),
-            Shape::External(scene) => {
-                transformed_external_scene_bounds(scene, &mat, &mut self.ledger, self.control)
+            Shape::Solid(solid) => {
+                let (vertices, triangles) = solid.geometry_counts();
+                self.ledger.charge_geometry(vertices, 0)?;
+                self.ledger.charge_work(product(triangles, 3)?)?;
+                solid.transformed_bounds(&mat, self.control)
             }
+            Shape::External(external) => transformed_external_scene_bounds(
+                &external.scene,
+                &mat,
+                &mut self.ledger,
+                self.control,
+            ),
             Shape::Group(children) => {
                 let mut bounds = None;
                 self.extend_with_children(&mut bounds, children, &mat, depth + 1)?;

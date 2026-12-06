@@ -78,7 +78,7 @@ impl ParamChanges {
 pub struct AssetChanges {
     /// Changed asset references, keyed by logical reference.
     pub scopes: KeyChanges,
-    /// Whether the recorded import policy changed.
+    /// Whether the effective import policy changed.
     pub import_policy_changed: bool,
     /// Whether the native source subdirectory under the host's grant changed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -146,9 +146,13 @@ impl ChangedParts {
             ),
         };
         let default_assets = crate::AssetLockManifest::default();
-        let default_import = crate::ImportPolicyRecord::default();
         let old_assets = old.map_or(&default_assets, |rev| &rev.asset_lock);
         let new_assets = new.map_or(&default_assets, |rev| &rev.asset_lock);
+        let policy = |revision: Option<&RecipeRevision>| {
+            revision
+                .map(RecipeRevision::effective_import_policy)
+                .unwrap_or_default()
+        };
         Ok(Self {
             name_changed: old_recipe.name != new_recipe.name,
             template_changed: old.and_then(|rev| rev.template_source_json.as_ref())
@@ -160,8 +164,7 @@ impl ChangedParts {
             skeletons: KeyChanges::between(&old_recipe.skeletons, &new_recipe.skeletons)?,
             assets: AssetChanges {
                 scopes: KeyChanges::between(&old_assets.assets, &new_assets.assets)?,
-                import_policy_changed: old.map_or(&default_import, |rev| &rev.import_policy)
-                    != new.map_or(&default_import, |rev| &rev.import_policy),
+                import_policy_changed: policy(old) != policy(new),
                 authorized_root_prefix_changed: old_assets.authorized_root_prefix
                     != new_assets.authorized_root_prefix,
             },

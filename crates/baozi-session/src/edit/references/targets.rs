@@ -84,7 +84,9 @@ impl<'a> Targets<'a> {
         match def {
             NodeDef::Transform { source, .. }
             | NodeDef::Mirror { source, .. }
-            | NodeDef::DefineSockets { source, .. } => self.shape(source, depth),
+            | NodeDef::DefineSockets { source, .. }
+            | NodeDef::ConditionExternal { source, .. }
+            | NodeDef::FitBounds { source, .. } => self.shape(source, depth),
             NodeDef::Group { children } => self.placements(children, depth + 1),
             NodeDef::ArrayLinear { source, count, .. }
             | NodeDef::ArrayRadial { source, count, .. } => {
@@ -114,7 +116,28 @@ impl<'a> Targets<'a> {
                         },
                 )
             }
-            _ => Ok(()),
+            // A collision proxy drops the source's internal placements.
+            NodeDef::CollisionProxy { .. }
+            | NodeDef::Boolean { .. }
+            | NodeDef::Box { .. }
+            | NodeDef::ChamferedBox { .. }
+            | NodeDef::Cylinder { .. }
+            | NodeDef::Cone { .. }
+            | NodeDef::Sphere { .. }
+            | NodeDef::Capsule { .. }
+            | NodeDef::Torus { .. }
+            | NodeDef::Extrude { .. }
+            | NodeDef::Revolve { .. }
+            | NodeDef::Sweep { .. }
+            | NodeDef::Loft { .. }
+            | NodeDef::Shell { .. }
+            | NodeDef::Deform { .. }
+            | NodeDef::BevelEdges { .. }
+            | NodeDef::Subdivide { .. }
+            | NodeDef::PaintMaterial { .. }
+            | NodeDef::TagFaces { .. }
+            | NodeDef::ExternalPart { .. }
+            | NodeDef::ExternalSolid { .. } => Ok(()),
         }
     }
 }

@@ -26,6 +26,7 @@ fn revision_preserves_supplied_variants_and_checkout_replays_declared_values() {
             value: ParamValue::Uint(2),
         }],
         &SessionBudget::default(),
+        None,
     )
     .unwrap()
     .finish(Default::default(), Default::default())
@@ -89,7 +90,7 @@ fn compile_profile_and_stored_parameter_floats_roundtrip_bitwise() {
         {"op":"replace_recipe","recipe":{"schema_version":1,"params":{"x":{"type":"float","default":0.0}}},"params":{"x":0.9676681236404073458}},
         {"op":"set_compile_profile","profile":{"smooth_angle_deg":0.9676681236404073458}}
     ]"#).unwrap();
-    let rev = apply_ops(None, &ops, &SessionBudget::default())
+    let rev = apply_ops(None, &ops, &SessionBudget::default(), None)
         .unwrap()
         .finish(Default::default(), Default::default())
         .unwrap();
@@ -206,6 +207,28 @@ fn diff_reports_asset_scopes_and_compile_identity_changes() {
 }
 
 #[test]
+fn diff_compares_effective_gltf_strict_presets() {
+    let mut legacy = revision(json!([{"op":"replace_recipe","recipe":{"schema_version":1}}]));
+    legacy.import_policy.strict = true;
+    let mut exact = legacy.clone();
+    exact.import_policy.gltf_strict_preset = Some(GltfStrictPresetRecord::Exact);
+    let mut khronos = legacy.clone();
+    khronos.import_policy.gltf_strict_preset = Some(GltfStrictPresetRecord::KhronosValidator);
+    let budget = ModelBudget::default();
+    assert!(
+        ChangedParts::between(Some(&legacy), Some(&exact), &budget)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        ChangedParts::between(Some(&legacy), Some(&khronos), &budget)
+            .unwrap()
+            .assets
+            .import_policy_changed
+    );
+}
+
+#[test]
 fn stored_recipe_digest_mismatch_has_a_corruption_error() {
     let mut rev = revision(json!([]));
     rev.recipe_digest = "0".repeat(64);
@@ -263,13 +286,195 @@ fn import_policy_replaces_derived_requirements_and_keeps_explicit_overlaps() {
         ["custom", "stl", "urdf"]
     );
     let mut inherited = stored.import_policy_for_edit();
+    assert_eq!(inherited.explicit_required_formats, None);
     inherited.record_formats(&AssetLockManifest::default());
     assert_eq!(inherited.required_formats, ["custom", "stl"]);
 
+    let explicit = stored;
     let mut legacy = rev;
     legacy.import_policy.explicit_required_formats = None;
     let encoded = serde_json::to_vec(&legacy).unwrap();
     let stored: RecipeRevision = serde_json::from_slice(&encoded).unwrap();
     assert_eq!(serde_json::to_vec(&stored).unwrap(), encoded);
     assert_eq!(stored.import_policy_for_edit().required_formats, ["custom"]);
+    let changed =
+        ChangedParts::between(Some(&stored), Some(&explicit), &ModelBudget::default()).unwrap();
+    assert!(changed.assets.scopes.is_empty());
+    assert!(changed.assets.import_policy_changed);
+    assert!(
+        explicit
+            .effective_import_policy()
+            .equivalent_legacy_policy(&explicit.asset_lock)
+            .is_none()
+    );
+}
+
+#[test]
+fn renaming_a_legacy_locked_revision_reuses_its_audit_snapshot() {
+    use baozi_core::Scene;
+    use baozi_import::{
+        AssetHandle, AssetIo, AssetObservation, AssetPath, Diagnostic, ImportError, ImportOptions,
+        ObservedAsset,
+    };
+
+    use crate::history::{ReceiptIndex, read_revision};
+    use crate::{
+        DeltaMode, HostImport, MemoryStore, ObjectKind, Session, SessionControl, SessionHost, Store,
+    };
+
+    struct AuditImportHost;
+    impl SessionHost for AuditImportHost {
+        fn supports_import_format(&self, id: &str) -> bool {
+            matches!(id, "fixture" | "custom")
+        }
+
+        fn import_asset(
+            &self,
+            io: &dyn AssetIo,
+            path: &AssetPath,
+            options: &ImportOptions,
+        ) -> Result<HostImport, ImportError> {
+            assert_eq!(
+                options.option::<GltfStrictPreset>(),
+                Some(&GltfStrictPreset::Exact)
+            );
+            let AssetHandle::Bytes(bytes) = io.open(path).unwrap() else {
+                panic!("expected immutable inline source bytes");
+            };
+            Ok(HostImport {
+                scene: Scene::new(),
+                format_id: "fixture".into(),
+                nested_format_ids: Vec::new(),
+                observed_assets: vec![ObservedAsset::new(
+                    path.clone(),
+                    AssetObservation::loaded(bytes.len() as u64),
+                )],
+                diagnostics: vec![Diagnostic::warning(
+                    "fixture.observed",
+                    "Asset was observed",
+                )],
+                diagnostics_truncated: false,
+                max_dropped_diagnostic_severity: None,
+            })
+        }
+    }
+
+    let store: Store = MemoryStore::new().into();
+    let control = SessionControl::default();
+    let session = Session::new(store.clone()).with_host(AuditImportHost);
+    let initial = session.execute_json(
+        r#"{
+            "tool":"edit", "request_id":"seed", "expected_head":"force_latest",
+            "asset_ingest":{"files":{"source.mesh":[1,2,3]}},
+            "import_policy":{"strict":true,"gltf_strict_preset":"exact","required_formats":["custom"]},
+            "ops":[{"op":"replace_recipe", "recipe":{"schema_version":1,"defs":{
+                "raw":{"op":"external_part","logical_ref":"source.mesh"},
+                "box":{"op":"box","size":[1,1,1]}
+            },"roots":[{"source":"box"}]}}]
+        }"#,
+        &control,
+    ).unwrap();
+    assert!(initial.committed, "{:?}", initial.gate_failures);
+    assert!(
+        initial
+            .new_findings
+            .iter()
+            .any(|finding| finding.code == "fixture.observed")
+    );
+
+    // With no lock, the explicit requirements serialize as the same union-only
+    // policy that the older audit profile used for the locked revision.
+    let union_only = r#"{
+        "tool":"edit", "request_id":"union-only", "expected_head":"force_latest",
+        "import_policy":{"strict":true,"gltf_strict_preset":"exact","required_formats":["custom","fixture"]},
+        "ops":[{"op":"replace_recipe", "recipe":{"schema_version":1}}]
+    }"#;
+    let historical_profile = Session::new(MemoryStore::new())
+        .with_host(AuditImportHost)
+        .execute_json(union_only, &control)
+        .unwrap();
+    assert!(historical_profile.committed);
+    let legacy_key = historical_profile.audit_profile_key.unwrap();
+    assert_ne!(
+        initial.audit_profile_key.as_deref(),
+        Some(legacy_key.as_str())
+    );
+
+    {
+        let maintenance = store.maint(false, &control).unwrap();
+        let guard = maintenance.commit(true, &control).unwrap();
+        let mut head = guard.read_head().unwrap();
+        let mut index = ReceiptIndex::load(&maintenance, &head).unwrap();
+        let mut commit = head.commit(&maintenance).unwrap().unwrap();
+        let mut revision = read_revision(&maintenance, commit.recipe_rev.as_deref())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            revision.import_policy.required_formats,
+            ["custom", "fixture"]
+        );
+        revision.import_policy.explicit_required_formats = None;
+        revision.import_policy.gltf_strict_preset = None;
+        let legacy_id = maintenance
+            .put_json(ObjectKind::RecipeRev, &revision)
+            .unwrap();
+        let audit = commit.audit.as_mut().unwrap();
+        audit.profile_key = legacy_key.clone();
+        audit.recipe_rev = Some(legacy_id.clone());
+        head.public.recipe_rev = Some(legacy_id.clone());
+        commit.recipe_rev = Some(legacy_id);
+        head.public.head_commit = Some(maintenance.put_json(ObjectKind::Commit, &commit).unwrap());
+        index.entries.clear();
+        index.bind(&head.public);
+        head.receipt_index_object = Some(
+            maintenance
+                .put_json(ObjectKind::ReceiptIndex, &index)
+                .unwrap(),
+        );
+        guard.write_head(&head).unwrap();
+    }
+
+    let replay = session
+        .execute_json(r#"{"tool":"build","lint":{}}"#, &control)
+        .unwrap();
+    assert!(!replay.rejected(), "{:?}", replay.gate_failures);
+    assert_eq!(replay.audit_profile_key, initial.audit_profile_key);
+
+    let unrelated_policy = session
+        .dry_run_execute(serde_json::from_str(union_only).unwrap(), &control)
+        .unwrap();
+    assert_eq!(
+        unrelated_policy.audit_profile_key.as_deref(),
+        Some(legacy_key.as_str())
+    );
+    assert_eq!(unrelated_policy.delta_mode, DeltaMode::Full);
+    assert!(
+        unrelated_policy
+            .changed_parts
+            .unwrap()
+            .assets
+            .import_policy_changed
+    );
+
+    let renamed = session
+        .execute_json(
+            r#"{
+            "tool":"edit", "request_id":"rename", "expected_head":"force_latest",
+            "ops":[{"op":"set_name","name":"Renamed"}]
+        }"#,
+            &control,
+        )
+        .unwrap();
+    assert!(renamed.committed, "{:?}", renamed.gate_failures);
+    assert_eq!(renamed.audit_profile_key, replay.audit_profile_key);
+    assert_eq!(renamed.delta_mode, DeltaMode::Delta);
+    assert_eq!(renamed.resolved_count, 0);
+    assert!(renamed.new_findings.is_empty() && renamed.changed_findings.is_empty());
+    assert_eq!(
+        renamed.changed_parts.unwrap(),
+        ChangedParts {
+            name_changed: true,
+            ..ChangedParts::default()
+        }
+    );
 }

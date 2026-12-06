@@ -9,11 +9,11 @@ mod sweep;
 pub use extrusion::extrude_profile;
 pub(crate) use extrusion::extrude_profile_with_budget;
 pub use loft::{LoftSection, make_loft};
-pub use revolution::{make_capsule, make_cylinder, make_sphere, make_torus, revolve_profile};
 pub(crate) use revolution::{
-    make_capsule_with_budget, make_cylinder_with_budget, make_sphere_with_budget,
-    make_torus_with_budget, revolve_profile_with_budget,
+    capsule_profile, make_capsule_with_budget, make_cylinder_with_budget, make_sphere_with_budget,
+    make_torus_with_budget, revolve_profile_with_budget, ring_position,
 };
+pub use revolution::{make_capsule, make_cylinder, make_sphere, make_torus, revolve_profile};
 pub use sweep::make_sweep;
 
 use crate::budget::overflow;
@@ -27,9 +27,22 @@ const BEVEL_MARGIN: f64 = 1e-6;
 /// Creates an axis-aligned box with full extents `size`, centered at the origin.
 pub fn make_box(size: Vec3D) -> Result<PolyMesh, ModelError> {
     let half = box_half_extents(size)?;
+    make_box_between(half.map(|extent| -extent), half)
+}
+
+pub(crate) fn make_box_between(min: Vec3D, max: Vec3D) -> Result<PolyMesh, ModelError> {
+    if !(0..3).all(|axis| positive_finite(max[axis] - min[axis])) {
+        return Err(invalid_primitive("box extents must be finite and positive"));
+    }
     let mut mesh = MeshBuilder::new(8, 6);
     for corner in 0..8 {
-        mesh.positions.push(box_corner(half, corner));
+        mesh.positions.push(std::array::from_fn(|axis| {
+            if corner & (1 << axis) == 0 {
+                min[axis]
+            } else {
+                max[axis]
+            }
+        }));
     }
     for axis in 0..3 {
         for positive in [false, true] {

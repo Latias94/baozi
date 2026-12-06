@@ -4,14 +4,14 @@ use baozi_core::{
     MeshInstanceId, MetadataValue, NodeId, Quat,
 };
 use baozi_format_gltf::{
-    GltfOptions, GltfSceneSelection, GltfStrictTolerances, animation_source_index,
-    unique_animation_name,
+    GltfOptions, GltfSceneSelection, GltfStrictPreset, GltfStrictTolerances,
+    animation_source_index, unique_animation_name,
 };
 use baozi_import::{DiagnosticSubject, ImportErrorKind, ImportLimits, ImportMode};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
-use super::{importer, point_document, read};
+use super::{exact_importer, importer, point_document, read};
 
 #[test]
 fn strict_rejects_sheared_node_matrices_and_lenient_preserves_them() {
@@ -83,18 +83,15 @@ fn strict_matrix_orthogonality_override_preserves_bounded_authored_shear() {
     ];
     let document = |matrix| json!({"asset":{"version":"2.0"}, "nodes":[{"matrix":matrix}]});
     let strict = importer().with_mode(ImportMode::Strict);
-    let khronos = importer()
-        .with_mode(ImportMode::Strict)
-        .with_option(GltfOptions::khronos_validator());
-    for exact in [&strict, &khronos] {
-        let error = read(exact, &document(matrix)).unwrap_err();
+    for configured in [&strict, &exact_importer()] {
+        let error = read(configured, &document(matrix)).unwrap_err();
         assert!(
             error.to_string().contains("not decomposable to TRS"),
             "{error}"
         );
     }
-    let configured = khronos.with_option(GltfOptions::khronos_validator().with_strict_tolerances(
-        GltfStrictTolerances::khronos_validator().with_matrix_orthogonality_tolerance(2e-5),
+    let configured = strict.with_option(GltfOptions::default().with_strict_tolerances(
+        GltfStrictTolerances::exact().with_matrix_orthogonality_tolerance(2e-5),
     ));
     let report = read(&configured, &document(matrix)).unwrap();
     assert_eq!(
@@ -117,12 +114,10 @@ fn strict_matrix_orthogonality_override_preserves_bounded_authored_shear() {
 #[test]
 fn khronos_node_rotation_uses_bounded_length_repair_and_authored_component_limits() {
     let doc = |w: f64| json!({"asset":{"version":"2.0"}, "nodes":[{"rotation":[0,0,0,w]}]});
+    let exact = exact_importer();
     let strict = importer().with_mode(ImportMode::Strict);
-    let khronos = importer()
-        .with_mode(ImportMode::Strict)
-        .with_option(GltfOptions::khronos_validator());
-    assert!(read(&strict, &doc(0.994)).is_err());
-    let report = read(&khronos, &doc(0.994)).unwrap();
+    assert!(read(&exact, &doc(0.994)).is_err());
+    let report = read(&strict, &doc(0.994)).unwrap();
     let AuthoredTransform::Trs { rotation, .. } = report.scene.nodes[0].transform else {
         panic!("expected node TRS");
     };
@@ -133,29 +128,31 @@ fn khronos_node_rotation_uses_bounded_length_repair_and_authored_component_limit
         Some(DiagnosticSubject::Node { node: 0 })
     );
     for w in [0.992, 0.0] {
-        let error = read(&khronos, &doc(w)).unwrap_err();
+        let error = read(&strict, &doc(w)).unwrap_err();
         assert!(
             error.to_string().contains("finite unit quaternion"),
             "{error}"
         );
     }
 
+    let bounds_only = importer().with_mode(ImportMode::Strict).with_option(
+        GltfOptions::default().with_strict_tolerances(
+            GltfStrictTolerances::exact().with_node_rotation_component_bounds(true),
+        ),
+    );
     for w in [1.000_000_1, -1.000_000_01] {
-        assert!(read(&strict, &doc(w)).is_ok());
-        let error = read(&khronos, &doc(w)).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("rotation components must be in [-1, 1]"),
-            "{error}"
-        );
+        assert!(read(&exact, &doc(w)).is_ok());
+        for configured in [&strict, &bounds_only] {
+            let error = read(configured, &doc(w)).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("rotation components must be in [-1, 1]"),
+                "{error}"
+            );
+        }
     }
-    let without_bounds =
-        khronos.with_option(GltfOptions::khronos_validator().with_strict_tolerances(
-            GltfStrictTolerances::khronos_validator().with_node_rotation_component_bounds(false),
-        ));
-    assert!(read(&without_bounds, &doc(1.000_000_1)).is_ok());
-    assert!(read(&without_bounds, &doc(1e39)).is_err());
+    assert!(read(&exact, &doc(1e39)).is_err());
 }
 
 #[test]
@@ -604,10 +601,8 @@ fn rotation_animation(
 
 #[test]
 fn khronos_animation_rotation_repairs_only_bounded_keys() {
+    let exact = exact_importer();
     let strict = importer().with_mode(ImportMode::Strict);
-    let khronos = importer()
-        .with_mode(ImportMode::Strict)
-        .with_option(GltfOptions::khronos_validator());
     let build = |w, derivative| {
         let rows = [
             derivative,
@@ -627,8 +622,8 @@ fn khronos_animation_rotation_repairs_only_bounded_keys() {
     };
     let derivative = [2.0, -3.0, 4.0, 5.0];
     let doc = build(0.994, derivative);
-    assert!(read(&strict, &doc).is_err());
-    let report = read(&khronos, &doc).unwrap();
+    assert!(read(&exact, &doc).is_err());
+    let report = read(&strict, &doc).unwrap();
     let unit = [0.0, 0.0, 0.0, 1.0];
     assert_eq!(
         report.scene.animations[0].channels[0].values,
@@ -636,22 +631,58 @@ fn khronos_animation_rotation_repairs_only_bounded_keys() {
     );
     assert_eq!(report.diagnostics[0].code, "gltf-animation-rotation");
     for w in [0.992, 0.0] {
-        let error = read(&khronos, &build(w, derivative)).unwrap_err();
+        let error = read(&strict, &build(w, derivative)).unwrap_err();
         assert!(
             error.to_string().contains("finite unit quaternion"),
             "{error}"
         );
     }
-    let error = read(&khronos, &build(0.994, [f32::NAN, 0.0, 0.0, 0.0])).unwrap_err();
+    let error = read(&strict, &build(0.994, [f32::NAN, 0.0, 0.0, 0.0])).unwrap_err();
     assert!(error.to_string().contains("non-finite data"), "{error}");
 
     let quantized = quantized_rotation(5120, 1, "LINEAR", &[[64; 4], [0, 0, 0, 127]]);
-    assert!(read(&strict, &quantized).unwrap().diagnostics.is_empty());
-    assert!(read(&khronos, &quantized).is_err());
+    assert!(read(&exact, &quantized).unwrap().diagnostics.is_empty());
+    let error = read(&strict, &quantized).unwrap_err();
+    assert!(
+        error.to_string().contains("finite unit quaternion"),
+        "{error}"
+    );
+}
+
+#[test]
+fn khronos_validates_normalized_16_bit_rotation_keys_before_f32_rounding() {
+    // These keys fall on opposite sides of the length threshold in glTF-Validator 2.0.0-dev.3.10.
+    let signed = quantized_rotation(5122, 2, "LINEAR", &[[2071, 32449, 0, 0], [0, 0, 0, 32767]]);
+    let unsigned = quantized_rotation(5123, 2, "LINEAR", &[[2952, 64964, 0, 0], [0, 0, 0, 65535]]);
+    let khronos = importer()
+        .with_mode(ImportMode::Strict)
+        .with_gltf_strict_preset(GltfStrictPreset::KhronosValidator);
+    let report = read(&khronos, &signed).unwrap();
+    assert_eq!(
+        report.scene.animations[0].channels[0].interpolation,
+        AnimationInterpolation::Linear
+    );
+    assert_eq!(report.diagnostics[0].code, "gltf-animation-rotation");
+
+    let exact = exact_importer();
+    for (configured, document) in [
+        (&khronos, &unsigned),
+        (&exact, &signed),
+        (&exact, &unsigned),
+    ] {
+        let error = read(configured, document).unwrap_err();
+        assert!(
+            error.to_string().contains("finite unit quaternion"),
+            "{error}"
+        );
+    }
 }
 
 #[test]
 fn quantized_cubic_rotations_normalize_only_keys_without_diagnostics() {
+    let exact = exact_importer();
+    let strict = importer().with_mode(ImportMode::Strict);
+    let lenient = importer();
     for (component, width, divisor, sign) in [
         (5120, 1, 127, -1),
         (5121, 1, 255, 1),
@@ -670,27 +701,36 @@ fn quantized_cubic_rotations_normalize_only_keys_without_diagnostics() {
         let unit = [0.5, sign as f32 * 0.5, 0.5, sign as f32 * 0.5];
         let derivative = [1.0, 1.0, 0.0, 0.0];
         let expected = [derivative, unit, [0.0; 4], [0.0; 4], unit, derivative];
-        for mode in [ImportMode::Strict, ImportMode::Lenient] {
-            let report = read(&importer().with_mode(mode), &doc)
-                .unwrap_or_else(|error| panic!("component {component}, mode {mode:?}: {error}"));
-            assert!(report.diagnostics.is_empty());
-            assert_eq!(
-                report.scene.animations[0].channels[0].values,
-                AnimationValues::Quat(expected.into())
+        let report = read(&exact, &doc).unwrap();
+        assert!(report.diagnostics.is_empty());
+        assert_eq!(
+            report.scene.animations[0].channels[0].values,
+            AnimationValues::Quat(expected.into())
+        );
+        assert_eq!(read(&lenient, &doc).unwrap(), report);
+        if component == 5120 {
+            let error = read(&strict, &doc).unwrap_err();
+            assert!(
+                error.to_string().contains("finite unit quaternion"),
+                "{error}"
             );
+        } else {
+            assert_eq!(read(&strict, &doc).unwrap(), report);
         }
     }
 }
 
 #[test]
 fn rotations_outside_their_quantization_tolerance_keep_mode_diagnostics() {
+    let exact = exact_importer();
+    let strict = importer().with_mode(ImportMode::Strict);
     for (component, width, invalid, axis) in [
         (5121, 1, [128, 128, 128, 129], 255),
         (5123, 2, [32768, 32768, 32768, 32770], 65535),
         (5121, 1, [0; 4], 255),
     ] {
         let doc = quantized_rotation(component, width, "LINEAR", &[invalid, [0, 0, 0, axis]]);
-        let error = read(&importer().with_mode(ImportMode::Strict), &doc).unwrap_err();
+        let error = read(&exact, &doc).unwrap_err();
         assert!(
             error.to_string().contains("finite unit quaternion"),
             "{error}"
@@ -704,9 +744,15 @@ fn rotations_outside_their_quantization_tolerance_keep_mode_diagnostics() {
         assert_eq!(values[1], [0.0, 0.0, 0.0, 1.0]);
         if invalid == [0; 4] {
             assert_eq!(values[0], values[1]);
+            let error = read(&strict, &doc).unwrap_err();
+            assert!(
+                error.to_string().contains("finite unit quaternion"),
+                "{error}"
+            );
         } else {
             let squared_length = values[0].iter().map(|value| value * value).sum::<f32>();
             assert!((squared_length - 1.0).abs() <= 2.0 * f32::EPSILON);
+            assert_eq!(read(&strict, &doc).unwrap(), report);
         }
     }
 }

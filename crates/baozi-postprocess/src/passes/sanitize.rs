@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use baozi_core::{
-    AttributeDomain, CustomAttributeData, MorphDelta, Primitive, Scene, TangentBasis,
+    AttributeDomain, CustomAttributeData, MeshInstance, MorphDelta, Primitive, Scene, TangentBasis,
     TexcoordValues, TopologyKind,
 };
 
@@ -12,7 +12,21 @@ use super::topology::{
     fixed_face_corners, list_topology, output_corner_count, replace_faces, validate_topology,
 };
 use super::vertex_map::Rows;
-use crate::{PassContext, PostProcessError, PostProcessPass};
+use crate::{PassContext, PostProcessDiagnosticSubject, PostProcessError, PostProcessPass};
+
+/// Direct mutation counts from degenerate face removal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RemoveDegeneratesStats {
+    /// Removed faces of any supported topology, including line segments and polygons.
+    pub faces_removed: usize,
+    /// Removed triangles from triangle lists, strips, and fans.
+    pub triangles_removed: usize,
+    /// Primitives that lost all of their faces during this run.
+    pub primitives_emptied: usize,
+    /// Empty primitives removed from their mesh when removal was requested.
+    pub empty_primitives_removed: usize,
+}
 
 /// Removes faces with repeated vertex indices or zero geometric length or area.
 /// Primitives with position morphs or skin influences, and meshes used by any skinned
@@ -26,32 +40,94 @@ impl PostProcessPass for RemoveDegenerates {
     }
 
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
+        self.run_with_stats(scene, ctx).map(|_| ())
+    }
+}
+
+impl RemoveDegenerates {
+    /// Removes degenerate faces and reports edits, retaining each primitive's position rows.
+    pub fn run_with_stats(
+        &self,
+        scene: &mut Scene,
+        ctx: &mut PassContext<'_>,
+    ) -> Result<RemoveDegeneratesStats, PostProcessError> {
+        self.remove(scene, ctx, false)
+    }
+
+    /// Removes degenerate faces and drops primitives with no remaining corners.
+    ///
+    /// Mesh IDs are preserved. Primitive indices can shift after an empty primitive is removed.
+    /// Use [`crate::GenerateBounds::referenced_only`] to refresh the remaining primitive bounds.
+    pub fn run_and_drop_empty_primitives(
+        &self,
+        scene: &mut Scene,
+        ctx: &mut PassContext<'_>,
+    ) -> Result<RemoveDegeneratesStats, PostProcessError> {
+        self.remove(scene, ctx, true)
+    }
+
+    fn remove(
+        &self,
+        scene: &mut Scene,
+        ctx: &mut PassContext<'_>,
+        drop_empty: bool,
+    ) -> Result<RemoveDegeneratesStats, PostProcessError> {
         ctx.check_cancelled()?;
-        let mut skinned_meshes = HashSet::new();
-        for (index, instance) in scene.mesh_instances.iter().enumerate() {
-            checkpoint(Some(ctx), index)?;
-            if instance.skin.is_some() {
-                skinned_meshes.try_reserve(1)?;
-                skinned_meshes.insert(instance.mesh.index());
-            }
-        }
+        let mut stats = RemoveDegeneratesStats::default();
+        let skinned_meshes = skinned_meshes(&scene.mesh_instances, ctx)?;
         for (mesh, data) in scene.meshes.iter_mut().enumerate() {
             ctx.check_cancelled()?;
             let skinned = skinned_meshes.contains(&mesh);
             for (primitive, p) in data.primitives.iter_mut().enumerate() {
+                let triangles = list_topology(p.topology) == TopologyKind::Triangles;
                 let removed = remove_degenerate_faces(p, skinned, ctx)?;
+                stats.faces_removed += removed;
+                if triangles {
+                    stats.triangles_removed += removed;
+                }
                 if removed != 0 {
-                    ctx.warn(
+                    stats.primitives_emptied += usize::from(p.corner_count() == 0);
+                    ctx.warn_with_subject(
                         self.name(),
+                        self.name(),
+                        PostProcessDiagnosticSubject::Primitive { mesh, primitive },
                         format!(
                             "mesh {mesh}, primitive {primitive}: removed {removed} degenerate faces"
                         ),
                     );
                 }
             }
+            if drop_empty {
+                ctx.check_cancelled()?;
+                let mut next_index = 0;
+                data.primitives.retain(|p| {
+                    let primitive = next_index;
+                    next_index += 1;
+                    if p.corner_count() != 0 {
+                        return true;
+                    }
+                    stats.empty_primitives_removed += 1;
+                    ctx.warn_with_subject(
+                        self.name(),
+                        "remove_degenerates.empty_primitive",
+                        PostProcessDiagnosticSubject::Primitive { mesh, primitive },
+                        "removed a primitive with no remaining corners",
+                    );
+                    false
+                });
+            }
         }
-        Ok(())
+        ctx.check_cancelled()?;
+        Ok(stats)
     }
+}
+
+/// Direct mutation counts from sanitizing optional geometry data.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SanitizeInvalidDataStats {
+    /// Primitives with repaired attributes or cleared invalid bounds, counted once each.
+    pub primitives_sanitized: usize,
 }
 
 /// Cleans invalid optional geometry data and rejects invalid vertex references or positions.
@@ -64,30 +140,74 @@ impl PostProcessPass for SanitizeInvalidData {
     }
 
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
+        self.run_with_stats(scene, ctx).map(|_| ())
+    }
+}
+
+impl SanitizeInvalidData {
+    /// Sanitizes optional data and returns the number of primitives edited.
+    pub fn run_with_stats(
+        &self,
+        scene: &mut Scene,
+        ctx: &mut PassContext<'_>,
+    ) -> Result<SanitizeInvalidDataStats, PostProcessError> {
         ctx.check_cancelled()?;
+        let mut stats = SanitizeInvalidDataStats::default();
         for (mesh, data) in scene.meshes.iter_mut().enumerate() {
             ctx.check_cancelled()?;
             for (primitive, p) in data.primitives.iter_mut().enumerate() {
                 validate_geometry(p, ctx)?;
-                if sanitize_attributes(p, ctx)? {
-                    ctx.warn(
+                let subject = PostProcessDiagnosticSubject::Primitive { mesh, primitive };
+                let attributes_changed = sanitize_attributes(p, ctx)?;
+                if attributes_changed {
+                    ctx.warn_with_subject(
                         self.name(),
+                        self.name(),
+                        subject,
                         format!("mesh {mesh}, primitive {primitive}: cleaned invalid geometry attributes"),
                     );
                 }
-                if p.bounds
-                    .is_some_and(|bounds| p.positions.is_empty() || !bounds.is_valid())
-                {
+                let bounds_changed = p
+                    .bounds
+                    .is_some_and(|bounds| p.positions.is_empty() || !bounds.is_valid());
+                if bounds_changed {
                     p.bounds = None;
-                    ctx.warn(
+                    ctx.warn_with_subject(
                         self.name(),
+                        self.name(),
+                        subject,
                         format!("mesh {mesh}, primitive {primitive}: cleared invalid bounds"),
                     );
                 }
+                stats.primitives_sanitized += usize::from(attributes_changed || bounds_changed);
             }
         }
-        Ok(())
+        ctx.check_cancelled()?;
+        Ok(stats)
     }
+}
+
+pub(super) fn skinned_meshes(
+    instances: &[MeshInstance],
+    ctx: &PassContext<'_>,
+) -> Result<HashSet<usize>, PostProcessError> {
+    let mut meshes = HashSet::new();
+    for (index, instance) in instances.iter().enumerate() {
+        checkpoint(Some(ctx), index)?;
+        if instance.skin.is_some() && !meshes.contains(&instance.mesh.index()) {
+            meshes.try_reserve(1)?;
+            meshes.insert(instance.mesh.index());
+        }
+    }
+    Ok(meshes)
+}
+
+pub(super) fn deformation_protects_positions(p: &Primitive, skinned: bool) -> bool {
+    skinned
+        || p.influences.is_some()
+        || p.morph_deltas
+            .iter()
+            .any(|target| target.positions.is_some())
 }
 
 fn validate_geometry(p: &Primitive, ctx: &PassContext<'_>) -> Result<(), PostProcessError> {
@@ -116,12 +236,7 @@ fn remove_degenerate_faces(
         return Ok(0);
     }
 
-    let check_positions = !skinned
-        && p.influences.is_none()
-        && !p
-            .morph_deltas
-            .iter()
-            .any(|target| target.positions.is_some());
+    let check_positions = !deformation_protects_positions(p, skinned);
     let mut seen = HashSet::new();
     let mut rejected = Vec::new();
     let mut offset = 0;

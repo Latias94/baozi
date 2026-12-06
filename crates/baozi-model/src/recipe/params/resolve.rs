@@ -1,17 +1,28 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Number, Value};
 
-use super::expression::{Numeric, evaluate};
+use super::expression::{Numeric, evaluate_located};
 use super::schema::{NodeFields, ROOT, Scalar, Shape};
 use super::{ParamDecl, ParamValue, ResolvedRecipe, TemplateBudget, charge, invalid};
 use crate::budget::{ModelBudget, ModelLedger};
 use crate::error::{ModelError, ModelErrorKind};
 use crate::recipe::canonical;
+use crate::recipe::text::{PathSegment, TextError, TextSourceMap, decode};
 
+#[derive(Clone, Copy)]
 pub(in crate::recipe) enum Overrides<'a> {
     Typed(&'a BTreeMap<String, ParamValue>),
     Cli(&'a [(String, String)]),
+}
+
+impl Overrides<'_> {
+    fn contains(self, name: &str) -> bool {
+        match self {
+            Self::Typed(values) => values.contains_key(name),
+            Self::Cli(pairs) => pairs.iter().any(|(key, _)| key == name),
+        }
+    }
 }
 
 pub(in crate::recipe) fn resolve(
@@ -22,7 +33,39 @@ pub(in crate::recipe) fn resolve(
     legacy: bool,
 ) -> Result<ResolvedRecipe, ModelError> {
     let mut ledger = ModelLedger::new(budget);
-    let mut value = canonical::parse_raw(bytes, &mut ledger)?;
+    let value = canonical::parse_raw(bytes, &mut ledger)?;
+    resolve_value(value, overrides, None, &mut ledger, limits, legacy, None)
+        .map_err(TextError::into_model_error)
+}
+
+pub(in crate::recipe) fn resolve_text(
+    value: Value,
+    embedded: &mut BTreeMap<String, ParamValue>,
+    overrides: Overrides<'_>,
+    ledger: &mut ModelLedger,
+    limits: &TemplateBudget,
+    source_map: &TextSourceMap,
+) -> Result<ResolvedRecipe, TextError> {
+    resolve_value(
+        value,
+        overrides,
+        Some(embedded),
+        ledger,
+        limits,
+        false,
+        Some(source_map),
+    )
+}
+
+fn resolve_value(
+    mut value: Value,
+    overrides: Overrides<'_>,
+    embedded: Option<&mut BTreeMap<String, ParamValue>>,
+    ledger: &mut ModelLedger,
+    limits: &TemplateBudget,
+    legacy: bool,
+    source_map: Option<&TextSourceMap>,
+) -> Result<ResolvedRecipe, TextError> {
     let declarations = value
         .as_object_mut()
         .and_then(|object| object.remove("params"));
@@ -30,31 +73,59 @@ pub(in crate::recipe) fn resolve(
     let mut decls = BTreeMap::new();
     if let Some(declarations) = declarations {
         let Value::Object(declarations) = declarations else {
-            return Err(invalid("params must be an object"));
+            return Err(invalid("params must be an object").into());
         };
         if declarations.len() > limits.max_params {
             return Err(ModelError::new(
                 ModelErrorKind::BudgetExceeded,
                 "parameter declaration count exceeds limit",
-            ));
+            )
+            .into());
         }
         for (name, declaration) in declarations {
-            let decl: ParamDecl = serde_json::from_value(declaration)
-                .map_err(|err| invalid(format!("params.{name}: {err}")))?;
+            let decl: ParamDecl = if let Some(map) = source_map {
+                decode::charge_decode(ledger, &declaration)?;
+                ledger.charge_buffer(12, size_of::<(String, ParamDecl, usize)>())?;
+                decode::declaration(map, &name, &declaration)?
+            } else {
+                serde_json::from_value(declaration)
+                    .map_err(|err| invalid(format!("params.{name}: {err}")))?
+            };
             decls.insert(name, decl);
         }
     }
+    let effective_overrides = if let Some(embedded) = embedded {
+        merge_overrides(embedded, overrides, &decls, ledger, limits)?;
+        Overrides::Typed(embedded)
+    } else {
+        overrides
+    };
     let mut selected = BTreeMap::new();
     let mut override_bytes = 0;
-    match overrides {
-        Overrides::Typed(overrides) => {
-            for (name, value) in overrides {
+    match effective_overrides {
+        Overrides::Typed(effective) => {
+            for (name, value) in effective {
                 charge_override(&mut override_bytes, name, value.byte_len(), limits)?;
-                let decl = declaration(&decls, name)?;
+                let locate = |error| match source_map {
+                    Some(map) if !overrides.contains(name) => map.located_error(
+                        error,
+                        vec![
+                            PathSegment::Key("overrides".into()),
+                            PathSegment::Key(name.clone()),
+                        ],
+                        None,
+                        false,
+                    ),
+                    _ => TextError::from(error),
+                };
+                let decl = declaration(&decls, name).map_err(locate)?;
                 ledger.charge_memory(name.len())?;
                 ledger.charge_memory(value.byte_len())?;
+                if source_map.is_some() {
+                    ledger.charge_buffer(12, size_of::<(String, ParamValue, usize)>())?;
+                }
                 let value = value.clone().normalized_for(decl.kind);
-                check_override(decl, name, &value)?;
+                check_override(decl, name, &value).map_err(locate)?;
                 selected.insert(name.clone(), value);
             }
         }
@@ -62,22 +133,21 @@ pub(in crate::recipe) fn resolve(
             for (name, raw) in pairs {
                 charge_override(&mut override_bytes, name, raw.len(), limits)?;
                 if selected.contains_key(name) {
-                    return Err(ModelError::new(
-                        ModelErrorKind::DuplicateName,
-                        format!("duplicate parameter override {name:?}"),
-                    ));
+                    return Err(duplicate_override(name).into());
                 }
                 let decl = declaration(&decls, name)?;
                 ledger.charge_memory(name.len())?;
                 ledger.charge_memory(raw.len())?;
-                let value = ParamValue::parse_cli_value(decl.kind, raw)
-                    .map_err(|e| at(e, &format!("params.{name}")))?;
+                let value = parse_cli_override(decl, name, raw)?;
                 check_override(decl, name, &value)?;
                 selected.insert(name.clone(), value);
             }
         }
     }
     for (name, decl) in decls {
+        if source_map.is_some() && !selected.contains_key(&name) {
+            ledger.charge_buffer(12, size_of::<(String, ParamValue, usize)>())?;
+        }
         selected.entry(name).or_insert(decl.default);
     }
     let mut resolver = Resolver {
@@ -87,16 +157,94 @@ pub(in crate::recipe) fn resolve(
         expanded: 0,
         substitutions: 0,
         steps: 0,
-        ledger: &mut ledger,
+        ledger,
+        account_work: source_map.is_some(),
     };
-    resolver.walk(&mut value, ROOT, &mut String::from("$"))?;
+    resolver
+        .walk(&mut value, ROOT)
+        .map_err(|error| error.locate(source_map))?;
+    if source_map.is_some() {
+        resolver.ledger.charge_work(resolver.steps)?;
+    }
     let had_template_markers = is_template || resolver.substitutions != 0;
-    let recipe = canonical::finish(value)?;
+    let recipe = if let Some(map) = source_map {
+        decode::recipe(map, &value, ledger)?
+    } else {
+        canonical::finish(value)?
+    };
     Ok(ResolvedRecipe {
         recipe,
         resolved_params: selected,
         had_template_markers,
     })
+}
+
+fn merge_overrides(
+    embedded: &mut BTreeMap<String, ParamValue>,
+    external: Overrides<'_>,
+    decls: &BTreeMap<String, ParamDecl>,
+    ledger: &mut ModelLedger,
+    limits: &TemplateBudget,
+) -> Result<(), ModelError> {
+    let mut bytes = 0;
+    match external {
+        Overrides::Typed(values) => {
+            for (name, value) in values {
+                charge_override(&mut bytes, name, value.byte_len(), limits)?;
+                declaration(decls, name)?;
+                ledger.charge_memory(value.byte_len())?;
+                insert_override(embedded, name, value.clone(), ledger)?;
+            }
+        }
+        Overrides::Cli(pairs) => {
+            let entry_bytes = 12 * size_of::<(&str, usize)>();
+            let mut seen = BTreeSet::new();
+            for (name, raw) in pairs {
+                charge_override(&mut bytes, name, raw.len(), limits)?;
+                if seen.contains(name.as_str()) {
+                    return Err(duplicate_override(name));
+                }
+                let decl = declaration(decls, name)?;
+                ledger.charge_memory(entry_bytes)?;
+                seen.insert(name.as_str());
+                ledger.charge_memory(raw.len())?;
+                let value = parse_cli_override(decl, name, raw)?;
+                insert_override(embedded, name, value, ledger)?;
+            }
+            let seen_len = seen.len();
+            drop(seen);
+            ledger.release_memory(seen_len * entry_bytes);
+        }
+    }
+    Ok(())
+}
+
+fn insert_override(
+    overrides: &mut BTreeMap<String, ParamValue>,
+    name: &str,
+    value: ParamValue,
+    ledger: &mut ModelLedger,
+) -> Result<(), ModelError> {
+    if let Some(previous) = overrides.get_mut(name) {
+        *previous = value;
+    } else {
+        ledger.charge_memory(name.len())?;
+        ledger.charge_buffer(12, size_of::<(String, ParamValue, usize)>())?;
+        overrides.insert(name.to_owned(), value);
+    }
+    Ok(())
+}
+
+fn parse_cli_override(decl: &ParamDecl, name: &str, raw: &str) -> Result<ParamValue, ModelError> {
+    ParamValue::parse_cli_value(decl.kind, raw)
+        .map_err(|error| at(error, &format!("params.{name}")))
+}
+
+fn duplicate_override(name: &str) -> ModelError {
+    ModelError::new(
+        ModelErrorKind::DuplicateName,
+        format!("duplicate parameter override {name:?}"),
+    )
 }
 
 fn declaration<'a>(
@@ -141,6 +289,7 @@ struct Resolver<'a> {
     substitutions: usize,
     steps: usize,
     ledger: &'a mut ModelLedger,
+    account_work: bool,
 }
 
 impl Resolver<'_> {
@@ -169,16 +318,17 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    fn walk(
-        &mut self,
-        value: &mut Value,
-        shape: Shape,
-        path: &mut String,
-    ) -> Result<(), ModelError> {
+    fn walk(&mut self, value: &mut Value, shape: Shape) -> Result<(), ResolveError> {
+        if self.account_work {
+            self.ledger.charge_work(1)?;
+        }
         if let Some(object) = value.as_object()
             && let Some(scalar) = shape.marker_scalar(object)
         {
-            return self.marker(value, scalar).map_err(|e| at(e, path));
+            return self.marker(value, scalar).map_err(|mut failure| {
+                failure.prefix_path = true;
+                failure
+            });
         }
         match value {
             Value::Object(object) => {
@@ -187,23 +337,23 @@ impl Resolver<'_> {
                     NodeFields::new(object.get("op").and_then(Value::as_str).unwrap_or_default())
                 });
                 if matches!(shape, Shape::Literal) && object.keys().any(|k| k.starts_with('$')) {
-                    return Err(at(
-                        invalid("template marker is forbidden at this literal position"),
-                        path,
+                    let mut error = ResolveError::from(invalid(
+                        "template marker is forbidden at this literal position",
                     ));
+                    error.prefix_path = true;
+                    return Err(error);
                 }
                 for (index, (key, item)) in object.iter_mut().enumerate() {
                     self.bytes(1 + usize::from(index != 0))?;
                     self.string(key)?;
-                    let len = path.len();
-                    path.push('.');
-                    path.push_str(key);
                     let child = match &node {
                         Some(node) => node.field(key),
                         None => shape.field(key),
                     };
-                    self.walk(item, child, path)?;
-                    path.truncate(len);
+                    self.walk(item, child).map_err(|mut error| {
+                        error.path.push(PathSegment::Key(key.clone()));
+                        error
+                    })?;
                 }
             }
             Value::Array(array) => {
@@ -214,11 +364,10 @@ impl Resolver<'_> {
                 };
                 for (index, item) in array.iter_mut().enumerate() {
                     self.bytes(usize::from(index != 0))?;
-                    let len = path.len();
-                    use std::fmt::Write;
-                    write!(path, "[{index}]").expect("writing to String");
-                    self.walk(item, child, path)?;
-                    path.truncate(len);
+                    self.walk(item, child).map_err(|mut error| {
+                        error.path.push(PathSegment::Index(index));
+                        error
+                    })?;
                 }
             }
             Value::String(text) => self.string(text)?,
@@ -229,17 +378,17 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    fn marker(&mut self, value: &mut Value, scalar: Scalar) -> Result<(), ModelError> {
+    fn marker(&mut self, value: &mut Value, scalar: Scalar) -> Result<(), ResolveError> {
         let object = value.as_object().expect("marker object");
         if object.len() != 1 {
-            return Err(invalid("scalar marker must contain exactly one key"));
+            return Err(invalid("scalar marker must contain exactly one key").into());
         }
         let (key, text) = object.iter().next().expect("one marker key");
         let text = text
             .as_str()
             .ok_or_else(|| invalid("scalar marker value must be a string"))?;
         if !matches!(key.as_str(), "$param" | "$expr") {
-            return Err(invalid(format!("unknown scalar marker {key:?}")));
+            return Err(invalid(format!("unknown scalar marker {key:?}")).into());
         }
         // Legacy documents are exempt until a real marker makes them templates.
         self.limit_expansion = true;
@@ -268,13 +417,17 @@ impl Resolver<'_> {
                 }
             }
             "$expr" => number(
-                evaluate(
+                evaluate_located(
                     text,
                     self.params,
                     self.limits,
                     &mut self.steps,
                     matches!(scalar, Scalar::U64),
-                )?,
+                )
+                .map_err(|(error, expression_offset)| ResolveError {
+                    expression_offset: Some(expression_offset),
+                    ..ResolveError::from(error)
+                })?,
                 scalar,
             )?,
             _ => unreachable!(),
@@ -287,6 +440,50 @@ impl Resolver<'_> {
         })?;
         *value = result;
         Ok(())
+    }
+}
+
+struct ResolveError {
+    error: ModelError,
+    path: Vec<PathSegment>,
+    expression_offset: Option<usize>,
+    prefix_path: bool,
+}
+
+impl From<ModelError> for ResolveError {
+    fn from(error: ModelError) -> Self {
+        Self {
+            error,
+            path: Vec::new(),
+            expression_offset: None,
+            prefix_path: false,
+        }
+    }
+}
+
+impl ResolveError {
+    fn locate(mut self, source_map: Option<&TextSourceMap>) -> TextError {
+        self.path.reverse();
+        if self.prefix_path {
+            let mut path = String::from("$");
+            for segment in &self.path {
+                match segment {
+                    PathSegment::Key(key) => {
+                        path.push('.');
+                        path.push_str(key);
+                    }
+                    PathSegment::Index(index) => {
+                        use std::fmt::Write;
+                        write!(path, "[{index}]").expect("writing to String");
+                    }
+                }
+            }
+            self.error = at(self.error, &path);
+        }
+        match source_map {
+            Some(map) => map.located_error(self.error, self.path, self.expression_offset, false),
+            None => self.error.into(),
+        }
     }
 }
 

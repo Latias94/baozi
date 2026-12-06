@@ -6,8 +6,8 @@ use glam::{DMat3, DQuat, DVec3};
 use serde_json::{Map, Value, json};
 
 use super::{
-    Builder, GltfExtensionTarget as Target, extension, extension_metadata_key,
-    geometry::MeshVariants, metadata_value, object_extras, unit,
+    Builder, GltfExtensionTarget as Target, UNIT_LENGTH_TOLERANCE, extension,
+    extension_metadata_key, geometry::MeshVariants, metadata_value, object_extras, vector_length,
 };
 use baozi_export::ExportError;
 
@@ -15,6 +15,8 @@ pub(super) const LIGHTS: &str = "KHR_lights_punctual";
 pub(super) const VISIBILITY: &str = "KHR_node_visibility";
 pub(super) const VISIBILITY_EXTRAS: &str = "gltf.node_visibility.extras";
 const INSTANCING: &str = "EXT_mesh_gpu_instancing";
+// Match the Exact glTF reader's length tolerance for node TRS.
+const NODE_ROTATION_LENGTH_TOLERANCE: f64 = 8.0 * f32::EPSILON as f64;
 
 pub(super) struct Graph {
     pub nodes: Vec<Map<String, Value>>,
@@ -596,7 +598,10 @@ fn transform(
                 node.insert("translation".into(), json!(translation.to_array()));
             }
             if rotation != Quat::IDENTITY {
-                node.insert("rotation".into(), json!(rotation_array(rotation)));
+                node.insert(
+                    "rotation".into(),
+                    json!(rotation_array(rotation, NODE_ROTATION_LENGTH_TOLERANCE)),
+                );
             }
             if scale != baozi_core::Vec3::ONE {
                 node.insert("scale".into(), json!(scale.to_array()));
@@ -639,7 +644,7 @@ fn instance_trs(local: AuthoredTransform) -> Option<([f32; 3], [f32; 4], [f32; 3
     else {
         return None;
     };
-    let rotation = rotation_array(rotation);
+    let rotation = rotation_array(rotation, UNIT_LENGTH_TOLERANCE);
     // Check the matrix using the same quaternion components that will be written.
     if let AuthoredTransform::Matrix(matrix) = local
         && Mat4::from_trs(translation, rotation.into(), scale) != matrix
@@ -707,9 +712,11 @@ fn decompose(matrix: Mat4) -> Result<AuthoredTransform, ExportError> {
     })
 }
 
-pub(super) fn rotation_array(rotation: Quat) -> [f32; 4] {
+pub(super) fn rotation_array(rotation: Quat, length_tolerance: f64) -> [f32; 4] {
     let value = rotation.to_array();
-    if unit(value) {
+    if (vector_length(value) - 1.0).abs() <= length_tolerance
+        && value.iter().all(|part| (-1.0..=1.0).contains(part))
+    {
         value
     } else {
         rotation.normalize_or_identity().to_array()

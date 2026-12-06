@@ -105,13 +105,22 @@ impl DecodeImagesToRaw {
         &self,
         images: &'image [Image],
         context: &PassContext<'_>,
-        prepare: impl Fn(&'image Image, DecodeLimits) -> Result<T, PostProcessError> + Sync,
+        prepare: impl Fn(&'image Image, DecodeLimits, DecodeContext<'_>) -> Result<T, PostProcessError>
+        + Sync,
         mut stage: impl FnMut(usize, T, &mut usize) -> Result<(), PostProcessError>,
     ) -> Result<(), PostProcessError> {
         let mut remaining = self.max_output_bytes;
-        let prepare = |image, limits| {
-            context.check_cancelled()?;
-            prepare(image, limits)
+        let checkpoint = || context.check_cancelled();
+        let prepare = |index, image, limits, remaining| {
+            checkpoint()?;
+            prepare(
+                image,
+                limits,
+                DecodeContext {
+                    checkpoint: &checkpoint,
+                    output_budget: Some(OutputBudget { index, remaining }),
+                },
+            )
         };
         context.check_cancelled()?;
         #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
@@ -126,9 +135,10 @@ impl DecodeImagesToRaw {
                 for (batch, chunk) in images.chunks(width).enumerate() {
                     context.check_cancelled()?;
                     let first = batch * width;
-                    let worker_limits = (self.limits).with_max_pixel_bytes(
-                        self.limits.max_pixel_bytes.min(remaining / chunk.len()),
-                    );
+                    let worker_budget = remaining / chunk.len();
+                    let worker_limits = self
+                        .limits
+                        .with_max_pixel_bytes(self.limits.max_pixel_bytes.min(worker_budget));
                     let mut staged = 0;
                     if chunk.len() > 1
                         && worker_limits.max_pixel_bytes >= 2 * PixelFormat::Rgba8.bytes_per_pixel()
@@ -136,7 +146,10 @@ impl DecodeImagesToRaw {
                         pool.install(|| {
                             chunk
                                 .par_iter()
-                                .map(|image| prepare(image, worker_limits))
+                                .enumerate()
+                                .map(|(offset, image)| {
+                                    prepare(first + offset, image, worker_limits, worker_budget)
+                                })
                                 .collect_into_vec(&mut ready);
                         });
                         for (offset, result) in ready.drain(..).enumerate() {
@@ -150,14 +163,23 @@ impl DecodeImagesToRaw {
                         }
                     }
                     for (offset, image) in chunk.iter().enumerate().skip(staged) {
-                        stage(first + offset, prepare(image, self.limits)?, &mut remaining)?;
+                        let index = first + offset;
+                        stage(
+                            index,
+                            prepare(index, image, self.limits, remaining)?,
+                            &mut remaining,
+                        )?;
                     }
                 }
                 return Ok(());
             }
         }
         for (index, image) in images.iter().enumerate() {
-            stage(index, prepare(image, self.limits)?, &mut remaining)?;
+            stage(
+                index,
+                prepare(index, image, self.limits, remaining)?,
+                &mut remaining,
+            )?;
         }
         Ok(())
     }
@@ -177,26 +199,21 @@ impl PostProcessPass for DecodeImagesToRaw {
         self.prepare_in_order(
             &scene.images,
             context,
-            |image, limits| {
+            |image, limits, decode_context| {
                 if !matches!(image.data, ImageData::Encoded { .. }) {
                     return Ok(None);
                 }
-                decoded_rgba(
-                    &image.data,
-                    limits,
-                    DecodeContext::new(&|| context.check_cancelled()),
-                )
-                .map(Some)
+                decoded_rgba(&image.data, limits, decode_context).map(Some)
             },
             |index, rgba, remaining| {
                 let Some(Rgba { dimensions, bytes }) = rgba else {
                     return Ok(());
                 };
-                *remaining = remaining.checked_sub(bytes.len()).ok_or_else(|| {
-                    PostProcessError::invalid(format!(
-                        "decoded image {index} exceeds the remaining output budget of {remaining} bytes"
-                    ))
-                })?;
+                *remaining = OutputBudget {
+                    index,
+                    remaining: *remaining,
+                }
+                .remaining_after(bytes.len())?;
                 replacements.try_reserve(1)?;
                 replacements.push((
                     index,
@@ -221,13 +238,34 @@ impl PostProcessPass for DecodeImagesToRaw {
 }
 
 #[derive(Clone, Copy)]
+struct OutputBudget {
+    index: usize,
+    remaining: usize,
+}
+
+impl OutputBudget {
+    fn remaining_after(self, bytes: usize) -> Result<usize, PostProcessError> {
+        self.remaining.checked_sub(bytes).ok_or_else(|| {
+            PostProcessError::invalid(format!(
+                "decoded image {} exceeds the remaining output budget of {} bytes",
+                self.index, self.remaining
+            ))
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct DecodeContext<'a> {
     checkpoint: &'a dyn Fn() -> Result<(), PostProcessError>,
+    output_budget: Option<OutputBudget>,
 }
 
 impl<'a> DecodeContext<'a> {
     pub(crate) fn new(checkpoint: &'a dyn Fn() -> Result<(), PostProcessError>) -> Self {
-        Self { checkpoint }
+        Self {
+            checkpoint,
+            output_budget: None,
+        }
     }
 
     pub(crate) fn check_cancelled(self) -> Result<(), PostProcessError> {
@@ -240,7 +278,11 @@ impl<'a> DecodeContext<'a> {
         width: u32,
         height: u32,
     ) -> Result<Dimensions, PostProcessError> {
-        limits.dimensions(width, height)
+        let dimensions = limits.dimensions(width, height)?;
+        if let Some(budget) = self.output_budget {
+            budget.remaining_after(dimensions.rgba_bytes())?;
+        }
+        Ok(dimensions)
     }
 }
 
@@ -337,15 +379,66 @@ pub(crate) fn rgba<'a>(
     }
 }
 
-#[cfg(all(test, feature = "parallel", not(target_family = "wasm")))]
+#[cfg(test)]
 mod tests {
-    use std::sync::{Mutex, mpsc};
-    use std::time::Duration;
-
     use super::*;
 
     #[test]
+    fn raw_decode_checks_png_output_budget_before_pixel_decode() {
+        const RGBA_BYTES: usize = 16 * 16 * 4;
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, 16, 16);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[0; RGBA_BYTES]).unwrap();
+        writer.finish().unwrap();
+
+        let mut corrupt = png.clone();
+        let idat = corrupt.windows(4).position(|tag| tag == b"IDAT").unwrap();
+        corrupt[idat + 4] = 0; // Invalid zlib header with a valid PNG header and dimensions.
+
+        let pass = DecodeImagesToRaw::new().with_max_output_bytes(128);
+        for (bytes, valid) in [(&png, true), (&corrupt, false)] {
+            let mut scene = Scene::new();
+            scene.images.push(Image::new(ImageData::Encoded {
+                bytes: bytes.as_slice().into(),
+                media_type: Some("image/png".into()),
+                uri: None,
+            }));
+            let original = scene.images[0].clone();
+            let error = pass
+                .run(&mut scene, &mut PassContext::default())
+                .unwrap_err();
+            assert!(
+                matches!(error.kind(), PostProcessErrorKind::Invalid(message)
+                if message == "decoded image 0 exceeds the remaining output budget of 128 bytes"),
+                "{error}"
+            );
+            assert_eq!(scene.images, [original]);
+
+            let result = DecodeImagesToRaw::new()
+                .with_max_output_bytes(RGBA_BYTES)
+                .run(&mut scene, &mut PassContext::default());
+            if valid {
+                result.unwrap();
+                assert!(matches!(&scene.images[0].data,
+                    ImageData::Pixels { width: 16, height: 16, format: PixelFormat::Rgba8, bytes }
+                        if bytes.len() == RGBA_BYTES
+                ));
+            } else {
+                let error = result.unwrap_err();
+                assert!(error.to_string().contains("PNG:"), "{error}");
+            }
+        }
+    }
+
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    #[test]
     fn active_preparations_use_bounded_host_workers_and_observe_cancellation() {
+        use std::sync::{Mutex, mpsc};
+        use std::time::Duration;
+
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(8)
             .build()
@@ -373,7 +466,7 @@ mod tests {
             .prepare_in_order(
                 &images,
                 &context,
-                |image, limits| {
+                |image, limits, decode_context| {
                     assert!(pool.current_thread_index().is_some());
                     assert_eq!(limits.max_pixel_bytes, 16);
                     match image.name.as_deref() {
@@ -393,7 +486,7 @@ mod tests {
                         Some("idle") => {}
                         _ => panic!("started a later batch after cancellation"),
                     }
-                    context.check_cancelled()
+                    decode_context.check_cancelled()
                 },
                 |_, (), _| panic!("staged a cancelled preparation"),
             )

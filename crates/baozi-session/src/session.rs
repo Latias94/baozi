@@ -1,17 +1,60 @@
 use std::sync::Arc;
 
+use baozi_model::ModelError;
+
 use crate::audit::Evaluation;
 use crate::error::invalid;
 use crate::history;
 use crate::materialize::{self, DeliveryScope, protection::InputProtection};
 use crate::{
-    DefaultSessionHost, EditOp, EditRequest, ExpectedHead, GcReport, MaterializationReport,
-    MaterializeSpec, RecipeRevision, RecoveryReport, RevisionTarget, SessionBudget, SessionControl,
-    SessionError, SessionErrorKind, SessionHead, SessionHost, SessionReceipt, SessionRequest,
-    Store,
+    DefaultSessionHost, EditOp, EditRequest, ExpectedHead, GcReport, ImportPolicyRecord,
+    MaterializationReport, MaterializeSpec, RecipeRevision, RecoveryReport, RevisionTarget,
+    SessionBudget, SessionControl, SessionError, SessionErrorKind, SessionHead, SessionHost,
+    SessionReceipt, SessionRequest, Store,
 };
 
 mod transaction;
+
+pub(crate) type RecipeErrorFormatter<'a> = dyn Fn(&ModelError) -> String + 'a;
+
+/// Operations and import policy resolved together from one transaction baseline.
+pub struct BaselineEditPlan<'a> {
+    ops: Vec<EditOp>,
+    import_policy: Option<ImportPolicyRecord>,
+    legacy_replay_policy: Option<ImportPolicyRecord>,
+    format_recipe_error: Option<&'a RecipeErrorFormatter<'a>>,
+}
+
+impl<'a> BaselineEditPlan<'a> {
+    /// Creates a plan, optionally overriding the baseline's import policy.
+    pub fn new(ops: Vec<EditOp>, import_policy: Option<ImportPolicyRecord>) -> Self {
+        Self {
+            ops,
+            import_policy,
+            legacy_replay_policy: None,
+            format_recipe_error: None,
+        }
+    }
+
+    /// Allows replay of an older client request if substituting this policy reproduces
+    /// the full stored intent digest. A new request always uses the primary policy.
+    #[must_use]
+    pub fn with_legacy_replay_policy(mut self, policy: ImportPolicyRecord) -> Self {
+        self.legacy_replay_policy = Some(policy);
+        self
+    }
+
+    /// Adds caller context to located recipe validation and compilation errors.
+    /// This callback is transient and does not affect stored intent or revisions.
+    #[must_use]
+    pub fn with_recipe_error_formatter(
+        mut self,
+        format: &'a dyn Fn(&ModelError) -> String,
+    ) -> Self {
+        self.format_recipe_error = Some(format);
+        self
+    }
+}
 
 /// Synchronous session engine. Clones share the same store and host.
 #[derive(Clone)]
@@ -108,9 +151,32 @@ impl Session {
         dry_run: bool,
         resolve_ops: impl Fn(Option<&RecipeRevision>) -> Result<Vec<EditOp>, SessionError>,
     ) -> Result<SessionReceipt, SessionError> {
+        let policy = request.import_policy.clone();
+        self.execute_edit_with_baseline_plan(request, control, dry_run, |revision| {
+            Ok(BaselineEditPlan::new(
+                resolve_ops(revision)?,
+                policy.clone(),
+            ))
+        })
+    }
+
+    /// Resolves both operations and import policy against the revision used by the edit.
+    ///
+    /// The resolver replaces `request.ops` and `request.import_policy`. For an indexed
+    /// request, it receives the original baseline, including when a concurrent request
+    /// wins. Resolve the plan deterministically from the supplied revision and caller
+    /// arguments. The resolver runs under shared maintenance protection and must avoid
+    /// re-entering the store. `dry_run` follows [`Self::dry_run_execute`].
+    pub fn execute_edit_with_baseline_plan<'a>(
+        &self,
+        request: EditRequest,
+        control: &SessionControl,
+        dry_run: bool,
+        resolve_plan: impl Fn(Option<&RecipeRevision>) -> Result<BaselineEditPlan<'a>, SessionError>,
+    ) -> Result<SessionReceipt, SessionError> {
         self.mutate(
             SessionRequest::Edit(request),
-            Some(&resolve_ops),
+            Some(&resolve_plan),
             control,
             dry_run,
         )

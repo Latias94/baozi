@@ -1,11 +1,11 @@
 use baozi_core::{Aabb, LogicalMesh, Primitive, Scene, TopologyKind};
 
-use super::{ordered, vertex_map::reserved};
+use super::{ordered, topology::list_topology, vertex_map::reserved};
 use crate::util::{
     remap::{Rows, VertexMap, VertexOrder},
     topology::{checkpoint, validate_topology},
 };
-use crate::{PassContext, PostProcessError, PostProcessPass};
+use crate::{PassContext, PostProcessDiagnosticSubject, PostProcessError, PostProcessPass};
 
 mod features;
 mod mesh;
@@ -57,6 +57,47 @@ pub struct SimplifyMesh {
     pub preserve_seams: bool,
 }
 
+/// Outcomes and triangle counts from a simplification pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SimplifyMeshStats {
+    /// Primitives reduced to or below their target.
+    pub primitives_simplified: usize,
+    /// Primitives reduced but still above their target.
+    pub primitives_partial: usize,
+    /// Unsupported primitives and primitives left above their target without any reduction.
+    pub primitives_skipped: usize,
+    /// Eligible primitives that already met their target.
+    pub primitives_unchanged: usize,
+    /// Input triangles, including those in triangle strips and fans.
+    pub triangles_before: usize,
+    /// Output triangles, including those in triangle strips and fans.
+    pub triangles_after: usize,
+}
+
+impl SimplifyMeshStats {
+    fn add(&mut self, other: Self) {
+        self.primitives_simplified += other.primitives_simplified;
+        self.primitives_partial += other.primitives_partial;
+        self.primitives_skipped += other.primitives_skipped;
+        self.primitives_unchanged += other.primitives_unchanged;
+        self.triangles_before += other.triangles_before;
+        self.triangles_after += other.triangles_after;
+    }
+}
+
+#[derive(Default)]
+struct PrimitiveEdit {
+    replacement: Option<Primitive>,
+    stats: SimplifyMeshStats,
+}
+
+#[derive(Default)]
+struct MeshEdit {
+    replacements: Vec<(usize, Primitive)>,
+    stats: SimplifyMeshStats,
+}
+
 impl Default for SimplifyMesh {
     fn default() -> Self {
         Self::new(0.5)
@@ -90,8 +131,20 @@ impl PostProcessPass for SimplifyMesh {
         scene: &mut Scene,
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
+        self.run_with_stats(scene, context).map(|_| ())
+    }
+}
+
+impl SimplifyMesh {
+    /// Simplifies eligible primitives and returns their outcomes independently of diagnostics.
+    pub fn run_with_stats(
+        &self,
+        scene: &mut Scene,
+        context: &mut PassContext<'_>,
+    ) -> Result<SimplifyMeshStats, PostProcessError> {
         context.check_cancelled()?;
         self.validate(scene)?;
+        let mut stats = SimplifyMeshStats::default();
         let workers =
             ordered::mesh_workers(context, &scene.meshes, |primitive| self.cost(primitive));
         if workers > 1 {
@@ -99,29 +152,31 @@ impl PostProcessPass for SimplifyMesh {
                 scene.meshes.iter_mut(),
                 context,
                 workers,
-                |mesh_index, mesh, context, edits: &mut Vec<(usize, Primitive)>| {
+                |mesh_index, mesh, context, edit: &mut MeshEdit| {
                     context.check_cancelled()?;
                     let coincident = self.coincident_positions(mesh, context)?;
                     let has_morphs = !mesh.morph_targets.is_empty();
                     for (primitive_index, primitive) in mesh.primitives.iter().enumerate() {
-                        let mut edit = None;
+                        let mut primitive_edit = PrimitiveEdit::default();
                         self.simplify_primitive(
                             primitive,
                             has_morphs,
                             coincident.as_ref(),
                             (mesh_index, primitive_index),
                             context,
-                            &mut edit,
+                            &mut primitive_edit,
                         )?;
-                        if let Some(edit) = edit {
-                            edits.try_reserve(1)?;
-                            edits.push((primitive_index, edit));
+                        edit.stats.add(primitive_edit.stats);
+                        if let Some(replacement) = primitive_edit.replacement {
+                            edit.replacements.try_reserve(1)?;
+                            edit.replacements.push((primitive_index, replacement));
                         }
                     }
                     Ok(())
                 },
-                |mesh, edits| {
-                    for (index, primitive) in edits {
+                |mesh, edit| {
+                    stats.add(edit.stats);
+                    for (index, primitive) in edit.replacements {
                         mesh.primitives[index] = primitive;
                     }
                 },
@@ -152,15 +207,17 @@ impl PostProcessPass for SimplifyMesh {
                             edit,
                         )
                     },
-                    ordered::replace,
+                    |primitive, edit| {
+                        stats.add(edit.stats);
+                        ordered::replace(primitive, edit.replacement);
+                    },
                 )?;
             }
         }
-        context.check_cancelled()
+        context.check_cancelled()?;
+        Ok(stats)
     }
-}
 
-impl SimplifyMesh {
     /// Creates a pass with the given target ratio and locked borders and seams.
     pub const fn new(target_ratio: f32) -> Self {
         Self {
@@ -248,9 +305,20 @@ impl SimplifyMesh {
         coincident: Option<&CoincidentPositions>,
         (mesh, index): (usize, usize),
         context: &mut PassContext<'_>,
-        edit: &mut Option<Primitive>,
+        edit: &mut PrimitiveEdit,
     ) -> Result<(), PostProcessError> {
         context.check_cancelled()?;
+        let original = if list_topology(primitive.topology) == TopologyKind::Triangles {
+            primitive.face_count()
+        } else {
+            0
+        };
+        edit.stats.triangles_before = original;
+        edit.stats.triangles_after = original;
+        let subject = PostProcessDiagnosticSubject::Primitive {
+            mesh,
+            primitive: index,
+        };
         let mut reduction = match self.begin(
             primitive,
             has_morphs,
@@ -259,29 +327,42 @@ impl SimplifyMesh {
             context,
         )? {
             Ok(Some(reduction)) => reduction,
-            Ok(None) => return Ok(()),
+            Ok(None) => {
+                edit.stats.primitives_unchanged = 1;
+                return Ok(());
+            }
             Err(skipped) => {
-                context.warn_with_code(
+                context.warn_with_subject(
                     self.name(),
                     skipped.code,
+                    subject,
                     format!("mesh {mesh} primitive {index}: {}", skipped.message),
                 );
+                edit.stats.primitives_skipped = 1;
                 return Ok(());
             }
         };
-        let original = primitive.face_count();
         let target = self.target(original);
         reduction.reduce(target, self, context)?;
         let remaining = reduction.face_count();
+        edit.stats.triangles_after = remaining;
         if remaining < original {
-            *edit = Some(rebuild(primitive, &reduction, context)?);
+            edit.replacement = Some(rebuild(primitive, &reduction, context)?);
         }
         if remaining > target {
-            context.warn_with_code(
+            context.warn_with_subject(
                 self.name(),
                 "simplify_mesh.target_unreached",
+                subject,
                 format!("mesh {mesh} primitive {index}: stopped at {remaining} triangles above the target of {target}"),
             );
+            if edit.replacement.is_some() {
+                edit.stats.primitives_partial = 1;
+            } else {
+                edit.stats.primitives_skipped = 1;
+            }
+        } else {
+            edit.stats.primitives_simplified = 1;
         }
         Ok(())
     }

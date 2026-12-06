@@ -18,8 +18,13 @@ use crate::math::{
 use crate::mesh::{Corner, Edge, EdgeId, Face, FaceId, HalfEdge, HalfEdgeId, PolyMesh, VertId};
 use crate::socket::Aabb64;
 
-/// Returns metric modeling-space bounds of all visible mesh placements, including open meshes.
-/// Returns `None` when there are no placed vertices.
+mod rest_pose;
+
+use rest_pose::{RestPose, active_morphs, blended_skin_matrix, morphed_position};
+
+/// Returns metric modeling-space bounds of vertices referenced by visible mesh placements.
+/// Includes open meshes, lines, and points in the authored rest pose. Returns `None`
+/// when no topology references a visible position.
 pub fn external_scene_bounds(
     scene: &Scene,
     ledger: &mut ModelLedger,
@@ -34,21 +39,78 @@ pub(crate) fn transformed_external_scene_bounds(
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<Option<Aabb64>, ModelError> {
+    control.check()?;
+    let space = scene_space_matrix(scene.space)?;
     let mut bounds: Option<Aabb64> = None;
     let apply_parent = *parent != IDENTITY;
-    visit_primitives(scene, None, false, ledger, control, |mut source, ledger| {
-        if apply_parent {
-            source.matrix = mul(parent, &source.matrix);
-        }
-        ledger.charge_geometry(source.primitive.positions.len(), 0)?;
-        for vertex in 0..source.primitive.positions.len() {
-            if vertex.is_multiple_of(1024) {
-                control.check()?;
+    let skin_to_model = if apply_parent {
+        mul(parent, &space)
+    } else {
+        space
+    };
+    let mut rest_pose = RestPose::default();
+    let mut morphs = Vec::new();
+    visit_instances(scene, None, ledger, control, |source, ledger| {
+        let instance = source.instance;
+        let mesh = &scene[instance.mesh];
+        let weights = instance
+            .morph_weights
+            .as_deref()
+            .unwrap_or(&mesh.default_morph_weights);
+        active_morphs(weights, &mut morphs, ledger, control)?;
+        let palette = rest_pose.palette(scene, instance.skin, ledger, control)?;
+        let world_inverse = (!palette.is_empty() && instance.instance_transforms.is_some())
+            .then(|| invert_affine(&source.world))
+            .transpose();
+        for placed in source.placements() {
+            control.check()?;
+            let mut rigid = mul(&space, &placed);
+            if apply_parent {
+                rigid = mul(parent, &rigid);
             }
-            let point = source.point(vertex)?;
-            bounds
-                .get_or_insert_with(|| Aabb64::from_point(point))
-                .expand(point);
+            // An instanced skin's world-space palette is offset relative to the mesh node.
+            let skin_frame = world_inverse
+                .as_ref()
+                .map(|inverse| inverse.map_or(skin_to_model, |matrix| mul(&rigid, &matrix)));
+            for (index, primitive) in mesh.primitives.iter().enumerate() {
+                control.check()?;
+                let corners = primitive.corner_count();
+                ledger.charge_geometry(primitive.positions.len().min(corners), 0)?;
+                ledger.charge_work(corners)?;
+                for corner in 0..corners {
+                    if corner.is_multiple_of(1024) {
+                        control.check()?;
+                    }
+                    let vertex = primitive.vertex_index(corner);
+                    let p = morphed_position(
+                        primitive,
+                        &mesh.morph_targets,
+                        &morphs,
+                        vertex,
+                        ledger,
+                        control,
+                    )
+                    .map_err(|error| primitive_context(error, source.node_name, index))?;
+                    let point =
+                        match blended_skin_matrix(primitive, palette, vertex, ledger, control)
+                            .map_err(|error| primitive_context(error, source.node_name, index))?
+                        {
+                            Some(blend) => {
+                                let frame = skin_frame.map_err(|error| {
+                                    primitive_context(error.clone(), source.node_name, index)
+                                })?;
+                                // Compose before applying the point to preserve authored skin weight sums.
+                                transform_point(&mul(&frame, &blend), p)
+                            }
+                            None => transform_point(&rigid, p),
+                        };
+                    let point = checked_position(point)
+                        .map_err(|error| primitive_context(error, source.node_name, index))?;
+                    bounds
+                        .get_or_insert_with(|| Aabb64::from_point(point))
+                        .expand(point);
+                }
+            }
         }
         Ok(())
     })?;
@@ -83,16 +145,39 @@ pub(crate) fn extract_closed_solid_with_control(
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<PolyMesh, ModelError> {
+    control.check()?;
     let mut builder = SolidBuilder::default();
     let flip = external_uvs_need_flip(scene.space);
-    visit_primitives(
-        scene,
-        node_filter,
-        true,
-        ledger,
-        control,
-        |source, ledger| builder.append(source, material_override, flip, ledger, control),
-    )?;
+    let space = scene_space_matrix(scene.space)?;
+    let change_winding = scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise);
+    visit_instances(scene, node_filter, ledger, control, |source, ledger| {
+        for placed in source.placements() {
+            control.check()?;
+            invert_affine(&placed).map_err(|error| error.at_node(source.node_name))?;
+            let matrix = mul(&space, &placed);
+            let reverse = change_winding ^ (det3(&placed) < 0.0);
+            for (primitive_index, primitive) in
+                scene[source.instance.mesh].primitives.iter().enumerate()
+            {
+                control.check()?;
+                builder.append(
+                    PrimitiveSource {
+                        node: source.node,
+                        node_name: source.node_name,
+                        primitive,
+                        primitive_index,
+                        matrix,
+                        reverse,
+                    },
+                    material_override,
+                    flip,
+                    ledger,
+                    control,
+                )?;
+            }
+        }
+        Ok(())
+    })?;
     builder.finish(scene, ledger, control)
 }
 
@@ -114,14 +199,11 @@ struct PrimitiveSource<'a> {
 
 impl PrimitiveSource<'_> {
     fn point(&self, vertex: usize) -> Result<Vec3D, ModelError> {
-        let point = transform_point(&self.matrix, self.primitive.positions.get_f64(vertex));
-        if is_finite(point) {
-            Ok(point.map(canonical_float))
-        } else {
-            Err(self.context(ModelError::singular_transform(
-                "placement produced a non-finite position",
-            )))
-        }
+        checked_position(transform_point(
+            &self.matrix,
+            self.primitive.positions.get_f64(vertex),
+        ))
+        .map_err(|error| self.context(error))
     }
 
     fn context(&self, error: ModelError) -> ModelError {
@@ -129,21 +211,27 @@ impl PrimitiveSource<'_> {
     }
 }
 
+fn checked_position(point: Vec3D) -> Result<Vec3D, ModelError> {
+    if !is_finite(point) {
+        return Err(ModelError::singular_transform(
+            "placement produced a non-finite position",
+        ));
+    }
+    Ok(point.map(canonical_float))
+}
+
 fn primitive_context(mut error: ModelError, node: &str, primitive: usize) -> ModelError {
     error.message = format!("external primitive {primitive}: {}", error.message);
     error.at_node(node)
 }
 
-fn visit_primitives(
+fn visit_instances(
     scene: &Scene,
     node_filter: Option<&str>,
-    require_solid: bool,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
-    mut visit: impl FnMut(PrimitiveSource<'_>, &mut ModelLedger) -> Result<(), ModelError>,
+    mut visit: impl FnMut(InstanceSource<'_>, &mut ModelLedger) -> Result<(), ModelError>,
 ) -> Result<(), ModelError> {
-    control.check()?;
-    let space = scene_space_matrix(scene.space)?;
     ledger.charge_buffer(scene.nodes.len(), size_of::<Pending>())?;
     ledger.charge_buffer(scene.mesh_instances.len(), size_of::<bool>())?;
     control
@@ -153,7 +241,6 @@ fn visit_primitives(
             |token| scene.validate_with_policy(token, Scene::validate),
         )
         .map_err(|error| scene_validation(scene, error, control))?;
-    let change_winding = scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise);
     let mut pending = Vec::new();
     pending.extend(scene.roots.iter().rev().map(|&id| Pending {
         id,
@@ -188,32 +275,17 @@ fn visit_primitives(
         matched = true;
         let node_name = node_label(scene, id);
         for &instance in &node.mesh_instances {
-            let instance = &scene[instance];
-            let placements = placement_matrices(instance, world);
-            ledger.charge_instances(placements.len())?;
-            for placed in placements {
+            let source = InstanceSource {
+                node: id,
+                node_name: &node_name,
+                instance: &scene[instance],
+                world,
+            };
+            let count = source.placements().len();
+            ledger.charge_instances(count)?;
+            if count != 0 {
                 control.check()?;
-                if require_solid {
-                    invert_affine(&placed).map_err(|error| error.at_node(node_name.as_ref()))?;
-                }
-                let matrix = mul(&space, &placed);
-                let reverse = change_winding ^ (det3(&placed) < 0.0);
-                for (primitive_index, primitive) in
-                    scene[instance.mesh].primitives.iter().enumerate()
-                {
-                    control.check()?;
-                    visit(
-                        PrimitiveSource {
-                            node: id,
-                            node_name: &node_name,
-                            primitive,
-                            primitive_index,
-                            matrix,
-                            reverse,
-                        },
-                        ledger,
-                    )?;
-                }
+                visit(source, ledger)?;
             }
         }
     }
@@ -225,19 +297,25 @@ fn visit_primitives(
     Ok(())
 }
 
-fn placement_matrices(
-    instance: &MeshInstance,
+struct InstanceSource<'a> {
+    node: NodeId,
+    node_name: &'a str,
+    instance: &'a MeshInstance,
     world: Mat4D,
-) -> impl ExactSizeIterator<Item = Mat4D> + '_ {
-    let count = instance.instance_transforms.as_ref().map_or(1, Vec::len);
-    (0..count).map(move |index| {
-        instance
-            .instance_transforms
-            .as_ref()
-            .map_or(world, |locals| {
-                mul(&world, &core_affine_to_row_major(locals[index].to_matrix()))
+}
+
+impl InstanceSource<'_> {
+    fn placements(&self) -> impl ExactSizeIterator<Item = Mat4D> + '_ {
+        let locals = self.instance.instance_transforms.as_deref();
+        (0..locals.map_or(1, <[_]>::len)).map(move |index| {
+            locals.map_or(self.world, |locals| {
+                mul(
+                    &self.world,
+                    &core_affine_to_row_major(locals[index].to_matrix()),
+                )
             })
-    })
+        })
+    }
 }
 
 fn node_label(scene: &Scene, id: NodeId) -> Cow<'_, str> {

@@ -163,19 +163,20 @@ impl Numeric {
     }
 }
 
-pub(super) fn evaluate(
+pub(super) fn evaluate_located(
     text: &str,
     params: &BTreeMap<String, ParamValue>,
     budget: &TemplateBudget,
     steps: &mut usize,
     unsigned_literals: bool,
-) -> Result<Numeric, ModelError> {
+) -> Result<Numeric, (ModelError, usize)> {
     charge(
         &mut 0,
         text.len(),
         budget.max_expr_bytes,
         "expression bytes",
-    )?;
+    )
+    .map_err(|error| (error, 0))?;
     let mut parser = Parser {
         remaining: text,
         token: "",
@@ -184,13 +185,20 @@ pub(super) fn evaluate(
         budget,
         steps,
         unsigned_literals,
+        input_len: text.len(),
+        token_offset: 0,
+        error_offset: None,
     };
-    parser.advance()?;
-    let result = parser.sum(1)?;
-    if !parser.token.is_empty() {
-        return Err(invalid("unexpected trailing expression token"));
-    }
-    Ok(result.value)
+    parser
+        .advance()
+        .and_then(|()| {
+            let result = parser.sum(1)?;
+            if !parser.token.is_empty() {
+                return Err(invalid("unexpected trailing expression token"));
+            }
+            Ok(result.value)
+        })
+        .map_err(|error| (error, parser.error_offset.unwrap_or(parser.token_offset)))
 }
 
 struct Term {
@@ -212,11 +220,15 @@ struct Parser<'a, 'b> {
     budget: &'b TemplateBudget,
     steps: &'b mut usize,
     unsigned_literals: bool,
+    input_len: usize,
+    token_offset: usize,
+    error_offset: Option<usize>,
 }
 
 impl Parser<'_, '_> {
     fn advance(&mut self) -> Result<(), ModelError> {
         self.remaining = self.remaining.trim_start();
+        self.token_offset = self.input_len - self.remaining.len();
         let bytes = self.remaining.as_bytes();
         let Some(&first) = bytes.first() else {
             self.token = "";
@@ -277,6 +289,7 @@ impl Parser<'_, '_> {
 
     fn expect(&mut self, token: &str) -> Result<(), ModelError> {
         if self.token != token {
+            self.error_offset = Some(self.token_offset);
             return Err(invalid(format!("expected expression token {token:?}")));
         }
         self.advance()
@@ -286,9 +299,12 @@ impl Parser<'_, '_> {
         let mut lhs = self.product(depth)?;
         while matches!(self.token, "+" | "-") {
             let op = self.token;
+            let offset = self.token_offset;
             self.advance()?;
             let rhs = self.product(depth)?;
-            lhs = self.binary(lhs, op, rhs, depth)?;
+            lhs = self
+                .binary(lhs, op, rhs, depth)
+                .inspect_err(|_| self.error_offset = Some(offset))?;
         }
         Ok(lhs)
     }
@@ -297,9 +313,12 @@ impl Parser<'_, '_> {
         let mut lhs = self.atom(depth)?;
         while matches!(self.token, "*" | "/") {
             let op = self.token;
+            let offset = self.token_offset;
             self.advance()?;
             let rhs = self.atom(depth)?;
-            lhs = self.binary(lhs, op, rhs, depth)?;
+            lhs = self
+                .binary(lhs, op, rhs, depth)
+                .inspect_err(|_| self.error_offset = Some(offset))?;
         }
         Ok(lhs)
     }
@@ -318,7 +337,14 @@ impl Parser<'_, '_> {
         self.depth(depth)?;
         self.step()?;
         let token = self.token;
+        let offset = self.token_offset;
         self.advance()?;
+        self.operand(token, depth).inspect_err(|_| {
+            self.error_offset.get_or_insert(offset);
+        })
+    }
+
+    fn operand(&mut self, token: &str, depth: usize) -> Result<Term, ModelError> {
         match token {
             "-" => {
                 // The magnitude of the smallest signed integer is one past i64::MAX.

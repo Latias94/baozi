@@ -13,15 +13,21 @@ use crate::history::{
 use crate::materialize::{DeliveryScope, ObservedTargets, protection::InputProtection};
 use crate::store::{Maintenance, ObjectKind, object_id};
 use crate::{
-    ChangedParts, CheckpointRecord, CommitAction, CommitRecord, EditOp, EditRequest,
-    HistoryRequest, MaterializeSpec, RecipeRevision, SessionControl, SessionError,
-    SessionErrorKind, SessionHead, SessionReceipt, SessionRequest, UndoTarget,
+    ChangedParts, CheckpointRecord, CommitAction, CommitRecord, EditRequest,
+    GltfStrictPresetRecord, HistoryRequest, ImportPolicyRecord, MaterializeSpec, RecipeRevision,
+    SessionControl, SessionError, SessionErrorKind, SessionHead, SessionReceipt, SessionRequest,
+    UndoTarget,
 };
 
-use super::Session;
+use super::{BaselineEditPlan, RecipeErrorFormatter, Session};
 
-pub(super) type EditResolver<'a> =
-    dyn Fn(Option<&RecipeRevision>) -> Result<Vec<EditOp>, SessionError> + 'a;
+type EditResolver<'a, 'plan> =
+    dyn Fn(Option<&RecipeRevision>) -> Result<BaselineEditPlan<'plan>, SessionError> + 'a;
+
+type EditAnnotations<'a> = (
+    Option<ImportPolicyRecord>,
+    Option<&'a RecipeErrorFormatter<'a>>,
+);
 
 struct Candidate {
     action: CommitAction,
@@ -43,7 +49,7 @@ impl Session {
     pub(super) fn mutate(
         &self,
         mut request: SessionRequest,
-        resolver: Option<&EditResolver<'_>>,
+        resolver: Option<&EditResolver<'_, '_>>,
         control: &SessionControl,
         dry_run: bool,
     ) -> Result<SessionReceipt, SessionError> {
@@ -53,6 +59,7 @@ impl Session {
         control.check()?;
         let (request_id, expected) = request.mutation().expect("mutation request");
         check_request_id(request_id)?;
+        // The intent and replay index use the caller's policy before revision defaults apply.
         let digest = resolver
             .is_none()
             .then(|| self.intent_digest(&request))
@@ -71,16 +78,16 @@ impl Session {
             return self.replay_resolved(&maint, &baseline, &index, request, resolve);
         }
         check_expected(expected, &baseline.public)?;
-        let digest = if let Some(digest) = digest {
-            digest
+        let (digest, format_recipe_error) = if let Some(digest) = digest {
+            (digest, None)
         } else {
             let revision = read_revision(&maint, baseline.public.recipe_rev.as_deref())?;
-            resolve_edit_ops(
+            let (_, format_recipe_error) = resolve_edit_plan(
                 &mut request,
                 revision.as_ref(),
                 resolver.expect("edit resolver"),
             )?;
-            self.intent_digest(&request)?
+            (self.intent_digest(&request)?, format_recipe_error)
         };
         let (request_id, _) = request.mutation().expect("mutation request");
         let commit_seq = baseline.public.commit_seq.checked_add(1).ok_or_else(|| {
@@ -101,9 +108,13 @@ impl Session {
         receipt.baseline_head = Some(baseline.public.clone());
         let previous = baseline.commit(&maint)?;
         let candidate = match &request {
-            SessionRequest::Edit(edit) => {
-                self.edit(&evaluation, edit, previous.as_ref(), &mut receipt)
-            }
+            SessionRequest::Edit(edit) => self.edit(
+                &evaluation,
+                edit,
+                previous.as_ref(),
+                &mut receipt,
+                format_recipe_error,
+            ),
             SessionRequest::History(action) => evaluation
                 .history_edit(action, previous.as_ref(), &mut receipt)
                 .map(Some),
@@ -153,10 +164,7 @@ impl Session {
             // A concurrent execution of this request can win even when the CAS baseline changed.
             let mut index = ReceiptIndex::load(&maint, &current)?;
             if let Some(resolve) = resolver
-                && index
-                    .entries
-                    .get(request_id)
-                    .is_some_and(|entry| entry.commit_seq != commit_seq)
+                && index.entries.contains_key(request_id)
             {
                 // Resolving from the winner's baseline can be expensive. Release COMMIT first.
                 drop(guard);
@@ -222,7 +230,7 @@ impl Session {
         head: &HeadManifest,
         index: &ReceiptIndex,
         mut request: SessionRequest,
-        resolve: &EditResolver<'_>,
+        resolve: &EditResolver<'_, '_>,
     ) -> Result<SessionReceipt, SessionError> {
         let (request_id, expected) = request.mutation().expect("mutation request");
         let entry = &index.entries[request_id];
@@ -243,19 +251,32 @@ impl Session {
         };
         check_expected(expected, &baseline).map_err(|_| intent_conflict())?;
         let revision = read_revision(store, baseline.recipe_rev.as_deref())?;
-        resolve_edit_ops(&mut request, revision.as_ref(), resolve).map_err(
-            |error| match error.kind {
+        let (legacy_replay_policy, _) = resolve_edit_plan(&mut request, revision.as_ref(), resolve)
+            .map_err(|error| match error.kind {
                 SessionErrorKind::InvalidRequest
                 | SessionErrorKind::InvalidRecipe
                 | SessionErrorKind::TemplateDetached
                 | SessionErrorKind::NotFound => intent_conflict(),
                 _ => error,
-            },
-        )?;
-        if self.intent_digest(&request)? != entry.request_digest {
-            return Err(intent_conflict());
+            })?;
+        let digest = self.intent_digest(&request);
+        if digest
+            .as_ref()
+            .is_ok_and(|digest| digest == &entry.request_digest)
+        {
+            return replay;
         }
-        replay
+        if let Some(policy) = legacy_replay_policy {
+            let SessionRequest::Edit(edit) = &mut request else {
+                unreachable!("only edits have a legacy import policy");
+            };
+            edit.import_policy = Some(policy);
+            if self.intent_digest(&request)? == entry.request_digest {
+                return replay;
+            }
+        }
+        digest?;
+        Err(intent_conflict())
     }
 
     fn edit(
@@ -264,6 +285,7 @@ impl Session {
         request: &EditRequest,
         previous: Option<&CommitRecord>,
         receipt: &mut SessionReceipt,
+        format_recipe_error: Option<&RecipeErrorFormatter<'_>>,
     ) -> Result<Option<Candidate>, SessionError> {
         if request.ops.is_empty() || request.ops.len() > self.budget.max_edit_ops {
             return Err(invalid(
@@ -273,12 +295,29 @@ impl Session {
         request.verify.validate()?;
         let prior = read_revision_with_inputs(eval.store, eval.head.public.recipe_rev.as_deref())?;
         let prior_revision = prior.as_ref().map(|(revision, _)| revision);
-        let mut candidate = apply_ops(prior_revision, &request.ops, &self.budget)?;
-        let mut policy = request
-            .import_policy
-            .clone()
-            .or_else(|| prior_revision.map(RecipeRevision::import_policy_for_edit))
-            .unwrap_or_default();
+        let mut policy = match &request.import_policy {
+            Some(policy) => {
+                let mut policy = policy.clone();
+                if policy.strict {
+                    policy
+                        .gltf_strict_preset
+                        .get_or_insert(GltfStrictPresetRecord::KhronosValidator);
+                } else if policy.gltf_strict_preset.is_some() {
+                    return Err(invalid("gltf_strict_preset requires strict imports"));
+                }
+                policy
+            }
+            // Keep the stored preset, including the omitted value used by legacy Strict revisions.
+            None => prior_revision
+                .map(RecipeRevision::import_policy_for_edit)
+                .unwrap_or_default(),
+        };
+        let mut candidate = apply_ops(
+            prior_revision,
+            &request.ops,
+            &self.budget,
+            format_recipe_error,
+        )?;
         let assets = eval.assets(
             &candidate.recipe,
             &policy,
@@ -306,7 +345,13 @@ impl Session {
             Some(&revision),
             &self.budget.model,
         )?);
-        let mut scene = eval.compile(&recipe, &revision, assets, request.verify.strict)?;
+        let mut scene = eval.compile(
+            &recipe,
+            &revision,
+            assets,
+            request.verify.strict,
+            format_recipe_error,
+        )?;
         for diagnostic in diagnostics {
             scene.findings.producer(diagnostic);
         }
@@ -383,16 +428,18 @@ impl Session {
     }
 }
 
-fn resolve_edit_ops(
+fn resolve_edit_plan<'a>(
     request: &mut SessionRequest,
     revision: Option<&RecipeRevision>,
-    resolve: &EditResolver<'_>,
-) -> Result<(), SessionError> {
+    resolve: &EditResolver<'_, 'a>,
+) -> Result<EditAnnotations<'a>, SessionError> {
     let SessionRequest::Edit(edit) = request else {
         unreachable!("only edit operations are resolved from a baseline");
     };
-    edit.ops = resolve(revision)?;
-    Ok(())
+    let plan = resolve(revision)?;
+    edit.ops = plan.ops;
+    edit.import_policy = plan.import_policy;
+    Ok((plan.legacy_replay_policy, plan.format_recipe_error))
 }
 
 fn prior_head(
@@ -548,5 +595,131 @@ impl Evaluation<'_, '_> {
             checkpoints,
             delivery: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EditOp, ExpectedHead, MemoryStore, SessionBudget};
+
+    // Bytes and digest captured from M5, including a Strict policy and a default JSON checkout.
+    const M5_REQUEST: &str = concat!(
+        r#"{"tool":"edit","request_id":"m5-strict","expected_head":"force_latest","ops":[{"op":"replace_recipe","recipe":{"schema_version":1,"params":{"width":{"type":"float","default":1.25}},"defs":{"block":{"op":"box","size":[{"$param":"width"},1,1]}},"roots":[{"source":"block"}]},"params":{"width":1.25},"refresh_assets":false}],"#,
+        r#""asset_ingest":null,"import_policy":{"strict":true,"image_load_policy":"load","required_formats":[]},"#,
+        r#""verify":{"fail_on":"error","strict":true,"max_texture_size":null,"for_export":null,"contact_config":{"enabled":false,"contact_tolerance_meters":0.0001,"near_gap_threshold_meters":0.005,"warn_on_near_gap":false,"fail_on_unknown":true,"max_bodies":4096,"max_candidate_pairs":65536,"max_triangle_checks":5000000,"max_reported_pairs":256,"max_memory_bytes":67108864},"pose":{"kind":"rest"}},"#,
+        r#""outputs":{"delivery":{"target":"none","output_format":null,"optimize":null,"pack_uvs":false,"uv_padding":null,"uv_resolution":null,"uv_scope":null,"uv_destination":null,"normal_handedness":"auto","compress":null,"max_texture_size":null,"embed_mating_metadata":false},"renders":[],"exports":[],"visual_diff":null,"checkout_recipe":{"filename":"model.bzi","template":false,"asset_lock_filename":null}},"materialize":null}"#,
+    );
+    const M5_DIGEST: &str = "a1301b6b465a2b3b10df4045188ba5eee399e1b25d1878f5ea57d49010a76b54";
+
+    #[test]
+    fn m5_request_with_an_export_and_checkout_keeps_its_intent_digest() {
+        let legacy = M5_REQUEST.replace(
+            r#""exports":[]"#,
+            r#""exports":[{"filename":"model.glb","format":null,"bake_at":null}]"#,
+        );
+        let request: SessionRequest = serde_json::from_str(&legacy).unwrap();
+        let session = Session::new(MemoryStore::new());
+        assert_eq!(serde_json::to_string(&request).unwrap(), legacy);
+        assert_eq!(
+            session.intent_digest(&request).unwrap(),
+            "818ed3ac97323e33a452350119ead73d2e0d1123735c43748e04de2bdfd0498c",
+        );
+    }
+
+    #[test]
+    fn m5_strict_request_retains_intent_bytes_replay_and_expiration() {
+        let session = Session::new(MemoryStore::new()).with_budget(SessionBudget {
+            max_retained_receipts: 2,
+            ..SessionBudget::default()
+        });
+        let control = SessionControl::default();
+        let request: SessionRequest = serde_json::from_str(M5_REQUEST).unwrap();
+        assert_eq!(serde_json::to_string(&request).unwrap(), M5_REQUEST);
+        assert_eq!(session.intent_digest(&request).unwrap(), M5_DIGEST);
+
+        let first = session.execute(request.clone(), &control).unwrap();
+        assert!(first.committed, "{:?}", first.gate_failures);
+        {
+            let store = session.store.maint(false, &control).unwrap();
+            let head = store.commit(false, &control).unwrap().read_head().unwrap();
+            let index = ReceiptIndex::load(&store, &head).unwrap();
+            assert_eq!(index.entries["m5-strict"].request_digest, M5_DIGEST);
+        }
+        let advance = |id: &str| {
+            let receipt = session
+                .execute(
+                    SessionRequest::Edit(EditRequest::new(
+                        id,
+                        ExpectedHead::ForceLatest,
+                        vec![EditOp::SetName {
+                            name: Some(id.into()),
+                        }],
+                    )),
+                    &control,
+                )
+                .unwrap();
+            assert!(receipt.committed, "{:?}", receipt.gate_failures);
+            receipt.head
+        };
+        let SessionRequest::Edit(edit) = &request else {
+            unreachable!("the M5 fixture is an edit");
+        };
+        let replay_resolved = |mut request: EditRequest| {
+            let ops = std::mem::take(&mut request.ops);
+            session.execute_edit_with_baseline(request, &control, false, |revision| {
+                assert!(
+                    revision.is_none(),
+                    "resolve against the original genesis state"
+                );
+                Ok(ops.clone())
+            })
+        };
+        let replay_legacy = || {
+            session.execute_edit_with_baseline_plan(edit.clone(), &control, false, |_| {
+                let legacy = edit.import_policy.clone().unwrap();
+                let mut primary = legacy.clone();
+                primary.gltf_strict_preset = Some(GltfStrictPresetRecord::KhronosValidator);
+                Ok(BaselineEditPlan::new(edit.ops.clone(), Some(primary))
+                    .with_legacy_replay_policy(legacy))
+            })
+        };
+
+        let newer = advance("second");
+        for replay in [
+            session.execute(request.clone(), &control),
+            replay_resolved(edit.clone()),
+            replay_legacy(),
+        ] {
+            let replay = replay.unwrap();
+            assert!(replay.committed && replay.replayed);
+            assert_eq!(replay.head, first.head);
+            assert_eq!(replay.current_head.as_ref(), Some(&newer));
+            assert_eq!(replay.artifacts, first.artifacts);
+        }
+
+        advance("third");
+        for replay in [
+            session.execute(request.clone(), &control),
+            replay_resolved(edit.clone()),
+            replay_legacy(),
+        ] {
+            let error = replay.unwrap_err();
+            assert_eq!(error.kind, SessionErrorKind::IdempotencyExpired);
+            assert_eq!(error.original_commit_seq, Some(first.head.commit_seq));
+            assert_eq!(error.original_commit_id, first.head.head_commit);
+        }
+        let mut explicit = edit.clone();
+        explicit.import_policy.as_mut().unwrap().gltf_strict_preset =
+            Some(GltfStrictPresetRecord::KhronosValidator);
+        for replay in [
+            session.execute(SessionRequest::Edit(explicit.clone()), &control),
+            replay_resolved(explicit),
+        ] {
+            assert_eq!(
+                replay.unwrap_err().kind,
+                SessionErrorKind::IdempotencyConflict
+            );
+        }
     }
 }

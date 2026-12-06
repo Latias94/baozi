@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::{Evaluated, Evaluator, Mount, Placement, Shape, union_bounds};
-use crate::error::{ModelError, ModelErrorKind};
+use crate::error::ModelError;
 use crate::math::{IDENTITY, invert_affine, mul, mul_scalar, sub, translate};
 use crate::mating::{MatingPatch, anchor_normal};
 use crate::recipe::{AttachToParent, TransformDef};
@@ -63,23 +63,8 @@ impl Evaluator<'_, '_> {
         child: &Evaluated,
         gap: f64,
     ) -> Result<(SocketFrame, SocketFrame, MatingPatch), ModelError> {
-        let mut frames = [SocketFrame::new([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])?; 2];
-        for (frame, (value, anchor)) in frames.iter_mut().zip([
-            (target, BuiltInAnchor::TopCenter),
-            (child, BuiltInAnchor::BottomCenter),
-        ]) {
-            let point = self
-                .placed_bounds(value, &[], &IDENTITY, 1)?
-                .ok_or_else(|| {
-                    ModelError::new(
-                        ModelErrorKind::MissingSocket,
-                        format!("cannot resolve {anchor:?} on empty bounds"),
-                    )
-                })?
-                .anchor_point(anchor);
-            *frame = SocketFrame::new(point, [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])?;
-        }
-        let [target, pivot] = frames;
+        let target = self.anchor_frame(target, BuiltInAnchor::TopCenter)?;
+        let pivot = self.anchor_frame(child, BuiltInAnchor::BottomCenter)?;
         let patch = MatingPatch::socket(target, &SocketRef::Anchor(BuiltInAnchor::TopCenter), gap);
         Ok((target, pivot, patch))
     }

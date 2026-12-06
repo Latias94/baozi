@@ -1,12 +1,73 @@
 use super::{RecipeBuilder, insert_named, normalize_numbers, normalize_transform};
 use crate::error::ModelError;
 use crate::ops::subdivide::{CreaseRule, SubdivisionScheme};
-use crate::recipe::{AttachToParent, InstanceNode, MotionDef, NodeDef, OscillationChannel, Recipe};
+use crate::recipe::{
+    AttachToParent, CollisionProxyKind, ExternalCleanupStep, InstanceNode, MotionDef, NodeDef,
+    OscillationChannel, Recipe,
+};
 use crate::rig::{SkeletonDef, SkinBindDef, WeightStrategy};
 use crate::socket::SocketRef;
 use crate::texture::TextureDef;
 
 impl RecipeBuilder {
+    /// Defines an external scene with ordered host cleanup steps.
+    pub fn condition_external(
+        self,
+        name: impl Into<String>,
+        source: impl Into<String>,
+        steps: Vec<ExternalCleanupStep>,
+    ) -> Self {
+        self.define(
+            name,
+            NodeDef::ConditionExternal {
+                source: source.into(),
+                steps,
+            },
+        )
+    }
+
+    /// Fits a definition to a longest extent or a box in meters. Supply exactly one.
+    pub fn fit_bounds(
+        self,
+        name: impl Into<String>,
+        source: impl Into<String>,
+        target_extent_m: Option<f64>,
+        fit_box_m: Option<[f64; 3]>,
+        center_xz: bool,
+        ground_y: bool,
+    ) -> Self {
+        self.define(
+            name,
+            NodeDef::FitBounds {
+                source: source.into(),
+                target_extent_m,
+                fit_box_m,
+                center_xz,
+                ground_y,
+            },
+        )
+    }
+
+    /// Defines a closed proxy around the source bounds and a margin in meters.
+    pub fn collision_proxy(
+        self,
+        name: impl Into<String>,
+        source: impl Into<String>,
+        kind: CollisionProxyKind,
+        margin_m: f64,
+        segments: u32,
+    ) -> Self {
+        self.define(
+            name,
+            NodeDef::CollisionProxy {
+                source: source.into(),
+                kind,
+                margin_m,
+                segments,
+            },
+        )
+    }
+
     /// Defines a subdivided surface with optional semi-sharp creases.
     pub fn subdivide(
         self,

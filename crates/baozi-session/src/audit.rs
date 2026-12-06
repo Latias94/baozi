@@ -4,14 +4,19 @@ use baozi_eval::audit::{
 };
 use baozi_eval::{BakeOptions, EvalError, SceneEvaluator, ScenePose, evaluate_pose_request};
 use baozi_model::csg::CsgControl;
-use baozi_model::{DiagnosticSeverity, ModelErrorKind, Recipe, compile_recipe};
+use baozi_model::external::{ExternalAssetRequest, ExternalAssetResolver, ResolvedExternalAsset};
+use baozi_model::{
+    DiagnosticSeverity, ExternalCleanupControl, ExternalCleanupReport, ExternalCleanupStep,
+    ModelError, ModelErrorKind, ModelLedger, Recipe, compile_recipe,
+};
 use baozi_postprocess::{PassContext, PostProcessErrorKind, UnifyAndJoinVertices};
 
-use crate::assets::{AssetContext, PreparedAssets};
+use crate::assets::{AssetContext, LockedAssetResolver, PreparedAssets};
 use crate::diagnostics::{DiagnosticSubject, FindingSeverity, Findings};
 use crate::error::{eval_error, invalid};
 use crate::history::HeadManifest;
 use crate::materialize::protection::InputProtection;
+use crate::session::RecipeErrorFormatter;
 use crate::store::{Maintenance, sha256_hex};
 use crate::{
     AssetIngest, BuildOutputs, ContactConfig, DeliverySpec, DeliveryTarget, ExportSpec,
@@ -35,27 +40,66 @@ pub(crate) struct SceneBuild {
     pub(crate) build_key: String,
     pub(crate) mating: Vec<ContactMatingExemption>,
     pub(crate) findings: Findings,
+    pub(crate) cleanup_reports: Vec<ExternalCleanupReport>,
     pub(crate) input_protection: InputProtection,
     pub(crate) validate_f32_export_precision: bool,
+    import_policy: ImportPolicyRecord,
 }
 
 pub(crate) struct PreparedScene {
     pub(crate) build: SceneBuild,
     pub(crate) pose: Option<ScenePose>,
-    pub(crate) pose_key: serde_json::Value,
+    pub(crate) pose_key: AuditSceneProfile,
     pub(crate) contacts: Option<ContactAnalysis>,
     pub(crate) delivery: DeliverySpec,
 }
 
+pub(crate) struct AuditSceneProfile {
+    pose: serde_json::Value,
+    import_policy: ImportPolicyRecord,
+}
+
 impl PreparedScene {
-    pub(crate) fn new(build: SceneBuild, delivery: DeliverySpec) -> Self {
+    pub(crate) fn new(mut build: SceneBuild, delivery: DeliverySpec) -> Self {
+        let import_policy = std::mem::take(&mut build.import_policy);
         Self {
             build,
             pose: None,
-            pose_key: serde_json::Value::Null,
+            pose_key: AuditSceneProfile {
+                pose: serde_json::Value::Null,
+                import_policy,
+            },
             contacts: None,
             delivery,
         }
+    }
+}
+
+struct HostedAssetResolver<'a> {
+    resolver: &'a mut LockedAssetResolver,
+    host: &'a dyn SessionHost,
+}
+
+impl ExternalAssetResolver for HostedAssetResolver<'_> {
+    fn resolve(
+        &mut self,
+        request: &ExternalAssetRequest,
+        ledger: &mut ModelLedger,
+    ) -> Result<ResolvedExternalAsset, ModelError> {
+        self.resolver.resolve(request, ledger)
+    }
+
+    fn condition_external(
+        &self,
+        scene: &mut Scene,
+        steps: &[ExternalCleanupStep],
+        def_name: &str,
+        logical_ref: &str,
+        ledger: &mut ModelLedger,
+        control: &ExternalCleanupControl<'_>,
+    ) -> Result<ExternalCleanupReport, ModelError> {
+        self.host
+            .condition_external(scene, steps, def_name, logical_ref, ledger, control)
     }
 }
 
@@ -97,7 +141,7 @@ impl Evaluation<'_, '_> {
             None,
             false,
         )?;
-        self.compile(&recipe, revision, assets, strict)
+        self.compile(&recipe, revision, assets, strict, None)
     }
 
     pub(crate) fn compile(
@@ -106,12 +150,16 @@ impl Evaluation<'_, '_> {
         revision: &RecipeRevision,
         mut assets: PreparedAssets,
         strict: bool,
+        format_recipe_error: Option<&RecipeErrorFormatter<'_>>,
     ) -> Result<SceneBuild, SessionError> {
         let result = compile_recipe(
             recipe,
             &assets.resolver.compile_budget(&self.budget.model),
             &revision.compile_profile.into(),
-            &mut assets.resolver,
+            &mut HostedAssetResolver {
+                resolver: &mut assets.resolver,
+                host: self.host,
+            },
             CsgControl {
                 cancel: Some(&self.control.cancellation),
                 deadline: None,
@@ -124,7 +172,11 @@ impl Evaluation<'_, '_> {
                 ModelErrorKind::BudgetExceeded => SessionErrorKind::BudgetExceeded,
                 _ => SessionErrorKind::CompileFailed,
             };
-            SessionError::new(kind, error)
+            let message = match format_recipe_error {
+                Some(format) => format(&error),
+                None => error.to_string(),
+            };
+            SessionError::new(kind, message)
         })?;
         let mut findings = Findings::default();
         for diagnostic in assets.diagnostics {
@@ -155,6 +207,9 @@ impl Evaluation<'_, '_> {
                 diagnostic.message,
             );
         }
+        for report in &result.cleanup_reports {
+            findings.cleanup(report, strict);
+        }
         Ok(SceneBuild {
             scene: result.scene,
             build_key: result.build_key,
@@ -164,8 +219,10 @@ impl Evaluation<'_, '_> {
                 .map(mating::exemption)
                 .collect(),
             findings,
+            cleanup_reports: result.cleanup_reports,
             input_protection: assets.input_protection,
             validate_f32_export_precision: revision.compile_profile.validate_f32_export_precision,
+            import_policy: revision.effective_import_policy(),
         })
     }
 
@@ -184,7 +241,7 @@ impl Evaluation<'_, '_> {
             strict,
             build.validate_f32_export_precision,
         )?;
-        (prepared.pose, prepared.pose_key) = if matches!(pose_request, PoseRequest::Rest {}) {
+        (prepared.pose, prepared.pose_key.pose) = if matches!(pose_request, PoseRequest::Rest {}) {
             (None, serde_json::json!("rest"))
         } else {
             let (pose, key) = self.sample(&build.scene, pose_request)?;
@@ -261,7 +318,7 @@ impl Evaluation<'_, '_> {
         delivery: &DeliverySpec,
         spec: &ExportSpec,
         strict: bool,
-    ) -> Result<baozi_export::ExportedAssets, SessionError> {
+    ) -> Result<(baozi_export::ExportedAssets, bool), SessionError> {
         crate::artifact::check_filename(&spec.filename)?;
         let baked = if let Some(request) = &spec.bake_at {
             let (pose, _) = self.sample(scene, request)?;
@@ -294,8 +351,22 @@ impl Evaluation<'_, '_> {
             strict,
             self.control,
         )?;
+        if export.loss_occurred {
+            let message = || format!("Export of {:?} lost scene data", spec.filename);
+            if export.diagnostics.diagnostics.is_empty() {
+                findings.push(
+                    "session.export_loss",
+                    FindingSeverity::Warning,
+                    DiagnosticSubject::Scene,
+                    message(),
+                );
+            }
+            if strict {
+                findings.gate("session.export_loss", message());
+            }
+        }
         findings.host(export.diagnostics, strict, "export");
-        Ok(export.assets)
+        Ok((export.assets, export.loss_occurred))
     }
 
     pub(crate) fn audit(
@@ -394,18 +465,20 @@ impl Evaluation<'_, '_> {
         verify: &VerifySpec,
         delivery: &DeliverySpec,
         outputs: &BuildOutputs,
-        pose_key: &serde_json::Value,
+        pose_key: &AuditSceneProfile,
+        asset_lock: &crate::AssetLockManifest,
         lint: bool,
-    ) -> Result<String, SessionError> {
-        let profile = serde_json::json!({
-            "version": "baozi-session-audit-profile-v2",
+    ) -> Result<(String, Option<String>), SessionError> {
+        let mut profile = serde_json::json!({
+            "version": "baozi-session-audit-profile-v3",
             "fail_on": verify.fail_on,
             "strict": verify.strict,
             "max_texture_size": verify.max_texture_size,
             "for_export": verify.for_export,
             "contact_config": verify.contact_config,
             "delivery": delivery,
-            "pose_key": pose_key,
+            "pose_key": pose_key.pose,
+            "import_policy": pose_key.import_policy,
             "lint": lint,
             "host_capabilities": self.host.capabilities_tag(),
             "model_kernel": baozi_model::CRATE_VERSION,
@@ -418,7 +491,22 @@ impl Evaluation<'_, '_> {
             "visual_diff": outputs.visual_diff,
             "preview_texture_bytes": self.budget.max_preview_texture_bytes,
         });
-        Ok(sha256_hex(&serde_json::to_vec(&profile).map_err(invalid)?))
+        let hash = |profile: &serde_json::Value| {
+            serde_json::to_vec(profile)
+                .map(|bytes| sha256_hex(&bytes))
+                .map_err(invalid)
+        };
+        let key = hash(&profile)?;
+        // Older snapshots may already store a hash of the equivalent union-only policy.
+        let legacy_key = pose_key
+            .import_policy
+            .equivalent_legacy_policy(asset_lock)
+            .map(|legacy| {
+                profile["import_policy"] = serde_json::json!(legacy);
+                hash(&profile)
+            })
+            .transpose()?;
+        Ok((key, legacy_key))
     }
 }
 

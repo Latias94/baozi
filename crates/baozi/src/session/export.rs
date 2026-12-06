@@ -69,7 +69,10 @@ pub(super) fn export_scene(
     } else {
         DeliveryCompression::None
     };
-    let compression = delivery.compress.unwrap_or(default_compression);
+    let compression = spec
+        .compress
+        .or(delivery.compress)
+        .unwrap_or(default_compression);
     if !gltf && compression != DeliveryCompression::None {
         return Err(SessionError::new(
             SessionErrorKind::InvalidRequest,
@@ -129,6 +132,7 @@ pub(super) fn export_scene(
         .export_to_memory(name, &scene)
         .map_err(export_error)?;
     control.check()?;
+    let loss_occurred = report.loss_occurred();
     let diagnostics_truncated = report.diagnostics_truncated();
     diagnostics.extend(
         report
@@ -138,6 +142,7 @@ pub(super) fn export_scene(
     );
     Ok(HostExport {
         assets,
+        loss_occurred,
         diagnostics: HostDiagnostics {
             diagnostics,
             diagnostics_truncated,

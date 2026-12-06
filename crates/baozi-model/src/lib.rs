@@ -38,8 +38,14 @@ pub mod texture;
 pub use budget::{ModelBudget, ModelLedger};
 pub use builder::RecipeBuilder;
 pub use compile::{CompileOptions, CompileStats, CompiledModel, compile_recipe};
-pub use error::{DiagnosticSeverity, ModelDiagnostic, ModelError, ModelErrorKind};
+pub use error::{
+    DiagnosticSeverity, ModelDiagnostic, ModelError, ModelErrorKind, ModelErrorSubject,
+};
+pub use external::{
+    ExternalCleanupControl, ExternalCleanupDiagnostic, ExternalCleanupReport,
+    ExternalCleanupSeverity, ExternalCleanupStepReport, ExternalCleanupStepStatus,
+};
 pub use mating::MatingRelation;
 pub use path::Path3D;
 pub use primitives::LoftSection;
-pub use recipe::Recipe;
+pub use recipe::{CollisionProxyKind, ExternalCleanupStep, Recipe};

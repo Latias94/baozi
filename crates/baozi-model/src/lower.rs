@@ -25,6 +25,7 @@ mod precision;
 mod rig;
 mod tangents;
 
+pub(crate) use assembly::bill_scene_clone;
 pub(crate) use normals::smooth_corner_normals;
 pub(crate) use precision::polygon as delivery_polygon;
 pub use precision::validate_f32_quantization_safety;

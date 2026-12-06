@@ -1,11 +1,12 @@
 use baozi_core::{
-    AttributeDomain, CustomAttribute, CustomAttributeData, LogicalMesh, Material, MaterialId,
-    MorphDelta, MorphTargetDeltas, MorphTargetInfo, Positions, Primitive, Scene, SceneSpace,
-    TangentAttribute, TangentBasis, TexcoordChannel, TexcoordValues, TopologyKind, TypedAttribute,
+    AttributeDomain, CustomAttribute, CustomAttributeData, Image, ImageData, LogicalMesh, Material,
+    MaterialId, MaterialVariant, MorphDelta, MorphTargetDeltas, MorphTargetInfo, Positions,
+    Primitive, Scene, SceneSpace, TangentAttribute, TangentBasis, TexcoordChannel, TexcoordValues,
+    Texture, TextureBinding, TextureRole, TopologyKind, TypedAttribute, UvOrigin,
 };
 use baozi_postprocess::{
-    FixInfacingNormals, GenerateNormals, GenerateTangents, NormalMode, Pipeline,
-    PostProcessErrorKind,
+    FixInfacingNormals, GenerateNormals, GenerateTangents, NormalMode, PassContext, Pipeline,
+    PostProcessBudget, PostProcessDiagnosticSubject, PostProcessErrorKind, Severity,
 };
 
 fn framed_triangle() -> Scene {
@@ -42,10 +43,12 @@ fn replacing_normals_clears_the_old_tangent_frame_for_regeneration() {
         .unwrap();
     assert_eq!(scene, authored);
 
-    Pipeline::new()
-        .with(GenerateNormals::new(NormalMode::Flat).with_overwrite(true))
-        .run(&mut scene)
-        .unwrap();
+    let mut context = PassContext::new();
+    let pass = GenerateNormals::new(NormalMode::Flat).with_overwrite(true);
+    let stats = pass.run_with_stats(&mut scene, &mut context).unwrap();
+    assert_eq!(stats.primitives_updated, 1);
+    assert_eq!(stats.primitives_skipped, 0);
+    assert_eq!(stats.primitives_unchanged, 0);
 
     let primitive = &scene.meshes[0].primitives[0];
     assert_eq!(
@@ -57,6 +60,9 @@ fn replacing_normals_clears_the_old_tangent_frame_for_regeneration() {
     );
     assert!(primitive.tangents.is_none());
     assert!(primitive.bitangents.is_none());
+    let stats = pass.run_with_stats(&mut scene, &mut context).unwrap();
+    assert_eq!(stats.primitives_updated, 0);
+    assert_eq!(stats.primitives_unchanged, 1);
 
     Pipeline::new()
         .with(GenerateTangents::default())
@@ -92,7 +98,241 @@ fn replacing_normals_preserves_frames_used_by_tangent_morphs() {
     assert_eq!(scene, authored);
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0].pass, "generate_normals");
+    assert_eq!(
+        diagnostics[0].subject,
+        Some(PostProcessDiagnosticSubject::Primitive {
+            mesh: 0,
+            primitive: 0,
+        })
+    );
     assert!(diagnostics[0].message.contains("authored morph tangents"));
+}
+
+#[test]
+fn material_aware_tangents_overwrite_uv1_frames_and_report_protected_primitives() {
+    let mut scene = framed_triangle();
+    let image = scene.add_image(Image::new(ImageData::External {
+        uri: "normal.png".into(),
+        media_type: None,
+    }));
+    let texture = scene.add_texture(Texture::new(image));
+    let mut material_with = |bindings: &[(TextureRole, u32)]| {
+        let mut material = Material::default();
+        for &(role, uv_set) in bindings {
+            let mut binding = TextureBinding::new(role, texture);
+            binding.uv_set = uv_set;
+            material.bindings.push(binding);
+        }
+        scene.add_material(material)
+    };
+    let normal_uv0 = material_with(&[(TextureRole::Normal, 0)]);
+    let coat_uv1 = material_with(&[(TextureRole::ClearcoatNormal, 1)]);
+    let anisotropy_uv1 = material_with(&[(TextureRole::Anisotropy, 1)]);
+    let mixed_uvs = material_with(&[(TextureRole::Normal, 0), (TextureRole::Anisotropy, 1)]);
+    let variant = scene.add_material_variant(MaterialVariant::new("Alternate finish"));
+
+    let mut base = scene.meshes[0].primitives[0].clone();
+    base.material = Some(coat_uv1);
+    base.normals = Some(TypedAttribute::new(
+        AttributeDomain::Vertex,
+        vec![[0., 0., 1.]; 3],
+    ));
+    base.tangents = Some(TangentAttribute::new(
+        AttributeDomain::Corner,
+        vec![[1., 0., 0., -1.]; 3],
+        TangentBasis::MikkTSpace(0),
+    ));
+    base.texcoords.push(TexcoordChannel::new(
+        AttributeDomain::Vertex,
+        TexcoordValues::Vec2(vec![[0., 0.], [0., 1.], [1., 0.]]),
+    ));
+    let mut variant_only = base.clone();
+    variant_only.material = None;
+    variant_only
+        .material_variants
+        .push((variant, anisotropy_uv1));
+
+    let mut conflict = base.clone();
+    conflict.material_variants.push((variant, normal_uv0));
+    let mut same_material_conflict = base.clone();
+    same_material_conflict.material = Some(mixed_uvs);
+    let mut missing_uv = base.clone();
+    missing_uv.texcoords.truncate(1);
+    let mut protected = base.clone();
+    protected.morph_deltas.push(
+        MorphTargetDeltas::default()
+            .with_tangents(Some(MorphDelta::Dense(vec![[0.25, 0., 0.]; 3]))),
+    );
+    let points = Primitive::new(TopologyKind::Points, vec![[0.; 3]].into());
+    scene.meshes[0].primitives = vec![
+        base,
+        variant_only,
+        conflict,
+        missing_uv,
+        same_material_conflict,
+        points,
+    ];
+    let mut morph_mesh = LogicalMesh::new(vec![protected]);
+    morph_mesh.morph_targets.push(MorphTargetInfo::default());
+    morph_mesh.default_morph_weights.push(0.);
+    scene.add_mesh(morph_mesh);
+    let authored = scene.clone();
+
+    let mut context = PassContext::new();
+    let pass = GenerateTangents::default().with_material_uvs();
+    let stats = pass.run_with_stats(&mut scene, &mut context).unwrap();
+    assert_eq!(stats.primitives_unchanged, 7);
+    assert_eq!(scene, authored);
+    assert!(context.diagnostics().is_empty());
+
+    let pass = pass.with_overwrite(true);
+    let stats = pass.run_with_stats(&mut scene, &mut context).unwrap();
+    assert_eq!(stats.primitives_updated, 2);
+    assert_eq!(stats.tangents_modified, 2);
+    assert_eq!(stats.primitives_skipped, 4);
+    assert_eq!(stats.primitives_unchanged, 1);
+    let primitives = &scene.meshes[0].primitives;
+    for primitive in &primitives[..2] {
+        assert_eq!(
+            primitive.tangents.as_ref().unwrap(),
+            &TangentAttribute::new(
+                AttributeDomain::Corner,
+                vec![[0., 1., 0., 1.]; 3],
+                TangentBasis::MikkTSpace(1),
+            )
+        );
+        assert!(primitive.bitangents.is_none());
+    }
+    assert_eq!(primitives[2..], authored.meshes[0].primitives[2..]);
+    assert_eq!(scene.meshes[1], authored.meshes[1]);
+    assert_eq!(
+        context
+            .diagnostics()
+            .iter()
+            .map(|d| (d.code, d.subject))
+            .collect::<Vec<_>>(),
+        [
+            ("generate_tangents.conflicting_uv_sets", 0, 2),
+            ("generate_tangents.missing_uvs", 0, 3),
+            ("generate_tangents.conflicting_uv_sets", 0, 4),
+            ("generate_tangents.morph_directions", 1, 0),
+        ]
+        .map(|(code, mesh, primitive)| (
+            code,
+            Some(PostProcessDiagnosticSubject::Primitive { mesh, primitive })
+        ))
+    );
+
+    let mut silent = PassContext::new().with_max_diagnostics(0);
+    let stats = pass.run_with_stats(&mut scene, &mut silent).unwrap();
+    assert_eq!(stats.primitives_updated, 0);
+    assert_eq!(stats.primitives_skipped, 4);
+    assert_eq!(stats.primitives_unchanged, 3);
+    assert_eq!(silent.dropped_diagnostics(), 4);
+}
+
+#[test]
+fn tangent_stats_distinguish_uv_origin_inference_from_a_tangent_frame_edit() {
+    let mut scene = framed_triangle();
+    let pass = GenerateTangents::default().with_overwrite(true);
+    let mut context = PassContext::new();
+    assert_eq!(
+        pass.run_with_stats(&mut scene, &mut context)
+            .unwrap()
+            .tangents_modified,
+        1
+    );
+    let authored = scene.meshes.clone();
+    scene.space.uv_origin = None;
+
+    let stats = pass.run_with_stats(&mut scene, &mut context).unwrap();
+    assert_eq!(stats.primitives_updated, 1);
+    assert_eq!(stats.tangents_modified, 0);
+    assert_eq!(scene.meshes, authored);
+    assert_eq!(scene.space.uv_origin, Some(UvOrigin::TopLeft));
+
+    let stats = pass.run_with_stats(&mut scene, &mut context).unwrap();
+    assert_eq!(stats.primitives_unchanged, 1);
+    assert_eq!(stats.primitives_updated, 0);
+}
+
+#[test]
+fn tangent_budget_checks_temporary_geometry_even_when_output_would_not_grow() {
+    let mut source = framed_triangle();
+    let pass = GenerateTangents::default().with_overwrite(true);
+    pass.run_with_stats(&mut source, &mut PassContext::new())
+        .unwrap();
+    let budget = PostProcessBudget {
+        max_memory_bytes: 3 * size_of::<[f32; 4]>(),
+        ..PostProcessBudget::default()
+    };
+    let check = |source: &Scene, budget| {
+        let mut scene = source.clone();
+        let mut context = PassContext::new().with_budget(budget);
+        let error = pass.run_with_stats(&mut scene, &mut context).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            PostProcessErrorKind::LimitExceeded(_)
+        ));
+        assert_eq!(&scene, source);
+    };
+    check(&source, budget);
+    check(
+        &source,
+        PostProcessBudget {
+            max_memory_bytes: 512,
+            ..budget
+        },
+    );
+    // This error takes priority over the invalid vertex reference when preparation is over budget.
+    source.meshes[0].primitives[0].indices = Some(vec![0, 1, 3]);
+    check(&source, budget);
+}
+
+#[test]
+fn normal_and_tangent_passes_report_unhandled_connected_triangle_topologies() {
+    let primitive = |topology, positions| Primitive::new(topology, Positions::F32(positions));
+    let triangle = vec![[0.; 3], [1., 0., 0.], [0., 1., 0.]];
+    let mut scene = Scene::default();
+    scene.add_mesh(LogicalMesh::new(vec![
+        primitive(TopologyKind::Points, vec![[0.; 3]]),
+        primitive(TopologyKind::Lines, vec![[0.; 3], [1., 0., 0.]]),
+        primitive(TopologyKind::TriangleStrip, vec![]),
+        primitive(TopologyKind::TriangleStrip, triangle.clone()),
+        primitive(TopologyKind::TriangleFan, triangle),
+    ]));
+    let source = scene.clone();
+    let mut normals = PassContext::new();
+    let normal_stats = GenerateNormals::default()
+        .run_with_stats(&mut scene, &mut normals)
+        .unwrap();
+    let mut tangents = PassContext::new();
+    let tangent_stats = GenerateTangents::default()
+        .run_with_stats(&mut scene, &mut tangents)
+        .unwrap();
+    let mut repair = PassContext::new();
+    let repair_stats = FixInfacingNormals
+        .run_with_stats(&mut scene, &mut repair)
+        .unwrap();
+    assert_eq!(normal_stats.primitives_unchanged, 3);
+    assert_eq!(normal_stats.primitives_skipped, 2);
+    assert_eq!(tangent_stats.primitives_unchanged, 3);
+    assert_eq!(tangent_stats.primitives_skipped, 2);
+    assert_eq!(repair_stats.shells_skipped_geometry, 2);
+    assert_eq!(scene, source);
+    for context in [normals, tangents, repair] {
+        assert_eq!(context.diagnostics().len(), 2);
+        for (index, diagnostic) in context.diagnostics().iter().enumerate() {
+            assert_eq!(diagnostic.severity, Severity::Warning);
+            assert_eq!(
+                diagnostic.subject,
+                Some(PostProcessDiagnosticSubject::Primitive {
+                    mesh: 0,
+                    primitive: index + 3
+                })
+            );
+        }
+    }
 }
 
 #[test]
