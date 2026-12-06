@@ -217,3 +217,25 @@ fn ledger_retains_input_and_output_charges_and_obeys_remaining_budget() {
         ModelErrorKind::BudgetExceeded
     );
 }
+
+#[test]
+fn growing_override_before_parts_preserves_exact_recipe_digest() {
+    let source = r#"bzi 1
+param bolt_count: uint = 6 [3..12]
+override bolt_count = 6
+part hole(i: uint, n: uint) -> shape {
+    let a = 360deg * i / n
+    cylinder(3mm, 20mm, 24) | translate(30mm * cos(a), 0, 30mm * sin(a))
+}
+plate = cylinder(45mm, 10mm, 48)
+flange = plate | difference(for i in 0..bolt_count { hole(i, bolt_count) })
+root { source: flange }
+"#;
+    let values = BTreeMap::from([("bolt_count".into(), ParamValue::Uint(8))]);
+    let patched = patch(source, &values);
+    assert!(
+        patched.contains("override bolt_count = uint(8)"),
+        "{patched}"
+    );
+    verify_readback(source, &values, &patched);
+}

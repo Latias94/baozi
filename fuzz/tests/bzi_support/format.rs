@@ -17,14 +17,11 @@ pub fn run(bytes: &[u8]) -> Option<String> {
     let after = parse_recipe_bzi(&formatted, &model, &text, &template);
     match (before, after) {
         (Ok(before), Ok(after)) => {
-            assert_eq!(before.recipe().defs.len(), after.recipe().defs.len());
-            if before.recipe().defs.keys().eq(after.recipe().defs.keys()) {
-                assert_eq!(before.template_json, after.template_json);
-                assert_eq!(
-                    before.recipe().digest().unwrap(),
-                    after.recipe().digest().unwrap()
-                );
-            }
+            assert_eq!(before.template_json, after.template_json);
+            assert_eq!(
+                before.recipe().digest().unwrap(),
+                after.recipe().digest().unwrap()
+            );
             assert_eq!(before.param_overrides, after.param_overrides);
             assert_eq!(
                 before.resolved.resolved_params,

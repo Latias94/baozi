@@ -133,7 +133,8 @@ impl<'a> Lowerer<'a, '_> {
             (token.text(self.source), value),
             self.ledger,
         )?;
-        push(&mut self.loop_sites, token.span.start, self.ledger)?;
+        let loop_site = self.site_ordinal(syntax::SiteKind::Loop, token.span);
+        push(&mut self.loop_sites, loop_site, self.ledger)?;
         Ok(())
     }
 

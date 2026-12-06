@@ -118,7 +118,8 @@ impl<'a> Lowerer<'a, '_> {
         }
         let frame = CallFrame {
             name,
-            site: span.start,
+            site: self.site_ordinal(syntax::SiteKind::Call, span),
+            span,
             is_part: callable.is_part,
             loop_depth: self.scope.len(),
         };
@@ -188,9 +189,9 @@ impl<'a> Lowerer<'a, '_> {
                 }
                 Item::Entry(_) => {
                     return Err(TextError::invalid(
-                        self.calls.last().map_or(TextSpan::new(0, 0), |frame| {
-                            TextSpan::new(frame.site, frame.site)
-                        }),
+                        self.calls
+                            .last()
+                            .map_or(TextSpan::new(0, 0), |frame| frame.span),
                         "document declaration is not allowed in a callable",
                     ));
                 }

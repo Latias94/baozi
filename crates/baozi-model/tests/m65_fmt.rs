@@ -8,7 +8,6 @@ use baozi_model::recipe::text::{
 };
 use baozi_model::recipe::{ParamValue, TemplateBudget};
 use baozi_model::{ModelBudget, ModelErrorKind};
-use serde_json::Value;
 
 fn formatted(source: &str) -> String {
     let budget = ModelBudget::default();
@@ -19,51 +18,6 @@ fn formatted(source: &str) -> String {
         output
     );
     output
-}
-
-fn stable_offsets(text: &str, source: &str) -> String {
-    let mut rest = text;
-    let mut stable = String::new();
-    while let Some((index, marker)) = rest.match_indices(".__").next() {
-        let end = index + marker.len();
-        stable.push_str(&rest[..end]);
-        rest = &rest[end..];
-        if let Some(kind @ (b'd' | b'l' | b's')) = rest.as_bytes().first().copied() {
-            let digits = rest[1..].bytes().take_while(u8::is_ascii_digit).count();
-            if let Ok(offset) = rest[1..1 + digits].parse::<usize>() {
-                stable.push(kind.into());
-                stable.push_str(
-                    &source.as_bytes()[..offset]
-                        .iter()
-                        .filter(|byte| !byte.is_ascii_whitespace())
-                        .count()
-                        .to_string(),
-                );
-                rest = &rest[1 + digits..];
-            }
-        }
-    }
-    stable.push_str(rest);
-    stable
-}
-
-fn stable_graph(value: Value, source: &str) -> Value {
-    match value {
-        Value::String(text) => Value::String(stable_offsets(&text, source)),
-        Value::Object(fields) => Value::Object(
-            fields
-                .into_iter()
-                .map(|(name, value)| (stable_offsets(&name, source), stable_graph(value, source)))
-                .collect(),
-        ),
-        Value::Array(items) => Value::Array(
-            items
-                .into_iter()
-                .map(|value| stable_graph(value, source))
-                .collect(),
-        ),
-        other => other,
-    }
 }
 
 #[test]
@@ -214,18 +168,15 @@ root{source:tube}
         };
         let before = parse(source);
         let after = parse(&output);
-        for (left, right) in [
-            (before.template_json.clone(), after.template_json.clone()),
-            (
-                before.recipe().to_canonical_json().unwrap(),
-                after.recipe().to_canonical_json().unwrap(),
-            ),
-        ] {
-            assert_eq!(
-                stable_graph(serde_json::from_str(&left).unwrap(), source),
-                stable_graph(serde_json::from_str(&right).unwrap(), &output)
-            );
-        }
+        assert_eq!(before.template_json, after.template_json);
+        assert_eq!(
+            before.recipe().to_canonical_json().unwrap(),
+            after.recipe().to_canonical_json().unwrap()
+        );
+        assert_eq!(
+            before.recipe().digest().unwrap(),
+            after.recipe().digest().unwrap()
+        );
         assert_eq!(before.param_overrides, after.param_overrides);
         assert_eq!(
             before.resolved.resolved_params,

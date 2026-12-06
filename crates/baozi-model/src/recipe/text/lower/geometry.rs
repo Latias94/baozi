@@ -19,7 +19,7 @@ impl<'a> Lowerer<'a, '_> {
             self.check_new_name(token)?;
         }
         let key = if local {
-            self.hidden_name(token.span.start, &authored)?
+            self.hidden_name(token.span, &authored)?
         } else {
             self.copy_string(&authored)?
         };
@@ -185,7 +185,7 @@ impl<'a> Lowerer<'a, '_> {
         match destination {
             Some(destination) => Ok(destination),
             None => Ok(Destination {
-                key: self.hidden_name(span.start, tag)?,
+                key: self.hidden_name(span, tag)?,
                 key_span: None,
                 hidden: true,
             }),
@@ -243,7 +243,8 @@ impl<'a> Lowerer<'a, '_> {
         Ok(destination.key)
     }
 
-    fn hidden_name(&mut self, site: usize, tag: &str) -> Result<String, TextError> {
+    fn hidden_name(&mut self, span: TextSpan, tag: &str) -> Result<String, TextError> {
+        let site = self.site_ordinal(syntax::SiteKind::Def, span);
         let path = HiddenName {
             owner: self.owner.as_deref().unwrap_or("__bzi"),
             loops: &self.scope,
@@ -252,7 +253,7 @@ impl<'a> Lowerer<'a, '_> {
             site,
             tag,
         };
-        write_name(format_args!("{path}"), site, self.limits, self.ledger)
+        write_name(format_args!("{path}"), span.start, self.limits, self.ledger)
     }
 
     fn counted_name(
