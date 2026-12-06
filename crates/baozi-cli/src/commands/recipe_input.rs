@@ -78,7 +78,7 @@ pub(super) fn read_stdin(
     }
 }
 
-fn read_bounded(
+pub(super) fn read_bounded(
     reader: impl Read,
     limit: usize,
     cancellation: &CancellationToken,

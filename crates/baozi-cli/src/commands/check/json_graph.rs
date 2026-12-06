@@ -1,9 +1,9 @@
-use std::collections::BTreeMap;
-
 use baozi::model::csg::CsgControl;
-use baozi::model::recipe::text::{TextCheckReport, TextCheckStats};
-use baozi::model::recipe::{InstanceNode, NodeDef, TemplateBudget};
-use baozi::model::{ModelBudget, ModelError, ModelErrorKind, ModelLedger, Recipe};
+use baozi::model::recipe::TemplateBudget;
+use baozi::model::recipe::text::{TextCheckReport, check_recipe_graph};
+use baozi::model::{ModelBudget, ModelErrorKind, ModelLedger, Recipe};
+
+use crate::sha256;
 
 pub(super) fn check(
     bytes: &[u8],
@@ -11,174 +11,88 @@ pub(super) fn check(
     budget: &ModelBudget,
     templates: &TemplateBudget,
     control: CsgControl<'_>,
-) -> Result<TextCheckReport, ModelError> {
-    control.check()?;
-    let resolved = Recipe::from_json_with_cli_params(bytes, pairs, budget, templates)?;
-    let mut graph = Graph {
-        recipe: &resolved.recipe,
-        control,
-        ledger: ModelLedger::new(budget),
-        depths: BTreeMap::new(),
-    };
-    graph.ledger.charge_recipe_bytes(bytes.len())?;
-    for material in graph.recipe.materials.values() {
+    diagnostic_limit: usize,
+) -> TextCheckReport {
+    let mut ledger = ModelLedger::new(budget);
+    let checked = (|| {
         control.check()?;
-        for binding in [
-            &material.base_color_texture,
-            &material.metallic_roughness_texture,
-            &material.normal_texture,
-            &material.emissive_texture,
-            &material.occlusion_texture,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            require(&graph.recipe.textures, "texture", &binding.texture)?;
-        }
-    }
-    for name in graph.recipe.defs.keys() {
-        graph.definition(name, 1)?;
-    }
-    graph.placements(&graph.recipe.roots, 1)?;
-    control.check()?;
-    Ok(TextCheckReport {
-        lowered_digest: Some(resolved.recipe.digest()?),
-        stats: TextCheckStats {
-            usage: graph.ledger.usage(),
-            ..TextCheckStats::default()
+        let resolved =
+            Recipe::from_json_with_cli_params_and_ledger(bytes, pairs, &mut ledger, templates)?;
+        let diagnostics = check_recipe_graph(&resolved.recipe, &mut ledger, control)?;
+        control.check()?;
+        let canonical = resolved.recipe.canonical_json_with_ledger(&mut ledger)?;
+        Ok::<_, baozi::model::ModelError>((sha256::hex(canonical.as_bytes()), diagnostics))
+    })();
+    let mut report = match checked {
+        Ok((digest, diagnostics)) => TextCheckReport {
+            lowered_digest: Some(digest),
+            diagnostics,
+            ..TextCheckReport::default()
         },
-        ..TextCheckReport::default()
-    })
-}
-
-struct Graph<'a> {
-    recipe: &'a Recipe,
-    control: CsgControl<'a>,
-    ledger: ModelLedger,
-    // Active definitions have no cached descendant depth yet.
-    depths: BTreeMap<&'a str, Option<usize>>,
-}
-
-impl<'a> Graph<'a> {
-    fn step(&mut self, depth: usize) -> Result<(), ModelError> {
-        self.control.check()?;
-        self.ledger.charge_work(1)?;
-        self.ledger.check_depth(depth)
-    }
-
-    fn definition(&mut self, name: &'a str, depth: usize) -> Result<usize, ModelError> {
-        self.step(depth)?;
-        if let Some(cached) = self.depths.get(name) {
-            let height = cached.ok_or_else(|| {
-                ModelError::new(ModelErrorKind::CycleDetected, "definition cycle").at_node(name)
-            })?;
-            self.ledger.check_depth(depth + height)?;
-            return Ok(height);
+        Err(error) => {
+            let code = match error.kind {
+                ModelErrorKind::BudgetExceeded => "json.budget_exceeded",
+                ModelErrorKind::CycleDetected => "json.cycle_detected",
+                ModelErrorKind::UnknownReference => "json.unknown_reference",
+                _ => "json.invalid_recipe",
+            };
+            super::failure(code, error, diagnostic_limit)
         }
-        let node = require(&self.recipe.defs, "definition", name)?;
-        self.ledger.charge_nodes(1)?;
-        self.ledger
-            .charge_buffer(12, size_of::<(&str, Option<usize>)>())?;
-        self.depths.insert(name, None);
-        let height = self.dependencies(node, depth + 1).map_err(|error| {
-            if error.node.is_none() {
-                error.at_node(name)
-            } else {
-                error
-            }
-        })?;
-        self.depths.insert(name, Some(height));
-        Ok(height)
-    }
+    };
+    report.stats.usage = ledger.usage();
+    report
+}
 
-    fn dependencies(&mut self, node: &'a NodeDef, depth: usize) -> Result<usize, ModelError> {
-        let refs = match node {
-            NodeDef::Group { children } => return self.placements(children, depth),
-            NodeDef::PaintMaterial {
-                source, material, ..
-            } => {
-                require(&self.recipe.materials, "material", material)?;
-                [Some(source), None]
-            }
-            NodeDef::ExternalSolid { material, .. } => {
-                if let Some(material) = material {
-                    require(&self.recipe.materials, "material", material)?;
-                }
-                [None; 2]
-            }
-            NodeDef::Transform { source, .. }
-            | NodeDef::Mirror { source, .. }
-            | NodeDef::Shell { source, .. }
-            | NodeDef::Deform { source, .. }
-            | NodeDef::BevelEdges { source, .. }
-            | NodeDef::Subdivide { source, .. }
-            | NodeDef::TagFaces { source, .. }
-            | NodeDef::ArrayLinear { source, .. }
-            | NodeDef::ArrayRadial { source, .. }
-            | NodeDef::DefineSockets { source, .. }
-            | NodeDef::ConditionExternal { source, .. }
-            | NodeDef::FitBounds { source, .. }
-            | NodeDef::CollisionProxy { source, .. } => [Some(source), None],
-            NodeDef::Boolean { left, right, .. }
-            | NodeDef::PlaceOnTop {
-                target: left,
-                child: right,
-                ..
-            }
-            | NodeDef::AttachSocket {
-                target: left,
-                child: right,
-                ..
-            } => [Some(left), Some(right)],
-            NodeDef::Box { .. }
-            | NodeDef::ChamferedBox { .. }
-            | NodeDef::Cylinder { .. }
-            | NodeDef::Cone { .. }
-            | NodeDef::Sphere { .. }
-            | NodeDef::Capsule { .. }
-            | NodeDef::Torus { .. }
-            | NodeDef::Extrude { .. }
-            | NodeDef::Revolve { .. }
-            | NodeDef::Sweep { .. }
-            | NodeDef::Loft { .. }
-            | NodeDef::ExternalPart { .. } => [None; 2],
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn budgets_parse_graph_and_canonical_output_together() {
+        let bytes = br#"{"schema_version":1,"name":"recipe","defs":{"body":{"op":"box","size":[1,1,1]}},"roots":[{"source":"body"}]}"#;
+        let budget = ModelBudget::default();
+        let templates = TemplateBudget::default();
+        let control = CsgControl::default();
+        let mut ledger = ModelLedger::new(&budget);
+        let resolved =
+            Recipe::from_json_with_cli_params_and_ledger(bytes, &[], &mut ledger, &templates)
+                .unwrap();
+        let parsed = ledger.usage();
+        let canonical = resolved.recipe.to_canonical_json().unwrap();
+        let exact_limit = parsed.recipe_bytes + canonical.len();
+
+        let budget = ModelBudget {
+            max_recipe_bytes: exact_limit,
+            ..budget
         };
-        let mut height = 0;
-        for name in refs.into_iter().flatten() {
-            height = height.max(self.definition(name, depth)? + 1);
-        }
-        Ok(height)
-    }
+        let report = check(bytes, &[], &budget, &templates, control, 1);
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(
+            report.lowered_digest,
+            Some(resolved.recipe.digest().unwrap())
+        );
+        assert_eq!(report.stats.usage.recipe_bytes, exact_limit);
+        assert!(report.stats.usage.memory_bytes > parsed.memory_bytes + canonical.len());
 
-    fn placements(&mut self, nodes: &'a [InstanceNode], depth: usize) -> Result<usize, ModelError> {
-        let mut height = 0;
-        for node in nodes {
-            self.step(depth)?;
-            self.ledger.charge_instances(1)?;
-            if let Some(material) = &node.material {
-                require(&self.recipe.materials, "material", material)?;
-            }
-            if let Some(skin) = &node.skin {
-                require(&self.recipe.skeletons, "skeleton", &skin.skeleton)?;
-            }
-            height = height.max(self.definition(&node.source, depth)? + 1);
-            if !node.children.is_empty() {
-                height = height.max(self.placements(&node.children, depth + 1)? + 1);
-            }
-        }
-        Ok(height)
-    }
-}
+        let tight_bytes = ModelBudget {
+            max_recipe_bytes: exact_limit - 1,
+            ..budget
+        };
+        let failed = check(bytes, &[], &tight_bytes, &templates, control, 1);
+        assert_eq!(failed.diagnostics[0].code, "json.budget_exceeded");
+        assert!(failed.lowered_digest.is_none());
+        assert_eq!(failed.stats.usage.recipe_bytes, parsed.recipe_bytes);
+        assert_eq!(
+            failed.stats.usage.memory_bytes + canonical.len(),
+            report.stats.usage.memory_bytes
+        );
 
-fn require<'a, T>(
-    entries: &'a BTreeMap<String, T>,
-    kind: &str,
-    name: &str,
-) -> Result<&'a T, ModelError> {
-    entries.get(name).ok_or_else(|| {
-        ModelError::new(
-            ModelErrorKind::UnknownReference,
-            format!("unknown {kind} {name:?}"),
-        )
-    })
+        let tight_memory = ModelBudget {
+            max_memory_bytes: report.stats.usage.memory_bytes - 1,
+            ..budget
+        };
+        let failed = check(bytes, &[], &tight_memory, &templates, control, 1);
+        assert_eq!(failed.diagnostics[0].code, "json.budget_exceeded");
+        assert!(failed.lowered_digest.is_none());
+    }
 }

@@ -6,9 +6,12 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use baozi::eval::ClipSelector as EvalClip;
-use baozi::model::recipe::text::{RecipeFormat, TextError, recipe_source_payload};
+use baozi::model::recipe::text::{
+    BziParamDeclInfo, RecipeFormat, TextError, TextParseBudget, parse_bzi_cli_param_value,
+    parse_bzi_param_declarations, recipe_source_payload,
+};
 use baozi::model::recipe::{NodeDef, ParamKind, ParamValue};
-use baozi::model::{ModelErrorKind, Recipe};
+use baozi::model::{ModelError, ModelErrorKind, ModelLedger, Recipe};
 use baozi::session::{
     AssetIngest, BaselineEditPlan, ClipSelector, ContactConfig, EditOp, EditRequest,
     FindingSeverity, ImportPolicyRecord, PoseRequest, RecipeRevision, SessionBudget,
@@ -331,6 +334,8 @@ fn set_ops(
     let mut bzi = revision.template_bzi_source.as_deref();
     let mut param_edits = false;
     let mut declared = None;
+    let mut bzi_declared = None;
+    let mut ledger = ModelLedger::new(&budget.model);
     let mut overrides = revision.param_overrides.clone();
     let mut append_bytes_left = budget.max_request_bytes;
     let mut ops = Vec::with_capacity(assignments.len());
@@ -339,7 +344,19 @@ fn set_ops(
         let (target, input) = assignment.split_once('=').expect("validated assignment");
         if let Some(name) = target.strip_prefix("param.") {
             let value = if let Some(source) = bzi {
-                bzi_param(source, revision, &overrides, name, input, budget, control)?
+                let declarations = match &bzi_declared {
+                    Some(declarations) => declarations,
+                    None => bzi_declared.insert(
+                        parse_bzi_param_declarations(
+                            source,
+                            &mut ledger,
+                            &TextParseBudget::for_model(&budget.model),
+                            recipe_input::control(&control.cancellation),
+                        )
+                        .map_err(|error| bzi_error(error, None))?,
+                    ),
+                };
+                bzi_param(declarations, name, input, &mut ledger)?
             } else {
                 let source = template.ok_or_else(|| {
                     SessionError::new(
@@ -363,10 +380,16 @@ fn set_ops(
             });
             continue;
         }
-        // The first field patch detaches the template. Preview preceding parameter edits once.
+        let field = target.strip_prefix("defs.").ok_or_else(|| {
+            invalid("--set expects defs.NAME.FIELD, defs.NAME./POINTER, or param.NAME")
+        })?;
+        // The first field patch detaches the template. Resolve its target and field value
+        // against the expanded graph after all preceding parameter edits.
         if bzi.take().is_some() && param_edits {
+            let mut preview_budget = budget.clone();
+            preview_budget.model.max_memory_bytes -= ledger.usage().memory_bytes;
             recipe = revision
-                .preview_bzi_expansion(&overrides, budget, control)?
+                .preview_bzi_expansion(&overrides, &preview_budget, control)?
                 .resolved
                 .recipe;
         }
@@ -391,7 +414,7 @@ fn set_ops(
         }
         ops.push(set_def(
             &mut recipe.defs,
-            target,
+            field,
             input,
             &mut append_bytes_left,
         )?);
@@ -400,31 +423,15 @@ fn set_ops(
 }
 
 fn bzi_param(
-    source: &str,
-    revision: &RecipeRevision,
-    overrides: &BTreeMap<String, ParamValue>,
+    declarations: &BTreeMap<String, BziParamDeclInfo>,
     name: &str,
     input: &str,
-    budget: &SessionBudget,
-    control: &SessionControl,
+    ledger: &mut ModelLedger,
 ) -> Result<ParamValue> {
-    // Round-trip prior explicit values in base units, then let the BZI parser
-    // decode the new value against the authored declaration and active overrides.
-    let mut pairs: BTreeMap<_, _> = overrides
-        .iter()
-        .map(|(key, value)| {
-            let raw = match value {
-                ParamValue::Float(number) => format!("{number:e}"),
-                ParamValue::Int(number) => number.to_string(),
-                ParamValue::Uint(number) => number.to_string(),
-                ParamValue::Bool(flag) => flag.to_string(),
-                ParamValue::String(text) => text.clone(),
-            };
-            (key.clone(), raw)
-        })
-        .collect();
-    let input = if revision.resolved_params.get(name).map(ParamValue::kind) == Some(ParamKind::Uint)
-    {
+    let declaration = declarations
+        .get(name)
+        .ok_or_else(|| invalid_recipe(format!("unknown recipe parameter {name:?}")))?;
+    let input = if declaration.kind == ParamKind::Uint {
         input
             .strip_prefix("uint(")
             .and_then(|value| value.strip_suffix(')'))
@@ -432,19 +439,10 @@ fn bzi_param(
     } else {
         input
     };
-    pairs.insert(name.to_owned(), input.to_owned());
-    let (_, mut parsed) = recipe_input::parse_bzi(
-        source.as_bytes(),
-        &pairs.into_iter().collect::<Vec<_>>(),
-        &budget.model,
-        &budget.templates,
-        &control.cancellation,
-    )
-    .map_err(|error| bzi_error(error, None))?;
-    Ok(parsed
-        .param_overrides
-        .remove(name)
-        .expect("parsed CLI override"))
+    parse_bzi_cli_param_value(declaration, input, ledger).map_err(|error| {
+        let error = ModelError::new(error.kind, format!("params.{name}: {error}"));
+        bzi_error(error.into(), None)
+    })
 }
 
 fn bzi_error(error: TextError, path: Option<&Path>) -> SessionError {
@@ -466,9 +464,6 @@ fn set_def(
     input: &str,
     append_bytes_left: &mut usize,
 ) -> Result<EditOp> {
-    let target = target.strip_prefix("defs.").ok_or_else(|| {
-        invalid("--set expects defs.NAME.FIELD, defs.NAME./POINTER, or param.NAME")
-    })?;
     // Select the longest definition prefix, so dots in definition names work too.
     let (name, path, node) = defs
         .iter_mut()

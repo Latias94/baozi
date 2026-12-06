@@ -9,7 +9,7 @@ pub(crate) struct CheckArgs {
     /// Recipe files (.bzi or .json). Use - once to read stdin.
     #[arg(value_name = "FILE", required = true)]
     pub(crate) files: Vec<PathBuf>,
-    /// Override a declared parameter. Repeat once per key.
+    /// Override a declared parameter. Malformed items or repeated keys return status 2.
     #[arg(long = "param", value_name = "KEY=VALUE")]
     pub(crate) params: Vec<String>,
     /// Return status 1 at this severity or higher.

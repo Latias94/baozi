@@ -8,6 +8,7 @@ mod commands;
 mod mcp;
 mod output;
 mod session_support;
+mod sha256;
 
 use std::process::ExitCode;
 
@@ -50,6 +51,7 @@ fn main() -> ExitCode {
     }
     match result {
         Ok(Outcome::Success) => ExitCode::SUCCESS,
+        Ok(Outcome::UsageError) => ExitCode::from(2),
         Ok(Outcome::Different) => ExitCode::from(3),
         Ok(Outcome::Failed) | Err(_) => ExitCode::FAILURE,
     }

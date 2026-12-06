@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 #[path = "support/mcp_stdio.rs"]
 mod mcp_stdio;
+#[path = "support/m65_recipe_checks.rs"]
+mod recipe_checks;
 
 const PARTS: &str = r#"bzi 1
 # Retain this source comment.
@@ -328,6 +330,8 @@ fn session_set_uses_dimensions_and_patches_generated_definitions_in_the_same_bat
             "param.count=uint(3)",
             "--set",
             "defs.piece_2./size/2=20mm",
+            "--set",
+            "defs.piece_2./size/1=25mm",
             "--json",
         ],
         0,
@@ -346,7 +350,7 @@ fn session_set_uses_dimensions_and_patches_generated_definitions_in_the_same_bat
     );
     let graph: Value =
         serde_json::from_slice(&fs::read(dir.join("expanded.json")).unwrap()).unwrap();
-    assert_eq!(graph["defs"]["piece_2"]["size"], json!([1.5, 0.01, 0.02]));
+    assert_eq!(graph["defs"]["piece_2"]["size"], json!([1.5, 0.025, 0.02]));
     assert_eq!(graph["roots"].as_array().unwrap().len(), 4);
     assert!(
         graph["defs"]
@@ -465,25 +469,29 @@ fn flange_triangles(scene: &Scene) -> Vec<Triangle> {
         .collect()
 }
 
-fn vertical_hit(mesh: &[Triangle], x: f64, z: f64) -> bool {
-    mesh.iter().any(|&[a, b, c]| {
-        let cross = |u: [f64; 2], v: [f64; 2]| u[0] * v[1] - u[1] * v[0];
-        let u = [b[0] - a[0], b[2] - a[2]];
-        let v = [c[0] - a[0], c[2] - a[2]];
-        let q = [x - a[0], z - a[2]];
-        let area = cross(u, v);
-        if area.abs() < 1e-15 {
-            return false;
-        }
-        let s = cross(q, v) / area;
-        let t = cross(u, q) / area;
-        s >= -1e-10 && t >= -1e-10 && s + t <= 1.0 + 1e-10
-    })
+fn vertical_top(mesh: &[Triangle], x: f64, z: f64) -> Option<f64> {
+    mesh.iter()
+        .filter_map(|&[a, b, c]| {
+            let cross = |u: [f64; 2], v: [f64; 2]| u[0] * v[1] - u[1] * v[0];
+            let u = [b[0] - a[0], b[2] - a[2]];
+            let v = [c[0] - a[0], c[2] - a[2]];
+            let q = [x - a[0], z - a[2]];
+            let area = cross(u, v);
+            if area.abs() < 1e-15 {
+                return None;
+            }
+            let s = cross(q, v) / area;
+            let t = cross(u, q) / area;
+            (s >= -1e-10 && t >= -1e-10 && s + t <= 1.0 + 1e-10)
+                .then(|| a[1] + s * (b[1] - a[1]) + t * (c[1] - a[1]))
+        })
+        .max_by(f64::total_cmp)
 }
 
 fn check_flange(scene: &Scene, count: usize, has_boss: bool) {
     let mesh = flange_triangles(scene);
-    let covered = |r, a: f64| vertical_hit(&mesh, r * a.cos(), r * a.sin());
+    let top_at = |r, a: f64| vertical_top(&mesh, r * a.cos(), r * a.sin());
+    let covered = |r, a| top_at(r, a).is_some();
     let sampled = (0..720)
         .map(|i| covered(0.031, TAU * (f64::from(i) + 0.37) / 720.0))
         .collect::<Vec<_>>();
@@ -498,16 +506,17 @@ fn check_flange(scene: &Scene, count: usize, has_boss: bool) {
         assert!(!covered(0.031, angle));
         assert!(covered(0.025, angle) && covered(0.037, angle));
     }
-    let top = mesh
-        .iter()
-        .flatten()
-        .map(|p| p[1])
-        .max_by(f64::total_cmp)
-        .unwrap();
-    assert!(
-        (top - if has_boss { 0.015 } else { 0.005 }).abs() < 1e-6,
-        "{top}"
-    );
+    let expected_height = if has_boss { 0.010 } else { 0.0 };
+    for i in 0..8 {
+        let angle = TAU * f64::from(i) / 8.0;
+        let center_top = top_at(0.008, angle).expect("covered flange center");
+        let deck_top = top_at(0.037, angle).expect("covered outer flange deck");
+        assert!((deck_top - 0.005).abs() < 1e-6, "deck top: {deck_top}");
+        assert!(
+            (center_top - deck_top - expected_height).abs() < 1e-6,
+            "center top {center_top}, deck top {deck_top}, expected boss height {expected_height}"
+        );
+    }
 }
 
 #[test]
@@ -636,4 +645,36 @@ fn documented_bzi_examples_check_and_compile() {
             0,
         );
     }
+}
+
+#[test]
+fn documented_unit_literals_parse() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut source = String::from("bzi 1\n");
+    let mut rows = 0;
+    for (kind, description) in include_str!("../../../docs/bzi-language.md")
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `"))
+        .filter_map(|line| line.split_once("` | "))
+        .filter(|(kind, _)| matches!(*kind, "length" | "angle"))
+    {
+        rows += 1;
+        let literals = description
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .collect::<Vec<_>>();
+        assert!(!literals.is_empty(), "no {kind} literals in the unit table");
+        for (i, literal) in literals.into_iter().enumerate() {
+            source.push_str(&format!("param {kind}_{i}: {kind} = {literal}\n"));
+        }
+    }
+    assert_eq!(rows, 2);
+    let result = decode(run(
+        temp.path(),
+        &["check", "-", "--json"],
+        Some(&source),
+        0,
+    ));
+    assert!(result["files"][0]["lowered_digest"].is_string());
 }

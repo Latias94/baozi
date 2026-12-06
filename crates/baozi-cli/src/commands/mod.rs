@@ -36,6 +36,7 @@ use crate::output::OutputContext;
 pub(crate) enum Outcome {
     Success,
     Different,
+    UsageError,
     Failed,
 }
 

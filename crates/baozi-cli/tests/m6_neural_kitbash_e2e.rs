@@ -14,7 +14,7 @@ mod mcp_stdio;
 mod neural_mesh;
 use assertions::{
     assert_geometry_close, bounds, close, glb_document, pngs, statue_triangle_counts, strict_glb,
-    verify_cleanup, verify_exports, verify_statue,
+    verify_cleanup, verify_exports, verify_statue, verify_statue_topology,
 };
 
 const DEFINITIONS: &str = r#"bzi 1
@@ -199,6 +199,7 @@ fn apply_build_checkout_and_collider_roundtrip() {
         "closed-shell primitive should materially shrink, from {source_shell} to {shell} triangles"
     );
     assert_eq!(patch, source_patch, "non-manifold primitive triangle count");
+    verify_statue_topology(&source, &applied_scene);
 
     let rebuilt = kit.json(
         &[
@@ -493,11 +494,10 @@ if with_spare {
     spare = external_part("spare.glb")
 }
 "#;
-    fs::copy(
-        kit.root.join("assets/neural_statue.glb"),
-        kit.root.join("assets/spare.glb"),
-    )
-    .unwrap();
+    let spare_path = kit.root.join("assets/spare.glb");
+    let spares = [neural_mesh::spare_glb(0.25), neural_mesh::spare_glb(0.75)];
+    let expected_digests = spares.each_ref().map(|bytes| mcp_stdio::sha256_hex(bytes));
+    assert_ne!(expected_digests[0], expected_digests[1]);
     fs::write(
         kit.root.join("dynamic.bzi"),
         [DEFINITIONS, BEAUTY, optional].concat(),
@@ -519,7 +519,13 @@ if with_spare {
     let inspect = || kit.json(&["session", "inspect", "--session", "work", "--json"], 0);
     let before = inspect();
     let lock = &before["data"]["revision"]["asset_lock"];
-    assert!(lock["assets"]["neural_statue.glb"].is_object());
+    let primary = &lock["assets"]["neural_statue.glb"];
+    assert!(primary.is_object());
+    let primary_digest = &primary["files"]["neural_statue.glb"]["sha256"];
+    assert_eq!(
+        primary_digest,
+        &mcp_stdio::sha256_hex(&kit.read("assets/neural_statue.glb"))
+    );
     assert!(lock["assets"]["spare.glb"].is_null());
     let set = [
         "session",
@@ -530,7 +536,8 @@ if with_spare {
         "--set",
         "param.with_spare=true",
     ];
-    for _ in 0..2 {
+    for (bytes, expected_digest) in spares.iter().zip(&expected_digests) {
+        fs::write(&spare_path, bytes).unwrap();
         let disabled = inspect();
         let failed = kit.json(&set, 1);
         assert_eq!(failed["error_kind"], "unpinned_asset_access");
@@ -546,7 +553,12 @@ if with_spare {
             active["data"]["recipe"]["roots"],
             before["data"]["recipe"]["roots"]
         );
-        assert!(active["data"]["revision"]["asset_lock"]["assets"]["spare.glb"].is_object());
+        let active_assets = &active["data"]["revision"]["asset_lock"]["assets"];
+        let spare = &active_assets["spare.glb"];
+        assert_eq!(active_assets["neural_statue.glb"], *primary);
+        assert_eq!(spare["files"]["spare.glb"]["sha256"], *expected_digest);
+        assert_ne!(&spare["files"]["spare.glb"]["sha256"], primary_digest);
+        assert_ne!(spare["content_digest"], primary["content_digest"]);
         kit.json(
             &[
                 "session",

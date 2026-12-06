@@ -8,7 +8,7 @@ BZI is the UTF-8 source format for Recipe v1. Start a `.bzi` file with `bzi 1`, 
 
 | Type | Values |
 | --- | --- |
-| `length` | Length in meters internally. Literals include `10mm`, `2cm`, `1m`, `1in`, and `1ft`. |
+| `length` | Length in meters internally. Literals include `10mm`, `2cm`, `1m`, `1in`, and `12in`. |
 | `angle` | Angle in degrees internally. Literals include `45deg` and `1rad`. |
 | `float` | Finite dimensionless binary64 value. |
 | `int`, `uint` | Signed and unsigned 64-bit integers. |
@@ -113,9 +113,9 @@ baozi session edit --session work --set param.pitch=40mm --set param.count=4
 baozi checkout-recipe --session work --out edited.bzi --format bzi --template
 ```
 
-`baozi check` accepts one or more `.bzi` or `.json` inputs and accepts `-` once for stdin. It resolves parameters and checks references without evaluating geometry or reading external assets. `--fail-on` defaults to `error` and also accepts `warning` and `info`. Both reported and omitted diagnostics count toward the threshold. The exit status is 0 on success and 1 if any file fails. `--json` returns `{passed, files}`. Each file reports diagnostics, `dropped_diagnostics`, `max_dropped_severity`, `lowered_digest`, and expansion `stats`. Locations use 1-based lines and columns and half-open `byte_span: {start, end}` offsets in the original source. Entries without a source location use `null`. `loop_iterations` contains ordered `[name, integer]` pairs.
+`baozi check` accepts one or more `.bzi` or `.json` inputs and accepts `-` once for stdin. It detects the recipe format from the content, resolves parameters, and checks references without evaluating geometry or reading external assets. `--fail-on` defaults to `error` and also accepts `warning` and `info`. Both reported and omitted diagnostics count toward the threshold. The exit status is 0 on success and 1 if any file fails. A malformed `--param` argument or a repeated parameter key is a usage error with exit status 2 and a message on stderr. `--json` returns `{passed, files}` after argument validation. Each file reports diagnostics, `dropped_diagnostics`, `max_dropped_severity`, `lowered_digest`, and expansion `stats`. Locations use 1-based lines and columns and half-open `byte_span: {start, end}` offsets in the original source. Entries without a source location use `null`. `loop_iterations` contains ordered `[name, integer]` pairs.
 
-`baozi fmt` formats BZI syntax without evaluating it. By default it atomically replaces changed files in place. `--check` returns 1 if formatting would change any input. `--stdout` writes the formatted source of one input. To read `-`, select `--stdout` or `--check`. Use `--json` with `--check` or in-place formatting for `{passed, files}` with a per-file `changed` flag. The formatter keeps comment anchors and the exact bytes of legacy `$(...)` regions.
+`baozi fmt` formats BZI syntax without evaluating it. By default it atomically replaces changed files in place, preserving file permission bits. It rejects a read-only target and checks for concurrent saves immediately before replacement. Writers can still change the file between that check and the rename. `--check` returns 1 if formatting would change any input. `--stdout` writes the formatted source of one input. To read `-`, select `--stdout` or `--check`. Use `--json` with `--check` or in-place formatting for `{passed, files}` with a per-file `changed` flag. The formatter keeps comment anchors and the exact bytes of legacy `$(...)` regions.
 
 `apply` saves the authored BZI source. `session edit --set` resolves physical units against the declaration and supports unsigned values such as `8` and `'uint(8)'`. A later `defs.NAME.FIELD` assignment in the same batch addresses the graph after earlier parameter assignments. Structural edits detach the parameter template.
 
