@@ -7,9 +7,9 @@ use crate::{
     FlipUVs, GenerateBakedTextureTangents, GenerateBounds, GenerateNormals, GenerateTangents,
     LimitBoneWeights, NarrowPositionsToF32, NormalMode, NormalizeScene, OptimizeGraph,
     OptimizeMeshes, OptimizeOverdraw, OptimizeVertexCache, OptimizeVertexFetch, PassContext,
-    PostProcessDiagnostic, PostProcessError, PreTransformVertices, RemoveDegenerates,
-    RemoveRedundantMaterials, SanitizeInvalidData, SimplifyMesh, SplitByBoneCount,
-    SplitLargeMeshes, Triangulate, UnifyAndJoinVertices,
+    PostProcessDiagnostic, PostProcessError, PostProcessReport, PreTransformVertices,
+    RemoveDegenerates, RemoveRedundantMaterials, SanitizeInvalidData, SimplifyMesh,
+    SplitByBoneCount, SplitLargeMeshes, Triangulate, UnifyAndJoinVertices,
 };
 
 /// A reusable, thread-safe pass over a scene. Passes may leave partial edits on failure.
@@ -374,15 +374,22 @@ impl Pipeline {
     ///
     /// All passes validate the original scene before any pass runs.
     pub fn run(&self, scene: &mut Scene) -> Result<Vec<PostProcessDiagnostic>, PostProcessError> {
-        let mut context = PassContext::default();
-        self.run_with(scene, &mut context)?;
-        Ok(context.into_diagnostics())
+        self.run_report(scene)
+            .map(PostProcessReport::into_diagnostics)
     }
 
-    /// Runs the pipeline with caller-provided cancellation, progress, and diagnostic settings.
+    /// Runs with a default context and returns retained diagnostics and omission counts.
+    pub fn run_report(&self, scene: &mut Scene) -> Result<PostProcessReport, PostProcessError> {
+        let mut context = PassContext::default();
+        self.run_with(scene, &mut context)?;
+        Ok(context.into_report())
+    }
+
+    /// Runs with caller-provided cancellation, deadline, resource limits, progress, and diagnostics.
     ///
     /// All passes validate the original scene before any pass runs. Pass or final validation
     /// failures during execution can leave partial edits in the scene.
+    /// Use [`PassContext::into_report`] to retrieve the diagnostics and omission counts.
     pub fn run_with(
         &self,
         scene: &mut Scene,

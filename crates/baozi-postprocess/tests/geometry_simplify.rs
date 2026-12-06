@@ -8,8 +8,8 @@ use baozi_core::{
     TexcoordValues, TopologyKind, TypedAttribute, Vec3,
 };
 use baozi_postprocess::{
-    CancellationToken, PassContext, Pipeline, PostProcessDiagnostic, PostProcessErrorKind,
-    PostProcessFlags, PostProcessPass, PostProcessProgress, SimplifyMesh,
+    CancellationToken, PassContext, Pipeline, PostProcessDiagnostic, PostProcessDiagnosticSubject,
+    PostProcessErrorKind, PostProcessFlags, PostProcessPass, PostProcessProgress, SimplifyMesh,
 };
 
 const GRID_CELLS: u32 = 8;
@@ -456,6 +456,69 @@ fn reports_morph_and_non_triangle_skips_and_reduces_static_triangles() {
 }
 
 #[test]
+fn simplification_reports_reduced_partial_and_non_manifold_draws_in_one_mesh() {
+    const TARGET: usize = 24;
+    let small_grid = |offset: f32| grid(4, |x, y| [offset + x as f32, y as f32, 0.]);
+    let mut non_manifold = small_grid(40.);
+    let indices = non_manifold.indices.as_mut().unwrap();
+    indices.extend_from_within(..3);
+    let quad_positions = Positions::F32(vec![[0.; 3], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]]);
+    let mut polygon = Primitive::new(TopologyKind::Polygons, quad_positions.clone());
+    polygon.polygon_face_sizes = Some(vec![4]);
+    let mut scene = scene_with(vec![
+        small_grid(0.),
+        flat_patch(20.),
+        non_manifold,
+        grid(1, |x, y| [60. + x as f32, y as f32, 0.]),
+        Primitive::new(TopologyKind::Points, vec![[0.; 3]].into()),
+        Primitive::new(TopologyKind::Lines, vec![[0.; 3], [1.; 3]].into()),
+        polygon,
+        Primitive::new(TopologyKind::TriangleStrip, quad_positions),
+    ]);
+    let before = scene.meshes[0].primitives.clone();
+    let mut context = PassContext::new();
+    let stats = SimplifyMesh::default()
+        .with_target_triangles(Some(TARGET))
+        .with_preserve_seams(false)
+        .run_with_stats(&mut scene, &mut context)
+        .unwrap();
+
+    let after = &scene.meshes[0].primitives;
+    assert_eq!(stats.primitives_simplified, 1);
+    assert_eq!(stats.primitives_partial, 1);
+    assert_eq!(stats.primitives_skipped, 5);
+    assert_eq!(stats.primitives_unchanged, 1);
+    assert_eq!(after[0].face_count(), TARGET);
+    assert!((TARGET + 1..128).contains(&after[1].face_count()));
+    assert_eq!(after[2..], before[2..]);
+    assert_eq!(stats.triangles_before, 32 + 128 + 33 + 2 + 2);
+    assert_eq!(
+        stats.triangles_after,
+        TARGET + after[1].face_count() + 33 + 2 + 2
+    );
+    assert_eq!(
+        context
+            .diagnostics()
+            .iter()
+            .map(|d| (d.code, d.subject))
+            .collect::<Vec<_>>(),
+        [
+            ("simplify_mesh.target_unreached", 1),
+            ("simplify_mesh.non_manifold", 2),
+            ("simplify_mesh.unsupported_topology", 4),
+            ("simplify_mesh.unsupported_topology", 5),
+            ("simplify_mesh.unsupported_topology", 6),
+            ("simplify_mesh.unsupported_topology", 7),
+        ]
+        .map(|(code, primitive)| (
+            code,
+            Some(PostProcessDiagnosticSubject::Primitive { mesh: 0, primitive })
+        ))
+    );
+    scene.validate().unwrap();
+}
+
+#[test]
 fn max_error_limits_endpoint_displacement_in_mesh_units() {
     let source = flat_patch(0.0);
     let original_faces = source.face_count();
@@ -463,20 +526,27 @@ fn max_error_limits_endpoint_displacement_in_mesh_units() {
     let bounds = original.compute_bounds().unwrap();
     for max_error in [0.0, 0.75, 1.0] {
         let mut scene = original.clone();
-        simplify(
-            &mut scene,
-            SimplifyMesh::default()
-                .with_target_ratio(0.125)
-                .with_max_error(Some(max_error)),
-        );
+        let mut context = PassContext::new().with_max_diagnostics(0);
+        let stats = SimplifyMesh::default()
+            .with_target_ratio(0.125)
+            .with_max_error(Some(max_error))
+            .run_with_stats(&mut scene, &mut context)
+            .unwrap();
+        assert_eq!(context.dropped_diagnostics(), 1);
         let output = &scene.meshes[0].primitives[0];
+        assert_eq!(stats.triangles_before, original_faces);
+        assert_eq!(stats.triangles_after, output.face_count());
         if max_error < 1.0 {
+            assert_eq!(stats.primitives_skipped, 1);
+            assert_eq!(stats.primitives_partial, 0);
             assert_eq!(
                 output.face_count(),
                 original_faces,
                 "the shortest edge has length one"
             );
         } else {
+            assert_eq!(stats.primitives_skipped, 0);
+            assert_eq!(stats.primitives_partial, 1);
             assert!(
                 output.face_count() < original_faces,
                 "unit-length collapses are allowed"

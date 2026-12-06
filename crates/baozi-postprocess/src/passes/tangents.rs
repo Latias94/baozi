@@ -1,6 +1,6 @@
 use baozi_core::{
     AttributeDomain, Material, Primitive, Scene, SceneSpace, TangentAttribute, TangentBasis,
-    TexcoordValues, TextureRole, TopologyKind, UvOrigin,
+    TexcoordChannel, TexcoordValues, TextureRole, TopologyKind, TypedAttribute, UvOrigin,
 };
 use mikktspace::{Geometry, TangentSpace};
 
@@ -10,7 +10,7 @@ use super::normals::{
 use super::ordered;
 use super::space::invert_cross_sign;
 use super::topology::checkpoint;
-use crate::{PassContext, PostProcessError, PostProcessPass};
+use crate::{PassContext, PostProcessDiagnosticSubject, PostProcessError, PostProcessPass};
 
 pub(super) const TANGENT_SPACE_TEXTURE_ROLES: [TextureRole; 3] = [
     TextureRole::Normal,
@@ -27,6 +27,19 @@ pub struct GenerateTangents {
     pub uv_set: usize,
     /// Whether to replace authored tangents when the primitive has no morph direction data.
     pub overwrite: bool,
+    material_uvs: bool,
+}
+
+/// Direct outcomes from a tangent generation pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GenerateTangentsStats {
+    /// Primitives where a new tangent frame was installed.
+    pub primitives_updated: usize,
+    /// Primitives where regeneration was prevented by missing inputs or frame dependencies.
+    pub primitives_skipped: usize,
+    /// Primitives that needed no edit or had no triangle faces to process.
+    pub primitives_unchanged: usize,
 }
 
 impl PostProcessPass for GenerateTangents {
@@ -35,7 +48,7 @@ impl PostProcessPass for GenerateTangents {
     }
 
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
-        self.generate(scene, ctx, false)
+        self.run_with_stats(scene, ctx).map(|_| ())
     }
 }
 
@@ -52,8 +65,25 @@ impl PostProcessPass for GenerateBakedTextureTangents {
     }
 
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
-        GenerateTangents::default().generate(scene, ctx, true)
+        GenerateTangents::default()
+            .generate(scene, ctx, UvSelection::FirstBound)
+            .map(|_| ())
     }
+}
+
+#[derive(Clone, Copy)]
+enum UvSelection {
+    Fixed,
+    FirstBound,
+    NormalMaps,
+}
+
+#[derive(Default)]
+enum TangentEdit {
+    #[default]
+    Unchanged,
+    Skipped,
+    Updated(TangentAttribute),
 }
 
 impl GenerateTangents {
@@ -64,22 +94,45 @@ impl GenerateTangents {
         self
     }
 
-    /// Sets `overwrite`.
+    /// Sets whether to overwrite existing tangents when regeneration can proceed.
     #[must_use]
     pub const fn with_overwrite(mut self, value: bool) -> Self {
         self.overwrite = value;
         self
     }
 
+    /// Uses the normal-map UV set shared by the base and variant materials.
+    /// Falls back to the configured UV set when no material binds a normal map. Conflicting
+    /// normal-map UV sets skip the primitive because it can store only one tangent frame.
+    #[must_use]
+    pub const fn with_material_uvs(mut self) -> Self {
+        self.material_uvs = true;
+        self
+    }
+
+    /// Generates tangent frames and returns outcomes independently of diagnostic retention.
+    pub fn run_with_stats(
+        &self,
+        scene: &mut Scene,
+        ctx: &mut PassContext<'_>,
+    ) -> Result<GenerateTangentsStats, PostProcessError> {
+        let selection = if self.material_uvs {
+            UvSelection::NormalMaps
+        } else {
+            UvSelection::Fixed
+        };
+        self.generate(scene, ctx, selection)
+    }
+
     fn generate(
         &self,
         scene: &mut Scene,
         ctx: &mut PassContext<'_>,
-        use_bound_uvs: bool,
-    ) -> Result<(), PostProcessError> {
+        selection: UvSelection,
+    ) -> Result<GenerateTangentsStats, PostProcessError> {
         ctx.check_cancelled()?;
         let space = scene.space;
-        let materials = use_bound_uvs.then_some(scene.materials.as_slice());
+        let materials = &scene.materials;
         let workers = ordered::primitive_workers(ctx, &scene.meshes, |primitive| {
             if self.needs_tangents(primitive)
                 && primitive.normals.is_some()
@@ -90,26 +143,46 @@ impl GenerateTangents {
                 0
             }
         });
-        let mut generated = false;
-        let result = ordered::for_each(
-            ordered::primitives(&mut scene.meshes),
+        let mut stats = GenerateTangentsStats::default();
+        let result = ordered::for_each_keyed(
+            scene
+                .meshes
+                .iter_mut()
+                .enumerate()
+                .flat_map(|(mesh, data)| {
+                    data.primitives
+                        .iter_mut()
+                        .enumerate()
+                        .map(move |(primitive, data)| {
+                            (
+                                PostProcessDiagnosticSubject::Primitive { mesh, primitive },
+                                data,
+                            )
+                        })
+                }),
             ctx,
             workers,
-            |_, primitive, ctx, edit| {
-                self.generate_primitive(primitive, materials, space, ctx, edit)
+            |subject, primitive, ctx, edit| {
+                *edit =
+                    self.generate_primitive(primitive, selection, materials, space, subject, ctx)?;
+                Ok(())
             },
-            |primitive, edit| {
-                if let Some(tangents) = edit {
+            |primitive, edit| match edit {
+                TangentEdit::Unchanged => stats.primitives_unchanged += 1,
+                TangentEdit::Skipped => stats.primitives_skipped += 1,
+                TangentEdit::Updated(tangents) => {
                     primitive.tangents = Some(tangents);
                     primitive.bitangents = None;
-                    generated = true;
+                    stats.primitives_updated += 1;
                 }
             },
         );
-        if generated {
+        if stats.primitives_updated != 0 {
             scene.space.uv_origin.get_or_insert(UvOrigin::TopLeft);
         }
-        result
+        result?;
+        ctx.check_cancelled()?;
+        Ok(stats)
     }
 
     fn needs_tangents(&self, primitive: &Primitive) -> bool {
@@ -121,33 +194,68 @@ impl GenerateTangents {
     fn generate_primitive(
         &self,
         primitive: &Primitive,
-        materials: Option<&[Material]>,
+        selection: UvSelection,
+        materials: &[Material],
         space: SceneSpace,
+        subject: PostProcessDiagnosticSubject,
         ctx: &mut PassContext<'_>,
-        edit: &mut Option<TangentAttribute>,
-    ) -> Result<(), PostProcessError> {
+    ) -> Result<TangentEdit, PostProcessError> {
         ctx.check_cancelled()?;
         if !self.needs_tangents(primitive) {
-            return Ok(());
+            return Ok(TangentEdit::Unchanged);
         }
-        if primitive
-            .morph_deltas
-            .iter()
-            .any(|target| target.normals.is_some() || target.tangents.is_some())
-        {
-            ctx.warn(
-                self.name(),
-                "preserved tangent data on a primitive with authored morph directions",
-            );
-            return Ok(());
+        for (index, target) in primitive.morph_deltas.iter().enumerate() {
+            checkpoint(Some(ctx), index)?;
+            if target.normals.is_some() || target.tangents.is_some() {
+                ctx.warn_with_subject(
+                    self.name(),
+                    "generate_tangents.morph_directions",
+                    subject,
+                    "preserved tangent data on a primitive with authored morph directions",
+                );
+                return Ok(TangentEdit::Skipped);
+            }
         }
-        let uv_set = materials
-            .and_then(|materials| tangent_uv_set(primitive, materials))
-            .unwrap_or(self.uv_set);
-        let Some((mut geometry, zero_normals)) = MikkGeometry::new(primitive, uv_set, space, ctx)?
-        else {
-            return Ok(());
+        let uv_set = match selection {
+            UvSelection::Fixed => self.uv_set,
+            UvSelection::FirstBound => tangent_uv_set(primitive, materials).unwrap_or(self.uv_set),
+            UvSelection::NormalMaps => {
+                let Some(set) = normal_map_uv_set(primitive, materials, self.uv_set, ctx)? else {
+                    ctx.warn_with_subject(
+                        self.name(),
+                        "generate_tangents.conflicting_uv_sets",
+                        subject,
+                        "material and variant normal maps require different tangent UV sets",
+                    );
+                    return Ok(TangentEdit::Skipped);
+                };
+                set
+            }
         };
+        let report_missing = self.overwrite || self.material_uvs;
+        let Some(uvs) = primitive.texcoords.get(uv_set) else {
+            if report_missing {
+                ctx.warn_with_subject(
+                    self.name(),
+                    "generate_tangents.missing_uvs",
+                    subject,
+                    format!("tangent generation requires UV set {uv_set}"),
+                );
+            }
+            return Ok(TangentEdit::Skipped);
+        };
+        let Some(normals) = &primitive.normals else {
+            if report_missing {
+                ctx.warn_with_subject(
+                    self.name(),
+                    "generate_tangents.missing_normals",
+                    subject,
+                    "tangent generation requires normals",
+                );
+            }
+            return Ok(TangentEdit::Skipped);
+        };
+        let (mut geometry, zero_normals) = MikkGeometry::new(primitive, normals, uvs, space, ctx)?;
         ctx.check_cancelled()?;
         if geometry
             .faces
@@ -184,35 +292,69 @@ impl GenerateTangents {
         ctx.check_cancelled()?;
         let uv_set = u32::try_from(uv_set)
             .map_err(|_| PostProcessError::invalid("tangent UV set exceeds u32"))?;
-        *edit = Some(TangentAttribute {
+        let tangents = TangentAttribute {
             domain: AttributeDomain::Corner,
             values: geometry.tangents,
             basis: TangentBasis::MikkTSpace(uv_set),
-        });
+        };
         if fallbacks > 0 || zero_normals > 0 {
-            ctx.warn(self.name(), format!("used {fallbacks} fallback tangents and substituted {zero_normals} zero-length normals during MikkTSpace generation"));
+            ctx.warn_with_subject(self.name(), self.name(), subject, format!("used {fallbacks} fallback tangents and substituted {zero_normals} zero-length normals during MikkTSpace generation"));
         }
-        Ok(())
+        if space.uv_origin.is_some()
+            && primitive.bitangents.is_none()
+            && primitive.tangents.as_ref() == Some(&tangents)
+        {
+            return Ok(TangentEdit::Unchanged);
+        }
+        Ok(TangentEdit::Updated(tangents))
     }
 }
 
-fn tangent_uv_set(primitive: &Primitive, materials: &[Material]) -> Option<usize> {
+fn bound_materials<'a>(
+    primitive: &'a Primitive,
+    materials: &'a [Material],
+) -> impl Iterator<Item = &'a Material> {
     primitive
         .material
         .iter()
         .chain(primitive.material_variants.iter().map(|(_, id)| id))
         .filter_map(|id| materials.get(id.index()))
-        .find_map(|material| {
-            TANGENT_SPACE_TEXTURE_ROLES
-                .into_iter()
-                .find_map(|role| {
-                    material
-                        .bindings
-                        .iter()
-                        .find(|binding| binding.role == role)
-                })
-                .map(|binding| binding.uv_set as usize)
-        })
+}
+
+fn normal_map_uv_set(
+    primitive: &Primitive,
+    materials: &[Material],
+    fallback: usize,
+    ctx: &PassContext<'_>,
+) -> Result<Option<usize>, PostProcessError> {
+    let mut selected = None;
+    for (index, material) in bound_materials(primitive, materials).enumerate() {
+        checkpoint(Some(ctx), index)?;
+        for (index, binding) in material.bindings.iter().enumerate() {
+            checkpoint(Some(ctx), index)?;
+            if binding.role == TextureRole::Normal {
+                let uv_set = binding.uv_set as usize;
+                if *selected.get_or_insert(uv_set) != uv_set {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+    Ok(Some(selected.unwrap_or(fallback)))
+}
+
+fn tangent_uv_set(primitive: &Primitive, materials: &[Material]) -> Option<usize> {
+    bound_materials(primitive, materials).find_map(|material| {
+        TANGENT_SPACE_TEXTURE_ROLES
+            .into_iter()
+            .find_map(|role| {
+                material
+                    .bindings
+                    .iter()
+                    .find(|binding| binding.role == role)
+            })
+            .map(|binding| binding.uv_set as usize)
+    })
 }
 
 #[derive(Clone, Copy, Default)]
@@ -252,14 +394,11 @@ struct MikkGeometry {
 impl MikkGeometry {
     fn new(
         primitive: &Primitive,
-        uv_set: usize,
+        normals: &TypedAttribute<[f32; 3]>,
+        uvs: &TexcoordChannel,
         space: SceneSpace,
         ctx: &PassContext<'_>,
-    ) -> Result<Option<(Self, usize)>, PostProcessError> {
-        let (Some(normals), Some(uvs)) = (&primitive.normals, primitive.texcoords.get(uv_set))
-        else {
-            return Ok(None);
-        };
+    ) -> Result<(Self, usize), PostProcessError> {
         if normals.values.len() != primitive.domain_len(normals.domain)
             || uvs.values.len() != primitive.domain_len(uvs.domain)
         {
@@ -339,14 +478,14 @@ impl MikkGeometry {
         let mut tangents = Vec::new();
         tangents.try_reserve_exact(primitive.corner_count())?;
         tangents.resize(primitive.corner_count(), [0.0; 4]);
-        Ok(Some((
+        Ok((
             Self {
                 invert_cross,
                 faces,
                 tangents,
             },
             zero_normals,
-        )))
+        ))
     }
 
     fn local_corner(&self, vertex: usize) -> usize {

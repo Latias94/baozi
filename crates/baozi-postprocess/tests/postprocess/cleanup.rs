@@ -38,11 +38,14 @@ fn sanitize_zeroes_only_non_finite_morph_direction_rows() {
             })),
     );
     let mut scene = scene_with_morph(primitive);
+    scene.meshes[0].primitives[0].bounds = Some(Aabb::new([1.; 3].into(), [0.; 3].into()));
 
-    let warnings = Pipeline::new()
-        .with(SanitizeInvalidData)
-        .run(&mut scene)
+    let mut context = PassContext::new().with_max_diagnostics(1);
+    let stats = SanitizeInvalidData
+        .run_with_stats(&mut scene, &mut context)
         .unwrap();
+    assert_eq!(stats.primitives_sanitized, 1);
+    assert_eq!(context.dropped_diagnostics(), 1);
 
     let target = &scene.meshes[0].primitives[0].morph_deltas[0];
     assert_eq!(
@@ -61,8 +64,15 @@ fn sanitize_zeroes_only_non_finite_morph_direction_rows() {
             values: vec![[0., 1., 0.], [0.; 3], [-0.5, 0., 0.]],
         })
     );
-    assert_eq!(warnings.len(), 1);
-    assert_eq!(warnings[0].pass, "sanitize_invalid_data");
+    assert_eq!(scene.meshes[0].primitives[0].bounds, None);
+    assert_eq!(context.diagnostics()[0].pass, "sanitize_invalid_data");
+    assert_eq!(
+        SanitizeInvalidData
+            .run_with_stats(&mut scene, &mut context)
+            .unwrap(),
+        SanitizeInvalidDataStats::default()
+    );
+    scene.validate().unwrap();
 }
 
 #[test]
@@ -258,6 +268,57 @@ fn remove_degenerates_keeps_faces_with_skinning_attributes_or_any_skinned_instan
     scene.validate().unwrap();
 }
 
+#[test]
+fn referenced_bounds_exclude_removed_faces_and_empty_primitives() {
+    let near = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+    let distant = [[100., 0., 0.], [101., 0., 0.], [102., 0., 0.]];
+    let triangles = |points| Primitive::new(TopologyKind::Triangles, Positions::F32(points));
+    let mut source = scene_with(triangles([near, distant].concat()));
+    source.meshes[0]
+        .primitives
+        .push(triangles(distant.to_vec()));
+    let mut context = PassContext::new();
+    let mut scene = source.clone();
+
+    let stats = RemoveDegenerates
+        .run_with_stats(&mut scene, &mut context)
+        .unwrap();
+    assert_eq!(stats.faces_removed, 2);
+    assert_eq!(stats.triangles_removed, 2);
+    assert_eq!(stats.primitives_emptied, 1);
+    assert_eq!(stats.empty_primitives_removed, 0);
+    assert_eq!(scene.meshes[0].primitives[0].positions.len(), 6);
+    assert_eq!(scene.meshes[0].primitives[1].corner_count(), 0);
+    GenerateBounds.run(&mut scene, &mut context).unwrap();
+    assert_eq!(scene.meshes[0].primitives[0].bounds.unwrap().max.x, 102.);
+    assert!(scene.meshes[0].primitives[1].bounds.is_some());
+
+    let bounds = GenerateBounds::referenced_only();
+    bounds.run(&mut scene, &mut context).unwrap();
+    let near_bounds = Some(Aabb::new([0.; 3].into(), [1., 1., 0.].into()));
+    assert_eq!(scene.meshes[0].primitives[0].bounds, near_bounds);
+    assert_eq!(scene.meshes[0].primitives[1].bounds, None);
+
+    let mut context = PassContext::new();
+    let stats = RemoveDegenerates
+        .run_and_drop_empty_primitives(&mut source, &mut context)
+        .unwrap();
+    assert_eq!(stats.triangles_removed, 2);
+    assert_eq!(stats.primitives_emptied, 1);
+    assert_eq!(stats.empty_primitives_removed, 1);
+    assert!(context.diagnostics().iter().any(|d| {
+        d.code == "remove_degenerates.empty_primitive"
+            && d.subject
+                == Some(PostProcessDiagnosticSubject::Primitive {
+                    mesh: 0,
+                    primitive: 1,
+                })
+    }));
+    Pipeline::new().with(bounds).run(&mut source).unwrap();
+    assert_eq!(source.meshes[0].primitives.len(), 1);
+    assert_eq!(source.meshes[0].primitives[0].bounds, near_bounds);
+}
+
 const OUTWARD_TETRAHEDRON: [[u32; 3]; 4] = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
 const INWARD_TETRAHEDRON: [[u32; 3]; 4] = [[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]];
 const TETRAHEDRON_NORMALS: [[f32; 3]; 4] =
@@ -408,10 +469,28 @@ fn infacing_repair_flips_only_the_inward_closed_shell() {
     });
     let mut scene = scene_with(primitive);
 
-    Pipeline::new()
-        .with(FixInfacingNormals)
-        .run(&mut scene)
+    let original = scene.clone();
+    let mut context = PassContext::new();
+    let stats = FixInfacingNormals
+        .run_with_stats(&mut scene, &mut context)
         .unwrap();
+    assert_eq!(stats.shells_fixed, 1);
+    assert_eq!(stats.shells_unchanged, 1);
+    assert_eq!(stats.shells_skipped_geometry, 2);
+    assert_eq!(stats.shells_skipped_budget, 0);
+    assert_eq!(stats.faces_flipped, 4);
+    let diagnostics = context.diagnostics();
+    assert_eq!(
+        diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(),
+        [
+            "fix_normals.skipped_open_shell",
+            "fix_normals.skipped_non_manifold",
+        ]
+    );
+    assert!(diagnostics.iter().all(|d| {
+        d.subject == Some(PostProcessDiagnosticSubject::Mesh(MeshId(0)))
+            && d.severity == Severity::Warning
+    }));
 
     let repaired = &scene.meshes[0].primitives[0];
     let repaired_indices = repaired.indices.as_deref().unwrap();
@@ -451,6 +530,81 @@ fn infacing_repair_flips_only_the_inward_closed_shell() {
         ]
     );
     assert_eq!(&repaired_uvs[12..], &texcoords[12..]);
+
+    let mut limited = original.clone();
+    let mut context = PassContext::new().with_budget(PostProcessBudget {
+        max_nesting_work: 0,
+        ..PostProcessBudget::default()
+    });
+    let stats = FixInfacingNormals
+        .run_with_stats(&mut limited, &mut context)
+        .unwrap();
+    assert_eq!(stats.shells_fixed, 0);
+    assert_eq!(stats.shells_unchanged, 0);
+    assert_eq!(stats.shells_skipped_geometry, 2);
+    assert_eq!(stats.shells_skipped_budget, 2);
+    assert_eq!(stats.faces_flipped, 0);
+    assert_eq!(limited, original);
+    assert_eq!(
+        context
+            .diagnostics()
+            .iter()
+            .map(|d| d.code)
+            .collect::<Vec<_>>(),
+        [
+            "fix_normals.skipped_open_shell",
+            "fix_normals.skipped_non_manifold",
+            "fix_normals.budget_exhausted",
+            "fix_normals.budget_exhausted",
+        ]
+    );
+    scene.validate().unwrap();
+}
+
+#[test]
+fn infacing_repair_distinguishes_non_orientable_and_zero_volume_shells() {
+    // Three triangulated quads with the last one joined back to the first in reverse.
+    let mut mobius = Primitive::new(
+        TopologyKind::Triangles,
+        Positions::F32(
+            (0..6)
+                .map(|i| {
+                    let t = i as f32;
+                    [t, t * t, t * t * t]
+                })
+                .collect(),
+        ),
+    );
+    mobius.indices = Some(vec![0, 1, 3, 0, 3, 2, 2, 3, 5, 2, 5, 4, 4, 5, 0, 4, 0, 1]);
+    let mut flat_tetrahedron = Primitive::new(
+        TopologyKind::Triangles,
+        Positions::F32(vec![[0., 0., 1.], [1., 0., 1.], [0., 1., 1.], [1., 1., 1.]]),
+    );
+    flat_tetrahedron.indices = Some(OUTWARD_TETRAHEDRON.as_flattened().to_vec());
+    let mut scene = scene_with(mobius);
+    scene.meshes[0].primitives.push(flat_tetrahedron);
+    let original = scene.clone();
+    let mut context = PassContext::new();
+
+    let stats = FixInfacingNormals
+        .run_with_stats(&mut scene, &mut context)
+        .unwrap();
+
+    assert_eq!(scene, original);
+    assert_eq!(stats.shells_skipped_geometry, 2);
+    assert_eq!(stats.shells_skipped_budget, 0);
+    assert_eq!(stats.faces_flipped, 0);
+    assert_eq!(
+        context
+            .diagnostics()
+            .iter()
+            .map(|d| d.code)
+            .collect::<Vec<_>>(),
+        [
+            "fix_normals.skipped_non_orientable",
+            "fix_normals.skipped_zero_volume"
+        ]
+    );
 }
 
 #[test]

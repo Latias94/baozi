@@ -1,6 +1,5 @@
 use std::{
-    collections::{HashMap, hash_map::Entry},
-    hash::{BuildHasher, Hash, Hasher},
+    hash::{Hash, Hasher},
     ops::Range,
 };
 
@@ -18,18 +17,53 @@ use super::{
     },
     vertex_map::{Rows, VertexMap, VertexSource, face_sizes, filled, index32, is_strip, reserved},
 };
-use crate::{PassContext, PostProcessError, PostProcessPass};
+use crate::{
+    PassContext, PostProcessBudget, PostProcessError, PostProcessErrorKind, PostProcessPass,
+};
 
-const INITIAL_INDEXED_KEYS: usize = 4096;
+mod budget;
+mod indexed_keys;
+
+use indexed_keys::IndexedKeys;
 
 /// Promotes corner and face channels to vertices and welds identical vertex tuples.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UnifyAndJoinVertices;
 
+/// Direct outcomes from vertex unification and welding.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UnifyAndJoinVerticesStats {
+    /// Primitives where the pass installed a unified layout or an index stream.
+    pub primitives_updated: usize,
+    /// Referenced source vertices eliminated by merging equivalent attribute tuples.
+    pub vertices_merged: usize,
+    /// Source vertices removed because no corner referenced them.
+    pub vertices_removed_unreferenced: usize,
+    /// Additional vertices needed to keep distinct corner or face attribute tuples.
+    pub vertices_split: usize,
+    /// Total source vertex rows.
+    pub vertices_before: usize,
+    /// Total output vertex rows.
+    pub vertices_after: usize,
+}
+
+impl UnifyAndJoinVerticesStats {
+    fn add(&mut self, other: Self) {
+        self.primitives_updated += other.primitives_updated;
+        self.vertices_merged += other.vertices_merged;
+        self.vertices_removed_unreferenced += other.vertices_removed_unreferenced;
+        self.vertices_split += other.vertices_split;
+        self.vertices_before += other.vertices_before;
+        self.vertices_after += other.vertices_after;
+    }
+}
+
 impl UnifyAndJoinVertices {
     /// Returns one unified primitive without modifying the source.
     /// Checks the exact index count before expanding the topology and stops when adding a
-    /// unique vertex would exceed `max_vertices`.
+    /// unique vertex would exceed `max_vertices`. The context's budget can further limit the
+    /// operation's output vertices, indices, and estimated buffer allocations.
     pub fn unify_primitive(
         source: &Primitive,
         max_vertices: usize,
@@ -37,13 +71,50 @@ impl UnifyAndJoinVertices {
         context: &PassContext<'_>,
     ) -> Result<Primitive, PostProcessError> {
         context.check_cancelled()?;
-        let mut edit = JoinEdit::default();
-        join(source, max_vertices, max_indices, context, &mut edit)?;
+        let mut budget = context.budget();
+        budget.max_vertices = budget.max_vertices.min(max_vertices);
+        budget.max_indices = budget.max_indices.min(max_indices);
+        let edit = join(source, &mut budget, context)?;
         let mut output = edit.replacement.unwrap_or_else(|| source.clone());
         if let Some(indices) = edit.indices {
             output.indices = Some(indices);
         }
+        context.check_cancelled()?;
         Ok(output)
+    }
+
+    /// Unifies and welds primitives with the context's budget and reports actual edits.
+    ///
+    /// Output vertex and index limits apply across the pass. Estimated additional buffer bytes
+    /// are charged before welding each primitive. Bounded runs process one primitive at a time.
+    pub fn run_with_stats(
+        &self,
+        scene: &mut Scene,
+        context: &mut PassContext<'_>,
+    ) -> Result<UnifyAndJoinVerticesStats, PostProcessError> {
+        context.check_cancelled()?;
+        let mut budget = context.budget();
+        let mut stats = UnifyAndJoinVerticesStats::default();
+        if budget::is_bounded(budget) {
+            for primitive in ordered::primitives(&mut scene.meshes) {
+                let edit = join(primitive, &mut budget, context)?;
+                stats.add(edit.apply(primitive));
+            }
+        } else {
+            let workers = ordered::primitive_workers(context, &scene.meshes, ordered::rows);
+            ordered::for_each(
+                ordered::primitives(&mut scene.meshes),
+                context,
+                workers,
+                |_, primitive, context, edit| {
+                    *edit = join(primitive, &mut context.budget(), context)?;
+                    Ok(())
+                },
+                |primitive, edit| stats.add(JoinEdit::apply(edit, primitive)),
+            )?;
+        }
+        context.check_cancelled()?;
+        Ok(stats)
     }
 }
 
@@ -57,23 +128,7 @@ impl PostProcessPass for UnifyAndJoinVertices {
         scene: &mut Scene,
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
-        context.check_cancelled()?;
-        let workers = ordered::primitive_workers(context, &scene.meshes, ordered::rows);
-        ordered::for_each(
-            ordered::primitives(&mut scene.meshes),
-            context,
-            workers,
-            |_, primitive, context, edit| {
-                context.check_cancelled()?;
-                join(primitive, usize::MAX, usize::MAX, context, edit)
-            },
-            |primitive, edit| {
-                ordered::replace(primitive, edit.replacement);
-                if let Some(indices) = edit.indices {
-                    primitive.indices = Some(indices);
-                }
-            },
-        )
+        self.run_with_stats(scene, context).map(|_| ())
     }
 }
 
@@ -81,15 +136,41 @@ impl PostProcessPass for UnifyAndJoinVertices {
 struct JoinEdit {
     replacement: Option<Primitive>,
     indices: Option<Vec<u32>>,
+    stats: UnifyAndJoinVerticesStats,
+}
+
+impl JoinEdit {
+    fn apply(self, primitive: &mut Primitive) -> UnifyAndJoinVerticesStats {
+        ordered::replace(primitive, self.replacement);
+        if let Some(indices) = self.indices {
+            primitive.indices = Some(indices);
+        }
+        self.stats
+    }
 }
 
 fn join(
     primitive: &Primitive,
-    max_vertices: usize,
-    max_indices: usize,
+    budget: &mut PostProcessBudget,
+    context: &PassContext<'_>,
+) -> Result<JoinEdit, PostProcessError> {
+    context.check_cancelled()?;
+    let mut edit = JoinEdit::default();
+    let output_indices = prepare_join(primitive, budget, context, &mut edit)?;
+    edit.stats.vertices_before = primitive.positions.len();
+    edit.stats.primitives_updated =
+        usize::from(edit.replacement.is_some() || edit.indices.is_some());
+    budget.max_vertices -= edit.stats.vertices_after;
+    budget.max_indices -= output_indices;
+    Ok(edit)
+}
+
+fn prepare_join(
+    primitive: &Primitive,
+    budget: &mut PostProcessBudget,
     context: &PassContext<'_>,
     edit: &mut JoinEdit,
-) -> Result<(), PostProcessError> {
+) -> Result<usize, PostProcessError> {
     if primitive
         .smoothing_groups
         .as_ref()
@@ -99,6 +180,7 @@ fn join(
             "smoothing group count does not match face count",
         ));
     }
+    budget::charge_columns(budget, primitive)?;
     let columns = KeyLayout::columns_for(primitive)?;
     let vertex_only = columns
         .iter()
@@ -109,81 +191,124 @@ fn join(
     } else {
         primitive.corner_count()
     };
-    if index_count > max_indices {
-        return Err(PostProcessError::invalid(format!(
-            "output index limit exceeded ({index_count} needed, {max_indices} available)"
-        )));
+    if index_count > budget.max_indices {
+        return Err(PostProcessErrorKind::LimitExceeded(format!(
+            "output index limit exceeded ({index_count} needed, {} available)",
+            budget.max_indices
+        ))
+        .into());
     }
+    budget::charge_buffers(budget, primitive, &columns, index_count, context)?;
     if vertex_only {
-        validate_topology(primitive, Some(context))?;
-        let count = primitive.positions.len();
-        let referenced = if primitive.indices.is_some() {
-            let mut referenced = filled(count, false)?;
-            for corner in 0..primitive.corner_count() {
-                checkpoint(Some(context), corner)?;
-                referenced[checked_vertex(primitive, corner)?] = true;
-            }
-            Some(referenced)
-        } else {
-            None
-        };
-        let layout = KeyLayout::new(primitive, columns, context)?;
-        let mut keys = IndexedKeys::new(primitive, max_vertices)?;
-        let mut vertices = Vec::new();
-        let mut old_to_new = filled(count, 0)?;
-        let mut removed_unused = false;
-        let vertex_source = |vertex| VertexSource {
-            vertex,
-            corner: 0,
-            face: 0,
-        };
-        for (vertex, mapped) in old_to_new.iter_mut().enumerate() {
-            checkpoint(Some(context), vertex)?;
-            if referenced.as_ref().is_some_and(|used| !used[vertex]) {
-                removed_unused = true;
-                continue;
-            }
-            *mapped = keys.intern(&layout, vertex_source(vertex), &vertices, vertex_source)?;
-            if *mapped as usize == vertices.len() {
-                vertices.try_reserve(1)?;
-                vertices.push(vertex);
-            }
-        }
-        drop(keys);
-        if vertices.len() == count {
-            if primitive.indices.is_none() {
-                edit.indices = Some(old_to_new);
-            }
-        } else {
-            let indices = if let Some(indices) = &primitive.indices {
-                let mut remapped = reserved(indices.len())?;
-                for (corner, &index) in indices.iter().enumerate() {
-                    checkpoint(Some(context), corner)?;
-                    remapped.push(old_to_new[index as usize]);
-                }
-                remapped
-            } else {
-                old_to_new
-            };
-            let mut result = VertexMap::Separate {
-                vertices: &vertices,
-                corners: Rows::range(0..primitive.corner_count()),
-            }
-            .remap_with_context(
-                primitive,
-                Rows::range(0..primitive.face_count()),
-                Some(indices),
-                Some(context),
-            )?;
-            if removed_unused {
-                result.bounds = None;
-            }
-            edit.replacement = Some(result);
-        }
-        return Ok(());
+        join_vertex_rows(primitive, columns, budget.max_vertices, context, edit)?;
+    } else {
+        join_unified_rows(
+            primitive,
+            columns,
+            budget.max_vertices,
+            index_count,
+            context,
+            edit,
+        )?;
     }
+    Ok(index_count)
+}
+
+fn join_vertex_rows<'a>(
+    primitive: &'a Primitive,
+    columns: Vec<Column<'a>>,
+    max_vertices: usize,
+    context: &PassContext<'_>,
+    edit: &mut JoinEdit,
+) -> Result<(), PostProcessError> {
+    validate_topology(primitive, Some(context))?;
+    let count = primitive.positions.len();
+    let referenced = if primitive.indices.is_some() {
+        let mut referenced = filled(count, false)?;
+        for corner in 0..primitive.corner_count() {
+            checkpoint(Some(context), corner)?;
+            referenced[checked_vertex(primitive, corner)?] = true;
+        }
+        Some(referenced)
+    } else {
+        None
+    };
+    let layout = KeyLayout::new(primitive, columns, context)?;
+    let mut keys = IndexedKeys::new(primitive, max_vertices)?;
+    let mut vertices = Vec::new();
+    let mut old_to_new = filled(count, 0)?;
+    let mut removed_unused = 0;
+    let vertex_source = |vertex| VertexSource {
+        vertex,
+        corner: 0,
+        face: 0,
+    };
+    for (vertex, mapped) in old_to_new.iter_mut().enumerate() {
+        checkpoint(Some(context), vertex)?;
+        if referenced.as_ref().is_some_and(|used| !used[vertex]) {
+            removed_unused += 1;
+            continue;
+        }
+        *mapped = keys.intern(&layout, vertex_source(vertex), &vertices, vertex_source)?;
+        if *mapped as usize == vertices.len() {
+            vertices.try_reserve(1)?;
+            vertices.push(vertex);
+        }
+    }
+    drop(keys);
+    edit.stats.vertices_after = vertices.len();
+    edit.stats.vertices_removed_unreferenced = removed_unused;
+    edit.stats.vertices_merged = count - removed_unused - vertices.len();
+    if vertices.len() == count {
+        if primitive.indices.is_none() {
+            edit.indices = Some(old_to_new);
+        }
+    } else {
+        let indices = if let Some(indices) = &primitive.indices {
+            let mut remapped = reserved(indices.len())?;
+            for (corner, &index) in indices.iter().enumerate() {
+                checkpoint(Some(context), corner)?;
+                remapped.push(old_to_new[index as usize]);
+            }
+            remapped
+        } else {
+            old_to_new
+        };
+        let mut result = VertexMap::Separate {
+            vertices: &vertices,
+            corners: Rows::range(0..primitive.corner_count()),
+        }
+        .remap_with_context(
+            primitive,
+            Rows::range(0..primitive.face_count()),
+            Some(indices),
+            Some(context),
+        )?;
+        if removed_unused != 0 {
+            result.bounds = None;
+        }
+        edit.replacement = Some(result);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum SourceUse {
+    Unused,
+    Merged,
+    Retained,
+}
+
+fn join_unified_rows<'a>(
+    primitive: &'a Primitive,
+    columns: Vec<Column<'a>>,
+    max_vertices: usize,
+    index_count: usize,
+    context: &PassContext<'_>,
+    edit: &mut JoinEdit,
+) -> Result<(), PostProcessError> {
     let mut lowered;
-    let (source, columns) = if lower_strips {
+    let (source, columns) = if is_strip(primitive.topology) {
         lowered = primitive.clone();
         lower_strips_with_context(&mut lowered, Some(context))?;
         (&lowered, KeyLayout::columns_for(&lowered)?)
@@ -195,6 +320,7 @@ fn join(
     let mut keys = IndexedKeys::new(source, max_vertices)?;
     let mut vertices = Vec::new();
     let mut indices = reserved(index_count)?;
+    let mut usage = filled(source.positions.len(), SourceUse::Unused)?;
     let mut corner = 0usize;
     for (face, width) in faces.enumerate() {
         for _ in 0..width {
@@ -209,12 +335,26 @@ fn join(
             if index as usize == vertices.len() {
                 vertices.try_reserve(1)?;
                 vertices.push(origin);
+                usage[vertex] = SourceUse::Retained;
+            } else if matches!(usage[vertex], SourceUse::Unused) {
+                usage[vertex] = SourceUse::Merged;
             }
             indices.push(index);
             corner += 1;
         }
     }
     drop(keys);
+    let mut retained = 0;
+    for (index, state) in usage.into_iter().enumerate() {
+        checkpoint(Some(context), index)?;
+        match state {
+            SourceUse::Unused => edit.stats.vertices_removed_unreferenced += 1,
+            SourceUse::Merged => edit.stats.vertices_merged += 1,
+            SourceUse::Retained => retained += 1,
+        }
+    }
+    edit.stats.vertices_split = vertices.len() - retained;
+    edit.stats.vertices_after = vertices.len();
     let mut result = VertexMap::Unified(&vertices).remap_with_context(
         source,
         Rows::range(0..source.face_count()),
@@ -224,100 +364,6 @@ fn join(
     result.bounds = None;
     edit.replacement = Some(result);
     Ok(())
-}
-
-struct IndexedKeys {
-    first: HashMap<u64, u32>,
-    collisions: HashMap<u64, Vec<u32>>,
-    max_vertices: usize,
-}
-
-impl IndexedKeys {
-    fn new(source: &Primitive, max_vertices: usize) -> Result<Self, PostProcessError> {
-        let mut first = HashMap::new();
-        if let Some(indices) = &source.indices {
-            let seed = source
-                .positions
-                .len()
-                .min(indices.len())
-                .min(max_vertices)
-                .min(INITIAL_INDEXED_KEYS);
-            first.try_reserve(seed)?;
-        }
-        Ok(Self {
-            first,
-            collisions: HashMap::new(),
-            max_vertices,
-        })
-    }
-
-    fn intern<T: Copy>(
-        &mut self,
-        layout: &KeyLayout<'_>,
-        source: VertexSource,
-        vertices: &[T],
-        representative: impl Fn(T) -> VertexSource,
-    ) -> Result<u32, PostProcessError> {
-        let key = VertexKey { layout, source };
-        self.intern_fingerprint(
-            self.first.hasher().hash_one(&key),
-            vertices.len(),
-            |index| {
-                key == VertexKey {
-                    layout,
-                    source: representative(vertices[index as usize]),
-                }
-            },
-        )
-    }
-
-    fn intern_fingerprint(
-        &mut self,
-        fingerprint: u64,
-        next: usize,
-        equal: impl Fn(u32) -> bool,
-    ) -> Result<u32, PostProcessError> {
-        let max_vertices = self.max_vertices;
-        let full = || {
-            PostProcessError::invalid(format!(
-                "output vertex limit exceeded (more than {max_vertices} unique vertices)"
-            ))
-        };
-        if next == max_vertices {
-            return self
-                .first
-                .get(&fingerprint)
-                .and_then(|&first| self.matching(fingerprint, first, equal))
-                .ok_or_else(full);
-        }
-        if self.first.capacity() == self.first.len() && !self.first.contains_key(&fingerprint) {
-            self.first.try_reserve(1)?;
-        }
-        let first = match self.first.entry(fingerprint) {
-            Entry::Occupied(entry) => *entry.get(),
-            Entry::Vacant(entry) => return Ok(*entry.insert(index32(next)?)),
-        };
-        if let Some(index) = self.matching(fingerprint, first, equal) {
-            return Ok(index);
-        }
-        let index = index32(next)?;
-        self.collisions.try_reserve(1)?;
-        let others = self.collisions.entry(fingerprint).or_default();
-        others.try_reserve(1)?;
-        others.push(index);
-        Ok(index)
-    }
-
-    fn matching(&self, fingerprint: u64, first: u32, equal: impl Fn(u32) -> bool) -> Option<u32> {
-        if equal(first) {
-            return Some(first);
-        }
-        self.collisions
-            .get(&fingerprint)?
-            .iter()
-            .copied()
-            .find(|&index| equal(index))
-    }
 }
 
 fn invalid_layout() -> PostProcessError {
@@ -406,7 +452,8 @@ struct KeyLayout<'a> {
 impl<'a> KeyLayout<'a> {
     fn columns_for(primitive: &'a Primitive) -> Result<Vec<Column<'a>>, PostProcessError> {
         let vertex = AttributeDomain::Vertex;
-        let mut columns = vec![match &primitive.positions {
+        let mut columns = reserved(budget::column_count(primitive))?;
+        columns.push(match &primitive.positions {
             Positions::F32(values) => Column::f32(vertex, values),
             Positions::F64(values) => Column {
                 domain: vertex,
@@ -414,7 +461,7 @@ impl<'a> KeyLayout<'a> {
                 values: Scalars::F64(values.as_flattened()),
             },
             _ => return Err(PostProcessError::invalid("unsupported position encoding")),
-        }];
+        });
         for attribute in [&primitive.normals, &primitive.bitangents]
             .into_iter()
             .flatten()
@@ -628,24 +675,5 @@ impl Hash for VertexKey<'_> {
         for morph in self.morph_rows() {
             morph.hash(hasher);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use baozi_core::TopologyKind;
-
-    #[test]
-    fn welding_distinguishes_colliding_fingerprints_at_the_output_limit() {
-        let primitive = Primitive::new(TopologyKind::Points, Vec::<[f32; 3]>::new().into());
-        let mut keys = IndexedKeys::new(&primitive, 2).unwrap();
-        assert_eq!(keys.intern_fingerprint(42, 0, |_| false).unwrap(), 0);
-        assert_eq!(keys.intern_fingerprint(42, 1, |_| false).unwrap(), 1);
-        assert_eq!(
-            keys.intern_fingerprint(42, 2, |index| index == 1).unwrap(),
-            1
-        );
-        assert!(keys.intern_fingerprint(42, 2, |_| false).is_err());
     }
 }

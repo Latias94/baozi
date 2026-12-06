@@ -1,5 +1,9 @@
-use baozi_core::{LogicalMesh, Node, Positions, Primitive, Scene, SceneSpace, TopologyKind, Vec3};
-use baozi_postprocess::{FixInfacingNormals, Pipeline};
+use baozi_core::{
+    LogicalMesh, MeshId, Node, Positions, Primitive, Scene, SceneSpace, TopologyKind, Vec3,
+};
+use baozi_postprocess::{
+    FixInfacingNormals, PassContext, Pipeline, PostProcessBudget, PostProcessDiagnosticSubject,
+};
 
 type Point = [f32; 3];
 
@@ -129,6 +133,58 @@ fn intersecting_and_touching_shells_keep_their_winding() {
             &[-8., 8.],
             false,
         );
+    }
+}
+
+#[test]
+fn nesting_budget_skips_unresolved_pairs_and_keeps_repairs_to_isolated_shells() {
+    let primitives = [
+        cube([0.; 3], 1., true),
+        cube([1.5, 0.25, 0.5], 1., false),
+        cube([5., 0., 0.], 1., true),
+    ]
+    .map(|points| Primitive::new(TopologyKind::Triangles, Positions::F32(points)));
+    let mut original = Scene {
+        space: SceneSpace::GLTF,
+        ..Scene::default()
+    };
+    original.add_mesh(LogicalMesh::new(primitives.to_vec()));
+    let default_budget = PostProcessBudget::default();
+    for (budget, geometry_skips, budget_skips, code) in [
+        (
+            default_budget,
+            2,
+            0,
+            "fix_normals.skipped_ambiguous_nesting",
+        ),
+        // Enough for three bounds and their overlap queries, with little work left for faces.
+        (
+            PostProcessBudget {
+                max_nesting_work: 24,
+                ..default_budget
+            },
+            0,
+            2,
+            "fix_normals.budget_exhausted",
+        ),
+    ] {
+        let mut scene = original.clone();
+        let mut context = PassContext::new().with_budget(budget);
+        let stats = FixInfacingNormals
+            .run_with_stats(&mut scene, &mut context)
+            .unwrap();
+
+        assert_eq!(stats.shells_fixed, 1);
+        assert_eq!(stats.shells_unchanged, 0);
+        assert_eq!(stats.faces_flipped, 12);
+        assert_eq!(stats.shells_skipped_geometry, geometry_skips);
+        assert_eq!(stats.shells_skipped_budget, budget_skips);
+        assert_eq!(scene.meshes[0].primitives[..2], primitives[..2]);
+        assert_eq!(context.diagnostics().len(), 2);
+        assert!(context.diagnostics().iter().all(|d| {
+            d.code == code && d.subject == Some(PostProcessDiagnosticSubject::Mesh(MeshId(0)))
+        }));
+        scene.validate().unwrap();
     }
 }
 
