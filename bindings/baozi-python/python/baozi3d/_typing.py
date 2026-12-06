@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import typing
-from typing import TYPE_CHECKING, Callable, Literal, Union
+from typing import TYPE_CHECKING, Callable, Literal, Optional, Union
 
 if TYPE_CHECKING:
     from . import _baozi3d
@@ -136,11 +136,11 @@ class TextDiagnostic(typing.TypedDict):
     code: str
     severity: _TextDiagnosticSeverity
     message: str
-    byte_span: TextByteSpan | None
-    line: int | None
-    column: int | None
+    byte_span: Optional[TextByteSpan]
+    line: Optional[int]
+    column: Optional[int]
     loop_iterations: list[tuple[str, int]]
-    hint: str | None
+    hint: Optional[str]
 
 
 class TextCheckUsage(typing.TypedDict):
@@ -173,6 +173,6 @@ class TextCheckReport(typing.TypedDict):
 
     diagnostics: list[TextDiagnostic]
     dropped_diagnostics: int
-    max_dropped_severity: _TextDiagnosticSeverity | None
-    lowered_digest: str | None
+    max_dropped_severity: Optional[_TextDiagnosticSeverity]
+    lowered_digest: Optional[str]
     stats: TextCheckStats
