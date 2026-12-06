@@ -156,7 +156,9 @@ impl ChangedParts {
         Ok(Self {
             name_changed: old_recipe.name != new_recipe.name,
             template_changed: old.and_then(|rev| rev.template_source_json.as_ref())
-                != new.and_then(|rev| rev.template_source_json.as_ref()),
+                != new.and_then(|rev| rev.template_source_json.as_ref())
+                || old.and_then(|rev| rev.template_bzi_source.as_ref())
+                    != new.and_then(|rev| rev.template_bzi_source.as_ref()),
             params,
             defs: KeyChanges::between(&old_recipe.defs, &new_recipe.defs)?,
             materials: KeyChanges::between(&old_recipe.materials, &new_recipe.materials)?,

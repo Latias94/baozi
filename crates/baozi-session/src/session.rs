@@ -284,7 +284,7 @@ impl Session {
                 invalid(error)
             }
         })?;
-        Ok(history::request_digest(request, &bytes.bytes))
+        history::request_digest(request, bytes.bytes)
     }
 
     /// Sweeps temporary and unreachable objects under exclusive maintenance and commit locks.

@@ -33,7 +33,7 @@ impl Evaluation<'_, '_> {
                         "skeletons": recipe.skeletons.len(),
                         "animations": recipe.animations.len(),
                         "motions": recipe.motions.len(),
-                        "template_attached": revision.template_source_json.is_some(),
+                        "template_attached": revision.template_attached(),
                         "locked_file_count": revision.asset_lock.relative_paths().count(),
                     })
                 } else {
@@ -92,6 +92,7 @@ impl Evaluation<'_, '_> {
                                 outputs: &outputs,
                                 verify: &verify,
                                 lint: true,
+                                bzi_budget: None,
                             },
                         )
                     }) {

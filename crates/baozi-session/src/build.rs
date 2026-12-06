@@ -10,6 +10,7 @@ use crate::error::invalid;
 use crate::history::{find_revision, read_revision_with_inputs};
 use crate::materialize::{DeliveryScope, ObservedTargets, protection::InputProtection};
 use crate::query::lookup_artifacts;
+use crate::revision::{BziBudget, bzi_control};
 use crate::store::ObjectKind;
 use crate::{
     ArtifactRole, BuildAction, BuildOutputs, BuildRequest, DeliverySpec, ExportSpec, GateFailure,
@@ -33,6 +34,7 @@ pub(crate) struct RunOptions<'a> {
     pub(crate) outputs: &'a BuildOutputs,
     pub(crate) verify: &'a VerifySpec,
     pub(crate) lint: bool,
+    pub(crate) bzi_budget: Option<&'a mut BziBudget>,
 }
 
 impl Evaluation<'_, '_> {
@@ -47,6 +49,7 @@ impl Evaluation<'_, '_> {
             outputs,
             verify,
             lint,
+            bzi_budget,
         } = options;
         verify.validate()?;
         let count = outputs
@@ -141,6 +144,14 @@ impl Evaluation<'_, '_> {
             }
             if let Some(checkout) = &outputs.checkout_recipe {
                 check_filename(&checkout.filename)?;
+                let mut standalone_budget;
+                let bzi_budget = match bzi_budget {
+                    Some(budget) => budget,
+                    None => {
+                        standalone_budget = BziBudget::new(&self.budget.model);
+                        &mut standalone_budget
+                    }
+                };
                 staged.push(
                     self.budget,
                     ArtifactRole::Recipe,
@@ -151,6 +162,7 @@ impl Evaluation<'_, '_> {
                         &self.budget.model,
                         &self.budget.templates,
                         staged.remaining_bytes(self.budget),
+                        (bzi_budget, bzi_control(self.control)),
                     )?,
                 )?;
                 if let Some(filename) = &checkout.asset_lock_filename {
@@ -339,6 +351,7 @@ impl Evaluation<'_, '_> {
                         outputs: &outputs,
                         verify: &verify,
                         lint,
+                        bzi_budget: None,
                     },
                 )
             });

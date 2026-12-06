@@ -341,3 +341,51 @@ fn gc_cannot_remove_an_active_writers_staged_objects() {
         1
     );
 }
+
+#[test]
+fn concurrent_winners_use_the_same_strict_intent_comparison() {
+    for (left, right, equivalent) in [
+        (r#""bzi 1\n""#, r#""bzi 1\u000a""#, true),
+        (r#"{"schema_version":1}"#, r#""bzi 1\u000a""#, false),
+    ] {
+        let session = Session::new(MemoryStore::new()).with_host(BarrierHost {
+            arrived: AtomicUsize::new(0),
+            participants: 2,
+            barrier: Barrier::new(2),
+        });
+        let run = |raw| {
+            session.execute_json(&format!(r#"{{"tool":"edit","request_id":"same","expected_head":"force_latest","ops":[{{"op":"replace_recipe","recipe":{raw}}}]}}"#), &SessionControl::default())
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let other = scope.spawn(|| run(left));
+            (run(right), other.join().unwrap())
+        });
+        let candidates = [a, b];
+        assert_eq!(
+            candidates
+                .iter()
+                .filter(|r| r.as_ref().is_ok_and(|r| r.committed && !r.replayed))
+                .count(),
+            1
+        );
+        assert_eq!(
+            session.head(&SessionControl::default()).unwrap().commit_seq,
+            1
+        );
+        if equivalent {
+            assert_eq!(
+                candidates
+                    .iter()
+                    .filter(|r| r.as_ref().is_ok_and(|r| r.replayed))
+                    .count(),
+                1
+            );
+            assert!(run(left).unwrap().replayed && run(right).unwrap().replayed);
+        } else {
+            assert_eq!(
+                candidates.into_iter().find_map(Result::err).unwrap().kind,
+                SessionErrorKind::IdempotencyConflict
+            );
+        }
+    }
+}
