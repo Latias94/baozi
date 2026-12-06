@@ -579,6 +579,21 @@ mod tests {
     const M5_DIGEST: &str = "a1301b6b465a2b3b10df4045188ba5eee399e1b25d1878f5ea57d49010a76b54";
 
     #[test]
+    fn m5_request_with_an_export_and_checkout_keeps_its_intent_digest() {
+        let legacy = M5_REQUEST.replace(
+            r#""exports":[]"#,
+            r#""exports":[{"filename":"model.glb","format":null,"bake_at":null}]"#,
+        );
+        let request: SessionRequest = serde_json::from_str(&legacy).unwrap();
+        let session = Session::new(MemoryStore::new());
+        assert_eq!(serde_json::to_string(&request).unwrap(), legacy);
+        assert_eq!(
+            session.intent_digest(&request).unwrap(),
+            "818ed3ac97323e33a452350119ead73d2e0d1123735c43748e04de2bdfd0498c",
+        );
+    }
+
+    #[test]
     fn m5_strict_request_retains_intent_bytes_replay_and_expiration() {
         let session = Session::new(MemoryStore::new()).with_budget(SessionBudget {
             max_retained_receipts: 2,

@@ -4,10 +4,14 @@ use baozi_eval::audit::{
 };
 use baozi_eval::{BakeOptions, EvalError, SceneEvaluator, ScenePose, evaluate_pose_request};
 use baozi_model::csg::CsgControl;
-use baozi_model::{DiagnosticSeverity, ModelErrorKind, Recipe, compile_recipe};
+use baozi_model::external::{ExternalAssetRequest, ExternalAssetResolver, ResolvedExternalAsset};
+use baozi_model::{
+    DiagnosticSeverity, ExternalCleanupControl, ExternalCleanupReport, ExternalCleanupStep,
+    ModelError, ModelErrorKind, ModelLedger, Recipe, compile_recipe,
+};
 use baozi_postprocess::{PassContext, PostProcessErrorKind, UnifyAndJoinVertices};
 
-use crate::assets::{AssetContext, PreparedAssets};
+use crate::assets::{AssetContext, LockedAssetResolver, PreparedAssets};
 use crate::diagnostics::{DiagnosticSubject, FindingSeverity, Findings};
 use crate::error::{eval_error, invalid};
 use crate::history::HeadManifest;
@@ -35,6 +39,7 @@ pub(crate) struct SceneBuild {
     pub(crate) build_key: String,
     pub(crate) mating: Vec<ContactMatingExemption>,
     pub(crate) findings: Findings,
+    pub(crate) cleanup_reports: Vec<ExternalCleanupReport>,
     pub(crate) input_protection: InputProtection,
     pub(crate) validate_f32_export_precision: bool,
     import_policy: ImportPolicyRecord,
@@ -66,6 +71,34 @@ impl PreparedScene {
             contacts: None,
             delivery,
         }
+    }
+}
+
+struct HostedAssetResolver<'a> {
+    resolver: &'a mut LockedAssetResolver,
+    host: &'a dyn SessionHost,
+}
+
+impl ExternalAssetResolver for HostedAssetResolver<'_> {
+    fn resolve(
+        &mut self,
+        request: &ExternalAssetRequest,
+        ledger: &mut ModelLedger,
+    ) -> Result<ResolvedExternalAsset, ModelError> {
+        self.resolver.resolve(request, ledger)
+    }
+
+    fn condition_external(
+        &self,
+        scene: &mut Scene,
+        steps: &[ExternalCleanupStep],
+        def_name: &str,
+        logical_ref: &str,
+        ledger: &mut ModelLedger,
+        control: &ExternalCleanupControl<'_>,
+    ) -> Result<ExternalCleanupReport, ModelError> {
+        self.host
+            .condition_external(scene, steps, def_name, logical_ref, ledger, control)
     }
 }
 
@@ -121,7 +154,10 @@ impl Evaluation<'_, '_> {
             recipe,
             &assets.resolver.compile_budget(&self.budget.model),
             &revision.compile_profile.into(),
-            &mut assets.resolver,
+            &mut HostedAssetResolver {
+                resolver: &mut assets.resolver,
+                host: self.host,
+            },
             CsgControl {
                 cancel: Some(&self.control.cancellation),
                 deadline: None,
@@ -165,6 +201,9 @@ impl Evaluation<'_, '_> {
                 diagnostic.message,
             );
         }
+        for report in &result.cleanup_reports {
+            findings.cleanup(report, strict);
+        }
         Ok(SceneBuild {
             scene: result.scene,
             build_key: result.build_key,
@@ -174,6 +213,7 @@ impl Evaluation<'_, '_> {
                 .map(mating::exemption)
                 .collect(),
             findings,
+            cleanup_reports: result.cleanup_reports,
             input_protection: assets.input_protection,
             validate_f32_export_precision: revision.compile_profile.validate_f32_export_precision,
             import_policy: revision.import_policy.effective_policy(),
@@ -272,7 +312,7 @@ impl Evaluation<'_, '_> {
         delivery: &DeliverySpec,
         spec: &ExportSpec,
         strict: bool,
-    ) -> Result<baozi_export::ExportedAssets, SessionError> {
+    ) -> Result<(baozi_export::ExportedAssets, bool), SessionError> {
         crate::artifact::check_filename(&spec.filename)?;
         let baked = if let Some(request) = &spec.bake_at {
             let (pose, _) = self.sample(scene, request)?;
@@ -305,8 +345,22 @@ impl Evaluation<'_, '_> {
             strict,
             self.control,
         )?;
+        if export.loss_occurred {
+            let message = || format!("Export of {:?} lost scene data", spec.filename);
+            if export.diagnostics.diagnostics.is_empty() {
+                findings.push(
+                    "session.export_loss",
+                    FindingSeverity::Warning,
+                    DiagnosticSubject::Scene,
+                    message(),
+                );
+            }
+            if strict {
+                findings.gate("session.export_loss", message());
+            }
+        }
         findings.host(export.diagnostics, strict, "export");
-        Ok(export.assets)
+        Ok((export.assets, export.loss_occurred))
     }
 
     pub(crate) fn audit(

@@ -74,6 +74,14 @@ impl Evaluation<'_, '_> {
             .then(|| (scene.scene.clone(), scene.mating.clone()));
         let mut prepared = PreparedScene::new(scene, delivery);
         let mut data = serde_json::Map::new();
+        let cleanup_reports = &prepared.build.cleanup_reports;
+        if !cleanup_reports.is_empty() {
+            data.insert(
+                "cleanup".into(),
+                serde_json::to_value(cleanup_reports).map_err(invalid)?,
+            );
+        }
+        let mut export_data = Vec::with_capacity(outputs.exports.len());
         let mut staged = StagedArtifacts::default();
         staged.add_source_revision(revision_id);
         let result = (|| -> Result<(), SessionError> {
@@ -104,9 +112,12 @@ impl Evaluation<'_, '_> {
             }
             for spec in &outputs.exports {
                 self.control.check()?;
-                let exported =
+                let (exported, loss_occurred) =
                     self.export_output(&mut prepared, unconditioned.as_ref(), spec, verify.strict)?;
                 let (name, primary, sidecars) = exported.into_parts();
+                export_data.push(serde_json::json!({
+                    "filename": name, "loss_occurred": loss_occurred,
+                }));
                 // Publish dependencies before the primary file.
                 for (name, bytes) in sidecars {
                     staged.push(self.budget, ArtifactRole::Sidecar, name, bytes)?;
@@ -129,11 +140,17 @@ impl Evaluation<'_, '_> {
                 data.insert("visual_diff".into(), output.report);
             }
             if let Some(checkout) = &outputs.checkout_recipe {
+                check_filename(&checkout.filename)?;
                 staged.push(
                     self.budget,
                     ArtifactRole::Recipe,
                     checkout.filename.clone(),
-                    revision.checkout(checkout.template)?,
+                    revision.checkout_with_format(
+                        checkout.template,
+                        checkout.format,
+                        &self.budget.model,
+                        staged.remaining_bytes(self.budget),
+                    )?,
                 )?;
                 if let Some(filename) = &checkout.asset_lock_filename {
                     staged.push(
@@ -152,6 +169,9 @@ impl Evaluation<'_, '_> {
             }
             prepared.build.findings.incomplete();
             prepared.build.findings.gate(error.code(), error.message);
+        }
+        if !outputs.exports.is_empty() {
+            data.insert("exports".into(), serde_json::Value::Array(export_data));
         }
         let key = self.profile_key(
             verify,
@@ -184,7 +204,7 @@ impl Evaluation<'_, '_> {
         unconditioned: Option<&(baozi_core::Scene, Vec<baozi_eval::ContactMatingExemption>)>,
         spec: &ExportSpec,
         strict: bool,
-    ) -> Result<baozi_export::ExportedAssets, SessionError> {
+    ) -> Result<(baozi_export::ExportedAssets, bool), SessionError> {
         let findings = &mut prepared.build.findings;
         let delivery = prepared.delivery.for_export(spec);
         if let Some((scene, mating)) = unconditioned.filter(|_| delivery != prepared.delivery) {
@@ -422,6 +442,7 @@ fn audit_export(format: &str) -> Result<ExportSpec, SessionError> {
         filename: format!("audit.{format}"),
         format: None,
         bake_at: None,
+        compress: None,
     })
 }
 

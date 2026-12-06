@@ -96,6 +96,7 @@ pub(super) fn checkout(
                 filename: names.next().expect("checkout requests a filename"),
                 template: args.template,
                 asset_lock_filename: names.next(),
+                format: Default::default(),
             }),
             materialize: Some(spec),
             ..BuildRequest::default()
@@ -195,6 +196,7 @@ pub(super) fn output_plan(
             filename,
             format: None,
             bake_at: bake_at.clone(),
+            compress: None,
         })
         .collect();
     let renders = names

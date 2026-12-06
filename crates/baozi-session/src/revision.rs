@@ -3,11 +3,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use baozi_import::GltfStrictPreset;
 use baozi_model::csg::CsgEngineKind;
 use baozi_model::recipe::ParamValue;
+use baozi_model::recipe::text::{TextParseBudget, format_recipe_bzi, format_template_bzi};
 use baozi_model::{CompileOptions, ModelBudget, ModelError, ModelErrorKind, Recipe};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use crate::{AssetLockManifest, ImportPolicyRecord, SessionError, SessionErrorKind};
+use crate::{
+    AssetLockManifest, CheckoutRecipeFormat, ImportPolicyRecord, SessionError, SessionErrorKind,
+};
 
 mod diff;
 mod params;
@@ -176,7 +179,53 @@ impl RecipeRevision {
     /// `recipe` and `params` payload of a `replace_recipe` operation. Unsigned
     /// overrides that also fit in a signed integer use a `kind` and `value` tag.
     pub fn checkout(&self, template: bool) -> Result<Vec<u8>, SessionError> {
+        self.checkout_json(template, usize::MAX)
+    }
+
+    /// Exports the expanded recipe or attached template in the selected encoding.
+    /// BZI formatting checks its output size before allocating the serialized text.
+    pub fn checkout_with_format(
+        &self,
+        template: bool,
+        format: CheckoutRecipeFormat,
+        budget: &ModelBudget,
+        max_artifact_bytes: usize,
+    ) -> Result<Vec<u8>, SessionError> {
+        if format.is_json() {
+            return self.checkout_json(template, max_artifact_bytes);
+        }
+
+        let mut limits = TextParseBudget::for_model(budget);
+        limits.max_formatted_bytes = limits.max_formatted_bytes.min(max_artifact_bytes);
+        let text = if template {
+            let source = self
+                .template_source_json
+                .as_deref()
+                .ok_or_else(crate::edit::detached)?;
+            format_template_bzi(source, &self.param_overrides, budget, &limits)
+        } else {
+            format_recipe_bzi(&self.recipe(budget)?, budget, &limits)
+        };
+        text.map(String::into_bytes).map_err(invalid_model)
+    }
+
+    fn checkout_json(
+        &self,
+        template: bool,
+        max_artifact_bytes: usize,
+    ) -> Result<Vec<u8>, SessionError> {
+        let check_size = |len| {
+            if len <= max_artifact_bytes {
+                Ok(())
+            } else {
+                Err(SessionError::new(
+                    SessionErrorKind::BudgetExceeded,
+                    "generated output budget exceeded",
+                ))
+            }
+        };
         if !template {
+            check_size(self.recipe_canonical_json.len())?;
             return Ok(self.recipe_canonical_json.as_bytes().to_vec());
         }
         #[derive(Serialize)]
@@ -190,12 +239,15 @@ impl RecipeRevision {
             .template_source_json
             .as_deref()
             .ok_or_else(crate::edit::detached)?;
-        let template_json = serde_json::from_str(source).map_err(store_error)?;
-        serde_json::to_vec(&Checkout {
+        let template_json: &RawValue = serde_json::from_str(source).map_err(store_error)?;
+        check_size(template_json.get().len())?;
+        let bytes = serde_json::to_vec(&Checkout {
             template_json,
             param_overrides: &self.param_overrides,
         })
-        .map_err(store_error)
+        .map_err(store_error)?;
+        check_size(bytes.len())?;
+        Ok(bytes)
     }
 }
 

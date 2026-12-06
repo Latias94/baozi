@@ -2,6 +2,9 @@ use std::sync::{Arc, Mutex};
 
 use baozi::eval::preview::{PreviewImage, PreviewMode};
 use baozi::eval::{ContactMatingExemption, audit::ImageAuditInput};
+use baozi::model::{
+    ExternalCleanupControl, ExternalCleanupReport, ExternalCleanupStep, ModelError, ModelLedger,
+};
 use baozi::session::{
     BaoziSessionHost, DeliverySpec, ExportSpec, HostDiagnostics, HostExport, HostImport,
     HostPreviewTextures, SessionControl, SessionError, SessionHost,
@@ -30,6 +33,18 @@ impl SessionHost for CliHost {
         options: &ImportOptions,
     ) -> Result<HostImport, ImportError> {
         BaoziSessionHost.import_asset(io, path, options)
+    }
+
+    fn condition_external(
+        &self,
+        scene: &mut Scene,
+        steps: &[ExternalCleanupStep],
+        def_name: &str,
+        logical_ref: &str,
+        ledger: &mut ModelLedger,
+        control: &ExternalCleanupControl<'_>,
+    ) -> Result<ExternalCleanupReport, ModelError> {
+        BaoziSessionHost.condition_external(scene, steps, def_name, logical_ref, ledger, control)
     }
 
     fn condition_scene(

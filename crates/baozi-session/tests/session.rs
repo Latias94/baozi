@@ -351,6 +351,7 @@ fn read_only_authorization_precedes_model_work_and_build_pins() {
             filename: "part.bzi".into(),
             template: false,
             asset_lock_filename: None,
+            format: Default::default(),
         }),
         ..BuildRequest::default()
     });
