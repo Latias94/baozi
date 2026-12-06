@@ -72,6 +72,8 @@ fn crate_and_vents_identity_and_geometry() {
     let explicit =
         Recipe::from_json_with_params(TEMPLATE.as_bytes(), &defaults.resolved_params, &budget)
             .unwrap();
+    assert!(defaults.had_template_markers);
+    assert!(explicit.had_template_markers);
     let literal = Recipe::from_json_bounded(LITERAL.as_bytes(), &budget).unwrap();
     let bounded = Recipe::from_json_bounded(TEMPLATE.as_bytes(), &budget).unwrap();
     let canonical = literal.to_canonical_json().unwrap();
@@ -420,6 +422,32 @@ fn expression_without_declarations_activates_legacy_expansion_limit() {
     template.as_object_mut().unwrap().remove("params");
     template["roots"][0]["transform"]["translate"][0] = json!(1);
     Recipe::from_json_bounded(&serde_json::to_vec(&template).unwrap(), &budget).unwrap();
+}
+
+#[test]
+fn template_marker_presence_is_independent_of_resolved_parameters() {
+    assert_eq!(baozi_model::CRATE_VERSION, env!("CARGO_PKG_VERSION"));
+    let budget = ModelBudget::default();
+    for (json, marked) in [
+        (r#"{"schema_version":1,"name":"$expr"}"#, false),
+        (r#"{"schema_version":1,"params":{}}"#, true),
+        (
+            r#"{"schema_version":1,"defs":{"box":{"op":"box","size":[{"$expr":"1+1"},1,1]}}}"#,
+            true,
+        ),
+    ] {
+        let resolved =
+            Recipe::from_json_with_params(json.as_bytes(), &BTreeMap::new(), &budget).unwrap();
+        assert_eq!(resolved.had_template_markers, marked);
+        assert!(resolved.resolved_params.is_empty());
+        assert_eq!(
+            resolved.recipe.digest().unwrap(),
+            Recipe::from_json_bounded(json.as_bytes(), &budget)
+                .unwrap()
+                .digest()
+                .unwrap()
+        );
+    }
 }
 
 #[test]

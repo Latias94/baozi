@@ -10,7 +10,7 @@ use crate::{
     ImportError, ImportLimits, ImportMode, ImportOption, ImportOptions, ImportReport, SceneSummary,
 };
 #[cfg(feature = "postprocess")]
-use crate::{Diagnostic, Pipeline, PostProcessFlags};
+use crate::{Diagnostic, Pipeline, PostProcessFlags, Severity};
 
 /// A reusable importer configured with built-in or application-provided plugins.
 pub struct Importer {
@@ -551,6 +551,9 @@ assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)])
                     }
                 });
         report.postprocess_remap = context.take_arena_remap();
+        if context.diagnostics_truncated() {
+            report.max_dropped_severity = report.max_dropped_severity.max(Some(Severity::Warning));
+        }
         report.diagnostics.extend(
             context
                 .into_diagnostics()

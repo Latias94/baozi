@@ -95,13 +95,16 @@ pub(super) fn for_each<'a, T: Sync + 'a, Edit: Default + Send>(
                         let mut worker = parent.fork();
                         let mut edit = Edit::default();
                         let status = prepare(*index, item, &mut worker, &mut edit);
-                        (edit, worker.into_diagnostics(), status)
+                        let truncated = worker.diagnostics_truncated();
+                        (edit, worker.into_diagnostics(), truncated, status)
                     })
                     .collect_into_vec(&mut edits);
             });
-            for ((_, item), (edit, diagnostics, status)) in batch.drain(..).zip(edits.drain(..)) {
+            for ((_, item), (edit, diagnostics, truncated, status)) in
+                batch.drain(..).zip(edits.drain(..))
+            {
                 apply(item, edit);
-                context.merge_diagnostics(diagnostics);
+                context.merge_diagnostics(diagnostics, truncated);
                 status?;
             }
         }

@@ -6,7 +6,9 @@ use std::{
 };
 
 use baozi_import::util::alloc::{try_reserve, try_reserve_set};
-use baozi_import::{CancellationToken, ImportError, ImportErrorKind, ImportMode, SharedByteBudget};
+use baozi_import::{
+    CancellationToken, Diagnostic, ImportError, ImportErrorKind, ImportMode, SharedByteBudget,
+};
 use serde::{
     Deserialize, Deserializer,
     de::{self, DeserializeSeed},
@@ -156,7 +158,8 @@ pub(crate) struct ExtensionInspection<'a> {
     pub unknown: HashSet<String>,
     pub present_supported: BTreeSet<String>,
     pub has_draco_primitive: bool,
-    pub invalid_hosts: Vec<String>,
+    pub invalid_hosts: Vec<Diagnostic>,
+    pub invalid_hosts_truncated: bool,
     pub custom: Vec<PendingExtension<'a>>,
     pub misplaced_custom: HashSet<&'static str>,
     pub pointer_hosts: PointerHosts,
@@ -459,15 +462,19 @@ impl<'de> JsonCheck<'_, 'de> {
         name: &str,
         problem: &str,
     ) -> Result<(), E> {
-        if self.strict || self.inspection.invalid_hosts.len() < self.max_diagnostics {
-            let action = if self.strict { "" } else { "ignored " };
-            let message =
-                format!("{action}glTF extension {name} has an invalid host at {path} ({problem})");
-            if self.strict {
-                return Err(E::custom(message));
-            }
-            self.inspection.invalid_hosts.push(message);
+        if !self.strict && self.inspection.invalid_hosts.len() >= self.max_diagnostics {
+            self.inspection.invalid_hosts_truncated = true;
+            return Ok(());
         }
+        let action = if self.strict { "" } else { "ignored " };
+        let message =
+            format!("{action}glTF extension {name} has an invalid host at {path} ({problem})");
+        if self.strict {
+            return Err(E::custom(message));
+        }
+        let mut diagnostic = Diagnostic::warning("gltf-extension-host", message);
+        diagnostic.subject = path.diagnostic_subject();
+        self.inspection.invalid_hosts.push(diagnostic);
         Ok(())
     }
 

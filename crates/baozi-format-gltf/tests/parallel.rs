@@ -11,8 +11,8 @@ use baozi_format_gltf::{
     DracoDecoder, GltfImporter, GltfOptions,
 };
 use baozi_import::{
-    CancellationToken, FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode,
-    ImportOptions, ImportReport, Importer,
+    CancellationToken, DiagnosticSubject, FormatRegistry, ImportError, ImportErrorKind,
+    ImportLimits, ImportMode, ImportOptions, ImportReport, Importer, Severity,
 };
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use serde_json::{Value, json};
@@ -301,11 +301,7 @@ fn independent_uncompressed_primitives_keep_bits_and_the_diagnostic_prefix() {
             .push(json!({"attributes": {"POSITION": position, "TANGENT": tangent}}));
     }
     let bytes = fixture.finish(|_| {});
-    let options = ImportOptions::new().with_limits(ImportLimits::default().with_max_diagnostics(3));
-    let serial = read(&bytes, options.clone()).unwrap();
-    let parallel = read(&bytes, options.with_thread_pool(pool())).unwrap();
-    assert_eq!(serial, parallel);
-    assert_eq!(positions(&serial), positions(&parallel));
+    let pool = Arc::new(ThreadPoolBuilder::new().num_threads(3).build().unwrap());
     let tangents = |report: &ImportReport| {
         report.scene.meshes[0]
             .primitives
@@ -321,24 +317,42 @@ fn independent_uncompressed_primitives_keep_bits_and_the_diagnostic_prefix() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(tangents(&serial), tangents(&parallel));
-    assert_eq!(
-        positions(&parallel)[0],
-        [(-0.0_f32).to_bits(), 1, 2.0_f32.to_bits()]
-    );
-    assert_eq!(tangents(&parallel)[0][1], (-0.0_f32).to_bits());
-    assert_eq!(
-        parallel
+    let expected = ["gltf-position-bounds", "gltf-tangent-without-normal"].repeat(3);
+    for limit in [0, 3, 6] {
+        let options =
+            ImportOptions::new().with_limits(ImportLimits::default().with_max_diagnostics(limit));
+        let serial = read(&bytes, options.clone()).unwrap();
+        let parallel = read(&bytes, options.with_thread_pool(Arc::clone(&pool))).unwrap();
+        assert_eq!(serial, parallel);
+        assert_eq!(positions(&serial), positions(&parallel));
+        assert_eq!(tangents(&serial), tangents(&parallel));
+        assert_eq!(
+            positions(&parallel)[0],
+            [(-0.0_f32).to_bits(), 1, 2.0_f32.to_bits()]
+        );
+        assert_eq!(tangents(&parallel)[0][1], (-0.0_f32).to_bits());
+        assert_eq!(parallel.diagnostics_truncated(), limit < expected.len());
+        assert_eq!(
+            parallel.max_dropped_diagnostic_severity(),
+            (limit < expected.len()).then_some(Severity::Warning)
+        );
+        assert_eq!(parallel.diagnostics.len(), limit);
+        for (index, (diagnostic, code)) in parallel
             .diagnostics
             .iter()
-            .map(|diag| diag.code)
-            .collect::<Vec<_>>(),
-        [
-            "gltf-position-bounds",
-            "gltf-tangent-without-normal",
-            "gltf-position-bounds"
-        ]
-    );
+            .zip(expected.iter().copied())
+            .enumerate()
+        {
+            assert_eq!(diagnostic.code, code);
+            assert_eq!(
+                diagnostic.subject,
+                Some(DiagnosticSubject::Primitive {
+                    mesh: 0,
+                    primitive: index / 2
+                })
+            );
+        }
+    }
 }
 
 #[cfg(feature = "meshopt")]

@@ -1,0 +1,133 @@
+use serde_json::{Value, json};
+
+use super::{array, count, flag, id, nullable, number, object, revision, string_enum, text};
+
+pub(super) fn asset_ingest() -> Value {
+    let entry = object(
+        json!({
+            "status": string_enum(&["present", "decode_failed", "missing"]),
+            "byte_len": nullable(count()),
+            "sha256": nullable(id()),
+            "object_id": nullable(id()),
+            "model_dep_digest": nullable(id()),
+        }),
+        &["status"],
+    );
+    let lock = object(
+        json!({
+            "assets": map(object(json!({"format_id": text(), "content_digest": id(), "files": map(entry)}), &["format_id", "content_digest", "files"])),
+            "authorized_root_prefix": nullable(text()),
+        }),
+        &["assets"],
+    );
+    object(
+        json!({
+            "asset_root": nullable(text()),
+            "files": map(array(json!({"type": "integer", "minimum": 0, "maximum": 255}))),
+            "expected_asset_lock": nullable(lock),
+        }),
+        &[],
+    )
+}
+
+fn map(value: Value) -> Value {
+    json!({ "type": "object", "additionalProperties": value })
+}
+
+pub(super) fn import_policy() -> Value {
+    object(
+        json!({
+            "strict": flag(),
+            "image_load_policy": { "const": "load" },
+            "required_formats": array(text()),
+        }),
+        &[],
+    )
+}
+
+pub(super) fn materialize() -> Value {
+    object(
+        json!({ "output_dir": text(), "overwrite": flag() }),
+        &["output_dir"],
+    )
+}
+
+pub(super) fn output_properties() -> Value {
+    json!({
+        "delivery": delivery(),
+        "renders": array(render()),
+        "exports": array(object(json!({ "filename": text(), "format": nullable(text()), "bake_at": nullable(pose()) }), &["filename"])),
+        "visual_diff": nullable(object(json!({ "against": revision(), "render": render() }), &["against", "render"])),
+        "checkout_recipe": nullable(object(json!({ "filename": text(), "template": flag(), "asset_lock_filename": nullable(text()) }), &["filename"])),
+    })
+}
+
+pub(super) fn delivery() -> Value {
+    object(
+        json!({
+            "target": string_enum(&["none", "unity", "unreal", "godot", "bevy", "web"]),
+            "output_format": nullable(text()),
+            "optimize": nullable(flag()),
+            "pack_uvs": flag(),
+            "uv_padding": nullable(count()),
+            "uv_resolution": nullable(count()),
+            "uv_scope": nullable(string_enum(&["per-material", "scene"])),
+            "uv_destination": nullable(json!({"oneOf": [
+                {"const": "auto"},
+                object(json!({"new": count()}), &["new"]),
+                object(json!({"replace": count()}), &["replace"]),
+            ]})),
+            "normal_handedness": string_enum(&["auto", "opengl", "directx"]),
+            "compress": nullable(string_enum(&["none", "quantize", "meshopt"])),
+            "max_texture_size": nullable(count()),
+            "embed_mating_metadata": flag(),
+        }),
+        &[],
+    )
+}
+
+fn render() -> Value {
+    object(
+        json!({
+            "filename": text(),
+            "mode": string_enum(&["clay", "normals", "wireframe", "meshlets", "albedo", "shaded", "contact"]),
+            "view": nullable(string_enum(&["iso", "front", "back", "left", "right", "top", "bottom"])),
+            "size": nullable(count()),
+        }),
+        &["filename"],
+    )
+}
+
+pub(super) fn verify() -> Value {
+    object(
+        json!({
+            "fail_on": string_enum(&["info", "warning", "error"]),
+            "strict": flag(),
+            "max_texture_size": nullable(count()),
+            "for_export": nullable(text()),
+            "contact_config": object(json!({
+                "enabled": flag(), "contact_tolerance_meters": number(), "near_gap_threshold_meters": number(),
+                "warn_on_near_gap": flag(), "fail_on_unknown": flag(), "max_bodies": count(),
+                "max_candidate_pairs": count(), "max_triangle_checks": count(), "max_reported_pairs": count(),
+                "max_memory_bytes": count(),
+            }), &[]),
+            "pose": pose(),
+        }),
+        &[],
+    )
+}
+
+pub(super) fn pose() -> Value {
+    json!({"oneOf": [
+        object(json!({"kind": {"const": "rest"}}), &["kind"]),
+        object(json!({
+            "kind": {"const": "at_time"},
+            "clip": {"oneOf": [
+                {"const": "default_first"},
+                object(json!({"index": count()}), &["index"]),
+                object(json!({"name": text()}), &["name"]),
+            ]},
+            "time_seconds": number(),
+        }), &["kind", "time_seconds"]),
+    ]})
+}

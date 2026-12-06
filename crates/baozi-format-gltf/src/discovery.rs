@@ -72,7 +72,7 @@ pub(crate) fn list_dependencies(
             if crate::resources::is_data_uri(&reference) {
                 continue;
             }
-            let resolved = crate::resources::external_reference(&reference, ctx)
+            let resolved = crate::resources::external_reference(&reference, ctx, None)
                 .and_then(|normalized| ctx.resolve_reference(ctx.source_path(), &normalized))
                 .ok();
             ctx.check_cancelled()?;

@@ -5,14 +5,14 @@
 use std::borrow::Cow;
 
 use baozi_core::{AnimationValues, GltfAnimationPointer, GltfPointerHost, Scene};
-use baozi_import::{Diagnostic, ImportContext, ImportError, ImportMode};
+use baozi_import::{Diagnostic, DiagnosticSubject, ImportContext, ImportError, ImportMode};
 use serde::Deserialize;
 
 use super::{RawTarget, Resolution, ResolvedTarget, SceneProjection};
 use crate::{
     accessor::{AccessorData, Component, Shape},
     materials::Appearance,
-    resources::Resources,
+    resources::{DecodeContext, Resources},
     schema::{Document, item},
 };
 
@@ -180,7 +180,14 @@ impl<'a> Projection<'a> {
         if self.required || ctx.mode() == ImportMode::Strict {
             return Err(ImportError::invalid_data(message));
         }
-        ctx.warn(Diagnostic::warning("gltf-animation-pointer", message));
+        ctx.warn(
+            Diagnostic::warning("gltf-animation-pointer", message).with_subject(
+                DiagnosticSubject::Animation {
+                    clip,
+                    channel: Some(channel),
+                },
+            ),
+        );
         Ok(())
     }
 }
@@ -192,7 +199,7 @@ pub(super) fn read_values(
     count: usize,
     stride: usize,
     pointer: GltfAnimationPointer,
-    ctx: &mut ImportContext<'_>,
+    ctx: &mut impl DecodeContext,
 ) -> Result<AnimationValues, ImportError> {
     let output = item(&doc.accessors, index, "animation pointer output accessor")?;
     let (shape, component, normalized) = output.encoding();
@@ -249,7 +256,7 @@ fn rows<const N: usize>(
     resources: &Resources<'_>,
     pointer: GltfAnimationPointer,
     stride: usize,
-    ctx: &mut ImportContext<'_>,
+    ctx: &mut impl DecodeContext,
 ) -> Result<Vec<[f32; N]>, ImportError> {
     let rows = data.floats(ctx, resources.budget())?;
     // Range-check the middle row of each cubic (in tangent, value, out tangent)

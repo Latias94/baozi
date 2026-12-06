@@ -5,6 +5,8 @@
 pub mod formats;
 mod import_report;
 mod importer;
+#[cfg(feature = "session")]
+pub mod session;
 
 pub use baozi_core as scene;
 pub use baozi_core::{

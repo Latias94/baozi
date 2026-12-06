@@ -170,22 +170,21 @@ fn exhausted_contact_budgets_fail_closed_even_without_retained_pairs() {
     for (name, limit) in budgets {
         let mut config = contact_audit_config();
         limit(&mut config.contacts);
-        for (fail_on_unknown, severity) in [
-            (true, AuditSeverity::Error),
-            (false, AuditSeverity::Warning),
-        ] {
+        for fail_on_unknown in [true, false] {
             config.contacts.fail_on_unknown = fail_on_unknown;
             config.contacts.max_reported_pairs = if fail_on_unknown { 256 } else { 0 };
             let audit = audit_scene(&scene, &config, None, None).unwrap();
-            assert_finding(&audit, "contact.unknown", severity);
+            assert_finding(&audit, "contact.unknown", AuditSeverity::Error);
             assert!(!has_finding(&audit, "contact.intersecting"), "{name}");
             let report = audit.contacts.as_ref().unwrap();
             assert!(report.incomplete, "{name}");
+            assert!(report.budget_incomplete, "{name}");
+            assert_eq!(report.unexamined_pairs, 1, "{name}");
             assert!(report.status_counts.unknown > 0, "{name}");
             assert_eq!(report.status_counts.intersecting, 0, "{name}");
+            assert!(audit.has_errors(), "{name}");
             if !fail_on_unknown {
                 assert!(report.pairs.is_empty(), "{name}");
-                assert!(!audit.has_errors(), "{name}");
             } else if name == "triangle checks" {
                 let pair = only_pair(report);
                 assert_eq!(pair.classification, ContactClassification::Unknown);
@@ -279,7 +278,7 @@ fn omitted_body_pairs_rank_ahead_of_disjoint_and_resolve_to_body_ids() {
 }
 
 #[test]
-fn missing_geometry_reports_unknown_only_when_there_are_pairs() {
+fn missing_geometry_exhausts_the_budget_even_when_there_are_no_pairs() {
     let mut scene = Scene::new();
     let mut config = contact_audit_config();
     config.contacts.max_bodies = 0;
@@ -288,13 +287,10 @@ fn missing_geometry_reports_unknown_only_when_there_are_pairs() {
         let audit = audit_scene(&scene, &config, None, None).unwrap();
         let report = audit.contacts.as_ref().unwrap();
         assert!(report.incomplete);
+        assert!(report.budget_incomplete);
         assert_eq!(report.status_counts.unknown, unknown_pairs);
         assert_eq!(report.unexamined_pairs, unknown_pairs);
-        if unknown_pairs == 0 {
-            assert!(!has_finding(&audit, "contact.unknown"));
-        } else {
-            assert_finding(&audit, "contact.unknown", AuditSeverity::Error);
-        }
+        assert_finding(&audit, "contact.unknown", AuditSeverity::Error);
     }
 }
 

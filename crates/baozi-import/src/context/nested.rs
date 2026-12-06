@@ -143,6 +143,7 @@ impl ImportContext<'_> {
             files,
             byte_budget: self.byte_budget.clone(),
             diagnostics: mem::take(&mut self.diagnostics),
+            max_dropped_severity: self.max_dropped_severity,
             observations: mem::take(&mut self.observations),
         };
         let result = (|| {
@@ -162,6 +163,7 @@ impl ImportContext<'_> {
         self.active_paths = child.active_paths;
         self.files = child.files;
         self.diagnostics = child.diagnostics;
+        self.max_dropped_severity = child.max_dropped_severity;
         self.observations = child.observations;
         result.map_err(|error| {
             if error.asset_path().is_some() {

@@ -4,7 +4,7 @@ mod inspection;
 use std::collections::HashMap;
 
 use baozi_core::{MetadataMap, MetadataValue};
-use baozi_import::ImportError;
+use baozi_import::{DiagnosticSubject, ImportError};
 use serde::{Deserialize, Deserializer, de};
 use serde_json::value::RawValue;
 
@@ -29,6 +29,41 @@ pub(crate) type Extensions = HashMap<String, Box<RawValue>>;
 pub(crate) const BASISU: &str = "KHR_texture_basisu";
 pub(crate) const WEBP: &str = "EXT_texture_webp";
 pub(crate) const NODE_VISIBILITY: &str = "KHR_node_visibility";
+
+impl inspection::JsonPath<'_> {
+    fn diagnostic_subject(mut self) -> Option<DiagnosticSubject> {
+        use inspection::JsonPath::{Field, Index, Root};
+
+        loop {
+            match self {
+                Index(Field(Root, "nodes"), node) => return Some(DiagnosticSubject::Node { node }),
+                Index(Field(Root, "images"), image_index) => {
+                    return Some(DiagnosticSubject::Image { image_index });
+                }
+                Index(Field(Root, "animations"), clip) => {
+                    return Some(DiagnosticSubject::Animation {
+                        clip,
+                        channel: None,
+                    });
+                }
+                Index(Field(Index(Field(Root, "animations"), clip), "channels"), channel) => {
+                    return Some(DiagnosticSubject::Animation {
+                        clip: *clip,
+                        channel: Some(channel),
+                    });
+                }
+                Index(Field(Index(Field(Root, "meshes"), mesh), "primitives"), primitive) => {
+                    return Some(DiagnosticSubject::Primitive {
+                        mesh: *mesh,
+                        primitive,
+                    });
+                }
+                Field(parent, _) | Index(parent, _) => self = *parent,
+                Root => return None,
+            }
+        }
+    }
+}
 
 pub(crate) fn has_gltf_asset(header: &[u8]) -> bool {
     #[derive(Deserialize)]

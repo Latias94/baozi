@@ -11,7 +11,7 @@ use baozi_core::{
     AuthoredTransform, GltfAnimationPointer, NodeId, Quat, Scene,
 };
 use baozi_import::util::alloc::{try_reserve, try_reserve_map, try_reserve_set};
-use baozi_import::{Diagnostic, ImportContext, ImportError, ImportMode};
+use baozi_import::{Diagnostic, DiagnosticSubject, ImportContext, ImportError, ImportMode};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -20,7 +20,7 @@ use crate::accessor::{AccessorData, Component, Shape};
 use crate::budget::{DECODED_BYTES, DecodeBudget};
 use crate::integer;
 use crate::materials::Appearance;
-use crate::resources::Resources;
+use crate::resources::{DecodeContext, Resources};
 use crate::schema::{Document, Extensions, item};
 
 #[derive(Deserialize)]
@@ -154,7 +154,7 @@ fn validate_targets(
 fn check_input_bounds(
     doc: &Document,
     animation: &RawAnimation,
-    ctx: &mut ImportContext<'_>,
+    ctx: &mut impl DecodeContext,
 ) -> Result<(), ImportError> {
     for sampler in &animation.samplers {
         ctx.check_cancelled()?;
@@ -221,7 +221,11 @@ pub(crate) fn read_animations(
     for (index, raw) in doc.animations.iter().enumerate() {
         ctx.check_cancelled()?;
         validate_targets(raw, index, ctx)?;
-        check_input_bounds(doc, raw, ctx)?;
+        let clip_subject = DiagnosticSubject::Animation {
+            clip: index,
+            channel: None,
+        };
+        check_input_bounds(doc, raw, &mut ctx.for_subject(clip_subject))?;
         let mut projected = HashMap::new();
         let mut retained = 0;
         let mut omitted = 0;
@@ -281,14 +285,19 @@ pub(crate) fn read_animations(
             if ctx.mode() == ImportMode::Strict {
                 return Err(ImportError::invalid_data(message));
             }
-            ctx.warn(Diagnostic::warning("gltf-animation-scope", message));
+            ctx.warn(
+                Diagnostic::warning("gltf-animation-scope", message).with_subject(clip_subject),
+            );
         }
 
         let mut clip = AnimationClip::new(duration, Vec::new());
         clip.name = raw.name.clone();
         clip.source_index = crate::provenance::index(index)?;
         clip.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
-        if let Some(packet) = doc.xmp.resolve(raw.extensions.as_ref(), ctx)? {
+        if let Some(packet) = doc
+            .xmp
+            .resolve(raw.extensions.as_ref(), &mut ctx.for_subject(clip_subject))?
+        {
             clip.metadata.insert(crate::xmp::NAME.into(), packet);
         }
         if let Some(name) = raw
@@ -321,7 +330,19 @@ pub(crate) fn read_animations(
                 }
             };
             let sampler = item(&raw.samplers, channel.sampler, "animation sampler")?;
-            let channel = read_channel(doc, resources, sampler, target, scene, budget, ctx)?;
+            let subject = DiagnosticSubject::Animation {
+                clip: index,
+                channel: Some(channel_index),
+            };
+            let channel = read_channel(
+                doc,
+                resources,
+                sampler,
+                target,
+                scene,
+                budget,
+                &mut ctx.for_subject(subject),
+            )?;
             clip.duration = clip
                 .duration
                 .max(*channel.timestamps.last().expect("nonempty animation input"));
@@ -402,7 +423,7 @@ fn read_channel(
     projection: ResolvedTarget<'_>,
     scene: &mut Scene,
     budget: &DecodeBudget,
-    ctx: &mut ImportContext<'_>,
+    ctx: &mut impl DecodeContext,
 ) -> Result<AnimationChannel, ImportError> {
     let (target, pointer_encoding) = match projection {
         ResolvedTarget::Node {
@@ -529,7 +550,7 @@ fn read_output<const N: usize>(
     count: usize,
     shape: Shape,
     pointer_encoding: bool,
-    ctx: &mut ImportContext<'_>,
+    ctx: &mut impl DecodeContext,
 ) -> Result<(Vec<[f32; N]>, Component), ImportError> {
     let output = item(&doc.accessors, index, "animation output accessor")?;
     let (actual_shape, component, normalized) = output.encoding();
@@ -563,7 +584,7 @@ fn normalize_rotations(
     values: &mut [[f32; 4]],
     stride: usize,
     component: Component,
-    ctx: &mut ImportContext<'_>,
+    ctx: &mut impl DecodeContext,
 ) -> Result<(), ImportError> {
     let rounding_tolerance = component
         .normalization_divisor()

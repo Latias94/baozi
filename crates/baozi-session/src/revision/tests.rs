@@ -1,0 +1,208 @@
+use baozi_model::recipe::ParamValue;
+use serde_json::json;
+
+use crate::edit::{
+    apply_ops,
+    tests::{revision, run},
+};
+use crate::{EditOp, LockedAsset, LockedFileEntry, LockedFileStatus, SessionBudget};
+
+use super::*;
+
+#[test]
+fn revision_preserves_supplied_variants_and_checkout_replays_declared_values() {
+    let original = revision(json!([{"op":"replace_recipe","recipe":{
+        "schema_version":1,
+        "params": {
+            "seed":{"type":"uint","default":0}, "other_seed":{"type":"uint","default":0},
+            "width":{"type":"float","default":1.0}
+        },
+        "defs":{"body":{"op":"box","size":[{"$param":"width"},1,1]}}
+    }, "params":{"seed":1,"width":2.125}}]));
+    let rev = apply_ops(
+        Some(&original),
+        &[EditOp::SetParam {
+            name: "other_seed".into(),
+            value: ParamValue::Uint(2),
+        }],
+        &SessionBudget::default(),
+    )
+    .unwrap()
+    .finish(Default::default(), Default::default())
+    .unwrap();
+    let encoded = serde_json::to_vec(&rev).unwrap();
+    let stored: RecipeRevision = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(stored, rev);
+    assert_eq!(stored.resolved_params["seed"], ParamValue::Uint(1));
+    assert_eq!(stored.param_overrides["seed"], ParamValue::Int(1));
+    assert_eq!(stored.param_overrides["other_seed"], ParamValue::Uint(2));
+    assert_eq!(stored.param_overrides["width"], ParamValue::Float(2.125));
+    assert_eq!(
+        stored
+            .recipe(&ModelBudget::default())
+            .unwrap()
+            .digest()
+            .unwrap(),
+        stored.recipe_digest
+    );
+    let checkout: serde_json::Value =
+        serde_json::from_slice(&stored.checkout(true).unwrap()).unwrap();
+    let replayed = revision(
+        json!([{"op":"replace_recipe","recipe":checkout["template_json"],"params":checkout["param_overrides"]}]),
+    );
+    assert_eq!(replayed.resolved_params, rev.resolved_params);
+    assert_eq!(replayed.recipe_digest, rev.recipe_digest);
+}
+
+#[test]
+fn compile_profile_and_stored_parameter_floats_roundtrip_bitwise() {
+    let expected = 0.967_668_123_640_407_3_f64;
+    let profile: CompileProfile =
+        serde_json::from_str(r#"{"smooth_angle_deg":0.9676681236404073458}"#).unwrap();
+    assert_eq!(profile.smooth_angle_deg.to_bits(), expected.to_bits());
+    assert_eq!(
+        profile,
+        CompileProfile {
+            smooth_angle_deg: expected,
+            ..CompileProfile::default()
+        }
+    );
+    assert_eq!(
+        serde_json::from_value::<CompileProfile>(json!({"smooth_angle_deg":expected})).unwrap(),
+        profile
+    );
+    for invalid in ["null", "\"12\"", "1e999"] {
+        assert!(
+            serde_json::from_str::<CompileProfile>(&format!(r#"{{"smooth_angle_deg":{invalid}}}"#))
+                .is_err()
+        );
+    }
+
+    let ops: Vec<EditOp> = serde_json::from_str(r#"[
+        {"op":"replace_recipe","recipe":{"schema_version":1,"params":{"x":{"type":"float","default":0.0}}},"params":{"x":0.9676681236404073458}},
+        {"op":"set_compile_profile","profile":{"smooth_angle_deg":0.9676681236404073458}}
+    ]"#).unwrap();
+    let rev = apply_ops(None, &ops, &SessionBudget::default())
+        .unwrap()
+        .finish(Default::default(), Default::default())
+        .unwrap();
+    let stored: RecipeRevision =
+        serde_json::from_slice(&serde_json::to_vec(&rev).unwrap()).unwrap();
+    assert_eq!(stored.compile_profile, profile);
+    assert_eq!(stored.param_overrides["x"], ParamValue::Float(expected));
+    assert_eq!(stored.resolved_params["x"], ParamValue::Float(expected));
+    let change: ParamChange = serde_json::from_str(
+        r#"{"before":null,"after":{"value":0.9676681236404073458,"kind":"float"}}"#,
+    )
+    .unwrap();
+    assert_eq!(change.after, Some(ParamValue::Float(expected)));
+}
+
+#[test]
+fn diff_detects_metadata_only_edits_and_typed_override_changes() {
+    let plain = revision(json!([{"op":"replace_recipe","recipe":{"schema_version":1}}]));
+    let named = run(json!([{"op":"set_name","name":"display"}]), Some(&plain))
+        .unwrap()
+        .finish(Default::default(), Default::default())
+        .unwrap();
+    let budget = ModelBudget::default();
+    assert_eq!(
+        ChangedParts::between(Some(&plain), Some(&named), &budget).unwrap(),
+        ChangedParts {
+            name_changed: true,
+            ..ChangedParts::default()
+        }
+    );
+
+    let template = |expression: &str| {
+        revision(json!([{"op":"replace_recipe","recipe":{
+            "schema_version":1,"params":{"n":{"type":"uint","default":1}},
+            "defs":{"body":{"op":"box","size":[{"$expr":expression},1,1]}}
+        }}]))
+    };
+    let old = template("n * 1");
+    let new = template("n + (n - 1)");
+    assert_eq!(old.recipe_digest, new.recipe_digest);
+    assert_eq!(
+        ChangedParts::between(Some(&old), Some(&new), &budget).unwrap(),
+        ChangedParts {
+            template_changed: true,
+            ..ChangedParts::default()
+        }
+    );
+
+    let new = run(json!([{"op":"set_param","name":"n","value":1}]), Some(&old))
+        .unwrap()
+        .finish(Default::default(), Default::default())
+        .unwrap();
+    let parts = ChangedParts::between(Some(&old), Some(&new), &budget).unwrap();
+    assert!(parts.params.resolved.is_empty());
+    assert_eq!(parts.params.overrides["n"].after, Some(ParamValue::Int(1)));
+    let decoded: ChangedParts =
+        serde_json::from_slice(&serde_json::to_vec(&parts).unwrap()).unwrap();
+    assert_eq!(parts, decoded);
+}
+
+#[test]
+fn diff_reports_signed_zero_only_in_the_supplied_override() {
+    let old = revision(json!([{"op":"replace_recipe","recipe":{
+        "schema_version":1,"params":{"x":{"type":"float","default":0.0}}
+    }, "params":{"x":0.0}}]));
+    let new = run(
+        json!([{"op":"set_param","name":"x","value":-0.0}]),
+        Some(&old),
+    )
+    .unwrap()
+    .finish(Default::default(), Default::default())
+    .unwrap();
+    let parts = ChangedParts::between(Some(&old), Some(&new), &ModelBudget::default()).unwrap();
+    assert!(parts.params.resolved.is_empty());
+    let decoded: ChangedParts =
+        serde_json::from_slice(&serde_json::to_vec(&parts).unwrap()).unwrap();
+    let Some(ParamValue::Float(after)) = decoded.params.overrides["x"].after else {
+        panic!("expected changed float")
+    };
+    assert_eq!(after.to_bits(), (-0.0_f64).to_bits());
+}
+
+#[test]
+fn diff_reports_asset_scopes_and_compile_identity_changes() {
+    let old = revision(json!([{"op":"set_compile_profile","profile":{"smooth_angle_deg":0.0}}]));
+    let mut new = old.clone();
+    new.compile_profile.smooth_angle_deg = -0.0;
+    new.import_policy.strict = true;
+    new.asset_lock.assets.insert(
+        "model.glb".into(),
+        LockedAsset {
+            format_id: "glb".into(),
+            content_digest: "a".repeat(64),
+            files: BTreeMap::from([(
+                "model.glb".into(),
+                LockedFileEntry {
+                    status: LockedFileStatus::Missing,
+                    byte_len: None,
+                    sha256: None,
+                    object_id: None,
+                    model_dep_digest: None,
+                },
+            )]),
+        },
+    );
+    let parts = ChangedParts::between(Some(&old), Some(&new), &ModelBudget::default()).unwrap();
+    assert!(parts.profile_changed);
+    assert!(parts.assets.import_policy_changed);
+    assert_eq!(parts.assets.scopes.added, ["model.glb"]);
+    assert!(!parts.is_empty());
+    let options: CompileOptions = new.compile_profile.into();
+    assert_eq!(options.smooth_angle_deg.to_bits(), (-0.0_f64).to_bits());
+}
+
+#[test]
+fn stored_recipe_digest_mismatch_has_a_corruption_error() {
+    let mut rev = revision(json!([]));
+    rev.recipe_digest = "0".repeat(64);
+    assert_eq!(
+        rev.recipe(&ModelBudget::default()).unwrap_err().kind,
+        SessionErrorKind::StoreCorrupted
+    );
+}

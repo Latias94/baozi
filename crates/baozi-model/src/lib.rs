@@ -2,6 +2,9 @@
 #![deny(missing_docs)]
 //! Headless pure-Rust procedural 3D modeling kernel and `Recipe` v1 compiler for Baozi scenes.
 
+/// Version of the `baozi-model` crate used to compile recipes.
+pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Current canonical `Recipe` schema version supported by this crate.
 pub const RECIPE_SCHEMA_VERSION: u32 = 1;
 

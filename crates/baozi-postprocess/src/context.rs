@@ -176,6 +176,7 @@ pub struct PassContext<'a> {
     pub(crate) pass_progress: Option<(f32, f32)>,
     diagnostics: Vec<PostProcessDiagnostic>,
     max_diagnostics: usize,
+    diagnostics_truncated: bool,
     arena_remap: Option<ArenaRemap>,
     #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
     thread_pool: Option<&'a rayon::ThreadPool>,
@@ -202,6 +203,7 @@ impl<'a> PassContext<'a> {
             pass_progress: None,
             diagnostics: Vec::new(),
             max_diagnostics: 1024,
+            diagnostics_truncated: false,
             arena_remap: None,
             #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
             thread_pool: None,
@@ -329,12 +331,19 @@ impl<'a> PassContext<'a> {
         if self.diagnostics.len() < self.max_diagnostics {
             self.diagnostics
                 .push(PostProcessDiagnostic::new(pass, code, message));
+        } else {
+            self.diagnostics_truncated = true;
         }
     }
 
     /// Borrows the warnings retained so far, in emission order.
     pub fn diagnostics(&self) -> &[PostProcessDiagnostic] {
         &self.diagnostics
+    }
+
+    /// Returns whether any warnings were omitted due to the diagnostic limit.
+    pub fn diagnostics_truncated(&self) -> bool {
+        self.diagnostics_truncated
     }
 
     /// Returns the warnings retained by this context, in emission order.
@@ -350,14 +359,20 @@ impl<'a> PassContext<'a> {
             pass_progress: None,
             diagnostics: Vec::new(),
             max_diagnostics: self.remaining_diagnostics(),
+            diagnostics_truncated: false,
             arena_remap: None,
             thread_pool: None,
         }
     }
 
     #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
-    pub(crate) fn merge_diagnostics(&mut self, diagnostics: Vec<PostProcessDiagnostic>) {
+    pub(crate) fn merge_diagnostics(
+        &mut self,
+        diagnostics: Vec<PostProcessDiagnostic>,
+        truncated: bool,
+    ) {
         let remaining = self.remaining_diagnostics();
+        self.diagnostics_truncated |= truncated || diagnostics.len() > remaining;
         self.diagnostics
             .extend(diagnostics.into_iter().take(remaining));
     }

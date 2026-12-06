@@ -23,6 +23,23 @@ impl AuditSeverity {
     }
 }
 
+/// Structured source attribution for a scene audit finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AuditSubject {
+    /// One primitive in a logical mesh.
+    Primitive {
+        /// Source mesh index.
+        mesh: usize,
+        /// Source primitive index.
+        primitive: usize,
+    },
+    /// Source image index.
+    Image(usize),
+    /// Source material index.
+    Material(usize),
+}
+
 /// One diagnostic produced by a scene delivery rule.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -33,6 +50,8 @@ pub struct AuditFinding {
     pub code: &'static str,
     /// Human-readable details about the finding and affected scene data.
     pub message: String,
+    /// Source object associated with this finding, when available.
+    pub subject: Option<AuditSubject>,
     /// Measured value associated with this finding, when available.
     pub metric: Option<f64>,
     /// Action the caller can take to address the finding.
@@ -183,13 +202,15 @@ impl AuditReport {
         message: impl Into<String>,
         metric: Option<f64>,
         hint: Option<String>,
-    ) {
+    ) -> &mut AuditFinding {
         self.findings.push(AuditFinding {
             severity,
             code,
             message: message.into(),
+            subject: None,
             metric,
             hint,
         });
+        self.findings.last_mut().expect("just inserted")
     }
 }

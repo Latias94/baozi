@@ -153,7 +153,7 @@ impl ContactStatusCounts {
     }
 }
 
-/// Aggregated diagnostics for ignored mating declarations.
+/// Aggregated diagnostics for mating declarations and matching.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ContactDiagnostics {
@@ -161,6 +161,8 @@ pub struct ContactDiagnostics {
     pub invalid_mating_exemptions: usize,
     /// Physically eligible pairs for which active deformation prevents mating exemptions.
     pub deformed_mating_pairs: usize,
+    /// Whether a work or memory limit interrupted mating preparation or matching.
+    pub mating_budget_exceeded: bool,
 }
 
 /// A bounded contact report with counts independent of retained examples.
@@ -184,9 +186,11 @@ pub struct ContactAuditReport {
     pub candidate_pairs: usize,
     /// Number of charged triangle-pair and point/ray-to-triangle tests.
     pub triangle_checks: usize,
-    /// Whether a limit or numerical or geometric ambiguity left any work unresolved.
+    /// Whether a limit or ambiguity left any physical contact work unresolved.
     pub incomplete: bool,
-    /// Nonfatal reasons that mating declarations did not apply.
+    /// Whether a limit prevented physical contact work from completing.
+    pub budget_incomplete: bool,
+    /// Reasons that mating declarations could not be applied.
     pub diagnostics: ContactDiagnostics,
 }
 

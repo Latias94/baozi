@@ -38,7 +38,8 @@ pub struct ContactAuditConfig {
     pub near_gap_threshold_meters: f64,
     /// Raises non-exempted near-gap findings from info to warnings.
     pub warn_on_near_gap: bool,
-    /// Raises unknown findings from warnings to errors. Enabled by default.
+    /// Raises ambiguous classifications from warnings to errors. Enabled by default.
+    /// Budget exhaustion always produces an error finding.
     pub fail_on_unknown: bool,
     /// Maximum visible occurrences to extract. Defaults to 4,096.
     pub max_bodies: usize,
@@ -243,18 +244,29 @@ pub(super) fn findings(
             None,
         );
     }
-    if counts.unknown != 0 {
+    let diagnostics = contact.diagnostics;
+    let budget_incomplete = contact.budget_incomplete
+        || diagnostics.mating_budget_exceeded
+        || contact.unexamined_pairs != 0;
+    if counts.unknown != 0 || budget_incomplete {
+        let message = if counts.unknown != 0 {
+            format!(
+                "Contact analysis is incomplete ({} unknown pairs, {} unexamined within limits)",
+                counts.unknown, contact.unexamined_pairs
+            )
+        } else if diagnostics.mating_budget_exceeded {
+            "Contact mating analysis exceeded its budget".to_owned()
+        } else {
+            "Contact analysis exceeded its budget".to_owned()
+        };
         report.push_finding(
-            if config.fail_on_unknown {
+            if budget_incomplete || config.fail_on_unknown {
                 AuditSeverity::Error
             } else {
                 AuditSeverity::Warning
             },
             "contact.unknown",
-            format!(
-                "Contact analysis is incomplete ({} unknown pairs, {} unexamined within limits)",
-                counts.unknown, contact.unexamined_pairs
-            ),
+            message,
             None,
             None,
         );
@@ -275,7 +287,6 @@ pub(super) fn findings(
             None,
         );
     }
-    let diagnostics = contact.diagnostics;
     if diagnostics.invalid_mating_exemptions > 0 {
         report.push_finding(
             AuditSeverity::Warning,

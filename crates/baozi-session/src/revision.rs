@@ -1,0 +1,168 @@
+use std::collections::BTreeMap;
+
+use baozi_model::csg::CsgEngineKind;
+use baozi_model::recipe::ParamValue;
+use baozi_model::{CompileOptions, ModelBudget, ModelError, ModelErrorKind, Recipe};
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+
+use crate::{AssetLockManifest, ImportPolicyRecord, SessionError, SessionErrorKind};
+
+mod diff;
+mod params;
+#[cfg(test)]
+mod tests;
+
+pub use diff::{AssetChanges, ChangedParts, KeyChanges, ParamChange, ParamChanges};
+pub(crate) use params::{deserialize_float, deserialize_override, deserialize_overrides};
+
+/// Serializable options that affect the model compiler's output or build identity.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CompileProfile {
+    /// Backend used when a Boolean operation omits its engine override.
+    pub default_engine: CsgEngineKind,
+    /// Reject geometry that cannot safely be quantized to single precision.
+    pub validate_f32_export_precision: bool,
+    /// Maximum dihedral angle in degrees for joining adjacent smooth fans.
+    #[serde(deserialize_with = "deserialize_float")]
+    pub smooth_angle_deg: f64,
+    /// Emit coarse overlap warnings for sibling placements.
+    pub check_coarse_overlap: bool,
+    /// Serialize compiled mating declarations into scene metadata.
+    pub embed_mating_metadata: bool,
+}
+
+impl Default for CompileProfile {
+    fn default() -> Self {
+        CompileOptions::default().into()
+    }
+}
+
+impl From<CompileOptions> for CompileProfile {
+    fn from(options: CompileOptions) -> Self {
+        Self {
+            default_engine: options.default_engine,
+            validate_f32_export_precision: options.validate_f32_export_precision,
+            smooth_angle_deg: options.smooth_angle_deg,
+            check_coarse_overlap: options.check_coarse_overlap,
+            embed_mating_metadata: options.embed_mating_metadata,
+        }
+    }
+}
+
+impl From<CompileProfile> for CompileOptions {
+    fn from(profile: CompileProfile) -> Self {
+        Self {
+            default_engine: profile.default_engine,
+            validate_f32_export_precision: profile.validate_f32_export_precision,
+            smooth_angle_deg: profile.smooth_angle_deg,
+            check_coarse_overlap: profile.check_coarse_overlap,
+            embed_mating_metadata: profile.embed_mating_metadata,
+        }
+    }
+}
+
+impl PartialEq for CompileProfile {
+    fn eq(&self, other: &Self) -> bool {
+        self.default_engine == other.default_engine
+            && self.validate_f32_export_precision == other.validate_f32_export_precision
+            && self.smooth_angle_deg.to_bits() == other.smooth_angle_deg.to_bits()
+            && self.check_coarse_overlap == other.check_coarse_overlap
+            && self.embed_mating_metadata == other.embed_mating_metadata
+    }
+}
+
+impl Eq for CompileProfile {}
+
+/// Immutable authoring state, dependency snapshot, and compilation settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecipeRevision {
+    /// Canonical Recipe v1 JSON with all template expressions resolved.
+    pub recipe_canonical_json: String,
+    /// Legacy recipe digest over the canonical JSON bytes.
+    pub recipe_digest: String,
+    /// Exact attached template source, when the author supplied template markers.
+    pub template_source_json: Option<String>,
+    /// Explicit overrides with the caller's original types and values.
+    #[serde(with = "params::map")]
+    pub param_overrides: BTreeMap<String, ParamValue>,
+    /// Effective values for all declared parameters, including unused defaults.
+    #[serde(with = "params::map")]
+    pub resolved_params: BTreeMap<String, ParamValue>,
+    /// Pinned external asset dependencies for this revision.
+    pub asset_lock: AssetLockManifest,
+    /// Import capabilities and options required for replay.
+    pub import_policy: ImportPolicyRecord,
+    /// Version of the model kernel used when this revision was created.
+    pub model_kernel_version: String,
+    /// Whether the creating kernel included a CSG backend.
+    pub csg_enabled: bool,
+    /// Options used for model compilation.
+    pub compile_profile: CompileProfile,
+}
+
+impl RecipeRevision {
+    /// Decode the committed Recipe v1 graph under the supplied model budget.
+    pub fn recipe(&self, budget: &ModelBudget) -> Result<Recipe, SessionError> {
+        let recipe = Recipe::from_json_bounded(self.recipe_canonical_json.as_bytes(), budget)
+            .map_err(|error| {
+                if error.kind == ModelErrorKind::BudgetExceeded {
+                    invalid_model(error)
+                } else {
+                    SessionError::new(SessionErrorKind::StoreCorrupted, error)
+                }
+            })?;
+        if digest_recipe_json(&self.recipe_canonical_json) != self.recipe_digest {
+            return Err(SessionError::new(
+                SessionErrorKind::StoreCorrupted,
+                "recipe revision digest does not match its canonical JSON",
+            ));
+        }
+        Ok(recipe)
+    }
+
+    /// Export the canonical recipe or an envelope with the attached template and its overrides.
+    ///
+    /// An envelope's `template_json` and `param_overrides` can be used as the
+    /// `recipe` and `params` payload of a `replace_recipe` operation.
+    pub fn checkout(&self, template: bool) -> Result<Vec<u8>, SessionError> {
+        if !template {
+            return Ok(self.recipe_canonical_json.as_bytes().to_vec());
+        }
+        #[derive(Serialize)]
+        struct Checkout<'a> {
+            template_json: &'a RawValue,
+            param_overrides: &'a BTreeMap<String, ParamValue>,
+        }
+
+        let source = self
+            .template_source_json
+            .as_deref()
+            .ok_or_else(crate::edit::detached)?;
+        let template_json = serde_json::from_str(source).map_err(store_error)?;
+        serde_json::to_vec(&Checkout {
+            template_json,
+            param_overrides: &self.param_overrides,
+        })
+        .map_err(store_error)
+    }
+}
+
+pub(crate) fn digest_recipe_json(json: &str) -> String {
+    crate::store::sha256_hex(json.as_bytes())
+}
+
+pub(crate) fn invalid_model(error: ModelError) -> SessionError {
+    let kind = if error.kind == ModelErrorKind::BudgetExceeded {
+        SessionErrorKind::BudgetExceeded
+    } else {
+        SessionErrorKind::InvalidRecipe
+    };
+    SessionError::new(kind, error)
+}
+
+fn store_error(error: serde_json::Error) -> SessionError {
+    SessionError::new(SessionErrorKind::StoreCorrupted, error)
+}

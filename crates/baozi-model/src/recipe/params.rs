@@ -270,6 +270,8 @@ pub struct ResolvedRecipe {
     pub recipe: Recipe,
     /// Default or overridden values, including unused parameters.
     pub resolved_params: BTreeMap<String, ParamValue>,
+    /// Whether the source JSON declared `params` or used a `$param` or `$expr` substitution.
+    pub had_template_markers: bool,
 }
 
 fn invalid(message: impl Into<String>) -> ModelError {

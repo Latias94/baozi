@@ -406,20 +406,32 @@ fn cavity_has_no_material_but_the_surrounding_wall_does() {
 }
 
 #[test]
-fn containment_in_an_open_shell_is_an_unknown_audit_error() {
+fn containment_in_an_open_shell_respects_the_unknown_policy() {
     let mut open = cuboid([-1.0; 3], [1.0; 3]);
     open.indices.as_mut().unwrap().drain(6..12);
     let scene = instanced_pair(vec![open], vec![cuboid([-0.25; 3], [0.25; 3])]);
-    let audit = audit_scene(&scene, &contact_audit_config(), None, None).unwrap();
-    let report = audit.contacts.as_ref().unwrap();
-    let pair = only_pair(report);
-    assert_eq!(pair.classification, ContactClassification::Unknown);
-    assert_eq!(
-        pair.unknown_reason,
-        Some(ContactUnknownReason::DegenerateGeometry)
-    );
-    assert_eq!(report.status_counts.unknown, 1);
-    assert_finding(&audit, "contact.unknown", AuditSeverity::Error);
+    let mut config = contact_audit_config();
+    for (fail_on_unknown, severity) in [
+        (true, AuditSeverity::Error),
+        (false, AuditSeverity::Warning),
+    ] {
+        config.contacts.fail_on_unknown = fail_on_unknown;
+        let audit = audit_scene(&scene, &config, None, None).unwrap();
+        let report = audit.contacts.as_ref().unwrap();
+        let pair = only_pair(report);
+        assert_eq!(pair.classification, ContactClassification::Unknown);
+        assert_eq!(
+            pair.unknown_reason,
+            Some(ContactUnknownReason::DegenerateGeometry)
+        );
+        assert_eq!(report.status_counts.unknown, 1);
+        assert_eq!(report.unexamined_pairs, 0);
+        assert!(report.incomplete);
+        assert!(!report.budget_incomplete);
+        assert!(!report.diagnostics.mating_budget_exceeded);
+        assert_finding(&audit, "contact.unknown", severity);
+        assert_eq!(audit.has_errors(), fail_on_unknown);
+    }
 }
 
 #[test]

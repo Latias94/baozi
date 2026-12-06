@@ -5,14 +5,14 @@
 use std::collections::BTreeMap;
 
 use baozi_core::{AuthoredTransform, Quat};
-use baozi_import::{Diagnostic, ImportContext, ImportError, ImportLimits, ImportMode};
+use baozi_import::{Diagnostic, ImportError, ImportLimits, ImportMode};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::{is_unit, quaternion_length};
 use crate::accessor::{AccessorData, Component, Shape};
 use crate::integer::Integer;
-use crate::resources::Resources;
+use crate::resources::{DecodeContext, Resources};
 use crate::schema::{Document, item};
 
 pub(super) const NAME: &str = "EXT_mesh_gpu_instancing";
@@ -33,7 +33,8 @@ pub(super) fn read(
     doc: &Document,
     resources: &Resources<'_>,
     payload: &RawValue,
-    ctx: &mut ImportContext<'_>,
+    max_vertices: usize,
+    ctx: &mut impl DecodeContext,
 ) -> Result<Vec<AuthoredTransform>, ImportError> {
     ctx.check_cancelled()?;
     if !payload.get().trim_start().starts_with('{') {
@@ -75,7 +76,7 @@ pub(super) fn read(
         if count.replace(rows).is_some_and(|previous| rows != previous) {
             return Err(invalid("instance attributes have different counts"));
         }
-        ImportLimits::check_count("glTF instances", rows, ctx.limits().max_vertices)?;
+        ImportLimits::check_count("glTF instances", rows, max_vertices)?;
         AccessorData::validate_layout(doc, index, true)?;
     }
     let count = count.ok_or_else(|| invalid("requires at least one instance attribute"))?;

@@ -485,6 +485,8 @@ impl FormatImporter for Resources {
         assert_eq!(&*ctx.read_relative(&meta, "../paint.bin")?.1, b"paint");
         ctx.warn(Diagnostic::warning("test", "first warning"));
         ctx.warn(Diagnostic::warning("test", "second warning"));
+        ctx.warn(Diagnostic::error("test", "dropped error"));
+        ctx.warn(Diagnostic::info("test", "final info"));
         Ok(Scene {
             roots: vec![NodeId(0)],
             nodes: vec![Node::default()],
@@ -522,6 +524,19 @@ fn resources_share_memory_and_charge_each_opened_path_once() {
         .unwrap();
     assert_eq!(report.loaded_assets().count(), 3);
     assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].message, "first warning");
+    assert!(report.diagnostics_truncated());
+    assert_eq!(
+        report.max_dropped_diagnostic_severity(),
+        Some(Severity::Error)
+    );
+    let full = importer(Resources)
+        .with_limits(limits.with_max_diagnostics(4))
+        .read_asset(&io, &primary)
+        .unwrap();
+    assert_eq!(full.diagnostics.len(), 4);
+    assert!(!full.diagnostics_truncated());
+    assert_eq!(full.max_dropped_diagnostic_severity(), None);
     for limits in [
         limits.with_max_file_bytes(4),
         limits.with_max_total_bytes(12),

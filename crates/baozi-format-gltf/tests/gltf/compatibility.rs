@@ -1,7 +1,8 @@
 use baozi_core::{ImageData, LightId, MetadataValue, Vec2};
 use baozi_format_gltf::GltfImporter;
 use baozi_import::{
-    FormatImporter, ImportErrorKind, ImportLimits, ImportMode, MatchConfidence, ProbeInput,
+    DiagnosticSubject, FormatImporter, ImportErrorKind, ImportLimits, ImportMode, MatchConfidence,
+    ProbeInput, Severity,
 };
 use serde_json::{Value, json};
 
@@ -185,6 +186,7 @@ fn strict_requires_extensions_used_for_supported_occurrences() {
 fn supported_extensions_require_their_gltf_host() {
     let strict = importer().with_mode(ImportMode::Strict);
     let lenient = importer();
+    let capped = importer().with_limits(ImportLimits::default().with_max_diagnostics(0));
     let document = json!({
         "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0]}],
         "nodes":[{"normalTexture":{"index":0}}],
@@ -218,14 +220,25 @@ fn supported_extensions_require_their_gltf_host() {
             "{error}"
         );
         let report = read(&lenient, &doc).unwrap();
-        assert!(
-            report.diagnostics.iter().any(|diag| {
+        let diagnostic = report
+            .diagnostics
+            .iter()
+            .find(|diag| {
                 diag.code == "gltf-extension-host"
                     && diag.message.contains("invalid host")
                     && diag.message.contains(&path)
-            }),
-            "{path}: {:?}",
-            report.diagnostics
+            })
+            .unwrap_or_else(|| panic!("{path}: {:?}", report.diagnostics));
+        assert_eq!(
+            diagnostic.subject,
+            (host == "/nodes/0/normalTexture").then_some(DiagnosticSubject::Node { node: 0 })
+        );
+        let truncated = read(&capped, &doc).unwrap();
+        assert!(truncated.diagnostics.is_empty());
+        assert!(truncated.diagnostics_truncated());
+        assert_eq!(
+            truncated.max_dropped_diagnostic_severity(),
+            Some(Severity::Warning)
         );
     }
 }

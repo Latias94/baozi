@@ -75,7 +75,9 @@ pub(super) fn run(
         )
     })?;
     let capacity = prepare_details(scene, Some(pose), config, analysis, reserve, work)?;
-    classify_pairs(&bodies, config, analysis, &mut relations, capacity, work)?;
+    let classified = classify_pairs(&bodies, config, analysis, &mut relations, capacity, work);
+    analysis.report.diagnostics.mating_budget_exceeded = relations.budget_exceeded;
+    classified?;
     finish_details(analysis, capacity, work)?;
     analysis.report.triangle_checks = work.triangle_checks;
     Ok(())
@@ -253,6 +255,7 @@ pub(super) fn omitted(analysis: &mut ContactAnalysis, extracted: usize) {
     let count = pairs(analysis.report.body_count) - pairs(extracted);
     analysis.extraction_incomplete = true;
     analysis.report.incomplete = true;
+    analysis.report.budget_incomplete = true;
     analysis.report.status_counts.unknown += count;
     analysis.report.unexamined_pairs += count;
 }
@@ -260,6 +263,7 @@ pub(super) fn omitted(analysis: &mut ContactAnalysis, extracted: usize) {
 fn mark_unexamined(analysis: &mut ContactAnalysis, report: &mut ContactPairReport) {
     report.unknown(ContactUnknownReason::BudgetExceeded);
     analysis.report.incomplete = true;
+    analysis.report.budget_incomplete = true;
     analysis.report.unexamined_pairs +=
         u64::from(report.classification == ContactClassification::Unknown);
 }

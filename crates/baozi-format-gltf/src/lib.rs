@@ -44,7 +44,7 @@ use std::sync::Arc;
 use baozi_core::{MetadataValue, Scene, SceneSpace};
 use baozi_import::{
     AssetDependency, Diagnostic, FormatImporter, FormatInfo, ImportContext, ImportError,
-    ImportLimits, ImportMode, MatchConfidence, ProbeInput, SceneSummary, SourceLocation,
+    ImportLimits, ImportMode, MatchConfidence, ProbeInput, SceneSummary, Severity, SourceLocation,
     util::text::UTF8_BOM,
 };
 
@@ -319,6 +319,7 @@ fn check_extensions(
         mut unknown,
         present_supported,
         invalid_hosts,
+        invalid_hosts_truncated,
         misplaced_custom,
         ..
     } = inspection;
@@ -419,8 +420,11 @@ fn check_extensions(
                 format!("ignored unrecognized optional glTF extension {name}"),
             ));
         }
-        for message in invalid_hosts {
-            ctx.warn(Diagnostic::warning("gltf-extension-host", message));
+        for diagnostic in invalid_hosts {
+            ctx.warn(diagnostic);
+        }
+        if invalid_hosts_truncated {
+            ctx.record_dropped_diagnostic(Severity::Warning);
         }
     }
     Ok(())

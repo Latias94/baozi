@@ -2,8 +2,8 @@ use std::{fmt, ops::Range};
 
 use crate::AssetPath;
 
-/// Severity of a diagnostic recorded during an import.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Severity of a diagnostic recorded during an import, in increasing order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Severity {
     /// Additional information about the import.
     Info,
@@ -96,6 +96,36 @@ impl fmt::Display for LocationSuffix<'_> {
     }
 }
 
+/// Source entity associated with an import diagnostic. Indices are zero-based.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DiagnosticSubject {
+    /// An animation clip or one of its channels.
+    Animation {
+        /// Source clip index.
+        clip: usize,
+        /// Source channel index, or `None` for a clip-wide diagnostic.
+        channel: Option<usize>,
+    },
+    /// A node in the source document.
+    Node {
+        /// Source node index.
+        node: usize,
+    },
+    /// A primitive in a source mesh.
+    Primitive {
+        /// Source mesh index.
+        mesh: usize,
+        /// Primitive index within the source mesh.
+        primitive: usize,
+    },
+    /// An image in the source document.
+    Image {
+        /// Source image index.
+        image_index: usize,
+    },
+}
+
 /// A structured message reported by a format plugin during import.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -108,6 +138,8 @@ pub struct Diagnostic {
     pub message: String,
     /// Source location relevant to the message, when known.
     pub location: Option<SourceLocation>,
+    /// Source entity relevant to the message, when known.
+    pub subject: Option<DiagnosticSubject>,
 }
 
 impl Diagnostic {
@@ -132,12 +164,19 @@ impl Diagnostic {
             code,
             message: message.into(),
             location: None,
+            subject: None,
         }
     }
 
     /// Attaches the source location to this diagnostic.
     pub fn at(mut self, location: SourceLocation) -> Self {
         self.location = Some(location);
+        self
+    }
+
+    /// Attaches a source entity to this diagnostic.
+    pub fn with_subject(mut self, subject: DiagnosticSubject) -> Self {
+        self.subject = Some(subject);
         self
     }
 }

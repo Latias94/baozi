@@ -11,7 +11,7 @@ use baozi_core::{
 };
 use baozi_import::{
     ByteReservation, CancellationToken, Diagnostic, ImportContext, ImportError, ImportErrorKind,
-    ImportMode, SharedByteBudget,
+    ImportMode, Severity, SharedByteBudget,
 };
 use rayon::ThreadPool;
 use rayon::prelude::*;
@@ -65,8 +65,9 @@ pub(super) fn read(
             remaining = next;
             width += 1;
         }
+        let start = output.len();
         if width < 2 {
-            output.push(mesh.primitive(first, budget, ctx)?);
+            output.push(mesh.primitive(first, start, budget, ctx)?);
             primitives = rest;
             continue;
         }
@@ -77,26 +78,32 @@ pub(super) fn read(
             primitives[..width]
                 .par_iter()
                 .zip(results[..width].par_iter_mut())
-                .find_map_first(|(raw, slot)| {
+                .enumerate()
+                .find_map_first(|(index, (raw, slot))| {
                     let mut worker = Worker {
                         bytes: &bytes,
                         mode,
                         cancellation: &cancellation,
                         max_diagnostics: limits.max_diagnostics,
                         diagnostics: Vec::new(),
+                        max_dropped_severity: None,
                     };
                     let budget =
                         DecodeBudget::new(limits, bytes.clone()).with_resource(DECODED_BYTES);
-                    let result = mesh.primitive(raw, &budget, &mut worker);
+                    let result = mesh.primitive(raw, start + index, &budget, &mut worker);
                     let failed = result.is_err();
-                    *slot = Some((result, worker.diagnostics));
+                    *slot = Some((result, worker.diagnostics, worker.max_dropped_severity));
                     failed.then_some(())
                 });
         });
         for result in results.into_iter().take(width) {
-            let (primitive, diagnostics) = result.expect("decoded prefix before the first error");
+            let (primitive, diagnostics, max_dropped_severity) =
+                result.expect("decoded prefix before the first error");
             for diagnostic in diagnostics {
                 ctx.warn(diagnostic);
+            }
+            if let Some(severity) = max_dropped_severity {
+                ctx.record_dropped_diagnostic(severity);
             }
             output.push(primitive?);
         }
@@ -111,6 +118,7 @@ struct Worker<'a> {
     cancellation: &'a CancellationToken,
     max_diagnostics: usize,
     diagnostics: Vec<Diagnostic>,
+    max_dropped_severity: Option<Severity>,
 }
 
 impl DecodeContext for Worker<'_> {
@@ -128,6 +136,8 @@ impl DecodeContext for Worker<'_> {
     fn warn(&mut self, diagnostic: Diagnostic) {
         if self.diagnostics.len() < self.max_diagnostics {
             self.diagnostics.push(diagnostic);
+        } else {
+            self.max_dropped_severity = self.max_dropped_severity.max(Some(diagnostic.severity));
         }
     }
 

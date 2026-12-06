@@ -17,7 +17,9 @@ use baozi_core::{
     TopologyKind, TypedAttribute,
 };
 use baozi_import::util::alloc::try_reserve;
-use baozi_import::{Diagnostic, ImportContext, ImportError, ImportErrorKind, ImportMode};
+use baozi_import::{
+    Diagnostic, DiagnosticSubject, ImportContext, ImportError, ImportErrorKind, ImportMode,
+};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -195,6 +197,7 @@ pub(crate) fn read_mesh(
     mesh.primitives = budget.array(raw.primitives.len(), "mesh primitives")?;
     let options = ctx.option::<GltfOptions>();
     let decoder = MeshDecode {
+        index,
         document,
         buffers: &resources.buffers,
         quantized,
@@ -220,9 +223,9 @@ pub(crate) fn read_mesh(
         )?;
         return Ok(mesh);
     }
-    for primitive in &raw.primitives {
+    for (index, primitive) in raw.primitives.iter().enumerate() {
         mesh.primitives
-            .push(decoder.primitive(primitive, budget, ctx)?);
+            .push(decoder.primitive(primitive, index, budget, ctx)?);
     }
     Ok(mesh)
 }
@@ -235,6 +238,7 @@ fn position(raw: &RawPrimitive) -> Result<usize, ImportError> {
 }
 
 struct MeshDecode<'a> {
+    index: usize,
     document: &'a Document,
     buffers: &'a Buffers<'a>,
     quantized: bool,
@@ -248,6 +252,7 @@ impl MeshDecode<'_> {
     fn primitive(
         &self,
         raw: &RawPrimitive,
+        primitive: usize,
         budget: &DecodeBudget,
         ctx: &mut impl DecodeContext,
     ) -> Result<Primitive, ImportError> {
@@ -265,7 +270,16 @@ impl MeshDecode<'_> {
             draco: None,
             budget,
         };
-        reader.primitive(raw, position, self.target_count, ctx)
+        let subject = DiagnosticSubject::Primitive {
+            mesh: self.index,
+            primitive,
+        };
+        reader.primitive(
+            raw,
+            position,
+            self.target_count,
+            &mut ctx.for_subject(subject),
+        )
     }
 }
 

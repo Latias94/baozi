@@ -27,7 +27,7 @@ pub use baozi_core::CancellationToken;
 pub use budget::{ByteReservation, DecodeBudget, SharedByteBudget};
 pub use context::ImportContext;
 pub use control::{ProgressCallback, ProgressEvent};
-pub use diagnostic::{Diagnostic, Severity, SourceLocation};
+pub use diagnostic::{Diagnostic, DiagnosticSubject, Severity, SourceLocation};
 pub use error::{ImportError, ImportErrorKind, IoError};
 pub use format::MatchConfidence as ProbeConfidence;
 pub use format::{

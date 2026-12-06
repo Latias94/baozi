@@ -107,10 +107,24 @@ def check(package_dir: Path, directory: Path, cargo: list[str]) -> None:
     for example in EXAMPLES:
         name = f"{example}.rs"
         shutil.copyfile(facade / "examples" / name, examples / name)
+    (examples / "session_memory_store.rs").write_text(
+        'fn main() {\n'
+        '    use baozi_session::{MemoryStore, Session, SessionControl};\n'
+        '    let session = Session::new(MemoryStore::new());\n'
+        '    let control = SessionControl::default();\n'
+        '    let request = r#"{"tool":"edit","request_id":"smoke","expected_head":"force_latest",\n'
+        '        "ops":[{"op":"replace_recipe","recipe":{"schema_version":1}}]}"#;\n'
+        '    let receipt = session.execute_json(request, &control).unwrap();\n'
+        '    assert!(receipt.committed);\n'
+        '    assert_eq!(session.head(&control).unwrap().commit_seq, 1);\n'
+        '}\n',
+        encoding="utf-8",
+    )
     (consumer / "Cargo.toml").write_text(
-        '[package]\nname = "baozi-package-smoke"\nversion = "0.0.0"\n'
+        '[workspace]\n\n[package]\nname = "baozi-package-smoke"\nversion = "0.0.0"\n'
         'edition = "2024"\nrust-version = "1.95"\npublish = false\n\n'
         f'[dependencies]\nbaozi = {{ version = "={version}", features = {json.dumps(features)} }}\n'
+        f'baozi-session = {{ version = "={version}", default-features = false }}\n'
         f"{overrides}",
         encoding="utf-8",
     )
@@ -120,11 +134,11 @@ def check(package_dir: Path, directory: Path, cargo: list[str]) -> None:
 
     cli = archives["baozi-cli"]
     with (cli / "Cargo.toml").open("a", encoding="utf-8") as manifest:
-        manifest.write(overrides)
-    resolve(cargo, cli, archives, {"baozi-cli", "baozi"})
+        manifest.write("\n[workspace]\n" + overrides)
+    resolve(cargo, cli, archives, {"baozi-cli", "baozi", "baozi-session"})
 
     run = [*cargo, "run", "--locked", "--offline"]
-    for example in EXAMPLES:
+    for example in (*EXAMPLES, "session_memory_store"):
         subprocess.run([*run, "--example", example], cwd=consumer, check=True)
     for name, magic in (("retro.glb", b"glTF"), ("retro.usdz", b"PK\x03\x04")):
         with (consumer / name).open("rb") as asset:

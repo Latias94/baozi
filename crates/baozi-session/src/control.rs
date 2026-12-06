@@ -1,0 +1,99 @@
+use std::{path::PathBuf, time::Duration};
+
+use baozi_model::{ModelBudget, recipe::TemplateBudget};
+
+use crate::{CancellationToken, SessionError, SessionErrorKind};
+
+/// Host-side resource limits, independent of caller-authored verification settings.
+#[derive(Debug, Clone)]
+pub struct SessionBudget {
+    /// Maximum size of an encoded request, including inline data.
+    pub max_request_bytes: usize,
+    /// Maximum ordered edit operations in one request.
+    pub max_edit_ops: usize,
+    /// Maximum cumulative bytes captured in external asset snapshots.
+    pub max_asset_bytes: usize,
+    /// Maximum number of observed files across external references.
+    pub max_asset_files: usize,
+    /// Maximum cumulative generated payload bytes in an edit or standalone build.
+    pub max_artifact_bytes: usize,
+    /// Maximum number of artifact files in an edit or standalone build.
+    pub max_artifacts: usize,
+    /// Maximum bytes of decoded textures used by a preview or visual comparison.
+    pub max_preview_texture_bytes: usize,
+    /// Maximum named checkpoints retained in a store generation.
+    pub max_checkpoints: usize,
+    /// Maximum receipts retaining a full response.
+    pub max_retained_receipts: usize,
+    /// Maximum additional idempotency tombstones.
+    pub max_idempotency_tombstones: usize,
+    /// Maximum retained standalone build pins.
+    pub max_ephemeral_pins: usize,
+    /// Budget used by recipe parsing and compilation.
+    pub model: ModelBudget,
+    /// Additional budget for recipe template expansion.
+    pub templates: TemplateBudget,
+}
+
+impl Default for SessionBudget {
+    fn default() -> Self {
+        Self {
+            max_request_bytes: 16 * 1024 * 1024,
+            max_edit_ops: 256,
+            max_asset_bytes: 256 * 1024 * 1024,
+            max_asset_files: 4096,
+            max_artifact_bytes: 256 * 1024 * 1024,
+            max_artifacts: 128,
+            max_preview_texture_bytes: 64 * 1024 * 1024,
+            max_checkpoints: 1024,
+            max_retained_receipts: 1024,
+            max_idempotency_tombstones: 16_384,
+            max_ephemeral_pins: 64,
+            model: ModelBudget::default(),
+            templates: TemplateBudget::default(),
+        }
+    }
+}
+
+/// Host authority and cooperative control for a single call.
+#[derive(Debug, Clone)]
+pub struct SessionControl {
+    /// Disallows committing changes, persisting new artifacts, or materializing files.
+    pub read_only: bool,
+    /// Signals cancellation during lock waits, compilation, and delivery.
+    pub cancellation: CancellationToken,
+    /// Maximum time spent waiting to acquire each lock.
+    pub lock_timeout: Duration,
+    /// Authorized native asset root, if host asset access is enabled.
+    pub asset_root: Option<PathBuf>,
+    /// Authorized native output root, if host materialization is enabled.
+    pub export_root: Option<PathBuf>,
+    /// Additional protected source paths known to the caller's host.
+    pub input_paths: Vec<PathBuf>,
+}
+
+impl Default for SessionControl {
+    fn default() -> Self {
+        Self {
+            read_only: false,
+            cancellation: CancellationToken::new(),
+            lock_timeout: Duration::from_secs(10),
+            asset_root: None,
+            export_root: None,
+            input_paths: Vec::new(),
+        }
+    }
+}
+
+impl SessionControl {
+    /// Returns a structured cancellation error when the token has been signalled.
+    pub fn check(&self) -> Result<(), SessionError> {
+        if self.cancellation.is_cancelled() {
+            return Err(SessionError::new(
+                SessionErrorKind::Cancelled,
+                "operation cancelled",
+            ));
+        }
+        Ok(())
+    }
+}

@@ -109,6 +109,7 @@ dependencies = [
  "baozi-import",
  "baozi-model",
  "baozi-postprocess",
+ "baozi-session",
  "base64",
  "criterion",
  "png",
@@ -448,6 +449,23 @@ dependencies = [
  "png",
  "rawzip",
  "serde_json",
+]
+
+[[package]]
+name = "baozi-session"
+version = "0.2.0"
+dependencies = [
+ "baozi-core",
+ "baozi-eval",
+ "baozi-export",
+ "baozi-import",
+ "baozi-model",
+ "baozi-postprocess",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]

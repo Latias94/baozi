@@ -121,6 +121,7 @@ pub(super) struct Relations {
     memberships: Vec<Membership>,
     candidates: Vec<Candidate>,
     budget: MatingWork,
+    pub(super) budget_exceeded: bool,
 }
 
 impl Relations {
@@ -143,7 +144,10 @@ impl Relations {
             Ok(relations)
         });
         match result {
-            Err(Stop::Budget) => Ok(Self::default()),
+            Err(Stop::Budget) => Ok(Self {
+                budget_exceeded: true,
+                ..Self::default()
+            }),
             result => result,
         }
     }
@@ -285,15 +289,17 @@ impl Relations {
         work: &mut Work<'_>,
     ) -> WorkResult<Active<'_>> {
         self.candidates.clear();
-        if self.budget.0 != 0
-            && !self.memberships.is_empty()
+        if !self.memberships.is_empty()
             && matches!(
                 classification,
                 ContactClassification::Contact | ContactClassification::NearGap
             )
         {
             match self.collect_candidates(bodies, classification, distance, diagnostics, work) {
-                Err(Stop::Budget) => self.candidates.clear(),
+                Err(Stop::Budget) => {
+                    self.budget_exceeded = true;
+                    self.candidates.clear();
+                }
                 result => result?,
             }
         }
@@ -390,6 +396,7 @@ impl Active<'_> {
         match self.relations.budget.step(work) {
             Ok(()) => Ok(true),
             Err(Stop::Budget) => {
+                self.relations.budget_exceeded = true;
                 self.reject();
                 Ok(false)
             }

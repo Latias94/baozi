@@ -1,7 +1,7 @@
 mod nested;
 mod stream;
 
-use baozi_core::{ProgressCounter, SharedBytes};
+use baozi_core::{ProgressCounter, Scene, SharedBytes};
 use std::collections::HashMap;
 use std::fmt;
 use std::io::SeekFrom;
@@ -17,7 +17,7 @@ use crate::util::alloc::{try_reserve_exact, try_reserve_map};
 use crate::{
     AssetHandle, AssetIo, AssetObservation, AssetPath, CancellationToken, Diagnostic, FormatInfo,
     FormatRegistry, ImageLoadPolicy, ImportError, ImportErrorKind, ImportLimits, ImportMode,
-    IoError, ObservedAsset, ProgressEvent, SourceLocation,
+    ImportReport, IoError, ProgressEvent, Severity, SourceLocation,
 };
 
 use stream::{BoundedStream, READ_CHUNK, buffer_stream, read_exact, seek_asset};
@@ -40,6 +40,7 @@ pub struct ImportContext<'a> {
     files: usize,
     byte_budget: SharedByteBudget,
     diagnostics: Vec<Diagnostic>,
+    max_dropped_severity: Option<Severity>,
     observations: ObservationLedger,
 }
 
@@ -110,6 +111,7 @@ impl<'a> ImportContext<'a> {
             files: 1,
             byte_budget: SharedByteBudget::new(options.limits().max_total_bytes),
             diagnostics: Vec::new(),
+            max_dropped_severity: None,
             observations: ObservationLedger::default(),
         };
         let admitted = (|| {
@@ -363,7 +365,14 @@ impl<'a> ImportContext<'a> {
     pub fn warn(&mut self, diagnostic: Diagnostic) {
         if self.diagnostics.len() < self.limits().max_diagnostics {
             self.diagnostics.push(diagnostic);
+        } else {
+            self.record_dropped_diagnostic(diagnostic.severity);
         }
+    }
+
+    /// Records the severity of a diagnostic omitted by a plugin's diagnostic limit.
+    pub fn record_dropped_diagnostic(&mut self, severity: Severity) {
+        self.max_dropped_severity = self.max_dropped_severity.max(Some(severity));
     }
 
     /// Records that a previously accessed asset could not be decoded.
@@ -477,8 +486,14 @@ impl<'a> ImportContext<'a> {
         }
     }
 
-    pub(crate) fn finish(self) -> (Vec<Diagnostic>, Vec<ObservedAsset>) {
-        (self.diagnostics, self.observations.finish())
+    pub(crate) fn into_report(self, scene: Scene, format: FormatInfo) -> ImportReport {
+        ImportReport {
+            scene,
+            format,
+            diagnostics: self.diagnostics,
+            observed_assets: self.observations.finish(),
+            max_dropped_severity: self.max_dropped_severity,
+        }
     }
 
     pub(crate) fn into_error(

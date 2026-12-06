@@ -18,7 +18,7 @@ all-features = true
 
 [features]
 default = ["fs", "all-formats", "postprocess", "fingerprint"]
-fs = ["baozi-import/fs", "baozi-export?/fs"]
+fs = ["baozi-import/fs", "baozi-export?/fs", "baozi-session?/fs"]
 archive = ["baozi-import/archive"]
 binary-derive = ["baozi-import/binary-derive"]
 all-formats = [
@@ -57,6 +57,7 @@ eval-derive = ["eval", "baozi-eval/derive"]
 image-codec = ["postprocess", "dep:baozi-image-codec"]
 model = ["dep:baozi-model"]
 model-csg = ["model", "baozi-model/csg"]
+session = ["model", "eval", "postprocess", "dep:baozi-session"]
 tracing = ["baozi-import/tracing", "baozi-postprocess?/tracing"]
 mint = ["baozi-core/mint"]
 glam = ["baozi-core/glam"]
@@ -70,6 +71,7 @@ baozi-image-codec = { workspace = true, optional = true }
 baozi-model = { workspace = true, optional = true }
 baozi-import.workspace = true
 baozi-postprocess = { workspace = true, optional = true }
+baozi-session = { workspace = true, optional = true }
 baozi-export = { workspace = true, optional = true }
 baozi-export-gltf = { workspace = true, optional = true }
 baozi-export-usd = { workspace = true, optional = true }

@@ -1,0 +1,215 @@
+use std::{collections::BTreeMap, fmt::Write};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::error::{corrupt, invalid};
+use crate::store::{Maintenance, ObjectKind, valid_id};
+use crate::{
+    ExpectedHead, SessionBudget, SessionError, SessionErrorKind, SessionHead, SessionReceipt,
+    SessionRequest,
+};
+
+use super::HeadManifest;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReceiptIndex {
+    pub(crate) store_instance_id: String,
+    pub(crate) entries: BTreeMap<String, ReceiptIndexEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReceiptIndexEntry {
+    pub(crate) request_digest: String,
+    pub(crate) commit_seq: u64,
+    pub(crate) commit_id: String,
+    pub(crate) receipt_object: Option<String>,
+}
+
+impl ReceiptIndex {
+    pub(crate) fn load(store: &Maintenance<'_>, head: &HeadManifest) -> Result<Self, SessionError> {
+        let index = match &head.receipt_index_object {
+            Some(object) => store.read_json(ObjectKind::ReceiptIndex, object)?,
+            None => Self {
+                store_instance_id: head.public.store_instance_id.clone(),
+                entries: BTreeMap::new(),
+            },
+        };
+        if index.store_instance_id != head.public.store_instance_id {
+            return Err(corrupt(
+                "receipt index belongs to a different store generation",
+            ));
+        }
+        Ok(index)
+    }
+
+    pub(crate) fn replay(
+        &self,
+        store: &Maintenance<'_>,
+        head: &SessionHead,
+        request_id: &str,
+        digest: &str,
+    ) -> Result<Option<SessionReceipt>, SessionError> {
+        let Some(entry) = self.entries.get(request_id) else {
+            return Ok(None);
+        };
+        if entry.request_digest != digest {
+            return Err(SessionError::new(
+                SessionErrorKind::IdempotencyConflict,
+                "request_id already identifies a different intent",
+            ));
+        }
+        let Some(object) = &entry.receipt_object else {
+            let mut err = SessionError::new(
+                SessionErrorKind::IdempotencyExpired,
+                "the original request committed and its receipt has expired",
+            );
+            err.original_commit_seq = Some(entry.commit_seq);
+            err.original_commit_id = Some(entry.commit_id.clone());
+            return Err(err);
+        };
+        let mut receipt = entry.read_receipt(store, head, object)?;
+        receipt.replayed = true;
+        receipt.current_head = (receipt.head != *head).then(|| head.clone());
+        Ok(Some(receipt))
+    }
+
+    pub(crate) fn insert(
+        &mut self,
+        request_id: String,
+        request_digest: String,
+        receipt: &SessionReceipt,
+        store: &Maintenance<'_>,
+        budget: &SessionBudget,
+    ) -> Result<(), SessionError> {
+        let commit_id = receipt
+            .head
+            .head_commit
+            .clone()
+            .expect("receipt issued after commit preparation");
+        let receipt_object = if budget.max_retained_receipts > 0 {
+            Some(store.put_json(ObjectKind::Receipt, receipt)?)
+        } else {
+            None
+        };
+        self.entries.insert(
+            request_id,
+            ReceiptIndexEntry {
+                request_digest,
+                commit_seq: receipt.head.commit_seq,
+                commit_id,
+                receipt_object,
+            },
+        );
+        let mut by_seq: Vec<_> = self.entries.iter_mut().collect();
+        by_seq.sort_unstable_by_key(|(_, entry)| entry.commit_seq);
+        let retained = by_seq
+            .iter()
+            .filter(|(_, entry)| entry.receipt_object.is_some())
+            .count();
+        let mut demote = retained.saturating_sub(budget.max_retained_receipts);
+        for (_, entry) in &mut by_seq {
+            if demote > 0 && entry.receipt_object.take().is_some() {
+                demote -= 1;
+            }
+        }
+        let dead = by_seq
+            .iter()
+            .filter(|(_, entry)| entry.receipt_object.is_none())
+            .count();
+        let expired_ids: Vec<_> = by_seq
+            .into_iter()
+            .filter(|(_, entry)| entry.receipt_object.is_none())
+            .take(dead.saturating_sub(budget.max_idempotency_tombstones))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in expired_ids {
+            self.entries.remove(&id);
+        }
+        Ok(())
+    }
+}
+
+impl ReceiptIndexEntry {
+    pub(crate) fn read_receipt(
+        &self,
+        store: &Maintenance<'_>,
+        current: &SessionHead,
+        id: &str,
+    ) -> Result<SessionReceipt, SessionError> {
+        let receipt: SessionReceipt = store.read_json(ObjectKind::Receipt, id)?;
+        if !receipt.committed
+            || receipt.replayed
+            || receipt.materialization.is_some()
+            || receipt.current_head.is_some()
+            || receipt.head.store_instance_id != current.store_instance_id
+            || receipt.head.commit_seq != self.commit_seq
+            || receipt.head.head_commit.as_deref() != Some(self.commit_id.as_str())
+            || receipt.head.commit_seq > current.commit_seq
+        {
+            return Err(corrupt("receipt disagrees with its index entry"));
+        }
+        Ok(receipt)
+    }
+}
+
+pub(crate) fn check_expected(
+    expected: &ExpectedHead,
+    actual: &SessionHead,
+) -> Result<(), SessionError> {
+    if let ExpectedHead::Exact {
+        store_instance_id,
+        recipe_rev,
+        ..
+    } = expected
+    {
+        if !valid_id(store_instance_id) || recipe_rev.as_ref().is_some_and(|id| !valid_id(id)) {
+            return Err(invalid("malformed exact expected head"));
+        }
+        if *store_instance_id != actual.store_instance_id {
+            return Err(SessionError::new(
+                SessionErrorKind::StoreInstanceMismatch,
+                "expected head belongs to a different store generation",
+            ));
+        }
+        if *expected != actual.expected() {
+            return Err(head_conflict(actual));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn head_conflict(actual: &SessionHead) -> SessionError {
+    SessionError::new(
+        SessionErrorKind::HeadConflict,
+        format!("HEAD changed to sequence {}", actual.commit_seq),
+    )
+}
+
+pub(crate) fn check_request_id(request_id: &str) -> Result<(), SessionError> {
+    if request_id.is_empty() || request_id.len() > 256 || request_id.contains('\0') {
+        return Err(invalid(
+            "request_id must contain 1–256 bytes and exclude NUL",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn request_digest(request: &SessionRequest, bytes: &[u8]) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"baozi-req-intent-v1\0");
+    hash.update((bytes.len() as u64).to_le_bytes());
+    hash.update(bytes);
+    if let SessionRequest::Edit(request) = request {
+        for op in &request.ops {
+            op.intent(&mut hash);
+        }
+    }
+    let mut hex = String::with_capacity(64);
+    for byte in hash.finalize() {
+        write!(hex, "{byte:02x}").expect("writing to String cannot fail");
+    }
+    hex
+}

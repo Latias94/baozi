@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::budget::DECODED_BYTES;
 use crate::integer;
+use crate::resources::DecodeContext;
 use crate::schema::{Document, Extensions, metadata_value};
 
 pub(crate) const NAME: &str = "KHR_xmp_json_ld";
@@ -79,7 +80,7 @@ impl XmpPackets {
     pub(crate) fn resolve(
         &self,
         extensions: Option<&Extensions>,
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
     ) -> Result<Option<MetadataValue>, ImportError> {
         let Some(raw) = extensions.and_then(|exts| exts.get(NAME)) else {
             return Ok(None);
@@ -100,7 +101,7 @@ impl XmpPackets {
         let Some(entry) = slot else {
             return Ok(None);
         };
-        let charge = ctx.reserve_bytes(DECODED_BYTES, entry.bytes)?;
+        let charge = ctx.reserve_decoded(entry.bytes)?;
         let value = entry.value.clone();
         charge.commit();
         Ok(Some(value))
@@ -205,7 +206,7 @@ fn parse_packet(
     Ok(Some(PacketEntry { value, bytes }))
 }
 
-fn parse_reference(raw: &str, ctx: &mut ImportContext<'_>) -> Result<Option<usize>, ImportError> {
+fn parse_reference(raw: &str, ctx: &mut impl DecodeContext) -> Result<Option<usize>, ImportError> {
     let parsed: RawXmpRef = match serde_json::from_str(raw) {
         Ok(parsed) => parsed,
         Err(error) => {
@@ -259,7 +260,7 @@ fn estimate_json_bytes(value: &Value) -> u64 {
     total
 }
 
-fn report(ctx: &mut ImportContext<'_>, message: String) -> Result<(), ImportError> {
+fn report(ctx: &mut impl DecodeContext, message: String) -> Result<(), ImportError> {
     if ctx.mode() == ImportMode::Strict {
         Err(ImportError::invalid_data(message))
     } else {

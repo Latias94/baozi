@@ -37,7 +37,7 @@ pub(super) fn audit(
                         ),
                         None,
                         Some(QUALITY_HINT.into()),
-                    );
+                    ).subject = Some(super::AuditSubject::Primitive { mesh: mesh_index, primitive: primitive_index });
                 }
             }
             audit_texture_attributes(
@@ -170,7 +170,7 @@ fn audit_texture_attributes(
             format!("Mesh {mesh_index} primitive {primitive_index} uses a normal map without vertex tangents."),
             None,
             Some("baozi convert <in> <out> --preset gpu".into()),
-        );
+        ).subject = Some(super::AuditSubject::Primitive { mesh: mesh_index, primitive: primitive_index });
     }
     for uv_set in missing_uvs {
         report.push_finding(
@@ -179,7 +179,7 @@ fn audit_texture_attributes(
             format!("Mesh {mesh_index} primitive {primitive_index} lacks UV set {uv_set} required by its material."),
             None,
             Some("Author the required UV channel or update the material to use an existing channel.".into()),
-        );
+        ).subject = Some(super::AuditSubject::Primitive { mesh: mesh_index, primitive: primitive_index });
     }
     Ok(())
 }

@@ -90,10 +90,12 @@ pub(in crate::recipe) fn resolve(
         ledger: &mut ledger,
     };
     resolver.walk(&mut value, ROOT, &mut String::from("$"))?;
+    let had_template_markers = is_template || resolver.substitutions != 0;
     let recipe = canonical::finish(value)?;
     Ok(ResolvedRecipe {
         recipe,
         resolved_params: selected,
+        had_template_markers,
     })
 }
 

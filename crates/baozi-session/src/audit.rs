@@ -1,0 +1,419 @@
+use std::path::PathBuf;
+
+use baozi_core::{Primitive, Scene};
+use baozi_eval::audit::{
+    AuditConfig, AuditSeverity, AuditSubject, ContactAnalysis, ContactMatingExemption,
+};
+use baozi_eval::{BakeOptions, EvalError, SceneEvaluator, ScenePose, evaluate_pose_request};
+use baozi_model::csg::CsgControl;
+use baozi_model::{DiagnosticSeverity, ModelErrorKind, Recipe, compile_recipe};
+use baozi_postprocess::{PassContext, PostProcessErrorKind, UnifyAndJoinVertices};
+
+use crate::assets::{AssetContext, PreparedAssets};
+use crate::diagnostics::{DiagnosticSubject, FindingSeverity, Findings};
+use crate::error::{eval_error, invalid};
+use crate::history::HeadManifest;
+use crate::store::{Maintenance, sha256_hex};
+use crate::{
+    AssetIngest, AssetLockManifest, BuildOutputs, ContactConfig, DeliverySpec, DeliveryTarget,
+    ExportSpec, ImportPolicyRecord, PoseRequest, RecipeRevision, SessionBudget, SessionControl,
+    SessionError, SessionErrorKind, SessionHost, VerifySpec, assets, mating,
+};
+
+mod contacts;
+
+pub(crate) struct Evaluation<'a, 'store> {
+    pub(crate) store: &'a Maintenance<'store>,
+    pub(crate) head: &'a HeadManifest,
+    pub(crate) host: &'a dyn SessionHost,
+    pub(crate) budget: &'a SessionBudget,
+    pub(crate) control: &'a SessionControl,
+}
+
+pub(crate) struct SceneBuild {
+    pub(crate) scene: Scene,
+    pub(crate) build_key: String,
+    pub(crate) mating: Vec<ContactMatingExemption>,
+    pub(crate) findings: Findings,
+    pub(crate) input_paths: Vec<PathBuf>,
+}
+
+pub(crate) struct PreparedScene {
+    pub(crate) build: SceneBuild,
+    pub(crate) pose: Option<ScenePose>,
+    pub(crate) pose_key: serde_json::Value,
+    pub(crate) contacts: Option<ContactAnalysis>,
+    pub(crate) delivery: DeliverySpec,
+}
+
+impl Evaluation<'_, '_> {
+    pub(crate) fn assets(
+        &self,
+        recipe: &Recipe,
+        policy: &ImportPolicyRecord,
+        prior: Option<&AssetLockManifest>,
+        ingest: Option<&AssetIngest>,
+        refresh: bool,
+    ) -> Result<PreparedAssets, SessionError> {
+        assets::prepare(
+            recipe,
+            prior,
+            ingest,
+            refresh,
+            &AssetContext {
+                host: self.host,
+                store: self.store,
+                policy,
+                budget: self.budget,
+                control: self.control,
+            },
+        )
+    }
+
+    pub(crate) fn compile_locked(
+        &self,
+        revision: &RecipeRevision,
+        strict: bool,
+    ) -> Result<SceneBuild, SessionError> {
+        let recipe = revision.recipe(&self.budget.model)?;
+        let assets = self.assets(
+            &recipe,
+            &revision.import_policy,
+            Some(&revision.asset_lock),
+            None,
+            false,
+        )?;
+        self.compile(&recipe, revision, assets, strict)
+    }
+
+    pub(crate) fn compile(
+        &self,
+        recipe: &Recipe,
+        revision: &RecipeRevision,
+        mut assets: PreparedAssets,
+        strict: bool,
+    ) -> Result<SceneBuild, SessionError> {
+        let result = compile_recipe(
+            recipe,
+            &self.budget.model,
+            &revision.compile_profile.into(),
+            &mut assets.resolver,
+            CsgControl {
+                cancel: Some(&self.control.cancellation),
+                deadline: None,
+            },
+        )
+        .map_err(|error| {
+            let kind = match error.kind {
+                ModelErrorKind::Cancelled => SessionErrorKind::Cancelled,
+                ModelErrorKind::CsgBackendUnavailable => SessionErrorKind::UnsupportedFeature,
+                ModelErrorKind::BudgetExceeded => SessionErrorKind::BudgetExceeded,
+                _ => SessionErrorKind::CompileFailed,
+            };
+            SessionError::new(kind, error)
+        })?;
+        let mut findings = Findings::default();
+        for diagnostic in assets.diagnostics {
+            findings.producer(diagnostic);
+        }
+        findings.truncation(assets.diagnostics_truncated, strict, "import");
+        // In lenient mode a dropped observation can still reach the caller's severity threshold.
+        if let Some(severity) = assets.max_dropped_diagnostic_severity {
+            findings.push(
+                "session.import_diagnostic_omitted",
+                severity.into(),
+                DiagnosticSubject::Scene,
+                "An import diagnostic at this severity was omitted by the producer",
+            );
+        }
+        for diagnostic in result.diagnostics {
+            findings.push(
+                diagnostic.code,
+                match diagnostic.severity {
+                    DiagnosticSeverity::Info => FindingSeverity::Info,
+                    DiagnosticSeverity::Warning => FindingSeverity::Warning,
+                },
+                diagnostic
+                    .node
+                    .map_or(DiagnosticSubject::Scene, |node| DiagnosticSubject::Node {
+                        node,
+                    }),
+                diagnostic.message,
+            );
+        }
+        Ok(SceneBuild {
+            scene: result.scene,
+            build_key: result.build_key,
+            mating: result
+                .mating_relations
+                .into_iter()
+                .map(mating::exemption)
+                .collect(),
+            findings,
+            input_paths: assets.input_paths,
+        })
+    }
+
+    pub(crate) fn prepare_scene(
+        &self,
+        mut build: SceneBuild,
+        delivery: DeliverySpec,
+        pose_request: &PoseRequest,
+        strict: bool,
+    ) -> Result<PreparedScene, SessionError> {
+        self.condition(
+            &mut build.scene,
+            &mut build.mating,
+            &mut build.findings,
+            &delivery,
+            strict,
+        )?;
+        let (pose, pose_key) = if matches!(pose_request, PoseRequest::Rest {}) {
+            (None, serde_json::json!("rest"))
+        } else {
+            let (pose, key) = self.sample(&build.scene, pose_request)?;
+            (Some(pose), key)
+        };
+        Ok(PreparedScene {
+            build,
+            pose,
+            pose_key,
+            contacts: None,
+            delivery,
+        })
+    }
+
+    pub(crate) fn condition(
+        &self,
+        scene: &mut Scene,
+        mating: &mut Vec<ContactMatingExemption>,
+        findings: &mut Findings,
+        delivery: &DeliverySpec,
+        strict: bool,
+    ) -> Result<(), SessionError> {
+        let diagnostics = self
+            .host
+            .condition_scene(scene, delivery, mating, self.control)?;
+        for diagnostic in diagnostics.diagnostics {
+            findings.producer(diagnostic);
+        }
+        findings.truncation(diagnostics.diagnostics_truncated, strict, "post-process");
+        scene
+            .validate_with_cancellation(&self.control.cancellation)
+            .map_err(|error| {
+                self.control
+                    .check()
+                    .err()
+                    .unwrap_or_else(|| SessionError::new(SessionErrorKind::ValidationFailed, error))
+            })?;
+        Ok(())
+    }
+
+    pub(crate) fn sample(
+        &self,
+        scene: &Scene,
+        request: &PoseRequest,
+    ) -> Result<(ScenePose, serde_json::Value), SessionError> {
+        let evaluator = SceneEvaluator::new();
+        let mut pose = ScenePose::default();
+        let resolved = evaluate_pose_request(
+            &evaluator,
+            scene,
+            &request.into(),
+            &mut pose,
+            Some(&self.control.cancellation),
+        )
+        .map_err(eval_error)?;
+        let key = match (resolved, request) {
+            (Some(id), PoseRequest::AtTime { time_seconds, .. }) => serde_json::json!({
+                "index": id.index(),
+                "name": scene.animations[id.index()].name,
+                "time_bits": time_seconds.to_bits(),
+            }),
+            _ => serde_json::json!("rest"),
+        };
+        Ok((pose, key))
+    }
+
+    pub(crate) fn export(
+        &self,
+        scene: &Scene,
+        findings: &mut Findings,
+        delivery: &DeliverySpec,
+        spec: &ExportSpec,
+        strict: bool,
+    ) -> Result<baozi_export::ExportedAssets, SessionError> {
+        crate::artifact::check_filename(&spec.filename)?;
+        let baked = if let Some(request) = &spec.bake_at {
+            let (pose, _) = self.sample(scene, request)?;
+            let context = PassContext::new().with_cancellation(self.control.cancellation.clone());
+            let unify = |primitive: &Primitive, vertices, indices| {
+                UnifyAndJoinVertices::unify_primitive(primitive, vertices, indices, &context)
+                    .map_err(|error| match error.kind() {
+                        PostProcessErrorKind::Cancelled => EvalError::Cancelled,
+                        PostProcessErrorKind::Allocation(_) => EvalError::Allocation,
+                        _ => EvalError::InvalidData("vertex unification during pose bake"),
+                    })
+            };
+            let mut options = BakeOptions::default().with_vertex_unifier(&unify);
+            options.cancellation = Some(self.control.cancellation.clone());
+            options.max_vertices = self.budget.model.max_vertices;
+            options.max_indices = self.budget.model.max_triangles.saturating_mul(3);
+            options.max_meshes = self.budget.model.max_nodes;
+            Some(
+                SceneEvaluator::new()
+                    .bake_pose_with(scene, &pose, &options)
+                    .map_err(eval_error)?,
+            )
+        } else {
+            None
+        };
+        let export = self.host.export_scene(
+            baked.as_ref().unwrap_or(scene),
+            spec,
+            delivery,
+            strict,
+            self.control,
+        )?;
+        findings.truncation(export.diagnostics.diagnostics_truncated, strict, "export");
+        for diagnostic in export.diagnostics.diagnostics {
+            findings.producer(diagnostic);
+        }
+        Ok(export.assets)
+    }
+
+    pub(crate) fn audit(
+        &self,
+        prepared: &mut PreparedScene,
+        verify: &VerifySpec,
+    ) -> Result<serde_json::Value, SessionError> {
+        let mut config = AuditConfig::for_target(audit_target(prepared.delivery.target));
+        config.max_texture_dimension = verify
+            .max_texture_size
+            .or(prepared.delivery.max_texture_size);
+        config.contacts = self.contact_config(prepared, &verify.contact_config);
+        let scene = &prepared.build.scene;
+        let images = self.host.image_metadata(scene);
+        let cancel = Some(&self.control.cancellation);
+        let pose = prepared.pose.as_ref();
+        let report = if let Some(contacts) = &prepared.contacts {
+            baozi_eval::audit::audit_scene_with_contact_report(
+                scene,
+                pose,
+                &config,
+                Some(&images),
+                &contacts.report,
+                cancel,
+            )
+        } else if let Some(pose) = pose {
+            baozi_eval::audit::audit_scene_at_pose(scene, pose, &config, Some(&images), cancel)
+        } else {
+            baozi_eval::audit::audit_scene(scene, &config, Some(&images), cancel)
+        }
+        .map_err(eval_error)?;
+        for entry in report.findings {
+            if matches!(
+                entry.code,
+                "contact.intersecting" | "contact.unknown" | "contact.near_gap"
+            ) {
+                continue;
+            }
+            let severity = match entry.severity {
+                AuditSeverity::Info => FindingSeverity::Info,
+                AuditSeverity::Warning => FindingSeverity::Warning,
+                _ => FindingSeverity::Error,
+            };
+            let subject = match entry.subject {
+                Some(AuditSubject::Primitive { mesh, primitive }) => {
+                    DiagnosticSubject::Primitive { mesh, primitive }
+                }
+                Some(AuditSubject::Image(image_index)) => DiagnosticSubject::Image { image_index },
+                Some(AuditSubject::Material(material_index)) => {
+                    DiagnosticSubject::Material { material_index }
+                }
+                _ => DiagnosticSubject::Scene,
+            };
+            let finding =
+                prepared
+                    .build
+                    .findings
+                    .push(entry.code, severity, subject, entry.message);
+            finding.metric = entry.metric.filter(|value| value.is_finite());
+            finding.hint = entry.hint;
+        }
+        let metrics = report.metrics;
+        let contacts = report.contacts.map(|report| {
+            serde_json::json!({
+                "body_count": report.body_count,
+                "status_counts": {
+                    "intersecting": report.status_counts.intersecting,
+                    "unknown": report.status_counts.unknown,
+                    "near_gap": report.status_counts.near_gap,
+                    "contact": report.status_counts.contact,
+                    "disjoint": report.status_counts.disjoint,
+                },
+                "unexamined_pairs": report.unexamined_pairs,
+                "budget_incomplete": report.budget_incomplete,
+                "mating_budget_exceeded": report.diagnostics.mating_budget_exceeded,
+            })
+        });
+        Ok(serde_json::json!({
+            "mesh_count": metrics.mesh_count,
+            "instance_count": metrics.instance_count,
+            "material_count": metrics.material_count,
+            "image_count": metrics.image_count,
+            "stored_vertices": metrics.stored_vertices,
+            "stored_triangles": metrics.stored_triangles,
+            "evaluated_vertices": metrics.evaluated_vertices,
+            "evaluated_triangles": metrics.evaluated_triangles,
+            "is_watertight": metrics.is_watertight,
+            "bounds_min_meters": metrics.bounds_min_meters,
+            "bounds_max_meters": metrics.bounds_max_meters,
+            "contacts": contacts,
+        }))
+    }
+
+    pub(crate) fn profile_key(
+        &self,
+        verify: &VerifySpec,
+        delivery: &DeliverySpec,
+        outputs: &BuildOutputs,
+        pose_key: &serde_json::Value,
+        lint: bool,
+    ) -> Result<String, SessionError> {
+        let profile = serde_json::json!({
+            "version": "baozi-session-audit-profile-v1",
+            "fail_on": verify.fail_on,
+            "strict": verify.strict,
+            "max_texture_size": verify.max_texture_size,
+            "for_export": verify.for_export,
+            "contact_config": verify.contact_config,
+            "delivery": delivery,
+            "pose_key": pose_key,
+            "lint": lint,
+            "host_capabilities": self.host.capabilities_tag(),
+            "model_kernel": baozi_model::CRATE_VERSION,
+            "csg_enabled": baozi_model::has_csg_backend(),
+            "contact_memory_cap": self.budget.model.max_memory_bytes,
+            "contact_body_cap": self.budget.model.max_instances,
+            "contact_work_cap": baozi_model::ModelLedger::new(&self.budget.model).max_work_steps(),
+            "exports": outputs.exports,
+            "renders": outputs.renders,
+            "visual_diff": outputs.visual_diff,
+            "preview_texture_bytes": self.budget.max_preview_texture_bytes,
+        });
+        Ok(sha256_hex(&serde_json::to_vec(&profile).map_err(invalid)?))
+    }
+}
+
+fn audit_target(target: DeliveryTarget) -> baozi_eval::audit::AuditTarget {
+    use baozi_eval::audit::AuditTarget;
+    match target {
+        DeliveryTarget::None => AuditTarget::None,
+        DeliveryTarget::Unity => AuditTarget::Unity,
+        DeliveryTarget::Unreal => AuditTarget::Unreal,
+        DeliveryTarget::Godot => AuditTarget::Godot,
+        DeliveryTarget::Bevy => AuditTarget::Bevy,
+        DeliveryTarget::Web => AuditTarget::Web,
+    }
+}

@@ -16,6 +16,7 @@ pub struct ImportReport {
     pub diagnostics: Vec<Diagnostic>,
     /// Distinct resolved paths attempted during import, in first-seen order.
     pub observed_assets: Vec<ObservedAsset>,
+    pub(crate) max_dropped_severity: Option<Severity>,
     /// Source IDs mapped through the configured pipeline's built-in compactions.
     #[cfg(feature = "postprocess")]
     pub postprocess_remap: Option<baozi_postprocess::ArenaRemap>,
@@ -25,6 +26,16 @@ impl ImportReport {
     /// Moves the imported and optionally prepared scene out of the report.
     pub fn into_scene(self) -> Scene {
         self.scene
+    }
+
+    /// Returns whether the diagnostic limit caused import or preparation diagnostics to be omitted.
+    pub fn diagnostics_truncated(&self) -> bool {
+        self.max_dropped_severity.is_some()
+    }
+
+    /// Returns the highest severity among diagnostics omitted due to the diagnostic limit.
+    pub fn max_dropped_diagnostic_severity(&self) -> Option<Severity> {
+        self.max_dropped_severity
     }
 
     /// Returns whether the report contains a warning diagnostic.
@@ -78,11 +89,13 @@ impl ImportReport {
 
 impl From<baozi_import::ImportReport> for ImportReport {
     fn from(report: baozi_import::ImportReport) -> Self {
+        let max_dropped_severity = report.max_dropped_diagnostic_severity();
         Self {
             scene: report.scene,
             format: report.format,
             diagnostics: report.diagnostics,
             observed_assets: report.observed_assets,
+            max_dropped_severity,
             #[cfg(feature = "postprocess")]
             postprocess_remap: None,
         }
@@ -162,6 +175,7 @@ mod tests {
             format: FormatInfo::new("test", "Test", &[]),
             diagnostics: Vec::new(),
             observed_assets: Vec::new(),
+            max_dropped_severity: None,
             #[cfg(feature = "postprocess")]
             postprocess_remap: None,
         };
@@ -186,5 +200,58 @@ mod tests {
             report.errors().collect::<Vec<_>>(),
             [&report.diagnostics[2]]
         );
+    }
+
+    #[cfg(feature = "postprocess")]
+    #[test]
+    fn reports_dropped_severity_from_import_and_postprocessing() {
+        use baozi_import::{FormatImporter, FormatRegistry, ImportContext};
+        use baozi_postprocess::PostProcessPass;
+
+        use crate::{ImportError, ImportLimits, Importer, PassContext, Pipeline, PostProcessError};
+
+        struct Format;
+        impl FormatImporter for Format {
+            fn info(&self) -> FormatInfo {
+                FormatInfo::new("test", "Test", &["toy"])
+            }
+
+            fn import(&self, context: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
+                context.warn(Diagnostic::error("test.import", "error from import"));
+                Ok(Scene::new())
+            }
+        }
+
+        struct Pass;
+        impl PostProcessPass for Pass {
+            fn name(&self) -> &'static str {
+                "test.prepare"
+            }
+
+            fn run(
+                &self,
+                _: &mut Scene,
+                context: &mut PassContext<'_>,
+            ) -> Result<(), PostProcessError> {
+                context.warn(self.name(), "warning from post-processing");
+                Ok(())
+            }
+        }
+
+        for (limit, dropped) in [
+            (0, Some(Severity::Error)),
+            (1, Some(Severity::Warning)),
+            (2, None),
+        ] {
+            let report = Importer::new(FormatRegistry::new())
+                .with_format(Format)
+                .with_limits(ImportLimits::default().with_max_diagnostics(limit))
+                .with_postprocess(Pipeline::new().with(Pass))
+                .read_bytes("test.toy", b"model")
+                .unwrap();
+            assert_eq!(report.diagnostics.len(), limit);
+            assert_eq!(report.diagnostics_truncated(), dropped.is_some());
+            assert_eq!(report.max_dropped_diagnostic_severity(), dropped);
+        }
     }
 }

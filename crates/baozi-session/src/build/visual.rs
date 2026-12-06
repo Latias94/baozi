@@ -1,0 +1,220 @@
+use std::path::PathBuf;
+
+use baozi_eval::preview::{
+    PreviewError, PreviewMode, VisualDiffConfig, VisualDiffMode, VisualDiffVerdict,
+    compare_pose_visuals_with_textures, compare_scene_visuals_with_textures,
+    preflight_visual_comparison, render_contact_preview_with_analysis,
+    render_pose_preview_with_textures, render_scene_preview_with_textures,
+    visual_comparison_texture_budget,
+};
+
+use crate::audit::{Evaluation, PreparedScene};
+use crate::diagnostics::Findings;
+use crate::error::{eval_error, invalid};
+use crate::history::{find_revision, read_revision};
+use crate::{RenderSpec, SessionError, SessionErrorKind, VerifySpec, VisualDiffSpec};
+
+use super::protected_inputs;
+
+pub(super) struct VisualOutput {
+    pub(super) png: Vec<u8>,
+    pub(super) report: serde_json::Value,
+    pub(super) revision_id: String,
+    pub(super) input_paths: Vec<PathBuf>,
+}
+
+impl Evaluation<'_, '_> {
+    pub(super) fn preview(
+        &self,
+        prepared: &mut PreparedScene,
+        render: &RenderSpec,
+        strict: bool,
+    ) -> Result<Vec<u8>, SessionError> {
+        let mut config = render.preview_config();
+        let scene = &prepared.build.scene;
+        let cancel = Some(&self.control.cancellation);
+        let pose = prepared.pose.as_ref();
+        let output = if config.mode == PreviewMode::Contact {
+            let analysis = prepared
+                .contacts
+                .as_ref()
+                .expect("computed for contact preview")
+                .clone();
+            render_contact_preview_with_analysis(scene, pose, &config, analysis, cancel)
+        } else {
+            let max_bytes = self
+                .budget
+                .max_preview_texture_bytes
+                .min(config.budget.max_memory_bytes);
+            let textures =
+                self.host
+                    .preview_textures(scene, config.mode, max_bytes, self.control)?;
+            check_texture_budget(
+                &mut prepared.build.findings,
+                textures.budget_exceeded || textures.decoded_bytes > max_bytes,
+                strict,
+            );
+            config.budget.max_memory_bytes = config
+                .budget
+                .max_memory_bytes
+                .saturating_sub(textures.decoded_bytes);
+            match pose {
+                Some(pose) => render_pose_preview_with_textures(
+                    scene,
+                    pose,
+                    &config,
+                    &textures.textures,
+                    cancel,
+                ),
+                None => {
+                    render_scene_preview_with_textures(scene, &config, &textures.textures, cancel)
+                }
+            }
+        }
+        .map_err(preview_error)?;
+        self.control.check()?;
+        self.host.encode_png(&output.image)
+    }
+
+    pub(super) fn visual_diff(
+        &self,
+        candidate: &mut PreparedScene,
+        spec: &VisualDiffSpec,
+        verify: &VerifySpec,
+    ) -> Result<VisualOutput, SessionError> {
+        crate::artifact::check_filename(&spec.render.filename)?;
+        let selected = find_revision(self.store, self.head, &spec.against)?;
+        let revision_id = selected.revision_id().ok_or_else(|| {
+            SessionError::new(
+                SessionErrorKind::NotFound,
+                "visual comparison requires a baseline recipe",
+            )
+        })?;
+        let revision = read_revision(self.store, Some(revision_id))?.expect("presence checked");
+        let build = self.compile_locked(&revision, verify.strict)?;
+        let mut baseline = self.prepare_scene(
+            build,
+            candidate.delivery.clone(),
+            &verify.pose,
+            verify.strict,
+        )?;
+        candidate
+            .build
+            .findings
+            .observe_comparison(&mut baseline.build.findings);
+        let left = &baseline.build.scene;
+        let right = &candidate.build.scene;
+        let preview_config = spec.render.preview_config();
+        let mut config = VisualDiffConfig::default();
+        config.width = spec.render.size.unwrap_or(512);
+        config.height = config.width;
+        config.layout = preview_config.layout;
+        config.heatmap = true;
+        config.mode = match preview_config.mode {
+            PreviewMode::Clay => VisualDiffMode::Clay,
+            PreviewMode::Normals => VisualDiffMode::Normals,
+            PreviewMode::Albedo => VisualDiffMode::Albedo,
+            _ => {
+                return Err(invalid(
+                    "visual comparison mode must be clay, normals, or albedo",
+                ));
+            }
+        };
+        let cancel = &self.control.cancellation;
+        preflight_visual_comparison([left, right], &config, cancel).map_err(eval_error)?;
+        let mut max_bytes = self.budget.max_preview_texture_bytes;
+        if config.mode == VisualDiffMode::Albedo {
+            max_bytes = max_bytes.min(
+                visual_comparison_texture_budget(
+                    (left, baseline.pose.as_ref()),
+                    (right, candidate.pose.as_ref()),
+                    &config,
+                    cancel,
+                )
+                .map_err(eval_error)?,
+            );
+        }
+        let left_textures =
+            self.host
+                .preview_textures(left, preview_config.mode, max_bytes, self.control)?;
+        let remaining = max_bytes.saturating_sub(left_textures.decoded_bytes);
+        let right_textures =
+            self.host
+                .preview_textures(right, preview_config.mode, remaining, self.control)?;
+        let exhausted = left_textures.budget_exceeded
+            || right_textures.budget_exceeded
+            || left_textures.decoded_bytes > max_bytes
+            || right_textures.decoded_bytes > remaining;
+        check_texture_budget(&mut candidate.build.findings, exhausted, verify.strict);
+        let diff = match (baseline.pose.as_ref(), candidate.pose.as_ref()) {
+            (Some(left_pose), Some(right_pose)) => compare_pose_visuals_with_textures(
+                (left, left_pose),
+                (right, right_pose),
+                &config,
+                &left_textures.textures,
+                &right_textures.textures,
+                cancel,
+            ),
+            _ => compare_scene_visuals_with_textures(
+                left,
+                right,
+                &config,
+                &left_textures.textures,
+                &right_textures.textures,
+                cancel,
+            ),
+        }
+        .map_err(eval_error)?;
+        let verdict = match diff.verdict {
+            VisualDiffVerdict::Match => "match",
+            VisualDiffVerdict::Different => "different",
+            _ => "inconclusive",
+        };
+        let png = self.host.encode_png(
+            &diff
+                .heatmap
+                .ok_or_else(|| invalid("visual comparison did not produce a heatmap"))?,
+        )?;
+        let details = serde_json::json!({
+            "verdict": verdict,
+            "equal": diff.equal,
+            "baseline_commit": selected.id,
+            "failure_reasons": diff.failure_reasons.iter().map(|reason| format!("{reason:?}")).collect::<Vec<_>>(),
+        });
+        Ok(VisualOutput {
+            png,
+            report: details,
+            revision_id: revision_id.to_owned(),
+            input_paths: protected_inputs(
+                self.control,
+                Some(&revision),
+                baseline.build.input_paths,
+            ),
+        })
+    }
+}
+
+fn check_texture_budget(findings: &mut Findings, exhausted: bool, strict: bool) {
+    if exhausted {
+        findings.incomplete();
+        let message = "The decoded preview texture budget was exhausted";
+        if strict {
+            findings.gate("preview.texture_budget_exhausted", message);
+        }
+        findings.push(
+            "preview.texture_budget_exhausted",
+            crate::FindingSeverity::Warning,
+            crate::DiagnosticSubject::Scene,
+            message,
+        );
+    }
+}
+
+fn preview_error(error: PreviewError) -> SessionError {
+    let kind = match error {
+        PreviewError::BudgetExceeded { .. } => SessionErrorKind::BudgetExceeded,
+        PreviewError::Cancelled => SessionErrorKind::Cancelled,
+        _ => SessionErrorKind::ValidationFailed,
+    };
+    SessionError::new(kind, error)
+}

@@ -1,0 +1,162 @@
+use std::collections::BTreeMap;
+
+use baozi_model::recipe::{ParamKind, ParamValue};
+use serde::de::{DeserializeOwned, Error};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::value::RawValue;
+
+// Plain edit JSON uses integers without a signedness tag. Stored revisions and
+// diffs retain the exact variant, including small unsigned integers from Rust.
+#[derive(Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+enum TypedParam<S> {
+    Int(i64),
+    Uint(u64),
+    Float(f64),
+    Bool(bool),
+    String(S),
+}
+
+impl<'de> Deserialize<'de> for TypedParam<String> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // An adjacently tagged derive may buffer `value` before seeing `kind`.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            kind: ParamKind,
+            value: Box<RawValue>,
+        }
+
+        let Wire { kind, value } = Wire::deserialize(deserializer)?;
+        match kind {
+            ParamKind::Int => decode(&value).map(Self::Int),
+            ParamKind::Uint => decode(&value).map(Self::Uint),
+            ParamKind::Float => parse_float(&value).map(Self::Float),
+            ParamKind::Bool => decode(&value).map(Self::Bool),
+            ParamKind::String => decode(&value).map(Self::String),
+        }
+    }
+}
+
+pub(crate) fn deserialize_float<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<f64, D::Error> {
+    let raw = Box::<RawValue>::deserialize(deserializer)?;
+    parse_float(&raw)
+}
+
+pub(crate) fn deserialize_override<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<ParamValue, D::Error> {
+    let raw = Box::<RawValue>::deserialize(deserializer)?;
+    parse_override(&raw)
+}
+
+pub(crate) fn deserialize_overrides<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, ParamValue>, D::Error> {
+    BTreeMap::<String, Box<RawValue>>::deserialize(deserializer)?
+        .into_iter()
+        .map(|(name, raw)| parse_override(&raw).map(|value| (name, value)))
+        .collect()
+}
+
+fn parse_override<E: Error>(raw: &RawValue) -> Result<ParamValue, E> {
+    let token = raw.get();
+    match token.as_bytes().first() {
+        Some(b'"') => decode(raw).map(ParamValue::String),
+        Some(b't' | b'f') => decode(raw).map(ParamValue::Bool),
+        Some(b'-' | b'0'..=b'9') => {
+            if token != "-0"
+                && let Ok(value) = token.parse::<i64>()
+            {
+                return Ok(ParamValue::Int(value));
+            }
+            if let Ok(value) = token.parse::<u64>() {
+                return Ok(ParamValue::Uint(value));
+            }
+            parse_float(raw).map(ParamValue::Float)
+        }
+        _ => Err(E::custom("expected a scalar parameter value")),
+    }
+}
+
+fn parse_float<E: Error>(raw: &RawValue) -> Result<f64, E> {
+    // Parse the original token directly without changing serde_json features
+    // for other consumers of the workspace's model and CLI crates.
+    raw.get()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| E::custom("expected a finite JSON number"))
+}
+
+fn decode<T: DeserializeOwned, E: Error>(raw: &RawValue) -> Result<T, E> {
+    serde_json::from_str(raw.get()).map_err(E::custom)
+}
+
+impl<'a> From<&'a ParamValue> for TypedParam<&'a str> {
+    fn from(value: &'a ParamValue) -> Self {
+        match value {
+            ParamValue::Int(value) => Self::Int(*value),
+            ParamValue::Uint(value) => Self::Uint(*value),
+            ParamValue::Float(value) => Self::Float(*value),
+            ParamValue::Bool(value) => Self::Bool(*value),
+            ParamValue::String(value) => Self::String(value),
+        }
+    }
+}
+
+impl From<TypedParam<String>> for ParamValue {
+    fn from(value: TypedParam<String>) -> Self {
+        match value {
+            TypedParam::Int(value) => Self::Int(value),
+            TypedParam::Uint(value) => Self::Uint(value),
+            TypedParam::Float(value) => Self::Float(value),
+            TypedParam::Bool(value) => Self::Bool(value),
+            TypedParam::String(value) => Self::String(value),
+        }
+    }
+}
+
+pub(super) mod map {
+    use super::*;
+
+    pub(in crate::revision) fn serialize<S: Serializer>(
+        values: &BTreeMap<String, ParamValue>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(
+            values
+                .iter()
+                .map(|(name, value)| (name, TypedParam::from(value))),
+        )
+    }
+
+    pub(in crate::revision) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<String, ParamValue>, D::Error> {
+        let values = BTreeMap::<String, TypedParam<String>>::deserialize(deserializer)?;
+        Ok(values
+            .into_iter()
+            .map(|(name, value)| (name, value.into()))
+            .collect())
+    }
+}
+
+pub(super) mod optional {
+    use super::*;
+
+    pub(in crate::revision) fn serialize<S: Serializer>(
+        value: &Option<ParamValue>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value.as_ref().map(TypedParam::from).serialize(serializer)
+    }
+
+    pub(in crate::revision) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<ParamValue>, D::Error> {
+        Ok(Option::<TypedParam<String>>::deserialize(deserializer)?.map(Into::into))
+    }
+}

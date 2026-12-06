@@ -275,7 +275,9 @@ fn diagnostics_display_explicit_codes_and_keep_existing_defaults() {
     let mut context = PassContext::default().with_max_diagnostics(2);
     context.warn("simplify", "default code");
     context.warn_with_code("unwrap", "uv.empty_chart", "empty chart");
+    assert!(!context.diagnostics_truncated());
     context.warn("discarded", "diagnostic cap reached");
+    assert!(context.diagnostics_truncated());
     let warnings = context.into_diagnostics();
     assert_eq!(warnings.len(), 2);
     assert_eq!(warnings[0].code, "simplify");

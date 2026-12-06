@@ -11,7 +11,8 @@ use baozi_core::{
 };
 use baozi_import::util::alloc::try_reserve;
 use baozi_import::{
-    Diagnostic, ImportContext, ImportError, ImportErrorKind, ImportLimits, ImportMode,
+    Diagnostic, DiagnosticSubject, ImportContext, ImportError, ImportErrorKind, ImportLimits,
+    ImportMode,
 };
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -21,7 +22,7 @@ use crate::accessor::{AccessorData, Component, Shape};
 use crate::budget::{DecodeBudget, decoded_array};
 use crate::integer;
 use crate::mesh::read_mesh;
-use crate::resources::Resources;
+use crate::resources::{DecodeContext, Resources};
 use crate::schema::{Document, Extensions, NODE_VISIBILITY, id, item, metadata_value};
 
 pub(crate) use animation::{RawAnimation, read_animations};
@@ -163,10 +164,11 @@ pub(crate) fn read_scene(
     let variant_count = scene.material_variants.len();
     for (index, raw) in doc.nodes.iter().enumerate() {
         ctx.check_cancelled()?;
+        let subject = DiagnosticSubject::Node { node: index };
         let visibility = raw.visibility(index)?;
         let Some(node_id) = nodes[index] else {
             if ctx.mode() == ImportMode::Strict && raw.matrix.is_some() {
-                transform(raw, index, ctx)?;
+                transform(raw, index, &mut ctx.for_subject(subject))?;
             }
             continue;
         };
@@ -178,7 +180,7 @@ pub(crate) fn read_scene(
             .iter()
             .filter_map(|&child| nodes[child])
             .collect();
-        node.transform = transform(raw, index, ctx)?;
+        node.transform = transform(raw, index, &mut ctx.for_subject(subject))?;
         node.source_index = crate::provenance::index(index)?;
         node.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
         if let Some(visibility) = visibility {
@@ -189,7 +191,10 @@ pub(crate) fn read_scene(
                     .insert("gltf.node_visibility.extras".into(), metadata_value(value));
             }
         }
-        if let Some(packet) = doc.xmp.resolve(raw.extensions.as_ref(), ctx)? {
+        if let Some(packet) = doc
+            .xmp
+            .resolve(raw.extensions.as_ref(), &mut ctx.for_subject(subject))?
+        {
             node.metadata.insert(crate::xmp::NAME.into(), packet);
         }
         let gpu_instancing = raw
@@ -217,7 +222,16 @@ pub(crate) fn read_scene(
                     None
                 };
                 let instance_transforms = gpu_instancing
-                    .map(|payload| instancing::read(doc, resources, payload, ctx))
+                    .map(|payload| {
+                        let max_vertices = ctx.limits().max_vertices;
+                        instancing::read(
+                            doc,
+                            resources,
+                            payload,
+                            max_vertices,
+                            &mut ctx.for_subject(subject),
+                        )
+                    })
                     .transpose()?;
                 let instance = MeshInstanceId(id(scene.mesh_instances.len())?);
                 try_reserve(&mut scene.mesh_instances, 1, "glTF mesh instances")?;
@@ -362,7 +376,7 @@ fn node_scope(
 fn transform(
     raw: &RawNode,
     index: usize,
-    ctx: &mut ImportContext<'_>,
+    ctx: &mut impl DecodeContext,
 ) -> Result<AuthoredTransform, ImportError> {
     if let Some(matrix) = raw.matrix {
         let matrix = Mat4::from(matrix);

@@ -1,0 +1,263 @@
+use baozi_eval::ContactMatingExemption;
+use baozi_postprocess::{GenerateBakedTextureTangents, PackUvs, UvPackDestination, UvPackScope};
+
+use crate::PostProcessFlags as Flags;
+use crate::{
+    Diagnostic, PassContext, Pipeline, PostProcessError, PostProcessErrorKind, Scene, SceneSpace,
+};
+
+use super::{
+    DeliverySpec, DeliveryTarget, HostDiagnostics, NormalHandedness, SessionControl, SessionError,
+    SessionErrorKind, UvAtlasScope, UvDestination, eval_error, mating,
+};
+
+pub(super) fn condition_scene(
+    scene: &mut Scene,
+    delivery: &DeliverySpec,
+    relations: &mut Vec<ContactMatingExemption>,
+    control: &SessionControl,
+) -> Result<HostDiagnostics, SessionError> {
+    control.check()?;
+    let pipeline = pipeline(scene, delivery)?;
+    let had_metadata = mating::has_metadata(scene);
+    let mut dropped = 0;
+    if relations.is_empty() && had_metadata {
+        let gltf_provenance = scene.space == SceneSpace::GLTF
+            && scene.nodes.iter().any(|node| node.source_index.is_some());
+        (*relations, dropped) =
+            mating::read_metadata(scene, gltf_provenance, &control.cancellation)
+                .map_err(eval_error)?;
+    }
+
+    let mut context = PassContext::new().with_cancellation(control.cancellation.clone());
+    if let Some(pipeline) = pipeline {
+        warn_target_profile(delivery, &mut context);
+        dropped += mating::run_pipeline(&pipeline, scene, &mut context, relations)
+            .map_err(postprocess_error)?;
+    }
+    control.check()?;
+    if had_metadata || delivery.embed_mating_metadata {
+        mating::update_metadata(scene, relations);
+    }
+    if let Some(message) = mating::unmapped_message(dropped) {
+        context.warn_with_code("contact", mating::UNMAPPED_CODE, message);
+    }
+    control.check()?;
+    Ok(HostDiagnostics {
+        diagnostics_truncated: context.diagnostics_truncated(),
+        diagnostics: context
+            .into_diagnostics()
+            .into_iter()
+            .map(|diagnostic| Diagnostic::warning(diagnostic.code, diagnostic.message))
+            .collect(),
+    })
+}
+
+fn pipeline(scene: &Scene, delivery: &DeliverySpec) -> Result<Option<Pipeline>, SessionError> {
+    let packing = uv_packing(delivery)?;
+    let has_target = delivery.target != DeliveryTarget::None;
+    let web = delivery.target == DeliveryTarget::Web;
+    let gltf = delivery.is_gltf_output();
+    let flip_green = match delivery.normal_handedness {
+        NormalHandedness::Auto => delivery.target == DeliveryTarget::Unreal && !gltf,
+        NormalHandedness::Opengl => false,
+        NormalHandedness::Directx => true,
+    };
+    let texture_size = delivery.max_texture_size.or(web.then_some(2048));
+    if texture_size == Some(0) {
+        return Err(invalid("max_texture_size must be greater than zero"));
+    }
+    if !cfg!(feature = "image-codec") {
+        check_codec_requirements(scene, delivery, flip_green, texture_size)?;
+    }
+
+    let space = match (delivery.target, gltf) {
+        (DeliveryTarget::None, _) => None,
+        (DeliveryTarget::Unity, false) => Some(SceneSpace::UNITY),
+        (DeliveryTarget::Unreal, false) => Some(SceneSpace::UNREAL),
+        _ => Some(SceneSpace::GLTF),
+    };
+    let optimize = delivery.optimize.unwrap_or(has_target);
+    let mut flags = Flags::empty();
+    if has_target {
+        flags.insert(
+            Flags::TRIANGULATE
+                | Flags::GENERATE_NORMALS
+                | Flags::UNIFY_AND_JOIN_VERTICES
+                | Flags::REMOVE_DEGENERATES
+                | Flags::SANITIZE_INVALID_DATA
+                | Flags::LIMIT_BONE_WEIGHTS
+                | Flags::GENERATE_BOUNDS,
+        );
+    }
+    if optimize {
+        flags.insert(
+            Flags::REMOVE_REDUNDANT_MATERIALS
+                | Flags::OPTIMIZE_GRAPH
+                | Flags::OPTIMIZE_MESHES
+                | Flags::OPTIMIZE_VERTEX_CACHE
+                | Flags::OPTIMIZE_OVERDRAW
+                | Flags::OPTIMIZE_VERTEX_FETCH,
+        );
+        if gltf
+            || delivery.output_format.as_deref().is_some_and(|format| {
+                format.eq_ignore_ascii_case("stl") || format.eq_ignore_ascii_case("3mf")
+            })
+        {
+            flags.insert(Flags::TRIANGULATE);
+        }
+    }
+
+    if flags.is_empty() && packing.is_none() && !flip_green && texture_size.is_none() {
+        return Ok(None);
+    }
+    let mut pipeline = Pipeline::from_flags(flags);
+    if let Some(space) = space {
+        pipeline = pipeline
+            .with_target_space(space)
+            .insert_after(Flags::GENERATE_TANGENTS, GenerateBakedTextureTangents);
+    }
+    if let Some(pack) = packing {
+        pipeline = pipeline.insert_before(Flags::GENERATE_TANGENTS, pack);
+    }
+    #[cfg(feature = "image-codec")]
+    let pipeline = with_image_passes(pipeline, delivery.target, gltf, flip_green, texture_size);
+    Ok(Some(pipeline))
+}
+
+fn uv_packing(delivery: &DeliverySpec) -> Result<Option<PackUvs>, SessionError> {
+    if !delivery.pack_uvs {
+        if delivery.uv_padding.is_some()
+            || delivery.uv_resolution.is_some()
+            || delivery.uv_scope.is_some()
+            || delivery.uv_destination.is_some()
+        {
+            return Err(invalid("UV atlas settings require pack_uvs"));
+        }
+        return Ok(None);
+    }
+    let resolution = delivery.uv_resolution.unwrap_or(1024);
+    if resolution == 0 {
+        return Err(invalid("uv_resolution must be greater than zero"));
+    }
+    let scope = match delivery.uv_scope.unwrap_or_default() {
+        UvAtlasScope::PerMaterial => UvPackScope::PerMaterial,
+        UvAtlasScope::Scene => UvPackScope::GlobalScene,
+    };
+    let destination = match delivery.uv_destination.unwrap_or_default() {
+        UvDestination::Auto => UvPackDestination::AutoNewSet,
+        UvDestination::New(index) => UvPackDestination::NewSet(index),
+        UvDestination::Replace(index) => UvPackDestination::Replace(index),
+    };
+    Ok(Some(
+        PackUvs::default()
+            .with_padding_px(delivery.uv_padding.unwrap_or(4))
+            .with_target_resolution(resolution)
+            .with_scope(scope)
+            .with_destination(destination),
+    ))
+}
+
+#[cfg(feature = "image-codec")]
+fn with_image_passes(
+    mut pipeline: Pipeline,
+    target: DeliveryTarget,
+    gltf: bool,
+    flip_green: bool,
+    texture_size: Option<u32>,
+) -> Pipeline {
+    use crate::image_codec::{DecodeLimits, FlipNormalGreen, PackPbrChannels, TextureTranscoder};
+
+    let limits = DecodeLimits::from_import_limits(crate::ImportLimits::default());
+    let web = target == DeliveryTarget::Web;
+    if target != DeliveryTarget::None {
+        let pack = if target == DeliveryTarget::Unity && !gltf {
+            PackPbrChannels::unity_metallic_smoothness()
+        } else {
+            PackPbrChannels::orm()
+        };
+        pipeline = pipeline.insert_before(
+            Flags::REMOVE_REDUNDANT_MATERIALS,
+            pack.with_keep_smaller_source(web).with_limits(limits),
+        );
+    }
+    if flip_green {
+        pipeline = pipeline.with(FlipNormalGreen::new().with_limits(limits));
+    }
+    if texture_size.is_some() {
+        let transcoder = if web && gltf {
+            TextureTranscoder::web().with_keep_smaller_source(true)
+        } else {
+            TextureTranscoder::preserve()
+        };
+        let transcoder = transcoder
+            .with_limits(limits)
+            .with_max_dimension(texture_size);
+        pipeline = pipeline.with(transcoder.into_pass());
+    }
+    pipeline
+}
+
+fn check_codec_requirements(
+    scene: &Scene,
+    delivery: &DeliverySpec,
+    flip_green: bool,
+    texture_size: Option<u32>,
+) -> Result<(), SessionError> {
+    use crate::scene::TextureRole;
+
+    if delivery.normal_handedness == NormalHandedness::Directx
+        || delivery.max_texture_size.is_some()
+        || texture_size.is_some() && !scene.images.is_empty()
+        || delivery.target != DeliveryTarget::None
+            && scene.materials.iter().any(|material| {
+                material.bindings.iter().any(|binding| match binding.role {
+                    TextureRole::Metallic
+                    | TextureRole::Roughness
+                    | TextureRole::MetallicRoughness => true,
+                    TextureRole::Occlusion => {
+                        delivery.target != DeliveryTarget::Unity || delivery.is_gltf_output()
+                    }
+                    TextureRole::Normal | TextureRole::ClearcoatNormal => flip_green,
+                    _ => false,
+                })
+            })
+    {
+        return Err(SessionError::new(
+            SessionErrorKind::UnsupportedFeature,
+            "delivery texture conditioning requires the image-codec feature",
+        ));
+    }
+    Ok(())
+}
+
+fn warn_target_profile(delivery: &DeliverySpec, context: &mut PassContext<'_>) {
+    if !delivery.is_gltf_output() {
+        return;
+    }
+    let (code, message) = match delivery.target {
+        DeliveryTarget::Unity => (
+            "target.unity_gltf_profile",
+            "Unity glTF and GLB use glTF coordinates and standard ORM texture packing",
+        ),
+        DeliveryTarget::Unreal => (
+            "target.unreal_gltf_profile",
+            "Unreal glTF and GLB use glTF coordinates and OpenGL normal maps by default",
+        ),
+        _ => return,
+    };
+    context.warn_with_code("delivery", code, message);
+}
+
+fn invalid(message: &str) -> SessionError {
+    SessionError::new(SessionErrorKind::InvalidRequest, message)
+}
+
+fn postprocess_error(error: PostProcessError) -> SessionError {
+    let kind = match error.kind() {
+        PostProcessErrorKind::Cancelled => SessionErrorKind::Cancelled,
+        PostProcessErrorKind::Allocation(_) => SessionErrorKind::BudgetExceeded,
+        _ => SessionErrorKind::ValidationFailed,
+    };
+    SessionError::new(kind, error)
+}

@@ -213,13 +213,18 @@ fn warnings_use_serial_order_and_the_callers_remaining_limit() {
             let error = SimplifyMesh::default()
                 .run(&mut scene, &mut context)
                 .unwrap_err();
-            (error.to_string(), context.into_diagnostics())
+            (
+                error.to_string(),
+                context.diagnostics_truncated(),
+                context.into_diagnostics(),
+            )
         };
         let actual = run(PassContext::default().with_thread_pool(&parallel));
         assert_eq!(actual, run(PassContext::default()));
         assert!(actual.0.starts_with("invalid Triangles topology"));
-        assert_eq!(actual.1.len(), expected_order.len().min(limit));
-        for (diagnostic, prefix) in actual.1.iter().zip(expected_order) {
+        assert_eq!(actual.1, limit < expected_order.len());
+        assert_eq!(actual.2.len(), expected_order.len().min(limit));
+        for (diagnostic, prefix) in actual.2.iter().zip(expected_order) {
             assert!(diagnostic.message.starts_with(prefix), "{diagnostic}");
         }
     }

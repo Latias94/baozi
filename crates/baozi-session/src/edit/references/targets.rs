@@ -1,0 +1,120 @@
+use std::collections::BTreeMap;
+
+use baozi_model::recipe::{InstanceNode, MotionDef, NodeDef};
+use baozi_model::{ModelBudget, ModelLedger, Recipe};
+
+use crate::SessionError;
+use crate::revision::invalid_model;
+
+pub(super) fn validate(recipe: &Recipe, budget: &ModelBudget) -> Result<(), SessionError> {
+    let names = recipe
+        .animations
+        .iter()
+        .map(|track| track.target.as_str())
+        .chain(recipe.motions.iter().map(|motion| match motion {
+            MotionDef::Spin { target, .. }
+            | MotionDef::Oscillate { target, .. }
+            | MotionDef::Orbit { target, .. } => target.as_str(),
+        }));
+    let mut targets = Targets {
+        recipe,
+        ledger: ModelLedger::new(budget),
+        counts: names.map(|name| (name, 0)).collect(),
+    };
+    if targets.counts.is_empty() {
+        return Ok(());
+    }
+    targets.placements(&recipe.roots, 1)?;
+    for (name, count) in targets.counts {
+        let problem = match count {
+            0 => "unknown",
+            1 => continue,
+            _ => "ambiguous",
+        };
+        return Err(super::invalid(format!(
+            "{problem} animation or motion target {name:?}"
+        )));
+    }
+    Ok(())
+}
+
+struct Targets<'a> {
+    recipe: &'a Recipe,
+    ledger: ModelLedger,
+    counts: BTreeMap<&'a str, u8>,
+}
+
+impl<'a> Targets<'a> {
+    fn see(&mut self, name: &str) {
+        if let Some(count) = self.counts.get_mut(name) {
+            *count = (*count + 1).min(2);
+        }
+    }
+
+    fn placements(&mut self, nodes: &'a [InstanceNode], depth: usize) -> Result<(), SessionError> {
+        self.ledger
+            .charge_instances(nodes.len())
+            .map_err(invalid_model)?;
+        for node in nodes {
+            if let Some(name) = node.name.as_deref() {
+                self.see(name);
+            }
+            if let Some(skin) = &node.skin {
+                let skeleton = &self.recipe.skeletons[&skin.skeleton];
+                self.ledger
+                    .charge_work(skeleton.joints.len())
+                    .map_err(invalid_model)?;
+                for joint in &skeleton.joints {
+                    self.see(&joint.name);
+                    if let Some(instance) = node.name.as_deref() {
+                        self.see(&format!("{instance}/{}", joint.name));
+                    }
+                }
+            }
+            self.shape(&node.source, depth)?;
+            self.placements(&node.children, depth + 1)?;
+        }
+        Ok(())
+    }
+
+    fn shape(&mut self, source: &'a str, depth: usize) -> Result<(), SessionError> {
+        self.ledger.charge_work(1).map_err(invalid_model)?;
+        self.ledger.check_depth(depth).map_err(invalid_model)?;
+        let def = &self.recipe.defs[source];
+        match def {
+            NodeDef::Transform { source, .. }
+            | NodeDef::Mirror { source, .. }
+            | NodeDef::DefineSockets { source, .. } => self.shape(source, depth),
+            NodeDef::Group { children } => self.placements(children, depth + 1),
+            NodeDef::ArrayLinear { source, count, .. }
+            | NodeDef::ArrayRadial { source, count, .. } => {
+                self.ledger
+                    .charge_instances(*count)
+                    .map_err(invalid_model)?;
+                for _ in 0..*count {
+                    self.shape(source, depth + 1)?;
+                }
+                Ok(())
+            }
+            NodeDef::PlaceOnTop { target, child, .. }
+            | NodeDef::AttachSocket { target, child, .. } => {
+                let [target_name, child_name] = super::generated_names(def);
+                self.ledger.charge_instances(2).map_err(invalid_model)?;
+                for name in [target_name, child_name].into_iter().flatten() {
+                    self.see(name);
+                }
+                self.shape(target, depth + 1)?;
+                self.shape(
+                    child,
+                    depth
+                        + if target_name.is_some() || child_name.is_some() {
+                            2
+                        } else {
+                            1
+                        },
+                )
+            }
+            _ => Ok(()),
+        }
+    }
+}

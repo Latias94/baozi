@@ -20,7 +20,9 @@ pub use contact::{
     ContactTriangleRef, ContactUnknownReason, analyze_pose_contacts, analyze_scene_contacts,
 };
 pub use images::ImageAuditInput;
-pub use report::{AuditFinding, AuditMetrics, AuditReport, AuditSeverity, ImageAuditEntry};
+pub use report::{
+    AuditFinding, AuditMetrics, AuditReport, AuditSeverity, AuditSubject, ImageAuditEntry,
+};
 
 const QUALITY_HINT: &str = "baozi convert <in> <out> --preset quality";
 
@@ -149,13 +151,15 @@ fn audit(
                 contact::findings(&mut report, contacts, &config.contacts);
             }
         }
-        Err(EvalError::Validation(error)) => report.push_finding(
-            AuditSeverity::Error,
-            "scene.invalid",
-            format!("Scene validation failed with {error}"),
-            None,
-            None,
-        ),
+        Err(EvalError::Validation(error)) => {
+            report.push_finding(
+                AuditSeverity::Error,
+                "scene.invalid",
+                format!("Scene validation failed with {error}"),
+                None,
+                None,
+            );
+        }
         Err(error) => return Err(error),
     }
     geometry::audit(scene, &mut report, cancellation)?;

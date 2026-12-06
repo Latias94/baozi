@@ -4,7 +4,8 @@ use baozi_core::{
 };
 use baozi_format_gltf::GltfImporter;
 use baozi_import::{
-    FormatRegistry, ImageLoadPolicy, ImportError, ImportMode, ImportReport, Importer,
+    DiagnosticSubject, FormatRegistry, ImageLoadPolicy, ImportError, ImportMode, ImportReport,
+    Importer,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -336,6 +337,13 @@ fn outside_and_optional_opaque_channels_preserve_duration_without_opening_their_
     doc["animations"][0]["channels"][1] = channel("/materials/1/extras/name~1with~0escapes", 3);
     let report = read(&doc, ImportMode::Lenient).unwrap();
     assert_eq!(report.diagnostics[0].code, "gltf-animation-pointer");
+    assert_eq!(
+        report.diagnostics[0].subject,
+        Some(DiagnosticSubject::Animation {
+            clip: 0,
+            channel: Some(1)
+        })
+    );
     assert_eq!(report.scene.animations[0].duration, 4.0);
     assert_eq!(report.scene.animations[0].channels.len(), 1);
 

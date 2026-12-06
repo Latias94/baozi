@@ -594,13 +594,7 @@ impl Importer {
         options: &ImportOptions,
     ) -> Result<ImportReport, ImportError> {
         let (scene, format, context) = self.execute(io, path, handle, options, import_scene)?;
-        let (diagnostics, observed_assets) = context.finish();
-        Ok(ImportReport {
-            scene,
-            format,
-            diagnostics,
-            observed_assets,
-        })
+        Ok(context.into_report(scene, format))
     }
 
     fn execute<'a, T>(

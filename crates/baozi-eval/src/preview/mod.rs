@@ -199,7 +199,7 @@ pub fn render_contact_preview_with_analysis(
         .ok_or_else(|| memory_error(usize::MAX, config.budget.max_memory_bytes))?;
     let config = config.with_mode(PreviewMode::Contact);
     let textures = PreviewTextures::default();
-    let contacts = ContactInput::Ready(contacts);
+    let contacts = ContactInput::Ready(Box::new(contacts));
     with_reserved_memory(&config, retained, |config| match pose {
         Some(pose) => render_pose(scene, pose, config, &textures, contacts, cancellation),
         None => render_scene(scene, config, &textures, contacts, cancellation),
@@ -209,7 +209,7 @@ pub fn render_contact_preview_with_analysis(
 enum ContactInput<'a> {
     Default,
     Configured(&'a ContactAuditConfig),
-    Ready(ContactAnalysis),
+    Ready(Box<ContactAnalysis>),
 }
 
 fn render_pose(
@@ -237,7 +237,7 @@ fn render_pose(
         .then(|| WidePose::new(scene, pose, cancellation))
         .transpose()?;
     let analysis = match contacts {
-        ContactInput::Ready(analysis) => Some(analysis),
+        ContactInput::Ready(analysis) => Some(*analysis),
         _ if config.mode != PreviewMode::Contact => None,
         contacts => {
             let defaults = ContactAuditConfig::default();

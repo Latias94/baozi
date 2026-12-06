@@ -6,7 +6,7 @@ use baozi_core::{
 use baozi_format_gltf::{
     GltfOptions, GltfSceneSelection, animation_source_index, unique_animation_name,
 };
-use baozi_import::{ImportErrorKind, ImportLimits, ImportMode};
+use baozi_import::{DiagnosticSubject, ImportErrorKind, ImportLimits, ImportMode};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
@@ -35,6 +35,13 @@ fn strict_rejects_sheared_node_matrices_and_lenient_preserves_them() {
 
     let mut doc = doc;
     doc["nodes"] = json!([{}, {"matrix": matrix}]);
+    doc["scenes"][0]["nodes"] = json!([1]);
+    let report = read(&importer().with_mode(ImportMode::Lenient), &doc).unwrap();
+    assert_eq!(report.scene.nodes.len(), 1);
+    assert_eq!(
+        report.diagnostics[0].subject,
+        Some(DiagnosticSubject::Node { node: 1 })
+    );
     let error = read(&importer().with_mode(ImportMode::Strict), &doc).unwrap_err();
     assert!(
         error
@@ -247,6 +254,13 @@ fn animation_sampler_input_bounds_are_required_in_strict_mode() {
         let report = read(&importer(), &doc).unwrap();
         assert_eq!(report.diagnostics.len(), 1);
         assert_eq!(report.diagnostics[0].code, "gltf-animation-input-bounds");
+        assert_eq!(
+            report.diagnostics[0].subject,
+            Some(DiagnosticSubject::Animation {
+                clip: 0,
+                channel: None
+            })
+        );
         assert_eq!(report.scene.animations[0].channels[0].timestamps, [0.0]);
 
         doc["animations"][0]["channels"][0]["target"]["node"] = json!(1);

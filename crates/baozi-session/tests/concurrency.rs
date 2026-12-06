@@ -1,0 +1,262 @@
+use std::{
+    sync::{
+        Arc, Barrier,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use baozi_core::Scene;
+use baozi_eval::ContactMatingExemption;
+use baozi_session::*;
+
+#[allow(dead_code)]
+#[path = "support/session.rs"]
+mod support;
+use support::{apply, edit};
+
+const WRITERS: usize = 8;
+
+struct BarrierHost {
+    arrived: AtomicUsize,
+    participants: usize,
+    barrier: Barrier,
+}
+
+impl SessionHost for BarrierHost {
+    fn condition_scene(
+        &self,
+        _scene: &mut Scene,
+        _delivery: &DeliverySpec,
+        _mating: &mut Vec<ContactMatingExemption>,
+        _control: &SessionControl,
+    ) -> Result<HostDiagnostics, SessionError> {
+        if self.arrived.fetch_add(1, Ordering::AcqRel) < self.participants {
+            self.barrier.wait();
+        }
+        Ok(HostDiagnostics::default())
+    }
+}
+
+fn run_race(store: Store, exact: bool) {
+    let session = Session::new(store).with_host(BarrierHost {
+        arrived: AtomicUsize::new(0),
+        participants: WRITERS,
+        barrier: Barrier::new(WRITERS),
+    });
+    let head = session.head(&SessionControl::default()).unwrap();
+    let contested: Vec<_> = (0..WRITERS)
+        .map(|ordinal| {
+            let session = session.clone();
+            let name = format!("writer-{ordinal}");
+            let expected = if exact {
+                head.expected()
+            } else {
+                ExpectedHead::ForceLatest
+            };
+            std::thread::spawn(move || {
+                let request = edit(&name, expected, &name);
+                let result = session.execute(request.clone(), &SessionControl::default());
+                (request, result)
+            })
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|thread| thread.join().unwrap())
+        .collect();
+    let wins = contested
+        .iter()
+        .filter(|(_, result)| result.as_ref().is_ok_and(|receipt| receipt.committed))
+        .count();
+    assert_eq!(wins, 1);
+    assert_eq!(
+        session.head(&SessionControl::default()).unwrap().commit_seq,
+        1
+    );
+    for (request, result) in contested {
+        if let Err(error) = result {
+            assert_eq!(error.kind, SessionErrorKind::HeadConflict);
+            if !exact {
+                let next = session
+                    .execute(request, &SessionControl::default())
+                    .unwrap();
+                assert!(next.committed && !next.replayed);
+            }
+        }
+    }
+    assert_eq!(
+        session.head(&SessionControl::default()).unwrap().commit_seq,
+        if exact { 1 } else { WRITERS as u64 }
+    );
+    session.gc(&SessionControl::default()).unwrap();
+}
+
+#[test]
+fn memory_exact_single_winner_and_force_latest_retry() {
+    run_race(MemoryStore::new().into(), true);
+    run_race(MemoryStore::new().into(), false);
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+#[test]
+fn filesystem_exact_single_winner_and_force_latest_retry() {
+    let root = tempfile::tempdir().unwrap();
+    run_race(
+        FsStore::init(root.path().join("exact")).unwrap().into(),
+        true,
+    );
+    run_race(
+        FsStore::init(root.path().join("force")).unwrap().into(),
+        false,
+    );
+}
+
+#[test]
+fn same_request_is_rechecked_before_commit_cas() {
+    let session = Session::new(MemoryStore::new()).with_host(BarrierHost {
+        arrived: AtomicUsize::new(0),
+        participants: 2,
+        barrier: Barrier::new(2),
+    });
+    let request = edit(
+        "duplicate",
+        session.head(&SessionControl::default()).unwrap().expected(),
+        "same",
+    );
+    let other = session.clone();
+    let retry = request.clone();
+    let thread =
+        std::thread::spawn(move || other.execute(retry, &SessionControl::default()).unwrap());
+    let left = session
+        .execute(request, &SessionControl::default())
+        .unwrap();
+    let right = thread.join().unwrap();
+    assert_eq!(left.head, right.head);
+    assert_ne!(left.replayed, right.replayed);
+    assert!(left.committed && right.committed);
+}
+
+struct PausedHost {
+    entered: Arc<Barrier>,
+    resume: Arc<Barrier>,
+}
+
+impl SessionHost for PausedHost {
+    fn condition_scene(
+        &self,
+        _scene: &mut Scene,
+        _delivery: &DeliverySpec,
+        _mating: &mut Vec<ContactMatingExemption>,
+        _control: &SessionControl,
+    ) -> Result<HostDiagnostics, SessionError> {
+        self.entered.wait();
+        self.resume.wait();
+        Ok(HostDiagnostics::default())
+    }
+}
+
+fn assert_gc_waits_for_reader(store: Store) {
+    let initial = Session::new(store.clone());
+    apply(&initial, "base", "base");
+    let entered = Arc::new(Barrier::new(2));
+    let resume = Arc::new(Barrier::new(2));
+    let reader = Session::new(store).with_host(PausedHost {
+        entered: Arc::clone(&entered),
+        resume: Arc::clone(&resume),
+    });
+    let reader = std::thread::spawn(move || {
+        reader.execute(
+            SessionRequest::Query(QueryKind::Lint {
+                revision: RevisionTarget::Head,
+                delivery: DeliverySpec::default(),
+                verify: VerifySpec::default(),
+            }),
+            &SessionControl {
+                read_only: true,
+                ..SessionControl::default()
+            },
+        )
+    });
+    entered.wait();
+    let quick = SessionControl {
+        lock_timeout: Duration::from_millis(25),
+        ..SessionControl::default()
+    };
+    let blocked_gc = initial.gc(&quick);
+    let blocked_recover = initial.recover(false, &quick);
+    // The reader holds maintenance, but the commit lock is free during its scene work.
+    let result = initial.execute(
+        edit("while-reading", ExpectedHead::ForceLatest, "writer"),
+        &quick,
+    );
+    resume.wait();
+    let snapshot = reader.join().unwrap().unwrap();
+    assert!(result.unwrap().committed);
+    assert_eq!(snapshot.head.commit_seq, 1);
+    assert_eq!(blocked_gc.unwrap_err().kind, SessionErrorKind::LockTimeout);
+    assert_eq!(
+        blocked_recover.unwrap_err().kind,
+        SessionErrorKind::LockTimeout
+    );
+    initial.gc(&quick).unwrap();
+}
+
+#[test]
+fn memory_gc_and_recovery_wait_for_active_reader() {
+    assert_gc_waits_for_reader(MemoryStore::new().into());
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+#[test]
+fn filesystem_gc_and_recovery_wait_for_read_only_reader() {
+    let root = tempfile::tempdir().unwrap();
+    assert_gc_waits_for_reader(FsStore::init(root.path()).unwrap().into());
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+#[test]
+fn gc_cannot_remove_an_active_writers_staged_objects() {
+    use std::sync::atomic::AtomicBool;
+    let root = tempfile::tempdir().unwrap();
+    let store = FsStore::init(root.path()).unwrap();
+    let entered = Arc::new(Barrier::new(2));
+    let resume = Arc::new(Barrier::new(2));
+    let writer = {
+        let entered = Arc::clone(&entered);
+        let resume = Arc::clone(&resume);
+        let first_object = AtomicBool::new(true);
+        let store = store.clone().with_fault_injector(move |point| {
+            if point == FaultPoint::AfterObjectWriteBeforeSync
+                && first_object.swap(false, Ordering::AcqRel)
+            {
+                entered.wait();
+                resume.wait();
+            }
+            Ok(())
+        });
+        std::thread::spawn(move || apply(&Session::new(store), "writer", "writer"))
+    };
+    let other = Session::new(store);
+    entered.wait();
+    let quick = SessionControl {
+        lock_timeout: Duration::from_millis(25),
+        ..SessionControl::default()
+    };
+    let head = other.head(&quick);
+    let sweep = other.gc(&quick);
+    let recover = other.recover(false, &quick);
+    resume.wait();
+    assert!(writer.join().unwrap().committed);
+    assert_eq!(head.unwrap().commit_seq, 0);
+    assert_eq!(sweep.unwrap_err().kind, SessionErrorKind::LockTimeout);
+    assert_eq!(recover.unwrap_err().kind, SessionErrorKind::LockTimeout);
+    other.gc(&quick).unwrap();
+    assert_eq!(
+        FsStore::open_read_only(root.path())
+            .unwrap()
+            .head(&quick)
+            .unwrap()
+            .commit_seq,
+        1
+    );
+}

@@ -1,0 +1,36 @@
+[package]
+name = "baozi-session"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/baozi-session"
+authors.workspace = true
+description = "Transactional recipe authoring and artifact storage for Baozi"
+readme = "README.md"
+keywords = ["3d", "cad", "geometry", "recipe"]
+categories = ["graphics", "data-structures"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = []
+fs = ["baozi-import/fs"]
+
+[dependencies]
+baozi-core.workspace = true
+baozi-model.workspace = true
+baozi-eval.workspace = true
+baozi-import.workspace = true
+baozi-postprocess.workspace = true
+baozi-export.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = { version = "0.11", default-features = false }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

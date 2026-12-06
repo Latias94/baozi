@@ -4,8 +4,8 @@ use baozi_core::{
     TextureChannel, TextureChannelSwizzle as Swizzle, TextureId, TextureRole, Vec2,
 };
 use baozi_import::{
-    AssetHandle, AssetIo, AssetObservation, AssetPath, ImageLoadPolicy, ImportMode, IoError,
-    MemoryAssetIo,
+    AssetHandle, AssetIo, AssetObservation, AssetPath, DiagnosticSubject, ImageLoadPolicy,
+    ImportMode, IoError, MemoryAssetIo,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -533,6 +533,29 @@ fn core_fallback_repairs_a_mismatched_mime_in_lenient_mode() {
                 media_type: Some("image/png".into()),
                 uri: None,
             }
+        );
+    }
+}
+
+#[test]
+fn missing_images_report_the_source_image_index() {
+    let doc = texture_document(
+        json!([{"source": 1}, {"source": 1}]),
+        json!([{"uri": "unused.png"}, {"uri": r"textures\missing.png"}]),
+    );
+    let source = AssetPath::new("scene.gltf").unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(source.clone(), doc.to_string().as_bytes());
+    let report = importer().read_asset(&io, &source).unwrap();
+    for code in ["backslash-uri", "missing-image"] {
+        let diagnostic = report
+            .diagnostics
+            .iter()
+            .find(|row| row.code == code)
+            .unwrap();
+        assert_eq!(
+            diagnostic.subject,
+            Some(DiagnosticSubject::Image { image_index: 1 })
         );
     }
 }

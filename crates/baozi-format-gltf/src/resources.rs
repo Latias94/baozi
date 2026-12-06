@@ -17,8 +17,8 @@ use std::sync::OnceLock as OnceCell;
 use baozi_core::{Image, ImageData, Scene};
 use baozi_import::util::alloc::{try_reserve, try_reserve_exact, try_reserve_map, try_reserve_set};
 use baozi_import::{
-    AssetHandle, AssetPath, ByteReservation, DecodeBudget, Diagnostic, ImageLoadPolicy,
-    ImportContext, ImportError, ImportLimits, ImportMode, util::uri,
+    AssetHandle, AssetPath, ByteReservation, DecodeBudget, Diagnostic, DiagnosticSubject,
+    ImageLoadPolicy, ImportContext, ImportError, ImportLimits, ImportMode, util::uri,
 };
 
 use crate::budget::DECODED_BYTES;
@@ -33,6 +33,43 @@ pub(crate) trait DecodeContext {
     fn warn(&mut self, diagnostic: Diagnostic);
     fn reserve_decoded(&self, length: u64) -> Result<ByteReservation, ImportError>;
     fn load_buffer(&mut self, uri: &str, declared_length: usize) -> Result<Bytes, ImportError>;
+
+    fn for_subject(&mut self, subject: DiagnosticSubject) -> SubjectContext<'_, Self>
+    where
+        Self: Sized,
+    {
+        SubjectContext {
+            inner: self,
+            subject,
+        }
+    }
+}
+
+pub(crate) struct SubjectContext<'a, C> {
+    inner: &'a mut C,
+    subject: DiagnosticSubject,
+}
+
+impl<C: DecodeContext> DecodeContext for SubjectContext<'_, C> {
+    fn mode(&self) -> ImportMode {
+        self.inner.mode()
+    }
+
+    fn check_cancelled(&self) -> Result<(), ImportError> {
+        self.inner.check_cancelled()
+    }
+
+    fn warn(&mut self, diagnostic: Diagnostic) {
+        self.inner.warn(diagnostic.with_subject(self.subject));
+    }
+
+    fn reserve_decoded(&self, length: u64) -> Result<ByteReservation, ImportError> {
+        self.inner.reserve_decoded(length)
+    }
+
+    fn load_buffer(&mut self, uri: &str, declared_length: usize) -> Result<Bytes, ImportError> {
+        self.inner.load_buffer(uri, declared_length)
+    }
 }
 
 impl DecodeContext for ImportContext<'_> {
@@ -56,7 +93,7 @@ impl DecodeContext for ImportContext<'_> {
         let (bytes, path) = if is_data_uri(uri) {
             (read_data_uri(uri, self, UriKind::Buffer)?.0, None)
         } else {
-            let (path, bytes) = read_external_uri(uri, self, UriKind::Buffer)?;
+            let (path, bytes) = read_external_uri(uri, self, UriKind::Buffer, None)?;
             (bytes, Some(path))
         };
         if bytes.len() < declared_length {
@@ -132,7 +169,7 @@ impl<'a> Resources<'a> {
     pub(crate) fn view(
         &self,
         index: usize,
-        ctx: &mut ImportContext<'_>,
+        ctx: &mut impl DecodeContext,
     ) -> Result<&[u8], ImportError> {
         self.buffers.view(index, ctx)
     }
@@ -167,6 +204,7 @@ impl<'a> Resources<'a> {
                 continue;
             }
             ctx.check_cancelled()?;
+            let subject = DiagnosticSubject::Image { image_index: index };
             let (data, path) = match (&image.uri, image.buffer_view) {
                 (None, Some(index)) => {
                     let view = item(&doc.buffer_views, index, "image buffer view")?;
@@ -196,7 +234,7 @@ impl<'a> Resources<'a> {
                     } else {
                         self.budget.count_image_bytes(view.byte_length as u64)?;
                         try_reserve_map(&mut ranges, 1, "glTF image views")?;
-                        let source = self.view(index, ctx)?;
+                        let source = self.view(index, &mut ctx.for_subject(subject))?;
                         let charge = reserve_embedded(ctx, source.len() as u64)?;
                         let bytes = copy_image_view(source)?;
                         ranges.insert(key, bytes.clone());
@@ -234,6 +272,7 @@ impl<'a> Resources<'a> {
                 (Some(uri), None) => read_image_reference(
                     uri,
                     image.mime_type.clone(),
+                    subject,
                     ctx,
                     &self.budget,
                     &mut external,
@@ -248,7 +287,10 @@ impl<'a> Resources<'a> {
             decoded.name = image.name.clone();
             decoded.source_index = crate::provenance::index(index)?;
             decoded.metadata = doc.metadata(image.extras.as_deref(), image.extensions.as_ref())?;
-            if let Some(packet) = doc.xmp.resolve(image.extensions.as_ref(), ctx)? {
+            if let Some(packet) = doc
+                .xmp
+                .resolve(image.extensions.as_ref(), &mut ctx.for_subject(subject))?
+            {
                 decoded.metadata.insert(crate::xmp::NAME.into(), packet);
             }
             scene.images.push(decoded);
@@ -401,6 +443,7 @@ impl UriKind<'_> {
 fn read_image_reference(
     reference: &str,
     media_type: Option<String>,
+    subject: DiagnosticSubject,
     ctx: &mut ImportContext<'_>,
     budget: &DecodeBudget,
     external: &mut HashSet<(*const u8, usize)>,
@@ -408,7 +451,7 @@ fn read_image_reference(
     if ctx.image_load_policy() == ImageLoadPolicy::ExternalRefOnly {
         // Apply reference resolution policy without opening the sidecar.
         // This policy still retains data URIs and buffer-view images.
-        let normalized = external_reference(reference, ctx)?;
+        let normalized = external_reference(reference, ctx, Some(subject))?;
         let path = ctx.resolve_reference(ctx.source_path(), &normalized)?;
         return Ok((
             ImageData::External {
@@ -418,7 +461,12 @@ fn read_image_reference(
             None,
         ));
     }
-    match read_external_uri(reference, ctx, UriKind::Image(budget, external)) {
+    match read_external_uri(
+        reference,
+        ctx,
+        UriKind::Image(budget, external),
+        Some(subject),
+    ) {
         Ok((path, bytes)) => Ok((
             ImageData::Encoded {
                 bytes,
@@ -428,7 +476,7 @@ fn read_image_reference(
             Some(path),
         )),
         Err(error) if ctx.mode() == ImportMode::Lenient && error.is_not_found() => {
-            ctx.warn(Diagnostic::warning("missing-image", error.to_string()));
+            ctx.warn(Diagnostic::warning("missing-image", error.to_string()).with_subject(subject));
             Ok((
                 ImageData::External {
                     uri: reference.to_owned(),
@@ -483,9 +531,10 @@ fn read_external_uri(
     reference: &str,
     ctx: &mut ImportContext<'_>,
     kind: UriKind<'_>,
+    subject: Option<DiagnosticSubject>,
 ) -> Result<(AssetPath, Bytes), ImportError> {
     let maximum = kind.max_bytes(ctx);
-    let normalized = external_reference(reference, ctx)?;
+    let normalized = external_reference(reference, ctx, subject)?;
     let source = ctx.source_path().clone();
     let (path, bytes) = ctx.read_relative_checked(&source, &normalized, |handle, length| {
         ImportLimits::check_bytes("glTF resource bytes", length, maximum)?;
@@ -522,10 +571,17 @@ fn reserve_embedded(
 pub(crate) fn external_reference<'a>(
     reference: &'a str,
     ctx: &mut ImportContext<'_>,
+    subject: Option<DiagnosticSubject>,
 ) -> Result<Cow<'a, str>, ImportError> {
     let backslashes = reference.contains('\\');
     if backslashes {
-        ctx.recover("backslash-uri", "glTF URI uses backslashes", None)?;
+        let message = "glTF URI uses backslashes";
+        if let Some(subject) = subject.filter(|_| ctx.mode() == ImportMode::Lenient) {
+            ctx.check_cancelled()?;
+            ctx.warn(Diagnostic::warning("backslash-uri", message).with_subject(subject));
+        } else {
+            ctx.recover("backslash-uri", message, None)?;
+        }
     }
     if ctx.source_path().is_uri() || AssetPath::new(reference).is_ok_and(|path| path.is_uri()) {
         return Ok(if backslashes {

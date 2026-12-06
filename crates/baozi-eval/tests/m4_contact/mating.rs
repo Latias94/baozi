@@ -427,6 +427,7 @@ fn an_invalid_frame_is_rejected_before_allocating_large_leaf_lists() {
     assert_eq!(only_pair(report), only_pair(baseline));
     assert_eq!(report.triangle_checks, baseline.triangle_checks);
     assert!(!report.incomplete);
+    assert!(!report.diagnostics.mating_budget_exceeded);
     assert_finding(&audit, "contact.near_gap", AuditSeverity::Info);
 }
 
@@ -437,6 +438,7 @@ fn mating_work_limit_preserves_the_physical_gap() {
     let (mut scene, [target, child]) = horizontal_pair(GAP);
     let (target_node, child_node) = (scene[target].node, scene[child].node);
     let mut config = contact_audit_config();
+    config.contacts.fail_on_unknown = false;
     let baseline = audit_scene(&scene, &config, None, None).unwrap();
     let baseline = baseline.contacts.as_ref().unwrap();
     assert_eq!(
@@ -462,6 +464,10 @@ fn mating_work_limit_preserves_the_physical_gap() {
     assert_eq!(only_pair(report), only_pair(baseline));
     assert_eq!(report.triangle_checks, baseline.triangle_checks);
     assert!(!report.incomplete);
+    assert!(!report.budget_incomplete);
+    assert_eq!(report.unexamined_pairs, 0);
+    assert!(report.diagnostics.mating_budget_exceeded);
+    assert_finding(&audit, "contact.unknown", AuditSeverity::Error);
     assert_finding(&audit, "contact.near_gap", AuditSeverity::Info);
 }
 
@@ -498,6 +504,9 @@ fn valid_mating_data_that_exceeds_memory_leaves_room_for_the_physical_pair() {
     assert_eq!(only_pair(report), only_pair(baseline));
     assert_eq!(report.triangle_checks, baseline.triangle_checks);
     assert!(!report.incomplete);
+    assert!(!report.budget_incomplete);
+    assert!(report.diagnostics.mating_budget_exceeded);
+    assert_finding(&audit, "contact.unknown", AuditSeverity::Error);
     assert_finding(&audit, "contact.near_gap", AuditSeverity::Info);
 }
 
@@ -525,6 +534,7 @@ fn mating_observation_budget_only_visits_active_pair_candidates() {
         let sparse = sparse.contacts.as_ref().unwrap();
         assert_eq!(only_pair(sparse).classification, classification);
         assert!(only_pair(sparse).exempted_mating, "gap {gap}");
+        assert!(!sparse.diagnostics.mating_budget_exceeded);
 
         config.contacts.mating_exemptions.fill(patch);
         let dense = audit_scene(&scene, &config, None, None).unwrap();
@@ -536,6 +546,9 @@ fn mating_observation_budget_only_visits_active_pair_candidates() {
         assert_eq!(report.triangle_checks, sparse.triangle_checks);
         assert_eq!(report.diagnostics.invalid_mating_exemptions, 0);
         assert!(!report.incomplete);
+        assert!(!report.budget_incomplete);
+        assert!(report.diagnostics.mating_budget_exceeded);
+        assert_finding(&dense, "contact.unknown", AuditSeverity::Error);
         if classification == NearGap {
             assert_finding(&dense, "contact.near_gap", AuditSeverity::Info);
         }

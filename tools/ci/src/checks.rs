@@ -190,6 +190,7 @@ impl Plan<'_> {
             ("baozi", None),
             ("baozi-core", None),
             ("baozi-model", None),
+            ("baozi-session", None),
             ("baozi-image-codec", None),
             ("baozi-draco", None),
             ("baozi-import", None),
@@ -230,6 +231,7 @@ impl Plan<'_> {
             "baozi",
             Some(WASM_FACADE),
         );
+        self.wasm_check(self.options.toolchain.as_deref(), "baozi-session", None);
         if self.options.msrv {
             self.cargo_on(
                 Some(MSRV),
@@ -256,6 +258,7 @@ impl Plan<'_> {
             for (package, features) in [
                 ("baozi-eval", None),
                 ("baozi-import", Some("xml")),
+                ("baozi-session", None),
                 ("baozi", Some(WASM_FACADE)),
                 ("baozi", Some("parallel")),
                 ("baozi", Some("format-bvh")),
@@ -615,7 +618,12 @@ mod tests {
             &["manifold-rust"],
         );
 
-        let mut wasm_forbidden = vec!["baozi-model", "manifold-rust", "baozi-image-codec"];
+        let mut wasm_forbidden = vec![
+            "baozi-session",
+            "baozi-model",
+            "manifold-rust",
+            "baozi-image-codec",
+        ];
         wasm_forbidden.extend_from_slice(ORACLE_DEPENDENCIES);
         assert_excluded(
             normal_dependency_tree().args([
@@ -625,6 +633,53 @@ mod tests {
                 WASM,
             ]),
             &wasm_forbidden,
+        );
+    }
+
+    #[test]
+    fn session_dependency_boundaries() {
+        let mut cargo = normal_dependency_tree();
+        cargo.args(["-p", "baozi-session", "--all-features", "--target", "all"]);
+        assert_excluded(
+            &mut cargo,
+            &[
+                "baozi",
+                "baozi-image-codec",
+                "manifold-rust",
+                "clap",
+                "tokio",
+            ],
+        );
+
+        let tree = dependency_tree(cargo.args(["--depth", "1"]));
+        let mut names: Vec<_> = dependency_names(&tree).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "baozi-core",
+                "baozi-eval",
+                "baozi-export",
+                "baozi-import",
+                "baozi-model",
+                "baozi-postprocess",
+                "baozi-session",
+                "serde",
+                "serde_json",
+                "sha2",
+                "thiserror",
+            ]
+        );
+
+        assert_excluded(
+            normal_dependency_tree().args([
+                "-p",
+                "baozi",
+                "--no-default-features",
+                "--features",
+                "fs",
+            ]),
+            &["baozi-session"],
         );
     }
 
@@ -638,18 +693,24 @@ mod tests {
     }
 
     fn assert_excluded(cargo: &mut Command, forbidden: &[&str]) {
+        let tree = dependency_tree(cargo);
+        for name in dependency_names(&tree) {
+            assert!(!forbidden.contains(&name), "{cargo:?} includes {name}");
+        }
+    }
+
+    fn dependency_tree(cargo: &mut Command) -> String {
         let output = cargo.output().unwrap();
         assert!(
             output.status.success(),
             "{cargo:?}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let tree = String::from_utf8(output.stdout).unwrap();
-        for name in tree
-            .lines()
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn dependency_names(tree: &str) -> impl Iterator<Item = &str> {
+        tree.lines()
             .filter_map(|line| line.split_whitespace().next())
-        {
-            assert!(!forbidden.contains(&name), "{cargo:?} includes {name}");
-        }
     }
 }

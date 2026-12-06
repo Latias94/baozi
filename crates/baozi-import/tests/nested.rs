@@ -7,7 +7,7 @@ use baozi_import::{
     AssetHandle, AssetIo, AssetObservation, AssetPath, CancellationToken, Diagnostic,
     FormatImporter, FormatInfo, ImportContext, ImportError, ImportErrorKind, ImportLimits,
     ImportMode, ImportOption, ImportOptions, Importer, IoError, MatchConfidence, MemoryAssetIo,
-    ObservedAsset, PathError, ProbeInput,
+    ObservedAsset, PathError, ProbeInput, Severity,
 };
 
 const BUNDLE: FormatInfo = FormatInfo::new("bundle", "Bundle", &["bundle"]);
@@ -411,6 +411,7 @@ fn failed_child_validation_preserves_evidence_and_admissions() {
             scene.roots.push(NodeId::new(0));
         } else {
             ctx.warn(Diagnostic::warning("part.next", "next child"));
+            ctx.warn(Diagnostic::error("part.omitted", "not retained"));
         }
         Ok(scene)
     }))
@@ -428,6 +429,11 @@ fn failed_child_validation_preserves_evidence_and_admissions() {
             .map(|item| item.code)
             .collect::<Vec<_>>(),
         ["bundle.before", "part.broken", "part.next"]
+    );
+    assert!(report.diagnostics_truncated());
+    assert_eq!(
+        report.max_dropped_diagnostic_severity(),
+        Some(Severity::Error)
     );
     assert_eq!(
         report.observed_assets,

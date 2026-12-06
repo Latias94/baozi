@@ -1,0 +1,116 @@
+use std::collections::BTreeMap;
+
+use baozi_model::recipe::{InstanceNode, NodeDef};
+use baozi_model::socket::SocketRef;
+use baozi_model::{ModelBudget, ModelLedger, Recipe};
+
+use crate::SessionError;
+use crate::revision::invalid_model;
+
+pub(super) fn validate<'a>(
+    recipe: &'a Recipe,
+    refs: Vec<(&'a str, &'a SocketRef)>,
+    budget: &ModelBudget,
+) -> Result<(), SessionError> {
+    let mut lookup = SocketLookup {
+        recipe,
+        ledger: ModelLedger::new(budget),
+        memo: BTreeMap::new(),
+    };
+    for (definition, reference) in refs {
+        if let SocketRef::Named(socket) = reference {
+            let count = lookup.count(definition, socket, true, 1)?;
+            let problem = match count {
+                0 => "missing",
+                1 => continue,
+                _ => "ambiguous",
+            };
+            return Err(super::invalid(format!(
+                "{problem} socket {socket:?} on definition {definition:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+struct SocketLookup<'a> {
+    recipe: &'a Recipe,
+    ledger: ModelLedger,
+    memo: BTreeMap<(&'a str, &'a str, bool), u8>,
+}
+
+impl<'a> SocketLookup<'a> {
+    fn count(
+        &mut self,
+        definition: &'a str,
+        name: &'a str,
+        local: bool,
+        depth: usize,
+    ) -> Result<u8, SessionError> {
+        self.ledger.charge_work(1).map_err(invalid_model)?;
+        self.ledger.check_depth(depth).map_err(invalid_model)?;
+        if let Some(&count) = self.memo.get(&(definition, name, local)) {
+            return Ok(count);
+        }
+        let count = match &self.recipe.defs[definition] {
+            NodeDef::DefineSockets { source, sockets } => {
+                if local && sockets.iter().any(|socket| socket.name == name) {
+                    1
+                } else {
+                    self.count(source, name, false, depth + 1)?
+                }
+            }
+            NodeDef::Transform { source, .. } | NodeDef::Mirror { source, .. } => {
+                self.count(source, name, local, depth + 1)?
+            }
+            NodeDef::Shell { source, .. }
+            | NodeDef::Deform { source, .. }
+            | NodeDef::BevelEdges { source, .. }
+            | NodeDef::Subdivide { source, .. }
+            | NodeDef::PaintMaterial { source, .. }
+            | NodeDef::TagFaces { source, .. }
+                if local =>
+            {
+                self.count(source, name, true, depth + 1)?
+            }
+            NodeDef::ArrayLinear { source, count, .. }
+            | NodeDef::ArrayRadial { source, count, .. } => {
+                if *count == 0 {
+                    0
+                } else {
+                    self.count(source, name, true, depth + 1)? * (*count).min(2) as u8
+                }
+            }
+            NodeDef::Group { children } => self.placements(children, name, depth + 1)?,
+            NodeDef::PlaceOnTop { target, child, .. }
+            | NodeDef::AttachSocket { target, child, .. } => {
+                self.count(target, name, true, depth + 1)?
+                    + self.count(child, name, true, depth + 1)?
+            }
+            _ => 0,
+        }
+        .min(2);
+        self.ledger
+            .charge_buffer(1, size_of::<((&str, &str, bool), u8)>())
+            .map_err(invalid_model)?;
+        self.memo.insert((definition, name, local), count);
+        Ok(count)
+    }
+
+    fn placements(
+        &mut self,
+        nodes: &'a [InstanceNode],
+        name: &'a str,
+        depth: usize,
+    ) -> Result<u8, SessionError> {
+        let mut count = 0;
+        for node in nodes {
+            count += self.count(&node.source, name, true, depth)?;
+            count += self.placements(&node.children, name, depth + 1)?;
+            if count >= 2 {
+                return Ok(2);
+            }
+        }
+        Ok(count)
+    }
+}

@@ -211,7 +211,7 @@ fn audit_image(image: &ImageAuditEntry, config: &AuditConfig, report: &mut Audit
                 "Embed external textures or ensure the sibling paths are present in the delivery."
                     .into(),
             ),
-        );
+        ).subject = Some(super::AuditSubject::Image(index));
     }
     if image.is_ktx2 {
         report.push_finding(
@@ -220,16 +220,18 @@ fn audit_image(image: &ImageAuditEntry, config: &AuditConfig, report: &mut Audit
             format!("Image {index} is KTX2 and cannot be decoded by the software codec or repacked on the CPU."),
             None,
             None,
-        );
+        ).subject = Some(super::AuditSubject::Image(index));
     }
     if image.is_power_of_two == Some(false) {
-        report.push_finding(
-            AuditSeverity::Warning,
-            "image.non_power_of_two",
-            format!("Image {index} has non-power-of-two dimensions."),
-            None,
-            Some("Resize or pad the texture to power-of-two dimensions.".into()),
-        );
+        report
+            .push_finding(
+                AuditSeverity::Warning,
+                "image.non_power_of_two",
+                format!("Image {index} has non-power-of-two dimensions."),
+                None,
+                Some("Resize or pad the texture to power-of-two dimensions.".into()),
+            )
+            .subject = Some(super::AuditSubject::Image(index));
     }
     let max_dimension = config.texture_dimension_limit();
     if let Some(dimension) = image
@@ -245,27 +247,33 @@ fn audit_image(image: &ImageAuditEntry, config: &AuditConfig, report: &mut Audit
             format!("Image {index} has a dimension of {dimension} px, exceeding the {max_dimension} px limit."),
             Some(f64::from(dimension)),
             Some(format!("baozi convert <in> <out> --max-texture-size {max_dimension}")),
-        );
+        ).subject = Some(super::AuditSubject::Image(index));
     }
     let bytes = image.encoded_bytes;
     let limit = config.single_image_byte_limit();
     if bytes > limit {
-        report.push_finding(
-            AuditSeverity::Warning,
-            "image.single_byte_budget",
-            format!("Image {index} uses {bytes} bytes, exceeding the {limit}-byte image budget."),
-            Some(bytes as f64),
-            Some(IMAGE_BUDGET_HINT.into()),
-        );
+        report
+            .push_finding(
+                AuditSeverity::Warning,
+                "image.single_byte_budget",
+                format!(
+                    "Image {index} uses {bytes} bytes, exceeding the {limit}-byte image budget."
+                ),
+                Some(bytes as f64),
+                Some(IMAGE_BUDGET_HINT.into()),
+            )
+            .subject = Some(super::AuditSubject::Image(index));
     }
     if image.usages == ["unbound"] {
-        report.push_finding(
-            AuditSeverity::Info,
-            "image.unbound",
-            format!("Image {index} has no material bindings."),
-            None,
-            None,
-        );
+        report
+            .push_finding(
+                AuditSeverity::Info,
+                "image.unbound",
+                format!("Image {index} has no material bindings."),
+                None,
+                None,
+            )
+            .subject = Some(super::AuditSubject::Image(index));
     }
 }
 
@@ -335,7 +343,7 @@ fn audit_materials(
                 format!("Material {index} uses separate images for channels that can share an occlusion, roughness, and metalness map."),
                 None,
                 Some(target_hint(target)),
-            );
+            ).subject = Some(super::AuditSubject::Material(index));
         }
         if target != AuditTarget::None
             && matches!(
@@ -349,7 +357,7 @@ fn audit_materials(
                 format!("Material {index} uses {:?} shading and may need conversion to metallic-roughness PBR for {target_name}.", material.shading_model, target_name = target.as_str()),
                 None,
                 Some(QUALITY_HINT.into()),
-            );
+            ).subject = Some(super::AuditSubject::Material(index));
         }
     }
     Ok(usages)

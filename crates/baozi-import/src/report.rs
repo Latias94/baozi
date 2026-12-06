@@ -14,12 +14,23 @@ pub struct ImportReport {
     pub diagnostics: Vec<Diagnostic>,
     /// Distinct resolved paths attempted during import, in first-seen order.
     pub observed_assets: Vec<ObservedAsset>,
+    pub(crate) max_dropped_severity: Option<Severity>,
 }
 
 impl ImportReport {
     /// Moves the imported scene out of the report.
     pub fn into_scene(self) -> Scene {
         self.scene
+    }
+
+    /// Returns whether the diagnostic limit caused any diagnostics to be omitted.
+    pub fn diagnostics_truncated(&self) -> bool {
+        self.max_dropped_severity.is_some()
+    }
+
+    /// Returns the highest severity among diagnostics omitted due to the diagnostic limit.
+    pub fn max_dropped_diagnostic_severity(&self) -> Option<Severity> {
+        self.max_dropped_severity
     }
 
     /// Returns whether the report contains a warning diagnostic.
@@ -79,6 +90,7 @@ mod tests {
             format: FormatInfo::new("test", "Test", &[]),
             diagnostics: vec![Diagnostic::info("info", "informational only")],
             observed_assets: Vec::new(),
+            max_dropped_severity: None,
         };
         assert!(!report.has_warnings());
         assert!(!report.has_errors());

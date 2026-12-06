@@ -26,6 +26,7 @@ pub const LOCKSTEP_CRATES: &[&str] = &[
     "baozi-export-3mf",
     "baozi-image-codec",
     "baozi-model",
+    "baozi-session",
     "baozi",
     "baozi-cli",
 ];
@@ -72,6 +73,7 @@ pub const FACADE_FEATURES: &[&str] = &[
     "format-gltf,parallel",
     "format-usd,parallel",
     "image-codec,parallel",
+    "session",
 ];
 
 pub const FUZZ_TARGETS: &[&str] = &[
@@ -158,8 +160,8 @@ mod tests {
     }
 
     #[test]
-    fn four_feature_shards_cover_all_41_profiles() {
-        assert_four_shards(FACADE_FEATURES, 41, [11, 10, 10, 10]);
+    fn four_feature_shards_cover_all_42_profiles() {
+        assert_four_shards(FACADE_FEATURES, 42, [11, 11, 10, 10]);
         let facade = include_str!("../../../crates/baozi/Cargo.toml");
         let table = facade.split_once("[features]").unwrap().1;
         let singles: BTreeSet<_> = table
@@ -229,7 +231,7 @@ mod tests {
             .skip(1)
             .step_by(2)
             .collect();
-        assert_eq!(names.len(), 23);
+        assert_eq!(names.len(), 24);
         assert_eq!(names, LOCKSTEP_CRATES);
     }
 }
