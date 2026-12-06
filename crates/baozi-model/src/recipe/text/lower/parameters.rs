@@ -1,4 +1,5 @@
 use super::*;
+use crate::recipe::text::parameters::{nonzero_significand, parameter_fields, parse_cli_value};
 use crate::recipe::text::{decode, units};
 use crate::recipe::{ParamDecl, ParamKind};
 
@@ -8,8 +9,9 @@ impl<'a> Lowerer<'a, '_> {
         statements: &'a [Item<Statement>],
         root: &mut Map<String, Json>,
         external: Overrides<'_>,
+        check_mode: bool,
     ) -> Result<BTreeMap<String, ParamValue>, TextError> {
-        self.hoist_items(statements)?;
+        self.hoist_items(statements, check_mode)?;
         let mut embedded = BTreeMap::new();
         for item in statements {
             self.control.check()?;
@@ -83,16 +85,12 @@ impl<'a> Lowerer<'a, '_> {
                             format!("params.{name}: unknown parameter override"),
                         )
                     })?;
-                    self.ledger.charge_memory(raw.len())?;
-                    let value = if declaration.kind == ParamKind::Float {
-                        parse_cli_float(raw, self.parameters[name], self.ledger)
-                    } else {
-                        ParamValue::parse_cli_value(declaration.kind, raw)
-                    }
-                    .map_err(|mut error| {
-                        error.message = format!("params.{name}: {}", error.message);
-                        error
-                    })?;
+                    let value =
+                        parse_cli_value(declaration.kind, self.parameters[name], raw, self.ledger)
+                            .map_err(|mut error| {
+                                error.message = format!("params.{name}: {}", error.message);
+                                error
+                            })?;
                     charge_map_entry::<String, ParamValue>(self.ledger)?;
                     let key = self.copy_string(name)?;
                     cli.insert(key, value);
@@ -126,10 +124,7 @@ impl<'a> Lowerer<'a, '_> {
                     self.declare_parameter(key, name.span, value)?;
                 }
                 Item::Entry(Statement::Params(value)) => {
-                    let Form::Record(fields) = &value.kind else {
-                        unreachable!()
-                    };
-                    for field in fields {
+                    for field in parameter_fields(value)? {
                         let (key, span) = self.key(field, &field.value)?;
                         self.declare_parameter(key, span, &field.value)?;
                     }
@@ -146,12 +141,7 @@ impl<'a> Lowerer<'a, '_> {
         span: TextSpan,
         declaration: &Value,
     ) -> Result<(), TextError> {
-        let Form::Record(fields) = &declaration.kind else {
-            return Err(TextError::invalid(
-                declaration.span,
-                "expected a parameter declaration record",
-            ));
-        };
+        let fields = parameter_fields(declaration)?;
         let declared = fields.iter().find_map(|field| {
             let key = match field.key {
                 Key::Fixed(key) => key,
@@ -200,9 +190,7 @@ impl<'a> Lowerer<'a, '_> {
         root: &mut Map<String, Json>,
         value: &Value,
     ) -> Result<(), TextError> {
-        let Form::Record(fields) = &value.kind else {
-            unreachable!()
-        };
+        let fields = parameter_fields(value)?;
         let id = self.map.key(0, "params", self.ledger)?;
         self.origin(id, value.span, None)?;
         self.collection(root, "params", Json::Object(Map::new()))?;
@@ -332,7 +320,11 @@ impl<'a> Lowerer<'a, '_> {
         })
     }
 
-    fn hoist_items(&mut self, statements: &'a [Item<Statement>]) -> Result<(), TextError> {
+    fn hoist_items(
+        &mut self,
+        statements: &'a [Item<Statement>],
+        check_mode: bool,
+    ) -> Result<(), TextError> {
         self.collect_parameters(statements)?;
         for item in statements {
             self.control.check()?;
@@ -343,6 +335,17 @@ impl<'a> Lowerer<'a, '_> {
                         return Err(TextError::invalid(
                             callable.name.span,
                             "callable name must be a plain identifier without `__`",
+                        ));
+                    }
+                    if super::super::types::is_reserved_callable(name) {
+                        if check_mode {
+                            // Static analysis reports reserved names at every declaration site.
+                            continue;
+                        }
+                        return Err(TextError::coded(
+                            "bzi.reserved_callable",
+                            callable.name.span,
+                            format!("callable name {name:?} is reserved"),
                         ));
                     }
                     if self.callables.contains_key(name) {
@@ -385,33 +388,4 @@ pub(super) fn dimension_type(dimension: Dimension) -> Dim {
         Dimension::Angle => Dim::ANGLE,
         Dimension::Other => Dim::FLOAT,
     }
-}
-
-fn nonzero_significand(raw: &str) -> bool {
-    raw.split_once(['e', 'E'])
-        .map_or(raw, |(digits, _)| digits)
-        .bytes()
-        .any(|digit| matches!(digit, b'1'..=b'9'))
-}
-
-fn parse_cli_float(
-    raw: &str,
-    dimension: Dimension,
-    ledger: &mut ModelLedger,
-) -> Result<ParamValue, ModelError> {
-    let (raw, negative) = raw
-        .strip_prefix('-')
-        .map_or((raw, false), |digits| (digits, true));
-    let (digits, unit) = units::split(raw)?;
-    if let Some(unit) = unit {
-        units::check(unit, dimension)?;
-    }
-    let number = units::decimal(digits, negative, unit, ledger)?;
-    if number == 0.0 && nonzero_significand(digits) {
-        return Err(ModelError::new(
-            ModelErrorKind::InvalidRecipe,
-            "float literal underflows to zero",
-        ));
-    }
-    Ok(ParamValue::Float(number))
 }

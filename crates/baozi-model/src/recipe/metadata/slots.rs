@@ -54,6 +54,7 @@ impl SlotDescriptor {
             bare_name,
             marker,
             constraint: ValueConstraint::None,
+            description: None,
             template_shape: Shape::for_slot(shape, marker),
         }
     }
@@ -92,6 +93,11 @@ impl SlotDescriptor {
 
     pub(super) const fn with_constraint(mut self, constraint: ValueConstraint) -> Self {
         self.constraint = constraint;
+        self
+    }
+
+    pub(super) const fn with_description(mut self, description: &'static str) -> Self {
+        self.description = Some(description);
         self
     }
 

@@ -1,6 +1,7 @@
 use super::*;
 use crate::recipe::text::parser::TypeExpr;
 use crate::recipe::text::{decode, types, units};
+use std::borrow::Cow;
 
 mod binding;
 
@@ -90,7 +91,7 @@ impl<'a> Lowerer<'a, '_> {
                     })?;
                     Ok(value)
                 })?;
-                if let Some(ty) = self.conditional_types.get(&(span.start, span.end)) {
+                if let Some(ty) = self.expression_types.get(&(span.start, span.end)) {
                     charge_type(ty, self.ledger)?;
                     value.coerce(ty).map_err(|error| typed_error(span, error))
                 } else {
@@ -206,7 +207,12 @@ impl<'a> Lowerer<'a, '_> {
                 value: Val::Bool(name == "true"),
             });
         }
-        if let Some(value) = self.binding(name, token.span)? {
+        let name = if name.contains(['{', '}']) {
+            Cow::Owned(self.name(token)?)
+        } else {
+            Cow::Borrowed(name)
+        };
+        if let Some(value) = self.binding(&name, token.span)? {
             return Ok(value);
         }
         if name == "pi" {
@@ -215,30 +221,29 @@ impl<'a> Lowerer<'a, '_> {
                 value: Val::Number(super::super::math::PI),
             });
         }
-        if self.defs.contains_key(name) || self.authored_defs.contains_key(name) {
-            return Ok(Typed {
-                ty: Ty::Shape,
-                value: Val::Shape(self.copy_string(name)?),
-            });
-        }
-        if self.authored_materials.contains_key(name) {
-            return Ok(Typed {
-                ty: Ty::Material,
-                value: Val::Material(self.copy_string(name)?),
-            });
-        }
-        let interpolated = self.name(token)?;
-        if self.defs.contains_key(&interpolated) {
-            return Ok(Typed {
-                ty: Ty::Shape,
-                value: Val::Shape(interpolated),
-            });
-        }
-        Err(TextError::coded(
-            "bzi.unknown_binding",
-            token.span,
-            format!("unknown binding {name:?}"),
-        ))
+        let ty = if self.defs.contains_key(name.as_ref())
+            || self.authored_defs.contains_key(name.as_ref())
+        {
+            Ty::Shape
+        } else if self.authored_materials.contains_key(name.as_ref()) {
+            Ty::Material
+        } else {
+            return Err(TextError::coded(
+                "bzi.unknown_binding",
+                token.span,
+                format!("unknown binding {name:?}"),
+            ));
+        };
+        let name = match name {
+            Cow::Borrowed(name) => self.copy_string(name)?,
+            Cow::Owned(name) => name,
+        };
+        let value = if ty == Ty::Shape {
+            Val::Shape(name)
+        } else {
+            Val::Material(name)
+        };
+        Ok(Typed { ty, value })
     }
 
     fn eval_number(&mut self, token: Token, negative: bool) -> Result<Typed, TextError> {
@@ -295,22 +300,37 @@ impl<'a> Lowerer<'a, '_> {
 
     fn array(&mut self, items: &[Item<Value>], span: TextSpan) -> Result<Typed, TextError> {
         let mut values = Vec::new();
-        let mut ty: Option<Ty> = None;
+        let (mut ty, len) = match self.expression_types.get(&(span.start, span.end)) {
+            Some(Ty::Array(element, len)) => {
+                charge_type(element, self.ledger)?;
+                (Some((**element).clone()), *len)
+            }
+            _ => (
+                None,
+                items
+                    .iter()
+                    .all(|item| matches!(item, Item::Entry(_)))
+                    .then_some(items.len()),
+            ),
+        };
+        let analyzed = ty.is_some();
         self.with_scope(|this| {
             this.splice(items, &mut |this, item| {
                 let value = this.eval(item)?;
-                ty = Some(match &ty {
-                    None => {
-                        charge_type(&value.ty, this.ledger)?;
-                        value.ty.clone()
-                    }
-                    Some(previous) => {
-                        charge_type(previous, this.ledger)?;
-                        previous
-                            .unify(&value.ty)
-                            .map_err(|error| typed_error(item.span, error))?
-                    }
-                });
+                if !analyzed {
+                    ty = Some(match &ty {
+                        None => {
+                            charge_type(&value.ty, this.ledger)?;
+                            value.ty.clone()
+                        }
+                        Some(previous) => {
+                            charge_type(previous, this.ledger)?;
+                            previous
+                                .unify(&value.ty)
+                                .map_err(|error| typed_error(item.span, error))?
+                        }
+                    });
+                }
                 push(&mut values, value, this.ledger)?;
                 Ok(())
             })
@@ -330,11 +350,6 @@ impl<'a> Lowerer<'a, '_> {
                 .value;
             push(&mut output, value, self.ledger)?;
         }
-        let len = if items.iter().all(|item| matches!(item, Item::Entry(_))) {
-            Some(output.len())
-        } else {
-            None
-        };
         self.ledger.charge_memory(size_of::<Ty>())?;
         Ok(Typed {
             ty: Ty::Array(Box::new(ty), len),

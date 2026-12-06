@@ -20,7 +20,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 self.natural(|analysis| analysis.binary(*kind, left, right, value.span))?
             }
             Form::Index(array, index) => self.natural(|analysis| analysis.index(array, index))?,
-            Form::Array(items) => self.natural(|analysis| analysis.array(items))?,
+            Form::Array(items) => self.natural(|analysis| analysis.array(items, value.span))?,
             Form::If(branch) => {
                 let constant = self.condition(&branch.condition)?;
                 let yes = self.branch_value(&branch.yes, branch.condition.span)?;
@@ -28,7 +28,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 let fact = self.merge_branches(yes, no, constant, value.span)?;
                 if let Some(ref symbol) = fact {
                     self.out
-                        .remember_conditional_type(value.span, &symbol.ty, self.ledger)?;
+                        .remember_expression_type(value.span, &symbol.ty, self.ledger)?;
                 }
                 fact
             }
@@ -78,8 +78,17 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 Some(Constant::Bool(name == "true")),
             )),
             name => {
-                if let Some((_, fact)) = self.lookup(name)? {
+                if let Some((role, fact)) = self.lookup(name)? {
+                    if role == Role::Def
+                        && !(self.in_part() && self.lexical_role(name) == Some(Role::Def))
+                    {
+                        self.definition_reference(token)?;
+                    }
                     return Ok(fact);
+                }
+                if name.contains(['{', '}']) {
+                    self.interpolation(token)?;
+                    return Ok(Symbol::of(Ty::Shape));
                 }
                 if name == "pi" {
                     return Ok(Symbol::constant(
@@ -94,17 +103,31 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
     }
 
     pub(super) fn interpolation(&mut self, token: Token) -> Result<(), TextError> {
-        let mut tail = self.name(token);
-        while let Some((_, suffix)) = tail.split_once('{') {
-            if let Some(escaped) = suffix.strip_prefix('{') {
-                tail = escaped;
+        let decoded = self.decoded_name(token)?;
+        let mut tail = decoded.as_ref();
+        while let Some(index) = tail.find(['{', '}']) {
+            self.tick(token.span)?;
+            tail = &tail[index..];
+            if tail.starts_with("{{") || tail.starts_with("}}") {
+                tail = &tail[2..];
                 continue;
             }
-            let Some((name, rest)) = suffix.split_once('}') else {
-                break;
+            let Some((name, rest)) = tail.strip_prefix('{').and_then(|s| s.split_once('}')) else {
+                return self.error(
+                    "bzi.invalid_interpolation",
+                    token.span,
+                    "unmatched interpolation brace; double it for literal text",
+                );
             };
-            self.tick(token.span)?;
-            self.lookup(name)?;
+            match self.lookup_lexical(name)? {
+                Some((Role::Loop, _)) => {}
+                Some((_, fact)) => self.require(&Ty::String, &fact, token.span)?,
+                None => self.error(
+                    "bzi.unknown_binding",
+                    token.span,
+                    "unknown interpolation binding",
+                )?,
+            }
             tail = rest;
         }
         Ok(())
@@ -168,13 +191,15 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 return analysis.merge_branches(yes, no, constant, branch.condition.span);
             }
             let mut fact = None;
-            let mut count = 0;
-            let dynamic = analysis.visit_items(items, &mut |analysis, value| {
-                count += 1;
+            let count = analysis.visit_items(items, &mut |analysis, value| {
                 fact = analysis.expression(value)?;
                 Ok(())
             })?;
-            if count != 1 || dynamic {
+            if count != Some(1)
+                || items
+                    .iter()
+                    .any(|item| matches!(item, Item::If(_) | Item::For(_)))
+            {
                 analysis.error(
                     "bzi.if_value",
                     span,
@@ -190,43 +215,63 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         &mut self,
         items: &'ast [Item<Value>],
         visit: &mut impl FnMut(&mut Self, &'ast Value) -> Result<(), TextError>,
-    ) -> Result<bool, TextError> {
-        let mut dynamic = false;
+    ) -> Result<Option<usize>, TextError> {
+        let mut count = Some(0usize);
         for item in items {
-            match item {
+            let added = match item {
                 Item::Entry(value) => {
                     self.tick(value.span)?;
                     visit(self, value)?;
+                    Some(1)
                 }
                 Item::Let { name, ty, value } => {
                     self.tick(name.span)?;
                     self.let_binding(*name, ty.as_ref(), value)?;
+                    Some(0)
                 }
                 Item::Assert { condition, message } => {
                     self.tick(condition.span)?;
                     self.assertion(condition, message.as_ref())?;
+                    Some(0)
                 }
                 Item::If(branch) => {
-                    dynamic = true;
-                    self.condition(&branch.condition)?;
-                    self.with_scope(|analysis| analysis.visit_items(&branch.yes, visit))?;
-                    self.with_scope(|analysis| analysis.visit_items(&branch.no, visit))?;
+                    let constant = self.condition(&branch.condition)?;
+                    let yes = self.with_scope(|a| a.visit_items(&branch.yes, visit))?;
+                    let no = self.with_scope(|a| a.visit_items(&branch.no, visit))?;
+                    match constant {
+                        Some(true) => yes,
+                        Some(false) => no,
+                        None if yes == no => yes,
+                        None => None,
+                    }
                 }
                 Item::For(repeat) => {
-                    dynamic = true;
-                    self.loop_body(repeat, |analysis| analysis.visit_items(&repeat.body, visit))?;
+                    let (body, iterations) =
+                        self.loop_body(repeat, |a| a.visit_items(&repeat.body, visit))?;
+                    match (body, iterations) {
+                        (Some(0), _) | (_, Some(0)) => Some(0),
+                        (Some(body), Some(iterations)) => body.checked_mul(iterations),
+                        _ => None,
+                    }
                 }
-            }
+            };
+            count = count.zip(added).and_then(|(a, b)| a.checked_add(b));
         }
-        Ok(dynamic)
+        Ok(count)
     }
 
-    fn array(&mut self, items: &'ast [Item<Value>]) -> Result<Fact, TextError> {
+    fn array(&mut self, items: &'ast [Item<Value>], span: TextSpan) -> Result<Fact, TextError> {
+        self.with_scope(|analysis| analysis.array_items(items, span))
+    }
+
+    fn array_items(
+        &mut self,
+        items: &'ast [Item<Value>],
+        span: TextSpan,
+    ) -> Result<Fact, TextError> {
         let mut element: Fact = None;
-        let mut total = 0;
         let mut invalid = false;
-        let dynamic = self.visit_items(items, &mut |analysis, value| {
-            total += 1;
+        let count = self.visit_items(items, &mut |analysis, value| {
             if let Some(item) = analysis.expression(value)? {
                 element = if let Some(previous) = element.take() {
                     analysis.charge_ty(&previous.ty)?;
@@ -254,8 +299,10 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         }
         if let Some(element) = element {
             self.ledger.charge_memory(size_of::<Ty>())?;
+            let ty = Ty::Array(Box::new(element.ty), count);
+            self.out.remember_expression_type(span, &ty, self.ledger)?;
             return Ok(Some(Symbol {
-                ty: Ty::Array(Box::new(element.ty), (!dynamic).then_some(total)),
+                ty,
                 constant: None,
                 inexact_integer: element.inexact_integer,
             }));

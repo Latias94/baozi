@@ -153,8 +153,11 @@ impl<'a> Lowerer<'a, '_> {
                     key_span,
                 } => {
                     self.ledger.charge_work(1)?;
-                    self.origin(id, value.span, key_span)?;
+                    let mut value = value;
                     if rule.record_kind() == Some(Record::Placement) {
+                        while let Form::If(branch) = &value.kind {
+                            value = self.placement_branch(branch, value.span)?;
+                        }
                         self.placement_depth += 1;
                         self.ledger
                             .check_depth(self.placement_depth)
@@ -163,6 +166,7 @@ impl<'a> Lowerer<'a, '_> {
                         self.ledger.charge_instances(1)?;
                         push(&mut tasks, Task::EndPlacement, self.ledger)?;
                     }
+                    self.origin(id, value.span, key_span)?;
                     match &value.kind {
                         Form::Record(fields) => push(
                             &mut tasks,
@@ -357,6 +361,25 @@ impl<'a> Lowerer<'a, '_> {
         drop(tasks);
         self.ledger.release_memory(bytes);
         Ok(result.expect("lowered value"))
+    }
+
+    fn placement_branch<'v>(
+        &mut self,
+        mut branch: &'v Conditional<Value>,
+        span: TextSpan,
+    ) -> Result<&'v Value, TextError> {
+        loop {
+            match self.active_branch(branch)? {
+                [Item::Entry(value)] => return Ok(value),
+                [Item::If(nested)] => branch = nested,
+                _ => {
+                    return Err(TextError::invalid(
+                        span,
+                        "expected one placement per branch",
+                    ));
+                }
+            }
+        }
     }
 
     fn record_frame<'v>(

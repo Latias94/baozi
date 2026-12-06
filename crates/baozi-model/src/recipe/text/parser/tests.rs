@@ -40,6 +40,60 @@ fn header_precedes_lexing_and_trivia_is_not_a_syntax_token() {
 }
 
 #[test]
+fn params_requires_an_outer_record_and_recovers_at_the_next_statement() {
+    let limits = TextParseBudget::default();
+    for expression in ["{} + 1", "{}[0]"] {
+        let source = format!("bzi 1\nparams {expression}\nroots []");
+        let error = parse_with(&source, &limits, false).unwrap_err();
+        assert_eq!(error.error.kind, ModelErrorKind::InvalidRecipe);
+        let span = error.span.unwrap();
+        assert_eq!(&source[span.start..span.end], expression);
+        assert_eq!(error.position.unwrap().line, 2);
+
+        let document = parse_with(&source, &limits, true).unwrap();
+        assert_eq!(document.errors, [error]);
+        assert!(matches!(
+            document.statements.as_slice(),
+            [Item::Entry(Statement::Roots(_))]
+        ));
+    }
+}
+
+#[test]
+fn interpolated_names_keep_the_plain_name_token_budget_and_lossless_pieces() {
+    let plain = "bzi 1\nfor i in 1..2 { lug12.a = box(1,1,1) }";
+    let count = parse(plain).syntax_tokens().count();
+    let mut limits = TextParseBudget {
+        max_tokens: count,
+        ..TextParseBudget::default()
+    };
+    let source = "bzi 1\nfor i in 1..2 { lug{i}2.a{{x}} = box(1,1,1) }";
+    let document = parse_with(source, &limits, false).unwrap();
+    let [Item::For(repeat)] = document.statements.as_slice() else {
+        panic!("expected loop");
+    };
+    let [Item::Entry(Statement::Define { name, .. })] = repeat.body.as_slice() else {
+        panic!("expected interpolated definition");
+    };
+    assert_eq!(name.text(source), "lug{i}2.a{{x}}");
+    let pieces: Vec<_> = document.lossless[document.token_range(name.span)]
+        .iter()
+        .map(|token| &source[token.span.start..token.span.end])
+        .collect();
+    assert_eq!(
+        pieces,
+        ["lug", "{", "i", "}", "2", ".", "a", "{", "{", "x", "}", "}"]
+    );
+
+    limits.max_tokens -= 1;
+    for input in [plain, source] {
+        let error = parse_with(input, &limits, false).unwrap_err();
+        assert_eq!(error.error.kind, ModelErrorKind::BudgetExceeded);
+        assert_eq!(error.span.unwrap().start, input.len() - 1);
+    }
+}
+
+#[test]
 fn lossless_frozen_ranges_ignore_quotes_and_comment_delimiters() {
     let source = "\u{feff} # 初\r\nbzi 1\r\n\
                   p = box($ # (ignored\r\n(1 + \")(\" // )ignored\n + (2)), 1, 1)\n\
@@ -216,6 +270,10 @@ fn blocks_have_explicit_ambiguous_newline_diagnostics() {
             .len(),
         1
     );
+    for body in ["1 2", "f(1) {x: 2}", "{x: 1}\n(-2)"] {
+        let source = format!("bzi 1\np = [for i in 0..1 {{ {body} }}]");
+        assert!(parse_with(&source, &limits, false).is_err(), "{source}");
+    }
 }
 
 #[test]

@@ -98,6 +98,8 @@ pub const FUZZ_TARGETS: &[&str] = &[
     "structured_gltf_diff",
     "structured_formats_oracle",
     "structured_model_roundtrip",
+    "bzi_check",
+    "bzi_fmt",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -202,7 +204,7 @@ mod tests {
 
     #[test]
     fn four_fuzz_shards_cover_every_executable_in_the_fuzz_manifest() {
-        assert_four_shards(FUZZ_TARGETS, 21, [6, 5, 5, 5]);
+        assert_four_shards(FUZZ_TARGETS, 23, [6, 6, 6, 5]);
         let manifest = include_str!("../../../fuzz/Cargo.toml");
         let targets: Vec<_> = manifest
             .split("[[bin]]")

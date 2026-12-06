@@ -177,6 +177,8 @@ pub struct SlotDescriptor {
     pub marker: MarkerPermission,
     /// Additional constraints advertised for this value.
     pub constraint: ValueConstraint,
+    /// Optional documentation for this value.
+    pub description: Option<&'static str>,
     template_shape: Shape,
 }
 

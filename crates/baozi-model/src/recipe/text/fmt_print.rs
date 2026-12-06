@@ -12,7 +12,7 @@ use super::{TextError, TextParseBudget, push};
 ///
 /// Authored token text and comment order are retained. Legacy `$(...)` regions
 /// are emitted verbatim, including their original line endings.
-/// Layout can change the byte offsets used by lowering to name private nodes.
+/// Layout changes leave the static expansion sites used to name private nodes intact.
 pub fn format_source_bzi(
     source: &str,
     budget: &ModelBudget,

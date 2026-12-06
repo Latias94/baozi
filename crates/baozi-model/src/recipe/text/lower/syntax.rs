@@ -20,8 +20,7 @@ pub(super) fn build_site_ordinals(
         ledger,
         control,
     };
-    let mut doc_ordinal = 0;
-    builder.statement_items(statements, &mut doc_ordinal, false)?;
+    builder.statement_items(statements)?;
     Ok(builder.ordinals)
 }
 
@@ -56,18 +55,31 @@ impl SiteBuilder<'_, '_> {
         Ok(())
     }
 
-    fn statement_items(
+    fn statement_items(&mut self, root: &[Item<Statement>]) -> Result<(), TextError> {
+        let mut scopes = Vec::new();
+        let mut stack = Vec::new();
+        let result = (|| {
+            push(&mut scopes, 0, self.ledger)?;
+            self.enqueue(&mut stack, Work::StatementItems(root, false))?;
+            self.scan(&mut stack, &mut scopes)
+        })();
+        let bytes = product(stack.capacity(), size_of::<Work<'_>>())?
+            + product(scopes.capacity(), size_of::<usize>())?;
+        drop(stack);
+        drop(scopes);
+        self.ledger.release_memory(bytes);
+        result
+    }
+
+    fn scan<'a>(
         &mut self,
-        root: &[Item<Statement>],
-        root_ordinal: &mut usize,
-        root_in_callable: bool,
+        stack: &mut Vec<Work<'a>>,
+        scopes: &mut Vec<usize>,
     ) -> Result<(), TextError> {
-        let mut scopes = vec![*root_ordinal];
-        let mut stack = vec![Work::StatementItems(root, root_in_callable)];
         while let Some(work) = stack.pop() {
             self.control.check()?;
             match work {
-                Work::ResetScope => scopes.push(0),
+                Work::ResetScope => push(scopes, 0, self.ledger)?,
                 Work::PopScope => {
                     scopes.pop();
                 }
@@ -79,25 +91,34 @@ impl SiteBuilder<'_, '_> {
                     for item in items.iter().rev() {
                         match item {
                             Item::Entry(statement) => {
-                                self.push_statement(statement, in_callable, &mut stack);
+                                self.push_statement(statement, in_callable, stack)?;
                             }
                             Item::For(repeat) => {
-                                stack.push(Work::StatementItems(&repeat.body, in_callable));
-                                stack.push(Work::Value(&repeat.end));
-                                stack.push(Work::Value(&repeat.start));
-                                stack.push(Work::Record(SiteKind::Loop, repeat.variable.span));
+                                self.enqueue(
+                                    stack,
+                                    Work::StatementItems(&repeat.body, in_callable),
+                                )?;
+                                self.enqueue(stack, Work::Value(&repeat.end))?;
+                                self.enqueue(stack, Work::Value(&repeat.start))?;
+                                self.enqueue(
+                                    stack,
+                                    Work::Record(SiteKind::Loop, repeat.variable.span),
+                                )?;
                             }
                             Item::If(branch) => {
-                                stack.push(Work::StatementItems(&branch.no, in_callable));
-                                stack.push(Work::StatementItems(&branch.yes, in_callable));
-                                stack.push(Work::Value(&branch.condition));
+                                self.enqueue(stack, Work::StatementItems(&branch.no, in_callable))?;
+                                self.enqueue(
+                                    stack,
+                                    Work::StatementItems(&branch.yes, in_callable),
+                                )?;
+                                self.enqueue(stack, Work::Value(&branch.condition))?;
                             }
-                            Item::Let { value, .. } => stack.push(Work::Value(value)),
+                            Item::Let { value, .. } => self.enqueue(stack, Work::Value(value))?,
                             Item::Assert { condition, message } => {
                                 if let Some(message) = message {
-                                    stack.push(Work::Value(message));
+                                    self.enqueue(stack, Work::Value(message))?;
                                 }
-                                stack.push(Work::Value(condition));
+                                self.enqueue(stack, Work::Value(condition))?;
                             }
                         }
                     }
@@ -105,24 +126,27 @@ impl SiteBuilder<'_, '_> {
                 Work::ValueItems(items) => {
                     for item in items.iter().rev() {
                         match item {
-                            Item::Entry(value) => stack.push(Work::Value(value)),
+                            Item::Entry(value) => self.enqueue(stack, Work::Value(value))?,
                             Item::For(repeat) => {
-                                stack.push(Work::ValueItems(&repeat.body));
-                                stack.push(Work::Value(&repeat.end));
-                                stack.push(Work::Value(&repeat.start));
-                                stack.push(Work::Record(SiteKind::Loop, repeat.variable.span));
+                                self.enqueue(stack, Work::ValueItems(&repeat.body))?;
+                                self.enqueue(stack, Work::Value(&repeat.end))?;
+                                self.enqueue(stack, Work::Value(&repeat.start))?;
+                                self.enqueue(
+                                    stack,
+                                    Work::Record(SiteKind::Loop, repeat.variable.span),
+                                )?;
                             }
                             Item::If(branch) => {
-                                stack.push(Work::ValueItems(&branch.no));
-                                stack.push(Work::ValueItems(&branch.yes));
-                                stack.push(Work::Value(&branch.condition));
+                                self.enqueue(stack, Work::ValueItems(&branch.no))?;
+                                self.enqueue(stack, Work::ValueItems(&branch.yes))?;
+                                self.enqueue(stack, Work::Value(&branch.condition))?;
                             }
-                            Item::Let { value, .. } => stack.push(Work::Value(value)),
+                            Item::Let { value, .. } => self.enqueue(stack, Work::Value(value))?,
                             Item::Assert { condition, message } => {
                                 if let Some(message) = message {
-                                    stack.push(Work::Value(message));
+                                    self.enqueue(stack, Work::Value(message))?;
                                 }
-                                stack.push(Work::Value(condition));
+                                self.enqueue(stack, Work::Value(condition))?;
                             }
                         }
                     }
@@ -130,78 +154,71 @@ impl SiteBuilder<'_, '_> {
                 Work::Value(value) => match &value.kind {
                     Form::Call(_, args) => {
                         for arg in args.iter().rev() {
-                            stack.push(Work::Value(arg));
+                            self.enqueue(stack, Work::Value(arg))?;
                         }
-                        stack.push(Work::Record(SiteKind::Def, value.span));
-                        stack.push(Work::Record(SiteKind::Call, value.span));
+                        self.enqueue(stack, Work::Record(SiteKind::Def, value.span))?;
+                        self.enqueue(stack, Work::Record(SiteKind::Call, value.span))?;
                     }
                     Form::Tagged(_, fields) => {
                         for field in fields.iter().rev() {
-                            stack.push(Work::Value(&field.value));
+                            self.enqueue(stack, Work::Value(&field.value))?;
                         }
-                        stack.push(Work::Record(SiteKind::Def, value.span));
+                        self.enqueue(stack, Work::Record(SiteKind::Def, value.span))?;
                     }
                     Form::Record(fields) => {
                         for field in fields.iter().rev() {
-                            stack.push(Work::Value(&field.value));
+                            self.enqueue(stack, Work::Value(&field.value))?;
                         }
                     }
-                    Form::Array(items) => stack.push(Work::ValueItems(items)),
+                    Form::Array(items) => self.enqueue(stack, Work::ValueItems(items))?,
                     Form::Pipe(stages) => {
                         for stage in stages.iter().rev() {
-                            stack.push(Work::Value(stage));
+                            self.enqueue(stack, Work::Value(stage))?;
                         }
                     }
                     Form::Unary(_, inner) | Form::NamedArg(_, inner) => {
-                        stack.push(Work::Value(inner));
+                        self.enqueue(stack, Work::Value(inner))?;
                     }
                     Form::Binary(_, left, right) | Form::Index(left, right) => {
-                        stack.push(Work::Value(right));
-                        stack.push(Work::Value(left));
+                        self.enqueue(stack, Work::Value(right))?;
+                        self.enqueue(stack, Work::Value(left))?;
                     }
                     Form::If(branch) => {
-                        stack.push(Work::ValueItems(&branch.no));
-                        stack.push(Work::ValueItems(&branch.yes));
-                        stack.push(Work::Value(&branch.condition));
+                        self.enqueue(stack, Work::ValueItems(&branch.no))?;
+                        self.enqueue(stack, Work::ValueItems(&branch.yes))?;
+                        self.enqueue(stack, Work::Value(&branch.condition))?;
                     }
                     Form::Scalar(_) | Form::Number { .. } | Form::Param(_) | Form::Expr(_) => {}
                 },
             }
         }
-        *root_ordinal = scopes[0];
         Ok(())
     }
 
     fn push_statement<'a>(
-        &self,
+        &mut self,
         statement: &'a Statement,
         in_callable: bool,
         stack: &mut Vec<Work<'a>>,
-    ) {
+    ) -> Result<(), TextError> {
         match statement {
-            Statement::Named {
-                collection: "params",
-                ..
-            }
-            | Statement::Params(_)
-            | Statement::Override { .. } => {}
             Statement::Callable(callable) => {
-                stack.push(Work::PopScope);
-                stack.push(Work::StatementItems(&callable.body, true));
-                stack.push(Work::ResetScope);
+                self.enqueue(stack, Work::PopScope)?;
+                self.enqueue(stack, Work::StatementItems(&callable.body, true))?;
+                self.enqueue(stack, Work::ResetScope)?;
             }
             Statement::Define { name, stages } => {
                 if in_callable {
                     for stage in stages.iter().rev() {
-                        stack.push(Work::Value(stage));
+                        self.enqueue(stack, Work::Value(stage))?;
                     }
-                    stack.push(Work::Record(SiteKind::Def, name.span));
+                    self.enqueue(stack, Work::Record(SiteKind::Def, name.span))?;
                 } else {
-                    stack.push(Work::PopScope);
+                    self.enqueue(stack, Work::PopScope)?;
                     for stage in stages.iter().rev() {
-                        stack.push(Work::Value(stage));
+                        self.enqueue(stack, Work::Value(stage))?;
                     }
-                    stack.push(Work::ResetScope);
+                    self.enqueue(stack, Work::ResetScope)?;
                 }
             }
             Statement::Let { value, .. }
@@ -209,14 +226,24 @@ impl SiteBuilder<'_, '_> {
             | Statement::Name(value)
             | Statement::Named { value, .. }
             | Statement::Append { value, .. }
-            | Statement::Roots(value) => stack.push(Work::Value(value)),
+            | Statement::Roots(value)
+            | Statement::Params(value)
+            | Statement::Override { value, .. } => self.enqueue(stack, Work::Value(value))?,
             Statement::Assert { condition, message } => {
                 if let Some(message) = message {
-                    stack.push(Work::Value(message));
+                    self.enqueue(stack, Work::Value(message))?;
                 }
-                stack.push(Work::Value(condition));
+                self.enqueue(stack, Work::Value(condition))?;
             }
         }
+        Ok(())
+    }
+
+    fn enqueue<'a>(&mut self, stack: &mut Vec<Work<'a>>, work: Work<'a>) -> Result<(), TextError> {
+        self.control.check()?;
+        self.ledger.charge_work(1)?;
+        push(stack, work, self.ledger)?;
+        Ok(())
     }
 }
 
@@ -280,5 +307,52 @@ fn natural_value(value: &Value, source: &str) -> bool {
                 || args.iter().any(|arg| natural_value(arg, source))
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::budget::ModelBudget;
+
+    #[test]
+    fn syntax_site_workspace_is_billed_and_released() {
+        let span = TextSpan::new(0, 1);
+        let items: Vec<_> = (0..5_000)
+            .map(|_| {
+                Item::Entry(Statement::Name(Value {
+                    kind: Form::Scalar(Token {
+                        kind: Kind::String,
+                        span,
+                    }),
+                    span,
+                }))
+            })
+            .collect();
+        let ample = ModelBudget::default();
+        let mut ledger = ModelLedger::new(&ample);
+        assert!(
+            build_site_ordinals(&items, &mut ledger, CsgControl::default())
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(ledger.usage().memory_bytes, 0);
+
+        for budget in [
+            ModelBudget {
+                max_memory_bytes: 1_024,
+                ..ample.clone()
+            },
+            ModelBudget {
+                max_triangles: 0,
+                ..ample
+            },
+        ] {
+            let mut ledger = ModelLedger::new(&budget);
+            let error =
+                build_site_ordinals(&items, &mut ledger, CsgControl::default()).unwrap_err();
+            assert_eq!(error.error.kind, ModelErrorKind::BudgetExceeded);
+            assert_eq!(ledger.usage().memory_bytes, 0);
+        }
     }
 }

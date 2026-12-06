@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::budget::ModelLedger;
@@ -17,8 +18,10 @@ use super::{Diagnostics, TextDiagnosticSeverity as Severity};
 
 mod bindings;
 mod constants;
+mod definitions;
 mod expressions;
 mod geometry;
+mod record_splices;
 mod records;
 mod slots;
 mod statements;
@@ -68,6 +71,7 @@ struct Analyzer<'ast, 'run, 'report, 'diagnostic> {
     has_roots: bool,
     depth: usize,
     natural_depth: usize,
+    definitions: definitions::Definitions<'ast>,
 }
 
 pub(in crate::recipe::text) fn analyze(
@@ -95,11 +99,13 @@ pub(in crate::recipe::text) fn analyze(
         has_roots: false,
         depth: 0,
         natural_depth: 0,
+        definitions: definitions::Definitions::default(),
     };
     analysis.tick(TextSpan::new(0, 0))?;
     analysis.collect(statements)?;
     analysis.with_scope(|analysis| analysis.statements(statements))?;
     analysis.cycles()?;
+    analysis.definition_cycles()?;
     analysis.finish()
 }
 
@@ -283,6 +289,18 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             &text[1..text.len() - 1]
         } else {
             text
+        }
+    }
+
+    fn decoded_name(&mut self, token: Token) -> Result<Cow<'ast, str>, TextError> {
+        let raw = self.text(token);
+        if token.kind == Kind::String && raw.contains('\\') {
+            self.ledger.charge_buffer(raw.len(), 2)?;
+            serde_json::from_str::<String>(raw)
+                .map(Cow::Owned)
+                .map_err(|error| TextError::invalid(token.span, error.to_string()))
+        } else {
+            Ok(Cow::Borrowed(self.name(token)))
         }
     }
 

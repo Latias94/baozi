@@ -579,7 +579,7 @@ impl Parser<'_, '_, '_> {
 
     fn value_repeat(&mut self, depth: usize) -> Result<Repeat<Value>, TextError> {
         let (variable, start, end) = self.loop_header(depth)?;
-        let body = self.splice_block(depth + 1)?;
+        let body = self.splice_items(depth + 1, true)?;
         Ok(Repeat {
             variable,
             start,
@@ -589,6 +589,14 @@ impl Parser<'_, '_, '_> {
     }
 
     fn splice_block(&mut self, depth: usize) -> Result<Vec<Item<Value>>, TextError> {
+        self.splice_items(depth, false)
+    }
+
+    fn splice_items(
+        &mut self,
+        depth: usize,
+        allow_adjacent_records: bool,
+    ) -> Result<Vec<Item<Value>>, TextError> {
         self.depth(depth)?;
         let mut items = Vec::new();
         loop {
@@ -615,15 +623,33 @@ impl Parser<'_, '_, '_> {
                     Item::Entry(value.value)
                 }
             };
-            push(&mut items, item, self.ledger)?;
             match self.peek().kind {
                 Kind::Comma | Kind::Semicolon => {
                     self.next();
                 }
                 Kind::Newline | Kind::CloseBrace => {}
+                _ if allow_adjacent_records
+                    && self.at(self.cursor - 1).kind == Kind::CloseBrace
+                    && matches!(
+                        &item,
+                        Item::Entry(Value {
+                            kind: Form::Record(_) | Form::Tagged(..),
+                            ..
+                        })
+                    )
+                    && self.starts_placement_record() => {}
                 _ => return Err(self.invalid(self.peek().span, "expected a splice item separator")),
             }
+            push(&mut items, item, self.ledger)?;
         }
+    }
+
+    fn starts_placement_record(&self) -> bool {
+        self.peek().kind == Kind::OpenBrace
+            || self.keyword("root") && {
+                let (_, end) = self.joined_name(self.cursor);
+                end == self.cursor + 1 && self.at(end).kind == Kind::OpenBrace
+            }
     }
 
     fn span_from(&self, token: Token) -> TextSpan {

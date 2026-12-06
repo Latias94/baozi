@@ -117,7 +117,11 @@ impl Parser<'_, '_, '_> {
             "params" if suffix == Kind::OpenBrace => {
                 self.top_level_param(depth, token)?;
                 self.cursor = next;
-                Ok(Statement::Params(self.value(depth, Mode::BLOCK)?))
+                let value = self.value(depth, Mode::BLOCK)?;
+                if !matches!(value.kind, Form::Record(_)) {
+                    return Err(self.invalid(value.span, "expected a record after `params`"));
+                }
+                Ok(Statement::Params(value))
             }
             "override" if self.decl_name_before(next, &[Kind::Equal]) => {
                 self.top_level_param(depth, token)?;

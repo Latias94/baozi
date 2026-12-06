@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
+use baozi_model::csg::CsgControl;
 use baozi_model::recipe::text::{
-    ParsedBziRecipe, TextParseBudget, format_recipe_bzi, format_template_bzi, parse_recipe_bzi,
+    NullResolver, ParsedBziRecipe, TextParseBudget, check_recipe_bzi, format_recipe_bzi,
+    format_source_bzi, format_template_bzi, parse_recipe_bzi,
 };
 use baozi_model::recipe::{NodeDef, ParamValue, TemplateBudget};
 use baozi_model::selector::{EdgeSelector, SelectorAssertion};
@@ -275,6 +277,15 @@ fn explicit_empty_params_still_attaches_a_template() {
 
 #[test]
 fn roundtrips_m5_252_level_selector_on_the_test_stack() {
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(check_m5_deep_selector)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn check_m5_deep_selector() {
     let selector = (0..252).fold(EdgeSelector::All, |inner, _| {
         EdgeSelector::Not(Box::new(inner))
     });
@@ -292,10 +303,28 @@ fn roundtrips_m5_252_level_selector_on_the_test_stack() {
         )
         .build()
         .unwrap();
-    roundtrip(&recipe);
-
+    let source = roundtrip(&recipe);
     let budget = ModelBudget::default();
     let limits = TextParseBudget::for_model(&budget);
+    let reformatted = format_source_bzi(&source, &budget, &limits).unwrap();
+    let digest = recipe.digest().unwrap();
+    for input in [&source, &reformatted] {
+        let report = check_recipe_bzi(
+            input,
+            &BTreeMap::new(),
+            &budget,
+            &limits,
+            &TemplateBudget::default(),
+            CsgControl::default(),
+            &NullResolver,
+        );
+        assert_eq!(
+            report.lowered_digest.as_ref(),
+            Some(&digest),
+            "{:?}",
+            report.diagnostics
+        );
+    }
     let json = recipe.to_canonical_json().unwrap();
     let template = format!("{},\"params\":{{}}}}", json.strip_suffix('}').unwrap());
     let formatted = format_template_bzi(&template, &BTreeMap::new(), &budget, &limits).unwrap();

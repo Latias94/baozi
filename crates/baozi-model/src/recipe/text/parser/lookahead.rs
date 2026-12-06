@@ -1,5 +1,4 @@
 use super::*;
-use crate::recipe::text::lexer::ident_continue;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Look {
@@ -104,11 +103,7 @@ impl Parser<'_, '_, '_> {
             cursor = after;
             token.span.end = self.at(cursor - 1).span.end;
             let tail = self.at(cursor);
-            if tail.span.start == token.span.end
-                && (tail.kind == Kind::Ident
-                    || tail.kind == Kind::Number
-                        && tail.text(self.source).bytes().all(ident_continue))
-            {
+            if tail.kind == Kind::Ident && tail.span.start == token.span.end {
                 token.span.end = tail.span.end;
                 cursor += 1;
             }

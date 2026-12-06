@@ -34,12 +34,16 @@ impl Lowerer<'_, '_> {
                             };
                             if matches!(name, "true" | "false" | "null") {
                                 self.scalar(*token)?
-                            } else if let Some(value) = self.binding(name, span)?
-                                && value.ty == field_ty
-                            {
-                                self.typed_json(value, rule, span)?
                             } else {
-                                Json::String(self.name(*token)?)
+                                let key = self.name(*token)?;
+                                if self.in_part()
+                                    && let Some(value) = self.binding(&key, span)?
+                                    && value.ty == field_ty
+                                {
+                                    self.typed_json(value, rule, span)?
+                                } else {
+                                    Json::String(key)
+                                }
                             }
                         }
                         BareNameRule::SkeletonRef | BareNameRule::TextureRef => {

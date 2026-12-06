@@ -27,6 +27,25 @@ fn check_with_limits(source: &str, limits: &TextParseBudget) -> TextCheckReport 
 }
 
 #[test]
+fn nested_selector_splices_keep_loop_scopes_on_a_two_mib_stack() {
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let selector = (0..52).rev().fold("{dihedral_angle_gt: i51}".to_owned(), |inner, n| {
+                format!("{{and: [for i{n} in 0..1 {{ {inner} }}]}}")
+            });
+            let source = format!(
+                "bzi 1\nbase = box(1,1,1)\nout = bevel_edges {{source: base, selector: {selector}, width: 0.1}}"
+            );
+            let report = check(&source);
+            assert!(report.lowered_digest.is_some(), "{:?}", report.diagnostics);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
 fn untaken_and_empty_blocks_are_type_checked_but_never_executed() {
     let report = check(
         "bzi 1\nif false { let invalid = 10mm + 1 }\nfor ix in 0..0 { let invalid: bool = 1m }",
@@ -278,4 +297,111 @@ fn natural_and_legacy_evaluation_share_one_budget_and_control() {
         parse_recipe_bzi_with_control(source, &budget, &limits, &templates, control, &NullResolver)
             .unwrap_err();
     assert_eq!(error.error.kind, ModelErrorKind::Cancelled);
+}
+
+#[test]
+fn validates_def_references_in_untaken_branches() {
+    let source =
+        "bzi 1\nif false {\n  a = mirror(b, x)\n  b = mirror(a, x)\n  root {source: absent}\n}";
+    let report = check(source);
+    for (code, reference) in [
+        ("bzi.definition_cycle", "a"),
+        ("bzi.unknown_definition", "absent"),
+    ] {
+        let diagnostic = report.diagnostics.iter().find(|d| d.code == code).unwrap();
+        let span = diagnostic.span.unwrap();
+        assert_eq!(&source[span.start..span.end], reference);
+    }
+    let report = check(
+        r#"bzi 1
+if true { a = mirror(middle, x); b = box(1m, 1m, 1m) }
+else { a = box(1m, 1m, 1m); b = mirror(tail, x) }
+middle = mirror(b, x)
+tail = mirror(a, x)
+"#,
+    );
+    assert!(report.lowered_digest.is_some(), "{:?}", report.diagnostics);
+}
+
+#[test]
+fn validates_interpolation_and_reserved_callables_in_untaken_code() {
+    let report = check(
+        r#"bzi 1
+fn min(a: int, b: int) -> int { a }
+part union(a: shape, b: shape) -> shape { a }
+if false {
+    let flag = true
+    let missing = "\u007babsent}"
+    let wrong = "{flag}"
+    let unclosed = "{flag"
+    let unopened = "flag}"
+    let escaped = "{{absent}}"
+}
+"#,
+    );
+    for (code, count) in [
+        ("bzi.reserved_callable", 2),
+        ("bzi.unknown_binding", 1),
+        ("bzi.type_mismatch", 1),
+        ("bzi.invalid_interpolation", 2),
+    ] {
+        assert_eq!(
+            report.diagnostics.iter().filter(|d| d.code == code).count(),
+            count,
+            "{:?}",
+            report.diagnostics
+        );
+    }
+}
+
+#[test]
+fn decodes_record_keys_and_validates_fixed_lengths_and_exclusive_fields() {
+    let valid = r#"bzi 1
+base = box {"si\u007ae": [for i in 1..3 { i }, if true { 3m }]}
+fitted = fit_bounds {source: base, target_extent_m: null, fit_box_m: [1m, 2m, 3m]}
+"#;
+    let report = check(valid);
+    assert!(report.lowered_digest.is_some(), "{:?}", report.diagnostics);
+    for fields in ["", ", target_extent_m: 1m, fit_box_m: [1m, 2m, 3m]"] {
+        let report = check(&format!(
+            "{valid}\nif false {{ invalid = fit_bounds {{source: base{fields}}} }}"
+        ));
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "bzi.exactly_one_field"),
+            "{:?}",
+            report.diagnostics
+        );
+    }
+    let report = check(&valid.replace("1..3", "1..4"));
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "bzi.type_mismatch")
+    );
+}
+
+#[test]
+fn single_placement_conditionals_work_in_roots_and_children() {
+    let source = r#"bzi 1
+param enabled: bool = false
+a = box(1m, 1m, 1m)
+b = box(2m, 2m, 2m)
+assembly = group {children: [if enabled { {source: a} } else { {source: b} }]}
+roots [if enabled { {source: a} } else { {source: assembly} }]
+"#;
+    let report = check(source);
+    assert!(report.lowered_digest.is_some(), "{:?}", report.diagnostics);
+    let report = check(&source.replace("{source: a}", "{source: a, invalid: true}"));
+    assert_eq!(
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "bzi.unknown_field")
+            .count(),
+        2
+    );
 }

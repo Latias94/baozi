@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::budget::ModelBudget;
+use crate::budget::{ModelBudget, ModelLedger};
 use crate::csg::{BooleanOp, CsgEngineKind};
 use crate::error::ModelError;
 use crate::material::MaterialDef;
@@ -31,7 +31,6 @@ pub use assembly::AttachToParent;
 pub use conditioning::{CollisionProxyKind, ExternalCleanupStep};
 pub use params::{ParamDecl, ParamKind, ParamValue, ResolvedRecipe, TemplateBudget};
 
-pub(crate) use canonical::charge_recipe_structure;
 pub use canonical::compute_build_key;
 
 /// The supported recipe schema version.
@@ -105,7 +104,7 @@ impl Recipe {
         params::resolve(
             bytes,
             params::Overrides::Typed(&BTreeMap::new()),
-            budget,
+            &mut ModelLedger::new(budget),
             &TemplateBudget::default(),
             true,
         )
@@ -128,12 +127,11 @@ impl Recipe {
         budget: &ModelBudget,
         template_budget: &TemplateBudget,
     ) -> Result<ResolvedRecipe, ModelError> {
-        params::resolve(
+        Self::from_json_with_params_and_ledger(
             bytes,
-            params::Overrides::Typed(overrides),
-            budget,
+            overrides,
+            &mut ModelLedger::new(budget),
             template_budget,
-            false,
         )
     }
 
@@ -144,10 +142,41 @@ impl Recipe {
         budget: &ModelBudget,
         template_budget: &TemplateBudget,
     ) -> Result<ResolvedRecipe, ModelError> {
+        Self::from_json_with_cli_params_and_ledger(
+            bytes,
+            raw_pairs,
+            &mut ModelLedger::new(budget),
+            template_budget,
+        )
+    }
+
+    /// Resolves a JSON template using typed overrides and a caller-owned ledger.
+    pub fn from_json_with_params_and_ledger(
+        bytes: &[u8],
+        overrides: &BTreeMap<String, ParamValue>,
+        ledger: &mut ModelLedger,
+        template_budget: &TemplateBudget,
+    ) -> Result<ResolvedRecipe, ModelError> {
+        params::resolve(
+            bytes,
+            params::Overrides::Typed(overrides),
+            ledger,
+            template_budget,
+            false,
+        )
+    }
+
+    /// Resolves a JSON template using CLI overrides and a caller-owned ledger.
+    pub fn from_json_with_cli_params_and_ledger(
+        bytes: &[u8],
+        raw_pairs: &[(String, String)],
+        ledger: &mut ModelLedger,
+        template_budget: &TemplateBudget,
+    ) -> Result<ResolvedRecipe, ModelError> {
         params::resolve(
             bytes,
             params::Overrides::Cli(raw_pairs),
-            budget,
+            ledger,
             template_budget,
             false,
         )
@@ -155,9 +184,17 @@ impl Recipe {
 
     pub(crate) fn canonical_json_bounded(
         &self,
-        ledger: &mut crate::budget::ModelLedger,
+        ledger: &mut ModelLedger,
     ) -> Result<String, ModelError> {
-        canonical::json_bounded(self, ledger)
+        canonical::json_bounded(self, ledger, usize::MAX)
+    }
+
+    /// Serializes canonical v1 JSON using the caller's remaining byte and memory limits.
+    pub fn canonical_json_with_ledger(
+        &self,
+        ledger: &mut ModelLedger,
+    ) -> Result<String, ModelError> {
+        self.canonical_json_bounded(ledger)
     }
 
     /// Serializes v1 JSON with sorted keys, frozen legacy defaults, and canonical floats.
@@ -167,7 +204,7 @@ impl Recipe {
 
     /// Serializes canonical v1 JSON under the model's output byte and memory limits.
     pub fn to_canonical_json_bounded(&self, budget: &ModelBudget) -> Result<String, ModelError> {
-        self.canonical_json_bounded(&mut crate::budget::ModelLedger::new(budget))
+        self.canonical_json_bounded(&mut ModelLedger::new(budget))
     }
 
     /// Returns the lowercase SHA-256 hex digest of the canonical recipe JSON.
@@ -175,6 +212,37 @@ impl Recipe {
         self.to_canonical_json()
             .map(|json| canonical::sha256_hex(json.as_bytes()))
     }
+}
+
+pub(crate) fn charge_recipe_structure(
+    recipe: &Recipe,
+    ledger: &mut ModelLedger,
+) -> Result<(), ModelError> {
+    crate::builder::check_recipe_depth(recipe)?;
+    ledger.charge_nodes(recipe.defs.len())?;
+    charge_placements(&recipe.roots, 1, ledger)?;
+    for node in recipe.defs.values() {
+        if let NodeDef::Group { children } = node {
+            charge_placements(children, 1, ledger)?;
+        }
+    }
+    Ok(())
+}
+
+fn charge_placements(
+    placements: &[InstanceNode],
+    depth: usize,
+    ledger: &mut ModelLedger,
+) -> Result<(), ModelError> {
+    if placements.is_empty() {
+        return Ok(());
+    }
+    ledger.check_depth(depth)?;
+    ledger.charge_nodes(placements.len())?;
+    for placement in placements {
+        charge_placements(&placement.children, depth + 1, ledger)?;
+    }
+    Ok(())
 }
 
 /// A local transform applied as scale, Euler rotation, then translation.

@@ -134,8 +134,9 @@ pub(super) static ATTACH: RecordDescriptor = tagged!(
 );
 
 // The wire value is f64. A nonzero value must narrow to a finite, nonzero f32.
-const MAX_ERROR: SlotDescriptor =
-    numeric(ScalarWidth::F64, Other).with_constraint(ValueConstraint::Number {
+const MAX_ERROR: SlotDescriptor = numeric(ScalarWidth::F64, Other)
+    .with_description("Maximum error in source mesh-local units")
+    .with_constraint(ValueConstraint::Number {
         min: Excluded(f32::from_bits(1) as f64 / 2.0),
         max: Included(f32::MAX as f64),
         allow_zero: true,

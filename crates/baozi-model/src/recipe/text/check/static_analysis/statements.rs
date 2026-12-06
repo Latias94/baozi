@@ -21,8 +21,12 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 }
                 Item::If(branch) => {
                     let constant = self.condition(&branch.condition)?;
-                    let yes = self.with_scope(|analysis| analysis.statements(&branch.yes))?;
-                    let no = self.with_scope(|analysis| analysis.statements(&branch.no))?;
+                    let yes = self.in_branch(branch.condition.span, true, |a| {
+                        a.with_scope(|a| a.statements(&branch.yes))
+                    })?;
+                    let no = self.in_branch(branch.condition.span, false, |a| {
+                        a.with_scope(|a| a.statements(&branch.no))
+                    })?;
                     if index == items.len() - 1 && self.caller.is_some() {
                         self.merge_branches(yes, no, constant, branch.condition.span)?
                     } else {
@@ -86,7 +90,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                         "pure functions cannot define geometry",
                     )?;
                 }
-                self.pipeline(stages, name.span)?;
+                self.with_definition(name.span, |a| a.pipeline(stages, name.span))?;
                 self.bind(*name, Role::Def, Symbol::of(Ty::Shape))?;
             }
             Statement::Named {
@@ -294,10 +298,23 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         &mut self,
         repeat: &'ast Repeat<T>,
         visit: impl FnOnce(&mut Self) -> Result<R, TextError>,
-    ) -> Result<R, TextError> {
+    ) -> Result<(R, Option<usize>), TextError> {
+        let (ty, count) = self.loop_header(repeat)?;
+        let result = self.with_scope(|analysis| {
+            analysis.bind(repeat.variable, Role::Loop, ty)?;
+            visit(analysis)
+        })?;
+        Ok((result, count))
+    }
+
+    pub(super) fn loop_header<T>(
+        &mut self,
+        repeat: &'ast Repeat<T>,
+    ) -> Result<(Fact, Option<usize>), TextError> {
         let start = self.expression(&repeat.start)?;
         let end = self.expression(&repeat.end)?;
         let span = TextSpan::new(repeat.start.span.start, repeat.end.span.end);
+        let mut count = None;
         let int_ty = if let (Some(start), Some(end)) = (start, end) {
             match (
                 start.ty.unify(&end.ty),
@@ -307,15 +324,17 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     if let (Some(start), Some(end)) = (
                         start.constant.and_then(Constant::integer),
                         end.constant.and_then(Constant::integer),
-                    ) && end <= start
-                    {
-                        self.lint(
-                            "bzi.empty_loop",
-                            Severity::Warning,
-                            span,
-                            "loop has a parameter-independent empty range",
-                            None,
-                        )?;
+                    ) {
+                        count = usize::try_from((end - start).max(0)).ok();
+                        if count == Some(0) {
+                            self.lint(
+                                "bzi.empty_loop",
+                                Severity::Warning,
+                                span,
+                                "loop has a parameter-independent empty range",
+                                None,
+                            )?;
+                        }
                     }
                     Symbol::of(ty.collapse())
                 }
@@ -331,10 +350,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         } else {
             None
         };
-        self.with_scope(|analysis| {
-            analysis.bind(repeat.variable, Role::Loop, int_ty)?;
-            visit(analysis)
-        })
+        Ok((int_ty, count))
     }
 }
 

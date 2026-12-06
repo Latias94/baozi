@@ -1,6 +1,5 @@
 use super::*;
 use crate::material::MaterialDef;
-use crate::recipe::metadata::Discriminator;
 use crate::recipe::text::{decode, write_json};
 
 impl Lowerer<'_, '_> {
@@ -95,19 +94,29 @@ impl Lowerer<'_, '_> {
     pub(super) fn finish_materials(
         &mut self,
         root: &mut Map<String, Json>,
-    ) -> Result<(), TextError> {
+    ) -> Result<Vec<u32>, TextError> {
         if self.private_materials.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let mut slots = Vec::new();
         let materials = self
             .collection(root, "materials", Json::Object(Map::new()))?
             .as_object_mut()
             .expect("materials map");
+        materials.sort_keys();
         push(&mut slots, 0, self.ledger)?;
+        let mut private_keys = self.private_content.keys().peekable();
+        let mut shift = 0;
         for (index, name) in materials.keys().enumerate() {
             self.control.check()?;
-            if self.private_materials.contains_key(name) {
+            self.ledger.charge_work(1)?;
+            while private_keys.peek().is_some_and(|key| *key < name) {
+                self.control.check()?;
+                self.ledger.charge_work(1)?;
+                private_keys.next();
+                shift += 1;
+            }
+            if private_keys.peek().is_some_and(|key| *key == name) {
                 use crate::recipe::text::PathSegment;
                 let path = [
                     PathSegment::Key("materials".into()),
@@ -119,79 +128,19 @@ impl Lowerer<'_, '_> {
                     .map_or(TextSpan::new(0, 0), |origin| origin.span);
                 return Err(duplicate(name, span));
             }
-            let shift = self
-                .private_materials
-                .keys()
-                .filter(|key| *key < name)
-                .count();
             let slot = u32::try_from(index + shift + 1).map_err(|_| overflow())?;
             push(&mut slots, slot, self.ledger)?;
         }
-        let palette_shifted = slots
-            .iter()
-            .copied()
-            .enumerate()
-            .any(|(old, new)| old != new as usize);
-        if palette_shifted {
-            for node in self.defs.values_mut() {
-                remap(
-                    node,
-                    Rule::Record(Record::Node),
-                    &slots,
-                    self.ledger,
-                    self.control,
-                )?;
-            }
+        if shift == 0 {
+            let bytes = product(slots.capacity(), size_of::<u32>())?;
+            slots = Vec::new();
+            self.ledger.release_memory(bytes);
         }
         for (name, def) in std::mem::take(&mut self.private_materials) {
+            self.control.check()?;
+            self.ledger.charge_work(1)?;
             materials.insert(name, def);
         }
-        Ok(())
+        Ok(slots)
     }
-}
-
-fn remap(
-    value: &mut Json,
-    rule: Rule,
-    slots: &[u32],
-    ledger: &mut ModelLedger,
-    control: CsgControl<'_>,
-) -> Result<(), TextError> {
-    control.check()?;
-    ledger.charge_work(1)?;
-    match value {
-        Json::Array(items) => {
-            for (index, item) in items.iter_mut().enumerate() {
-                remap(
-                    item,
-                    rule.element_at(index).unwrap_or(PLAIN),
-                    slots,
-                    ledger,
-                    control,
-                )?;
-            }
-        }
-        Json::Object(fields) => {
-            if rule.record_kind() == Some(Record::FaceSelector)
-                && let Some(slot) = fields.get_mut("material")
-                && let Some(index) = slot.as_u64().and_then(|value| usize::try_from(value).ok())
-                && let Some(&mapped) = slots.get(index)
-            {
-                *slot = Json::from(mapped);
-            }
-            let variant = rule.record_descriptor().and_then(|record| {
-                let Discriminator::Internal(tag) = record.discriminator else {
-                    return None;
-                };
-                let name = fields.get(tag.name)?.as_str()?;
-                record.variant(name).map(|variant| variant.name)
-            });
-            for (key, value) in fields {
-                let field = rule.field_with_sibling(key, variant, |_| None);
-                remap(value, field, slots, ledger, control)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
 }

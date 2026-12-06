@@ -5,6 +5,8 @@ use crate::recipe::metadata::{
 use crate::recipe::text::sugar::Rule;
 
 use super::constants::bare_number;
+use super::record_splices::{Element, SpliceTask};
+use super::records::{RecordStack, RecordTask};
 use super::*;
 
 impl<'ast> Analyzer<'ast, '_, '_, '_> {
@@ -29,16 +31,15 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         slot: SlotDescriptor,
         dimension: ValueDimension,
     ) -> Result<(), TextError> {
-        self.nested(value.span, |analysis| {
-            analysis.slot_inner(value, slot, dimension)
-        })
+        self.record_walk(RecordTask::Slot(value, slot, dimension))
     }
 
-    fn slot_inner(
+    pub(super) fn slot_inner(
         &mut self,
         value: &'ast Value,
         slot: SlotDescriptor,
         dimension: ValueDimension,
+        stack: &mut RecordStack<'ast>,
     ) -> Result<(), TextError> {
         if matches!(value.kind, Form::Param(_) | Form::Expr(_)) {
             return self.marker(value, slot);
@@ -48,26 +49,27 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 FieldShape::FixedArray { element, .. } | FieldShape::Array(element),
                 Form::Array(items),
             ) => {
-                let mut count = 0;
-                let dynamic = self.visit_items(items, &mut |analysis, value| {
-                    count += 1;
-                    analysis.slot(value, *element, element.dimension)
-                })?;
-                if let FieldShape::FixedArray { length, .. } = slot.shape
-                    && (dynamic || count != length)
-                {
-                    self.error(
-                        "bzi.type_mismatch",
-                        value.span,
-                        "array must have the required fixed length",
+                let element = Element::Slot(element);
+                if let FieldShape::FixedArray { length, .. } = slot.shape {
+                    self.queue_splice(
+                        stack,
+                        SpliceTask::RequireCount(value.span, length, element),
                     )?;
                 }
-                return Ok(());
+                return self.queue_splice(stack, SpliceTask::Scoped(items, element));
             }
-            (FieldShape::Record(kind), _) => return self.record_value(value, kind),
+            (FieldShape::Record(kind), _) => {
+                return self.queue(stack, RecordTask::Value(value, kind));
+            }
             (FieldShape::Map(element), Form::Record(fields)) => {
-                for field in fields {
-                    self.slot(&field.value, *element, element.dimension)?;
+                for field in fields.iter().rev() {
+                    if let Key::Token(token) = field.key {
+                        self.interpolation(token)?;
+                    }
+                    self.queue(
+                        stack,
+                        RecordTask::Slot(&field.value, *element, element.dimension),
+                    )?;
                 }
                 return Ok(());
             }
@@ -279,11 +281,11 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 )?;
             }
         }
-        let name = self.name(token);
         self.interpolation(token)?;
+        let name = self.decoded_name(token)?;
         if let FieldShape::Enum(choices) = slot.shape
-            && !choices.contains(&name)
-            && !name.contains(['{', '\\'])
+            && !choices.contains(&name.as_ref())
+            && !name.contains(['{', '}'])
         {
             self.error(
                 "bzi.unknown_enum",
@@ -313,6 +315,9 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             return Ok(());
         }
         self.mark_global(name, role);
+        if role == Role::Def {
+            self.definition_reference(token)?;
+        }
         Ok(())
     }
 

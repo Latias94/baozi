@@ -7,12 +7,12 @@ use crate::budget::ModelBudget;
 fn check(defs: Value, roots: Value) -> Result<(), ModelError> {
     let recipe =
         serde_json::from_value(json!({"schema_version": 1, "defs": defs, "roots": roots})).unwrap();
-    Graph::new(
+    check_recipe_graph(
         &recipe,
         &mut ModelLedger::new(&ModelBudget::default()),
         CsgControl::default(),
     )
-    .validate()
+    .map(|_| ())
 }
 
 fn unit_box() -> Value {
@@ -153,9 +153,7 @@ fn structural_references_cycles_and_shared_limits_are_checked() {
         serde_json::from_value(json!({"schema_version": 1, "defs": {"base": unit_box()}})).unwrap();
     let mut ledger = ModelLedger::new(&ModelBudget::default());
     ledger.charge_work(ledger.max_work_steps()).unwrap();
-    let error = Graph::new(&recipe, &mut ledger, CsgControl::default())
-        .validate()
-        .unwrap_err();
+    let error = check_recipe_graph(&recipe, &mut ledger, CsgControl::default()).unwrap_err();
     assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
 
     let token = CancellationToken::new();
@@ -164,8 +162,6 @@ fn structural_references_cycles_and_shared_limits_are_checked() {
         cancel: Some(&token),
         ..CsgControl::default()
     };
-    let error = Graph::new(&recipe, &mut ledger, control)
-        .validate()
-        .unwrap_err();
+    let error = check_recipe_graph(&recipe, &mut ledger, control).unwrap_err();
     assert_eq!(error.kind, ModelErrorKind::Cancelled);
 }

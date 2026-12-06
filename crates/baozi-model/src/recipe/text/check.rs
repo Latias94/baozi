@@ -8,6 +8,7 @@ use crate::budget::ModelUsage;
 mod graph;
 mod static_analysis;
 
+pub use graph::check_recipe_graph;
 pub(super) use static_analysis::{analyze, boundary_type};
 
 /// One active iteration in the authored integer domain.
@@ -78,7 +79,7 @@ pub struct TextCheckStats {
     pub part_instantiations: usize,
     /// Count of active user-defined pure function calls.
     pub fn_calls: usize,
-    /// Active natural evaluation steps.
+    /// Cumulative natural and legacy expression evaluation steps.
     pub eval_steps: usize,
     /// Shared model resource accounting at the end of the check.
     pub usage: ModelUsage,
@@ -183,10 +184,18 @@ fn check(
             return Ok(None);
         };
         stats = lowered.stats;
-        let parsed = finish(lowered, &mut ledger, limits, template_limits, control)?;
-        graph::validate(&parsed, &mut ledger, control)?;
+        let parsed = finish(
+            lowered,
+            &mut ledger,
+            limits,
+            template_limits,
+            control,
+            &mut stats,
+        )?;
+        check_recipe_graph(parsed.recipe(), &mut ledger, control)
+            .map_err(|error| parsed.annotate_error(error))?;
         control.check()?;
-        let canonical = crate::recipe::canonical::json_bounded(parsed.recipe(), &mut ledger)?;
+        let canonical = parsed.recipe().canonical_json_with_ledger(&mut ledger)?;
         Ok(Some(crate::recipe::canonical::sha256_hex(
             canonical.as_bytes(),
         )))
@@ -212,7 +221,7 @@ pub(super) struct Diagnostics<'a> {
     limit: usize,
     report: TextCheckReport,
     fail_fast: bool,
-    conditional_types: BTreeMap<(usize, usize), types::Ty>,
+    expression_types: BTreeMap<(usize, usize), types::Ty>,
 }
 
 impl<'a> Diagnostics<'a> {
@@ -224,7 +233,7 @@ impl<'a> Diagnostics<'a> {
             limit,
             report: TextCheckReport::default(),
             fail_fast: false,
-            conditional_types: BTreeMap::new(),
+            expression_types: BTreeMap::new(),
         }
     }
 
@@ -244,7 +253,7 @@ impl<'a> Diagnostics<'a> {
                 .any(|item| item.severity == TextDiagnosticSeverity::Error)
     }
 
-    pub(super) fn remember_conditional_type(
+    pub(super) fn remember_expression_type(
         &mut self,
         span: TextSpan,
         ty: &types::Ty,
@@ -256,13 +265,13 @@ impl<'a> Diagnostics<'a> {
             element = child;
         }
         charge_map_entry::<(usize, usize), types::Ty>(ledger)?;
-        self.conditional_types
+        self.expression_types
             .insert((span.start, span.end), ty.clone());
         Ok(())
     }
 
-    pub(super) fn take_conditional_types(&mut self) -> BTreeMap<(usize, usize), types::Ty> {
-        std::mem::take(&mut self.conditional_types)
+    pub(super) fn take_expression_types(&mut self) -> BTreeMap<(usize, usize), types::Ty> {
+        std::mem::take(&mut self.expression_types)
     }
 
     pub(super) fn emit(

@@ -103,6 +103,7 @@ pub(super) fn lex(
         )?;
     }
     let mut syntax = 0;
+    let mut name_end = 0;
     while scanner.offset < source.len() {
         control.check()?;
         let start = scanner.offset;
@@ -113,7 +114,7 @@ pub(super) fn lex(
                 scanner.offset += 1;
                 Kind::Number
             } else {
-                match scanner.token() {
+                match scanner.token(start < name_end) {
                     Ok(kind) => kind,
                     Err(error) if recover && error.error.kind == ModelErrorKind::InvalidRecipe => {
                         ledger.charge_memory(
@@ -130,9 +131,14 @@ pub(super) fn lex(
         let span = TextSpan::new(start, scanner.offset);
         match kind {
             CstKind::Syntax(kind) => {
-                syntax += 1;
-                check_limit(syntax, limits.max_tokens, "text tokens")
-                    .map_err(|error| TextError::at(error, span))?;
+                if start >= name_end {
+                    syntax += 1;
+                    check_limit(syntax, limits.max_tokens, "text tokens")
+                        .map_err(|error| TextError::at(error, span))?;
+                    if kind == Kind::Ident && scanner.peek() == Some(b'{') {
+                        name_end = scanner.interpolated_name_end()?;
+                    }
+                }
                 push(&mut document.tokens, Token { kind, span }, ledger)?;
             }
             CstKind::Trivia(Trivia::Newline) => {
@@ -276,7 +282,7 @@ impl Lexer<'_, '_> {
         Ok(Some(trivia))
     }
 
-    fn token(&mut self) -> Result<Kind, TextError> {
+    fn token(&mut self, in_interpolated_name: bool) -> Result<Kind, TextError> {
         let start = self.offset;
         let byte = self.bytes()[start];
         self.offset += 1;
@@ -309,6 +315,10 @@ impl Lexer<'_, '_> {
                 Kind::Range
             }
             b'.' if self.peek().is_some_and(ident_start) => Kind::Dot,
+            b'0'..=b'9' if in_interpolated_name => {
+                self.scan(ident_continue)?;
+                Kind::Ident
+            }
             b'0'..=b'9' | b'.' => {
                 self.offset = start;
                 self.number()?;
@@ -399,6 +409,26 @@ impl Lexer<'_, '_> {
             self.scan(ident_continue)?;
         }
         Ok(())
+    }
+
+    // M6 counts the full name once. Keep its lexical pieces for parsing and layout.
+    fn interpolated_name_end(&self) -> Result<usize, TextError> {
+        let mut look = Self { ..*self };
+        while look.peek() == Some(b'{') {
+            let start = look.offset;
+            let close: &[u8] = if look.starts_with(b"{{") { b"}}" } else { b"}" };
+            look.offset += close.len();
+            if !look.peek().is_some_and(ident_start) {
+                return Ok(start);
+            }
+            look.scan(ident_continue)?;
+            if !look.starts_with(close) {
+                return Ok(start);
+            }
+            look.offset += close.len();
+            look.identifier()?;
+        }
+        Ok(look.offset)
     }
 
     fn invalid(&self, start: usize, message: &str) -> TextError {
