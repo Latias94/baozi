@@ -304,7 +304,7 @@ export const FALLBACK_SAMPLES: CuratedSample[] = [
 ];
 
 export type ShadingMode = "pbr" | "wireframe" | "normals" | "uv" | "meshlets";
-export type InspectorTab = "overview" | "scene" | "quality" | "audit" | "pipeline" | "diff";
+export type InspectorTab = "overview" | "scene" | "quality" | "audit" | "pipeline" | "diff" | "model";
 
 export interface InputFileEntry {
   name: string;

@@ -1,6 +1,7 @@
 pub mod diff;
 pub mod inspect;
 pub mod meshlets;
+pub mod modeling;
 pub mod pipeline;
 pub mod zip_writer;
 
@@ -66,6 +67,8 @@ pub struct PipelinePreviewOutcome {
 
 #[derive(Default)]
 pub struct WorkbenchSession {
+    modeling_session: Option<baozi::session::Session>,
+    modeling_source: String,
     original_scene: Option<Scene>,
     active_scene: Option<Scene>,
     format_id: String,
@@ -117,6 +120,38 @@ impl WorkbenchSession {
         let (primary_name, report) = import_bundle(files, primary_hint, &limits, &options)?;
 
         on_progress("inspect", Some(0.65));
+        let (format_id, format_name) = (report.format.id, report.format.name);
+        on_progress("preview", Some(0.85));
+        let preview_glb = build_preview_glb(&report.scene)?;
+        let preview_glb_bytes = preview_glb.len();
+        let inspection = self.install_scene(
+            report,
+            format_id,
+            format_name,
+            &primary_name,
+            total_input_bytes,
+            &limits,
+        );
+
+        on_progress("complete", Some(1.0));
+        Ok(LoadedOutcome {
+            summary: LoadedSummaryResponse {
+                inspection,
+                preview_glb_bytes,
+            },
+            preview_glb,
+        })
+    }
+
+    fn install_scene(
+        &mut self,
+        report: ImportReport,
+        format_id: &str,
+        format_name: &str,
+        primary_name: &str,
+        total_input_bytes: u64,
+        limits: &ImportLimits,
+    ) -> SceneInspectionDto {
         let diagnostics: Vec<DiagnosticDto> = report
             .diagnostics
             .iter()
@@ -144,36 +179,25 @@ impl WorkbenchSession {
 
         let inspection = build_inspection(
             &report.scene,
-            report.format.id,
-            report.format.name,
-            &primary_name,
+            format_id,
+            format_name,
+            primary_name,
             diagnostics.clone(),
             observations.clone(),
             budget.clone(),
             false,
         );
 
-        on_progress("preview", Some(0.85));
-        let preview_glb = build_preview_glb(&report.scene)?;
-        let preview_glb_bytes = preview_glb.len();
-
-        self.format_id = report.format.id.to_owned();
-        self.format_name = report.format.name.to_owned();
-        self.primary_name = primary_name;
+        self.format_id = format_id.to_owned();
+        self.format_name = format_name.to_owned();
+        self.primary_name = primary_name.to_owned();
         self.diagnostics = diagnostics;
         self.observations = observations;
         self.budget = Some(budget);
         self.active_scene = Some(report.scene.clone());
         self.original_scene = Some(report.scene);
 
-        on_progress("complete", Some(1.0));
-        Ok(LoadedOutcome {
-            summary: LoadedSummaryResponse {
-                inspection,
-                preview_glb_bytes,
-            },
-            preview_glb,
-        })
+        inspection
     }
 
     pub fn apply_pipeline(

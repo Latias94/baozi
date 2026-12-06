@@ -5,12 +5,10 @@ import type {
   LoadConfig,
   MeshletStatsDto,
   PipelineConfig,
-  PipelineSummaryDto,
   QualityDto,
   SceneDiffDto,
-  SceneInspectionDto,
 } from "../types";
-import type { WorkerPayload } from "./baozi.worker";
+import { WorkerCallError, type ModelCommand, type SceneRevision, type WorkerPayload, type WorkerResponse, type WorkerResults } from "./protocol";
 
 export type ProgressHandler = (stage: string, fraction: number | null) => void;
 
@@ -30,11 +28,11 @@ export class BaoziWorkerClient {
     const worker = new Worker(new URL("./baozi.worker.ts", import.meta.url), {
       type: "module",
     });
-    worker.onmessage = (event: MessageEvent) => {
+    worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
       const data = event.data;
       const call = this.pending.get(data.id);
       if (!call) return;
-      if (data.progress) {
+      if ("progress" in data) {
         call.onProgress?.(data.stage, data.fraction ?? null);
         return;
       }
@@ -42,7 +40,7 @@ export class BaoziWorkerClient {
       if (data.ok) {
         call.resolve(data.result);
       } else {
-        call.reject(new Error(data.error || "Unknown WASM worker error"));
+        call.reject(new WorkerCallError(data.error));
       }
     };
     worker.onerror = (ev) => {
@@ -55,19 +53,6 @@ export class BaoziWorkerClient {
     };
     this.worker = worker;
     return worker;
-  }
-
-  public abortPending(reason = "Cancelled"): void {
-    if (this.pending.size === 0) return;
-    if (this.worker) {
-      this.worker.terminate();
-      this.worker = null;
-    }
-    const err = new Error(reason);
-    for (const call of this.pending.values()) {
-      call.reject(err);
-    }
-    this.pending.clear();
   }
 
   private call<T>(
@@ -95,27 +80,25 @@ export class BaoziWorkerClient {
     files: InputFileEntry[],
     primaryHint: string | null,
     config: LoadConfig,
+    revision: SceneRevision,
     onProgress?: ProgressHandler,
-  ): Promise<{ inspection: SceneInspectionDto; previewGlb: ArrayBuffer; elapsedMs: number }> {
+  ): Promise<WorkerResults["load"]> {
     const names = files.map((f) => f.name);
     // Copy into fresh transferable ArrayBuffers so the caller keeps its local bundle intact for Strict/Lenient reloads.
     const buffers = files.map((f) => f.bytes.slice().buffer);
     return this.call(
-      { op: "load", names, buffers, primaryHint, config },
+      { op: "load", names, buffers, primaryHint, config, revision },
       buffers,
       onProgress,
     );
   }
 
-  public applyPipeline(
-    config: PipelineConfig,
-  ): Promise<{
-    inspection: SceneInspectionDto;
-    summary: PipelineSummaryDto;
-    previewGlb: ArrayBuffer;
-    elapsedMs: number;
-  }> {
-    return this.call({ op: "pipeline", config });
+  public applyPipeline(config: PipelineConfig, revision: SceneRevision): Promise<WorkerResults["pipeline"]> {
+    return this.call({ op: "pipeline", config, revision });
+  }
+
+  public model<T extends ModelCommand>(payload: T): Promise<WorkerResults[T["op"]]> {
+    return this.call(payload);
   }
 
   public computeQualityAndHash(): Promise<{
