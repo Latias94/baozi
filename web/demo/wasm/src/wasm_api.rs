@@ -1,6 +1,7 @@
 use js_sys::{Array, Float32Array, Function, Uint8Array};
 use wasm_bindgen::prelude::*;
 
+use crate::engine::modeling::{ModelingFailure, ModelingOutcome};
 use crate::engine::pipeline::{ExportConfig, PipelineConfig};
 use crate::engine::{LoadConfig, WorkbenchSession, supported_formats_json};
 
@@ -8,6 +9,7 @@ use crate::engine::{LoadConfig, WorkbenchSession, supported_formats_json};
 pub struct WasmWorkbench {
     session: WorkbenchSession,
     last_preview_glb: Vec<u8>,
+    last_preview_png: Vec<u8>,
     last_export_bytes: Vec<u8>,
     last_meshlet_positions: Vec<f32>,
     last_meshlet_normals: Vec<f32>,
@@ -27,6 +29,7 @@ impl WasmWorkbench {
         Self {
             session: WorkbenchSession::new(),
             last_preview_glb: Vec::new(),
+            last_preview_png: Vec::new(),
             last_export_bytes: Vec::new(),
             last_meshlet_positions: Vec::new(),
             last_meshlet_normals: Vec::new(),
@@ -137,6 +140,69 @@ impl WasmWorkbench {
         serde_json::to_string(&diff).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    pub fn check_bzi(&self, source: &str) -> Result<String, JsValue> {
+        serialize(&self.session.check_bzi(source))
+    }
+
+    pub fn format_bzi(&self, source: &str) -> Result<String, JsValue> {
+        self.session
+            .format_bzi(source)
+            .map_err(|err| JsValue::from_str(&err))
+    }
+
+    pub fn apply_bzi(
+        &mut self,
+        source: &str,
+        expected_head: Option<String>,
+    ) -> Result<String, JsValue> {
+        let outcome = self.session.apply_bzi(source, expected_head.as_deref());
+        self.finish_modeling_call(outcome)
+    }
+
+    pub fn set_bzi_param(
+        &mut self,
+        name: &str,
+        value_json: &str,
+        expected_head: Option<String>,
+    ) -> Result<String, JsValue> {
+        let outcome = self
+            .session
+            .set_bzi_param(name, value_json, expected_head.as_deref());
+        self.finish_modeling_call(outcome)
+    }
+
+    pub fn undo_bzi(&mut self, expected_head: Option<String>) -> Result<String, JsValue> {
+        let outcome = self.session.undo_bzi(expected_head.as_deref());
+        self.finish_modeling_call(outcome)
+    }
+
+    pub fn rollback_bzi(
+        &mut self,
+        target: &str,
+        expected_head: Option<String>,
+    ) -> Result<String, JsValue> {
+        let outcome = self.session.rollback_bzi(target, expected_head.as_deref());
+        self.finish_modeling_call(outcome)
+    }
+
+    pub fn render_bzi_preview_png(&mut self, style: &str) -> Result<(), JsValue> {
+        self.last_preview_png = self
+            .session
+            .render_bzi_preview_png(style)
+            .map_err(|err| JsValue::from_str(&err))?;
+        Ok(())
+    }
+
+    pub fn reset_bzi_session(&mut self) {
+        self.session.reset_bzi_session();
+        self.last_preview_png.clear();
+    }
+
+    pub fn take_preview_png(&mut self) -> Uint8Array {
+        let bytes = std::mem::take(&mut self.last_preview_png);
+        Uint8Array::from(bytes.as_slice())
+    }
+
     pub fn take_preview_glb(&mut self) -> Uint8Array {
         let bytes = std::mem::take(&mut self.last_preview_glb);
         Uint8Array::from(bytes.as_slice())
@@ -161,6 +227,25 @@ impl WasmWorkbench {
         let data = std::mem::take(&mut self.last_meshlet_colors);
         Float32Array::from(data.as_slice())
     }
+}
+
+impl WasmWorkbench {
+    fn finish_modeling_call(
+        &mut self,
+        result: Result<ModelingOutcome, ModelingFailure>,
+    ) -> Result<String, JsValue> {
+        let outcome = result.map_err(|err| match serialize(&err) {
+            Ok(json) => JsValue::from_str(&json),
+            Err(value) => value,
+        })?;
+        let json = serialize(&outcome)?;
+        self.last_preview_glb = outcome.preview_glb;
+        Ok(json)
+    }
+}
+
+fn serialize(value: &impl serde::Serialize) -> Result<String, JsValue> {
+    serde_json::to_string(value).map_err(|err| JsValue::from_str(&err.to_string()))
 }
 
 fn collect_files(names: Array, buffers: Array) -> Result<Vec<(String, Vec<u8>)>, JsValue> {

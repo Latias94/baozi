@@ -1,0 +1,68 @@
+bzi 1
+name = "Trigonometric Arch"
+
+param half_span: length = 120mm [100mm..145mm]
+param rise: length = 86mm [60mm..100mm]
+
+material sandstone { base_color: [0.67, 0.46, 0.27, 1], metallic: 0, roughness: 0.83 }
+material keystone_finish { base_color: [0.86, 0.69, 0.43, 1], metallic: 0, roughness: 0.78 }
+
+let spring_height = 48mm
+let ring_width = 28mm
+let stone_count = 11
+
+assert rise > 0mm, "Rise must be positive"
+assert rise <=
+    half_span,
+"Rise must be no greater than the half-span"
+
+// The circle center lies below the springline of this segmental arch.
+let center_drop = (half_span * half_span - rise * rise) / (2 * rise)
+let inner_radius = sqrt(half_span * half_span + center_drop * center_drop)
+let outer_radius = inner_radius + ring_width
+let spring_angle = atan2(center_drop, half_span)
+let stone_angle = (180deg - 2 * spring_angle) / stone_count
+let half_joint = 0.3deg
+let stone_sweep = stone_angle - (2 * half_joint)
+assert stone_sweep > 0deg, "Each voussoir needs room for its mortar joint"
+
+fn arch_point(radius: length, azimuth: angle, center_y: length) -> [length; 2] {
+    [radius * cos(azimuth), center_y + radius * sin(azimuth)]
+}
+
+part masonry(outline: [[length; 2]], finish: material) -> shape {
+    extrude { profile: { outer: outline }, height: 52mm } |
+    rotate_x(-90deg) |
+    paint(all, finish)
+}
+
+let center_y = spring_height - center_drop
+let outer_spring = arch_point(outer_radius, spring_angle, center_y)
+right_pier = masonry(
+    [[half_span, 0], [outer_spring[0], 0], outer_spring, [half_span, spring_height]],
+    sandstone
+)
+left_pier = right_pier | mirror(x)
+root { source: left_pier, name: "Left pier" }
+root { source: right_pier, name: "Right pier" }
+
+let first_start = spring_angle + half_joint
+let keystone_index = floor(stone_count / 2)
+for index in 0..stone_count {
+    let start = first_start +
+    (stone_angle * index)
+    let end = start +
+    stone_sweep
+    let finish = if index ==
+    keystone_index { keystone_finish } else { sandstone }
+    voussoir_{index} = masonry(
+        [
+            arch_point(inner_radius, start, center_y),
+            arch_point(outer_radius, start, center_y),
+            arch_point(outer_radius, end, center_y),
+            arch_point(inner_radius, end, center_y),
+        ],
+        finish
+    )
+    root { source: voussoir_{index}, name: "Voussoir {index}" }
+}

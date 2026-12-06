@@ -317,8 +317,16 @@ export class StudioViewport {
     }
   };
 
-  public async loadPreviewGlb(glbBuffer: ArrayBuffer, preserveCamera = false): Promise<ViewportAnimationState> {
+  public async loadPreviewGlb(
+    glbBuffer: ArrayBuffer,
+    preserveCamera: boolean,
+    isCurrent: () => boolean,
+  ): Promise<ViewportAnimationState | null> {
     const parsed = await this.loader.parseAsync(glbBuffer, "");
+    if (!isCurrent()) {
+      this.disposeModel(parsed.scene);
+      return null;
+    }
     this.clearCurrentModel();
 
     const root = new THREE.Group();
@@ -596,18 +604,27 @@ export class StudioViewport {
 
     if (!this.modelRoot) return;
     this.scene.remove(this.modelRoot);
-    this.modelRoot.traverse((obj) => {
+    this.disposeModel(this.modelRoot);
+    this.originalMaterials.clear();
+    this.modelRoot = null;
+  }
+
+  public clearPreview(): void {
+    this.clearCurrentModel();
+    this.rebuildBoundsAndStage(this.computeModelBox());
+    this.renderer.shadowMap.needsUpdate = true;
+    this.dirty = true;
+  }
+
+  private disposeModel(root: THREE.Object3D): void {
+    root.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         obj.geometry.dispose();
         const orig = this.originalMaterials.get(obj) ?? obj.material;
         const mats = Array.isArray(orig) ? orig : [orig];
-        for (const m of mats) {
-          disposeMaterial(m);
-        }
+        for (const m of mats) disposeMaterial(m);
       }
     });
-    this.originalMaterials.clear();
-    this.modelRoot = null;
   }
 
   public dispose(): void {

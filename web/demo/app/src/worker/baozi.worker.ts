@@ -1,5 +1,5 @@
 import init, { WasmWorkbench } from "../../../wasm/pkg/baozi_web_demo.js";
-import type { ExportConfig, LoadConfig, PipelineConfig } from "../types";
+import { workerFailure, type ModelingEdit, type ModelingOutcome, type WorkerRequest, type WorkerResponse } from "./protocol";
 
 let workbench: WasmWorkbench | null = null;
 let initPromise: Promise<void> | null = null;
@@ -18,34 +18,19 @@ async function ensureReady(): Promise<WasmWorkbench> {
   return workbench;
 }
 
-export type WorkerPayload =
-  | { op: "init" }
-  | {
-      op: "load";
-      names: string[];
-      buffers: ArrayBuffer[];
-      primaryHint: string | null;
-      config: LoadConfig;
-    }
-  | { op: "pipeline"; config: PipelineConfig }
-  | { op: "quality" }
-  | {
-      op: "meshlets";
-      maxVertices: number;
-      maxTriangles: number;
-      coneWeight: number;
-      visibility: string;
-    }
-  | { op: "export"; pipe: PipelineConfig; exportConfig: ExportConfig }
-  | {
-      op: "diff";
-      names: string[];
-      buffers: ArrayBuffer[];
-      primaryHint: string | null;
-      config: LoadConfig;
-    };
+function respond(response: WorkerResponse, transfer: Transferable[] = []): void {
+  self.postMessage(response, { transfer });
+}
 
-type WorkerRequest = { id: number } & WorkerPayload;
+function modelEdit(wb: WasmWorkbench, msg: ModelingEdit): string {
+  const head = msg.expectedHead ? JSON.stringify(msg.expectedHead) : undefined;
+  switch (msg.op) {
+    case "applyBzi": return wb.apply_bzi(msg.source, head);
+    case "setBziParam": return wb.set_bzi_param(msg.name, msg.valueJson, head);
+    case "undoBzi": return wb.undo_bzi(head);
+    case "rollbackBzi": return wb.rollback_bzi(msg.target, head);
+  }
+}
 
 self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const msg = event.data;
@@ -53,9 +38,38 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   try {
     const wb = await ensureReady();
 
+    switch (msg.op) {
+      case "checkBzi":
+        respond({ id: msg.id, ok: true, result: JSON.parse(wb.check_bzi(msg.source)) });
+        return;
+      case "formatBzi":
+        respond({ id: msg.id, ok: true, result: wb.format_bzi(msg.source) });
+        return;
+      case "resetBzi":
+        wb.reset_bzi_session();
+        respond({ id: msg.id, ok: true, result: null });
+        return;
+      case "renderBziPng": {
+        wb.render_bzi_preview_png(msg.style);
+        const bytes = wb.take_preview_png().slice().buffer;
+        respond({ id: msg.id, ok: true, result: bytes }, [bytes]);
+        return;
+      }
+      case "applyBzi":
+      case "setBziParam":
+      case "undoBzi":
+      case "rollbackBzi": {
+        const metadata: Omit<ModelingOutcome, "previewGlb" | "revision" | "elapsedMs"> = JSON.parse(modelEdit(wb, msg));
+        const bytes = wb.take_preview_glb();
+        const previewGlb = bytes.length > 0 ? bytes.slice().buffer : null;
+        respond({ id: msg.id, ok: true, result: { ...metadata, previewGlb, revision: msg.revision, elapsedMs: performance.now() - started } }, previewGlb ? [previewGlb] : []);
+        return;
+      }
+    }
+
     if (msg.op === "init") {
       const formats = JSON.parse(wb.supported_formats());
-      self.postMessage({
+      respond({
         id: msg.id,
         ok: true,
         result: { formats, elapsedMs: performance.now() - started },
@@ -71,22 +85,20 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         msg.primaryHint ?? undefined,
         JSON.stringify(msg.config),
         (stage: string, fraction: number | null) => {
-          self.postMessage({ id: msg.id, progress: true, stage, fraction });
+          respond({ id: msg.id, progress: true, stage, fraction });
         },
       );
       const summary = JSON.parse(summaryJson);
       const previewGlb = wb.take_preview_glb();
-      const glbBuffer = previewGlb.buffer.slice(
-        previewGlb.byteOffset,
-        previewGlb.byteOffset + previewGlb.byteLength,
-      );
-      self.postMessage(
+      const glbBuffer = previewGlb.slice().buffer;
+      respond(
         {
           id: msg.id,
           ok: true,
           result: {
             inspection: summary.inspection,
             previewGlb: glbBuffer,
+            revision: msg.revision,
             elapsedMs: performance.now() - started,
           },
         },
@@ -99,11 +111,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       const json = wb.apply_pipeline(JSON.stringify(msg.config));
       const parsed = JSON.parse(json);
       const previewGlb = wb.take_preview_glb();
-      const glbBuffer = previewGlb.buffer.slice(
-        previewGlb.byteOffset,
-        previewGlb.byteOffset + previewGlb.byteLength,
-      );
-      self.postMessage(
+      const glbBuffer = previewGlb.slice().buffer;
+      respond(
         {
           id: msg.id,
           ok: true,
@@ -111,6 +120,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
             inspection: parsed.inspection,
             summary: parsed.summary,
             previewGlb: glbBuffer,
+            revision: msg.revision,
             elapsedMs: performance.now() - started,
           },
         },
@@ -121,7 +131,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
     if (msg.op === "quality") {
       const parsed = JSON.parse(wb.compute_quality_and_hash());
-      self.postMessage({
+      respond({
         id: msg.id,
         ok: true,
         result: {
@@ -139,10 +149,10 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       const pos = wb.take_meshlet_positions();
       const nrm = wb.take_meshlet_normals();
       const col = wb.take_meshlet_colors();
-      const posBuf = pos.buffer.slice(pos.byteOffset, pos.byteOffset + pos.byteLength);
-      const nrmBuf = nrm.buffer.slice(nrm.byteOffset, nrm.byteOffset + nrm.byteLength);
-      const colBuf = col.buffer.slice(col.byteOffset, col.byteOffset + col.byteLength);
-      self.postMessage(
+      const posBuf = pos.slice().buffer;
+      const nrmBuf = nrm.slice().buffer;
+      const colBuf = col.slice().buffer;
+      respond(
         {
           id: msg.id,
           ok: true,
@@ -163,8 +173,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       const metaJson = wb.export_scene(JSON.stringify(msg.pipe), JSON.stringify(msg.exportConfig));
       const meta = JSON.parse(metaJson);
       const bytes = wb.take_export_bytes();
-      const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-      self.postMessage(
+      const buf = bytes.slice().buffer;
+      respond(
         {
           id: msg.id,
           ok: true,
@@ -187,7 +197,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         msg.primaryHint ?? undefined,
         JSON.stringify(msg.config),
       );
-      self.postMessage({
+      respond({
         id: msg.id,
         ok: true,
         result: {
@@ -197,7 +207,6 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       });
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    self.postMessage({ id: msg.id, ok: false, error: message });
+    respond({ id: msg.id, ok: false, error: workerFailure(err) });
   }
 };

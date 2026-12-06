@@ -15,6 +15,7 @@ import { escapeHtml, fillTextSlots, fmtBytes, fmtInt } from "./panel-format";
 import { renderScene } from "./scene-panel";
 
 export interface PanelCallbacks {
+  modelPanel: HTMLElement;
   onLoadConfigChange: (next: LoadConfig) => void;
   onPipelinePreview: (next: PipelineConfig) => void;
   onPipelineReset: () => void;
@@ -44,6 +45,11 @@ export function renderInspector(
   state: PanelState,
   cb: PanelCallbacks,
 ): void {
+  switch (state.tab) {
+    case "model":
+      if (root.firstElementChild !== cb.modelPanel) root.replaceChildren(cb.modelPanel);
+      return;
+  }
   if (!state.inspection) {
     const empty = document.createElement("div");
     empty.className = "empty-state";

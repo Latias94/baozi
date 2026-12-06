@@ -1,4 +1,7 @@
 import "./style.css";
+import "./ui/model-panel.css";
+import { getBziPresetSource } from "./bzi-presets";
+import { ModelingController, SceneRevisions } from "./modeling-controller";
 import {
   FALLBACK_SAMPLES,
   type CuratedSample,
@@ -12,10 +15,12 @@ import {
   type ShadingMode,
 } from "./types";
 import { AnimationDock } from "./ui/animation-dock";
+import { createModelPanel } from "./ui/model-panel";
 import { fmtBytes, fmtInt } from "./ui/panel-format";
 import { renderInspector, type PanelState } from "./ui/panels";
 import { StudioViewport } from "./viewport/viewer";
 import { BaoziWorkerClient } from "./worker/client";
+import type { ModelingOutcome, ScenePreview } from "./worker/protocol";
 
 const defaultLoadConfig = (): LoadConfig => ({
   strict: false,
@@ -74,6 +79,8 @@ let currentPrimaryHint: string | null = null;
 let currentShading: ShadingMode = "pbr";
 let meshletScene: { builtFor: string | null; pending: boolean } | null = null;
 let sceneRevision = 0;
+const revisions = new SceneRevisions();
+let workerHasModel = false;
 let gridVisible = true;
 let boundsVisible = false;
 let autoRotate = true;
@@ -112,6 +119,22 @@ const viewport = new StudioViewport(
   },
 );
 const animationDock = new AnimationDock(viewport);
+const modelPanel = createModelPanel({
+  onInput: (source) => modeling.input(source),
+  onSelect: (id) => modeling.selectPreset(id),
+  onBuild: () => modeling.build(),
+  onFormat: () => modeling.format(),
+  onUndo: () => modeling.undo(),
+  onRedo: () => modeling.redo(),
+  onPng: () => modeling.renderPng(),
+  onParam: (name, value) => modeling.setParam(name, value),
+});
+const modeling = new ModelingController({
+  worker, revisions, loadPreset: getBziPresetSource, onChange: modelPanel.update,
+  onPreview: showModelPreview,
+  onPng: (bytes) => download(new Blob([bytes], { type: "image/png" }), "model-clay.png"),
+});
+modeling.refresh();
 
 function populateSampleSelect(): void {
   sampleSelect.replaceChildren(...state.samples.map((sample) =>
@@ -203,6 +226,7 @@ function showMeshletHud(stats: MeshletStatsDto, elapsedMs: number): void {
 
 function rerenderPanel(): void {
   renderInspector(inspectorBody, state, {
+    modelPanel: modelPanel.element,
     onLoadConfigChange: async (next) => {
       state.loadConfig = next;
       if (currentBundle.length > 0) {
@@ -319,6 +343,7 @@ async function loadFromRemoteUrl(rawUrl: string): Promise<void> {
     showError("Only http:// and https:// URLs are supported.");
     return;
   }
+  const revision = revisions.next("file", true);
   clearError();
   showProgress(0.12);
   state.busyLabel = `Fetching ${parsed.pathname.split("/").pop() || "asset"}...`;
@@ -329,12 +354,14 @@ async function loadFromRemoteUrl(rawUrl: string): Promise<void> {
       throw new Error(`HTTP ${res.status} fetching ${parsed.href}`);
     }
     const buf = new Uint8Array(await res.arrayBuffer());
+    if (!revisions.isLatest(revision)) return;
     const filename = parsed.pathname.split("/").pop() || "remote.glb";
     setCredit(`Remote URL: ${parsed.hostname}`, "External");
     state.pipelineConfig = defaultPipelineConfig();
-    await runLoadBundle([{ name: filename, bytes: buf }], filename, false);
+    await runLoadBundle([{ name: filename, bytes: buf }], filename, false, revision);
     urlBar.hidden = true;
   } catch (err) {
+    if (!revisions.isLatest(revision)) return;
     showError(
       `Failed to fetch remote URL (ensure server allows CORS): ${
         err instanceof Error ? err.message : String(err)
@@ -344,92 +371,125 @@ async function loadFromRemoteUrl(rawUrl: string): Promise<void> {
   }
 }
 
+async function showPreview(
+  result: ScenePreview,
+  preserveCamera: boolean,
+  onInstall: () => void,
+): Promise<void> {
+  const { revision, inspection, previewGlb, elapsedMs } = result;
+  if (!revisions.accept(revision)) return;
+  workerHasModel = revision.sourceKind === "model";
+  const current = () => revisions.isCurrent(revision);
+  const rev = ++sceneRevision;
+  const anim = await viewport.loadPreviewGlb(previewGlb, preserveCamera, current);
+  if (!anim || !current()) return;
+  state.inspection = inspection;
+  state.lastElapsedMs = elapsedMs;
+  state.busyLabel = null;
+  clearError();
+  onInstall();
+  animationDock.configure(anim);
+  meshletScene = { builtFor: null, pending: false };
+  meshletHud.hidden = true;
+  if (currentShading === "meshlets") void activateMeshletOverlay();
+  else viewport.setShadingMode(currentShading);
+  updateHud();
+  rerenderPanel();
+  scheduleQualityAudit(rev);
+}
+
+function resetScenePanels(): void {
+  state.pipelineSummary = null;
+  state.lastExportMeta = null;
+  state.diffResult = null;
+}
+
+async function showModelPreview(outcome: ModelingOutcome, preserveCamera: boolean): Promise<void> {
+  if (outcome.genesis) {
+    if (!workerHasModel || !revisions.accept(outcome.revision)) return;
+    workerHasModel = false;
+    sceneRevision++;
+    viewport.clearPreview();
+    animationDock.configure({ clips: [], morphs: [] });
+    state.inspection = null;
+    state.qualityPending = false;
+    state.busyLabel = null;
+    meshletScene = null;
+    meshletHud.hidden = true;
+    hideProgress();
+    resetScenePanels();
+    updateHud();
+    rerenderPanel();
+  } else if (outcome.inspection && outcome.previewGlb) {
+    await showPreview({ ...outcome, inspection: outcome.inspection, previewGlb: outcome.previewGlb },
+      preserveCamera, () => {
+        currentBundle = [];
+        currentPrimaryHint = null;
+        state.pipelineConfig = defaultPipelineConfig();
+        hideProgress();
+        setCredit(undefined);
+        resetScenePanels();
+      });
+  }
+}
+
 async function runLoadBundle(
   files: InputFileEntry[],
   primaryHint: string | null,
   preserveCamera = false,
+  revision = revisions.next("file", true),
 ): Promise<void> {
-  worker.abortPending("Superseded by new asset load");
-  meshletScene = null;
-  meshletHud.hidden = true;
+  if (!revisions.isLatest(revision)) return;
   clearError();
-  currentBundle = files;
-  currentPrimaryHint = primaryHint;
-  state.pipelineSummary = null;
-  state.lastExportMeta = null;
-  state.diffResult = null;
   state.busyLabel = `Parsing ${primaryHint || files[0]?.name || "asset"} in WebAssembly...`;
   updateHud();
   showProgress(0.1);
-
   try {
-    const { inspection, previewGlb, elapsedMs } = await worker.loadBundle(
-      files,
-      primaryHint,
-      state.loadConfig,
-      (_stage, frac) => showProgress(frac),
-    );
-    state.inspection = inspection;
-    state.lastElapsedMs = elapsedMs;
-    state.busyLabel = null;
-    sceneRevision++;
-    const rev = sceneRevision;
-    const anim = await viewport.loadPreviewGlb(previewGlb, preserveCamera);
-    animationDock.configure(anim);
-    meshletScene = { builtFor: null, pending: false };
-
-    if (currentShading === "meshlets") {
-      await activateMeshletOverlay();
-    } else {
-      viewport.setShadingMode(currentShading);
-    }
-    updateHud();
-    rerenderPanel();
-    scheduleQualityAudit(rev);
+    const result = await worker.loadBundle(files, primaryHint, state.loadConfig, revision, (_stage, frac) => {
+      if (revisions.isLatest(revision)) showProgress(frac);
+    });
+    await showPreview(result, preserveCamera, () => {
+      currentBundle = files;
+      currentPrimaryHint = primaryHint;
+      resetScenePanels();
+    });
   } catch (err) {
+    if (!revisions.isLatest(revision)) return;
     const msg = err instanceof Error ? err.message : String(err);
-    if (msg === "Superseded by new asset load") return;
     state.busyLabel = null;
-    showError(
-      state.loadConfig.strict
-        ? `Strict import rejected asset: ${msg} (switch off Strict Mode in Overview to inspect lenient diagnostics)`
-        : `Import failed: ${msg}`,
-    );
+    showError(state.loadConfig.strict
+      ? `Strict import rejected asset: ${msg} (switch off Strict Mode in Overview to inspect lenient diagnostics)`
+      : `Import failed: ${msg}`);
     updateHud();
     rerenderPanel();
   } finally {
-    hideProgress();
+    if (revisions.isLatest(revision)) hideProgress();
   }
 }
 
 async function runApplyPipeline(pipe: PipelineConfig): Promise<void> {
-  meshletScene = null;
-  meshletHud.hidden = true;
+  const revision = revisions.next(workerHasModel ? "model" : "file");
   clearError();
   showProgress(0.35);
   try {
-    const { inspection, summary, previewGlb, elapsedMs } = await worker.applyPipeline(pipe);
-    state.inspection = inspection;
-    state.pipelineSummary = summary;
-    state.lastElapsedMs = elapsedMs;
-    sceneRevision++;
-    const rev = sceneRevision;
-    const anim = await viewport.loadPreviewGlb(previewGlb, true);
-    animationDock.configure(anim);
-    meshletScene = { builtFor: null, pending: false };
-    if (currentShading === "meshlets") {
-      await activateMeshletOverlay();
-    } else {
-      viewport.setShadingMode(currentShading);
-    }
-    updateHud();
-    rerenderPanel();
-    scheduleQualityAudit(rev);
+    const result = await worker.applyPipeline(pipe, revision);
+    await showPreview(result, true, () => { state.pipelineSummary = result.summary; });
   } catch (err) {
-    showError(`Pipeline error: ${err instanceof Error ? err.message : String(err)}`);
+    if (revisions.isLatest(revision)) showError(`Pipeline error: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
-    hideProgress();
+    if (revisions.isLatest(revision)) hideProgress();
   }
+}
+
+function download(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
 async function runExportDownload(pipe: PipelineConfig, exp: ExportConfig): Promise<void> {
@@ -438,15 +498,7 @@ async function runExportDownload(pipe: PipelineConfig, exp: ExportConfig): Promi
   try {
     const { meta, bytes } = await worker.exportScene(pipe, exp);
     state.lastExportMeta = meta;
-    const blob = new Blob([bytes], { type: meta.mime_type });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = meta.filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    download(new Blob([bytes], { type: meta.mime_type }), meta.filename);
     rerenderPanel();
   } catch (err) {
     showError(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -499,6 +551,7 @@ async function loadCuratedSample(
   sampleId: string,
   prefetchedBytes?: Promise<Uint8Array>,
 ): Promise<void> {
+  const revision = revisions.next("file", true);
   const sample = state.samples.find((s) => s.id === sampleId) ?? state.samples[0];
   sampleSelect.value = sample.id;
   if (sample.defaultStrict !== undefined) {
@@ -513,8 +566,9 @@ async function loadCuratedSample(
   try {
     const bytesPromise = prefetchedBytes ?? fetchSampleBytes(sample.file);
     const [bytes] = await Promise.all([bytesPromise, workerReadyPromise ?? Promise.resolve()]);
-    await runLoadBundle([{ name: sample.file, bytes }], sample.file, false);
+    await runLoadBundle([{ name: sample.file, bytes }], sample.file, false, revision);
   } catch (err) {
+    if (!revisions.isLatest(revision)) return;
     showError(err instanceof Error ? err.message : String(err));
     hideProgress();
   }
@@ -591,11 +645,13 @@ function wireEvents(): void {
   openFilesBtn.addEventListener("click", () => fileInput.click());
   fileInput.addEventListener("change", async () => {
     if (!fileInput.files || fileInput.files.length === 0) return;
+    const revision = revisions.next("file", true);
     const files = await readFileList(fileInput.files);
+    if (!revisions.isLatest(revision)) return;
     fileInput.value = "";
     setCredit(undefined);
     state.pipelineConfig = defaultPipelineConfig();
-    await runLoadBundle(files, null, false);
+    await runLoadBundle(files, null, false, revision);
   });
 
   openUrlBtn.addEventListener("click", () => {
@@ -688,11 +744,12 @@ function wireEvents(): void {
     dragDepth = 0;
     dropOverlay.hidden = true;
     if (!ev.dataTransfer) return;
+    const revision = revisions.next("file", true);
     const files = await collectDroppedFiles(ev.dataTransfer);
-    if (files.length > 0) {
+    if (files.length > 0 && revisions.isLatest(revision)) {
       setCredit(undefined);
       state.pipelineConfig = defaultPipelineConfig();
-      await runLoadBundle(files, null, false);
+      await runLoadBundle(files, null, false, revision);
     }
   });
 }

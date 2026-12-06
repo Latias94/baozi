@@ -270,19 +270,22 @@ def stage_showcase_samples(samples_dir: Path, locked: bool) -> None:
     print(f"Wrote {len(live_manifest)} showcase entries to {manifest_path}")
 
 
-def build_wasm(locked: bool) -> None:
+def build_wasm(locked: bool, *, offline: bool = False) -> None:
     cmd = ["wasm-pack", "build", "--target", "web", "--release", "--out-dir", "pkg"]
+    if offline:
+        cmd.extend(["--mode", "no-install"])
     if locked:
         cmd.extend(["--", "--locked"])
     run(cmd, WASM_DIR)
 
 
-def build_app(install_ci: bool) -> None:
+def build_app(install_ci: bool, *, offline: bool = False) -> None:
     npm = "npm.cmd" if os.name == "nt" else "npm"
-    if install_ci:
-        run([npm, "ci"], APP_DIR)
-    elif not (APP_DIR / "node_modules").is_dir():
-        run([npm, "install"], APP_DIR)
+    if install_ci or not (APP_DIR / "node_modules").is_dir():
+        cmd = [npm, "ci" if install_ci or offline else "install"]
+        if offline:
+            cmd.append("--offline")
+        run(cmd, APP_DIR)
     run([npm, "run", "build"], APP_DIR)
 
 
@@ -312,15 +315,26 @@ def assemble(include_showcase: bool, locked: bool) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--skip-wasm", action="store_true", help="Reuse existing web/demo/wasm/pkg")
-    parser.add_argument("--offline", action="store_true", help="Skip fetching external Khronos showcase assets")
+    parser.add_argument("--offline", action="store_true", help="Use cached dependencies and skip external showcase assets")
     parser.add_argument("--locked", action="store_true", help="Pass --locked to cargo builds")
     parser.add_argument("--ci", action="store_true", help="Use npm ci before building the SPA")
     args = parser.parse_args()
 
-    if not args.skip_wasm:
-        build_wasm(locked=args.locked)
-    build_app(install_ci=args.ci)
-    assemble(include_showcase=not args.offline, locked=args.locked)
+    cargo_offline = os.environ.get("CARGO_NET_OFFLINE")
+    if args.offline:
+        # Both wasm-pack and the license collector invoke Cargo.
+        os.environ["CARGO_NET_OFFLINE"] = "true"
+    try:
+        if not args.skip_wasm:
+            build_wasm(locked=args.locked, offline=args.offline)
+        build_app(install_ci=args.ci, offline=args.offline)
+        assemble(include_showcase=not args.offline, locked=args.locked)
+    finally:
+        if args.offline:
+            if cargo_offline is None:
+                del os.environ["CARGO_NET_OFFLINE"]
+            else:
+                os.environ["CARGO_NET_OFFLINE"] = cargo_offline
 
 
 if __name__ == "__main__":

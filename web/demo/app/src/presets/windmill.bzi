@@ -1,0 +1,63 @@
+bzi 1
+name = "Windmill"
+
+param tower_height: length = 340mm [290mm..420mm]
+
+material tower_enamel { base_color: [0.78, 0.84, 0.87, 1], metallic: 0.12, roughness: 0.34 }
+material teal_enamel { base_color: [0.06, 0.36, 0.40, 1], metallic: 0.24, roughness: 0.36 }
+material blade_enamel { base_color: [0.94, 0.93, 0.85, 1], metallic: 0.05, roughness: 0.42 }
+
+tower = revolve {
+    points_rz: [
+        [0, 0],
+        [49mm, 0],
+        [49mm, 12mm],
+        [40mm, 18mm],
+        [21mm, tower_height],
+        [0, tower_height]
+    ],
+    segments: 48,
+} |
+    paint(all, tower_enamel)
+
+let nacelle_height = 40mm
+let nacelle_depth = 104mm
+nacelle = chamfered_box { size: [52mm, nacelle_height, nacelle_depth], chamfer: 7mm } |
+    paint(all, teal_enamel)
+support = tower | place_on_top(nacelle)
+
+hub = cylinder(17mm, 30mm, 32) | rotate_x(90deg) | paint(all, teal_enamel)
+blade = extrude {
+    profile: {
+        outer: [[-6mm, 12mm], [6mm, 12mm], [16mm, 51mm], [7mm, 136mm], [-1mm, 142mm], [-9mm, 57mm]]
+    },
+    height: 7mm,
+} |
+    rotate_x(-90deg) |
+    paint(all, blade_enamel)
+
+rotor = group {
+    children: [
+        { source: hub, name: "Hub" },
+        for index in 0..3 {
+            { source: blade, name: "Blade {index}", rotate_deg: [0, 0, 120deg * index] }
+        },
+    ]
+}
+
+root { source: support, name: "Tower and nacelle" }
+root {
+    source: rotor,
+    name: "Rotor",
+    translate: [0, tower_height + nacelle_height / 2, nacelle_depth / 2 + 14mm]
+}
+
+motion spin {
+    clip: "spin",
+    target: "Rotor",
+    axis: [0, 0, 1],
+    start_time: 0,
+    duration: 4,
+    start_angle_deg: 0deg,
+    angle_deg: 360deg,
+}
