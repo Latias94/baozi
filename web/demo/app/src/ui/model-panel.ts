@@ -11,6 +11,7 @@ export interface ModelPanelState {
   status: string;
   canUndo: boolean;
   canRedo: boolean;
+  historyTruncated: boolean;
   preset: BziPresetId | null;
   busy: boolean;
   canRenderPng?: boolean;
@@ -189,9 +190,12 @@ function parameterControl(param: BziParam, type: HTMLInputElement["type"], onPar
     badge.hidden = !units.badge;
     input.disabled = !canEdit || value === null;
     if (type === "range" || type === "number") {
-      input.min = param.min === null ? "" : String(units.toDisplay(param.min));
-      input.max = param.max === null ? "" : String(units.toDisplay(param.max));
+      input.min = typeof param.min === "number" ? String(units.toDisplay(param.min)) : "";
+      input.max = typeof param.max === "number" ? String(units.toDisplay(param.max)) : "";
       input.step = param.kind === "int" || param.kind === "uint" ? "1" : "any";
+    }
+    if (type === "text" && (param.kind === "int" || param.kind === "uint")) {
+      input.title = `Range: ${param.min ?? "unbounded"} to ${param.max ?? "unbounded"}`;
     }
     if (busy && canEdit && (rangeEdited || document.activeElement === input)) return;
     rangeEdited = false;
@@ -204,7 +208,7 @@ function parameterControl(param: BziParam, type: HTMLInputElement["type"], onPar
   return { row, type, kind: param.kind, update };
 }
 
-function inputType(param: BziParam, value: BziParam["effective_json"]): string {
+export function bziParamInputType(param: BziParam, value: BziParam["effective_json"]): string {
   if (param.kind === "bool") return "checkbox";
   if (param.kind === "string" || typeof value === "string") return "text";
   if (param.kind === "int" || param.kind === "uint") {
@@ -213,7 +217,7 @@ function inputType(param: BziParam, value: BziParam["effective_json"]): string {
     }
     return "number";
   }
-  return param.min !== null && param.max !== null && param.min < param.max ? "range" : "number";
+  return typeof param.min === "number" && typeof param.max === "number" && param.min < param.max ? "range" : "number";
 }
 
 export function createModelPanel(callbacks: ModelPanelCallbacks) {
@@ -288,7 +292,8 @@ export function createModelPanel(callbacks: ModelPanelCallbacks) {
       if (revision.textContent !== revisionText) revision.textContent = revisionText;
       revision.title = digest ?? "";
       revision.hidden = !state.head;
-      if (status.textContent !== state.status) status.textContent = state.status;
+      const statusText = state.status || (state.historyTruncated ? "Earlier undo history was discarded." : "");
+      if (status.textContent !== statusText) status.textContent = statusText;
       if (previousDiagnostics !== state.diagnostics || previousSource !== state.source) {
         diagnostics.replaceChildren(...state.diagnostics.map((entry) => diagnosticItem(entry, state.source, editor)));
         diagnostics.hidden = state.diagnostics.length === 0;
@@ -299,7 +304,7 @@ export function createModelPanel(callbacks: ModelPanelCallbacks) {
       const nextControls = new Map<string, ReturnType<typeof parameterControl>>();
       for (const param of state.params) {
         const value = param.effective_json ?? param.override_json ?? param.default_json;
-        const type = inputType(param, value);
+        const type = bziParamInputType(param, value);
         const existing = controls.get(param.name);
         const control = existing?.type === type && existing.kind === param.kind
           ? existing : parameterControl(param, type, callbacks.onParam);

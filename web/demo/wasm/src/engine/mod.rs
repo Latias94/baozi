@@ -69,6 +69,8 @@ pub struct PipelinePreviewOutcome {
 pub struct WorkbenchSession {
     modeling_session: Option<baozi::session::Session>,
     modeling_source: String,
+    modeling_history_truncated: bool,
+    modeling_preview_limits: Option<ImportLimits>,
     original_scene: Option<Scene>,
     active_scene: Option<Scene>,
     format_id: String,

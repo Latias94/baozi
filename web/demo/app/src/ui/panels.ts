@@ -30,6 +30,7 @@ export interface PanelState {
   inspection: SceneInspectionDto | null;
   lastElapsedMs: number;
   qualityPending: boolean;
+  sceneReadable: boolean;
   qualityElapsedMs: number | null;
   loadConfig: LoadConfig;
   pipelineConfig: PipelineConfig;
@@ -625,9 +626,10 @@ function renderPipelineAndExport(root: HTMLElement, state: PanelState, cb: Panel
     previewBtn.disabled = invalidSize;
     downloadBtn.disabled = invalidSize || incompatible || spaceMessage !== null;
     copyBtn.disabled = downloadBtn.disabled;
-    codeEl.textContent = downloadBtn.disabled
+    downloadBtn.disabled ||= !state.sceneReadable;
+    codeEl.textContent = copyBtn.disabled
       ? "// Choose valid export settings to generate Rust code."
-      : generateRustSnippet(ins.primary_name, state.loadConfig, nextPipe, nextExp);
+      : generateRustSnippet(ins.primary_name, state.loadConfig, nextPipe, nextExp, ins.format_id);
   };
 
   refreshSnippet();
@@ -666,8 +668,8 @@ function renderDiff(root: HTMLElement, state: PanelState, cb: PanelCallbacks): v
       <div class="diff-controls">
         <select id="diff-sample-select" class="select-full"></select>
         <div class="diff-actions">
-          <button id="diff-sample-btn" class="btn-secondary" type="button">Compare Sample</button>
-          <button id="diff-upload-btn" class="btn-ghost" type="button">Pick Local File...</button>
+          <button id="diff-sample-btn" class="btn-secondary" type="button" ${state.sceneReadable ? "" : "disabled"}>Compare Sample</button>
+          <button id="diff-upload-btn" class="btn-ghost" type="button" ${state.sceneReadable ? "" : "disabled"}>Pick Local File...</button>
           <input id="diff-file-input" type="file" multiple hidden />
         </div>
       </div>

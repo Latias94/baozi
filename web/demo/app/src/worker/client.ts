@@ -1,3 +1,4 @@
+import { checkModelSourceSize } from "./source-budget.ts";
 import type {
   ExportConfig,
   ExportResultMetaDto,
@@ -7,8 +8,8 @@ import type {
   PipelineConfig,
   QualityDto,
   SceneDiffDto,
-} from "../types";
-import { WorkerCallError, type ModelCommand, type SceneRevision, type WorkerPayload, type WorkerResponse, type WorkerResults } from "./protocol";
+} from "../types.ts";
+import { WorkerCallError, type ModelCommand, type SceneRevision, type WorkerPayload, type WorkerResponse, type WorkerResults } from "./protocol.ts";
 
 export type ProgressHandler = (stage: string, fraction: number | null) => void;
 
@@ -80,36 +81,40 @@ export class BaoziWorkerClient {
     files: InputFileEntry[],
     primaryHint: string | null,
     config: LoadConfig,
-    revision: SceneRevision,
     onProgress?: ProgressHandler,
   ): Promise<WorkerResults["load"]> {
     const names = files.map((f) => f.name);
     // Copy into fresh transferable ArrayBuffers so the caller keeps its local bundle intact for Strict/Lenient reloads.
     const buffers = files.map((f) => f.bytes.slice().buffer);
     return this.call(
-      { op: "load", names, buffers, primaryHint, config, revision },
+      { op: "load", names, buffers, primaryHint, config },
       buffers,
       onProgress,
     );
   }
 
-  public applyPipeline(config: PipelineConfig, revision: SceneRevision): Promise<WorkerResults["pipeline"]> {
-    return this.call({ op: "pipeline", config, revision });
+  public applyPipeline(config: PipelineConfig, visibleRevision: SceneRevision): Promise<WorkerResults["pipeline"]> {
+    return this.call({ op: "pipeline", config, visibleRevision });
   }
 
   public model<T extends ModelCommand>(payload: T): Promise<WorkerResults[T["op"]]> {
+    if ("source" in payload) {
+      const error = checkModelSourceSize(payload.source);
+      if (error) return Promise.reject(error);
+    }
     return this.call(payload);
   }
 
-  public computeQualityAndHash(): Promise<{
+  public computeQualityAndHash(visibleRevision: SceneRevision): Promise<{
     quality: QualityDto | null;
     geometry_hash: string | null;
     elapsedMs: number;
   }> {
-    return this.call({ op: "quality" });
+    return this.call({ op: "quality", visibleRevision });
   }
 
   public buildMeshlets(
+    visibleRevision: SceneRevision,
     visibility: string,
     maxVertices = 64,
     maxTriangles = 124,
@@ -121,23 +126,25 @@ export class BaoziWorkerClient {
     colors: ArrayBuffer;
     elapsedMs: number;
   }> {
-    return this.call({ op: "meshlets", maxVertices, maxTriangles, coneWeight, visibility });
+    return this.call({ op: "meshlets", maxVertices, maxTriangles, coneWeight, visibility, visibleRevision });
   }
 
   public exportScene(
+    visibleRevision: SceneRevision,
     pipe: PipelineConfig,
     exportConfig: ExportConfig,
   ): Promise<{ meta: ExportResultMetaDto; bytes: ArrayBuffer; elapsedMs: number }> {
-    return this.call({ op: "export", pipe, exportConfig });
+    return this.call({ op: "export", pipe, exportConfig, visibleRevision });
   }
 
   public diffBundle(
+    visibleRevision: SceneRevision,
     files: InputFileEntry[],
     primaryHint: string | null,
     config: LoadConfig,
   ): Promise<{ diff: SceneDiffDto; elapsedMs: number }> {
     const names = files.map((f) => f.name);
     const buffers = files.map((f) => f.bytes.slice().buffer);
-    return this.call({ op: "diff", names, buffers, primaryHint, config }, buffers);
+    return this.call({ op: "diff", names, buffers, primaryHint, config, visibleRevision }, buffers);
   }
 }

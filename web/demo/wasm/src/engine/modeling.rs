@@ -6,13 +6,15 @@ use std::collections::BTreeMap;
 use baozi::model::recipe::ParamValue;
 use baozi::model::recipe::text::{TextParseBudget, format_source_bzi};
 use baozi::session::{
-    BaoziSessionHost, BuildOutputs, BuildRequest, CheckoutRecipeFormat, CheckoutRecipeSpec,
-    DeliveryCompression, EditOp, EditRequest, ExpectedHead, ExportSpec, GateFailure,
-    HistoryRequest, MemoryStore, QueryKind, RenderMode, RenderSpec, RenderView, RevisionTarget,
+    BaoziSessionHost, BuildOutputs, CheckoutRecipeFormat, CheckoutRecipeSpec, DeliveryCompression,
+    EditOp, EditRequest, ExpectedHead, ExportSpec, GateFailure, HistoryLogEntry, HistoryRequest,
+    MemoryStore, QueryKind, RecipeRevision, RenderMode, RenderSpec, RenderView, RevisionTarget,
     Session, SessionBudget, SessionControl, SessionError, SessionErrorKind, SessionHead,
-    SessionReceipt, SessionRequest,
+    SessionReceipt, SessionRequest, UndoTarget,
 };
-use baozi::{CustomPropertiesOptions, ImportLimits, ImportMode, ImportOptions, Importer};
+use baozi::{
+    CustomPropertiesOptions, ImportLimits, ImportMode, ImportOptions, ImportReport, Importer,
+};
 use serde::Serialize;
 use serde_json::value::RawValue;
 
@@ -25,6 +27,8 @@ use super::{WorkbenchSession, inspect::SceneInspectionDto};
 const GLB: &str = "preview.glb";
 const BZI: &str = "model.bzi";
 const PNG: &str = "preview.png";
+// Canonical history retains recipes only. Each preview is built in a disposable store.
+const MAX_HISTORY_COMMITS: u64 = 16;
 
 #[derive(Debug, Serialize)]
 pub struct ModelingOutcome {
@@ -33,6 +37,7 @@ pub struct ModelingOutcome {
     pub source: String,
     pub params: Vec<BziParamDto>,
     pub can_undo: bool,
+    pub history_truncated: bool,
     pub genesis: bool,
     pub inspection: Option<SceneInspectionDto>,
     #[serde(skip)]
@@ -77,16 +82,9 @@ impl WorkbenchSession {
         expected_head_json: Option<&str>,
     ) -> Result<ModelingOutcome, ModelingFailure> {
         let call = self.modeling_call(expected_head_json)?;
-        let recipe = serde_json::value::to_raw_value(source).map_err(|err| call.invalid(err))?;
-        let op = EditOp::ReplaceRecipe {
-            recipe,
-            params: BTreeMap::new(),
-            refresh_assets: false,
-        };
-        let receipt = call
-            .edit(op, false)
-            .map_err(|err| with_diagnostics(err, source, &BTreeMap::new()))?;
-        self.finish_model(&call, receipt, Some(source.to_owned()))
+        let op = call.replace(source, BTreeMap::new())?;
+        self.edit_model(&call, op.clone(), op, Some(source))
+            .map_err(|err| with_diagnostics(err, source, &BTreeMap::new()))
     }
 
     pub fn set_bzi_param(
@@ -123,11 +121,11 @@ impl WorkbenchSession {
             value = ParamValue::Uint(n);
         }
         let overrides = BTreeMap::from([(name.clone(), value.clone())]);
-        let op = EditOp::SetParam { name, value };
-        let receipt = call
-            .edit(op, true)
-            .map_err(|err| with_diagnostics(err, &self.modeling_source, &overrides))?;
-        self.finish_model(&call, receipt, None)
+        let mut baseline = call.revision(RevisionTarget::Head)?;
+        baseline.param_overrides.insert(name.clone(), value.clone());
+        let staged = call.replace_revision(baseline)?;
+        self.edit_model(&call, EditOp::SetParam { name, value }, staged, None)
+            .map_err(|err| with_diagnostics(err, &self.modeling_source, &overrides))
     }
 
     pub fn undo_bzi(
@@ -135,12 +133,33 @@ impl WorkbenchSession {
         expected_head_json: Option<&str>,
     ) -> Result<ModelingOutcome, ModelingFailure> {
         let call = self.modeling_call(expected_head_json)?;
+        let history = call.history()?;
+        let undo = history.first().and_then(|entry| entry.undo_target.as_ref());
+        if !self.can_restore(undo) {
+            return Err(call.error(
+                "not_found",
+                "There is no earlier state in this history window.",
+            ));
+        }
+        let (target, can_undo) = match undo {
+            Some(UndoTarget::Commit(id)) => {
+                let entry = history
+                    .iter()
+                    .find(|entry| &entry.commit_id == id)
+                    .ok_or_else(|| call.internal("missing undo commit"))?;
+                (
+                    RevisionTarget::Commit(id.clone()),
+                    self.can_restore(entry.undo_target.as_ref()),
+                )
+            }
+            _ => (RevisionTarget::Genesis, false),
+        };
         let request = HistoryRequest::Undo {
             request_id: call.request_id.clone(),
             expected_head: call.expected.clone(),
             message: None,
         };
-        self.restore_model(&call, request)
+        self.restore_model(&call, request, target, can_undo)
     }
 
     pub fn rollback_bzi(
@@ -149,13 +168,14 @@ impl WorkbenchSession {
         expected_head_json: Option<&str>,
     ) -> Result<ModelingOutcome, ModelingFailure> {
         let call = self.modeling_call(expected_head_json)?;
+        let target = RevisionTarget::Commit(target_commit.into());
         let request = HistoryRequest::Rollback {
             request_id: call.request_id.clone(),
             expected_head: call.expected.clone(),
-            target: RevisionTarget::Commit(target_commit.into()),
+            target: target.clone(),
             message: None,
         };
-        self.restore_model(&call, request)
+        self.restore_model(&call, request, target, true)
     }
 
     pub fn render_bzi_preview_png(&mut self, style: &str) -> Result<Vec<u8>, String> {
@@ -166,23 +186,42 @@ impl WorkbenchSession {
             _ => return Err(format!("unknown preview style {style:?}")),
         };
         let call = self.modeling_call(None).map_err(|err| err.message)?;
-        let receipt = call
-            .execute(SessionRequest::Build(BuildRequest {
-                renders: vec![RenderSpec {
-                    filename: PNG.into(),
-                    mode,
-                    view: Some(RenderView::Iso),
-                    size: Some(512),
-                }],
-                ..BuildRequest::default()
-            }))
+        let op = call
+            .revision(RevisionTarget::Head)
+            .and_then(|revision| call.replace_revision(revision))
             .map_err(|err| err.message)?;
-        call.read(&receipt, PNG).map_err(|err| err.message)
+        let scratch = ModelingCall::scratch().map_err(|err| err.message)?;
+        let receipt = scratch
+            .edit(
+                op,
+                BuildOutputs {
+                    renders: vec![RenderSpec {
+                        filename: PNG.into(),
+                        mode,
+                        view: Some(RenderView::Iso),
+                        size: Some(512),
+                    }],
+                    ..BuildOutputs::default()
+                },
+            )
+            .map_err(|err| err.message)?;
+        scratch.read(&receipt, PNG).map_err(|err| err.message)
     }
 
     pub fn reset_bzi_session(&mut self) {
         self.modeling_session = None;
         self.modeling_source.clear();
+        self.modeling_history_truncated = false;
+    }
+
+    /// Sets import limits for subsequent model previews.
+    pub fn set_model_preview_limits(&mut self, limits: ImportLimits) {
+        self.modeling_preview_limits = Some(limits);
+    }
+
+    /// Returns the editor text associated with the last committed model.
+    pub fn modeling_source(&self) -> &str {
+        &self.modeling_source
     }
 
     fn modeling_call(
@@ -191,22 +230,11 @@ impl WorkbenchSession {
     ) -> Result<ModelingCall, ModelingFailure> {
         let session = self
             .modeling_session
-            .get_or_insert_with(|| Session::new(MemoryStore::new()).with_host(BaoziSessionHost))
+            .get_or_insert_with(new_model_session)
             .clone();
-        let control = SessionControl::default();
-        let head = session
-            .head(&control)
-            .map_err(|err| failure(err.code(), err.message, None))?;
-        let request_id = format!("workbench-{}", head.commit_seq);
-        let mut call = ModelingCall {
-            session,
-            control,
-            expected: head.expected(),
-            head,
-            request_id,
-        };
+        let call = ModelingCall::new(session)?;
         if let Some(json) = expected_json {
-            call.expected = if let Ok(head) = serde_json::from_str::<SessionHead>(json) {
+            let expected = if let Ok(head) = serde_json::from_str::<SessionHead>(json) {
                 head.expected()
             } else {
                 let exact = serde_json::from_str(json).map_err(|err| call.invalid(err))?;
@@ -215,99 +243,187 @@ impl WorkbenchSession {
                 }
                 exact
             };
+            if expected != call.expected {
+                return Err(call.error("head_conflict", "The model HEAD has changed."));
+            }
         }
         Ok(call)
+    }
+
+    fn can_restore(&self, target: Option<&UndoTarget>) -> bool {
+        match target {
+            Some(UndoTarget::Commit(_)) => true,
+            Some(UndoTarget::Genesis) => !self.modeling_history_truncated,
+            None => false,
+        }
+    }
+
+    fn edit_model(
+        &mut self,
+        call: &ModelingCall,
+        publish_op: EditOp,
+        stage_op: EditOp,
+        source: Option<&str>,
+    ) -> Result<ModelingOutcome, ModelingFailure> {
+        let prepared = self.prepare_model(call, stage_op.clone(), source)?;
+        let rotate = call.head.commit_seq >= MAX_HISTORY_COMMITS;
+        let fresh = rotate.then(ModelingCall::scratch).transpose()?;
+        let (publisher, op) = match &fresh {
+            Some(fresh) => (fresh, stage_op),
+            None => (call, publish_op),
+        };
+        let receipt = publisher
+            .edit(op, BuildOutputs::default())
+            .map_err(|err| call.at_head(err))?;
+        let can_undo =
+            !rotate && (!self.modeling_history_truncated || call.head.recipe_rev.is_some());
+        Ok(self.install_model(
+            publisher.session.clone(),
+            receipt.head,
+            Some(prepared),
+            can_undo,
+            rotate,
+        ))
     }
 
     fn restore_model(
         &mut self,
         call: &ModelingCall,
         request: HistoryRequest,
+        target: RevisionTarget,
+        can_undo: bool,
     ) -> Result<ModelingOutcome, ModelingFailure> {
-        let history = call.execute(SessionRequest::History(request))?;
-        if history.head.recipe_rev.is_none() {
-            self.modeling_source.clear();
-            if self.format_id == "bzi" {
-                self.original_scene = None;
-                self.active_scene = None;
-                self.format_id.clear();
-                self.format_name.clear();
-                self.primary_name.clear();
-                self.diagnostics.clear();
-                self.observations.clear();
-                self.budget = None;
+        let has_recipe = call.summary(target.clone())?["recipe_rev"].is_string();
+        let rotate = call.head.commit_seq >= MAX_HISTORY_COMMITS;
+        let fresh = rotate.then(ModelingCall::scratch).transpose()?;
+        let prepared = if has_recipe {
+            let op = call.replace_revision(call.revision(target)?)?;
+            let prepared = self.prepare_model(call, op.clone(), None)?;
+            if let Some(fresh) = &fresh {
+                fresh
+                    .edit(op, BuildOutputs::default())
+                    .map_err(|err| call.at_head(err))?;
             }
-            return Ok(ModelingOutcome {
-                can_undo: call.can_undo()?,
-                head: history.head,
-                recipe_digest: None,
-                source: String::new(),
-                params: vec![],
-                genesis: true,
-                inspection: None,
-                preview_glb: vec![],
-            });
-        }
-        let outputs = model_outputs(true);
-        let receipt = call.execute(SessionRequest::Build(BuildRequest {
-            exports: outputs.exports,
-            checkout_recipe: outputs.checkout_recipe,
-            ..BuildRequest::default()
-        }))?;
-        self.finish_model(call, receipt, None)
+            Some(prepared)
+        } else {
+            None
+        };
+        let new_head = fresh
+            .as_ref()
+            .map(|fresh| fresh.session.head(&fresh.control))
+            .transpose()
+            .map_err(|err| call.session_error(err))?;
+        // Both the restored preview and any replacement history window are ready before CAS.
+        let receipt = call.execute(SessionRequest::History(request))?;
+        let (session, head) = match (fresh, new_head) {
+            (Some(fresh), Some(head)) => (fresh.session, head),
+            _ => (call.session.clone(), receipt.head),
+        };
+        Ok(self.install_model(session, head, prepared, can_undo && !rotate, rotate))
     }
 
-    fn finish_model(
-        &mut self,
+    fn prepare_model(
+        &self,
         call: &ModelingCall,
-        receipt: SessionReceipt,
-        source: Option<String>,
-    ) -> Result<ModelingOutcome, ModelingFailure> {
-        let source = match source {
-            Some(source) => source,
-            None => {
-                String::from_utf8(call.read(&receipt, BZI)?).map_err(|err| call.internal(err))?
-            }
+        op: EditOp,
+        source: Option<&str>,
+    ) -> Result<PreparedModel, ModelingFailure> {
+        let stage = ModelingCall::scratch()?;
+        let prepare = || {
+            let receipt = stage.edit(op, model_outputs())?;
+            let checkout =
+                String::from_utf8(stage.read(&receipt, BZI)?).map_err(|err| stage.internal(err))?;
+            let source = source.map_or(checkout, str::to_owned);
+            let preview_glb = stage.read(&receipt, GLB)?;
+            let summary = stage.summary(RevisionTarget::Head)?;
+            let digest = summary["recipe_digest"]
+                .as_str()
+                .ok_or_else(|| stage.internal("missing recipe digest"))?;
+            let max_bytes = stage.session.budget().max_artifact_bytes as u64;
+            let limits = self.modeling_preview_limits.unwrap_or_else(|| {
+                ImportLimits::default()
+                    .with_max_file_bytes(max_bytes)
+                    .with_max_total_bytes(max_bytes)
+            });
+            let options = ImportOptions::default()
+                .with_mode(ImportMode::Lenient)
+                .with_limits(limits)
+                .with_option(CustomPropertiesOptions::CaptureAll);
+            let report = Importer::default()
+                .read_bytes_with(GLB, &preview_glb, &options)
+                .map_err(|err| stage.internal(err))?;
+            Ok(PreparedModel {
+                params: params(&source),
+                source,
+                preview_glb,
+                digest: digest.into(),
+                report,
+                limits,
+            })
         };
-        let preview_glb = call.read(&receipt, GLB)?;
-        let summary = call.execute(SessionRequest::Query(QueryKind::Summary {
-            revision: RevisionTarget::Head,
-        }))?;
-        let digest = summary.data["recipe_digest"]
-            .as_str()
-            .ok_or_else(|| call.internal("missing recipe digest"))?;
-        let can_undo = call.can_undo()?;
-        let max_bytes = call.session.budget().max_artifact_bytes as u64;
-        let limits = ImportLimits::default()
-            .with_max_file_bytes(max_bytes)
-            .with_max_total_bytes(max_bytes);
-        let options = ImportOptions::default()
-            .with_mode(ImportMode::Lenient)
-            .with_limits(limits)
-            .with_option(CustomPropertiesOptions::CaptureAll);
-        let report = Importer::default()
-            .read_bytes_with(GLB, &preview_glb, &options)
-            .map_err(|err| call.internal(err))?;
-        let inspection = self.install_scene(
-            report,
-            "bzi",
-            "Baozi .bzi 1",
-            BZI,
-            source.len() as u64,
-            &limits,
-        );
-        self.modeling_source.clone_from(&source);
-        Ok(ModelingOutcome {
-            head: receipt.head,
-            recipe_digest: Some(digest.into()),
-            params: params(&source),
-            source,
-            can_undo,
-            genesis: false,
-            inspection: Some(inspection),
-            preview_glb,
-        })
+        prepare().map_err(|err| call.at_head(err))
     }
+
+    fn install_model(
+        &mut self,
+        session: Session,
+        head: SessionHead,
+        prepared: Option<PreparedModel>,
+        can_undo: bool,
+        truncated: bool,
+    ) -> ModelingOutcome {
+        self.modeling_session = Some(session);
+        self.modeling_history_truncated |= truncated;
+        let mut outcome = ModelingOutcome {
+            head,
+            can_undo,
+            history_truncated: self.modeling_history_truncated,
+            genesis: prepared.is_none(),
+            recipe_digest: None,
+            source: String::new(),
+            params: vec![],
+            inspection: None,
+            preview_glb: vec![],
+        };
+        if let Some(model) = prepared {
+            outcome.inspection = Some(self.install_scene(
+                model.report,
+                "bzi",
+                "Baozi .bzi 1",
+                BZI,
+                model.source.len() as u64,
+                &model.limits,
+            ));
+            outcome.recipe_digest = Some(model.digest);
+            outcome.source = model.source;
+            outcome.params = model.params;
+            outcome.preview_glb = model.preview_glb;
+        } else if self.format_id == "bzi" {
+            self.original_scene = None;
+            self.active_scene = None;
+            self.format_id.clear();
+            self.format_name.clear();
+            self.primary_name.clear();
+            self.diagnostics.clear();
+            self.observations.clear();
+            self.budget = None;
+        }
+        self.modeling_source.clone_from(&outcome.source);
+        outcome
+    }
+}
+
+struct PreparedModel {
+    source: String,
+    params: Vec<BziParamDto>,
+    digest: String,
+    preview_glb: Vec<u8>,
+    report: ImportReport,
+    limits: ImportLimits,
+}
+
+fn new_model_session() -> Session {
+    Session::new(MemoryStore::new()).with_host(BaoziSessionHost)
 }
 
 struct ModelingCall {
@@ -319,12 +435,79 @@ struct ModelingCall {
 }
 
 impl ModelingCall {
+    fn new(session: Session) -> Result<Self, ModelingFailure> {
+        let control = SessionControl::default();
+        let head = session
+            .head(&control)
+            .map_err(|err| failure(err.code(), err.message, None))?;
+        Ok(Self {
+            session,
+            control,
+            expected: head.expected(),
+            request_id: format!("workbench-{}", head.commit_seq),
+            head,
+        })
+    }
+
+    fn scratch() -> Result<Self, ModelingFailure> {
+        Self::new(new_model_session())
+    }
+
+    fn at_head(&self, mut error: ModelingFailure) -> ModelingFailure {
+        error.head = Some(Box::new(self.head.clone()));
+        error
+    }
+
+    fn replace(
+        &self,
+        source: &str,
+        params: BTreeMap<String, ParamValue>,
+    ) -> Result<EditOp, ModelingFailure> {
+        if source.len() > self.session.budget().model.max_recipe_bytes {
+            return Err(self.error(
+                "budget_exceeded",
+                "Model source exceeds the 4 MiB UTF-8 limit.",
+            ));
+        }
+        let recipe = serde_json::value::to_raw_value(source).map_err(|err| self.invalid(err))?;
+        Ok(EditOp::ReplaceRecipe {
+            recipe,
+            params,
+            refresh_assets: false,
+        })
+    }
+
+    fn replace_revision(&self, revision: RecipeRevision) -> Result<EditOp, ModelingFailure> {
+        let template = revision
+            .template_bzi_source
+            .ok_or_else(|| self.internal("missing BZI template"))?;
+        self.replace(&template, revision.param_overrides)
+    }
+
+    fn revision(&self, revision: RevisionTarget) -> Result<RecipeRevision, ModelingFailure> {
+        let mut receipt = self.execute(SessionRequest::Query(QueryKind::Inspect {
+            revision,
+            def: None,
+        }))?;
+        serde_json::from_value(receipt.data["revision"].take()).map_err(|err| self.internal(err))
+    }
+
+    fn summary(&self, revision: RevisionTarget) -> Result<serde_json::Value, ModelingFailure> {
+        Ok(self
+            .execute(SessionRequest::Query(QueryKind::Summary { revision }))?
+            .data)
+    }
+
+    fn history(&self) -> Result<Vec<HistoryLogEntry>, ModelingFailure> {
+        let mut receipt = self.execute(SessionRequest::History(HistoryRequest::Log {
+            before: None,
+            limit: MAX_HISTORY_COMMITS as usize,
+        }))?;
+        serde_json::from_value(receipt.data["commits"].take()).map_err(|err| self.internal(err))
+    }
+
     fn error(&self, kind: &str, message: impl std::fmt::Display) -> ModelingFailure {
-        let head = self
-            .session
-            .head(&self.control)
-            .unwrap_or_else(|_| self.head.clone());
-        failure(kind, message, Some(Box::new(head)))
+        failure(kind, message, Some(Box::new(self.head.clone())))
     }
 
     fn invalid(&self, message: impl std::fmt::Display) -> ModelingFailure {
@@ -352,22 +535,15 @@ impl ModelingCall {
         Ok(receipt)
     }
 
-    fn edit(&self, op: EditOp, checkout: bool) -> Result<SessionReceipt, ModelingFailure> {
+    fn edit(&self, op: EditOp, outputs: BuildOutputs) -> Result<SessionReceipt, ModelingFailure> {
         let mut edit = EditRequest::new(&self.request_id, self.expected.clone(), vec![op]);
         edit.verify.strict = false;
-        edit.outputs = model_outputs(checkout);
+        edit.outputs = outputs;
         let receipt = self.execute(SessionRequest::Edit(edit))?;
         if !receipt.committed {
             return Err(self.internal("edit did not commit"));
         }
         Ok(receipt)
-    }
-
-    fn can_undo(&self) -> Result<bool, ModelingFailure> {
-        Ok(!self
-            .execute(SessionRequest::History(HistoryRequest::Status {}))?
-            .data["undo_target"]
-            .is_null())
     }
 
     fn read(&self, receipt: &SessionReceipt, filename: &str) -> Result<Vec<u8>, ModelingFailure> {
@@ -376,30 +552,19 @@ impl ModelingCall {
             .iter()
             .find(|file| file.filename == filename)
             .ok_or_else(|| self.internal(format!("missing artifact {filename}")))?;
-        let mut bytes = Vec::new();
-        loop {
-            let chunk = self
-                .session
-                .read_artifact_chunk(
-                    &artifact.artifact_id,
-                    &artifact.store_instance_id,
-                    bytes.len() as u64,
-                    Some(4 * 1024 * 1024),
-                    &self.control,
-                )
-                .map_err(|err| self.session_error(err))?;
-            bytes.extend_from_slice(&chunk.bytes);
-            if chunk.eof {
-                return Ok(bytes);
-            }
-            if chunk.bytes.is_empty() {
-                return Err(self.internal(format!("empty chunk before end of {filename}")));
-            }
-        }
+        self.session
+            .read_artifact_bytes(
+                &artifact.artifact_id,
+                &artifact.store_instance_id,
+                self.session.budget().max_artifact_bytes,
+                &self.control,
+            )
+            .map(|artifact| artifact.bytes)
+            .map_err(|err| self.session_error(err))
     }
 }
 
-fn model_outputs(checkout: bool) -> BuildOutputs {
+fn model_outputs() -> BuildOutputs {
     BuildOutputs {
         exports: vec![ExportSpec {
             filename: GLB.into(),
@@ -407,7 +572,7 @@ fn model_outputs(checkout: bool) -> BuildOutputs {
             compress: Some(DeliveryCompression::None),
             ..ExportSpec::default()
         }],
-        checkout_recipe: checkout.then(|| CheckoutRecipeSpec {
+        checkout_recipe: Some(CheckoutRecipeSpec {
             filename: BZI.into(),
             format: CheckoutRecipeFormat::Bzi,
             template: true,
