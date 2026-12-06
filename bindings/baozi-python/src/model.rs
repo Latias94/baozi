@@ -18,7 +18,9 @@ use baozi::model::{
 use baozi::{ImportLimits, Scene as CoreScene};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyMapping, PyString, PyTuple};
+use pyo3::types::{
+    PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyMapping, PySlice, PyString, PyTuple,
+};
 
 use crate::audit::{self, AuditOptions, AuditReport, ContactMatingExemption, MatingSource};
 use crate::{control::CancellationToken, error, options::limit_value, scene::Scene};
@@ -245,6 +247,61 @@ fn model_budget(config: Option<&Bound<'_, PyDict>>) -> PyResult<ModelBudget> {
     Ok(budget)
 }
 
+fn bounded_recipe_bytes<'py>(
+    source: &Bound<'py, PyString>,
+    budget: &ModelBudget,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let py = source.py();
+    let mut ledger = ModelLedger::new(budget);
+    let mut charge = |bytes| {
+        ledger
+            .charge_recipe_bytes(bytes)
+            .and_then(|()| ledger.charge_memory(bytes))
+            .map_err(|err| error::model(py, err))
+    };
+    // The true code point count is a lower bound on UTF-8 bytes, even for str subclasses.
+    let code_points = source.code_point_len()?;
+    charge(code_points)?;
+    let limit = budget.max_recipe_bytes.min(budget.max_memory_bytes);
+    // The core parser bills the encoded input buffer. Borrow immutable Python
+    // bytes directly to avoid the extra Rust copy made by abi3-py39 to_cow().
+    if code_points <= limit / 4 {
+        return source.encode_utf8();
+    }
+
+    // A slice and its UTF-8 encoding can each use four bytes per code point.
+    let chunk_size = (limit / 8).clamp(1, 16_384);
+    let get_slice = py.get_type::<PyString>().getattr("__getitem__")?;
+    let slice_type = py.get_type::<PySlice>();
+    let encode_chunk = |start, end| {
+        let slice = slice_type.call1((start, end, 1))?;
+        let chunk = get_slice.call1((source, slice))?.cast_into::<PyString>()?;
+        chunk.encode_utf8()
+    };
+    // Count the actual UTF-8 bytes before allocating the full output.
+    for start in (0..code_points).step_by(chunk_size) {
+        let end = start.saturating_add(chunk_size).min(code_points);
+        let bytes = encode_chunk(start, end)?;
+        charge(bytes.as_bytes().len() - (end - start))?;
+    }
+
+    // CPython can reserve four bytes per code point when encoding a mixed-width
+    // string. Fill the exact-sized buffer by slices after the length check.
+    let size = ledger.usage().recipe_bytes;
+    let chunk_size = chunk_size.min(((budget.max_memory_bytes - size) / 8).max(1));
+    PyBytes::new_with(py, size, |mut output| {
+        for start in (0..code_points).step_by(chunk_size) {
+            let end = start.saturating_add(chunk_size).min(code_points);
+            let encoded = encode_chunk(start, end)?;
+            let bytes = encoded.as_bytes();
+            let (head, tail) = output.split_at_mut(bytes.len());
+            head.copy_from_slice(bytes);
+            output = tail;
+        }
+        Ok(())
+    })
+}
+
 /// Checks the cumulative work of one Python recipe encoder.
 #[pyfunction]
 #[pyo3(signature = (nodes, placements, recipe_bytes=0, *, budget=None, placement_depth=0))]
@@ -332,15 +389,16 @@ fn param_values(params: Option<&Bound<'_, PyMapping>>) -> PyResult<BTreeMap<Stri
 #[pyo3(signature = (recipe_json, *, params=None, budget=None))]
 fn canonicalize_recipe_json(
     py: Python<'_>,
-    recipe_json: &str,
+    recipe_json: &Bound<'_, PyString>,
     params: Option<&Bound<'_, PyMapping>>,
     budget: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<(String, String)> {
     let budget = model_budget(budget)?;
+    let recipe_json = bounded_recipe_bytes(recipe_json, &budget)?;
+    let json = recipe_json.as_bytes();
     let overrides = param_values(params)?;
     py.detach(|| {
-        let recipe =
-            Recipe::from_json_with_params(recipe_json.as_bytes(), &overrides, &budget)?.recipe;
+        let recipe = Recipe::from_json_with_params(json, &overrides, &budget)?.recipe;
         Ok((recipe.to_canonical_json()?, recipe.digest()?))
     })
     .map_err(|err| error::model(py, err))
@@ -351,18 +409,22 @@ fn canonicalize_recipe_json(
 #[pyo3(signature = (source, *, params=None, budget=None))]
 fn parse_bzi_to_recipe_json(
     py: Python<'_>,
-    source: &str,
+    source: &Bound<'_, PyString>,
     params: Option<&Bound<'_, PyMapping>>,
     budget: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<String> {
     let budget = model_budget(budget)?;
-    let overrides = params.is_some().then_some(param_values(params)?);
-    py.detach(|| {
-        parse_bzi(source, overrides, &budget)?
-            .recipe()
-            .to_canonical_json()
-    })
-    .map_err(|err| error::model(py, err))
+    let source_bytes = bounded_recipe_bytes(source, &budget)?;
+    let source = std::str::from_utf8(source_bytes.as_bytes()).expect("Python encoded UTF-8");
+    let overrides = param_values(params)?;
+    let recipe = py
+        .detach(|| parse_bzi(source, &overrides, &budget).map(|parsed| parsed.resolved.recipe))
+        .map_err(|err| error::model(py, err))?;
+    // Parsing-only metadata and input buffers can be released before serialization.
+    drop(source_bytes);
+    drop(overrides);
+    py.detach(|| recipe.to_canonical_json_bounded(&budget))
+        .map_err(|err| error::model(py, err))
 }
 
 /// Formats resolved or editable v1 recipe JSON as `bzi 1` text.
@@ -370,59 +432,62 @@ fn parse_bzi_to_recipe_json(
 #[pyo3(signature = (recipe_json, *, params=None, template=false, budget=None))]
 fn format_recipe_bzi(
     py: Python<'_>,
-    recipe_json: &str,
+    recipe_json: &Bound<'_, PyString>,
     params: Option<&Bound<'_, PyMapping>>,
     template: bool,
     budget: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<String> {
     let budget = model_budget(budget)?;
+    let recipe_json = bounded_recipe_bytes(recipe_json, &budget)?;
+    let json = recipe_json.as_bytes();
     let overrides = param_values(params)?;
     let limits = TextParseBudget::for_model(&budget);
-    py.detach(|| {
-        if template {
-            text::format_template_bzi(recipe_json, &overrides, &budget, &limits)
-        } else {
-            let resolved =
-                Recipe::from_json_with_params(recipe_json.as_bytes(), &overrides, &budget)?;
-            text::format_recipe_bzi(&resolved.recipe, &budget, &limits)
-        }
-    })
-    .map_err(|err| error::model(py, err))
+    if template {
+        let json = std::str::from_utf8(json).expect("Python encoded UTF-8");
+        return py
+            .detach(|| text::format_template_bzi(json, &overrides, &budget, &limits))
+            .map_err(|err| error::model(py, err));
+    }
+    let recipe = py
+        .detach(|| {
+            Recipe::from_json_with_params(json, &overrides, &budget).map(|resolved| resolved.recipe)
+        })
+        .map_err(|err| error::model(py, err))?;
+    drop(recipe_json);
+    drop(overrides);
+    py.detach(|| text::format_recipe_bzi(&recipe, &budget, &limits))
+        .map_err(|err| error::model(py, err))
 }
 
 fn parse_bzi(
     source: &str,
-    overrides: Option<BTreeMap<String, ParamValue>>,
+    overrides: &BTreeMap<String, ParamValue>,
     budget: &ModelBudget,
 ) -> Result<ParsedBziRecipe, ModelError> {
-    let mut parsed = text::parse_recipe_bzi(
+    text::parse_recipe_bzi_with_params(
         source,
+        overrides,
         budget,
         &TextParseBudget::for_model(budget),
         &TemplateBudget::default(),
     )
-    .map_err(model_text_error)?;
-    if let Some(overrides) = overrides {
-        parsed.param_overrides.extend(overrides);
-        parsed.resolved = Recipe::from_json_with_params(
-            parsed.template_json.as_bytes(),
-            &parsed.param_overrides,
-            budget,
-        )
-        .map_err(|err| {
-            let mut err = parsed.annotate_error(err);
-            err.position = err.span.and_then(|span| span.start_position(source));
-            model_text_error(err)
-        })?;
-    }
-    Ok(parsed)
+    .map_err(model_text_error)
 }
 
 fn model_text_error(error: TextError) -> ModelError {
-    let position = error.position;
-    let mut error = error.into_model_error();
+    let TextError {
+        error,
+        position,
+        loop_iterations,
+        ..
+    } = error;
+    let mut error = *error;
     if let Some(position) = position {
         error.message = format!("{}:{}: {}", position.line, position.column, error.message);
+    }
+    if !loop_iterations.is_empty() {
+        write!(error.message, " (loop iterations {loop_iterations:?})")
+            .expect("writing to String cannot fail");
     }
     error
 }
@@ -433,7 +498,7 @@ fn model_text_error(error: TextError) -> ModelError {
 #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
 fn compile_recipe_json(
     py: Python<'_>,
-    recipe_json: &str,
+    recipe_json: &Bound<'_, PyString>,
     params: Option<&Bound<'_, PyMapping>>,
     budget: Option<&Bound<'_, PyDict>>,
     engine: &str,
@@ -465,7 +530,7 @@ fn compile_recipe_json(
 #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
 fn compile_recipe_text(
     py: Python<'_>,
-    source: &str,
+    source: &Bound<'_, PyString>,
     params: Option<&Bound<'_, PyMapping>>,
     budget: Option<&Bound<'_, PyDict>>,
     engine: &str,
@@ -491,15 +556,15 @@ fn compile_recipe_text(
     )
 }
 
-enum RecipeSource<'a> {
-    Json(&'a str),
-    AutoDetect(&'a str),
+enum RecipeSource<'a, 'py> {
+    Json(&'a Bound<'py, PyString>),
+    AutoDetect(&'a Bound<'py, PyString>),
 }
 
 #[allow(clippy::too_many_arguments, reason = "shared Python compile options")]
 fn compile_source(
     py: Python<'_>,
-    source: RecipeSource<'_>,
+    source: RecipeSource<'_, '_>,
     params: Option<&Bound<'_, PyMapping>>,
     budget: Option<&Bound<'_, PyDict>>,
     engine: &str,
@@ -517,7 +582,13 @@ fn compile_source(
     };
     control.check().map_err(|err| error::model(py, err))?;
     let budget = model_budget(budget)?;
-    let overrides = params.is_some().then_some(param_values(params)?);
+    let (source, auto_detect) = match source {
+        RecipeSource::Json(source) => (source, false),
+        RecipeSource::AutoDetect(source) => (source, true),
+    };
+    let source = bounded_recipe_bytes(source, &budget)?;
+    let bytes = source.as_bytes();
+    let overrides = param_values(params)?;
     let default_engine = match engine {
         "auto" => CsgEngineKind::Auto,
         "exact" => CsgEngineKind::Exact,
@@ -539,25 +610,25 @@ fn compile_source(
     let built = py
         .detach(|| {
             control.check()?;
-            let json = match source {
-                RecipeSource::Json(json) => json,
-                RecipeSource::AutoDetect(source) => {
-                    match text::detect_recipe_format(source.as_bytes()) {
-                        RecipeFormat::Json => source.strip_prefix('\u{feff}').unwrap_or(source),
-                        RecipeFormat::BziText => {
-                            return parse_bzi(source, overrides, &budget)?
-                                .compile(source, &budget, &options, &mut resolver, control)
-                                .map_err(model_text_error);
-                        }
+            let json = if auto_detect {
+                match text::detect_recipe_format(bytes) {
+                    RecipeFormat::Json => text::recipe_source_payload(bytes),
+                    RecipeFormat::BziText => {
+                        let source = std::str::from_utf8(bytes).expect("Python encoded UTF-8");
+                        return parse_bzi(source, &overrides, &budget)?
+                            .compile(source, &budget, &options, &mut resolver, control)
+                            .map_err(model_text_error);
                     }
                 }
+            } else {
+                bytes
             };
-            let recipe = Recipe::from_json_with_params(
-                json.as_bytes(),
-                &overrides.unwrap_or_default(),
-                &budget,
-            )?
-            .recipe;
+            // The trimmed prefix is still part of the live encoded input buffer.
+            let parse_budget = ModelBudget {
+                max_memory_bytes: budget.max_memory_bytes - (bytes.len() - json.len()),
+                ..budget.clone()
+            };
+            let recipe = Recipe::from_json_with_params(json, &overrides, &parse_budget)?.recipe;
             compile_recipe(&recipe, &budget, &options, &mut resolver, control)
         })
         .map_err(|err| error::model(py, err))?;
