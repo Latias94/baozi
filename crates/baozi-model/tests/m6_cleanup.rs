@@ -8,7 +8,7 @@ use baozi_core::{
 use baozi_model::csg::CsgControl;
 use baozi_model::external::{
     ExternalAssetRequest, ExternalAssetResolver, MemoryAssetResolver, NoopAssetResolver,
-    ResolvedExternalAsset,
+    ResolvedExternalAsset, validate_cleanup_steps,
 };
 use baozi_model::recipe::{InstanceNode, MirrorAxis, NodeDef, TransformDef};
 use baozi_model::socket::Socket;
@@ -57,6 +57,7 @@ enum Edit {
 struct Resolver {
     base: Scene,
     edit: Edit,
+    adapter_tag: &'static str,
     calls: RefCell<Vec<(String, String, usize)>>,
 }
 
@@ -65,6 +66,7 @@ impl Resolver {
         Self {
             base: sliver_scene(),
             edit,
+            adapter_tag: "fixture-v1",
             calls: RefCell::new(Vec::new()),
         }
     }
@@ -134,7 +136,7 @@ impl ExternalAssetResolver for Resolver {
         Ok(ExternalCleanupReport {
             logical_ref: logical_ref.to_owned(),
             def_name: def_name.to_owned(),
-            adapter_tag: "fixture-v1".into(),
+            adapter_tag: self.adapter_tag.into(),
             steps: vec![ExternalCleanupStepReport {
                 step_index: 0,
                 step_name: "remove_degenerates".into(),
@@ -198,6 +200,63 @@ fn output_bounds(scene: &Scene) -> Vec<[[f64; 3]; 2]> {
             bound
         })
         .collect()
+}
+
+#[test]
+fn build_identity_includes_only_executed_cleanup_adapter_tags() {
+    let steps = vec![ExternalCleanupStep::RemoveDegenerates {}];
+    let recipe = |source| {
+        asset_builder()
+            .condition_external("clean", "raw", steps.clone())
+            .root(InstanceNode::new(source))
+            .build()
+            .unwrap()
+    };
+    let mut first = Resolver::new(Edit::RemoveSliver);
+    let mut second = Resolver::new(Edit::RemoveSliver);
+    second.adapter_tag = "fixture-v2";
+
+    let clean = recipe("clean");
+    let built = build(&clean, &mut first).unwrap();
+    assert_eq!(
+        built.build_key,
+        build(&clean, &mut first).unwrap().build_key
+    );
+    let other = build(&clean, &mut second).unwrap();
+    assert_eq!(built.scene, other.scene);
+    assert_eq!(built.recipe_digest, other.recipe_digest);
+    assert_ne!(built.build_key, other.build_key);
+
+    let raw = recipe("raw");
+    let built = build(&raw, &mut first).unwrap();
+    let other = build(&raw, &mut second).unwrap();
+    assert!(built.cleanup_reports.is_empty());
+    assert!(other.cleanup_reports.is_empty());
+    assert_eq!(built.build_key, other.build_key);
+}
+
+#[test]
+fn public_cleanup_validation_checks_sequence_length_and_step_parameters() {
+    for count in [0, 1, 32, 33] {
+        let steps = vec![ExternalCleanupStep::RemoveDegenerates {}; count];
+        assert_eq!(
+            validate_cleanup_steps(&steps).is_ok(),
+            (1..=32).contains(&count)
+        );
+    }
+    let steps = [
+        ExternalCleanupStep::WeldVertices {},
+        ExternalCleanupStep::Simplify {
+            target_ratio: Some(0.5),
+            target_triangles: Some(100),
+            max_error: None,
+            lock_boundaries: true,
+            lock_seams: true,
+        },
+    ];
+    let error = validate_cleanup_steps(&steps).unwrap_err();
+    assert_eq!(error.kind, ModelErrorKind::InvalidRecipe);
+    assert!(error.message.contains("step 1"));
 }
 
 #[test]

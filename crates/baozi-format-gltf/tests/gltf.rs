@@ -4,7 +4,8 @@ use baozi_format_gltf::{
     GltfStrictTolerances,
 };
 use baozi_import::{
-    FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportReport, Importer,
+    FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode, ImportOptions,
+    ImportReport, Importer,
 };
 use serde_json::{Value, json};
 
@@ -55,6 +56,33 @@ fn strict_presets_resolve_in_order_of_precedence() {
             .with_option(GltfOptions::default().with_scene_selection(GltfSceneSelection::Index(0)))
             .with_option(GltfStrictPreset::Exact),
         exact_importer().with_option(GltfStrictPreset::KhronosValidator),
+    ] {
+        let error = read(&configured, &document).unwrap_err();
+        assert!(
+            error.to_string().contains("finite unit quaternion"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn strict_preset_builders_compose_with_scene_selection() {
+    let document = json!({
+        "asset":{"version":"2.0"}, "scene":0,
+        "scenes":[{"nodes":[0]}, {"name":"selected", "nodes":[1]}],
+        "nodes":[{}, {"rotation":[0,0,0,0.994]}]
+    });
+    let options = ImportOptions::new()
+        .with_mode(ImportMode::Strict)
+        .with_option(GltfOptions::default().with_scene_selection(GltfSceneSelection::Index(1)));
+    let selected = importer().with_options(options.clone());
+    assert_eq!(
+        read(&selected, &document).unwrap().scene.name.as_deref(),
+        Some("selected")
+    );
+    for configured in [
+        selected.with_gltf_strict_preset(GltfStrictPreset::Exact),
+        importer().with_options(options.with_gltf_strict_preset(GltfStrictPreset::Exact)),
     ] {
         let error = read(&configured, &document).unwrap_err();
         assert!(

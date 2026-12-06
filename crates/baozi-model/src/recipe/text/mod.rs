@@ -6,8 +6,10 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
+use serde::Serialize;
 use serde_json::Value;
 
+use super::params::Overrides;
 use super::{ParamValue, Recipe, ResolvedRecipe, TemplateBudget};
 use crate::budget::{ModelBudget, ModelLedger, overflow, product};
 use crate::compile::{CompileOptions, CompiledModel, compile_recipe};
@@ -97,6 +99,10 @@ impl TextParseBudget {
             max_formatted_bytes: budget.max_recipe_bytes,
         }
     }
+
+    fn lowered_json_limit(&self, budget: &ModelBudget) -> usize {
+        self.max_lowered_json_bytes.min(budget.max_recipe_bytes)
+    }
 }
 
 impl Default for TextParseBudget {
@@ -105,12 +111,13 @@ impl Default for TextParseBudget {
     }
 }
 
-/// A BZI document lowered to v1 JSON and resolved using its embedded overrides.
+/// A BZI document lowered to v1 JSON and resolved using the effective overrides.
 #[derive(Debug)]
 pub struct ParsedBziRecipe {
     /// Compact v1 JSON retaining parameters and template markers.
     pub template_json: String,
-    /// Author-supplied override values, including their original variants and float signs.
+    /// Merged embedded and caller-supplied overrides. Typed values retain their variants
+    /// and float signs.
     pub param_overrides: BTreeMap<String, ParamValue>,
     /// Typed recipe and effective parameter values.
     pub resolved: ResolvedRecipe,
@@ -135,10 +142,11 @@ impl ParsedBziRecipe {
 
     /// Attaches the known source origin of a definition, placement, or material named by an error.
     pub fn annotate_error(&self, error: ModelError) -> TextError {
-        let path = error.node.as_ref().and_then(|name| {
-            self.source_map
-                .model_path(name)
-                .or_else(|| span::placement_path(self.recipe(), name))
+        let path = self.source_map.error_path(&error).or_else(|| {
+            error
+                .node
+                .as_deref()
+                .and_then(|name| span::placement_path(self.recipe(), name))
         });
         self.source_map
             .located_error(error, path.unwrap_or_default(), None, false)
@@ -157,8 +165,42 @@ pub fn parse_recipe_bzi(
     limits: &TextParseBudget,
     template_limits: &TemplateBudget,
 ) -> Result<ParsedBziRecipe, TextError> {
+    parse_recipe_bzi_with_params(source, &BTreeMap::new(), budget, limits, template_limits)
+}
+
+/// Lowers BZI text, merges typed caller overrides over embedded overrides by name,
+/// and resolves the template once. Expression errors refer to the original source.
+pub fn parse_recipe_bzi_with_params(
+    source: &str,
+    external_overrides: &BTreeMap<String, ParamValue>,
+    budget: &ModelBudget,
+    limits: &TextParseBudget,
+    template_limits: &TemplateBudget,
+) -> Result<ParsedBziRecipe, TextError> {
     parse_with_ledger(
         source,
+        Overrides::Typed(external_overrides),
+        &mut ModelLedger::new(budget),
+        limits,
+        template_limits,
+        false,
+    )
+}
+
+/// Parses CLI-style `(name, value)` pairs against the BZI parameter declarations.
+/// Values use the same syntax as [`ParamValue::parse_cli_value`]. Pass the part after
+/// `=` verbatim, including for string parameters. Unknown and duplicate names are errors.
+/// Caller values replace embedded overrides by name before any expressions are evaluated.
+pub fn parse_recipe_bzi_with_raw_params(
+    source: &str,
+    raw_pairs: &[(String, String)],
+    budget: &ModelBudget,
+    limits: &TextParseBudget,
+    template_limits: &TemplateBudget,
+) -> Result<ParsedBziRecipe, TextError> {
+    parse_with_ledger(
+        source,
+        Overrides::Cli(raw_pairs),
         &mut ModelLedger::new(budget),
         limits,
         template_limits,
@@ -168,6 +210,7 @@ pub fn parse_recipe_bzi(
 
 pub(super) fn parse_with_ledger(
     source: &str,
+    external: Overrides<'_>,
     ledger: &mut ModelLedger,
     limits: &TextParseBudget,
     template_limits: &TemplateBudget,
@@ -175,6 +218,7 @@ pub(super) fn parse_with_ledger(
 ) -> Result<ParsedBziRecipe, TextError> {
     parse_inner(
         source,
+        external,
         ledger,
         limits,
         template_limits,
@@ -185,6 +229,7 @@ pub(super) fn parse_with_ledger(
 
 fn parse_inner(
     source: &str,
+    external: Overrides<'_>,
     ledger: &mut ModelLedger,
     limits: &TextParseBudget,
     template_limits: &TemplateBudget,
@@ -206,23 +251,28 @@ fn parse_inner(
     let syntax_bytes = ledger.usage().memory_bytes - before_syntax;
     let lower::Lowered {
         value,
-        overrides,
+        mut overrides,
         source_map,
+        json_bytes,
     } = lower::lower(source, &tokens, &statements, ledger, limits)?;
     drop((statements, tokens));
     ledger.release_memory(syntax_bytes);
     check_lowered_depth(&value, 0)?;
-    let lowered_cap = limits
-        .max_lowered_json_bytes
-        .min(ledger.budget().max_recipe_bytes);
-    let template_json = write_json(&value, ledger, lowered_cap)?;
+    let template_json = write_json(&value, ledger, json_bytes)?;
+    debug_assert_eq!(template_json.len(), json_bytes);
     let mut template_limits = template_limits.clone();
     template_limits.max_expanded_bytes = template_limits
         .max_expanded_bytes
         .min(limits.max_resolved_json_bytes)
         .min(ledger.budget().max_recipe_bytes);
-    let resolved =
-        super::params::resolve_text(value, &overrides, ledger, &template_limits, &source_map)?;
+    let resolved = super::params::resolve_text(
+        value,
+        &mut overrides,
+        external,
+        ledger,
+        &template_limits,
+        &source_map,
+    )?;
     Ok(ParsedBziRecipe {
         template_json,
         param_overrides: overrides,
@@ -250,15 +300,55 @@ fn write_json(value: &Value, ledger: &mut ModelLedger, limit: usize) -> Result<S
         ledger,
         limit,
     };
-    serde_json::to_writer(&mut writer, value).map_err(|error| {
-        let kind = if error.is_io() {
-            ModelErrorKind::BudgetExceeded
-        } else {
-            ModelErrorKind::InvalidRecipe
-        };
-        ModelError::new(kind, error.to_string())
-    })?;
+    serde_json::to_writer(&mut writer, value).map_err(json_error)?;
     Ok(String::from_utf8(writer.bytes).expect("JSON encoded as UTF-8"))
+}
+
+fn json_error(error: serde_json::Error) -> ModelError {
+    let kind = if error.is_io() {
+        ModelErrorKind::BudgetExceeded
+    } else {
+        ModelErrorKind::InvalidRecipe
+    };
+    ModelError::new(kind, error.to_string())
+}
+
+struct LoweredJsonBytes {
+    len: usize,
+    limit: usize,
+}
+
+impl LoweredJsonBytes {
+    fn new(limit: usize) -> Self {
+        Self { len: 0, limit }
+    }
+
+    fn add(&mut self, bytes: usize) -> Result<(), ModelError> {
+        let len = self.len.checked_add(bytes).ok_or_else(overflow)?;
+        check_limit(len, self.limit, "lowered JSON bytes")?;
+        self.len = len;
+        Ok(())
+    }
+
+    fn field(&mut self, key: &str, preceded: bool) -> Result<(), ModelError> {
+        self.add(1 + usize::from(preceded))?;
+        self.value(key)
+    }
+
+    fn value(&mut self, value: &(impl Serialize + ?Sized)) -> Result<(), ModelError> {
+        serde_json::to_writer(self, value).map_err(json_error)
+    }
+}
+
+impl Write for LoweredJsonBytes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.add(bytes.len()).map_err(io::Error::other)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 struct JsonBuffer<'a> {

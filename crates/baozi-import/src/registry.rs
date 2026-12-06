@@ -8,9 +8,9 @@ use crate::observation::ObservationLedger;
 use crate::options::FormatOptions;
 use crate::{
     AssetDependency, AssetHandle, AssetIo, AssetObservation, AssetPath, CancellationToken,
-    FormatImporter, FormatInfo, ImageLoadPolicy, ImportContext, ImportError, ImportErrorKind,
-    ImportLimits, ImportMode, ImportOption, ImportOptions, ImportReport, MatchConfidence,
-    ProbeInput, ProgressEvent, SceneSummary,
+    FormatImporter, FormatInfo, GltfStrictPreset, ImageLoadPolicy, ImportContext, ImportError,
+    ImportErrorKind, ImportLimits, ImportMode, ImportOption, ImportOptions, ImportReport,
+    MatchConfidence, ProbeInput, ProgressEvent, SceneSummary,
 };
 
 mod probe;
@@ -272,6 +272,12 @@ impl Importer {
     pub fn with_option<T: ImportOption>(mut self, option: T) -> Self {
         self.options = self.options.with_option(option);
         self
+    }
+
+    /// Selects the default numeric validation preset for Strict glTF imports.
+    /// Explicit numeric tolerances in the glTF options take precedence.
+    pub fn with_gltf_strict_preset(self, preset: GltfStrictPreset) -> Self {
+        self.with_option(preset)
     }
 
     /// Stores a format setting used whenever the operation does not supply that option type.

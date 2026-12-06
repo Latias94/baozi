@@ -9,6 +9,13 @@ pub(super) use checked_count as output_corner_count;
 
 pub(super) const CHECK_INTERVAL: usize = 4096;
 
+pub(super) fn has_connected_triangles(p: &Primitive) -> bool {
+    matches!(
+        p.topology,
+        TopologyKind::TriangleStrip | TopologyKind::TriangleFan
+    ) && p.corner_count() != 0
+}
+
 /// Polls the optional context for cancellation at item zero and at regular item intervals.
 /// Pass a zero-based loop index, or pass zero to force a check.
 pub fn checkpoint(ctx: Option<&PassContext<'_>>, index: usize) -> Result<(), PostProcessError> {

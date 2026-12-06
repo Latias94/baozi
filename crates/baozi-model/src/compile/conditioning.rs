@@ -4,16 +4,19 @@ use std::sync::Arc;
 use baozi_core::{CancellationToken, TopologyKind};
 
 use super::{Evaluated, Evaluator, ExternalShape, Shape, evaluate::polygon, primitive_budget};
-use crate::budget::overflow;
+use crate::budget::{overflow, product};
 use crate::error::{ModelError, ModelErrorKind};
-use crate::external::{ExternalCleanupControl, ExternalCleanupReport, external_scene_bounds};
+use crate::external::{
+    ExternalCleanupControl, ExternalCleanupReport, external_scene_bounds, validate_cleanup_steps,
+};
 use crate::lower::bill_scene_clone;
-use crate::math::{IDENTITY, Vec3D, is_finite, mul, scale, sub, translate};
-use crate::primitives::make_box_between;
+use crate::math::{IDENTITY, Vec3D, add, cross, dot, is_finite, mul, scale, sub, translate};
+use crate::primitives::{capsule_profile, make_box_between, ring_position};
 use crate::recipe::{CollisionProxyKind, ExternalCleanupStep};
 use crate::socket::{Aabb64, BuiltInAnchor};
 
 const MIN_CAPSULE_RADIUS: f64 = 1e-6;
+const MAX_PROXY_SEGMENTS: u32 = 64;
 
 impl Evaluator<'_, '_> {
     pub(super) fn condition_external(
@@ -156,7 +159,7 @@ impl Evaluator<'_, '_> {
                 "collision_proxy margin_m must be finite and nonnegative",
             ));
         }
-        if !(8..=64).contains(&segments) {
+        if !(8..=MAX_PROXY_SEGMENTS).contains(&segments) {
             return Err(invalid("collision_proxy segments must be within 8..=64"));
         }
         let (_, bounds) = self.required_source_bounds(source, "collision_proxy")?;
@@ -173,28 +176,79 @@ impl Evaluator<'_, '_> {
                 primitive_budget::reserve(&mut self.ledger, 8, 12)?;
                 polygon(make_box_between(min, max)?)
             }
-            CollisionProxyKind::Capsule => {
-                let center = Aabb64 { min, max }.anchor_point(BuiltInAnchor::Center);
-                let [hx, hy, hz] = std::array::from_fn(|axis| {
-                    (center[axis] - min[axis]).max(max[axis] - center[axis])
-                });
-                // A ring's apothem encloses the horizontal corner radius. Both end
-                // rings extend to the corner heights, so the straight section alone
-                // encloses the box, even at the minimum segment count.
-                let radius =
-                    (hx.hypot(hz) / (PI / f64::from(segments)).cos()).max(MIN_CAPSULE_RADIUS);
-                let mesh = primitive_budget::capsule(
-                    radius,
-                    2.0 * hy,
-                    segments,
-                    segments.div_ceil(4),
-                    &mut self.ledger,
-                )?;
-                polygon(mesh).transformed(&translate(center))?
-            }
+            CollisionProxyKind::Capsule => self.capsule_proxy(Aabb64 { min, max }, segments)?,
         };
         self.control.check()?;
         Ok(proxy)
+    }
+
+    fn capsule_proxy(&mut self, bounds: Aabb64, segments: u32) -> Result<Evaluated, ModelError> {
+        self.ledger.check_segments(segments)?;
+        let latitudes = segments.div_ceil(4);
+        let center = bounds.anchor_point(BuiltInAnchor::Center);
+        let [hx, hy, hz] = std::array::from_fn(|axis| {
+            (center[axis] - bounds.min[axis]).max(bounds.max[axis] - center[axis])
+        });
+        // The ring's apothem covers the horizontal corner radius, and the centers
+        // of both end rings reach the bounds' Y extrema before rounding.
+        let radius = (hx.hypot(hz) / (PI / f64::from(segments)).cos()).max(MIN_CAPSULE_RADIUS);
+        let height = hy * 2.0;
+        let corners = std::array::from_fn(|mask| {
+            std::array::from_fn(|axis| {
+                if mask & (1 << axis) == 0 {
+                    bounds.min[axis]
+                } else {
+                    bounds.max[axis]
+                }
+            })
+        });
+        let translation_ulp = center
+            .into_iter()
+            .map(f64::abs)
+            .map(|magnitude| magnitude.next_up() - magnitude)
+            .fold(0.0, f64::max);
+        let resolution = translation_ulp.max(radius.next_up() - radius);
+        let mut fits = |radius: f64| -> Result<_, ModelError> {
+            self.control.check()?;
+            if !(radius + hy).is_finite() || !height.is_finite() {
+                return Err(invalid("capsule proxy requires finite placed geometry"));
+            }
+            self.ledger
+                .charge_work(product(segments as usize * latitudes as usize, 64)?)?;
+            Ok(capsule_contains(
+                radius,
+                height,
+                segments as usize,
+                latitudes as usize,
+                center,
+                &corners,
+            ))
+        };
+        let mut upper = radius;
+        if !fits(radius)? {
+            // A radius ULP may leave every translated vertex unchanged. Search at
+            // the resolution of the final coordinates when that is coarser.
+            let mut lower = radius;
+            let mut step = resolution;
+            loop {
+                upper = (lower + step).max(lower.next_up());
+                if fits(upper)? {
+                    break;
+                }
+                lower = upper;
+                step *= 2.0;
+            }
+            while upper - lower > resolution && lower.next_up() < upper {
+                let middle = lower.midpoint(upper);
+                if fits(middle)? {
+                    upper = middle;
+                } else {
+                    lower = middle;
+                }
+            }
+        }
+        let mesh = primitive_budget::capsule(upper, height, segments, latitudes, &mut self.ledger)?;
+        polygon(mesh).transformed(&translate(center))
     }
 
     fn required_source_bounds(
@@ -214,42 +268,53 @@ impl Evaluator<'_, '_> {
     }
 }
 
-fn validate_cleanup_steps(steps: &[ExternalCleanupStep]) -> Result<(), ModelError> {
-    if !(1..=32).contains(&steps.len()) {
-        return Err(invalid("condition_external requires 1..=32 steps"));
+fn capsule_contains(
+    radius: f64,
+    height: f64,
+    segments: usize,
+    latitudes: usize,
+    center: Vec3D,
+    corners: &[Vec3D; 8],
+) -> bool {
+    let inside = |a, b, c| {
+        let normal = cross(sub(b, a), sub(c, a));
+        is_finite(normal)
+            && corners
+                .iter()
+                .all(|&corner| dot(normal, sub(corner, a)) < 0.0)
+    };
+    let ring = |profile| {
+        let mut positions = [center; MAX_PROXY_SEGMENTS as usize];
+        for (index, point) in positions[..segments].iter_mut().enumerate() {
+            *point = add(center, ring_position(profile, index, segments));
+        }
+        positions
+    };
+    let mut profile = capsule_profile(radius, height, latitudes);
+    let mut below = ring(profile.next().expect("capsule has a bottom pole"));
+    let mut bottom_pole = true;
+    for section in profile {
+        let top_pole = section[0] == 0.0;
+        let above = ring(section);
+        for index in 0..segments {
+            let next = (index + 1) % segments;
+            let (a, b, c, d) = (below[index], above[index], above[next], below[next]);
+            // Match the revolved face winding and check both possible quad diagonals.
+            let contained = if top_pole {
+                inside(a, b, d)
+            } else if bottom_pole {
+                inside(a, b, c)
+            } else {
+                inside(a, b, c) && inside(b, c, d) && inside(c, d, a) && inside(d, a, b)
+            };
+            if !contained {
+                return false;
+            }
+        }
+        bottom_pole = false;
+        below = above;
     }
-    for (index, step) in steps.iter().enumerate() {
-        let message = match *step {
-            ExternalCleanupStep::Simplify {
-                target_ratio,
-                target_triangles,
-                ..
-            } if !matches!((target_ratio, target_triangles), (Some(ratio), None) if ratio > 0.0 && ratio <= 1.0)
-                && !matches!((target_ratio, target_triangles), (None, Some(1..))) =>
-            {
-                "simplify requires target_ratio in (0, 1] or target_triangles >= 1, exclusively"
-            }
-            ExternalCleanupStep::Simplify {
-                max_error: Some(error),
-                ..
-            } if !(0.0..=f64::from(f32::MAX)).contains(&error)
-                || (error != 0.0 && error as f32 == 0.0) =>
-            {
-                "simplify max_error must be nonnegative and representable in f32 mesh-local units"
-            }
-            ExternalCleanupStep::RecomputeNormals {
-                smooth_angle_deg: Some(angle),
-                ..
-            } if !(0.0..=180.0).contains(&angle) => {
-                "recompute_normals smooth_angle_deg must be within 0..=180"
-            }
-            _ => continue,
-        };
-        return Err(invalid(format!(
-            "condition_external step {index}: {message}"
-        )));
-    }
-    Ok(())
+    true
 }
 
 fn invalid(message: impl Into<String>) -> ModelError {

@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     hash::{Hash, Hasher},
     ops::Range,
 };
@@ -36,7 +37,7 @@ pub struct UnifyAndJoinVertices;
 pub struct UnifyAndJoinVerticesStats {
     /// Primitives where the pass installed a unified layout or an index stream.
     pub primitives_updated: usize,
-    /// Referenced source vertices eliminated by merging equivalent attribute tuples.
+    /// Distinct source vertex contributions merged into equivalent output vertices.
     pub vertices_merged: usize,
     /// Source vertices removed because no corner referenced them.
     pub vertices_removed_unreferenced: usize,
@@ -74,7 +75,7 @@ impl UnifyAndJoinVertices {
         let mut budget = context.budget();
         budget.max_vertices = budget.max_vertices.min(max_vertices);
         budget.max_indices = budget.max_indices.min(max_indices);
-        let edit = join(source, &mut budget, context)?;
+        let edit = join(source, &mut budget, context, true)?;
         let mut output = edit.replacement.unwrap_or_else(|| source.clone());
         if let Some(indices) = edit.indices {
             output.indices = Some(indices);
@@ -85,8 +86,8 @@ impl UnifyAndJoinVertices {
 
     /// Unifies and welds primitives with the context's budget and reports actual edits.
     ///
-    /// Output vertex and index limits apply across the pass. Estimated additional buffer bytes
-    /// are charged before welding each primitive. Bounded runs process one primitive at a time.
+    /// Output vertex and index limits apply across the pass. Bounded runs reserve deduplication
+    /// buffers first, then reserve copy buffers for primitives that need replacement.
     pub fn run_with_stats(
         &self,
         scene: &mut Scene,
@@ -97,7 +98,7 @@ impl UnifyAndJoinVertices {
         let mut stats = UnifyAndJoinVerticesStats::default();
         if budget::is_bounded(budget) {
             for primitive in ordered::primitives(&mut scene.meshes) {
-                let edit = join(primitive, &mut budget, context)?;
+                let edit = join(primitive, &mut budget, context, false)?;
                 stats.add(edit.apply(primitive));
             }
         } else {
@@ -107,7 +108,7 @@ impl UnifyAndJoinVertices {
                 context,
                 workers,
                 |_, primitive, context, edit| {
-                    *edit = join(primitive, &mut context.budget(), context)?;
+                    *edit = join(primitive, &mut context.budget(), context, false)?;
                     Ok(())
                 },
                 |primitive, edit| stats.add(JoinEdit::apply(edit, primitive)),
@@ -153,10 +154,11 @@ fn join(
     primitive: &Primitive,
     budget: &mut PostProcessBudget,
     context: &PassContext<'_>,
+    copy_unmodified: bool,
 ) -> Result<JoinEdit, PostProcessError> {
     context.check_cancelled()?;
     let mut edit = JoinEdit::default();
-    let output_indices = prepare_join(primitive, budget, context, &mut edit)?;
+    let output_indices = prepare_join(primitive, budget, context, &mut edit, copy_unmodified)?;
     edit.stats.vertices_before = primitive.positions.len();
     edit.stats.primitives_updated =
         usize::from(edit.replacement.is_some() || edit.indices.is_some());
@@ -170,6 +172,7 @@ fn prepare_join(
     budget: &mut PostProcessBudget,
     context: &PassContext<'_>,
     edit: &mut JoinEdit,
+    copy_unmodified: bool,
 ) -> Result<usize, PostProcessError> {
     if primitive
         .smoothing_groups
@@ -198,18 +201,11 @@ fn prepare_join(
         ))
         .into());
     }
-    budget::charge_buffers(budget, primitive, &columns, index_count, context)?;
+    budget::charge_working_buffers(budget, primitive, !vertex_only, index_count, context)?;
     if vertex_only {
-        join_vertex_rows(primitive, columns, budget.max_vertices, context, edit)?;
+        join_vertex_rows(primitive, columns, budget, context, edit, copy_unmodified)?;
     } else {
-        join_unified_rows(
-            primitive,
-            columns,
-            budget.max_vertices,
-            index_count,
-            context,
-            edit,
-        )?;
+        join_unified_rows(primitive, columns, budget, index_count, context, edit)?;
     }
     Ok(index_count)
 }
@@ -217,9 +213,10 @@ fn prepare_join(
 fn join_vertex_rows<'a>(
     primitive: &'a Primitive,
     columns: Vec<Column<'a>>,
-    max_vertices: usize,
+    budget: &mut PostProcessBudget,
     context: &PassContext<'_>,
     edit: &mut JoinEdit,
+    copy_unmodified: bool,
 ) -> Result<(), PostProcessError> {
     validate_topology(primitive, Some(context))?;
     let count = primitive.positions.len();
@@ -234,7 +231,7 @@ fn join_vertex_rows<'a>(
         None
     };
     let layout = KeyLayout::new(primitive, columns, context)?;
-    let mut keys = IndexedKeys::new(primitive, max_vertices)?;
+    let mut keys = IndexedKeys::new(primitive, budget.max_vertices)?;
     let mut vertices = Vec::new();
     let mut old_to_new = filled(count, 0)?;
     let mut removed_unused = 0;
@@ -260,11 +257,23 @@ fn join_vertex_rows<'a>(
     edit.stats.vertices_removed_unreferenced = removed_unused;
     edit.stats.vertices_merged = count - removed_unused - vertices.len();
     if vertices.len() == count {
+        if copy_unmodified {
+            budget::charge_clone(budget, primitive, &layout.columns, context)?;
+        }
         if primitive.indices.is_none() {
             edit.indices = Some(old_to_new);
         }
     } else {
+        budget::charge_replacement(
+            budget,
+            primitive,
+            &layout.columns,
+            vertices.len(),
+            false,
+            context,
+        )?;
         let indices = if let Some(indices) = &primitive.indices {
+            budget::charge_indices(budget, indices.len())?;
             let mut remapped = reserved(indices.len())?;
             for (corner, &index) in indices.iter().enumerate() {
                 checkpoint(Some(context), corner)?;
@@ -292,23 +301,17 @@ fn join_vertex_rows<'a>(
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum SourceUse {
-    Unused,
-    Merged,
-    Retained,
-}
-
 fn join_unified_rows<'a>(
     primitive: &'a Primitive,
     columns: Vec<Column<'a>>,
-    max_vertices: usize,
+    budget: &mut PostProcessBudget,
     index_count: usize,
     context: &PassContext<'_>,
     edit: &mut JoinEdit,
 ) -> Result<(), PostProcessError> {
     let mut lowered;
     let (source, columns) = if is_strip(primitive.topology) {
+        budget::charge_strip_copy(budget, primitive, &columns, index_count, context)?;
         lowered = primitive.clone();
         lower_strips_with_context(&mut lowered, Some(context))?;
         (&lowered, KeyLayout::columns_for(&lowered)?)
@@ -317,10 +320,12 @@ fn join_unified_rows<'a>(
     };
     let faces = face_sizes(source, context)?;
     let layout = KeyLayout::new(source, columns, context)?;
-    let mut keys = IndexedKeys::new(source, max_vertices)?;
+    let mut keys = IndexedKeys::new(source, budget.max_vertices)?;
     let mut vertices = Vec::new();
     let mut indices = reserved(index_count)?;
-    let mut usage = filled(source.positions.len(), SourceUse::Unused)?;
+    let mut referenced = filled(source.positions.len(), false)?;
+    let mut referenced_count = 0;
+    let mut additional_sources = HashSet::new();
     let mut corner = 0usize;
     for (face, width) in faces.enumerate() {
         for _ in 0..width {
@@ -332,29 +337,36 @@ fn join_unified_rows<'a>(
                 face,
             };
             let index = keys.intern(&layout, origin, &vertices, std::convert::identity)?;
-            if index as usize == vertices.len() {
+            let output = index as usize;
+            if output == vertices.len() {
                 vertices.try_reserve(1)?;
                 vertices.push(origin);
-                usage[vertex] = SourceUse::Retained;
-            } else if matches!(usage[vertex], SourceUse::Unused) {
-                usage[vertex] = SourceUse::Merged;
+            } else if vertices[output].vertex != vertex {
+                additional_sources.try_reserve(1)?;
+                additional_sources.insert((vertex, index));
             }
+            referenced_count += usize::from(!referenced[vertex]);
+            referenced[vertex] = true;
             indices.push(index);
             corner += 1;
         }
     }
     drop(keys);
-    let mut retained = 0;
-    for (index, state) in usage.into_iter().enumerate() {
-        checkpoint(Some(context), index)?;
-        match state {
-            SourceUse::Unused => edit.stats.vertices_removed_unreferenced += 1,
-            SourceUse::Merged => edit.stats.vertices_merged += 1,
-            SourceUse::Retained => retained += 1,
-        }
-    }
-    edit.stats.vertices_split = vertices.len() - retained;
+    // Each output already has one source representative. The set counts the other
+    // distinct (source, output) relations, independently of who became representative.
+    edit.stats.vertices_merged = additional_sources.len();
+    edit.stats.vertices_split = vertices.len() + additional_sources.len() - referenced_count;
+    edit.stats.vertices_removed_unreferenced = source.positions.len() - referenced_count;
     edit.stats.vertices_after = vertices.len();
+    drop((additional_sources, referenced));
+    budget::charge_replacement(
+        budget,
+        source,
+        &layout.columns,
+        vertices.len(),
+        true,
+        context,
+    )?;
     let mut result = VertexMap::Unified(&vertices).remap_with_context(
         source,
         Rows::range(0..source.face_count()),

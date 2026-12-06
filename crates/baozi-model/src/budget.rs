@@ -264,7 +264,7 @@ impl ModelLedger {
                 ModelErrorKind::CycleDetected,
                 cycle.collect::<Vec<_>>().join(" -> "),
             )
-            .at_node(name));
+            .at_definition(name));
         }
         self.check_depth(self.active.len() + 1)?;
         self.active.push(name.to_owned());

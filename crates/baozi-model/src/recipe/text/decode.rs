@@ -50,11 +50,7 @@ pub(in crate::recipe) fn recipe(
         }
     }
     recipe.normalized().map_err(|error| {
-        let path = error
-            .node
-            .as_ref()
-            .and_then(|node| map.model_path(node))
-            .unwrap_or_default();
+        let path = map.error_path(&error).unwrap_or_default();
         map.located_error(error, path, None, false)
     })
 }

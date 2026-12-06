@@ -4,8 +4,8 @@ use baozi_core::{
     MeshInstanceId, MetadataValue, NodeId, Quat,
 };
 use baozi_format_gltf::{
-    GltfOptions, GltfSceneSelection, GltfStrictTolerances, animation_source_index,
-    unique_animation_name,
+    GltfOptions, GltfSceneSelection, GltfStrictPreset, GltfStrictTolerances,
+    animation_source_index, unique_animation_name,
 };
 use baozi_import::{DiagnosticSubject, ImportErrorKind, ImportLimits, ImportMode};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -647,6 +647,35 @@ fn khronos_animation_rotation_repairs_only_bounded_keys() {
         error.to_string().contains("finite unit quaternion"),
         "{error}"
     );
+}
+
+#[test]
+fn khronos_validates_normalized_16_bit_rotation_keys_before_f32_rounding() {
+    // These keys fall on opposite sides of the length threshold in glTF-Validator 2.0.0-dev.3.10.
+    let signed = quantized_rotation(5122, 2, "LINEAR", &[[2071, 32449, 0, 0], [0, 0, 0, 32767]]);
+    let unsigned = quantized_rotation(5123, 2, "LINEAR", &[[2952, 64964, 0, 0], [0, 0, 0, 65535]]);
+    let khronos = importer()
+        .with_mode(ImportMode::Strict)
+        .with_gltf_strict_preset(GltfStrictPreset::KhronosValidator);
+    let report = read(&khronos, &signed).unwrap();
+    assert_eq!(
+        report.scene.animations[0].channels[0].interpolation,
+        AnimationInterpolation::Linear
+    );
+    assert_eq!(report.diagnostics[0].code, "gltf-animation-rotation");
+
+    let exact = exact_importer();
+    for (configured, document) in [
+        (&khronos, &unsigned),
+        (&exact, &signed),
+        (&exact, &unsigned),
+    ] {
+        let error = read(configured, document).unwrap_err();
+        assert!(
+            error.to_string().contains("finite unit quaternion"),
+            "{error}"
+        );
+    }
 }
 
 #[test]

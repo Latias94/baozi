@@ -164,6 +164,11 @@ impl Recipe {
         canonical::json(self)
     }
 
+    /// Serializes canonical v1 JSON under the model's output byte and memory limits.
+    pub fn to_canonical_json_bounded(&self, budget: &ModelBudget) -> Result<String, ModelError> {
+        self.canonical_json_bounded(&mut crate::budget::ModelLedger::new(budget))
+    }
+
     /// Returns the lowercase SHA-256 hex digest of the canonical recipe JSON.
     pub fn digest(&self) -> Result<String, ModelError> {
         self.to_canonical_json()

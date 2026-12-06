@@ -38,7 +38,7 @@ pub(crate) mod vertex_map;
 
 pub use bake_uv_transforms::BakeTextureTransforms;
 pub use bone_weights::LimitBoneWeights;
-pub use bounds::{GenerateBounds, GenerateReferencedBounds};
+pub use bounds::{GenerateBounds, GenerateBoundsStats, GenerateReferencedBounds};
 pub use cache_opt::OptimizeVertexCache;
 pub use convert_materials::ConvertMaterialsToMetallicRoughness;
 #[cfg(feature = "fingerprint")]

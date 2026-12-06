@@ -253,7 +253,7 @@ impl MaterialDef {
         name: &str,
         textures: &BTreeMap<String, TextureId>,
     ) -> Result<Material, ModelError> {
-        self.validate().map_err(|error| error.at_node(name))?;
+        self.validate().map_err(|error| error.at_material(name))?;
         let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness {
             base_color: self.base_color,
             metallic: self.metallic,
@@ -283,7 +283,7 @@ impl MaterialDef {
         for (role, slot) in self.texture_slots() {
             let mut binding = slot
                 .lower(role, textures)
-                .map_err(|error| error.at_node(name))?;
+                .map_err(|error| error.at_material(name))?;
             binding.strength = match role {
                 TextureRole::Normal => self.normal_scale.unwrap_or(1.0),
                 TextureRole::Occlusion => self.occlusion_strength.unwrap_or(1.0),

@@ -179,6 +179,12 @@ fn nesting_budget_skips_unresolved_pairs_and_keeps_repairs_to_isolated_shells() 
         assert_eq!(stats.faces_flipped, 12);
         assert_eq!(stats.shells_skipped_geometry, geometry_skips);
         assert_eq!(stats.shells_skipped_budget, budget_skips);
+        if budget_skips == 0 {
+            assert!(stats.nesting_work_used > 24);
+            assert!(stats.nesting_work_used <= budget.max_nesting_work);
+        } else {
+            assert_eq!(stats.nesting_work_used, 24);
+        }
         assert_eq!(scene.meshes[0].primitives[..2], primitives[..2]);
         assert_eq!(context.diagnostics().len(), 2);
         assert!(context.diagnostics().iter().all(|d| {

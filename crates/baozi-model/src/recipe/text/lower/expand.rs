@@ -103,6 +103,8 @@ impl<'a> Lowerer<'a, '_> {
         id: usize,
         span: TextSpan,
     ) -> Result<Json, TextError> {
+        self.json_bytes.add(2)?;
+        self.json_bytes.field("$expr", false)?;
         let mut expression = String::new();
         let mut map = Vec::new();
         let mut previous = None;
@@ -187,6 +189,7 @@ impl<'a> Lowerer<'a, '_> {
         if expression.is_empty() {
             return Err(TextError::invalid(span, "empty numeric expression"));
         }
+        self.json_bytes.value(&expression)?;
         self.map.set_expression_tokens(id, map);
         let mut object = Map::new();
         self.insert_fixed(&mut object, "$expr", Json::String(expression))?;

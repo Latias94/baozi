@@ -12,8 +12,8 @@ use super::lexer::{Kind, Token, plain_ident};
 use super::parser::{Field, Form, Item, Key, Repeat, Statement, Value};
 use super::rules::{Dimension, PLAIN, Record, Rule};
 use super::{
-    TextError, TextOrigin, TextParseBudget, TextSourceMap, TextSpan, charge_map_entry, check_limit,
-    push, reserve,
+    LoweredJsonBytes, TextError, TextOrigin, TextParseBudget, TextSourceMap, TextSpan,
+    charge_map_entry, check_limit, push, reserve,
 };
 
 mod expand;
@@ -25,6 +25,7 @@ pub(super) struct Lowered {
     pub(super) value: Json,
     pub(super) overrides: BTreeMap<String, ParamValue>,
     pub(super) source_map: TextSourceMap,
+    pub(super) json_bytes: usize,
 }
 
 pub(super) fn lower(
@@ -34,11 +35,17 @@ pub(super) fn lower(
     ledger: &mut ModelLedger,
     limits: &TextParseBudget,
 ) -> Result<Lowered, TextError> {
+    let mut json_bytes = LoweredJsonBytes::new(limits.lowered_json_limit(ledger.budget()));
+    let version = Json::from(1);
+    json_bytes.add(2)?;
+    json_bytes.field("schema_version", false)?;
+    json_bytes.value(&version)?;
     let mut lowerer = Lowerer {
         source,
         tokens,
         ledger,
         limits,
+        json_bytes,
         map: TextSourceMap::default(),
         scope: Vec::new(),
         parameters: BTreeMap::new(),
@@ -49,13 +56,21 @@ pub(super) fn lower(
     lowerer.map = TextSourceMap::new(lowerer.ledger)?;
     lowerer.origin(0, TextSpan::new(0, source.len()), None)?;
     let mut document = Map::new();
-    lowerer.insert_fixed(&mut document, "schema_version", Json::from(1))?;
+    lowerer.insert_fixed(&mut document, "schema_version", version)?;
     let mut overrides = BTreeMap::new();
-    lowerer.statements(statements, &mut document, &mut overrides)?;
+    lowerer
+        .statements(statements, &mut document, &mut overrides)
+        .map_err(|mut error| {
+            error
+                .loop_iterations
+                .extend(lowerer.scope.iter().map(|(_, value)| *value));
+            error
+        })?;
     Ok(Lowered {
         value: Json::Object(document),
         overrides,
         source_map: lowerer.map,
+        json_bytes: lowerer.json_bytes.len,
     })
 }
 
@@ -64,6 +79,7 @@ struct Lowerer<'a, 'ledger> {
     tokens: &'a [Token],
     ledger: &'ledger mut ModelLedger,
     limits: &'a TextParseBudget,
+    json_bytes: LoweredJsonBytes,
     map: TextSourceMap,
     scope: Vec<(&'a str, u64)>,
     parameters: BTreeMap<String, Dimension>,
@@ -98,6 +114,7 @@ impl Lowerer<'_, '_> {
         match statement {
             Statement::Name(value) => {
                 self.ensure_unique(root, "name", value.span)?;
+                self.json_bytes.field("name", !root.is_empty())?;
                 let id = self.map.key(0, "name", self.ledger)?;
                 let lowered = self.value(value, PLAIN, id, None)?;
                 self.insert_fixed(root, "name", lowered)?;
@@ -117,11 +134,12 @@ impl Lowerer<'_, '_> {
                 self.named(root, collection, key, Some(name.span), value, rule)?;
             }
             Statement::Append { collection, value } => {
-                let id = self.map.key(0, collection, self.ledger)?;
                 let array = self
                     .collection(root, collection, Json::Array(Vec::new()))?
                     .as_array_mut()
                     .expect("known array");
+                self.json_bytes.add(usize::from(!array.is_empty()))?;
+                let id = self.map.key(0, collection, self.ledger)?;
                 let index = self.map.index(id, array.len(), self.ledger)?;
                 let item = self.value(value, Record::for_collection(collection), index, None)?;
                 push(array, item, self.ledger)?;
@@ -162,6 +180,7 @@ impl Lowerer<'_, '_> {
             .as_object_mut()
             .expect("known map");
         self.ensure_unique(map, &key, key_span.unwrap_or(value.span))?;
+        self.json_bytes.field(&key, !map.is_empty())?;
         let id = self.map.key(parent, &key, self.ledger)?;
         let item = self.value(value, rule, id, key_span)?;
         self.insert(map, key, item)?;
@@ -195,6 +214,7 @@ impl Lowerer<'_, '_> {
                 generated
             };
             self.ensure_unique(map, &key, token.span)?;
+            self.json_bytes.field(&key, !map.is_empty())?;
             let id = self.map.key(parent, &key, self.ledger)?;
             self.origin(id, stage.span, Some(token.span))?;
             let rule = Rule::Record(Record::Node);
@@ -267,6 +287,8 @@ impl Lowerer<'_, '_> {
         empty: Json,
     ) -> Result<&'m mut Json, ModelError> {
         if !map.contains_key(key) {
+            self.json_bytes.field(key, !map.is_empty())?;
+            self.json_bytes.value(&empty)?;
             self.insert_fixed(map, key, empty)?;
         }
         Ok(map.get_mut(key).expect("known collection"))
@@ -300,6 +322,8 @@ impl Lowerer<'_, '_> {
         value: &str,
         span: TextSpan,
     ) -> Result<(), ModelError> {
+        self.json_bytes.field(key, !object.is_empty())?;
+        self.json_bytes.value(value)?;
         let id = self.map.key(parent, key, self.ledger)?;
         self.origin(id, span, None)?;
         let value = self.copy_string(value)?;
@@ -322,6 +346,8 @@ impl Lowerer<'_, '_> {
         key: String,
         value: Json,
     ) -> Result<(), ModelError> {
+        // JSON bytes are counted before lowering child values, so a subtree
+        // already accounts for its contents by the time it is inserted.
         charge_map_entry::<String, Json>(self.ledger)?;
         object.insert(key, value);
         Ok(())

@@ -7,7 +7,7 @@ use baozi_core::{
 use super::normals::{PositionFrame, attribute_row, dot, unit};
 use super::position_ids::RowIndex;
 use super::space::invert_cross_sign;
-use super::topology::{checkpoint, validate_topology};
+use super::topology::{checkpoint, has_connected_triangles, validate_topology};
 use super::vertex_map::{Rows, VertexMap, filled, index32, reserved};
 use crate::{PassContext, PostProcessDiagnosticSubject, PostProcessError, PostProcessPass};
 
@@ -25,11 +25,14 @@ pub struct FixInfacingNormalsStats {
     /// Eligible shells that needed no correction.
     pub shells_unchanged: usize,
     /// Components left unchanged because of topology, volume, or ambiguous nesting.
+    /// Each unsupported non-empty triangle strip or fan counts as one skipped component.
     pub shells_skipped_geometry: usize,
     /// Shells left unchanged because nesting analysis ran out of work budget.
     pub shells_skipped_budget: usize,
     /// Faces whose corner winding was reversed.
     pub faces_flipped: usize,
+    /// Work units consumed by nesting analysis across all logical meshes.
+    pub nesting_work_used: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -162,6 +165,17 @@ fn repair_mesh(
                 .ok_or_else(|| PostProcessError::invalid("mesh face count overflow"))?;
             position_count = position_count
                 .saturating_add(primitive.positions.len().min(primitive.corner_count()));
+        } else if has_connected_triangles(primitive) {
+            stats.shells_skipped_geometry += 1;
+            ctx.warn_with_subject(
+                PASS,
+                "fix_normals.unsupported_topology",
+                PostProcessDiagnosticSubject::Primitive {
+                    mesh: mesh.index(),
+                    primitive: index,
+                },
+                "orientation repair requires triangle lists for triangle strips and fans",
+            );
         }
     }
     if face_count == 0 {
@@ -293,7 +307,8 @@ fn shell_repairs<Id: RowIndex>(
             }
         }
     }
-    let decisions = nesting::decisions(&shells, primitives, &face_shells, ctx)?;
+    let (decisions, nesting_work) = nesting::decisions(&shells, primitives, &face_shells, ctx)?;
+    stats.nesting_work_used = stats.nesting_work_used.saturating_add(nesting_work);
     let mut repairs = reserved(face_shells.len())?;
     for (face, shell) in face_shells.into_iter().enumerate() {
         checkpoint(Some(ctx), face)?;

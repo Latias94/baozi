@@ -5,9 +5,11 @@ use baozi_core::{AttributeDomain, Primitive, Scene, TopologyKind, TypedAttribute
 use super::float_scale::{binary_exponent, power_of_two};
 use super::ordered;
 use super::space::invert_cross_sign;
-use super::topology::{checked_vertex, checkpoint, finite_position, validate_topology};
+use super::topology::{
+    checked_vertex, checkpoint, finite_position, has_connected_triangles, validate_topology,
+};
 use super::vertex_map::reserved;
-use crate::{PassContext, PostProcessError, PostProcessPass};
+use crate::{PassContext, PostProcessDiagnosticSubject, PostProcessError, PostProcessPass};
 
 pub(super) const FALLBACK_NORMAL: [f32; 3] = [0.0, 1.0, 0.0];
 
@@ -48,7 +50,7 @@ pub struct GenerateNormals {
 pub struct GenerateNormalsStats {
     /// Primitives where a new normal stream was installed.
     pub primitives_updated: usize,
-    /// Primitives preserved because morph directions depend on the authored frame.
+    /// Primitives preserved because of unsupported topology or authored morph directions.
     pub primitives_skipped: usize,
     /// Primitives that retained existing normals or had no triangle faces to process.
     pub primitives_unchanged: usize,
@@ -144,6 +146,7 @@ impl GenerateNormals {
 
     fn generate_mesh(
         &self,
+        mesh: usize,
         primitives: &mut [Primitive],
         min_dot: Option<f64>,
         invert_cross: bool,
@@ -160,9 +163,9 @@ impl GenerateNormals {
                     primitives.iter_mut(),
                     ctx,
                     workers,
-                    |_, primitive, ctx, (edit, stats): &mut (Option<NormalAttribute>, GenerateNormalsStats)| {
+                    |index, primitive, ctx, (edit, stats): &mut (Option<NormalAttribute>, GenerateNormalsStats)| {
                         *stats = self.generate(
-                            std::iter::once(primitive),
+                            std::iter::once((Some(primitive_subject(mesh, index)), primitive)),
                             min_dot,
                             invert_cross,
                             None,
@@ -185,7 +188,7 @@ impl GenerateNormals {
             }
         }
         self.generate(
-            primitives.iter_mut(),
+            with_primitive_subjects(mesh, primitives.iter_mut()),
             min_dot,
             invert_cross,
             owners.as_ref(),
@@ -212,7 +215,7 @@ impl GenerateNormals {
 
     fn generate<P: Borrow<Primitive>>(
         &self,
-        primitives: impl Iterator<Item = P>,
+        primitives: impl Iterator<Item = (Option<PostProcessDiagnosticSubject>, P)>,
         min_dot: Option<f64>,
         invert_cross: bool,
         owners: Option<&GroupOwners>,
@@ -226,15 +229,25 @@ impl GenerateNormals {
         };
         let mut pending = Vec::new();
         let mut stats = GenerateNormalsStats::default();
-        for (index, part) in primitives.enumerate() {
+        for (index, (subject, part)) in primitives.enumerate() {
             ctx.check_cancelled()?;
             let primitive = part.borrow();
+            if has_connected_triangles(primitive) {
+                ctx.record_warning(
+                    self.name(),
+                    "generate_normals.unsupported_topology",
+                    subject,
+                    "normal generation requires triangle lists for triangle strips and fans",
+                );
+                stats.primitives_skipped += 1;
+                continue;
+            }
             if !self.can_generate(primitive) {
                 stats.primitives_unchanged += 1;
                 continue;
             }
             if let Some(message) = self.morph_protection(primitive, ctx)? {
-                ctx.warn(self.name(), message);
+                ctx.record_warning(self.name(), self.name(), subject, message);
                 stats.primitives_skipped += 1;
                 continue;
             }
@@ -296,12 +309,13 @@ impl GenerateNormals {
                 pending.try_reserve(1)?;
                 pending.push(PendingNormals {
                     index,
+                    subject,
                     primitive: part,
                     output,
                     area_exponent: 2 * exponent,
                 });
             } else {
-                self.write_normals(part, output, ctx, &mut stats, |part, normals| {
+                self.write_normals(part, output, subject, ctx, &mut stats, |part, normals| {
                     emit(index, part, normals)
                 })?;
             }
@@ -316,6 +330,7 @@ impl GenerateNormals {
             self.write_normals(
                 part.primitive,
                 part.output,
+                part.subject,
                 ctx,
                 &mut stats,
                 |primitive, normals| emit(part.index, primitive, normals),
@@ -328,6 +343,7 @@ impl GenerateNormals {
         &self,
         primitive: P,
         output: NormalOutput,
+        subject: Option<PostProcessDiagnosticSubject>,
         ctx: &mut PassContext<'_>,
         stats: &mut GenerateNormalsStats,
         emit: impl FnOnce(P, NormalAttribute) -> Result<(), PostProcessError>,
@@ -350,7 +366,7 @@ impl GenerateNormals {
             stats.primitives_updated += 1;
         }
         if degenerate > 0 || cancelled_sums > 0 {
-            ctx.warn(self.name(), format!("used fallback normals for {degenerate} degenerate faces and {cancelled_sums} corners with cancelling contributions"));
+            ctx.record_warning(self.name(), self.name(), subject, format!("used fallback normals for {degenerate} degenerate faces and {cancelled_sums} corners with cancelling contributions"));
         }
         Ok(())
     }
@@ -395,10 +411,10 @@ impl GenerateNormals {
                 scene.meshes.iter_mut(),
                 ctx,
                 workers,
-                |_, mesh, ctx, edit: &mut MeshEdit| {
+                |index, mesh, ctx, edit: &mut MeshEdit| {
                     let owners = self.group_owners(&mesh.primitives, min_dot, ctx)?;
                     edit.stats = self.generate(
-                        mesh.primitives.iter(),
+                        with_primitive_subjects(index, mesh.primitives.iter()),
                         min_dot,
                         invert_cross,
                         owners.as_ref(),
@@ -419,13 +435,32 @@ impl GenerateNormals {
                 },
             )?;
         } else {
-            for mesh in &mut scene.meshes {
-                stats.add(self.generate_mesh(&mut mesh.primitives, min_dot, invert_cross, ctx)?);
+            for (index, mesh) in scene.meshes.iter_mut().enumerate() {
+                stats.add(self.generate_mesh(
+                    index,
+                    &mut mesh.primitives,
+                    min_dot,
+                    invert_cross,
+                    ctx,
+                )?);
             }
         }
         ctx.check_cancelled()?;
         Ok(stats)
     }
+}
+
+fn primitive_subject(mesh: usize, primitive: usize) -> PostProcessDiagnosticSubject {
+    PostProcessDiagnosticSubject::Primitive { mesh, primitive }
+}
+
+fn with_primitive_subjects<P>(
+    mesh: usize,
+    primitives: impl Iterator<Item = P>,
+) -> impl Iterator<Item = (Option<PostProcessDiagnosticSubject>, P)> {
+    primitives
+        .enumerate()
+        .map(move |(index, primitive)| (Some(primitive_subject(mesh, index)), primitive))
 }
 
 #[derive(Default)]
@@ -454,6 +489,7 @@ struct NormalOutput {
 
 struct PendingNormals<P> {
     index: usize,
+    subject: Option<PostProcessDiagnosticSubject>,
     primitive: P,
     output: NormalOutput,
     area_exponent: i32,

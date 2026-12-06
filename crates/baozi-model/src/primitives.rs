@@ -9,11 +9,11 @@ mod sweep;
 pub use extrusion::extrude_profile;
 pub(crate) use extrusion::extrude_profile_with_budget;
 pub use loft::{LoftSection, make_loft};
-pub use revolution::{make_capsule, make_cylinder, make_sphere, make_torus, revolve_profile};
 pub(crate) use revolution::{
-    make_capsule_with_budget, make_cylinder_with_budget, make_sphere_with_budget,
-    make_torus_with_budget, revolve_profile_with_budget,
+    capsule_profile, make_capsule_with_budget, make_cylinder_with_budget, make_sphere_with_budget,
+    make_torus_with_budget, revolve_profile_with_budget, ring_position,
 };
+pub use revolution::{make_capsule, make_cylinder, make_sphere, make_torus, revolve_profile};
 pub use sweep::make_sweep;
 
 use crate::budget::overflow;

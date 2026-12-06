@@ -2,17 +2,23 @@ use baozi_core::{Primitive, Scene, TopologyKind};
 use earcut::Earcut;
 
 use super::float_scale::{binary_exponent, binary_parts, power_of_two};
+use super::sanitize::{deformation_protects_positions, skinned_meshes};
 use super::topology::{
     checked_vertex, checkpoint, collinear, finite_position, lower_strips_with_context,
     output_corner_count, replace_faces, validate_topology,
 };
 use super::vertex_map::Rows;
-use crate::{PassContext, PostProcessError, PostProcessPass};
+use crate::{
+    PassContext, PostProcessBudget, PostProcessDiagnosticSubject, PostProcessError, PostProcessPass,
+};
+
+mod budget;
 
 // Earcut 0.4 uses 31 bits to encode each source vertex index.
 pub(super) const MAX_POLYGON_CORNERS: usize = (i32::MAX as usize) + 1;
 
 /// Converts polygon faces, triangle strips, and triangle fans into triangle lists.
+/// Deformable polygons are preserved with a warning when a face cannot be fully triangulated.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Triangulate;
 
@@ -39,11 +45,25 @@ fn triangulate_scene(
     polygons_only: bool,
 ) -> Result<(), PostProcessError> {
     ctx.check_cancelled()?;
-    for mesh in &mut scene.meshes {
+    let mut skinned = None;
+    let mut budget = ctx.budget();
+    for (mesh, data) in scene.meshes.iter_mut().enumerate() {
         ctx.check_cancelled()?;
-        for primitive in &mut mesh.primitives {
-            if !polygons_only || primitive.topology == TopologyKind::Polygons {
-                triangulate_primitive(primitive, ctx)?;
+        for (primitive, p) in data.primitives.iter_mut().enumerate() {
+            let polygon = p.topology == TopologyKind::Polygons;
+            if polygon && skinned.is_none() {
+                skinned = Some(skinned_meshes(&scene.mesh_instances, ctx)?);
+            }
+            if !polygons_only || polygon {
+                triangulate(
+                    p,
+                    skinned
+                        .as_ref()
+                        .is_some_and(|meshes| meshes.contains(&mesh)),
+                    Some(PostProcessDiagnosticSubject::Primitive { mesh, primitive }),
+                    &mut budget,
+                    ctx,
+                )?;
             }
         }
     }
@@ -52,21 +72,52 @@ fn triangulate_scene(
 
 /// Converts polygons, triangle strips, and triangle fans into indexed triangle lists.
 /// Corner and face attributes follow the resulting triangles. Polygon faces without a usable
-/// triangulation are dropped with a warning. Malformed rows and indices cause an error before
-/// the primitive is modified. Other topologies are accepted as no-ops.
+/// triangulation are normally dropped with a warning. Primitives with skin influences or
+/// position morphs retain their polygon topology if an n-gon cannot be fully triangulated.
+/// Malformed rows and indices cause an error before the primitive is modified. Other topologies
+/// are accepted as no-ops.
 pub fn triangulate_primitive(
     p: &mut Primitive,
+    ctx: &mut PassContext<'_>,
+) -> Result<(), PostProcessError> {
+    triangulate(p, false, None, &mut ctx.budget(), ctx)
+}
+
+fn triangulate(
+    p: &mut Primitive,
+    skinned: bool,
+    subject: Option<PostProcessDiagnosticSubject>,
+    budget: &mut PostProcessBudget,
     ctx: &mut PassContext<'_>,
 ) -> Result<(), PostProcessError> {
     ctx.check_cancelled()?;
     match p.topology {
         TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
-            return lower_strips_with_context(p, Some(ctx));
+            validate_topology(p, Some(ctx))?;
+            let indices = output_corner_count(p.face_count(), 3)?;
+            let before = budget::preflight(p, indices, 0, *budget, ctx)?;
+            lower_strips_with_context(p, Some(ctx))?;
+            return budget::settle_memory(p, before, budget, ctx);
         }
         TopologyKind::Polygons => validate_topology(p, Some(ctx))?,
         _ => return Ok(()),
     }
 
+    let sizes = p.polygon_face_sizes.as_ref().unwrap();
+    let mut largest = 0;
+    for (face, &size) in sizes.iter().enumerate() {
+        checkpoint(Some(ctx), face)?;
+        largest = largest.max(size as usize);
+    }
+    if largest > MAX_POLYGON_CORNERS {
+        return Err(PostProcessError::invalid(
+            "polygon exceeds earcut's vertex limit",
+        ));
+    }
+    let triangles_upper_bound = p.corner_count() - 2 * sizes.len();
+    let indices = output_corner_count(triangles_upper_bound, 3)?;
+    let before = budget::preflight(p, indices, largest, *budget, ctx)?;
+    let protected = deformation_protects_positions(p, skinned);
     let mut corners = Vec::new();
     let mut faces = Vec::new();
     let mut scratch = Vec::new();
@@ -75,14 +126,9 @@ pub fn triangulate_primitive(
     let mut start = 0;
     let mut skipped = 0;
 
-    for (face, &size) in p.polygon_face_sizes.as_ref().unwrap().iter().enumerate() {
+    for (face, &size) in sizes.iter().enumerate() {
         checkpoint(Some(ctx), face)?;
         let size = size as usize;
-        if size > MAX_POLYGON_CORNERS {
-            return Err(PostProcessError::invalid(
-                "polygon exceeds earcut's vertex limit",
-            ));
-        }
         let mut small_face = [[0.0; 3]; 4];
         let points = if size <= small_face.len() {
             &mut small_face[..size]
@@ -97,7 +143,24 @@ pub fn triangulate_primitive(
             *point = finite_position(p, checked_vertex(p, start + i)?)?;
         }
 
-        triangulate_face(points, &mut earcut, &mut triangles, ctx)?;
+        if protected && size == 3 {
+            triangles.clear();
+            triangles.try_reserve(3)?;
+            triangles.extend([0, 1, 2]);
+        } else {
+            triangulate_face(points, &mut earcut, &mut triangles, ctx)?;
+            // A collapsed corner omitted from an otherwise usable rest-pose triangulation
+            // can become distinct once the primitive deforms.
+            if protected && triangles.len() / 3 != size - 2 {
+                ctx.record_warning(
+                    Triangulate.name(),
+                    "triangulate.preserved_deformable_polygon",
+                    subject,
+                    format!("preserved polygons because face {face} could not be fully triangulated in the rest pose"),
+                );
+                return Ok(());
+            }
+        }
         skipped += usize::from(triangles.is_empty());
         corners.try_reserve(triangles.len())?;
         faces.try_reserve(triangles.len() / 3)?;
@@ -109,6 +172,7 @@ pub fn triangulate_primitive(
         start += size;
     }
 
+    drop((scratch, triangles, earcut));
     replace_faces(
         p,
         TopologyKind::Triangles,
@@ -118,12 +182,15 @@ pub fn triangulate_primitive(
         Some(ctx),
     )?;
     if skipped != 0 {
-        ctx.warn(
+        ctx.record_warning(
             Triangulate.name(),
+            Triangulate.name(),
+            subject,
             format!("skipped {skipped} polygons without a usable triangulation"),
         );
     }
-    Ok(())
+    budget.max_indices -= p.corner_count();
+    budget::settle_memory(p, before, budget, ctx)
 }
 
 pub(super) fn triangulate_face(

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::unknown;
+use super::{PlacementPath, unknown};
 use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
 use crate::error::ModelError;
@@ -21,7 +21,7 @@ pub(super) fn validate(
     for name in recipe.defs.keys() {
         graph.visit(name)?;
     }
-    graph.placements(&recipe.roots, false)
+    graph.placements(&recipe.roots, None, None)
 }
 
 struct Graph<'recipe, 'ledger, 'control> {
@@ -42,15 +42,21 @@ impl<'recipe> Graph<'recipe, '_, '_> {
             .defs
             .get(name)
             .ok_or_else(|| unknown("definition", name))?;
-        self.ledger.enter_node(name)?;
-        let result = self.dependencies(node);
+        self.ledger
+            .enter_node(name)
+            .map_err(|error| error.at_definition(name))?;
+        let result = self.dependencies(name, node);
         self.ledger.exit_node();
-        result.map_err(|error| error.at_node(name))?;
+        result.map_err(|error| error.at_definition(name))?;
         self.visited.insert(name);
         Ok(())
     }
 
-    fn dependencies(&mut self, node: &'recipe NodeDef) -> Result<(), ModelError> {
+    fn dependencies(
+        &mut self,
+        name: &'recipe str,
+        node: &'recipe NodeDef,
+    ) -> Result<(), ModelError> {
         match node {
             NodeDef::Transform { source, .. }
             | NodeDef::Mirror { source, .. }
@@ -80,7 +86,7 @@ impl<'recipe> Graph<'recipe, '_, '_> {
                 self.visit(left)?;
                 self.visit(right)
             }
-            NodeDef::Group { children } => self.placements(children, false),
+            NodeDef::Group { children } => self.placements(children, Some(name), None),
             NodeDef::Box { .. }
             | NodeDef::ChamferedBox { .. }
             | NodeDef::Cylinder { .. }
@@ -100,20 +106,25 @@ impl<'recipe> Graph<'recipe, '_, '_> {
     fn placements(
         &mut self,
         placements: &'recipe [InstanceNode],
-        has_parent: bool,
+        group: Option<&str>,
+        parent: Option<&PlacementPath<'_>>,
     ) -> Result<(), ModelError> {
-        for placement in placements {
-            if placement.attach.is_some() && (!has_parent || placement.ground) {
-                return Err(ModelError::new(
+        for (index, placement) in placements.iter().enumerate() {
+            let path = PlacementPath {
+                group,
+                parent,
+                index,
+            };
+            if placement.attach.is_some() && (parent.is_none() || placement.ground) {
+                let error = ModelError::new(
                     crate::ModelErrorKind::InvalidRecipe,
                     "`attach` requires a parent placement and cannot be combined with `ground`",
-                )
-                .at_node(placement.name.as_deref().unwrap_or(&placement.source)));
+                );
+                return Err(path.attribute(placement, error));
             }
-            self.visit(&placement.source).map_err(|error| {
-                error.at_node(placement.name.as_deref().unwrap_or(&placement.source))
-            })?;
-            self.placements(&placement.children, true)?;
+            self.visit(&placement.source)
+                .map_err(|error| path.attribute(placement, error))?;
+            self.placements(&placement.children, group, Some(&path))?;
         }
         Ok(())
     }

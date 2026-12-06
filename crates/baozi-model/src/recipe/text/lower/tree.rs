@@ -156,11 +156,19 @@ impl Lowerer<'_, '_> {
                             },
                             self.ledger,
                         )?,
-                        Form::Array(items) => push(
-                            &mut tasks,
-                            Task::Elements(ArrayFrame::new(items, rule.element(), id, Vec::new())),
-                            self.ledger,
-                        )?,
+                        Form::Array(items) => {
+                            self.json_bytes.add(2)?;
+                            push(
+                                &mut tasks,
+                                Task::Elements(ArrayFrame::new(
+                                    items,
+                                    rule.element(),
+                                    id,
+                                    Vec::new(),
+                                )),
+                                self.ledger,
+                            )?;
+                        }
                         _ => result = Some(self.leaf(value, rule, id)?),
                     }
                 }
@@ -193,6 +201,7 @@ impl Lowerer<'_, '_> {
                             ));
                         }
                         self.ensure_unique(&frame.object, &key, key_span)?;
+                        self.json_bytes.field(&key, !frame.object.is_empty())?;
                         let id = self.map.key(frame.id, &key, self.ledger)?;
                         let op = frame.tag.map_or("", |token| token.text(self.source));
                         let rule = frame.rule.field(&key, op, frame.amplitude);
@@ -217,6 +226,7 @@ impl Lowerer<'_, '_> {
                         push(&mut frame.output, item, self.ledger)?;
                     }
                     if let Some(value) = self.next_element(&mut frame)? {
+                        self.json_bytes.add(usize::from(!frame.output.is_empty()))?;
                         let id = self
                             .map
                             .index(frame.parent, frame.output.len(), self.ledger)?;
@@ -258,37 +268,47 @@ impl Lowerer<'_, '_> {
     }
 
     fn leaf(&mut self, value: &Value, rule: Rule, id: usize) -> Result<Json, TextError> {
-        match &value.kind {
+        let scalar = match &value.kind {
             Form::Scalar(token)
                 if matches!(rule, Rule::Record(Record::Attach))
                     && token.kind == Kind::Ident
                     && token.text(self.source) == "on_top" =>
             {
-                self.on_top_literal(token.span, id)
+                return self.on_top_literal(token.span, id);
             }
-            Form::Scalar(token) => self.scalar(*token),
+            Form::Scalar(token) => self.scalar(*token)?,
             Form::Number { token, negative } => {
                 let raw = token.text(self.source);
                 self.check_unit(*token, rule.dimension())?;
                 super::super::units::number(raw, *negative, self.ledger)
                     .map(Json::Number)
-                    .map_err(|error| TextError::at(error, value.span))
+                    .map_err(|error| TextError::at(error, value.span))?
             }
-            Form::Call(name, args) => self.value_call(*name, args, rule, id),
+            Form::Call(name, args) => return self.value_call(*name, args, rule, id),
             Form::Param(token) => {
                 if token.kind == Kind::Ident
                     && let Some(index) = self.loop_value(token.text(self.source))
                 {
-                    return Ok(Json::from(index));
+                    Json::from(index)
+                } else {
+                    self.json_bytes.add(2)?;
+                    self.json_bytes.field("$param", false)?;
+                    let name = Json::String(self.name(*token)?);
+                    self.json_bytes.value(&name)?;
+                    let mut object = Map::new();
+                    self.insert_fixed(&mut object, "$param", name)?;
+                    return Ok(Json::Object(object));
                 }
-                let mut object = Map::new();
-                let name = Json::String(self.name(*token)?);
-                self.insert_fixed(&mut object, "$param", name)?;
-                Ok(Json::Object(object))
             }
-            Form::Expr(range) => self.expression(range.clone(), rule.dimension(), id, value.span),
+            Form::Expr(range) => {
+                return self.expression(range.clone(), rule.dimension(), id, value.span);
+            }
             _ => unreachable!("compound value handled by work stack"),
-        }
+        };
+        self.json_bytes
+            .value(&scalar)
+            .map_err(|error| TextError::at(error, value.span))?;
+        Ok(scalar)
     }
 
     fn record_frame<'v>(
@@ -300,6 +320,7 @@ impl Lowerer<'_, '_> {
         source: Option<&str>,
         tasks: &mut Vec<Task<'v>>,
     ) -> Result<Option<RecordFrame<'v>>, TextError> {
+        self.json_bytes.add(2)?;
         let mut object = Map::new();
         let record = match rule {
             Rule::Record(record) => Some(record),
@@ -315,6 +336,7 @@ impl Lowerer<'_, '_> {
             if let Some(field) = record.and_then(Record::tag) {
                 self.generated_field(&mut object, id, field, op, token.span)?;
             } else if record.is_some_and(Record::external_tag) {
+                self.json_bytes.field(op, false)?;
                 let id = self.map.key(id, op, self.ledger)?;
                 self.origin(id, token.span, Some(token.span))?;
                 let key = self.copy_string(op)?;

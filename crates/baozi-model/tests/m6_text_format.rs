@@ -385,12 +385,65 @@ fn applies_lowered_and_resolved_json_caps_independently() {
         ModelErrorKind::BudgetExceeded
     );
     limits.max_lowered_json_bytes = lowered_len;
+    assert_eq!(
+        format_template_bzi(&template, &overrides, &budget, &limits).unwrap(),
+        formatted
+    );
     limits.max_resolved_json_bytes = lowered_len;
     assert_eq!(
         format_template_bzi(&template, &overrides, &budget, &limits)
             .unwrap_err()
             .kind,
         ModelErrorKind::BudgetExceeded
+    );
+}
+
+#[test]
+fn counts_lowered_json_before_reserving_formatted_output() {
+    // BZI quotes literal braces by doubling them. Leave headroom for the input
+    // and decoded document, with insufficient memory for the larger BZI output.
+    let name = "{".repeat(2048);
+    let template = format!(r#"{{"schema_version":1,"name":"{name}"}}"#);
+    let budget = ModelBudget {
+        max_memory_bytes: 2 * template.len() + 512,
+        ..ModelBudget::default()
+    };
+    let mut limits = TextParseBudget::for_model(&budget);
+    let overrides = BTreeMap::new();
+    let error = format_template_bzi(&template, &overrides, &budget, &limits).unwrap_err();
+    assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
+    assert!(error.message.contains("memory bytes"), "{error}");
+
+    limits.max_lowered_json_bytes = template.len() - 1;
+    let error = format_template_bzi(&template, &overrides, &budget, &limits).unwrap_err();
+    assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
+    assert!(error.message.contains("lowered JSON bytes"), "{error}");
+}
+
+#[test]
+fn template_fields_and_defaults_preserve_float_zero_signs() {
+    let template = r#"{
+        "schema_version":1,
+        "params":{"offset":{"type":"float","default":-0.0}},
+        "defs":{"part":{"op":"box","size":[1,1,1]}},
+        "roots":[{"source":"part","transform":{"translate":[-0.0,{"$param":"offset"},0.0]}}]
+    }"#;
+    let budget = ModelBudget::default();
+    let limits = TextParseBudget::for_model(&budget);
+    let text = format_template_bzi(template, &BTreeMap::new(), &budget, &limits).unwrap();
+    let parsed = parse(&text, &budget, &limits);
+    let lowered: Value = serde_json::from_str(&parsed.template_json).unwrap();
+    let literal = &lowered["roots"][0]["transform"]["translate"][0];
+    let default = &lowered["params"]["offset"]["default"];
+    for zero in [literal, default] {
+        assert_eq!(zero.as_f64().unwrap().to_bits(), (-0.0_f64).to_bits());
+    }
+    assert_eq!(
+        parsed.recipe().roots[0]
+            .transform
+            .translate
+            .map(f64::to_bits),
+        [0; 3]
     );
 }
 

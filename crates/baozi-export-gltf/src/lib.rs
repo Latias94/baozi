@@ -708,8 +708,10 @@ fn vector_length<const N: usize>(value: [f32; N]) -> f64 {
         .sqrt()
 }
 
+const UNIT_LENGTH_TOLERANCE: f64 = 4.0 * f32::EPSILON as f64;
+
 fn unit<const N: usize>(value: [f32; N]) -> bool {
-    (vector_length(value) - 1.0).abs() <= 4.0 * f64::from(f32::EPSILON)
+    (vector_length(value) - 1.0).abs() <= UNIT_LENGTH_TOLERANCE
 }
 
 #[cfg(test)]

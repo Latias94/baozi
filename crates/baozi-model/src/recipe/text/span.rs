@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::budget::ModelLedger;
-use crate::error::{ModelError, ModelErrorKind};
+use crate::error::{ModelError, ModelErrorKind, ModelErrorSubject};
 use crate::recipe::{InstanceNode, NodeDef, Recipe};
 
 use super::{charge_map_entry, push};
@@ -154,6 +154,22 @@ impl TextSourceMap {
         None
     }
 
+    pub(super) fn error_path(&self, error: &ModelError) -> Option<Vec<PathSegment>> {
+        if let Some(ModelErrorSubject::Placement { group, indices }) = error.subject.as_deref() {
+            return Some(placement_indices(group.as_deref(), indices));
+        }
+        let name = error.node.as_deref()?;
+        let collection = match error.subject.as_deref() {
+            Some(ModelErrorSubject::Definition) => "defs",
+            Some(ModelErrorSubject::Material) => "materials",
+            _ => return self.model_path(name),
+        };
+        Some(vec![
+            PathSegment::Key(collection.into()),
+            PathSegment::Key(name.into()),
+        ])
+    }
+
     pub(super) fn key(
         &mut self,
         parent: usize,
@@ -213,23 +229,24 @@ impl TextSourceMap {
                 path.pop();
             }
         }
-        let span = (0..=path.len())
+        let origin = (0..=path.len())
             .rev()
-            .find_map(|len| self.get(&path[..len]))
-            .map(|origin| {
-                if let Some(offset) = expression {
-                    origin.expression_span(offset)
-                } else if key {
-                    origin.key_span.unwrap_or(origin.span)
-                } else {
-                    origin.span
-                }
-            });
+            .find_map(|len| self.get(&path[..len]));
+        let span = origin.map(|origin| {
+            if let Some(offset) = expression {
+                origin.expression_span(offset)
+            } else if key {
+                origin.key_span.unwrap_or(origin.span)
+            } else {
+                origin.span
+            }
+        });
         TextError {
             error: Box::new(error),
             span,
             path,
             position: None,
+            loop_iterations: origin.map_or_else(Vec::new, |origin| origin.loop_iterations.clone()),
         }
     }
 }
@@ -245,6 +262,8 @@ pub struct TextError {
     pub path: Vec<PathSegment>,
     /// Line and column at the start of the span, when source bytes are available.
     pub position: Option<TextPosition>,
+    /// Active loop variable values in outermost-to-innermost order.
+    pub loop_iterations: Vec<u64>,
 }
 
 impl TextError {
@@ -280,6 +299,7 @@ impl From<ModelError> for TextError {
             span: None,
             path: Vec::new(),
             position: None,
+            loop_iterations: Vec::new(),
         }
     }
 }
@@ -289,7 +309,11 @@ impl fmt::Display for TextError {
         if let Some(position) = self.position {
             write!(formatter, "{}:{}: ", position.line, position.column)?;
         }
-        self.error.fmt(formatter)
+        self.error.fmt(formatter)?;
+        if !self.loop_iterations.is_empty() {
+            write!(formatter, " (loop iterations {:?})", self.loop_iterations)?;
+        }
+        Ok(())
     }
 }
 
@@ -297,6 +321,25 @@ impl std::error::Error for TextError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(self.error.as_ref())
     }
+}
+
+fn placement_indices(group: Option<&str>, indices: &[usize]) -> Vec<PathSegment> {
+    let mut path = if let Some(group) = group {
+        vec![
+            PathSegment::Key("defs".into()),
+            PathSegment::Key(group.into()),
+            PathSegment::Key("children".into()),
+        ]
+    } else {
+        vec![PathSegment::Key("roots".into())]
+    };
+    for (depth, &index) in indices.iter().enumerate() {
+        if depth != 0 {
+            path.push(PathSegment::Key("children".into()));
+        }
+        path.push(PathSegment::Index(index));
+    }
+    path
 }
 
 pub(super) fn placement_path(recipe: &Recipe, name: &str) -> Option<Vec<PathSegment>> {

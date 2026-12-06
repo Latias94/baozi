@@ -38,7 +38,7 @@ impl GenerateNormals {
     ) -> Result<Option<TypedAttribute<[f32; 3]>>, PostProcessError> {
         let mut output = None;
         self.generate(
-            std::iter::once(primitive),
+            std::iter::once((None, primitive)),
             self.min_dot()?,
             space::invert_cross_sign(space),
             None,
