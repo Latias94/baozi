@@ -1,0 +1,560 @@
+use crate::recipe::metadata::{
+    BareNameRule, Discriminator, FieldDescriptor, FieldShape, MutualExclusionGroup, RecordKind,
+    SlotDescriptor, ValueDimension, record,
+};
+use crate::recipe::text::sugar::{
+    accepts_inline_shape, flattened_record, record_literal_tag, value_layouts,
+};
+
+use crate::recipe::text::sugar::Rule;
+
+use super::record_splices::{Element, SpliceTask};
+use super::*;
+
+pub(super) enum RecordTask<'a> {
+    Value(&'a Value, RecordKind),
+    Fields(
+        &'a [Field],
+        RecordKind,
+        Option<Token>,
+        Option<&'a str>,
+        TextSpan,
+    ),
+    Slot(&'a Value, SlotDescriptor, ValueDimension),
+    Splice(SpliceTask<'a>),
+    Unknown(&'a Value),
+}
+
+pub(super) type RecordStack<'a> = Vec<(usize, RecordTask<'a>)>;
+
+impl<'ast> Analyzer<'ast, '_, '_, '_> {
+    pub(super) fn parameter_record(&mut self, value: &'ast Value) -> Result<(), TextError> {
+        if let Form::Record(fields) = &value.kind {
+            let descriptor = record(RecordKind::Parameter);
+            for field in fields {
+                let name = self.decoded_key(field.key)?;
+                if let Some(descriptor) = descriptor.field(None, &name)
+                    && name == "description"
+                {
+                    if !descriptor.nullable || !self.is_null(&field.value) {
+                        self.slot(&field.value, descriptor.slot, descriptor.slot.dimension)?;
+                    }
+                } else if matches!(field.value.kind, Form::Param(_) | Form::Expr(_)) {
+                    self.error(
+                        "bzi.marker_not_allowed",
+                        field.value.span,
+                        "parameter declarations cannot contain a template marker",
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn record_value(
+        &mut self,
+        value: &'ast Value,
+        kind: RecordKind,
+    ) -> Result<(), TextError> {
+        self.record_walk(RecordTask::Value(value, kind))
+    }
+
+    pub(super) fn record_fields(
+        &mut self,
+        fields: &'ast [Field],
+        kind: RecordKind,
+        tag: Option<Token>,
+        injected: Option<&'ast str>,
+        span: TextSpan,
+    ) -> Result<(), TextError> {
+        self.record_walk(RecordTask::Fields(fields, kind, tag, injected, span))
+    }
+
+    pub(super) fn record_walk(&mut self, initial: RecordTask<'ast>) -> Result<(), TextError> {
+        let depth = self.depth;
+        let scope_mark = self.scopes.len();
+        let mut stack = Vec::new();
+        let mut count = None;
+        push(&mut stack, (depth, initial), self.ledger)?;
+        let result = (|| {
+            while let Some((depth, task)) = stack.pop() {
+                self.depth = depth;
+                match task {
+                    RecordTask::Value(value, kind) => {
+                        self.record_value_inner(value, kind, &mut stack)?
+                    }
+                    RecordTask::Fields(fields, kind, tag, injected, span) => {
+                        self.check_fields(fields, kind, tag, injected, span, &mut stack)?;
+                    }
+                    RecordTask::Slot(value, slot, dim) => {
+                        self.nested(value.span, |a| a.slot_inner(value, slot, dim, &mut stack))?;
+                    }
+                    RecordTask::Splice(task) => self.splice_task(task, &mut count, &mut stack)?,
+                    RecordTask::Unknown(value) => {
+                        self.tick(value.span)?;
+                        match &value.kind {
+                            Form::Record(fields) => {
+                                for field in fields.iter().rev() {
+                                    self.queue(&mut stack, RecordTask::Unknown(&field.value))?;
+                                }
+                            }
+                            Form::Scalar(token) if token.kind == Kind::String => {
+                                self.interpolation(*token)?
+                            }
+                            Form::Scalar(_) | Form::Number { .. } => {}
+                            _ => {
+                                self.expression(value)?;
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })();
+        self.depth = depth;
+        self.scopes.truncate(scope_mark);
+        self.ledger
+            .release_memory(stack.capacity() * size_of::<(usize, RecordTask<'_>)>());
+        result
+    }
+
+    pub(super) fn queue(
+        &mut self,
+        stack: &mut RecordStack<'ast>,
+        task: RecordTask<'ast>,
+    ) -> Result<(), TextError> {
+        Ok(push(stack, (self.depth, task), self.ledger)?)
+    }
+
+    fn decoded_key(&mut self, key: Key) -> Result<Cow<'ast, str>, TextError> {
+        match key {
+            Key::Token(token) => self.decoded_name(token),
+            Key::Fixed(name) => Ok(Cow::Borrowed(name)),
+        }
+    }
+
+    fn record_value_inner(
+        &mut self,
+        value: &'ast Value,
+        kind: RecordKind,
+        stack: &mut RecordStack<'ast>,
+    ) -> Result<(), TextError> {
+        self.tick(value.span)?;
+        match &value.kind {
+            Form::Record(fields) => self.check_fields(fields, kind, None, None, value.span, stack),
+            Form::Tagged(token, fields) => {
+                self.check_fields(fields, kind, Some(*token), None, value.span, stack)
+            }
+            Form::If(branch) if kind == RecordKind::Placement => {
+                self.condition(&branch.condition)?;
+                for items in [&branch.no, &branch.yes] {
+                    self.queue_splice(
+                        stack,
+                        SpliceTask::RequireCount(value.span, 1, Element::Placement),
+                    )?;
+                    self.queue_splice(stack, SpliceTask::Scoped(items, Element::Placement))?;
+                }
+                Ok(())
+            }
+            Form::Call(name, args) if value_layouts(kind, self.text(*name)).is_some() => {
+                let call =
+                    value_layouts(kind, self.text(*name)).expect("checked positional layout");
+                self.positional(*name, args, call, None)
+            }
+            Form::Scalar(token) if record(kind).discriminator == Discriminator::External => {
+                self.legacy_name(*token)?;
+                self.interpolation(*token)?;
+                let tag = self.decoded_name(*token)?;
+                if token.kind != Kind::Number
+                    && record(kind)
+                        .variant(&tag)
+                        .is_some_and(|variant| variant.fields.is_empty())
+                {
+                    Ok(())
+                } else {
+                    self.error(
+                        "bzi.unknown_enum",
+                        token.span,
+                        "expected a unit variant of this Recipe enum",
+                    )
+                }
+            }
+            Form::Scalar(token) if kind == RecordKind::Attach && self.name(*token) == "on_top" => {
+                Ok(())
+            }
+            Form::Param(_) | Form::Expr(_) => self.marker(value, SlotDescriptor::for_record(kind)),
+            _ => {
+                let expected = match kind {
+                    RecordKind::Profile => Ty::Profile,
+                    RecordKind::Path => Ty::Path,
+                    _ => {
+                        return self.error(
+                            "bzi.type_mismatch",
+                            value.span,
+                            "expected a Recipe record",
+                        );
+                    }
+                };
+                let fact = self.expression(value)?;
+                self.require(&expected, &fact, value.span)
+            }
+        }
+    }
+
+    fn check_fields(
+        &mut self,
+        fields: &'ast [Field],
+        kind: RecordKind,
+        tag: Option<Token>,
+        injected: Option<&'ast str>,
+        span: TextSpan,
+        stack: &mut RecordStack<'ast>,
+    ) -> Result<(), TextError> {
+        self.tick(span)?;
+        let descriptor = record(kind);
+        let tag_name = tag.map(|token| self.decoded_name(token)).transpose()?;
+        let mut keys = Vec::new();
+        for field in fields {
+            self.tick(field.value.span)?;
+            let key = self.decoded_key(field.key)?;
+            push(&mut keys, key, self.ledger)?;
+        }
+        if let Discriminator::External = descriptor.discriminator {
+            return self.external_record(fields, &keys, kind, tag_name.as_deref(), span, stack);
+        }
+        let variant = match descriptor.discriminator {
+            Discriminator::Internal(field) => match tag_name.as_ref() {
+                Some(name) => Some(Cow::Borrowed(name.as_ref())),
+                None => self.field_at(fields, &keys, &[field.name])?,
+            },
+            Discriminator::None => {
+                if tag_name.is_some() && tag_name.as_deref() != record_literal_tag(kind) {
+                    self.error(
+                        "bzi.invalid_record_tag",
+                        span,
+                        "this record does not allow that tag",
+                    )?;
+                }
+                None
+            }
+            Discriminator::External => unreachable!("handled above"),
+        };
+        let variant = variant.as_deref();
+        if let Some(variant) = variant
+            && descriptor.variant(variant).is_none()
+        {
+            self.error("bzi.unknown_variant", span, "unknown Recipe record variant")?;
+        }
+        let flat = flattened_record(kind, variant);
+        let using_flat = if let Some(flat) = flat {
+            match flat.uses_flat_fields(keys.iter().map(Cow::as_ref)) {
+                Ok(flat) => flat,
+                Err(_) => {
+                    self.error(
+                        "bzi.mixed_record_forms",
+                        span,
+                        "cannot mix flattened and nested record fields",
+                    )?;
+                    true
+                }
+            }
+        } else {
+            false
+        };
+        let inner = flat.filter(|_| using_flat);
+        let inner_variant = match inner.map(|flat| record(flat.inner).discriminator) {
+            Some(Discriminator::Internal(field)) => self.field_at(fields, &keys, &[field.name])?,
+            _ => None,
+        };
+        let inner_variant = inner_variant.as_deref();
+        let mut seen = BTreeMap::new();
+        let pending = stack.len();
+        for (field, name) in fields.iter().zip(&keys) {
+            let name = name.as_ref();
+            if name.contains(['{', '}']) {
+                if let Key::Token(token) = field.key {
+                    self.interpolation(token)?;
+                }
+                continue;
+            }
+            if seen.contains_key(name) {
+                self.error(
+                    "bzi.duplicate_field",
+                    match field.key {
+                        Key::Token(token) => token.span,
+                        _ => field.value.span,
+                    },
+                    "duplicate Recipe field",
+                )?;
+            } else {
+                charge_map_entry::<&str, &Value>(self.ledger)?;
+                seen.insert(name, &field.value);
+            }
+            if injected == Some(name) {
+                self.error(
+                    "bzi.pipe_source",
+                    field.value.span,
+                    "piped stage already receives its input",
+                )?;
+            }
+            if tag.is_some()
+                && matches!(descriptor.discriminator, Discriminator::Internal(discriminator) if discriminator.name == name)
+            {
+                self.error(
+                    "bzi.duplicate_field",
+                    field.value.span,
+                    "tag already chooses this record variant",
+                )?;
+            }
+            if let Some(metadata) = descriptor
+                .field(variant, name)
+                .or_else(|| descriptor.field(None, name))
+            {
+                if metadata.slot.bare_name == BareNameRule::DefRef
+                    && !accepts_inline_shape(kind, variant, name)
+                    && !matches!(field.value.kind, Form::Scalar(_) | Form::Param(_))
+                {
+                    self.error(
+                        "bzi.inline_shape",
+                        field.value.span,
+                        "inline shape is not supported in this field",
+                    )?;
+                }
+                self.queue_field(fields, &keys, &field.value, metadata, stack)?;
+            } else if let Some(metadata) =
+                inner.and_then(|flat| record(flat.inner).field(inner_variant, name))
+            {
+                self.queue_field(fields, &keys, &field.value, metadata, stack)?;
+            } else {
+                if !matches!(descriptor.discriminator, Discriminator::Internal(_))
+                    || variant.is_some()
+                {
+                    self.error(
+                        "bzi.unknown_field",
+                        field.value.span,
+                        "field is not part of the Recipe record",
+                    )?;
+                }
+                self.queue(stack, RecordTask::Unknown(&field.value))?;
+            }
+        }
+        stack[pending..].reverse();
+        let from_tag = tag.and(match descriptor.discriminator {
+            Discriminator::Internal(field) => Some(field.name),
+            _ => None,
+        });
+        self.required_fields(
+            descriptor.fields,
+            &seen,
+            injected,
+            inner.map(|flat| flat.outer.name),
+            span,
+        )?;
+        if let Some(variant) = variant.and_then(|tag| descriptor.variant(tag)) {
+            self.required_fields(
+                variant.fields,
+                &seen,
+                injected,
+                inner.map(|flat| flat.outer.name),
+                span,
+            )?;
+        }
+        if let Some(flat) = inner {
+            let inner_record = record(flat.inner);
+            self.required_fields(inner_record.fields, &seen, None, None, span)?;
+            if let Some(variant) = inner_variant.and_then(|tag| inner_record.variant(tag)) {
+                self.required_fields(variant.fields, &seen, None, None, span)?;
+            }
+            if let Discriminator::Internal(field) = inner_record.discriminator
+                && !seen.contains_key(field.name)
+            {
+                self.error(
+                    "bzi.missing_field",
+                    span,
+                    "flattened record is missing its discriminator",
+                )?;
+            }
+        }
+        if let Discriminator::Internal(field) = descriptor.discriminator
+            && Rule::from_field(field, None).required()
+            && from_tag != Some(field.name)
+            && !seen.contains_key(field.name)
+        {
+            self.error(
+                "bzi.missing_field",
+                span,
+                "record is missing its discriminator",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn external_record(
+        &mut self,
+        fields: &'ast [Field],
+        keys: &[Cow<'ast, str>],
+        kind: RecordKind,
+        tag: Option<&str>,
+        span: TextSpan,
+        stack: &mut RecordStack<'ast>,
+    ) -> Result<(), TextError> {
+        let descriptor = record(kind);
+        if let Some(tag) = tag {
+            if let Some(field) = descriptor.field(Some(tag), tag)
+                && let FieldShape::Record(inner) = field.slot.shape
+            {
+                return self.queue(stack, RecordTask::Fields(fields, inner, None, None, span));
+            }
+            self.error(
+                "bzi.invalid_record_tag",
+                span,
+                "tag does not identify a record-valued variant",
+            )?;
+        } else if fields.len() != 1 {
+            self.error(
+                "bzi.invalid_record_tag",
+                span,
+                "externally tagged enum needs exactly one field",
+            )?;
+        }
+        for (field, name) in fields.iter().zip(keys).rev() {
+            let name = name.as_ref();
+            if name.contains(['{', '}']) {
+                if let Key::Token(token) = field.key {
+                    self.interpolation(token)?;
+                }
+                continue;
+            }
+            if let Some(metadata) = descriptor.field(None, name) {
+                if kind == RecordKind::FaceSelector && name == "material" && self.in_part() {
+                    self.lint(
+                        "bzi.private_material_slot",
+                        Severity::Error,
+                        field.value.span,
+                        "numeric face material selectors are not allowed inside a part",
+                        Some("Tag faces before selecting them inside a part."),
+                    )?;
+                }
+                self.queue_field(fields, keys, &field.value, metadata, stack)?;
+            } else {
+                self.error(
+                    "bzi.unknown_variant",
+                    field.value.span,
+                    "unknown externally tagged Recipe variant",
+                )?;
+                self.queue(stack, RecordTask::Unknown(&field.value))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn required_fields(
+        &mut self,
+        fields: &[FieldDescriptor],
+        seen: &BTreeMap<&str, &Value>,
+        injected: Option<&str>,
+        flattened: Option<&str>,
+        span: TextSpan,
+    ) -> Result<(), TextError> {
+        for (index, field) in fields.iter().enumerate() {
+            if field.required
+                && injected != Some(field.name)
+                && flattened != Some(field.name)
+                && !seen.contains_key(field.name)
+            {
+                self.ledger.charge_memory(30 + field.name.len())?;
+                self.error(
+                    "bzi.missing_field",
+                    span,
+                    format!("missing required field `{}`", field.name),
+                )?;
+            }
+            if let Some(MutualExclusionGroup::ExactlyOne(group)) = field.mutual_exclusion_group
+                && !fields[..index]
+                    .iter()
+                    .any(|f| f.mutual_exclusion_group == field.mutual_exclusion_group)
+            {
+                let count = fields
+                    .iter()
+                    .filter(|f| {
+                        f.mutual_exclusion_group == field.mutual_exclusion_group
+                            && (injected == Some(f.name)
+                                || seen.get(f.name).is_some_and(|v| !self.is_null(v)))
+                    })
+                    .count();
+                if count != 1 {
+                    self.ledger.charge_memory(45 + group.len())?;
+                    self.error(
+                        "bzi.exactly_one_field",
+                        span,
+                        format!("exactly one non-null field is required in `{group}`"),
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn queue_field(
+        &mut self,
+        fields: &[Field],
+        keys: &[Cow<'ast, str>],
+        value: &'ast Value,
+        field: &'static FieldDescriptor,
+        stack: &mut RecordStack<'ast>,
+    ) -> Result<(), TextError> {
+        if !field.nullable || !self.is_null(value) {
+            let sibling = match field.dimension_dispatch {
+                Some(rule) => self.field_at(fields, keys, rule.sibling_path)?,
+                None => None,
+            };
+            let dimension = field.dimension_with_sibling(sibling.as_deref());
+            self.queue(stack, RecordTask::Slot(value, field.slot, dimension))?;
+        }
+        Ok(())
+    }
+
+    fn field_at(
+        &mut self,
+        mut fields: &[Field],
+        keys: &[Cow<'ast, str>],
+        path: &[&str],
+    ) -> Result<Option<Cow<'ast, str>>, TextError> {
+        for (index, key) in path.iter().enumerate() {
+            let field = if index == 0 {
+                fields
+                    .iter()
+                    .zip(keys)
+                    .find(|(_, name)| name.as_ref() == *key)
+                    .map(|(field, _)| field)
+            } else {
+                let mut found = None;
+                for field in fields {
+                    self.tick(field.value.span)?;
+                    if self.decoded_key(field.key)? == *key {
+                        found = Some(field);
+                        break;
+                    }
+                }
+                found
+            };
+            let Some(field) = field else {
+                return Ok(None);
+            };
+            match &field.value.kind {
+                Form::Record(inner) => fields = inner,
+                Form::Tagged(tag, inner) => {
+                    if index + 2 == path.len() {
+                        return Ok(Some(self.decoded_name(*tag)?));
+                    }
+                    fields = inner;
+                }
+                Form::Scalar(token) if index + 1 == path.len() => {
+                    return Ok(Some(self.decoded_name(*token)?));
+                }
+                _ => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+}

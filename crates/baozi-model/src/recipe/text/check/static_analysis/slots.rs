@@ -1,0 +1,346 @@
+use crate::recipe::metadata::{
+    BareNameRule, FieldShape, MarkerPermission, RecordKind, ScalarWidth, SlotDescriptor,
+    ValueDimension,
+};
+use crate::recipe::text::sugar::Rule;
+
+use super::constants::bare_number;
+use super::record_splices::{Element, SpliceTask};
+use super::records::{RecordStack, RecordTask};
+use super::*;
+
+impl<'ast> Analyzer<'ast, '_, '_, '_> {
+    pub(super) fn apply_rule(&mut self, value: &'ast Value, rule: Rule) -> Result<(), TextError> {
+        if let Some(slot) = rule.slot() {
+            if !self.is_null(value)
+                || !rule
+                    .descriptor()
+                    .is_some_and(|descriptor| descriptor.nullable)
+            {
+                self.slot(value, slot, slot.dimension)?;
+            }
+        } else {
+            self.expression(value)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn slot(
+        &mut self,
+        value: &'ast Value,
+        slot: SlotDescriptor,
+        dimension: ValueDimension,
+    ) -> Result<(), TextError> {
+        self.record_walk(RecordTask::Slot(value, slot, dimension))
+    }
+
+    pub(super) fn slot_inner(
+        &mut self,
+        value: &'ast Value,
+        slot: SlotDescriptor,
+        dimension: ValueDimension,
+        stack: &mut RecordStack<'ast>,
+    ) -> Result<(), TextError> {
+        if matches!(value.kind, Form::Param(_) | Form::Expr(_)) {
+            return self.marker(value, slot);
+        }
+        match (slot.shape, &value.kind) {
+            (
+                FieldShape::FixedArray { element, .. } | FieldShape::Array(element),
+                Form::Array(items),
+            ) => {
+                let element = Element::Slot(element);
+                if let FieldShape::FixedArray { length, .. } = slot.shape {
+                    self.queue_splice(
+                        stack,
+                        SpliceTask::RequireCount(value.span, length, element),
+                    )?;
+                }
+                return self.queue_splice(stack, SpliceTask::Scoped(items, element));
+            }
+            (FieldShape::Record(kind), _) => {
+                return self.queue(stack, RecordTask::Value(value, kind));
+            }
+            (FieldShape::Map(element), Form::Record(fields)) => {
+                for field in fields.iter().rev() {
+                    if let Key::Token(token) = field.key {
+                        self.interpolation(token)?;
+                    }
+                    self.queue(
+                        stack,
+                        RecordTask::Slot(&field.value, *element, element.dimension),
+                    )?;
+                }
+                return Ok(());
+            }
+            (FieldShape::Null, _) if self.is_null(value) => return Ok(()),
+            _ => {}
+        }
+        if let Form::Scalar(token) = value.kind {
+            match slot.bare_name {
+                BareNameRule::TextLiteral | BareNameRule::EnumToken
+                    if matches!(token.kind, Kind::Ident | Kind::String) =>
+                {
+                    self.text_slot(token, slot)?;
+                    return Ok(());
+                }
+                BareNameRule::DefRef | BareNameRule::MaterialRef
+                    if matches!(token.kind, Kind::Ident | Kind::String) =>
+                {
+                    self.ref_slot(token, slot.bare_name)?;
+                    return Ok(());
+                }
+                BareNameRule::SkeletonRef | BareNameRule::TextureRef
+                    if matches!(token.kind, Kind::Ident | Kind::String) =>
+                {
+                    self.legacy_name(token)?;
+                    self.interpolation(token)?;
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        let mut expected = self.slot_type(slot, dimension)?;
+        if matches!(
+            slot.bare_name,
+            BareNameRule::SkeletonRef | BareNameRule::TextureRef
+        ) {
+            expected = Some(Ty::String);
+        }
+        if matches!(
+            dimension,
+            ValueDimension::LengthMeters
+                | ValueDimension::AngleDegrees
+                | ValueDimension::AreaSquareMeters
+        ) {
+            if bare_number(value, self.source) {
+                let fact = self.expression(value)?;
+                if dimension != ValueDimension::AreaSquareMeters
+                    && fact
+                        .as_ref()
+                        .and_then(|fact| fact.constant)
+                        .is_some_and(nonzero)
+                {
+                    self.lint(
+                        "bzi.implicit_unit_literal",
+                        Severity::Info,
+                        value.span,
+                        "bare literal in a physical slot uses its canonical unit",
+                        Some("Add an explicit m or deg suffix."),
+                    )?;
+                }
+                return Ok(());
+            }
+            if let Form::Scalar(token) = value.kind
+                && self.lexical_role(self.text(token)) == Some(Role::Loop)
+            {
+                self.legacy_name(token)?;
+                self.lookup(self.text(token))?;
+                return Ok(());
+            }
+        }
+        if let Form::Scalar(token) = value.kind
+            && matches!(expected, Some(Ty::Uint))
+            && self.lexical_role(self.text(token)) == Some(Role::Loop)
+        {
+            self.legacy_name(token)?;
+            self.lookup(self.text(token))?;
+            return Ok(());
+        }
+        let actual = self.expression(value)?;
+        if let Some(expected) = expected {
+            self.require(&expected, &actual, value.span)?;
+        } else if actual.is_some() {
+            self.error(
+                "bzi.type_mismatch",
+                value.span,
+                "expression is not supported in this Recipe slot",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn slot_type(
+        &mut self,
+        slot: SlotDescriptor,
+        dimension: ValueDimension,
+    ) -> Result<Option<Ty>, TextError> {
+        let scalar = match (slot.shape, slot.bare_name) {
+            (FieldShape::Scalar(ScalarWidth::String), BareNameRule::DefRef) => Ty::Shape,
+            (FieldShape::Scalar(ScalarWidth::String), BareNameRule::MaterialRef) => Ty::Material,
+            (FieldShape::Scalar(ScalarWidth::String) | FieldShape::Enum(_), _) => Ty::String,
+            (FieldShape::Scalar(ScalarWidth::Bool), _) => Ty::Bool,
+            (FieldShape::Scalar(ScalarWidth::I64), _) => Ty::Int,
+            (FieldShape::Scalar(ScalarWidth::U32 | ScalarWidth::U64 | ScalarWidth::Usize), _) => {
+                Ty::Uint
+            }
+            (FieldShape::Scalar(ScalarWidth::F64 | ScalarWidth::F32), _) => {
+                Ty::Number(dimension.into())
+            }
+            (FieldShape::Record(RecordKind::Profile), _) => Ty::Profile,
+            (FieldShape::Record(RecordKind::Path), _) => Ty::Path,
+            (FieldShape::FixedArray { length, element }, _) => {
+                return self.array_type(*element, Some(length));
+            }
+            (FieldShape::Array(element), _) => return self.array_type(*element, None),
+            _ => return Ok(None),
+        };
+        Ok(Some(scalar))
+    }
+
+    fn array_type(
+        &mut self,
+        element: SlotDescriptor,
+        length: Option<usize>,
+    ) -> Result<Option<Ty>, TextError> {
+        let Some(element) = self.slot_type(element, element.dimension)? else {
+            return Ok(None);
+        };
+        self.ledger.charge_memory(size_of::<Ty>())?;
+        Ok(Some(Ty::Array(Box::new(element), length)))
+    }
+
+    pub(super) fn marker(
+        &mut self,
+        value: &'ast Value,
+        slot: SlotDescriptor,
+    ) -> Result<(), TextError> {
+        if self.markers_forbidden() {
+            return self.marker_error(value.span);
+        }
+        match slot.marker {
+            MarkerPermission::Disallowed | MarkerPermission::LeafOnly => {
+                return self.error(
+                    "bzi.marker_not_allowed",
+                    value.span,
+                    "template marker is not allowed in this Recipe slot",
+                );
+            }
+            MarkerPermission::WholeValueStringOnly if matches!(value.kind, Form::Expr(_)) => {
+                return self.error(
+                    "bzi.marker_not_allowed",
+                    value.span,
+                    "this slot only accepts string-valued template parameters",
+                );
+            }
+            _ => {}
+        }
+        if let Form::Param(token) = value.kind {
+            let name = self.name(token);
+            if self.lexical_role(name) == Some(Role::Loop) {
+                self.lookup(name)?;
+                if !marker_type_matches(slot, &Ty::Int) {
+                    self.error(
+                        "bzi.type_mismatch",
+                        value.span,
+                        "this slot cannot use an integer loop variable as a template parameter",
+                    )?;
+                }
+                return Ok(());
+            }
+            if let Some(ty) = self.parameters.get(name) {
+                if !marker_type_matches(slot, ty) {
+                    self.error(
+                        "bzi.type_mismatch",
+                        value.span,
+                        "template parameter type is not compatible with this Recipe slot",
+                    )?;
+                }
+                if let Some(binding) = self.declared_parameters.get_mut(name) {
+                    binding.mark_used();
+                }
+            } else if !name.contains('{') && !name.contains('\\') {
+                self.error(
+                    "bzi.unknown_parameter",
+                    token.span,
+                    "unknown template parameter",
+                )?;
+            }
+        } else if marker_type_matches(slot, &Ty::Int) {
+            self.legacy_expression_references(value.span)?;
+        } else {
+            self.error(
+                "bzi.type_mismatch",
+                value.span,
+                "legacy numeric expression is not allowed in a nonnumeric slot",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn text_slot(&mut self, token: Token, slot: SlotDescriptor) -> Result<(), TextError> {
+        if token.kind == Kind::Ident {
+            self.legacy_name(token)?;
+            if self.lexical_role(self.text(token)).is_some() {
+                self.lint(
+                    "bzi.unquoted_name_shadow",
+                    Severity::Warning,
+                    token.span,
+                    "bare name here is literal text, not a variable",
+                    Some("Use quoted interpolation, such as \"{name}\", to read the variable."),
+                )?;
+            }
+        }
+        self.interpolation(token)?;
+        let name = self.decoded_name(token)?;
+        if let FieldShape::Enum(choices) = slot.shape
+            && !choices.contains(&name.as_ref())
+            && !name.contains(['{', '}'])
+        {
+            self.error(
+                "bzi.unknown_enum",
+                token.span,
+                "unknown token for this Recipe enum",
+            )?;
+        }
+        Ok(())
+    }
+
+    fn ref_slot(&mut self, token: Token, rule: BareNameRule) -> Result<(), TextError> {
+        self.legacy_name(token)?;
+        self.interpolation(token)?;
+        let name = self.name(token);
+        let (ty, role) = if rule == BareNameRule::DefRef {
+            (Ty::Shape, Role::Def)
+        } else {
+            (Ty::Material, Role::Material)
+        };
+        if token.kind == Kind::Ident
+            && self.in_part()
+            && let Some(lexical) = self.lexical_role(name)
+            && lexical != Role::Parameter
+            && let Some((_, fact)) = self.lookup(name)?
+        {
+            self.require(&ty, &fact, token.span)?;
+            return Ok(());
+        }
+        self.mark_global(name, role);
+        if role == Role::Def {
+            self.definition_reference(token)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn is_null(&self, value: &Value) -> bool {
+        matches!(value.kind, Form::Scalar(token) if token.kind == Kind::Ident && self.text(token) == "null")
+    }
+}
+
+fn nonzero(value: Constant) -> bool {
+    match value {
+        Constant::Number(value) => value != 0.0,
+        value => value.integer().is_some_and(|value| value != 0),
+    }
+}
+
+fn marker_type_matches(slot: SlotDescriptor, ty: &Ty) -> bool {
+    if slot.marker == MarkerPermission::WholeValueStringOnly {
+        return *ty == Ty::String;
+    }
+    match slot.shape {
+        FieldShape::Scalar(ScalarWidth::String) | FieldShape::Enum(_) => *ty == Ty::String,
+        FieldShape::Scalar(ScalarWidth::Bool) => *ty == Ty::Bool,
+        FieldShape::Scalar(_) => matches!(ty, Ty::Number(_) | Ty::Int | Ty::Uint),
+        _ => false,
+    }
+}

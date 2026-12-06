@@ -1,0 +1,103 @@
+use super::BareNameRule::{SkeletonRef, TextureRef};
+use super::DefaultHint::{Bool, EmptyObject, Float, String, Unsigned, Vector};
+use super::RecordKind as R;
+use super::ValueDimension::AngleDegrees;
+use super::slots::*;
+use super::{FieldDescriptor, RecordDescriptor, ScalarWidth, SlotDescriptor, VariantDescriptor};
+
+const COLOR: SlotDescriptor = fixed(4, &F32);
+const COLOR_A: FieldDescriptor = req("color_a", COLOR);
+const COLOR_B: FieldDescriptor = req("color_b", COLOR);
+const TILES: FieldDescriptor = req("tiles", fixed(2, &U32));
+const AXIS_UV: FieldDescriptor = opt("axis", tokens(&["u", "v"]), String("u"));
+const STREAKS: FieldDescriptor = req("streaks", U32);
+const SEED: FieldDescriptor = req("seed", U64);
+
+pub(super) static TEXTURE: RecordDescriptor = tagged!(
+    "kind", &[req("width", U32), req("height", U32)],
+    "checker" => &[COLOR_A, COLOR_B, TILES],
+    "stripes" => &[COLOR_A, COLOR_B, req("count", U32), AXIS_UV],
+    "grid" => &[COLOR_A, COLOR_B, TILES, req("line_width", F32)],
+    "gradient" => &[COLOR_A, COLOR_B, AXIS_UV],
+    "brushed_metal" => &[COLOR_A, COLOR_B, STREAKS, SEED],
+    "brick" => &[req("brick_color", COLOR), req("mortar_color", COLOR), TILES, req("mortar_width", F32)],
+    "metallic_roughness" => &[req("occlusion", F32), req("roughness", F32), req("metallic", F32)],
+    "normal_map" => &[req("height_source", rec(R::HeightSource)), opt("strength", F32, Float(1.0))],
+);
+
+pub(super) static TEXTURE_SLOT: RecordDescriptor = RecordDescriptor::plain(&[
+    req("texture", STRING.with_bare_name(TextureRef)),
+    opt("uv_set", U32, Unsigned(0)),
+    opt("offset", fixed(2, &F32), Vector(&[0.0; 2])),
+    opt(
+        "rotation_deg",
+        numeric(ScalarWidth::F32, AngleDegrees),
+        Float(0.0),
+    ),
+    opt("scale", fixed(2, &F32), Vector(&[1.0; 2])),
+]);
+
+pub(super) static HEIGHT_SOURCE: RecordDescriptor = tagged!(
+    "kind", &[],
+    "sine" => &[req("cycles", fixed(2, &U32))],
+    "brushed_metal" => &[STREAKS, SEED],
+);
+
+const SLOT: SlotDescriptor = rec(R::TextureSlot);
+pub(super) static MATERIAL: RecordDescriptor = RecordDescriptor::plain(&[
+    opt("base_color", COLOR, Vector(&[1.0; 4])),
+    opt("metallic", F32, Float(0.0)),
+    opt("roughness", F32, Float(1.0)),
+    opt("emissive", fixed(3, &F32), Vector(&[0.0; 3])),
+    opt("double_sided", BOOL, Bool(false)),
+    nullable("unlit", BOOL),
+    nullable("alpha_mode", rec(R::AlphaMode)),
+    nullable("emissive_strength", F32),
+    nullable("ior", F32),
+    nullable("transmission", F32),
+    nullable("clearcoat", F32),
+    nullable("clearcoat_roughness", F32),
+    nullable("normal_scale", F32),
+    nullable("occlusion_strength", F32),
+    nullable("base_color_texture", SLOT),
+    nullable("metallic_roughness_texture", SLOT),
+    nullable("normal_texture", SLOT),
+    nullable("emissive_texture", SLOT),
+    nullable("occlusion_texture", SLOT),
+]);
+
+pub(super) static ALPHA_MODE: RecordDescriptor = tagged!(
+    "mode", &[],
+    "opaque" => &[],
+    "mask" => &[opt("cutoff", F32, Float(0.5))],
+    "blend" => &[],
+);
+
+pub(super) static SKELETON: RecordDescriptor =
+    RecordDescriptor::plain(&[req("joints", array(&rec(R::Joint)))]);
+
+pub(super) static JOINT: RecordDescriptor = RecordDescriptor::plain(&[
+    req("name", STRING),
+    nullable("parent", STRING),
+    opt("transform", rec(R::Transform), EmptyObject),
+]);
+
+pub(super) static SKIN: RecordDescriptor = RecordDescriptor::plain(&[
+    req("skeleton", STRING.with_bare_name(SkeletonRef)),
+    req("weights", rec(R::Weights)),
+]);
+
+pub(super) static WEIGHTS: RecordDescriptor = tagged!(
+    "kind", &[],
+    "rigid" => &[req("joint", STRING)],
+    "axis_gradient" => &[
+        req("axis", VEC3),
+        req("stops", array(&rec(R::WeightStop))),
+        opt("smoothstep", BOOL, Bool(false)),
+    ],
+    "bone_proximity" => &[req("falloff", F64), req("max_influences", USIZE)],
+    "by_face_tag" => &[req("rules", map(&STRING)), req("fallback_joint", STRING)],
+);
+
+pub(super) static WEIGHT_STOP: RecordDescriptor =
+    RecordDescriptor::plain(&[req("coord", METERS), req("joint", STRING)]);

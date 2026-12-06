@@ -5,10 +5,13 @@ use serde_json::{Number, Value};
 use super::expression::{Numeric, evaluate_located};
 use super::schema::{NodeFields, ROOT, Scalar, Shape};
 use super::{ParamDecl, ParamValue, ResolvedRecipe, TemplateBudget, charge, invalid};
-use crate::budget::{ModelBudget, ModelLedger};
+use crate::budget::ModelLedger;
+use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::recipe::canonical;
-use crate::recipe::text::{PathSegment, TextError, TextSourceMap, decode};
+use crate::recipe::text::{
+    PathSegment, TextError, TextResolveContext, TextSourceMap, decode, remap_material_slot,
+};
 
 #[derive(Clone, Copy)]
 pub(in crate::recipe) enum Overrides<'a> {
@@ -23,48 +26,90 @@ impl Overrides<'_> {
             Self::Cli(pairs) => pairs.iter().any(|(key, _)| key == name),
         }
     }
+
+    pub(in crate::recipe) fn select_text(
+        self,
+        embedded: &mut BTreeMap<String, ParamValue>,
+        declarations: BTreeMap<String, ParamDecl>,
+        ledger: &mut ModelLedger,
+        limits: &TemplateBudget,
+        source_map: &TextSourceMap,
+    ) -> Result<BTreeMap<String, ParamValue>, TextError> {
+        merge_overrides(embedded, self, &declarations, ledger, limits)?;
+        select_values(
+            declarations,
+            self,
+            Overrides::Typed(embedded),
+            ledger,
+            limits,
+            Some(source_map),
+        )
+    }
 }
 
 pub(in crate::recipe) fn resolve(
     bytes: &[u8],
     overrides: Overrides<'_>,
-    budget: &ModelBudget,
+    ledger: &mut ModelLedger,
     limits: &TemplateBudget,
     legacy: bool,
 ) -> Result<ResolvedRecipe, ModelError> {
-    let mut ledger = ModelLedger::new(budget);
-    let value = canonical::parse_raw(bytes, &mut ledger)?;
-    resolve_value(value, overrides, None, &mut ledger, limits, legacy, None)
-        .map_err(TextError::into_model_error)
+    let value = canonical::parse_raw(bytes, ledger)?;
+    resolve_value(value, overrides, ledger, limits, legacy).map_err(TextError::into_model_error)
 }
 
 pub(in crate::recipe) fn resolve_text(
-    value: Value,
-    embedded: &mut BTreeMap<String, ParamValue>,
-    overrides: Overrides<'_>,
+    mut value: Value,
+    selected: BTreeMap<String, ParamValue>,
     ledger: &mut ModelLedger,
     limits: &TemplateBudget,
-    source_map: &TextSourceMap,
-) -> Result<ResolvedRecipe, TextError> {
-    resolve_value(
-        value,
-        overrides,
-        Some(embedded),
-        ledger,
+    material_slots: &[u32],
+    context: TextResolveContext<'_>,
+) -> Result<(ResolvedRecipe, usize), TextError> {
+    let TextResolveContext {
+        source_map,
+        control,
+        steps,
+    } = context;
+    let is_template = value
+        .as_object_mut()
+        .and_then(|root| root.remove("params"))
+        .is_some();
+    let mut resolver = Resolver {
+        params: &selected,
         limits,
-        false,
-        Some(source_map),
-    )
+        limit_expansion: true,
+        expanded: 0,
+        substitutions: 0,
+        steps,
+        ledger,
+        account_work: true,
+        control,
+        material_slots,
+    };
+    resolver
+        .walk(&mut value, ROOT, false)
+        .map_err(|error| error.locate(Some(source_map)))?;
+    resolver.ledger.charge_work(resolver.steps - steps)?;
+    let had_template_markers = is_template || resolver.substitutions != 0;
+    let steps = resolver.steps;
+    let recipe = decode::recipe(source_map, &value, ledger)?;
+    Ok((
+        ResolvedRecipe {
+            recipe,
+            resolved_params: selected,
+            had_template_markers,
+        },
+        steps,
+    ))
 }
 
 fn resolve_value(
     mut value: Value,
     overrides: Overrides<'_>,
-    embedded: Option<&mut BTreeMap<String, ParamValue>>,
     ledger: &mut ModelLedger,
     limits: &TemplateBudget,
     legacy: bool,
-    source_map: Option<&TextSourceMap>,
 ) -> Result<ResolvedRecipe, TextError> {
     let declarations = value
         .as_object_mut()
@@ -83,23 +128,44 @@ fn resolve_value(
             .into());
         }
         for (name, declaration) in declarations {
-            let decl: ParamDecl = if let Some(map) = source_map {
-                decode::charge_decode(ledger, &declaration)?;
-                ledger.charge_buffer(12, size_of::<(String, ParamDecl, usize)>())?;
-                decode::declaration(map, &name, &declaration)?
-            } else {
-                serde_json::from_value(declaration)
-                    .map_err(|err| invalid(format!("params.{name}: {err}")))?
-            };
+            let decl = serde_json::from_value(declaration)
+                .map_err(|err| invalid(format!("params.{name}: {err}")))?;
             decls.insert(name, decl);
         }
     }
-    let effective_overrides = if let Some(embedded) = embedded {
-        merge_overrides(embedded, overrides, &decls, ledger, limits)?;
-        Overrides::Typed(embedded)
-    } else {
-        overrides
+    let selected = select_values(decls, overrides, overrides, ledger, limits, None)?;
+    let mut resolver = Resolver {
+        params: &selected,
+        limits,
+        limit_expansion: !legacy || is_template,
+        expanded: 0,
+        substitutions: 0,
+        steps: 0,
+        ledger,
+        account_work: false,
+        control: CsgControl::default(),
+        material_slots: &[],
     };
+    resolver
+        .walk(&mut value, ROOT, false)
+        .map_err(|error| error.locate(None))?;
+    let had_template_markers = is_template || resolver.substitutions != 0;
+    let recipe = canonical::finish(value)?;
+    Ok(ResolvedRecipe {
+        recipe,
+        resolved_params: selected,
+        had_template_markers,
+    })
+}
+
+fn select_values(
+    decls: BTreeMap<String, ParamDecl>,
+    overrides: Overrides<'_>,
+    effective_overrides: Overrides<'_>,
+    ledger: &mut ModelLedger,
+    limits: &TemplateBudget,
+    source_map: Option<&TextSourceMap>,
+) -> Result<BTreeMap<String, ParamValue>, TextError> {
     let mut selected = BTreeMap::new();
     let mut override_bytes = 0;
     match effective_overrides {
@@ -124,7 +190,12 @@ fn resolve_value(
                 if source_map.is_some() {
                     ledger.charge_buffer(12, size_of::<(String, ParamValue, usize)>())?;
                 }
-                let value = value.clone().normalized_for(decl.kind);
+                let value = match (source_map, decl.kind, value) {
+                    (Some(_), super::ParamKind::Float, ParamValue::Float(number)) => {
+                        ParamValue::Float(*number)
+                    }
+                    _ => value.clone().normalized_for(decl.kind),
+                };
                 check_override(decl, name, &value).map_err(locate)?;
                 selected.insert(name.clone(), value);
             }
@@ -150,33 +221,7 @@ fn resolve_value(
         }
         selected.entry(name).or_insert(decl.default);
     }
-    let mut resolver = Resolver {
-        params: &selected,
-        limits,
-        limit_expansion: !legacy || is_template,
-        expanded: 0,
-        substitutions: 0,
-        steps: 0,
-        ledger,
-        account_work: source_map.is_some(),
-    };
-    resolver
-        .walk(&mut value, ROOT)
-        .map_err(|error| error.locate(source_map))?;
-    if source_map.is_some() {
-        resolver.ledger.charge_work(resolver.steps)?;
-    }
-    let had_template_markers = is_template || resolver.substitutions != 0;
-    let recipe = if let Some(map) = source_map {
-        decode::recipe(map, &value, ledger)?
-    } else {
-        canonical::finish(value)?
-    };
-    Ok(ResolvedRecipe {
-        recipe,
-        resolved_params: selected,
-        had_template_markers,
-    })
+    Ok(selected)
 }
 
 fn merge_overrides(
@@ -290,6 +335,8 @@ struct Resolver<'a> {
     steps: usize,
     ledger: &'a mut ModelLedger,
     account_work: bool,
+    control: CsgControl<'a>,
+    material_slots: &'a [u32],
 }
 
 impl Resolver<'_> {
@@ -318,17 +365,25 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    fn walk(&mut self, value: &mut Value, shape: Shape) -> Result<(), ResolveError> {
+    fn walk(
+        &mut self,
+        value: &mut Value,
+        shape: Shape,
+        material_selector: bool,
+    ) -> Result<(), ResolveError> {
         if self.account_work {
+            self.control.check()?;
             self.ledger.charge_work(1)?;
         }
         if let Some(object) = value.as_object()
             && let Some(scalar) = shape.marker_scalar(object)
         {
-            return self.marker(value, scalar).map_err(|mut failure| {
-                failure.prefix_path = true;
-                failure
-            });
+            return self
+                .marker(value, scalar, material_selector)
+                .map_err(|mut failure| {
+                    failure.prefix_path = true;
+                    failure
+                });
         }
         match value {
             Value::Object(object) => {
@@ -350,10 +405,12 @@ impl Resolver<'_> {
                         Some(node) => node.field(key),
                         None => shape.field(key),
                     };
-                    self.walk(item, child).map_err(|mut error| {
-                        error.path.push(PathSegment::Key(key.clone()));
-                        error
-                    })?;
+                    let material_selector = matches!(shape, Shape::Selector) && key == "material";
+                    self.walk(item, child, material_selector)
+                        .map_err(|mut error| {
+                            error.path.push(PathSegment::Key(key.clone()));
+                            error
+                        })?;
                 }
             }
             Value::Array(array) => {
@@ -364,7 +421,7 @@ impl Resolver<'_> {
                 };
                 for (index, item) in array.iter_mut().enumerate() {
                     self.bytes(usize::from(index != 0))?;
-                    self.walk(item, child).map_err(|mut error| {
+                    self.walk(item, child, false).map_err(|mut error| {
                         error.path.push(PathSegment::Index(index));
                         error
                     })?;
@@ -378,7 +435,12 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    fn marker(&mut self, value: &mut Value, scalar: Scalar) -> Result<(), ResolveError> {
+    fn marker(
+        &mut self,
+        value: &mut Value,
+        scalar: Scalar,
+        material_selector: bool,
+    ) -> Result<(), ResolveError> {
         let object = value.as_object().expect("marker object");
         if object.len() != 1 {
             return Err(invalid("scalar marker must contain exactly one key").into());
@@ -399,7 +461,7 @@ impl Resolver<'_> {
             self.limits.max_substitutions,
             "template substitutions",
         )?;
-        let result = match key.as_str() {
+        let mut result = match key.as_str() {
             "$param" => {
                 let param = self
                     .params
@@ -432,8 +494,13 @@ impl Resolver<'_> {
             )?,
             _ => unreachable!(),
         };
-        self.bytes(match &result {
-            Value::Number(n) => n.to_string().len(),
+        self.bytes(match &mut result {
+            Value::Number(number) => {
+                if material_selector {
+                    remap_material_slot(number, self.material_slots);
+                }
+                number.to_string().len()
+            }
             Value::Bool(true) => 4,
             Value::Bool(false) => 5,
             _ => unreachable!(),

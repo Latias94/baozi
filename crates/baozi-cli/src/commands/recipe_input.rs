@@ -6,9 +6,10 @@ use std::io::{self, BufRead, BufReader, Read, Seek};
 use std::path::Path;
 
 use baozi::CancellationToken;
+use baozi::model::csg::CsgControl;
 use baozi::model::recipe::text::{
-    ParsedBziRecipe, RecipeFormat, TextError, TextParseBudget, detect_recipe_format,
-    parse_recipe_bzi_with_raw_params,
+    NullResolver, ParsedBziRecipe, RecipeFormat, TextError, TextParseBudget, detect_recipe_format,
+    parse_recipe_bzi_with_raw_params_with_control,
 };
 use baozi::model::recipe::{ParamDecl, ParamValue, TemplateBudget};
 use baozi::model::{ModelBudget, ModelError, ModelErrorKind};
@@ -30,12 +31,6 @@ pub(super) fn read(
     if !metadata.is_file() {
         return Err(not_file());
     }
-    let recipe_limit = |limit| {
-        SessionError::new(
-            SessionErrorKind::BudgetExceeded,
-            format!("recipe exceeds the {limit} byte limit"),
-        )
-    };
     let limit = if json_limit == bzi_limit {
         bzi_limit
     } else {
@@ -49,7 +44,46 @@ pub(super) fn read(
     if metadata.len() > limit as u64 {
         return Err(recipe_limit(limit));
     }
-    let mut reader = file.take((limit as u64).saturating_add(1));
+    let bytes = read_bounded(file, limit, cancellation)?;
+    let format = detect_recipe_format(&bytes);
+    if format == RecipeFormat::BziText && bytes.len() > bzi_limit {
+        return Err(recipe_limit(bzi_limit));
+    }
+    Ok((format, bytes))
+}
+
+pub(super) fn read_stdin(
+    limit: usize,
+    cancellation: &CancellationToken,
+) -> Result<Vec<u8>, SessionError> {
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Duration;
+
+    let (send, receive) = mpsc::channel();
+    let token = cancellation.clone();
+    std::thread::Builder::new()
+        .name("baozi-recipe-stdin".into())
+        .spawn(move || {
+            let _ = send.send(read_bounded(io::stdin().lock(), limit, &token));
+        })?;
+    loop {
+        check_cancelled(cancellation)?;
+        match receive.recv_timeout(Duration::from_millis(25)) {
+            Ok(result) => return result,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::other("stdin reader disconnected").into());
+            }
+        }
+    }
+}
+
+pub(super) fn read_bounded(
+    reader: impl Read,
+    limit: usize,
+    cancellation: &CancellationToken,
+) -> Result<Vec<u8>, SessionError> {
+    let mut reader = reader.take((limit as u64).saturating_add(1));
     let mut bytes = Vec::new();
     let mut buffer = [0; 8192];
     loop {
@@ -65,11 +99,30 @@ pub(super) fn read(
         }
         bytes.extend_from_slice(&buffer[..count]);
     }
-    let format = detect_recipe_format(&bytes);
-    if format == RecipeFormat::BziText && bytes.len() > bzi_limit {
-        return Err(recipe_limit(bzi_limit));
+    Ok(bytes)
+}
+
+fn recipe_limit(limit: usize) -> SessionError {
+    SessionError::new(
+        SessionErrorKind::BudgetExceeded,
+        format!("recipe exceeds the {limit} byte limit"),
+    )
+}
+
+pub(super) fn is_stdin(path: &Path) -> bool {
+    path == Path::new("-")
+}
+
+pub(super) fn has_extension(path: &Path, extension: &str) -> bool {
+    path.extension()
+        .is_some_and(|actual| actual.eq_ignore_ascii_case(extension))
+}
+
+pub(super) fn control(cancellation: &CancellationToken) -> CsgControl<'_> {
+    CsgControl {
+        cancel: Some(cancellation),
+        deadline: None,
     }
-    Ok((format, bytes))
 }
 
 fn probe_format(
@@ -123,15 +176,18 @@ pub(super) fn parse_bzi<'a>(
     pairs: &[(String, String)],
     budget: &ModelBudget,
     templates: &TemplateBudget,
+    cancellation: &CancellationToken,
 ) -> Result<(&'a str, ParsedBziRecipe), TextError> {
     let source = std::str::from_utf8(bytes)
         .map_err(|error| ModelError::new(ModelErrorKind::InvalidRecipe, error.to_string()))?;
-    let parsed = parse_recipe_bzi_with_raw_params(
+    let parsed = parse_recipe_bzi_with_raw_params_with_control(
         source,
         pairs,
         budget,
         &TextParseBudget::for_model(budget),
         templates,
+        control(cancellation),
+        &NullResolver,
     )?;
     Ok((source, parsed))
 }

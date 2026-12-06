@@ -1,13 +1,14 @@
 use std::{collections::BTreeMap, fmt::Write};
 
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
 use crate::error::{corrupt, invalid};
 use crate::store::{Maintenance, ObjectKind, valid_id};
 use crate::{
-    ExpectedHead, SessionBudget, SessionError, SessionErrorKind, SessionHead, SessionReceipt,
-    SessionRequest,
+    EditOp, ExpectedHead, SessionBudget, SessionError, SessionErrorKind, SessionHead,
+    SessionReceipt, SessionRequest,
 };
 
 use super::HeadManifest;
@@ -258,7 +259,16 @@ pub(crate) fn check_request_id(request_id: &str) -> Result<(), SessionError> {
     Ok(())
 }
 
-pub(crate) fn request_digest(request: &SessionRequest, bytes: &[u8]) -> String {
+pub(crate) fn request_digest(
+    request: &SessionRequest,
+    mut bytes: Vec<u8>,
+    max_recipe_bytes: usize,
+) -> Result<String, SessionError> {
+    if let SessionRequest::Edit(edit) = request
+        && edit.ops.iter().any(EditOp::has_bzi_payload)
+    {
+        bytes = normalize_bzi_leaves(&bytes, &edit.ops, max_recipe_bytes)?;
+    }
     let mut hash = Sha256::new();
     hash.update(b"baozi-req-intent-v1\0");
     hash.update((bytes.len() as u64).to_le_bytes());
@@ -272,5 +282,41 @@ pub(crate) fn request_digest(request: &SessionRequest, bytes: &[u8]) -> String {
     for byte in hash.finalize() {
         write!(hex, "{byte:02x}").expect("writing to String cannot fail");
     }
-    hex
+    Ok(hex)
+}
+
+fn normalize_bzi_leaves(
+    bytes: &[u8],
+    ops: &[EditOp],
+    max_recipe_bytes: usize,
+) -> Result<Vec<u8>, SessionError> {
+    #[derive(Deserialize)]
+    struct Frame<'a> {
+        #[serde(borrow)]
+        ops: Vec<RecipeLeaf<'a>>,
+    }
+
+    #[derive(Deserialize)]
+    struct RecipeLeaf<'a> {
+        #[serde(borrow)]
+        recipe: Option<&'a RawValue>,
+    }
+
+    // Use borrowed lexemes from the serialized frame so all bytes outside each
+    // BZI leaf, including JSON recipes in the same batch, retain their identity.
+    let frame: Frame<'_> = serde_json::from_slice(bytes).map_err(invalid)?;
+    let mut normalized = Vec::new();
+    let mut cursor = 0;
+    for (leaf, op) in frame.ops.into_iter().zip(ops) {
+        if op.has_bzi_payload() {
+            let raw = leaf.recipe.expect("serialized replacement has a recipe");
+            let start = raw.get().as_ptr().addr() - bytes.as_ptr().addr();
+            let decoded = crate::edit::decode_bzi_source(raw, max_recipe_bytes)?;
+            normalized.extend_from_slice(&bytes[cursor..start]);
+            serde_json::to_writer(&mut normalized, &decoded).map_err(invalid)?;
+            cursor = start + raw.get().len();
+        }
+    }
+    normalized.extend_from_slice(&bytes[cursor..]);
+    Ok(normalized)
 }

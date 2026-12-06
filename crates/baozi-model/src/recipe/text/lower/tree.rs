@@ -1,43 +1,65 @@
 //! Lower compound values using a bounded, ledger-accounted stack.
 //! The JSON nesting limit must also work on small native and WASM stacks.
 
-use std::{ops::Range, slice::Iter};
+use std::slice::Iter;
 
+use super::expand::LoopRange;
 use super::*;
+use crate::recipe::metadata::{Discriminator, ScalarWidth};
+use crate::recipe::text::sugar::{self, FlattenedRecord};
+
+mod slots;
 
 struct RecordFrame<'v> {
     fields: Iter<'v, Field>,
     rule: Rule,
     id: usize,
-    tag: Option<Token>,
-    amplitude: Dimension,
-    piped: bool,
+    variant: Option<&'static str>,
+    fields_all: &'v [Field],
+    pipe_key: Option<&'static str>,
+    flat: Option<FlatFrame>,
     object: Map<String, Json>,
-    pending: Option<String>,
+    pending: Option<(String, bool)>,
+}
+
+struct FlatFrame {
+    rule: Rule,
+    variant: Option<&'static str>,
+    key: &'static str,
+    id: usize,
+    object: Map<String, Json>,
 }
 
 struct ArrayFrame<'v> {
     items: Iter<'v, Item<Value>>,
-    loops: Vec<ArrayLoop<'v>>,
+    nested: Vec<ArrayScope<'v>>,
     element: Rule,
     parent: usize,
     output: Vec<Json>,
+    binding_mark: usize,
 }
 
-struct ArrayLoop<'v> {
-    repeat: &'v Repeat<Value>,
-    remaining: Range<u64>,
+struct ArrayScope<'v> {
+    repeat: Option<(&'v Repeat<Value>, LoopRange)>,
     resume: Iter<'v, Item<Value>>,
+    binding_mark: usize,
 }
 
 impl<'v> ArrayFrame<'v> {
-    fn new(items: &'v [Item<Value>], element: Rule, parent: usize, output: Vec<Json>) -> Self {
+    fn new(
+        items: &'v [Item<Value>],
+        element: Rule,
+        parent: usize,
+        output: Vec<Json>,
+        binding_mark: usize,
+    ) -> Self {
         Self {
             items: items.iter(),
-            loops: Vec::new(),
+            nested: Vec::new(),
             element,
             parent,
             output,
+            binding_mark,
         }
     }
 }
@@ -62,7 +84,7 @@ enum Task<'v> {
     EndPlacement,
 }
 
-impl Lowerer<'_, '_> {
+impl<'a> Lowerer<'a, '_> {
     pub(super) fn value(
         &mut self,
         value: &Value,
@@ -102,7 +124,14 @@ impl Lowerer<'_, '_> {
         parent: usize,
         output: &mut Vec<Json>,
     ) -> Result<(), TextError> {
-        let frame = ArrayFrame::new(values, element, parent, std::mem::take(output));
+        let frame = ArrayFrame::new(
+            values,
+            element,
+            parent,
+            std::mem::take(output),
+            self.bindings.len(),
+        );
+        self.local_depth += 1;
         let Json::Array(array) = self.tree(Task::Elements(frame))? else {
             unreachable!()
         };
@@ -115,6 +144,7 @@ impl Lowerer<'_, '_> {
         push(&mut tasks, initial, self.ledger)?;
         let mut result = None;
         while let Some(task) = tasks.pop() {
+            self.control.check()?;
             match task {
                 Task::Value {
                     value,
@@ -123,8 +153,11 @@ impl Lowerer<'_, '_> {
                     key_span,
                 } => {
                     self.ledger.charge_work(1)?;
-                    self.origin(id, value.span, key_span)?;
-                    if matches!(rule, Rule::Record(Record::Placement)) {
+                    let mut value = value;
+                    if rule.record_kind() == Some(Record::Placement) {
+                        while let Form::If(branch) = &value.kind {
+                            value = self.placement_branch(branch, value.span)?;
+                        }
                         self.placement_depth += 1;
                         self.ledger
                             .check_depth(self.placement_depth)
@@ -133,6 +166,7 @@ impl Lowerer<'_, '_> {
                         self.ledger.charge_instances(1)?;
                         push(&mut tasks, Task::EndPlacement, self.ledger)?;
                     }
+                    self.origin(id, value.span, key_span)?;
                     match &value.kind {
                         Form::Record(fields) => push(
                             &mut tasks,
@@ -145,19 +179,27 @@ impl Lowerer<'_, '_> {
                             },
                             self.ledger,
                         )?,
-                        Form::Tagged(tag, fields) => push(
-                            &mut tasks,
-                            Task::Record {
-                                fields,
-                                rule,
-                                id,
-                                tag: Some(*tag),
-                                source: None,
-                            },
-                            self.ledger,
-                        )?,
+                        Form::Tagged(tag, fields)
+                            if !matches!(
+                                rule.bare_name(),
+                                crate::recipe::metadata::BareNameRule::DefRef
+                            ) =>
+                        {
+                            push(
+                                &mut tasks,
+                                Task::Record {
+                                    fields,
+                                    rule,
+                                    id,
+                                    tag: Some(*tag),
+                                    source: None,
+                                },
+                                self.ledger,
+                            )?
+                        }
                         Form::Array(items) => {
                             self.json_bytes.add(2)?;
+                            self.local_depth += 1;
                             push(
                                 &mut tasks,
                                 Task::Elements(ArrayFrame::new(
@@ -165,6 +207,7 @@ impl Lowerer<'_, '_> {
                                     rule.element(),
                                     id,
                                     Vec::new(),
+                                    self.bindings.len(),
                                 )),
                                 self.ledger,
                             )?;
@@ -185,27 +228,71 @@ impl Lowerer<'_, '_> {
                     }
                 }
                 Task::Fields(mut frame) => {
-                    if let Some(key) = frame.pending.take() {
-                        self.insert(
-                            &mut frame.object,
-                            key,
-                            result.take().expect("lowered field"),
-                        )?;
+                    if let Some((key, flattened)) = frame.pending.take() {
+                        let object = if flattened {
+                            &mut frame.flat.as_mut().expect("flattened field").object
+                        } else {
+                            &mut frame.object
+                        };
+                        self.insert(object, key, result.take().expect("lowered field"))?;
                     }
                     if let Some(field) = frame.fields.next() {
                         let (key, key_span) = self.key(field, &field.value)?;
-                        if frame.piped && key == "source" {
+                        if frame.pipe_key == Some(key.as_str()) {
                             return Err(TextError::invalid(
                                 key_span,
                                 "a piped stage already has a source",
                             ));
                         }
-                        self.ensure_unique(&frame.object, &key, key_span)?;
-                        self.json_bytes.field(&key, !frame.object.is_empty())?;
-                        let id = self.map.key(frame.id, &key, self.ledger)?;
-                        let op = frame.tag.map_or("", |token| token.text(self.source));
-                        let rule = frame.rule.field(&key, op, frame.amplitude);
-                        frame.pending = Some(key);
+                        let flat_rule = frame.flat.as_ref().and_then(|flat| {
+                            let rule = flat.rule.field_with_sibling(&key, flat.variant, |_| None);
+                            rule.descriptor().map(|_| rule)
+                        });
+                        let (object, parent, rule) = if let Some(rule) = flat_rule {
+                            let flat = frame.flat.as_ref().expect("flattened field");
+                            (&flat.object, flat.id, rule)
+                        } else {
+                            let rule = if frame.variant.is_none()
+                                && matches!(frame.rule, Rule::Parameter(_))
+                            {
+                                frame.rule.field(&key, "float", Dimension::Other)
+                            } else if let Some(rule) = frame.rule.map_value() {
+                                rule
+                            } else {
+                                frame.rule.field_with_sibling(&key, frame.variant, |path| {
+                                    self.sibling(frame.fields_all, path)
+                                })
+                            };
+                            (&frame.object, frame.id, rule)
+                        };
+                        if self.in_part()
+                            && frame.rule.record_kind() == Some(Record::FaceSelector)
+                            && key == "material"
+                        {
+                            return Err(TextError::coded(
+                                "bzi.private_material_selector",
+                                key_span,
+                                "numeric material selectors are not allowed in a part; use a face tag",
+                            ));
+                        }
+                        self.ensure_unique(object, &key, key_span)?;
+                        self.json_bytes.field(&key, !object.is_empty())?;
+                        let id = self.map.key(parent, &key, self.ledger)?;
+                        frame.pending = Some((key, flat_rule.is_some()));
+                        if matches!(frame.rule, Rule::Parameter(_))
+                            && rule.descriptor().is_some_and(|field| field.name == "type")
+                            && let Form::Scalar(token) = field.value.kind
+                            && matches!(
+                                token.text(self.source),
+                                "length" | "angle" | "\"length\"" | "\"angle\""
+                            )
+                        {
+                            self.origin(id, field.value.span, Some(key_span))?;
+                            self.json_bytes.value("float")?;
+                            result = Some(Json::String(self.copy_string("float")?));
+                            push(&mut tasks, Task::Fields(frame), self.ledger)?;
+                            continue;
+                        }
                         push(&mut tasks, Task::Fields(frame), self.ledger)?;
                         push(
                             &mut tasks,
@@ -218,6 +305,13 @@ impl Lowerer<'_, '_> {
                             self.ledger,
                         )?;
                     } else {
+                        if let Some(flat) = frame.flat.take() {
+                            self.insert_fixed(
+                                &mut frame.object,
+                                flat.key,
+                                Json::Object(flat.object),
+                            )?;
+                        }
                         result = Some(Json::Object(frame.object));
                     }
                 }
@@ -243,9 +337,11 @@ impl Lowerer<'_, '_> {
                             self.ledger,
                         )?;
                     } else {
-                        let bytes = product(frame.loops.capacity(), size_of::<ArrayLoop<'_>>())?;
-                        drop(frame.loops);
+                        let bytes = product(frame.nested.capacity(), size_of::<ArrayScope<'_>>())?;
+                        drop(frame.nested);
                         self.ledger.release_memory(bytes);
+                        self.local_depth -= 1;
+                        self.bindings.truncate(frame.binding_mark);
                         result = Some(Json::Array(frame.output));
                     }
                 }
@@ -267,48 +363,23 @@ impl Lowerer<'_, '_> {
         Ok(result.expect("lowered value"))
     }
 
-    fn leaf(&mut self, value: &Value, rule: Rule, id: usize) -> Result<Json, TextError> {
-        let scalar = match &value.kind {
-            Form::Scalar(token)
-                if matches!(rule, Rule::Record(Record::Attach))
-                    && token.kind == Kind::Ident
-                    && token.text(self.source) == "on_top" =>
-            {
-                return self.on_top_literal(token.span, id);
-            }
-            Form::Scalar(token) => self.scalar(*token)?,
-            Form::Number { token, negative } => {
-                let raw = token.text(self.source);
-                self.check_unit(*token, rule.dimension())?;
-                super::super::units::number(raw, *negative, self.ledger)
-                    .map(Json::Number)
-                    .map_err(|error| TextError::at(error, value.span))?
-            }
-            Form::Call(name, args) => return self.value_call(*name, args, rule, id),
-            Form::Param(token) => {
-                if token.kind == Kind::Ident
-                    && let Some(index) = self.loop_value(token.text(self.source))
-                {
-                    Json::from(index)
-                } else {
-                    self.json_bytes.add(2)?;
-                    self.json_bytes.field("$param", false)?;
-                    let name = Json::String(self.name(*token)?);
-                    self.json_bytes.value(&name)?;
-                    let mut object = Map::new();
-                    self.insert_fixed(&mut object, "$param", name)?;
-                    return Ok(Json::Object(object));
+    fn placement_branch<'v>(
+        &mut self,
+        mut branch: &'v Conditional<Value>,
+        span: TextSpan,
+    ) -> Result<&'v Value, TextError> {
+        loop {
+            match self.active_branch(branch)? {
+                [Item::Entry(value)] => return Ok(value),
+                [Item::If(nested)] => branch = nested,
+                _ => {
+                    return Err(TextError::invalid(
+                        span,
+                        "expected one placement per branch",
+                    ));
                 }
             }
-            Form::Expr(range) => {
-                return self.expression(range.clone(), rule.dimension(), id, value.span);
-            }
-            _ => unreachable!("compound value handled by work stack"),
-        };
-        self.json_bytes
-            .value(&scalar)
-            .map_err(|error| TextError::at(error, value.span))?;
-        Ok(scalar)
+        }
     }
 
     fn record_frame<'v>(
@@ -322,20 +393,19 @@ impl Lowerer<'_, '_> {
     ) -> Result<Option<RecordFrame<'v>>, TextError> {
         self.json_bytes.add(2)?;
         let mut object = Map::new();
-        let record = match rule {
-            Rule::Record(record) => Some(record),
-            _ => None,
-        };
+        let record = rule.record_kind();
         let op = tag.map_or("", |token| token.text(self.source));
-        let amplitude = if matches!(record, Some(Record::Motion)) {
-            self.channel_dimension(fields)?
+        let variant = if tag.is_some() {
+            rule.record_descriptor()
+                .and_then(|record| record.variant(op))
+                .map(|variant| variant.name)
         } else {
-            Dimension::Other
+            self.authored_variant(rule, fields)
         };
         if let Some(token) = tag {
-            if let Some(field) = record.and_then(Record::tag) {
+            if let Some(field) = rule.tag() {
                 self.generated_field(&mut object, id, field, op, token.span)?;
-            } else if record.is_some_and(Record::external_tag) {
+            } else if rule.external_tag() {
                 self.json_bytes.field(op, false)?;
                 let id = self.map.key(id, op, self.ledger)?;
                 self.origin(id, token.span, Some(token.span))?;
@@ -353,25 +423,56 @@ impl Lowerer<'_, '_> {
                     self.ledger,
                 )?;
                 return Ok(None);
-            } else if !(matches!(record, Some(Record::Placement)) && op == "root") {
+            } else if record.and_then(sugar::record_literal_tag) != Some(op) {
                 return Err(TextError::invalid(
                     token.span,
                     "tagged record is not supported here",
                 ));
             }
         }
-        if let Some(source) = source {
+        let pipe_key = if let Some(source) = source {
             let token = tag.expect("piped operation tag");
             self.require_pipe_source(op, token.span)?;
-            self.generated_field(&mut object, id, "source", source, token.span)?;
-        }
+            let key = sugar::pipe_input(op).expect("validated pipe input").name;
+            self.generated_field(&mut object, id, key, source, token.span)?;
+            Some(key)
+        } else {
+            None
+        };
+        let flat = if let Some(flat) =
+            record.and_then(|record| sugar::flattened_record(record, variant))
+        {
+            let needed = flat
+                .uses_flat_fields(fields.iter().map(|field| self.raw_key(field)))
+                .map_err(|_| {
+                    TextError::invalid(
+                        tag.map_or_else(
+                            || {
+                                fields
+                                    .first()
+                                    .map_or(TextSpan::new(0, 0), |field| field.value.span)
+                            },
+                            |tag| tag.span,
+                        ),
+                        "cannot mix flattened and nested record fields",
+                    )
+                })?;
+            if needed {
+                Some(self.flat_frame(flat, fields, &object, id)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         Ok(Some(RecordFrame {
             fields: fields.iter(),
             rule,
             id,
-            tag,
-            amplitude,
-            piped: source.is_some(),
+            variant,
+            fields_all: fields,
+            pipe_key,
+            flat,
             object,
             pending: None,
         }))
@@ -387,45 +488,116 @@ impl Lowerer<'_, '_> {
                 match item {
                     Item::Entry(value) => return Ok(Some(value)),
                     Item::For(repeat) => {
-                        if !matches!(frame.element, Rule::Record(Record::Placement)) {
-                            return Err(TextError::invalid(
-                                repeat.variable.span,
-                                "array loops require a placement list",
-                            ));
-                        }
-                        let mut remaining = repeat.range.clone();
+                        let mut remaining = self.loop_range(repeat)?;
                         if let Some(index) = remaining.next() {
-                            self.ledger.charge_work(1)?;
-                            push(
-                                &mut self.scope,
-                                (repeat.variable.text(self.source), index),
-                                self.ledger,
-                            )?;
+                            self.push_iteration(repeat.variable, index)?;
                             let resume = std::mem::replace(&mut frame.items, repeat.body.iter());
                             push(
-                                &mut frame.loops,
-                                ArrayLoop {
-                                    repeat,
-                                    remaining,
+                                &mut frame.nested,
+                                ArrayScope {
+                                    repeat: Some((repeat, remaining)),
                                     resume,
+                                    binding_mark: self.bindings.len(),
                                 },
                                 self.ledger,
                             )?;
                         }
                     }
+                    Item::If(branch) => {
+                        let selected = self.active_branch(branch)?;
+                        let resume = std::mem::replace(&mut frame.items, selected.iter());
+                        push(
+                            &mut frame.nested,
+                            ArrayScope {
+                                repeat: None,
+                                resume,
+                                binding_mark: self.bindings.len(),
+                            },
+                            self.ledger,
+                        )?;
+                    }
+                    Item::Let { name, ty, value } => self.let_binding(*name, ty.as_ref(), value)?,
+                    Item::Assert { condition, message } => {
+                        self.assertion(condition, message.as_ref())?
+                    }
                 }
-            } else if let Some(active) = frame.loops.last_mut() {
-                if let Some(index) = active.remaining.next() {
-                    self.ledger.charge_work(1)?;
+            } else if let Some(active) = frame.nested.last_mut() {
+                self.bindings.truncate(active.binding_mark);
+                if let Some((repeat, index)) = active
+                    .repeat
+                    .as_mut()
+                    .and_then(|(repeat, remaining)| remaining.next().map(|index| (*repeat, index)))
+                {
+                    self.control.check()?;
                     self.scope.last_mut().expect("active array loop").1 = index;
-                    frame.items = active.repeat.body.iter();
+                    frame.items = repeat.body.iter();
                 } else {
-                    frame.items = frame.loops.pop().expect("active array loop").resume;
-                    self.scope.pop();
+                    let scope = frame.nested.pop().expect("active array scope");
+                    frame.items = scope.resume;
+                    if scope.repeat.is_some() {
+                        self.pop_iteration();
+                    }
                 }
             } else {
                 return Ok(None);
             }
         }
+    }
+
+    fn raw_key(&self, field: &Field) -> &'a str {
+        match field.key {
+            Key::Fixed(key) => key,
+            Key::Token(key) => key.text(self.source).trim_matches('"'),
+        }
+    }
+
+    fn authored_variant(&self, rule: Rule, fields: &[Field]) -> Option<&'static str> {
+        let descriptor = rule.record_descriptor()?;
+        let Discriminator::Internal(tag) = descriptor.discriminator else {
+            return None;
+        };
+        let variant = self.sibling(fields, &[tag.name])?;
+        let variant = if matches!(rule, Rule::Parameter(_)) && matches!(variant, "length" | "angle")
+        {
+            "float"
+        } else {
+            variant
+        };
+        Some(descriptor.variant(variant)?.name)
+    }
+
+    fn sibling(&self, fields: &[Field], path: &[&str]) -> Option<&'a str> {
+        let (key, rest) = path.split_first()?;
+        let value = &fields
+            .iter()
+            .find(|field| self.raw_key(field) == *key)?
+            .value;
+        match (&value.kind, rest) {
+            (Form::Scalar(token), []) => Some(token.text(self.source).trim_matches('"')),
+            (Form::Tagged(token, _), [key]) if *key == "kind" => Some(token.text(self.source)),
+            (Form::Record(fields) | Form::Tagged(_, fields), _) => self.sibling(fields, rest),
+            _ => None,
+        }
+    }
+
+    fn flat_frame(
+        &mut self,
+        flat: FlattenedRecord,
+        fields: &[Field],
+        object: &Map<String, Json>,
+        parent: usize,
+    ) -> Result<FlatFrame, TextError> {
+        let key = flat.outer.name;
+        let rule = Rule::Record(flat.inner);
+        self.json_bytes.field(key, !object.is_empty())?;
+        self.json_bytes.add(2)?;
+        let id = self.map.key(parent, key, self.ledger)?;
+        Ok(FlatFrame {
+            rule,
+            variant: self.authored_variant(rule, fields),
+            key,
+            id,
+            object: Map::new(),
+        })
     }
 }

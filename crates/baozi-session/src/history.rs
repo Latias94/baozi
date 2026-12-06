@@ -270,14 +270,16 @@ pub(crate) fn read_revision_with_inputs(
 ) -> Result<Option<(RecipeRevision, InputProtection)>, SessionError> {
     let Some(id) = id else { return Ok(None) };
     let bytes = store.get_object(ObjectKind::RecipeRev, id)?;
-    if let Ok(stored) =
-        serde_json::from_slice::<RevisionObject<RecipeRevision, InputProtection>>(&bytes)
-    {
-        return Ok(Some((stored.revision, stored.input_protection)));
-    }
-    let revision: RecipeRevision = serde_json::from_slice(&bytes)
+    let wrapped = serde_json::from_slice::<
+        RevisionObject<&serde_json::value::RawValue, InputProtection>,
+    >(&bytes);
+    let (bytes, protection) = match wrapped {
+        Ok(stored) => (stored.revision.get().as_bytes(), stored.input_protection),
+        Err(_) => (&*bytes, InputProtection::legacy()),
+    };
+    let revision: RecipeRevision = serde_json::from_slice(bytes)
         .map_err(|error| corrupt(format!("invalid revision object {id}: {error}")))?;
-    Ok(Some((revision, InputProtection::legacy())))
+    Ok(Some((revision, protection)))
 }
 
 /// One physical commit returned by the history log.

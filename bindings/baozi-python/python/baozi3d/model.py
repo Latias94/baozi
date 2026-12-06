@@ -24,12 +24,23 @@ from ._baozi3d import (
     ModelDiagnostic as ModelDiagnostic,
     Profile2D as Profile2D,
     Scene,
+    check_recipe_bzi as check_recipe_bzi,
     compile_recipe_text as compile_recipe_text,
     format_recipe_bzi as format_recipe_bzi,
+    format_source_bzi as format_source_bzi,
     parse_bzi_to_recipe_json as parse_bzi_to_recipe_json,
 )
 from ._typing import ModelBudget as ModelBudget
 from ._typing import ParamKind as ParamKind, ParamValue as _Value
+from ._typing import (
+    TemplateBudget as TemplateBudget,
+    TextByteSpan as TextByteSpan,
+    TextCheckReport as TextCheckReport,
+    TextCheckStats as TextCheckStats,
+    TextCheckUsage as TextCheckUsage,
+    TextDiagnostic as TextDiagnostic,
+    TextParseBudget as TextParseBudget,
+)
 
 __all__ = [
     "Path3D", "LoftSection", "EdgeSelector", "DeformKind", "Param", "ParamDecl", "ParamKind", "ParamRef", "ParamExpr",
@@ -38,7 +49,9 @@ __all__ = [
     "ModelBudget", "ModelDiagnostic", "Profile2D", "Socket", "SocketRef", "Solid",
     "AlphaMode", "Attach", "CreaseRule", "Joint", "Motion", "ScalarPattern", "Skeleton",
     "SkinBind", "Texture", "TextureSlot",
-    "compile_recipe_text", "format_recipe_bzi", "parse_bzi_to_recipe_json",
+    "TemplateBudget", "TextByteSpan", "TextCheckReport", "TextCheckStats", "TextCheckUsage",
+    "TextDiagnostic", "TextParseBudget",
+    "check_recipe_bzi", "compile_recipe_text", "format_recipe_bzi", "format_source_bzi", "parse_bzi_to_recipe_json",
 ]
 
 _ZERO = (0.0, 0.0, 0.0)

@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-use super::{TextParseBudget, check_limit, parse_with_ledger};
+use super::{TextError, TextParseBudget, check_limit, parse_inner};
 use crate::budget::{ModelBudget, ModelLedger, overflow};
+use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::recipe::canonical::{self, ZeroSign};
 use crate::recipe::params::Overrides;
@@ -23,17 +24,43 @@ pub fn format_recipe_bzi(
     budget: &ModelBudget,
     limits: &TextParseBudget,
 ) -> Result<String, ModelError> {
-    let mut staging = ModelLedger::new(&ModelBudget {
-        max_recipe_bytes: budget.max_recipe_bytes.min(limits.max_resolved_json_bytes),
-        ..budget.clone()
-    });
-    let json = canonical::json_bounded(recipe, &mut staging)?;
+    let mut staging = ModelLedger::new(budget);
+    let json = canonical::json_bounded(recipe, &mut staging, limits.max_resolved_json_bytes)?;
     let document =
-        canonical::parse_raw_unbilled(json.as_bytes(), &mut staging, ZeroSign::Normalize)?;
+        canonical::parse_raw_unbilled(json.as_bytes(), &mut staging, ZeroSign::Normalize, true)?;
     let json_bytes = json.len();
     drop(json);
     staging.release_memory(json_bytes);
-    render_and_check(document, &BTreeMap::new(), staging, 0, budget, limits)
+    render_and_check(document, &BTreeMap::new(), &mut staging, 0, budget, limits)
+}
+
+/// Formats and validates resolved BZI with the caller's cumulative model ledger.
+/// Temporary JSON and readback storage is released, and the emitted text remains charged.
+pub fn format_recipe_bzi_with_ledger(
+    recipe: &Recipe,
+    ledger: &mut ModelLedger,
+    limits: &TextParseBudget,
+    template_limits: &TemplateBudget,
+    control: CsgControl<'_>,
+) -> Result<String, TextError> {
+    control.check()?;
+    let before = ledger.usage().memory_bytes;
+    let result = (|| {
+        let json = canonical::json_bounded(recipe, ledger, limits.max_resolved_json_bytes)?;
+        // Charge structural nodes during BZI readback, where they are lowered.
+        let document =
+            canonical::parse_raw_unbilled(json.as_bytes(), ledger, ZeroSign::Normalize, false)?;
+        let json_bytes = json.len();
+        drop(json);
+        ledger.release_memory(json_bytes);
+        let source = render(document, &BTreeMap::new(), ledger, limits, control)?;
+        ledger.release_memory(ledger.usage().memory_bytes - before - source.len());
+        validate_formatted(&source, ledger, limits, template_limits, control)?;
+        Ok(source)
+    })();
+    let retained = result.as_ref().map_or(0, String::len);
+    ledger.release_memory(ledger.usage().memory_bytes - before - retained);
+    result
 }
 
 /// Formats unresolved recipe JSON as canonical `bzi 1` text with typed overrides.
@@ -71,12 +98,16 @@ pub fn format_template_bzi(
     }
     staging.charge_memory(override_bytes)?;
     let live_input_bytes = staging.usage().memory_bytes;
-    let document =
-        canonical::parse_raw_unbilled(template_json.as_bytes(), &mut staging, ZeroSign::Preserve)?;
+    let document = canonical::parse_raw_unbilled(
+        template_json.as_bytes(),
+        &mut staging,
+        ZeroSign::Preserve,
+        true,
+    )?;
     render_and_check(
         document,
         overrides,
-        staging,
+        &mut staging,
         live_input_bytes,
         budget,
         limits,
@@ -84,14 +115,40 @@ pub fn format_template_bzi(
 }
 
 fn render_and_check(
-    mut document: Value,
+    document: Value,
     overrides: &BTreeMap<String, ParamValue>,
-    mut staging: ModelLedger,
+    staging: &mut ModelLedger,
     live_input_bytes: usize,
     budget: &ModelBudget,
     limits: &TextParseBudget,
 ) -> Result<String, ModelError> {
+    let control = CsgControl::default();
+    let source = render(document, overrides, staging, limits, control)?;
+    // Readback starts a new stage with the borrowed input and emitted source still live.
+    let mut ledger = ModelLedger::new(budget);
+    ledger.charge_memory(live_input_bytes)?;
+    ledger.charge_memory(source.len())?;
+    validate_formatted(
+        &source,
+        &mut ledger,
+        limits,
+        &TemplateBudget::default(),
+        control,
+    )
+    .map_err(TextError::into_model_error)?;
+    Ok(source)
+}
+
+fn render(
+    mut document: Value,
+    overrides: &BTreeMap<String, ParamValue>,
+    staging: &mut ModelLedger,
+    limits: &TextParseBudget,
+    control: CsgControl<'_>,
+) -> Result<String, ModelError> {
+    control.check()?;
     document.sort_all_objects();
+    let budget = staging.budget();
     let root = object(&document)?;
     let byte_limit = limits
         .max_formatted_bytes
@@ -99,7 +156,7 @@ fn render_and_check(
         .min(budget.max_recipe_bytes);
     let lowered_limit = limits.lowered_json_limit(budget);
     let mut counter = Writer::new(limits, byte_limit, lowered_limit, None);
-    write_document(&mut counter, root, overrides, limits)?;
+    write_document(&mut counter, root, overrides, limits, control)?;
     let len = counter.len();
     staging.charge_memory(len)?;
     let mut bytes = Vec::new();
@@ -111,23 +168,29 @@ fn render_and_check(
         root,
         overrides,
         limits,
+        control,
     )?;
-    drop(document);
-    let source = String::from_utf8(bytes).map_err(|_| invalid("invalid canonical BZI UTF-8"))?;
-    // Readback starts a new stage with the borrowed input and emitted source still live.
-    let mut ledger = ModelLedger::new(budget);
-    ledger.charge_memory(live_input_bytes)?;
-    ledger.charge_memory(source.len())?;
-    parse_with_ledger(
-        &source,
+    String::from_utf8(bytes).map_err(|_| invalid("invalid canonical BZI UTF-8"))
+}
+
+fn validate_formatted(
+    source: &str,
+    ledger: &mut ModelLedger,
+    limits: &TextParseBudget,
+    template_limits: &TemplateBudget,
+    control: CsgControl<'_>,
+) -> Result<(), TextError> {
+    parse_inner(
+        source,
         Overrides::Typed(&BTreeMap::new()),
-        &mut ledger,
+        ledger,
         limits,
-        &TemplateBudget::default(),
+        template_limits,
+        control,
         true,
     )
-    .map_err(super::TextError::into_model_error)?;
-    Ok(source)
+    .map_err(|error| error.with_source(source))?;
+    Ok(())
 }
 
 fn write_document(
@@ -135,6 +198,7 @@ fn write_document(
     root: &Map<String, Value>,
     overrides: &BTreeMap<String, ParamValue>,
     limits: &TextParseBudget,
+    control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
     if root.keys().any(|key| {
         !matches!(
@@ -171,10 +235,11 @@ fn write_document(
             writer.record(parameters, None, 1)?;
             writer.raw(b"\n")?;
         } else {
-            write_named(writer, parameters, b"param")?;
+            write_named(writer, parameters, b"param", control)?;
         }
     }
     for (name, value) in overrides {
+        control.check()?;
         writer.token(b"override")?;
         writer.raw(b" ")?;
         writer.string(name)?;
@@ -191,7 +256,7 @@ fn write_document(
             let records = object(records)?;
             if !records.is_empty() {
                 writer.lowered_field(collection, records)?;
-                write_named(writer, records, keyword)?;
+                write_named(writer, records, keyword, control)?;
             }
         }
     }
@@ -201,6 +266,7 @@ fn write_document(
             writer.lowered_field("defs", definitions)?;
         }
         for (name, definition) in definitions {
+            control.check()?;
             check_limit(1, limits.max_pipe_stages, "definition pipe stages")?;
             let fields = object(definition)?;
             let op = fields
@@ -228,6 +294,7 @@ fn write_document(
                 writer.lowered_field(collection, records)?;
             }
             for record in records {
+                control.check()?;
                 writer.token(keyword)?;
                 writer.raw(b" ")?;
                 writer.record(object(record)?, None, 1)?;
@@ -242,8 +309,10 @@ fn write_named(
     writer: &mut Writer<'_>,
     values: &Map<String, Value>,
     keyword: &[u8],
+    control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
     for (name, value) in values {
+        control.check()?;
         writer.token(keyword)?;
         writer.raw(b" ")?;
         writer.string(name)?;

@@ -54,6 +54,8 @@ jobs:
           - structured_gltf_diff
           - structured_formats_oracle
           - structured_model_roundtrip
+          - bzi_check
+          - bzi_fmt
         include:
           - target: fbx_import
             seconds: 600

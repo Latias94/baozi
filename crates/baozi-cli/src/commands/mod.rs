@@ -1,10 +1,12 @@
 //! Dispatch commands and share import policy, scene selection, and reporting helpers.
 
 mod build;
+mod check;
 mod contact;
 mod convert;
 mod diff;
 mod discovery;
+mod fmt;
 mod formats;
 mod inspect;
 mod lint;
@@ -34,6 +36,7 @@ use crate::output::OutputContext;
 pub(crate) enum Outcome {
     Success,
     Different,
+    UsageError,
     Failed,
 }
 
@@ -51,6 +54,8 @@ pub(crate) fn run(
         Command::Lint(args) => return lint::run(args, cancellation, output),
         Command::Render(args) => render::run(args, cancellation, output)?,
         Command::Build(args) => return build::run(args, cancellation, output),
+        Command::Check(args) => return check::run(args, cancellation, output),
+        Command::Fmt(args) => return fmt::run(args, cancellation, output),
         Command::Convert(args) => args.run(cancellation, output)?,
         Command::Formats { json } => formats::run(json, output)?,
         Command::Completions { shell } => packaging::completions(shell, output)?,

@@ -1,25 +1,29 @@
 use std::collections::BTreeMap;
 
 use baozi_import::GltfStrictPreset;
-use baozi_model::csg::CsgEngineKind;
+use baozi_model::csg::{CsgControl, CsgEngineKind};
 use baozi_model::recipe::text::{
-    TextParseBudget, format_recipe_bzi, format_template_bzi, parse_recipe_bzi,
+    ParsedBziRecipe, TextParseBudget, format_template_bzi, parse_recipe_bzi,
 };
 use baozi_model::recipe::{ParamValue, TemplateBudget};
 use baozi_model::{CompileOptions, ModelBudget, ModelError, ModelErrorKind, Recipe};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
+use crate::bounded_bytes::BoundedBytes;
 use crate::{
-    AssetLockManifest, CheckoutRecipeFormat, ImportPolicyRecord, SessionError, SessionErrorKind,
+    AssetLockManifest, CheckoutRecipeFormat, ImportPolicyRecord, SessionBudget, SessionControl,
+    SessionError, SessionErrorKind,
 };
 
+mod bzi;
 mod checkout;
 mod diff;
 mod params;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use bzi::{BziBudget, bzi_control};
 pub use diff::{AssetChanges, ChangedParts, KeyChanges, ParamChange, ParamChanges};
 pub(crate) use params::{deserialize_float, deserialize_override, deserialize_overrides};
 
@@ -111,8 +115,7 @@ impl PartialEq for CompileProfile {
 impl Eq for CompileProfile {}
 
 /// Immutable authoring state, dependency snapshot, and compilation settings.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecipeRevision {
     /// Canonical Recipe v1 JSON with all template expressions resolved.
     pub recipe_canonical_json: String,
@@ -120,11 +123,11 @@ pub struct RecipeRevision {
     pub recipe_digest: String,
     /// Exact attached template source, when the author supplied template markers.
     pub template_source_json: Option<String>,
+    /// Exact attached BZI document, including trivia and embedded overrides.
+    pub template_bzi_source: Option<String>,
     /// Explicit overrides with the caller's original types and values.
-    #[serde(with = "params::map")]
     pub param_overrides: BTreeMap<String, ParamValue>,
     /// Effective values for all declared parameters, including unused defaults.
-    #[serde(with = "params::map")]
     pub resolved_params: BTreeMap<String, ParamValue>,
     /// Pinned external asset dependencies for this revision.
     pub asset_lock: AssetLockManifest,
@@ -138,7 +141,89 @@ pub struct RecipeRevision {
     pub compile_profile: CompileProfile,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(
+    remote = "RecipeRevision",
+    rename = "RecipeRevision",
+    deny_unknown_fields
+)]
+struct RecipeRevisionWire {
+    recipe_canonical_json: String,
+    recipe_digest: String,
+    template_source_json: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    template_bzi_source: Option<String>,
+    #[serde(with = "params::map")]
+    param_overrides: BTreeMap<String, ParamValue>,
+    #[serde(with = "params::map")]
+    resolved_params: BTreeMap<String, ParamValue>,
+    asset_lock: AssetLockManifest,
+    import_policy: ImportPolicyRecord,
+    model_kernel_version: String,
+    csg_enabled: bool,
+    compile_profile: CompileProfile,
+}
+
+impl Serialize for RecipeRevision {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.validate_template_sources()
+            .map_err(serde::ser::Error::custom)?;
+        RecipeRevisionWire::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RecipeRevision {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let revision = RecipeRevisionWire::deserialize(deserializer)?;
+        revision
+            .validate_template_sources()
+            .map_err(serde::de::Error::custom)?;
+        Ok(revision)
+    }
+}
+
 impl RecipeRevision {
+    fn validate_template_sources(&self) -> Result<(), SessionError> {
+        if self.template_source_json.is_some() && self.template_bzi_source.is_some() {
+            return Err(crate::error::corrupt(
+                "recipe revision has both JSON and BZI templates",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Returns whether an authored template is available for checkout or parameter edits.
+    pub fn template_attached(&self) -> bool {
+        self.template_source_json.is_some() || self.template_bzi_source.is_some()
+    }
+
+    /// Preview BZI re-expansion after applying explicit overrides to this revision's map.
+    /// The result includes the expanded graph, effective parameters and source locations.
+    pub fn preview_bzi_expansion(
+        &self,
+        overrides: &BTreeMap<String, ParamValue>,
+        budget: &SessionBudget,
+        control: &SessionControl,
+    ) -> Result<ParsedBziRecipe, SessionError> {
+        self.validate_template_sources()?;
+        let source = self
+            .template_bzi_source
+            .as_deref()
+            .ok_or_else(crate::edit::detached)?;
+        let mut merged = self.param_overrides.clone();
+        merged.extend(
+            overrides
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone())),
+        );
+        BziBudget::new(&budget.model).expand(
+            source,
+            &merged,
+            &budget.templates,
+            bzi_control(control),
+        )
+    }
+
     /// Returns the stored import settings with `required_formats` set to the author's
     /// explicit requirements, ready to combine with the next revision's asset lock.
     ///
@@ -155,6 +240,7 @@ impl RecipeRevision {
 
     /// Decode the committed Recipe v1 graph under the supplied model budget.
     pub fn recipe(&self, budget: &ModelBudget) -> Result<Recipe, SessionError> {
+        self.validate_template_sources()?;
         let recipe = Recipe::from_json_bounded(self.recipe_canonical_json.as_bytes(), budget)
             .map_err(|error| {
                 if error.kind == ModelErrorKind::BudgetExceeded {
@@ -174,7 +260,7 @@ impl RecipeRevision {
 
     /// Export the canonical recipe or an envelope with the attached template and its overrides.
     ///
-    /// An envelope's `template_json` and `param_overrides` can be used as the
+    /// An envelope's `template_json` or `template_bzi`, and `param_overrides`, can be used as the
     /// `recipe` and `params` payload of a `replace_recipe` operation. Unsigned
     /// overrides that also fit in a signed integer use a `kind` and `value` tag.
     pub fn checkout(&self, template: bool) -> Result<Vec<u8>, SessionError> {
@@ -182,8 +268,8 @@ impl RecipeRevision {
     }
 
     /// Exports the expanded recipe or attached template in the selected encoding.
-    /// BZI checkout uses the tighter of the supplied model limits and the default
-    /// readback limits, including the default template limits.
+    /// BZI template readback shares the supplied model budget with source patching.
+    /// Generated BZI also respects the default readback limits.
     pub fn checkout_with_format(
         &self,
         template: bool,
@@ -197,6 +283,7 @@ impl RecipeRevision {
             budget,
             &TemplateBudget::default(),
             max_artifact_bytes,
+            (&mut BziBudget::new(budget), CsgControl::default()),
         )
     }
 
@@ -207,9 +294,14 @@ impl RecipeRevision {
         model: &ModelBudget,
         templates: &TemplateBudget,
         max_artifact_bytes: usize,
+        (bzi_budget, control): (&mut BziBudget, CsgControl<'_>),
     ) -> Result<Vec<u8>, SessionError> {
+        self.validate_template_sources()?;
         if format.is_json() {
             return self.checkout_json(template, max_artifact_bytes);
+        }
+        if template && let Some(source) = &self.template_bzi_source {
+            return bzi_budget.checkout(self, source, templates, max_artifact_bytes, control);
         }
         if max_artifact_bytes < checkout::BZI_HEADER_BYTES {
             return Err(checkout::bzi_size_error(max_artifact_bytes));
@@ -234,10 +326,10 @@ impl RecipeRevision {
         }
         let text = if template {
             format_template_bzi(source, &self.param_overrides, model, &limits)
+                .map_err(invalid_model)?
         } else {
-            format_recipe_bzi(&self.recipe(model)?, model, &limits)
-        }
-        .map_err(invalid_model)?;
+            bzi_budget.format_expanded(&self.recipe(model)?, &limits, control)?
+        };
         // The formatter checks the caller's model and default template limits.
         if &readback_model != model || templates != &TemplateBudget::default() {
             parse_recipe_bzi(
@@ -246,7 +338,7 @@ impl RecipeRevision {
                 &TextParseBudget::for_model(&readback_model),
                 templates,
             )
-            .map_err(|error| invalid_model(error.into_model_error()))?;
+            .map_err(|error| checkout::legacy_readback_error(error.into_model_error()))?;
         }
         Ok(text.into_bytes())
     }
@@ -256,40 +348,52 @@ impl RecipeRevision {
         template: bool,
         max_artifact_bytes: usize,
     ) -> Result<Vec<u8>, SessionError> {
-        let check_size = |len| {
-            if len <= max_artifact_bytes {
-                Ok(())
-            } else {
-                Err(SessionError::new(
-                    SessionErrorKind::BudgetExceeded,
-                    "generated output budget exceeded",
-                ))
-            }
-        };
+        self.validate_template_sources()?;
         if !template {
-            check_size(self.recipe_canonical_json.len())?;
+            if self.recipe_canonical_json.len() > max_artifact_bytes {
+                return Err(checkout_size_error());
+            }
             return Ok(self.recipe_canonical_json.as_bytes().to_vec());
         }
         #[derive(Serialize)]
         struct Checkout<'a> {
-            template_json: &'a RawValue,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            template_json: Option<&'a RawValue>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            template_bzi: Option<&'a str>,
             #[serde(serialize_with = "params::serialize_checkout_overrides")]
             param_overrides: &'a BTreeMap<String, ParamValue>,
         }
 
-        let source = self
+        let template_bzi = self.template_bzi_source.as_deref();
+        let template_json: Option<&RawValue> = self
             .template_source_json
             .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(store_error)?;
+        let source = template_bzi
+            .or_else(|| template_json.map(RawValue::get))
             .ok_or_else(crate::edit::detached)?;
-        let template_json: &RawValue = serde_json::from_str(source).map_err(store_error)?;
-        check_size(template_json.get().len())?;
-        let bytes = serde_json::to_vec(&Checkout {
-            template_json,
-            param_overrides: &self.param_overrides,
-        })
-        .map_err(store_error)?;
-        check_size(bytes.len())?;
-        Ok(bytes)
+        if source.len() > max_artifact_bytes {
+            return Err(checkout_size_error());
+        }
+        let mut bytes = BoundedBytes::new(max_artifact_bytes);
+        serde_json::to_writer(
+            &mut bytes,
+            &Checkout {
+                template_json,
+                template_bzi,
+                param_overrides: &self.param_overrides,
+            },
+        )
+        .map_err(|error| match error.io_error_kind() {
+            Some(std::io::ErrorKind::FileTooLarge | std::io::ErrorKind::OutOfMemory) => {
+                checkout_size_error()
+            }
+            _ => store_error(error),
+        })?;
+        Ok(bytes.into_vec())
     }
 }
 
@@ -298,14 +402,21 @@ pub(crate) fn digest_recipe_json(json: &str) -> String {
 }
 
 pub(crate) fn invalid_model(error: ModelError) -> SessionError {
-    let kind = if error.kind == ModelErrorKind::BudgetExceeded {
-        SessionErrorKind::BudgetExceeded
-    } else {
-        SessionErrorKind::InvalidRecipe
+    let kind = match error.kind {
+        ModelErrorKind::BudgetExceeded => SessionErrorKind::BudgetExceeded,
+        ModelErrorKind::Cancelled | ModelErrorKind::DeadlineExceeded => SessionErrorKind::Cancelled,
+        _ => SessionErrorKind::InvalidRecipe,
     };
     SessionError::new(kind, error)
 }
 
 fn store_error(error: serde_json::Error) -> SessionError {
     SessionError::new(SessionErrorKind::StoreCorrupted, error)
+}
+
+fn checkout_size_error() -> SessionError {
+    SessionError::new(
+        SessionErrorKind::BudgetExceeded,
+        "generated output budget exceeded",
+    )
 }

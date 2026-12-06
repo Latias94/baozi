@@ -125,10 +125,14 @@ pub(super) fn run(
     cancellation: &CancellationToken,
     output: &mut OutputContext,
 ) -> Result<Outcome, Box<dyn Error>> {
+    if args.session.is_some() {
+        return super::session::checkout_from_build(args, cancellation, output);
+    }
     let mut report = BuildReport::new(&args);
     let context = PassContext::default().with_cancellation(cancellation.clone());
-    let result = build(&args, cancellation, context, output, &mut report);
+    let mut result = build(&args, cancellation, context, output, &mut report);
     if let Err(error) = &result {
+        let mut signed_message = None;
         let location = error.downcast_ref::<TextError>().and_then(|error| {
             let position = error.position?;
             let mut location = json!({
@@ -137,17 +141,32 @@ pub(super) fn run(
                 "column": position.column,
                 "byte_span": error.span.map(|span| span.start..span.end),
             });
-            if !error.loop_iterations.is_empty() {
-                location["loop_iterations"] = json!(error.loop_iterations);
+            let iterations = error.iteration_context();
+            if !iterations.is_empty() {
+                let indices: Vec<_> = iterations.iter().map(|(_, value)| value).collect();
+                location["loop_iterations"] = json!(indices);
+                let indices = indices
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                signed_message = Some(format!(
+                    "{}:{}: {} (loop iterations [{indices}])",
+                    position.line, position.column, error.error
+                ));
             }
             Some(location)
         });
+        let message = signed_message.clone().unwrap_or_else(|| error.to_string());
         report.diagnostics.push(diagnostic_json(
             Severity::Error,
             "build.failed",
-            &error.to_string(),
+            &message,
             location,
         ));
+        if let Some(message) = signed_message {
+            result = Err(message.into());
+        }
     }
     if args.json {
         output.json(&report)?;
@@ -165,12 +184,12 @@ fn build(
     report: &mut BuildReport,
 ) -> Result<Outcome, Box<dyn Error>> {
     let (filename, extension) = output_format(args)?;
-    let recipe_path = fs::canonicalize(&args.recipe)
-        .map_err(|error| format!("open recipe {}: {error}", args.recipe.display()))?;
-    if FileIdentity::read(&recipe_path)?.aliases(&FileIdentity::read_output(&args.out)?) {
+    let recipe_path = fs::canonicalize(args.recipe())
+        .map_err(|error| format!("open recipe {}: {error}", args.recipe().display()))?;
+    if FileIdentity::read(&recipe_path)?.aliases(&FileIdentity::read_output(args.out())?) {
         return Err(format!(
             "refusing to overwrite input recipe {}",
-            args.recipe.display()
+            args.recipe().display()
         )
         .into());
     }
@@ -190,7 +209,7 @@ fn build(
         budget.max_recipe_bytes,
         cancellation,
     )
-    .map_err(|error| format!("read recipe {}: {error}", args.recipe.display()))?;
+    .map_err(|error| format!("read recipe {}: {error}", args.recipe().display()))?;
     let strict_preset = args
         .strict
         .then(|| args.gltf_strict_preset.unwrap_or_default());
@@ -221,7 +240,7 @@ fn build(
                 &budget,
                 &templates,
             )
-            .map_err(|error| format!("read recipe {}: {error}", args.recipe.display()))?;
+            .map_err(|error| format!("read recipe {}: {error}", args.recipe().display()))?;
             report.resolved_params = resolved.resolved_params;
             (
                 compile_recipe(&resolved.recipe, &budget, &options, &mut resolver, control)?,
@@ -229,7 +248,8 @@ fn build(
             )
         }
         RecipeFormat::BziText => {
-            let (source, parsed) = recipe_input::parse_bzi(&bytes, &pairs, &budget, &templates)?;
+            let (source, parsed) =
+                recipe_input::parse_bzi(&bytes, &pairs, &budget, &templates, cancellation)?;
             let uses_cleanup = has_cleanup(parsed.recipe());
             let compiled = parsed.compile(source, &budget, &options, &mut resolver, control);
             report.resolved_params = parsed.resolved.resolved_params;
@@ -323,8 +343,9 @@ fn build(
     let sample = args
         .pose_at
         .map(|seconds| {
-            pose::sample(scene, seconds, args.clip.as_deref(), cancellation)
-                .map_err(|error| format!("sample {} at {seconds}s: {error}", args.recipe.display()))
+            pose::sample(scene, seconds, args.clip.as_deref(), cancellation).map_err(|error| {
+                format!("sample {} at {seconds}s: {error}", args.recipe().display())
+            })
         })
         .transpose()?;
     let pose = sample.as_ref().map(|sample| &sample.pose);
@@ -386,7 +407,7 @@ fn build(
         .with_option(compression);
     let (exported, export_report) = exporter
         .export_to_memory(filename, scene)
-        .map_err(|error| format!("export {}: {error}", args.out.display()))?;
+        .map_err(|error| format!("export {}: {error}", args.out().display()))?;
     for diagnostic in &export_report.diagnostics {
         output.diagnostic("export", Severity::Warning, diagnostic)?;
         report.diagnostics.push(diagnostic_json(
@@ -399,7 +420,7 @@ fn build(
     let mut planned: Vec<PlannedFile> = exported
         .sidecars
         .into_iter()
-        .map(|(name, bytes)| (args.out.with_file_name(name), bytes))
+        .map(|(name, bytes)| (args.out().with_file_name(name), bytes))
         .collect();
     planned.extend(plan_previews(
         args,
@@ -411,7 +432,7 @@ fn build(
         &mut report.renders,
     )?);
     // Publish the asset last so it only becomes visible once its companions exist.
-    planned.push((args.out.clone(), exported.primary));
+    planned.push((args.out().to_owned(), exported.primary));
     report.planned_files = planned
         .iter()
         .map(|(path, _)| path.display().to_string())
@@ -462,12 +483,12 @@ fn packing_key_options(pack: PackUvs) -> Result<Value, &'static str> {
 
 fn output_format(args: &BuildArgs) -> Result<(&str, String), Box<dyn Error>> {
     let filename = args
-        .out
+        .out()
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("expected a UTF-8 output filename")?;
     let extension = args
-        .out
+        .out()
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or_default()
@@ -476,7 +497,7 @@ fn output_format(args: &BuildArgs) -> Result<(&str, String), Box<dyn Error>> {
         extension.as_str(),
         "glb" | "gltf" | "obj" | "stl" | "ply" | "3mf" | "usdz"
     ) {
-        return Err(format!("unsupported build output format: {}", args.out.display()).into());
+        return Err(format!("unsupported build output format: {}", args.out().display()).into());
     }
     Ok((filename, extension))
 }
@@ -604,11 +625,11 @@ fn plan_previews(
 impl BuildReport {
     fn new(args: &BuildArgs) -> Self {
         Self {
-            recipe: args.recipe.display().to_string(),
+            recipe: args.recipe().display().to_string(),
             resolved_params: BTreeMap::new(),
             recipe_digest: None,
             build_key: None,
-            output: args.out.display().to_string(),
+            output: args.out().display().to_string(),
             dry_run: args.dry_run,
             pose_at: args.pose_at,
             clip: None,
@@ -649,64 +670,4 @@ impl BuildReport {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::ffi::OsStr;
-
-    use clap::Parser;
-
-    use super::*;
-    use crate::cli::{Cli, ColorChoice, Command};
-
-    #[test]
-    fn build_lint_checks_the_truncated_delivery_tail_before_publishing() {
-        let dir = tempfile::tempdir().unwrap();
-        let recipe = dir.path().join("part.bzi");
-        let destination = dir.path().join("part.glb");
-        fs::write(
-            &recipe,
-            "bzi 1\npart = box(1,1,1)\nroot {source: part, ground: true}\n",
-        )
-        .unwrap();
-        for (threshold, strict) in [("warning", false), ("error", true)] {
-            let mut command = vec![
-                OsStr::new("baozi"),
-                OsStr::new("build"),
-                recipe.as_os_str(),
-                OsStr::new("--out"),
-                destination.as_os_str(),
-                OsStr::new("--target"),
-                OsStr::new("unity"),
-                OsStr::new("--lint"),
-                OsStr::new("--fail-on"),
-                OsStr::new(threshold),
-            ];
-            if strict {
-                command.push(OsStr::new("--strict"));
-            }
-            let Command::Build(args) = Cli::try_parse_from(command).unwrap().command else {
-                panic!("expected build command");
-            };
-            let cancellation = CancellationToken::new();
-            let context = PassContext::default()
-                .with_cancellation(cancellation.clone())
-                .with_max_diagnostics(0);
-            let mut report = BuildReport::new(&args);
-            let mut output = OutputContext::new(ColorChoice::Never, true, true);
-            let outcome = build(&args, &cancellation, context, &mut output, &mut report).unwrap();
-            let lint = report.lint.unwrap();
-            assert_eq!(lint["finding_set_complete"], false);
-            let blockers = lint["findings"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|finding| matches!(finding["severity"].as_str(), Some("warning" | "error")))
-                .collect::<Vec<_>>();
-            assert_eq!(blockers.len(), 1, "{lint}");
-            assert_eq!(blockers[0]["code"], "build.postprocess_diagnostic_omitted");
-            assert_eq!(blockers[0]["severity"], "warning");
-            assert_eq!(lint["passed"], false);
-            assert!(matches!(outcome, Outcome::Failed));
-            assert!(!destination.exists());
-        }
-    }
-}
+mod tests;

@@ -25,8 +25,10 @@ use baozi::session::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::cli::Command;
-use crate::cli::session::{DescribeArgs, SessionCommand, SessionLintArgs, SessionPath};
+use crate::cli::session::{
+    CheckoutArgs, CheckoutFormatArg, DescribeArgs, SessionCommand, SessionLintArgs, SessionPath,
+};
+use crate::cli::{BuildArgs, Command};
 use crate::output::OutputContext;
 use crate::session_support::{error_report, open_store, receipt_failed};
 
@@ -96,13 +98,46 @@ pub(super) fn run(
     match command {
         Command::Session(args) => invocation.run_session(args.command),
         Command::Apply(args) => edit::apply(&mut invocation, args),
-        Command::CheckoutRecipe(args) => delivery::checkout(&mut invocation, args),
+        Command::CheckoutRecipe(args) => delivery::checkout(&mut invocation, args, false),
         Command::Checkpoint(args) => history::checkpoint(&mut invocation, args),
         Command::Undo(args) => history::undo(&mut invocation, args),
         Command::Rollback(args) => history::rollback(&mut invocation, args),
         Command::Describe(args) => invocation.describe(args),
         _ => unreachable!("only session commands are dispatched here"),
     }
+}
+
+pub(super) fn checkout_from_build(
+    args: BuildArgs,
+    cancellation: &CancellationToken,
+    output: &mut OutputContext,
+) -> Result<Outcome, Box<dyn Error>> {
+    let out = args.checkout_recipe.expect("parsed checkout path");
+    let format = if super::recipe_input::has_extension(&out, "bzi") {
+        CheckoutFormatArg::Bzi
+    } else {
+        CheckoutFormatArg::Json
+    };
+    let checkout = CheckoutArgs {
+        path: SessionPath {
+            session: args.session.expect("checkout requires a session"),
+            json: args.json,
+        },
+        at: None,
+        out,
+        lock_out: None,
+        template: args.template,
+        format,
+        overwrite: args.overwrite,
+    };
+    delivery::checkout(
+        &mut Invocation {
+            cancellation,
+            output,
+        },
+        checkout,
+        args.dry_run,
+    )
 }
 
 struct Invocation<'a> {

@@ -1,26 +1,28 @@
 #![forbid(unsafe_code)]
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
-use baozi::formats::gltf::GltfStrictPreset;
-use baozi::model::ModelBudget;
-use baozi::model::recipe::TemplateBudget;
-use baozi::model::recipe::text::{TextParseBudget, parse_recipe_bzi};
-use baozi::scene::{NodeId, TopologyKind};
-use baozi::{ImportMode, Importer, Scene};
 use serde_json::{Value, json};
 
+#[path = "support/m65_kitbash_assertions.rs"]
+mod assertions;
 #[path = "support/mcp_stdio.rs"]
 mod mcp_stdio;
 #[path = "support/m6_neural_mesh.rs"]
 mod neural_mesh;
+use assertions::{
+    assert_geometry_close, bounds, close, glb_document, pngs, statue_triangle_counts, strict_glb,
+    verify_cleanup, verify_exports, verify_statue, verify_statue_topology,
+};
 
 const DEFINITIONS: &str = r#"bzi 1
 name = "Neural kitbash"
-param height: float = 1.3m [0.5m..2m]
-param lug_radius: float = 60cm
+param height: length = 1.3m [0.5m..2m]
+param lug_radius: length = 60cm
+param lug_count: uint = 6 [3..12]
+param with_crown: bool = true
 override height = 1.6m
 override lug_radius = 71cm
 
@@ -32,21 +34,30 @@ cleaned = external_part("neural_statue.glb") | condition_external {steps: [
     simplify {target_ratio: 0.5},
     recompute_normals {smooth_angle_deg: 45deg, overwrite_existing: true, recompute_tangents: true}
 ]}
-fitted = fit_bounds {source: cleaned, target_extent_m: $height, center_xz: true, ground_y: true}
+fitted = fit_bounds {source: cleaned, target_extent_m: height, center_xz: true, ground_y: true}
 pedestal = revolve {points_rz: [[0m, 0m], [74cm, 0m], [77cm, 5cm], [65cm, 22cm], [74cm, 26cm], [0m, 26cm]], segments: 32}
     | paint(all, slate)
     | define_sockets {sockets: [{name: top, origin: [0m, 26cm, 0m], up: [0, 1, 0], forward: [0, 0, 1]}]}
-lug = chamfered_box(18cm, 8cm, 11cm, 12mm) | transform {transform: {translate: [$lug_radius, 301mm, 0m]}}
+part trim_lug(radius: length, azimuth: angle) -> shape {
+    chamfered_box(18cm, 8cm, 11cm, 12mm) | translate(radius * cos(azimuth), 301mm, radius * sin(azimuth))
+}
+crown = cylinder(14cm, 4cm, 32) | translate(0, 0, 0)
 proxy = collision_proxy {source: fitted, kind: box, margin_m: 2cm}
 "#;
 
 const BEAUTY: &str = r#"
+for i in 0..lug_count {
+    lug_{i} = trim_lug(lug_radius, 360deg * i / lug_count)
+}
 root {source: pedestal, children: [
     {source: fitted, name: statue, attach: on_top(1mm)},
-    for i in 0..4 {
-        {source: lug, name: "lug_{i}", material: trim, transform: {rotate_deg: [0deg, $(i * 90deg), 0deg]}}
+    for i in 0..lug_count {
+        {source: lug_{i}, name: "lug_{i}", material: trim}
     }
 ]}
+if with_crown {
+    root {source: crown, name: crown, translate: [0, height + 361mm, 0]}
+}
 "#;
 
 const COLLIDER: &str = r#"
@@ -118,268 +129,6 @@ fn read_report(output: &Output, status: i32) -> Value {
     report.unwrap()
 }
 
-#[track_caller]
-fn verify_cleanup(reports: &Value) {
-    let reports = reports.as_array().expect("cleanup reports");
-    assert_eq!(reports.len(), 1, "{reports:?}");
-    let report = &reports[0];
-    assert_eq!(report["logical_ref"], "neural_statue.glb");
-    assert_eq!(report["def_name"], "cleaned");
-    assert_eq!(
-        report["adapter_tag"],
-        baozi::model_cleanup::CLEANUP_ADAPTER_TAG
-    );
-    let steps = report["steps"].as_array().unwrap();
-    assert_eq!(steps.len(), 5);
-    let [remove, weld, repair, simplify, normals] = steps.as_slice() else {
-        unreachable!()
-    };
-    assert_eq!(remove["step_name"], "remove_degenerates");
-    assert_eq!(remove["status"], "applied");
-    let total = neural_mesh::SHELL_TRIANGLES + neural_mesh::PATCH_TRIANGLES;
-    assert_eq!(remove["triangles_before"], total + 1);
-    assert_eq!(remove["triangles_after"], total);
-    assert_eq!(weld["step_name"], "weld_vertices");
-    assert_eq!(repair["step_name"], "fix_infacing_normals");
-    assert_eq!(repair["status"], "partial");
-    for code in [
-        "fix_normals.skipped_non_manifold",
-        "fix_normals.skipped_open_shell",
-    ] {
-        assert!(
-            repair["diagnostics"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|diagnostic| {
-                    diagnostic["code"] == code
-                        && diagnostic["severity"] == "warning"
-                        && diagnostic["source_mesh"] == 0
-                }),
-            "{repair}"
-        );
-    }
-    assert_eq!(simplify["step_name"], "simplify");
-    assert_eq!(simplify["status"], "partial");
-    assert_eq!(simplify["triangles_before"], total);
-    let after = simplify["triangles_after"].as_u64().unwrap() as usize;
-    assert!(after > neural_mesh::PATCH_TRIANGLES);
-    assert!(
-        after - neural_mesh::PATCH_TRIANGLES <= neural_mesh::SHELL_TRIANGLES * 3 / 4,
-        "closed shells should materially shrink while primitive 1 is skipped: {simplify}"
-    );
-    assert!(
-        simplify["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|diagnostic| {
-                diagnostic["code"] == "simplify_mesh.non_manifold"
-                    && diagnostic["severity"] == "warning"
-                    && diagnostic["source_mesh"] == 0
-                    && diagnostic["source_primitive"] == 1
-            }),
-        "{simplify}"
-    );
-    assert_eq!(normals["step_name"], "recompute_normals");
-}
-
-#[track_caller]
-fn pngs(kit: &Kitbash, directory: &str) {
-    let entries = fs::read_dir(kit.root.join(directory))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.ends_with(".png"))
-        .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(entries, ["normals.png".into(), "shaded.png".into()].into());
-    let normals = kit.read(&format!("{directory}/normals.png"));
-    let shaded = kit.read(&format!("{directory}/shaded.png"));
-    for data in [&normals, &shaded] {
-        assert!(data.starts_with(b"\x89PNG\r\n\x1a\n") && data.len() > 1024);
-    }
-    assert_ne!(normals, shaded);
-}
-
-#[track_caller]
-fn strict_glb(kit: &Kitbash, filename: &str) -> Scene {
-    let path = kit.root.join(filename);
-    Importer::default()
-        .with_mode(ImportMode::Strict)
-        .with_option(GltfStrictPreset::KhronosValidator)
-        .read_file(&path)
-        .unwrap_or_else(|error| panic!("strict readback of {filename}: {error}"))
-        .scene
-}
-
-fn glb_document(bytes: &[u8]) -> Value {
-    assert_eq!(&bytes[..4], b"glTF");
-    let size = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
-    assert_eq!(&bytes[16..20], b"JSON");
-    serde_json::from_slice(&bytes[20..20 + size]).unwrap()
-}
-
-#[track_caller]
-fn verify_exports(kit: &Kitbash, receipt: &Value, glb: &str, usdz: &str) -> Scene {
-    let exports = receipt["data"]["exports"].as_array().unwrap();
-    let export = |path| {
-        let name = Path::new(path).file_name().unwrap().to_str().unwrap();
-        exports
-            .iter()
-            .find(|export| export["filename"] == name)
-            .unwrap()
-    };
-    assert!(export(glb)["loss_occurred"].is_boolean());
-    assert_eq!(export(usdz)["loss_occurred"], true);
-    assert!(
-        !receipt["new_findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|finding| { finding["code"] == "gltf.emissive_range" })
-    );
-
-    let doc = glb_document(&kit.read(glb));
-    assert!(
-        doc["bufferViews"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|view| { view["extensions"]["EXT_meshopt_compression"].is_object() })
-    );
-    let materials = doc["materials"].as_array().unwrap();
-    let material = materials
-        .iter()
-        .find(|material| material["name"] == "trim")
-        .unwrap_or_else(|| panic!("missing trim material: {materials:?}"));
-    assert_eq!(material["emissiveFactor"][2], 1.0);
-    assert_eq!(
-        material["extensions"]["KHR_materials_emissive_strength"]["emissiveStrength"],
-        4.0
-    );
-    let package = kit.read(usdz);
-    assert_eq!(&package[..4], b"PK\x03\x04");
-    assert_eq!(
-        &package[8..10],
-        &[0, 0],
-        "the USD stage is stored without ZIP compression"
-    );
-    let usd = Importer::default()
-        .read_file(kit.root.join(usdz))
-        .unwrap()
-        .scene;
-    let gltf = strict_glb(kit, glb);
-    assert_geometry_close(&gltf, &usd);
-    gltf
-}
-
-fn is_within(scene: &Scene, mut current: Option<NodeId>, name: &str) -> bool {
-    while let Some(id) = current {
-        let node = &scene[id];
-        if node.name.as_deref() == Some(name) {
-            return true;
-        }
-        current = node.parent;
-    }
-    false
-}
-
-fn statue_triangle_counts(scene: &Scene) -> [usize; 2] {
-    let counts: Vec<_> = scene
-        .mesh_instances_iter()
-        .filter(|(_, instance)| is_within(scene, Some(instance.node), "Neural scan"))
-        .flat_map(|(_, instance)| &scene[instance.mesh].primitives)
-        .map(|primitive| {
-            assert_eq!(primitive.topology, TopologyKind::Triangles);
-            primitive.face_count()
-        })
-        .collect();
-    counts
-        .try_into()
-        .expect("expected two Neural scan primitives")
-}
-
-fn world_vertices(scene: &Scene, within: Option<&str>) -> Vec<[f64; 3]> {
-    scene
-        .placements(&scene.compute_world_transforms())
-        .filter(|placement| within.is_none_or(|name| is_within(scene, placement.node, name)))
-        .flat_map(|placement| {
-            scene[placement.mesh]
-                .primitives
-                .iter()
-                .flat_map(move |primitive| {
-                    (0..primitive.positions.len()).map(move |i| {
-                        placement
-                            .transform
-                            .transform_point3_f64(primitive.positions.get_f64(i))
-                    })
-                })
-        })
-        .collect()
-}
-
-#[track_caller]
-fn assert_geometry_close(first: &Scene, second: &Scene) {
-    let first = world_vertices(first, None);
-    let second = world_vertices(second, None);
-    assert!(!first.is_empty() && !second.is_empty());
-    for (source, destination) in [(&first, &second), (&second, &first)] {
-        for point in source {
-            assert!(
-                destination
-                    .iter()
-                    .any(|other| (0..3)
-                        .all(|axis| { (point[axis] - other[axis]).abs() <= WORLD_ERROR })),
-                "No readback point within {WORLD_ERROR} m of {point:?}"
-            );
-        }
-    }
-}
-
-fn bounds(scene: &Scene, within: &str) -> ([f64; 3], [f64; 3]) {
-    let points = world_vertices(scene, Some(within));
-    assert!(!points.is_empty(), "no geometry under {within}");
-    points.into_iter().fold(
-        ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
-        |(min, max), point| {
-            (
-                std::array::from_fn(|axis| min[axis].min(point[axis])),
-                std::array::from_fn(|axis| max[axis].max(point[axis])),
-            )
-        },
-    )
-}
-
-#[track_caller]
-fn close(actual: f64, expected: f64) {
-    assert!(
-        (actual - expected).abs() <= WORLD_ERROR,
-        "{actual} differs from {expected}"
-    );
-}
-
-fn verify_statue(scene: &Scene) {
-    let (min, max) = bounds(scene, "Neural scan");
-    close(min[1], 0.26 + 0.001);
-    close(max[1] - min[1], 1.5);
-    assert!(
-        max[0] - min[0] < 1.0,
-        "outside expected scan bounds: {min:?} to {max:?}"
-    );
-    assert!(world_vertices(scene, Some("collider")).is_empty());
-    let mut centers: Vec<(f64, f64)> = Vec::new();
-    for i in 0..4 {
-        let (min, max) = bounds(scene, &format!("lug_{i}"));
-        let center = ((min[0] + max[0]) / 2.0, (min[2] + max[2]) / 2.0);
-        close(center.0.hypot(center.1), 0.71);
-        assert!(
-            centers
-                .iter()
-                .all(|other| (center.0 - other.0).hypot(center.1 - other.1) > 0.9)
-        );
-        centers.push(center);
-    }
-}
-
 #[test]
 fn apply_build_checkout_and_collider_roundtrip() {
     let kit = Kitbash::new();
@@ -392,7 +141,7 @@ fn apply_build_checkout_and_collider_roundtrip() {
         "--asset-root",
         "assets",
         "--param",
-        "height=1.5",
+        "height=150cm",
         "--target",
         "web",
         "--no-strict",
@@ -430,7 +179,7 @@ fn apply_build_checkout_and_collider_roundtrip() {
 
     let applied = kit.json(&apply, 0);
     assert_eq!(applied["committed"], true);
-    assert_eq!(applied["data"]["lint"]["contacts"]["body_count"], 6);
+    assert_eq!(applied["data"]["lint"]["contacts"]["body_count"], 9);
     assert_eq!(
         applied["data"]["lint"]["contacts"]["status_counts"]["intersecting"],
         0
@@ -438,7 +187,7 @@ fn apply_build_checkout_and_collider_roundtrip() {
     verify_cleanup(&applied["data"]["cleanup"]);
     pngs(&kit, "output/quad");
     let applied_scene = verify_exports(&kit, &applied, GLB, USDZ);
-    verify_statue(&applied_scene);
+    verify_statue(&applied_scene, 6, true);
 
     let source = strict_glb(&kit, "assets/neural_statue.glb");
     let [source_shell, source_patch] = statue_triangle_counts(&source);
@@ -450,6 +199,7 @@ fn apply_build_checkout_and_collider_roundtrip() {
         "closed-shell primitive should materially shrink, from {source_shell} to {shell} triangles"
     );
     assert_eq!(patch, source_patch, "non-manifold primitive triangle count");
+    verify_statue_topology(&source, &applied_scene);
 
     let rebuilt = kit.json(
         &[
@@ -541,6 +291,34 @@ fn apply_build_checkout_and_collider_roundtrip() {
         })
     );
 
+    kit.json(
+        &[
+            "session",
+            "edit",
+            "--session",
+            "work",
+            "--set",
+            "param.lug_count=8",
+            "--set",
+            "param.with_crown=false",
+            "--json",
+        ],
+        0,
+    );
+    kit.json(
+        &[
+            "session",
+            "build",
+            "--session",
+            "work",
+            "--out",
+            "output/eight.glb",
+            "--json",
+        ],
+        0,
+    );
+    verify_statue(&strict_glb(&kit, "output/eight.glb"), 8, false);
+
     // Check the explicitly placed proxy in its own build, outside the visual and contact scene.
     fs::write(
         kit.root.join("collider.bzi"),
@@ -554,7 +332,7 @@ fn apply_build_checkout_and_collider_roundtrip() {
             "--asset-root",
             "assets",
             "--param",
-            "height=1.5",
+            "height=150cm",
             "--out",
             "output/collider.glb",
             "--json",
@@ -581,7 +359,7 @@ fn standalone_lint_gates_on_cleanup_and_plans_directory_previews() {
         "--asset-root",
         "assets",
         "--param",
-        "height=1.5",
+        "height=150cm",
         "--out",
         GLB,
         "--render",
@@ -625,7 +403,7 @@ fn standalone_lint_gates_on_cleanup_and_plans_directory_previews() {
     verify_cleanup(&report["cleanup"]);
     assert_eq!(
         report["resolved_params"],
-        json!({"height": 1.5, "lug_radius": 0.71})
+        json!({"height": 1.5, "lug_radius": 0.71, "lug_count": 6, "with_crown": true})
     );
     assert_eq!(report["recipe_digest"], dry["recipe_digest"]);
     pngs(&kit, "output/build-quad");
@@ -665,20 +443,16 @@ fn mcp_kitbash_edit_and_build_with_a_compact_tool_list() {
         assert_eq!(tools.len(), 4);
 
         let template = fs::read_to_string(kit.root.join("kitbash.bzi")).unwrap();
-        let parsed = parse_recipe_bzi(
-            &template,
-            &ModelBudget::default(),
-            &TextParseBudget::default(),
-            &TemplateBudget::default(),
-        )
-        .unwrap();
-        let recipe: Value = serde_json::from_str(&parsed.template_json).unwrap();
-        let edited = server.call("edit", json!({
-            "request_id": "kitbash", "expected_head": "force_latest",
-            "ops": [{"op": "replace_recipe", "recipe": recipe, "params": {"height": 1.5, "lug_radius": 0.71}}],
-            "asset_ingest": {"asset_root": "assets"},
-            "verify": {"strict": false},
-        }), false);
+        let edited = server.call(
+            "edit",
+            json!({
+                "request_id": "kitbash", "expected_head": "force_latest",
+                "ops": [{"op": "replace_recipe", "recipe": template, "params": {"height": 1.5}}],
+                "asset_ingest": {"asset_root": "assets"},
+                "verify": {"strict": false},
+            }),
+            false,
+        );
         assert_eq!(edited["committed"], true);
         verify_cleanup(&edited["data"]["cleanup"]);
         let built = server.call(
@@ -700,7 +474,7 @@ fn mcp_kitbash_edit_and_build_with_a_compact_tool_list() {
         verify_cleanup(&built["data"]["cleanup"]);
         pngs(&kit, "output/quad");
         let scene = verify_exports(&kit, &built, GLB, USDZ);
-        verify_statue(&scene);
+        verify_statue(&scene, 6, true);
         assert!(
             !glb_document(&kit.read("output/reference.glb"))
                 .to_string()
@@ -708,5 +482,95 @@ fn mcp_kitbash_edit_and_build_with_a_compact_tool_list() {
         );
         assert_geometry_close(&scene, &strict_glb(&kit, "output/reference.glb"));
         server.finish(0);
+    }
+}
+
+#[test]
+fn dynamic_kitbash_locks_unplaced_references_only_while_enabled() {
+    let kit = Kitbash::new();
+    let optional = r#"
+param with_spare: bool = false
+if with_spare {
+    spare = external_part("spare.glb")
+}
+"#;
+    let spare_path = kit.root.join("assets/spare.glb");
+    let spares = [neural_mesh::spare_glb(0.25), neural_mesh::spare_glb(0.75)];
+    let expected_digests = spares.each_ref().map(|bytes| mcp_stdio::sha256_hex(bytes));
+    assert_ne!(expected_digests[0], expected_digests[1]);
+    fs::write(
+        kit.root.join("dynamic.bzi"),
+        [DEFINITIONS, BEAUTY, optional].concat(),
+    )
+    .unwrap();
+    kit.json(
+        &[
+            "apply",
+            "dynamic.bzi",
+            "--init",
+            "--session",
+            "work",
+            "--asset-root",
+            "assets",
+            "--json",
+        ],
+        0,
+    );
+    let inspect = || kit.json(&["session", "inspect", "--session", "work", "--json"], 0);
+    let before = inspect();
+    let lock = &before["data"]["revision"]["asset_lock"];
+    let primary = &lock["assets"]["neural_statue.glb"];
+    assert!(primary.is_object());
+    let primary_digest = &primary["files"]["neural_statue.glb"]["sha256"];
+    assert_eq!(
+        primary_digest,
+        &mcp_stdio::sha256_hex(&kit.read("assets/neural_statue.glb"))
+    );
+    assert!(lock["assets"]["spare.glb"].is_null());
+    let set = [
+        "session",
+        "edit",
+        "--session",
+        "work",
+        "--json",
+        "--set",
+        "param.with_spare=true",
+    ];
+    for (bytes, expected_digest) in spares.iter().zip(&expected_digests) {
+        fs::write(&spare_path, bytes).unwrap();
+        let disabled = inspect();
+        let failed = kit.json(&set, 1);
+        assert_eq!(failed["error_kind"], "unpinned_asset_access");
+        assert_eq!(
+            inspect(),
+            disabled,
+            "a failed activation must leave HEAD and the asset lock intact"
+        );
+        kit.json(&[&set[..], &["--asset-root", "assets"]].concat(), 0);
+        let active = inspect();
+        assert!(active["data"]["recipe"]["defs"]["spare"].is_object());
+        assert_eq!(
+            active["data"]["recipe"]["roots"],
+            before["data"]["recipe"]["roots"]
+        );
+        let active_assets = &active["data"]["revision"]["asset_lock"]["assets"];
+        let spare = &active_assets["spare.glb"];
+        assert_eq!(active_assets["neural_statue.glb"], *primary);
+        assert_eq!(spare["files"]["spare.glb"]["sha256"], *expected_digest);
+        assert_ne!(&spare["files"]["spare.glb"]["sha256"], primary_digest);
+        assert_ne!(spare["content_digest"], primary["content_digest"]);
+        kit.json(
+            &[
+                "session",
+                "edit",
+                "--session",
+                "work",
+                "--set",
+                "param.with_spare=false",
+                "--json",
+            ],
+            0,
+        );
+        assert_eq!(&inspect()["data"]["revision"]["asset_lock"], lock);
     }
 }

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use baozi_model::ModelError;
 
 use crate::audit::Evaluation;
+use crate::bounded_bytes::BoundedBytes;
 use crate::error::invalid;
 use crate::history;
 use crate::materialize::{self, DeliveryScope, protection::InputProtection};
@@ -273,18 +274,20 @@ impl Session {
     }
 
     fn intent_digest(&self, request: &SessionRequest) -> Result<String, SessionError> {
-        let mut bytes = IntentBuffer {
-            bytes: Vec::new(),
-            limit: self.budget.max_request_bytes,
-        };
+        let mut bytes = BoundedBytes::new(self.budget.max_request_bytes);
         serde_json::to_writer(&mut bytes, request).map_err(|error| {
-            if error.io_error_kind() == Some(std::io::ErrorKind::FileTooLarge) {
-                request_limit()
-            } else {
-                invalid(error)
+            match error.io_error_kind() {
+                Some(std::io::ErrorKind::FileTooLarge | std::io::ErrorKind::OutOfMemory) => {
+                    request_limit()
+                }
+                _ => invalid(error),
             }
         })?;
-        Ok(history::request_digest(request, &bytes.bytes))
+        history::request_digest(
+            request,
+            bytes.into_vec(),
+            self.budget.model.max_recipe_bytes,
+        )
     }
 
     /// Sweeps temporary and unreachable objects under exclusive maintenance and commit locks.
@@ -331,23 +334,4 @@ fn request_limit() -> SessionError {
         SessionErrorKind::BudgetExceeded,
         "request byte budget exceeded",
     )
-}
-
-struct IntentBuffer {
-    bytes: Vec<u8>,
-    limit: usize,
-}
-
-impl std::io::Write for IntentBuffer {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.len() > self.limit.saturating_sub(self.bytes.len()) {
-            return Err(std::io::ErrorKind::FileTooLarge.into());
-        }
-        self.bytes.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
 }

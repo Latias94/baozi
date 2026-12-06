@@ -1,0 +1,135 @@
+use serde_json::{Value, json};
+
+pub(super) fn documentation(name: &str) -> (&'static str, Value) {
+    let sketch = json!({"outer": [[0, 0], [1, 0], [0, 1]]});
+    match name {
+        "box" => ("Make an origin-centered box", json!({"size": [1, 2, 3]})),
+        "chamfered_box" => (
+            "Make a box with flat corner and edge bevels",
+            json!({"size": [1, 2, 3], "chamfer": 0.05}),
+        ),
+        "cylinder" => (
+            "Make a straight or tapered cylinder along Y",
+            json!({"radius_bottom": 0.5, "radius_top": 0.4, "height": 1, "segments": 24}),
+        ),
+        "cone" => (
+            "Make a cone with its apex along positive Y",
+            json!({"radius": 0.5, "height": 1, "segments": 24}),
+        ),
+        "sphere" => (
+            "Make an origin-centered sphere",
+            json!({"radius": 0.5, "segments_u": 24, "segments_v": 12}),
+        ),
+        "capsule" => (
+            "Make a cylinder with hemispherical ends",
+            json!({"radius": 0.25, "cylinder_height": 1, "segments_u": 24, "segments_v": 12}),
+        ),
+        "torus" => (
+            "Make an origin-centered torus around Y",
+            json!({"major_radius": 1, "minor_radius": 0.2, "major_segments": 24, "minor_segments": 12}),
+        ),
+        "extrude" => (
+            "Extrude a sketch along Y",
+            json!({"profile": sketch, "height": 1}),
+        ),
+        "revolve" => (
+            "Revolve a radius-height loop around Y",
+            json!({"points_rz": [[0.5, 0], [1, 0], [1, 1], [0.5, 1]], "segments": 24}),
+        ),
+        "sweep" => (
+            "Sweep a sketch along a sampled spatial path",
+            json!({"profile": sketch, "path": {"points": [[0, 0, 0], [0, 1, 0]]}}),
+        ),
+        "loft" => (
+            "Loft ordered placed sketches into a solid",
+            json!({"sections": [{"profile": sketch}, {"profile": sketch, "transform": {"translate": [0, 1, 0]}}]}),
+        ),
+        "shell" => (
+            "Offset a polygon solid into a wall shell",
+            json!({"source": "body", "thickness": 0.05, "open_faces": {"facing": {"dir": [0, 1, 0], "angle_tol_deg": 10}}}),
+        ),
+        "deform" => (
+            "Bend, twist, or taper a polygon solid",
+            json!({"source": "body", "deform": {"kind": "twist", "axis": "y", "angle_deg": 30}}),
+        ),
+        "bevel_edges" => (
+            "Bevel selected convex logical edges",
+            json!({"source": "body", "selector": "convex", "width": 0.05}),
+        ),
+        "subdivide" => (
+            "Refine a closed polygon mesh with optional creases",
+            json!({"source": "body", "levels": 1, "creases": [{"selector": "convex", "weight": 1}]}),
+        ),
+        "transform" => (
+            "Transform a definition in its local space",
+            json!({"source": "body", "transform": {"translate": [0, 1, 0]}}),
+        ),
+        "mirror" => (
+            "Reflect a definition across a local axis plane",
+            json!({"source": "body", "axis": "x"}),
+        ),
+        "paint_material" => (
+            "Assign a material to selected logical faces",
+            json!({"source": "body", "selector": "all", "material": "steel"}),
+        ),
+        "tag_faces" => (
+            "Tag selected logical faces",
+            json!({"source": "body", "selector": {"not": {"material": 1}}, "tag": "cap"}),
+        ),
+        "array_linear" => (
+            "Repeat a definition along a vector",
+            json!({"source": "body", "count": 4, "step": [2, 0, 0]}),
+        ),
+        "array_radial" => (
+            "Repeat a definition around an axis",
+            json!({"source": "body", "count": 4, "axis": [0, 1, 0], "angle_deg": 180}),
+        ),
+        "define_sockets" => (
+            "Define named attachment frames on a definition",
+            json!({"source": "body", "sockets": [{"name": "top", "origin": [0, 0.5, 0], "up": [0, 1, 0], "forward": [0, 0, 1]}]}),
+        ),
+        "boolean" => (
+            "Combine closed solids with a Boolean operation",
+            json!({"operation": "difference", "left": "body", "right": "tool"}),
+        ),
+        "group" => (
+            "Assemble authored child placements in a shared local space",
+            json!({"children": [{"source": "body", "name": "part"}]}),
+        ),
+        "place_on_top" => (
+            "Align a child's bottom bounds to the target's top bounds",
+            json!({"target": "body", "child": "cap", "child_name": "lid"}),
+        ),
+        "attach_socket" => (
+            "Align a child socket to the target's mating frame",
+            json!({"target": "body", "target_socket": {"anchor": "top_center"}, "child": "cap", "child_socket": {"anchor": "bottom_center"}}),
+        ),
+        "external_part" => (
+            "Place an external scene as an assembly",
+            json!({"logical_ref": "parts/body.glb"}),
+        ),
+        "external_solid" => (
+            "Extract a closed solid from an external scene",
+            json!({"logical_ref": "parts/body.glb", "node_filter": "Body"}),
+        ),
+        "condition_external" => (
+            "Run an ordered sequence of mesh cleanup steps on an evaluated external scene",
+            json!({"source": "scan", "steps": [
+                {"step": "remove_degenerates"},
+                {"step": "weld_vertices"},
+                {"step": "fix_infacing_normals"},
+                {"step": "simplify", "target_ratio": 0.5, "max_error": 0.01},
+                {"step": "recompute_normals", "smooth_angle_deg": 30, "recompute_tangents": true}
+            ]}),
+        ),
+        "fit_bounds" => (
+            "Uniformly scale a shape using its evaluated bounds, with optional centering and grounding",
+            json!({"source": "body", "fit_box_m": [1, 2, 3], "ground_y": false}),
+        ),
+        "collision_proxy" => (
+            "Replace a shape with a closed box or capsule enclosing its evaluated bounds",
+            json!({"source": "body", "kind": "capsule", "margin_m": 0.02, "segments": 16}),
+        ),
+        _ => panic!("missing registry documentation for node operation {name:?}"),
+    }
+}

@@ -7,6 +7,10 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+#[path = "../../src/sha256.rs"]
+mod sha256;
+pub(super) use sha256::hex as sha256_hex;
+
 pub(super) struct Server {
     pub(super) child: Child,
     pub(super) input: Option<ChildStdin>,
@@ -73,14 +77,21 @@ impl Server {
     }
 
     pub(super) fn list_tools(&mut self, id: Value, version: &str) -> Value {
+        // The fixed test ID "tools" occupies seven wire bytes, including the quotes.
+        let fixed_id = id == "tools";
+        let expected_bytes = 4_416 - b"\"tools\"".len() + id.to_string().len();
+        assert!(expected_bytes < 5_500);
         self.request_with(id, "tools/list", json!({}), |server| {
             let frame = server.receive_frame();
             assert!(frame.ends_with('\n'), "unterminated tools/list response");
-            let bytes = frame.len();
-            assert!(
-                bytes < 5500,
-                "{version} tools/list response is {bytes} bytes"
-            );
+            assert_eq!(frame.len(), expected_bytes, "{version} tools/list frame");
+            if fixed_id {
+                assert_eq!(
+                    sha256_hex(frame.as_bytes()),
+                    "00ca7c1c28e9b0b0e1cb9c5397c6fcf6641767bbe13d51af712fb708170e265b",
+                    "{version} tools/list frame SHA-256"
+                );
+            }
             serde_json::from_str(&frame).unwrap()
         })
     }

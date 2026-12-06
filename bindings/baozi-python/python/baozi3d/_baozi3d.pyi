@@ -1,6 +1,6 @@
 import builtins
 from os import PathLike
-from typing import Any, Literal, Mapping, NoReturn, Sequence, TypedDict, final
+from typing import Any, Literal, Mapping, NoReturn, Sequence, TypedDict, final, overload
 
 import numpy as np
 from numpy.typing import NDArray
@@ -15,6 +15,9 @@ from ._typing import (
     ParamValue,
     PackUvsOptions,
     PipelineOptions,
+    TemplateBudget,
+    TextCheckReport,
+    TextParseBudget,
     _ProgressCallback,
 )
 
@@ -66,9 +69,11 @@ __all__ = [
     "load_bytes",
     "load_file",
     "canonicalize_recipe_json",
+    "check_recipe_bzi",
     "compile_recipe_json",
     "compile_recipe_text",
     "format_recipe_bzi",
+    "format_source_bzi",
     "parse_bzi_to_recipe_json",
     "_check_model_encoding",
     "_validate_polyline",
@@ -855,6 +860,32 @@ def format_recipe_bzi(
     params: Mapping[str, ParamValue] | None = None,
     template: bool = False,
     budget: ModelBudget | None = None,
+) -> str: ...
+@overload
+def check_recipe_bzi(
+    source: str,
+    *,
+    params: Mapping[str, ParamValue] | None = None,
+    cli_params: None = None,
+    budget: ModelBudget | None = None,
+    text_budget: TextParseBudget | None = None,
+    template_budget: TemplateBudget | None = None,
+) -> TextCheckReport: ...
+@overload
+def check_recipe_bzi(
+    source: str,
+    *,
+    params: None = None,
+    cli_params: Sequence[tuple[str, str]],
+    budget: ModelBudget | None = None,
+    text_budget: TextParseBudget | None = None,
+    template_budget: TemplateBudget | None = None,
+) -> TextCheckReport: ...
+def format_source_bzi(
+    source: str,
+    *,
+    budget: ModelBudget | None = None,
+    text_budget: TextParseBudget | None = None,
 ) -> str: ...
 def compile_recipe_text(
     source: str,

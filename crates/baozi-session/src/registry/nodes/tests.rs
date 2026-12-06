@@ -1,11 +1,13 @@
-use std::collections::BTreeSet;
-
+use baozi_model::recipe::metadata;
 use baozi_model::recipe::text::{TextParseBudget, format_recipe_bzi, parse_recipe_bzi};
 use baozi_model::recipe::{NodeDef, TemplateBudget};
 use baozi_model::{ModelBudget, Recipe};
 use serde_json::{Value, json};
 
-use crate::edit::tests::{revision, run};
+use crate::edit::{
+    apply_patch_def_field,
+    tests::{revision, run},
+};
 use crate::registry::{Dimension, describe};
 
 use super::{entries, parse_patch_value};
@@ -17,58 +19,15 @@ fn every_node_example_roundtrips_and_required_fields_are_enforced() {
     let upsert_variants = upsert["edit_ops"][0]["schema"]["$defs"]["node"]["oneOf"]
         .as_array()
         .unwrap();
-    let mut expected: BTreeSet<_> = [
-        "box",
-        "chamfered_box",
-        "cylinder",
-        "cone",
-        "sphere",
-        "capsule",
-        "torus",
-        "extrude",
-        "revolve",
-        "sweep",
-        "loft",
-        "shell",
-        "deform",
-        "bevel_edges",
-        "subdivide",
-        "transform",
-        "mirror",
-        "paint_material",
-        "tag_faces",
-        "array_linear",
-        "array_radial",
-        "define_sockets",
-        "boolean",
-        "group",
-        "place_on_top",
-        "attach_socket",
-        "external_part",
-        "external_solid",
-        "condition_external",
-        "fit_bounds",
-        "collision_proxy",
-    ]
-    .into_iter()
-    .collect();
-    let mut names = BTreeSet::new();
-    assert_eq!(upsert_variants.len(), expected.len());
-    assert_eq!(entries.len(), expected.len());
+    assert_eq!(upsert_variants.len(), entries.len());
     for (entry, upsert_variant) in entries.into_iter().zip(upsert_variants) {
-        assert!(names.insert(entry.name), "duplicate node {}", entry.name);
         assert_eq!(entry.schema["properties"]["op"]["const"], entry.name);
         let mut node_schema = entry.schema.clone();
         node_schema.as_object_mut().unwrap().remove("$defs");
         assert_eq!(*upsert_variant, node_schema);
         let node: NodeDef = serde_json::from_value(entry.example.clone())
             .unwrap_or_else(|error| panic!("node {}: {error}", entry.name));
-        assert!(
-            expected.remove(tag(&node)),
-            "missing or unexpected {}",
-            entry.name
-        );
-        assert_eq!(tag(&node), entry.name);
+        assert_eq!(metadata::node_op_for_def(&node).name, entry.name);
         let encoded = serde_json::to_value(&node).unwrap();
         let decoded: NodeDef = serde_json::from_value(encoded.clone()).unwrap();
         assert_eq!(
@@ -115,7 +74,6 @@ fn every_node_example_roundtrips_and_required_fields_are_enforced() {
             entry.name
         );
     }
-    assert!(expected.is_empty(), "unregistered variants: {expected:?}");
 }
 
 #[test]
@@ -159,7 +117,7 @@ fn every_node_example_roundtrips_through_bzi_text_with_the_same_recipe_identity(
 }
 
 #[test]
-fn recursive_node_schema_drives_cli_unit_parsing() {
+fn recursive_node_metadata_drives_cli_unit_parsing() {
     let node = |value: Value| serde_json::from_value::<NodeDef>(value).unwrap();
     let body = node(json!({"op":"box","size":[1,2,3]}));
     let entries = entries();
@@ -234,8 +192,24 @@ fn kitbash_describe_exposes_step_tags_defaults_and_nested_dimensions() {
     }
     let simplify = &variants[3]["properties"];
     let normals = &variants[4]["properties"];
+    let exclusivity = |first: &str, second: &str| {
+        let has_value = |field: &str| json!({"required": [field], "properties": {(field): {"not": {"type": "null"}}}});
+        json!([{"oneOf": [has_value(first), has_value(second)]}])
+    };
+    assert_eq!(
+        variants[3]["allOf"],
+        exclusivity("target_ratio", "target_triangles")
+    );
+    assert_eq!(
+        describe(Some("fit_bounds")).unwrap()["node_ops"][0]["schema"]["allOf"],
+        exclusivity("target_extent_m", "fit_box_m")
+    );
     assert_eq!(simplify["lock_boundaries"]["default"], true);
     assert_eq!(simplify["lock_seams"]["default"], true);
+    assert_eq!(
+        simplify["max_error"]["anyOf"][0]["description"],
+        "Maximum error in source mesh-local units"
+    );
     assert_eq!(normals["overwrite_existing"]["default"], false);
     assert_eq!(normals["recompute_tangents"]["default"], false);
     assert_eq!(
@@ -292,7 +266,7 @@ fn kitbash_patch_values_use_length_units_only_on_meter_fields() {
         }
     }
 
-    let cleanup = node(
+    let mut cleanup = node(
         json!({"op": "condition_external", "source": "part", "steps": [
             {"step": "simplify", "target_ratio": 0.5}, {"step": "recompute_normals"}
         ]}),
@@ -302,10 +276,16 @@ fn kitbash_patch_values_use_length_units_only_on_meter_fields() {
         ("/steps/0/target_ratio", "0.75", json!(0.75)),
         ("/steps/1/smooth_angle_deg", "30", json!(30)),
     ] {
-        assert_eq!(parse_patch_value(&cleanup, path, input).unwrap(), expected);
+        let value = parse_patch_value(&cleanup, path, input).unwrap();
+        assert_eq!(value, expected);
         assert!(parse_patch_value(&cleanup, path, "25mm").is_err(), "{path}");
+        apply_patch_def_field(&mut cleanup, path, value).unwrap();
     }
     assert!(parse_patch_value(&cleanup, "steps.1.max_error", "0.1").is_err());
+    let steps = &serde_json::to_value(cleanup).unwrap()["steps"];
+    assert_eq!(steps[0]["target_ratio"], 0.75);
+    assert_eq!(steps[0]["max_error"], 0.125);
+    assert_eq!(steps[1]["smooth_angle_deg"], 30.0);
 }
 
 #[test]
@@ -337,40 +317,4 @@ fn kitbash_fields_can_be_updated_by_parameters_and_typed_patches() {
     .unwrap();
     let fit = serde_json::to_value(&patched.recipe.defs["fit"]).unwrap();
     assert_eq!(fit["fit_box_m"], json!([1.0, 0.25, 3.0]));
-}
-
-fn tag(value: &NodeDef) -> &'static str {
-    match value {
-        NodeDef::Box { .. } => "box",
-        NodeDef::ChamferedBox { .. } => "chamfered_box",
-        NodeDef::Cylinder { .. } => "cylinder",
-        NodeDef::Cone { .. } => "cone",
-        NodeDef::Sphere { .. } => "sphere",
-        NodeDef::Capsule { .. } => "capsule",
-        NodeDef::Torus { .. } => "torus",
-        NodeDef::Extrude { .. } => "extrude",
-        NodeDef::Revolve { .. } => "revolve",
-        NodeDef::Sweep { .. } => "sweep",
-        NodeDef::Loft { .. } => "loft",
-        NodeDef::Shell { .. } => "shell",
-        NodeDef::Deform { .. } => "deform",
-        NodeDef::BevelEdges { .. } => "bevel_edges",
-        NodeDef::Subdivide { .. } => "subdivide",
-        NodeDef::Transform { .. } => "transform",
-        NodeDef::Mirror { .. } => "mirror",
-        NodeDef::PaintMaterial { .. } => "paint_material",
-        NodeDef::TagFaces { .. } => "tag_faces",
-        NodeDef::ArrayLinear { .. } => "array_linear",
-        NodeDef::ArrayRadial { .. } => "array_radial",
-        NodeDef::DefineSockets { .. } => "define_sockets",
-        NodeDef::Boolean { .. } => "boolean",
-        NodeDef::Group { .. } => "group",
-        NodeDef::PlaceOnTop { .. } => "place_on_top",
-        NodeDef::AttachSocket { .. } => "attach_socket",
-        NodeDef::ExternalPart { .. } => "external_part",
-        NodeDef::ExternalSolid { .. } => "external_solid",
-        NodeDef::ConditionExternal { .. } => "condition_external",
-        NodeDef::FitBounds { .. } => "fit_bounds",
-        NodeDef::CollisionProxy { .. } => "collision_proxy",
-    }
 }
