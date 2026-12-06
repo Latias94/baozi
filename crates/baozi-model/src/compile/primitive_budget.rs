@@ -70,22 +70,7 @@ pub(super) fn build(
             cylinder_height,
             segments_u,
             segments_v,
-        } => {
-            let longitude = segments_checked(ledger, *segments_u)?;
-            let latitude = segments_checked(ledger, *segments_v)?;
-            let rings = product(latitude, 2)?.saturating_sub(usize::from(*cylinder_height == 0.0));
-            let vertices = product(longitude, rings)?
-                .checked_add(2)
-                .ok_or_else(overflow)?;
-            reserve(ledger, vertices, triangle_estimate(vertices, 4)?)?;
-            make_capsule_with_budget(
-                *radius,
-                *cylinder_height,
-                *segments_u,
-                *segments_v,
-                ledger.budget(),
-            )
-        }
+        } => capsule(*radius, *cylinder_height, *segments_u, *segments_v, ledger),
         NodeDef::Torus {
             major_radius,
             minor_radius,
@@ -194,7 +179,34 @@ fn triangle_estimate(vertices: usize, discount: usize) -> Result<usize, ModelErr
     Ok(product(vertices, 2)?.saturating_sub(discount))
 }
 
-fn reserve(ledger: &mut ModelLedger, vertices: usize, triangles: usize) -> Result<(), ModelError> {
+pub(super) fn capsule(
+    radius: f64,
+    cylinder_height: f64,
+    segments_u: u32,
+    segments_v: u32,
+    ledger: &mut ModelLedger,
+) -> Result<PolyMesh, ModelError> {
+    let longitude = segments_checked(ledger, segments_u)?;
+    let latitude = segments_checked(ledger, segments_v)?;
+    let rings = product(latitude, 2)?.saturating_sub(usize::from(cylinder_height == 0.0));
+    let vertices = product(longitude, rings)?
+        .checked_add(2)
+        .ok_or_else(overflow)?;
+    reserve(ledger, vertices, triangle_estimate(vertices, 4)?)?;
+    make_capsule_with_budget(
+        radius,
+        cylinder_height,
+        segments_u,
+        segments_v,
+        ledger.budget(),
+    )
+}
+
+pub(super) fn reserve(
+    ledger: &mut ModelLedger,
+    vertices: usize,
+    triangles: usize,
+) -> Result<(), ModelError> {
     ledger.charge_geometry(vertices, triangles)?;
     ledger.charge_buffer(vertices, 40)?;
     ledger.charge_buffer(triangles, 192)

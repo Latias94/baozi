@@ -180,6 +180,10 @@ impl ModelLedger {
         Ok(())
     }
 
+    pub(crate) fn release_memory(&mut self, bytes: usize) {
+        self.usage.memory_bytes -= bytes;
+    }
+
     /// Bills an array of fixed-size records with checked multiplication.
     pub fn charge_buffer(&mut self, count: usize, stride: usize) -> Result<(), ModelError> {
         self.charge_memory(product(count, stride)?)

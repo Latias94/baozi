@@ -7,11 +7,11 @@ use super::SceneLowerer;
 use super::placement::PlacedNodes;
 use crate::budget::{ModelLedger, overflow};
 use crate::csg::CsgControl;
-use crate::error::ModelError;
+use crate::error::{DiagnosticSeverity, ModelDiagnostic, ModelError, ModelErrorKind};
 use crate::external::core_affine_to_row_major;
 use crate::math::{
-    IDENTITY, Mat4D, Vec3D, cross, dot, invert_affine, length, mul, mul_scalar, normalize,
-    position_key, sub, transform_point, transform_vec,
+    IDENTITY, Mat4D, Vec3D, cross, dot, invert_affine, is_finite, length, mul, mul_scalar,
+    normalize, position_key, sub, transform_point, transform_vec,
 };
 use crate::mating::{
     MatingPatch, MatingRelation, SupportNormal, active_instance, contains_projected,
@@ -23,6 +23,7 @@ pub(super) struct PendingMating {
     reference: NodeId,
     label_nodes: [NodeId; 2],
     exact_to_local: Mat4D,
+    fitted_world: Option<Mat4D>,
     target: Range<usize>,
     child: Range<usize>,
 }
@@ -41,13 +42,18 @@ impl SceneLowerer<'_> {
             reference: reference.node,
             label_nodes: [reference.target, child.target],
             exact_to_local: reference.residual,
+            fitted_world: reference.fitted_world,
             target,
             child: child.subtree.clone(),
         });
         Ok(())
     }
 
-    pub(crate) fn finish_mating(&mut self, embed: bool) -> Result<(), ModelError> {
+    pub(crate) fn finish_mating(
+        &mut self,
+        embed: bool,
+        diagnostics: &mut Vec<ModelDiagnostic>,
+    ) -> Result<(), ModelError> {
         self.ledger
             .charge_buffer(self.pending_mates.len(), size_of::<MatingRelation>())?;
         self.mating_relations
@@ -56,9 +62,30 @@ impl SceneLowerer<'_> {
             let visible = mating_visibility(&self.scene, &mut self.ledger, self.control)?;
             for pending in std::mem::take(&mut self.pending_mates) {
                 self.control.check()?;
-                let relation =
-                    pending.lower(&self.scene, &visible, &mut self.ledger, self.control)?;
-                self.mating_relations.push(relation);
+                let reconciles = pending.fitted_world.is_some();
+                let reference = pending.reference;
+                let message =
+                    match pending.lower(&self.scene, &visible, &mut self.ledger, self.control) {
+                        Ok(Some(relation)) => {
+                            self.mating_relations.push(relation);
+                            continue;
+                        }
+                        Ok(None) => {
+                            "fitted mating has no reliably mapped contact footprint".to_owned()
+                        }
+                        Err(error)
+                            if reconciles && error.kind == ModelErrorKind::SingularTransform =>
+                        {
+                            error.message
+                        }
+                        Err(error) => return Err(error),
+                    };
+                diagnostics.push(ModelDiagnostic {
+                    code: "fit_bounds.mating_invalid".into(),
+                    severity: DiagnosticSeverity::Warning,
+                    message,
+                    node: Some(node_label(&self.scene, reference)),
+                });
             }
         }
         if embed {
@@ -92,7 +119,7 @@ impl PendingMating {
         visible: &[bool],
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
-    ) -> Result<MatingRelation, ModelError> {
+    ) -> Result<Option<MatingRelation>, ModelError> {
         let target = mesh_nodes(scene, visible, self.target, ledger, control)?;
         let child = mesh_nodes(scene, visible, self.child, ledger, control)?;
         let mut walk = FrameWalk {
@@ -125,13 +152,21 @@ impl PendingMating {
         let v = normalize(cross(normal, u))
             .ok_or_else(|| ModelError::singular_transform("invalid mating tangent basis"))?;
         let u = cross(v, normal);
-        let mat_t_normal = std::array::from_fn(|axis| {
-            dot(
-                normal,
-                std::array::from_fn(|row| self.exact_to_local[row][axis]),
-            )
-        });
-        let gap_in_reference = self.patch.gap * length(mat_t_normal);
+        let gap_in_reference = self.patch.gap * normal_scale(&self.exact_to_local, normal);
+        let expected_gap_meters = if let Some(world) = self.fitted_world {
+            let gap = gap_in_reference * normal_scale(&world, local_normal(&world, normal)?);
+            if !is_finite(transform_point(&world, point))
+                || !gap.is_finite()
+                || (gap == 0.0 && self.patch.gap != 0.0)
+            {
+                return Err(ModelError::singular_transform(
+                    "fitted mating plane or separation is outside finite world coordinates",
+                ));
+            }
+            gap
+        } else {
+            self.patch.gap
+        };
         let mut footprint = [[0.0; 2]; 2];
         if let Some(target_uv) = walk.footprint(&target, point, normal, [u, v], 0.0)?
             && let Some(child_uv) = walk.footprint(
@@ -144,11 +179,13 @@ impl PendingMating {
             && let Some(overlap) = intersect_rectangles(target_uv, child_uv)
         {
             footprint = overlap;
+        } else if self.fitted_world.is_some() {
+            return Ok(None);
         }
         let [target_label, child_label] = self.label_nodes.map(|id| node_label(scene, id));
         let label = format!("{target_label} -> {child_label}");
         walk.ledger.charge_memory(label.len())?;
-        Ok(MatingRelation {
+        Ok(Some(MatingRelation {
             target_leaf_nodes: target,
             child_leaf_nodes: child,
             reference_node: self.reference,
@@ -158,10 +195,19 @@ impl PendingMating {
             v_axis_local: v,
             footprint_min_uv: footprint[0],
             footprint_max_uv: footprint[1],
-            expected_gap_meters: self.patch.gap,
+            expected_gap_meters,
             label,
-        })
+        }))
     }
+}
+
+fn normal_scale(matrix: &Mat4D, destination_normal: Vec3D) -> f64 {
+    length(std::array::from_fn(|axis| {
+        dot(
+            destination_normal,
+            std::array::from_fn(|row| matrix[row][axis]),
+        )
+    }))
 }
 
 fn local_normal(matrix: &Mat4D, normal: Vec3D) -> Result<Vec3D, ModelError> {

@@ -18,8 +18,9 @@ use crate::math::{
 use crate::mesh::{Corner, Edge, EdgeId, Face, FaceId, HalfEdge, HalfEdgeId, PolyMesh, VertId};
 use crate::socket::Aabb64;
 
-/// Returns metric modeling-space bounds of all visible mesh placements, including open meshes.
-/// Returns `None` when there are no placed vertices.
+/// Returns metric modeling-space bounds of vertices referenced by visible mesh placements.
+/// Includes open meshes, lines, and points in the authored rest pose. Returns `None`
+/// when no topology references a visible position.
 pub fn external_scene_bounds(
     scene: &Scene,
     ledger: &mut ModelLedger,
@@ -40,12 +41,14 @@ pub(crate) fn transformed_external_scene_bounds(
         if apply_parent {
             source.matrix = mul(parent, &source.matrix);
         }
-        ledger.charge_geometry(source.primitive.positions.len(), 0)?;
-        for vertex in 0..source.primitive.positions.len() {
-            if vertex.is_multiple_of(1024) {
+        let corners = source.primitive.corner_count();
+        ledger.charge_geometry(source.primitive.positions.len().min(corners), 0)?;
+        ledger.charge_work(corners)?;
+        for corner in 0..corners {
+            if corner.is_multiple_of(1024) {
                 control.check()?;
             }
-            let point = source.point(vertex)?;
+            let point = source.point(source.primitive.vertex_index(corner))?;
             bounds
                 .get_or_insert_with(|| Aabb64::from_point(point))
                 .expand(point);

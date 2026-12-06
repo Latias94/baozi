@@ -62,6 +62,9 @@ impl<'recipe> Graph<'recipe, '_, '_> {
             | NodeDef::TagFaces { source, .. }
             | NodeDef::ArrayLinear { source, .. }
             | NodeDef::ArrayRadial { source, .. }
+            | NodeDef::ConditionExternal { source, .. }
+            | NodeDef::FitBounds { source, .. }
+            | NodeDef::CollisionProxy { source, .. }
             | NodeDef::DefineSockets { source, .. } => self.visit(source),
             NodeDef::Boolean { left, right, .. }
             | NodeDef::PlaceOnTop {
@@ -107,7 +110,9 @@ impl<'recipe> Graph<'recipe, '_, '_> {
                 )
                 .at_node(placement.name.as_deref().unwrap_or(&placement.source)));
             }
-            self.visit(&placement.source)?;
+            self.visit(&placement.source).map_err(|error| {
+                error.at_node(placement.name.as_deref().unwrap_or(&placement.source))
+            })?;
             self.placements(&placement.children, true)?;
         }
         Ok(())

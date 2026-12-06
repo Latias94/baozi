@@ -29,13 +29,29 @@ impl Schema {
         }
     }
 
-    pub(in crate::registry) fn defaulted(mut self, value: Value) -> Self {
-        self.json["default"] = value;
+    pub(super) fn with_keyword(mut self, keyword: &str, value: Value) -> Self {
+        self.json[keyword] = value;
         self
+    }
+
+    pub(in crate::registry) fn defaulted(self, value: Value) -> Self {
+        self.with_keyword("default", value)
     }
 
     pub(in crate::registry) fn into_json(self) -> Value {
         self.json
+    }
+}
+
+impl Property {
+    pub(super) fn metadata_at(&self, path: &'static str) -> Field {
+        Field {
+            path,
+            dimension: self.schema.dimension,
+            required: self.required,
+            nullable: self.schema.nullable,
+            values: self.schema.values,
+        }
     }
 }
 
@@ -182,13 +198,7 @@ pub(in crate::registry) fn entry(
 ) -> Operation {
     let metadata = fields
         .iter()
-        .map(|field| Field {
-            path: field.name,
-            dimension: field.schema.dimension,
-            required: field.required,
-            nullable: field.schema.nullable,
-            values: field.schema.values,
-        })
+        .map(|field| field.metadata_at(field.name))
         .collect();
     let mut schema = tagged("op", name, fields).json;
     attach_definitions(&mut schema, definitions);

@@ -15,6 +15,8 @@ use crate::math::{Mat4D, mul};
 
 mod accounting;
 
+pub(crate) use accounting::bill_scene_clone;
+
 impl SceneLowerer<'_> {
     pub(super) fn external(
         &mut self,
@@ -93,7 +95,7 @@ fn bill_external(
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
-    accounting::bill_scene_clone(scene, ledger, control)?;
+    bill_scene_clone(scene, ledger, control)?;
     ledger.charge_instances(scene.nodes.len().checked_add(1).ok_or_else(overflow)?)?;
     ledger.charge_buffer(1, size_of::<Node>())?;
     ledger.charge_buffer(scene.roots.len(), size_of::<NodeId>())?;

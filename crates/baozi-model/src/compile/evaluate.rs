@@ -4,7 +4,8 @@ use std::sync::Arc;
 use baozi_core::Scene;
 
 use super::{
-    Evaluated, Evaluator, Placement, Shape, matrix, primitive_budget, union_bounds, unknown,
+    Evaluated, Evaluator, ExternalShape, Placement, Shape, matrix, primitive_budget, union_bounds,
+    unknown,
 };
 use crate::budget::overflow;
 use crate::csg::{CsgEngineKind, ManifoldSolid};
@@ -285,8 +286,31 @@ impl Evaluator<'_, '_> {
             NodeDef::ExternalPart { logical_ref } => {
                 let scene = self.external(logical_ref)?;
                 let bounds = external_scene_bounds(&scene, &mut self.ledger, self.control)?;
-                Ok(Evaluated::new(Shape::External(Arc::new(scene)), bounds))
+                self.ledger.charge_memory(logical_ref.len())?;
+                Ok(Evaluated::new(
+                    Shape::External(Arc::new(ExternalShape {
+                        scene,
+                        logical_ref: logical_ref.as_str().into(),
+                    })),
+                    bounds,
+                ))
             }
+            NodeDef::ConditionExternal { source, steps } => {
+                self.condition_external(source, steps, name)
+            }
+            NodeDef::FitBounds {
+                source,
+                target_extent_m,
+                fit_box_m,
+                center_xz,
+                ground_y,
+            } => self.fit_bounds(source, *target_extent_m, *fit_box_m, *center_xz, *ground_y),
+            NodeDef::CollisionProxy {
+                source,
+                kind,
+                margin_m,
+                segments,
+            } => self.collision_proxy(source, *kind, *margin_m, *segments),
             NodeDef::ExternalSolid {
                 logical_ref,
                 node_filter,
@@ -522,7 +546,7 @@ fn needs_polygon() -> ModelError {
     )
 }
 
-fn polygon(mesh: PolyMesh) -> Evaluated {
+pub(super) fn polygon(mesh: PolyMesh) -> Evaluated {
     polygon_arc(Arc::new(mesh))
 }
 

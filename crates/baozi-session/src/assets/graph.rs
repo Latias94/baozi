@@ -44,7 +44,10 @@ pub(crate) fn placed_external_definitions(recipe: &Recipe) -> Vec<&NodeDef> {
             | NodeDef::TagFaces { source, .. }
             | NodeDef::ArrayLinear { source, .. }
             | NodeDef::ArrayRadial { source, .. }
-            | NodeDef::DefineSockets { source, .. } => pending.push(Visit::Definition(source)),
+            | NodeDef::DefineSockets { source, .. }
+            | NodeDef::ConditionExternal { source, .. }
+            | NodeDef::FitBounds { source, .. }
+            | NodeDef::CollisionProxy { source, .. } => pending.push(Visit::Definition(source)),
             NodeDef::Boolean { left, right, .. }
             | NodeDef::PlaceOnTop {
                 target: left,
@@ -76,4 +79,38 @@ pub(crate) fn placed_external_definitions(recipe: &Recipe) -> Vec<&NodeDef> {
         }
     }
     external
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn placed_kitbash_nodes_retain_external_sources_in_first_visit_order() {
+        let recipe = serde_json::from_value(json!({
+            "schema_version": 1,
+            "defs": {
+                "part": {"op": "external_part", "logical_ref": "part.glb"},
+                "cleanup": {"op": "condition_external", "source": "part", "steps": [{"step": "remove_degenerates"}]},
+                "fitted": {"op": "fit_bounds", "source": "cleanup", "target_extent_m": 1.0},
+                "proxy": {"op": "collision_proxy", "source": "fitted"},
+                "detail": {"op": "external_solid", "logical_ref": "detail.glb"},
+                "unused": {"op": "external_part", "logical_ref": "unused.glb"}
+            },
+            "roots": [{"source": "proxy"}, {"source": "detail"}, {"source": "fitted"}]
+        }))
+        .unwrap();
+        let placed = placed_external_definitions(&recipe);
+        let logical_refs = placed
+            .into_iter()
+            .map(|def| match def {
+                NodeDef::ExternalPart { logical_ref }
+                | NodeDef::ExternalSolid { logical_ref, .. } => logical_ref.as_str(),
+                other => panic!("unexpected external definition {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(logical_refs, ["part.glb", "detail.glb"]);
+    }
 }

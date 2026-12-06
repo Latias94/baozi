@@ -1,0 +1,335 @@
+use std::collections::BTreeMap;
+use std::fmt;
+
+use crate::budget::ModelLedger;
+use crate::error::{ModelError, ModelErrorKind};
+use crate::recipe::{InstanceNode, NodeDef, Recipe};
+
+use super::{charge_map_entry, push};
+
+/// Half-open UTF-8 byte offsets into the original BZI text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextSpan {
+    /// First byte of the span.
+    pub start: usize,
+    /// First byte after the span.
+    pub end: usize,
+}
+
+impl TextSpan {
+    pub(super) const fn new(start: usize, end: usize) -> Self {
+        Self { start, end }
+    }
+
+    /// Returns the position of the first byte if it is a character boundary in `source`.
+    pub fn start_position(self, source: &str) -> Option<TextPosition> {
+        Self::position(source, self.start)
+    }
+
+    /// Returns the position immediately after the span if it is a character boundary in `source`.
+    pub fn end_position(self, source: &str) -> Option<TextPosition> {
+        Self::position(source, self.end)
+    }
+
+    fn position(source: &str, offset: usize) -> Option<TextPosition> {
+        let prefix = source.get(..offset)?;
+        let mut line = 1;
+        let mut column = 1;
+        let mut after_cr = false;
+        for ch in prefix.strip_prefix('\u{feff}').unwrap_or(prefix).chars() {
+            match ch {
+                '\r' => {
+                    line += 1;
+                    column = 1;
+                }
+                '\n' if after_cr => {}
+                '\n' => {
+                    line += 1;
+                    column = 1;
+                }
+                _ => column += 1,
+            }
+            after_cr = ch == '\r';
+        }
+        Some(TextPosition { line, column })
+    }
+}
+
+/// A 1-based Unicode scalar position in the original source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextPosition {
+    /// Line number, treating CRLF as a single line break.
+    pub line: usize,
+    /// Scalar column number, excluding a leading BOM.
+    pub column: usize,
+}
+
+/// One decoded object key or array index in a lowered Recipe v1 path.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PathSegment {
+    /// Decoded key with all punctuation retained.
+    Key(String),
+    /// Zero-based array index after expansion.
+    Index(usize),
+}
+
+/// The correspondence between a rewritten expression token and the authored token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExpressionTokenSpan {
+    /// Token byte offsets in the lowered `$expr` string.
+    pub lowered: TextSpan,
+    /// Token byte offsets in the original source.
+    pub source: TextSpan,
+}
+
+/// Source context for a value in the lowered recipe or embedded overrides.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TextOrigin {
+    /// Original source bytes that supplied the value.
+    pub span: TextSpan,
+    /// Original source bytes for the key, when a key was authored.
+    pub key_span: Option<TextSpan>,
+    /// Active loop variable values in outermost-to-innermost order.
+    pub loop_iterations: Vec<u64>,
+    /// Mappings for generated `$expr` tokens, in lowered byte order.
+    pub expression_tokens: Vec<ExpressionTokenSpan>,
+}
+
+impl TextOrigin {
+    fn expression_span(&self, offset: usize) -> TextSpan {
+        self.expression_tokens
+            .iter()
+            .find(|token| offset < token.lowered.end)
+            .or_else(|| self.expression_tokens.last())
+            .map_or(self.span, |token| token.source)
+    }
+}
+
+/// Source positions indexed by decoded paths. Historical JSON templates have no BZI map.
+#[derive(Debug, Default)]
+pub struct TextSourceMap {
+    nodes: Vec<SourceNode>,
+}
+
+#[derive(Debug, Default)]
+struct SourceNode {
+    origin: Option<TextOrigin>,
+    keys: BTreeMap<String, usize>,
+    indices: BTreeMap<usize, usize>,
+}
+
+impl TextSourceMap {
+    /// Finds the exact source origin of a lowered recipe path.
+    /// Embedded overrides are indexed under `overrides` and their decoded name.
+    pub fn get(&self, path: &[PathSegment]) -> Option<&TextOrigin> {
+        let mut node = self.nodes.first()?;
+        for segment in path {
+            let index = match segment {
+                PathSegment::Key(key) => node.keys.get(key),
+                PathSegment::Index(index) => node.indices.get(index),
+            }?;
+            node = &self.nodes[*index];
+        }
+        node.origin.as_ref()
+    }
+
+    pub(super) fn new(ledger: &mut ModelLedger) -> Result<Self, ModelError> {
+        let mut map = Self::default();
+        push(&mut map.nodes, SourceNode::default(), ledger)?;
+        Ok(map)
+    }
+
+    pub(super) fn model_path(&self, name: &str) -> Option<Vec<PathSegment>> {
+        let root = self.nodes.first()?;
+        for collection in ["defs", "materials", "textures", "skeletons"] {
+            if let Some(&id) = root.keys.get(collection)
+                && self.nodes[id].keys.contains_key(name)
+            {
+                return Some(vec![
+                    PathSegment::Key(collection.into()),
+                    PathSegment::Key(name.into()),
+                ]);
+            }
+        }
+        None
+    }
+
+    pub(super) fn key(
+        &mut self,
+        parent: usize,
+        key: &str,
+        ledger: &mut ModelLedger,
+    ) -> Result<usize, ModelError> {
+        if let Some(&child) = self.nodes[parent].keys.get(key) {
+            return Ok(child);
+        }
+        let child = self.nodes.len();
+        charge_map_entry::<String, usize>(ledger)?;
+        ledger.charge_memory(key.len())?;
+        push(&mut self.nodes, SourceNode::default(), ledger)?;
+        self.nodes[parent].keys.insert(key.to_owned(), child);
+        Ok(child)
+    }
+
+    pub(super) fn index(
+        &mut self,
+        parent: usize,
+        index: usize,
+        ledger: &mut ModelLedger,
+    ) -> Result<usize, ModelError> {
+        let child = self.nodes.len();
+        charge_map_entry::<usize, usize>(ledger)?;
+        push(&mut self.nodes, SourceNode::default(), ledger)?;
+        self.nodes[parent].indices.insert(index, child);
+        Ok(child)
+    }
+
+    pub(super) fn set_origin(&mut self, id: usize, origin: TextOrigin) {
+        self.nodes[id].origin = Some(origin);
+    }
+
+    pub(super) fn set_expression_tokens(&mut self, id: usize, tokens: Vec<ExpressionTokenSpan>) {
+        self.nodes[id]
+            .origin
+            .as_mut()
+            .expect("value origin")
+            .expression_tokens = tokens;
+    }
+
+    pub(in crate::recipe) fn located_error(
+        &self,
+        error: ModelError,
+        mut path: Vec<PathSegment>,
+        expression: Option<usize>,
+        key: bool,
+    ) -> TextError {
+        if expression.is_some()
+            && self
+                .get(&path)
+                .is_some_and(|origin| origin.expression_tokens.is_empty())
+        {
+            path.push(PathSegment::Key("$expr".into()));
+            if self.get(&path).is_none() {
+                path.pop();
+            }
+        }
+        let span = (0..=path.len())
+            .rev()
+            .find_map(|len| self.get(&path[..len]))
+            .map(|origin| {
+                if let Some(offset) = expression {
+                    origin.expression_span(offset)
+                } else if key {
+                    origin.key_span.unwrap_or(origin.span)
+                } else {
+                    origin.span
+                }
+            });
+        TextError {
+            error: Box::new(error),
+            span,
+            path,
+            position: None,
+        }
+    }
+}
+
+/// BZI failure with the source span and structured path when available.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextError {
+    /// Underlying model error.
+    pub error: Box<ModelError>,
+    /// Original source bytes associated with the failure.
+    pub span: Option<TextSpan>,
+    /// Path in the lowered recipe or embedded overrides, when known.
+    pub path: Vec<PathSegment>,
+    /// Line and column at the start of the span, when source bytes are available.
+    pub position: Option<TextPosition>,
+}
+
+impl TextError {
+    /// Returns the underlying modeling failure, discarding its text location.
+    pub fn into_model_error(self) -> ModelError {
+        *self.error
+    }
+
+    pub(super) fn at(error: ModelError, span: TextSpan) -> Self {
+        Self {
+            span: Some(span),
+            ..Self::from(error)
+        }
+    }
+
+    pub(super) fn invalid(span: TextSpan, message: impl Into<String>) -> Self {
+        Self::at(
+            ModelError::new(ModelErrorKind::InvalidRecipe, message),
+            span,
+        )
+    }
+
+    pub(super) fn with_source(mut self, source: &str) -> Self {
+        self.position = self.span.and_then(|span| span.start_position(source));
+        self
+    }
+}
+
+impl From<ModelError> for TextError {
+    fn from(error: ModelError) -> Self {
+        Self {
+            error: Box::new(error),
+            span: None,
+            path: Vec::new(),
+            position: None,
+        }
+    }
+}
+
+impl fmt::Display for TextError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(position) = self.position {
+            write!(formatter, "{}:{}: ", position.line, position.column)?;
+        }
+        self.error.fmt(formatter)
+    }
+}
+
+impl std::error::Error for TextError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.error.as_ref())
+    }
+}
+
+pub(super) fn placement_path(recipe: &Recipe, name: &str) -> Option<Vec<PathSegment>> {
+    fn find(placements: &[InstanceNode], name: &str, path: &mut Vec<PathSegment>) -> bool {
+        for (index, placement) in placements.iter().enumerate() {
+            path.push(PathSegment::Index(index));
+            if placement.name.as_deref().unwrap_or(&placement.source) == name {
+                return true;
+            }
+            path.push(PathSegment::Key("children".into()));
+            if find(&placement.children, name, path) {
+                return true;
+            }
+            path.pop();
+            path.pop();
+        }
+        false
+    }
+    let mut path = vec![PathSegment::Key("roots".into())];
+    if find(&recipe.roots, name, &mut path) {
+        return Some(path);
+    }
+    for (definition, node) in &recipe.defs {
+        if let NodeDef::Group { children } = node {
+            let mut path = vec![
+                PathSegment::Key("defs".into()),
+                PathSegment::Key(definition.clone()),
+                PathSegment::Key("children".into()),
+            ];
+            if find(children, name, &mut path) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}

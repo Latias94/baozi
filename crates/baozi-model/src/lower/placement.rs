@@ -19,6 +19,7 @@ struct Context<'a> {
     actual: Mat4D,
     pending: Mat4D,
     inherited_material: Option<MaterialSlotId>,
+    reconcile_mating: bool,
     path: &'a str,
     depth: usize,
 }
@@ -30,6 +31,7 @@ pub(super) struct PlacedNodes {
     pub(super) geometry: Range<usize>,
     pub(super) subtree: Range<usize>,
     pub(super) residual: Mat4D,
+    pub(super) fitted_world: Option<Mat4D>,
 }
 
 impl SceneLowerer<'_> {
@@ -43,6 +45,7 @@ impl SceneLowerer<'_> {
                 actual: IDENTITY,
                 pending: IDENTITY,
                 inherited_material: None,
+                reconcile_mating: false,
                 path: &path,
                 depth: 1,
             },
@@ -81,6 +84,7 @@ impl SceneLowerer<'_> {
             let source = Context {
                 exact: geometry_exact,
                 pending: mul(&content.pending, &placement.value.mat),
+                reconcile_mating: content.reconcile_mating || placement.value.reconcile_mating,
                 ..content
             };
             self.children(children, &source, &mut anonymous_index, None)?;
@@ -91,6 +95,7 @@ impl SceneLowerer<'_> {
             geometry: start..self.scene.nodes.len(),
             subtree: start..self.scene.nodes.len(),
             residual: exact_to_local,
+            fitted_world: content.reconcile_mating.then_some(content.actual),
         };
         self.children(
             &placement.children,
@@ -297,7 +302,9 @@ impl SceneLowerer<'_> {
                 geometry::surface_mesh(surface, material, self.control, skin_geometry)?
             }
             Shape::Group(_) => return Ok(()),
-            Shape::External(scene) => return self.external(scene, node, &residual, material),
+            Shape::External(external) => {
+                return self.external(&external.scene, node, &residual, material);
+            }
         };
         if let Some((skin_id, _)) = skin {
             mesh.name.clone_from(&placement.name);
