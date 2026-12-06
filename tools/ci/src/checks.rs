@@ -19,6 +19,7 @@ const BEVY_MSRV: &str = "1.97.1";
 const FUZZ_NIGHTLY: &str = "nightly-2026-10-28";
 const WASM: &str = "wasm32-unknown-unknown";
 const WASM_BINDING: &str = "bindings/baozi-wasm";
+const WASM_FLAVORS: [&str; 3] = ["session", "preview", "preview-csg"];
 const PYTHON_BINDING: &str = "bindings/baozi-python";
 const BEVY: &str = "integrations/baozi-bevy";
 const WEB_WASM: &str = "web/demo/wasm";
@@ -424,6 +425,7 @@ impl Plan<'_> {
     fn licenses(&mut self) {
         for target in [
             "x86_64-unknown-linux-gnu",
+            "x86_64-unknown-linux-musl",
             "aarch64-apple-darwin",
             "x86_64-pc-windows-msvc",
         ] {
@@ -545,10 +547,25 @@ impl Plan<'_> {
                 .current_dir(&directory);
             self.cargo(&["test", "--locked"]).current_dir(&directory);
         }
+        let directory = self.root.join(WASM_BINDING);
+        for features in ["preview", "preview,model-csg"] {
+            self.cargo(&["clippy", "--locked", "--all-targets", "--target", WASM])
+                .args(["--features", features, "--", "-D", "warnings"])
+                .current_dir(&directory);
+        }
+        self.cargo(&["test", "--locked", "--features", "preview"])
+            .current_dir(&directory);
         self.npm(WASM_BINDING, &["ci"]);
         for script in ["typecheck", "build", "test:types", "test"] {
             self.npm(WASM_BINDING, &["run", script]);
         }
+        for flavor in WASM_FLAVORS {
+            self.command("node", &["scripts/build.mjs", "--flavor", flavor])
+                .current_dir(&directory);
+        }
+        self.command("node", &["--test", "test/session_memory.mjs"])
+            .env("BAOZI_WASM_FLAVORS", WASM_FLAVORS.join(","))
+            .current_dir(directory);
     }
 
     fn integrations(&mut self) {
@@ -642,15 +659,18 @@ mod tests {
             "baozi-image-codec",
         ];
         wasm_forbidden.extend_from_slice(ORACLE_DEPENDENCIES);
-        assert_excluded(
-            normal_dependency_tree().args([
-                "--manifest-path",
-                "bindings/baozi-wasm/Cargo.toml",
-                "--target",
-                WASM,
-            ]),
-            &wasm_forbidden,
-        );
+        for features in [&[][..], &["--no-default-features"][..]] {
+            let mut cargo = normal_dependency_tree();
+            cargo
+                .args([
+                    "--manifest-path",
+                    "bindings/baozi-wasm/Cargo.toml",
+                    "--target",
+                    WASM,
+                ])
+                .args(features);
+            assert_excluded(&mut cargo, &wasm_forbidden);
+        }
     }
 
     #[test]

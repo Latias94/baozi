@@ -75,9 +75,14 @@ required evidence passes. It does not report the repository's current evidence s
 ### Current Qualification
 
 The CI matrix records native workspace and package tests, filesystem cases, and byte-only WASM
-compile checks. The CLI archive workflow covers the three Native Tested target triples. Review
-runtime and packaged-consumer evidence for each profile before making a release support claim.
+compile checks. The accepted CLI archive baseline covers the three Native Tested target triples.
+Review runtime and packaged-consumer evidence for each profile before making a release support claim.
 [CI matrix](../contributing/ci.md) · [Release rehearsal](../release/registry-rehearsal.md)
+
+Proposed static `x86_64-unknown-linux-musl` CLI archive qualification is tracked in
+[ADR 0053](0053-web-edge-runtimes-and-portable-parity.md#promotion-requirements). That proposal
+awaits a passing Linux `musl-qualification` CI run and explicit maintainer approval. Native Tested
+qualification follows the profile's own native matrix and filesystem requirements.
 
 The Native Tested baseline follows the upstream Rust target assumptions at the time of this decision:
 Windows MSVC requires Windows 10/Server 2016 or newer, and Apple ARM64 requires macOS 11 or newer.

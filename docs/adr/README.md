@@ -77,6 +77,7 @@ of relying on ADR number, file date, or merge order.
 | Source-document scene selection, projection closure, and cross-scene references | [ADR 0039](0039-source-document-scene-selection-and-import-closure.md) | ADR 0049 owns `ImportReport` and the public import workflow. |
 | OpenUSD runtime import profile | [ADR 0051](0051-usd-runtime-profile.md) | Covers USDA, the supported Crate encoding, and USDZ within the profile. |
 | Headless procedural 3D modeling kernel, Recipe v1 IR, and CSG provenance | [ADR 0052](0052-headless-procedural-modeling-kernel.md) | Covers `baozi-model`, `baozi build`, and `baozi3d.model` upstream of `baozi_core::Scene`. |
+| Web/Edge entrypoints and `portable-v1` parity | None while [ADR 0053](0053-web-edge-runtimes-and-portable-parity.md) is Proposed | ADR 0034 owns platform support tiers and qualification. ADR 0053 tracks the proposed static Linux CLI archive qualification. |
 | General archive/container security contract | None while ADR 0037 is Proposed | Supported formats document their current container behavior. |
 | General export transaction and loss contract | None while ADR 0038 is Proposed | The exporter guide documents current writer behavior. |
 | Producer attestation, closed-input qualification, and import build identity | None while ADR 0043 is Proposed | ADR 0043 owns no production/default/cache/cooker/release authority until an atomic Accepted promotion satisfies its gates. |
@@ -185,3 +186,4 @@ an ID above the maximum.
 | [0050](0050-ecosystem-extensibility-and-api-stability-contract.md) | Ecosystem Extensibility and API Stability Contract | Accepted | Normative |
 | [0051](0051-usd-runtime-profile.md) | OpenUSD Runtime Profile Boundary | Accepted | Normative |
 | [0052](0052-headless-procedural-modeling-kernel.md) | Headless Procedural 3D Modeling Kernel | Accepted | Normative |
+| [0053](0053-web-edge-runtimes-and-portable-parity.md) | Web/Edge Runtimes and Portable Parity | Proposed | Non-authoritative |

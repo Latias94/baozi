@@ -25,7 +25,7 @@ mod revision;
 mod session;
 mod store;
 
-pub use artifact::{ArtifactChunk, ArtifactRole, SessionArtifactRef};
+pub use artifact::{ArtifactChunk, ArtifactChunkBytes, ArtifactRole, SessionArtifactRef};
 pub use assets::*;
 pub use baozi_core::CancellationToken;
 pub use control::{SessionBudget, SessionControl};

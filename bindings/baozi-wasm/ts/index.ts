@@ -35,6 +35,8 @@ export type BaoziErrorKind =
   | "postprocess"
   | "eval"
   | "export"
+  | "model"
+  | "session"
   | "index"
   | "internal";
 
@@ -57,9 +59,12 @@ export class BaoziError extends Error {
 
 export type Mode = "lenient" | "strict";
 
-type WasmModule = typeof globalThis extends {
+declare const wasmModuleBrand: unique symbol;
+
+/** A compiled WebAssembly module, including modules imported in a host without ambient WASM types. */
+export type WasmModule = typeof globalThis extends {
   WebAssembly: { Module: { prototype: infer Module } };
-} ? Module & object : never;
+} ? Module & object : { readonly [wasmModuleBrand]: true };
 
 /** A URL, request, response, buffer, or compiled WASM module accepted by the web initializer. */
 export type InitInput =
@@ -316,7 +321,8 @@ function limitExceeded(message: string): BaoziError {
   return new BaoziError("limitExceeded", "import.limit_exceeded", message);
 }
 
-function inputView(data: unknown, operation = "loadBytes"): Uint8Array {
+/** @internal */
+export function inputView(data: unknown, operation = "loadBytes"): Uint8Array {
   try {
     if (typedArrayTag.call(data) !== "Uint8Array") {
       throw invalidOptions(`${operation} expects a Uint8Array.`);
@@ -597,7 +603,8 @@ function isRawError(error: unknown): error is RawError {
     && "diagnostics" in error && Array.isArray(error.diagnostics);
 }
 
-function callWasm<T>(operation: () => T): T {
+/** @internal */
+export function callWasm<T>(operation: () => T): T {
   try {
     return operation();
   } catch (error) {

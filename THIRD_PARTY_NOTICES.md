@@ -4,9 +4,9 @@ Baozi-owned clean-room code is licensed as `MIT OR Apache-2.0`. The complete ter
 `LICENSE-MIT` and `LICENSE-APACHE`.
 
 Each prebuilt CLI archive includes `THIRD_PARTY_LICENSES.txt` with full license and notice
-texts for the locked normal dependencies of its Linux x86-64, macOS ARM64, or Windows x86-64
-build. The bundler selects the target-specific Cargo closure, includes SPDX texts from standard
-`LICENSES/` directories, and fails if it cannot find a dependency's license text. It does not
+texts for the locked normal dependencies of its Linux x86-64 (glibc or static musl), macOS ARM64,
+or Windows x86-64 build. The bundler selects the target-specific Cargo closure, includes SPDX texts
+from standard `LICENSES/` directories, and fails if it cannot find a dependency's license text. It does not
 include development-only tools, the standalone Bevy integration, or optional dependencies
 that are not part of the CLI build.
 
@@ -91,6 +91,13 @@ published source revisions, and the [full MIT text](scripts/licenses/objc2/LICEN
 the project's [license history](https://github.com/madsmtm/objc2/blob/757cd841d0293341dbefd9b99d7548dec244ffde/LICENSE.txt).
 The [bundler](scripts/bundle_cli_licenses.py) verifies both copies against pinned SHA-256
 digests and preserves the upstream source URLs in the CLI bundle without fetching either text.
+
+## musl libc
+
+The `x86_64-unknown-linux-musl` CLI links musl libc statically. Musl libc is distributed under
+the MIT license and is copyright © 2005–2020 Rich Felker et al. The license bundler verifies the
+pinned SHA-256 of the upstream `COPYRIGHT` and includes the full text in the musl archive's
+`THIRD_PARTY_LICENSES.txt`. [musl COPYRIGHT](scripts/licenses/musl/COPYRIGHT)
 
 ## Rayon
 

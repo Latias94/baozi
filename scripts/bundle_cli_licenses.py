@@ -255,6 +255,11 @@ def musl_runtime_notice() -> str:
     return f"musl libc (statically linked runtime)\nSPDX: MIT\n{notice_section('COPYRIGHT', text)}"
 
 
+def check_musl_runtime_notice(notices: str) -> None:
+    if musl_runtime_notice() not in notices:
+        raise ValueError("THIRD_PARTY_LICENSES.txt is missing the full pinned musl COPYRIGHT notice")
+
+
 def cli_license_notices(target: str, root: Path = ROOT) -> str:
     heading = f"Baozi CLI dependency licenses and notices\nTarget: {target}\n"
     sections = [heading, *dependency_notices(selected_dependencies(root, target))]

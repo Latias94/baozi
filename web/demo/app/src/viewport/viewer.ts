@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { LightingPreset, ShadingMode } from "../types";
+import { disposeModel } from "./dispose-model";
 import { PreviewAnimation } from "./preview-animation";
 import { visibleMeshBounds } from "./preview-bounds";
 import { createPreviewLoader, previewVisibility, unsupportedPointerTracks } from "./preview-gltf";
@@ -317,7 +318,10 @@ export class StudioViewport {
     }
   };
 
-  public async loadPreviewGlb(glbBuffer: ArrayBuffer, preserveCamera = false): Promise<ViewportAnimationState> {
+  public async loadPreviewGlb(
+    glbBuffer: ArrayBuffer,
+    preserveCamera: boolean,
+  ): Promise<ViewportAnimationState> {
     const parsed = await this.loader.parseAsync(glbBuffer, "");
     this.clearCurrentModel();
 
@@ -596,18 +600,16 @@ export class StudioViewport {
 
     if (!this.modelRoot) return;
     this.scene.remove(this.modelRoot);
-    this.modelRoot.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
-        obj.geometry.dispose();
-        const orig = this.originalMaterials.get(obj) ?? obj.material;
-        const mats = Array.isArray(orig) ? orig : [orig];
-        for (const m of mats) {
-          disposeMaterial(m);
-        }
-      }
-    });
+    disposeModel(this.modelRoot, this.originalMaterials);
     this.originalMaterials.clear();
     this.modelRoot = null;
+  }
+
+  public clearPreview(): void {
+    this.clearCurrentModel();
+    this.rebuildBoundsAndStage(this.computeModelBox());
+    this.renderer.shadowMap.needsUpdate = true;
+    this.dirty = true;
   }
 
   public dispose(): void {
@@ -699,16 +701,6 @@ function setWireframe(material: THREE.Material | THREE.Material[], enabled: bool
       (mat as THREE.MeshStandardMaterial).wireframe = enabled;
     }
   }
-}
-
-function disposeMaterial(mat: THREE.Material): void {
-  const rec = mat as unknown as Record<string, unknown>;
-  for (const val of Object.values(rec)) {
-    if (val instanceof THREE.Texture) {
-      val.dispose();
-    }
-  }
-  mat.dispose();
 }
 
 function createUvCheckerTexture(): THREE.CanvasTexture {

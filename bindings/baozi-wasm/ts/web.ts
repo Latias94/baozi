@@ -1,12 +1,10 @@
 /// <reference lib="dom" />
 
-import { BaoziError, createApi, type InitInput } from "./index.js";
+import { createApi, type InitInput } from "./index.js";
+import { initializeAsync, requireWebInitialized } from "./web-init.js";
 import initializeWasm, { WasmScene } from "./wasm/web/baozi_wasm.js";
 
 export * from "./index.js";
-
-let initialization: Promise<void> | undefined;
-let initialized = false;
 
 async function normalizeInput(value: InitInput | undefined): Promise<InitInput | undefined> {
   if (typeof value !== "object" || value === null
@@ -34,27 +32,17 @@ async function normalizeInput(value: InitInput | undefined): Promise<InitInput |
 
 /** Initialize the WASM module before loading assets in this realm. */
 export function init(input?: InitInput | Promise<InitInput>): Promise<void> {
-  if (initialization !== undefined) {
-    void Promise.resolve(input).catch(() => {});
-    return initialization;
-  }
-  initialization = Promise.resolve(input)
-    .then(normalizeInput)
-    .then((source) => initializeWasm(source === undefined ? undefined : { module_or_path: source }))
-    .then(() => { initialized = true; })
-    .catch((error: unknown) => {
-      initialization = undefined;
-      throw new BaoziError("internal", "wasm.initialization", "Could not initialize Baozi WebAssembly.", [], { cause: error });
-    });
-  return initialization;
+  return initializeAsync(input, async (value) => {
+    const source = await normalizeInput(value);
+    return initializeWasm(source === undefined ? undefined : { module_or_path: source });
+  });
 }
 
 export default init;
 
-function requireInitialized(operation: string): void {
-  if (!initialized) {
-    throw new BaoziError("internal", "wasm.uninitialized", `Call and await init() before ${operation}().`);
-  }
+/** @internal */
+export function requireInitialized(operation: string): void {
+  requireWebInitialized(operation, "Call and await init()");
 }
 
 export const { loadBytes, loadBundle, loadFileList } = createApi(WasmScene, requireInitialized);

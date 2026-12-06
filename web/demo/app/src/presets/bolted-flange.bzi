@@ -1,0 +1,30 @@
+bzi 1
+name = "Bolted Flange"
+
+param bolt_count: uint = 6 [4..12]
+param outer_radius: length = 45mm [38mm..70mm]
+param has_keyway: bool = true
+
+material brushed_steel { base_color: [0.56, 0.63, 0.71, 1], metallic: 0.86, roughness: 0.32, }
+
+part bolt_hole(index: uint, count: uint, pitch_radius: length) -> shape {
+    let step = 360deg /
+    count
+    let azimuth = step *
+    index
+    cylinder(3mm, 26mm, 24) |
+    translate(pitch_radius * cos(azimuth), 0, pitch_radius * sin(azimuth))
+}
+
+let pitch_radius = outer_radius * 0.72
+blank = cylinder(outer_radius, 12mm, 64)
+bore = cylinder(14mm, 28mm, 48)
+
+flange = difference(
+    blank,
+    bore,
+    for index in 0..bolt_count { bolt_hole(index, bolt_count, pitch_radius) },
+    if has_keyway { box(10mm, 26mm, 6mm) | translate(14mm, 0, 0) },
+)
+
+root { source: flange, name: "Flange", material: brushed_steel }

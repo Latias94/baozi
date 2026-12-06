@@ -7,6 +7,24 @@ import {
 import { loadBundle as loadBundlerBundle, loadFileList as loadBundlerFiles } from "@baozi3d/wasm/bundler";
 import { init as initNode, loadBundle as loadNodeBundle, loadBytes as loadNode, loadFileList as loadNodeFiles } from "@baozi3d/wasm/node";
 import { init as initWeb, loadBundle as loadWebBundle, loadFileList as loadWebFiles } from "@baozi3d/wasm/web";
+import initWorker, { initSync, loadBytes as loadWorkerBytes, type WasmModule } from "@baozi3d/wasm/workerd";
+import wasmModule from "@baozi3d/wasm/web/baozi_wasm_bg.wasm";
+import wasmAlias from "@baozi3d/wasm/wasm";
+
+type Assert<T extends true> = T;
+export type CompiledModuleIsInhabited = Assert<[WasmModule] extends [never] ? false : true>;
+
+export function inspectWorker(bytes: Uint8Array): number {
+  initWorker(wasmAlias);
+  initSync(wasmModule);
+  using scene = loadWorkerBytes("mesh.obj", bytes).scene;
+  return scene.summary().meshes;
+}
+
+export function rejectRawWorkerBytes(bytes: Uint8Array): void {
+  // @ts-expect-error Compiled modules and raw bytes are distinct inputs.
+  initSync(bytes);
+}
 
 export async function inspect(bytes: Uint8Array): Promise<{
   name: string | null;

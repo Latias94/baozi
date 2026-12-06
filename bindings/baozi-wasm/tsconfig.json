@@ -14,5 +14,6 @@
     "noEmitOnError": true,
     "stripInternal": true
   },
-  "include": ["ts/**/*.ts"]
+  "include": ["ts/**/*.ts"],
+  "exclude": ["ts/session*.ts"]
 }

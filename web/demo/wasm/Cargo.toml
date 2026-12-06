@@ -29,7 +29,7 @@ sample-gen = ["dep:png"]
 showcase-tools = []
 
 [dependencies]
-baozi = { path = "../../../crates/baozi", default-features = false, features = [
+baozi = { version = "0.2.0", path = "../../../crates/baozi", default-features = false, features = [
     "all-formats",
     "draco",
     "archive",
@@ -38,6 +38,8 @@ baozi = { path = "../../../crates/baozi", default-features = false, features = [
     "eval",
     "image-codec",
     "export",
+    "session",
+    "model-csg",
 ] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 png = { version = "0.18", optional = true }

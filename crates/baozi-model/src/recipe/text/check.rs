@@ -100,6 +100,17 @@ pub struct TextCheckReport {
     pub stats: TextCheckStats,
 }
 
+impl TextCheckReport {
+    /// Returns `true` when neither retained nor dropped diagnostics contain an error.
+    pub fn passed(&self) -> bool {
+        !self
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == TextDiagnosticSeverity::Error)
+            && self.max_dropped_severity != Some(TextDiagnosticSeverity::Error)
+    }
+}
+
 /// Checks BZI without compiling geometry or resolving external assets.
 pub fn check_recipe_bzi(
     source: &str,

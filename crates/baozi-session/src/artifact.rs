@@ -139,18 +139,37 @@ pub struct ArtifactChunk {
     pub data_base64: String,
 }
 
+/// Raw unencoded slice of a retained artifact's bytes, sharing validation with [`ArtifactChunk`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactChunkBytes {
+    /// Relative artifact filename recorded on the handle.
+    pub filename: String,
+    /// Artifact role (`export`, `preview`, `recipe`, and so on).
+    pub role: ArtifactRole,
+    /// Byte position of this chunk.
+    pub offset: u64,
+    /// Full payload size.
+    pub total_bytes: u64,
+    /// Whether the response reached the end of the artifact.
+    pub eof: bool,
+    /// SHA-256 of the full unframed payload.
+    pub sha256: String,
+    /// Raw chunk bytes.
+    pub bytes: Vec<u8>,
+}
+
 pub(crate) const MAX_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 
 pub(crate) const fn default_chunk_limit() -> usize {
     256 * 1024
 }
 
-pub(crate) fn chunk(
+pub(crate) fn chunk_raw(
     store: &Maintenance<'_>,
     artifact: &SessionArtifactRef,
     offset: u64,
     limit: usize,
-) -> Result<ArtifactChunk, SessionError> {
+) -> Result<ArtifactChunkBytes, SessionError> {
     if limit == 0 || limit > MAX_CHUNK_BYTES || offset > artifact.byte_len {
         return Err(invalid(
             "artifact offset or chunk limit is outside its valid range",
@@ -163,12 +182,65 @@ pub(crate) fn chunk(
         offset,
         limit,
     )?;
-    Ok(ArtifactChunk {
+    Ok(ArtifactChunkBytes {
+        filename: artifact.filename.clone(),
+        role: artifact.role,
         offset,
         total_bytes: artifact.byte_len,
         eof: offset + bytes.len() as u64 == artifact.byte_len,
         sha256: artifact.sha256.clone(),
-        data_base64: base64(&bytes),
+        bytes,
+    })
+}
+
+pub(crate) fn read_all_raw(
+    store: &Maintenance<'_>,
+    artifact: &SessionArtifactRef,
+    max_bytes: usize,
+) -> Result<ArtifactChunkBytes, SessionError> {
+    if artifact.byte_len > max_bytes as u64 {
+        return Err(SessionError::new(
+            crate::SessionErrorKind::BudgetExceeded,
+            "artifact exceeds the requested read byte limit",
+        ));
+    }
+    let limit = usize::try_from(artifact.byte_len).map_err(|_| {
+        SessionError::new(
+            crate::SessionErrorKind::BudgetExceeded,
+            "artifact exceeds addressable memory",
+        )
+    })?;
+    let bytes = store.artifact_chunk(
+        &artifact.object_id,
+        artifact.byte_len,
+        &artifact.sha256,
+        0,
+        limit,
+    )?;
+    Ok(ArtifactChunkBytes {
+        filename: artifact.filename.clone(),
+        role: artifact.role,
+        offset: 0,
+        total_bytes: artifact.byte_len,
+        eof: true,
+        sha256: artifact.sha256.clone(),
+        bytes,
+    })
+}
+
+pub(crate) fn chunk(
+    store: &Maintenance<'_>,
+    artifact: &SessionArtifactRef,
+    offset: u64,
+    limit: usize,
+) -> Result<ArtifactChunk, SessionError> {
+    let raw = chunk_raw(store, artifact, offset, limit)?;
+    Ok(ArtifactChunk {
+        offset: raw.offset,
+        total_bytes: raw.total_bytes,
+        eof: raw.eof,
+        sha256: raw.sha256,
+        data_base64: base64(&raw.bytes),
     })
 }
 

@@ -48,7 +48,7 @@ jobs:
   wasm:
     name: Standalone npm package (Rust ${{ matrix.toolchain }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -80,6 +80,9 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo clippy --locked --all-targets --target wasm32-unknown-unknown -- -D warnings
       - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets --target wasm32-unknown-unknown --features preview -- -D warnings
+      - run: cargo clippy --locked --all-targets --target wasm32-unknown-unknown --features preview,model-csg -- -D warnings
+      - run: cargo test --locked --features preview
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
@@ -96,6 +99,7 @@ jobs:
             for (const path of [
               "LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md",
               "dist/index.js", "dist/index.d.ts", "dist/bundler.js", "dist/web.js", "dist/node.js",
+              "dist/workerd.js", "dist/workerd.d.ts",
               "dist/wasm/baozi_wasm_bg.wasm", "dist/wasm/baozi_wasm_bg.js",
               ...["bundler", "web", "nodejs"].map(target => "dist/wasm/" + target + "/baozi_wasm.js"),
             ]) {
@@ -103,6 +107,29 @@ jobs:
             }
             assert.equal([...files].filter(path => path.endsWith(".wasm")).length, 1);
           '
+      - name: Build and test all opt-in WASM flavors
+        env:
+          BAOZI_WASM_FLAVORS: session,preview,preview-csg
+        run: |
+          for flavor in session preview preview-csg; do
+            node scripts/build.mjs --flavor "$flavor"
+          done
+          node --test test/session_memory.mjs
+      - name: Test the default package in workerd
+        if: github.event_name != 'pull_request' && matrix.toolchain == 'stable'
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/workerd-linux-64-1.20260815.1.tgz"
+          curl --fail --silent --show-error --location --proto '=https' \
+            https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-1.20260815.1.tgz \
+            --output "$archive"
+          # SHA-512 integrity from the npm registry for @cloudflare/workerd-linux-64@1.20260815.1.
+          expected='MuqKIHPo0Qyo8MZMmy0lP2B5PeAL7f4T9Fu4Usk3QdbV4JIrKG/OoybN3Ign7m/Dff+L1Oo/ZHydB+hEg1ueFw=='
+          actual=$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)
+          test "$actual" = "$expected"
+          tar -xOzf "$archive" package/bin/workerd > "$RUNNER_TEMP/workerd"
+          chmod +x "$RUNNER_TEMP/workerd"
+          WORKERD_BIN="$RUNNER_TEMP/workerd" npm run test:workerd-runtime
 
   python:
     name: Standalone Python package (Python ${{ matrix.entry.python }}, Rust ${{ matrix.entry.toolchain }})

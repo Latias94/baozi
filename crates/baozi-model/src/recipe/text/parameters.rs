@@ -26,6 +26,110 @@ pub struct BziParamDeclInfo {
     pub dimension: ValueDimension,
 }
 
+/// Summary of one declared `bzi 1` parameter for UI controls and cross-runtime inspection.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BziParamSummary {
+    /// Parameter identifier.
+    pub name: String,
+    /// Declared parameter kind (`float`, `int`, `uint`, `bool`, `string`).
+    pub kind: ParamKind,
+    /// Canonical value dimension (`length_meters`, `angle_degrees`, `unitless`, `count`, `boolean`, `text`).
+    pub dimension: ValueDimension,
+    /// Authored default value when lowering succeeded.
+    pub default_value: Option<ParamValue>,
+    /// Embedded or caller-supplied override value when set.
+    pub override_value: Option<ParamValue>,
+    /// Effective resolved value when lowering succeeded.
+    pub effective_value: Option<ParamValue>,
+    /// Optional numeric minimum bound when declared, retaining integer precision.
+    pub min: Option<ParamValue>,
+    /// Optional numeric maximum bound when declared, retaining integer precision.
+    pub max: Option<ParamValue>,
+}
+
+/// Summarizes declared `bzi 1` parameters, bounds, defaults, and active overrides.
+///
+/// Falls back to declaration metadata alone when lowering fails, and returns an empty list when
+/// declarations themselves cannot be parsed.
+pub fn summarize_bzi_params(
+    source: &str,
+    overrides: &BTreeMap<String, ParamValue>,
+    budget: &crate::budget::ModelBudget,
+    limits: &TextParseBudget,
+    template_limits: &crate::recipe::TemplateBudget,
+    control: CsgControl<'_>,
+) -> Vec<BziParamSummary> {
+    let mut ledger = ModelLedger::new(budget);
+    let Ok(decls) = parse_bzi_param_declarations(source, &mut ledger, limits, control) else {
+        return Vec::new();
+    };
+    let parsed = super::parse_recipe_bzi_with_params_with_control(
+        source,
+        overrides,
+        budget,
+        limits,
+        template_limits,
+        control,
+        &super::NullResolver,
+    )
+    .ok();
+    let template_params = parsed.as_ref().and_then(|item| {
+        serde_json::from_str::<serde_json::Value>(&item.template_json)
+            .ok()
+            .and_then(|root| {
+                root.get("params")
+                    .and_then(serde_json::Value::as_object)
+                    .cloned()
+            })
+    });
+    decls
+        .into_iter()
+        .map(|(name, info)| {
+            let entry = template_params
+                .as_ref()
+                .and_then(|map| map.get(&name))
+                .and_then(serde_json::Value::as_object);
+            let default_value = entry
+                .and_then(|map| map.get("default"))
+                .and_then(|value| json_to_param_value(info.kind, value));
+            let min = entry
+                .and_then(|map| map.get("min"))
+                .and_then(|value| json_to_param_value(info.kind, value));
+            let max = entry
+                .and_then(|map| map.get("max"))
+                .and_then(|value| json_to_param_value(info.kind, value));
+            let override_value = parsed
+                .as_ref()
+                .and_then(|item| item.param_overrides.get(&name).cloned());
+            let effective_value = parsed
+                .as_ref()
+                .and_then(|item| item.resolved.resolved_params.get(&name).cloned());
+            BziParamSummary {
+                name,
+                kind: info.kind,
+                dimension: info.dimension,
+                default_value,
+                override_value,
+                effective_value,
+                min,
+                max,
+            }
+        })
+        .collect()
+}
+
+fn json_to_param_value(kind: ParamKind, value: &serde_json::Value) -> Option<ParamValue> {
+    match kind {
+        ParamKind::Float => value.as_f64().map(ParamValue::Float),
+        ParamKind::Int => value.as_i64().map(ParamValue::Int),
+        ParamKind::Uint => value.as_u64().map(ParamValue::Uint),
+        ParamKind::Bool => value.as_bool().map(ParamValue::Bool),
+        ParamKind::String => value
+            .as_str()
+            .map(|text| ParamValue::String(text.to_owned())),
+    }
+}
+
 /// Reads top-level declarations from the BZI syntax tree without lowering or evaluating it.
 pub fn parse_bzi_param_declarations(
     source: &str,

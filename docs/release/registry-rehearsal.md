@@ -21,9 +21,34 @@ only a separate `yank` credential scoped to `baozi` and subject to its own TTL.
 
 - [ ] Run the complete [CI matrix](../contributing/ci.md), including native file tests and
   Linux software Vulkan. Record native GPU qualification on macOS and Windows separately.
-  Build and verify the three CLI archives through a
+  Build and verify all four native CLI archives through a
   `workflow_dispatch` run of the [CLI artifact workflow](../../.github/workflows/release.yml)
-  without attaching assets to a release.
+  without attaching assets to a release. Verify each archive against the bundle's `SHA256SUMS`.
+  Record the result of the static musl archive check, including ELF inspection and the
+  `FROM scratch` CLI and MCP run.
+
+  | Target | Archive |
+  | --- | --- |
+  | `x86_64-unknown-linux-gnu` | `baozi-<version>-x86_64-unknown-linux-gnu.tar.gz` |
+  | `x86_64-unknown-linux-musl` | `baozi-<version>-x86_64-unknown-linux-musl.tar.gz` |
+  | `aarch64-apple-darwin` | `baozi-<version>-aarch64-apple-darwin.tar.gz` |
+  | `x86_64-pc-windows-msvc` | `baozi-<version>-x86_64-pc-windows-msvc.zip` |
+
+- [ ] Build the default and `preview` WASM packages, native CLI, and Python wheel from the
+  candidate checkout. Run the default package's edge test with the pinned `workerd` used by the
+  [bindings workflow](../../.github/workflows/bindings.yml), then run four-runtime parity from the
+  repository root. Set the paths to the candidate binary, the interpreter with the candidate
+  wheel installed, and the pinned `workerd` executable. Archive the report with the release
+  evidence and check `status: "qualified"`, `qualified: true`, and all six comparisons.
+
+  ```sh
+  (cd bindings/baozi-wasm && WORKERD_BIN="$WORKERD_BIN" npm run test:workerd-runtime)
+  python3 -B scripts/verify_portable_v1_parity.py --require-workerd \
+    --baozi-bin "$BAOZI_BIN" --python "$BAOZI_PYTHON" \
+    --wasm-preview-dir bindings/baozi-wasm/pkg/flavors/preview --workerd-bin "$WORKERD_BIN" \
+    --json-out portable-v1-evidence.json
+  ```
+
 - [ ] From a clean candidate checkout, run the locked package and publish dry runs in
   [release order](../contributing/release-policy.md). Use a fresh target directory to keep
   Cargo's temporary package registry isolated. Record archive SHA-256 hashes and test an
