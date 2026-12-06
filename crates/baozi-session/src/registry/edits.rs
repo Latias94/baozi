@@ -1,5 +1,7 @@
+use baozi_model::recipe::metadata::RecordKind;
 use serde_json::json;
 
+use super::nodes::projection::definitions;
 use super::nodes::schema::*;
 use super::{Dimension, Operation};
 
@@ -8,8 +10,8 @@ mod payloads;
 mod tests;
 
 pub(crate) fn entries() -> Vec<Operation> {
-    let mut defs = super::nodes::all_definitions();
-    defs.extend(payloads::definitions());
+    let defs = definitions();
+    let record = payloads::record;
     let make =
         |name, description, fields, example| entry(name, description, fields, example, &defs);
     let name = || req("name", text());
@@ -36,7 +38,7 @@ pub(crate) fn entries() -> Vec<Operation> {
         make(
             "set_compile_profile",
             "Replace the compiler settings while keeping the attached template",
-            vec![req("profile", payloads::compile_profile())],
+            vec![req("profile", record(RecordKind::CompileProfile))],
             json!({"profile": {"smooth_angle_deg": 30}}),
         ),
         make(
@@ -48,7 +50,7 @@ pub(crate) fn entries() -> Vec<Operation> {
         make(
             "upsert_def",
             "Insert or replace a named definition",
-            vec![name(), req("def", reference("node"))],
+            vec![name(), req("def", record(RecordKind::Node))],
             json!({"name": "body", "def": {"op": "box", "size": [1, 1, 2]}}),
         ),
         remove("remove_def", "Remove an existing definition"),
@@ -76,21 +78,21 @@ pub(crate) fn entries() -> Vec<Operation> {
             "upsert_root",
             "Replace a selected root or append a new root",
             vec![
-                req("target", payloads::root_target(true)),
-                req("root", reference("placement")),
+                req("target", record(RecordKind::RootTarget)),
+                req("root", record(RecordKind::Placement)),
             ],
             json!({"target": "append", "root": {"source": "body", "name": "model"}}),
         ),
         make(
             "remove_root",
             "Remove an existing root by its current index or unique name",
-            vec![req("target", payloads::root_target(false))],
+            vec![req("target", record(RecordKind::ExistingRootTarget))],
             json!({"target": {"index": 0}}),
         ),
         make(
             "set_placement_transform",
             "Replace the transform of a uniquely named authored placement",
-            vec![name(), req("transform", reference("transform"))],
+            vec![name(), req("transform", record(RecordKind::Transform))],
             json!({"name": "model", "transform": {"translate": [0, 0.25, 0]}}),
         ),
         make(
@@ -102,7 +104,7 @@ pub(crate) fn entries() -> Vec<Operation> {
         make(
             "upsert_material",
             "Insert or replace a named material with typed texture bindings",
-            vec![name(), req("material", reference("material"))],
+            vec![name(), req("material", record(RecordKind::Material))],
             json!({"name": "steel", "material": {"metallic": 1, "roughness": 0.25}}),
         ),
         remove(
@@ -112,7 +114,7 @@ pub(crate) fn entries() -> Vec<Operation> {
         make(
             "upsert_texture",
             "Insert or replace a named procedural texture",
-            vec![name(), req("texture", reference("texture"))],
+            vec![name(), req("texture", record(RecordKind::Texture))],
             json!({"name": "checker", "texture": {"kind": "checker", "width": 16, "height": 16,
                 "color_a": [1, 1, 1, 1], "color_b": [0, 0, 0, 1], "tiles": [2, 2]}}),
         ),
@@ -120,14 +122,17 @@ pub(crate) fn entries() -> Vec<Operation> {
         make(
             "upsert_skeleton",
             "Insert or replace a named skeleton",
-            vec![name(), req("skeleton", reference("skeleton"))],
+            vec![name(), req("skeleton", record(RecordKind::Skeleton))],
             json!({"name": "rig", "skeleton": {"joints": [{"name": "hip"}, {"name": "ankle", "parent": "hip"}]}}),
         ),
         remove("remove_skeleton", "Remove an existing skeleton"),
         make(
             "upsert_animation",
             "Replace an animation track by index or append a track",
-            vec![upsert_index(), req("animation", reference("animation"))],
+            vec![
+                upsert_index(),
+                req("animation", record(RecordKind::Animation)),
+            ],
             json!({"animation": {"target": "model", "timestamps": [0, 1], "values": {"translation": [[0, 0, 0], [0, 1, 0]]}}}),
         ),
         make(
@@ -139,7 +144,7 @@ pub(crate) fn entries() -> Vec<Operation> {
         make(
             "upsert_motion",
             "Replace a procedural motion by index or append a motion",
-            vec![upsert_index(), req("motion", reference("motion"))],
+            vec![upsert_index(), req("motion", record(RecordKind::Motion))],
             json!({"motion": {"kind": "spin", "target": "model", "axis": [0, 1, 0], "start_time": 0,
             "duration": 1, "start_angle_deg": 0, "angle_deg": 180}}),
         ),

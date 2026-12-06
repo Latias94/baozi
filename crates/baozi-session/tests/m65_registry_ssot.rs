@@ -1,0 +1,150 @@
+use std::fmt::Write as _;
+
+use baozi_model::ModelBudget;
+use baozi_model::recipe::text::{TextParseBudget, parse_recipe_bzi};
+use baozi_model::recipe::{NodeDef, TemplateBudget, metadata};
+use baozi_session::{apply_patch_def_field, registry};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+#[test]
+fn node_catalog_matches_model_metadata_in_order() {
+    let nodes = registry::node_ops();
+    let descriptors = metadata::node_ops();
+    assert_eq!(nodes.len(), 31);
+    assert_eq!(nodes.len(), descriptors.len());
+    for (operation, descriptor) in nodes.iter().zip(descriptors) {
+        assert_eq!(operation.name, descriptor.name);
+        let node: NodeDef = serde_json::from_value(operation.example.clone()).unwrap();
+        assert_eq!(metadata::node_op_for_def(&node), descriptor);
+        let top_level_paths: Vec<_> = operation
+            .fields
+            .iter()
+            .filter(|field| !field.path.contains('.'))
+            .map(|field| field.path)
+            .collect();
+        let descriptor_names: Vec<_> = descriptor.fields.iter().map(|field| field.name).collect();
+        assert_eq!(top_level_paths, descriptor_names, "{}", operation.name);
+    }
+}
+
+#[test]
+fn operation_fields_and_examples_match_the_pre_migration_snapshots() {
+    for (operations, expected) in [
+        (
+            registry::node_ops(),
+            "deec994f44ace30fc372d7dd850003b1b0971694b4487064bb1e9d8cb11094f0",
+        ),
+        (
+            registry::edit_ops(),
+            "4723e380ffdad3d8024c27b30018cb159bf8507fccffee78462dbce75ec3063f",
+        ),
+        (
+            registry::tools(),
+            "944703f6062c041b33ae8cee116c8e381acbd9eb1d8a4bad1762eeb7f568c73c",
+        ),
+    ] {
+        let snapshot: Vec<_> = operations
+            .iter()
+            .map(|op| json!([op.name, op.fields, op.example]))
+            .collect();
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        let mut hex = String::new();
+        for byte in Sha256::digest(bytes) {
+            write!(hex, "{byte:02x}").unwrap();
+        }
+        assert_eq!(hex, expected);
+    }
+}
+
+#[test]
+fn legacy_patch_lengths_keep_their_bits_and_reject_invalid_indices() {
+    let node: NodeDef = serde_json::from_value(json!({"op":"box","size":[1,1,1]})).unwrap();
+    for input in ["9mm", "9 mm"] {
+        let value = registry::parse_patch_value(&node, "/size/0", input).unwrap();
+        assert_eq!(value.as_f64().unwrap().to_bits(), 0x3f82_6e97_8d4f_df3c);
+        let mut patched = node.clone();
+        apply_patch_def_field(&mut patched, "/size/0", value).unwrap();
+        let NodeDef::Box { size } = patched else {
+            unreachable!()
+        };
+        assert_eq!(size[0].to_bits(), 0x3f82_6e97_8d4f_df3c);
+    }
+    for path in ["/size/00", "/size/+1", "/size/-1", "/size/3", "/size/+"] {
+        assert!(
+            registry::parse_patch_value(&node, path, "9mm").is_err(),
+            "{path}"
+        );
+    }
+    let parsed = parse_recipe_bzi(
+        "bzi 1\npart = box(9mm, 1, 1)\n",
+        &ModelBudget::default(),
+        &TextParseBudget::default(),
+        &TemplateBudget::default(),
+    )
+    .unwrap();
+    let NodeDef::Box { size } = parsed.resolved.recipe.defs["part"] else {
+        unreachable!()
+    };
+    assert_eq!(size[0].to_bits(), 0x3f82_6e97_8d4f_df3b);
+}
+
+#[test]
+fn describe_replacement_accepts_object_or_string_and_exposes_parameter_shapes() {
+    let description = registry::describe(Some("replace_recipe")).unwrap();
+    let recipe = &description["edit_ops"][0]["schema"]["properties"]["recipe"];
+    let choices = recipe["anyOf"].as_array().unwrap();
+    let [object, string] = choices.as_slice() else {
+        panic!("expected only object and string recipe shapes");
+    };
+    assert_eq!(object["type"], "object");
+    assert_eq!(string, &json!({"type": "string"}));
+    let parameters = object["properties"]["params"]["additionalProperties"]["oneOf"]
+        .as_array()
+        .unwrap();
+    let float = parameters
+        .iter()
+        .find(|schema| schema["properties"]["type"]["const"] == "float")
+        .unwrap();
+    assert_eq!(float["properties"]["default"]["type"], "number");
+    assert_eq!(float["properties"]["default"]["x-baozi-unit"], "unitless");
+    assert!(!parameters.iter().any(|schema| matches!(
+        schema["properties"]["type"]["const"].as_str(),
+        Some("length" | "angle")
+    )));
+}
+
+#[test]
+fn describe_oscillation_amplitude_dispatches_units_from_the_channel() {
+    let description = registry::describe(Some("upsert_motion")).unwrap();
+    let motion = description["edit_ops"][0]["schema"]["$defs"]["motion"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|schema| schema["properties"]["kind"]["const"] == "oscillate")
+        .unwrap();
+    assert_eq!(motion["properties"]["amplitude"]["type"], "number");
+    assert_eq!(motion["properties"]["duration"]["x-baozi-unit"], "s");
+    let unit_for = |channel: &str| {
+        motion["allOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|branch| {
+                branch["if"]["properties"]["channel"]["properties"]["kind"]["const"] == channel
+            })
+            .and_then(|branch| branch["then"]["properties"]["amplitude"]["x-baozi-unit"].as_str())
+    };
+    for (channel, unit) in [("rotate", "deg"), ("translate", "m"), ("scale", "unitless")] {
+        assert_eq!(unit_for(channel), Some(unit));
+    }
+    let bounds = registry::describe(Some("paint_material")).unwrap();
+    let selector = &bounds["node_ops"][0]["schema"]["$defs"]["face_selector"]["oneOf"];
+    assert!(
+        selector
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|branch: &Value| branch["properties"]["area_gt"]["x-baozi-unit"] == "m²")
+    );
+}
