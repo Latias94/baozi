@@ -130,8 +130,9 @@ pub(super) fn run(
     }
     let mut report = BuildReport::new(&args);
     let context = PassContext::default().with_cancellation(cancellation.clone());
-    let result = build(&args, cancellation, context, output, &mut report);
+    let mut result = build(&args, cancellation, context, output, &mut report);
     if let Err(error) = &result {
+        let mut signed_message = None;
         let location = error.downcast_ref::<TextError>().and_then(|error| {
             let position = error.position?;
             let mut location = json!({
@@ -140,17 +141,32 @@ pub(super) fn run(
                 "column": position.column,
                 "byte_span": error.span.map(|span| span.start..span.end),
             });
-            if !error.loop_iterations.is_empty() {
-                location["loop_iterations"] = json!(error.loop_iterations);
+            let iterations = error.iteration_context();
+            if !iterations.is_empty() {
+                let indices: Vec<_> = iterations.iter().map(|(_, value)| value).collect();
+                location["loop_iterations"] = json!(indices);
+                let indices = indices
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                signed_message = Some(format!(
+                    "{}:{}: {} (loop iterations [{indices}])",
+                    position.line, position.column, error.error
+                ));
             }
             Some(location)
         });
+        let message = signed_message.clone().unwrap_or_else(|| error.to_string());
         report.diagnostics.push(diagnostic_json(
             Severity::Error,
             "build.failed",
-            &error.to_string(),
+            &message,
             location,
         ));
+        if let Some(message) = signed_message {
+            result = Err(message.into());
+        }
     }
     if args.json {
         output.json(&report)?;

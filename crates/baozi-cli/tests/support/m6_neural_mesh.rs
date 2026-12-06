@@ -109,3 +109,25 @@ fn triangles(positions: Vec<[f32; 3]>, indices: Vec<u32>) -> Primitive {
     primitive.indices = Some(indices);
     primitive
 }
+
+/// A small standalone tetrahedron with an adjustable extent for asset pinning tests.
+pub(super) fn spare_glb(width: f32) -> Vec<u8> {
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::GLTF;
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![triangles(
+        vec![
+            [0.0, 0.0, 0.0],
+            [width, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ],
+        vec![0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3],
+    )]));
+    let root = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(root, mesh).unwrap();
+    Exporter::default()
+        .export_to_memory("spare.glb", &scene)
+        .unwrap()
+        .0
+        .primary
+}

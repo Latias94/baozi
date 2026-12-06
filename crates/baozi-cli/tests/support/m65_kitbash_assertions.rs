@@ -1,9 +1,10 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 use baozi::formats::gltf::GltfStrictPreset;
-use baozi::scene::{NodeId, TopologyKind};
+use baozi::scene::{NodeId, Primitive, TopologyKind};
 use baozi::{ImportMode, Importer, Scene};
 use serde_json::Value;
 
@@ -184,19 +185,134 @@ fn is_within(scene: &Scene, mut current: Option<NodeId>, name: &str) -> bool {
     false
 }
 
-pub(super) fn statue_triangle_counts(scene: &Scene) -> [usize; 2] {
-    let counts: Vec<_> = scene
+fn statue_primitives(scene: &Scene) -> [&Primitive; 2] {
+    let primitives: Vec<_> = scene
         .mesh_instances_iter()
         .filter(|(_, instance)| is_within(scene, Some(instance.node), "Neural scan"))
         .flat_map(|(_, instance)| &scene[instance.mesh].primitives)
-        .map(|primitive| {
-            assert_eq!(primitive.topology, TopologyKind::Triangles);
-            primitive.face_count()
-        })
         .collect();
-    counts
+    let primitives: [&Primitive; 2] = primitives
         .try_into()
-        .expect("expected two Neural scan primitives")
+        .expect("expected two Neural scan primitives");
+    assert!(
+        primitives
+            .iter()
+            .all(|primitive| primitive.topology == TopologyKind::Triangles)
+    );
+    primitives
+}
+
+pub(super) fn statue_triangle_counts(scene: &Scene) -> [usize; 2] {
+    statue_primitives(scene).map(Primitive::face_count)
+}
+
+type VertexKey = [u64; 3];
+type EdgeIncidence = BTreeMap<[VertexKey; 2], Vec<(usize, bool)>>;
+
+fn geometric_edges(primitive: &Primitive) -> (EdgeIncidence, Vec<f64>) {
+    // Export may split one geometric vertex at normal seams. Recover adjacency by position.
+    let position = |index| primitive.positions.get_f64(index);
+    let mut edges: EdgeIncidence = BTreeMap::new();
+    let mut volumes = Vec::new();
+    for face in 0..primitive.face_count() {
+        let points = [0, 1, 2].map(|corner| position(primitive.vertex_index(face * 3 + corner)));
+        let [a, b, c] = points.map(|point| point.map(|n| (n + 0.0).to_bits()));
+        for (from, to) in [(a, b), (b, c), (c, a)] {
+            assert_ne!(from, to, "collapsed edge on face {face}");
+            edges
+                .entry([from.min(to), from.max(to)])
+                .or_default()
+                .push((face, from < to));
+        }
+        let [[ax, ay, az], [bx, by, bz], [cx, cy, cz]] = points;
+        volumes
+            .push(ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx));
+    }
+    (edges, volumes)
+}
+
+pub(super) fn verify_statue_topology(source: &Scene, scene: &Scene) {
+    let [shell, patch] = statue_primitives(scene);
+    let (edges, volumes) = geometric_edges(shell);
+    let mut neighbors = vec![Vec::new(); volumes.len()];
+    for (edge, faces) in edges {
+        let &[(face, forward), (other, reverse)] = faces.as_slice() else {
+            panic!(
+                "closed shell edge {edge:?} has {} incident faces",
+                faces.len()
+            );
+        };
+        assert_ne!(forward, reverse, "inconsistent winding at {edge:?}");
+        neighbors[face].push(other);
+        neighbors[other].push(face);
+    }
+    let mut visited = vec![false; volumes.len()];
+    let mut components = 0;
+    for start in 0..volumes.len() {
+        if visited[start] {
+            continue;
+        }
+        components += 1;
+        let mut volume = 0.0;
+        let mut pending = vec![start];
+        while let Some(face) = pending.pop() {
+            if !std::mem::replace(&mut visited[face], true) {
+                volume += volumes[face] / 6.0;
+                pending.extend(&neighbors[face]);
+            }
+        }
+        assert!(
+            volume > 0.0,
+            "closed component {components} has signed volume {volume}"
+        );
+    }
+    assert_eq!(
+        components, 2,
+        "expected the main shell and the separate tetrahedron"
+    );
+
+    let [_, source_patch] = statue_primitives(source);
+    let expected = shared_patch_edge(source_patch);
+    let actual = shared_patch_edge(patch);
+    for (expected, actual) in expected
+        .into_iter()
+        .flatten()
+        .zip(actual.into_iter().flatten())
+    {
+        close(actual, expected);
+    }
+}
+
+fn shared_patch_edge(patch: &Primitive) -> [[f64; 3]; 2] {
+    let (edges, _) = geometric_edges(patch);
+    let non_manifold: Vec<_> = edges.iter().filter(|(_, faces)| faces.len() > 2).collect();
+    let [(edge, faces)] = non_manifold.as_slice() else {
+        panic!(
+            "expected one non-manifold edge, found {}",
+            non_manifold.len()
+        );
+    };
+    assert_eq!(
+        faces.len(),
+        3,
+        "three faces must still meet at the shared edge"
+    );
+    // Compare the endpoints in patch-relative coordinates because the statue is fit to bounds.
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for index in 0..patch.positions.len() {
+        for (axis, value) in patch.positions.get_f64(index).into_iter().enumerate() {
+            min[axis] = min[axis].min(value);
+            max[axis] = max[axis].max(value);
+        }
+    }
+    let mut endpoints = edge.map(|point| {
+        std::array::from_fn(|axis| {
+            (f64::from_bits(point[axis]) - min[axis]) / (max[axis] - min[axis])
+        })
+    });
+    endpoints.sort_by(|first, second| first[0].total_cmp(&second[0]));
+    endpoints
 }
 
 fn world_vertices(scene: &Scene, within: Option<&str>) -> Vec<[f64; 3]> {

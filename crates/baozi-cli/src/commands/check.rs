@@ -4,11 +4,11 @@ use std::path::Path;
 
 use baozi::CancellationToken;
 use baozi::import::Severity;
+use baozi::model::ModelBudget;
 use baozi::model::recipe::text::{
     NullResolver, RecipeFormat, TextCheckReport, TextDiagnostic, TextDiagnosticSeverity as Level,
     TextParseBudget, check_recipe_bzi_with_cli_params, detect_recipe_format, recipe_source_payload,
 };
-use baozi::model::{ModelBudget, ModelErrorKind};
 use serde_json::{Value, json};
 
 use crate::cli::{CheckArgs, FailOn};
@@ -23,7 +23,13 @@ pub(super) fn run(
     cancellation: &CancellationToken,
     output: &mut OutputContext,
 ) -> Result<Outcome, Box<dyn Error>> {
-    let pairs = recipe_input::param_pairs(&args.params)?;
+    let pairs = match recipe_input::param_pairs(&args.params) {
+        Ok(pairs) => pairs,
+        Err(error) => {
+            output.error(error);
+            return Ok(Outcome::UsageError);
+        }
+    };
     let threshold = match args.fail_on {
         FailOn::Info => Level::Info,
         FailOn::Warning => Level::Warning,
@@ -67,18 +73,14 @@ fn check_file(
     let (format, bytes) = if recipe_input::is_stdin(file) {
         let bytes = recipe_input::read_stdin(budget.max_recipe_bytes, cancellation)?;
         (detect_recipe_format(&bytes), bytes)
-    } else if recipe_input::has_extension(file, "json") {
-        let limit = budget.max_recipe_bytes;
-        (
-            RecipeFormat::Json,
-            recipe_input::read(file, limit, limit, cancellation)?.1,
-        )
-    } else if recipe_input::has_extension(file, "bzi") {
-        let limit = limits.max_source_bytes;
-        (
-            RecipeFormat::BziText,
-            recipe_input::read(file, limit, limit, cancellation)?.1,
-        )
+    } else if recipe_input::has_extension(file, "json") || recipe_input::has_extension(file, "bzi")
+    {
+        recipe_input::read(
+            file,
+            budget.max_recipe_bytes,
+            limits.max_source_bytes,
+            cancellation,
+        )?
     } else {
         return Err("check requires a .bzi or .json recipe file".into());
     };
@@ -100,16 +102,8 @@ fn check_file(
             budget,
             &templates,
             control,
-        )
-        .unwrap_or_else(|error| {
-            let code = match error.kind {
-                ModelErrorKind::BudgetExceeded => "json.budget_exceeded",
-                ModelErrorKind::CycleDetected => "json.cycle_detected",
-                ModelErrorKind::UnknownReference => "json.unknown_reference",
-                _ => "json.invalid_recipe",
-            };
-            failure(code, error, limits.max_diagnostics)
-        }),
+            limits.max_diagnostics,
+        ),
     })
 }
 
