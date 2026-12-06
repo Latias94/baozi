@@ -98,7 +98,7 @@ pub struct CompiledModel {
     pub diagnostics: Vec<ModelDiagnostic>,
     /// SHA-256 identity of the canonical recipe, independent of dependencies.
     pub recipe_digest: String,
-    /// Identity of the recipe, external dependencies and effective options.
+    /// Identity of the recipe, dependencies, effective options, and executed cleanup adapters.
     pub build_key: String,
     /// Resource usage and output statistics.
     pub stats: CompileStats,
@@ -231,7 +231,7 @@ pub fn compile_recipe(
         ledger.charge_buffer(def.binding_count(), size_of::<TextureBinding>())?;
         let material = def
             .lower(name, &textures)
-            .map_err(|err| err.at_node(name))?;
+            .map_err(|err| err.at_material(name))?;
         let id = u32::try_from(scene.materials.len()).map_err(|_| crate::budget::overflow())?;
         materials.insert(name.clone(), MaterialSlotId(id));
         scene.materials.push(material);
@@ -250,7 +250,7 @@ pub fn compile_recipe(
         cleanup_reports: Vec::new(),
         scene,
     };
-    let roots = eval.instances(&recipe.roots, 1, None)?;
+    let roots = eval.instances(&recipe.roots, 1, None, None, None)?;
     eval.check_overlap(&roots);
     let Evaluator {
         ledger,
@@ -281,7 +281,10 @@ pub fn compile_recipe(
         validate_quantization(&lowerer.scene, control)?;
     }
     control.check()?;
-    let build_key = compute_build_key(&digest, &dependencies, &options.identity_tag());
+    let build_key = cleanup_build_key(
+        compute_build_key(&digest, &dependencies, &options.identity_tag()),
+        &cleanup_reports,
+    );
     let stats = CompileStats {
         usage: lowerer.ledger.usage(),
         node_count: lowerer.scene.nodes.len(),
@@ -300,95 +303,163 @@ pub fn compile_recipe(
     })
 }
 
+fn cleanup_build_key(base: String, reports: &[ExternalCleanupReport]) -> String {
+    if reports.is_empty() {
+        return base;
+    }
+    let mut digest = Sha256::new();
+    digest.update(b"baozi-model cleanup build key v1\0");
+    digest.update((reports.len() as u64).to_le_bytes());
+    let mut field = |value: &str| {
+        digest.update((value.len() as u64).to_le_bytes());
+        digest.update(value.as_bytes());
+    };
+    field(&base);
+    for report in reports {
+        field(&report.def_name);
+        field(&report.logical_ref);
+        field(&report.adapter_tag);
+    }
+    crate::recipe::hex_digest(&digest.finalize())
+}
+
+struct PlacementPath<'a> {
+    group: Option<&'a str>,
+    parent: Option<&'a Self>,
+    index: usize,
+}
+
+impl PlacementPath<'_> {
+    fn attribute(&self, instance: &InstanceNode, error: ModelError) -> ModelError {
+        if error.node.is_some() {
+            return error;
+        }
+        let mut indices: Vec<_> = std::iter::successors(Some(self), |entry| entry.parent)
+            .map(|entry| entry.index)
+            .collect();
+        indices.reverse();
+        error.at_placement(
+            instance.name.as_deref().unwrap_or(&instance.source),
+            self.group,
+            &indices,
+        )
+    }
+}
+
 impl Evaluator<'_, '_> {
     fn instances(
         &mut self,
         instances: &[InstanceNode],
         depth: usize,
         parent: Option<&Arc<Evaluated>>,
+        group: Option<&str>,
+        path: Option<&PlacementPath<'_>>,
     ) -> Result<Vec<Placement>, ModelError> {
         self.ledger.check_depth(depth)?;
         self.ledger
             .charge_buffer(instances.len(), size_of::<Placement>())?;
         let mut placements = Vec::with_capacity(instances.len());
-        for instance in instances {
-            let value = self.eval(&instance.source)?;
-            let mut authored = instance.transform;
-            let mut mat = matrix(authored);
-            invert_affine(&mat)
-                .map_err(|err| err.at_node(instance.name.as_deref().unwrap_or(&instance.source)))?;
-            let mount = if let Some(attach) = &instance.attach {
-                let parent = parent.filter(|_| !instance.ground).ok_or_else(|| {
-                    ModelError::new(
-                        ModelErrorKind::InvalidRecipe,
-                        "attachment requires a parent placement and cannot be combined with ground",
-                    )
-                })?;
-                self.ledger.charge_buffer(1, size_of::<Mount>())?;
-                Some(Box::new(self.mount(parent, &value, attach)?))
-            } else {
-                None
+        for (index, instance) in instances.iter().enumerate() {
+            let path = PlacementPath {
+                group,
+                parent: path,
+                index,
             };
-            let skin = match &instance.skin {
-                Some(skin) if matches!(value.shape, Shape::Polygon(..) | Shape::Solid(_)) => {
-                    self.ledger.charge_buffer(1, size_of::<SkinBindDef>())?;
-                    Some(Arc::new(skin.clone()))
-                }
-                Some(_) => {
-                    return Err(ModelError::new(
-                        ModelErrorKind::InvalidRecipe,
-                        "skin binding requires a single compiled mesh, not a Group or ExternalPart",
-                    ));
-                }
-                None => None,
-            };
-            let children = if instance.children.is_empty() {
-                Vec::new()
-            } else {
-                self.ledger.charge_instances(instance.children.len())?;
-                self.instances(&instance.children, depth + 1, Some(&value))?
-            };
-            let local_bounds = union_bounds(
-                value
-                    .coarse_bounds()
-                    .into_iter()
-                    .chain(children.iter().filter_map(|child| child.bounds)),
+            placements.push(
+                self.instance(instance, depth, parent, &path)
+                    .map_err(|error| path.attribute(instance, error))?,
             );
-            if instance.ground {
-                let bounds = self
-                    .placed_bounds(&value, &children, &mat, depth)?
-                    .ok_or_else(|| {
-                        ModelError::new(
-                            ModelErrorKind::InvalidRecipe,
-                            "cannot ground a placement without bounds",
-                        )
-                    })?;
-                authored.translate[1] -= bounds.min[1];
-                mat = matrix(authored);
-            }
-            if let Some(mount) = &mount {
-                mat = mul(&mul(&mount.frame, &mat), &mount.child_offset);
-                invert_affine(&mat)?;
-            }
-            let material = instance
-                .material
-                .as_deref()
-                .map(|name| self.material(name))
-                .transpose()?;
-            placements.push(Placement {
-                value,
-                mat,
-                authored: Some(authored),
-                name: instance.name.clone(),
-                material,
-                children,
-                mount,
-                legacy_mate: None,
-                skin,
-                bounds: local_bounds.map(|bounds| bounds.transform(&mat)),
-            });
         }
         Ok(placements)
+    }
+
+    fn instance(
+        &mut self,
+        instance: &InstanceNode,
+        depth: usize,
+        parent: Option<&Arc<Evaluated>>,
+        path: &PlacementPath<'_>,
+    ) -> Result<Placement, ModelError> {
+        let value = self.eval(&instance.source)?;
+        let mut authored = instance.transform;
+        let mut mat = matrix(authored);
+        invert_affine(&mat)?;
+        let mount = if let Some(attach) = &instance.attach {
+            let parent = parent.filter(|_| !instance.ground).ok_or_else(|| {
+                ModelError::new(
+                    ModelErrorKind::InvalidRecipe,
+                    "attachment requires a parent placement and cannot be combined with ground",
+                )
+            })?;
+            self.ledger.charge_buffer(1, size_of::<Mount>())?;
+            Some(Box::new(self.mount(parent, &value, attach)?))
+        } else {
+            None
+        };
+        let skin = match &instance.skin {
+            Some(skin) if matches!(value.shape, Shape::Polygon(..) | Shape::Solid(_)) => {
+                self.ledger.charge_buffer(1, size_of::<SkinBindDef>())?;
+                Some(Arc::new(skin.clone()))
+            }
+            Some(_) => {
+                return Err(ModelError::new(
+                    ModelErrorKind::InvalidRecipe,
+                    "skin binding requires a single compiled mesh, not a Group or ExternalPart",
+                ));
+            }
+            None => None,
+        };
+        let children = if instance.children.is_empty() {
+            Vec::new()
+        } else {
+            self.ledger.charge_instances(instance.children.len())?;
+            self.instances(
+                &instance.children,
+                depth + 1,
+                Some(&value),
+                path.group,
+                Some(path),
+            )?
+        };
+        let local_bounds = union_bounds(
+            value
+                .coarse_bounds()
+                .into_iter()
+                .chain(children.iter().filter_map(|child| child.bounds)),
+        );
+        if instance.ground {
+            let bounds = self
+                .placed_bounds(&value, &children, &mat, depth)?
+                .ok_or_else(|| {
+                    ModelError::new(
+                        ModelErrorKind::InvalidRecipe,
+                        "cannot ground a placement without bounds",
+                    )
+                })?;
+            authored.translate[1] -= bounds.min[1];
+            mat = matrix(authored);
+        }
+        if let Some(mount) = &mount {
+            mat = mul(&mul(&mount.frame, &mat), &mount.child_offset);
+            invert_affine(&mat)?;
+        }
+        let material = instance
+            .material
+            .as_deref()
+            .map(|name| self.material(name))
+            .transpose()?;
+        Ok(Placement {
+            value,
+            mat,
+            authored: Some(authored),
+            name: instance.name.clone(),
+            material,
+            children,
+            mount,
+            legacy_mate: None,
+            skin,
+            bounds: local_bounds.map(|bounds| bounds.transform(&mat)),
+        })
     }
 
     fn material(&self, name: &str) -> Result<MaterialSlotId, ModelError> {

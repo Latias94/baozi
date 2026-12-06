@@ -8,10 +8,29 @@ use super::topology::{checked_vertex, checkpoint, validate_topology};
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GenerateBounds;
 
+/// Direct outcomes from a primitive bounds generation pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GenerateBoundsStats {
+    /// Primitives whose bounds were set, replaced, or cleared.
+    pub primitives_updated: usize,
+    /// Primitives whose bounds stayed the same.
+    pub primitives_unchanged: usize,
+}
+
 impl GenerateBounds {
     /// Creates a pass that only includes the positions referenced by each primitive's corners.
     pub const fn referenced_only() -> GenerateReferencedBounds {
         GenerateReferencedBounds
+    }
+
+    /// Computes bounds from all position rows and returns the number of actual changes.
+    pub fn run_with_stats(
+        &self,
+        scene: &mut Scene,
+        context: &mut PassContext<'_>,
+    ) -> Result<GenerateBoundsStats, PostProcessError> {
+        generate(scene, context, false)
     }
 }
 
@@ -25,13 +44,24 @@ impl PostProcessPass for GenerateBounds {
         scene: &mut Scene,
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
-        generate(scene, context, false)
+        self.run_with_stats(scene, context).map(|_| ())
     }
 }
 
 /// Recomputes local bounds from referenced positions and clears bounds for empty primitives.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GenerateReferencedBounds;
+
+impl GenerateReferencedBounds {
+    /// Computes bounds from referenced positions and returns the number of actual changes.
+    pub fn run_with_stats(
+        &self,
+        scene: &mut Scene,
+        context: &mut PassContext<'_>,
+    ) -> Result<GenerateBoundsStats, PostProcessError> {
+        generate(scene, context, true)
+    }
+}
 
 impl PostProcessPass for GenerateReferencedBounds {
     fn name(&self) -> &'static str {
@@ -43,7 +73,7 @@ impl PostProcessPass for GenerateReferencedBounds {
         scene: &mut Scene,
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
-        generate(scene, context, true)
+        self.run_with_stats(scene, context).map(|_| ())
     }
 }
 
@@ -51,8 +81,9 @@ fn generate(
     scene: &mut Scene,
     context: &mut PassContext<'_>,
     referenced_only: bool,
-) -> Result<(), PostProcessError> {
+) -> Result<GenerateBoundsStats, PostProcessError> {
     context.check_cancelled()?;
+    let mut stats = GenerateBoundsStats::default();
     for primitive in super::ordered::primitives(&mut scene.meshes) {
         context.check_cancelled()?;
         let count = if referenced_only {
@@ -61,10 +92,6 @@ fn generate(
         } else {
             primitive.positions.len()
         };
-        if count == 0 {
-            primitive.bounds = None;
-            continue;
-        }
         let mut min = [f64::INFINITY; 3];
         let mut max = [f64::NEG_INFINITY; 3];
         for row in 0..count {
@@ -83,13 +110,20 @@ fn generate(
                 max[lane] = max[lane].max(position[lane]);
             }
         }
-        primitive.bounds = Aabb::try_from_f64_extrema(min, max);
-        if primitive.bounds.is_none() {
+        let bounds = Aabb::try_from_f64_extrema(min, max);
+        if count != 0 && bounds.is_none() {
             context.warn(
                 GenerateBounds.name(),
                 "bounds are outside the finite f32 range",
             );
         }
+        if primitive.bounds == bounds {
+            stats.primitives_unchanged += 1;
+        } else {
+            primitive.bounds = bounds;
+            stats.primitives_updated += 1;
+        }
     }
-    context.check_cancelled()
+    context.check_cancelled()?;
+    Ok(stats)
 }

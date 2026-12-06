@@ -1,8 +1,11 @@
-use baozi_model::ModelBudget;
+use std::collections::BTreeMap;
+
 use baozi_model::recipe::text::{
-    PathSegment, RecipeFormat, TextParseBudget, detect_recipe_format, parse_recipe_bzi,
+    PathSegment, RecipeFormat, TextParseBudget, TextPosition, detect_recipe_format,
+    parse_recipe_bzi, parse_recipe_bzi_with_params, parse_recipe_bzi_with_raw_params,
 };
 use baozi_model::recipe::{NodeDef, ParamValue, TemplateBudget};
+use baozi_model::{ModelBudget, ModelErrorKind};
 
 fn parse(source: &str) -> baozi_model::recipe::text::ParsedBziRecipe {
     parse_recipe_bzi(
@@ -12,6 +15,86 @@ fn parse(source: &str) -> baozi_model::recipe::text::ParsedBziRecipe {
         &TemplateBudget::default(),
     )
     .unwrap()
+}
+
+#[test]
+fn external_overrides_are_typed_and_merged_before_evaluating_defaults() {
+    let source = "bzi 1\nparam d: float = 0.0\nparam n: int = 1\noverride n = 3\npart = box($(1 / d), $n, 1)";
+    assert!(
+        parse_error(source)
+            .error
+            .message
+            .contains("division by zero")
+    );
+    let budget = ModelBudget::default();
+    let limits = TextParseBudget::for_model(&budget);
+    let templates = TemplateBudget::default();
+    let overrides = BTreeMap::from([("d".into(), ParamValue::Float(2.0))]);
+    let typed =
+        parse_recipe_bzi_with_params(source, &overrides, &budget, &limits, &templates).unwrap();
+
+    let source_with_override = format!("{source}\noverride d = 0.0");
+    let pairs = [("d".into(), "2".into())];
+    let raw = parse_recipe_bzi_with_raw_params(
+        &source_with_override,
+        &pairs,
+        &budget,
+        &limits,
+        &templates,
+    )
+    .unwrap();
+    for parsed in [typed, raw] {
+        assert_eq!(parsed.param_overrides["d"], ParamValue::Float(2.0));
+        assert_eq!(parsed.param_overrides["n"], ParamValue::Int(3));
+        let NodeDef::Box { size } = parsed.recipe().defs["part"] else {
+            panic!("expected box");
+        };
+        assert_eq!(size, [0.5, 3.0, 1.0]);
+    }
+    let duplicate = [pairs[0].clone(), pairs[0].clone()];
+    assert_eq!(
+        parse_recipe_bzi_with_raw_params(source, &duplicate, &budget, &limits, &templates)
+            .unwrap_err()
+            .error
+            .kind,
+        ModelErrorKind::DuplicateName
+    );
+}
+
+#[test]
+fn errors_caused_by_external_overrides_locate_the_expression_operator() {
+    let source = "bzi 1\nparam d: float = 2.0\npart = box($(1 / d), 1, 1)";
+    parse(source);
+    let budget = ModelBudget::default();
+    let limits = TextParseBudget::for_model(&budget);
+    let templates = TemplateBudget::default();
+    let typed = parse_recipe_bzi_with_params(
+        source,
+        &BTreeMap::from([("d".into(), ParamValue::Float(0.0))]),
+        &budget,
+        &limits,
+        &templates,
+    )
+    .unwrap_err();
+    let raw = parse_recipe_bzi_with_raw_params(
+        source,
+        &[("d".into(), "0".into())],
+        &budget,
+        &limits,
+        &templates,
+    )
+    .unwrap_err();
+    assert_eq!(typed, raw);
+    assert!(typed.error.message.contains("division by zero"));
+    let span = typed.span.unwrap();
+    assert_eq!(&source[span.start..span.end], "/");
+    assert_eq!(
+        typed.position,
+        Some(TextPosition {
+            line: 3,
+            column: 16
+        })
+    );
 }
 
 #[test]
@@ -258,6 +341,44 @@ fn typed_override_variants_and_declared_dimension_are_independent() {
 }
 
 #[test]
+fn bare_negative_zero_is_integer_and_explicit_float_retains_its_sign() {
+    let parsed = parse("bzi 1\nparam n: int = -0\nparam x: float = 0.0\noverride x = float(-0.0)");
+    assert_eq!(parsed.resolved.resolved_params["n"], ParamValue::Int(0));
+    let ParamValue::Float(value) = parsed.param_overrides["x"] else {
+        panic!("expected float");
+    };
+    assert_eq!(value.to_bits(), (-0.0_f64).to_bits());
+}
+
+#[test]
+fn unit_literals_reject_subnormals_and_underflow_but_allow_true_zero() {
+    for literal in ["1e-310m", "1e-400m"] {
+        let source = format!("bzi 1\npart = box({literal}, 1, 1)");
+        let error = parse_error(&source);
+        assert_eq!(error.error.kind, ModelErrorKind::InvalidRecipe);
+        assert!(error.error.message.contains("underflows"));
+        let span = error.span.unwrap();
+        assert_eq!(&source[span.start..span.end], literal);
+    }
+
+    let parsed = parse(
+        "bzi 1\npart = box(9mm, 1, 1)\nroot {source: part, transform: {translate: [0m, -0.0m, 1e-310]}}",
+    );
+    let NodeDef::Box { size } = parsed.recipe().defs["part"] else {
+        panic!("expected box");
+    };
+    assert_eq!(size[0].to_bits(), 0.009_f64.to_bits());
+    let template: serde_json::Value = serde_json::from_str(&parsed.template_json).unwrap();
+    let translate = &template["roots"][0]["transform"]["translate"];
+    assert_eq!(translate[0].as_f64().unwrap().to_bits(), 0.0_f64.to_bits());
+    assert_eq!(
+        translate[1].as_f64().unwrap().to_bits(),
+        (-0.0_f64).to_bits()
+    );
+    assert!(parsed.recipe().roots[0].transform.translate[2].is_subnormal());
+}
+
+#[test]
 fn curated_positional_calls_and_socket_shortcuts_lower_without_ambiguity() {
     let parsed = parse(
         r#"bzi 1
@@ -445,6 +566,163 @@ fn structured_spans_use_decoded_keys_array_indices_and_compile_origins() {
 }
 
 #[test]
+fn model_errors_distinguish_definitions_placements_and_materials_with_same_name() {
+    let compile = |source: &str| {
+        parse(source)
+            .compile(
+                source,
+                &ModelBudget::default(),
+                &baozi_model::CompileOptions::default(),
+                &mut baozi_model::external::NoopAssetResolver,
+                baozi_model::csg::CsgControl::default(),
+            )
+            .unwrap_err()
+    };
+    let source =
+        "bzi 1\npart = box(1,1,1)\nroot {source: part}\nroot {source: part, attach: on_top}";
+    let placement = compile(source);
+    assert_eq!(placement.error.node.as_deref(), Some("part"));
+    assert_eq!(
+        placement.path,
+        [PathSegment::Key("roots".into()), PathSegment::Index(1)]
+    );
+    assert_eq!(
+        placement.position,
+        Some(TextPosition { line: 4, column: 6 })
+    );
+
+    let def = compile("bzi 1\npart = box(0,1,1)\nroot {source: part}");
+    assert_eq!(def.error.node.as_deref(), Some("part"));
+    assert_eq!(
+        def.path,
+        [
+            PathSegment::Key("defs".into()),
+            PathSegment::Key("part".into())
+        ]
+    );
+    assert_eq!(def.position, Some(TextPosition { line: 2, column: 8 }));
+
+    let source = "bzi 1\npart = box(1,1,1)\ng = group {children: [\n{source: part},\n{source: part, attach: on_top}]}\nroot {source: g}";
+    let group = compile(source);
+    assert_eq!(group.error.node.as_deref(), Some("part"));
+    assert_eq!(
+        group.path,
+        [
+            PathSegment::Key("defs".into()),
+            PathSegment::Key("g".into()),
+            PathSegment::Key("children".into()),
+            PathSegment::Index(1)
+        ]
+    );
+    assert_eq!(group.position, Some(TextPosition { line: 5, column: 1 }));
+
+    let invalid_factor = parse_error("bzi 1\npart = box(1,1,1)\nmaterial part {metallic: 2.0}");
+    let missing_texture =
+        compile("bzi 1\npart = box(1,1,1)\nmaterial part {normal_texture: {texture: missing}}");
+    for material in [invalid_factor, missing_texture] {
+        assert_eq!(material.error.node.as_deref(), Some("part"));
+        assert_eq!(
+            material.path,
+            [
+                PathSegment::Key("materials".into()),
+                PathSegment::Key("part".into())
+            ]
+        );
+        assert_eq!(
+            material.position,
+            Some(TextPosition {
+                line: 3,
+                column: 15
+            })
+        );
+    }
+}
+
+#[test]
+fn structured_error_subjects_select_exact_origins_and_preserve_inner_context() {
+    use baozi_model::ModelError;
+
+    let source = "bzi 1\npart = box(1,1,1)\ng = group {children: [{source: part, children: [{source: part}]}]}";
+    let parsed = parse(source);
+    let placement = parsed.annotate_error(
+        ModelError::new(ModelErrorKind::InvalidRecipe, "invalid placement")
+            .at_placement("part", Some("g"), &[0, 0])
+            .at_definition("g"),
+    );
+    assert_eq!(placement.error.node.as_deref(), Some("part"));
+    let span = placement.span.unwrap();
+    assert_eq!(&source[span.start..span.end], "{source: part}");
+}
+
+#[test]
+fn errors_in_expanded_expressions_include_the_active_loop_values() {
+    let source = "bzi 1\nfor i in 2..4 {\n  for j in 0..2 {\n    part_{i}_{j} = box($(1 / (i - j - 1)), 1, 1)\n  }\n}";
+    let error = parse_error(source);
+    assert!(error.error.message.contains("division by zero"));
+    let span = error.span.unwrap();
+    assert_eq!(&source[span.start..span.end], "/");
+    assert_eq!(error.loop_iterations, [2, 1]);
+    assert!(error.to_string().contains("loop iterations [2, 1]"));
+}
+
+#[test]
+fn lowered_json_budget_stops_expansion_before_later_invalid_entries() {
+    let budget = ModelBudget::default();
+    let limits = TextParseBudget {
+        max_lowered_json_bytes: 96,
+        ..TextParseBudget::for_model(&budget)
+    };
+    for (source, later_error) in [
+        (
+            "bzi 1\nfor i in 0..256 { part_{i} = box(1,1,1) }\npart_255 = box(1,1,1)",
+            ModelErrorKind::DuplicateName,
+        ),
+        (
+            "bzi 1\nroots [for i in 0..256 {{source: part, name: child_{i}}}, invalid {source: part}]",
+            ModelErrorKind::InvalidRecipe,
+        ),
+    ] {
+        assert_eq!(parse_error(source).error.kind, later_error);
+        let error =
+            parse_recipe_bzi(source, &budget, &limits, &TemplateBudget::default()).unwrap_err();
+        assert_eq!(error.error.kind, ModelErrorKind::BudgetExceeded);
+        assert!(error.error.message.contains("lowered JSON bytes"));
+        assert_eq!(error.loop_iterations, [1]);
+    }
+}
+
+#[test]
+fn bounded_canonical_json_checks_output_larger_than_the_lowered_document() {
+    let budget = ModelBudget {
+        max_recipe_bytes: 20,
+        ..ModelBudget::default()
+    };
+    let parsed = parse_recipe_bzi(
+        "bzi 1",
+        &budget,
+        &TextParseBudget::for_model(&budget),
+        &TemplateBudget::default(),
+    )
+    .unwrap();
+    assert_eq!(parsed.template_json.len(), 20);
+    assert_eq!(
+        parsed
+            .recipe()
+            .to_canonical_json_bounded(&budget)
+            .unwrap_err()
+            .kind,
+        ModelErrorKind::BudgetExceeded
+    );
+    assert_eq!(
+        parsed
+            .recipe()
+            .to_canonical_json_bounded(&ModelBudget::default())
+            .unwrap(),
+        parsed.recipe().to_canonical_json().unwrap()
+    );
+}
+
+#[test]
 fn text_and_lowered_json_depths_are_bounded_on_the_normal_stack() {
     let nested = format!("bzi 1\nname = {}0{}", "[".repeat(255), "]".repeat(255));
     assert_eq!(
@@ -522,6 +800,7 @@ fn adjacent_expression_operands_cannot_merge_after_rewriting() {
         );
         let error = parse_error(&source);
         assert_eq!(error.error.kind, baozi_model::ModelErrorKind::InvalidRecipe);
+        assert_eq!(error.loop_iterations, [1, 2]);
         let span = error.span.unwrap();
         assert_eq!(&source[span.start..span.end], offending);
     }

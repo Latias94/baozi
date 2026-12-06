@@ -70,6 +70,22 @@ pub enum ModelErrorKind {
     SceneValidation,
 }
 
+/// Authored recipe object associated with a modeling failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelErrorSubject {
+    /// A definition keyed by the error's node name.
+    Definition,
+    /// A placement identified by its authored path.
+    Placement {
+        /// Containing group definition, or `None` for the root placement tree.
+        group: Option<String>,
+        /// Placement indices from the outermost array to the failing entry.
+        indices: Vec<usize>,
+    },
+    /// A material keyed by the error's node name.
+    Material,
+}
+
 /// A modeling failure with optional definition or instance context.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{kind}: {message}{context}", context = .node.as_ref().map(|n| format!(" (node: {n})")).unwrap_or_default())]
@@ -80,6 +96,8 @@ pub struct ModelError {
     pub message: String,
     /// Associated definition or instance name, when known.
     pub node: Option<String>,
+    /// Structured recipe object context, when known.
+    pub subject: Option<Box<ModelErrorSubject>>,
 }
 
 impl ModelError {
@@ -89,6 +107,7 @@ impl ModelError {
             kind,
             message: message.into(),
             node: None,
+            subject: None,
         }
     }
 
@@ -96,6 +115,42 @@ impl ModelError {
     pub fn at_node(mut self, node: impl Into<String>) -> Self {
         if self.node.is_none() {
             self.node = Some(node.into());
+        }
+        self
+    }
+
+    /// Adds definition context when the error has no node context already.
+    pub fn at_definition(mut self, name: impl Into<String>) -> Self {
+        if self.node.is_none() {
+            self.node = Some(name.into());
+            self.subject = Some(Box::new(ModelErrorSubject::Definition));
+        }
+        self
+    }
+
+    /// Adds placement context when the error has no node context already.
+    /// Indices locate the placement within the root array or a group definition's children.
+    pub fn at_placement(
+        mut self,
+        name: impl Into<String>,
+        group: Option<&str>,
+        indices: &[usize],
+    ) -> Self {
+        if self.node.is_none() {
+            self.node = Some(name.into());
+            self.subject = Some(Box::new(ModelErrorSubject::Placement {
+                group: group.map(str::to_owned),
+                indices: indices.to_vec(),
+            }));
+        }
+        self
+    }
+
+    /// Adds material context when the error has no node context already.
+    pub fn at_material(mut self, name: impl Into<String>) -> Self {
+        if self.node.is_none() {
+            self.node = Some(name.into());
+            self.subject = Some(Box::new(ModelErrorSubject::Material));
         }
         self
     }

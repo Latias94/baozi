@@ -399,7 +399,9 @@ fn normalize_numbers<'a, T: 'a + Copy + Into<f64> + From<f32>>(
 
 pub(crate) fn normalize_fields(recipe: &mut Recipe) -> Result<(), ModelError> {
     for (name, material) in &mut recipe.materials {
-        material.validate().map_err(|error| error.at_node(name))?;
+        material
+            .validate()
+            .map_err(|error| error.at_material(name))?;
         normalize_numbers(
             material
                 .base_color
@@ -409,7 +411,7 @@ pub(crate) fn normalize_fields(recipe: &mut Recipe) -> Result<(), ModelError> {
         )?;
     }
     for (name, node) in &mut recipe.defs {
-        normalize_node(node).map_err(|error| error.at_node(name))?;
+        normalize_node(node).map_err(|error| error.at_definition(name))?;
     }
     normalize_placements(&mut recipe.roots)?;
     for track in &mut recipe.animations {

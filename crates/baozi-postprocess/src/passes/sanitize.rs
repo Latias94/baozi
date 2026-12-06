@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use baozi_core::{
-    AttributeDomain, CustomAttributeData, MorphDelta, Primitive, Scene, TangentBasis,
+    AttributeDomain, CustomAttributeData, MeshInstance, MorphDelta, Primitive, Scene, TangentBasis,
     TexcoordValues, TopologyKind,
 };
 
@@ -74,14 +74,7 @@ impl RemoveDegenerates {
     ) -> Result<RemoveDegeneratesStats, PostProcessError> {
         ctx.check_cancelled()?;
         let mut stats = RemoveDegeneratesStats::default();
-        let mut skinned_meshes = HashSet::new();
-        for (index, instance) in scene.mesh_instances.iter().enumerate() {
-            checkpoint(Some(ctx), index)?;
-            if instance.skin.is_some() {
-                skinned_meshes.try_reserve(1)?;
-                skinned_meshes.insert(instance.mesh.index());
-            }
-        }
+        let skinned_meshes = skinned_meshes(&scene.mesh_instances, ctx)?;
         for (mesh, data) in scene.meshes.iter_mut().enumerate() {
             ctx.check_cancelled()?;
             let skinned = skinned_meshes.contains(&mesh);
@@ -94,8 +87,10 @@ impl RemoveDegenerates {
                 }
                 if removed != 0 {
                     stats.primitives_emptied += usize::from(p.corner_count() == 0);
-                    ctx.warn(
+                    ctx.warn_with_subject(
                         self.name(),
+                        self.name(),
+                        PostProcessDiagnosticSubject::Primitive { mesh, primitive },
                         format!(
                             "mesh {mesh}, primitive {primitive}: removed {removed} degenerate faces"
                         ),
@@ -162,10 +157,13 @@ impl SanitizeInvalidData {
             ctx.check_cancelled()?;
             for (primitive, p) in data.primitives.iter_mut().enumerate() {
                 validate_geometry(p, ctx)?;
+                let subject = PostProcessDiagnosticSubject::Primitive { mesh, primitive };
                 let attributes_changed = sanitize_attributes(p, ctx)?;
                 if attributes_changed {
-                    ctx.warn(
+                    ctx.warn_with_subject(
                         self.name(),
+                        self.name(),
+                        subject,
                         format!("mesh {mesh}, primitive {primitive}: cleaned invalid geometry attributes"),
                     );
                 }
@@ -174,8 +172,10 @@ impl SanitizeInvalidData {
                     .is_some_and(|bounds| p.positions.is_empty() || !bounds.is_valid());
                 if bounds_changed {
                     p.bounds = None;
-                    ctx.warn(
+                    ctx.warn_with_subject(
                         self.name(),
+                        self.name(),
+                        subject,
                         format!("mesh {mesh}, primitive {primitive}: cleared invalid bounds"),
                     );
                 }
@@ -185,6 +185,29 @@ impl SanitizeInvalidData {
         ctx.check_cancelled()?;
         Ok(stats)
     }
+}
+
+pub(super) fn skinned_meshes(
+    instances: &[MeshInstance],
+    ctx: &PassContext<'_>,
+) -> Result<HashSet<usize>, PostProcessError> {
+    let mut meshes = HashSet::new();
+    for (index, instance) in instances.iter().enumerate() {
+        checkpoint(Some(ctx), index)?;
+        if instance.skin.is_some() && !meshes.contains(&instance.mesh.index()) {
+            meshes.try_reserve(1)?;
+            meshes.insert(instance.mesh.index());
+        }
+    }
+    Ok(meshes)
+}
+
+pub(super) fn deformation_protects_positions(p: &Primitive, skinned: bool) -> bool {
+    skinned
+        || p.influences.is_some()
+        || p.morph_deltas
+            .iter()
+            .any(|target| target.positions.is_some())
 }
 
 fn validate_geometry(p: &Primitive, ctx: &PassContext<'_>) -> Result<(), PostProcessError> {
@@ -213,12 +236,7 @@ fn remove_degenerate_faces(
         return Ok(0);
     }
 
-    let check_positions = !skinned
-        && p.influences.is_none()
-        && !p
-            .morph_deltas
-            .iter()
-            .any(|target| target.positions.is_some());
+    let check_positions = !deformation_protects_positions(p, skinned);
     let mut seen = HashSet::new();
     let mut rejected = Vec::new();
     let mut offset = 0;

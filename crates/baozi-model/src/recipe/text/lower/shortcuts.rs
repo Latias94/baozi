@@ -91,6 +91,8 @@ impl Lowerer<'_, '_> {
         if args.len() == 1 + extra {
             self.argument(&mut map, id, "size", &args[0], size_rule)?;
         } else if args.len() == 3 + extra {
+            self.json_bytes.field("size", !map.is_empty())?;
+            self.json_bytes.add(2)?;
             let size = self.map.key(id, "size", self.ledger)?;
             self.origin(
                 size,
@@ -99,6 +101,7 @@ impl Lowerer<'_, '_> {
             )?;
             let mut array = Vec::new();
             for arg in &args[..3] {
+                self.json_bytes.add(usize::from(!array.is_empty()))?;
                 let id = self.map.index(size, array.len(), self.ledger)?;
                 let item = self.value(arg, dimension, id, None)?;
                 push(&mut array, item, self.ledger)?;
@@ -126,6 +129,7 @@ impl Lowerer<'_, '_> {
         op: &str,
         source: Option<&str>,
     ) -> Result<Map<String, Json>, TextError> {
+        self.json_bytes.add(2)?;
         let mut map = Map::new();
         self.generated_field(&mut map, id, "op", op, token.span)?;
         if let Some(source) = source {
@@ -142,6 +146,7 @@ impl Lowerer<'_, '_> {
         rule: Rule,
         id: usize,
     ) -> Result<Json, TextError> {
+        self.json_bytes.add(2)?;
         let mut map = Map::new();
         let name = token.text(self.source);
         match (rule, name) {
@@ -161,8 +166,10 @@ impl Lowerer<'_, '_> {
                 }
                 self.generated_field(&mut map, id, "kind", name, token.span)?;
                 for (arg, key) in args[..2].iter().zip(["parent_socket", "child_socket"]) {
+                    self.json_bytes.field(key, !map.is_empty())?;
                     let child = self.map.key(id, key, self.ledger)?;
                     let value = if matches!(arg.kind, Form::Scalar(_) | Form::Param(_)) {
+                        self.json_bytes.add(2)?;
                         self.origin(child, arg.span, None)?;
                         let mut named = Map::new();
                         self.argument(&mut named, child, "named", arg, PLAIN)?;
@@ -193,6 +200,7 @@ impl Lowerer<'_, '_> {
     }
 
     pub(super) fn on_top_literal(&mut self, span: TextSpan, id: usize) -> Result<Json, TextError> {
+        self.json_bytes.add(2)?;
         let mut map = Map::new();
         self.generated_field(&mut map, id, "kind", "on_top", span)?;
         Ok(Json::Object(map))
@@ -206,6 +214,7 @@ impl Lowerer<'_, '_> {
         value: &Value,
         rule: Rule,
     ) -> Result<(), TextError> {
+        self.json_bytes.field(key, !map.is_empty())?;
         let id = self.map.key(parent, key, self.ledger)?;
         let value = self.value(value, rule, id, None)?;
         self.insert_fixed(map, key, value)?;

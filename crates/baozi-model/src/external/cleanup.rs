@@ -5,7 +5,54 @@ use baozi_core::CancellationToken;
 use serde::{Deserialize, Serialize};
 
 use crate::csg::CsgControl;
-use crate::error::ModelError;
+use crate::error::{ModelError, ModelErrorKind};
+use crate::recipe::ExternalCleanupStep;
+
+/// Validates an external cleanup sequence and its authored step parameters.
+///
+/// Requires 1 to 32 steps. Returns an invalid-recipe error if a step's
+/// parameters fall outside the supported ranges or specify conflicting targets.
+pub fn validate_cleanup_steps(steps: &[ExternalCleanupStep]) -> Result<(), ModelError> {
+    if !(1..=32).contains(&steps.len()) {
+        return Err(ModelError::new(
+            ModelErrorKind::InvalidRecipe,
+            "condition_external requires 1..=32 steps",
+        ));
+    }
+    for (index, step) in steps.iter().enumerate() {
+        let message = match *step {
+            ExternalCleanupStep::Simplify {
+                target_ratio,
+                target_triangles,
+                ..
+            } if !matches!((target_ratio, target_triangles), (Some(ratio), None) if ratio > 0.0 && ratio <= 1.0)
+                && !matches!((target_ratio, target_triangles), (None, Some(1..))) =>
+            {
+                "simplify requires target_ratio in (0, 1] or target_triangles >= 1, exclusively"
+            }
+            ExternalCleanupStep::Simplify {
+                max_error: Some(error),
+                ..
+            } if !(0.0..=f64::from(f32::MAX)).contains(&error)
+                || (error != 0.0 && error as f32 == 0.0) =>
+            {
+                "simplify max_error must be nonnegative and representable in f32 mesh-local units"
+            }
+            ExternalCleanupStep::RecomputeNormals {
+                smooth_angle_deg: Some(angle),
+                ..
+            } if !(0.0..=180.0).contains(&angle) => {
+                "recompute_normals smooth_angle_deg must be within 0..=180"
+            }
+            _ => continue,
+        };
+        return Err(ModelError::new(
+            ModelErrorKind::InvalidRecipe,
+            format!("condition_external step {index}: {message}"),
+        ));
+    }
+    Ok(())
+}
 
 /// Cooperative interruption settings shared by the evaluator and the cleanup host.
 #[derive(Debug, Clone, Copy)]

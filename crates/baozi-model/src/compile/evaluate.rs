@@ -30,10 +30,12 @@ impl Evaluator<'_, '_> {
         if let Some(value) = self.memo.get(name) {
             return Ok(Arc::clone(value));
         }
-        self.ledger.enter_node(name)?;
+        self.ledger
+            .enter_node(name)
+            .map_err(|error| error.at_definition(name))?;
         let result = self.eval_node(name);
         self.ledger.exit_node();
-        let value = Arc::new(result.map_err(|err| err.at_node(name))?);
+        let value = Arc::new(result.map_err(|err| err.at_definition(name))?);
         self.memo.insert(name.to_owned(), Arc::clone(&value));
         Ok(value)
     }
@@ -242,7 +244,7 @@ impl Evaluator<'_, '_> {
             }
             NodeDef::Group { children } => {
                 self.ledger.charge_instances(children.len())?;
-                let children = self.instances(children, 1, None)?;
+                let children = self.instances(children, 1, None, Some(name), None)?;
                 self.check_overlap(&children);
                 Ok(group(children))
             }

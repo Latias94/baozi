@@ -120,14 +120,15 @@ impl PostProcessReport {
     }
 }
 
-/// Caller-supplied resource limits for vertex welding and closed-shell nesting analysis.
+/// Caller-supplied resource limits for geometry processing passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PostProcessBudget {
     /// Maximum total output vertices in one weld pass or one `unify_primitive` call.
     pub max_vertices: usize,
     /// Maximum total output indices in one weld pass or one `unify_primitive` call.
+    /// Triangulation uses this limit for triangles created from polygons, at three indices each.
     pub max_indices: usize,
-    /// Maximum estimated additional bytes for weld buffers, including temporary storage.
+    /// Maximum estimated additional bytes for weld, triangulation, and tangent buffers.
     pub max_memory_bytes: usize,
     /// Maximum work units for closed-shell nesting analysis in each logical mesh.
     pub max_nesting_work: usize,
@@ -483,7 +484,7 @@ impl<'a> PassContext<'a> {
         self.record_warning(pass, code, Some(subject), message);
     }
 
-    fn record_warning(
+    pub(crate) fn record_warning(
         &mut self,
         pass: &'static str,
         code: &'static str,

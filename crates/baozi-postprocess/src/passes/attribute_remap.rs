@@ -7,6 +7,117 @@ use super::topology::{CHECK_INTERVAL, checked_count, checkpoint, validate_topolo
 use super::vertex_map::{Rows, reserved};
 use crate::{PassContext, PostProcessError};
 
+pub(super) struct RemapCounts {
+    pub(super) corners: usize,
+    // Face rows are reused when the face order is unchanged.
+    pub(super) faces: Option<usize>,
+}
+
+// Measure retained attribute buffers or estimate the patch required for a topology change.
+pub(super) fn corner_face_buffer_bytes(
+    primitive: &Primitive,
+    remap: Option<RemapCounts>,
+    ctx: &PassContext<'_>,
+) -> Result<usize, PostProcessError> {
+    let mut bytes = 0usize;
+    let mut add =
+        |domain, lanes: usize, capacity, element_bytes: usize, descriptor_bytes: usize| {
+            let elements = match (domain, &remap) {
+                (AttributeDomain::Vertex, _) => return,
+                (AttributeDomain::Corner, Some(remap)) => remap.corners.saturating_mul(lanes),
+                (AttributeDomain::Face, Some(remap)) => {
+                    let Some(faces) = remap.faces else { return };
+                    faces.saturating_mul(lanes)
+                }
+                (_, None) => capacity,
+                _ => return,
+            };
+            bytes = bytes.saturating_add(elements.saturating_mul(element_bytes));
+            if remap.is_some() {
+                // Patch vectors may grow while their previous storage is still live.
+                bytes = bytes.saturating_add(4 * descriptor_bytes);
+            }
+        };
+    for attr in [&primitive.normals, &primitive.bitangents]
+        .into_iter()
+        .flatten()
+    {
+        add(
+            attr.domain,
+            1,
+            attr.values.capacity(),
+            size_of::<[f32; 3]>(),
+            0,
+        );
+    }
+    if let Some(attr) = &primitive.tangents {
+        add(
+            attr.domain,
+            1,
+            attr.values.capacity(),
+            size_of::<[f32; 4]>(),
+            0,
+        );
+    }
+    if let Some(groups) = &primitive.smoothing_groups {
+        add(
+            AttributeDomain::Face,
+            1,
+            groups.capacity(),
+            size_of::<u32>(),
+            0,
+        );
+    }
+    for (i, channel) in primitive.texcoords.iter().enumerate() {
+        checkpoint(Some(ctx), i)?;
+        let (capacity, stride) = match &channel.values {
+            TexcoordValues::Vec2(values) => (values.capacity(), size_of::<[f32; 2]>()),
+            TexcoordValues::Vec3(values) => (values.capacity(), size_of::<[f32; 3]>()),
+            _ => return Err(PostProcessError::invalid("unsupported UV encoding")),
+        };
+        add(
+            channel.domain,
+            1,
+            capacity,
+            stride,
+            size_of::<TexcoordChannel>(),
+        );
+    }
+    for (i, channel) in primitive.colors.iter().enumerate() {
+        checkpoint(Some(ctx), i)?;
+        add(
+            channel.domain,
+            1,
+            channel.values.capacity(),
+            size_of::<[f32; 4]>(),
+            size_of::<ColorChannel>(),
+        );
+    }
+    for (i, attr) in primitive.custom_attributes.iter().enumerate() {
+        checkpoint(Some(ctx), i)?;
+        use CustomAttributeData::{F32, F64, I32, U32};
+        let (capacity, stride) = match &attr.data {
+            F32(values) => (values.capacity(), size_of::<f32>()),
+            F64(values) => (values.capacity(), size_of::<f64>()),
+            I32(values) => (values.capacity(), size_of::<i32>()),
+            U32(values) => (values.capacity(), size_of::<u32>()),
+            _ => {
+                return Err(PostProcessError::invalid(
+                    "unsupported custom attribute encoding",
+                ));
+            }
+        };
+        add(
+            attr.domain,
+            attr.lanes,
+            capacity,
+            stride,
+            size_of::<CustomAttribute>(),
+        );
+    }
+    Ok(bytes)
+}
+
 #[derive(Clone, Copy, Default)]
 struct Selection<'a> {
     rows: Option<Rows<'a>>,

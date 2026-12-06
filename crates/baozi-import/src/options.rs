@@ -22,7 +22,7 @@ pub trait ImportOption: Any + Send + Sync + 'static {}
 
 /// Numeric validation preset for Strict glTF imports.
 ///
-/// Pass this to [`ImportOptions::with_option`] and select [`ImportMode::Strict`].
+/// Set this with [`ImportOptions::with_gltf_strict_preset`] and select [`ImportMode::Strict`].
 /// Explicit numeric tolerances in the glTF options take precedence.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum GltfStrictPreset {
@@ -233,6 +233,12 @@ impl ImportOptions {
     pub fn with_option<T: ImportOption>(mut self, option: T) -> Self {
         self.options.insert(option);
         self
+    }
+
+    /// Selects the numeric validation preset for Strict glTF imports.
+    /// Explicit numeric tolerances in the glTF options take precedence.
+    pub fn with_gltf_strict_preset(self, preset: GltfStrictPreset) -> Self {
+        self.with_option(preset)
     }
 
     /// Sets the callback that observes the operation's progress.

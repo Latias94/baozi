@@ -483,7 +483,7 @@ fn read_channel(
             pointer::read_values(doc, resources, output, samples, stride, pointer, ctx)?
         }
         (_, AnimationTarget::NodeRotation(_)) => {
-            let (mut values, component) = read_output::<4>(
+            let (data, component) = open_output::<4>(
                 doc,
                 resources,
                 output,
@@ -492,8 +492,9 @@ fn read_channel(
                 pointer_encoding,
                 ctx,
             )?;
-            normalize_rotations(&mut values, stride, component, ctx)?;
-            AnimationValues::Quat(values)
+            AnimationValues::Quat(read_rotations(
+                &data, budget, samples, stride, component, ctx,
+            )?)
         }
         (_, AnimationTarget::MeshInstanceMorphWeights(instance)) => {
             let target_count = scene[scene[*instance].mesh].morph_targets.len();
@@ -503,7 +504,7 @@ fn read_channel(
                 ));
             }
             let cells = checked_product(samples, target_count)?;
-            let (values, _) = read_output::<1>(
+            let (data, _) = open_output::<1>(
                 doc,
                 resources,
                 output,
@@ -514,11 +515,11 @@ fn read_channel(
             )?;
             AnimationValues::MorphWeights {
                 target_count,
-                values: values.into_flattened(),
+                values: data.floats::<1>(ctx, budget)?.into_flattened(),
             }
         }
         (_, AnimationTarget::NodeTranslation(_) | AnimationTarget::NodeScale(_)) => {
-            let (values, _) = read_output::<3>(
+            let (data, _) = open_output::<3>(
                 doc,
                 resources,
                 output,
@@ -527,7 +528,7 @@ fn read_channel(
                 pointer_encoding,
                 ctx,
             )?;
-            AnimationValues::Vec3(values)
+            AnimationValues::Vec3(data.floats(ctx, budget)?)
         }
         _ => {
             return Err(ImportError::invalid_data(
@@ -543,15 +544,15 @@ fn read_channel(
     ))
 }
 
-fn read_output<const N: usize>(
+fn open_output<'a, const N: usize>(
     doc: &Document,
-    resources: &Resources<'_>,
+    resources: &'a Resources<'_>,
     index: usize,
     count: usize,
     shape: Shape,
     pointer_encoding: bool,
     ctx: &mut impl DecodeContext,
-) -> Result<(Vec<[f32; N]>, Component), ImportError> {
+) -> Result<(AccessorData<'a>, Component), ImportError> {
     let output = item(&doc.accessors, index, "animation output accessor")?;
     let (actual_shape, component, normalized) = output.encoding();
     let compatible = if pointer_encoding {
@@ -566,12 +567,10 @@ fn read_output<const N: usize>(
             "animation output accessor {index} has incompatible format or count"
         )));
     }
-    let budget = resources.budget();
-    budget.check_array::<[f32; N]>(count)?;
-    let values =
-        AccessorData::open(&resources.buffers, index, count, false, ctx)?.floats(ctx, budget)?;
+    resources.budget().check_array::<[f32; N]>(count)?;
+    let data = AccessorData::open(&resources.buffers, index, count, false, ctx)?;
     Ok((
-        values,
+        data,
         if normalized {
             component
         } else {
@@ -580,16 +579,61 @@ fn read_output<const N: usize>(
     ))
 }
 
+fn read_rotations(
+    data: &AccessorData<'_>,
+    budget: &DecodeBudget,
+    count: usize,
+    stride: usize,
+    component: Component,
+    ctx: &mut impl DecodeContext,
+) -> Result<Vec<[f32; 4]>, ImportError> {
+    let strict = ctx.mode() == ImportMode::Strict;
+    let normalized_tolerance = ctx
+        .strict_tolerances()
+        .animation_rotation_length
+        .filter(|_| strict && component.normalization_divisor().is_some());
+    let mut values = if let Some(tolerance) = normalized_tolerance {
+        // Check normalized integer keys at the precision used by the Khronos validator.
+        let key_offset = usize::from(stride == 3);
+        let mut values = budget.array(count, "accessor values")?;
+        data.for_each(ctx, |index, row| {
+            if index % stride == key_offset {
+                let length = row.iter().map(|value| value.powi(2)).sum::<f64>().sqrt();
+                if length == 0.0 || (length - 1.0).abs() > tolerance {
+                    return Err(non_unit_rotation());
+                }
+            }
+            values.push(std::array::from_fn(|lane| row[lane] as f32));
+            Ok(())
+        })?;
+        values
+    } else {
+        data.floats(ctx, budget)?
+    };
+    normalize_rotations(
+        &mut values,
+        stride,
+        component,
+        strict && normalized_tolerance.is_none(),
+        ctx,
+    )?;
+    Ok(values)
+}
+
+fn non_unit_rotation() -> ImportError {
+    ImportError::invalid_data("animation rotation sample must be a finite unit quaternion")
+}
+
 fn normalize_rotations(
     values: &mut [[f32; 4]],
     stride: usize,
     component: Component,
+    validate_strict: bool,
     ctx: &mut impl DecodeContext,
 ) -> Result<(), ImportError> {
     let rounding_tolerance = component
         .normalization_divisor()
         .map(|divisor| divisor.recip() + f64::from(f32::EPSILON));
-    let strict = ctx.mode() == ImportMode::Strict;
     let configured = ctx.strict_tolerances().animation_rotation_length;
     let mut repaired = false;
     // Only the middle value of each cubic triplet is a rotation.
@@ -603,15 +647,13 @@ fn normalize_rotations(
         let preserve = length == 1.0 || (rounding_tolerance.is_none() && is_unit(length));
         let expected_rounding = rounding_tolerance.is_some_and(|tolerance| error <= tolerance);
         if !length.is_finite()
-            || (strict
+            || (validate_strict
                 && (length == 0.0
                     || configured.map_or(!preserve && !expected_rounding, |tolerance| {
                         error > tolerance
                     })))
         {
-            return Err(ImportError::invalid_data(
-                "animation rotation sample must be a finite unit quaternion",
-            ));
+            return Err(non_unit_rotation());
         }
         if preserve {
             continue;

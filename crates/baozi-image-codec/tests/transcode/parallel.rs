@@ -218,6 +218,14 @@ fn raw_decode_replays_tight_batches_before_reporting_budget_or_corruption() {
         panic!("expected a wide TGA");
     };
     input.images[2].data = encoded(&bytes[..19], Some("image/x-tga"), None);
+    assert_same_failure(
+        &pass,
+        &input,
+        &pool,
+        "decoded image 2 exceeds the remaining output budget of 67 bytes",
+    );
+
+    input.images[2].data = encoded(&bytes[..17], Some("image/x-tga"), None);
     assert_same_failure(&pass, &input, &pool, "TGA:");
 }
 

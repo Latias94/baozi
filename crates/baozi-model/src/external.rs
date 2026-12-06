@@ -21,6 +21,7 @@ pub use crate::recipe::ExternalCleanupStep;
 pub use cleanup::{
     ExternalCleanupControl, ExternalCleanupDiagnostic, ExternalCleanupReport,
     ExternalCleanupSeverity, ExternalCleanupStepReport, ExternalCleanupStepStatus,
+    validate_cleanup_steps,
 };
 pub use geometry::{external_scene_bounds, extract_closed_solid_from_scene};
 pub(crate) use geometry::{extract_closed_solid_with_control, transformed_external_scene_bounds};

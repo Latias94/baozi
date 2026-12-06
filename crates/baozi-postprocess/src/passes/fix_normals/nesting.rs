@@ -274,7 +274,7 @@ pub(super) fn decisions<Id: RowIndex>(
     primitives: &[Primitive],
     face_shells: &[Id],
     ctx: &PassContext<'_>,
-) -> Result<Vec<Decision>, PostProcessError> {
+) -> Result<(Vec<Decision>, usize), PostProcessError> {
     let mut decisions = reserved(shells.len())?;
     for (i, shell) in shells.iter().enumerate() {
         checkpoint(Some(ctx), i)?;
@@ -290,7 +290,7 @@ pub(super) fn decisions<Id: RowIndex>(
             .iter()
             .all(|decision| matches!(decision, Decision::Skip(_)))
     {
-        return Ok(decisions);
+        return Ok((decisions, 0));
     }
     let mut work = WorkCap::new(ctx, ctx.budget().max_nesting_work);
     let mut candidate = filled(shells.len(), false)?;
@@ -318,11 +318,11 @@ pub(super) fn decisions<Id: RowIndex>(
             for decision in &mut decisions {
                 decision.skip(SkipReason::BudgetExhausted);
             }
-            return Ok(decisions);
+            return Ok((decisions, work.used));
         }
     }
     if pairs.is_empty() {
-        return Ok(decisions);
+        return Ok((decisions, work.used));
     }
     let analyze_result = (|| -> Result<(), NestError> {
         let mut triangles = reserved(shells.len())?;
@@ -437,7 +437,7 @@ pub(super) fn decisions<Id: RowIndex>(
             }
         }
     }
-    Ok(decisions)
+    Ok((decisions, work.used))
 }
 
 fn surfaces_touch(

@@ -71,6 +71,17 @@ pub(super) fn decimal(
         )?,
         _ => finite(token.parse().ok())?,
     };
+    if unit.is_some() {
+        let significand = token
+            .split_once(['e', 'E'])
+            .map_or(token, |(digits, _)| digits);
+        let non_zero = significand
+            .bytes()
+            .any(|digit| matches!(digit, b'1'..=b'9'));
+        if magnitude.is_subnormal() || (non_zero && magnitude == 0.0) {
+            return Err(invalid("unit conversion underflows the normal float range"));
+        }
+    }
     Ok(if negative { -magnitude } else { magnitude })
 }
 
@@ -86,9 +97,7 @@ pub(super) fn number(
         if !negative {
             return Ok(unsigned.into());
         }
-        if unsigned != 0
-            && let Ok(signed) = i64::try_from(-i128::from(unsigned))
-        {
+        if let Ok(signed) = i64::try_from(-i128::from(unsigned)) {
             return Ok(signed.into());
         }
     }

@@ -1,8 +1,8 @@
 use baozi_core::{
     Aabb, AlphaMode, AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget,
-    AnimationValues, AttributeDomain, BlendMode, Material, MaterialVariant, MorphDelta,
-    MorphTargetDeltas, MorphTargetInfo, Positions, Primitive, TangentAttribute, TangentBasis,
-    TopologyKind, TransmissionFactors, TypedAttribute,
+    AnimationValues, AttributeDomain, BlendMode, Material, MaterialVariant, MetadataValue,
+    MorphDelta, MorphTargetDeltas, MorphTargetInfo, Positions, Primitive, TangentAttribute,
+    TangentBasis, TopologyKind, TransmissionFactors, TypedAttribute,
 };
 use baozi_postprocess::{
     OptimizeVertexCache, PassContext, PostProcessBudget, PostProcessErrorKind, PostProcessPass,
@@ -225,6 +225,76 @@ fn welding_reports_merges_even_when_corner_promotion_offsets_them() {
         &[0, 1, 2, 0, 3, 4]
     );
     scene.validate().unwrap();
+}
+
+#[test]
+fn welding_counts_distinct_source_to_output_relations_in_either_corner_order() {
+    let x = [0., 0., 1.];
+    let y = [0., 1., 0.];
+    let mut stats = [[0; 5]; 2];
+    for (order, (indices, normals)) in [([0, 0, 1, 1], [x, y, x, x]), ([1, 0, 0, 1], [x, x, y, x])]
+        .into_iter()
+        .enumerate()
+    {
+        let mut primitive = Primitive::new(TopologyKind::Points, vec![[0.; 3]; 3].into());
+        primitive.indices = Some(indices.to_vec());
+        primitive.normals = Some(TypedAttribute::new(
+            AttributeDomain::Corner,
+            normals.to_vec(),
+        ));
+        let mut scene = scene_with(primitive);
+        let outcome = UnifyAndJoinVertices
+            .run_with_stats(&mut scene, &mut PassContext::new())
+            .unwrap();
+        stats[order] = [
+            outcome.vertices_before,
+            outcome.vertices_after,
+            outcome.vertices_split,
+            outcome.vertices_merged,
+            outcome.vertices_removed_unreferenced,
+        ];
+        scene.validate().unwrap();
+    }
+    assert_eq!(stats, [[3, 2, 1, 1, 1]; 2]);
+}
+
+#[test]
+fn unchanged_in_place_welding_does_not_reserve_an_owned_metadata_copy() {
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]].into(),
+    );
+    primitive.indices = Some(vec![0, 1, 2]);
+    primitive.metadata.insert(
+        "payload".into(),
+        MetadataValue::String("a".repeat(32 * 1024)),
+    );
+    let mut scene = scene_with(primitive.clone());
+    let mut context = PassContext::new().with_budget(PostProcessBudget {
+        max_memory_bytes: 4096,
+        ..PostProcessBudget::default()
+    });
+    let stats = UnifyAndJoinVertices
+        .run_with_stats(&mut scene, &mut context)
+        .unwrap();
+    assert_eq!(stats.primitives_updated, 0);
+    assert_eq!(scene.meshes[0].primitives[0], primitive);
+    let error = UnifyAndJoinVertices::unify_primitive(&primitive, 3, 3, &context).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        PostProcessErrorKind::LimitExceeded(_)
+    ));
+
+    primitive.indices = Some(vec![0, 1, 1]);
+    let mut scene = scene_with(primitive.clone());
+    let error = UnifyAndJoinVertices
+        .run(&mut scene, &mut context)
+        .unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        PostProcessErrorKind::LimitExceeded(_)
+    ));
+    assert_eq!(scene.meshes[0].primitives[0], primitive);
 }
 
 #[test]

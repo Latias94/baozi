@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Number, Value};
 
@@ -10,9 +10,19 @@ use crate::error::{ModelError, ModelErrorKind};
 use crate::recipe::canonical;
 use crate::recipe::text::{PathSegment, TextError, TextSourceMap, decode};
 
+#[derive(Clone, Copy)]
 pub(in crate::recipe) enum Overrides<'a> {
     Typed(&'a BTreeMap<String, ParamValue>),
     Cli(&'a [(String, String)]),
+}
+
+impl Overrides<'_> {
+    fn contains(self, name: &str) -> bool {
+        match self {
+            Self::Typed(values) => values.contains_key(name),
+            Self::Cli(pairs) => pairs.iter().any(|(key, _)| key == name),
+        }
+    }
 }
 
 pub(in crate::recipe) fn resolve(
@@ -24,20 +34,22 @@ pub(in crate::recipe) fn resolve(
 ) -> Result<ResolvedRecipe, ModelError> {
     let mut ledger = ModelLedger::new(budget);
     let value = canonical::parse_raw(bytes, &mut ledger)?;
-    resolve_value(value, overrides, &mut ledger, limits, legacy, None)
+    resolve_value(value, overrides, None, &mut ledger, limits, legacy, None)
         .map_err(TextError::into_model_error)
 }
 
 pub(in crate::recipe) fn resolve_text(
     value: Value,
-    overrides: &BTreeMap<String, ParamValue>,
+    embedded: &mut BTreeMap<String, ParamValue>,
+    overrides: Overrides<'_>,
     ledger: &mut ModelLedger,
     limits: &TemplateBudget,
     source_map: &TextSourceMap,
 ) -> Result<ResolvedRecipe, TextError> {
     resolve_value(
         value,
-        Overrides::Typed(overrides),
+        overrides,
+        Some(embedded),
         ledger,
         limits,
         false,
@@ -48,6 +60,7 @@ pub(in crate::recipe) fn resolve_text(
 fn resolve_value(
     mut value: Value,
     overrides: Overrides<'_>,
+    embedded: Option<&mut BTreeMap<String, ParamValue>>,
     ledger: &mut ModelLedger,
     limits: &TemplateBudget,
     legacy: bool,
@@ -81,14 +94,20 @@ fn resolve_value(
             decls.insert(name, decl);
         }
     }
+    let effective_overrides = if let Some(embedded) = embedded {
+        merge_overrides(embedded, overrides, &decls, ledger, limits)?;
+        Overrides::Typed(embedded)
+    } else {
+        overrides
+    };
     let mut selected = BTreeMap::new();
     let mut override_bytes = 0;
-    match overrides {
-        Overrides::Typed(overrides) => {
-            for (name, value) in overrides {
+    match effective_overrides {
+        Overrides::Typed(effective) => {
+            for (name, value) in effective {
                 charge_override(&mut override_bytes, name, value.byte_len(), limits)?;
                 let locate = |error| match source_map {
-                    Some(map) => map.located_error(
+                    Some(map) if !overrides.contains(name) => map.located_error(
                         error,
                         vec![
                             PathSegment::Key("overrides".into()),
@@ -97,7 +116,7 @@ fn resolve_value(
                         None,
                         false,
                     ),
-                    None => TextError::from(error),
+                    _ => TextError::from(error),
                 };
                 let decl = declaration(&decls, name).map_err(locate)?;
                 ledger.charge_memory(name.len())?;
@@ -114,17 +133,12 @@ fn resolve_value(
             for (name, raw) in pairs {
                 charge_override(&mut override_bytes, name, raw.len(), limits)?;
                 if selected.contains_key(name) {
-                    return Err(ModelError::new(
-                        ModelErrorKind::DuplicateName,
-                        format!("duplicate parameter override {name:?}"),
-                    )
-                    .into());
+                    return Err(duplicate_override(name).into());
                 }
                 let decl = declaration(&decls, name)?;
                 ledger.charge_memory(name.len())?;
                 ledger.charge_memory(raw.len())?;
-                let value = ParamValue::parse_cli_value(decl.kind, raw)
-                    .map_err(|e| at(e, &format!("params.{name}")))?;
+                let value = parse_cli_override(decl, name, raw)?;
                 check_override(decl, name, &value)?;
                 selected.insert(name.clone(), value);
             }
@@ -163,6 +177,74 @@ fn resolve_value(
         resolved_params: selected,
         had_template_markers,
     })
+}
+
+fn merge_overrides(
+    embedded: &mut BTreeMap<String, ParamValue>,
+    external: Overrides<'_>,
+    decls: &BTreeMap<String, ParamDecl>,
+    ledger: &mut ModelLedger,
+    limits: &TemplateBudget,
+) -> Result<(), ModelError> {
+    let mut bytes = 0;
+    match external {
+        Overrides::Typed(values) => {
+            for (name, value) in values {
+                charge_override(&mut bytes, name, value.byte_len(), limits)?;
+                declaration(decls, name)?;
+                ledger.charge_memory(value.byte_len())?;
+                insert_override(embedded, name, value.clone(), ledger)?;
+            }
+        }
+        Overrides::Cli(pairs) => {
+            let entry_bytes = 12 * size_of::<(&str, usize)>();
+            let mut seen = BTreeSet::new();
+            for (name, raw) in pairs {
+                charge_override(&mut bytes, name, raw.len(), limits)?;
+                if seen.contains(name.as_str()) {
+                    return Err(duplicate_override(name));
+                }
+                let decl = declaration(decls, name)?;
+                ledger.charge_memory(entry_bytes)?;
+                seen.insert(name.as_str());
+                ledger.charge_memory(raw.len())?;
+                let value = parse_cli_override(decl, name, raw)?;
+                insert_override(embedded, name, value, ledger)?;
+            }
+            let seen_len = seen.len();
+            drop(seen);
+            ledger.release_memory(seen_len * entry_bytes);
+        }
+    }
+    Ok(())
+}
+
+fn insert_override(
+    overrides: &mut BTreeMap<String, ParamValue>,
+    name: &str,
+    value: ParamValue,
+    ledger: &mut ModelLedger,
+) -> Result<(), ModelError> {
+    if let Some(previous) = overrides.get_mut(name) {
+        *previous = value;
+    } else {
+        ledger.charge_memory(name.len())?;
+        ledger.charge_buffer(12, size_of::<(String, ParamValue, usize)>())?;
+        overrides.insert(name.to_owned(), value);
+    }
+    Ok(())
+}
+
+fn parse_cli_override(decl: &ParamDecl, name: &str, raw: &str) -> Result<ParamValue, ModelError> {
+    ParamValue::parse_cli_value(decl.kind, raw)
+        .map_err(|error| at(error, &format!("params.{name}")))
+}
+
+fn duplicate_override(name: &str) -> ModelError {
+    ModelError::new(
+        ModelErrorKind::DuplicateName,
+        format!("duplicate parameter override {name:?}"),
+    )
 }
 
 fn declaration<'a>(

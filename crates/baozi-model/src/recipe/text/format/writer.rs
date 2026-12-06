@@ -6,12 +6,14 @@ use serde_json::{Map, Value};
 use super::{TextParseBudget, check_limit, invalid, overflow};
 use crate::error::{ModelError, ModelErrorKind};
 use crate::recipe::ParamValue;
+use crate::recipe::text::LoweredJsonBytes;
 use crate::recipe::text::lexer::{is_keyword, plain_ident};
 
 pub(super) struct Writer<'a> {
     limits: &'a TextParseBudget,
     byte_limit: usize,
     output: Option<&'a mut Vec<u8>>,
+    lowered: Option<LoweredJsonBytes>,
     bytes: usize,
     tokens: usize,
 }
@@ -20,11 +22,15 @@ impl<'a> Writer<'a> {
     pub(super) fn new(
         limits: &'a TextParseBudget,
         byte_limit: usize,
+        lowered_limit: usize,
         output: Option<&'a mut Vec<u8>>,
     ) -> Self {
         Self {
             limits,
             byte_limit,
+            lowered: output
+                .is_none()
+                .then(|| LoweredJsonBytes::new(lowered_limit)),
             output,
             bytes: 0,
             tokens: 0,
@@ -33,6 +39,30 @@ impl<'a> Writer<'a> {
 
     pub(super) fn len(&self) -> usize {
         self.bytes
+    }
+
+    pub(super) fn header(&mut self) -> Result<(), ModelError> {
+        if let Some(lowered) = &mut self.lowered {
+            lowered.add(2)?;
+            lowered.field("schema_version", false)?;
+            lowered.value(&1)?;
+        }
+        self.token(b"bzi")?;
+        self.raw(b" ")?;
+        self.token(b"1")?;
+        self.raw(b"\n")
+    }
+
+    pub(super) fn lowered_field(
+        &mut self,
+        key: &str,
+        value: &impl Serialize,
+    ) -> Result<(), ModelError> {
+        if let Some(lowered) = &mut self.lowered {
+            lowered.field(key, true)?;
+            lowered.value(value)?;
+        }
+        Ok(())
     }
 
     fn byte_error(&self) -> ModelError {

@@ -5,7 +5,9 @@ use serde_json::{Map, Value};
 use super::{TextParseBudget, check_limit, parse_with_ledger};
 use crate::budget::{ModelBudget, ModelLedger, overflow};
 use crate::error::{ModelError, ModelErrorKind};
-use crate::recipe::{ParamValue, Recipe, TemplateBudget, canonical};
+use crate::recipe::canonical::{self, ZeroSign};
+use crate::recipe::params::Overrides;
+use crate::recipe::{ParamValue, Recipe, TemplateBudget};
 
 mod writer;
 
@@ -26,7 +28,8 @@ pub fn format_recipe_bzi(
         ..budget.clone()
     });
     let json = canonical::json_bounded(recipe, &mut staging)?;
-    let document = canonical::parse_raw_unbilled(json.as_bytes(), &mut staging)?;
+    let document =
+        canonical::parse_raw_unbilled(json.as_bytes(), &mut staging, ZeroSign::Normalize)?;
     let json_bytes = json.len();
     drop(json);
     staging.release_memory(json_bytes);
@@ -35,9 +38,9 @@ pub fn format_recipe_bzi(
 
 /// Formats unresolved recipe JSON as canonical `bzi 1` text with typed overrides.
 ///
-/// Declarations and scalar markers remain editable, and supplied override variants
-/// and signed zeros are retained. The result is checked using the default template
-/// limits as well as the supplied model and text limits.
+/// Declarations and scalar markers remain editable. Floating-point zero signs in
+/// the template and typed overrides are retained. The result is checked using the
+/// default template limits as well as the supplied model and text limits.
 pub fn format_template_bzi(
     template_json: &str,
     overrides: &BTreeMap<String, ParamValue>,
@@ -68,7 +71,8 @@ pub fn format_template_bzi(
     }
     staging.charge_memory(override_bytes)?;
     let live_input_bytes = staging.usage().memory_bytes;
-    let document = canonical::parse_raw_unbilled(template_json.as_bytes(), &mut staging)?;
+    let document =
+        canonical::parse_raw_unbilled(template_json.as_bytes(), &mut staging, ZeroSign::Preserve)?;
     render_and_check(
         document,
         overrides,
@@ -93,7 +97,8 @@ fn render_and_check(
         .max_formatted_bytes
         .min(limits.max_source_bytes)
         .min(budget.max_recipe_bytes);
-    let mut counter = Writer::new(limits, byte_limit, None);
+    let lowered_limit = limits.lowered_json_limit(budget);
+    let mut counter = Writer::new(limits, byte_limit, lowered_limit, None);
     write_document(&mut counter, root, overrides, limits)?;
     let len = counter.len();
     staging.charge_memory(len)?;
@@ -102,7 +107,7 @@ fn render_and_check(
         .try_reserve_exact(len)
         .map_err(|error| ModelError::new(ModelErrorKind::BudgetExceeded, error.to_string()))?;
     write_document(
-        &mut Writer::new(limits, byte_limit, Some(&mut bytes)),
+        &mut Writer::new(limits, byte_limit, lowered_limit, Some(&mut bytes)),
         root,
         overrides,
         limits,
@@ -115,6 +120,7 @@ fn render_and_check(
     ledger.charge_memory(source.len())?;
     parse_with_ledger(
         &source,
+        Overrides::Typed(&BTreeMap::new()),
         &mut ledger,
         limits,
         &TemplateBudget::default(),
@@ -148,11 +154,9 @@ fn write_document(
         return Err(invalid("unknown recipe document field"));
     }
     writer.depth(1)?;
-    writer.token(b"bzi")?;
-    writer.raw(b" ")?;
-    writer.token(b"1")?;
-    writer.raw(b"\n")?;
+    writer.header()?;
     if let Some(name) = root.get("name") {
+        writer.lowered_field("name", name)?;
         writer.token(b"name")?;
         writer.equals()?;
         writer.value(name, 1)?;
@@ -160,6 +164,7 @@ fn write_document(
     }
     if let Some(parameters) = root.get("params") {
         let parameters = object(parameters)?;
+        writer.lowered_field("params", parameters)?;
         if parameters.is_empty() {
             writer.token(b"params")?;
             writer.raw(b" ")?;
@@ -183,11 +188,19 @@ fn write_document(
         ("skeletons", b"skeleton"),
     ] {
         if let Some(records) = root.get(collection) {
-            write_named(writer, object(records)?, keyword)?;
+            let records = object(records)?;
+            if !records.is_empty() {
+                writer.lowered_field(collection, records)?;
+                write_named(writer, records, keyword)?;
+            }
         }
     }
     if let Some(definitions) = root.get("defs") {
-        for (name, definition) in object(definitions)? {
+        let definitions = object(definitions)?;
+        if !definitions.is_empty() {
+            writer.lowered_field("defs", definitions)?;
+        }
+        for (name, definition) in definitions {
             check_limit(1, limits.max_pipe_stages, "definition pipe stages")?;
             let fields = object(definition)?;
             let op = fields
@@ -208,10 +221,13 @@ fn write_document(
         ("motions", b"motion"),
     ] {
         if let Some(records) = root.get(collection) {
-            for record in records
+            let records = records
                 .as_array()
-                .ok_or_else(|| invalid("expected a recipe array"))?
-            {
+                .ok_or_else(|| invalid("expected a recipe array"))?;
+            if !records.is_empty() {
+                writer.lowered_field(collection, records)?;
+            }
+            for record in records {
                 writer.token(keyword)?;
                 writer.raw(b" ")?;
                 writer.record(object(record)?, None, 1)?;
