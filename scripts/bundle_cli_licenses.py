@@ -12,7 +12,6 @@ import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CLI_TARGET = "x86_64-unknown-linux-gnu"
 LICENSE_NAME = re.compile(r"(?:LICEN[CS]ES?|COPYING|UNLICENSE)(?:[-_. ].*)?", re.I)
 NOTICE_NAME = re.compile(
     r"(?:NOTICES?|COPYRIGHT|ATTRIBUTION|THIRD[-_ ]PARTY[-_ ](?:NOTICES?|LICEN[CS]ES?))"
@@ -308,7 +307,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", nargs="?", help="Cargo target triple used to build baozi-cli")
     parser.add_argument("output", nargs="?", type=Path, help="path for the generated license bundle")
-    parser.add_argument("--target", dest="check_target", help=f"target to validate (default: {DEFAULT_CLI_TARGET})")
+    parser.add_argument("--target", dest="check_target", help="Cargo target triple to validate")
     parser.add_argument("--binding", choices=("wasm", "python"), help="generate a binding's THIRD_PARTY_NOTICES.md")
     parser.add_argument("--check", action="store_true", help="validate the license texts without writing them")
     args = parser.parse_args(argv)
@@ -328,9 +327,9 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(f"could not bundle baozi-{args.binding} licenses: {error}") from error
         return
     if args.check:
-        if args.target or args.output:
+        if not args.check_target or args.target or args.output:
             parser.error("use --target TARGET --check to validate a license bundle")
-        target = args.check_target or DEFAULT_CLI_TARGET
+        target = args.check_target
     else:
         if not args.target or not args.output or args.check_target:
             parser.error("provide the target triple and output path to write a license bundle")
