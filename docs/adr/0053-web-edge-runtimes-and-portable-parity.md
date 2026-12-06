@@ -132,23 +132,50 @@ IoU, and the largest channel delta with its `(x, y, channel)` coordinate.
 
 ## Evidence
 
-A historical four-runtime run at `afe11cc29bccd5160f20f5cdad9a01556c660e2a` passed all six
-comparisons with the native CLI, Python 3.13, Node, and `workerd 2026-08-15`. That run used the
-previous fixture and default render decorations. Its default scene had 266 stored vertices and
-588 after GLB re-import. The override scene had 362 stored vertices and 784 after re-import.
+All four runtimes freshly built from revision `719768f4530de0b46ad1787d2dab2ad8f4ecb2b0` — native
+`baozi 0.2.0` CLI (`6e8074e0d8597a7d044b725bfb29f4c34a5fab30d688b8ed637a783f211b41ea`), Python
+3.13 `baozi3d 0.2.0`, WASM `preview` flavor (`1723ed402a1032849d9e98a06b84fcfd2dea96d590647c4cab6ac54f87590595`)
+in Node, and the same WASM `preview` flavor in `workerd 2026-08-15` — passed
+`scripts/verify_portable_v1_parity.py --require-workerd` with `status: "qualified"`,
+`qualified: true`, and zero failures across all six pairwise comparisons:
 
-The full pinned musl notice and the archive verifier's unit tests can be checked locally. Linux
-archive execution is wired into the `musl-qualification` job and the CLI artifact workflow.
-The passing Linux `FROM scratch` run on `main` is pending.
+- **Class A (bit-exact across all four runtimes)**:
+  - Fixture and formatted SHA-256: `33b1f096cf3d079abf9087d60990e0a525cf1954dc4417b3a135534b62e19aad`
+  - Check result: `passed: true`, `diagnostics_count: 0`, declared parameters
+    `["bolt_count", "has_brace", "tilt", "width"]` (reported by WASM; probed with undeclared
+    parameter rejection on CLI and Python)
+  - Default `recipe_digest`: `f4d96faeff7a54a65fe71dd84ee9a6c31b90083c134cf685ab8bd0f44855de30`
+  - Override (`bolt_count=6`, `width=150mm`) `recipe_digest`:
+    `37a207e7d2b30dc24ffdb47c4797296d68f6d1f4d49b602958e0f59caf36bf94`
+- **Class B (structural and contact parity across all four runtimes)**:
+  - Default: 9 meshes, 9 instances, 5 materials, 314 stored/evaluated vertices, 592 triangles,
+    watertight, `scene_bounds_max_delta_meters = 0.0`, contacts (`body_count = 9`, `disjoint = 17`,
+    `near_gap = 19`, `intersecting = 0`, `unknown = 0`, `unexamined_pairs = 0`,
+    `budget_incomplete = false`, exact pair `["/base_plate", "/top_cap"]` `contact.near_gap`
+    `0.019 m`).
+  - Override: 11 meshes, 11 instances, 5 materials, 410 stored/evaluated vertices, 776 triangles,
+    watertight, `scene_bounds_max_delta_meters = 0.0`, contacts (`body_count = 11`, `disjoint = 30`,
+    `near_gap = 25`, `intersecting = 0`, `unknown = 0`, `unexamined_pairs = 0`,
+    `budget_incomplete = false`, exact pair `["/base_plate", "/top_cap"]` `contact.near_gap`
+    `0.019 m`).
+- **Class C (GLB round-trip, cross-runtime re-import, and pure-geometry preview parity)**:
+  - GLB re-imports match exact counts across all four runtimes (default: 9 meshes, 686 vertices,
+    592 triangles; override: 11 meshes, 882 vertices, 776 triangles) with cross-runtime bounds delta
+    `0.0 m`.
+  - Fixed `rest` single-view `iso` `256 × 256` `clay` and `shaded` RGBA8 renders with
+    `show_grid: false` and `show_overlay: false` match across all six runtime pairs with
+    `mask_iou = 1.0` and `max_channel_delta = 0` (`18,127` geometry foreground pixels for defaults;
+    `14,081` geometry foreground pixels for overrides).
+
+The full pinned musl notice and the archive verifier's unit tests pass locally. Linux archive
+execution is wired into the `musl-qualification` job and the CLI artifact workflow. The passing
+Linux `FROM scratch` run on `main` is pending.
 [Full Validation workflow](../../.github/workflows/validation-jobs.yml)
 
 ## Promotion requirements
 
 1. Record a passing Linux `musl-qualification` CI run on `main`, including the run ID, reviewed
-   revision, target triple, archive SHA-256, and `FROM scratch` CLI and MCP result. Rebuild the
-   candidate artifacts and re-run `scripts/verify_portable_v1_parity.py --require-workerd` on the
-   updated fixture with `/base_plate` and `/top_cap` as explicit roots. Record the qualified
-   report, including the fixture SHA-256 and all six runtime pairs.
+   revision, target triple, archive SHA-256, and `FROM scratch` CLI and MCP result.
 2. Retain an explicit approval record from maintainer `Latias94` naming the approver, approval
    date, reviewed revision, and exact scope of the decision. Promote the ADR and update the index
    together in the reviewed change.
