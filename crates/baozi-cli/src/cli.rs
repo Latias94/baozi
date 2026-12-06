@@ -2,6 +2,7 @@
 
 mod build;
 mod delivery;
+pub(crate) mod session;
 
 use std::path::PathBuf;
 
@@ -10,8 +11,12 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 pub(crate) use build::BuildArgs;
 pub(crate) use delivery::{
-    EngineTarget, ExportFormatArg, FailOn, LintArgs, NormalHandedness, RenderArgs, RenderLayout,
-    RenderMode, RenderView,
+    ContactArgs, EngineTarget, ExportFormatArg, FailOn, LintArgs, NormalHandedness, RenderArgs,
+    RenderLayout, RenderMode, RenderView,
+};
+use session::{
+    ApplyArgs, CheckoutArgs, CheckpointArgs, DescribeArgs, McpArgs, RollbackArgs, SessionArgs,
+    UndoArgs,
 };
 
 #[derive(Parser)]
@@ -112,12 +117,31 @@ pub(crate) enum Command {
     /// Generate section 1 manual pages.
     ///
     /// Print baozi(1) to stdout, or use --out-dir to write the main manual and
-    /// one page for each command.
+    /// one page for each command and nested subcommand.
     Man {
         /// Write all manual pages to this directory, creating it if needed.
         #[arg(long, value_name = "DIR")]
         out_dir: Option<PathBuf>,
     },
+    /// Initialize, inspect, edit, and maintain a persistent recipe session.
+    #[command(
+        after_help = "Related commands: apply, checkout-recipe, checkpoint, undo, rollback, describe, mcp."
+    )]
+    Session(SessionArgs),
+    /// Import a Recipe v1 file as a verified session commit.
+    Apply(ApplyArgs),
+    /// Export a recipe revision for use outside the session.
+    CheckoutRecipe(CheckoutArgs),
+    /// Create, list, or delete named history checkpoints.
+    Checkpoint(CheckpointArgs),
+    /// Restore the next state on the session's undo chain as a new commit.
+    Undo(UndoArgs),
+    /// Restore a specific history state as a new commit.
+    Rollback(RollbackArgs),
+    /// Describe session tools, edit operations, or modeling operations.
+    Describe(DescribeArgs),
+    /// Serve the session over newline-delimited MCP on stdin and stdout.
+    Mcp(McpArgs),
 }
 
 impl Command {
@@ -127,6 +151,11 @@ impl Command {
             Self::Render(args) => args.check_flags(),
             Self::Build(args) => args.check_flags(),
             Self::Lint(args) => args.contacts.check_flags(false),
+            Self::Apply(args) => args.edit.check_flags(),
+            Self::Session(args) => args.command.check_flags(),
+            Self::Mcp(args) if args.init && args.read_only => {
+                Err("--init conflicts with --read-only")
+            }
             _ => Ok(()),
         }
     }
@@ -142,7 +171,14 @@ impl Command {
             Self::Build(args) => args.json,
             Self::Convert(args) => args.json,
             Self::Formats { json } => *json,
-            Self::Completions { .. } | Self::Man { .. } => false,
+            Self::Session(args) => args.command.is_json(),
+            Self::Apply(args) => args.edit.path.json,
+            Self::CheckoutRecipe(args) => args.path.json,
+            Self::Checkpoint(args) => args.path.json,
+            Self::Undo(args) => args.path.json,
+            Self::Rollback(args) => args.undo.path.json,
+            Self::Describe(args) => args.json,
+            Self::Mcp(_) | Self::Completions { .. } | Self::Man { .. } => false,
         }
     }
 }

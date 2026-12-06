@@ -5,14 +5,16 @@
 
 mod cli;
 mod commands;
+mod mcp;
 mod output;
+mod session_support;
 
 use std::process::ExitCode;
 
 use baozi::CancellationToken;
 use clap::{CommandFactory, Parser, error::ErrorKind};
 
-use crate::cli::Cli;
+use crate::cli::{Cli, Command};
 use crate::commands::Outcome;
 use crate::output::OutputContext;
 
@@ -24,7 +26,11 @@ fn main() -> ExitCode {
             .exit();
     }
 
-    let mut output = OutputContext::new(cli.color, cli.command.is_json(), cli.quiet);
+    let command = match cli.command {
+        Command::Mcp(args) => return mcp::run(args),
+        command => command,
+    };
+    let mut output = OutputContext::new(cli.color, command.is_json(), cli.quiet);
     let cancellation = CancellationToken::new();
     let interrupt = cancellation.clone();
     if let Err(error) = ctrlc::set_handler(move || interrupt.cancel()) {
@@ -32,7 +38,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let result = commands::run(cli.command, &cancellation, &mut output).and_then(|outcome| {
+    let result = commands::run(command, &cancellation, &mut output).and_then(|outcome| {
         output.flush()?;
         Ok(outcome)
     });

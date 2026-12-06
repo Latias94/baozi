@@ -47,7 +47,21 @@ Both `build` and `convert` accept `--pack-uvs` to append an unbound atlas from U
 Use `--uv-destination replace:0` for untextured procedural UV0 and `--uv-padding`,
 `--uv-resolution`, and `--uv-scope` to control the layout.
 
-- [SKILL.md](SKILL.md): Agent workflow for recipe builds, linting, rendering, dry-run conversion, and delivery verification
+For iterative edits, use an M5 build and run `baozi describe --category edit_ops --json`.
+Start with `baozi apply box.recipe.json --session work.session --init --json`, then use
+`baozi session edit --session work.session --set param.width=1.8 --json`. Use `session inspect`
+and `session lint` to check a revision, then `session build --out box.glb` to deliver it.
+Use `checkpoint NAME` before a series of edits, `undo` to restore the preceding content state,
+and `rollback --checkpoint NAME` to restore the saved state. Use `checkout-recipe --out box.bzi`
+to write the recipe for Git. Pass `--session work.session` on each of these commands.
+Session JSON reports include `head` and `committed`. Check `gate_failures` and `materialization`
+to distinguish a rejected edit from a committed edit whose external delivery failed.
+
+`baozi mcp --session work.session` serves the same store over JSON-RPC on stdin and stdout.
+It exposes `edit`, `history`, `query`, and `build`. Use `query` with `{"action":"describe"}`
+for full contracts. External reads and writes require `--asset-root` and `--export-root`, respectively.
+
+- [SKILL.md](SKILL.md): Agent workflow for recipe sessions, builds, linting, rendering, dry-run conversion, and delivery verification
 - [crates/baozi-cli/README.md](crates/baozi-cli/README.md): Complete `baozi` CLI reference, JSON report schemas, install channels, completions, and man pages
 - [README.md](README.md): Project overview, pipeline architecture, multi-runtime quick start, and live WASM Workbench link
 

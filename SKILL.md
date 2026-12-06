@@ -1,6 +1,6 @@
 ---
 name: baozi
-description: Build 3D assets from procedural Recipe v1 JSON. Audit, preview, compare, convert, and condition 3D assets for engine delivery with the `baozi` CLI.
+description: Build 3D assets from procedural Recipe v1 JSON. Edit and verify recipes in persistent sessions, or audit, preview, compare, convert, and condition assets for engine delivery with the `baozi` CLI.
 ---
 
 # Baozi 3D Asset CLI Skill
@@ -14,6 +14,7 @@ Check which formats and engine targets are available. `build`, `lint`, `render`,
 ```sh
 baozi --version
 baozi formats --json
+baozi session --help
 baozi build --help
 baozi lint --help
 baozi render --help
@@ -54,6 +55,26 @@ Recipe v1 also supports crease-aware `subdivide`, nested `children` with `on_top
 On an M4 build, audit an animated assembly before publishing it with `baozi build machine.recipe.json -o machine.glb --lint --check-contacts --pose-at 0.5 --clip spin --json`. This checks one sample, not the whole motion. Add `--embed-mating-metadata` to carry mating declarations into GLB/glTF for later standalone audits.
 
 For engine targets, PNG previews, and external asset resolution, see the build reference. [Baozi CLI README](crates/baozi-cli/README.md#build-from-a-recipe)
+
+## Edit recipes in an M5 session
+
+Use `baozi describe --category edit_ops --json` to discover valid edits. Start with the Recipe v1 file above. Both `.bzi` and `.json` carry the same recipe format.
+
+```sh
+baozi apply box.recipe.json --session work.session --init --json
+baozi checkpoint initial --session work.session --json
+baozi session edit --session work.session --set param.width=1.8 --json
+baozi session inspect --session work.session --part body --json
+baozi session lint --session work.session --target web --check-contacts --json
+baozi session build --session work.session --out box.glb --json
+baozi checkout-recipe --session work.session --out box.bzi --json
+```
+
+Pass structured batches as JSON arrays with `--ops-file edits.json`, or pipe the array to `--ops-file -`. For a structural edit such as `--set defs.body./size/0=250mm`, check `changed_parts.template_changed` before trying another parameter edit. Use `undo` to restore the previous content state or `rollback --checkpoint initial` to restore the saved state. Both append a commit. To guard a mutation, pass `--expected-head` with the `store_instance_id:commit_seq:recipe_rev` from the latest receipt. Use `none` for an empty state.
+
+Check `gate_failures` on rejection. If `committed` is true and `materialization.status` is `failed`, retry delivery with `session materialize` using an artifact ID from the receipt. Use the same `--request-id` when retrying the same mutation and its original precondition.
+
+For a stdio client, launch `baozi mcp --session work.session`. Use `query` with `{"action":"describe","op":"patch_def_field"}` for the same operation reference as `baozi describe patch_def_field --json`. [Session and MCP reference](crates/baozi-cli/README.md#recipe-sessions)
 
 ## Core Agent Workflow
 

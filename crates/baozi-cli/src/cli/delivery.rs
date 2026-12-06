@@ -53,6 +53,24 @@ fn parse_destination(value: &str) -> Result<UvPackDestination, &'static str> {
 }
 
 impl UvPackArgs {
+    pub(crate) fn apply_session(&self, delivery: &mut baozi::session::DeliverySpec) {
+        use baozi::session::{UvAtlasScope, UvDestination};
+
+        delivery.pack_uvs = self.pack_uvs;
+        delivery.uv_padding = self.uv_padding;
+        delivery.uv_resolution = self.uv_resolution;
+        delivery.uv_scope = self.uv_scope.map(|scope| match scope {
+            AtlasScope::PerMaterial => UvAtlasScope::PerMaterial,
+            AtlasScope::Scene => UvAtlasScope::Scene,
+        });
+        delivery.uv_destination = self.uv_destination.map(|destination| match destination {
+            UvPackDestination::AutoNewSet => UvDestination::Auto,
+            UvPackDestination::NewSet(index) => UvDestination::New(index),
+            UvPackDestination::Replace(index) => UvDestination::Replace(index),
+            _ => unreachable!("only destinations accepted by parse_destination are stored here"),
+        });
+    }
+
     pub(crate) fn pass(&self) -> Option<PackUvs> {
         self.pack_uvs.then(|| {
             PackUvs::default()
@@ -170,7 +188,7 @@ impl ContactArgs {
     }
 }
 
-fn nonnegative_meters(raw: &str) -> Result<f64, &'static str> {
+pub(super) fn nonnegative_meters(raw: &str) -> Result<f64, &'static str> {
     raw.parse::<f64>()
         .ok()
         .filter(|value| value.is_finite() && *value >= 0.0)

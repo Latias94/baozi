@@ -37,20 +37,21 @@ pub(super) fn man(
     fs::create_dir_all(directory)
         .map_err(|error| format!("man {}: {error}", directory.display()))?;
     command.build();
+    let source = format!("baozi {}", command.get_version().unwrap_or_default());
+    generate_tree(command, directory, &source)
+        .map_err(|error| format!("man {}: {error}", directory.display()).into())
+}
+
+fn generate_tree(command: clap::Command, directory: &Path, source: &str) -> io::Result<()> {
     let mut subcommands: Vec<_> = command
         .get_subcommands()
         .filter(|subcommand| !subcommand.is_hide_set())
         .cloned()
         .collect();
     subcommands.sort_unstable_by(|left, right| left.get_name().cmp(right.get_name()));
-    let source = format!("baozi {}", command.get_version().unwrap_or_default());
-    let pages = Man::new(command).generate_to(directory).and_then(|_| {
-        for subcommand in subcommands {
-            Man::new(subcommand)
-                .source(&source)
-                .generate_to(directory)?;
-        }
-        Ok(())
-    });
-    pages.map_err(|error| format!("man {}: {error}", directory.display()).into())
+    Man::new(command).source(source).generate_to(directory)?;
+    for subcommand in subcommands {
+        generate_tree(subcommand, directory, source)?;
+    }
+    Ok(())
 }
