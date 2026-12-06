@@ -9,6 +9,12 @@ use serde_json::{Value, json};
 
 #[path = "support/m5_assets.rs"]
 mod assets;
+#[path = "support/m5_delivery_remediation.rs"]
+mod delivery_remediation;
+#[path = "support/m5_edit_remediation.rs"]
+mod edit_remediation;
+#[path = "support/m5_store_remediation.rs"]
+mod store_remediation;
 
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_baozi"));
@@ -368,7 +374,7 @@ fn idempotency_replays_before_cas_and_generation_rotation_breaks_old_preconditio
 fn audits_compares_builds_and_materializes_retained_outputs() {
     let temporary = tempfile::tempdir().unwrap();
     let dir = temporary.path();
-    let applied = apply_box(dir, &["--out", "original.glb"]);
+    let applied = apply_box(dir, &["--out", "original.glb", "--no-strict"]);
     let checked = session(
         dir,
         &[
@@ -397,6 +403,7 @@ fn audits_compares_builds_and_materializes_retained_outputs() {
             "--for-export",
             "glb",
             "--check-contacts",
+            "--no-strict",
         ],
         0,
     );
@@ -508,7 +515,7 @@ fn audits_compares_builds_and_materializes_retained_outputs() {
 fn dry_run_leaves_the_real_store_and_outputs_unmodified() {
     let temporary = tempfile::tempdir().unwrap();
     let dir = temporary.path();
-    let preview = apply_box(dir, &["--out", "plan.glb", "--dry-run"]);
+    let preview = apply_box(dir, &["--out", "plan.glb", "--dry-run", "--no-strict"]);
     assert_eq!(preview["committed"], false);
     assert_eq!(preview["dry_run"], true);
     assert_eq!(

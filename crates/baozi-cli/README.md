@@ -367,21 +367,36 @@ baozi checkpoint draft --session work.session --note "Before resizing" --json
 baozi session edit --session work.session --set defs.body./size/0=250mm --json
 baozi session inspect --session work.session --part body --json
 baozi session lint --session work.session --check-contacts --target web --json
-baozi session build --session work.session --out box.glb --render box.png --json
+baozi session build --session work.session --out box.glb --render box.png --lint --no-strict --json
 baozi checkout-recipe --session work.session --out box.bzi --lock-out box.lock.json --json
 ```
 
 Use `--ops-file FILE`, `--ops-file -` for stdin, or `--ops-json JSON` for typed edit batches.
 `--set defs.NAME.FIELD=VALUE` also accepts JSON pointers such as `defs.body./size/0=250mm`.
-Length fields accept `mm`, `cm`, `m`, and `in`. Use `--set param.NAME=VALUE` to update an attached
+Length fields accept `mm`, `cm`, `m`, and `in`. Assignments apply in order. Append a JSON value to
+an array with `--set 'defs.NAME./ARRAY/+=VALUE'`. Use `--set param.NAME=VALUE` to update an attached
 template parameter. Structural edits detach the template. `checkout-recipe --template` exports
 the original template and its override map, or reports `template_detached`. A regular checkout
 writes expanded recipe JSON for Git.
 
+`apply`, `session edit`, `session lint`, and `session build --lint` use strict verification by
+default. Strict verification rejects reported export losses, including conversion of double-precision
+positions to glTF `f32` positions. Use `--no-strict` to allow those losses while keeping the audit,
+or `--strict` to request strict verification explicitly. With `apply` and `session edit`, explicit
+`--strict` also selects the strict import policy for native assets.
+
+For a session build, use `--pose-at SEC` to sample a pose for previews and lint. Choose the
+clip with `--clip NAME|INDEX`. Use `--lint` to request verification, `--fail-on LEVEL` to set
+the severity threshold, and `--check-contacts` (alias `--contacts`) to audit physical contact.
+The contact options are `--contact-tolerance METERS`, `--near-gap METERS`, and
+`--warn-on-near-gap`. Use `--bake-at SEC` to bake a pose into the export. Baking requires `--out`.
+
 Use `--asset-root DIR` to capture external assets and `--asset-lock FILE` to verify the capture
 against a lock exported by `checkout-recipe --lock-out`. Committed revisions build using the
-captured assets. `session edit`, `apply`, and `session build` support `--dry-run` to verify and
-encode against a temporary store. Check `data.planned_artifacts` for the outputs.
+captured assets. `session edit`, `apply`, and `session build` support `--dry-run` to verify,
+encode, and preflight the requested output paths without creating files, publishing a commit,
+or retaining artifacts. A dry-run receipt adds `dry_run: true` and lists each planned output's
+`filename`, `role`, `byte_len`, and `sha256` in `data.planned_artifacts`.
 
 `session status` returns the current `head`. Use `session log --limit N` to page through commits
 and `--cursor` with the previous page's `data.next_before`. Use `--at REV` to inspect, build, or
@@ -391,32 +406,71 @@ comparison. Differences and inconclusive renders return `3`.
 
 Mutations accept `--expected-head INSTANCE:SEQ:REV`, where `REV` is the recipe revision ID or
 `none`. `INSTANCE:0` also selects an empty genesis. `--force-latest` uses the current head as
-the baseline. Reuse a `--request-id` with the same request and precondition to replay its
-receipt. `checkpoint --list` and `checkpoint --delete NAME` manage saved revisions. `undo`
+the baseline. Reuse a `--request-id` with the original request and precondition to replay its
+receipt. `apply`, `session edit`, `undo`, and `rollback` record `--message MSG` in
+`data.message` and commit history when they commit. The message is part of the idempotent request.
+
+Use `checkpoint NAME --overwrite` to replace a saved checkpoint with the current state.
+`checkpoint --list` lists checkpoints and `checkpoint --delete NAME` removes one. `undo`
 walks backward through content states, and `rollback --checkpoint NAME`, `--commit SEQ|ID`,
 or `--genesis` restores a specific state. Each restoration advances `commit_seq`.
-`--message` labels the immediate CLI receipt in `data.message`. With the current session engine,
-`checkpoint --overwrite` returns `unsupported_feature` if the name already exists.
 
-Session commands with `--json` write one object even on a domain failure. Check `gate_failures`
-on a rejected edit and `materialization` on delivery failure. A delivery failure after a commit
-keeps `committed: true`. Use `session materialize --artifact ID --out PATH` to retry a file, or
-`--at REV --all-to DIR` to deliver all artifacts retained by a commit. Use `session recover`
-to validate the store and discard abandoned staging files. `--recreate` also rotates the
-store instance ID. `session gc` removes unreferenced objects.
+Use `session materialize --artifact ID --out PATH` to retry a file, or `--at REV --all-to DIR`
+to deliver all artifacts retained by a commit. `session recover` validates the store and
+discards abandoned staging files. `--recreate` also rotates the store instance ID.
+`session gc` removes unreferenced objects.
+
+### Session JSON reports
+
+Session commands with `--json` write one object even on a domain failure. A `SessionReceipt`
+includes the fields below. A rejected verification reports its blocking conditions in
+`gate_failures`. When delivery fails after a commit, `committed` is `true` and
+`materialization.status` is `failed`.
+
+| `SessionReceipt` fields | Meaning |
+| --- | --- |
+| `head`, `baseline_head`, `current_head` | Head observed or published by the original operation, the selected mutation baseline when available, and the newer head when a replay observes one. A head contains `store_instance_id`, `commit_seq`, `recipe_rev`, and `head_commit`. |
+| `committed`, `replayed`, `durability_warning` | Whether the original operation committed, whether the response replays a prior receipt, and any post-publication durability warning. |
+| `changed_parts`, `build_key`, `data` | Typed recipe changes, the identity of any compiled build, and operation-specific data. |
+| `audit_profile_key`, `audited_recipe_rev`, `finding_set_complete`, `delta_mode` | Audit configuration identity, the audited revision, completeness, and the finding mode (`delta`, `partial`, or `full`). |
+| `new_findings`, `changed_findings`, `resolved_count`, `gate_failures` | Audit findings and every known blocking condition. Use `resolved_count` as a delta when `delta_mode` is `delta`. |
+| `artifacts`, `materialization`, `artifact_chunk` | Retained output handles, the live external delivery result when attempted, and the result of an artifact chunk read. |
+
+| Command | Successful JSON shape |
+| --- | --- |
+| `session gc --json` | `GcReport` with `removed_objects`, `removed_pins`, and `removed_temps`. |
+| `session recover --json` | `RecoveryReport` with `head`, `recreated`, `swept` (a `GcReport` or `null`), and `durability_warning` (text or `null`). The CLI adds `committed` with the value of `recreated`. |
+| `describe [OP] --json` | Registry object with `tools`, `edit_ops`, and `node_ops` arrays. Each entry has `name`, `description`, `schema`, `fields`, and `example`. An exact `OP` filters the entries. `--category` returns only the selected array under its category key. |
+
+Registry `fields` entries contain `path`, `dimension`, `required`, `nullable`, and `values`.
+An operation error can return `ok: false` with `error_kind`, `code`, `message`, `committed`,
+and `head` (a head object or `null`).
 
 ### MCP over stdio
 
-Launch `baozi mcp --session work.session` from an MCP client that supports `2024-11-05` or
-`2025-03-26`. Send one JSON-RPC frame per line. The server provides `edit`, `history`, `query`,
-and `build`. For a full schema, call `query` with `{"action":"describe","op":"edit"}`.
-Tool results carry compact receipt JSON in `content[0].text`. Inspect `isError` for a domain
-failure and the JSON-RPC `error` object for a protocol failure.
+Launch `baozi mcp --session work.session` and send one JSON-RPC frame per line. Send
+`initialize` as a standalone request with a `protocolVersion` string, a `clientInfo` object
+containing string fields `name` and `version`, and a `capabilities` object. The server echoes
+`2024-11-05` or `2025-03-26` when requested and proposes `2025-03-26` for other versions.
+If the client supports the selected version, send `notifications/initialized` to complete the
+handshake. The server accepts `tools/list` and `tools/call` once both steps are complete.
+
+The `2024-11-05` protocol uses individual messages. With `2025-03-26`, a batch can contain
+1–32 items and its encoded responses share a byte limit. The default maximum input frame is
+16 MiB. Use `--max-message-bytes` to adjust the input limit. Stdio closes if pending replies
+exhaust the transport's buffers.
+
+The server provides `edit`, `history`, `query`, and `build`. Call `query` with
+`{"action":"describe"}` to read the registry in the receipt's `data`. Add `"op":"edit"` to
+look up the `edit` tool contract. Tool results carry compact JSON in `content[0].text`.
+Inspect `isError` for a domain failure and the JSON-RPC `error` object for a protocol failure.
 
 `--read-only` limits clients to queries and other non-writing operations. Grant native asset
-reads with `--asset-root DIR` and external delivery with `--export-root DIR`. The server accepts
-inline `asset_ingest.files` and chunked `query` `read_artifact` requests without native roots.
-The default maximum input frame is 16 MiB. Use `--max-message-bytes` to adjust it.
+reads with `--asset-root DIR` and external delivery with `--export-root DIR`. The server
+validates and pins the configured directory identities at startup and rechecks them before
+the corresponding native operations. The session directory and protected source files are
+excluded from external output paths. The server accepts inline `asset_ingest.files` and chunked
+`query` `read_artifact` requests without native roots.
 
 ## Convert
 

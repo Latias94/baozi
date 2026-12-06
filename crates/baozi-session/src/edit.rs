@@ -26,6 +26,7 @@ mod slots;
 #[cfg(test)]
 pub(crate) mod tests;
 
+pub use patch::apply_patch_def_field;
 use slots::MaterialSlots;
 
 /// Selects a root in the ordered list before the operation runs.

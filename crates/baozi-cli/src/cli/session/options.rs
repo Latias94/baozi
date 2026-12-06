@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
-use clap::Args;
+use baozi::session::VerifySpec;
+use clap::{ArgGroup, Args};
 
 use super::super::{
     ContactArgs, EngineTarget, FailOn, NormalHandedness, RenderLayout, RenderMode, RenderView,
@@ -9,12 +10,13 @@ use super::super::{
 };
 
 #[derive(Args)]
+#[command(group(ArgGroup::new("pose_time").multiple(true)))]
 pub(crate) struct PoseArgs {
     /// Evaluate the selected animation at this time in seconds.
-    #[arg(long, value_name = "SEC", value_parser = finite_seconds, allow_negative_numbers = true)]
+    #[arg(long, value_name = "SEC", value_parser = finite_seconds, allow_negative_numbers = true, group = "pose_time")]
     pub(crate) pose_at: Option<f64>,
     /// Clip name or zero-based index. Use name:0 for a numeric name.
-    #[arg(long, value_name = "CLIP", requires = "pose_at")]
+    #[arg(long, value_name = "CLIP", requires = "pose_time")]
     pub(crate) clip: Option<String>,
 }
 
@@ -24,15 +26,22 @@ pub(crate) struct VerifyArgs {
     pub(crate) pose: PoseArgs,
     #[command(flatten)]
     pub(crate) contacts: ContactArgs,
-    /// Return status 1 when a finding reaches this severity.
-    #[arg(long, value_enum, default_value_t = FailOn::Error)]
-    pub(crate) fail_on: FailOn,
-    /// Reject truncated diagnostics and unavailable preview textures.
+    /// Return status 1 when a finding reaches this severity [default: error].
+    #[arg(long, value_enum)]
+    pub(crate) fail_on: Option<FailOn>,
+    /// Reject export losses, truncated diagnostics, and exhausted preview texture budgets (default for verification).
     #[arg(long)]
     pub(crate) strict: bool,
+    /// Allow export losses and disable strict handling of truncated diagnostics and preview texture budgets.
+    #[arg(long, conflicts_with = "strict")]
+    pub(crate) no_strict: bool,
 }
 
 impl VerifyArgs {
+    pub(crate) fn strict(&self) -> bool {
+        !self.no_strict && (self.strict || VerifySpec::default().strict)
+    }
+
     pub(crate) fn check_flags(&self, contact_preview: bool) -> Result<(), &'static str> {
         self.contacts.check_flags(contact_preview)
     }
@@ -95,7 +104,7 @@ pub(crate) struct OutputsArgs {
     /// Allow replacing differing output files.
     #[arg(long)]
     pub(crate) overwrite: bool,
-    /// Verify and encode in a temporary store without publishing the result.
+    /// Verify, encode, and check output destinations without publishing changes.
     #[arg(long)]
     pub(crate) dry_run: bool,
 }
@@ -123,12 +132,9 @@ pub(crate) struct DeliveryArgs {
     pub(crate) normal_handedness: NormalHandedness,
     #[command(flatten)]
     pub(crate) uv: UvPackArgs,
-    /// Sample and bake an animation at this time before exporting.
-    #[arg(long, value_name = "SEC", value_parser = finite_seconds, allow_negative_numbers = true)]
+    /// Sample and bake an animation at this time before exporting (requires --out).
+    #[arg(long, value_name = "SEC", value_parser = finite_seconds, allow_negative_numbers = true, requires = "out", group = "pose_time")]
     pub(crate) bake_at: Option<f64>,
-    /// Animation clip to bake by name or zero-based index.
-    #[arg(long, value_name = "CLIP", requires = "bake_at")]
-    pub(crate) clip: Option<String>,
     /// Preserve remapped mating declarations in output metadata.
     #[arg(long)]
     pub(crate) embed_mating_metadata: bool,

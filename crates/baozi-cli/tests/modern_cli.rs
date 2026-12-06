@@ -879,9 +879,31 @@ fn generators_cover_all_shells_and_manual_pages() {
             ],
             "baozi-diff.1" => &["--pose-at", "--clip", "name:"],
             "baozi-convert.1" => &["--bake-frame", "--bake-clip", "name:"],
-            "baozi-session-edit.1" => {
-                &["--session", "--ops-file", "--expected-head", "--request-id"]
-            }
+            "baozi-session-build.1" => &[
+                "--lint",
+                "--pose-at",
+                "--clip",
+                "name:",
+                "--bake-at",
+                "--fail-on",
+                "--strict",
+                "--no-strict",
+                "--check-contacts",
+                "--contacts",
+                "--contact-tolerance",
+                "--near-gap",
+                "--warn-on-near-gap",
+                "--dry-run",
+            ],
+            "baozi-session-edit.1" => &[
+                "--session",
+                "--ops-file",
+                "--expected-head",
+                "--request-id",
+                "--strict",
+                "--no-strict",
+            ],
+            "baozi-apply.1" | "baozi-session-lint.1" => &["--strict", "--no-strict"],
             "baozi-mcp.1" => &["--session", "--read-only", "--max-message-bytes"],
             _ => &[],
         };

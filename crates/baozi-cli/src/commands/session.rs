@@ -7,6 +7,10 @@ mod host;
 mod scene;
 mod snapshot;
 
+#[cfg(test)]
+#[path = "../../tests/support/m5_legacy_contact.rs"]
+mod legacy_contact;
+
 pub(crate) use host::CliHost;
 
 use std::error::Error;
@@ -16,13 +20,13 @@ use std::time::Duration;
 use baozi::CancellationToken;
 use baozi::session::{
     FsStore, HistoryRequest, QueryKind, Session, SessionControl, SessionError, SessionErrorKind,
-    SessionHead, SessionReceipt, SessionRequest, registry,
+    SessionHead, SessionReceipt, SessionRequest, Store, VerifySpec, registry,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::cli::Command;
-use crate::cli::session::{DescribeArgs, SessionCommand, SessionPath};
+use crate::cli::session::{DescribeArgs, SessionCommand, SessionLintArgs, SessionPath};
 use crate::output::OutputContext;
 use crate::session_support::{error_report, open_store, receipt_failed};
 
@@ -32,22 +36,35 @@ struct CliSession {
     session: Session,
     control: SessionControl,
     root: PathBuf,
+    dry_run: bool,
 }
 
 impl CliSession {
-    fn new(store: FsStore, cancellation: &CancellationToken, protected_root: PathBuf) -> Self {
+    fn new(store: impl Into<Store>, control: SessionControl, root: PathBuf, dry_run: bool) -> Self {
         Self {
             session: Session::new(store).with_host(CliHost::default()),
-            control: SessionControl {
-                cancellation: cancellation.clone(),
-                ..SessionControl::default()
-            },
-            root: protected_root,
+            control,
+            root,
+            dry_run,
         }
     }
 
     fn execute(&self, request: SessionRequest) -> Result<SessionReceipt, SessionError> {
-        self.session.execute(request, &self.control)
+        if self.dry_run {
+            self.session.dry_run_execute(request, &self.control)
+        } else {
+            self.session.execute(request, &self.control)
+        }
+    }
+
+    fn lint(&self, args: &SessionLintArgs, mut verify: VerifySpec) -> CliResult {
+        verify.for_export = args.for_export.map(|format| format.extension().into());
+        verify.max_texture_size = args.max_texture_size;
+        Reply::receipt(self.execute(SessionRequest::Query(QueryKind::Lint {
+            revision: history::revision(self, args.at.as_deref())?,
+            verify,
+            delivery: delivery::target(args.target),
+        }))?)
     }
 
     fn diagnostic_head(&self) -> Option<SessionHead> {
@@ -119,13 +136,6 @@ impl Reply {
             outcome: Outcome::Success,
         })
     }
-
-    fn with_message(mut self, message: Option<String>) -> Self {
-        if let Some(message) = message {
-            self.value["data"]["message"] = Value::String(message);
-        }
-        self
-    }
 }
 
 impl Invocation<'_> {
@@ -153,16 +163,15 @@ impl Invocation<'_> {
             }),
             SessionCommand::Edit(args) => edit::edit(self, *args),
             SessionCommand::Inspect(args) => scene::inspect(self, args),
-            SessionCommand::Lint(args) => self.existing(args.path, |cli| {
-                let mut verify = edit::verification(&args.verify)?;
-                verify.for_export = args.for_export.map(|format| format.extension().into());
-                verify.max_texture_size = args.max_texture_size;
-                Reply::receipt(cli.execute(SessionRequest::Query(QueryKind::Lint {
-                    revision: history::revision(cli, args.at.as_deref())?,
-                    verify,
-                    delivery: delivery::target(args.target),
-                }))?)
-            }),
+            SessionCommand::Lint(args) => {
+                let path = SessionPath {
+                    session: args.path.session.clone(),
+                    json: args.path.json,
+                };
+                self.existing(path, |cli| {
+                    cli.lint(&args, edit::verification(&args.verify)?)
+                })
+            }
             SessionCommand::Diff(args) => scene::diff(self, args),
             SessionCommand::Build(args) => delivery::build(self, args),
             SessionCommand::Materialize(args) => delivery::retained(self, args),
@@ -218,39 +227,35 @@ impl Invocation<'_> {
         };
         let opened = control.check().and_then(|()| {
             if dry_run {
-                let (store, directory) = snapshot::open(
+                return snapshot::open(
                     &path.session,
                     matches!(mode, OpenMode::OpenOrInit),
-                    &control,
-                )?;
-                Ok((store, Some(directory)))
-            } else {
-                let store = match mode {
-                    OpenMode::Initialize => FsStore::init(&path.session)?,
-                    OpenMode::Existing | OpenMode::OpenOrInit => {
-                        open_store(&path.session, matches!(mode, OpenMode::OpenOrInit), false)?
-                    }
-                };
-                Ok((store, None))
+                    control,
+                );
             }
+            let store = match mode {
+                OpenMode::Initialize => FsStore::init(&path.session)?,
+                OpenMode::Existing | OpenMode::OpenOrInit => open_store(
+                    &path.session,
+                    matches!(mode, OpenMode::OpenOrInit),
+                    false,
+                    &control,
+                )?,
+            };
+            let root = store.root().to_owned();
+            Ok(CliSession::new(store, control, root, false))
         });
-        let (store, _temporary) = match opened {
-            Ok(opened) => opened,
+        let mut cli = match opened {
+            Ok(cli) => cli,
             Err(error) => return self.write(Err(error), None, path.json),
         };
-        let protected_root = if dry_run {
-            path.session
-        } else {
-            store.root().to_owned()
-        };
-        let mut cli = CliSession::new(store, self.cancellation, protected_root);
-        let result = if dry_run {
-            cli.session.head(&cli.control).and_then(|head| {
-                operation(&mut cli).and_then(|reply| snapshot::report(reply, head))
-            })
-        } else {
-            operation(&mut cli)
-        };
+        let result = operation(&mut cli).map(|reply| {
+            if dry_run {
+                snapshot::report(reply)
+            } else {
+                reply
+            }
+        });
         let head = result.is_err().then(|| cli.diagnostic_head()).flatten();
         self.write(result, head.as_ref(), path.json)
     }

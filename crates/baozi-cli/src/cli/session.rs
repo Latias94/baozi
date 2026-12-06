@@ -67,7 +67,10 @@ impl SessionCommand {
             {
                 Err("--visual-out requires --visual-size of at most 682 pixels")
             }
-            Self::Build(args) => args.outputs.check_flags(),
+            Self::Build(args) => {
+                args.outputs.check_flags()?;
+                args.verify.check_flags(args.outputs.contact_preview())
+            }
             _ => Ok(()),
         }
     }
@@ -139,7 +142,7 @@ pub(crate) struct EditOptions {
     pub(crate) path: SessionPath,
     #[command(flatten)]
     pub(crate) mutation: MutationArgs,
-    /// Label this invocation in the CLI response.
+    /// Record a message with the edit commit.
     #[arg(long, value_name = "MSG")]
     pub(crate) message: Option<String>,
     /// Ingest or refresh assets from this directory.
@@ -178,7 +181,7 @@ pub(crate) struct EditArgs {
     /// Read a JSON array of edit operations from the argument.
     #[arg(long, value_name = "JSON")]
     pub(crate) ops_json: Option<String>,
-    /// Set defs.NAME.FIELD, defs.NAME./POINTER, or param.NAME. Repeat to apply in order.
+    /// Set defs.NAME.FIELD, defs.NAME./POINTER, or param.NAME. End an array pointer in /+ to append a JSON value. Repeat to apply in order.
     #[arg(long, value_name = "TARGET=VALUE", value_parser = assignment)]
     pub(crate) set: Vec<String>,
 }
@@ -246,7 +249,7 @@ pub(crate) struct CheckpointArgs {
     /// Describe the checkpoint.
     #[arg(long, value_name = "TEXT", requires = "name")]
     pub(crate) note: Option<String>,
-    /// Request replacement of a checkpoint with the same name.
+    /// Replace the checkpoint if the name already exists.
     #[arg(long, requires = "name")]
     pub(crate) overwrite: bool,
     /// List named checkpoints.
@@ -263,7 +266,7 @@ pub(crate) struct UndoArgs {
     pub(crate) path: SessionPath,
     #[command(flatten)]
     pub(crate) mutation: MutationArgs,
-    /// Label this invocation in the CLI response.
+    /// Record a message with the history commit.
     #[arg(long, value_name = "MSG")]
     pub(crate) message: Option<String>,
 }
@@ -445,6 +448,9 @@ impl SessionDiffArgs {
 }
 
 #[derive(Args)]
+#[command(mut_arg("check_contacts", |arg| arg.visible_alias("contacts").long_help(
+    "Audit physical contact, penetration, and clearance between visible bodies. Also available as --contacts."
+)))]
 pub(crate) struct SessionBuildArgs {
     #[command(flatten)]
     pub(crate) path: SessionPath,
@@ -454,9 +460,8 @@ pub(crate) struct SessionBuildArgs {
     /// Audit the compiled scene before preparing deliverables.
     #[arg(long)]
     pub(crate) lint: bool,
-    /// Reject truncated diagnostics and export losses.
-    #[arg(long)]
-    pub(crate) strict: bool,
+    #[command(flatten)]
+    pub(crate) verify: VerifyArgs,
     #[command(flatten)]
     pub(crate) delivery: DeliveryArgs,
     #[command(flatten)]

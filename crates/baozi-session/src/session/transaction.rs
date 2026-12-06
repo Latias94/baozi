@@ -4,20 +4,24 @@ use crate::audit::Evaluation;
 use crate::build::{MaterializeFiles, RunOptions, deliver, preflight};
 use crate::diagnostics::AuditSnapshot;
 use crate::edit::apply_ops;
-use crate::error::invalid;
+use crate::error::{corrupt, invalid};
 use crate::history::{
-    HeadManifest, ReceiptIndex, check_expected, encode_revision, find_revision, head_conflict,
-    previous_content, reachable_commit, read_revision, read_revision_with_inputs,
+    HeadManifest, ReceiptIndex, check_expected, check_request_id, encode_revision, find_revision,
+    head_conflict, load_commit, previous_content, reachable_commit, read_revision,
+    read_revision_with_inputs,
 };
 use crate::materialize::{DeliveryScope, ObservedTargets, protection::InputProtection};
-use crate::store::{ObjectKind, object_id};
+use crate::store::{Maintenance, ObjectKind, object_id};
 use crate::{
-    ChangedParts, CheckpointRecord, CommitAction, CommitRecord, EditRequest, ExpectedHead,
+    ChangedParts, CheckpointRecord, CommitAction, CommitRecord, EditOp, EditRequest,
     HistoryRequest, MaterializeSpec, RecipeRevision, SessionControl, SessionError,
-    SessionErrorKind, SessionReceipt, SessionRequest, UndoTarget,
+    SessionErrorKind, SessionHead, SessionReceipt, SessionRequest, UndoTarget,
 };
 
 use super::Session;
+
+pub(super) type EditResolver<'a> =
+    dyn Fn(Option<&RecipeRevision>) -> Result<Vec<EditOp>, SessionError> + 'a;
 
 struct Candidate {
     action: CommitAction,
@@ -38,20 +42,47 @@ struct Delivery {
 impl Session {
     pub(super) fn mutate(
         &self,
-        request: &SessionRequest,
-        request_id: &str,
-        expected: &ExpectedHead,
-        digest: String,
+        mut request: SessionRequest,
+        resolver: Option<&EditResolver<'_>>,
         control: &SessionControl,
         dry_run: bool,
     ) -> Result<SessionReceipt, SessionError> {
+        if !dry_run {
+            self.authorize_write(control)?;
+        }
+        control.check()?;
+        let (request_id, expected) = request.mutation().expect("mutation request");
+        check_request_id(request_id)?;
+        let digest = resolver
+            .is_none()
+            .then(|| self.intent_digest(&request))
+            .transpose()?;
         let maint = self.store.maint(false, control)?;
         let baseline = maint.commit(false, control)?.read_head()?;
         let index = ReceiptIndex::load(&maint, &baseline)?;
-        if let Some(receipt) = index.replay(&maint, &baseline.public, request_id, &digest)? {
+        if let Some(digest) = &digest
+            && let Some(receipt) = index.replay(&maint, &baseline.public, request_id, digest)?
+        {
             return Ok(receipt);
         }
+        if let Some(resolve) = resolver
+            && index.entries.contains_key(request_id)
+        {
+            return self.replay_resolved(&maint, &baseline, &index, request, resolve);
+        }
         check_expected(expected, &baseline.public)?;
+        let digest = if let Some(digest) = digest {
+            digest
+        } else {
+            let revision = read_revision(&maint, baseline.public.recipe_rev.as_deref())?;
+            resolve_edit_ops(
+                &mut request,
+                revision.as_ref(),
+                resolver.expect("edit resolver"),
+            )?;
+            self.intent_digest(&request)?
+        };
+        let (request_id, _) = request.mutation().expect("mutation request");
         let commit_seq = baseline.public.commit_seq.checked_add(1).ok_or_else(|| {
             SessionError::new(
                 SessionErrorKind::BudgetExceeded,
@@ -69,7 +100,7 @@ impl Session {
         let mut receipt = SessionReceipt::new(baseline.public.clone());
         receipt.baseline_head = Some(baseline.public.clone());
         let previous = baseline.commit(&maint)?;
-        let candidate = match request {
+        let candidate = match &request {
             SessionRequest::Edit(edit) => {
                 self.edit(&evaluation, edit, previous.as_ref(), &mut receipt)
             }
@@ -83,7 +114,7 @@ impl Session {
             Ok(None) => return Ok(receipt),
             Err(error) => return evaluation.rejected(&mut receipt, error),
         };
-        let message = match request {
+        let message = match &request {
             SessionRequest::Edit(edit) => edit.message.clone(),
             SessionRequest::History(
                 HistoryRequest::Undo { message, .. } | HistoryRequest::Rollback { message, .. },
@@ -121,6 +152,16 @@ impl Session {
             let current = guard.read_head()?;
             // A concurrent execution of this request can win even when the CAS baseline changed.
             let mut index = ReceiptIndex::load(&maint, &current)?;
+            if let Some(resolve) = resolver
+                && index
+                    .entries
+                    .get(request_id)
+                    .is_some_and(|entry| entry.commit_seq != commit_seq)
+            {
+                // Resolving from the winner's baseline can be expensive. Release COMMIT first.
+                drop(guard);
+                return self.replay_resolved(&maint, &current, &index, request, resolve);
+            }
             if let Some(receipt) = index.replay(&maint, &current.public, request_id, &digest)? {
                 return Ok(receipt);
             }
@@ -173,6 +214,48 @@ impl Session {
             ));
         }
         Ok(receipt)
+    }
+
+    fn replay_resolved(
+        &self,
+        store: &Maintenance<'_>,
+        head: &HeadManifest,
+        index: &ReceiptIndex,
+        mut request: SessionRequest,
+        resolve: &EditResolver<'_>,
+    ) -> Result<SessionReceipt, SessionError> {
+        let (request_id, expected) = request.mutation().expect("mutation request");
+        let entry = &index.entries[request_id];
+        // Read the cached outcome for its baseline; return it only after checking this intent.
+        let replay = match index.replay(store, &head.public, request_id, &entry.request_digest) {
+            Ok(Some(receipt)) => Ok(receipt),
+            Err(error) if error.kind == SessionErrorKind::IdempotencyExpired => Err(error),
+            Err(error) => return Err(error),
+            Ok(None) => unreachable!("request ID is in the index"),
+        };
+        let baseline = match replay
+            .as_ref()
+            .ok()
+            .and_then(|receipt| receipt.baseline_head.clone())
+        {
+            Some(baseline) => baseline,
+            None => prior_head(store, head, &entry.commit_id, entry.commit_seq)?,
+        };
+        check_expected(expected, &baseline).map_err(|_| intent_conflict())?;
+        let revision = read_revision(store, baseline.recipe_rev.as_deref())?;
+        resolve_edit_ops(&mut request, revision.as_ref(), resolve).map_err(
+            |error| match error.kind {
+                SessionErrorKind::InvalidRequest
+                | SessionErrorKind::InvalidRecipe
+                | SessionErrorKind::TemplateDetached
+                | SessionErrorKind::NotFound => intent_conflict(),
+                _ => error,
+            },
+        )?;
+        if self.intent_digest(&request)? != entry.request_digest {
+            return Err(intent_conflict());
+        }
+        replay
     }
 
     fn edit(
@@ -298,6 +381,50 @@ impl Session {
             delivery,
         }))
     }
+}
+
+fn resolve_edit_ops(
+    request: &mut SessionRequest,
+    revision: Option<&RecipeRevision>,
+    resolve: &EditResolver<'_>,
+) -> Result<(), SessionError> {
+    let SessionRequest::Edit(edit) = request else {
+        unreachable!("only edit operations are resolved from a baseline");
+    };
+    edit.ops = resolve(revision)?;
+    Ok(())
+}
+
+fn prior_head(
+    store: &Maintenance<'_>,
+    head: &HeadManifest,
+    commit_id: &str,
+    commit_seq: u64,
+) -> Result<SessionHead, SessionError> {
+    if commit_seq > head.public.commit_seq {
+        return Err(corrupt("receipt index sequence is ahead of HEAD"));
+    }
+    let commit = load_commit(store, head, commit_id, commit_seq)?;
+    let commit_seq = commit.commit_seq - 1;
+    let recipe_rev = commit
+        .parent_commit
+        .as_deref()
+        .map(|id| load_commit(store, head, id, commit_seq).map(|parent| parent.recipe_rev))
+        .transpose()?
+        .flatten();
+    Ok(SessionHead {
+        store_instance_id: commit.store_instance_id,
+        commit_seq,
+        recipe_rev,
+        head_commit: commit.parent_commit,
+    })
+}
+
+fn intent_conflict() -> SessionError {
+    SessionError::new(
+        SessionErrorKind::IdempotencyConflict,
+        "request_id already identifies a different intent",
+    )
 }
 
 impl Evaluation<'_, '_> {

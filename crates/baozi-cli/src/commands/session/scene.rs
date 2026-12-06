@@ -62,7 +62,12 @@ pub(super) fn inspect(
                     .into_iter()
                     .filter(|finding| finding.code.starts_with("contact."))
                     .collect();
+                receipt.gate_failures = audit.gate_failures;
                 receipt.finding_set_complete = audit.finding_set_complete;
+                receipt.delta_mode = audit.delta_mode;
+                receipt.build_key = audit.build_key;
+                receipt.audit_profile_key = audit.audit_profile_key;
+                receipt.audited_recipe_rev = audit.audited_recipe_rev;
             }
             if let Some(seconds) = args.pose.pose_at {
                 receipt.data["pose"] = json!({
@@ -122,8 +127,8 @@ pub(super) fn diff(
         }))?;
         let mut equal = receipt.data["equal"] == true;
         if args.compares_scene() || args.visual || args.visual_only {
-            let left = compiled(cli, from, receipt.data["against"].is_null())?;
-            let right = compiled(cli, to, receipt.data["recipe_rev"].is_null())?;
+            let left = compiled(cli, from.clone(), receipt.data["against"].is_null())?;
+            let right = compiled(cli, to.clone(), receipt.data["recipe_rev"].is_null())?;
             let (Ok(left), Ok(right)) = (left, right) else {
                 return Err(SessionError::new(
                     SessionErrorKind::CompileFailed,
@@ -146,7 +151,7 @@ pub(super) fn diff(
                     path,
                     heatmap,
                     args.overwrite,
-                    receipt.head.commit_seq,
+                    &[from, to],
                 )?);
             }
             receipt.data["equal"] = json!(equal);
