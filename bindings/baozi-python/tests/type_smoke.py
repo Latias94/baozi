@@ -210,6 +210,14 @@ def session_smoke(path: Path) -> None:
     assert_type(reader.execute(raw), dict[str, Any])
     assert_type(reader.execute_json(raw, cancellation=token, read_only=True, asset_root=str(path),
                                     export_root=path, lock_timeout_ms=50), str)
+    source = "bzi 1\nparam width: length = 20mm\npart block(w: length) -> shape { box(w, 1m, 1m) }\nbody = block(width)"
+    assert_type(session.execute({
+        "tool": "edit",
+        "request_id": "bzi-template",
+        "expected_head": "force_latest",
+        "ops": [{"op": "replace_recipe", "recipe": source}],
+        "outputs": {"checkout_recipe": {"filename": "template.bzi", "template": True, "format": "bzi"}},
+    }), dict[str, Any])
     assert_type(session.gc(cancellation=token), dict[str, Any])
     assert_type(session.recover(recreate=True, cancellation=token), dict[str, Any])
     assert_type(Session.describe(), dict[str, Any])
@@ -258,6 +266,29 @@ def model_text_smoke(scene: Scene, source: str, recipe: str) -> None:
     from baozi3d import ModelBudget, model
 
     budget = ModelBudget(max_recipe_bytes=32_000)
+    text_budget = model.TextParseBudget(max_diagnostics=16, max_call_depth=8, max_eval_steps=8192)
+    template_budget = model.TemplateBudget(max_expr_bytes=256)
+    params: Mapping[str, object] = {"size": 2.0}
+    check = assert_type(model.check_recipe_bzi(source, params=params, budget=budget,
+                                               text_budget=text_budget, template_budget=template_budget),
+                        model.TextCheckReport)
+    assert_type(model.check_recipe_bzi(source, cli_params=[("size", "2m")]), model.TextCheckReport)
+    assert_type(check["lowered_digest"], Optional[str])
+    assert_type(check["dropped_diagnostics"], int)
+    assert_type(check["max_dropped_severity"], Optional[Literal["info", "warning", "error"]])
+    assert_type(check["stats"]["usage"]["nodes"], int)
+    for row in check["diagnostics"]:
+        assert_type(row, model.TextDiagnostic)
+        assert_type(row["severity"], Literal["info", "warning", "error"])
+        assert_type(row["byte_span"], Optional[model.TextByteSpan])
+        assert_type(row["line"], Optional[int])
+        assert_type(row["column"], Optional[int])
+        assert_type(row["loop_iterations"], list[tuple[str, int]])
+        assert_type(row["hint"], Optional[str])
+    assert_type(model.format_source_bzi(source, budget=budget, text_budget=text_budget), str)
+    if TYPE_CHECKING:
+        model.check_recipe_bzi(source, cli_params=[("size", 2.0)])  # type: ignore[list-item]
+        model.format_source_bzi(source, text_budget={"max_unknown": 4})  # type: ignore[arg-type]
     resolved = assert_type(model.parse_bzi_to_recipe_json(source, params={"size": 2.0}, budget=budget), str)
     assert_type(model.format_recipe_bzi(resolved), str)
     assert_type(model.format_recipe_bzi(recipe, params={"size": 2.0}, template=True, budget=budget), str)

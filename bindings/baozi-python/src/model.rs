@@ -3,12 +3,14 @@ use std::collections::BTreeMap;
 use std::fmt::{self, Write};
 use std::sync::Arc;
 
+mod bzi;
+
 use baozi::model::csg::{CsgControl, CsgEngineKind};
 use baozi::model::external::{
     ExternalAssetRequest, ExternalAssetResolver, MemoryAssetResolver, ResolvedExternalAsset,
 };
 use baozi::model::recipe::params::{ParamValue, TemplateBudget};
-use baozi::model::recipe::text::{self, ParsedBziRecipe, RecipeFormat, TextError, TextParseBudget};
+use baozi::model::recipe::text::{self, RecipeFormat};
 use baozi::model::socket::Socket;
 use baozi::model::{
     CompileOptions, CompileStats, CompiledModel as CoreModel, DiagnosticSeverity,
@@ -322,38 +324,24 @@ fn _check_model_encoding(
         .map_err(|err| error::model(py, err))
 }
 
-fn param_values(params: Option<&Bound<'_, PyMapping>>) -> PyResult<BTreeMap<String, ParamValue>> {
+fn param_values(
+    params: Option<&Bound<'_, PyMapping>>,
+    limits: &TemplateBudget,
+) -> PyResult<BTreeMap<String, ParamValue>> {
     let mut overrides = BTreeMap::new();
     let Some(params) = params else {
         return Ok(overrides);
     };
     // Bound Python-to-Rust copies before passing the map to the template resolver.
-    let limits = TemplateBudget::default();
     let mut remaining = limits.max_override_bytes;
-    let limit_error = || {
-        error::model(
-            params.py(),
-            ModelError::new(
-                ModelErrorKind::BudgetExceeded,
-                "parameter overrides exceed the template budget",
-            ),
-        )
-    };
-    let text = |text: &Bound<'_, PyString>, remaining: &mut usize| -> PyResult<String> {
-        if text.len()? > *remaining {
-            return Err(limit_error());
-        }
-        let text = text.to_cow()?;
-        *remaining = remaining.checked_sub(text.len()).ok_or_else(limit_error)?;
-        Ok(text.into_owned())
-    };
+    let limit_error = || override_budget_error(params.py());
     for key in params.as_any().try_iter()? {
         if overrides.len() >= limits.max_params {
             return Err(limit_error());
         }
         let key = key?;
         let value = params.get_item(&key)?;
-        let key = text(key.cast::<PyString>()?, &mut remaining)?;
+        let key = override_text(key.cast::<PyString>()?, &mut remaining)?;
         let (value, bytes) = if value.is_instance_of::<PyBool>() {
             (ParamValue::Bool(value.extract()?), 1)
         } else if value.is_instance_of::<PyInt>() {
@@ -370,7 +358,7 @@ fn param_values(params: Option<&Bound<'_, PyMapping>>) -> PyResult<BTreeMap<Stri
         } else if value.is_instance_of::<PyFloat>() {
             (ParamValue::Float(value.extract()?), 8)
         } else if let Ok(value) = value.cast::<PyString>() {
-            (ParamValue::String(text(value, &mut remaining)?), 0)
+            (ParamValue::String(override_text(value, &mut remaining)?), 0)
         } else {
             return Err(PyTypeError::new_err(format!(
                 "parameter {key:?} must be bool, int, float or str"
@@ -382,6 +370,27 @@ fn param_values(params: Option<&Bound<'_, PyMapping>>) -> PyResult<BTreeMap<Stri
         }
     }
     Ok(overrides)
+}
+
+fn override_budget_error(py: Python<'_>) -> PyErr {
+    error::model(
+        py,
+        ModelError::new(
+            ModelErrorKind::BudgetExceeded,
+            "parameter overrides exceed the template budget",
+        ),
+    )
+}
+
+fn override_text(text: &Bound<'_, PyString>, remaining: &mut usize) -> PyResult<String> {
+    let py = text.py();
+    let limit_error = || override_budget_error(py);
+    if text.code_point_len()? > *remaining {
+        return Err(limit_error());
+    }
+    let text = text.to_cow()?;
+    *remaining = remaining.checked_sub(text.len()).ok_or_else(limit_error)?;
+    Ok(text.into_owned())
 }
 
 /// Returns canonical v1 recipe JSON and its SHA-256 digest.
@@ -396,100 +405,12 @@ fn canonicalize_recipe_json(
     let budget = model_budget(budget)?;
     let recipe_json = bounded_recipe_bytes(recipe_json, &budget)?;
     let json = recipe_json.as_bytes();
-    let overrides = param_values(params)?;
+    let overrides = param_values(params, &TemplateBudget::default())?;
     py.detach(|| {
         let recipe = Recipe::from_json_with_params(json, &overrides, &budget)?.recipe;
         Ok((recipe.to_canonical_json()?, recipe.digest()?))
     })
     .map_err(|err| error::model(py, err))
-}
-
-/// Parses `bzi 1` text and returns the canonical resolved v1 recipe JSON.
-#[pyfunction]
-#[pyo3(signature = (source, *, params=None, budget=None))]
-fn parse_bzi_to_recipe_json(
-    py: Python<'_>,
-    source: &Bound<'_, PyString>,
-    params: Option<&Bound<'_, PyMapping>>,
-    budget: Option<&Bound<'_, PyDict>>,
-) -> PyResult<String> {
-    let budget = model_budget(budget)?;
-    let source_bytes = bounded_recipe_bytes(source, &budget)?;
-    let source = std::str::from_utf8(source_bytes.as_bytes()).expect("Python encoded UTF-8");
-    let overrides = param_values(params)?;
-    let recipe = py
-        .detach(|| parse_bzi(source, &overrides, &budget).map(|parsed| parsed.resolved.recipe))
-        .map_err(|err| error::model(py, err))?;
-    // Parsing-only metadata and input buffers can be released before serialization.
-    drop(source_bytes);
-    drop(overrides);
-    py.detach(|| recipe.to_canonical_json_bounded(&budget))
-        .map_err(|err| error::model(py, err))
-}
-
-/// Formats resolved or editable v1 recipe JSON as `bzi 1` text.
-#[pyfunction]
-#[pyo3(signature = (recipe_json, *, params=None, template=false, budget=None))]
-fn format_recipe_bzi(
-    py: Python<'_>,
-    recipe_json: &Bound<'_, PyString>,
-    params: Option<&Bound<'_, PyMapping>>,
-    template: bool,
-    budget: Option<&Bound<'_, PyDict>>,
-) -> PyResult<String> {
-    let budget = model_budget(budget)?;
-    let recipe_json = bounded_recipe_bytes(recipe_json, &budget)?;
-    let json = recipe_json.as_bytes();
-    let overrides = param_values(params)?;
-    let limits = TextParseBudget::for_model(&budget);
-    if template {
-        let json = std::str::from_utf8(json).expect("Python encoded UTF-8");
-        return py
-            .detach(|| text::format_template_bzi(json, &overrides, &budget, &limits))
-            .map_err(|err| error::model(py, err));
-    }
-    let recipe = py
-        .detach(|| {
-            Recipe::from_json_with_params(json, &overrides, &budget).map(|resolved| resolved.recipe)
-        })
-        .map_err(|err| error::model(py, err))?;
-    drop(recipe_json);
-    drop(overrides);
-    py.detach(|| text::format_recipe_bzi(&recipe, &budget, &limits))
-        .map_err(|err| error::model(py, err))
-}
-
-fn parse_bzi(
-    source: &str,
-    overrides: &BTreeMap<String, ParamValue>,
-    budget: &ModelBudget,
-) -> Result<ParsedBziRecipe, ModelError> {
-    text::parse_recipe_bzi_with_params(
-        source,
-        overrides,
-        budget,
-        &TextParseBudget::for_model(budget),
-        &TemplateBudget::default(),
-    )
-    .map_err(model_text_error)
-}
-
-fn model_text_error(error: TextError) -> ModelError {
-    let TextError {
-        error,
-        position,
-        loop_iterations,
-        ..
-    } = error;
-    let mut error = *error;
-    if let Some(position) = position {
-        error.message = format!("{}:{}: {}", position.line, position.column, error.message);
-    }
-    if !loop_iterations.is_empty() {
-        write!(error.message, " (loop iterations {loop_iterations:?})")
-            .expect("writing to String cannot fail");
-    }
-    error
 }
 
 /// Compiles bounded v1 recipe JSON using assets supplied by the caller.
@@ -588,7 +509,7 @@ fn compile_source(
     };
     let source = bounded_recipe_bytes(source, &budget)?;
     let bytes = source.as_bytes();
-    let overrides = param_values(params)?;
+    let overrides = param_values(params, &TemplateBudget::default())?;
     let default_engine = match engine {
         "auto" => CsgEngineKind::Auto,
         "exact" => CsgEngineKind::Exact,
@@ -615,9 +536,9 @@ fn compile_source(
                     RecipeFormat::Json => text::recipe_source_payload(bytes),
                     RecipeFormat::BziText => {
                         let source = std::str::from_utf8(bytes).expect("Python encoded UTF-8");
-                        return parse_bzi(source, &overrides, &budget)?
+                        return bzi::parse_bzi(source, &overrides, &budget)?
                             .compile(source, &budget, &options, &mut resolver, control)
-                            .map_err(model_text_error);
+                            .map_err(bzi::model_text_error);
                     }
                 }
             } else {
@@ -718,8 +639,7 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<ModelDiagnostic>()?;
     module.add_function(wrap_pyfunction!(canonicalize_recipe_json, module)?)?;
     module.add_function(wrap_pyfunction!(compile_recipe_json, module)?)?;
-    module.add_function(wrap_pyfunction!(parse_bzi_to_recipe_json, module)?)?;
-    module.add_function(wrap_pyfunction!(format_recipe_bzi, module)?)?;
+    bzi::register(module)?;
     module.add_function(wrap_pyfunction!(compile_recipe_text, module)?)?;
     module.add_function(wrap_pyfunction!(_check_model_encoding, module)?)?;
     Ok(())

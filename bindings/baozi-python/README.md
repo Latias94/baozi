@@ -92,25 +92,36 @@ by its literal name when the method is called.
 
 ## Read, write, and compile `.bzi` recipes
 
-The `baozi3d.model` text helpers use the same Recipe v1 schema as JSON. A `.bzi` document begins with `bzi 1` and supports units such as `cm`, parameters, and operation pipelines.
+The `baozi3d.model` text helpers use the same Recipe v1 schema as JSON. A `.bzi` document begins with `bzi 1` and supports physical units, parameters, reusable `part` and `fn` definitions, and `if` and `for` blocks.
 
 ```python
 from baozi3d import model
 
 source = """bzi 1
-param width: float = 1m
+# Resize the body through its width parameter.
+param width: length = 1m
 override width = 80cm
-body = box($width, 25cm, 50cm)
+part block(w: length) -> shape { box(w, 25cm, 50cm) }
+body = block(width)
 root {source: body}
 """
 
+report = model.check_recipe_bzi(source, cli_params=[("width", "120cm")])
+for diagnostic in report["diagnostics"]:
+    print(diagnostic["code"], diagnostic["message"])
+formatted = model.format_source_bzi(source)
+
 params = {"width": 1.2}
-recipe_json = model.parse_bzi_to_recipe_json(source, params=params)
+recipe_json = model.parse_bzi_to_recipe_json(formatted, params=params)
 resolved_bzi = model.format_recipe_bzi(recipe_json)
-compiled = model.compile_recipe_text(source, params=params)
+compiled = model.compile_recipe_text(formatted, params=params)
 ```
 
-`parse_bzi_to_recipe_json` returns canonical resolved JSON. `compile_recipe_text` detects Recipe v1 JSON and `bzi 1` text and accepts the usual modeling options, including `assets` and `cancellation`. For BZI, explicit `params` override embedded `override` values by key. Each helper accepts a `ModelBudget`. BZI errors include a one-based `line:column` when a source location is available, and exceeded limits raise `BaoziLimitExceededError`.
+`check_recipe_bzi` checks all branches, evaluates the active expansion, and validates the lowered graph without loading external assets. It returns diagnostics with UTF-8 byte ranges and one-based line and column when available. `lowered_digest` is available after a successful check. `max_dropped_severity` reports the highest severity omitted by `TextParseBudget.max_diagnostics`, including when the limit is zero. Pass either `params` with typed Python scalars in base units or `cli_params` with text values interpreted against the declarations. The checker also accepts a `TemplateBudget`.
+
+`format_source_bzi` formats authored text without evaluating it and preserves comment anchors, units, and the exact contents of `$(...)` markers. It accepts a `TextParseBudget` and raises `BaoziModelError` on invalid syntax.
+
+`parse_bzi_to_recipe_json` returns canonical resolved JSON. `compile_recipe_text` detects Recipe v1 JSON and `bzi 1` text and accepts the usual modeling options, including `assets` and `cancellation`. For BZI, explicit `params` override embedded `override` values by key. Each helper accepts a `ModelBudget`. Exceptions from parsing, compiling, and formatting BZI include a one-based `line:column` when a source location is available. Exceeded limits in these operations raise `BaoziLimitExceededError`.
 
 Pass `template=True` to `format_recipe_bzi` with unresolved recipe JSON, such as `Assembly.to_template_json()`, to retain editable parameter declarations and expressions. Supplied `params` become `override` statements in the output. The default `template=False` resolves parameters before formatting.
 
@@ -144,15 +155,30 @@ compiled = proxy.compile(assets={"scan.glb": scan})
 import baozi3d
 
 session = baozi3d.Session.in_memory()
+source = """bzi 1
+# A bar that changes length with the number of slots.
+param slots: uint = 6
+part bar(count: uint) -> shape { box(20mm * count, 10mm, 10mm) }
+body = bar(slots)
+root {source: body}
+"""
 receipt = session.execute({
     "tool": "edit",
     "request_id": "initial-recipe",
     "expected_head": "force_latest",
-    "ops": [{"op": "replace_recipe", "recipe": {"schema_version": 1}}],
+    "ops": [{"op": "replace_recipe", "recipe": source}],
 })
 if receipt["committed"]:
-    print(session.head()["commit_id"])
+    updated = session.execute({
+        "tool": "edit",
+        "request_id": "eight-slots",
+        "expected_head": "force_latest",
+        "ops": [{"op": "set_param", "name": "slots", "value": {"kind": "uint", "value": 8}}],
+        "outputs": {"checkout_recipe": {"filename": "recipe.bzi", "template": True, "format": "bzi"}},
+    })
 ```
+
+`replace_recipe` accepts either a `.bzi` string or a Recipe v1 JSON object in `recipe`. Updating a BZI template with `set_param` re-expands it. BZI template checkout keeps the authored source and records explicit overrides such as `override slots = uint(8)`. JSON template checkout returns an envelope with `template_bzi` and `param_overrides`. To reapply it, pass those fields as `recipe` and `params` on a new `replace_recipe` operation.
 
 Use `Session.init(path)` to initialize a directory and `Session.open(path)` to reopen it. Use `read_only=True` with `open` or `in_memory` to keep the handle read-only. Pass `asset_root` and `export_root` to authorize native ingest and materialization. Both execution methods accept per-call roots, `read_only=True`, and `lock_timeout_ms`.
 
