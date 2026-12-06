@@ -1,9 +1,12 @@
+use std::ffi::OsStr;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::{SessionError, SessionErrorKind};
+use crate::{SessionControl, SessionError, SessionErrorKind};
+
+use crate::store::{IO_BLOCK_BYTES, ReadLength};
 
 pub(super) fn io_error(path: &Path, error: io::Error) -> SessionError {
     SessionError::new(SessionErrorKind::Io, format!("{}: {error}", path.display()))
@@ -46,7 +49,7 @@ fn is_redirect(metadata: &Metadata) -> bool {
     }
 }
 
-pub(super) fn checked_root(path: &Path, allow_missing_leaf: bool) -> Result<PathBuf, SessionError> {
+pub(crate) fn checked_root(path: &Path, allow_missing_leaf: bool) -> Result<PathBuf, SessionError> {
     if path.as_os_str().is_empty() {
         return Err(SessionError::new(
             SessionErrorKind::InvalidRequest,
@@ -115,12 +118,77 @@ pub(super) fn open_file(path: &Path, writable: bool) -> Result<File, SessionErro
     })
 }
 
-pub(super) fn read_file(path: &Path) -> Result<Vec<u8>, SessionError> {
+pub(super) fn file_length(file: &File, path: &Path) -> Result<u64, SessionError> {
+    Ok(file
+        .metadata()
+        .map_err(|error| io_error(path, error))?
+        .len())
+}
+
+pub(super) fn read_buffer(byte_len: u64) -> Result<Vec<u8>, SessionError> {
+    let reserve_error = || {
+        SessionError::new(
+            SessionErrorKind::BudgetExceeded,
+            "session object cannot fit in memory",
+        )
+    };
+    let size = usize::try_from(byte_len).map_err(|_| reserve_error())?;
     let mut bytes = Vec::new();
-    open_file(path, false)?
-        .read_to_end(&mut bytes)
-        .map_err(|error| io_error(path, error))?;
+    bytes.try_reserve_exact(size).map_err(|_| reserve_error())?;
     Ok(bytes)
+}
+
+pub(super) fn read_file(
+    path: &Path,
+    length: ReadLength,
+    control: &SessionControl,
+) -> Result<Vec<u8>, SessionError> {
+    control.check()?;
+    let mut file = open_file(path, false)?;
+    let byte_len = file_length(&file, path)?;
+    if !length.accepts(byte_len) {
+        return Err(invalid_path(path, "a session record of bounded length"));
+    }
+    let mut bytes = read_buffer(byte_len)?;
+    read_stream(path, &mut file, byte_len, control, |_, block| {
+        bytes.extend_from_slice(block);
+        Ok(())
+    })?;
+    Ok(bytes)
+}
+
+pub(super) fn read_stream(
+    path: &Path,
+    file: &mut File,
+    byte_len: u64,
+    control: &SessionControl,
+    mut on_block: impl FnMut(u64, &[u8]) -> Result<(), SessionError>,
+) -> Result<(), SessionError> {
+    let mut buffer = [0; IO_BLOCK_BYTES];
+    let mut position = 0;
+    while position < byte_len {
+        control.check()?;
+        let size = (byte_len - position).min(buffer.len() as u64) as usize;
+        let block = &mut buffer[..size];
+        file.read_exact(block).map_err(|error| {
+            if error.kind() == io::ErrorKind::UnexpectedEof {
+                invalid_path(path, "a file with its declared length")
+            } else {
+                io_error(path, error)
+            }
+        })?;
+        on_block(position, block)?;
+        position += size as u64;
+    }
+    control.check()?;
+    if file
+        .read(&mut buffer[..1])
+        .map_err(|error| io_error(path, error))?
+        != 0
+    {
+        return Err(invalid_path(path, "a file with its declared length"));
+    }
+    Ok(())
 }
 
 pub(super) fn sync_dir(path: &Path) -> Result<(), SessionError> {
@@ -136,6 +204,19 @@ pub(super) fn sync_dir(path: &Path) -> Result<(), SessionError> {
     Ok(())
 }
 
+pub(super) fn remove_file(path: &Path) -> Result<(), SessionError> {
+    require_file(path)?;
+    fs::remove_file(path).map_err(|error| io_error(path, error))
+}
+
+pub(super) fn temp_name(name: &OsStr, stem: &str) -> bool {
+    let Some(name) = name.to_str().and_then(|name| name.strip_prefix('.')) else {
+        return false;
+    };
+    name.strip_prefix(stem)
+        .is_some_and(|rest| rest.starts_with('.') && rest.ends_with(".tmp"))
+}
+
 pub(super) fn next_sequence() -> u64 {
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
     NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
@@ -147,29 +228,21 @@ pub(super) struct TempFile {
 }
 
 impl TempFile {
-    pub(super) fn create(path: PathBuf) -> Result<(Self, File), SessionError> {
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|error| io_error(&path, error))?;
-        Ok((
-            Self {
-                path,
-                pending: true,
-            },
-            file,
-        ))
-    }
-
     pub(super) fn unique(directory: &Path, stem: &str) -> Result<(Self, File), SessionError> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
         loop {
             let path = directory.join(format!(
                 ".{stem}.{}.{}.tmp",
                 std::process::id(),
                 next_sequence()
             ));
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
+            match options.open(&path) {
                 Ok(file) => {
                     return Ok((
                         Self {
@@ -185,9 +258,18 @@ impl TempFile {
         }
     }
 
-    pub(super) fn write(&self, file: &mut File, bytes: &[u8]) -> Result<(), SessionError> {
-        file.write_all(bytes)
-            .map_err(|error| io_error(&self.path, error))
+    pub(super) fn write(
+        &self,
+        file: &mut File,
+        bytes: &[u8],
+        control: &SessionControl,
+    ) -> Result<(), SessionError> {
+        for block in bytes.chunks(IO_BLOCK_BYTES) {
+            control.check()?;
+            file.write_all(block)
+                .map_err(|error| io_error(&self.path, error))?;
+        }
+        control.check()
     }
 
     pub(super) fn sync(&self, file: &File) -> Result<(), SessionError> {

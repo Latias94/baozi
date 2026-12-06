@@ -116,6 +116,7 @@ pub(super) fn retained(
                 materialize: Some(MaterializeSpec {
                     output_dir,
                     overwrite: args.overwrite,
+                    target_filenames: Default::default(),
                 }),
                 ..BuildRequest::default()
             };
@@ -357,6 +358,7 @@ fn locations(
         MaterializeSpec {
             output_dir: output_dir.to_owned(),
             overwrite,
+            target_filenames: Default::default(),
         },
     ))
 }

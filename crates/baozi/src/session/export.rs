@@ -1,12 +1,15 @@
 use std::borrow::Cow;
 
 use crate::export::{ExportError, ExportErrorKind, ExportMode, Exporter};
-use crate::{Diagnostic, Scene, SceneSpace};
+use crate::{Diagnostic, Scene, Severity};
 
 use super::{
     DeliveryCompression, DeliverySpec, DeliveryTarget, ExportSpec, HostDiagnostics, HostExport,
-    SessionControl, SessionError, SessionErrorKind, eval_error, mating,
+    SessionControl, SessionError, SessionErrorKind, mating,
 };
+
+#[cfg(feature = "export-gltf")]
+mod gltf_mating;
 
 pub(super) fn export_scene(
     scene: &Scene,
@@ -101,22 +104,25 @@ pub(super) fn export_scene(
     let mut scene = Cow::Borrowed(scene);
     let mut diagnostics = Vec::new();
     if mating::has_metadata(&scene) {
-        if spec.bake_at.is_some() {
-            mating::update_metadata(scene.to_mut(), &[]);
-            diagnostics.push(Diagnostic::warning(
-                mating::UNMAPPED_CODE,
-                "Pose baking rebuilt placements, so the previous mating declarations were removed",
-            ));
-        } else if gltf && scene.space != SceneSpace::GLTF {
-            let dropped = mating::convert_metadata_space(
-                scene.to_mut(),
-                SceneSpace::GLTF,
-                &control.cancellation,
-            )
-            .map_err(eval_error)?;
-            if let Some(message) = mating::unmapped_message(dropped) {
-                diagnostics.push(Diagnostic::warning(mating::UNMAPPED_CODE, message));
+        match (spec.bake_at.is_some(), gltf) {
+            (true, _) => {
+                mating::update_metadata(scene.to_mut(), &[]);
+                diagnostics.push(Diagnostic::warning(
+                    mating::UNMAPPED_CODE,
+                    "Pose baking rebuilt placements, so the previous mating declarations were removed",
+                ));
             }
+            #[cfg(feature = "export-gltf")]
+            (false, true) => {
+                let dropped = gltf_mating::prepare(&mut scene, control)?;
+                if dropped > 0 {
+                    diagnostics.push(Diagnostic::warning(
+                        mating::UNMAPPED_CODE,
+                        format!("glTF export removed {dropped} unmapped mating declarations"),
+                    ));
+                }
+            }
+            _ => {}
         }
     }
     let (assets, report) = exporter
@@ -135,6 +141,7 @@ pub(super) fn export_scene(
         diagnostics: HostDiagnostics {
             diagnostics,
             diagnostics_truncated,
+            max_dropped_diagnostic_severity: diagnostics_truncated.then_some(Severity::Warning),
         },
     })
 }

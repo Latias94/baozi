@@ -7,6 +7,16 @@ use baozi::session::{
 };
 use baozi::{AssetPath, ImportErrorKind, ImportOptions, MemoryAssetIo, Scene, SceneSpace};
 
+#[cfg(feature = "export-gltf")]
+#[path = "session_host/export.rs"]
+mod export;
+#[cfg(feature = "export-stl")]
+#[path = "session_host/precision.rs"]
+mod precision;
+#[cfg(feature = "image-codec")]
+#[path = "session_host/preview.rs"]
+mod preview;
+
 fn triangle() -> Primitive {
     Primitive::new(
         TopologyKind::Triangles,
@@ -132,6 +142,7 @@ fn facade_import_preserves_dropped_diagnostic_evidence() {
     assert!(BaoziSessionHost.supports_import_format("obj"));
     let imported = BaoziSessionHost.import_asset(&io, &path, &options).unwrap();
     assert_eq!(imported.format_id, "obj");
+    assert!(imported.nested_format_ids.is_empty());
     assert_eq!(imported.observed_assets[0].path, path);
     assert!(imported.diagnostics.is_empty());
     assert!(imported.diagnostics_truncated);
@@ -139,6 +150,81 @@ fn facade_import_preserves_dropped_diagnostic_evidence() {
         imported.max_dropped_diagnostic_severity,
         Some(Severity::Warning)
     );
+}
+
+#[cfg(all(feature = "format-urdf", feature = "format-stl"))]
+#[test]
+fn facade_import_reports_the_format_selected_for_a_nested_mesh() {
+    let root = AssetPath::new("robot.urdf").unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(
+        root.clone(),
+        br#"<robot name="fixture"><link name="base"><visual><geometry>
+          <mesh filename="triangle.stl"/>
+        </geometry></visual></link></robot>"#
+            .as_slice(),
+    );
+    io.insert(
+        AssetPath::new("triangle.stl").unwrap(),
+        b"solid fixture\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid fixture\n"
+            .as_slice(),
+    );
+    let report = baozi::Importer::default().read_asset(&io, &root).unwrap();
+    assert_eq!(report.nested_format_ids(), ["stl"]);
+    let imported = BaoziSessionHost
+        .import_asset(&io, &root, &ImportOptions::default())
+        .unwrap();
+    assert_eq!(imported.format_id, "urdf");
+    assert_eq!(imported.nested_format_ids, report.nested_format_ids());
+}
+
+#[test]
+fn conditioning_preserves_primitive_subjects_and_reports_omitted_warnings() {
+    use baozi::Severity;
+    use baozi::import::DiagnosticSubject;
+    use baozi::scene::InfluenceRows;
+
+    let mut weighted = triangle();
+    weighted.influences = Some(InfluenceRows {
+        offsets: vec![0, 1, 1, 1],
+        joints: vec![0],
+        weights: vec![0.0],
+    });
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::GLTF;
+    scene.add_mesh(LogicalMesh::new(vec![triangle()]));
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![weighted; 1025]));
+    let node = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(node, mesh).unwrap();
+
+    let diagnostics = BaoziSessionHost
+        .condition_scene(
+            &mut scene,
+            &DeliverySpec {
+                target: DeliveryTarget::Godot,
+                optimize: Some(false),
+                ..DeliverySpec::default()
+            },
+            &mut Vec::new(),
+            &SessionControl::default(),
+        )
+        .unwrap();
+    assert!(diagnostics.diagnostics_truncated);
+    assert_eq!(
+        diagnostics.max_dropped_diagnostic_severity,
+        Some(Severity::Warning)
+    );
+    assert_eq!(diagnostics.diagnostics.len(), 1024);
+    for (primitive, diagnostic) in diagnostics.diagnostics.iter().enumerate() {
+        assert_eq!(diagnostic.code, "limit_bone_weights");
+        assert_eq!(
+            diagnostic.subject,
+            Some(DiagnosticSubject::Primitive {
+                mesh: mesh.index(),
+                primitive,
+            })
+        );
+    }
 }
 
 #[cfg(feature = "export-gltf")]
@@ -269,7 +355,7 @@ fn preview_budget_is_charged_only_for_required_textures() {
     let control = SessionControl::default();
 
     let full = BaoziSessionHost
-        .preview_textures(&scene, PreviewMode::Albedo, 4, &control)
+        .preview_textures(&scene, None, PreviewMode::Albedo, 4, &control)
         .unwrap();
     assert_eq!(full.decoded_bytes, 4);
     assert!(!full.budget_exceeded);
@@ -278,7 +364,7 @@ fn preview_budget_is_charged_only_for_required_textures() {
         [required]
     );
     let short = BaoziSessionHost
-        .preview_textures(&scene, PreviewMode::Albedo, 3, &control)
+        .preview_textures(&scene, None, PreviewMode::Albedo, 3, &control)
         .unwrap();
     assert_eq!(short.decoded_bytes, 0);
     assert!(short.budget_exceeded);

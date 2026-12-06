@@ -1,9 +1,14 @@
 use baozi_eval::ContactMatingExemption;
-use baozi_postprocess::{GenerateBakedTextureTangents, PackUvs, UvPackDestination, UvPackScope};
+use baozi_import::DiagnosticSubject;
+use baozi_postprocess::{
+    GenerateBakedTextureTangents, PackUvs, PostProcessDiagnosticSubject, UvPackDestination,
+    UvPackScope,
+};
 
 use crate::PostProcessFlags as Flags;
 use crate::{
     Diagnostic, PassContext, Pipeline, PostProcessError, PostProcessErrorKind, Scene, SceneSpace,
+    Severity,
 };
 
 use super::{
@@ -43,12 +48,22 @@ pub(super) fn condition_scene(
         context.warn_with_code("contact", mating::UNMAPPED_CODE, message);
     }
     control.check()?;
+    let diagnostics_truncated = context.diagnostics_truncated();
     Ok(HostDiagnostics {
-        diagnostics_truncated: context.diagnostics_truncated(),
+        diagnostics_truncated,
+        max_dropped_diagnostic_severity: diagnostics_truncated.then_some(Severity::Warning),
         diagnostics: context
             .into_diagnostics()
             .into_iter()
-            .map(|diagnostic| Diagnostic::warning(diagnostic.code, diagnostic.message))
+            .map(|diagnostic| {
+                let warning = Diagnostic::warning(diagnostic.code, diagnostic.message);
+                match diagnostic.subject {
+                    Some(PostProcessDiagnosticSubject::Primitive { mesh, primitive }) => {
+                        warning.with_subject(DiagnosticSubject::Primitive { mesh, primitive })
+                    }
+                    _ => warning,
+                }
+            })
             .collect(),
     })
 }
@@ -253,10 +268,12 @@ fn invalid(message: &str) -> SessionError {
     SessionError::new(SessionErrorKind::InvalidRequest, message)
 }
 
-fn postprocess_error(error: PostProcessError) -> SessionError {
+pub(super) fn postprocess_error(error: PostProcessError) -> SessionError {
     let kind = match error.kind() {
         PostProcessErrorKind::Cancelled => SessionErrorKind::Cancelled,
-        PostProcessErrorKind::Allocation(_) => SessionErrorKind::BudgetExceeded,
+        PostProcessErrorKind::Allocation(_) | PostProcessErrorKind::LimitExceeded(_) => {
+            SessionErrorKind::BudgetExceeded
+        }
         _ => SessionErrorKind::ValidationFailed,
     };
     SessionError::new(kind, error)

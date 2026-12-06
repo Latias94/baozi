@@ -1,26 +1,36 @@
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use sha2::{Digest, Sha256};
+
 use crate::{SessionControl, SessionError, SessionErrorKind as Kind};
 
-use super::super::paths::{canonical_destination, path_key, same_identity, same_version};
+use super::super::paths::{path_key, same_identity, same_version};
 use super::super::{
     MaterializationReport, MaterializationStatus, MaterializedFileOutcome as Outcome,
     MaterializedFileStatus,
 };
-use super::{Guard, Plan, Target, conflict};
+use super::{Guard, Payload, Plan, Target, conflict, locks::lock_directory};
 
-pub(super) fn publish(
+#[cfg(test)]
+fn publish(plan: &Plan<'_>, commit_seq: u64, control: &SessionControl) -> MaterializationReport {
+    publish_checked(plan, commit_seq, control, || Ok(()))
+}
+
+pub(super) fn publish_checked(
     plan: &Plan<'_>,
     commit_seq: u64,
     control: &SessionControl,
+    confirm_head: impl FnOnce() -> Result<(), SessionError>,
 ) -> MaterializationReport {
     let mut directories = Vec::new();
     let mut outcomes = vec![Outcome::Skipped; plan.targets.len()];
-    let error = stage_and_publish(plan, &mut outcomes, control, &mut directories).err();
+    let error =
+        stage_and_publish(plan, &mut outcomes, control, &mut directories, confirm_head).err();
     if error.is_some() {
         for (path, identity) in directories.into_iter().rev() {
             if plan
@@ -44,7 +54,7 @@ pub(super) fn publish(
             .iter()
             .zip(outcomes)
             .map(|(target, status)| MaterializedFileStatus {
-                filename: target.name.to_owned(),
+                filename: target.name.clone(),
                 status,
             })
             .collect(),
@@ -57,20 +67,44 @@ fn stage_and_publish(
     outcomes: &mut [Outcome],
     control: &SessionControl,
     directories: &mut Vec<(PathBuf, Metadata)>,
+    confirm_head: impl FnOnce() -> Result<(), SessionError>,
 ) -> Result<(), SessionError> {
+    // Preflight the original target versions before creating any directories. Then lock
+    // each parent in path order so another store cannot install during rollback.
+    let mut parents = BTreeMap::new();
+    for (target, outcome) in plan.targets.iter().zip(outcomes.iter_mut()) {
+        control.check()?;
+        target
+            .recheck(&plan.guard)
+            .inspect_err(|error| *outcome = failure_outcome(error))?;
+        let parent = target
+            .path
+            .parent()
+            .expect("validated file path has a parent");
+        parents.insert(path_key(parent), parent);
+    }
+    let mut locks = Vec::with_capacity(parents.len());
+    for parent in parents.into_values() {
+        control.check()?;
+        create_parents(&plan.guard, parent, directories)?;
+        locks.push(lock_directory(&plan.guard, parent, control)?);
+    }
+    if let Err(error) = confirm_head() {
+        for (target, outcome) in plan.targets.iter().zip(outcomes.iter_mut()) {
+            if !target.matched {
+                *outcome = failure_outcome(&error);
+            }
+        }
+        return Err(error);
+    }
     let mut staged = Vec::new();
     for (index, target) in plan.targets.iter().enumerate() {
-        let mut stage = || {
+        let stage = || {
             control.check()?;
             target.recheck(&plan.guard)?;
             if target.matched {
                 return Ok(None);
             }
-            let parent = target
-                .path
-                .parent()
-                .expect("validated file path has a parent");
-            create_parents(&plan.guard, parent, directories)?;
             Staged::new(plan, target, index, control).map(Some)
         };
         if let Some(file) = stage().inspect_err(|error| outcomes[index] = failure_outcome(error))? {
@@ -82,11 +116,11 @@ fn stage_and_publish(
             control.check()?;
             target.recheck(&plan.guard)?;
             if target.matched
-                && !matches_bytes(
+                && !matches_payload(
                     &plan.guard,
                     &target.path,
                     target.before.as_ref().expect("matched file"),
-                    target.bytes,
+                    &target.payload,
                     || control.check(),
                 )?
             {
@@ -99,6 +133,12 @@ fn stage_and_publish(
         };
         confirm().inspect_err(|error| *outcome = failure_outcome(error))?;
         if target.matched {
+            if matches!(target.payload, Payload::Retained(..)) {
+                target
+                    .payload
+                    .copy_to(&mut io::sink(), control)
+                    .inspect_err(|error| *outcome = failure_outcome(error))?;
+            }
             *outcome = Outcome::AlreadyMatched;
         }
     }
@@ -113,7 +153,7 @@ fn publish_staged(
     for index in 0..staged.len() {
         let file = &mut staged[index];
         let outcome = &mut outcomes[file.index];
-        if let Err(mut error) = control.check().and_then(|()| file.install()) {
+        if let Err(mut error) = control.check().and_then(|()| file.install(control)) {
             *outcome = failure_outcome(&error);
             for file in staged[..=index].iter_mut().rev() {
                 if file.installed.is_none() {
@@ -181,7 +221,7 @@ struct Staged<'a> {
     index: usize,
     staged: TempFile<'a>,
     backup: Option<TempFile<'a>>,
-    installed: Option<Metadata>,
+    installed: Option<(Metadata, bool)>,
 }
 
 impl<'a> Staged<'a> {
@@ -196,9 +236,9 @@ impl<'a> Staged<'a> {
             .parent()
             .expect("validated file path has a parent");
         let staged = TempFile::create(plan, parent, control, |file| {
-            for chunk in target.bytes.chunks(64 * 1024) {
-                control.check()?;
-                file.write_all(chunk)?;
+            target.payload.copy_to(file, control)?;
+            if let Some(before) = &target.before {
+                file.set_permissions(before.permissions())?;
             }
             Ok(())
         })?;
@@ -213,7 +253,6 @@ impl<'a> Staged<'a> {
                         "destination changed while backing it up",
                     ));
                 }
-                destination.set_permissions(before.permissions())?;
                 Ok(())
             })?),
         };
@@ -227,60 +266,105 @@ impl<'a> Staged<'a> {
         })
     }
 
-    fn install(&mut self) -> Result<(), SessionError> {
+    fn install(&mut self, control: &SessionControl) -> Result<(), SessionError> {
         self.staged.verify()?;
         self.target.recheck(self.guard)?;
         if self.backup.is_some() {
             self.staged.rename_to(&self.target.path)?;
-            self.installed = Some(self.staged.identity.clone());
-        } else {
-            if let Err(error) = fs::hard_link(&self.staged.path, &self.target.path) {
-                if error.kind() == ErrorKind::AlreadyExists {
-                    return Err(conflict(
-                        &self.target.path,
-                        "destination appeared after preflight",
-                    ));
-                }
-                return Err(error.into());
-            }
-            self.installed = Some(self.staged.identity.clone());
-            self.staged.remove()?;
+            self.installed = Some((self.staged.identity.clone(), true));
+            return Ok(());
         }
-        Ok(())
+        match fs::hard_link(&self.staged.path, &self.target.path) {
+            Ok(()) => {
+                self.installed = Some((self.staged.identity.clone(), true));
+                self.staged.remove()?;
+                Ok(())
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => Err(conflict(
+                &self.target.path,
+                "destination appeared after preflight",
+            )),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::Unsupported | ErrorKind::PermissionDenied
+                ) =>
+            {
+                self.install_copy(control)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn install_copy(&mut self, control: &SessionControl) -> Result<(), SessionError> {
+        // Exclusive creation makes it possible to remove an interrupted copy without
+        // treating bytes owned by another writer as ours.
+        let mut destination = create_private(&self.target.path).map_err(|error| {
+            if error.kind() == ErrorKind::AlreadyExists {
+                conflict(&self.target.path, "destination appeared after preflight")
+            } else {
+                error.into()
+            }
+        })?;
+        let source = File::open(&self.staged.path);
+        let result = (|| {
+            copy_bounded(
+                &source?,
+                &mut destination,
+                self.staged.identity.len(),
+                control,
+            )?;
+            Ok::<_, SessionError>(destination.sync_all()?)
+        })();
+        self.installed = Some((destination.metadata()?, result.is_ok()));
+        result
     }
 
     fn rollback(&mut self) -> Result<(), SessionError> {
-        let Some(installed) = self.installed.take() else {
+        let Some((installed, complete)) = self.installed.take() else {
             return Ok(());
         };
         let path = &self.target.path;
-        let verify = || -> Result<(), SessionError> {
-            self.guard.inspect(&self.target.requested)?;
-            if canonical_destination(&self.target.requested)? != *path
-                || !matches_bytes(self.guard, path, &installed, self.target.bytes, || Ok(()))?
-            {
-                return Err(conflict(path, "destination changed since publication"));
-            }
-            Ok(())
-        };
-        if let Err(error) = verify() {
-            return Err(conflict(path, &error.message));
-        }
-        if let Some(backup) = &mut self.backup {
-            let result = backup
-                .verify()
-                .and_then(|()| backup.rename_to(path).map_err(Into::into));
-            if let Err(error) = result {
+        let result =
+            (|| {
+                self.target.recheck_spelling(self.guard)?;
+                let matches =
+                    if complete {
+                        matches_payload(self.guard, path, &installed, &self.target.payload, || {
+                            Ok(())
+                        })?
+                    } else {
+                        self.guard
+                            .inspect(path)?
+                            .is_some_and(|now| same_version(&installed, &now))
+                    };
+                if !matches {
+                    return Err(conflict(path, "destination changed since publication"));
+                }
+                if let Some(backup) = &mut self.backup {
+                    backup.verify()?;
+                    fs::set_permissions(
+                        &backup.path,
+                        self.target
+                            .before
+                            .as_ref()
+                            .expect("overwrite backup")
+                            .permissions(),
+                    )?;
+                    backup.rename_to(path)?;
+                } else {
+                    fs::remove_file(path)?;
+                }
+                Ok(())
+            })();
+        result.map_err(|error: SessionError| {
+            let mut message = error.message;
+            if let Some(backup) = &mut self.backup {
                 let saved = std::mem::take(&mut backup.path);
-                return Err(conflict(
-                    path,
-                    &format!("{error}; backup retained at {}", saved.display()),
-                ));
+                let _ = write!(message, "; backup retained at {}", saved.display());
             }
-        } else {
-            fs::remove_file(path)?;
-        }
-        Ok(())
+            conflict(path, &message)
+        })
     }
 }
 
@@ -317,7 +401,7 @@ impl<'a> TempFile<'a> {
             if plan.guard.inspect(&path)?.is_some() {
                 continue;
             }
-            match File::create_new(&path) {
+            match create_private(&path) {
                 Ok(file) => break (path, file),
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => (),
                 Err(error) => return Err(error.into()),
@@ -392,25 +476,52 @@ fn open_checked(guard: &Guard, path: &Path, expected: &Metadata) -> Result<File,
     Ok(file)
 }
 
-pub(super) fn matches_bytes(
+fn create_private(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.write(true).create_new(true).open(path)
+}
+
+pub(super) fn matches_payload(
     guard: &Guard,
     path: &Path,
     expected: &Metadata,
-    bytes: &[u8],
+    payload: &Payload<'_>,
     check: impl Fn() -> Result<(), SessionError>,
 ) -> Result<bool, SessionError> {
-    if expected.len() != bytes.len() as u64 {
+    if expected.len() != payload.len() {
         return Ok(false);
     }
     let mut file = open_checked(guard, path, expected)?;
     let mut buffer = [0; 64 * 1024];
-    for chunk in bytes.chunks(buffer.len()) {
-        check()?;
-        file.read_exact(&mut buffer[..chunk.len()])?;
-        if buffer[..chunk.len()] != *chunk {
-            return Ok(false);
+    let matches = match payload {
+        Payload::Generated(bytes) => {
+            for chunk in bytes.chunks(buffer.len()) {
+                check()?;
+                file.read_exact(&mut buffer[..chunk.len()])?;
+                if buffer[..chunk.len()] != *chunk {
+                    return Ok(false);
+                }
+            }
+            true
         }
-    }
+        Payload::Retained(_, artifact) => {
+            let mut hash = Sha256::new();
+            let mut remaining = expected.len();
+            while remaining > 0 {
+                check()?;
+                let size = remaining.min(buffer.len() as u64) as usize;
+                file.read_exact(&mut buffer[..size])?;
+                hash.update(&buffer[..size]);
+                remaining -= size as u64;
+            }
+            crate::store::hex(&hash.finalize()) == artifact.sha256
+        }
+    };
     if file.read(&mut [0])? != 0
         || !same_version(expected, &file.metadata()?)
         || !guard
@@ -419,7 +530,7 @@ pub(super) fn matches_bytes(
     {
         return Err(conflict(path, "destination changed during comparison"));
     }
-    Ok(true)
+    Ok(matches)
 }
 
 fn copy_bounded(

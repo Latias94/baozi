@@ -4,6 +4,7 @@ use baozi_core::SharedBytes;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{corrupt, invalid};
+use crate::materialize::protection::InputProtection;
 use crate::store::{Maintenance, ObjectKind, sha256_hex, valid_id};
 use crate::{SessionBudget, SessionError, SessionErrorKind};
 
@@ -59,6 +60,8 @@ pub struct SessionArtifactRef {
     /// Recipe revisions whose inputs must be protected when delivering this artifact.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_revisions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) input_protection: Option<String>,
 }
 
 impl SessionArtifactRef {
@@ -77,6 +80,10 @@ impl SessionArtifactRef {
             key.extend_from_slice(&(revision.len() as u64).to_le_bytes());
             key.extend_from_slice(revision.as_bytes());
         }
+        if let Some(protection) = &self.input_protection {
+            key.extend_from_slice(b"inputs\0");
+            key.extend_from_slice(protection.as_bytes());
+        }
         sha256_hex(&key)
     }
 
@@ -91,6 +98,10 @@ impl SessionArtifactRef {
             || !valid_id(&self.sha256)
             || self.source_revisions.iter().any(|id| !valid_id(id))
             || self.source_revisions.windows(2).any(|ids| ids[0] >= ids[1])
+            || self
+                .input_protection
+                .as_deref()
+                .is_some_and(|id| !valid_id(id))
             || self.artifact_id != self.identity()
             || check_filename(&self.filename).is_err()
         {
@@ -99,12 +110,17 @@ impl SessionArtifactRef {
         Ok(())
     }
 
-    pub(crate) fn read(&self, store: &Maintenance<'_>) -> Result<SharedBytes, SessionError> {
-        let bytes = store.get_object(ObjectKind::Artifact, &self.object_id)?;
-        if bytes.len() as u64 != self.byte_len || sha256_hex(&bytes) != self.sha256 {
-            return Err(corrupt("artifact metadata does not match the payload"));
+    pub(crate) fn verify_input_protection(
+        &self,
+        store: &Maintenance<'_>,
+        objects: &mut BTreeSet<String>,
+    ) -> Result<(), SessionError> {
+        if let Some(id) = &self.input_protection
+            && objects.insert(id.clone())
+        {
+            store.read_json::<InputProtection>(ObjectKind::InputProtection, id)?;
         }
-        Ok(bytes)
+        Ok(())
     }
 }
 
@@ -233,11 +249,26 @@ impl StagedArtifacts {
         &self,
         store: &Maintenance<'_>,
         instance_id: &str,
+        inputs: &InputProtection,
+        dry_run: bool,
     ) -> Result<Vec<SessionArtifactRef>, SessionError> {
+        if self.outputs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let input_protection = if dry_run {
+            let bytes = serde_json::to_vec(inputs).map_err(invalid)?;
+            crate::store::object_id(ObjectKind::InputProtection, &bytes)
+        } else {
+            store.put_json(ObjectKind::InputProtection, inputs)?
+        };
         self.outputs
             .iter()
             .map(|(role, filename, bytes)| {
-                let object_id = store.put_object(ObjectKind::Artifact, bytes)?;
+                let object_id = if dry_run {
+                    crate::store::object_id(ObjectKind::Artifact, bytes)
+                } else {
+                    store.put_object(ObjectKind::Artifact, bytes)?
+                };
                 let mut artifact = SessionArtifactRef {
                     store_instance_id: instance_id.into(),
                     artifact_id: String::new(),
@@ -247,6 +278,7 @@ impl StagedArtifacts {
                     byte_len: bytes.len() as u64,
                     sha256: sha256_hex(bytes),
                     source_revisions: self.sources.iter().cloned().collect(),
+                    input_protection: Some(input_protection.clone()),
                 };
                 artifact.artifact_id = artifact.identity();
                 Ok(artifact)

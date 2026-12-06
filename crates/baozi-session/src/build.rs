@@ -1,4 +1,5 @@
-use std::{collections::BTreeSet, path::PathBuf};
+use std::collections::BTreeSet;
+use std::path::Path;
 
 use baozi_core::SharedBytes;
 
@@ -6,13 +7,15 @@ use crate::artifact::{StagedArtifacts, check_filename};
 use crate::audit::{Evaluation, PreparedScene, SceneBuild};
 use crate::diagnostics::AuditSnapshot;
 use crate::error::invalid;
-use crate::history::{find_revision, read_revision};
+use crate::history::{find_revision, read_revision_with_inputs};
+use crate::materialize::{DeliveryScope, ObservedTargets, protection::InputProtection};
 use crate::query::lookup_artifacts;
+use crate::store::ObjectKind;
 use crate::{
     ArtifactRole, BuildAction, BuildOutputs, BuildRequest, DeliverySpec, ExportSpec, GateFailure,
     MaterializationReport, MaterializeSpec, MaterializedFileOutcome, MaterializedFileStatus,
-    RecipeRevision, RenderMode, SessionControl, SessionError, SessionErrorKind, SessionReceipt,
-    VerifySpec, materialize,
+    RecipeRevision, RenderMode, SessionError, SessionErrorKind, SessionReceipt, VerifySpec,
+    materialize,
 };
 
 mod visual;
@@ -22,7 +25,7 @@ pub(crate) struct EvaluatedBuild {
     pub(crate) gate_failures: Vec<GateFailure>,
     pub(crate) artifacts: StagedArtifacts,
     pub(crate) build_key: String,
-    pub(crate) input_paths: Vec<PathBuf>,
+    pub(crate) input_protection: InputProtection,
     pub(crate) data: serde_json::Value,
 }
 
@@ -69,18 +72,12 @@ impl Evaluation<'_, '_> {
             .clone()
             .any(|spec| delivery.for_export(spec) != delivery)
             .then(|| (scene.scene.clone(), scene.mating.clone()));
-        let mut prepared = self.prepare_scene(scene, delivery, &verify.pose, verify.strict)?;
-        let key = self.profile_key(
-            verify,
-            &prepared.delivery,
-            outputs,
-            &prepared.pose_key,
-            lint,
-        )?;
+        let mut prepared = PreparedScene::new(scene, delivery);
         let mut data = serde_json::Map::new();
         let mut staged = StagedArtifacts::default();
         staged.add_source_revision(revision_id);
         let result = (|| -> Result<(), SessionError> {
+            self.prepare_scene(&mut prepared, &verify.pose, verify.strict)?;
             let wants_contacts = outputs
                 .renders
                 .iter()
@@ -119,7 +116,10 @@ impl Evaluation<'_, '_> {
             if let Some(diff) = &outputs.visual_diff {
                 let output = self.visual_diff(&mut prepared, diff, verify)?;
                 staged.add_source_revision(&output.revision_id);
-                prepared.build.input_paths.extend(output.input_paths);
+                prepared
+                    .build
+                    .input_protection
+                    .merge(output.input_protection);
                 staged.push(
                     self.budget,
                     ArtifactRole::VisualDiff,
@@ -153,10 +153,17 @@ impl Evaluation<'_, '_> {
             prepared.build.findings.incomplete();
             prepared.build.findings.gate(error.code(), error.message);
         }
+        let key = self.profile_key(
+            verify,
+            &prepared.delivery,
+            outputs,
+            &prepared.pose_key,
+            lint,
+        )?;
         let SceneBuild {
             build_key,
             findings,
-            input_paths,
+            input_protection,
             ..
         } = prepared.build;
         let (audit, gate_failures) =
@@ -166,7 +173,7 @@ impl Evaluation<'_, '_> {
             gate_failures,
             artifacts: staged,
             build_key,
-            input_paths,
+            input_protection,
             data: serde_json::Value::Object(data),
         })
     }
@@ -182,7 +189,14 @@ impl Evaluation<'_, '_> {
         let delivery = prepared.delivery.for_export(spec);
         if let Some((scene, mating)) = unconditioned.filter(|_| delivery != prepared.delivery) {
             let mut scene = scene.clone();
-            self.condition(&mut scene, &mut mating.clone(), findings, &delivery, strict)?;
+            self.condition(
+                &mut scene,
+                &mut mating.clone(),
+                findings,
+                &delivery,
+                strict,
+                prepared.build.validate_f32_export_precision,
+            )?;
             self.export(&scene, findings, &delivery, spec, strict)
         } else {
             self.export(&prepared.build.scene, findings, &delivery, spec, strict)
@@ -192,20 +206,14 @@ impl Evaluation<'_, '_> {
     pub(crate) fn build(
         &self,
         request: BuildRequest,
-        session_dir: Option<&std::path::Path>,
+        session_dir: Option<&Path>,
     ) -> Result<SessionReceipt, SessionError> {
+        request.validate_shape()?;
         let mut receipt = SessionReceipt::new(self.head.public.clone());
         let selected = find_revision(self.store, self.head, &request.revision)?;
-        let revision = read_revision(self.store, selected.revision_id())?;
+        let revision = read_revision_with_inputs(self.store, selected.revision_id())?;
         if request.action == BuildAction::Materialize {
-            if request.lint.is_some() || request.has_build_outputs() {
-                return Err(invalid(
-                    "materialize uses retained artifacts and cannot build outputs",
-                ));
-            }
-            let spec = request
-                .materialize
-                .ok_or_else(|| invalid("materialize requires an output directory"))?;
+            let spec = request.materialize.expect("materialize shape validated");
             if request.artifact_ids.len() > self.budget.max_artifacts {
                 return Err(delivery_budget());
             }
@@ -236,46 +244,51 @@ impl Evaluation<'_, '_> {
             {
                 return Err(delivery_budget());
             }
-            let files = receipt
-                .artifacts
-                .iter()
-                .map(|artifact| {
-                    self.control.check()?;
-                    artifact.validate_handle(&self.head.public.store_instance_id)?;
-                    Ok((artifact.filename.clone(), artifact.read(self.store)?))
-                })
-                .collect::<Result<Vec<_>, SessionError>>()?;
-            let mut inputs = protected_inputs(self.control, revision.as_ref(), Vec::new());
-            let sources: BTreeSet<_> = receipt
-                .artifacts
-                .iter()
-                .flat_map(|artifact| &artifact.source_revisions)
-                .collect();
-            for source in sources {
+            let mut inputs = revision.map_or_else(InputProtection::default, |(_, inputs)| inputs);
+            let mut protection_ids = BTreeSet::new();
+            let mut sources = BTreeSet::new();
+            for artifact in &receipt.artifacts {
                 self.control.check()?;
-                if Some(source.as_str()) != selected.revision_id() {
-                    let source = read_revision(self.store, Some(source))?;
-                    inputs = protected_inputs(self.control, source.as_ref(), inputs);
+                artifact.validate_handle(&self.head.public.store_instance_id)?;
+                if let Some(id) = &artifact.input_protection {
+                    if protection_ids.insert(id) {
+                        inputs.merge(self.store.read_json(ObjectKind::InputProtection, id)?);
+                    }
+                } else {
+                    // Old handles may also have depended on host-provided paths that were
+                    // never recorded. Existing files may only be matched byte for byte.
+                    inputs.legacy_unknown = true;
+                    sources.extend(&artifact.source_revisions);
+                }
+            }
+            for revision_id in sources {
+                if Some(revision_id.as_str()) != selected.revision_id()
+                    && let Some((_, source)) =
+                        read_revision_with_inputs(self.store, Some(revision_id))?
+                {
+                    inputs.merge(source);
                 }
             }
             let sequence = selected
                 .record
                 .as_ref()
                 .map_or(0, |commit| commit.commit_seq);
-            receipt.materialization = Some(materialize::materialize(
-                session_dir,
+            receipt.materialization = materialize::deliver_retained(
+                &DeliveryScope {
+                    session_dir,
+                    inputs: &inputs,
+                    control: self.control,
+                },
                 &spec,
-                &files,
-                &inputs,
+                &receipt.artifacts,
+                self.store,
                 sequence,
-                self.control,
-            )?);
+                self.dry_run,
+            )?;
             return Ok(receipt);
         }
-        if !request.artifact_ids.is_empty() {
-            return Err(invalid("artifact_ids require action materialize"));
-        }
-        let (Some(revision_id), Some(revision)) = (selected.revision_id(), revision) else {
+        let (Some(revision_id), Some((revision, mut inputs))) = (selected.revision_id(), revision)
+        else {
             return Err(SessionError::new(
                 SessionErrorKind::NotFound,
                 "selected history state has no recipe",
@@ -289,11 +302,6 @@ impl Evaluation<'_, '_> {
             ..VerifySpec::default()
         });
         let outputs = request.into_outputs();
-        if spec.is_some() && !outputs.has_artifacts() {
-            return Err(invalid(
-                "materialization requires at least one build output",
-            ));
-        }
         let build = self
             .compile_locked(&revision, verify.strict)
             .and_then(|scene| {
@@ -319,33 +327,49 @@ impl Evaluation<'_, '_> {
         if receipt.rejected() || !outputs.has_artifacts() {
             return Ok(receipt);
         }
-        let inputs = protected_inputs(self.control, Some(&revision), result.input_paths);
-        let files = preflight(session_dir, &spec, &result.artifacts, &inputs, self.control)?;
+        inputs.merge(result.input_protection);
+        inputs.add_paths(&self.control.input_paths, self.control)?;
+        let scope = DeliveryScope {
+            session_dir,
+            inputs: &inputs,
+            control: self.control,
+        };
+        let delivery = spec
+            .as_ref()
+            .map(|spec| preflight(&scope, spec, &result.artifacts))
+            .transpose()?;
         if self.budget.max_ephemeral_pins < result.artifacts.len() {
             return Err(SessionError::new(
                 SessionErrorKind::BudgetExceeded,
                 "standalone build exceeds its artifact pin allowance",
             ));
         }
-        receipt.artifacts = result
-            .artifacts
-            .stage(self.store, &self.head.public.store_instance_id)?;
+        receipt.artifacts = result.artifacts.stage(
+            self.store,
+            &self.head.public.store_instance_id,
+            &inputs,
+            self.dry_run,
+        )?;
+        if self.dry_run {
+            self.control.check()?;
+            return Ok(receipt);
+        }
         {
             let _commit = self.store.commit(true, self.control)?;
-            self.store.pin(
+            receipt.durability_warning = self.store.pin(
                 &self.head.public.store_instance_id,
                 &receipt.artifacts,
                 self.budget.max_ephemeral_pins,
             )?;
         }
-        if let Some(spec) = &spec {
+        if let (Some(spec), Some((files, observed))) = (&spec, delivery) {
             receipt.materialization = Some(deliver(
-                session_dir,
+                &scope,
                 spec,
                 &files,
-                &inputs,
+                &observed,
                 receipt.head.commit_seq,
-                self.control,
+                || Ok(()),
             ));
         }
         Ok(receipt)
@@ -415,60 +439,42 @@ fn effective_delivery(outputs: &BuildOutputs, verify: &VerifySpec) -> DeliverySp
     delivery
 }
 
-pub(crate) fn protected_inputs(
-    control: &SessionControl,
-    revision: Option<&RecipeRevision>,
-    mut observed: Vec<PathBuf>,
-) -> Vec<PathBuf> {
-    if let (Some(root), Some(revision)) = (&control.asset_root, revision) {
-        observed.extend(
-            revision
-                .asset_lock
-                .authorized_root_paths()
-                .map(|path| root.join(path)),
-        );
-    }
-    observed
-}
-
 pub(crate) type MaterializeFiles = Vec<(String, SharedBytes)>;
 
 pub(crate) fn preflight(
-    session_dir: Option<&std::path::Path>,
-    spec: &Option<MaterializeSpec>,
+    scope: &DeliveryScope<'_>,
+    spec: &MaterializeSpec,
     staged: &StagedArtifacts,
-    inputs: &[PathBuf],
-    control: &SessionControl,
-) -> Result<MaterializeFiles, SessionError> {
-    let Some(spec) = spec else {
-        return Ok(Vec::new());
-    };
+) -> Result<(MaterializeFiles, ObservedTargets), SessionError> {
     let files = staged.materialize_files();
     if files.is_empty() {
         return Err(invalid("materialization requires at least one output"));
     }
-    materialize::preflight_materialization(session_dir, spec, &files, inputs, control)?;
-    Ok(files)
+    let observed = materialize::observe_generated(scope, spec, &files)?;
+    Ok((files, observed))
 }
 
 pub(crate) fn deliver(
-    session_dir: Option<&std::path::Path>,
+    scope: &DeliveryScope<'_>,
     spec: &MaterializeSpec,
     files: &MaterializeFiles,
-    inputs: &[PathBuf],
+    observed: &ObservedTargets,
     sequence: u64,
-    control: &SessionControl,
+    confirm_head: impl FnOnce() -> Result<(), SessionError>,
 ) -> MaterializationReport {
-    materialize::materialize(session_dir, spec, files, inputs, sequence, control).unwrap_or_else(
-        |error| {
+    materialize::deliver_generated(scope, spec, files, observed, sequence, confirm_head)
+        .unwrap_or_else(|error| {
             let mut report = MaterializationReport::failed(sequence, &error);
-            report
-                .files
-                .extend(files.iter().map(|(filename, _)| MaterializedFileStatus {
-                    filename: filename.clone(),
+            report.files.extend(files.iter().map(|(filename, _)| {
+                MaterializedFileStatus {
+                    filename: spec
+                        .target_filenames
+                        .get(filename)
+                        .unwrap_or(filename)
+                        .clone(),
                     status: MaterializedFileOutcome::Skipped,
-                }));
+                }
+            }));
             report
-        },
-    )
+        })
 }

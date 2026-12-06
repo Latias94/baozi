@@ -76,11 +76,12 @@ impl SessionHost for CliHost {
     fn preview_textures(
         &self,
         scene: &Scene,
+        pose: Option<&baozi::eval::ScenePose>,
         mode: PreviewMode,
         max_bytes: usize,
         control: &SessionControl,
     ) -> Result<HostPreviewTextures, SessionError> {
-        BaoziSessionHost.preview_textures(scene, mode, max_bytes, control)
+        BaoziSessionHost.preview_textures(scene, pose, mode, max_bytes, control)
     }
 
     fn encode_png(&self, image: &PreviewImage) -> Result<Vec<u8>, SessionError> {

@@ -1,6 +1,6 @@
 use baozi_core::{InfluenceRows, Scene};
 
-use crate::{PassContext, PostProcessError, PostProcessPass};
+use crate::{PassContext, PostProcessDiagnosticSubject, PostProcessError, PostProcessPass};
 
 use super::topology::checkpoint;
 
@@ -48,11 +48,18 @@ impl PostProcessPass for LimitBoneWeights {
         context.check_cancelled()?;
         self.validate(scene)?;
         let mut row = Vec::new();
-        for primitive in scene
+        let primitives = scene
             .meshes
             .iter_mut()
-            .flat_map(|mesh| &mut mesh.primitives)
-        {
+            .enumerate()
+            .flat_map(|(mesh, logical)| {
+                logical
+                    .primitives
+                    .iter_mut()
+                    .enumerate()
+                    .map(move |(index, primitive)| (mesh, index, primitive))
+            });
+        for (mesh, index, primitive) in primitives {
             context.check_cancelled()?;
             let Some(source) = &primitive.influences else {
                 continue;
@@ -113,8 +120,13 @@ impl PostProcessPass for LimitBoneWeights {
             }
             primitive.influences = Some(reduced);
             if zero_rows != 0 {
-                context.warn(
+                context.warn_with_subject(
                     self.name(),
+                    self.name(),
+                    PostProcessDiagnosticSubject::Primitive {
+                        mesh,
+                        primitive: index,
+                    },
                     format!("dropped {zero_rows} non-empty influence rows with zero total weight"),
                 );
             }

@@ -101,14 +101,9 @@ fn memory_exact_single_winner_and_force_latest_retry() {
 #[test]
 fn filesystem_exact_single_winner_and_force_latest_retry() {
     let root = tempfile::tempdir().unwrap();
-    run_race(
-        FsStore::init(root.path().join("exact")).unwrap().into(),
-        true,
-    );
-    run_race(
-        FsStore::init(root.path().join("force")).unwrap().into(),
-        false,
-    );
+    let path = root.path().canonicalize().unwrap();
+    run_race(FsStore::init(path.join("exact")).unwrap().into(), true);
+    run_race(FsStore::init(path.join("force")).unwrap().into(), false);
 }
 
 #[test]
@@ -210,7 +205,8 @@ fn memory_gc_and_recovery_wait_for_active_reader() {
 #[test]
 fn filesystem_gc_and_recovery_wait_for_read_only_reader() {
     let root = tempfile::tempdir().unwrap();
-    assert_gc_waits_for_reader(FsStore::init(root.path()).unwrap().into());
+    let path = root.path().canonicalize().unwrap();
+    assert_gc_waits_for_reader(FsStore::init(path).unwrap().into());
 }
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
@@ -218,7 +214,8 @@ fn filesystem_gc_and_recovery_wait_for_read_only_reader() {
 fn gc_cannot_remove_an_active_writers_staged_objects() {
     use std::sync::atomic::AtomicBool;
     let root = tempfile::tempdir().unwrap();
-    let store = FsStore::init(root.path()).unwrap();
+    let path = root.path().canonicalize().unwrap();
+    let store = FsStore::init(&path).unwrap();
     let entered = Arc::new(Barrier::new(2));
     let resume = Arc::new(Barrier::new(2));
     let writer = {
@@ -252,7 +249,7 @@ fn gc_cannot_remove_an_active_writers_staged_objects() {
     assert_eq!(recover.unwrap_err().kind, SessionErrorKind::LockTimeout);
     other.gc(&quick).unwrap();
     assert_eq!(
-        FsStore::open_read_only(root.path())
+        FsStore::open_read_only(&path)
             .unwrap()
             .head(&quick)
             .unwrap()

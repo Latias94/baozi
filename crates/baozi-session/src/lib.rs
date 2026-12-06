@@ -34,7 +34,9 @@ pub use diagnostics::{
 };
 pub use edit::*;
 pub use error::{SessionError, SessionErrorKind};
-pub use history::{CheckpointRecord, CommitAction, CommitRecord, RecoveryReport, UndoTarget};
+pub use history::{
+    CheckpointRecord, CommitAction, CommitRecord, HistoryLogEntry, RecoveryReport, UndoTarget,
+};
 pub use host::*;
 pub use materialize::*;
 pub use receipt::SessionReceipt;

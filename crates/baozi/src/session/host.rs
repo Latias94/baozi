@@ -75,6 +75,7 @@ impl SessionHost for BaoziSessionHost {
         Ok(HostImport {
             scene: report.scene,
             format_id: report.format.id.into(),
+            nested_format_ids: report.nested_format_ids,
             observed_assets: report.observed_assets,
             diagnostics: report.diagnostics,
             diagnostics_truncated,
@@ -115,11 +116,12 @@ impl SessionHost for BaoziSessionHost {
     fn preview_textures(
         &self,
         scene: &Scene,
+        pose: Option<&baozi_eval::ScenePose>,
         mode: baozi_eval::preview::PreviewMode,
         max_bytes: usize,
         control: &SessionControl,
     ) -> Result<baozi_session::HostPreviewTextures, SessionError> {
-        super::images::preview_textures(scene, mode, max_bytes, control)
+        super::images::preview_textures(scene, pose, mode, max_bytes, control)
     }
 
     #[cfg(feature = "image-codec")]

@@ -126,6 +126,9 @@ pub struct EditRequest {
     /// External delivery requested once the transaction is committed.
     #[serde(default)]
     pub materialize: Option<MaterializeSpec>,
+    /// Optional message stored in the commit and its durable receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 impl EditRequest {
@@ -144,6 +147,7 @@ impl EditRequest {
             verify: VerifySpec::default(),
             outputs: BuildOutputs::default(),
             materialize: None,
+            message: None,
         }
     }
 }
@@ -184,11 +188,14 @@ pub enum HistoryRequest {
         request_id: String,
         /// Concurrency precondition for this checkpoint.
         expected_head: ExpectedHead,
-        /// New unique checkpoint name.
+        /// Checkpoint name.
         name: String,
         /// Optional description stored with the checkpoint.
         #[serde(default)]
         note: Option<String>,
+        /// Atomically replace an existing checkpoint of the same name.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        overwrite: bool,
     },
     /// List current named checkpoints.
     CheckpointList {},
@@ -207,6 +214,9 @@ pub enum HistoryRequest {
         request_id: String,
         /// Concurrency precondition for this undo.
         expected_head: ExpectedHead,
+        /// Optional message stored with the undo commit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
     },
     /// Restore a reachable state as a new commit.
     Rollback {
@@ -216,6 +226,9 @@ pub enum HistoryRequest {
         expected_head: ExpectedHead,
         /// Reachable commit, named checkpoint, or genesis to restore.
         target: RevisionTarget,
+        /// Optional message stored with the rollback commit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
     },
 }
 
@@ -226,6 +239,7 @@ impl HistoryRequest {
             Self::Undo {
                 request_id,
                 expected_head,
+                ..
             }
             | Self::Rollback {
                 request_id,
@@ -351,7 +365,11 @@ pub(crate) fn decode_tool(name: &str, args: &str) -> Result<SessionRequest, Sess
         "edit" => serde_json::from_str(args).map(SessionRequest::Edit),
         "history" => serde_json::from_str(args).map(SessionRequest::History),
         "query" => serde_json::from_str(args).map(SessionRequest::Query),
-        "build" => serde_json::from_str(args).map(SessionRequest::Build),
+        "build" => {
+            let request: BuildRequest = serde_json::from_str(args).map_err(invalid)?;
+            request.validate_shape()?;
+            return Ok(SessionRequest::Build(request));
+        }
         _ => return Err(invalid(format!("unknown session tool {name:?}"))),
     }
     .map_err(invalid)

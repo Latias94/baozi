@@ -467,7 +467,8 @@ fn mating_work_limit_preserves_the_physical_gap() {
     assert!(!report.budget_incomplete);
     assert_eq!(report.unexamined_pairs, 0);
     assert!(report.diagnostics.mating_budget_exceeded);
-    assert_finding(&audit, "contact.unknown", AuditSeverity::Error);
+    assert!(!has_finding(&audit, "contact.unknown"));
+    assert!(!audit.has_errors());
     assert_finding(&audit, "contact.near_gap", AuditSeverity::Info);
 }
 
@@ -506,7 +507,7 @@ fn valid_mating_data_that_exceeds_memory_leaves_room_for_the_physical_pair() {
     assert!(!report.incomplete);
     assert!(!report.budget_incomplete);
     assert!(report.diagnostics.mating_budget_exceeded);
-    assert_finding(&audit, "contact.unknown", AuditSeverity::Error);
+    assert!(!has_finding(&audit, "contact.unknown"));
     assert_finding(&audit, "contact.near_gap", AuditSeverity::Info);
 }
 
@@ -548,7 +549,7 @@ fn mating_observation_budget_only_visits_active_pair_candidates() {
         assert!(!report.incomplete);
         assert!(!report.budget_incomplete);
         assert!(report.diagnostics.mating_budget_exceeded);
-        assert_finding(&dense, "contact.unknown", AuditSeverity::Error);
+        assert!(!has_finding(&dense, "contact.unknown"));
         if classification == NearGap {
             assert_finding(&dense, "contact.near_gap", AuditSeverity::Info);
         }

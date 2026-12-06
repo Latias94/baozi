@@ -24,7 +24,10 @@ fn dry_run_prints_default_pr_without_starting_commands() {
         "cargo nextest run --locked --workspace --all-features",
         "cargo test --locked --doc --workspace --all-features",
         "cargo nextest run --locked -p baozi --no-default-features",
-        "--target wasm32-unknown-unknown",
+        "cargo check --locked -p baozi-session --no-default-features --target wasm32-unknown-unknown",
+        "cargo check --locked -p baozi --no-default-features --features session,export-gltf",
+        "cargo check --locked -p baozi --no-default-features --features session,export-stl",
+        "cargo check --locked -p baozi --no-default-features --features session,image-codec",
     ] {
         assert!(plan.contains(command), "missing {command:?} in {plan}");
     }

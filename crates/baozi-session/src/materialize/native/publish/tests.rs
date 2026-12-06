@@ -14,6 +14,7 @@ fn reports_each_target_when_a_destination_changes_after_preflight() {
     let spec = MaterializeSpec {
         output_dir: root.clone(),
         overwrite: true,
+        target_filenames: Default::default(),
     };
     let files = ["staged.bin", "conflicting.bin", "unattempted.bin"]
         .map(|name| (name.to_owned(), SharedBytes::from(&b"wanted"[..])));
@@ -50,6 +51,7 @@ fn partial_publication_restores_prior_bytes_and_removes_new_files() {
     let spec = MaterializeSpec {
         output_dir: root.clone(),
         overwrite: true,
+        target_filenames: Default::default(),
     };
     let files = [
         "overwrite.bin",
@@ -99,13 +101,14 @@ fn cancellation_during_publication_preserves_another_writers_replacement() {
     let spec = MaterializeSpec {
         output_dir: root.clone(),
         overwrite: true,
+        target_filenames: Default::default(),
     };
     let files = [("final.bin".to_owned(), SharedBytes::from(&b"wanted"[..]))];
     let path = root.join("final.bin");
     fs::write(&path, b"original").unwrap();
     let plan = plan(None, &spec, &files, &[], &control).unwrap();
     let mut staged = [Staged::new(&plan, &plan.targets[0], 0, &control).unwrap()];
-    staged[0].install().unwrap();
+    staged[0].install(&control).unwrap();
 
     let newer = root.join("other-tmp.bin");
     fs::write(&newer, b"newer writer").unwrap();
@@ -117,5 +120,77 @@ fn cancellation_during_publication_preserves_another_writers_replacement() {
     assert_eq!(outcomes, [Outcome::Conflict]);
     drop(staged);
     assert_eq!(fs::read(path).unwrap(), b"newer writer");
-    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    let backups: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .filter_map(|entry| {
+            let path = entry.unwrap().path();
+            (path != root.join("final.bin")).then_some(path)
+        })
+        .collect();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(fs::read(&backups[0]).unwrap(), b"original");
+}
+
+#[cfg(unix)]
+#[test]
+fn stage_and_backup_are_private_and_overwrite_preserves_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+    let control = SessionControl {
+        export_root: Some(root.clone()),
+        ..SessionControl::default()
+    };
+    let spec = MaterializeSpec {
+        output_dir: root.clone(),
+        overwrite: true,
+        target_filenames: Default::default(),
+    };
+    let target = root.join("output.bin");
+    fs::write(&target, b"old").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+    let files = [("output.bin".to_owned(), SharedBytes::from(&b"new"[..]))];
+    let plan = plan(None, &spec, &files, &[], &control).unwrap();
+    let mut staged = Staged::new(&plan, &plan.targets[0], 0, &control).unwrap();
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&staged.backup.as_ref().unwrap().path), 0o600);
+    staged.install(&control).unwrap();
+    assert_eq!(mode(&target), 0o640);
+    staged.rollback().unwrap();
+    assert_eq!(mode(&target), 0o640);
+    assert_eq!(fs::read(&target).unwrap(), b"old");
+}
+
+#[test]
+fn new_destination_copy_is_non_clobbering_and_rolls_back_partial_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+    let control = SessionControl {
+        export_root: Some(root.clone()),
+        ..SessionControl::default()
+    };
+    let spec = MaterializeSpec {
+        output_dir: root.clone(),
+        overwrite: false,
+        target_filenames: Default::default(),
+    };
+    let target = root.join("output.bin");
+    let files = [("output.bin".to_owned(), SharedBytes::from(&b"new"[..]))];
+    let plan = plan(None, &spec, &files, &[], &control).unwrap();
+    let mut staged = Staged::new(&plan, &plan.targets[0], 0, &control).unwrap();
+    fs::write(&target, b"competitor").unwrap();
+    assert_eq!(
+        staged.install_copy(&control).unwrap_err().kind,
+        Kind::MaterializationConflict
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"competitor");
+    fs::remove_file(&target).unwrap();
+    control.cancellation.cancel();
+    assert_eq!(
+        staged.install_copy(&control).unwrap_err().kind,
+        Kind::Cancelled
+    );
+    staged.rollback().unwrap();
+    assert!(!target.exists());
 }

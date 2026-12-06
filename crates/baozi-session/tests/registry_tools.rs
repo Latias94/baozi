@@ -44,11 +44,11 @@ fn every_tool_example_and_action_round_trips_in_both_request_envelopes() {
     let exact = json!({"exact": {"store_instance_id": id, "commit_seq": 7, "recipe_rev": null}});
     for input in [
         json!({"action": "log", "before": 22, "limit": 5}),
-        json!({"action": "checkpoint_create", "name": "working", "request_id": "1", "expected_head": exact}),
+        json!({"action": "checkpoint_create", "name": "working", "request_id": "1", "expected_head": exact, "overwrite": true}),
         json!({"action": "checkpoint_list"}),
         json!({"action": "checkpoint_delete", "name": "working", "request_id": "2", "expected_head": "force_latest"}),
-        json!({"action": "undo", "request_id": "3", "expected_head": exact}),
-        json!({"action": "rollback", "target": {"commit": id}, "request_id": "4", "expected_head": exact}),
+        json!({"action": "undo", "request_id": "3", "expected_head": exact, "message": "undo placement"}),
+        json!({"action": "rollback", "target": {"commit": id}, "request_id": "4", "expected_head": exact, "message": "restore checkpoint"}),
     ] {
         assert_round_trip("history", input);
     }
@@ -76,7 +76,7 @@ fn every_tool_example_and_action_round_trips_in_both_request_envelopes() {
     );
     assert_round_trip(
         "build",
-        json!({"action": "materialize", "artifact_ids": [id], "materialize": {"output_dir": "out", "overwrite": true}}),
+        json!({"action": "materialize", "artifact_ids": [id], "materialize": {"output_dir": "out", "overwrite": true, "target_filenames": {"old.glb": "new.glb"}}}),
     );
     assert_round_trip(
         "edit",
@@ -87,6 +87,14 @@ fn every_tool_example_and_action_round_trips_in_both_request_envelopes() {
             "import_policy": {"strict": true, "image_load_policy": "load"}, "materialize": {"output_dir": "out"}
         }),
     );
+    let tagged_uint = json!({"request_id":"typed", "expected_head":"force_latest",
+        "ops":[{"op":"set_param","name":"count","value":{"kind":"uint","value":2}}]});
+    assert!(accepts(
+        &registry::tools()[0].schema,
+        &registry::tools()[0].schema,
+        &tagged_uint
+    ));
+    assert!(registry::parse_tool("edit", &to_raw_value(&tagged_uint).unwrap()).is_ok());
 }
 
 #[test]
@@ -103,6 +111,10 @@ fn invalid_tool_arguments_are_rejected_by_both_schema_and_decoder() {
         (
             "edit",
             json!({"request_id": "a", "expected_head": "force_latest", "ops": [{"op": "not_an_op"}]}),
+        ),
+        (
+            "edit",
+            json!({"request_id":"a", "expected_head":"force_latest", "ops":[{"op":"set_param","name":"count","value":{"kind":"uint","value":"2"}}]}),
         ),
         (
             "edit",
@@ -129,6 +141,20 @@ fn invalid_tool_arguments_are_rejected_by_both_schema_and_decoder() {
             json!({"delivery": {"target": "unreal", "normal_handedness": "direct-x"}}),
         ),
         ("build", json!({"checkout_recipe": {"template": true}})),
+        ("build", json!({"action": "materialize"})),
+        (
+            "build",
+            json!({"action":"materialize", "materialize":{"output_dir":"out"}, "exports":[{"filename":"out.glb"}]}),
+        ),
+        (
+            "build",
+            json!({"action":"build", "artifact_ids":["a".repeat(64)]}),
+        ),
+        ("build", json!({"materialize":{"output_dir":"out"}})),
+        (
+            "build",
+            json!({"visual_diff":{"against":"head", "render":{"filename":"diff.png", "mode":"shaded"}}}),
+        ),
     ] {
         let operation = registry::tools()
             .into_iter()
@@ -174,6 +200,17 @@ fn accepts(root: &Value, schema: &Value, value: &Value) -> bool {
         && !variants.iter().any(|variant| accepts(root, variant, value))
     {
         return false;
+    }
+    if let Some(condition) = schema.get("if")
+        && accepts(root, condition, value)
+        && !accepts(root, &schema["then"], value)
+    {
+        return false;
+    }
+    if let Some(types) = schema["type"].as_array() {
+        return types
+            .iter()
+            .any(|kind| accepts(root, &json!({"type": kind}), value));
     }
     if schema.get("const").is_some_and(|literal| literal != value)
         || schema["enum"]

@@ -1,8 +1,11 @@
-use baozi_core::Scene;
-use baozi_import::{AssetHandle, AssetIo, AssetPath, ObservedAsset};
+use baozi_core::{CancellationToken, MetadataValue, Scene};
+use baozi_import::{AssetHandle, AssetIo, AssetObservation, AssetPath, ObservedAsset};
+use baozi_model::recipe::{InstanceNode, compute_build_key};
 
-use crate::store::{MemoryStore, Store};
+use crate::HostImport;
+use crate::store::{MemoryStore, ObjectKind, Store};
 
+use super::lock::model_dep_digest;
 use super::*;
 
 type Import = fn(&dyn AssetIo, &AssetPath, &ImportOptions) -> HostImport;
@@ -51,7 +54,7 @@ impl Fixture {
         let store = self.store.maint(false, &self.control)?;
         prepare(
             recipe,
-            prior,
+            prior.map(|lock| (lock, baozi_model::CRATE_VERSION)),
             ingest,
             false,
             &AssetContext {
@@ -60,6 +63,7 @@ impl Fixture {
                 policy: &ImportPolicyRecord::default(),
                 budget: &self.budget,
                 control: &self.control,
+                persist: true,
             },
         )
     }
@@ -93,6 +97,7 @@ fn basic_import(io: &dyn AssetIo, path: &AssetPath, _: &ImportOptions) -> HostIm
     HostImport {
         scene: Scene::new(),
         format_id: "fixture".into(),
+        nested_format_ids: Vec::new(),
         observed_assets: vec![ObservedAsset::new(
             path.clone(),
             AssetObservation::loaded(bytes.len() as u64),
@@ -176,7 +181,9 @@ fn locks_unplaced_parts_and_solids_and_replays_the_scoped_observations() {
         lock.relative_paths().collect::<Vec<_>>(),
         ["broken.png", "main.mesh", "missing.png", "unused.mesh"]
     );
-    assert_eq!(captured.diagnostics[0].code, "fixture.decode");
+    assert!(captured.resolver.assets.is_empty());
+    assert_eq!(captured.diagnostics[0].logical_ref, "main.mesh");
+    assert_eq!(captured.diagnostics[0].diagnostic.code, "fixture.decode");
     assert!(captured.diagnostics_truncated);
     assert_eq!(
         captured.max_dropped_diagnostic_severity,
@@ -186,7 +193,7 @@ fn locks_unplaced_parts_and_solids_and_replays_the_scoped_observations() {
         serde_json::from_slice(&serde_json::to_vec(lock).unwrap()).unwrap();
     assert_eq!(&round_trip, lock);
 
-    let mut replay = fixture
+    let replay = fixture
         .prepare(
             &recipe,
             Some(&round_trip),
@@ -199,6 +206,17 @@ fn locks_unplaced_parts_and_solids_and_replays_the_scoped_observations() {
         .unwrap();
     assert_eq!(&replay.lock, lock);
     assert_eq!(replay.diagnostics, captured.diagnostics);
+    assert!(replay.resolver.assets.is_empty());
+
+    recipe.roots.push(InstanceNode::new("first"));
+    let mut replay = fixture
+        .prepare(
+            &recipe,
+            Some(&round_trip),
+            None,
+            &Host(import_with_sidecars),
+        )
+        .unwrap();
     let request = ExternalAssetRequest {
         logical_ref: "main.mesh".into(),
         declaring_asset: None,
@@ -326,6 +344,235 @@ fn explicit_ingest_rebuilds_even_with_a_prior_lock_and_checks_the_result() {
 }
 
 #[test]
+fn checks_nested_formats_in_all_surviving_scopes_before_any_replay() {
+    let mut recipe = unplaced_part();
+    recipe.defs.insert(
+        "second".into(),
+        NodeDef::ExternalPart {
+            logical_ref: "second.mesh".into(),
+        },
+    );
+    let fixture = Fixture::default();
+    let ingest = inline(&[("main.mesh", b"a"), ("second.mesh", b"b")]);
+    let mut lock = fixture
+        .prepare(&recipe, None, Some(&ingest), &Host(basic_import))
+        .unwrap()
+        .lock;
+    lock.assets
+        .get_mut("second.mesh")
+        .unwrap()
+        .nested_format_ids = Some(vec!["absent".into()]);
+    assert!(lock.format_ids().any(|id| id == "absent"));
+    let never_imports = Host(|_, _, _| panic!("preflight must finish before the first import"));
+    let error = fixture
+        .prepare(&recipe, Some(&lock), None, &never_imports)
+        .err()
+        .unwrap();
+    assert_eq!(error.kind, Kind::UnsupportedFeature);
+    assert!(error.message.contains("absent"));
+
+    recipe.defs.remove("second");
+    let kept = fixture
+        .prepare(&recipe, Some(&lock), None, &Host(basic_import))
+        .unwrap();
+    assert_eq!(kept.lock.format_ids().collect::<Vec<_>>(), ["fixture"]);
+    recipe.defs.clear();
+    let removed = fixture
+        .prepare(&recipe, Some(&lock), None, &crate::DefaultSessionHost)
+        .unwrap();
+    assert!(removed.lock.assets.is_empty());
+}
+
+#[test]
+fn capture_records_nested_formats_and_the_source_of_each_diagnostic() {
+    struct NestedHost;
+
+    impl SessionHost for NestedHost {
+        fn supports_import_format(&self, id: &str) -> bool {
+            matches!(id, "fixture" | "nested")
+        }
+
+        fn import_asset(
+            &self,
+            io: &dyn AssetIo,
+            path: &AssetPath,
+            options: &ImportOptions,
+        ) -> Result<HostImport, ImportError> {
+            let mut report = basic_import(io, path, options);
+            report
+                .diagnostics
+                .push(Diagnostic::warning("fixture.image", "invalid image"));
+            report.nested_format_ids = vec!["nested".into(), "nested".into()];
+            Ok(report)
+        }
+    }
+
+    let mut recipe = unplaced_part();
+    recipe.defs.insert(
+        "other".into(),
+        NodeDef::ExternalPart {
+            logical_ref: "second.mesh".into(),
+        },
+    );
+    let fixture = Fixture::default();
+    let ingest = inline(&[("main.mesh", b"a"), ("second.mesh", b"b")]);
+    let captured = fixture
+        .prepare(&recipe, None, Some(&ingest), &NestedHost)
+        .unwrap();
+    assert_eq!(
+        captured.lock.format_ids().collect::<Vec<_>>(),
+        ["fixture", "nested", "fixture", "nested"]
+    );
+    assert_eq!(
+        captured.diagnostics[0].diagnostic,
+        captured.diagnostics[1].diagnostic
+    );
+    assert_eq!(captured.diagnostics[0].logical_ref, "main.mesh");
+    assert_eq!(captured.diagnostics[1].logical_ref, "second.mesh");
+}
+
+#[test]
+fn replay_accepts_older_lock_json_and_checks_kernel_version_before_legacy_digests() {
+    let recipe = unplaced_part();
+    let fixture = Fixture::default();
+    let ingest = inline(&[("main.mesh", b"old")]);
+    let host = Host(basic_import);
+    let mut lock = fixture
+        .prepare(&recipe, None, Some(&ingest), &host)
+        .unwrap()
+        .lock;
+    lock.assets.get_mut("main.mesh").unwrap().nested_format_ids = None;
+    let bytes = serde_json::to_vec(&lock).unwrap();
+    let mut legacy: AssetLockManifest = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(legacy, lock);
+    assert_eq!(
+        fixture
+            .prepare(&recipe, Some(&legacy), None, &host)
+            .unwrap()
+            .lock,
+        lock
+    );
+
+    legacy
+        .assets
+        .get_mut("main.mesh")
+        .unwrap()
+        .files
+        .get_mut("main.mesh")
+        .unwrap()
+        .model_dep_digest = Some("a".repeat(64));
+    let store = fixture.store.maint(false, &fixture.control).unwrap();
+    let error = prepare(
+        &recipe,
+        Some((&legacy, "older-version")),
+        None,
+        false,
+        &AssetContext {
+            host: &host,
+            store: &store,
+            policy: &ImportPolicyRecord::default(),
+            budget: &fixture.budget,
+            control: &fixture.control,
+            persist: true,
+        },
+    )
+    .err()
+    .unwrap();
+    assert_eq!(error.kind, Kind::UnsupportedFeature);
+    assert!(error.message.contains("model kernel version"));
+    assert!(error.message.contains("older-version"));
+}
+
+#[test]
+fn capture_can_prepare_an_asset_lock_without_persisting_objects() {
+    let fixture = Fixture {
+        control: SessionControl {
+            read_only: true,
+            ..SessionControl::default()
+        },
+        ..Fixture::default()
+    };
+    let store = fixture.store.maint(false, &fixture.control).unwrap();
+    let ingest = inline(&[("main.mesh", b"dry run")]);
+    let assets = prepare(
+        &unplaced_part(),
+        None,
+        Some(&ingest),
+        false,
+        &AssetContext {
+            host: &Host(basic_import),
+            store: &store,
+            policy: &ImportPolicyRecord::default(),
+            budget: &fixture.budget,
+            control: &fixture.control,
+            persist: false,
+        },
+    )
+    .unwrap();
+    let id = assets.lock.object_ids().next().unwrap();
+    assert!(store.get_object(ObjectKind::Asset, id).is_err());
+}
+
+#[test]
+fn decoded_scenes_are_bounded_before_retention_and_each_clone() {
+    let mut fixture = Fixture::default();
+    fixture.budget.model.max_memory_bytes = 32 * 1024;
+    let mut recipe = unplaced_part();
+    recipe.defs.insert(
+        "second".into(),
+        NodeDef::ExternalPart {
+            logical_ref: "second.mesh".into(),
+        },
+    );
+    let ingest = inline(&[("main.mesh", b"a"), ("second.mesh", b"b")]);
+    let host = Host(|io, path, options| {
+        let mut report = basic_import(io, path, options);
+        report
+            .scene
+            .metadata
+            .insert("decoded".into(), MetadataValue::Bytes(vec![0; 20 * 1024]));
+        report
+    });
+    let unplaced = fixture
+        .prepare(&recipe, None, Some(&ingest), &host)
+        .unwrap();
+    assert_eq!(unplaced.lock.assets.len(), 2);
+    assert_eq!(
+        unplaced.resolver.compile_budget(&fixture.budget.model),
+        fixture.budget.model
+    );
+
+    recipe.roots.push(InstanceNode::new("second"));
+    recipe.roots.push(InstanceNode::new("first"));
+    let error = fixture
+        .prepare(&recipe, None, Some(&ingest), &host)
+        .err()
+        .unwrap();
+    assert_eq!(error.kind, Kind::BudgetExceeded);
+
+    recipe.roots.pop();
+    let mut placed = fixture
+        .prepare(&recipe, None, Some(&ingest), &host)
+        .unwrap();
+    let available = placed.resolver.compile_budget(&fixture.budget.model);
+    let request = ExternalAssetRequest {
+        logical_ref: "second.mesh".into(),
+        declaring_asset: None,
+    };
+    let error = placed
+        .resolver
+        .resolve(&request, &mut ModelLedger::new(&available))
+        .unwrap_err();
+    assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
+    assert!(
+        placed
+            .resolver
+            .resolve(&request, &mut ModelLedger::new(&fixture.budget.model))
+            .is_ok()
+    );
+}
+
+#[test]
 fn enforces_byte_and_file_budgets_even_when_the_host_recovers() {
     let recipe = unplaced_part();
     let mut fixture = Fixture::default();
@@ -424,7 +671,7 @@ fn respects_the_host_grant_and_protects_paths_under_the_selected_subdirectory() 
     let captured = fixture
         .prepare(&recipe, None, Some(&ingest), &host)
         .unwrap();
-    assert_eq!(captured.input_paths, std::slice::from_ref(&primary));
+    assert!(!captured.input_protection.is_empty());
     assert_eq!(
         captured.lock.authorized_root_paths().collect::<Vec<_>>(),
         [PathBuf::from("selected").join("main.mesh")]
@@ -436,7 +683,7 @@ fn respects_the_host_grant_and_protects_paths_under_the_selected_subdirectory() 
         .prepare(&recipe, Some(&captured.lock), None, &host)
         .unwrap();
     assert_eq!(replay.lock, captured.lock);
-    assert!(replay.input_paths.is_empty());
+    assert!(replay.input_protection.is_empty());
 }
 
 #[cfg(all(feature = "fs", unix))]

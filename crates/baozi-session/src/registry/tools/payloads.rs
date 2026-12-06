@@ -15,7 +15,7 @@ pub(super) fn asset_ingest() -> Value {
     );
     let lock = object(
         json!({
-            "assets": map(object(json!({"format_id": text(), "content_digest": id(), "files": map(entry)}), &["format_id", "content_digest", "files"])),
+            "assets": map(object(json!({"format_id": text(), "nested_format_ids": nullable(array(text())), "content_digest": id(), "files": map(entry)}), &["format_id", "content_digest", "files"])),
             "authorized_root_prefix": nullable(text()),
         }),
         &["assets"],
@@ -40,6 +40,7 @@ pub(super) fn import_policy() -> Value {
             "strict": flag(),
             "image_load_policy": { "const": "load" },
             "required_formats": array(text()),
+            "explicit_required_formats": nullable(array(text())),
         }),
         &[],
     )
@@ -47,7 +48,7 @@ pub(super) fn import_policy() -> Value {
 
 pub(super) fn materialize() -> Value {
     object(
-        json!({ "output_dir": text(), "overwrite": flag() }),
+        json!({ "output_dir": text(), "overwrite": flag(), "target_filenames": map(text()) }),
         &["output_dir"],
     )
 }
@@ -55,9 +56,9 @@ pub(super) fn materialize() -> Value {
 pub(super) fn output_properties() -> Value {
     json!({
         "delivery": delivery(),
-        "renders": array(render()),
+        "renders": array(render(false)),
         "exports": array(object(json!({ "filename": text(), "format": nullable(text()), "bake_at": nullable(pose()) }), &["filename"])),
-        "visual_diff": nullable(object(json!({ "against": revision(), "render": render() }), &["against", "render"])),
+        "visual_diff": nullable(object(json!({ "against": revision(), "render": render(true) }), &["against", "render"])),
         "checkout_recipe": nullable(object(json!({ "filename": text(), "template": flag(), "asset_lock_filename": nullable(text()) }), &["filename"])),
     })
 }
@@ -86,11 +87,24 @@ pub(super) fn delivery() -> Value {
     )
 }
 
-fn render() -> Value {
+fn render(visual_diff: bool) -> Value {
+    let modes: &[&str] = if visual_diff {
+        &["clay", "normals", "albedo"]
+    } else {
+        &[
+            "clay",
+            "normals",
+            "wireframe",
+            "meshlets",
+            "albedo",
+            "shaded",
+            "contact",
+        ]
+    };
     object(
         json!({
             "filename": text(),
-            "mode": string_enum(&["clay", "normals", "wireframe", "meshlets", "albedo", "shaded", "contact"]),
+            "mode": string_enum(modes),
             "view": nullable(string_enum(&["iso", "front", "back", "left", "right", "top", "bottom"])),
             "size": nullable(count()),
         }),

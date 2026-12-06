@@ -5,7 +5,11 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::{SessionError, SessionErrorKind as Kind};
 
-/// Canonical host grant used to admit lexical descendants without traversing links.
+/// Canonical grant in a trusted directory tree on the host.
+/// Component and identity checks reject redirects and detect replacement between checks.
+/// Unix uses device and inode numbers; other platforms use a creation-time signature.
+/// The host must prevent uncoordinated renames or replacements of these directories
+/// during operations, since safe `std` filesystem APIs resolve paths again at use time.
 pub(crate) struct NativeRoot {
     configured: PathBuf,
     canonical: PathBuf,
@@ -14,7 +18,7 @@ pub(crate) struct NativeRoot {
 
 impl NativeRoot {
     pub(crate) fn new(path: &Path) -> Result<Self, SessionError> {
-        let configured = std::path::absolute(path)?;
+        let configured = crate::store::checked_root(path, false)?;
         let metadata = fs::symlink_metadata(&configured)?;
         if is_link(&metadata) || !metadata.is_dir() {
             return Err(excluded(path, "host root must be a directory"));
@@ -35,6 +39,19 @@ impl NativeRoot {
         &self.canonical
     }
 
+    pub(super) fn recheck(&self) -> Result<Metadata, SessionError> {
+        let checked = crate::store::checked_root(&self.canonical, false)?;
+        let root = fs::symlink_metadata(&checked)?;
+        if is_link(&root)
+            || !root.is_dir()
+            || !same_identity(&self.identity, &root)
+            || fs::canonicalize(&checked)? != self.canonical
+        {
+            return Err(excluded(&checked, "authorized root changed"));
+        }
+        Ok(root)
+    }
+
     pub(crate) fn select(&self, requested: &Path) -> Result<PathBuf, SessionError> {
         let path = std::path::absolute(requested)?;
         let relative = path
@@ -51,15 +68,7 @@ impl NativeRoot {
             .map_err(|_| excluded(path, "outside the authorized root"))?;
         validate_components(relative)?;
         let mut current = self.canonical.clone();
-        let root = fs::symlink_metadata(&current)?;
-        if is_link(&root)
-            || !root.is_dir()
-            || !same_identity(&self.identity, &root)
-            || fs::canonicalize(&current)? != current
-        {
-            return Err(excluded(&current, "authorized root changed"));
-        }
-        let mut metadata = root;
+        let mut metadata = self.recheck()?;
         for component in relative.components() {
             if !metadata.is_dir() {
                 return Err(excluded(&current, "path ancestor is not a directory"));

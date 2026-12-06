@@ -8,6 +8,9 @@ pub enum PostProcessErrorKind {
     /// Invalid pass configuration or source data.
     #[error("{0}")]
     Invalid(String),
+    /// An operation would exceed a configured resource limit.
+    #[error("{0}")]
+    LimitExceeded(String),
     /// A scene failed structural validation.
     #[error("post-processing produced an invalid scene: {0}")]
     Validation(#[from] baozi_core::ValidationError),
@@ -39,6 +42,7 @@ impl PostProcessError {
         match self.kind() {
             PostProcessErrorKind::Cancelled => "postprocess.cancelled",
             PostProcessErrorKind::Invalid(_) => "postprocess.invalid_data",
+            PostProcessErrorKind::LimitExceeded(_) => "postprocess.limit_exceeded",
             PostProcessErrorKind::Validation(_) => "postprocess.validation",
             PostProcessErrorKind::Allocation(_) => "postprocess.allocation",
         }

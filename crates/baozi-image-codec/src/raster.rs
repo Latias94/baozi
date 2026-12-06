@@ -271,7 +271,10 @@ fn decode_png(
     bytes: &[u8],
     passthrough_maximum: Option<u32>,
 ) -> Result<Option<Rgba<'static>>, PostProcessError> {
-    let invalid = |error: png::DecodingError| Format::Png.invalid(error);
+    let decode_error = |error| match error {
+        png::DecodingError::LimitsExceeded => limits.pixel_limit(),
+        error => Format::Png.invalid(error),
+    };
     let bytes = without_alignment_padding(bytes);
     let mut options = png::DecodeOptions::default();
     options.set_ignore_adler32(false);
@@ -282,12 +285,12 @@ fn decode_png(
     decoder.set_ignore_text_chunk(true);
     decoder.set_ignore_iccp_chunk(true);
     decoder.set_transformations(png::Transformations::EXPAND);
-    let info = decoder.read_header_info().map_err(invalid)?;
+    let info = decoder.read_header_info().map_err(decode_error)?;
     let dimensions = request.dimensions(limits, info.width, info.height)?;
     check_static_png(request, bytes)?;
-    let mut reader = decoder.read_info().map_err(invalid)?;
+    let mut reader = decoder.read_info().map_err(decode_error)?;
     if passthrough_maximum.is_some_and(|maximum| dimensions.longest() <= maximum) {
-        reader.finish().map_err(invalid)?;
+        reader.finish().map_err(decode_error)?;
         request.check_cancelled()?;
         return Ok(None);
     }
@@ -318,7 +321,7 @@ fn decode_png(
     if reader.info().interlaced {
         loop {
             request.check_cancelled()?;
-            let Some(row) = reader.next_interlaced_row().map_err(invalid)? else {
+            let Some(row) = reader.next_interlaced_row().map_err(decode_error)? else {
                 break;
             };
             let png::InterlaceInfo::Adam7(pass) = row.interlace() else {
@@ -329,15 +332,15 @@ fn decode_png(
     } else {
         for row in pixels.chunks_exact_mut(stride) {
             request.check_cancelled()?;
-            if reader.read_row(row).map_err(invalid)?.is_none() {
+            if reader.read_row(row).map_err(decode_error)?.is_none() {
                 return Err(Format::Png.invalid("missing pixel row"));
             }
         }
         // Poll once after the last scanline so the reader finalizes the deflate stream.
-        reader.read_row(&mut []).map_err(invalid)?;
+        reader.read_row(&mut []).map_err(decode_error)?;
     }
     request.check_cancelled()?;
-    reader.finish().map_err(invalid)?;
+    reader.finish().map_err(decode_error)?;
     pixels::raster(request, dimensions, pixels, color, false, true).map(Some)
 }
 

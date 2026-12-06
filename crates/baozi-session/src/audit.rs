@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use baozi_core::{Primitive, Scene};
 use baozi_eval::audit::{
     AuditConfig, AuditSeverity, AuditSubject, ContactAnalysis, ContactMatingExemption,
@@ -13,11 +11,12 @@ use crate::assets::{AssetContext, PreparedAssets};
 use crate::diagnostics::{DiagnosticSubject, FindingSeverity, Findings};
 use crate::error::{eval_error, invalid};
 use crate::history::HeadManifest;
+use crate::materialize::protection::InputProtection;
 use crate::store::{Maintenance, sha256_hex};
 use crate::{
-    AssetIngest, AssetLockManifest, BuildOutputs, ContactConfig, DeliverySpec, DeliveryTarget,
-    ExportSpec, ImportPolicyRecord, PoseRequest, RecipeRevision, SessionBudget, SessionControl,
-    SessionError, SessionErrorKind, SessionHost, VerifySpec, assets, mating,
+    AssetIngest, BuildOutputs, ContactConfig, DeliverySpec, DeliveryTarget, ExportSpec,
+    ImportPolicyRecord, PoseRequest, RecipeRevision, SessionBudget, SessionControl, SessionError,
+    SessionErrorKind, SessionHost, VerifySpec, assets, mating,
 };
 
 mod contacts;
@@ -28,6 +27,7 @@ pub(crate) struct Evaluation<'a, 'store> {
     pub(crate) host: &'a dyn SessionHost,
     pub(crate) budget: &'a SessionBudget,
     pub(crate) control: &'a SessionControl,
+    pub(crate) dry_run: bool,
 }
 
 pub(crate) struct SceneBuild {
@@ -35,7 +35,8 @@ pub(crate) struct SceneBuild {
     pub(crate) build_key: String,
     pub(crate) mating: Vec<ContactMatingExemption>,
     pub(crate) findings: Findings,
-    pub(crate) input_paths: Vec<PathBuf>,
+    pub(crate) input_protection: InputProtection,
+    pub(crate) validate_f32_export_precision: bool,
 }
 
 pub(crate) struct PreparedScene {
@@ -46,18 +47,30 @@ pub(crate) struct PreparedScene {
     pub(crate) delivery: DeliverySpec,
 }
 
+impl PreparedScene {
+    pub(crate) fn new(build: SceneBuild, delivery: DeliverySpec) -> Self {
+        Self {
+            build,
+            pose: None,
+            pose_key: serde_json::Value::Null,
+            contacts: None,
+            delivery,
+        }
+    }
+}
+
 impl Evaluation<'_, '_> {
     pub(crate) fn assets(
         &self,
         recipe: &Recipe,
         policy: &ImportPolicyRecord,
-        prior: Option<&AssetLockManifest>,
+        prior: Option<&RecipeRevision>,
         ingest: Option<&AssetIngest>,
         refresh: bool,
     ) -> Result<PreparedAssets, SessionError> {
         assets::prepare(
             recipe,
-            prior,
+            prior.map(|revision| (&revision.asset_lock, revision.model_kernel_version.as_str())),
             ingest,
             refresh,
             &AssetContext {
@@ -66,6 +79,7 @@ impl Evaluation<'_, '_> {
                 policy,
                 budget: self.budget,
                 control: self.control,
+                persist: !self.dry_run,
             },
         )
     }
@@ -79,7 +93,7 @@ impl Evaluation<'_, '_> {
         let assets = self.assets(
             &recipe,
             &revision.import_policy,
-            Some(&revision.asset_lock),
+            Some(revision),
             None,
             false,
         )?;
@@ -95,7 +109,7 @@ impl Evaluation<'_, '_> {
     ) -> Result<SceneBuild, SessionError> {
         let result = compile_recipe(
             recipe,
-            &self.budget.model,
+            &assets.resolver.compile_budget(&self.budget.model),
             &revision.compile_profile.into(),
             &mut assets.resolver,
             CsgControl {
@@ -114,7 +128,7 @@ impl Evaluation<'_, '_> {
         })?;
         let mut findings = Findings::default();
         for diagnostic in assets.diagnostics {
-            findings.producer(diagnostic);
+            findings.producer_scoped(diagnostic.diagnostic, Some(diagnostic.logical_ref));
         }
         findings.truncation(assets.diagnostics_truncated, strict, "import");
         // In lenient mode a dropped observation can still reach the caller's severity threshold.
@@ -150,37 +164,33 @@ impl Evaluation<'_, '_> {
                 .map(mating::exemption)
                 .collect(),
             findings,
-            input_paths: assets.input_paths,
+            input_protection: assets.input_protection,
+            validate_f32_export_precision: revision.compile_profile.validate_f32_export_precision,
         })
     }
 
     pub(crate) fn prepare_scene(
         &self,
-        mut build: SceneBuild,
-        delivery: DeliverySpec,
+        prepared: &mut PreparedScene,
         pose_request: &PoseRequest,
         strict: bool,
-    ) -> Result<PreparedScene, SessionError> {
+    ) -> Result<(), SessionError> {
+        let build = &mut prepared.build;
         self.condition(
             &mut build.scene,
             &mut build.mating,
             &mut build.findings,
-            &delivery,
+            &prepared.delivery,
             strict,
+            build.validate_f32_export_precision,
         )?;
-        let (pose, pose_key) = if matches!(pose_request, PoseRequest::Rest {}) {
+        (prepared.pose, prepared.pose_key) = if matches!(pose_request, PoseRequest::Rest {}) {
             (None, serde_json::json!("rest"))
         } else {
             let (pose, key) = self.sample(&build.scene, pose_request)?;
             (Some(pose), key)
         };
-        Ok(PreparedScene {
-            build,
-            pose,
-            pose_key,
-            contacts: None,
-            delivery,
-        })
+        Ok(())
     }
 
     pub(crate) fn condition(
@@ -190,14 +200,12 @@ impl Evaluation<'_, '_> {
         findings: &mut Findings,
         delivery: &DeliverySpec,
         strict: bool,
+        validate_f32_export_precision: bool,
     ) -> Result<(), SessionError> {
         let diagnostics = self
             .host
             .condition_scene(scene, delivery, mating, self.control)?;
-        for diagnostic in diagnostics.diagnostics {
-            findings.producer(diagnostic);
-        }
-        findings.truncation(diagnostics.diagnostics_truncated, strict, "post-process");
+        findings.host(diagnostics, strict, "post-process");
         scene
             .validate_with_cancellation(&self.control.cancellation)
             .map_err(|error| {
@@ -206,7 +214,17 @@ impl Evaluation<'_, '_> {
                     .err()
                     .unwrap_or_else(|| SessionError::new(SessionErrorKind::ValidationFailed, error))
             })?;
-        Ok(())
+        if validate_f32_export_precision {
+            baozi_model::lower::validate_f32_quantization_safety(scene).map_err(|error| {
+                let kind = if error.kind == ModelErrorKind::BudgetExceeded {
+                    SessionErrorKind::BudgetExceeded
+                } else {
+                    SessionErrorKind::ValidationFailed
+                };
+                SessionError::new(kind, error)
+            })?;
+        }
+        self.control.check()
     }
 
     pub(crate) fn sample(
@@ -230,6 +248,7 @@ impl Evaluation<'_, '_> {
                 "name": scene.animations[id.index()].name,
                 "time_bits": time_seconds.to_bits(),
             }),
+            (None, PoseRequest::AtTime { .. }) => serde_json::json!("sampled_rest"),
             _ => serde_json::json!("rest"),
         };
         Ok((pose, key))
@@ -275,10 +294,7 @@ impl Evaluation<'_, '_> {
             strict,
             self.control,
         )?;
-        findings.truncation(export.diagnostics.diagnostics_truncated, strict, "export");
-        for diagnostic in export.diagnostics.diagnostics {
-            findings.producer(diagnostic);
-        }
+        findings.host(export.diagnostics, strict, "export");
         Ok(export.assets)
     }
 
@@ -382,7 +398,7 @@ impl Evaluation<'_, '_> {
         lint: bool,
     ) -> Result<String, SessionError> {
         let profile = serde_json::json!({
-            "version": "baozi-session-audit-profile-v1",
+            "version": "baozi-session-audit-profile-v2",
             "fail_on": verify.fail_on,
             "strict": verify.strict,
             "max_texture_size": verify.max_texture_size,

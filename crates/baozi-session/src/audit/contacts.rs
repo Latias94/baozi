@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+
+use baozi_core::{NodeId, Scene};
 use baozi_eval::audit::{
     ContactAuditConfig, ContactAuditReport, ContactBody, ContactClassification, ContactPairReport,
     analyze_pose_contacts, analyze_scene_contacts,
@@ -42,14 +45,25 @@ impl Evaluation<'_, '_> {
             None => analyze_scene_contacts(scene, &config, cancel),
         }
         .map_err(eval_error)?;
-        record(&mut prepared.build.findings, &analysis.report, settings);
+        record(
+            &mut prepared.build.findings,
+            scene,
+            &analysis.report,
+            settings,
+        );
         prepared.contacts = Some(analysis);
         Ok(())
     }
 }
 
-fn record(findings: &mut Findings, report: &ContactAuditReport, config: &ContactConfig) {
+fn record(
+    findings: &mut Findings,
+    scene: &Scene,
+    report: &ContactAuditReport,
+    config: &ContactConfig,
+) {
     use ContactClassification::{Contact, Disjoint, Intersecting, NearGap, Unknown};
+    let mut endpoints = None;
     let mut reported_pairs = 0;
     let mut reported_intersections = 0;
     let mut reported_unknown = 0;
@@ -81,7 +95,8 @@ fn record(findings: &mut Findings, report: &ContactAuditReport, config: &Contact
             }
         };
         reported_pairs += 1;
-        record_pair(findings, report, pair, code, severity);
+        let keys = endpoints.get_or_insert_with(|| ContactKeys::new(scene));
+        record_pair(findings, report, keys, pair, code, severity);
     }
     let counts = report.status_counts;
     let all_relevant = counts.intersecting + counts.unknown + counts.near_gap + counts.contact;
@@ -141,18 +156,24 @@ fn record(findings: &mut Findings, report: &ContactAuditReport, config: &Contact
 fn record_pair(
     findings: &mut Findings,
     report: &ContactAuditReport,
+    keys: &ContactKeys<'_>,
     pair: &ContactPairReport,
     code: &str,
     severity: FindingSeverity,
 ) {
-    let Some(a) = report.bodies.get(pair.body_a).map(endpoint) else {
+    let Some(body_a) = report.bodies.get(pair.body_a) else {
         findings.incomplete();
         return;
     };
-    let Some(b) = report.bodies.get(pair.body_b).map(endpoint) else {
+    let Some(body_b) = report.bodies.get(pair.body_b) else {
         findings.incomplete();
         return;
     };
+    let (a, stable_a) = keys.endpoint(body_a);
+    let (b, stable_b) = keys.endpoint(body_b);
+    if !stable_a || !stable_b {
+        findings.incomplete();
+    }
     let (a, b, witness_a, witness_b) = if a <= b {
         (a, b, pair.witness_a, pair.witness_b)
     } else {
@@ -175,12 +196,90 @@ fn record_pair(
     finding.witness_b = witness_b.filter(|point| point.iter().all(|axis| axis.is_finite()));
 }
 
-fn endpoint(body: &ContactBody) -> ContactEndpoint {
-    ContactEndpoint {
-        node_path_or_id: body
-            .node
-            .map_or_else(|| format!("mesh:{}", body.mesh), |id| format!("node:{id}")),
-        instance_id: body.instance.map(|id| id.0),
-        placement_index: body.placement_index,
+struct ContactKeys<'a> {
+    scene: &'a Scene,
+    parents: Vec<Option<NodeId>>,
+    name_counts: BTreeMap<&'a str, usize>,
+    instance_ordinals: Vec<u32>,
+}
+
+impl<'a> ContactKeys<'a> {
+    fn new(scene: &'a Scene) -> Self {
+        let mut parents = vec![None; scene.nodes.len()];
+        let mut name_counts = BTreeMap::new();
+        for (id, node) in scene.nodes_iter() {
+            if let Some(name) = &node.name {
+                *name_counts.entry(name.as_str()).or_default() += 1;
+            }
+            for child in &node.children {
+                parents[child.index()] = Some(id);
+            }
+        }
+        let mut counts = vec![0; scene.nodes.len()];
+        let instance_ordinals = scene
+            .mesh_instances_iter()
+            .map(|(_, instance)| {
+                let count = &mut counts[instance.node.index()];
+                let ordinal = *count;
+                *count += 1;
+                ordinal
+            })
+            .collect();
+        Self {
+            scene,
+            parents,
+            name_counts,
+            instance_ordinals,
+        }
+    }
+
+    fn path(&self, node: NodeId) -> Option<String> {
+        let name = self.scene[node]
+            .name
+            .as_deref()
+            .filter(|name| !name.is_empty())?;
+        // Authored placement names are unique. Ambiguous imported names and unnamed
+        // endpoints cannot establish correspondence with an earlier revision.
+        if self.name_counts.get(name) != Some(&1) {
+            return None;
+        }
+        let mut names = Vec::new();
+        let mut cursor = Some(node);
+        while let Some(id) = cursor {
+            if let Some(name) = &self.scene[id].name {
+                names.push(name);
+            }
+            cursor = self.parents[id.index()];
+        }
+        let mut path = String::new();
+        for name in names.into_iter().rev() {
+            path.push('/');
+            path.push_str(&name.replace('~', "~0").replace('/', "~1"));
+        }
+        Some(path)
+    }
+
+    fn endpoint(&self, body: &ContactBody) -> (ContactEndpoint, bool) {
+        let path = body.node.and_then(|node| self.path(node));
+        let stable = path.is_some();
+        let instance_id = body.instance.map(|id| {
+            if stable {
+                self.instance_ordinals[id.index()]
+            } else {
+                id.0
+            }
+        });
+        let node_path_or_id = path.unwrap_or_else(|| {
+            body.node
+                .map_or_else(|| format!("mesh:{}", body.mesh), |id| format!("node:{id}"))
+        });
+        (
+            ContactEndpoint {
+                node_path_or_id,
+                instance_id,
+                placement_index: body.placement_index,
+            },
+            stable,
+        )
     }
 }

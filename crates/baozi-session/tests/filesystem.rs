@@ -13,8 +13,9 @@ use support::{apply, edit, history, run};
 #[test]
 fn recreate_keeps_reachable_checkpoints_and_rejects_old_commit_ids() {
     let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().canonicalize().unwrap();
     let control = SessionControl::default();
-    let session = Session::new(FsStore::init(directory.path()).unwrap());
+    let session = Session::new(FsStore::init(&path).unwrap());
     let first = apply(&session, "first", "a");
     history(
         &session,
@@ -28,13 +29,14 @@ fn recreate_keeps_reachable_checkpoints_and_rejects_old_commit_ids() {
     assert_ne!(result.head.head_commit, old.head_commit);
     assert_eq!(result.head.commit_seq, old.commit_seq);
     assert_eq!(result.head.recipe_rev, old.recipe_rev);
-    let session = Session::new(FsStore::open(directory.path()).unwrap());
+    let session = Session::new(FsStore::open(&path).unwrap());
     let failure = session
         .execute(
             SessionRequest::History(HistoryRequest::Rollback {
                 request_id: "old-id".into(),
                 expected_head: ExpectedHead::ForceLatest,
                 target: RevisionTarget::Commit(first.head.head_commit.unwrap()),
+                message: None,
             }),
             &control,
         )
@@ -46,7 +48,7 @@ fn recreate_keeps_reachable_checkpoints_and_rejects_old_commit_ids() {
     );
     assert_eq!(recovered.head.recipe_rev, first.head.recipe_rev);
     assert!(!apply(&session, "second", "b").replayed);
-    let read_only = Session::new(FsStore::open_read_only(directory.path()).unwrap());
+    let read_only = Session::new(FsStore::open_read_only(&path).unwrap());
     assert_eq!(
         read_only
             .execute(
@@ -91,7 +93,8 @@ fn replay_skips_conflicting_external_paths_and_delivery_is_retriable() {
     });
     let spec = MaterializeSpec {
         output_dir: destination,
-        overwrite: false,
+        overwrite: true,
+        target_filenames: Default::default(),
     };
     request.materialize = Some(spec.clone());
     let receipt = session
@@ -146,6 +149,104 @@ fn replay_skips_conflicting_external_paths_and_delivery_is_retriable() {
 }
 
 #[test]
+fn superseded_automatic_delivery_conflicts_even_when_newer_output_already_matches() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let store = FsStore::init(root.join("session")).unwrap();
+    let session = Session::new(store.clone());
+    let control = SessionControl {
+        export_root: Some(root.clone()),
+        ..SessionControl::default()
+    };
+    let spec = MaterializeSpec {
+        output_dir: root.join("output"),
+        overwrite: true,
+        target_filenames: Default::default(),
+    };
+    let submit = |session: &Session, id: &str, name: &str| {
+        let SessionRequest::Edit(mut request) = edit(id, ExpectedHead::ForceLatest, name) else {
+            unreachable!()
+        };
+        request.outputs.checkout_recipe = Some(CheckoutRecipeSpec {
+            filename: "model.bzi".into(),
+            template: false,
+            asset_lock_filename: None,
+        });
+        request.materialize = Some(spec.clone());
+        session
+            .execute(SessionRequest::Edit(request), &control)
+            .unwrap()
+    };
+    let initial = submit(&session, "initial", "newer");
+    assert!(initial.committed);
+    assert_eq!(
+        initial.materialization.unwrap().status,
+        MaterializationStatus::Complete
+    );
+    let target = spec.output_dir.join("model.bzi");
+    let newer_bytes = fs::read(&target).unwrap();
+
+    let (published, commits) = mpsc::channel();
+    let writer = Session::new(store.clone().with_fault_injector(move |point| {
+        if point == FaultPoint::AfterHeadCommitBeforeReturn {
+            published.send(()).unwrap();
+        }
+        Ok(())
+    }));
+    let (older, newer) = std::thread::scope(|scope| {
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(store.root().join("MATERIALIZE.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let older = scope.spawn(|| submit(&writer, "older", "older"));
+        commits.recv_timeout(Duration::from_secs(5)).unwrap();
+        let newer = scope.spawn(|| submit(&writer, "newer", "newer"));
+        commits.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Both commits are visible before either delivery can acquire its publication lock.
+        drop(lock);
+        (older.join().unwrap(), newer.join().unwrap())
+    });
+    assert!(older.committed && newer.committed);
+    assert_eq!(older.head.commit_seq + 1, newer.head.commit_seq);
+    let failed = older.materialization.unwrap();
+    assert_eq!(failed.status, MaterializationStatus::Failed);
+    assert_eq!(
+        failed.error.unwrap().kind,
+        SessionErrorKind::MaterializationConflict
+    );
+    let complete = newer.materialization.unwrap();
+    assert_eq!(complete.status, MaterializationStatus::Complete);
+    assert_eq!(
+        complete.files[0].status,
+        MaterializedFileOutcome::AlreadyMatched
+    );
+    assert_eq!(fs::read(&target).unwrap(), newer_bytes);
+
+    let historical = session
+        .execute(
+            SessionRequest::Build(BuildRequest {
+                action: BuildAction::Materialize,
+                artifact_ids: vec![older.artifacts[0].artifact_id.clone()],
+                materialize: Some(spec),
+                ..BuildRequest::default()
+            }),
+            &control,
+        )
+        .unwrap();
+    assert_eq!(
+        historical.materialization.unwrap().status,
+        MaterializationStatus::Complete
+    );
+    let recipe: serde_json::Value = serde_json::from_slice(&fs::read(target).unwrap()).unwrap();
+    assert_eq!(recipe["name"], "older");
+}
+
+#[test]
 fn session_directory_is_excluded_even_with_overwrite_when_staging_an_edit() {
     let directory = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(directory.path()).unwrap();
@@ -194,6 +295,7 @@ fn retained_artifacts_still_protect_inputs_of_their_original_revisions() {
             Ok(HostImport {
                 scene: baozi_core::Scene::new(),
                 format_id: "opaque".into(),
+                nested_format_ids: Vec::new(),
                 observed_assets: vec![ObservedAsset::new(
                     path.clone(),
                     AssetObservation::loaded(bytes.len() as u64),
@@ -207,12 +309,13 @@ fn retained_artifacts_still_protect_inputs_of_their_original_revisions() {
 
     let directory = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(directory.path()).unwrap();
-    for path in ["model.bzi", "lock.json"] {
+    for path in ["model.bzi", "lock.json", "recipe-input.json"] {
         fs::write(root.join(path), b"protected source").unwrap();
     }
     let control = SessionControl {
         asset_root: Some(root.clone()),
         export_root: Some(root.clone()),
+        input_paths: vec![root.join("recipe-input.json")],
         ..SessionControl::default()
     };
     let session_path = root.join("session");
@@ -244,27 +347,124 @@ fn retained_artifacts_still_protect_inputs_of_their_original_revisions() {
     assert!(current.committed);
     let reopened = Session::new(FsStore::open(&session_path).unwrap());
     reopened.gc(&control).unwrap();
+    let export_only = SessionControl {
+        export_root: Some(root.clone()),
+        ..SessionControl::default()
+    };
+    let changed_grant = SessionControl {
+        asset_root: Some(root.join("different")),
+        ..export_only.clone()
+    };
     for artifact in [&committed.artifacts[0], &ephemeral.artifacts[0]] {
-        let error = reopened
+        for delivery_control in [&export_only, &changed_grant] {
+            let error = reopened
+                .execute(
+                    SessionRequest::Build(BuildRequest {
+                        action: BuildAction::Materialize,
+                        materialize: Some(MaterializeSpec {
+                            output_dir: root.clone(),
+                            overwrite: true,
+                            target_filenames: Default::default(),
+                        }),
+                        artifact_ids: vec![artifact.artifact_id.clone()],
+                        ..BuildRequest::default()
+                    }),
+                    delivery_control,
+                )
+                .unwrap_err();
+            assert_eq!(error.kind, SessionErrorKind::PathExcluded);
+            assert_eq!(
+                fs::read(root.join(&artifact.filename)).unwrap(),
+                b"protected source"
+            );
+        }
+        let renamed = reopened
             .execute(
                 SessionRequest::Build(BuildRequest {
                     action: BuildAction::Materialize,
                     materialize: Some(MaterializeSpec {
                         output_dir: root.clone(),
                         overwrite: true,
+                        target_filenames: [(artifact.filename.clone(), "recipe-input.json".into())]
+                            .into(),
                     }),
                     artifact_ids: vec![artifact.artifact_id.clone()],
                     ..BuildRequest::default()
                 }),
-                &control,
+                &export_only,
             )
             .unwrap_err();
-        assert_eq!(error.kind, SessionErrorKind::PathExcluded);
+        assert_eq!(renamed.kind, SessionErrorKind::PathExcluded);
+    }
+    #[cfg(unix)]
+    {
+        // A source renamed to a previously unrelated output keeps its captured file identity.
+        fs::rename(root.join("model.bzi"), root.join("moved.bin")).unwrap();
+        let renamed = reopened
+            .execute(
+                SessionRequest::Build(BuildRequest {
+                    action: BuildAction::Materialize,
+                    artifact_ids: vec![committed.artifacts[0].artifact_id.clone()],
+                    materialize: Some(MaterializeSpec {
+                        output_dir: root.clone(),
+                        overwrite: true,
+                        target_filenames: [("model.bzi".into(), "moved.bin".into())].into(),
+                    }),
+                    ..BuildRequest::default()
+                }),
+                &export_only,
+            )
+            .unwrap_err();
+        assert_eq!(renamed.kind, SessionErrorKind::PathExcluded);
         assert_eq!(
-            fs::read(root.join(&artifact.filename)).unwrap(),
+            fs::read(root.join("moved.bin")).unwrap(),
             b"protected source"
         );
     }
+
+    let error = reopened
+        .materialize_generated(
+            &[RevisionTarget::Commit(
+                committed.head.head_commit.clone().unwrap(),
+            )],
+            &MaterializeSpec {
+                output_dir: root.clone(),
+                overwrite: true,
+                target_filenames: Default::default(),
+            },
+            &[(
+                "recipe-input.json".into(),
+                baozi_core::SharedBytes::from(&b"heatmap"[..]),
+            )],
+            &export_only,
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, SessionErrorKind::PathExcluded);
+
+    let report = reopened
+        .execute(
+            SessionRequest::Build(BuildRequest {
+                action: BuildAction::Materialize,
+                artifact_ids: vec![committed.artifacts[0].artifact_id.clone()],
+                materialize: Some(MaterializeSpec {
+                    output_dir: root.join("renamed"),
+                    overwrite: false,
+                    target_filenames: [("model.bzi".into(), "new.bzi".into())].into(),
+                }),
+                ..BuildRequest::default()
+            }),
+            &export_only,
+        )
+        .unwrap()
+        .materialization
+        .unwrap();
+    assert_eq!(report.status, MaterializationStatus::Complete);
+    assert_eq!(report.files[0].filename, "new.bzi");
+    assert!(
+        fs::read(root.join("renamed/new.bzi"))
+            .unwrap()
+            .starts_with(b"{")
+    );
     let limited = reopened.with_budget(SessionBudget {
         max_artifact_bytes: 1,
         ..SessionBudget::default()
@@ -276,6 +476,7 @@ fn retained_artifacts_still_protect_inputs_of_their_original_revisions() {
                 materialize: Some(MaterializeSpec {
                     output_dir: root.join("delivery"),
                     overwrite: false,
+                    target_filenames: Default::default(),
                 }),
                 artifact_ids: vec![ephemeral.artifacts[0].artifact_id.clone()],
                 ..BuildRequest::default()
@@ -285,4 +486,69 @@ fn retained_artifacts_still_protect_inputs_of_their_original_revisions() {
         .unwrap_err();
     assert_eq!(error.kind, SessionErrorKind::BudgetExceeded);
     assert!(!root.join("delivery").exists());
+}
+
+#[test]
+fn read_only_dry_run_checks_real_destinations_and_never_publishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let session_dir = root.join("session");
+    let store = FsStore::init(&session_dir).unwrap();
+    let baseline = apply(&Session::new(store), "initial", "box").head;
+    let input = root.join("recipe-input.bzi");
+    fs::write(&input, b"source").unwrap();
+    let session = Session::new(FsStore::open_read_only(&session_dir).unwrap());
+    let control = SessionControl {
+        read_only: true,
+        export_root: Some(root.clone()),
+        input_paths: vec![input.clone()],
+        ..SessionControl::default()
+    };
+    fn snapshot(
+        root: &std::path::Path,
+        dir: &std::path::Path,
+    ) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                entries.extend(snapshot(root, &entry.path()));
+            } else {
+                entries.push((
+                    entry.path().strip_prefix(root).unwrap().to_owned(),
+                    fs::read(entry.path()).unwrap(),
+                ));
+            }
+        }
+        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        entries
+    }
+    let before = snapshot(&root, &root);
+    let mut request = json!({
+        "tool": "edit", "request_id": "planned", "expected_head": baseline.expected(),
+        "ops": [{"op": "set_name", "name": "changed"}],
+        "outputs": {"checkout_recipe": {"filename": "recipe-input.bzi"}},
+        "materialize": {"output_dir": root, "overwrite": true}
+    });
+    let execute = |request: &serde_json::Value| {
+        session.dry_run_execute(
+            serde_json::from_str(&request.to_string()).unwrap(),
+            &control,
+        )
+    };
+    assert_eq!(
+        execute(&request).unwrap_err().kind,
+        SessionErrorKind::PathExcluded
+    );
+    request["materialize"]["output_dir"] = json!(session_dir);
+    assert_eq!(
+        execute(&request).unwrap_err().kind,
+        SessionErrorKind::PathExcluded
+    );
+    request["materialize"]["output_dir"] = json!(root.join("new-output"));
+    let planned = execute(&request).unwrap();
+    assert!(!planned.committed && !planned.rejected());
+    assert_eq!(planned.artifacts.len(), 1);
+    assert_eq!(planned.head, baseline);
+    assert_eq!(snapshot(&root, &root), before);
 }

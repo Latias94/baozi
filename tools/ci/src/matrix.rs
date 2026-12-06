@@ -162,6 +162,17 @@ mod tests {
     #[test]
     fn four_feature_shards_cover_all_42_profiles() {
         assert_four_shards(FACADE_FEATURES, 42, [11, 11, 10, 10]);
+        let workflow = include_str!("../../../.github/workflows/validation-jobs.yml");
+        let (_, isolated) = workflow.split_once("\n  isolated-features:\n").unwrap();
+        let job: Vec<_> = isolated
+            .lines()
+            .take_while(|line| line.trim().is_empty() || line.starts_with("    "))
+            .map(str::trim)
+            .collect();
+        assert!(job.contains(&r#"shard: ["1/4", "2/4", "3/4", "4/4"]"#));
+        let command = "- run: cargo run --locked -p ci -- features --shard ${{ matrix.shard }}";
+        assert!(job.contains(&command));
+
         let facade = include_str!("../../../crates/baozi/Cargo.toml");
         let table = facade.split_once("[features]").unwrap().1;
         let singles: BTreeSet<_> = table

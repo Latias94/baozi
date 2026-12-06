@@ -10,13 +10,50 @@ use super::{entries, parse_patch_value};
 #[test]
 fn every_node_example_roundtrips_and_required_fields_are_enforced() {
     let entries = entries();
-    assert_eq!(entries.len(), 28);
+    let mut expected: BTreeSet<_> = [
+        "box",
+        "chamfered_box",
+        "cylinder",
+        "cone",
+        "sphere",
+        "capsule",
+        "torus",
+        "extrude",
+        "revolve",
+        "sweep",
+        "loft",
+        "shell",
+        "deform",
+        "bevel_edges",
+        "subdivide",
+        "transform",
+        "mirror",
+        "paint_material",
+        "tag_faces",
+        "array_linear",
+        "array_radial",
+        "define_sockets",
+        "boolean",
+        "group",
+        "place_on_top",
+        "attach_socket",
+        "external_part",
+        "external_solid",
+    ]
+    .into_iter()
+    .collect();
     let mut names = BTreeSet::new();
     for entry in entries {
         assert!(names.insert(entry.name), "duplicate node {}", entry.name);
         assert_eq!(entry.schema["properties"]["op"]["const"], entry.name);
         let node: NodeDef = serde_json::from_value(entry.example.clone())
             .unwrap_or_else(|error| panic!("node {}: {error}", entry.name));
+        assert!(
+            expected.remove(tag(&node)),
+            "missing or unexpected {}",
+            entry.name
+        );
+        assert_eq!(tag(&node), entry.name);
         let encoded = serde_json::to_value(&node).unwrap();
         let decoded: NodeDef = serde_json::from_value(encoded.clone()).unwrap();
         assert_eq!(
@@ -59,6 +96,7 @@ fn every_node_example_roundtrips_and_required_fields_are_enforced() {
             entry.name
         );
     }
+    assert!(expected.is_empty(), "unregistered variants: {expected:?}");
 }
 
 #[test]
@@ -110,4 +148,37 @@ fn recursive_node_schema_drives_cli_unit_parsing() {
         json!(0.5)
     );
     assert!(parse_patch_value(&paint, "/selector/not/and/1/facing/angle_tol_deg", "50cm").is_err());
+}
+
+fn tag(value: &NodeDef) -> &'static str {
+    match value {
+        NodeDef::Box { .. } => "box",
+        NodeDef::ChamferedBox { .. } => "chamfered_box",
+        NodeDef::Cylinder { .. } => "cylinder",
+        NodeDef::Cone { .. } => "cone",
+        NodeDef::Sphere { .. } => "sphere",
+        NodeDef::Capsule { .. } => "capsule",
+        NodeDef::Torus { .. } => "torus",
+        NodeDef::Extrude { .. } => "extrude",
+        NodeDef::Revolve { .. } => "revolve",
+        NodeDef::Sweep { .. } => "sweep",
+        NodeDef::Loft { .. } => "loft",
+        NodeDef::Shell { .. } => "shell",
+        NodeDef::Deform { .. } => "deform",
+        NodeDef::BevelEdges { .. } => "bevel_edges",
+        NodeDef::Subdivide { .. } => "subdivide",
+        NodeDef::Transform { .. } => "transform",
+        NodeDef::Mirror { .. } => "mirror",
+        NodeDef::PaintMaterial { .. } => "paint_material",
+        NodeDef::TagFaces { .. } => "tag_faces",
+        NodeDef::ArrayLinear { .. } => "array_linear",
+        NodeDef::ArrayRadial { .. } => "array_radial",
+        NodeDef::DefineSockets { .. } => "define_sockets",
+        NodeDef::Boolean { .. } => "boolean",
+        NodeDef::Group { .. } => "group",
+        NodeDef::PlaceOnTop { .. } => "place_on_top",
+        NodeDef::AttachSocket { .. } => "attach_socket",
+        NodeDef::ExternalPart { .. } => "external_part",
+        NodeDef::ExternalSolid { .. } => "external_solid",
+    }
 }

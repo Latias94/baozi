@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::diagnostics::AuditSnapshot;
 use crate::error::{corrupt, invalid};
+use crate::materialize::protection::InputProtection;
 use crate::store::{Maintenance, ObjectKind, valid_id};
 use crate::{
     HistoryRequest, RecipeRevision, RevisionTarget, SessionArtifactRef, SessionError,
@@ -73,6 +74,9 @@ pub struct CommitRecord {
     pub artifacts: Vec<SessionArtifactRef>,
     /// Build identity for the restored or compiled recipe.
     pub build_key: Option<String>,
+    /// Optional message supplied with the mutation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     pub(crate) audit: Option<AuditSnapshot>,
 }
 
@@ -239,8 +243,63 @@ pub(crate) fn read_revision(
     store: &Maintenance<'_>,
     id: Option<&str>,
 ) -> Result<Option<RecipeRevision>, SessionError> {
-    id.map(|id| store.read_json(ObjectKind::RecipeRev, id))
-        .transpose()
+    Ok(read_revision_with_inputs(store, id)?.map(|(revision, _)| revision))
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevisionObject<R, P> {
+    revision: R,
+    input_protection: P,
+}
+
+pub(crate) fn encode_revision(
+    revision: &RecipeRevision,
+    inputs: &InputProtection,
+) -> Result<Vec<u8>, SessionError> {
+    serde_json::to_vec(&RevisionObject {
+        revision,
+        input_protection: inputs,
+    })
+    .map_err(invalid)
+}
+
+pub(crate) fn read_revision_with_inputs(
+    store: &Maintenance<'_>,
+    id: Option<&str>,
+) -> Result<Option<(RecipeRevision, InputProtection)>, SessionError> {
+    let Some(id) = id else { return Ok(None) };
+    let bytes = store.get_object(ObjectKind::RecipeRev, id)?;
+    if let Ok(stored) =
+        serde_json::from_slice::<RevisionObject<RecipeRevision, InputProtection>>(&bytes)
+    {
+        return Ok(Some((stored.revision, stored.input_protection)));
+    }
+    let revision: RecipeRevision = serde_json::from_slice(&bytes)
+        .map_err(|error| corrupt(format!("invalid revision object {id}: {error}")))?;
+    Ok(Some((revision, InputProtection::legacy())))
+}
+
+/// One physical commit returned by the history log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryLogEntry {
+    /// CAS address of this commit record.
+    pub commit_id: String,
+    /// Physical commit sequence.
+    pub commit_seq: u64,
+    /// Content revision at this commit, if any.
+    pub recipe_rev: Option<String>,
+    /// Previous physical commit, if any.
+    pub parent_commit: Option<String>,
+    /// Target of a subsequent undo at this position.
+    pub undo_target: Option<UndoTarget>,
+    /// Operation that created this commit.
+    pub action: CommitAction,
+    /// Number of artifacts produced.
+    pub artifact_count: usize,
+    /// Optional message recorded at commit time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 pub(crate) fn query(
@@ -277,15 +336,16 @@ fn log(
     while let Some(id) = cursor {
         let commit = load_commit(store, head, &id, seq)?;
         if before.is_none_or(|before| seq < before) {
-            rows.push(serde_json::json!({
-                "commit_id": id,
-                "commit_seq": seq,
-                "recipe_rev": commit.recipe_rev,
-                "parent_commit": commit.parent_commit,
-                "undo_target": commit.undo_target,
-                "action": commit.action,
-                "artifact_count": commit.artifacts.len(),
-            }));
+            rows.push(HistoryLogEntry {
+                commit_id: id,
+                commit_seq: seq,
+                recipe_rev: commit.recipe_rev,
+                parent_commit: commit.parent_commit.clone(),
+                undo_target: commit.undo_target,
+                action: commit.action,
+                artifact_count: commit.artifacts.len(),
+                message: commit.message,
+            });
             if rows.len() == limit && commit.parent_commit.is_some() {
                 last = Some(seq);
                 break;

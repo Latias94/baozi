@@ -1,22 +1,28 @@
 use std::collections::BTreeSet;
 #[cfg(not(unix))]
 use std::fs;
-use std::fs::{File, Metadata, OpenOptions, TryLockError};
-use std::io::ErrorKind;
+use std::fs::Metadata;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use baozi_core::SharedBytes;
 
-use crate::{SessionControl, SessionError, SessionErrorKind as Kind};
+use crate::store::Maintenance;
+use crate::{SessionArtifactRef, SessionControl, SessionError, SessionErrorKind as Kind};
 
 use super::paths::{
-    NativeRoot, canonical_destination, excluded, has_multiple_links, is_link, link_metadata,
-    path_key, same_identity, same_version, validate_components,
+    NativeRoot, canonical_destination, excluded, has_multiple_links, link_metadata, path_key,
+    same_identity, same_version, validate_components,
 };
-use super::{MaterializationReport, MaterializeSpec};
+use super::protection::{InputProtection, ProtectedInput};
+use super::{DeliveryScope, MaterializationReport, MaterializeSpec};
 
+mod locks;
 mod publish;
+
+use locks::acquire_lock;
+#[cfg(test)]
+use std::time::Duration;
 
 /// Rejects a native destination inside the session directory or aliasing its files.
 pub fn exclude_session_path(session_dir: &Path, destination: &Path) -> Result<(), SessionError> {
@@ -54,14 +60,24 @@ pub fn preflight_materialization(
     input_paths: &[PathBuf],
     control: &SessionControl,
 ) -> Result<(), SessionError> {
-    let _ = plan(session_dir, spec, files, input_paths, control)?;
+    let mut inputs = InputProtection::default();
+    inputs.add_paths(input_paths, control)?;
+    observe_generated(
+        &DeliveryScope {
+            session_dir,
+            inputs: &inputs,
+            control,
+        },
+        spec,
+        files,
+    )?;
     Ok(())
 }
 
 /// Stages and publishes an artifact bundle beneath the host's authorized export root.
 ///
-/// Calls for the same native session serialize on its `MATERIALIZE.lock`. If publishing
-/// fails, destinations are restored only while they still hold this attempt's files.
+/// Baozi writers sharing a destination directory serialize publication and rollback.
+/// The host must keep the export directory and its ancestors under trusted control.
 /// Delivery failures after preflight return a report with per-file outcomes.
 pub fn materialize(
     session_dir: Option<&Path>,
@@ -71,28 +87,136 @@ pub fn materialize(
     commit_seq: u64,
     control: &SessionControl,
 ) -> Result<MaterializationReport, SessionError> {
-    export_root(control)?;
-    let _lock = session_dir
-        .map(|dir| acquire_lock(dir, control))
-        .transpose()?;
-    let plan = plan(session_dir, spec, files, input_paths, control)?;
-    Ok(publish::publish(&plan, commit_seq, control))
+    let mut inputs = InputProtection::default();
+    inputs.add_paths(input_paths, control)?;
+    let scope = DeliveryScope {
+        session_dir,
+        inputs: &inputs,
+        control,
+    };
+    let _lock = lock_session(&scope)?;
+    let plan = plan_files(&scope, spec, generated_files(files))?;
+    Ok(publish::publish_checked(&plan, commit_seq, control, || {
+        Ok(())
+    }))
 }
 
-fn export_root(control: &SessionControl) -> Result<&Path, SessionError> {
-    control.check()?;
-    if control.read_only {
+pub(crate) struct ObservedTargets {
+    root: NativeRoot,
+    files: Vec<(PathBuf, Option<Metadata>)>,
+}
+
+pub(crate) fn observe_generated(
+    scope: &DeliveryScope<'_>,
+    spec: &MaterializeSpec,
+    files: &[(String, SharedBytes)],
+) -> Result<ObservedTargets, SessionError> {
+    let plan = plan_files(scope, spec, generated_files(files))?;
+    Ok(ObservedTargets {
+        root: plan.guard.root,
+        files: plan
+            .targets
+            .into_iter()
+            .map(|target| (target.path, target.before))
+            .collect(),
+    })
+}
+
+pub(crate) fn deliver_generated(
+    scope: &DeliveryScope<'_>,
+    spec: &MaterializeSpec,
+    files: &[(String, SharedBytes)],
+    observed: &ObservedTargets,
+    commit_seq: u64,
+    confirm_head: impl FnOnce() -> Result<(), SessionError>,
+) -> Result<MaterializationReport, SessionError> {
+    let _lock = lock_session(scope)?;
+    let plan = plan_files(scope, spec, generated_files(files))?;
+    observed.root.recheck()?;
+    if observed.root.path() != plan.guard.root.path() || observed.files.len() != plan.targets.len()
+    {
+        return Err(conflict(
+            plan.guard.root.path(),
+            "output plan changed after preflight",
+        ));
+    }
+    for (target, (path, before)) in plan.targets.iter().zip(&observed.files) {
+        let unchanged = match (before, &target.before) {
+            (None, None) => true,
+            (Some(before), Some(after)) => same_version(before, after),
+            _ => false,
+        };
+        if !unchanged || target.path != *path {
+            return Err(conflict(path, "destination changed after preflight"));
+        }
+    }
+    Ok(publish::publish_checked(
+        &plan,
+        commit_seq,
+        scope.control,
+        confirm_head,
+    ))
+}
+
+pub(crate) fn deliver_retained(
+    scope: &DeliveryScope<'_>,
+    spec: &MaterializeSpec,
+    artifacts: &[SessionArtifactRef],
+    store: &Maintenance<'_>,
+    commit_seq: u64,
+    dry_run: bool,
+) -> Result<Option<MaterializationReport>, SessionError> {
+    let _lock = if dry_run { None } else { lock_session(scope)? };
+    let files = artifacts.iter().map(|artifact| {
+        (
+            artifact.filename.as_str(),
+            Payload::Retained(store, artifact),
+        )
+    });
+    let plan = plan_files(scope, spec, files)?;
+    if dry_run {
+        for target in &plan.targets {
+            target.payload.copy_to(&mut io::sink(), scope.control)?;
+        }
+        return Ok(None);
+    }
+    Ok(Some(publish::publish_checked(
+        &plan,
+        commit_seq,
+        scope.control,
+        || Ok(()),
+    )))
+}
+
+fn lock_session(scope: &DeliveryScope<'_>) -> Result<Option<std::fs::File>, SessionError> {
+    if scope.control.read_only {
         return Err(SessionError::new(
             Kind::ReadOnly,
             "materialization requires a writable session",
         ));
     }
+    export_root(scope.control)?;
+    scope
+        .session_dir
+        .map(|dir| acquire_lock(dir, scope.control))
+        .transpose()
+}
+
+fn export_root(control: &SessionControl) -> Result<&Path, SessionError> {
+    control.check()?;
     control
         .export_root
         .as_deref()
         .ok_or_else(|| SessionError::new(Kind::PathExcluded, "host has no authorized export root"))
 }
 
+fn generated_files(files: &[(String, SharedBytes)]) -> impl Iterator<Item = (&str, Payload<'_>)> {
+    files
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), Payload::Generated(bytes)))
+}
+
+#[cfg(test)]
 fn plan<'a>(
     session_dir: Option<&Path>,
     spec: &MaterializeSpec,
@@ -100,7 +224,26 @@ fn plan<'a>(
     input_paths: &[PathBuf],
     control: &SessionControl,
 ) -> Result<Plan<'a>, SessionError> {
-    let guard = Guard::new(export_root(control)?, session_dir, input_paths, control)?;
+    let mut inputs = InputProtection::default();
+    inputs.add_paths(input_paths, control)?;
+    plan_files(
+        &DeliveryScope {
+            session_dir,
+            inputs: &inputs,
+            control,
+        },
+        spec,
+        generated_files(files),
+    )
+}
+
+fn plan_files<'a>(
+    scope: &DeliveryScope<'_>,
+    spec: &MaterializeSpec,
+    files: impl Iterator<Item = (&'a str, Payload<'a>)>,
+) -> Result<Plan<'a>, SessionError> {
+    let control = scope.control;
+    let guard = Guard::new(scope)?;
     let output_dir = guard.root.select(&spec.output_dir)?;
     if guard
         .inspect(&output_dir)?
@@ -109,11 +252,15 @@ fn plan<'a>(
         return Err(conflict(&output_dir, "output directory is not a directory"));
     }
     let mut names = BTreeSet::new();
-    let mut targets = Vec::with_capacity(files.len());
-    for (name, bytes) in files {
+    let mut overrides: BTreeSet<_> = spec.target_filenames.keys().map(String::as_str).collect();
+    let mut targets = Vec::new();
+    for (name, payload) in files {
         control.check()?;
         // First check the requested spelling so a link cannot disappear into its canonical path.
-        let requested = output_dir.join(artifact_path(name)?);
+        let mapped = spec.target_filenames.get(name);
+        overrides.remove(name);
+        let filename = mapped.map_or(name, String::as_str);
+        let requested = output_dir.join(artifact_path(filename)?);
         guard.inspect(&requested)?;
         let path = canonical_destination(&requested)?;
         let before = guard.inspect(&path)?;
@@ -125,7 +272,14 @@ fn plan<'a>(
             if !metadata.is_file() {
                 return Err(conflict(&path, "destination is not a regular file"));
             }
-            matched = publish::matches_bytes(&guard, &path, metadata, bytes, || control.check())?;
+            matched =
+                publish::matches_payload(&guard, &path, metadata, &payload, || control.check())?;
+            if !matched && guard.legacy_unknown {
+                return Err(conflict(
+                    &path,
+                    "original input paths are unknown for a legacy artifact or revision",
+                ));
+            }
             if !matched && !spec.overwrite {
                 return Err(conflict(
                     &path,
@@ -134,13 +288,18 @@ fn plan<'a>(
             }
         }
         targets.push(Target {
-            name,
+            name: filename.to_owned(),
             requested,
             path,
-            bytes,
+            payload,
             before,
             matched,
         });
+    }
+    if !overrides.is_empty() {
+        return Err(crate::error::invalid(
+            "target_filenames names an unknown artifact",
+        ));
     }
     for path in &names {
         if path
@@ -163,7 +322,11 @@ fn plan<'a>(
 
 fn artifact_path(name: &str) -> Result<&Path, SessionError> {
     let path = Path::new(name);
-    if name.contains('\\') || name.split('/').any(|part| matches!(part, "" | "." | "..")) {
+    if name.contains('\\')
+        || name.split('/').any(|part| {
+            matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(locks::DIRECTORY_LOCK)
+        })
+    {
         return Err(excluded(path, "artifact name must be a relative file path"));
     }
     validate_components(path)?;
@@ -177,16 +340,16 @@ struct Plan<'a> {
 }
 
 struct Target<'a> {
-    name: &'a str,
+    name: String,
     requested: PathBuf,
     path: PathBuf,
-    bytes: &'a SharedBytes,
+    payload: Payload<'a>,
     before: Option<Metadata>,
     matched: bool,
 }
 
 impl Target<'_> {
-    fn recheck(&self, guard: &Guard) -> Result<(), SessionError> {
+    fn recheck_spelling(&self, guard: &Guard) -> Result<(), SessionError> {
         guard.inspect(&self.requested)?;
         if canonical_destination(&self.requested)? != self.path {
             return Err(conflict(
@@ -194,6 +357,11 @@ impl Target<'_> {
                 "destination alias changed after preflight",
             ));
         }
+        Ok(())
+    }
+
+    fn recheck(&self, guard: &Guard) -> Result<(), SessionError> {
+        self.recheck_spelling(guard)?;
         match (&self.before, guard.inspect(&self.path)?) {
             (None, None) => Ok(()),
             (Some(before), Some(after)) if same_version(before, &after) => Ok(()),
@@ -202,31 +370,73 @@ impl Target<'_> {
     }
 }
 
+enum Payload<'a> {
+    Generated(&'a SharedBytes),
+    Retained(&'a Maintenance<'a>, &'a SessionArtifactRef),
+}
+
+impl Payload<'_> {
+    fn len(&self) -> u64 {
+        match self {
+            Self::Generated(bytes) => bytes.len() as u64,
+            Self::Retained(_, artifact) => artifact.byte_len,
+        }
+    }
+
+    fn copy_to(
+        &self,
+        destination: &mut dyn Write,
+        control: &SessionControl,
+    ) -> Result<(), SessionError> {
+        match self {
+            Self::Generated(bytes) => {
+                for block in bytes.chunks(64 * 1024) {
+                    control.check()?;
+                    destination.write_all(block)?;
+                }
+                Ok(())
+            }
+            Self::Retained(store, artifact) => store.copy_artifact(
+                &artifact.object_id,
+                artifact.byte_len,
+                &artifact.sha256,
+                destination,
+                control,
+            ),
+        }
+    }
+}
+
 struct Guard {
     root: NativeRoot,
     session: Option<PathBuf>,
-    inputs: Vec<(PathBuf, Option<Metadata>)>,
+    inputs: Vec<(PathBuf, ProtectedInput)>,
+    legacy_unknown: bool,
 }
 
 impl Guard {
-    fn new(
-        root: &Path,
-        session_dir: Option<&Path>,
-        input_paths: &[PathBuf],
-        control: &SessionControl,
-    ) -> Result<Self, SessionError> {
-        let root = NativeRoot::new(root)?;
-        let session = session_dir.map(canonical_destination).transpose()?;
-        let mut inputs = Vec::new();
-        for input in input_paths.iter().chain(&control.input_paths) {
-            control.check()?;
-            let path = canonical_destination(input)?;
-            inputs.push((path_key(&path), link_metadata(&path)?));
-        }
+    fn new(scope: &DeliveryScope<'_>) -> Result<Self, SessionError> {
+        let control = scope.control;
+        let root = NativeRoot::new(export_root(control)?)?;
+        let session = scope.session_dir.map(canonical_destination).transpose()?;
+        let mut protection = scope.inputs.clone();
+        protection.add_paths(&control.input_paths, control)?;
+        let mut legacy_unknown = protection.legacy_unknown;
+        let inputs = protection
+            .inputs()
+            .filter_map(|input| match input.path() {
+                Some(path) => Some((path_key(&path), input.clone())),
+                None => {
+                    legacy_unknown = true;
+                    None
+                }
+            })
+            .collect();
         Ok(Self {
             root,
             session,
             inputs,
+            legacy_unknown,
         })
     }
 
@@ -240,28 +450,13 @@ impl Guard {
             return Err(excluded(path, "destination has multiple hard links"));
         }
         let key = path_key(&canonical);
-        for (input, identity) in &self.inputs {
-            if key.starts_with(input)
-                || metadata
-                    .as_ref()
-                    .zip(identity.as_ref())
-                    .is_some_and(|(dest, source)| aliases(dest, source))
+        for (input, record) in &self.inputs {
+            if key.starts_with(input) || metadata.as_ref().is_some_and(|dest| record.aliases(dest))
             {
                 return Err(excluded(path, "destination aliases a protected input"));
             }
         }
         Ok(metadata)
-    }
-}
-
-fn aliases(left: &Metadata, right: &Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        same_identity(left, right)
-    }
-    #[cfg(not(unix))]
-    {
-        same_version(left, right)
     }
 }
 
@@ -315,75 +510,17 @@ fn session_file_may_alias(session: &Path, destination: &Metadata) -> Result<bool
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let metadata = entry.metadata()?;
-            if is_link(&metadata) {
+            if super::paths::is_link(&metadata) {
                 continue;
             }
             if metadata.is_dir() {
                 pending.push(entry.path());
-            } else if metadata.is_file() && aliases(destination, &metadata) {
+            } else if metadata.is_file() && same_version(destination, &metadata) {
                 return Ok(true);
             }
         }
     }
     Ok(false)
-}
-
-fn acquire_lock(session: &Path, control: &SessionControl) -> Result<File, SessionError> {
-    let root = NativeRoot::new(session)?;
-    let path = root.path().join("MATERIALIZE.lock");
-    let mut options = OpenOptions::new();
-    options.read(true).write(true);
-    let file = match options.clone().create_new(true).open(&path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-            check_lock_file(&root, &path)?;
-            options.open(&path)?
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let opened = file.metadata()?;
-    if !same_identity(&opened, &check_lock_file(&root, &path)?) {
-        return Err(conflict(
-            &path,
-            "materialization lock changed while opening it",
-        ));
-    }
-    let start = Instant::now();
-    let mut delay = Duration::from_millis(2);
-    loop {
-        control.check()?;
-        match file.try_lock() {
-            Ok(()) => {
-                if !same_identity(&opened, &check_lock_file(&root, &path)?) {
-                    return Err(conflict(
-                        &path,
-                        "materialization lock changed while acquiring it",
-                    ));
-                }
-                return Ok(file);
-            }
-            Err(TryLockError::Error(error)) => return Err(error.into()),
-            Err(TryLockError::WouldBlock) => {
-                let left = control.lock_timeout.saturating_sub(start.elapsed());
-                if left.is_zero() {
-                    return Err(SessionError::new(
-                        Kind::LockTimeout,
-                        "timed out acquiring MATERIALIZE.lock",
-                    ));
-                }
-                std::thread::sleep(delay.min(left));
-                delay = (delay * 2).min(Duration::from_millis(50));
-            }
-        }
-    }
-}
-
-fn check_lock_file(root: &NativeRoot, path: &Path) -> Result<Metadata, SessionError> {
-    root.metadata(path)?
-        .filter(|metadata| {
-            metadata.is_file() && !is_link(metadata) && !has_multiple_links(metadata)
-        })
-        .ok_or_else(|| excluded(path, "materialization lock must be a regular file"))
 }
 
 fn conflict(path: &Path, reason: &str) -> SessionError {

@@ -69,13 +69,18 @@ fn persisted_findings_preserve_measurement_bits_for_exact_deltas() {
 }
 
 fn two_boxes(session: &Session, id: &str, x: f64, config: serde_json::Value) -> SessionReceipt {
-    let request = json!({
+    let mut request = json!({
         "tool": "edit", "request_id": id, "expected_head": "force_latest", "verify": { "contact_config": config },
         "ops": [{"op": "replace_recipe", "recipe": {
             "schema_version": 1, "defs": {"block": {"op": "box", "size": [1, 1, 1]}},
             "roots": [{"source": "block", "name": "a"}, {"source": "block", "name": "b", "transform": {"translate": [x, 0.2, 0.1]}}],
         }}],
     });
+    if id == "crossing" {
+        request["ops"][0]["recipe"]["roots"].as_array_mut().unwrap().insert(0, json!({
+            "source": "block", "name": "unrelated", "transform": {"translate": [10.0, 0.0, 0.0]},
+        }));
+    }
     session
         .execute_json(&request.to_string(), &SessionControl::default())
         .unwrap()
@@ -155,6 +160,113 @@ fn contact_budget_and_unreported_intersections_always_fail_closed() {
     assert!(gate.witness_a.is_none() && gate.witness_b.is_none());
 }
 
+#[test]
+fn mating_budget_alone_still_blocks_session_verification() {
+    struct MatingMetadata;
+    impl SessionHost for MatingMetadata {
+        fn condition_scene(
+            &self,
+            scene: &mut Scene,
+            _: &DeliverySpec,
+            _: &mut Vec<ContactMatingExemption>,
+            _: &SessionControl,
+        ) -> Result<HostDiagnostics, SessionError> {
+            let mut nodes = scene
+                .mesh_instances_iter()
+                .map(|(_, instance)| instance.node);
+            let target = nodes.next().unwrap();
+            let child = nodes.next().unwrap();
+            drop(nodes);
+            mating::update_metadata(
+                scene,
+                &[ContactMatingExemption {
+                    target_leaf_nodes: vec![target; 4097],
+                    child_leaf_nodes: vec![child],
+                    reference_node: target,
+                    plane_point_local: [0.5, 0.0, 0.0],
+                    plane_normal_local: [1.0, 0.0, 0.0],
+                    u_axis_local: [0.0, 1.0, 0.0],
+                    v_axis_local: [0.0, 0.0, 1.0],
+                    footprint_min_uv: [-0.5, -0.5],
+                    footprint_max_uv: [0.5, 0.5],
+                    expected_gap_meters: 0.002,
+                    band_tolerance_meters: 0.0002,
+                    label: None,
+                }],
+            );
+            Ok(HostDiagnostics::default())
+        }
+    }
+    let session = Session::new(MemoryStore::new()).with_host(MatingMetadata);
+    let rejected = two_boxes(
+        &session,
+        "mating",
+        1.002,
+        json!({
+            "enabled": true, "fail_on_unknown": false, "max_triangle_checks": 4096,
+        }),
+    );
+    let contacts = &rejected.data["lint"]["contacts"];
+    assert_eq!(contacts["mating_budget_exceeded"], true);
+    assert_eq!(contacts["status_counts"]["unknown"], 0);
+    assert_eq!(contacts["status_counts"]["near_gap"], 1);
+    assert_eq!(contacts["budget_incomplete"], false);
+    assert_eq!(contacts["unexamined_pairs"], 0);
+    assert!(!rejected.committed && !rejected.finding_set_complete);
+    assert!(
+        rejected
+            .gate_failures
+            .iter()
+            .any(|failure| failure.code == "contact.budget_incomplete")
+    );
+}
+
+#[test]
+fn omitted_warning_threshold_and_pose_failure_preserve_known_gates() {
+    struct Truncated;
+    impl SessionHost for Truncated {
+        fn condition_scene(
+            &self,
+            _: &mut Scene,
+            _: &DeliverySpec,
+            _: &mut Vec<ContactMatingExemption>,
+            _: &SessionControl,
+        ) -> Result<HostDiagnostics, SessionError> {
+            Ok(HostDiagnostics {
+                diagnostics_truncated: true,
+                max_dropped_diagnostic_severity: Some(baozi_import::Severity::Warning),
+                ..HostDiagnostics::default()
+            })
+        }
+    }
+    let session = Session::new(MemoryStore::new()).with_host(Truncated);
+    let control = SessionControl::default();
+    let mut edit = json!({"tool":"edit", "request_id": "truncated", "expected_head": "force_latest", "ops": [{"op":"replace_recipe", "recipe":{"schema_version":1}}], "verify":{"strict": false, "fail_on":"warning"}});
+    let rejected = session.execute_json(&edit.to_string(), &control).unwrap();
+    assert!(
+        rejected
+            .gate_failures
+            .iter()
+            .any(|failure| failure.code == "session.host_diagnostic_omitted")
+    );
+    edit["verify"] =
+        json!({"strict": true, "pose":{"kind":"at_time", "clip":{"index":4}, "time_seconds":0.0}});
+    let rejected = session.execute_json(&edit.to_string(), &control).unwrap();
+    assert!(!rejected.finding_set_complete && !rejected.committed);
+    assert!(
+        rejected
+            .gate_failures
+            .iter()
+            .any(|failure| failure.code == "session.diagnostics_truncated")
+    );
+    assert!(
+        rejected
+            .gate_failures
+            .iter()
+            .any(|failure| failure.code == "validation_failed")
+    );
+}
+
 struct DiagnosticHost {
     truncated: bool,
     textures_exhausted: bool,
@@ -176,12 +288,14 @@ impl SessionHost for DiagnosticHost {
                 Vec::new()
             },
             diagnostics_truncated: self.truncated,
+            max_dropped_diagnostic_severity: None,
         })
     }
 
     fn preview_textures(
         &self,
         _scene: &Scene,
+        _pose: Option<&baozi_eval::ScenePose>,
         _mode: PreviewMode,
         _max_bytes: usize,
         _control: &SessionControl,
@@ -272,6 +386,7 @@ fn output_failure_preserves_gates_and_lint_observed_before_rendering() {
                     "Observed before output",
                 )],
                 diagnostics_truncated: true,
+                max_dropped_diagnostic_severity: None,
             })
         }
 

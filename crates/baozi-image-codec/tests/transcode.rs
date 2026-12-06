@@ -16,7 +16,8 @@ use std::io::Cursor;
 use baozi_core::{Image, ImageData, ImageId, MetadataValue, PixelFormat, Scene, Texture};
 use baozi_image_codec::{DecodeLimits, TextureTranscoder};
 use baozi_postprocess::{
-    CancellationToken, PassContext, Pipeline, PostProcessErrorKind, PostProcessPass,
+    CancellationToken, PassContext, Pipeline, PostProcessError, PostProcessErrorKind,
+    PostProcessPass,
 };
 use image::{ExtendedColorType, ImageEncoder, codecs};
 
@@ -107,18 +108,31 @@ fn fixture_bmp() -> Vec<u8> {
     bytes
 }
 
-fn assert_invalid(data: ImageData, codec: TextureTranscoder, expected: &str) {
+fn transcode_error(data: ImageData, codec: TextureTranscoder) -> PostProcessError {
     let mut scene = scene([data]);
     let original = scene.images.clone();
     let error = codec
         .into_pass()
         .run(&mut scene, &mut PassContext::default())
         .unwrap_err();
+    assert_eq!(scene.images, original);
+    error
+}
+
+fn assert_invalid(data: ImageData, codec: TextureTranscoder, expected: &str) {
+    let error = transcode_error(data, codec);
     assert!(
         matches!(error.kind(), PostProcessErrorKind::Invalid(message) if message.contains(expected)),
         "expected {expected:?}, got {error:?}"
     );
-    assert_eq!(scene.images, original);
+}
+
+fn assert_pixel_limit(data: ImageData, codec: TextureTranscoder) {
+    let error = transcode_error(data, codec);
+    assert!(
+        matches!(error.kind(), PostProcessErrorKind::LimitExceeded(message) if message.contains("pixel memory limit")),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -520,10 +534,9 @@ fn checks_dimensions_and_pixel_memory_before_decoding() {
         codec(DecodeLimits::default().with_max_dimension(1)),
         "dimension",
     );
-    assert_invalid(
+    assert_pixel_limit(
         tga(),
         codec(DecodeLimits::default().with_max_pixel_bytes(7)),
-        "pixel memory",
     );
     assert_invalid(
         tga(),
@@ -540,11 +553,10 @@ fn checks_dimensions_and_pixel_memory_before_decoding() {
     );
 
     let bmp = fixture_bmp();
-    assert_invalid(
+    assert_pixel_limit(
         encoded(&bmp, None, None),
         // The RGBA8 plane fits, but the decoded RGB plane also needs space.
         codec(DecodeLimits::default().with_max_pixel_bytes(8)),
-        "pixel memory",
     );
 }
 
@@ -682,10 +694,9 @@ fn decodes_interlaced_png_and_lossy_webp() {
         82, 73, 70, 70, 38, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 32, 26, 0, 0, 0, 48, 1, 0, 157, 1,
         42, 2, 0, 1, 0, 0, 0, 0, 37, 164, 0, 3, 112, 0, 254, 254, 200, 182, 0, 0, 0,
     ];
-    assert_invalid(
+    assert_pixel_limit(
         encoded(VP8, None, None),
         TextureTranscoder::png().with_limits(DecodeLimits::default().with_max_pixel_bytes(389)),
-        "pixel memory",
     );
     let mut scene = scene([ADAM7, VP8].map(|bytes| encoded(bytes, None, None)));
     Pipeline::new()

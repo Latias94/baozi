@@ -130,10 +130,11 @@ pub(crate) fn corrupt(message: impl std::fmt::Display) -> SessionError {
 }
 
 pub(crate) fn eval_error(error: baozi_eval::EvalError) -> SessionError {
-    let kind = if matches!(error, baozi_eval::EvalError::Cancelled) {
-        SessionErrorKind::Cancelled
-    } else {
-        SessionErrorKind::ValidationFailed
+    use baozi_eval::EvalError;
+    let kind = match error {
+        EvalError::Cancelled => SessionErrorKind::Cancelled,
+        EvalError::LimitExceeded(_) | EvalError::Allocation => SessionErrorKind::BudgetExceeded,
+        _ => SessionErrorKind::ValidationFailed,
     };
     SessionError::new(kind, error)
 }

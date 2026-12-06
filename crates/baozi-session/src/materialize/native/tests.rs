@@ -10,6 +10,7 @@ fn fixture() -> (tempfile::TempDir, MaterializeSpec, SessionControl) {
     let spec = MaterializeSpec {
         output_dir: root.join("out"),
         overwrite: false,
+        target_filenames: Default::default(),
     };
     let control = SessionControl {
         export_root: Some(root),
@@ -239,4 +240,54 @@ fn session_lock_serializes_materialization_and_honors_the_timeout() {
         MaterializationStatus::Complete
     );
     assert!(session.join("MATERIALIZE.lock").is_file());
+}
+
+#[test]
+fn distinct_sessions_share_the_destination_directory_lock() {
+    let (_temp, spec, mut control) = fixture();
+    fs::create_dir(&spec.output_dir).unwrap();
+    let root = control.export_root.as_ref().unwrap().clone();
+    let other_session = root.join("other-session");
+    fs::create_dir(&other_session).unwrap();
+    let files = batch(&[("target.bin", b"data")]);
+    let plan = plan(None, &spec, &files, &[], &control).unwrap();
+    let held = locks::lock_directory(&plan.guard, &spec.output_dir, &control).unwrap();
+    control.lock_timeout = Duration::ZERO;
+    let report = materialize(Some(&other_session), &spec, &files, &[], 1, &control).unwrap();
+    assert_eq!(report.status, MaterializationStatus::Failed);
+    assert_eq!(report.error.unwrap().kind, Kind::LockTimeout);
+    assert!(!spec.output_dir.join("target.bin").exists());
+    drop(held);
+    assert_eq!(
+        materialize(None, &spec, &files, &[], 1, &control)
+            .unwrap()
+            .status,
+        MaterializationStatus::Complete
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn native_roots_reject_redirects_in_ancestors() {
+    let (_temp, _, mut control) = fixture();
+    let root = control.export_root.as_ref().unwrap().clone();
+    let real = root.join("real");
+    fs::create_dir_all(real.join("child")).unwrap();
+    std::os::unix::fs::symlink(&real, root.join("alias")).unwrap();
+    control.export_root = Some(root.join("alias/child"));
+    let spec = MaterializeSpec {
+        output_dir: control.export_root.clone().unwrap(),
+        overwrite: false,
+        target_filenames: Default::default(),
+    };
+    let error = preflight_materialization(
+        None,
+        &spec,
+        &batch(&[("asset.bin", b"data")]),
+        &[],
+        &control,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, Kind::PathExcluded);
+    assert!(!real.join("child/asset.bin").exists());
 }

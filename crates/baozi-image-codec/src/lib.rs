@@ -150,10 +150,11 @@ impl DecodeLimits {
     }
 
     fn pixel_limit(self) -> PostProcessError {
-        PostProcessError::invalid(format!(
+        PostProcessErrorKind::LimitExceeded(format!(
             "image exceeds the pixel memory limit of {} bytes",
             self.max_pixel_bytes
         ))
+        .into()
     }
 }
 

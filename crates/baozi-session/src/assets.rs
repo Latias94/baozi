@@ -5,23 +5,27 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::path::PathBuf;
 
-use baozi_core::{CancellationToken, SharedBytes};
 use baozi_import::{
-    AssetObservation, Diagnostic, ImageLoadPolicy, ImportError, ImportErrorKind, ImportLimits,
-    ImportMode, ImportOptions, IoError, Severity,
+    Diagnostic, ImageLoadPolicy, ImportError, ImportErrorKind, ImportLimits, ImportMode,
+    ImportOptions, IoError, Severity,
 };
 use baozi_model::external::{ExternalAssetRequest, ExternalAssetResolver, ResolvedExternalAsset};
-use baozi_model::recipe::{NodeDef, compute_build_key};
-use baozi_model::{ModelError, ModelErrorKind, ModelLedger, Recipe};
+use baozi_model::recipe::NodeDef;
+use baozi_model::{ModelBudget, ModelError, ModelErrorKind, ModelLedger, Recipe};
 use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::store::{self, Maintenance, ObjectKind};
-use crate::{
-    HostImport, SessionBudget, SessionControl, SessionError, SessionErrorKind as Kind, SessionHost,
-};
+use crate::materialize::protection::InputProtection;
+use crate::revision::invalid_model;
+use crate::store::{self, Maintenance};
+use crate::{SessionBudget, SessionControl, SessionError, SessionErrorKind as Kind, SessionHost};
 
+mod graph;
+mod lock;
+mod memory;
 mod snapshot;
+pub(crate) use graph::placed_external_definitions;
+use lock::{build_lock, load_locked};
 use snapshot::{AssetName, Capture, Files, Quota, ScopeIo};
 
 /// Explicit source for a fresh asset snapshot.
@@ -62,8 +66,37 @@ pub struct ImportPolicyRecord {
     pub strict: bool,
     /// Persisted image loading behavior.
     pub image_load_policy: ImportImageLoadPolicy,
-    /// Additional format IDs the host must support.
+    /// Explicit format requirements on input, or all requirements in a stored revision.
     pub required_formats: Vec<String>,
+    /// Caller-specified requirements when a stored revision also has locked imports.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explicit_required_formats: Option<Vec<String>>,
+}
+
+impl ImportPolicyRecord {
+    fn explicit_formats(&self) -> &[String] {
+        self.explicit_required_formats
+            .as_deref()
+            .unwrap_or(&self.required_formats)
+    }
+
+    pub(crate) fn record_formats(&mut self, lock: &AssetLockManifest) {
+        let mut explicit = self
+            .explicit_required_formats
+            .take()
+            .unwrap_or_else(|| std::mem::take(&mut self.required_formats));
+        explicit.sort_unstable();
+        explicit.dedup();
+        self.required_formats = explicit
+            .iter()
+            .map(String::as_str)
+            .chain(lock.format_ids())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        self.explicit_required_formats = (!lock.assets.is_empty()).then_some(explicit);
+    }
 }
 
 /// External dependencies grouped by the recipe's exact logical reference.
@@ -108,9 +141,9 @@ impl AssetLockManifest {
             .map(move |path| root.join(path))
     }
 
-    /// Lists the primary format IDs selected by the locked imports.
+    /// Lists primary and nested format IDs selected by the locked imports.
     pub fn format_ids(&self) -> impl Iterator<Item = &str> {
-        self.assets.values().map(|asset| asset.format_id.as_str())
+        self.assets.values().flat_map(LockedAsset::format_ids)
     }
 }
 
@@ -120,11 +153,36 @@ impl AssetLockManifest {
 pub struct LockedAsset {
     /// Format ID selected for the primary file, used to bypass probing on replay.
     pub format_id: String,
+    /// Sorted, distinct format IDs selected by nested imports. Legacy locks omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_format_ids: Option<Vec<String>>,
     /// Legacy identity of the primary path and its observed model dependencies.
     pub content_digest: String,
     /// Files keyed by normalized relative `AssetPath` spelling.
     #[serde(deserialize_with = "unique_asset_map")]
     pub files: BTreeMap<String, LockedFileEntry>,
+}
+
+impl LockedAsset {
+    fn format_ids(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.format_id.as_str()).chain(
+            self.nested_format_ids
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(String::as_str),
+        )
+    }
+
+    fn matches_record(&self, saved: &Self) -> bool {
+        self.format_id == saved.format_id
+            && self.content_digest == saved.content_digest
+            && self.files == saved.files
+            && saved
+                .nested_format_ids
+                .as_ref()
+                .is_none_or(|ids| self.nested_format_ids.as_ref() == Some(ids))
+    }
 }
 
 fn unique_asset_map<'de, D, T>(deserializer: D) -> Result<BTreeMap<String, T>, D::Error>
@@ -201,20 +259,38 @@ pub(crate) struct AssetContext<'a> {
     pub(crate) policy: &'a ImportPolicyRecord,
     pub(crate) budget: &'a SessionBudget,
     pub(crate) control: &'a SessionControl,
+    pub(crate) persist: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct PreparedAssets {
     pub(crate) lock: AssetLockManifest,
     pub(crate) resolver: LockedAssetResolver,
-    pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) diagnostics: Vec<AssetDiagnostic>,
     pub(crate) diagnostics_truncated: bool,
     pub(crate) max_dropped_diagnostic_severity: Option<Severity>,
-    pub(crate) input_paths: Vec<PathBuf>,
+    pub(crate) input_protection: InputProtection,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AssetDiagnostic {
+    pub(crate) logical_ref: String,
+    pub(crate) diagnostic: Diagnostic,
 }
 
 #[derive(Default)]
-pub(crate) struct LockedAssetResolver(BTreeMap<String, (ResolvedExternalAsset, usize)>);
+pub(crate) struct LockedAssetResolver {
+    assets: BTreeMap<String, (ResolvedExternalAsset, usize)>,
+    retained_bytes: usize,
+}
+
+impl LockedAssetResolver {
+    pub(crate) fn compile_budget(&self, budget: &ModelBudget) -> ModelBudget {
+        let mut budget = budget.clone();
+        budget.max_memory_bytes = budget.max_memory_bytes.saturating_sub(self.retained_bytes);
+        budget
+    }
+}
 
 impl ExternalAssetResolver for LockedAssetResolver {
     fn resolve(
@@ -222,47 +298,41 @@ impl ExternalAssetResolver for LockedAssetResolver {
         request: &ExternalAssetRequest,
         ledger: &mut ModelLedger,
     ) -> Result<ResolvedExternalAsset, ModelError> {
-        let (asset, snapshot_bytes) = self.0.get(&request.logical_ref).ok_or_else(|| {
+        let (asset, clone_bytes) = self.assets.get(&request.logical_ref).ok_or_else(|| {
             ModelError::new(
                 ModelErrorKind::ExternalAssetError,
                 unpinned(&request.logical_ref).to_string(),
             )
         })?;
-        ledger.charge_memory(*snapshot_bytes)?;
+        ledger.charge_memory(*clone_bytes)?;
         Ok(asset.clone())
     }
 }
 
 pub(crate) fn prepare(
     recipe: &Recipe,
-    prior: Option<&AssetLockManifest>,
+    prior: Option<(&AssetLockManifest, &str)>,
     ingest: Option<&AssetIngest>,
     refresh: bool,
     ctx: &AssetContext<'_>,
 ) -> Result<PreparedAssets, SessionError> {
     ctx.control.check()?;
-    for id in &ctx.policy.required_formats {
+    for id in ctx.policy.explicit_formats() {
         check_format(ctx.host, id)?;
     }
-    let refs: BTreeSet<&str> = recipe
-        .defs
-        .values()
-        .filter_map(|def| match def {
-            NodeDef::ExternalPart { logical_ref } | NodeDef::ExternalSolid { logical_ref, .. } => {
-                Some(logical_ref.as_str())
-            }
-            _ => None,
-        })
-        .collect();
+    let placed = placed_external_definitions(recipe)
+        .into_iter()
+        .filter_map(logical_ref)
+        .collect::<BTreeSet<_>>();
+    let refs: BTreeSet<&str> = recipe.defs.values().filter_map(logical_ref).collect();
     let replay = prior.filter(|_| ingest.is_none() && !refresh);
     let mut assets = PreparedAssets::default();
     let mut quota = Quota::new(ctx.budget);
-    if let Some(lock) = replay {
-        if let Some(prefix) = &lock.authorized_root_prefix
-            && !AssetName::is_normalized(prefix)
-        {
-            return Err(corrupt_lock(prefix));
+    if let Some((lock, kernel_version)) = replay {
+        if refs.is_empty() {
+            return Ok(assets);
         }
+        preflight_locked(lock, kernel_version, &refs, ctx)?;
         assets
             .lock
             .authorized_root_prefix
@@ -273,11 +343,16 @@ pub(crate) fn prepare(
                 .assets
                 .get(reference)
                 .ok_or_else(|| unpinned(reference))?;
-            check_format(ctx.host, &locked.format_id)?;
-            let primary = AssetName::parse(reference)?;
             let files = load_locked(locked, &mut quota, ctx)?;
             let io = ScopeIo::locked(&files, ctx.control);
-            import_scope(&mut assets, reference, &primary, &io, Some(locked), ctx)?;
+            import_scope(
+                &mut assets,
+                reference,
+                &io,
+                Some(locked),
+                placed.contains(reference),
+                ctx,
+            )?;
         }
         return Ok(assets);
     }
@@ -287,7 +362,7 @@ pub(crate) fn prepare(
     }
     let expected = ingest.and_then(|source| source.expected_asset_lock.as_ref());
     if !refs.is_empty() || ingest.is_some() {
-        if ctx.control.read_only {
+        if ctx.persist && ctx.control.read_only {
             return Err(SessionError::new(
                 Kind::ReadOnly,
                 "asset ingest requires a writable session",
@@ -296,9 +371,15 @@ pub(crate) fn prepare(
         let capture = Capture::new(ingest, ctx.budget, ctx.control)?;
         for reference in refs {
             ctx.control.check()?;
-            let primary = AssetName::parse(reference)?;
             let io = ScopeIo::capture(&capture, &mut quota, ctx.control);
-            if let Err(error) = import_scope(&mut assets, reference, &primary, &io, None, ctx) {
+            if let Err(error) = import_scope(
+                &mut assets,
+                reference,
+                &io,
+                None,
+                placed.contains(reference),
+                ctx,
+            ) {
                 if matches!(error.kind, Kind::CompileFailed | Kind::UnsupportedFeature)
                     && let Some(expected) = expected
                     && differs_from(reference, &io.files(), expected, ctx.control)?
@@ -313,19 +394,71 @@ pub(crate) fn prepare(
             assets.lock.authorized_root_prefix =
                 capture.authorized_root_prefix().map(str::to_owned);
         }
-        assets.input_paths = capture.input_paths();
-        capture.persist(ctx)?;
+        assets.input_protection = capture.input_protection();
+        if ctx.persist {
+            capture.persist(ctx)?;
+        }
     } else {
         verify_expected(&assets.lock, expected)?;
     }
     Ok(assets)
 }
 
+fn logical_ref(def: &NodeDef) -> Option<&str> {
+    match def {
+        NodeDef::ExternalPart { logical_ref } | NodeDef::ExternalSolid { logical_ref, .. } => {
+            Some(logical_ref)
+        }
+        _ => None,
+    }
+}
+
+fn preflight_locked(
+    lock: &AssetLockManifest,
+    kernel_version: &str,
+    refs: &BTreeSet<&str>,
+    ctx: &AssetContext<'_>,
+) -> Result<(), SessionError> {
+    if kernel_version != baozi_model::CRATE_VERSION {
+        return Err(SessionError::new(
+            Kind::UnsupportedFeature,
+            format!(
+                "locked assets use model kernel version {kernel_version:?}; this host uses {:?}",
+                baozi_model::CRATE_VERSION
+            ),
+        ));
+    }
+    if let Some(prefix) = &lock.authorized_root_prefix
+        && !AssetName::is_normalized(prefix)
+    {
+        return Err(corrupt_lock(prefix));
+    }
+    for reference in refs {
+        ctx.control.check()?;
+        AssetName::parse(reference)?;
+        let scope = lock
+            .assets
+            .get(*reference)
+            .ok_or_else(|| unpinned(reference))?;
+        for id in scope.format_ids() {
+            check_format(ctx.host, id)?;
+        }
+    }
+    Ok(())
+}
+
 fn verify_expected(
     lock: &AssetLockManifest,
     expected: Option<&AssetLockManifest>,
 ) -> Result<(), SessionError> {
-    if expected.is_some_and(|expected| expected.assets != lock.assets) {
+    if expected.is_some_and(|expected| {
+        expected.assets.len() != lock.assets.len()
+            || expected.assets.iter().any(|(reference, saved)| {
+                lock.assets
+                    .get(reference)
+                    .is_none_or(|scope| !scope.matches_record(saved))
+            })
+    }) {
         return Err(mismatch());
     }
     Ok(())
@@ -372,21 +505,23 @@ fn check_format(host: &dyn SessionHost, id: &str) -> Result<(), SessionError> {
 fn import_scope(
     prepared: &mut PreparedAssets,
     reference: &str,
-    primary: &AssetName,
     io: &ScopeIo<'_>,
     locked: Option<&LockedAsset>,
+    placed: bool,
     ctx: &AssetContext<'_>,
 ) -> Result<(), SessionError> {
-    io.require_primary(primary)?;
+    let primary = AssetName::parse(reference)?;
+    io.require_primary(&primary)?;
     let defaults = ImportLimits::default();
     let model = &ctx.budget.model;
+    let available = model.max_memory_bytes - prepared.resolver.retained_bytes;
     let limits = defaults
         .with_max_file_bytes(
             defaults
                 .max_file_bytes
                 .min(ctx.budget.max_asset_bytes as u64),
         )
-        .with_max_total_bytes(defaults.max_total_bytes.min(model.max_memory_bytes as u64))
+        .with_max_total_bytes(defaults.max_total_bytes.min(available as u64))
         .with_max_files(defaults.max_files.min(ctx.budget.max_asset_files))
         .with_max_vertices(defaults.max_vertices.min(model.max_vertices))
         .with_max_indices(
@@ -414,30 +549,56 @@ fn import_scope(
     // Lenient plugins can handle an I/O error and return a scene anyway.
     io.check_refusal()?;
     ctx.control.check()?;
-    let report = imported.map_err(|error| import_error(reference, &error))?;
+    let mut report = imported.map_err(|error| import_error(reference, &error))?;
     check_format(ctx.host, &report.format_id)?;
-    let files = io.files();
-    let scope = build_lock(&report, primary, &files, ctx.control)?;
-    if locked.is_some_and(|locked| *locked != scope) {
-        return Err(SessionError::new(
-            Kind::AssetLockMismatch,
-            format!("locked import changed for {reference:?}"),
-        ));
+    report.nested_format_ids.sort_unstable();
+    report.nested_format_ids.dedup();
+    for id in &report.nested_format_ids {
+        check_format(ctx.host, id)?;
     }
-    let footprint = files.values().flatten().map(SharedBytes::len).sum();
-    prepared.resolver.0.insert(
-        reference.into(),
-        (
-            ResolvedExternalAsset {
-                scene: report.scene,
-                content_digest: scope.content_digest.clone(),
-                logical_ref: primary.path().as_str().to_owned(),
-            },
-            footprint,
-        ),
-    );
+
+    let mut ledger = ModelLedger::new(model);
+    ledger
+        .charge_memory(prepared.resolver.retained_bytes)
+        .map_err(invalid_model)?;
+    let clone_bytes = memory::bill_scene(&report.scene, &mut ledger, ctx.control)?;
+    let files = io.files();
+    let mut scope = build_lock(&report, &primary, &files, ctx.control)?;
+    if let Some(saved) = locked {
+        if !scope.matches_record(saved) {
+            return Err(SessionError::new(
+                Kind::AssetLockMismatch,
+                format!("locked import changed for {reference:?}"),
+            ));
+        }
+        if saved.nested_format_ids.is_none() && report.nested_format_ids.is_empty() {
+            scope.nested_format_ids = None;
+        }
+    }
+    if placed {
+        let logical_ref = primary.path().as_str();
+        let id_bytes = scope.content_digest.len() + logical_ref.len();
+        ledger
+            .charge_memory(id_bytes + reference.len())
+            .map_err(invalid_model)?;
+        prepared.resolver.retained_bytes = ledger.usage().memory_bytes;
+        prepared.resolver.assets.insert(
+            reference.to_owned(),
+            (
+                ResolvedExternalAsset {
+                    scene: report.scene,
+                    content_digest: scope.content_digest.clone(),
+                    logical_ref: logical_ref.to_owned(),
+                },
+                clone_bytes + id_bytes,
+            ),
+        );
+    } else {
+        drop(report.scene);
+    }
     prepared.lock.assets.insert(reference.into(), scope);
     prepared.collect_diagnostics(
+        reference,
         report.diagnostics,
         report.diagnostics_truncated,
         report.max_dropped_diagnostic_severity,
@@ -449,6 +610,7 @@ fn import_scope(
 impl PreparedAssets {
     fn collect_diagnostics(
         &mut self,
+        logical_ref: &str,
         diagnostics: Vec<Diagnostic>,
         truncated: bool,
         max_dropped: Option<Severity>,
@@ -463,156 +625,16 @@ impl PreparedAssets {
         self.diagnostics_truncated |= truncated || dropped.is_some();
         self.max_dropped_diagnostic_severity = self.max_dropped_diagnostic_severity.max(dropped);
         self.diagnostics
-            .extend(diagnostics.into_iter().take(retained));
+            .extend(
+                diagnostics
+                    .into_iter()
+                    .take(retained)
+                    .map(|diagnostic| AssetDiagnostic {
+                        logical_ref: logical_ref.to_owned(),
+                        diagnostic,
+                    }),
+            );
     }
-}
-
-fn build_lock(
-    report: &HostImport,
-    primary: &AssetName,
-    files: &Files,
-    control: &SessionControl,
-) -> Result<LockedAsset, SessionError> {
-    let mut entries = BTreeMap::new();
-    for (path, bytes) in files {
-        control.check()?;
-        entries.insert(
-            path.as_str().to_owned(),
-            file_entry(bytes.as_ref(), control)?,
-        );
-    }
-    let mut dependencies = BTreeMap::new();
-    for observed in &report.observed_assets {
-        let path = observed.path.as_str();
-        let Some(entry) = entries.get_mut(path) else {
-            return Err(unpinned(path));
-        };
-        entry.status = match observed.status {
-            AssetObservation::Loaded { byte_len, .. } if entry.byte_len == Some(byte_len) => {
-                LockedFileStatus::Present
-            }
-            AssetObservation::Failed if entry.byte_len.is_some() => LockedFileStatus::DecodeFailed,
-            AssetObservation::Missing if entry.byte_len.is_none() => LockedFileStatus::Missing,
-            _ => {
-                return Err(SessionError::new(
-                    Kind::CompileFailed,
-                    format!("import observation differs from snapshot for {path:?}"),
-                ));
-            }
-        };
-        // Only observations participate in the old CLI's model dependency identity.
-        dependencies.insert(
-            path.to_owned(),
-            entry
-                .model_dep_digest
-                .clone()
-                .unwrap_or_else(|| "missing".into()),
-        );
-    }
-    Ok(LockedAsset {
-        format_id: report.format_id.clone(),
-        content_digest: compute_build_key(
-            primary.path().as_str(),
-            &dependencies,
-            "kitbash dependencies v1",
-        ),
-        files: entries,
-    })
-}
-
-fn load_locked(
-    lock: &LockedAsset,
-    quota: &mut Quota,
-    ctx: &AssetContext<'_>,
-) -> Result<Files, SessionError> {
-    let mut files = BTreeMap::new();
-    for (name, entry) in &lock.files {
-        ctx.control.check()?;
-        let path = AssetName::parse(name)
-            .ok()
-            .filter(|path| path.path().as_str() == name)
-            .ok_or_else(|| corrupt_lock(name))?;
-        quota
-            .admit_file()
-            .map_err(|error| backend_error(name, &error))?;
-        let bytes = match entry.status {
-            LockedFileStatus::Missing => None,
-            LockedFileStatus::Present | LockedFileStatus::DecodeFailed => {
-                let id = entry
-                    .object_id
-                    .as_deref()
-                    .filter(|id| store::valid_id(id))
-                    .ok_or_else(|| corrupt_lock(name))?;
-                let len = entry
-                    .byte_len
-                    .and_then(|len| usize::try_from(len).ok())
-                    .ok_or_else(|| corrupt_lock(name))?;
-                quota
-                    .admit_bytes(len)
-                    .map_err(|error| backend_error(name, &error))?;
-                let bytes = ctx.store.get_object(ObjectKind::Asset, id)?;
-                if bytes.len() != len {
-                    return Err(corrupt_lock(name));
-                }
-                Some(bytes)
-            }
-        };
-        let mut actual = file_entry(bytes.as_ref(), ctx.control)?;
-        actual.status = entry.status;
-        if actual != *entry {
-            return Err(corrupt_lock(name));
-        }
-        files.insert(path.into_path(), bytes);
-    }
-    Ok(files)
-}
-
-fn file_entry(
-    bytes: Option<&SharedBytes>,
-    control: &SessionControl,
-) -> Result<LockedFileEntry, SessionError> {
-    match bytes {
-        Some(bytes) => Ok(LockedFileEntry {
-            status: LockedFileStatus::Present,
-            byte_len: Some(bytes.len() as u64),
-            sha256: Some(store::sha256_hex(bytes)),
-            object_id: Some(store::object_id(ObjectKind::Asset, bytes)),
-            model_dep_digest: Some(model_dep_digest(bytes, &control.cancellation)?),
-        }),
-        None => Ok(LockedFileEntry {
-            status: LockedFileStatus::Missing,
-            byte_len: None,
-            sha256: None,
-            object_id: None,
-            model_dep_digest: None,
-        }),
-    }
-}
-
-fn model_dep_digest(
-    bytes: &[u8],
-    cancellation: &CancellationToken,
-) -> Result<String, SessionError> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let empty = BTreeMap::new();
-    let mut hex = [0; 16_384];
-    let mut digest = compute_build_key("", &empty, "kitbash file v1");
-    for chunk in bytes.chunks(hex.len() / 2) {
-        if cancellation.is_cancelled() {
-            return Err(SessionError::new(
-                Kind::Cancelled,
-                "asset hashing cancelled",
-            ));
-        }
-        let (pairs, _) = hex.as_chunks_mut::<2>();
-        for (byte, pair) in chunk.iter().zip(pairs) {
-            pair[0] = HEX[usize::from(byte >> 4)];
-            pair[1] = HEX[usize::from(byte & 0x0f)];
-        }
-        let block = std::str::from_utf8(&hex[..chunk.len() * 2]).expect("hex is ASCII");
-        digest = compute_build_key(&digest, &empty, block);
-    }
-    Ok(digest)
 }
 
 fn import_error(reference: &str, error: &ImportError) -> SessionError {
