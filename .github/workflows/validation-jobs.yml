@@ -93,6 +93,14 @@ jobs:
           check_members(archive, version, target)
           PY
       - run: python scripts/verify_musl_archive.py --archive dist/baozi-*-x86_64-unknown-linux-musl.tar.gz
+      - name: Record static Linux qualification evidence
+        run: |
+          {
+            printf 'Run ID: %s\nRevision: %s\nTarget: x86_64-unknown-linux-musl\n' "$GITHUB_RUN_ID" "$GITHUB_SHA"
+            printf 'Archive SHA-256 and filename:\n'
+            cat dist/baozi-*-x86_64-unknown-linux-musl.tar.gz.sha256
+            printf 'FROM scratch CLI and MCP checks: passed\n'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   native:
     name: Native checks on ${{ matrix.runner }}

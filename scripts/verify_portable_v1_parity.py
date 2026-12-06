@@ -6,6 +6,7 @@ import argparse
 import base64
 from dataclasses import dataclass
 import hashlib
+from importlib.metadata import version
 from itertools import combinations
 import json
 import math
@@ -38,6 +39,8 @@ ROUNDTRIP_COUNTS = ("mesh_count", "instance_count", "stored_triangles", "evaluat
 VARIANTS = ("default", "overrides")
 OVERRIDES = {"bolt_count": 6, "width": 0.15}  # Session request values use meters.
 PARAM_PROBES = {"width": "120mm", "bolt_count": "4", "tilt": "30deg", "has_brace": "true"}
+UNDECLARED_PARAM = "undeclared_parity_probe"
+CONTACT_ENDPOINTS = ["/base_plate", "/top_cap"]
 ARTIFACTS = ("part.glb", *(f"{mode}.png" for mode in VIEWS))
 MARKER = "BAOZI_PORTABLE_V1 "
 
@@ -78,12 +81,56 @@ def checked_receipt(receipt, *, commit=None):
     return receipt
 
 
-def normalize_check(check, names, *, passed, dropped):
+def normalize_check(check, names, *, passed, dropped, param_names_source):
     require(type(passed) is bool and isinstance(check["diagnostics"], list)
             and type(dropped) is int and dropped >= 0, "invalid check report")
     require(len(names) == len(set(names)), "duplicate check parameter name")
     return {"passed": passed, "param_names": sorted(names),
-            "diagnostics_count": len(check["diagnostics"]) + dropped}
+            "param_names_source": param_names_source, "diagnostics_count": len(check["diagnostics"]) + dropped}
+
+
+def require_undeclared_rejected(check: dict, *, passed: bool) -> None:
+    require(passed is False and any(
+        item["severity"] == "error" and f"params.{UNDECLARED_PARAM}: unknown parameter override" in item["message"]
+        for item in check["diagnostics"]
+    ), f"expected rejection of undeclared parameter {UNDECLARED_PARAM}")
+
+
+def command_version(binary: str, workspace: Path) -> str:
+    reported = run_command([binary, "--version"], cwd=workspace).stdout.decode("utf-8").strip()
+    require(bool(reported), f"{Path(binary).name} did not report a version")
+    return reported
+
+
+def native_build(binary: str, store: Path, folder: Path, build: dict) -> None:
+    for render in build.get("renders", ()):
+        require_geometry_only(render)
+    # The CLI's MCP build tool accepts the same session request as the bindings.
+    request = {"jsonrpc": "2.0"}
+    frames = (
+        {**request, "id": "init", "method": "initialize", "params": {
+            "protocolVersion": "2025-03-26", "capabilities": {},
+            "clientInfo": {"name": "portable-v1", "version": "1"},
+        }},
+        {**request, "method": "notifications/initialized"},
+        {**request, "id": "build", "method": "tools/call", "params": {
+            "name": "build", "arguments": {**build, "materialize": {"output_dir": str(folder)}},
+        }},
+    )
+    payload = "".join(json.dumps(frame) + "\n" for frame in frames).encode("utf-8")
+    output = run_command([binary, "mcp", "--session", store, "--export-root", folder],
+                         cwd=store.parent, input_bytes=payload).stdout
+    responses = {frame["id"]: frame for line in output.splitlines() if (frame := json.loads(line))}
+    require("result" in responses.get("init", {}), "MCP build initialization failed")
+    response = responses.get("build", {})
+    result = response.get("result")
+    message = response.get("error", {}).get("message", "missing or unsuccessful build response")
+    require(isinstance(result, dict) and result.get("isError") is False, f"MCP build: {message}")
+    receipt = checked_receipt(json.loads(result["content"][0]["text"]))
+    for artifact in receipt["artifacts"]:
+        name = artifact["filename"]
+        require(name in ARTIFACTS, f"unexpected MCP build artifact {name}")
+        check_artifact((folder / name).read_bytes(), artifact)
 
 
 def native_driver(binary: str, workspace: Path) -> dict:
@@ -103,13 +150,19 @@ def native_driver(binary: str, workspace: Path) -> dict:
     probe = json.loads(cli("check", fixture, *probes, "--json"))["files"][0]
     require(probe["passed"] is True and probe["lowered_digest"] == check["lowered_digest"],
             "CLI check did not accept the fixture's declared defaults")
+    unknown = json.loads(cli("check", fixture, "--param", f"{UNDECLARED_PARAM}=1", "--json",
+                             allow_check_failure=True))["files"][0]
+    require_undeclared_rejected(unknown, passed=unknown["passed"])
     evidence = {
         "check": normalize_check(check, PARAM_PROBES, passed=check["passed"],
-                                 dropped=check["dropped_diagnostics"]),
+                                 dropped=check["dropped_diagnostics"],
+                                 param_names_source="probed_and_undeclared_rejected"),
+        "provenance": {"binary_sha256": sha256(Path(binary).read_bytes()), "version": command_version(binary, workspace)},
         "formatted_sha256": sha256(cli("fmt", "--stdout", fixture)),
         "variants": {},
     }
     session("apply", fixture, "--init", commit=1)
+    build = driver_requests()["build"]
     for variant in VARIANTS:
         if variant == "overrides":
             session("session", "edit", "--set", "param.bolt_count=6", "--set", "param.width=150mm", commit=2)
@@ -118,12 +171,8 @@ def native_driver(binary: str, workspace: Path) -> dict:
                               "--session", store, "--json", allow_check_failure=True))
         folder = workspace / variant
         folder.mkdir()
-        for mode in VIEWS:
-            export = ("--out", folder / "part.glb") if mode == "clay" else ()
-            # A separate strict contact query preserves the verdict while the build uses the
-            # standard non-lint GLB path (f64 positions are quantized to f32 by glTF).
-            session("session", "build", *export, "--render", folder / f"{mode}.png",
-                    "--mode", mode, "--view", "iso", "--size", str(SIZE))
+        # Keep the strict contact query separate from GLB export, which quantizes positions to f32.
+        native_build(binary, store, folder, build)
         evidence["variants"][variant] = {
             "recipe_digest": inspection["data"]["revision"]["recipe_digest"],
             "lint": lint,
@@ -140,9 +189,15 @@ def driver_requests() -> dict:
         "inspect": {"action": "inspect"},
         "lint": {"action": "lint", "verify": {"pose": {"kind": "rest"}, "contact_config": CONTACT_CONFIG}},
         "build": {"pose": {"kind": "rest"}, "exports": [{"filename": "part.glb"}], "renders": [
-            {"filename": f"{mode}.png", "mode": mode, "view": "iso", "size": SIZE} for mode in VIEWS
+            {"filename": f"{mode}.png", "mode": mode, "view": "iso", "size": SIZE,
+             "show_grid": False, "show_overlay": False} for mode in VIEWS
         ]},
     }
+
+
+def require_geometry_only(render: dict) -> None:
+    require(render.get("show_grid") is False and render.get("show_overlay") is False,
+            "Class C requires show_grid=false and show_overlay=false")
 
 
 def check_artifact(data: bytes, handle: dict) -> None:
@@ -169,8 +224,12 @@ def python_driver(workspace: Path) -> None:
     probes = baozi3d.model.check_recipe_bzi(source, cli_params=list(PARAM_PROBES.items()))
     require(passed(probes) and probes["lowered_digest"] == check["lowered_digest"],
             "Python check did not accept the fixture's declared defaults")
+    unknown = baozi3d.model.check_recipe_bzi(source, cli_params=[(UNDECLARED_PARAM, "1")])
+    require_undeclared_rejected(unknown, passed=passed(unknown))
     evidence = {
-        "check": normalize_check(check, PARAM_PROBES, passed=passed(check), dropped=check["dropped_diagnostics"]),
+        "check": normalize_check(check, PARAM_PROBES, passed=passed(check), dropped=check["dropped_diagnostics"],
+                                 param_names_source="probed_and_undeclared_rejected"),
+        "provenance": {"module_path": str(Path(baozi3d.__file__).resolve()), "version": version("baozi3d")},
         "formatted_sha256": sha256(baozi3d.model.format_source_bzi(source).encode("utf-8")),
         "variants": {},
     }
@@ -304,7 +363,12 @@ def wasm_driver(preview: Path, workspace: Path, *, workerd=None) -> dict:
     evidence = json.loads(raw)
     check = evidence["check"]
     evidence["check"] = normalize_check(check, [entry["name"] for entry in check["params"]],
-                                        passed=check["passed"], dropped=check["droppedDiagnostics"])
+                                        passed=check["passed"], dropped=check["droppedDiagnostics"],
+                                        param_names_source="reported")
+    wasm_root = workspace / "preview" if workerd else preview
+    evidence["provenance"] = {"wasm_sha256": sha256((wasm_root / "wasm/baozi_wasm_bg.wasm").read_bytes())}
+    if workerd:
+        evidence["provenance"]["version"] = command_version(workerd, workspace)
     evidence["formatted_sha256"] = sha256(evidence.pop("formatted").encode("utf-8"))
     for variant in VARIANTS:
         folder = workspace / variant
@@ -386,6 +450,7 @@ def decode_png(data: bytes) -> Image:
     offset = len(PNG_SIGNATURE)
     header = None
     compressed = bytearray()
+    idat_started = idat_finished = False
     ended = False
     while offset + 12 <= len(data):
         size, kind = struct.unpack_from(">I4s", data, offset)
@@ -401,13 +466,17 @@ def decode_png(data: bytes) -> Image:
         else:
             require(header is not None, "expected PNG IHDR first")
             if kind == b"IDAT":
+                require(not idat_finished, "PNG IDAT chunks must be contiguous")
+                idat_started = True
                 compressed.extend(payload)
             elif kind == b"IEND":
                 require(size == 0, "invalid PNG IEND")
                 ended = True
                 break
-            elif kind == b"tRNS" or (kind != b"PLTE" and not (kind[0] & 32)):
+            elif kind == b"tRNS" or not (kind[0] & 32):
                 raise VerificationError(f"unsupported PNG chunk {kind!r}")
+            elif idat_started:
+                idat_finished = True
     require(header is not None and compressed and ended and offset == len(data), "incomplete PNG")
     width, height, bits, color_type, compression, filtering, interlace = header
     require(0 < width * height <= 1024 * 1024, "unsupported PNG dimensions")
@@ -519,11 +588,8 @@ def contact_pair(lint: dict) -> dict:
         if subject["kind"] != "contact":
             continue
         a, b = subject["a"]["node_path_or_id"], subject["b"]["node_path_or_id"]
-        other = b if a == "/base_plate" else a if b == "/base_plate" else ""
-        # place_on_top lowers the cap to an unnamed child of crown_stack. Its stable
-        # scene node index is 2 in this fixture, including after adding two studs.
-        if other == "node:2" or other.rsplit("/", 1)[-1] == "top_cap":
-            matches.append({"endpoints": sorted((a, b)), "verdict": finding["code"],
+        if sorted((a, b)) == CONTACT_ENDPOINTS:
+            matches.append({"endpoints": CONTACT_ENDPOINTS, "verdict": finding["code"],
                             "gap_meters": finding["metric"]})
     require(len(matches) == 1, f"expected one base_plate / top_cap contact verdict, got {len(matches)}")
     return matches[0]
@@ -535,21 +601,24 @@ def check_contacts(contacts: dict, pair: dict) -> None:
     require(contacts["budget_incomplete"] is False and contacts["mating_budget_exceeded"] is False
             and type(contacts["unexamined_pairs"]) is int and contacts["unexamined_pairs"] == 0,
             "contact audit exhausted a budget or left pairs unexamined")
-    require(set(statuses) == set(CONTACT_STATUSES) and all(valid_count(value) for value in statuses.values()),
+    require(isinstance(statuses, dict) and set(statuses) == set(CONTACT_STATUSES)
+            and all(valid_count(value) for value in statuses.values()),
             "contact audit returned invalid status counts")
     require(statuses["unknown"] == 0 and statuses["intersecting"] == 0,
             f"contact audit returned unknown or intersecting pairs: {statuses}")
     require(sum(statuses.values()) == count * (count - 1) // 2 and statuses["near_gap"] > 0,
             "contact audit did not account for every pair and a near gap")
     gap = pair["gap_meters"]
-    require(pair["verdict"] == "contact.near_gap" and type(gap) in (int, float)
-            and abs(gap - 0.019) <= BOUNDS_TOLERANCE,
+    require(pair["endpoints"] == CONTACT_ENDPOINTS and pair["verdict"] == "contact.near_gap"
+            and type(gap) in (int, float) and 0.019 - BOUNDS_TOLERANCE <= gap <= 0.019 + BOUNDS_TOLERANCE,
             f"expected a 0.019 m base_plate / top_cap near gap, got {pair}")
 
 
 def assemble_evidence(raw: dict, binary: str, workspace: Path, runtime: str, failures: list) -> tuple:
-    evidence = {"check": raw["check"], "formatted_sha256": raw["formatted_sha256"], "variants": {}}
+    evidence = {"check": raw["check"], "formatted_sha256": raw["formatted_sha256"],
+                "provenance": raw["provenance"], "variants": {}}
     images = {}
+    renders = driver_requests()["build"]["renders"]
     for variant in VARIANTS:
         record = raw["variants"][variant]
         row = evidence["variants"][variant] = {"recipe_digest": record["recipe_digest"]}
@@ -569,9 +638,11 @@ def assemble_evidence(raw: dict, binary: str, workspace: Path, runtime: str, fai
         except (ValueError, TypeError, KeyError, OSError, subprocess.TimeoutExpired) as exc:
             failure(failures, "C", runtime, f"GLB re-import: {exc}", variant)
         row["previews"] = {}
-        for mode in VIEWS:
+        for render in renders:
+            mode = render["mode"]
             try:
-                payload = (folder / f"{mode}.png").read_bytes()
+                require_geometry_only(render)
+                payload = (folder / render["filename"]).read_bytes()
                 image = decode_png(payload)
                 require((image.width, image.height) == (SIZE, SIZE), f"expected a {SIZE}x{SIZE} PNG")
                 count = sum(foreground_mask(image))
@@ -592,6 +663,7 @@ def failure(failures: list, category: str, runtime: str, reason: str, variant=No
 
 def compare_evidence(runtimes: dict, images: dict, failures: list) -> list:
     comparisons = []
+    valid_contacts = {}
     for name, reading in runtimes.items():
         check = reading["check"]
         if (check["passed"] is not True or check["param_names"] != sorted(PARAM_PROBES)
@@ -605,6 +677,10 @@ def compare_evidence(runtimes: dict, images: dict, failures: list) -> list:
                 check_contacts(row["contacts"], row["contact_pair"])
             except (ValueError, TypeError, KeyError) as exc:
                 failure(failures, "B", name, str(exc), variant)
+                row.pop("contacts", None)
+                row.pop("contact_pair", None)
+            else:
+                valid_contacts[name, variant] = (row["contacts"]["body_count"], row["contacts"]["status_counts"])
             if "scene" in row and "glb_reimport" in row:
                 scene, imported = row["scene"], row["glb_reimport"]
                 row["glb_source_bounds_max_delta_meters"] = bounds_delta(scene, imported)
@@ -618,11 +694,13 @@ def compare_evidence(runtimes: dict, images: dict, failures: list) -> list:
     for left, right in combinations(runtimes, 2):
         a, b = runtimes[left], runtimes[right]
         pair = f"{left} / {right}"
+        failure_count = len(failures)
         comparison = {"runtimes": [left, right], "variants": {}}
         comparisons.append(comparison)
-        for key in ("check", "formatted_sha256"):
-            if a[key] != b[key]:
-                failure(failures, "A", pair, f"{key} differs")
+        if any(a["check"][key] != b["check"][key] for key in ("passed", "param_names", "diagnostics_count")):
+            failure(failures, "A", pair, "check differs")
+        if a["formatted_sha256"] != b["formatted_sha256"]:
+            failure(failures, "A", pair, "formatted_sha256 differs")
         for variant in VARIANTS:
             first, second = a["variants"][variant], b["variants"][variant]
             row = comparison["variants"][variant] = {"previews": {}}
@@ -637,26 +715,26 @@ def compare_evidence(runtimes: dict, images: dict, failures: list) -> list:
                         failure(failures, category, pair, f"{field}.{key} differs", variant)
                 if row[f"{field}_bounds_max_delta_meters"] > BOUNDS_TOLERANCE:
                     failure(failures, category, pair, f"{field} AABB differs beyond tolerance", variant)
-            if "contacts" in first and "contacts" in second:
-                keys = ("status_counts", "body_count")
-                if any(first["contacts"][key] != second["contacts"][key] for key in keys):
-                    failure(failures, "B", pair, "contact body or status counts differ", variant)
+            first_contacts, second_contacts = (valid_contacts.get((name, variant)) for name in (left, right))
+            if first_contacts is not None and second_contacts is not None and first_contacts != second_contacts:
+                failure(failures, "B", pair, "contact body or status counts differ", variant)
             for mode in VIEWS:
                 image_a, image_b = (images[name].get((variant, mode)) for name in (left, right))
                 if image_a is None or image_b is None:
+                    failure(failures, "C", pair, f"missing {mode} preview for comparison", variant)
                     continue
                 metrics = row["previews"][mode] = compare_images(image_a, image_b)
                 if min(metrics["foreground_pixels"]) == 0 or metrics["mask_iou"] < MASK_IOU_MIN:
                     failure(failures, "C", pair, f"{mode} foreground mask IoU below {MASK_IOU_MIN}", variant)
                 if metrics["max_channel_delta"] > CHANNEL_DELTA_MAX:
                     failure(failures, "C", pair, f"{mode} RGBA8 channel delta exceeds {CHANNEL_DELTA_MAX}", variant)
+        comparison["passed"] = len(failures) == failure_count
     return comparisons
 
 
 def executable(value: str) -> str:
-    if Path(value).is_file():
-        return str(Path(value).absolute())  # Preserve a virtual environment's Python symlink.
-    return shutil.which(value) or value
+    path = value if Path(value).is_file() else shutil.which(value)
+    return str(Path(path).absolute()) if path else value  # Preserve virtual environment symlinks.
 
 
 def parse_args(argv=None):
@@ -673,7 +751,8 @@ def parse_args(argv=None):
 def qualify(args) -> dict:
     report = {"schema_version": 1, "profile": "portable-v1", "fixture": FIXTURE.as_posix(),
               "contact_config": CONTACT_CONFIG, "overrides": {"bolt_count": 6, "width": "150mm"},
-              "preview": {"pose": "rest", "view": "iso", "width": SIZE, "height": SIZE, "modes": VIEWS},
+              "preview": {"pose": "rest", "view": "iso", "width": SIZE, "height": SIZE, "modes": VIEWS,
+                          "show_grid": False, "show_overlay": False},
               "thresholds": {"bounds_meters": BOUNDS_TOLERANCE, "mask_iou": MASK_IOU_MIN,
                              "rgba8_channel_delta": CHANNEL_DELTA_MAX},
               "runtimes": {}, "failures": [], "skipped": {}}
@@ -684,7 +763,7 @@ def qualify(args) -> dict:
             failure(failures, "runtime", "workerd", "required workerd executable not found on PATH")
         else:
             report["skipped"]["workerd"] = "workerd executable not found on PATH"
-    report["git_commit"] = run_command(["git", "rev-parse", "HEAD"], cwd=ROOT).stdout.decode("ascii").strip()
+    report["checkout_commit"] = run_command(["git", "rev-parse", "HEAD"], cwd=ROOT).stdout.decode("ascii").strip()
     source = (ROOT / FIXTURE).read_bytes()
     text = source.decode("utf-8")
     report["fixture_sha256"] = sha256(source)
@@ -713,8 +792,13 @@ def qualify(args) -> dict:
                 report["runtimes"][name], images[name] = assemble_evidence(driver(folder), binary, folder, name, failures)
             except (ValueError, TypeError, KeyError, OSError, subprocess.TimeoutExpired) as exc:
                 failure(failures, "runtime", name, str(exc))
-    report["comparisons"] = compare_evidence(report["runtimes"], images, failures)
+    comparisons = report["comparisons"] = compare_evidence(report["runtimes"], images, failures)
+    complete = len(report["runtimes"]) == 4 and len(comparisons) == 6 and all(row["passed"] for row in comparisons)
+    if args.require_workerd and not complete and not failures:
+        failure(failures, "runtime", "qualification", "expected four runtimes and six comparisons")
     report["passed"] = not failures
+    report["qualified"] = complete and report["passed"]
+    report["status"] = "failed" if failures else "qualified" if complete else "partial"
     return report
 
 
@@ -730,7 +814,8 @@ def main(argv=None) -> int:
     for item in report["failures"]:
         variant = f" ({item['variant']})" if "variant" in item else ""
         print(f"{item['class']} {item['runtime']}{variant}: {item['reason']}", file=sys.stderr)
-    return 0 if report["passed"] else 1
+    passed = report["qualified"] if args.require_workerd else report["passed"]
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

@@ -52,6 +52,23 @@ fn dry_run_uses_explicit_toolchain_and_libtest_fallback() {
 }
 
 #[test]
+fn bindings_builds_all_opt_in_flavors_before_running_the_session_suite() {
+    let output = run(&["bindings", "--dry-run"]);
+    assert!(output.status.success(), "{output:?}");
+    let plan = String::from_utf8(output.stdout).unwrap();
+    let test = plan
+        .find("BAOZI_WASM_FLAVORS=session,preview,preview-csg node --test test/session_memory.mjs")
+        .expect("session suite with all opt-in flavors");
+    for flavor in ["session", "preview", "preview-csg"] {
+        assert!(
+            plan[..test].lines().any(|line| {
+                line.ends_with(&format!("node scripts/build.mjs --flavor {flavor}"))
+            })
+        );
+    }
+}
+
+#[test]
 fn required_fidelity_runs_the_khronos_cohort() {
     let output = run(&["fidelity", "--dry-run", "--require-gltf-validator"]);
     assert!(output.status.success(), "{output:?}");
