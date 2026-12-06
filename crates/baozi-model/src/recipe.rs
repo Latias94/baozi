@@ -21,6 +21,7 @@ mod animation;
 mod assembly;
 mod canonical;
 mod conditioning;
+pub mod metadata;
 pub mod params;
 /// Parsing and formatting for the `.bzi 1` recipe language.
 pub mod text;
