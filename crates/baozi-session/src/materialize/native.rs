@@ -10,9 +10,11 @@ use baozi_core::SharedBytes;
 use crate::store::Maintenance;
 use crate::{SessionArtifactRef, SessionControl, SessionError, SessionErrorKind as Kind};
 
+#[cfg(unix)]
+use super::paths::same_identity;
 use super::paths::{
     NativeRoot, canonical_destination, excluded, has_multiple_links, link_metadata, path_key,
-    same_identity, same_version, validate_components,
+    same_version, validate_components,
 };
 use super::protection::{InputProtection, ProtectedInput};
 use super::{DeliveryScope, MaterializationReport, MaterializeSpec};
@@ -474,6 +476,11 @@ fn protect_session(
     if metadata.is_some_and(has_multiple_links) {
         return Err(excluded(destination, "destination has multiple hard links"));
     }
+    // Unix directory identity uses (dev, ino) and catches bind mounts. Windows forbids
+    // directory hard links, canonical_destination already resolves junctions/subst/short
+    // paths, and NTFS created() timestamps collide for sibling directories created in
+    // the same system clock tick.
+    #[cfg(unix)]
     if let Some(identity) = link_metadata(session)?.filter(Metadata::is_dir) {
         for ancestor in destination.ancestors() {
             if link_metadata(ancestor)?
