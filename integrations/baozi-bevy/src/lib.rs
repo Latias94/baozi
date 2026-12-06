@@ -11,12 +11,17 @@ mod source;
 
 pub use report::{BaoziAnimationEntry, BaoziDiagnostic, BaoziObservedAsset, BaoziSceneReport};
 
+use std::{borrow::Cow, sync::Arc};
+
 use baozi::{
-    Diagnostic, ImportError, ImportErrorKind, ImportLimits, Importer, Pipeline, SceneSpace,
+    Diagnostic, ImportError, ImportErrorKind, ImportLimits, ImportOptions, Importer, Pipeline,
+    SceneSpace,
     eval::EvalError,
     image_codec::{DecodeImagesToRaw, DecodeLimits},
     postprocess::{PassContext, PostProcessErrorKind},
 };
+#[cfg(feature = "format-gltf")]
+use baozi::{ImportMode, formats::gltf::GltfStrictPreset};
 use bevy::{
     animation::{AnimatedBy, AnimationTargetId, graph::AnimationGraphHandle},
     asset::{AssetApp, AssetLoader, AsyncReadExt, LoadContext, ReadAssetBytesError, io::Reader},
@@ -66,6 +71,32 @@ const SUPPORTED_EXTENSIONS: &[&str] = &[
     "usdz",
 ];
 
+#[derive(Clone, Copy, Debug, Default)]
+struct ImportOverrides {
+    limits: Option<ImportLimits>,
+    #[cfg(feature = "format-gltf")]
+    strict_gltf_preset: Option<GltfStrictPreset>,
+}
+
+impl ImportOverrides {
+    fn apply<'a>(&self, defaults: &'a ImportOptions) -> Cow<'a, ImportOptions> {
+        let mut options = Cow::Borrowed(defaults);
+        if let Some(limits) = self.limits {
+            options = Cow::Owned(options.into_owned().with_limits(limits));
+        }
+        #[cfg(feature = "format-gltf")]
+        if let Some(preset) = self.strict_gltf_preset {
+            options = Cow::Owned(
+                options
+                    .into_owned()
+                    .with_mode(ImportMode::Strict)
+                    .with_option(preset),
+            );
+        }
+        options
+    }
+}
+
 /// Installs [`BaoziAssetLoader`] after Bevy's `AssetPlugin`.
 ///
 /// Use `DefaultPlugins` for rendering. Headless apps can use `MinimalPlugins`,
@@ -77,7 +108,8 @@ const SUPPORTED_EXTENSIONS: &[&str] = &[
 /// the registered file extensions at runtime.
 #[derive(Clone, Debug, Default)]
 pub struct BaoziPlugin {
-    limits: Option<ImportLimits>,
+    importer: Option<Arc<Importer>>,
+    overrides: ImportOverrides,
     extensions: Option<Vec<&'static str>>,
 }
 
@@ -88,10 +120,31 @@ impl BaoziPlugin {
         Self::default()
     }
 
-    /// Overrides the [`ImportLimits`] enforced by [`BaoziAssetLoader`].
+    /// Shares a configured Baozi [`Importer`] with the asset loader.
+    ///
+    /// The importer's limits apply to discovery, import, and default image decoding.
+    /// An explicit [`Self::with_limits`] takes precedence regardless of builder order.
+    #[must_use]
+    pub fn with_importer(mut self, importer: Arc<Importer>) -> Self {
+        self.importer = Some(importer);
+        self
+    }
+
+    /// Overrides the [`ImportLimits`] used for discovery, import, and default image decoding.
     #[must_use]
     pub fn with_limits(mut self, limits: ImportLimits) -> Self {
-        self.limits = Some(limits);
+        self.overrides.limits = Some(limits);
+        self
+    }
+
+    /// Enables [`ImportMode::Strict`] and selects the glTF tolerance preset.
+    ///
+    /// Strict mode applies to every format handled by this loader. Explicit tolerances in
+    /// [`baozi::formats::gltf::GltfOptions`] on the importer take precedence over the preset.
+    #[cfg(feature = "format-gltf")]
+    #[must_use]
+    pub fn with_strict_gltf(mut self, preset: GltfStrictPreset) -> Self {
+        self.overrides.strict_gltf_preset = Some(preset);
         self
     }
 
@@ -120,10 +173,9 @@ impl Plugin for BaoziPlugin {
         init_asset::<StandardMaterial>(app);
         init_asset::<SkinnedMeshInverseBindposes>(app);
         init_asset::<BaoziSceneReport>(app);
-        let mut loader = BaoziAssetLoader::default().with_scene_reports();
-        if let Some(limits) = self.limits {
-            loader = loader.with_limits(limits);
-        }
+        let importer = self.importer.clone().unwrap_or_default();
+        let mut loader =
+            BaoziAssetLoader::configured(importer, self.overrides).with_scene_reports();
         if let Some(extensions) = &self.extensions {
             loader = loader.with_extensions(extensions.iter().copied());
         }
@@ -165,7 +217,8 @@ fn init_asset<A: Asset>(app: &mut App) {
 /// [`baozi::postprocess::ConvertMaterialsToMetallicRoughness`] before the raw image pass.
 #[derive(TypePath)]
 pub struct BaoziAssetLoader {
-    importer: Importer,
+    importer: Arc<Importer>,
+    overrides: ImportOverrides,
     pipeline: Pipeline,
     custom_pipeline: bool,
     scene_reports: bool,
@@ -174,14 +227,7 @@ pub struct BaoziAssetLoader {
 
 impl Default for BaoziAssetLoader {
     fn default() -> Self {
-        let importer = Importer::default();
-        Self {
-            pipeline: default_pipeline(*importer.limits()),
-            importer,
-            custom_pipeline: false,
-            scene_reports: false,
-            extensions: SUPPORTED_EXTENSIONS.to_vec(),
-        }
+        Self::configured(Arc::default(), ImportOverrides::default())
     }
 }
 
@@ -193,11 +239,13 @@ impl BaoziAssetLoader {
         Self::default()
     }
 
-    /// Replaces the underlying Baozi [`Importer`].
+    /// Replaces the underlying Baozi [`Importer`] with an owned or shared importer.
+    ///
+    /// Explicit loader limits and strict glTF settings take precedence over importer defaults.
     #[must_use]
-    pub fn with_importer(mut self, importer: Importer) -> Self {
-        self.importer = importer;
-        self.update_default_pipeline(ImportLimits::default());
+    pub fn with_importer(mut self, importer: impl Into<Arc<Importer>>) -> Self {
+        self.importer = importer.into();
+        self.update_default_pipeline();
         self
     }
 
@@ -210,11 +258,22 @@ impl BaoziAssetLoader {
         self
     }
 
-    /// Overrides the [`ImportLimits`] applied to reads, validation, and default image decoding.
+    /// Overrides the [`ImportLimits`] used for discovery, import, and default image decoding.
     #[must_use]
     pub fn with_limits(mut self, limits: ImportLimits) -> Self {
-        self.importer = self.importer.with_limits(limits);
-        self.update_default_pipeline(limits);
+        self.overrides.limits = Some(limits);
+        self.update_default_pipeline();
+        self
+    }
+
+    /// Enables [`ImportMode::Strict`] and selects the glTF tolerance preset.
+    ///
+    /// Strict mode applies to every format handled by this loader. Explicit tolerances in
+    /// [`baozi::formats::gltf::GltfOptions`] on the importer take precedence over the preset.
+    #[cfg(feature = "format-gltf")]
+    #[must_use]
+    pub fn with_strict_gltf(mut self, preset: GltfStrictPreset) -> Self {
+        self.overrides.strict_gltf_preset = Some(preset);
         self
     }
 
@@ -241,9 +300,22 @@ impl BaoziAssetLoader {
         &self.extensions
     }
 
-    fn update_default_pipeline(&mut self, limits: ImportLimits) {
+    fn configured(importer: Arc<Importer>, overrides: ImportOverrides) -> Self {
+        let pipeline = default_pipeline(*overrides.apply(importer.options()).limits());
+        Self {
+            importer,
+            overrides,
+            pipeline,
+            custom_pipeline: false,
+            scene_reports: false,
+            extensions: SUPPORTED_EXTENSIONS.to_vec(),
+        }
+    }
+
+    fn update_default_pipeline(&mut self) {
         if !self.custom_pipeline {
-            self.pipeline = default_pipeline(limits);
+            let options = self.overrides.apply(self.importer.options());
+            self.pipeline = default_pipeline(*options.limits());
         }
     }
 }
@@ -301,7 +373,8 @@ impl AssetLoader for BaoziAssetLoader {
         _settings: &(),
         context: &mut LoadContext<'_>,
     ) -> Result<WorldAsset, Self::Error> {
-        let limits = self.importer.limits();
+        let options = self.overrides.apply(self.importer.options());
+        let limits = options.limits();
         let maximum = limits.max_file_bytes.min(limits.max_total_bytes);
         let mut bytes = Vec::new();
         reader
@@ -310,10 +383,10 @@ impl AssetLoader for BaoziAssetLoader {
             .await?;
         ImportLimits::check_bytes("primary file bytes", bytes.len() as u64, maximum)?;
         let path = source::primary_path(context)?;
-        let io = source::preload(&self.importer, &path, bytes, context).await?;
-        let mut report = self.importer.read_asset(&io, &path)?;
+        let io = source::preload(&self.importer, &options, &path, bytes, context).await?;
+        let mut report = self.importer.read_asset_with(&io, &path, &options)?;
         let mut passes = PassContext::default()
-            .with_cancellation(self.importer.options().cancellation().clone())
+            .with_cancellation(options.cancellation().clone())
             .with_max_diagnostics(
                 limits
                     .max_diagnostics
@@ -416,6 +489,7 @@ mod tests {
             .with_limits(limits)
             .with_extensions(["fbx", "usd"]);
         assert_eq!(loader.registered_extensions(), &["fbx", "usd"]);
-        assert_eq!(loader.importer.limits().max_file_bytes, 4096);
+        let options = loader.overrides.apply(loader.importer.options());
+        assert_eq!(options.limits().max_file_bytes, 4096);
     }
 }

@@ -3,7 +3,7 @@ use std::{
     path::{Component, Path},
 };
 
-use baozi::{AssetPath, DependencyKind, ImportLimits, Importer, MemoryAssetIo};
+use baozi::{AssetPath, DependencyKind, ImportLimits, ImportOptions, Importer, MemoryAssetIo};
 use bevy::asset::{AssetPath as BevyPath, LoadContext, ReadAssetBytesError, io::AssetReaderError};
 
 use crate::BaoziLoadError;
@@ -18,12 +18,13 @@ pub(crate) fn primary_path(context: &LoadContext<'_>) -> Result<AssetPath, Baozi
 
 pub(crate) async fn preload(
     importer: &Importer,
+    options: &ImportOptions,
     primary: &AssetPath,
     bytes: Vec<u8>,
     context: &mut LoadContext<'_>,
 ) -> Result<MemoryAssetIo, BaoziLoadError> {
     let mut total = bytes.len() as u64;
-    let limits = importer.limits();
+    let limits = options.limits();
     let source = context.path().source().clone_owned();
     let mut io = MemoryAssetIo::new();
     io.insert(primary.clone(), bytes);
@@ -31,7 +32,7 @@ pub(crate) async fn preload(
     let mut models = HashSet::from([primary.clone()]);
     let mut pending = VecDeque::from([primary.clone()]);
     while let Some(model) = pending.pop_front() {
-        let dependencies = importer.list_dependencies_asset(&io, &model)?;
+        let dependencies = importer.list_dependencies_asset_with(&io, &model, options)?;
         let mut added_library = false;
         for dependency in dependencies {
             let Some(path) = dependency.resolved.filter(relative) else {
