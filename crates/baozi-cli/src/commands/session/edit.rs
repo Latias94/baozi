@@ -7,13 +7,14 @@ use std::time::Duration;
 
 use baozi::eval::ClipSelector as EvalClip;
 use baozi::model::recipe::{NodeDef, ParamDecl, ParamValue};
+use baozi::model::{ModelErrorKind, Recipe};
 use baozi::session::{
-    AssetIngest, ClipSelector, ContactConfig, EditOp, EditRequest, ExpectedHead, FindingSeverity,
-    ImportPolicyRecord, PoseRequest, QueryKind, RevisionTarget, SessionControl, SessionError,
-    SessionErrorKind, SessionRequest, VerifySpec, registry,
+    AssetIngest, ClipSelector, ContactConfig, EditOp, EditRequest, FindingSeverity,
+    ImportPolicyRecord, PoseRequest, RecipeRevision, SessionBudget, SessionControl, SessionError,
+    SessionErrorKind, SessionRequest, VerifySpec, apply_patch_def_field, registry,
 };
 use serde::Deserialize;
-use serde_json::value::RawValue;
+use serde_json::{Value, value::RawValue};
 
 use crate::cli::FailOn;
 use crate::cli::session::{ApplyArgs, EditArgs, EditOptions, PoseArgs, VerifyArgs};
@@ -75,7 +76,7 @@ pub(super) fn apply(
         request.asset_ingest = asset_source(cli, asset_root, asset_lock, recipe_dir)?;
         request.verify = verification(&verify)?;
         request.outputs.delivery = delivery::target(target);
-        finish(cli, request, outputs, message, verify.strict)
+        finish(cli, request, outputs, message, verify.strict, &[])
     })
 }
 
@@ -112,13 +113,13 @@ pub(super) fn edit(
             }
             serde_json::from_str(&ops_json).map_err(invalid)?
         } else {
-            set_ops(cli, &args.set, &expected_head)?
+            Vec::new()
         };
         let mut request = EditRequest::new(request_id, expected_head, ops);
         request.asset_ingest = asset_source(cli, asset_root, asset_lock, None)?;
         request.verify = verification(&verify)?;
         request.outputs.delivery = delivery::target(target);
-        finish(cli, request, outputs, message, verify.strict)
+        finish(cli, request, outputs, message, verify.strict, &args.set)
     })
 }
 
@@ -127,20 +128,30 @@ fn finish(
     mut request: EditRequest,
     outputs: crate::cli::session::OutputsArgs,
     message: Option<String>,
-    strict: bool,
+    strict_import: bool,
+    assignments: &[String],
 ) -> CliResult {
-    if strict {
+    // Explicit --strict also selects strict imports. --no-strict changes only verification.
+    if strict_import {
         request.import_policy = Some(ImportPolicyRecord {
             strict: true,
             ..ImportPolicyRecord::default()
         });
     }
+    request.message = message;
     let plan = delivery::output_plan(cli, outputs, None)?;
     request.outputs.renders = plan.renders;
     request.outputs.exports = plan.exports;
     request.materialize = plan.materialize;
-    let receipt = cli.execute(SessionRequest::Edit(request))?;
-    Ok(Reply::receipt(receipt)?.with_message(message))
+    let receipt = if assignments.is_empty() {
+        cli.execute(SessionRequest::Edit(request))?
+    } else {
+        cli.session
+            .execute_edit_with_baseline(request, &cli.control, cli.dry_run, |revision| {
+                set_ops(revision, assignments, cli.session.budget(), &cli.control)
+            })?
+    };
+    Reply::receipt(receipt)
 }
 
 fn asset_source(
@@ -171,72 +182,129 @@ fn asset_source(
 }
 
 fn set_ops(
-    cli: &CliSession,
+    revision: Option<&RecipeRevision>,
     assignments: &[String],
-    expected: &ExpectedHead,
+    budget: &SessionBudget,
+    control: &SessionControl,
 ) -> Result<Vec<EditOp>> {
-    if assignments.len() > cli.session.budget().max_edit_ops {
+    if assignments.len() > budget.max_edit_ops {
         return Err(invalid("too many --set assignments for the session budget"));
     }
-    let revision = match expected {
-        ExpectedHead::Exact { commit_seq, .. } => history::commit(cli, &commit_seq.to_string())?,
-        ExpectedHead::ForceLatest => RevisionTarget::Head,
-    };
-    let inspected = cli.execute(SessionRequest::Query(QueryKind::Inspect {
-        revision,
-        def: None,
-    }))?;
-    let defs = inspected.data["recipe"]["defs"]
-        .as_object()
-        .ok_or_else(|| invalid("recipe definitions are unavailable"))?;
-    let mut params = None;
-    assignments
-        .iter()
-        .map(|assignment| {
-            let (target, value) = assignment.split_once('=').expect("validated assignment");
-            if let Some(name) = target.strip_prefix("param.") {
-                let params = match &params {
-                    Some(params) => params,
-                    None => {
-                        let source = inspected.data["revision"]["template_source_json"]
-                            .as_str()
-                            .ok_or_else(|| {
-                                SessionError::new(
-                                    SessionErrorKind::TemplateDetached,
-                                    "selected recipe has no attached template",
-                                )
-                            })?;
-                        params.insert(declarations(source)?)
-                    }
-                };
-                return Ok(EditOp::SetParam {
-                    name: name.into(),
-                    value: param(params, name, value)?,
-                });
-            }
-            let target = target.strip_prefix("defs.").ok_or_else(|| {
-                invalid("--set expects defs.NAME.FIELD, defs.NAME./POINTER, or param.NAME")
+    let revision = revision.ok_or_else(|| {
+        SessionError::new(
+            SessionErrorKind::NotFound,
+            "selected history state has no recipe",
+        )
+    })?;
+    let mut recipe = revision.recipe(&budget.model)?;
+    let mut template = revision.template_source_json.as_deref();
+    let mut declared = None;
+    let mut overrides = revision.param_overrides.clone();
+    let mut append_bytes_left = budget.max_request_bytes;
+    let mut ops = Vec::with_capacity(assignments.len());
+    for assignment in assignments {
+        control.check()?;
+        let (target, input) = assignment.split_once('=').expect("validated assignment");
+        if let Some(name) = target.strip_prefix("param.") {
+            let source = template.ok_or_else(|| {
+                SessionError::new(
+                    SessionErrorKind::TemplateDetached,
+                    "selected recipe has no attached template",
+                )
             })?;
-            // Select the longest definition prefix, so dots in definition names work too.
-            let (name, path, def) = defs
-                .iter()
-                .filter_map(|(name, def)| {
-                    let remainder = target.strip_prefix(name)?;
-                    let path = remainder
-                        .strip_prefix('.')
-                        .or_else(|| remainder.starts_with('/').then_some(remainder))?;
-                    (!path.is_empty()).then_some((name, path, def))
-                })
-                .max_by_key(|(name, ..)| name.len())
-                .ok_or_else(|| invalid(format!("no definition and field match {target:?}")))?;
-            let node: NodeDef = serde_json::from_value(def.clone()).map_err(invalid)?;
-            Ok(EditOp::PatchDefField {
-                name: name.clone(),
-                path: path.into(),
-                value: registry::parse_patch_value(&node, path, value)?,
-            })
+            let declared = match &declared {
+                Some(declared) => declared,
+                None => declared.insert(declarations(source)?),
+            };
+            let value = param(declared, name, input)?;
+            overrides.insert(name.to_owned(), value.clone());
+            ops.push(EditOp::SetParam {
+                name: name.into(),
+                value,
+            });
+            continue;
+        }
+        // The first field patch detaches the template. Preview preceding parameter edits once.
+        if let Some(source) = template.take()
+            && declared.is_some()
+        {
+            recipe = Recipe::from_json_with_params_budgeted(
+                source.as_bytes(),
+                &overrides,
+                &budget.model,
+                &budget.templates,
+            )
+            .map_err(|error| {
+                let kind = if error.kind == ModelErrorKind::BudgetExceeded {
+                    SessionErrorKind::BudgetExceeded
+                } else {
+                    SessionErrorKind::InvalidRecipe
+                };
+                SessionError::new(kind, error)
+            })?
+            .recipe;
+        }
+        ops.push(set_def(
+            &mut recipe.defs,
+            target,
+            input,
+            &mut append_bytes_left,
+        )?);
+    }
+    Ok(ops)
+}
+
+fn set_def(
+    defs: &mut BTreeMap<String, NodeDef>,
+    target: &str,
+    input: &str,
+    append_bytes_left: &mut usize,
+) -> Result<EditOp> {
+    let target = target.strip_prefix("defs.").ok_or_else(|| {
+        invalid("--set expects defs.NAME.FIELD, defs.NAME./POINTER, or param.NAME")
+    })?;
+    // Select the longest definition prefix, so dots in definition names work too.
+    let (name, path, node) = defs
+        .iter_mut()
+        .filter_map(|(name, node)| {
+            let remainder = target.strip_prefix(name)?;
+            let path = remainder
+                .strip_prefix('.')
+                .or_else(|| remainder.starts_with('/').then_some(remainder))?;
+            (!path.is_empty()).then_some((name, path, node))
         })
-        .collect()
+        .max_by_key(|(name, ..)| name.len())
+        .ok_or_else(|| invalid(format!("no definition and field match {target:?}")))?;
+    let (path, value) = patch_value(node, path, input, append_bytes_left)?;
+    apply_patch_def_field(node, &path, value.clone())?;
+    Ok(EditOp::PatchDefField {
+        name: name.clone(),
+        path,
+        value,
+    })
+}
+
+fn patch_value(
+    node: &NodeDef,
+    path: &str,
+    input: &str,
+    append_bytes_left: &mut usize,
+) -> Result<(String, Value)> {
+    // The CLI's /+ syntax appends a JSON value via an ordinary whole-array replacement.
+    if let Some(array_path) = path.strip_suffix("/+").filter(|path| path.starts_with('/')) {
+        let mut definition = serde_json::to_value(node).map_err(invalid)?;
+        if let Some(Value::Array(elements)) = definition.pointer_mut(array_path) {
+            elements.push(serde_json::from_str(input).map_err(invalid)?);
+            let value = Value::Array(std::mem::take(elements));
+            // Bound the accumulated copies before building the full request.
+            let bytes = serde_json::to_vec(&value).map_err(invalid)?.len();
+            *append_bytes_left = append_bytes_left
+                .checked_sub(bytes)
+                .ok_or_else(request_limit)?;
+            return Ok((array_path.into(), value));
+        }
+    }
+    Ok((path.into(), registry::parse_patch_value(node, path, input)?))
 }
 
 fn declarations(source: &str) -> Result<BTreeMap<String, ParamDecl>> {
@@ -281,8 +349,8 @@ fn param(
 pub(super) fn verification(args: &VerifyArgs) -> Result<VerifySpec> {
     let contact = args.contacts.config();
     Ok(VerifySpec {
-        strict: args.strict,
-        fail_on: match args.fail_on {
+        strict: args.strict(),
+        fail_on: match args.fail_on.unwrap_or(FailOn::Error) {
             FailOn::Error => FindingSeverity::Error,
             FailOn::Warning => FindingSeverity::Warning,
             FailOn::Info => FindingSeverity::Info,

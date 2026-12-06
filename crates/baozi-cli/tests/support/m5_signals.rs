@@ -92,7 +92,7 @@ fn post_commit_publication_failure_and_sigint_preserve_committed_receipt() {
     for interrupt in [false, true] {
         let temporary = tempfile::tempdir().unwrap();
         let dir = temporary.path();
-        let applied = apply_box(dir, &["--out", "initial.glb"]);
+        let applied = apply_box(dir, &["--out", "initial.glb", "--no-strict"]);
         let root = dir.join("work");
         let initial_head = fs::read(root.join("HEAD")).unwrap();
         let lock = File::options()
@@ -101,7 +101,7 @@ fn post_commit_publication_failure_and_sigint_preserve_committed_receipt() {
             .open(root.join("MATERIALIZE.lock"))
             .unwrap();
         lock.lock().unwrap();
-        let mut child = spawn_edit(dir, &["--out", "late.glb"]);
+        let mut child = spawn_edit(dir, &["--out", "late.glb", "--no-strict"]);
         wait_until(&mut child, || {
             fs::read(root.join("HEAD")).unwrap() != initial_head
         });

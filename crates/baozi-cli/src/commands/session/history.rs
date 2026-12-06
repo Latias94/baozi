@@ -97,43 +97,6 @@ pub(super) fn pin(
     })
 }
 
-pub(super) fn revision_sequence(
-    cli: &CliSession,
-    target: &RevisionTarget,
-    head: &SessionHead,
-) -> Result<u64> {
-    match target {
-        RevisionTarget::Head => Ok(head.commit_seq),
-        RevisionTarget::Genesis => Ok(0),
-        RevisionTarget::Checkpoint(name) => Ok(checkpoint_record(cli, name)?.commit_seq),
-        RevisionTarget::Commit(id) => {
-            let mut before = head.commit_seq.checked_add(1);
-            loop {
-                let receipt = cli.execute(SessionRequest::History(HistoryRequest::Log {
-                    before,
-                    limit: 1024,
-                }))?;
-                if let Some(seq) = receipt.data["commits"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|row| row["commit_id"].as_str() == Some(id))
-                    .and_then(|row| row["commit_seq"].as_u64())
-                {
-                    return Ok(seq);
-                }
-                before = receipt.data["next_before"].as_u64();
-                if before.is_none() {
-                    return Err(SessionError::new(
-                        SessionErrorKind::NotFound,
-                        "commit is not reachable from HEAD",
-                    ));
-                }
-            }
-        }
-    }
-}
-
 fn checkpoint_record(cli: &CliSession, name: &str) -> Result<CheckpointRecord> {
     let receipt = cli.execute(SessionRequest::History(HistoryRequest::CheckpointList {}))?;
     let entry = receipt.data["checkpoints"].get(name).ok_or_else(|| {
@@ -165,22 +128,10 @@ pub(super) fn checkpoint(
                 expected_head,
                 name: args.name.expect("checkpoint action required"),
                 note: args.note,
-                overwrite: false,
+                overwrite: args.overwrite,
             }
         };
-        match cli.execute(SessionRequest::History(request)) {
-            Err(error)
-                if args.overwrite
-                    && error.kind == SessionErrorKind::InvalidRequest
-                    && error.message.ends_with("already exists") =>
-            {
-                Err(SessionError::new(
-                    SessionErrorKind::UnsupportedFeature,
-                    "this session engine does not support atomic checkpoint replacement",
-                ))
-            }
-            result => Reply::receipt(result?),
-        }
+        Reply::receipt(cli.execute(SessionRequest::History(request))?)
     })
 }
 
@@ -193,9 +144,9 @@ pub(super) fn undo(
         let receipt = cli.execute(SessionRequest::History(HistoryRequest::Undo {
             request_id,
             expected_head,
-            message: None,
+            message: args.message,
         }))?;
-        Ok(Reply::receipt(receipt)?.with_message(args.message))
+        Reply::receipt(receipt)
     })
 }
 
@@ -219,8 +170,8 @@ pub(super) fn rollback(
             request_id,
             expected_head,
             target,
-            message: None,
+            message: args.undo.message,
         }))?;
-        Ok(Reply::receipt(receipt)?.with_message(args.undo.message))
+        Reply::receipt(receipt)
     })
 }

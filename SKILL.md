@@ -66,15 +66,19 @@ baozi checkpoint initial --session work.session --json
 baozi session edit --session work.session --set param.width=1.8 --json
 baozi session inspect --session work.session --part body --json
 baozi session lint --session work.session --target web --check-contacts --json
-baozi session build --session work.session --out box.glb --json
+baozi session build --session work.session --out box.glb --lint --no-strict --json
 baozi checkout-recipe --session work.session --out box.bzi --json
 ```
 
-Pass structured batches as JSON arrays with `--ops-file edits.json`, or pipe the array to `--ops-file -`. For a structural edit such as `--set defs.body./size/0=250mm`, check `changed_parts.template_changed` before trying another parameter edit. Use `undo` to restore the previous content state or `rollback --checkpoint initial` to restore the saved state. Both append a commit. To guard a mutation, pass `--expected-head` with the `store_instance_id:commit_seq:recipe_rev` from the latest receipt. Use `none` for an empty state.
+Pass structured batches as JSON arrays with `--ops-file edits.json`, or pipe the array to `--ops-file -`. For a structural edit such as `--set defs.body./size/0=250mm`, check `changed_parts.template_changed` before trying another parameter edit. Use `checkpoint initial --overwrite` to move the saved checkpoint to the current state. Use `undo` to restore the previous content state or `rollback --checkpoint initial` to restore the saved state. Both restorations append a commit. To guard a mutation, pass `--expected-head` with the `store_instance_id:commit_seq:recipe_rev` from the latest receipt. Use `none` for an empty state.
 
-Check `gate_failures` on rejection. If `committed` is true and `materialization.status` is `failed`, retry delivery with `session materialize` using an artifact ID from the receipt. Use the same `--request-id` when retrying the same mutation and its original precondition.
+`apply`, `session edit`, `session lint`, and `session build --lint` verify strictly by default. Use `--no-strict` to allow reported export losses such as glTF position conversion. Explicit `--strict` on `apply` or `session edit` also selects strict asset import. Use `session build --pose-at SEC` with optional `--clip NAME|INDEX` to sample previews and lint. Use `--lint --fail-on LEVEL --check-contacts` to configure the gate. Export baking with `--bake-at SEC` requires `--out`.
 
-For a stdio client, launch `baozi mcp --session work.session`. Use `query` with `{"action":"describe","op":"patch_def_field"}` for the same operation reference as `baozi describe patch_def_field --json`. [Session and MCP reference](crates/baozi-cli/README.md#recipe-sessions)
+Use `--dry-run` on `apply`, `session edit`, or `session build` to preflight real output paths and return `data.planned_artifacts` without creating files. An edit's `--message MSG` is recorded in `data.message` and commit history. Reuse the original `--request-id`, message, and precondition to replay the same mutation.
+
+In a `SessionReceipt`, check `head` and `committed` for the original outcome and `replayed` for an idempotent retry. Read `gate_failures` when verification rejects an operation. If `committed` is true and `materialization.status` is `failed`, retry delivery with `session materialize` using an artifact ID from the receipt. `session gc`, `session recover`, and `describe` return command-specific reports. [Session JSON reports](crates/baozi-cli/README.md#session-json-reports)
+
+For a stdio client, launch `baozi mcp --session work.session`. Send `initialize`, confirm the selected protocol version, and send `notifications/initialized` before requesting tools. The server echoes `2024-11-05` or `2025-03-26` and proposes `2025-03-26` for other offers. Only `2025-03-26` supports batches. Configure `--asset-root` or `--export-root` for native file access within directories pinned at startup. Use `query` with `{"action":"describe","op":"patch_def_field"}` for the same operation reference as `baozi describe patch_def_field --json`. [MCP reference](crates/baozi-cli/README.md#mcp-over-stdio)
 
 ## Core Agent Workflow
 

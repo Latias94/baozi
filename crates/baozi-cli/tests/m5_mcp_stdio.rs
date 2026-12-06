@@ -74,11 +74,7 @@ impl Server {
     }
 
     fn init(&mut self, version: &str) -> Value {
-        let reply = self.request(
-            json!("init"),
-            "initialize",
-            json!({"protocolVersion": version}),
-        );
+        let reply = self.request(json!("init"), "initialize", initialize_params(version));
         self.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         reply["result"].clone()
     }
@@ -182,6 +178,10 @@ fn request(id: Value, method: &str, params: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 }
 
+fn initialize_params(version: &str) -> Value {
+    json!({"protocolVersion": version, "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
+}
+
 fn notify(method: &str, params: Value) -> Value {
     json!({"jsonrpc": "2.0", "method": method, "params": params})
 }
@@ -193,7 +193,7 @@ fn batches_only_responses_and_drains_pending_work_at_eof() {
     server.send(json!([request(
         json!("early"),
         "initialize",
-        json!({"protocolVersion": "2025-03-26"})
+        initialize_params("2025-03-26")
     )]));
     let rejected = server.receive();
     assert_eq!(rejected[0]["id"], "early");
@@ -286,7 +286,7 @@ fn cli(dir: &Path, args: &[&str], status: i32) -> Value {
 }
 
 fn edit(id: &str, ops: Value) -> Value {
-    json!({"request_id": id, "expected_head": "force_latest", "ops": ops, "verify": {"strict": false}})
+    json!({"request_id": id, "expected_head": "force_latest", "ops": ops})
 }
 
 fn block() -> Value {
@@ -432,6 +432,53 @@ fn cli_and_mcp_share_head_receipts_history_and_registry() {
         cli(dir, &["describe", "patch_def_field"], 0),
         describe["data"]
     );
+    let ops = json!([{"op": "set_name", "name": "Shared intent"}]);
+    let mut cli_first = cli(
+        dir,
+        &[
+            "session",
+            "edit",
+            "--session",
+            "work",
+            "--ops-json",
+            &ops.to_string(),
+            "--request-id",
+            "cli-first",
+        ],
+        0,
+    );
+    cli_first["replayed"] = json!(true);
+    let intent = edit("cli-first", ops.clone());
+    assert_eq!(server.call("edit", intent.clone(), false), cli_first);
+    let mut lenient = intent;
+    lenient["verify"] = json!({"strict": false});
+    assert_eq!(
+        server.call("edit", lenient, true)["code"],
+        "idempotency_conflict"
+    );
+
+    let mut export = edit("strict-export", ops.clone());
+    export["outputs"]["exports"] = json!([{"filename": "strict.glb"}]);
+    let mcp_rejection = server.call("edit", export, true);
+    assert_eq!(mcp_rejection["gate_failures"][0]["code"], "export_failed");
+    let cli_rejection = cli(
+        dir,
+        &[
+            "session",
+            "edit",
+            "--session",
+            "work",
+            "--ops-json",
+            &ops.to_string(),
+            "--out",
+            "strict.glb",
+            "--request-id",
+            "strict-export",
+        ],
+        1,
+    );
+    assert_eq!(cli_rejection, mcp_rejection);
+    assert!(!dir.join("strict.glb").exists());
     server.finish(0);
 }
 
@@ -492,7 +539,8 @@ fn ingests_inline_multifile_gltf_and_reads_chunked_artifacts_without_external_ro
 #[test]
 fn read_only_and_native_output_roots_are_enforced() {
     let dir = tempfile::tempdir().unwrap();
-    let dir = dir.path();
+    let canonical = dir.path().canonicalize().unwrap();
+    let dir = canonical.as_path();
     let applied = apply_box(dir);
     let invalid = Command::new(env!("CARGO_BIN_EXE_baozi"))
         .current_dir(dir)
@@ -578,6 +626,7 @@ fn oversized_frames_are_drained_to_newline_or_eof() {
         server.request(json!("alive"), "ping", json!({}))["result"],
         json!({})
     );
+    assert!(server.request(json!("tools"), "tools/list", json!({}))["result"]["tools"].is_array());
     server
         .input
         .as_mut()
@@ -588,6 +637,9 @@ fn oversized_frames_are_drained_to_newline_or_eof() {
     assert_eq!(server.receive()["error"]["code"], -32600);
     server.expect_exit(0);
 }
+
+#[path = "support/m5_mcp_remediation.rs"]
+mod remediation;
 
 #[cfg(unix)]
 #[path = "support/m5_mcp_control.rs"]

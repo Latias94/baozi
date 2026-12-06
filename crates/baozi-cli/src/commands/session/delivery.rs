@@ -1,13 +1,11 @@
 use std::path::{Component, Path, PathBuf};
 
-use baozi::import::util::uri::{DataUri, decode_data_uri};
 use baozi::session::{
-    BuildAction, BuildRequest, CheckoutRecipeSpec, DeliverySpec, DeliveryTarget, ExportSpec,
-    MaterializationReport, MaterializeSpec, NormalHandedness, PoseRequest, QueryKind, RenderMode,
-    RenderSpec, RenderView, SessionError, SessionErrorKind, SessionReceipt, SessionRequest,
-    VerifySpec, materialize,
+    BuildAction, BuildRequest, CheckoutRecipeSpec, ContactConfig, DeliverySpec, DeliveryTarget,
+    ExportSpec, MaterializationReport, MaterializeSpec, NormalHandedness, PoseRequest, QueryKind,
+    RenderMode, RenderSpec, RenderView, RevisionTarget, SessionError, SessionRequest,
+    exclude_session_path,
 };
-use baozi::{ImportMode, SharedBytes};
 
 use crate::cli::session::{
     CheckoutArgs, DeliveryArgs, MaterializeArgs, OutputsArgs, SessionBuildArgs,
@@ -46,7 +44,6 @@ pub(super) fn build(
             normal_handedness,
             uv,
             bake_at,
-            clip,
             embed_mating_metadata,
         } = args.delivery;
         let mut delivery = target(engine);
@@ -58,15 +55,21 @@ pub(super) fn build(
         delivery.embed_mating_metadata = embed_mating_metadata;
         uv.apply_session(&mut delivery);
         let bake = bake_at
-            .map(|seconds| edit::at_time(seconds, clip.as_deref()))
+            .map(|seconds| edit::at_time(seconds, args.verify.pose.clip.as_deref()))
             .transpose()?;
+        let verify = edit::verification(&args.verify)?;
+        let pose = verify.pose.clone();
+        let lint = (args.lint
+            || args.verify.strict
+            || args.verify.no_strict
+            || args.verify.fail_on.is_some()
+            || verify.contact_config != ContactConfig::default())
+        .then_some(verify);
         let plan = output_plan(cli, args.outputs, bake)?;
         let request = BuildRequest {
             revision: history::revision(cli, args.at.as_deref())?,
-            lint: (args.lint || args.strict).then(|| VerifySpec {
-                strict: args.strict,
-                ..VerifySpec::default()
-            }),
+            lint,
+            pose,
             delivery,
             renders: plan.renders,
             exports: plan.exports,
@@ -107,112 +110,45 @@ pub(super) fn retained(
 ) -> std::result::Result<Outcome, Box<dyn std::error::Error>> {
     invocation.existing(args.path, |cli| {
         let revision = history::revision(cli, args.at.as_deref())?;
-        if let Some(dir) = args.all_to {
+        let (artifact_ids, spec) = if let Some(dir) = args.all_to {
             let output_dir = std::path::absolute(dir)?;
             cli.control.export_root = Some(existing_root(&output_dir)?);
-            let request = BuildRequest {
-                action: BuildAction::Materialize,
-                revision,
-                materialize: Some(MaterializeSpec {
+            (
+                Vec::new(),
+                MaterializeSpec {
                     output_dir,
                     overwrite: args.overwrite,
                     target_filenames: Default::default(),
-                }),
-                ..BuildRequest::default()
-            };
-            return Reply::receipt(cli.execute(SessionRequest::Build(request))?);
-        }
-        let id = args.artifact.expect("artifact selection required");
-        let out = args.out.expect("artifact output required");
-        let selected = cli.execute(SessionRequest::Query(QueryKind::Summary {
-            revision: revision.clone(),
-        }))?;
-        let (names, spec) = locations(cli, &[out], args.overwrite)?;
-        let first = read_chunk(cli, &selected.head.store_instance_id, &id, 0)?;
-        if first.artifacts[0].filename == names[0] {
-            let request = BuildRequest {
-                action: BuildAction::Materialize,
-                revision,
-                artifact_ids: vec![id],
-                materialize: Some(spec),
-                ..BuildRequest::default()
-            };
-            return Reply::receipt(cli.execute(SessionRequest::Build(request))?);
-        }
-        let (mut receipt, bytes) = artifact_bytes(cli, first)?;
-        let sequence = history::revision_sequence(cli, &revision, &selected.head)?;
-        receipt.materialization = Some(materialize(
-            Some(&cli.root),
-            &spec,
-            &[(names[0].clone(), bytes)],
-            &[],
-            sequence,
-            &cli.control,
-        )?);
-        Reply::receipt(receipt)
-    })
-}
-
-fn read_chunk(
-    cli: &CliSession,
-    store_instance_id: &str,
-    artifact_id: &str,
-    offset: u64,
-) -> Result<SessionReceipt> {
-    cli.execute(SessionRequest::Query(QueryKind::ReadArtifact {
-        store_instance_id: store_instance_id.into(),
-        artifact_id: artifact_id.into(),
-        offset,
-        max_bytes: 4 * 1024 * 1024,
-    }))
-}
-
-fn artifact_bytes(
-    cli: &CliSession,
-    mut receipt: SessionReceipt,
-) -> Result<(SessionReceipt, SharedBytes)> {
-    let artifact = &receipt.artifacts[0];
-    let limit = cli.session.budget().max_artifact_bytes;
-    let capacity = usize::try_from(artifact.byte_len)
-        .ok()
-        .filter(|&size| size <= limit)
-        .ok_or_else(|| {
-            SessionError::new(
-                SessionErrorKind::BudgetExceeded,
-                "artifact exceeds delivery budget",
+                },
             )
-        })?;
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(capacity)
-        .map_err(|error| SessionError::new(SessionErrorKind::BudgetExceeded, error))?;
-    let mut chunk = receipt
-        .artifact_chunk
-        .take()
-        .expect("artifact read returns a chunk");
-    loop {
-        cli.control.check()?;
-        let data = DataUri {
-            metadata: "",
-            is_base64: true,
-            payload: &chunk.data_base64,
+        } else {
+            let id = args.artifact.expect("artifact selection required");
+            let out = args.out.expect("artifact output required");
+            let (mut names, mut spec) = locations(cli, &[out], args.overwrite)?;
+            let name = names.pop().expect("single artifact output");
+            let head = cli.session.head(&cli.control)?;
+            // The read result carries the logical filename. Build streams the retained bytes.
+            let metadata = cli.execute(SessionRequest::Query(QueryKind::ReadArtifact {
+                store_instance_id: head.store_instance_id,
+                artifact_id: id.clone(),
+                offset: 0,
+                max_bytes: 1,
+            }))?;
+            let original = &metadata.artifacts[0].filename;
+            if *original != name {
+                spec.target_filenames.insert(original.clone(), name);
+            }
+            (vec![id], spec)
         };
-        let decoded = decode_data_uri(&data, (capacity - bytes.len()) as u64, ImportMode::Strict)
-            .map_err(invalid)?;
-        bytes.extend(decoded);
-        if chunk.eof {
-            break;
-        }
-        chunk = read_chunk(
-            cli,
-            &artifact.store_instance_id,
-            &artifact.artifact_id,
-            bytes.len() as u64,
-        )?
-        .artifact_chunk
-        .expect("artifact read returns a chunk");
-    }
-    Ok((receipt, bytes.into()))
+        let request = BuildRequest {
+            action: BuildAction::Materialize,
+            revision,
+            artifact_ids,
+            materialize: Some(spec),
+            ..BuildRequest::default()
+        };
+        Reply::receipt(cli.execute(SessionRequest::Build(request))?)
+    })
 }
 
 pub(super) struct OutputPlan {
@@ -289,7 +225,7 @@ pub(super) fn output_plan(
     Ok(OutputPlan {
         renders,
         exports,
-        materialize: (!args.dry_run).then_some(spec),
+        materialize: Some(spec),
     })
 }
 
@@ -298,15 +234,13 @@ pub(super) fn publish_heatmap(
     path: PathBuf,
     bytes: Vec<u8>,
     overwrite: bool,
-    sequence: u64,
+    revisions: &[RevisionTarget],
 ) -> Result<MaterializationReport> {
     let (names, spec) = locations(cli, &[path], overwrite)?;
-    materialize(
-        Some(&cli.root),
+    cli.session.materialize_generated(
+        revisions,
         &spec,
         &[(names[0].clone(), bytes.into())],
-        &[],
-        sequence,
         &cli.control,
     )
 }
@@ -336,6 +270,12 @@ fn locations(
             std::path::absolute(path).map_err(Into::into)
         })
         .collect::<Result<Vec<_>>>()?;
+    if cli.dry_run {
+        // A dry run can use an in-memory store with no native session root.
+        for path in &absolute {
+            exclude_session_path(&cli.root, path)?;
+        }
+    }
     let first_parent = absolute[0].parent().expect("absolute output has a parent");
     let output_dir = first_parent
         .ancestors()

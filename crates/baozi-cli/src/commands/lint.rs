@@ -1,12 +1,12 @@
 //! Audit scene delivery and include losses from a lenient, in-memory export.
 
 use std::error::Error;
-use std::io::Write;
+use std::io::{self, Write};
 
 use baozi::eval::EvalError;
 use baozi::eval::audit::{
-    AuditConfig, AuditFinding, AuditMetrics, AuditSeverity, AuditTarget, ImageAuditEntry,
-    ImageAuditInput, audit_scene, audit_scene_at_pose,
+    AuditConfig, AuditFinding, AuditMetrics, AuditSeverity, AuditTarget, ContactAuditConfig,
+    ImageAuditEntry, ImageAuditInput, audit_scene, audit_scene_at_pose,
 };
 use baozi::export::formats::gltf::{GltfBufferLayout, GltfImageLayout};
 use baozi::export::{ExportErrorKind, ExportMode, Exporter};
@@ -26,6 +26,19 @@ pub(super) fn run(
     cancellation: &CancellationToken,
     output: &mut OutputContext,
 ) -> Result<Outcome, Box<dyn Error>> {
+    let contacts = args.contacts.config();
+    run_with_contacts(args, cancellation, output, contacts, |output, report| {
+        output.json(report)
+    })
+}
+
+pub(super) fn run_with_contacts(
+    args: LintArgs,
+    cancellation: &CancellationToken,
+    output: &mut OutputContext,
+    contacts: ContactAuditConfig,
+    write_json: impl FnOnce(&mut OutputContext, &LintReport<'_>) -> io::Result<()>,
+) -> Result<Outcome, Box<dyn Error>> {
     let progress = args.progress && !output.quiet();
     let importer = with_import_progress(
         importer(
@@ -43,7 +56,7 @@ pub(super) fn run(
     }
     let mut config = AuditConfig::for_target(args.target.map_or(AuditTarget::None, Into::into))
         .with_max_texture_dimension(args.max_texture_size);
-    config.contacts = args.contacts.config();
+    config.contacts = contacts;
     let mut image_inputs = Vec::new();
     image_inputs.try_reserve_exact(scene.images.len())?;
     for image in &scene.images {
@@ -97,7 +110,7 @@ pub(super) fn run(
         OutputContext::progress("lint", "complete", Some(1.0));
     }
     if args.json {
-        output.json(&LintReport {
+        let report = LintReport {
             input: args.input.to_string_lossy(),
             format: imported.format.id,
             target: audited.target.as_str(),
@@ -110,7 +123,8 @@ pub(super) fn run(
             findings,
             contacts: audited.contacts.as_ref().map(contact::report_json),
             export_simulation: simulation,
-        })?;
+        };
+        write_json(output, &report)?;
     } else if output.quiet() {
         for finding in &findings[import_count..] {
             if finding.severity == AuditSeverity::Error {
@@ -202,7 +216,7 @@ pub(super) fn image_input(data: &ImageData) -> ImageAuditInput {
 }
 
 #[derive(Serialize)]
-struct LintReport<'a> {
+pub(super) struct LintReport<'a> {
     input: std::borrow::Cow<'a, str>,
     format: &'static str,
     target: &'static str,

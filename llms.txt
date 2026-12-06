@@ -50,16 +50,44 @@ Use `--uv-destination replace:0` for untextured procedural UV0 and `--uv-padding
 For iterative edits, use an M5 build and run `baozi describe --category edit_ops --json`.
 Start with `baozi apply box.recipe.json --session work.session --init --json`, then use
 `baozi session edit --session work.session --set param.width=1.8 --json`. Use `session inspect`
-and `session lint` to check a revision, then `session build --out box.glb` to deliver it.
+and `session lint` to check a revision, then `session build --out box.glb --lint --no-strict` to deliver it.
+`apply`, `session edit`, `session lint`, and `session build --lint` verify strictly by default.
+Use `--no-strict` to allow reported export losses such as glTF position conversion. Explicit
+`--strict` on `apply` or `session edit` also selects strict import. `session build` supports
+`--pose-at SEC` and `--clip NAME|INDEX` for lint and
+previews, and `--lint` supports `--fail-on LEVEL` and `--check-contacts`. Use `--bake-at SEC`
+with `--out` to bake the export. Use `--dry-run` on `apply`, `session edit`, or `session build`
+to preflight output paths and report `data.planned_artifacts` without creating files.
+
 Use `checkpoint NAME` before a series of edits, `undo` to restore the preceding content state,
 and `rollback --checkpoint NAME` to restore the saved state. Use `checkout-recipe --out box.bzi`
 to write the recipe for Git. Pass `--session work.session` on each of these commands.
-Session JSON reports include `head` and `committed`. Check `gate_failures` and `materialization`
-to distinguish a rejected edit from a committed edit whose external delivery failed.
+`checkpoint NAME --overwrite` updates an existing checkpoint. `--message` on `apply`,
+`session edit`, `undo`, or `rollback` is part of the idempotent request. A commit records it
+in `data.message` and commit history.
+
+A `SessionReceipt` always includes `head` and `committed`. This is the receipt shape for `apply`,
+`session init`, `session edit`, `session status`, `session log`, `session inspect`, `session lint`,
+`session diff`, `session build`, `session materialize`, `checkout-recipe`, `checkpoint`, `undo`, and
+`rollback`. Check `replayed` for an idempotent retry, `gate_failures` for verification failures,
+and `materialization` for the outcome of external delivery. These other commands have their own
+successful response shapes.
+
+- `session gc --json` returns `GcReport` with `removed_objects`, `removed_pins`, and `removed_temps`.
+- `session recover --json` returns `RecoveryReport` with `head`, `recreated`, `swept` (a `GcReport`
+  or `null`), and `durability_warning`. The CLI adds `committed` equal to `recreated`.
+- `describe [OP] --json` returns `tools`, `edit_ops`, and `node_ops` arrays, each with entries
+  containing `name`, `description`, `schema`, `fields`, and `example`. `--category` selects one key.
 
 `baozi mcp --session work.session` serves the same store over JSON-RPC on stdin and stdout.
-It exposes `edit`, `history`, `query`, and `build`. Use `query` with `{"action":"describe"}`
-for full contracts. External reads and writes require `--asset-root` and `--export-root`, respectively.
+Send `initialize` with `protocolVersion`, `clientInfo`, and `capabilities`. The server echoes
+`2024-11-05` or `2025-03-26` and proposes `2025-03-26` for other offers. Send
+`notifications/initialized` after accepting the negotiated version and before requesting tools.
+With `2025-03-26`, batches support up to 32 items and have a response byte limit. Use individual
+messages with `2024-11-05`. The tools are `edit`, `history`, `query`, and `build`. Use `query`
+with `{"action":"describe"}` for the registry in the receipt's `data`. Native reads and writes
+require `--asset-root` and `--export-root`, respectively, and the server pins those directories
+at startup.
 
 - [SKILL.md](SKILL.md): Agent workflow for recipe sessions, builds, linting, rendering, dry-run conversion, and delivery verification
 - [crates/baozi-cli/README.md](crates/baozi-cli/README.md): Complete `baozi` CLI reference, JSON report schemas, install channels, completions, and man pages

@@ -5,6 +5,18 @@ use crate::SessionError;
 
 use super::invalid_edit;
 
+/// Previews a typed `patch_def_field` operation on one definition.
+///
+/// Accepts an RFC 6901 JSON Pointer or dot-separated path and a JSON value in
+/// canonical units. Template detachment and batch-wide checks happen in the edit transaction.
+pub fn apply_patch_def_field(
+    def: &mut NodeDef,
+    path: &str,
+    value: Value,
+) -> Result<(), SessionError> {
+    apply(def, &parse_path(path)?, value)
+}
+
 pub(crate) fn parse_path(path: &str) -> Result<Vec<String>, SessionError> {
     if path.is_empty() {
         return Err(invalid_edit("a definition patch requires a field path"));
