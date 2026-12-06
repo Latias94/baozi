@@ -278,6 +278,28 @@ pub fn parse_recipe_bzi_with_params_with_control(
     .map_err(|error| error.with_source(source))
 }
 
+/// Parses BZI using typed overrides, cooperative cancellation, and a shared ledger.
+pub fn parse_recipe_bzi_with_params_and_ledger(
+    source: &str,
+    external_overrides: &BTreeMap<String, ParamValue>,
+    ledger: &mut ModelLedger,
+    limits: &TextParseBudget,
+    template_limits: &TemplateBudget,
+    control: CsgControl<'_>,
+    _resolver: &dyn SourceResolver,
+) -> Result<(ParsedBziRecipe, TextCheckStats), TextError> {
+    parse_inner_with_stats(
+        source,
+        Overrides::Typed(external_overrides),
+        ledger,
+        limits,
+        template_limits,
+        control,
+        false,
+    )
+    .map_err(|error| error.with_source(source))
+}
+
 /// Parses CLI-style `(name, value)` pairs against the BZI parameter declarations.
 /// Values use the same syntax as [`ParamValue::parse_cli_value`]. Pass the part after
 /// `=` verbatim, including for string parameters. Unknown and duplicate names are errors.
@@ -350,6 +372,27 @@ fn parse_inner(
     control: CsgControl<'_>,
     source_already_charged: bool,
 ) -> Result<ParsedBziRecipe, TextError> {
+    parse_inner_with_stats(
+        source,
+        external,
+        ledger,
+        limits,
+        template_limits,
+        control,
+        source_already_charged,
+    )
+    .map(|(parsed, _)| parsed)
+}
+
+fn parse_inner_with_stats(
+    source: &str,
+    external: Overrides<'_>,
+    ledger: &mut ModelLedger,
+    limits: &TextParseBudget,
+    template_limits: &TemplateBudget,
+    control: CsgControl<'_>,
+    source_already_charged: bool,
+) -> Result<(ParsedBziRecipe, TextCheckStats), TextError> {
     charge_source(source, ledger, limits, control, source_already_charged)?;
     let before_syntax = ledger.usage().memory_bytes;
     let document = parser::parse_document(source, ledger, limits, control, false)?;
@@ -377,7 +420,10 @@ fn parse_inner(
     .expect("fail-fast lowering either succeeds or returns an error");
     drop(document);
     ledger.release_memory(syntax_bytes);
-    finish(lowered, ledger, limits, template_limits, control)
+    let mut stats = lowered.stats;
+    let parsed = finish(lowered, ledger, limits, template_limits, control)?;
+    stats.usage = ledger.usage();
+    Ok((parsed, stats))
 }
 
 fn charge_source(

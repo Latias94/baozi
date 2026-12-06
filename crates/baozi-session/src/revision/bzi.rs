@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use baozi_model::csg::CsgControl;
 use baozi_model::recipe::text::{
-    NullResolver, ParsedBziRecipe, TextDiagnosticSeverity, TextError, TextParseBudget,
-    check_recipe_bzi, parse_recipe_bzi_with_params_with_control, patch_bzi_overrides_with_ledger,
+    NullResolver, ParsedBziRecipe, TextError, TextParseBudget,
+    parse_recipe_bzi_with_params_and_ledger, patch_bzi_overrides_with_ledger,
 };
 use baozi_model::recipe::{ParamValue, TemplateBudget};
 use baozi_model::{ModelBudget, ModelLedger};
@@ -34,52 +34,10 @@ impl BziBudget {
         templates: &TemplateBudget,
         control: CsgControl<'_>,
     ) -> Result<ParsedBziRecipe, SessionError> {
-        // The public model parser owns its ledger. Use the checker's published
-        // usage to carry its modeled resource charges across calls.
-        let usage = self.ledger.usage();
-        let mut remaining = self.ledger.budget().clone();
-        remaining.max_recipe_bytes -= usage.recipe_bytes;
-        remaining.max_nodes -= usage.nodes;
-        remaining.max_instances -= usage.instances;
-        remaining.max_memory_bytes -= usage.memory_bytes;
-        let report = check_recipe_bzi(
+        let (parsed, stats) = parse_recipe_bzi_with_params_and_ledger(
             source,
             overrides,
-            &remaining,
-            &self.limits,
-            templates,
-            control,
-            &NullResolver,
-        );
-        control.check().map_err(invalid_model)?;
-        if let Some(error) = report
-            .diagnostics
-            .iter()
-            .find(|diagnostic| diagnostic.severity == TextDiagnosticSeverity::Error)
-        {
-            let kind = match error.code {
-                "bzi.budget_exceeded" => SessionErrorKind::BudgetExceeded,
-                "bzi.cancelled" | "bzi.deadline_exceeded" => SessionErrorKind::Cancelled,
-                _ => SessionErrorKind::InvalidRecipe,
-            };
-            let message = match error.location {
-                Some(position) => {
-                    format!("{}:{}: {}", position.line, position.column, error.message)
-                }
-                None => error.message.clone(),
-            };
-            return Err(SessionError::new(kind, message));
-        }
-        if report.lowered_digest.is_none() {
-            return Err(SessionError::new(
-                SessionErrorKind::BudgetExceeded,
-                "BZI check could not retain its failure within the remaining budget",
-            ));
-        }
-        let parsed = parse_recipe_bzi_with_params_with_control(
-            source,
-            overrides,
-            &remaining,
+            &mut self.ledger,
             &self.limits,
             templates,
             control,
@@ -95,24 +53,20 @@ impl BziBudget {
                 ));
             }
         }
-        let stats = report.stats;
-        let mut bill = || {
-            self.ledger.charge_recipe_bytes(stats.usage.recipe_bytes)?;
-            self.ledger.charge_nodes(stats.usage.nodes)?;
-            self.ledger.charge_instances(stats.usage.instances)?;
-            self.ledger.charge_memory(stats.usage.memory_bytes)?;
-            self.ledger.charge_work(stats.eval_steps)?;
-            Ok(())
-        };
-        bill().map_err(invalid_model)?;
         self.limits.max_eval_steps = self
             .limits
             .max_eval_steps
             .min(templates.max_eval_steps)
             .saturating_sub(stats.eval_steps);
-        self.limits.max_part_instantiations -= stats.part_instantiations;
-        self.limits.max_fn_calls -= stats.fn_calls;
-        self.limits.max_total_loop_iterations -= stats.loop_iterations;
+        self.limits.max_part_instantiations = self
+            .limits
+            .max_part_instantiations
+            .saturating_sub(stats.part_instantiations);
+        self.limits.max_fn_calls = self.limits.max_fn_calls.saturating_sub(stats.fn_calls);
+        self.limits.max_total_loop_iterations = self
+            .limits
+            .max_total_loop_iterations
+            .saturating_sub(stats.loop_iterations);
         Ok(parsed)
     }
 
