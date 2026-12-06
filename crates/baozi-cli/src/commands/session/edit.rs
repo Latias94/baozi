@@ -1,5 +1,4 @@
-use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -8,12 +7,13 @@ use std::time::Duration;
 
 use baozi::eval::ClipSelector as EvalClip;
 use baozi::model::recipe::NodeDef;
-use baozi::model::recipe::text::{RecipeFormat, detect_recipe_format, recipe_source_payload};
-use baozi::model::{ModelErrorKind, Recipe};
+use baozi::model::recipe::text::{RecipeFormat, recipe_source_payload};
+use baozi::model::{ModelError, ModelErrorKind, Recipe};
 use baozi::session::{
-    AssetIngest, ClipSelector, ContactConfig, EditOp, EditRequest, FindingSeverity,
-    ImportPolicyRecord, PoseRequest, RecipeRevision, SessionBudget, SessionControl, SessionError,
-    SessionErrorKind, SessionRequest, VerifySpec, apply_patch_def_field, registry,
+    AssetIngest, BaselineEditPlan, ClipSelector, ContactConfig, EditOp, EditRequest,
+    FindingSeverity, ImportPolicyRecord, PoseRequest, RecipeRevision, SessionBudget,
+    SessionControl, SessionError, SessionErrorKind, SessionRequest, VerifySpec,
+    apply_patch_def_field, registry,
 };
 use serde_json::{Value, value::RawValue};
 
@@ -24,6 +24,12 @@ use crate::commands::{Outcome, recipe_input};
 use super::{CliResult, CliSession, Invocation, OpenMode, Reply, delivery, history, invalid};
 
 type Result<T> = std::result::Result<T, SessionError>;
+type RecipeErrorFormatter<'a> = dyn Fn(&ModelError) -> String + 'a;
+
+struct ImportFlags {
+    strict: bool,
+    preset: Option<GltfStrictPresetArg>,
+}
 
 pub(super) fn apply(
     invocation: &mut Invocation<'_>,
@@ -55,41 +61,53 @@ pub(super) fn apply(
         }) {
             return Err(invalid("apply requires a .bzi or .json Recipe v1 file"));
         }
-        let limit = budget.max_request_bytes.min(budget.model.max_recipe_bytes);
-        let bytes = read_file(&args.recipe, limit, &cli.control).map_err(|error| {
-            if error.kind == SessionErrorKind::BudgetExceeded {
-                SessionError::new(error.kind, format!("recipe exceeds the {limit} byte limit"))
-            } else {
-                error
+        let (format, bytes) = recipe_input::read(
+            &args.recipe,
+            budget.max_request_bytes,
+            budget.max_request_bytes.min(budget.model.max_recipe_bytes),
+            &cli.control.cancellation,
+        )?;
+        let pairs = recipe_input::param_pairs(&args.params).map_err(invalid)?;
+        let (recipe, overrides, bzi) = match format {
+            RecipeFormat::Json => {
+                let recipe = serde_json::from_slice::<Box<RawValue>>(recipe_source_payload(&bytes))
+                    .map_err(invalid_recipe)?;
+                let overrides = if pairs.is_empty() {
+                    BTreeMap::new()
+                } else {
+                    let declared =
+                        recipe_input::declarations(recipe.get()).map_err(invalid_recipe)?;
+                    recipe_input::overrides(&declared, &pairs).map_err(invalid)?
+                };
+                (recipe, overrides, None)
             }
-        })?;
-        let (recipe, mut overrides) = match detect_recipe_format(&bytes) {
-            RecipeFormat::Json => (
-                serde_json::from_slice::<Box<RawValue>>(recipe_source_payload(&bytes))
-                    .map_err(invalid_recipe)?,
-                BTreeMap::new(),
-            ),
             RecipeFormat::BziText => {
-                let (_, parsed) = recipe_input::parse_bzi(&bytes, &budget.model, &budget.templates)
-                    .map_err(|error| {
-                        let kind = if error.error.kind == ModelErrorKind::BudgetExceeded {
-                            SessionErrorKind::BudgetExceeded
-                        } else {
-                            SessionErrorKind::InvalidRecipe
-                        };
-                        SessionError::new(kind, format!("{}:{error}", args.recipe.display()))
-                    })?;
+                let (source, mut parsed) =
+                    recipe_input::parse_bzi(&bytes, &pairs, &budget.model, &budget.templates)
+                        .map_err(|error| {
+                            let kind = if error.error.kind == ModelErrorKind::BudgetExceeded {
+                                SessionErrorKind::BudgetExceeded
+                            } else {
+                                SessionErrorKind::InvalidRecipe
+                            };
+                            SessionError::new(kind, format!("{}:{error}", args.recipe.display()))
+                        })?;
                 (
-                    RawValue::from_string(parsed.template_json).map_err(invalid_recipe)?,
-                    parsed.param_overrides,
+                    RawValue::from_string(std::mem::take(&mut parsed.template_json))
+                        .map_err(invalid_recipe)?,
+                    std::mem::take(&mut parsed.param_overrides),
+                    Some((source, parsed)),
                 )
             }
         };
-        if !args.params.is_empty() {
-            let pairs = recipe_input::param_pairs(&args.params).map_err(invalid)?;
-            let declared = recipe_input::declarations(recipe.get()).map_err(invalid_recipe)?;
-            overrides.extend(recipe_input::overrides(&declared, &pairs).map_err(invalid)?);
-        }
+        let format_error = bzi.as_ref().map(|(source, parsed)| {
+            let path = &args.recipe;
+            move |error: &ModelError| {
+                let mut error = parsed.annotate_error(error.clone());
+                error.position = error.span.and_then(|span| span.start_position(source));
+                format!("{}:{error}", path.display())
+            }
+        });
         let mut request = EditRequest::new(
             request_id,
             expected_head,
@@ -109,9 +127,14 @@ pub(super) fn apply(
             request,
             outputs,
             message,
-            verify.strict,
-            gltf_strict_preset,
+            ImportFlags {
+                strict: verify.strict,
+                preset: gltf_strict_preset,
+            },
             &[],
+            format_error
+                .as_ref()
+                .map(|format| format as &RecipeErrorFormatter<'_>),
         )
     })
 }
@@ -161,9 +184,12 @@ pub(super) fn edit(
             request,
             outputs,
             message,
-            verify.strict,
-            gltf_strict_preset,
+            ImportFlags {
+                strict: verify.strict,
+                preset: gltf_strict_preset,
+            },
             &args.set,
+            None,
         )
     })
 }
@@ -173,87 +199,64 @@ fn finish(
     mut request: EditRequest,
     outputs: crate::cli::session::OutputsArgs,
     message: Option<String>,
-    strict_import: bool,
-    preset: Option<GltfStrictPresetArg>,
+    import: ImportFlags,
     assignments: &[String],
+    format_recipe_error: Option<&RecipeErrorFormatter<'_>>,
 ) -> CliResult {
     request.message = message;
     let plan = delivery::output_plan(cli, outputs, None)?;
     request.outputs.renders = plan.renders;
     request.outputs.exports = plan.exports;
     request.materialize = plan.materialize;
-    if !strict_import && preset.is_none() && assignments.is_empty() {
+    let resolves_policy = import.strict || import.preset.is_some();
+    if !resolves_policy && assignments.is_empty() && format_recipe_error.is_none() {
         return Reply::receipt(cli.execute(SessionRequest::Edit(request))?);
     }
-
-    // The baseline callback can only return ops. If the policy differs, restart before
-    // hashing or applying anything, keeping the original request ID and head precondition.
-    let (receipt, policy) = execute_with_policy(cli, &request, strict_import, preset, assignments);
-    let receipt = if let Some(policy) = policy {
-        request.import_policy = Some(policy);
-        execute_with_policy(cli, &request, strict_import, preset, assignments).0
-    } else {
-        receipt
-    };
-    Reply::receipt(receipt?)
-}
-
-fn execute_with_policy(
-    cli: &CliSession,
-    request: &EditRequest,
-    strict_import: bool,
-    preset: Option<GltfStrictPresetArg>,
-    assignments: &[String],
-) -> (
-    Result<baozi::session::SessionReceipt>,
-    Option<ImportPolicyRecord>,
-) {
-    let next_policy = Cell::new(None);
-    let receipt = cli.session.execute_edit_with_baseline(
-        request.clone(),
+    let requested_ops = std::mem::take(&mut request.ops);
+    let receipt = cli.session.execute_edit_with_baseline_plan(
+        request,
         &cli.control,
         cli.dry_run,
         |revision| {
-            if strict_import || preset.is_some() {
-                let policy = import_policy(revision, strict_import, preset)?;
-                if request.import_policy.as_ref() != Some(&policy) {
-                    next_policy.set(Some(policy));
-                    return Err(SessionError::new(
-                        SessionErrorKind::HeadConflict,
-                        "import policy changed while preparing the edit",
-                    ));
-                }
-            }
-            if assignments.is_empty() {
-                Ok(request.ops.clone())
+            let policy = resolves_policy
+                .then(|| import_policy(revision, &import))
+                .transpose()?;
+            let ops = if assignments.is_empty() {
+                requested_ops.clone()
             } else {
-                set_ops(revision, assignments, cli.session.budget(), &cli.control)
+                set_ops(revision, assignments, cli.session.budget(), &cli.control)?
+            };
+            let mut plan = BaselineEditPlan::new(ops, policy);
+            if import.strict && import.preset.is_none() {
+                plan = plan.with_legacy_replay_policy(ImportPolicyRecord {
+                    strict: true,
+                    ..ImportPolicyRecord::default()
+                });
             }
+            if let Some(format) = format_recipe_error {
+                plan = plan.with_recipe_error_formatter(format);
+            }
+            Ok(plan)
         },
-    );
-    (receipt, next_policy.into_inner())
+    )?;
+    Reply::receipt(receipt)
 }
 
 fn import_policy(
     revision: Option<&RecipeRevision>,
-    strict_import: bool,
-    preset: Option<GltfStrictPresetArg>,
+    import: &ImportFlags,
 ) -> Result<ImportPolicyRecord> {
     // --no-strict changes verification only. Preset selection may use inherited Strict mode.
     let mut policy = revision.map_or_else(ImportPolicyRecord::default, |revision| {
-        let mut policy = revision.import_policy.clone();
-        if policy.explicit_required_formats.is_none() {
-            // Legacy records stored the union of required and locked formats.
-            // Recompute inferred requirements from the candidate's lock.
-            let locked = revision.asset_lock.format_ids().collect::<BTreeSet<_>>();
-            policy
-                .required_formats
-                .retain(|id| !locked.contains(id.as_str()));
+        if revision.import_policy.explicit_required_formats.is_none() {
+            revision.import_policy_for_edit()
+        } else {
+            // Preserve the request shape used by M6 for modern locked revisions.
+            revision.import_policy.clone()
         }
-        policy
     });
-    policy.strict |= strict_import;
-    if let Some(preset) = preset {
+    policy.strict |= import.strict;
+    if let Some(preset) = import.preset {
         if !policy.strict {
             return Err(invalid(
                 "--gltf-strict-preset requires --strict or an inherited strict import policy",

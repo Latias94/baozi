@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 
 use baozi::Scene;
 use baozi::export::Exporter;
-use baozi::scene::{LogicalMesh, Node, Primitive, SceneSpace, TopologyKind};
+use baozi::scene::{
+    LogicalMesh, Material, Node, PbrMetallicRoughness, Primitive, SceneSpace, TopologyKind,
+};
 
 pub(super) const SHELL_GRID: i32 = 6;
 pub(super) const SHELL_TRIANGLES: usize = 12 * SHELL_GRID as usize * SHELL_GRID as usize + 4;
@@ -11,7 +13,19 @@ pub(super) const PATCH_TRIANGLES: usize = 5;
 pub(super) fn messy_glb() -> Vec<u8> {
     let mut scene = Scene::new();
     scene.space = SceneSpace::GLTF;
-    let mesh = scene.add_mesh(LogicalMesh::new(vec![closed_shells(), defective_patches()]));
+    let mut shell = closed_shells();
+    let mut patch = defective_patches();
+    // Keep these primitives distinct through delivery's compatible-primitive merging.
+    shell.material = Some(scene.add_material(Material::pbr_metallic_roughness(
+        PbrMetallicRoughness::default(),
+    )));
+    patch.material = Some(scene.add_material(Material::pbr_metallic_roughness(
+        PbrMetallicRoughness {
+            base_color: [0.5, 0.5, 0.5, 1.0],
+            ..Default::default()
+        },
+    )));
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![shell, patch]));
     let mut node = Node::new();
     node.name = Some("Neural scan".into());
     let root = scene.add_root_node(node);
@@ -65,6 +79,11 @@ fn closed_shells() -> Primitive {
         [-1.14, 1.4, 0.30],
     ]);
     indices.extend([0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 3, 2].map(|i| i + offset));
+
+    // This distant zero-area face also exercises bounds cleanup.
+    let offset = positions.len() as u32;
+    positions.extend([[100.0, 0.0, 0.0], [101.0, 0.0, 0.0], [102.0, 0.0, 0.0]]);
+    indices.extend([offset, offset + 1, offset + 2]);
     triangles(positions, indices)
 }
 
@@ -80,11 +99,8 @@ fn defective_patches() -> Primitive {
             [0.67, 0.80, 0.5],
             [0.67, 1.10, 0.54],
             [0.45, 1.10, 0.54],
-            [100.0, 0.0, 0.0],
-            [101.0, 0.0, 0.0],
-            [102.0, 0.0, 0.0], // Zero area, far away.
         ],
-        vec![0, 1, 2, 1, 0, 3, 0, 1, 4, 5, 6, 7, 5, 7, 8, 9, 10, 11],
+        vec![0, 1, 2, 1, 0, 3, 0, 1, 4, 5, 6, 7, 5, 7, 8],
     )
 }
 

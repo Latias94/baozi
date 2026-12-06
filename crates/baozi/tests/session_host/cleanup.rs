@@ -83,9 +83,15 @@ fn execute(request: EditRequest) -> SessionReceipt {
         .unwrap()
 }
 
-fn asset_subject(subject: DiagnosticSubject) -> DiagnosticSubject {
-    DiagnosticSubject::Asset {
+fn cleanup_subject(
+    def_name: &str,
+    step_index: usize,
+    subject: DiagnosticSubject,
+) -> DiagnosticSubject {
+    DiagnosticSubject::Cleanup {
         logical_ref: "source.glb".into(),
+        def_name: def_name.into(),
+        step_index,
         subject: Box::new(subject),
     }
 }
@@ -126,31 +132,36 @@ fn locked_cleanup_reports_source_meshes_and_primitives_and_respects_fail_on() {
         assert_eq!(report.steps[1].triangles_before, 4);
     }
 
-    for (code, subject) in [
+    for (code, step_index, subject) in [
         (
             "fix_normals.skipped_open_shell",
+            0,
             DiagnosticSubject::Mesh { mesh: 0 },
         ),
         (
             "simplify_mesh.non_manifold",
+            1,
             DiagnosticSubject::Primitive {
                 mesh: 0,
                 primitive: 1,
             },
         ),
     ] {
-        let subject = asset_subject(subject);
         let matches: Vec<_> = accepted
             .new_findings
             .iter()
             .filter(|finding| finding.code == code)
             .collect();
         assert_eq!(matches.len(), 2, "{code}");
-        assert!(
-            matches.iter().all(|finding| finding.subject == subject
-                && finding.severity == FindingSeverity::Warning)
-        );
-        assert_eq!((matches[0].occurrence, matches[1].occurrence), (0, 1));
+        for def_name in ["first", "second"] {
+            let subject = cleanup_subject(def_name, step_index, subject.clone());
+            let finding = matches
+                .iter()
+                .find(|finding| finding.subject == subject)
+                .unwrap();
+            assert_eq!(finding.severity, FindingSeverity::Warning);
+            assert_eq!(finding.occurrence, 0);
+        }
         assert_ne!(matches[0].diagnostic_id(), matches[1].diagnostic_id());
     }
 
@@ -200,9 +211,7 @@ fn dropped_cleanup_warnings_gate_strict_and_lenient_builds() {
     assert_eq!(omitted.severity, FindingSeverity::Warning);
     assert_eq!(
         omitted.subject,
-        asset_subject(DiagnosticSubject::Node {
-            node: "clean".into()
-        })
+        cleanup_subject("clean", 0, DiagnosticSubject::Scene)
     );
 
     let strict = execute(request(true, FindingSeverity::Error));

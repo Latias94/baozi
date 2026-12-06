@@ -761,7 +761,7 @@ mod strict_policy {
         let op: EditOp =
             serde_json::from_str(&json!({"op":"replace_recipe", "recipe":template}).to_string())
                 .unwrap();
-        let candidate = apply_ops(None, &[op], &fixture.budget).unwrap();
+        let candidate = apply_ops(None, &[op], &fixture.budget, None).unwrap();
         let assets = fixture
             .prepare(&candidate.recipe, None, Some(ingest), &Host(basic_import))
             .unwrap();

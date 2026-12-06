@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use crate::revision::{
     deserialize_override, deserialize_overrides, digest_recipe_json, invalid_model,
 };
+use crate::session::RecipeErrorFormatter;
 use crate::{
     AssetLockManifest, CompileProfile, ImportPolicyRecord, RecipeRevision, SessionBudget,
     SessionError, SessionErrorKind,
@@ -363,6 +364,7 @@ pub(crate) fn apply_ops(
     baseline: Option<&RecipeRevision>,
     ops: &[EditOp],
     budget: &SessionBudget,
+    format_recipe_error: Option<&RecipeErrorFormatter<'_>>,
 ) -> Result<EditCandidate, SessionError> {
     let mut candidate = EditCandidate {
         recipe: baseline.map_or_else(|| Ok(Recipe::default()), |rev| rev.recipe(&budget.model))?,
@@ -424,7 +426,7 @@ pub(crate) fn apply_ops(
     candidate.recipe =
         Recipe::from_json_bounded(candidate.recipe_canonical_json.as_bytes(), &budget.model)
             .map_err(invalid_model)?;
-    references::validate(&candidate.recipe, &budget.model)?;
+    references::validate(&candidate.recipe, &budget.model, format_recipe_error)?;
     Ok(candidate)
 }
 

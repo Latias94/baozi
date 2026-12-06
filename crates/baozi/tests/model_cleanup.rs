@@ -4,8 +4,8 @@ use baozi::model::csg::CsgControl;
 use baozi::model::external::{ExternalAssetRequest, ExternalAssetResolver, MemoryAssetResolver};
 use baozi::model::{
     CompileOptions, ExternalCleanupControl, ExternalCleanupReport, ExternalCleanupSeverity,
-    ExternalCleanupStep as Step, ExternalCleanupStepStatus as Status, ModelBudget, ModelErrorKind,
-    ModelLedger, Recipe, compile_recipe,
+    ExternalCleanupStep as Step, ExternalCleanupStepReport, ExternalCleanupStepStatus as Status,
+    ModelBudget, ModelErrorKind, ModelLedger, Recipe, compile_recipe,
 };
 use baozi::model_cleanup::{
     CLEANUP_ADAPTER_TAG, PostProcessAssetResolver, condition_external_scene,
@@ -15,7 +15,7 @@ use baozi::scene::{
     TangentBasis, TexcoordChannel, TexcoordValues, Texture, TextureBinding, TextureRole,
     TopologyKind, TypedAttribute,
 };
-use baozi::{CancellationToken, Scene, SceneSpace};
+use baozi::{Aabb, CancellationToken, Scene, SceneSpace};
 
 fn scene_with(primitives: Vec<Primitive>) -> Scene {
     let mut scene = Scene::new();
@@ -51,6 +51,48 @@ fn triangle() -> Primitive {
         TopologyKind::Triangles,
         vec![[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
     )
+}
+
+fn triangle_with_uvs() -> Primitive {
+    let mut part = triangle();
+    part.texcoords.push(TexcoordChannel::new(
+        AttributeDomain::Vertex,
+        TexcoordValues::Vec2(vec![[0., 0.], [1., 0.], [0., 1.]]),
+    ));
+    part
+}
+
+#[test]
+fn public_cleanup_validates_step_count_before_charging_report_storage() {
+    for (count, valid) in [(0, false), (1, true), (32, true), (33, false)] {
+        let mut budget = ModelBudget::default();
+        if !valid {
+            budget.max_memory_bytes = 0;
+        }
+        let mut ledger = ModelLedger::new(&budget);
+        let usage = ledger.usage();
+        let result = condition_external_scene(
+            &mut Scene::new(),
+            &vec![Step::RemoveDegenerates {}; count],
+            "conditioned",
+            "source.mesh",
+            &mut ledger,
+            &control(&CancellationToken::new()),
+        );
+        if valid {
+            let report = result.unwrap();
+            assert_eq!(report.steps.len(), count);
+            assert!(
+                report
+                    .steps
+                    .iter()
+                    .all(|step| step.status == Status::NoChange)
+            );
+        } else {
+            assert_eq!(result.unwrap_err().kind, ModelErrorKind::InvalidRecipe);
+            assert_eq!(ledger.usage(), usage);
+        }
+    }
 }
 
 #[test]
@@ -108,6 +150,53 @@ fn removes_degenerates_and_refreshes_referenced_bounds_in_source_space() {
     assert_eq!(parts[1].topology, TopologyKind::Triangles);
     assert_eq!(parts[2].topology, TopologyKind::Lines);
     assert_eq!(parts[0].bounds.unwrap().max.to_array(), [1., 1., 0.]);
+}
+
+#[test]
+fn later_cleanup_diagnostics_use_the_original_primitive_index() {
+    let mut degenerate = triangle();
+    degenerate.indices = Some(vec![0; 3]);
+    let mut scene = scene_with(vec![degenerate, triangle()]);
+    let report = cleanup(
+        &mut scene,
+        &[
+            Step::RemoveDegenerates {},
+            Step::RecomputeNormals {
+                smooth_angle_deg: Some(0.),
+                overwrite_existing: false,
+                recompute_tangents: true,
+            },
+        ],
+    );
+    assert_eq!(scene.meshes[0].primitives.len(), 1);
+    assert!(report.steps[0].diagnostics.iter().any(|diagnostic| {
+        diagnostic.code == "remove_degenerates.empty_primitive"
+            && diagnostic.source_primitive == Some(0)
+    }));
+    let [diagnostic] = report.steps[1].diagnostics.as_slice() else {
+        panic!("expected a missing UV diagnostic for the surviving primitive");
+    };
+    assert_eq!(diagnostic.code, "generate_tangents.missing_uvs");
+    assert_eq!(
+        (diagnostic.source_mesh, diagnostic.source_primitive),
+        (Some(0), Some(1))
+    );
+}
+
+#[test]
+fn a_bounds_only_refresh_is_applied_once_for_removal_and_weld() {
+    let mut part = triangle();
+    part.indices = Some(vec![0, 1, 2]);
+    part.bounds = Aabb::try_from_f64_extrema([0.; 3], [2.; 3]);
+    for step in [Step::RemoveDegenerates {}, Step::WeldVertices {}] {
+        let mut scene = scene_with(vec![part.clone()]);
+        let report = cleanup(&mut scene, &[step, step]);
+        assert_eq!(report.steps[0].status, Status::Applied);
+        assert_eq!(report.steps[1].status, Status::NoChange);
+        let mut expected = part.clone();
+        expected.bounds = Aabb::try_from_f64_extrema([0.; 3], [1., 1., 0.]);
+        assert_eq!(scene.meshes[0].primitives[0], expected);
+    }
 }
 
 #[test]
@@ -356,6 +445,27 @@ fn recomputes_flat_normals_and_overwrites_tangents_using_the_material_uv_set() {
 }
 
 #[test]
+fn repeated_tangent_generation_is_unchanged_with_an_unspecified_uv_origin() {
+    let mut scene = scene_with(vec![triangle_with_uvs()]);
+    scene.space.uv_origin = None;
+    let step = Step::RecomputeNormals {
+        smooth_angle_deg: Some(0.),
+        overwrite_existing: false,
+        recompute_tangents: true,
+    };
+
+    let report = cleanup(&mut scene, &[step]);
+    assert_eq!(report.steps[0].status, Status::Applied);
+    assert!(scene.meshes[0].primitives[0].tangents.is_some());
+    assert_eq!(scene.space.uv_origin, None);
+
+    let original = scene.clone();
+    let report = cleanup(&mut scene, &[step]);
+    assert_eq!(report.steps[0].status, Status::NoChange);
+    assert_eq!(scene, original);
+}
+
+#[test]
 fn reports_cancelled_for_a_cancelled_token_or_expired_deadline() {
     let mut scene = scene_with(vec![triangle()]);
     let original = scene.clone();
@@ -409,15 +519,78 @@ fn cleanup_welding_uses_remaining_ledger_capacity() {
 }
 
 #[test]
-fn shell_nesting_skips_when_the_ledger_has_no_work_left_for_it() {
+fn shell_nesting_fails_when_actual_work_exceeds_remaining_ledger_capacity() {
     let mut scene = scene_with(vec![
         tetrahedron(0., INWARD.to_vec()),
         tetrahedron(4., INWARD.to_vec()),
     ]);
-    let original = scene.clone();
     let mut ledger = ModelLedger::new(&ModelBudget::default());
     // The remaining allowance covers linear traversal of this two-primitive mesh.
     ledger.charge_work(ledger.max_work_steps() - 35).unwrap();
+    let error = condition_external_scene(
+        &mut scene,
+        &[Step::FixInfacingNormals {}],
+        "bounded",
+        "source.mesh",
+        &mut ledger,
+        &control(&CancellationToken::new()),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
+    assert!(error.message.contains("work steps"), "{error}");
+}
+
+#[test]
+fn single_shell_orientation_preserves_work_for_the_next_step() {
+    let mut scene = scene_with(vec![tetrahedron(0., INWARD.to_vec())]);
+    let mut ledger = ModelLedger::new(&ModelBudget::default());
+    // Per step, four vertices, twelve corners, one primitive, and one scene visit.
+    let traversals = 2 * (4 + 12 + 1 + 1);
+    ledger
+        .charge_work(ledger.max_work_steps() - traversals)
+        .unwrap();
+    let report = condition_external_scene(
+        &mut scene,
+        &[
+            Step::FixInfacingNormals {},
+            Step::RecomputeNormals {
+                smooth_angle_deg: Some(0.),
+                overwrite_existing: false,
+                recompute_tangents: false,
+            },
+        ],
+        "bounded",
+        "source.mesh",
+        &mut ledger,
+        &control(&CancellationToken::new()),
+    )
+    .unwrap();
+    assert_eq!(report.steps[0].status, Status::Applied);
+    assert_eq!(report.steps[1].status, Status::Applied);
+    let part = &scene.meshes[0].primitives[0];
+    assert_eq!(part.indices.as_deref(), Some(OUTWARD.as_slice()));
+    assert!(part.normals.is_some());
+}
+
+#[test]
+fn multi_shell_orientation_charges_the_work_used_by_nesting() {
+    use baozi::postprocess::{FixInfacingNormals, PassContext};
+
+    let mut scene = scene_with(vec![
+        tetrahedron(0., INWARD.to_vec()),
+        tetrahedron(4., INWARD.to_vec()),
+    ]);
+    let work = FixInfacingNormals
+        .run_with_stats(&mut scene.clone(), &mut PassContext::new())
+        .unwrap()
+        .nesting_work_used;
+    assert!(work > 0);
+
+    let mut ledger = ModelLedger::new(&ModelBudget::default());
+    let traversal = 8 + 24 + 2 + 1;
+    ledger
+        .charge_work(ledger.max_work_steps() - traversal - work)
+        .unwrap();
     let report = condition_external_scene(
         &mut scene,
         &[Step::FixInfacingNormals {}],
@@ -427,19 +600,15 @@ fn shell_nesting_skips_when_the_ledger_has_no_work_left_for_it() {
         &control(&CancellationToken::new()),
     )
     .unwrap();
-    let step = &report.steps[0];
-    assert_eq!(step.status, Status::Skipped);
-    assert_eq!(step.diagnostics.len(), 2);
-    assert!(
-        step.diagnostics
-            .iter()
-            .all(|diagnostic| diagnostic.code == "fix_normals.budget_exhausted")
+    assert_eq!(report.steps[0].status, Status::Applied);
+    assert_eq!(
+        ledger.charge_work(1).unwrap_err().kind,
+        ModelErrorKind::BudgetExceeded
     );
-    assert_eq!(scene, original);
 }
 
 #[test]
-fn triangulation_is_charged_even_when_later_removal_would_offset_the_growth() {
+fn triangulation_preflights_triangle_growth_before_mutating_a_polygon() {
     let mut polygon = grid(1, 0.);
     polygon.topology = TopologyKind::Polygons;
     polygon.polygon_face_sizes = Some(vec![4]);
@@ -447,6 +616,7 @@ fn triangulation_is_charged_even_when_later_removal_would_offset_the_growth() {
     let mut slivers = triangle();
     slivers.indices = Some(vec![0; 6]);
     let mut scene = scene_with(vec![polygon, slivers]);
+    let original = scene.clone();
     let mut ledger = ModelLedger::new(&ModelBudget {
         max_triangles: 2,
         ..ModelBudget::default()
@@ -462,7 +632,67 @@ fn triangulation_is_charged_even_when_later_removal_would_offset_the_growth() {
     )
     .unwrap_err();
     assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
-    assert!(error.message.contains("triangles"), "{error}");
+    assert!(
+        error.message.contains("triangulation requires 2 triangles"),
+        "{error}"
+    );
+    assert!(error.message.contains("output index limit of 0"), "{error}");
+    assert_eq!(scene, original);
+}
+
+#[test]
+fn tangent_preflight_uses_the_memory_left_after_normals() {
+    let normals = TypedAttribute::new(AttributeDomain::Face, vec![[0., 0., 1.]]);
+    for generate_normals in [false, true] {
+        let mut part = triangle_with_uvs();
+        if !generate_normals {
+            part.normals = Some(normals.clone());
+            part.tangents = Some(TangentAttribute::new(
+                AttributeDomain::Corner,
+                vec![[1., 0., 0., -1.]; 3],
+                TangentBasis::MikkTSpace(0),
+            ));
+        }
+        let mut scene = scene_with(vec![part.clone()]);
+        // Leave room for report setup and any new normal, but none for temporary tangents.
+        let mut ledger = ModelLedger::new(&ModelBudget {
+            max_memory_bytes: size_of::<ExternalCleanupStepReport>()
+                + "bounded".len()
+                + "source.mesh".len()
+                + CLEANUP_ADAPTER_TAG.len()
+                + usize::from(generate_normals) * size_of::<[f32; 3]>(),
+            ..ModelBudget::default()
+        });
+        let error = condition_external_scene(
+            &mut scene,
+            &[Step::RecomputeNormals {
+                smooth_angle_deg: Some(0.),
+                overwrite_existing: false,
+                recompute_tangents: true,
+            }],
+            "bounded",
+            "source.mesh",
+            &mut ledger,
+            &control(&CancellationToken::new()),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
+        let (_, memory) = error
+            .message
+            .split_once("tangent generation memory budget exceeded (")
+            .unwrap_or_else(|| panic!("{error}"));
+        let (needed, available) = memory.split_once(" bytes needed, ").unwrap();
+        // The face and tangent buffers of one triangle fit within 256 bytes.
+        // The subsequent MikkTSpace workspace budget is substantially larger.
+        assert!(
+            (1..=256).contains(&needed.parse::<usize>().unwrap()),
+            "{error}"
+        );
+        assert_eq!(available, "0 available)");
+        part.normals = Some(normals.clone());
+        assert_eq!(scene.meshes[0].primitives[0], part);
+        assert_eq!(scene.space, SceneSpace::GLTF);
+    }
 }
 
 #[test]

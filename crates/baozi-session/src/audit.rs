@@ -16,6 +16,7 @@ use crate::diagnostics::{DiagnosticSubject, FindingSeverity, Findings};
 use crate::error::{eval_error, invalid};
 use crate::history::HeadManifest;
 use crate::materialize::protection::InputProtection;
+use crate::session::RecipeErrorFormatter;
 use crate::store::{Maintenance, sha256_hex};
 use crate::{
     AssetIngest, BuildOutputs, ContactConfig, DeliverySpec, DeliveryTarget, ExportSpec,
@@ -140,7 +141,7 @@ impl Evaluation<'_, '_> {
             None,
             false,
         )?;
-        self.compile(&recipe, revision, assets, strict)
+        self.compile(&recipe, revision, assets, strict, None)
     }
 
     pub(crate) fn compile(
@@ -149,6 +150,7 @@ impl Evaluation<'_, '_> {
         revision: &RecipeRevision,
         mut assets: PreparedAssets,
         strict: bool,
+        format_recipe_error: Option<&RecipeErrorFormatter<'_>>,
     ) -> Result<SceneBuild, SessionError> {
         let result = compile_recipe(
             recipe,
@@ -170,7 +172,11 @@ impl Evaluation<'_, '_> {
                 ModelErrorKind::BudgetExceeded => SessionErrorKind::BudgetExceeded,
                 _ => SessionErrorKind::CompileFailed,
             };
-            SessionError::new(kind, error)
+            let message = match format_recipe_error {
+                Some(format) => format(&error),
+                None => error.to_string(),
+            };
+            SessionError::new(kind, message)
         })?;
         let mut findings = Findings::default();
         for diagnostic in assets.diagnostics {
@@ -216,7 +222,7 @@ impl Evaluation<'_, '_> {
             cleanup_reports: result.cleanup_reports,
             input_protection: assets.input_protection,
             validate_f32_export_precision: revision.compile_profile.validate_f32_export_precision,
-            import_policy: revision.import_policy.effective_policy(),
+            import_policy: revision.effective_import_policy(),
         })
     }
 
@@ -460,9 +466,10 @@ impl Evaluation<'_, '_> {
         delivery: &DeliverySpec,
         outputs: &BuildOutputs,
         pose_key: &AuditSceneProfile,
+        asset_lock: &crate::AssetLockManifest,
         lint: bool,
-    ) -> Result<String, SessionError> {
-        let profile = serde_json::json!({
+    ) -> Result<(String, Option<String>), SessionError> {
+        let mut profile = serde_json::json!({
             "version": "baozi-session-audit-profile-v3",
             "fail_on": verify.fail_on,
             "strict": verify.strict,
@@ -484,7 +491,22 @@ impl Evaluation<'_, '_> {
             "visual_diff": outputs.visual_diff,
             "preview_texture_bytes": self.budget.max_preview_texture_bytes,
         });
-        Ok(sha256_hex(&serde_json::to_vec(&profile).map_err(invalid)?))
+        let hash = |profile: &serde_json::Value| {
+            serde_json::to_vec(profile)
+                .map(|bytes| sha256_hex(&bytes))
+                .map_err(invalid)
+        };
+        let key = hash(&profile)?;
+        // Older snapshots may already store a hash of the equivalent union-only policy.
+        let legacy_key = pose_key
+            .import_policy
+            .equivalent_legacy_policy(asset_lock)
+            .map(|legacy| {
+                profile["import_policy"] = serde_json::json!(legacy);
+                hash(&profile)
+            })
+            .transpose()?;
+        Ok((key, legacy_key))
     }
 }
 

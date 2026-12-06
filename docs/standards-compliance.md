@@ -9,9 +9,11 @@ Stored Strict session revisions with an omitted preset replay with `Exact`.
 [Khronos glTF Validator 2.0.0-dev.3.10](https://github.com/KhronosGroup/glTF-Validator/releases/tag/2.0.0-dev.3.10)
 
 The glTF and GLB writers normalize near-unit node TRS quaternions into the valid component
-range when necessary and retain the precision of valid inputs. The export regression checks
-both Strict presets on readback, including a component one F32 step above `1`.
-[Quaternion export regression](../crates/baozi-export-gltf/tests/gltf_transforms.rs)
+range when necessary and retain the precision of valid inputs. The facade regression exports
+a quaternion with a component one F32 step above `1` and reads back the repaired rotation
+under both Strict presets in glTF and GLB.
+[Rotation readback under both Strict presets](../crates/baozi/tests/gltf_export.rs#L64) ·
+[Quaternion component bounds and precision](../crates/baozi-export-gltf/tests/gltf_transforms.rs#L22)
 
 The conformance suite compares geometry, scene selection, skinning and animation for pinned
 Khronos samples with gltf-rs. The `SimpleSkin` regression exercises the Validator profile's

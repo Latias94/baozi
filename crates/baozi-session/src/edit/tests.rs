@@ -7,7 +7,7 @@ pub(crate) fn run(
     baseline: Option<&RecipeRevision>,
 ) -> Result<EditCandidate, SessionError> {
     let ops = serde_json::from_value::<Vec<EditOp>>(input).unwrap();
-    apply_ops(baseline, &ops, &SessionBudget::default())
+    apply_ops(baseline, &ops, &SessionBudget::default(), None)
 }
 
 pub(crate) fn revision(input: Value) -> RecipeRevision {
@@ -23,7 +23,7 @@ fn replace_preserves_original_json_duplicate_keys_decimal_and_max_selector_depth
     let op: EditOp =
         serde_json::from_str(&format!(r#"{{"recipe":{raw},"op":"replace_recipe"}}"#)).unwrap();
     assert!(serde_json::to_string(&op).unwrap().contains(raw));
-    let candidate = apply_ops(None, &[op], &SessionBudget::default()).unwrap();
+    let candidate = apply_ops(None, &[op], &SessionBudget::default(), None).unwrap();
     let NodeDef::Box { size } = candidate.recipe.defs["box"] else {
         panic!("expected a box")
     };
@@ -33,13 +33,13 @@ fn replace_preserves_original_json_duplicate_keys_decimal_and_max_selector_depth
         r#"{"op":"replace_recipe","recipe":{"schema_version":1,"name":"first","name":"second"}}"#,
     )
     .unwrap();
-    let error = apply_ops(None, &[duplicate], &SessionBudget::default()).unwrap_err();
+    let error = apply_ops(None, &[duplicate], &SessionBudget::default(), None).unwrap_err();
     assert_eq!(error.kind, SessionErrorKind::InvalidRecipe);
     assert!(error.message.contains("duplicate recipe key"));
 
     let selector = format!(r#"{}"all"{}"#, r#"{"not":"#.repeat(252), "}".repeat(252));
     let deep: EditOp = serde_json::from_str(&format!(r#"{{"recipe":{{"schema_version":1,"defs":{{"body":{{"op":"box","size":[1,1,1]}},"tagged":{{"op":"tag_faces","source":"body","selector":{selector},"tag":"part"}}}}}},"op":"replace_recipe"}}"#)).unwrap();
-    apply_ops(None, &[deep], &SessionBudget::default()).unwrap();
+    apply_ops(None, &[deep], &SessionBudget::default(), None).unwrap();
 }
 
 #[test]
@@ -108,7 +108,7 @@ fn template_defaults_are_not_promoted_to_overrides_and_detachment_follows_batch_
         {"op":"set_compile_profile","profile":{"smooth_angle_deg":12}},
     ]))
     .unwrap();
-    let compiled = apply_ops(None, &edits, &budget)
+    let compiled = apply_ops(None, &edits, &budget, None)
         .unwrap()
         .finish(Default::default(), Default::default())
         .unwrap();
@@ -443,7 +443,7 @@ fn thirty_bytes_cannot_replace_a_recipe() {
         ..SessionBudget::default()
     };
     assert_eq!(
-        apply_ops(None, &[op], &budget).unwrap_err().kind,
+        apply_ops(None, &[op], &budget, None).unwrap_err().kind,
         SessionErrorKind::BudgetExceeded
     );
 }

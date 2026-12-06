@@ -1,7 +1,9 @@
 //! Post-process conditioning for recipe external assets.
 
 use baozi_core::Scene;
-use baozi_model::external::{ExternalAssetRequest, ExternalAssetResolver, ResolvedExternalAsset};
+use baozi_model::external::{
+    ExternalAssetRequest, ExternalAssetResolver, ResolvedExternalAsset, validate_cleanup_steps,
+};
 use baozi_model::{
     ExternalCleanupControl, ExternalCleanupDiagnostic, ExternalCleanupReport,
     ExternalCleanupSeverity, ExternalCleanupStep, ExternalCleanupStepReport,
@@ -9,14 +11,18 @@ use baozi_model::{
 };
 use baozi_postprocess::{
     FixInfacingNormals, GenerateBounds, GenerateNormals, GenerateReferencedBounds,
-    GenerateTangents, NormalMode, PassContext, PostProcessDiagnosticSubject, PostProcessError,
-    PostProcessErrorKind, PostProcessPass, RemoveDegenerates, SanitizeInvalidData, Severity,
-    SimplifyMesh, Triangulate, UnifyAndJoinVertices,
+    GenerateTangents, NormalMode, PassContext, PostProcessBudget, PostProcessDiagnosticSubject,
+    PostProcessError, PostProcessErrorKind, PostProcessPass, PostProcessReport, RemoveDegenerates,
+    SanitizeInvalidData, Severity, SimplifyMesh, Triangulate, UnifyAndJoinVertices,
 };
 
 mod accounting;
+mod primitive_sources;
 
 use accounting::{Geometry, pass_budget};
+use primitive_sources::{PrimitiveSources, warn_empty_primitives};
+
+const MAX_STEP_DIAGNOSTICS: usize = 1024;
 
 /// Versioned identity of the shared cleanup adapter.
 pub const CLEANUP_ADAPTER_TAG: &str = concat!("baozi/model-cleanup/v1/", env!("CARGO_PKG_VERSION"));
@@ -71,6 +77,7 @@ impl<R: ExternalAssetResolver> ExternalAssetResolver for PostProcessAssetResolve
 
 /// Runs authored cleanup steps in the scene's source space.
 ///
+/// Accepts one to 32 steps with valid parameters. Diagnostics use the input scene's indices.
 /// The caller owns the working scene and its initial ledger charges. If a pass fails,
 /// the caller should discard the working scene, which may contain completed edits.
 pub fn condition_external_scene(
@@ -82,6 +89,7 @@ pub fn condition_external_scene(
     control: &ExternalCleanupControl<'_>,
 ) -> Result<ExternalCleanupReport, ModelError> {
     check_control(control)?;
+    validate_cleanup_steps(steps).map_err(|error| error.at_node(def_name))?;
     ledger.charge_buffer(steps.len(), size_of::<ExternalCleanupStepReport>())?;
     for text in [logical_ref, def_name, CLEANUP_ADAPTER_TAG] {
         ledger.charge_memory(text.len())?;
@@ -90,6 +98,7 @@ pub fn condition_external_scene(
     reports.try_reserve_exact(steps.len()).map_err(|error| {
         ModelError::new(ModelErrorKind::BudgetExceeded, error.to_string()).at_node(def_name)
     })?;
+    let mut primitive_sources = PrimitiveSources::default();
 
     for (step_index, &step) in steps.iter().enumerate() {
         let before = Geometry::measure(scene, control)?;
@@ -105,17 +114,10 @@ pub fn condition_external_scene(
         };
         ledger.charge_work(before.work().saturating_mul(passes))?;
         let budget = pass_budget(ledger, before, step);
-        let context = PassContext::new()
-            .with_cancellation(control.cancellation.clone())
-            .with_budget(budget);
-        #[cfg(all(not(target_family = "wasm"), not(target_arch = "wasm32")))]
-        let context = match control.deadline {
-            Some(deadline) => context.with_deadline(deadline),
-            None => context,
-        };
-        let mut context = context;
+        let mut context = pass_context(control, budget).with_max_diagnostics(MAX_STEP_DIAGNOSTICS);
         let pass_error = |error| postprocess_error(error, def_name, step_index, step_name);
 
+        let mut diagnostics = StepDiagnostics::default();
         let status = match step {
             ExternalCleanupStep::RemoveDegenerates {} => {
                 Triangulate.run(scene, &mut context).map_err(&pass_error)?;
@@ -127,17 +129,33 @@ pub fn condition_external_scene(
                     .map_err(&pass_error)?;
                 context.check_cancelled().map_err(&pass_error)?;
                 let removed = RemoveDegenerates
-                    .run_and_drop_empty_primitives(scene, &mut context)
+                    .run_with_stats(scene, &mut context)
                     .map_err(&pass_error)?;
-                context.check_cancelled().map_err(&pass_error)?;
-                GenerateReferencedBounds
-                    .run(scene, &mut context)
+                let dropped_empty =
+                    warn_empty_primitives(scene, &mut context).map_err(&pass_error)?;
+                if dropped_empty {
+                    // Diagnostics emitted so far address the primitives before compaction.
+                    diagnostics.append(
+                        context.into_report(),
+                        &primitive_sources,
+                        ledger,
+                        def_name,
+                    )?;
+                    primitive_sources
+                        .drop_empty(scene, ledger, control)
+                        .map_err(|error| error.at_node(def_name))?;
+                    context = pass_context(control, pass_budget(ledger, accounted, step))
+                        .with_max_diagnostics(MAX_STEP_DIAGNOSTICS - diagnostics.retained.len());
+                }
+                let bounds = GenerateReferencedBounds
+                    .run_with_stats(scene, &mut context)
                     .map_err(&pass_error)?;
                 outcome(
                     before.has_triangulatable_topology
                         || sanitized.primitives_sanitized != 0
                         || removed.faces_removed != 0
-                        || removed.empty_primitives_removed != 0,
+                        || dropped_empty
+                        || bounds.primitives_updated != 0,
                     false,
                 )
             }
@@ -145,18 +163,20 @@ pub fn condition_external_scene(
                 let stats = UnifyAndJoinVertices
                     .run_with_stats(scene, &mut context)
                     .map_err(&pass_error)?;
-                if stats.primitives_updated != 0 {
-                    context.check_cancelled().map_err(&pass_error)?;
-                    GenerateBounds
-                        .run(scene, &mut context)
-                        .map_err(&pass_error)?;
-                }
-                outcome(stats.primitives_updated != 0, false)
+                context.check_cancelled().map_err(&pass_error)?;
+                let bounds = GenerateBounds
+                    .run_with_stats(scene, &mut context)
+                    .map_err(&pass_error)?;
+                outcome(
+                    stats.primitives_updated != 0 || bounds.primitives_updated != 0,
+                    false,
+                )
             }
             ExternalCleanupStep::FixInfacingNormals {} => {
                 let stats = FixInfacingNormals
                     .run_with_stats(scene, &mut context)
                     .map_err(&pass_error)?;
+                ledger.charge_work(stats.nesting_work_used)?;
                 outcome(
                     stats.shells_fixed != 0,
                     stats.shells_skipped_geometry != 0 || stats.shells_skipped_budget != 0,
@@ -170,7 +190,6 @@ pub fn condition_external_scene(
                 lock_seams,
             } => {
                 let stats = simplifier(target_ratio, target_triangles, max_error)
-                    .map_err(&pass_error)?
                     .with_lock_borders(lock_boundaries)
                     .with_preserve_seams(lock_seams)
                     .run_with_stats(scene, &mut context)
@@ -186,7 +205,6 @@ pub fn condition_external_scene(
                 recompute_tangents,
             } => {
                 let normals = normal_mode(smooth_angle_deg)
-                    .map_err(&pass_error)?
                     .with_overwrite(overwrite_existing)
                     .run_with_stats(scene, &mut context)
                     .map_err(&pass_error)?;
@@ -195,6 +213,7 @@ pub fn condition_external_scene(
                 if recompute_tangents {
                     accounted = Geometry::measure(scene, control)?;
                     accounted.charge_growth(before, ledger)?;
+                    context = context.with_budget(pass_budget(ledger, accounted, step));
                     let space = scene.space;
                     let tangents = GenerateTangents::default()
                         .with_overwrite(true)
@@ -203,7 +222,7 @@ pub fn condition_external_scene(
                     // Tangent generation can fill in an unspecified UV origin.
                     scene.space = space;
                     let tangents = tangents.map_err(&pass_error)?;
-                    changed |= tangents.primitives_updated != 0;
+                    changed |= tangents.tangents_modified != 0;
                     skipped |= tangents.primitives_skipped != 0;
                 }
                 outcome(changed, skipped)
@@ -212,16 +231,8 @@ pub fn condition_external_scene(
 
         let after = Geometry::measure(scene, control)?;
         after.charge_growth(accounted, ledger)?;
-        let report = context.into_report();
+        diagnostics.append(context.into_report(), &primitive_sources, ledger, def_name)?;
         ledger.charge_memory(step_name.len())?;
-        ledger.charge_buffer(
-            report.diagnostics().len(),
-            size_of::<ExternalCleanupDiagnostic>(),
-        )?;
-        for diagnostic in report.diagnostics() {
-            ledger.charge_memory(diagnostic.code.len())?;
-            ledger.charge_memory(diagnostic.message.capacity())?;
-        }
         reports.push(ExternalCleanupStepReport {
             step_index,
             step_name: step_name.into(),
@@ -230,30 +241,9 @@ pub fn condition_external_scene(
             triangles_after: after.triangles,
             vertices_before: before.vertices,
             vertices_after: after.vertices,
-            dropped_diagnostics: report.dropped_diagnostics(),
-            max_dropped_severity: report.max_dropped_severity().map(cleanup_severity),
-            diagnostics: report
-                .into_diagnostics()
-                .into_iter()
-                .map(|diagnostic| {
-                    let (source_mesh, source_primitive) = match diagnostic.subject {
-                        Some(PostProcessDiagnosticSubject::Mesh(mesh)) => {
-                            (Some(mesh.index() as u32), None)
-                        }
-                        Some(PostProcessDiagnosticSubject::Primitive { mesh, primitive }) => {
-                            (Some(mesh as u32), Some(primitive as u32))
-                        }
-                        _ => (None, None),
-                    };
-                    ExternalCleanupDiagnostic {
-                        code: diagnostic.code.into(),
-                        severity: cleanup_severity(diagnostic.severity),
-                        message: diagnostic.message,
-                        source_mesh,
-                        source_primitive,
-                    }
-                })
-                .collect(),
+            dropped_diagnostics: diagnostics.dropped,
+            max_dropped_severity: diagnostics.max_dropped_severity.map(cleanup_severity),
+            diagnostics: diagnostics.retained,
         });
     }
     check_control(control)?;
@@ -263,6 +253,66 @@ pub fn condition_external_scene(
         adapter_tag: CLEANUP_ADAPTER_TAG.into(),
         steps: reports,
     })
+}
+
+fn pass_context(
+    control: &ExternalCleanupControl<'_>,
+    budget: PostProcessBudget,
+) -> PassContext<'static> {
+    let context = PassContext::new()
+        .with_cancellation(control.cancellation.clone())
+        .with_budget(budget);
+    #[cfg(all(not(target_family = "wasm"), not(target_arch = "wasm32")))]
+    let context = match control.deadline {
+        Some(deadline) => context.with_deadline(deadline),
+        None => context,
+    };
+    context
+}
+
+#[derive(Default)]
+struct StepDiagnostics {
+    retained: Vec<ExternalCleanupDiagnostic>,
+    dropped: usize,
+    max_dropped_severity: Option<Severity>,
+}
+
+impl StepDiagnostics {
+    fn append(
+        &mut self,
+        report: PostProcessReport,
+        primitive_sources: &PrimitiveSources,
+        ledger: &mut ModelLedger,
+        def_name: &str,
+    ) -> Result<(), ModelError> {
+        let count = report.diagnostics().len();
+        ledger.charge_buffer(count, size_of::<ExternalCleanupDiagnostic>())?;
+        self.retained.try_reserve_exact(count).map_err(|error| {
+            ModelError::new(ModelErrorKind::BudgetExceeded, error.to_string()).at_node(def_name)
+        })?;
+        self.dropped += report.dropped_diagnostics();
+        self.max_dropped_severity = self.max_dropped_severity.max(report.max_dropped_severity());
+        for diagnostic in report.into_diagnostics() {
+            ledger.charge_memory(diagnostic.code.len())?;
+            ledger.charge_memory(diagnostic.message.capacity())?;
+            let (source_mesh, source_primitive) = match diagnostic.subject {
+                Some(PostProcessDiagnosticSubject::Mesh(mesh)) => (Some(mesh.index() as u32), None),
+                Some(PostProcessDiagnosticSubject::Primitive { mesh, primitive }) => (
+                    Some(mesh as u32),
+                    primitive_sources.source_index(mesh, primitive),
+                ),
+                _ => (None, None),
+            };
+            self.retained.push(ExternalCleanupDiagnostic {
+                code: diagnostic.code.into(),
+                severity: cleanup_severity(diagnostic.severity),
+                message: diagnostic.message,
+                source_mesh,
+                source_primitive,
+            });
+        }
+        Ok(())
+    }
 }
 
 fn outcome(changed: bool, skipped: bool) -> ExternalCleanupStepStatus {
@@ -275,49 +325,27 @@ fn outcome(changed: bool, skipped: bool) -> ExternalCleanupStepStatus {
     }
 }
 
-fn simplifier(
-    ratio: Option<f64>,
-    triangles: Option<u32>,
-    max_error: Option<f64>,
-) -> Result<SimplifyMesh, PostProcessError> {
+fn simplifier(ratio: Option<f64>, triangles: Option<u32>, max_error: Option<f64>) -> SimplifyMesh {
     let pass = match (ratio, triangles) {
         // Positive ratios below f32 precision still target one triangle.
-        (Some(ratio), None) if ratio > 0.0 && ratio <= 1.0 => {
-            SimplifyMesh::new((ratio as f32).max(f32::from_bits(1)))
-        }
-        (None, Some(triangles @ 1..)) => {
+        (Some(ratio), None) => SimplifyMesh::new((ratio as f32).max(f32::from_bits(1))),
+        (None, Some(triangles)) => {
             SimplifyMesh::default().with_target_triangles(Some(triangles as usize))
         }
-        _ => {
-            return Err(PostProcessError::invalid(
-                "simplify requires target_ratio in (0, 1] or target_triangles >= 1, exclusively",
-            ));
-        }
+        _ => unreachable!("cleanup steps were validated"),
     };
-    if max_error.is_some_and(|error| {
-        !(0.0..=f64::from(f32::MAX)).contains(&error) || (error != 0.0 && error as f32 == 0.0)
-    }) {
-        return Err(PostProcessError::invalid(
-            "simplify max_error must be nonnegative and representable in f32 mesh-local units",
-        ));
-    }
-    Ok(pass.with_max_error(max_error.map(|error| error as f32)))
+    pass.with_max_error(max_error.map(|error| error as f32))
 }
 
-fn normal_mode(angle: Option<f64>) -> Result<GenerateNormals, PostProcessError> {
+fn normal_mode(angle: Option<f64>) -> GenerateNormals {
     let angle = angle.unwrap_or(45.0);
-    if !(0.0..=180.0).contains(&angle) {
-        return Err(PostProcessError::invalid(
-            "recompute_normals smooth_angle_deg must be within 0..=180",
-        ));
-    }
-    Ok(GenerateNormals::new(if angle == 0.0 {
+    GenerateNormals::new(if angle == 0.0 {
         NormalMode::Flat
     } else {
         NormalMode::Smooth {
             max_angle_radians: angle.to_radians() as f32,
         }
-    }))
+    })
 }
 
 fn postprocess_error(

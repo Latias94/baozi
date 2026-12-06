@@ -91,11 +91,34 @@ impl ImportPolicyRecord {
         })
     }
 
-    pub(crate) fn effective_policy(&self) -> Self {
-        Self {
-            gltf_strict_preset: self.effective_gltf_strict_preset().map(Into::into),
-            ..self.clone()
-        }
+    pub(crate) fn for_edit(&self, lock: &AssetLockManifest) -> Self {
+        let mut policy = self.clone();
+        policy.required_formats = match policy.explicit_required_formats.take() {
+            Some(explicit) => explicit,
+            None => {
+                let locked = lock.format_ids().collect::<BTreeSet<_>>();
+                policy
+                    .required_formats
+                    .into_iter()
+                    .filter(|id| !locked.contains(id.as_str()))
+                    .collect()
+            }
+        };
+        policy
+    }
+
+    pub(crate) fn effective_policy(&self, lock: &AssetLockManifest) -> Self {
+        let mut policy = self.for_edit(lock);
+        policy.record_formats(lock);
+        policy.gltf_strict_preset = self.effective_gltf_strict_preset().map(Into::into);
+        policy
+    }
+
+    pub(crate) fn equivalent_legacy_policy(&self, lock: &AssetLockManifest) -> Option<Self> {
+        let explicit = self.explicit_required_formats.as_ref()?;
+        let mut legacy = self.clone();
+        legacy.explicit_required_formats = None;
+        (legacy.for_edit(lock).required_formats == *explicit).then_some(legacy)
     }
 
     fn explicit_formats(&self) -> &[String] {

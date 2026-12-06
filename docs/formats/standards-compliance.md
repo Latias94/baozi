@@ -32,10 +32,11 @@ paths whose fixture coverage is unverified. The [maturity charter][maturity] gov
 tracks. The gltf-rs 1.4.1 differential tests check selected streams, scene selection and
 accessor normalization. [Core specification][gltf-spec] · [Differential suite][gltf-differential]
 
-`GltfOptions::default()` uses Baozi's original Strict numeric rules. The opt-in
-`GltfOptions::khronos_validator()` applies the direction and core rotation length tolerances,
-node rotation component bounds, and skin weight sum policy of Khronos
-`glTF-Validator 2.0.0-dev.3.10`. Use `GltfStrictTolerances` to override individual checks.
+In Baozi 0.2.0, Strict glTF import defaults to `GltfStrictPreset::KhronosValidator`.
+It applies the direction and core rotation length tolerances, node rotation component bounds,
+and skin weight sum policy of Khronos `glTF-Validator 2.0.0-dev.3.10`. Select the 0.1.x
+checks with `GltfStrictPreset::Exact`, `GltfOptions::exact_strict()`, or
+`--strict --gltf-strict-preset exact`. Use `GltfStrictTolerances` to override individual checks.
 [Numeric tolerances](gltf.md#strict-numeric-tolerances) · [Validator release][gltf-validator] ·
 [SimpleSkin regression][gltf-samples]
 

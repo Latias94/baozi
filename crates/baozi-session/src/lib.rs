@@ -30,7 +30,7 @@ pub use baozi_core::CancellationToken;
 pub use control::{SessionBudget, SessionControl};
 pub use diagnostics::{
     ContactEndpoint, DeltaMode, DiagnosticId, DiagnosticSubject, Finding, FindingSeverity,
-    GateFailure,
+    GateFailure, cleanup_omission_severity,
 };
 pub use edit::*;
 pub use error::{SessionError, SessionErrorKind};
@@ -42,7 +42,7 @@ pub use materialize::*;
 pub use receipt::SessionReceipt;
 pub use request::*;
 pub use revision::*;
-pub use session::Session;
+pub use session::{BaselineEditPlan, Session};
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub use store::{FaultInjector, FaultPoint, FsStore};
 pub use store::{GcReport, MemoryStore, ObjectKind, Store, object_id};
