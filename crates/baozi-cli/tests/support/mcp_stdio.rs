@@ -27,8 +27,10 @@ impl Server {
         let stdout = child.stdout.take().unwrap();
         let (sender, frames) = mpsc::channel();
         thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                if sender.send(line.unwrap()).is_err() {
+            let mut stdout = BufReader::new(stdout);
+            loop {
+                let mut frame = String::new();
+                if stdout.read_line(&mut frame).unwrap() == 0 || sender.send(frame).is_err() {
                     break;
                 }
             }
@@ -56,12 +58,42 @@ impl Server {
     }
 
     pub(super) fn receive_raw(&self) -> String {
+        let mut frame = self.receive_frame();
+        let line_len = frame.lines().next().map_or(0, str::len);
+        frame.truncate(line_len);
+        frame
+    }
+
+    fn receive_frame(&self) -> String {
         self.frames.recv_timeout(Duration::from_secs(5)).unwrap()
     }
 
     pub(super) fn request(&mut self, id: Value, method: &str, params: Value) -> Value {
+        self.request_with(id, method, params, Self::receive)
+    }
+
+    pub(super) fn list_tools(&mut self, id: Value, version: &str) -> Value {
+        self.request_with(id, "tools/list", json!({}), |server| {
+            let frame = server.receive_frame();
+            assert!(frame.ends_with('\n'), "unterminated tools/list response");
+            let bytes = frame.len();
+            assert!(
+                bytes < 5500,
+                "{version} tools/list response is {bytes} bytes"
+            );
+            serde_json::from_str(&frame).unwrap()
+        })
+    }
+
+    fn request_with(
+        &mut self,
+        id: Value,
+        method: &str,
+        params: Value,
+        receive: impl FnOnce(&Self) -> Value,
+    ) -> Value {
         self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
-        let response = self.receive();
+        let response = receive(self);
         assert_eq!(response["jsonrpc"], "2.0");
         assert_eq!(response["id"], id);
         response

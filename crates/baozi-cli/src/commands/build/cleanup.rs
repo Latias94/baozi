@@ -3,28 +3,31 @@ use std::io;
 use baozi::Severity;
 use baozi::eval::audit::AuditSeverity;
 use baozi::model::{ExternalCleanupDiagnostic, ExternalCleanupReport, ExternalCleanupSeverity};
+use baozi::session::cleanup_omission_severity;
 use serde_json::{Value, json};
 
 use crate::commands::lint::Finding;
 use crate::output::{OutputContext, diagnostic_json};
 
+use super::BuildFindings;
+
 pub(super) fn findings(
     reports: &[ExternalCleanupReport],
     diagnostics: &mut Vec<Value>,
     output: &mut OutputContext,
-) -> io::Result<Vec<Finding>> {
-    let mut findings = Vec::new();
+) -> io::Result<BuildFindings> {
+    let mut findings = BuildFindings::default();
     for report in reports {
         for step in &report.steps {
-            let omitted = (step.dropped_diagnostics > 0).then(|| ExternalCleanupDiagnostic {
-                code: "session.cleanup_diagnostic_omitted".into(),
-                severity: step
-                    .max_dropped_severity
-                    .unwrap_or(ExternalCleanupSeverity::Warning)
-                    .max(ExternalCleanupSeverity::Warning),
-                message: format!("Omitted {} diagnostics", step.dropped_diagnostics),
-                source_mesh: None,
-                source_primitive: None,
+            let omitted = cleanup_omission_severity(step).map(|severity| {
+                findings.truncated = true;
+                ExternalCleanupDiagnostic {
+                    code: "session.cleanup_diagnostic_omitted".into(),
+                    severity,
+                    message: format!("Omitted {} diagnostics", step.dropped_diagnostics),
+                    source_mesh: None,
+                    source_primitive: None,
+                }
             });
             for diagnostic in step.diagnostics.iter().chain(omitted.as_ref()) {
                 let (severity, audit_severity) = match diagnostic.severity {
@@ -56,7 +59,7 @@ pub(super) fn findings(
                 entry["source_mesh"] = json!(diagnostic.source_mesh);
                 entry["source_primitive"] = json!(diagnostic.source_primitive);
                 diagnostics.push(entry);
-                findings.push(Finding {
+                findings.entries.push(Finding {
                     severity: audit_severity,
                     code: diagnostic.code.clone().into(),
                     message,
@@ -78,8 +81,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn omitted_info_diagnostics_reach_the_warning_gate() {
-        let report = ExternalCleanupReport {
+    fn omitted_diagnostics_preserve_the_reported_severity() {
+        let mut report = ExternalCleanupReport {
             logical_ref: "scan.glb".into(),
             def_name: "cleaned".into(),
             steps: vec![ExternalCleanupStepReport {
@@ -96,13 +99,29 @@ mod tests {
             }],
             ..ExternalCleanupReport::default()
         };
-        let mut diagnostics = Vec::new();
         let mut output = OutputContext::new(ColorChoice::Never, true, true);
-        let findings = findings(&[report], &mut diagnostics, &mut output).unwrap();
-        assert_eq!(findings.len(), 1);
-        assert!(FailOn::Warning.reached(findings[0].severity));
-        assert!(!FailOn::Error.reached(findings[0].severity));
-        assert_eq!(diagnostics[0]["code"], "session.cleanup_diagnostic_omitted");
-        assert_eq!(diagnostics[0]["severity"], "warning");
+        for (highest, expected) in [
+            (Some(ExternalCleanupSeverity::Info), AuditSeverity::Info),
+            (
+                Some(ExternalCleanupSeverity::Warning),
+                AuditSeverity::Warning,
+            ),
+            (Some(ExternalCleanupSeverity::Error), AuditSeverity::Error),
+            (None, AuditSeverity::Warning),
+        ] {
+            report.steps[0].max_dropped_severity = highest;
+            let mut diagnostics = Vec::new();
+            let findings =
+                findings(std::slice::from_ref(&report), &mut diagnostics, &mut output).unwrap();
+            assert!(findings.truncated);
+            assert_eq!(findings.entries.len(), 1);
+            assert_eq!(findings.entries[0].severity, expected);
+            assert_eq!(
+                FailOn::Warning.reached(findings.entries[0].severity),
+                expected != AuditSeverity::Info
+            );
+            assert_eq!(diagnostics[0]["code"], "session.cleanup_diagnostic_omitted");
+            assert_eq!(diagnostics[0]["severity"], expected.as_str());
+        }
     }
 }

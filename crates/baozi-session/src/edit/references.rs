@@ -3,9 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use baozi_model::recipe::{AttachToParent, InstanceNode, NodeDef};
 use baozi_model::rig::{SkinBindDef, WeightStrategy};
 use baozi_model::socket::SocketRef;
-use baozi_model::{ModelBudget, ModelLedger, Recipe};
+use baozi_model::{ModelBudget, ModelError, ModelErrorKind, ModelLedger, Recipe};
 
 use crate::revision::invalid_model;
+use crate::session::RecipeErrorFormatter;
 use crate::{SessionError, SessionErrorKind};
 
 mod sockets;
@@ -14,7 +15,21 @@ mod targets;
 type JointParents<'a> = BTreeMap<&'a str, Option<&'a str>>;
 type SkeletonJoints<'a> = BTreeMap<&'a str, JointParents<'a>>;
 
-pub(super) fn validate(recipe: &Recipe, budget: &ModelBudget) -> Result<(), SessionError> {
+pub(super) fn validate(
+    recipe: &Recipe,
+    budget: &ModelBudget,
+    format_recipe_error: Option<&RecipeErrorFormatter<'_>>,
+) -> Result<(), SessionError> {
+    let placement_error =
+        |mut error: SessionError, placement: &InstanceNode, group, indices: &[usize]| {
+            if let Some(format) = format_recipe_error {
+                let name = placement.name.as_deref().unwrap_or(&placement.source);
+                let model_error = ModelError::new(ModelErrorKind::InvalidRecipe, error.message)
+                    .at_placement(name, group, indices);
+                error.message = format(&model_error);
+            }
+            error
+        };
     let joints = skeleton_joints(recipe)?;
     for (name, material) in &recipe.materials {
         for slot in [
@@ -46,9 +61,11 @@ pub(super) fn validate(recipe: &Recipe, budget: &ModelBudget) -> Result<(), Sess
             .collect::<Vec<_>>();
         match node {
             NodeDef::Group { children } => {
-                visit_placements(children, |placement, parent| {
+                visit_placements(children, |placement, parent, indices| {
                     dependencies.push(&placement.source);
-                    check_placement(recipe, &joints, placement, parent, &mut socket_refs)
+                    check_placement(recipe, &joints, placement, parent, &mut socket_refs).map_err(
+                        |error| placement_error(error, placement, Some(name.as_str()), indices),
+                    )
                 })?;
             }
             NodeDef::PaintMaterial { material, .. }
@@ -95,8 +112,9 @@ pub(super) fn validate(recipe: &Recipe, budget: &ModelBudget) -> Result<(), Sess
         }
         graph.insert(name.as_str(), dependencies);
     }
-    visit_placements(&recipe.roots, |placement, parent| {
+    visit_placements(&recipe.roots, |placement, parent, indices| {
         check_placement(recipe, &joints, placement, parent, &mut socket_refs)
+            .map_err(|error| placement_error(error, placement, None, indices))
     })?;
     check_graph(&graph, budget)?;
     sockets::validate(recipe, socket_refs, budget)?;
@@ -197,7 +215,7 @@ pub(super) fn authored_placement<'a>(
     for nodes in
         std::iter::once(recipe.roots.as_slice()).chain(recipe.defs.values().filter_map(group))
     {
-        visit_placements(nodes, |node, _| {
+        visit_placements(nodes, |node, _, _| {
             if node.name.as_deref() == Some(name) && std::mem::replace(&mut found, true) {
                 return Err(super::invalid_edit(format!(
                     "authored placement name {name:?} is ambiguous"
@@ -265,17 +283,26 @@ fn generated_names(node: &NodeDef) -> [Option<&str>; 2] {
 
 fn visit_placements<'a>(
     nodes: &'a [InstanceNode],
-    mut visit: impl FnMut(&'a InstanceNode, Option<&'a InstanceNode>) -> Result<(), SessionError>,
+    mut visit: impl FnMut(
+        &'a InstanceNode,
+        Option<&'a InstanceNode>,
+        &[usize],
+    ) -> Result<(), SessionError>,
 ) -> Result<(), SessionError> {
-    let mut stack = vec![(nodes.iter(), None)];
+    let mut stack = vec![(nodes.iter().enumerate(), None)];
+    let mut indices = Vec::new();
     while let Some((siblings, parent)) = stack.last_mut() {
-        if let Some(node) = siblings.next() {
-            visit(node, *parent)?;
-            if !node.children.is_empty() {
-                stack.push((node.children.iter(), Some(node)));
+        if let Some((index, node)) = siblings.next() {
+            indices.push(index);
+            visit(node, *parent, &indices)?;
+            if node.children.is_empty() {
+                indices.pop();
+            } else {
+                stack.push((node.children.iter().enumerate(), Some(node)));
             }
         } else {
             stack.pop();
+            indices.pop();
         }
     }
     Ok(())

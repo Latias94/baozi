@@ -8,6 +8,7 @@ use baozi::formats::gltf::GltfStrictPreset;
 use baozi::model::ModelBudget;
 use baozi::model::recipe::TemplateBudget;
 use baozi::model::recipe::text::{TextParseBudget, parse_recipe_bzi};
+use baozi::scene::{NodeId, TopologyKind};
 use baozi::{ImportMode, Importer, Scene};
 use serde_json::{Value, json};
 
@@ -41,7 +42,7 @@ proxy = collision_proxy {source: fitted, kind: box, margin_m: 2cm}
 
 const BEAUTY: &str = r#"
 root {source: pedestal, children: [
-    {source: fitted, name: statue, attach: socket(named(top), anchor(bottom_center), 1mm)},
+    {source: fitted, name: statue, attach: on_top(1mm)},
     for i in 0..4 {
         {source: lug, name: "lug_{i}", material: trim, transform: {rotate_deg: [0deg, $(i * 90deg), 0deg]}}
     }
@@ -271,22 +272,36 @@ fn verify_exports(kit: &Kitbash, receipt: &Value, glb: &str, usdz: &str) -> Scen
     gltf
 }
 
+fn is_within(scene: &Scene, mut current: Option<NodeId>, name: &str) -> bool {
+    while let Some(id) = current {
+        let node = &scene[id];
+        if node.name.as_deref() == Some(name) {
+            return true;
+        }
+        current = node.parent;
+    }
+    false
+}
+
+fn statue_triangle_counts(scene: &Scene) -> [usize; 2] {
+    let counts: Vec<_> = scene
+        .mesh_instances_iter()
+        .filter(|(_, instance)| is_within(scene, Some(instance.node), "Neural scan"))
+        .flat_map(|(_, instance)| &scene[instance.mesh].primitives)
+        .map(|primitive| {
+            assert_eq!(primitive.topology, TopologyKind::Triangles);
+            primitive.face_count()
+        })
+        .collect();
+    counts
+        .try_into()
+        .expect("expected two Neural scan primitives")
+}
+
 fn world_vertices(scene: &Scene, within: Option<&str>) -> Vec<[f64; 3]> {
     scene
         .placements(&scene.compute_world_transforms())
-        .filter(|placement| {
-            within.is_none_or(|name| {
-                let mut current = placement.node;
-                while let Some(id) = current {
-                    let node = &scene[id];
-                    if node.name.as_deref() == Some(name) {
-                        return true;
-                    }
-                    current = node.parent;
-                }
-                false
-            })
-        })
+        .filter(|placement| within.is_none_or(|name| is_within(scene, placement.node, name)))
         .flat_map(|placement| {
             scene[placement.mesh]
                 .primitives
@@ -344,7 +359,7 @@ fn close(actual: f64, expected: f64) {
 
 fn verify_statue(scene: &Scene) {
     let (min, max) = bounds(scene, "Neural scan");
-    close(min[1], 0.261);
+    close(min[1], 0.26 + 0.001);
     close(max[1] - min[1], 1.5);
     assert!(
         max[0] - min[0] < 1.0,
@@ -422,7 +437,19 @@ fn apply_build_checkout_and_collider_roundtrip() {
     );
     verify_cleanup(&applied["data"]["cleanup"]);
     pngs(&kit, "output/quad");
-    verify_statue(&verify_exports(&kit, &applied, GLB, USDZ));
+    let applied_scene = verify_exports(&kit, &applied, GLB, USDZ);
+    verify_statue(&applied_scene);
+
+    let source = strict_glb(&kit, "assets/neural_statue.glb");
+    let [source_shell, source_patch] = statue_triangle_counts(&source);
+    assert_eq!(source_shell, neural_mesh::SHELL_TRIANGLES + 1);
+    assert_eq!(source_patch, neural_mesh::PATCH_TRIANGLES);
+    let [shell, patch] = statue_triangle_counts(&applied_scene);
+    assert!(
+        (1..=source_shell * 3 / 4).contains(&shell),
+        "closed-shell primitive should materially shrink, from {source_shell} to {shell} triangles"
+    );
+    assert_eq!(patch, source_patch, "non-manifold primitive triangle count");
 
     let rebuilt = kit.json(
         &[
@@ -449,7 +476,7 @@ fn apply_build_checkout_and_collider_roundtrip() {
     );
     verify_cleanup(&rebuilt["data"]["cleanup"]);
     let scene = verify_exports(&kit, &rebuilt, "output/rebuild.glb", "output/rebuild.usdz");
-    assert_geometry_close(&strict_glb(&kit, GLB), &scene);
+    assert_geometry_close(&applied_scene, &scene);
     pngs(&kit, "output/quad");
 
     let digest = kit.json(&["session", "inspect", "--session", "work", "--json"], 0)
@@ -633,11 +660,9 @@ fn mcp_kitbash_edit_and_build_with_a_compact_tool_list() {
             ],
         );
         assert_eq!(server.init(version)["protocolVersion"], version);
-        let tools = server.request(json!("tools"), "tools/list", json!({}));
+        let tools = server.list_tools(json!("tools"), version);
         let tools = tools["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 4);
-        let size = serde_json::to_vec(tools).unwrap().len();
-        assert!(size < 5500, "{version}: {size} bytes");
 
         let template = fs::read_to_string(kit.root.join("kitbash.bzi")).unwrap();
         let parsed = parse_recipe_bzi(

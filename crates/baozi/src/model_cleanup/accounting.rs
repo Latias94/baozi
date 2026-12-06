@@ -78,12 +78,12 @@ impl Geometry {
 }
 
 pub(super) fn pass_budget(
-    ledger: &mut ModelLedger,
+    ledger: &ModelLedger,
     geometry: Geometry,
     step: ExternalCleanupStep,
 ) -> PostProcessBudget {
     let max_nesting_work = if matches!(step, ExternalCleanupStep::FixInfacingNormals {}) {
-        reserve_nesting_work(ledger, geometry)
+        nesting_allowance(ledger, geometry)
     } else {
         0
     };
@@ -97,7 +97,7 @@ pub(super) fn pass_budget(
     }
 }
 
-fn reserve_nesting_work(ledger: &mut ModelLedger, geometry: Geometry) -> usize {
+fn nesting_allowance(ledger: &ModelLedger, geometry: Geometry) -> usize {
     let meshes = geometry.nesting_meshes;
     if meshes == 0 {
         return 0;
@@ -107,15 +107,11 @@ fn reserve_nesting_work(ledger: &mut ModelLedger, geometry: Geometry) -> usize {
     let work_bound = faces
         .saturating_mul(faces)
         .saturating_mul(faces.saturating_add(16));
-    let mut per_mesh = work_bound
+    // The pass applies this cap independently to each eligible mesh. The caller
+    // settles the reported work against the cumulative ledger after the pass.
+    work_bound
         .min(PostProcessBudget::default().max_nesting_work)
-        .min(ledger.max_work_steps() / meshes);
-    // A failed debit leaves the ledger unchanged. Reserve the allowance for every
-    // eligible mesh since the pass applies its work cap independently to each one.
-    while ledger.charge_work(per_mesh * meshes).is_err() {
-        per_mesh /= 2;
-    }
-    per_mesh
+        .min(ledger.max_work_steps() / meshes)
 }
 
 // These are the heap buffers whose sizes can change during cleanup.

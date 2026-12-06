@@ -145,10 +145,11 @@ impl Evaluation<'_, '_> {
                     self.budget,
                     ArtifactRole::Recipe,
                     checkout.filename.clone(),
-                    revision.checkout_with_format(
+                    revision.checkout_with_budgets(
                         checkout.template,
                         checkout.format,
                         &self.budget.model,
+                        &self.budget.templates,
                         staged.remaining_bytes(self.budget),
                     )?,
                 )?;
@@ -173,11 +174,12 @@ impl Evaluation<'_, '_> {
         if !outputs.exports.is_empty() {
             data.insert("exports".into(), serde_json::Value::Array(export_data));
         }
-        let key = self.profile_key(
+        let (key, legacy_key) = self.profile_key(
             verify,
             &prepared.delivery,
             outputs,
             &prepared.pose_key,
+            &revision.asset_lock,
             lint,
         )?;
         let SceneBuild {
@@ -186,8 +188,12 @@ impl Evaluation<'_, '_> {
             input_protection,
             ..
         } = prepared.build;
-        let (audit, gate_failures) =
-            findings.finish(key, Some(revision_id.to_owned()), verify.fail_on);
+        let (audit, gate_failures) = findings.finish(
+            key,
+            legacy_key,
+            Some(revision_id.to_owned()),
+            verify.fail_on,
+        );
         Ok(EvaluatedBuild {
             audit,
             gate_failures,

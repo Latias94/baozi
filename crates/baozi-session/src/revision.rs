@@ -1,9 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use baozi_import::GltfStrictPreset;
 use baozi_model::csg::CsgEngineKind;
-use baozi_model::recipe::ParamValue;
-use baozi_model::recipe::text::{TextParseBudget, format_recipe_bzi, format_template_bzi};
+use baozi_model::recipe::text::{
+    TextParseBudget, format_recipe_bzi, format_template_bzi, parse_recipe_bzi,
+};
+use baozi_model::recipe::{ParamValue, TemplateBudget};
 use baozi_model::{CompileOptions, ModelBudget, ModelError, ModelErrorKind, Recipe};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -12,6 +14,7 @@ use crate::{
     AssetLockManifest, CheckoutRecipeFormat, ImportPolicyRecord, SessionError, SessionErrorKind,
 };
 
+mod checkout;
 mod diff;
 mod params;
 #[cfg(test)]
@@ -136,22 +139,18 @@ pub struct RecipeRevision {
 }
 
 impl RecipeRevision {
-    pub(crate) fn import_policy_for_edit(&self) -> ImportPolicyRecord {
-        let mut policy = self.import_policy.clone();
-        policy.required_formats = match policy.explicit_required_formats.take() {
-            Some(explicit) => explicit,
-            None => {
-                // Old revisions stored a union only. The surviving lock supplies its known
-                // inferred requirements, and the other entries remain explicit.
-                let locked = self.asset_lock.format_ids().collect::<BTreeSet<_>>();
-                policy
-                    .required_formats
-                    .into_iter()
-                    .filter(|id| !locked.contains(id.as_str()))
-                    .collect()
-            }
-        };
-        policy
+    /// Returns the stored import settings with `required_formats` set to the author's
+    /// explicit requirements, ready to combine with the next revision's asset lock.
+    ///
+    /// Preserves recorded explicit requirements even when they also occur in the lock.
+    /// Legacy records only store the union, so formats present in their lock are treated
+    /// as inferred. An omitted Strict glTF preset retains its legacy replay behavior.
+    pub fn import_policy_for_edit(&self) -> ImportPolicyRecord {
+        self.import_policy.for_edit(&self.asset_lock)
+    }
+
+    pub(crate) fn effective_import_policy(&self) -> ImportPolicyRecord {
+        self.import_policy.effective_policy(&self.asset_lock)
     }
 
     /// Decode the committed Recipe v1 graph under the supplied model budget.
@@ -183,7 +182,8 @@ impl RecipeRevision {
     }
 
     /// Exports the expanded recipe or attached template in the selected encoding.
-    /// BZI formatting checks its output size before allocating the serialized text.
+    /// BZI checkout uses the tighter of the supplied model limits and the default
+    /// readback limits, including the default template limits.
     pub fn checkout_with_format(
         &self,
         template: bool,
@@ -191,22 +191,64 @@ impl RecipeRevision {
         budget: &ModelBudget,
         max_artifact_bytes: usize,
     ) -> Result<Vec<u8>, SessionError> {
+        self.checkout_with_budgets(
+            template,
+            format,
+            budget,
+            &TemplateBudget::default(),
+            max_artifact_bytes,
+        )
+    }
+
+    pub(crate) fn checkout_with_budgets(
+        &self,
+        template: bool,
+        format: CheckoutRecipeFormat,
+        model: &ModelBudget,
+        templates: &TemplateBudget,
+        max_artifact_bytes: usize,
+    ) -> Result<Vec<u8>, SessionError> {
         if format.is_json() {
             return self.checkout_json(template, max_artifact_bytes);
         }
+        if max_artifact_bytes < checkout::BZI_HEADER_BYTES {
+            return Err(checkout::bzi_size_error(max_artifact_bytes));
+        }
 
-        let mut limits = TextParseBudget::for_model(budget);
-        limits.max_formatted_bytes = limits.max_formatted_bytes.min(max_artifact_bytes);
-        let text = if template {
-            let source = self
-                .template_source_json
+        let readback_model = checkout::readback_model_budget(model);
+        let mut limits = TextParseBudget::for_model(model);
+        limits.max_formatted_bytes = readback_model.max_recipe_bytes.min(max_artifact_bytes);
+        let source = if template {
+            self.template_source_json
                 .as_deref()
-                .ok_or_else(crate::edit::detached)?;
-            format_template_bzi(source, &self.param_overrides, budget, &limits)
+                .ok_or_else(crate::edit::detached)?
         } else {
-            format_recipe_bzi(&self.recipe(budget)?, budget, &limits)
+            &self.recipe_canonical_json
         };
-        text.map(String::into_bytes).map_err(invalid_model)
+        if source.len() <= model.max_recipe_bytes {
+            checkout::check_bzi_output_budget(
+                source,
+                template.then_some(&self.param_overrides),
+                limits.max_formatted_bytes,
+            )?;
+        }
+        let text = if template {
+            format_template_bzi(source, &self.param_overrides, model, &limits)
+        } else {
+            format_recipe_bzi(&self.recipe(model)?, model, &limits)
+        }
+        .map_err(invalid_model)?;
+        // The formatter checks the caller's model and default template limits.
+        if &readback_model != model || templates != &TemplateBudget::default() {
+            parse_recipe_bzi(
+                &text,
+                &readback_model,
+                &TextParseBudget::for_model(&readback_model),
+                templates,
+            )
+            .map_err(|error| invalid_model(error.into_model_error()))?;
+        }
+        Ok(text.into_bytes())
     }
 
     fn checkout_json(

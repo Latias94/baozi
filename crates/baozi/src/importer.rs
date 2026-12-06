@@ -182,6 +182,12 @@ impl Importer {
         self
     }
 
+    /// Selects the default numeric validation preset for Strict glTF imports.
+    /// Explicit numeric tolerances in the glTF options take precedence.
+    pub fn with_gltf_strict_preset(self, preset: baozi_import::GltfStrictPreset) -> Self {
+        self.with_option(preset)
+    }
+
     /// Replaces the default cooperative cancellation token.
     pub fn with_cancellation(mut self, token: CancellationToken) -> Self {
         self.inner = self.inner.with_cancellation(token);
@@ -551,15 +557,18 @@ assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)])
                     }
                 });
         report.postprocess_remap = context.take_arena_remap();
-        if context.diagnostics_truncated() {
-            report.max_dropped_severity = report.max_dropped_severity.max(Some(Severity::Warning));
-        }
-        report.diagnostics.extend(
-            context
-                .into_diagnostics()
-                .into_iter()
-                .map(|warning| Diagnostic::warning(warning.code, warning.message)),
-        );
+        report.max_dropped_severity = report
+            .max_dropped_severity
+            .max(context.max_dropped_severity().map(import_severity));
+        report
+            .diagnostics
+            .extend(context.into_diagnostics().into_iter().map(
+                |diagnostic| match import_severity(diagnostic.severity) {
+                    Severity::Info => Diagnostic::info(diagnostic.code, diagnostic.message),
+                    Severity::Warning => Diagnostic::warning(diagnostic.code, diagnostic.message),
+                    Severity::Error => Diagnostic::error(diagnostic.code, diagnostic.message),
+                },
+            ));
         let result = result.and_then(|()| {
             limits.validate_scene_with_cancellation(&report.scene, options.cancellation())?;
             if options.cancellation().is_cancelled() {
@@ -582,5 +591,14 @@ assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)])
             ));
         }
         Ok(report)
+    }
+}
+
+#[cfg(feature = "postprocess")]
+fn import_severity(severity: baozi_postprocess::Severity) -> Severity {
+    match severity {
+        baozi_postprocess::Severity::Info => Severity::Info,
+        baozi_postprocess::Severity::Warning => Severity::Warning,
+        baozi_postprocess::Severity::Error => Severity::Error,
     }
 }

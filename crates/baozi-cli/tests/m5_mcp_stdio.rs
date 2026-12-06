@@ -40,7 +40,7 @@ fn negotiates_both_versions_and_enforces_lifecycle() {
             server.request(json!("ping"), "ping", json!({}))["result"],
             json!({})
         );
-        let tools = server.request(json!(2), "tools/list", json!({}));
+        let tools = server.list_tools(json!(2), selected);
         let tools = tools["result"]["tools"].as_array().unwrap();
         assert_eq!(
             tools
@@ -54,7 +54,6 @@ fn negotiates_both_versions_and_enforces_lifecycle() {
                 .iter()
                 .all(|tool| tool["inputSchema"]["type"] == "object")
         );
-        assert!(serde_json::to_vec(tools).unwrap().len() < 5500);
         assert_eq!(
             server.call("history", json!({"action": "status"}), false)["head"]["commit_seq"],
             0

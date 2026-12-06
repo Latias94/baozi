@@ -13,15 +13,21 @@ use crate::history::{
 use crate::materialize::{DeliveryScope, ObservedTargets, protection::InputProtection};
 use crate::store::{Maintenance, ObjectKind, object_id};
 use crate::{
-    ChangedParts, CheckpointRecord, CommitAction, CommitRecord, EditOp, EditRequest,
-    GltfStrictPresetRecord, HistoryRequest, MaterializeSpec, RecipeRevision, SessionControl,
-    SessionError, SessionErrorKind, SessionHead, SessionReceipt, SessionRequest, UndoTarget,
+    ChangedParts, CheckpointRecord, CommitAction, CommitRecord, EditRequest,
+    GltfStrictPresetRecord, HistoryRequest, ImportPolicyRecord, MaterializeSpec, RecipeRevision,
+    SessionControl, SessionError, SessionErrorKind, SessionHead, SessionReceipt, SessionRequest,
+    UndoTarget,
 };
 
-use super::Session;
+use super::{BaselineEditPlan, RecipeErrorFormatter, Session};
 
-pub(super) type EditResolver<'a> =
-    dyn Fn(Option<&RecipeRevision>) -> Result<Vec<EditOp>, SessionError> + 'a;
+type EditResolver<'a, 'plan> =
+    dyn Fn(Option<&RecipeRevision>) -> Result<BaselineEditPlan<'plan>, SessionError> + 'a;
+
+type EditAnnotations<'a> = (
+    Option<ImportPolicyRecord>,
+    Option<&'a RecipeErrorFormatter<'a>>,
+);
 
 struct Candidate {
     action: CommitAction,
@@ -43,7 +49,7 @@ impl Session {
     pub(super) fn mutate(
         &self,
         mut request: SessionRequest,
-        resolver: Option<&EditResolver<'_>>,
+        resolver: Option<&EditResolver<'_, '_>>,
         control: &SessionControl,
         dry_run: bool,
     ) -> Result<SessionReceipt, SessionError> {
@@ -72,16 +78,16 @@ impl Session {
             return self.replay_resolved(&maint, &baseline, &index, request, resolve);
         }
         check_expected(expected, &baseline.public)?;
-        let digest = if let Some(digest) = digest {
-            digest
+        let (digest, format_recipe_error) = if let Some(digest) = digest {
+            (digest, None)
         } else {
             let revision = read_revision(&maint, baseline.public.recipe_rev.as_deref())?;
-            resolve_edit_ops(
+            let (_, format_recipe_error) = resolve_edit_plan(
                 &mut request,
                 revision.as_ref(),
                 resolver.expect("edit resolver"),
             )?;
-            self.intent_digest(&request)?
+            (self.intent_digest(&request)?, format_recipe_error)
         };
         let (request_id, _) = request.mutation().expect("mutation request");
         let commit_seq = baseline.public.commit_seq.checked_add(1).ok_or_else(|| {
@@ -102,9 +108,13 @@ impl Session {
         receipt.baseline_head = Some(baseline.public.clone());
         let previous = baseline.commit(&maint)?;
         let candidate = match &request {
-            SessionRequest::Edit(edit) => {
-                self.edit(&evaluation, edit, previous.as_ref(), &mut receipt)
-            }
+            SessionRequest::Edit(edit) => self.edit(
+                &evaluation,
+                edit,
+                previous.as_ref(),
+                &mut receipt,
+                format_recipe_error,
+            ),
             SessionRequest::History(action) => evaluation
                 .history_edit(action, previous.as_ref(), &mut receipt)
                 .map(Some),
@@ -154,10 +164,7 @@ impl Session {
             // A concurrent execution of this request can win even when the CAS baseline changed.
             let mut index = ReceiptIndex::load(&maint, &current)?;
             if let Some(resolve) = resolver
-                && index
-                    .entries
-                    .get(request_id)
-                    .is_some_and(|entry| entry.commit_seq != commit_seq)
+                && index.entries.contains_key(request_id)
             {
                 // Resolving from the winner's baseline can be expensive. Release COMMIT first.
                 drop(guard);
@@ -223,7 +230,7 @@ impl Session {
         head: &HeadManifest,
         index: &ReceiptIndex,
         mut request: SessionRequest,
-        resolve: &EditResolver<'_>,
+        resolve: &EditResolver<'_, '_>,
     ) -> Result<SessionReceipt, SessionError> {
         let (request_id, expected) = request.mutation().expect("mutation request");
         let entry = &index.entries[request_id];
@@ -244,19 +251,32 @@ impl Session {
         };
         check_expected(expected, &baseline).map_err(|_| intent_conflict())?;
         let revision = read_revision(store, baseline.recipe_rev.as_deref())?;
-        resolve_edit_ops(&mut request, revision.as_ref(), resolve).map_err(
-            |error| match error.kind {
+        let (legacy_replay_policy, _) = resolve_edit_plan(&mut request, revision.as_ref(), resolve)
+            .map_err(|error| match error.kind {
                 SessionErrorKind::InvalidRequest
                 | SessionErrorKind::InvalidRecipe
                 | SessionErrorKind::TemplateDetached
                 | SessionErrorKind::NotFound => intent_conflict(),
                 _ => error,
-            },
-        )?;
-        if self.intent_digest(&request)? != entry.request_digest {
-            return Err(intent_conflict());
+            })?;
+        let digest = self.intent_digest(&request);
+        if digest
+            .as_ref()
+            .is_ok_and(|digest| digest == &entry.request_digest)
+        {
+            return replay;
         }
-        replay
+        if let Some(policy) = legacy_replay_policy {
+            let SessionRequest::Edit(edit) = &mut request else {
+                unreachable!("only edits have a legacy import policy");
+            };
+            edit.import_policy = Some(policy);
+            if self.intent_digest(&request)? == entry.request_digest {
+                return replay;
+            }
+        }
+        digest?;
+        Err(intent_conflict())
     }
 
     fn edit(
@@ -265,6 +285,7 @@ impl Session {
         request: &EditRequest,
         previous: Option<&CommitRecord>,
         receipt: &mut SessionReceipt,
+        format_recipe_error: Option<&RecipeErrorFormatter<'_>>,
     ) -> Result<Option<Candidate>, SessionError> {
         if request.ops.is_empty() || request.ops.len() > self.budget.max_edit_ops {
             return Err(invalid(
@@ -291,7 +312,12 @@ impl Session {
                 .map(RecipeRevision::import_policy_for_edit)
                 .unwrap_or_default(),
         };
-        let mut candidate = apply_ops(prior_revision, &request.ops, &self.budget)?;
+        let mut candidate = apply_ops(
+            prior_revision,
+            &request.ops,
+            &self.budget,
+            format_recipe_error,
+        )?;
         let assets = eval.assets(
             &candidate.recipe,
             &policy,
@@ -319,7 +345,13 @@ impl Session {
             Some(&revision),
             &self.budget.model,
         )?);
-        let mut scene = eval.compile(&recipe, &revision, assets, request.verify.strict)?;
+        let mut scene = eval.compile(
+            &recipe,
+            &revision,
+            assets,
+            request.verify.strict,
+            format_recipe_error,
+        )?;
         for diagnostic in diagnostics {
             scene.findings.producer(diagnostic);
         }
@@ -396,16 +428,18 @@ impl Session {
     }
 }
 
-fn resolve_edit_ops(
+fn resolve_edit_plan<'a>(
     request: &mut SessionRequest,
     revision: Option<&RecipeRevision>,
-    resolve: &EditResolver<'_>,
-) -> Result<(), SessionError> {
+    resolve: &EditResolver<'_, 'a>,
+) -> Result<EditAnnotations<'a>, SessionError> {
     let SessionRequest::Edit(edit) = request else {
         unreachable!("only edit operations are resolved from a baseline");
     };
-    edit.ops = resolve(revision)?;
-    Ok(())
+    let plan = resolve(revision)?;
+    edit.ops = plan.ops;
+    edit.import_policy = plan.import_policy;
+    Ok((plan.legacy_replay_policy, plan.format_recipe_error))
 }
 
 fn prior_head(
@@ -567,7 +601,7 @@ impl Evaluation<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ExpectedHead, MemoryStore, SessionBudget};
+    use crate::{EditOp, ExpectedHead, MemoryStore, SessionBudget};
 
     // Bytes and digest captured from M5, including a Strict policy and a default JSON checkout.
     const M5_REQUEST: &str = concat!(
@@ -641,11 +675,21 @@ mod tests {
                 Ok(ops.clone())
             })
         };
+        let replay_legacy = || {
+            session.execute_edit_with_baseline_plan(edit.clone(), &control, false, |_| {
+                let legacy = edit.import_policy.clone().unwrap();
+                let mut primary = legacy.clone();
+                primary.gltf_strict_preset = Some(GltfStrictPresetRecord::KhronosValidator);
+                Ok(BaselineEditPlan::new(edit.ops.clone(), Some(primary))
+                    .with_legacy_replay_policy(legacy))
+            })
+        };
 
         let newer = advance("second");
         for replay in [
             session.execute(request.clone(), &control),
             replay_resolved(edit.clone()),
+            replay_legacy(),
         ] {
             let replay = replay.unwrap();
             assert!(replay.committed && replay.replayed);
@@ -658,6 +702,7 @@ mod tests {
         for replay in [
             session.execute(request.clone(), &control),
             replay_resolved(edit.clone()),
+            replay_legacy(),
         ] {
             let error = replay.unwrap_err();
             assert_eq!(error.kind, SessionErrorKind::IdempotencyExpired);

@@ -1,17 +1,17 @@
 //! Confine external imports to a single root and fingerprint the files they observed.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use baozi::import::{SharedByteBudget, io::AssetHandle};
 use baozi::model::external::{ExternalAssetRequest, ExternalAssetResolver, ResolvedExternalAsset};
 use baozi::model::recipe::compute_build_key;
 use baozi::model::{
-    ExternalCleanupControl, ExternalCleanupReport, ExternalCleanupStep, ModelBudget, ModelError,
-    ModelErrorKind, ModelLedger,
+    ExternalCleanupControl, ExternalCleanupReport, ExternalCleanupStep, ModelError, ModelErrorKind,
+    ModelLedger,
 };
 use baozi::model_cleanup::condition_external_scene;
 use baozi::{
@@ -21,40 +21,6 @@ use baozi::{
 
 use crate::cli::GltfStrictPresetArg;
 use crate::commands::{importer, paths::canonical_destination};
-
-pub(super) fn read_recipe(path: &Path, budget: &ModelBudget) -> Result<Vec<u8>, ModelError> {
-    if !fs::metadata(path).map_err(recipe_io_error)?.is_file() {
-        return Err(recipe_io_error(io::Error::other("expected a regular file")));
-    }
-    let mut file = File::open(path).map_err(recipe_io_error)?;
-    let metadata = file.metadata().map_err(recipe_io_error)?;
-    if !metadata.is_file() {
-        return Err(recipe_io_error(io::Error::other("expected a regular file")));
-    }
-    if metadata.len() > budget.max_recipe_bytes as u64 {
-        return Err(recipe_limit(budget));
-    }
-    let mut bytes = Vec::new();
-    (&mut file)
-        .take((budget.max_recipe_bytes as u64).saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(recipe_io_error)?;
-    if bytes.len() > budget.max_recipe_bytes {
-        return Err(recipe_limit(budget));
-    }
-    Ok(bytes)
-}
-
-fn recipe_limit(budget: &ModelBudget) -> ModelError {
-    ModelError::new(
-        ModelErrorKind::BudgetExceeded,
-        format!("recipe exceeds the {} byte limit", budget.max_recipe_bytes),
-    )
-}
-
-fn recipe_io_error(error: io::Error) -> ModelError {
-    ModelError::new(ModelErrorKind::InvalidRecipe, error.to_string())
-}
 
 pub(super) struct Resolver<'a> {
     io: SnapshotIo<'a>,
