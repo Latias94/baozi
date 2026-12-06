@@ -42,6 +42,26 @@ pub struct GenerateNormals {
     pub overwrite: bool,
 }
 
+/// Direct outcomes from a normal generation pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GenerateNormalsStats {
+    /// Primitives where a new normal stream was installed.
+    pub primitives_updated: usize,
+    /// Primitives preserved because morph directions depend on the authored frame.
+    pub primitives_skipped: usize,
+    /// Primitives that retained existing normals or had no triangle faces to process.
+    pub primitives_unchanged: usize,
+}
+
+impl GenerateNormalsStats {
+    fn add(&mut self, other: Self) {
+        self.primitives_updated += other.primitives_updated;
+        self.primitives_skipped += other.primitives_skipped;
+        self.primitives_unchanged += other.primitives_unchanged;
+    }
+}
+
 impl GenerateNormals {
     fn can_generate(&self, primitive: &Primitive) -> bool {
         primitive.topology == TopologyKind::Triangles
@@ -57,15 +77,11 @@ impl GenerateNormals {
         }
     }
 
-    fn needs_normals(
+    fn morph_protection(
         &self,
         primitive: &Primitive,
-        ctx: &mut PassContext<'_>,
-        report_preserved: bool,
-    ) -> Result<bool, PostProcessError> {
-        if !self.can_generate(primitive) {
-            return Ok(false);
-        }
+        ctx: &PassContext<'_>,
+    ) -> Result<Option<&'static str>, PostProcessError> {
         for (index, target) in primitive.morph_deltas.iter().enumerate() {
             checkpoint(Some(ctx), index)?;
             let message = if target.normals.is_some() {
@@ -75,12 +91,9 @@ impl GenerateNormals {
             } else {
                 continue;
             };
-            if report_preserved {
-                ctx.warn(self.name(), message);
-            }
-            return Ok(false);
+            return Ok(Some(message));
         }
-        Ok(true)
+        Ok(None)
     }
 
     fn shared_groups(
@@ -100,7 +113,7 @@ impl GenerateNormals {
             let Some(groups) = primitive.smoothing_groups.as_deref() else {
                 continue;
             };
-            if !self.needs_normals(primitive, ctx, false)? {
+            if !self.can_generate(primitive) || self.morph_protection(primitive, ctx)?.is_some() {
                 continue;
             }
             if !multiple && first.is_none() {
@@ -135,19 +148,20 @@ impl GenerateNormals {
         min_dot: Option<f64>,
         invert_cross: bool,
         ctx: &mut PassContext<'_>,
-    ) -> Result<(), PostProcessError> {
+    ) -> Result<GenerateNormalsStats, PostProcessError> {
         let owners = self.group_owners(primitives, min_dot, ctx)?;
         // Shared groups keep their mesh-wide contribution and diagnostic order.
         if owners.is_none() {
             let workers =
                 ordered::workers(ctx, primitives.iter().map(|primitive| self.cost(primitive)));
             if workers > 1 {
-                return ordered::for_each(
+                let mut stats = GenerateNormalsStats::default();
+                ordered::for_each(
                     primitives.iter_mut(),
                     ctx,
                     workers,
-                    |_, primitive, ctx, edit: &mut Option<NormalAttribute>| {
-                        self.generate(
+                    |_, primitive, ctx, (edit, stats): &mut (Option<NormalAttribute>, GenerateNormalsStats)| {
+                        *stats = self.generate(
                             std::iter::once(primitive),
                             min_dot,
                             invert_cross,
@@ -157,14 +171,17 @@ impl GenerateNormals {
                                 *edit = Some(normals);
                                 Ok(())
                             },
-                        )
+                        )?;
+                        Ok(())
                     },
-                    |primitive, edit| {
+                    |primitive, (edit, outcome)| {
+                        stats.add(outcome);
                         if let Some(normals) = edit {
                             apply_normals(primitive, normals);
                         }
                     },
-                );
+                )?;
+                return Ok(stats);
             }
         }
         self.generate(
@@ -201,17 +218,24 @@ impl GenerateNormals {
         owners: Option<&GroupOwners>,
         ctx: &mut PassContext<'_>,
         mut emit: impl FnMut(usize, P, NormalAttribute) -> Result<(), PostProcessError>,
-    ) -> Result<(), PostProcessError> {
+    ) -> Result<GenerateNormalsStats, PostProcessError> {
         let domain = if min_dot.is_some() {
             AttributeDomain::Corner
         } else {
             AttributeDomain::Face
         };
         let mut pending = Vec::new();
+        let mut stats = GenerateNormalsStats::default();
         for (index, part) in primitives.enumerate() {
             ctx.check_cancelled()?;
             let primitive = part.borrow();
-            if !self.needs_normals(primitive, ctx, true)? {
+            if !self.can_generate(primitive) {
+                stats.primitives_unchanged += 1;
+                continue;
+            }
+            if let Some(message) = self.morph_protection(primitive, ctx)? {
+                ctx.warn(self.name(), message);
+                stats.primitives_skipped += 1;
                 continue;
             }
             let face_groups = primitive
@@ -277,7 +301,9 @@ impl GenerateNormals {
                     area_exponent: 2 * exponent,
                 });
             } else {
-                self.write_normals(output, ctx, |normals| emit(index, part, normals))?;
+                self.write_normals(part, output, ctx, &mut stats, |part, normals| {
+                    emit(index, part, normals)
+                })?;
             }
         }
 
@@ -287,18 +313,24 @@ impl GenerateNormals {
             buckets::shared(&mut pending, owners, min_dot, ctx)?;
         }
         for part in pending {
-            self.write_normals(part.output, ctx, |normals| {
-                emit(part.index, part.primitive, normals)
-            })?;
+            self.write_normals(
+                part.primitive,
+                part.output,
+                ctx,
+                &mut stats,
+                |primitive, normals| emit(part.index, primitive, normals),
+            )?;
         }
-        Ok(())
+        Ok(stats)
     }
 
-    fn write_normals(
+    fn write_normals<P: Borrow<Primitive>>(
         &self,
+        primitive: P,
         output: NormalOutput,
         ctx: &mut PassContext<'_>,
-        emit: impl FnOnce(NormalAttribute) -> Result<(), PostProcessError>,
+        stats: &mut GenerateNormalsStats,
+        emit: impl FnOnce(P, NormalAttribute) -> Result<(), PostProcessError>,
     ) -> Result<(), PostProcessError> {
         ctx.check_cancelled()?;
         let NormalOutput {
@@ -307,7 +339,16 @@ impl GenerateNormals {
             cancelled_sums,
             ..
         } = output;
-        emit(normals)?;
+        let source = primitive.borrow();
+        if source.tangents.is_none()
+            && source.bitangents.is_none()
+            && source.normals.as_ref() == Some(&normals)
+        {
+            stats.primitives_unchanged += 1;
+        } else {
+            emit(primitive, normals)?;
+            stats.primitives_updated += 1;
+        }
         if degenerate > 0 || cancelled_sums > 0 {
             ctx.warn(self.name(), format!("used fallback normals for {degenerate} degenerate faces and {cancelled_sums} corners with cancelling contributions"));
         }
@@ -333,42 +374,64 @@ impl PostProcessPass for GenerateNormals {
     }
 
     fn run(&self, scene: &mut Scene, ctx: &mut PassContext<'_>) -> Result<(), PostProcessError> {
+        self.run_with_stats(scene, ctx).map(|_| ())
+    }
+}
+
+impl GenerateNormals {
+    /// Generates normals and returns the outcomes independently of diagnostic retention.
+    pub fn run_with_stats(
+        &self,
+        scene: &mut Scene,
+        ctx: &mut PassContext<'_>,
+    ) -> Result<GenerateNormalsStats, PostProcessError> {
         ctx.check_cancelled()?;
         let min_dot = self.min_dot()?;
         let invert_cross = invert_cross_sign(scene.space);
         let workers = ordered::mesh_workers(ctx, &scene.meshes, |primitive| self.cost(primitive));
+        let mut stats = GenerateNormalsStats::default();
         if workers > 1 {
-            return ordered::for_each(
+            ordered::for_each(
                 scene.meshes.iter_mut(),
                 ctx,
                 workers,
-                |_, mesh, ctx, edits: &mut Vec<(usize, NormalAttribute)>| {
+                |_, mesh, ctx, edit: &mut MeshEdit| {
                     let owners = self.group_owners(&mesh.primitives, min_dot, ctx)?;
-                    self.generate(
+                    edit.stats = self.generate(
                         mesh.primitives.iter(),
                         min_dot,
                         invert_cross,
                         owners.as_ref(),
                         ctx,
                         |index, _, normals| {
-                            edits.try_reserve(1)?;
-                            edits.push((index, normals));
+                            edit.replacements.try_reserve(1)?;
+                            edit.replacements.push((index, normals));
                             Ok(())
                         },
-                    )
+                    )?;
+                    Ok(())
                 },
-                |mesh, edits| {
-                    for (index, normals) in edits {
+                |mesh, edit| {
+                    stats.add(edit.stats);
+                    for (index, normals) in edit.replacements {
                         apply_normals(&mut mesh.primitives[index], normals);
                     }
                 },
-            );
+            )?;
+        } else {
+            for mesh in &mut scene.meshes {
+                stats.add(self.generate_mesh(&mut mesh.primitives, min_dot, invert_cross, ctx)?);
+            }
         }
-        for mesh in &mut scene.meshes {
-            self.generate_mesh(&mut mesh.primitives, min_dot, invert_cross, ctx)?;
-        }
-        Ok(())
+        ctx.check_cancelled()?;
+        Ok(stats)
     }
+}
+
+#[derive(Default)]
+struct MeshEdit {
+    replacements: Vec<(usize, NormalAttribute)>,
+    stats: GenerateNormalsStats,
 }
 
 type NormalAttribute = TypedAttribute<[f32; 3]>;

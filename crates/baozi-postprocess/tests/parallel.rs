@@ -11,7 +11,7 @@ use baozi_postprocess::{
     BakeTextureTransforms, CancellationToken, ConvertSpace, GenerateBakedTextureTangents,
     GenerateNormals, GenerateTangents, OptimizeVertexCache, OptimizeVertexFetch, PassContext,
     Pipeline, PostProcessErrorKind, PostProcessFlags, PostProcessPass, PostProcessProgress,
-    SimplifyMesh, UnifyAndJoinVertices,
+    Severity, SimplifyMesh, UnifyAndJoinVertices,
 };
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
@@ -216,15 +216,26 @@ fn warnings_use_serial_order_and_the_callers_remaining_limit() {
             (
                 error.to_string(),
                 context.diagnostics_truncated(),
-                context.into_diagnostics(),
+                context.into_report(),
             )
         };
         let actual = run(PassContext::default().with_thread_pool(&parallel));
         assert_eq!(actual, run(PassContext::default()));
         assert!(actual.0.starts_with("invalid Triangles topology"));
         assert_eq!(actual.1, limit < expected_order.len());
-        assert_eq!(actual.2.len(), expected_order.len().min(limit));
-        for (diagnostic, prefix) in actual.2.iter().zip(expected_order) {
+        assert_eq!(
+            actual.2.dropped_diagnostics(),
+            expected_order.len().saturating_sub(limit)
+        );
+        assert_eq!(
+            actual.2.max_dropped_severity(),
+            (limit < expected_order.len()).then_some(Severity::Warning)
+        );
+        assert_eq!(
+            actual.2.diagnostics().len(),
+            expected_order.len().min(limit)
+        );
+        for (diagnostic, prefix) in actual.2.diagnostics().iter().zip(expected_order) {
             assert!(diagnostic.message.starts_with(prefix), "{diagnostic}");
         }
     }

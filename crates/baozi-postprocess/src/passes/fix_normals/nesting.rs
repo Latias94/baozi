@@ -2,15 +2,14 @@ use std::collections::HashSet;
 
 use super::super::normals::{PositionFrame, cross, dot, sub, unit};
 use super::{
-    PassContext, PostProcessError, Primitive, RowIndex, Shell, checkpoint, filled, reserved,
-    triangle_parts,
+    PassContext, PostProcessError, Primitive, RowIndex, Shell, SkipReason, checkpoint, filled,
+    reserved, triangle_parts,
 };
 
 type Point = [f64; 3];
 
 const TOL: f64 = 128.0 * f64::EPSILON;
 const LEAF_SIZE: usize = 8;
-const MAX_NESTING_WORK: usize = 25_000_000;
 
 #[derive(Clone, Copy)]
 pub(super) struct Bounds {
@@ -19,7 +18,7 @@ pub(super) struct Bounds {
 }
 
 impl Bounds {
-    fn empty() -> Self {
+    pub(super) fn empty() -> Self {
         Self {
             min: [f64::INFINITY; 3],
             max: [f64::NEG_INFINITY; 3],
@@ -91,14 +90,19 @@ impl<'a, 'ctx> WorkCap<'a, 'ctx> {
 
     fn tick(&mut self, steps: usize) -> Result<(), NestError> {
         let old = self.used;
-        let next = old.checked_add(steps).ok_or(NestError::BudgetExhausted)?;
-        if next > self.limit {
-            return Err(NestError::BudgetExhausted);
-        }
+        self.require(steps)?;
+        let next = old + steps;
         if old / 1024 != next / 1024 {
             self.ctx.check_cancelled()?;
         }
         self.used = next;
+        Ok(())
+    }
+
+    fn require(&self, steps: usize) -> Result<(), NestError> {
+        if steps > self.limit - self.used {
+            return Err(NestError::BudgetExhausted);
+        }
         Ok(())
     }
 }
@@ -124,6 +128,7 @@ impl Bvh {
         bounds_of: impl Fn(usize) -> Bounds,
         work: &mut WorkCap<'_, '_>,
     ) -> Result<Self, NestError> {
+        work.require(count)?;
         let mut indices = reserved(count)?;
         for i in 0..count {
             work.tick(1)?;
@@ -249,24 +254,45 @@ impl Bvh {
     }
 }
 
-// None leaves the faces alone. Some(false) still repairs locally inconsistent
-// winding and normal alignment using the shell's existing global orientation.
+#[derive(Clone, Copy)]
+pub(super) enum Decision {
+    // False still allows winding and normal repairs in the current global orientation.
+    Orient(bool),
+    Skip(SkipReason),
+}
+
+impl Decision {
+    fn skip(&mut self, reason: SkipReason) {
+        if matches!(self, Self::Orient(_)) {
+            *self = Self::Skip(reason);
+        }
+    }
+}
+
 pub(super) fn decisions<Id: RowIndex>(
     shells: &[Shell],
     primitives: &[Primitive],
     face_shells: &[Id],
     ctx: &PassContext<'_>,
-) -> Result<Vec<Option<bool>>, PostProcessError> {
-    let mut reverse = reserved(shells.len())?;
+) -> Result<Vec<Decision>, PostProcessError> {
+    let mut decisions = reserved(shells.len())?;
     for (i, shell) in shells.iter().enumerate() {
         checkpoint(Some(ctx), i)?;
-        reverse.push(shell.volume.negative());
+        decisions.push(
+            shell
+                .volume
+                .negative()
+                .map_or(Decision::Skip(SkipReason::ZeroVolume), Decision::Orient),
+        );
     }
-    let any_work = reverse.contains(&Some(true)) || shells.iter().any(|shell| shell.has_edits);
-    if shells.len() < 2 || !any_work {
-        return Ok(reverse);
+    if shells.len() < 2
+        || decisions
+            .iter()
+            .all(|decision| matches!(decision, Decision::Skip(_)))
+    {
+        return Ok(decisions);
     }
-    let mut work = WorkCap::new(ctx, MAX_NESTING_WORK);
+    let mut work = WorkCap::new(ctx, ctx.budget().max_nesting_work);
     let mut candidate = filled(shells.len(), false)?;
     let mut pairs = Vec::new();
     let collect_result = (|| -> Result<(), NestError> {
@@ -288,38 +314,42 @@ pub(super) fn decisions<Id: RowIndex>(
         Ok(()) => {}
         Err(NestError::Pass(error)) => return Err(error),
         Err(NestError::BudgetExhausted) => {
-            // Overlap discovery did not finish: conservatively leave all shells untouched.
-            return filled(shells.len(), None);
+            // Overlap discovery did not finish, so any shell could have an unresolved neighbor.
+            for decision in &mut decisions {
+                decision.skip(SkipReason::BudgetExhausted);
+            }
+            return Ok(decisions);
         }
     }
     if pairs.is_empty() {
-        return Ok(reverse);
+        return Ok(decisions);
     }
-    let mut triangles = reserved(shells.len())?;
-    triangles.resize_with(shells.len(), Vec::new);
-    for (primitive, range) in triangle_parts(primitives) {
-        for (face, global) in range.enumerate() {
-            checkpoint(Some(ctx), face)?;
-            let shell = face_shells[global].index();
-            if candidate.get(shell) == Some(&true) {
-                let points = std::array::from_fn(|i| {
-                    primitive
-                        .positions
-                        .get_f64(primitive.vertex_index(3 * face + i))
-                });
-                triangles[shell].try_reserve(1)?;
-                triangles[shell].push(Triangle::new(points));
+    let analyze_result = (|| -> Result<(), NestError> {
+        let mut triangles = reserved(shells.len())?;
+        triangles.resize_with(shells.len(), Vec::new);
+        for (primitive, range) in triangle_parts(primitives) {
+            for (face, global) in range.enumerate() {
+                work.tick(1)?;
+                let shell = face_shells[global].index();
+                if candidate.get(shell) == Some(&true) {
+                    let points = std::array::from_fn(|i| {
+                        primitive
+                            .positions
+                            .get_f64(primitive.vertex_index(3 * face + i))
+                    });
+                    triangles[shell]
+                        .try_reserve(1)
+                        .map_err(PostProcessError::from)?;
+                    triangles[shell].push(Triangle::new(points));
+                }
             }
         }
-    }
-    let mut tri_bvhs = reserved(shells.len())?;
-    tri_bvhs.resize_with(shells.len(), || None);
-    let mut ambiguous = filled(shells.len(), false)?;
-    let mut touch_set = HashSet::<(usize, usize)>::new();
-    let mut containers: Vec<Vec<usize>> = reserved(shells.len())?;
-    containers.resize_with(shells.len(), Vec::new);
+        let mut tri_bvhs = reserved(shells.len())?;
+        tri_bvhs.resize_with(shells.len(), || None);
+        let mut touch_set = HashSet::<(usize, usize)>::new();
+        let mut containers: Vec<Vec<usize>> = reserved(shells.len())?;
+        containers.resize_with(shells.len(), Vec::new);
 
-    let analyze_result = (|| -> Result<(), NestError> {
         for (shell, tris) in triangles.iter().enumerate() {
             if candidate[shell] {
                 tri_bvhs[shell] = Some(Bvh::build(tris.len(), |i| tris[i].bounds, &mut work)?);
@@ -340,8 +370,8 @@ pub(super) fn decisions<Id: RowIndex>(
             let bvh_a = tri_bvhs[a].as_ref().expect("candidate shell has BVH");
             let bvh_b = tri_bvhs[b].as_ref().expect("candidate shell has BVH");
             if surfaces_touch(bvh_a, &triangles[a], bvh_b, &triangles[b], frame, &mut work)? {
-                ambiguous[a] = true;
-                ambiguous[b] = true;
+                decisions[a].skip(SkipReason::AmbiguousNesting);
+                decisions[b].skip(SkipReason::AmbiguousNesting);
                 touch_set.try_reserve(1).map_err(PostProcessError::from)?;
                 touch_set.insert((a.min(b), a.max(b)));
             } else if shells[outer].bounds.contains(shells[inner].bounds) {
@@ -363,8 +393,33 @@ pub(super) fn decisions<Id: RowIndex>(
                         containers[inner].push(outer);
                     }
                     Some(false) => {}
-                    None => ambiguous[inner] = true,
+                    None => decisions[inner].skip(SkipReason::AmbiguousNesting),
                 }
+            }
+        }
+        for (shell, decision) in decisions.iter_mut().enumerate() {
+            work.tick(1)?;
+            if !matches!(decision, Decision::Orient(_)) {
+                continue;
+            }
+            let enclosing = &containers[shell];
+            let mut containers_intersect = false;
+            'pairs: for (i, &c1) in enclosing.iter().enumerate() {
+                for &c2 in &enclosing[i + 1..] {
+                    work.tick(1)?;
+                    if touch_set.contains(&(c1.min(c2), c1.max(c2))) {
+                        containers_intersect = true;
+                        break 'pairs;
+                    }
+                }
+            }
+            if containers_intersect {
+                decision.skip(SkipReason::AmbiguousNesting);
+            } else if enclosing.len() % 2 == 1 {
+                let keep = shells[shell].keep_area;
+                let flip = shells[shell].flip_area;
+                let tol = 64.0 * f64::EPSILON * (keep + flip);
+                *decision = Decision::Orient(keep + tol < flip);
             }
         }
         Ok(())
@@ -374,44 +429,15 @@ pub(super) fn decisions<Id: RowIndex>(
         Ok(()) => {}
         Err(NestError::Pass(error)) => return Err(error),
         Err(NestError::BudgetExhausted) => {
-            // Preserve non-candidate isolated shells; leave all candidate shells untouched.
-            for (decision, is_candidate) in reverse.iter_mut().zip(candidate) {
+            // Preserve isolated orientations and any skip reasons already established.
+            for (decision, is_candidate) in decisions.iter_mut().zip(candidate) {
                 if is_candidate {
-                    *decision = None;
-                }
-            }
-            return Ok(reverse);
-        }
-    }
-
-    for (shell, decision) in reverse.iter_mut().enumerate() {
-        checkpoint(Some(ctx), shell)?;
-        if ambiguous[shell] {
-            *decision = None;
-            continue;
-        }
-        let enclosing = &containers[shell];
-        let mut containers_intersect = false;
-        'pairs: for (i, &c1) in enclosing.iter().enumerate() {
-            for &c2 in &enclosing[i + 1..] {
-                if touch_set.contains(&(c1.min(c2), c1.max(c2))) {
-                    containers_intersect = true;
-                    break 'pairs;
+                    decision.skip(SkipReason::BudgetExhausted);
                 }
             }
         }
-        if containers_intersect {
-            *decision = None;
-            continue;
-        }
-        if enclosing.len() % 2 == 1 && decision.is_some() {
-            let keep = shells[shell].keep_area;
-            let flip = shells[shell].flip_area;
-            let tol = 64.0 * f64::EPSILON * (keep + flip);
-            *decision = Some(keep + tol < flip);
-        }
     }
-    Ok(reverse)
+    Ok(decisions)
 }
 
 fn surfaces_touch(

@@ -1,4 +1,6 @@
 use std::fmt;
+#[cfg(not(target_family = "wasm"))]
+use std::time::Instant;
 
 use baozi_core::{
     GltfAnimationPointer, GltfPointerHost, ImageId, MaterialId, MeshId, NodeId, Scene,
@@ -10,6 +12,8 @@ use crate::{CancellationToken, PostProcessError, PostProcessErrorKind};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PostProcessDiagnosticSubject {
+    /// A mesh in the scene at the time the diagnostic was emitted.
+    Mesh(MeshId),
     /// A primitive in the scene being processed.
     Primitive {
         /// Mesh arena index at the time the diagnostic was emitted.
@@ -17,6 +21,17 @@ pub enum PostProcessDiagnosticSubject {
         /// Primitive index within the mesh at the time the diagnostic was emitted.
         primitive: usize,
     },
+}
+
+/// Severity of a post-process diagnostic, in increasing order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Severity {
+    /// Additional information about the operation.
+    Info,
+    /// A recoverable issue that may affect the result.
+    Warning,
+    /// A serious issue reported as a diagnostic.
+    Error,
 }
 
 /// A recoverable condition reported by a post-process pass.
@@ -29,6 +44,8 @@ pub struct PostProcessDiagnostic {
     pub code: &'static str,
     /// Human-readable description of the condition.
     pub message: String,
+    /// Severity of the condition.
+    pub severity: Severity,
     /// Scene entity associated with the condition, when known.
     pub subject: Option<PostProcessDiagnosticSubject>,
 }
@@ -40,6 +57,7 @@ impl PostProcessDiagnostic {
             pass,
             code,
             message: message.into(),
+            severity: Severity::Warning,
             subject: None,
         }
     }
@@ -48,11 +66,81 @@ impl PostProcessDiagnostic {
     pub fn warning(pass: &'static str, message: impl Into<String>) -> Self {
         Self::new(pass, pass, message)
     }
+
+    /// Sets the diagnostic severity.
+    pub const fn with_severity(mut self, severity: Severity) -> Self {
+        self.severity = severity;
+        self
+    }
 }
 
 impl fmt::Display for PostProcessDiagnostic {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "warning[{}]: {}", self.code, self.message)
+        let severity = match self.severity {
+            Severity::Info => "info",
+            Severity::Warning => "warning",
+            Severity::Error => "error",
+        };
+        write!(formatter, "{severity}[{}]: {}", self.code, self.message)
+    }
+}
+
+/// Retained post-process diagnostics and a summary of those omitted by the limit.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PostProcessReport {
+    diagnostics: Vec<PostProcessDiagnostic>,
+    dropped_diagnostics: usize,
+    max_dropped_severity: Option<Severity>,
+}
+
+impl PostProcessReport {
+    /// Borrows the retained diagnostics in emission order.
+    pub fn diagnostics(&self) -> &[PostProcessDiagnostic] {
+        &self.diagnostics
+    }
+
+    /// Returns the retained diagnostics in emission order.
+    pub fn into_diagnostics(self) -> Vec<PostProcessDiagnostic> {
+        self.diagnostics
+    }
+
+    /// Returns the number of diagnostics omitted by the diagnostic limit.
+    pub fn dropped_diagnostics(&self) -> usize {
+        self.dropped_diagnostics
+    }
+
+    /// Returns the highest severity among the diagnostics omitted by the limit.
+    pub fn max_dropped_severity(&self) -> Option<Severity> {
+        self.max_dropped_severity
+    }
+
+    fn record_dropped(&mut self, count: usize, severity: Option<Severity>) {
+        self.dropped_diagnostics += count;
+        self.max_dropped_severity = self.max_dropped_severity.max(severity);
+    }
+}
+
+/// Caller-supplied resource limits for vertex welding and closed-shell nesting analysis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PostProcessBudget {
+    /// Maximum total output vertices in one weld pass or one `unify_primitive` call.
+    pub max_vertices: usize,
+    /// Maximum total output indices in one weld pass or one `unify_primitive` call.
+    pub max_indices: usize,
+    /// Maximum estimated additional bytes for weld buffers, including temporary storage.
+    pub max_memory_bytes: usize,
+    /// Maximum work units for closed-shell nesting analysis in each logical mesh.
+    pub max_nesting_work: usize,
+}
+
+impl Default for PostProcessBudget {
+    fn default() -> Self {
+        Self {
+            max_vertices: usize::MAX,
+            max_indices: usize::MAX,
+            max_memory_bytes: usize::MAX,
+            max_nesting_work: 25_000_000,
+        }
     }
 }
 
@@ -185,14 +273,16 @@ pub enum ArenaEdit {
     Images(Vec<Option<ImageId>>),
 }
 
-/// Per-run cancellation, progress, diagnostics, and optional arena remapping for post-processing.
+/// Per-run cancellation, budget, progress, diagnostics, and optional arena remapping.
 pub struct PassContext<'a> {
     cancellation: Option<CancellationToken>,
+    #[cfg(not(target_family = "wasm"))]
+    deadline: Option<Instant>,
+    budget: PostProcessBudget,
     progress: Option<&'a PostProcessProgressCallback<'a>>,
     pub(crate) pass_progress: Option<(f32, f32)>,
-    diagnostics: Vec<PostProcessDiagnostic>,
+    report: PostProcessReport,
     max_diagnostics: usize,
-    diagnostics_truncated: bool,
     arena_remap: Option<ArenaRemap>,
     #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
     thread_pool: Option<&'a rayon::ThreadPool>,
@@ -203,7 +293,9 @@ impl fmt::Debug for PassContext<'_> {
         formatter
             .debug_struct("PassContext")
             .field("cancellation", &self.cancellation)
-            .field("diagnostic_count", &self.diagnostics.len())
+            .field("budget", &self.budget)
+            .field("diagnostic_count", &self.diagnostics().len())
+            .field("dropped_diagnostics", &self.dropped_diagnostics())
             .field("max_diagnostics", &self.max_diagnostics)
             .field("captures_arena_remap", &self.arena_remap.is_some())
             .finish_non_exhaustive()
@@ -215,11 +307,13 @@ impl<'a> PassContext<'a> {
     pub fn new() -> Self {
         Self {
             cancellation: None,
+            #[cfg(not(target_family = "wasm"))]
+            deadline: None,
+            budget: PostProcessBudget::default(),
             progress: None,
             pass_progress: None,
-            diagnostics: Vec::new(),
+            report: PostProcessReport::default(),
             max_diagnostics: 1024,
-            diagnostics_truncated: false,
             arena_remap: None,
             #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
             thread_pool: None,
@@ -230,6 +324,24 @@ impl<'a> PassContext<'a> {
     pub fn with_cancellation(mut self, cancellation: CancellationToken) -> Self {
         self.cancellation = Some(cancellation);
         self
+    }
+
+    /// Sets a monotonic deadline for cooperative cancellation on native targets.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn with_deadline(mut self, deadline: Instant) -> Self {
+        self.deadline = Some(deadline);
+        self
+    }
+
+    /// Sets the resource limits used by the passes that support them.
+    pub fn with_budget(mut self, budget: PostProcessBudget) -> Self {
+        self.budget = budget;
+        self
+    }
+
+    /// Returns the configured resource limits.
+    pub fn budget(&self) -> PostProcessBudget {
+        self.budget
     }
 
     /// Borrows a callback for pipeline progress, delivered in execution order on the calling thread.
@@ -243,6 +355,12 @@ impl<'a> PassContext<'a> {
     /// Limits the number of diagnostics retained. The default is 1024.
     pub fn with_max_diagnostics(mut self, max_diagnostics: usize) -> Self {
         self.max_diagnostics = max_diagnostics;
+        if let Some(dropped) = self.report.diagnostics.get(max_diagnostics..) {
+            let count = dropped.len();
+            let severity = dropped.iter().map(|diagnostic| diagnostic.severity).max();
+            self.report.record_dropped(count, severity);
+            self.report.diagnostics.truncate(max_diagnostics);
+        }
         self
     }
 
@@ -303,8 +421,15 @@ impl<'a> PassContext<'a> {
         })
     }
 
-    /// Returns an error when the cancellation token has been signalled.
+    /// Returns [`PostProcessErrorKind::Cancelled`] after a cancellation request or deadline.
     pub fn check_cancelled(&self) -> Result<(), PostProcessError> {
+        #[cfg(not(target_family = "wasm"))]
+        if self
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            return Err(PostProcessErrorKind::Cancelled.into());
+        }
         if self
             .cancellation
             .as_ref()
@@ -365,59 +490,87 @@ impl<'a> PassContext<'a> {
         subject: Option<PostProcessDiagnosticSubject>,
         message: impl Into<String>,
     ) {
-        if self.diagnostics.len() < self.max_diagnostics {
+        self.record(Severity::Warning, || {
             let mut diagnostic = PostProcessDiagnostic::new(pass, code, message);
             diagnostic.subject = subject;
-            self.diagnostics.push(diagnostic);
+            diagnostic
+        });
+    }
+
+    /// Records a diagnostic of any severity, subject to the diagnostic limit.
+    pub fn record_diagnostic(&mut self, diagnostic: PostProcessDiagnostic) {
+        self.record(diagnostic.severity, || diagnostic);
+    }
+
+    fn record(&mut self, severity: Severity, make: impl FnOnce() -> PostProcessDiagnostic) {
+        if self.remaining_diagnostics() != 0 {
+            self.report.diagnostics.push(make());
         } else {
-            self.diagnostics_truncated = true;
+            self.report.record_dropped(1, Some(severity));
         }
     }
 
-    /// Borrows the warnings retained so far, in emission order.
+    /// Borrows the diagnostics retained so far, in emission order.
     pub fn diagnostics(&self) -> &[PostProcessDiagnostic] {
-        &self.diagnostics
+        self.report.diagnostics()
     }
 
-    /// Returns whether any warnings were omitted due to the diagnostic limit.
+    /// Returns whether any diagnostics were omitted due to the diagnostic limit.
     pub fn diagnostics_truncated(&self) -> bool {
-        self.diagnostics_truncated
+        self.dropped_diagnostics() != 0
     }
 
-    /// Returns the warnings retained by this context, in emission order.
+    /// Returns the number of diagnostics omitted by the diagnostic limit.
+    pub fn dropped_diagnostics(&self) -> usize {
+        self.report.dropped_diagnostics()
+    }
+
+    /// Returns the highest severity among the diagnostics omitted by the limit.
+    pub fn max_dropped_severity(&self) -> Option<Severity> {
+        self.report.max_dropped_severity()
+    }
+
+    /// Returns the diagnostics retained by this context, in emission order.
     pub fn into_diagnostics(self) -> Vec<PostProcessDiagnostic> {
-        self.diagnostics
+        self.report.into_diagnostics()
+    }
+
+    /// Returns the retained diagnostics together with the count and severity of omissions.
+    pub fn into_report(self) -> PostProcessReport {
+        self.report
     }
 
     #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
     pub(crate) fn fork(&self) -> Self {
         Self {
             cancellation: self.cancellation.clone(),
+            deadline: self.deadline,
+            budget: self.budget,
             progress: None,
             pass_progress: None,
-            diagnostics: Vec::new(),
+            report: PostProcessReport::default(),
             max_diagnostics: self.remaining_diagnostics(),
-            diagnostics_truncated: false,
             arena_remap: None,
             thread_pool: None,
         }
     }
 
     #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
-    pub(crate) fn merge_diagnostics(
-        &mut self,
-        diagnostics: Vec<PostProcessDiagnostic>,
-        truncated: bool,
-    ) {
+    pub(crate) fn merge_diagnostics(&mut self, report: PostProcessReport) {
         let remaining = self.remaining_diagnostics();
-        self.diagnostics_truncated |= truncated || diagnostics.len() > remaining;
-        self.diagnostics
-            .extend(diagnostics.into_iter().take(remaining));
+        self.report
+            .record_dropped(report.dropped_diagnostics, report.max_dropped_severity);
+        let mut diagnostics = report.diagnostics.into_iter();
+        self.report
+            .diagnostics
+            .extend(diagnostics.by_ref().take(remaining));
+        for diagnostic in diagnostics {
+            self.report.record_dropped(1, Some(diagnostic.severity));
+        }
     }
 
-    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
     fn remaining_diagnostics(&self) -> usize {
-        self.max_diagnostics.saturating_sub(self.diagnostics.len())
+        self.max_diagnostics - self.diagnostics().len()
     }
 
     pub(crate) fn report_progress(&self, pass: &str, fraction: f32) {
