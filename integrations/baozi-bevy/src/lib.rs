@@ -11,20 +11,22 @@ mod source;
 
 pub use report::{BaoziAnimationEntry, BaoziDiagnostic, BaoziObservedAsset, BaoziSceneReport};
 
-use std::{borrow::Cow, sync::Arc};
+use std::{
+    borrow::Cow,
+    sync::{Arc, Weak},
+};
 
 use baozi::{
     Diagnostic, ImportError, ImportErrorKind, ImportLimits, ImportOptions, Importer, Pipeline,
     SceneSpace,
     eval::EvalError,
-    image_codec::{DecodeImagesToRaw, DecodeLimits},
-    postprocess::{PassContext, PostProcessErrorKind},
+    postprocess::{PassContext, PostProcessErrorKind, Severity as PassSeverity},
 };
 #[cfg(feature = "format-gltf")]
 use baozi::{ImportMode, formats::gltf::GltfStrictPreset};
 use bevy::{
     animation::{AnimatedBy, AnimationTargetId, graph::AnimationGraphHandle},
-    asset::{AssetApp, AssetLoader, AsyncReadExt, LoadContext, ReadAssetBytesError, io::Reader},
+    asset::{AssetApp, AssetLoader, LoadContext, LoadDirectError, ReadAssetBytesError, io::Reader},
     camera::visibility::NoFrustumCulling,
     mesh::{
         morph::{MeshMorphWeights, MorphBuildError, MorphWeights},
@@ -197,8 +199,8 @@ impl Plugin for BaoziPlugin {
             .register_type::<AnimationPlayer>()
             .register_type::<AnimationGraphHandle>()
             .register_type::<AnimationTargetId>()
-            .register_type::<AnimatedBy>()
-            .register_asset_loader(loader);
+            .register_type::<AnimatedBy>();
+        loader.register(app);
     }
 }
 
@@ -213,11 +215,13 @@ fn init_asset<A: Asset>(app: &mut App) {
 /// The primary asset is a Bevy [`WorldAsset`]. The loader also produces labeled meshes,
 /// materials, images, inverse bind poses, and animation clips. [`BaoziPlugin`] enables
 /// [`BaoziSceneReport`] assets. For manual registration, initialize the report asset type
-/// and call [`Self::with_scene_reports`]. The GPU pipeline includes
+/// and call [`Self::with_scene_reports`]. Use [`Self::register`] to enable sidecar loading.
+/// The GPU pipeline includes
 /// [`baozi::postprocess::ConvertMaterialsToMetallicRoughness`] before the raw image pass.
 #[derive(TypePath)]
 pub struct BaoziAssetLoader {
     importer: Arc<Importer>,
+    sidecar_server: Weak<AssetServer>,
     overrides: ImportOverrides,
     pipeline: Pipeline,
     custom_pipeline: bool,
@@ -237,6 +241,18 @@ impl BaoziAssetLoader {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Registers this loader and its bounded sidecar loader with the app's [`AssetServer`].
+    ///
+    /// Call this after Bevy's [`bevy::asset::AssetPlugin`] and after initializing the asset
+    /// types used by the loader. [`BaoziPlugin`] initializes the types it needs.
+    ///
+    /// Bevy tracks sidecar paths for hot reload. Its supplied-reader API records a default
+    /// dependency hash when the loader runs inside a custom asset processor.
+    pub fn register(mut self, app: &mut App) {
+        self.sidecar_server = source::register_sidecar_loader(app);
+        app.register_asset_loader(self);
     }
 
     /// Replaces the underlying Baozi [`Importer`] with an owned or shared importer.
@@ -304,6 +320,7 @@ impl BaoziAssetLoader {
         let pipeline = default_pipeline(*overrides.apply(importer.options()).limits());
         Self {
             importer,
+            sidecar_server: Weak::new(),
             overrides,
             pipeline,
             custom_pipeline: false,
@@ -321,13 +338,7 @@ impl BaoziAssetLoader {
 }
 
 fn default_pipeline(limits: ImportLimits) -> Pipeline {
-    const DEFAULT_DECODED_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
-    let max_output_bytes = limits.max_image_bytes.min(DEFAULT_DECODED_IMAGE_BYTES) as usize;
-    Pipeline::for_gpu(SceneSpace::WGPU).with(
-        DecodeImagesToRaw::new()
-            .with_limits(DecodeLimits::from_import_limits(limits))
-            .with_max_output_bytes(max_output_bytes),
-    )
+    Pipeline::for_gpu(SceneSpace::WGPU).with(material::DecodeImages::new(limits))
 }
 
 /// A failed read, import, or Bevy projection.
@@ -345,6 +356,12 @@ pub enum BaoziLoadError {
         /// Bevy's underlying read error.
         source: Box<ReadAssetBytesError>,
     },
+    /// A loader registered directly with Bevy encountered a model that needs sidecars.
+    #[error("register BaoziAssetLoader with BaoziAssetLoader::register to load model sidecars")]
+    SidecarLoaderNotRegistered,
+    /// Bevy could not load a sidecar from its bounded reader.
+    #[error(transparent)]
+    SidecarLoad(#[from] Box<LoadDirectError>),
     /// The asset path cannot be represented in Baozi's relative namespace.
     #[error("invalid relative Bevy asset path: {0}")]
     Path(String),
@@ -376,14 +393,19 @@ impl AssetLoader for BaoziAssetLoader {
         let options = self.overrides.apply(self.importer.options());
         let limits = options.limits();
         let maximum = limits.max_file_bytes.min(limits.max_total_bytes);
-        let mut bytes = Vec::new();
-        reader
-            .take(maximum.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .await?;
+        let bytes = source::read_bounded(reader, maximum).await?;
         ImportLimits::check_bytes("primary file bytes", bytes.len() as u64, maximum)?;
         let path = source::primary_path(context)?;
-        let io = source::preload(&self.importer, &options, &path, bytes, context).await?;
+        let sidecar_server = self.sidecar_server.upgrade();
+        let io = source::preload(
+            &self.importer,
+            &options,
+            &path,
+            bytes,
+            context,
+            sidecar_server.as_deref(),
+        )
+        .await?;
         let mut report = self.importer.read_asset_with(&io, &path, &options)?;
         let mut passes = PassContext::default()
             .with_cancellation(options.cancellation().clone())
@@ -392,6 +414,10 @@ impl AssetLoader for BaoziAssetLoader {
                     .max_diagnostics
                     .saturating_sub(report.diagnostics.len()),
             );
+        #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+        if let Some(pool) = options.thread_pool() {
+            passes = passes.with_thread_pool(pool);
+        }
         let result = self
             .pipeline
             .run_with(&mut report.scene, &mut passes)
@@ -402,12 +428,16 @@ impl AssetLoader for BaoziAssetLoader {
                     ImportErrorKind::Processing(Box::new(error))
                 })
             });
-        report.diagnostics.extend(
-            passes
-                .into_diagnostics()
-                .into_iter()
-                .map(|warning| Diagnostic::warning(warning.code, warning.message)),
-        );
+        report
+            .diagnostics
+            .extend(passes.into_diagnostics().into_iter().map(|diagnostic| {
+                let make = match diagnostic.severity {
+                    PassSeverity::Info => Diagnostic::info,
+                    PassSeverity::Warning => Diagnostic::warning,
+                    PassSeverity::Error => Diagnostic::error,
+                };
+                make(diagnostic.code, diagnostic.message)
+            }));
         if let Err(error) = result.and_then(|()| limits.validate_scene(&report.scene)) {
             return Err(error
                 .with_import_context(
