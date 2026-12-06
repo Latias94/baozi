@@ -21,6 +21,7 @@ pub(super) mod decode;
 mod format;
 mod lexer;
 mod lower;
+pub(crate) mod math;
 mod parser;
 mod rules;
 mod span;
