@@ -46,8 +46,8 @@ pub struct BziParamDto {
     pub default_json: Value,
     pub override_json: Value,
     pub effective_json: Value,
-    pub min: Option<f64>,
-    pub max: Option<f64>,
+    pub min: Value,
+    pub max: Value,
 }
 
 #[derive(Debug, Serialize)]
@@ -161,8 +161,8 @@ pub(super) fn params(source: &str) -> Vec<BziParamDto> {
             default_json: param_json(param.default_value),
             override_json: param_json(param.override_value),
             effective_json: param_json(param.effective_value),
-            min: param.min,
-            max: param.max,
+            min: param_json(param.min),
+            max: param_json(param.max),
         }
     })
     .collect()

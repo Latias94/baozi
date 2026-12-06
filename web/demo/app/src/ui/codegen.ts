@@ -1,11 +1,12 @@
-import type { ExportConfig, LoadConfig, PipelineConfig } from "../types";
-import { exportDefaults, isGltfExport, isUsdExport } from "../export-settings";
+import type { ExportConfig, LoadConfig, PipelineConfig } from "../types.ts";
+import { exportDefaults, isGltfExport, isUsdExport } from "../export-settings.ts";
 
 export function generateRustSnippet(
   primaryName: string,
   load: LoadConfig,
   pipe: PipelineConfig,
   exp: ExportConfig,
+  formatId?: string,
 ): string {
   const lines: string[] = [];
   const imports = ["Importer", "ImportLimits", "ImportMode", "Exporter", "ExportMode", "ExportOptions"];
@@ -64,13 +65,15 @@ export function generateRustSnippet(
   lines.push("    .with_max_vertices(8_000_000)");
   lines.push("    .with_max_indices(24_000_000);");
   lines.push("");
+  const model = formatId === "bzi";
+  if (model) lines.push("// First export the built BZI model as model.glb with the default pipeline settings.");
   lines.push(`let ${hasPipe ? "mut " : ""}report = Importer::default()`);
   lines.push(`    .with_mode(ImportMode::${load.strict ? "Strict" : "Lenient"})`);
   lines.push("    .with_limits(limits)");
   if (load.capture_custom_properties) {
     lines.push("    .with_option(CustomPropertiesOptions::CaptureAll)");
   }
-  lines.push(`    .read_file(${JSON.stringify(primaryName)})?;`);
+  lines.push(`    .read_file(${JSON.stringify(model ? "model.glb" : primaryName)})?;`);
 
   if (hasTexturePass) {
     const maxDimension = maxTextureSize === null ? "None" : `Some(${maxTextureSize})`;

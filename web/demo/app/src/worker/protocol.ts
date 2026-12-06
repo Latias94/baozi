@@ -4,8 +4,12 @@ import type {
 } from "../types.ts";
 
 export interface SceneRevision {
-  sourceKind: "file" | "model";
+  sourceKind: "file" | "bzi";
   sourceRevision: number;
+}
+
+export function sameSceneRevision(a: SceneRevision | null, b: SceneRevision | null): boolean {
+  return a?.sourceRevision === b?.sourceRevision && a?.sourceKind === b?.sourceKind;
 }
 
 export interface HeadToken {
@@ -34,8 +38,8 @@ export interface BziParam {
   default_json: string | number | boolean | null;
   override_json: string | number | boolean | null;
   effective_json: string | number | boolean | null;
-  min: number | null;
-  max: number | null;
+  min: string | number | null;
+  max: string | number | null;
 }
 
 export interface CheckBzi {
@@ -95,6 +99,7 @@ export interface ModelingOutcome {
   source: string;
   params: BziParam[];
   can_undo: boolean;
+  history_truncated: boolean;
   genesis: boolean;
   inspection: SceneInspectionDto | null;
   previewGlb: ArrayBuffer | null;
@@ -107,22 +112,23 @@ export type ModelingEdit = (
   | { op: "setBziParam"; name: string; valueJson: string }
   | { op: "undoBzi" }
   | { op: "rollbackBzi"; target: string }
-) & { expectedHead: HeadToken | null; revision: SceneRevision };
+) & { expectedHead: HeadToken | null };
 
 export type ModelCommand = ModelingEdit
   | { op: "checkBzi" | "formatBzi"; source: string }
-  | { op: "renderBziPng"; style: "clay" | "shaded" | "normals" }
+  | { op: "renderBziPng"; style: "clay" | "shaded" | "normals"; visibleRevision: SceneRevision }
   | { op: "resetBzi" };
 
 type Bundle = { names: string[]; buffers: ArrayBuffer[]; primaryHint: string | null; config: LoadConfig };
 
 export type WorkerPayload = ModelCommand
-  | { op: "init" | "quality" }
-  | ({ op: "load"; revision: SceneRevision } & Bundle)
-  | ({ op: "diff" } & Bundle)
-  | { op: "pipeline"; config: PipelineConfig; revision: SceneRevision }
-  | { op: "meshlets"; maxVertices: number; maxTriangles: number; coneWeight: number; visibility: string }
-  | { op: "export"; pipe: PipelineConfig; exportConfig: ExportConfig };
+  | { op: "init" }
+  | { op: "quality"; visibleRevision: SceneRevision }
+  | ({ op: "load" } & Bundle)
+  | ({ op: "diff"; visibleRevision: SceneRevision } & Bundle)
+  | { op: "pipeline"; config: PipelineConfig; visibleRevision: SceneRevision }
+  | { op: "meshlets"; maxVertices: number; maxTriangles: number; coneWeight: number; visibility: string; visibleRevision: SceneRevision }
+  | { op: "export"; pipe: PipelineConfig; exportConfig: ExportConfig; visibleRevision: SceneRevision };
 
 export interface ScenePreview {
   inspection: SceneInspectionDto;
@@ -146,7 +152,7 @@ export interface WorkerResults {
   undoBzi: ModelingOutcome;
   rollbackBzi: ModelingOutcome;
   renderBziPng: ArrayBuffer;
-  resetBzi: null;
+  resetBzi: { revision: SceneRevision };
 }
 
 export type WorkerRequest = WorkerPayload & { id: number };

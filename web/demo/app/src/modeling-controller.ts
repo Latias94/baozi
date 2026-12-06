@@ -1,45 +1,14 @@
 import type { BziPresetId } from "./bzi-presets.ts";
+import type { SceneCoordinator } from "./scene-coordinator.ts";
 import type { ModelPanelState } from "./ui/model-panel.ts";
 import {
-  workerFailure, type HeadToken, type ModelingEdit, type ModelingOutcome, type SceneRevision,
+  workerFailure, type HeadToken, type ModelingEdit, type ModelingOutcome,
   type ModelCommand, type WorkerResults,
 } from "./worker/protocol.ts";
 
-/** File and modeling previews share one revision order across the worker and viewport. */
-export class SceneRevisions {
-  private issued = 0;
-  private newestFile = 0;
-  private accepted: SceneRevision | null = null;
-
-  next(sourceKind: SceneRevision["sourceKind"], fileLoad = false): SceneRevision {
-    const revision = { sourceKind, sourceRevision: ++this.issued };
-    if (fileLoad) this.newestFile = revision.sourceRevision;
-    return revision;
-  }
-
-  isLatest(revision: SceneRevision): boolean {
-    return revision.sourceRevision === this.issued;
-  }
-
-  supersededByFile(revision: SceneRevision): boolean {
-    return revision.sourceRevision < this.newestFile;
-  }
-
-  accept(revision: SceneRevision): boolean {
-    if (this.accepted && revision.sourceRevision <= this.accepted.sourceRevision) return false;
-    this.accepted = revision;
-    return true;
-  }
-
-  isCurrent(revision: SceneRevision): boolean {
-    return revision.sourceRevision === this.accepted?.sourceRevision
-      && revision.sourceKind === this.accepted.sourceKind;
-  }
-}
-
 interface Options {
   worker: { model<T extends ModelCommand>(command: T): Promise<WorkerResults[T["op"]]> };
-  revisions: SceneRevisions;
+  scenes: SceneCoordinator;
   onChange(state: ModelPanelState): void;
   onPreview(outcome: ModelingOutcome, preserveCamera: boolean): Promise<void>;
   onPng(bytes: ArrayBuffer): void;
@@ -47,18 +16,12 @@ interface Options {
 }
 
 type Mutation = ModelingEdit extends infer Command
-  ? Command extends ModelingEdit ? Omit<Command, "expectedHead" | "revision"> : never
+  ? Command extends ModelingEdit ? Omit<Command, "expectedHead"> : never
   : never;
-
-type QueueEntry = {
-  paramName?: string;
-  run(): Promise<void>;
-};
 
 export class ModelingController {
   private readonly preUndoCommits: string[] = [];
-  private readonly pending: QueueEntry[] = [];
-  private running = false;
+  private pending = 0;
   private sourceVersion = 0;
   private historyVersion = 0;
   private validationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -66,6 +29,7 @@ export class ModelingController {
   private state: ModelPanelState = {
     source: "", preset: null, head: null, recipeDigest: null, validation: null,
     params: [], diagnostics: [], status: "", busy: false, canUndo: false, canRedo: false,
+    historyTruncated: false,
   };
 
   private readonly options: Options;
@@ -77,8 +41,8 @@ export class ModelingController {
   refresh(): void {
     const { head, source } = this.state;
     this.options.onChange({
-      ...this.state, canRedo: this.preUndoCommits.length > 0,
-      canRenderPng: head?.recipe_rev != null,
+      ...this.state, busy: this.pending > 0, canRedo: this.preUndoCommits.length > 0,
+      canRenderPng: head?.recipe_rev != null && this.options.scenes.visibleRevision?.sourceKind === "bzi",
       canEditParams: head?.recipe_rev != null && source === this.committedSource,
     });
   }
@@ -90,31 +54,32 @@ export class ModelingController {
   }
 
   selectPreset(id: BziPresetId): void {
-    if (this.running) return;
+    if (this.pending) return;
     this.clearRedo();
-    this.enqueue({ run: async () => {
-      await this.options.worker.model({ op: "resetBzi" });
-      this.committedSource = null;
-      Object.assign(this.state, { preset: id, head: null, recipeDigest: null, canUndo: false, params: [] });
-      this.updateSource(this.options.loadPreset(id));
-    } });
+    this.committedSource = null;
+    this.state.preset = id;
+    this.updateSource(this.options.loadPreset(id));
+    this.enqueue(async () => {
+      const { revision } = await this.options.worker.model({ op: "resetBzi" });
+      Object.assign(this.state, { head: null, recipeDigest: null, canUndo: false, historyTruncated: false });
+      this.options.scenes.acknowledge(revision);
+    });
   }
 
   build(): void {
-    if (this.running || !this.state.source.trim()) return;
+    if (this.pending || !this.state.source.trim()) return;
     this.clearRedo();
     this.submit({ op: "applyBzi", source: this.state.source });
   }
 
   format(): void {
-    if (this.running || !this.state.source.trim()) return;
+    if (this.pending || !this.state.source.trim()) return;
     const { source } = this.state;
     const version = this.sourceVersion;
-    this.enqueue({ run: async () => {
+    this.enqueue(async () => {
       const formatted = await this.options.worker.model({ op: "formatBzi", source });
-      if (version !== this.sourceVersion) return;
-      if (formatted !== source) this.input(formatted);
-    } });
+      if (version === this.sourceVersion && formatted !== source) this.input(formatted);
+    });
   }
 
   setParam(name: string, valueJson: string): void {
@@ -124,25 +89,27 @@ export class ModelingController {
   }
 
   undo(): void {
-    if (this.running || !this.state.canUndo) return;
+    if (this.pending || !this.state.canUndo) return;
     this.submit({ op: "undoBzi" });
   }
 
   redo(): void {
     const target = this.preUndoCommits.at(-1);
-    if (this.running || !target) return;
+    if (this.pending || !target) return;
     this.submit({ op: "rollbackBzi", target });
   }
 
   renderPng(): void {
-    if (this.running || !this.state.head?.recipe_rev) return;
-    this.enqueue({ run: async () => {
+    const visibleRevision = this.options.scenes.visibleRevision;
+    if (this.pending || !this.state.head?.recipe_rev || visibleRevision?.sourceKind !== "bzi") return;
+    this.enqueue(async () => {
+      if (!this.options.scenes.isVisible(visibleRevision)) return;
       this.state.status = "Rendering clay preview…";
       this.refresh();
-      const bytes = await this.options.worker.model({ op: "renderBziPng", style: "clay" });
+      const bytes = await this.options.worker.model({ op: "renderBziPng", style: "clay", visibleRevision });
       this.state.status = "";
       this.options.onPng(bytes);
-    } });
+    });
   }
 
   private clearRedo(): void {
@@ -150,15 +117,17 @@ export class ModelingController {
     this.historyVersion++;
   }
 
-  private updateSource(source: string): void {
+  private updateSource(source: string, committedParams?: ModelingOutcome["params"]): void {
     const version = ++this.sourceVersion;
     this.state.source = source;
     this.state.status = "";
     this.state.validation = null;
     this.state.diagnostics = [];
+    this.state.params = committedParams ?? [];
     clearTimeout(this.validationTimer);
     if (source.trim()) {
-      this.validationTimer = setTimeout(() => void this.validate(source, version), 250);
+      if (committedParams) void this.validate(source, version);
+      else this.validationTimer = setTimeout(() => void this.validate(source, version), 250);
     }
     this.refresh();
   }
@@ -177,48 +146,40 @@ export class ModelingController {
   }
 
   private submit(command: Mutation): void {
-    const revision = this.options.revisions.next("model");
     const version = this.sourceVersion;
     const paramName = command.op === "setBziParam" ? command.name : undefined;
-    this.enqueue({ paramName, run: async () => {
-      if (this.options.revisions.supersededByFile(revision)) return;
+    this.enqueue(async () => {
       if (paramName !== undefined && this.state.source !== this.committedSource) return;
       const oldHead = this.state.head;
       const historyVersion = this.historyVersion;
-      // Invalidate checks of the previous snapshot. Pending param edits still use the
-      // latest committed HEAD and never abort the worker that owns the Session.
-      clearTimeout(this.validationTimer);
-      const currentVersion = this.sourceVersion;
-      if (command.op === "applyBzi" && currentVersion !== version) return;
-      const operationVersion = ++this.sourceVersion;
+      const operationVersion = this.sourceVersion;
+      if (command.op === "applyBzi" && operationVersion !== version) return;
       this.state.status = command.op === "applyBzi" ? "Building model…" : "Updating model…";
       this.refresh();
+      let outcome: ModelingOutcome;
       try {
-        const outcome = await this.options.worker.model({ ...command, expectedHead: oldHead, revision });
-        if (historyVersion === this.historyVersion) this.updateHistory(command, oldHead);
-        const previousSource = this.state.source;
-        this.committedSource = outcome.genesis ? null : outcome.source;
-        this.state.head = outcome.head;
-        this.state.recipeDigest = outcome.recipe_digest;
-        this.state.canUndo = outcome.can_undo;
-        this.state.status = "";
-        if (operationVersion === this.sourceVersion) {
-          this.state.source = outcome.genesis ? previousSource : outcome.source;
-          this.state.params = outcome.params;
-          this.state.diagnostics = [];
-          this.state.validation = outcome.genesis ? null : {
-            passed: true, diagnostics: [], dropped_diagnostics: 0, max_dropped_severity: null,
-            lowered_digest: outcome.recipe_digest, params: outcome.params,
-          };
-        }
-        void this.options.onPreview(outcome, command.op === "setBziParam")
-          .catch((error) => {
-            if (this.options.revisions.isCurrent(outcome.revision)) this.showFailure(error);
-          });
+        outcome = await this.options.worker.model({ ...command, expectedHead: oldHead });
       } catch (error) {
         if (operationVersion === this.sourceVersion) this.showFailure(error);
+        return;
       }
-    } });
+      if (oldHead && oldHead.store_instance_id !== outcome.head.store_instance_id) this.clearRedo();
+      else if (historyVersion === this.historyVersion) this.updateHistory(command, oldHead);
+      this.committedSource = outcome.genesis ? null : outcome.source;
+      this.state.head = outcome.head;
+      this.state.recipeDigest = outcome.recipe_digest;
+      this.state.canUndo = outcome.can_undo;
+      this.state.historyTruncated = outcome.history_truncated;
+      if (operationVersion === this.sourceVersion) {
+        this.state.status = "";
+        if (!outcome.genesis && this.state.source !== outcome.source) {
+          this.updateSource(outcome.source, outcome.params);
+        } else if (!outcome.genesis) {
+          this.state.params = outcome.params;
+        }
+      }
+      await this.options.onPreview(outcome, command.op === "setBziParam");
+    }, paramName);
   }
 
   private updateHistory(command: Mutation, oldHead: HeadToken | null): void {
@@ -226,33 +187,19 @@ export class ModelingController {
     if (command.op === "rollbackBzi") this.preUndoCommits.pop();
   }
 
-  private enqueue(entry: QueueEntry): void {
-    if (entry.paramName !== undefined) {
-      const index = this.pending.findIndex((pending) => pending.paramName === entry.paramName);
-      if (index !== -1) this.pending.splice(index, 1);
-    }
-    this.pending.push(entry);
-    if (!this.running) void this.drain();
-  }
-
-  private async drain(): Promise<void> {
-    this.running = this.state.busy = true;
+  private enqueue(run: () => Promise<void>, key?: string): void {
+    this.pending++;
     this.refresh();
-    for (let entry = this.pending.shift(); entry; entry = this.pending.shift()) {
-      try {
-        await entry.run();
-      } catch (error) {
-        this.showFailure(error);
-      }
-    }
-    this.running = this.state.busy = false;
-    this.refresh();
+    void this.options.scenes.enqueue(run, key).catch((error) => this.showFailure(error)).finally(() => {
+      this.pending--;
+      this.refresh();
+    });
   }
 
   private showFailure(error: unknown): void {
     const failure = workerFailure(error);
     this.state.status = failure.message;
-    this.state.diagnostics = failure.diagnostics;
+    if (failure.diagnostics.length) this.state.diagnostics = failure.diagnostics;
     if (failure.head) this.state.head = failure.head;
     if (failure.diagnostics.some((diagnostic) => diagnostic.severity === "error")) {
       this.state.validation = {

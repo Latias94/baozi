@@ -1,8 +1,20 @@
 import init, { WasmWorkbench } from "../../../wasm/pkg/baozi_web_demo.js";
-import { workerFailure, type ModelingEdit, type ModelingOutcome, type WorkerRequest, type WorkerResponse } from "./protocol";
+import { sameSceneRevision, workerFailure, type SceneRevision, type ModelingEdit, type ModelingOutcome, type WorkerRequest, type WorkerResponse } from "./protocol.ts";
 
 let workbench: WasmWorkbench | null = null;
 let initPromise: Promise<void> | null = null;
+let revision: SceneRevision = { sourceKind: "file", sourceRevision: 0 };
+
+function commitScene(sourceKind = revision.sourceKind): SceneRevision {
+  revision = { sourceKind, sourceRevision: revision.sourceRevision + 1 };
+  return revision;
+}
+
+function transferableBuffer(bytes: Uint8Array): ArrayBuffer {
+  const { buffer } = bytes;
+  return buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === buffer.byteLength
+    ? buffer : bytes.slice().buffer;
+}
 
 async function ensureReady(): Promise<WasmWorkbench> {
   if (!initPromise) {
@@ -37,6 +49,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   const started = performance.now();
   try {
     const wb = await ensureReady();
+    if ("visibleRevision" in msg && !sameSceneRevision(revision, msg.visibleRevision)) {
+      throw new Error("The scene has changed. Wait for its preview to install and try again.");
+    }
 
     switch (msg.op) {
       case "checkBzi":
@@ -47,11 +62,11 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         return;
       case "resetBzi":
         wb.reset_bzi_session();
-        respond({ id: msg.id, ok: true, result: null });
+        respond({ id: msg.id, ok: true, result: { revision: commitScene() } });
         return;
       case "renderBziPng": {
         wb.render_bzi_preview_png(msg.style);
-        const bytes = wb.take_preview_png().slice().buffer;
+        const bytes = transferableBuffer(wb.take_preview_png());
         respond({ id: msg.id, ok: true, result: bytes }, [bytes]);
         return;
       }
@@ -60,9 +75,10 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       case "undoBzi":
       case "rollbackBzi": {
         const metadata: Omit<ModelingOutcome, "previewGlb" | "revision" | "elapsedMs"> = JSON.parse(modelEdit(wb, msg));
+        const committed = commitScene(metadata.genesis ? revision.sourceKind : "bzi");
         const bytes = wb.take_preview_glb();
-        const previewGlb = bytes.length > 0 ? bytes.slice().buffer : null;
-        respond({ id: msg.id, ok: true, result: { ...metadata, previewGlb, revision: msg.revision, elapsedMs: performance.now() - started } }, previewGlb ? [previewGlb] : []);
+        const previewGlb = bytes.length > 0 ? transferableBuffer(bytes) : null;
+        respond({ id: msg.id, ok: true, result: { ...metadata, previewGlb, revision: committed, elapsedMs: performance.now() - started } }, previewGlb ? [previewGlb] : []);
         return;
       }
     }
@@ -88,9 +104,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           respond({ id: msg.id, progress: true, stage, fraction });
         },
       );
+      const committed = commitScene("file");
       const summary = JSON.parse(summaryJson);
-      const previewGlb = wb.take_preview_glb();
-      const glbBuffer = previewGlb.slice().buffer;
+      const glbBuffer = transferableBuffer(wb.take_preview_glb());
       respond(
         {
           id: msg.id,
@@ -98,7 +114,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
           result: {
             inspection: summary.inspection,
             previewGlb: glbBuffer,
-            revision: msg.revision,
+            revision: committed,
             elapsedMs: performance.now() - started,
           },
         },
@@ -109,9 +125,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
     if (msg.op === "pipeline") {
       const json = wb.apply_pipeline(JSON.stringify(msg.config));
+      const committed = commitScene();
       const parsed = JSON.parse(json);
-      const previewGlb = wb.take_preview_glb();
-      const glbBuffer = previewGlb.slice().buffer;
+      const glbBuffer = transferableBuffer(wb.take_preview_glb());
       respond(
         {
           id: msg.id,
@@ -120,7 +136,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
             inspection: parsed.inspection,
             summary: parsed.summary,
             previewGlb: glbBuffer,
-            revision: msg.revision,
+            revision: committed,
             elapsedMs: performance.now() - started,
           },
         },
@@ -173,7 +189,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       const metaJson = wb.export_scene(JSON.stringify(msg.pipe), JSON.stringify(msg.exportConfig));
       const meta = JSON.parse(metaJson);
       const bytes = wb.take_export_bytes();
-      const buf = bytes.slice().buffer;
+      const buf = transferableBuffer(bytes);
       respond(
         {
           id: msg.id,

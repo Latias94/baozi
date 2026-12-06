@@ -16,7 +16,7 @@ class PagesBuildTest(unittest.TestCase):
         for flags, installed, install_args in (
             (["--offline", "--locked", "--ci"], True, ["ci", "--offline"]),
             (["--offline"], False, ["ci", "--offline"]),
-            (["--offline"], True, []),
+            (["--offline"], True, ["ci", "--offline"]),
             (["--locked"], False, ["install"]),
             (["--ci"], True, ["ci"]),
         ):
@@ -25,6 +25,11 @@ class PagesBuildTest(unittest.TestCase):
                 app = web / "demo/app"
                 if installed:
                     (app / "node_modules").mkdir(parents=True)
+                    lock = app / "package-lock.json"
+                    lock.write_text('{"lockfileVersion":3,"version":"1.0.0"}', encoding="utf-8")
+                    installed_lock = app / "node_modules/.package-lock.json"
+                    installed_lock.write_bytes(lock.read_bytes())
+                    lock.write_text('{"lockfileVersion":3,"version":"2.0.0"}', encoding="utf-8")
                 wasm_offline = []
 
                 def record_environment(cmd, *, cwd, env, check):
@@ -117,7 +122,7 @@ class PagesLicensesTest(unittest.TestCase):
                     f'href="{prefix}/THIRD_PARTY_NOTICES.md"',
                     (dist / relative).read_text(encoding="utf-8"),
                 )
-            self.assertEqual(run.call_args_list, [call([npm, "run", "build"], app)])
+            self.assertEqual(run.call_args_list, [call([npm, "ci", "--offline"], app), call([npm, "run", "build"], app)])
             stage.assert_not_called()
             self.assertEqual(cargo_calls, [
                 (["cargo", "tree"], build_pages.WASM_DIR, "true"),

@@ -281,7 +281,7 @@ def build_wasm(locked: bool, *, offline: bool = False) -> None:
 
 def build_app(install_ci: bool, *, offline: bool = False) -> None:
     npm = "npm.cmd" if os.name == "nt" else "npm"
-    if install_ci or not (APP_DIR / "node_modules").is_dir():
+    if install_ci or offline or not (APP_DIR / "node_modules").is_dir():
         cmd = [npm, "ci" if install_ci or offline else "install"]
         if offline:
             cmd.append("--offline")
