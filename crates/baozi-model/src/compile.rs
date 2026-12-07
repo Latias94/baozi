@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use baozi_core::{Material, PbrMetallicRoughness, Scene, SceneSpace, TextureBinding};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::budget::{ModelBudget, ModelLedger, ModelUsage};
@@ -23,10 +24,22 @@ mod bounds;
 mod conditioning;
 mod evaluate;
 mod graph;
+mod modifiers;
 mod primitive_budget;
 mod relational;
 mod sockets;
 mod support;
+
+/// Weighting used to combine incident faces within a smooth corner fan.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NormalWeighting {
+    /// Add the area vector of every incident triangle.
+    #[default]
+    TriangleArea,
+    /// Weight each logical polygon once by the square of its relative area.
+    FaceWeighted,
+}
 
 /// Options affecting compilation or the resulting asset's cache identity.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -37,6 +50,8 @@ pub struct CompileOptions {
     pub validate_f32_export_precision: bool,
     /// Maximum dihedral angle for joining adjacent smooth fans.
     pub smooth_angle_deg: f64,
+    /// How each logical face contributes to a smooth corner normal.
+    pub normal_weighting: NormalWeighting,
     /// Emit coarse bounding-box overlap warnings for siblings.
     pub check_coarse_overlap: bool,
     /// Serialize the compiled mating declarations into scene metadata.
@@ -49,6 +64,7 @@ impl Default for CompileOptions {
             default_engine: CsgEngineKind::Auto,
             validate_f32_export_precision: false,
             smooth_angle_deg: 45.0,
+            normal_weighting: NormalWeighting::TriangleArea,
             check_coarse_overlap: false,
             embed_mating_metadata: false,
         }
@@ -71,6 +87,9 @@ impl CompileOptions {
         );
         if self.embed_mating_metadata {
             tag.push_str(";mating_metadata=v1");
+        }
+        if self.normal_weighting == NormalWeighting::FaceWeighted {
+            tag.push_str(";normal_weighting=face_weighted");
         }
         tag
     }
@@ -261,6 +280,7 @@ pub fn compile_recipe(
         ..
     } = eval;
     let mut lowerer = SceneLowerer::new(scene, ledger, control, options.smooth_angle_deg);
+    lowerer.normal_weighting = options.normal_weighting;
     lowerer.skeletons = Arc::new(skeletons);
     for (index, root) in roots.iter().enumerate() {
         lowerer.root(root, index)?;

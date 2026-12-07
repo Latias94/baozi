@@ -1,10 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::budget::product;
+use crate::NormalWeighting;
+use crate::budget::{ModelLedger, product};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::math::{Vec3D, add, cross, dot, length, normalize, sub};
 use crate::mesh::{VertId, canonical_edge};
+
+mod face_weights;
+
+use face_weights::FaceWeights;
 
 struct EdgeUse {
     triangle: usize,
@@ -13,6 +18,7 @@ struct EdgeUse {
 
 type CornerNormals = [[f32; 3]; 3];
 
+#[cfg(test)]
 pub(crate) fn smooth_corner_normals(
     positions: &[Vec3D],
     triangles: &[[u32; 3]],
@@ -24,19 +30,50 @@ pub(crate) fn smooth_corner_normals(
     reconstruct_normals(
         positions,
         triangles,
-        groups,
-        smooth_angle_deg,
-        hard_edges,
+        (groups, smooth_angle_deg, hard_edges),
+        None,
         || control.check(),
     )
 }
 
-fn reconstruct_normals(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn smooth_corner_normals_weighted(
     positions: &[Vec3D],
     triangles: &[[u32; 3]],
     groups: &[(u32, u32)],
     smooth_angle_deg: f64,
     hard_edges: &BTreeSet<[VertId; 2]>,
+    logical_face_keys: &[(u32, u32)],
+    weighting: NormalWeighting,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<Vec<CornerNormals>, ModelError> {
+    control.check()?;
+    let weights = if weighting == NormalWeighting::FaceWeighted {
+        Some(FaceWeights::prepay(
+            logical_face_keys,
+            triangles.len(),
+            ledger,
+        )?)
+    } else {
+        None
+    };
+    reconstruct_normals(
+        positions,
+        triangles,
+        (groups, smooth_angle_deg, hard_edges),
+        weights,
+        || control.check(),
+    )
+}
+
+type Smoothing<'a> = (&'a [(u32, u32)], f64, &'a BTreeSet<[VertId; 2]>);
+
+fn reconstruct_normals(
+    positions: &[Vec3D],
+    triangles: &[[u32; 3]],
+    (groups, smooth_angle_deg, hard_edges): Smoothing<'_>,
+    weights: Option<FaceWeights<'_>>,
     mut check: impl FnMut() -> Result<(), ModelError>,
 ) -> Result<Vec<CornerNormals>, ModelError> {
     check()?;
@@ -106,10 +143,14 @@ fn reconstruct_normals(
         }
     }
     let mut sums = vec![[0.0; 3]; sets.len()];
-    for corner in 0..sets.len() {
-        checkpoint(&mut check, corner)?;
-        let root = find(&mut sets, corner);
-        sums[root] = add(sums[root], area_vectors[corner / 3]);
+    if let Some(weights) = weights {
+        weights.accumulate(&mut sets, &area_vectors, &normals, &mut sums, &mut check)?;
+    } else {
+        for corner in 0..sets.len() {
+            checkpoint(&mut check, corner)?;
+            let root = find(&mut sets, corner);
+            sums[root] = add(sums[root], area_vectors[corner / 3]);
+        }
     }
     let mut output = Vec::with_capacity(triangles.len());
     for (triangle, normal) in normals.into_iter().enumerate() {
@@ -324,9 +365,8 @@ mod tests {
         let error = reconstruct_normals(
             &refined.positions,
             &triangles,
-            &groups,
-            45.,
-            &BTreeSet::new(),
+            (&groups, 45., &BTreeSet::new()),
+            None,
             || {
                 polls += 1;
                 if polls == 16 {

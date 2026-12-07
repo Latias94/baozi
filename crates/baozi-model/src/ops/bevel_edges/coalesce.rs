@@ -421,6 +421,7 @@ impl<'a> Partition<'a> {
                     || arrangement.selected[index]
                     || source.is_construction_edge(id)
                     || source.hard_edges().contains(&edge.vertices)
+                    || source.boolean_seam_edges().contains(&edge.vertices)
                     || !same_appearance(arrangement, [*first, *second], [a, b], work)?,
             );
         }
@@ -522,10 +523,12 @@ fn same_appearance(
     let source = arrangement.source;
     let [a, b] = faces.map(|id| &source.faces[id.0 as usize]);
     let (a_meta, b_meta) = (&a.meta, &b.meta);
+    work.step(a_meta.origins.len().min(b_meta.origins.len()))?;
     if a_meta.material != b_meta.material
         || a_meta.smoothing_group != b_meta.smoothing_group
         || a_meta.uv_scale_mode != b_meta.uv_scale_mode
         || a_meta.uv_basis != b_meta.uv_basis
+        || a_meta.origins != b_meta.origins
         || a_meta.tags.len() != b_meta.tags.len()
     {
         return Ok(false);

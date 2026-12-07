@@ -348,6 +348,8 @@ records! {
     Placement => geometry::PLACEMENT,
     /// Translation, rotation, and scale.
     Transform => geometry::TRANSFORM,
+    /// A source bounds anchor, target bounds anchor, and offset along one axis.
+    AxisAlign => geometry::AXIS_ALIGN,
     /// Two-dimensional sketch and its holes.
     Profile => geometry::PROFILE,
     /// Three-dimensional sweep path.
@@ -366,6 +368,8 @@ records! {
     SelectorFacing => geometry::SELECTOR_FACING,
     /// Payload of the `face_tag` edge selector.
     SelectorFaceTag => geometry::SELECTOR_FACE_TAG,
+    /// Payload of the `on_seam` edge selector.
+    SelectorOnSeam => geometry::SELECTOR_ON_SEAM,
     /// Edge predicate and initial sharpness for a crease.
     Crease => geometry::CREASE,
     /// Required cardinality of a selection.

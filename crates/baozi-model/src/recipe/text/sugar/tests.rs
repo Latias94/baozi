@@ -169,7 +169,13 @@ fn all_positional_layouts_land_on_canonical_slots() {
                 .iter()
                 .filter_map(move |variant| value_layouts(record, variant.name))
         });
-    for call in nodes.chain(values) {
+    let selectors = [
+        (Record::FaceSelector, "from"),
+        (Record::EdgeSelector, "on_seam"),
+    ]
+    .into_iter()
+    .map(|(record, name)| value_layouts(record, name).expect("selector shortcut layout"));
+    for call in nodes.chain(values).chain(selectors) {
         let pipe_key = (call.record == Record::Node)
             .then(|| pipe_input(call.variant).map(|field| field.name))
             .flatten();

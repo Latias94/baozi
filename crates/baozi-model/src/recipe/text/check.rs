@@ -332,6 +332,9 @@ impl<'a> Diagnostics<'a> {
         error: TextError,
         ledger: &mut ModelLedger,
     ) -> Result<(), TextError> {
+        if self.fail_fast {
+            return Err(error);
+        }
         let severity = TextDiagnosticSeverity::Error;
         if self.report.diagnostics.len() == self.limit {
             self.drop_diagnostic(severity);

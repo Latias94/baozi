@@ -6,7 +6,7 @@ use super::{charge_mesh, charge_tags, invalid, planar_face};
 use crate::budget::{overflow, product};
 use crate::csg::CsgControl;
 use crate::material::{TagId, UvScaleMode};
-use crate::mesh::{Corner, EdgeId, Face, FaceId, PolyMesh, VertId, canonical_edge};
+use crate::mesh::{Corner, EdgeId, EdgeMarks, Face, FaceId, PolyMesh, VertId, canonical_edge};
 use crate::selector::{EdgeSelector, SelectorAssertion};
 use crate::{ModelError, ModelLedger};
 
@@ -55,6 +55,29 @@ pub fn subdivide_with_control(
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<PolyMesh, ModelError> {
+    subdivide_with_origin(
+        mesh,
+        levels,
+        scheme,
+        creases,
+        smooth_normals,
+        None,
+        ledger,
+        control,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn subdivide_with_origin(
+    mesh: &PolyMesh,
+    levels: u32,
+    scheme: SubdivisionScheme,
+    creases: &[CreaseRule],
+    smooth_normals: bool,
+    implicit_origin: Option<&str>,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<PolyMesh, ModelError> {
     control.check()?;
     if !(1..=5).contains(&levels) {
         return Err(invalid("subdivision levels must be from 1 to 5"));
@@ -63,7 +86,7 @@ pub fn subdivide_with_control(
     mesh.ensure_adjacency_with(&mut || control.check())?;
     prepare::check_valence(mesh, control)?;
     let (_, component_count) = mesh.validate_surface_mesh_with_scratch(ledger, control, 0)?;
-    let mut sharpness = prepare::select_creases(mesh, creases, ledger, control)?;
+    let mut sharpness = prepare::select_creases(mesh, creases, implicit_origin, ledger, control)?;
     let mut result = prepare::split_input(mesh, scheme, &mut sharpness, ledger, control)?;
     for level in 1..=levels {
         let source = result.as_ref().unwrap_or(mesh);
@@ -134,7 +157,13 @@ fn charge_level(
             product(children + 1, face.meta.tags.len())?,
             size_of::<TagId>(),
         )?;
+        ledger.charge_buffer(
+            product(children, face.meta.origins.len())?,
+            size_of::<TagId>(),
+        )?;
     }
+    ledger.charge_buffer(product(2, mesh.boolean_seam_edges().len())?, 64)?;
+    ledger.charge_buffer(product(2, mesh.triangulation_diagonals().len())?, 64)?;
     let corners_per_face = match scheme {
         SubdivisionScheme::CatmullClark => {
             ledger.charge_buffer(counts.faces, size_of::<[[u32; 3]; 2]>())?;
@@ -231,6 +260,7 @@ fn refine(
         }
     }
     let mut mesh = PolyMesh::new_with_control(points, faces, source.tags.clone(), control)?;
+    mesh.origins = source.origins.clone();
     if scheme == SubdivisionScheme::CatmullClark {
         for i in 0..mesh.faces.len() {
             control.check()?;
@@ -264,17 +294,13 @@ fn mark_child_edges(
         control.check()?;
         let id = EdgeId(i as u32);
         let middle = edge_vertex(source.positions.len(), id);
-        let construction = source.is_construction_edge(id);
-        let hard =
-            source.hard_edges().contains(&edge.vertices) || (final_step && sharpness[i] >= 1.0);
+        let mut marks = source.edge_marks(edge.vertices);
+        if final_step && sharpness[i] >= 1.0 {
+            marks |= EdgeMarks::HARD;
+        }
         let child = (sharpness[i] - 1.0).max(0.0);
         for endpoint in edge.vertices {
-            if construction {
-                mesh.mark_construction_edge(endpoint, middle);
-            }
-            if hard {
-                mesh.mark_hard_edge(endpoint, middle);
-            }
+            mesh.mark_edge_categories(endpoint, middle, marks);
             if !final_step && child > 0.0 {
                 let index = mesh
                     .edge_id(canonical_edge(endpoint, middle))

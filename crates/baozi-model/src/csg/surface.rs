@@ -1,41 +1,71 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::mem::size_of;
 
 use manifold_rust::types::MeshGLP;
 
-use crate::budget::product;
+use crate::NormalWeighting;
+use crate::budget::{ModelLedger, product};
 use crate::error::{ModelError, ModelErrorKind};
-use crate::lower::smooth_corner_normals;
+use crate::lower::smooth_corner_normals_weighted;
 use crate::material::UvScaleMode;
 use crate::math::{
-    IDENTITY, Mat4D, Vec3D, canonical_float, cross, dot, invert_affine, length, normalize, sub,
-    transform_point,
+    IDENTITY, Mat4D, Vec3D, canonical_float, cross, det3, dot, invert_affine, is_finite, length,
+    mul, normalize, sub, transform_point,
 };
-use crate::mesh::{VertId, canonical_edge};
+use crate::mesh::{EdgeMarks, VertId, canonical_edge};
 
 use super::{
     CsgControl, InstanceRunRecord, ProvenanceTable, SourceTriangle, Surface, SurfaceTriangle,
 };
 
-pub(super) fn reconstruct(
-    mesh: MeshGLP<f64, u32>,
-    provenance: &ProvenanceTable,
-    smooth_angle_deg: f64,
+pub(super) struct RawSurface<'a> {
+    pub positions: Vec<Vec3D>,
+    pub triangles: Vec<RawTriangle<'a>>,
+    pub runs: Vec<RawRun<'a>>,
+}
+
+pub(super) struct RawTriangle<'a> {
+    pub vertices: [u32; 3],
+    pub source: &'a SourceTriangle,
+    pub run: usize,
+    pub uv0: [[f32; 2]; 3],
+    pub marks: [EdgeMarks; 3],
+}
+
+pub(super) struct RawRun<'a> {
+    pub original_id: u32,
+    pub record: &'a InstanceRunRecord,
+    pub effective: Mat4D,
+    pub effective_inverse: Mat4D,
+}
+
+pub(super) fn raw<'a>(
+    mesh: &MeshGLP<f64, u32>,
+    provenance: &'a ProvenanceTable,
+    external_mat: &Mat4D,
+    ledger: &mut ModelLedger,
     control: CsgControl<'_>,
-) -> Result<Surface, ModelError> {
+) -> Result<RawSurface<'a>, ModelError> {
     control.check()?;
-    validate_export(&mesh)?;
-    let positions: Vec<Vec3D> = mesh
-        .vert_properties
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|point| point.map(canonical_float))
-        .collect();
-    let mut triangles = Vec::with_capacity(mesh.face_id.len());
-    let mut indices = Vec::with_capacity(mesh.face_id.len());
-    let mut groups = Vec::with_capacity(mesh.face_id.len());
-    let mut hard_edges = BTreeSet::new();
+    let inverse = invert_affine(external_mat)?;
+    let reflected = det3(external_mat) < 0.0;
+    validate_export(mesh, control)?;
+    ledger.charge_buffer(mesh.num_vert(), size_of::<Vec3D>())?;
+    ledger.charge_buffer(mesh.num_tri(), size_of::<RawTriangle<'_>>())?;
+    ledger.charge_buffer(mesh.run_original_id.len(), size_of::<RawRun<'_>>())?;
+    ledger.charge_work(mesh.num_vert())?;
+    let points = mesh.vert_properties.as_chunks::<3>().0;
+    let mut positions = Vec::with_capacity(points.len());
+    for (index, &point) in points.iter().enumerate() {
+        if index.is_multiple_of(1024) {
+            control.check()?;
+        }
+        positions.push(placed_point(external_mat, point)?);
+    }
+    let mut triangles = Vec::with_capacity(mesh.num_tri());
+    let mut runs = Vec::with_capacity(mesh.run_original_id.len());
     for (run, span) in mesh.run_index.windows(2).enumerate() {
+        control.check()?;
         let start = span[0] as usize / 3;
         let end = span[1] as usize / 3;
         if start == end {
@@ -46,7 +76,23 @@ pub(super) fn reconstruct(
             .runs
             .get(&original_id)
             .ok_or_else(|| missing(format!("unregistered original run {original_id}")))?;
-        let (local_to_world, world_to_local) = run_matrices(&mesh, run, record)?;
+        let (local_to_world, world_to_local) = run_matrices(mesh, run, record)?;
+        let (effective, effective_inverse) = if *external_mat == IDENTITY {
+            (local_to_world, world_to_local)
+        } else {
+            (
+                mul(external_mat, &local_to_world),
+                mul(&world_to_local, &inverse),
+            )
+        };
+        let run = runs.len();
+        runs.push(RawRun {
+            original_id,
+            record,
+            effective,
+            effective_inverse,
+        });
+        ledger.charge_work(end - start)?;
         for triangle in start..end {
             if triangle.is_multiple_of(256) {
                 control.check()?;
@@ -61,10 +107,10 @@ pub(super) fn reconstruct(
                         "unregistered source triangle {source_id} in original run {original_id}"
                     ))
                 })?;
-            let vertices = mesh.get_tri_verts(triangle);
-            let points = vertices.map(|index| positions[index as usize]);
+            let vertices = outward_vertices(mesh, triangle, reflected);
+            let points = vertices.map(|index| points[index as usize].map(canonical_float));
             let local = points.map(|point| transform_point(&world_to_local, point));
-            let uv0 = local.map(|point| project_uv(source, point, &local_to_world));
+            let uv0 = local.map(|point| project_uv(source, point, &effective));
             if !uv0.into_iter().flatten().all(f32::is_finite) {
                 return Err(ModelError::new(
                     ModelErrorKind::CsgError,
@@ -73,26 +119,131 @@ pub(super) fn reconstruct(
                     ),
                 ));
             }
-            triangles.push(SurfaceTriangle {
+            triangles.push(RawTriangle {
                 vertices,
-                normals: [[0.0; 3]; 3],
+                source,
+                run,
                 uv0,
-                material: record.material_override.unwrap_or(source.meta.material),
-                run_original_id: original_id,
-                face_id: source.face_id,
+                marks: restore_side_marks(source, points, &local_to_world),
             });
-            indices.push(vertices);
-            groups.push((original_id, source.meta.smoothing_group));
-            restore_hard_edges(&mut hard_edges, source, vertices, points, &local_to_world);
         }
     }
-    let boolean_seam_edge_count = count_seams(&triangles)?;
-    let normals = smooth_corner_normals(
+    control.check()?;
+    Ok(RawSurface {
+        positions,
+        triangles,
+        runs,
+    })
+}
+
+pub(super) fn visit_triangles(
+    mesh: &MeshGLP<f64, u32>,
+    external_mat: &Mat4D,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+    mut visit: impl FnMut([Vec3D; 3]),
+) -> Result<(), ModelError> {
+    control.check()?;
+    invert_affine(external_mat)?;
+    let reflected = det3(external_mat) < 0.0;
+    validate_export(mesh, control)?;
+    ledger.charge_work(product(3, mesh.num_tri())?)?;
+    let positions = mesh.vert_properties.as_chunks::<3>().0;
+    for triangle in 0..mesh.num_tri() {
+        if triangle.is_multiple_of(256) {
+            control.check()?;
+        }
+        let [a, b, c] = outward_vertices(mesh, triangle, reflected)
+            .map(|index| placed_point(external_mat, positions[index as usize]));
+        visit([a?, b?, c?]);
+    }
+    control.check()
+}
+
+fn outward_vertices(mesh: &MeshGLP<f64, u32>, triangle: usize, reflected: bool) -> [u32; 3] {
+    let mut vertices = mesh.get_tri_verts(triangle);
+    // The backend already accounts for reflections in each run's placement.
+    if reflected {
+        vertices.swap(1, 2);
+    }
+    vertices
+}
+
+fn placed_point(mat: &Mat4D, point: Vec3D) -> Result<Vec3D, ModelError> {
+    let point = if *mat == IDENTITY {
+        point
+    } else {
+        transform_point(mat, point)
+    };
+    if !is_finite(point) {
+        return Err(ModelError::singular_transform(
+            "placement overflowed solid positions",
+        ));
+    }
+    Ok(point.map(canonical_float))
+}
+
+pub(super) fn reconstruct(
+    raw: RawSurface<'_>,
+    smooth_angle_deg: f64,
+    weighting: NormalWeighting,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<Surface, ModelError> {
+    let RawSurface {
+        positions,
+        triangles: raw_triangles,
+        runs,
+    } = raw;
+    let count = raw_triangles.len();
+    ledger.charge_buffer(
+        count,
+        size_of::<SurfaceTriangle>() + size_of::<[u32; 3]>() + 2 * size_of::<(u32, u32)>(),
+    )?;
+    ledger.charge_work(count)?;
+    let mut triangles = Vec::with_capacity(count);
+    let mut indices = Vec::with_capacity(count);
+    let mut groups = Vec::with_capacity(count);
+    let mut logical_face_keys = Vec::with_capacity(count);
+    let mut hard_edges = BTreeSet::new();
+    for (index, raw) in raw_triangles.into_iter().enumerate() {
+        if index.is_multiple_of(256) {
+            control.check()?;
+        }
+        let run = &runs[raw.run];
+        let source = raw.source;
+        triangles.push(SurfaceTriangle {
+            vertices: raw.vertices,
+            normals: [[0.0; 3]; 3],
+            uv0: raw.uv0,
+            material: run.record.material_override.unwrap_or(source.meta.material),
+            run_original_id: run.original_id,
+            face_id: source.face_id,
+        });
+        indices.push(raw.vertices);
+        groups.push((run.original_id, source.meta.smoothing_group));
+        logical_face_keys.push((run.original_id, source.logical_face_id.0));
+        for (side, marks) in raw.marks.into_iter().enumerate() {
+            if marks.contains(EdgeMarks::HARD) {
+                let [a, b] = [side, (side + 1) % 3].map(|s| VertId(raw.vertices[s]));
+                let edge = canonical_edge(a, b);
+                if !hard_edges.contains(&edge) {
+                    ledger.charge_buffer(1, 64)?;
+                    hard_edges.insert(edge);
+                }
+            }
+        }
+    }
+    let boolean_seam_edge_count = count_seams(&triangles, ledger, control)?;
+    let normals = smooth_corner_normals_weighted(
         &positions,
         &indices,
         &groups,
         smooth_angle_deg,
         &hard_edges,
+        &logical_face_keys,
+        weighting,
+        ledger,
         control,
     )?;
     for (triangle, normals) in triangles.iter_mut().zip(normals) {
@@ -105,19 +256,16 @@ pub(super) fn reconstruct(
     })
 }
 
-fn restore_hard_edges(
-    hard_edges: &mut BTreeSet<[VertId; 2]>,
+fn restore_side_marks(
     source: &SourceTriangle,
-    vertices: [u32; 3],
     points: [Vec3D; 3],
     local_to_world: &Mat4D,
-) {
-    for (side, _) in source
-        .hard_edges
-        .iter()
-        .enumerate()
-        .filter(|(_, hard)| **hard)
-    {
+) -> [EdgeMarks; 3] {
+    let mut restored = [EdgeMarks::default(); 3];
+    for (side, marks) in source.edge_marks.into_iter().enumerate() {
+        if marks.is_empty() {
+            continue;
+        }
         let [a, b] = [side, (side + 1) % 3]
             .map(|corner| transform_point(local_to_world, source.local_positions[corner]));
         let edge = sub(b, a);
@@ -138,34 +286,36 @@ fn restore_hard_edges(
         };
         // Compare in output space to avoid a lossy inverse round trip. A cut
         // can replace corner IDs while keeping a subsegment of the source edge.
-        for start in 0..3 {
+        for (start, restored) in restored.iter_mut().enumerate() {
             let end = (start + 1) % 3;
             if on_segment(points[start]) && on_segment(points[end]) {
-                hard_edges.insert(canonical_edge(
-                    VertId(vertices[start]),
-                    VertId(vertices[end]),
-                ));
+                *restored |= marks;
             }
         }
     }
+    restored
 }
 
-fn validate_export(mesh: &MeshGLP<f64, u32>) -> Result<(), ModelError> {
+fn validate_export(mesh: &MeshGLP<f64, u32>, control: CsgControl<'_>) -> Result<(), ModelError> {
     if mesh.num_prop != 3
         || !mesh.vert_properties.len().is_multiple_of(3)
-        || !mesh.vert_properties.iter().copied().all(f64::is_finite)
         || !mesh.tri_verts.len().is_multiple_of(3)
-        || mesh
-            .tri_verts
-            .iter()
-            .any(|&index| index as usize >= mesh.num_vert())
         || !mesh.merge_from_vert.is_empty()
         || !mesh.merge_to_vert.is_empty()
     {
-        return Err(ModelError::new(
-            ModelErrorKind::CsgError,
-            "invalid backend geometry buffers",
-        ));
+        return Err(invalid_geometry());
+    }
+    for chunk in mesh.vert_properties.chunks(1024) {
+        control.check()?;
+        if !chunk.iter().copied().all(f64::is_finite) {
+            return Err(invalid_geometry());
+        }
+    }
+    for chunk in mesh.tri_verts.chunks(1024) {
+        control.check()?;
+        if chunk.iter().any(|&index| index as usize >= mesh.num_vert()) {
+            return Err(invalid_geometry());
+        }
     }
     if mesh.face_id.len() != mesh.num_tri()
         || mesh.run_index.len() != mesh.run_original_id.len() + 1
@@ -179,6 +329,10 @@ fn validate_export(mesh: &MeshGLP<f64, u32>) -> Result<(), ModelError> {
         return Err(missing("invalid backend source relation buffers"));
     }
     Ok(())
+}
+
+fn invalid_geometry() -> ModelError {
+    ModelError::new(ModelErrorKind::CsgError, "invalid backend geometry buffers")
 }
 
 fn run_matrices(
@@ -238,10 +392,18 @@ struct EdgeIncidence {
     paired: bool,
 }
 
-fn count_seams(triangles: &[SurfaceTriangle]) -> Result<usize, ModelError> {
+fn count_seams(
+    triangles: &[SurfaceTriangle],
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<usize, ModelError> {
     let mut edges = BTreeMap::new();
     let mut seams = 0;
-    for triangle in triangles {
+    ledger.charge_work(product(3, triangles.len())?)?;
+    for (index, triangle) in triangles.iter().enumerate() {
+        if index.is_multiple_of(256) {
+            control.check()?;
+        }
         for corner in 0..3 {
             let from = triangle.vertices[corner];
             let to = triangle.vertices[(corner + 1) % 3];
@@ -253,6 +415,7 @@ fn count_seams(triangles: &[SurfaceTriangle]) -> Result<usize, ModelError> {
             }
             match edges.entry((from.min(to), from.max(to))) {
                 Entry::Vacant(entry) => {
+                    ledger.charge_buffer(1, 64)?;
                     entry.insert(EdgeIncidence {
                         forward,
                         original_id: triangle.run_original_id,
@@ -272,8 +435,13 @@ fn count_seams(triangles: &[SurfaceTriangle]) -> Result<usize, ModelError> {
             }
         }
     }
-    if edges.values().any(|edge| !edge.paired) {
-        return Err(non_manifold("backend surface has unpaired edges"));
+    for (index, edge) in edges.values().enumerate() {
+        if index.is_multiple_of(1024) {
+            control.check()?;
+        }
+        if !edge.paired {
+            return Err(non_manifold("backend surface has unpaired edges"));
+        }
     }
     Ok(seams)
 }

@@ -10,6 +10,7 @@ use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::{TagId, TagInterner};
 use crate::math::Vec3D;
+use crate::mesh::EdgeMarks as Marks;
 use crate::mesh::{EdgeId, FaceId, ManifoldSummary, PolyMesh, VertId};
 use crate::selector::{EdgeSelector, SelectorAssertion};
 
@@ -68,7 +69,7 @@ pub(crate) fn make_bevel_edges_with_control(
     control: CsgControl<'_>,
 ) -> Result<PolyMesh, ModelError> {
     if let Some(mesh) = bevel_replacement_with_control(
-        source, selector, width, segments, assertion, ledger, control,
+        source, selector, width, segments, assertion, None, ledger, control,
     )? {
         return Ok(mesh);
     }
@@ -79,12 +80,18 @@ pub(crate) fn make_bevel_edges_with_control(
         source.half_edges().len(),
     )?;
     charge_tag_interner(&source.tags, ledger, control)?;
+    charge_tag_interner(&source.origins, ledger, control)?;
     for face in &source.faces {
         control.check()?;
-        ledger.charge_buffer(face.meta.tags.len(), size_of::<TagId>())?;
+        ledger.charge_buffer(
+            face.meta.tags.len() + face.meta.origins.len(),
+            size_of::<TagId>(),
+        )?;
     }
     ledger.charge_buffer(source.construction_edge_count(), MAP_ENTRY_BYTES)?;
     ledger.charge_buffer(source.hard_edges().len(), MAP_ENTRY_BYTES)?;
+    ledger.charge_buffer(source.boolean_seam_edges().len(), MAP_ENTRY_BYTES)?;
+    ledger.charge_buffer(source.triangulation_diagonals().len(), MAP_ENTRY_BYTES)?;
     for (index, face) in source.faces.iter().enumerate() {
         control.check()?;
         if source.has_tessellation(FaceId(index as u32)) {
@@ -98,12 +105,14 @@ pub(crate) fn make_bevel_edges_with_control(
 }
 
 /// Returns a replacement only if there are edges to bevel.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn bevel_replacement_with_control(
     source: &PolyMesh,
     selector: &EdgeSelector,
     width: f64,
     segments: u32,
     assertion: &SelectorAssertion,
+    implicit_origin: Option<&str>,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<Option<PolyMesh>, ModelError> {
@@ -118,7 +127,7 @@ pub(crate) fn bevel_replacement_with_control(
     let (original, components) = source
         .validate_surface_mesh_with_scratch(ledger, control, 0)
         .map_err(bevel_error)?;
-    let selected = selector.select_with_control(source, ledger, control)?;
+    let selected = selector.select_with_origin(source, implicit_origin, ledger, control)?;
     assertion.check(selected.len())?;
     if selected.is_empty() {
         control.check()?;
@@ -276,12 +285,6 @@ enum Owner {
     Corner(VertId),
 }
 
-#[derive(Clone, Copy, Default)]
-struct Marks {
-    construction: bool,
-    hard: bool,
-}
-
 struct Arena {
     points: Vec<Vec3D>,
     anchors: Vec<VertId>,
@@ -357,11 +360,10 @@ impl Arena {
         marks: Marks,
         work: &mut Work<'_>,
     ) -> Result<(), ModelError> {
-        if a != b && (marks.construction || marks.hard) {
+        if a != b && !marks.is_empty() {
             match self.marks.entry(key(a, b)) {
                 Entry::Occupied(mut entry) => {
-                    entry.get_mut().hard |= marks.hard;
-                    entry.get_mut().construction |= marks.construction;
+                    *entry.get_mut() |= marks;
                 }
                 Entry::Vacant(entry) => {
                     work.ledger.charge_memory(MAP_ENTRY_BYTES)?;
@@ -395,6 +397,7 @@ mod tests {
             f64::NAN,
             0,
             &SelectorAssertion::None,
+            None,
             &mut ledger,
             CsgControl {
                 deadline: Some(Instant::now()),
@@ -423,6 +426,7 @@ mod tests {
                 0.05,
                 64,
                 &SelectorAssertion::ExactCount(16),
+                None,
                 &mut ledger,
                 control,
             )

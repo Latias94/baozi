@@ -1,9 +1,10 @@
+use crate::recipe::ALIGN_AXES_REQUIRED;
 use crate::recipe::metadata::{
     BareNameRule, Discriminator, FieldDescriptor, FieldShape, MutualExclusionGroup, RecordKind,
     SlotDescriptor, ValueDimension, record,
 };
 use crate::recipe::text::sugar::{
-    accepts_inline_shape, flattened_record, record_literal_tag, value_layouts,
+    ALIGN_AXES, accepts_inline_shape, flattened_record, record_literal_tag, value_layouts,
 };
 
 use crate::recipe::text::sugar::Rule;
@@ -240,6 +241,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             Discriminator::External => unreachable!("handled above"),
         };
         let variant = variant.as_deref();
+        let align = kind == RecordKind::Node && variant == Some("align");
         if let Some(variant) = variant
             && descriptor.variant(variant).is_none()
         {
@@ -277,15 +279,12 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 }
                 continue;
             }
+            let key_span = match field.key {
+                Key::Token(token) => token.span,
+                Key::Fixed(_) => field.value.span,
+            };
             if seen.contains_key(name) {
-                self.error(
-                    "bzi.duplicate_field",
-                    match field.key {
-                        Key::Token(token) => token.span,
-                        _ => field.value.span,
-                    },
-                    "duplicate Recipe field",
-                )?;
+                self.error("bzi.duplicate_field", key_span, "duplicate Recipe field")?;
             } else {
                 charge_map_entry::<&str, &Value>(self.ledger)?;
                 seen.insert(name, &field.value);
@@ -293,7 +292,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             if injected == Some(name) {
                 self.error(
                     "bzi.pipe_source",
-                    field.value.span,
+                    if align { key_span } else { field.value.span },
                     "piped stage already receives its input",
                 )?;
             }
@@ -305,6 +304,17 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     field.value.span,
                     "tag already chooses this record variant",
                 )?;
+            }
+            if kind == RecordKind::AxisAlign
+                && name == "offset"
+                && let Form::Number { token, negative } = field.value.kind
+                && let Err(error) = units::number(self.text(token), negative, self.ledger)
+            {
+                if error.kind != crate::error::ModelErrorKind::InvalidRecipe {
+                    return Err(TextError::at(error, field.value.span));
+                }
+                self.error("bzi.invalid_number", field.value.span, error.message)?;
+                continue;
             }
             if let Some(metadata) = descriptor
                 .field(variant, name)
@@ -331,7 +341,11 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 {
                     self.error(
                         "bzi.unknown_field",
-                        field.value.span,
+                        if align || kind == RecordKind::AxisAlign {
+                            key_span
+                        } else {
+                            field.value.span
+                        },
                         "field is not part of the Recipe record",
                     )?;
                 }
@@ -339,6 +353,13 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             }
         }
         stack[pending..].reverse();
+        if align
+            && ALIGN_AXES
+                .iter()
+                .all(|axis| seen.get(axis).is_none_or(|value| self.is_null(value)))
+        {
+            self.error("bzi.missing_field", span, ALIGN_AXES_REQUIRED)?;
+        }
         let from_tag = tag.and(match descriptor.discriminator {
             Discriminator::Internal(field) => Some(field.name),
             _ => None,

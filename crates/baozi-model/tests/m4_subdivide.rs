@@ -118,7 +118,7 @@ fn vertex_at(mesh: &PolyMesh, expected: Vec3D) -> VertId {
 }
 
 #[test]
-fn catmull_clark_cube_uses_the_better_warped_quad_diagonal_and_shell_rejects_it() {
+fn catmull_clark_cube_and_shell_use_the_delivered_warped_quad_diagonal() {
     let mesh = refine(&make_box([2.0; 3]).unwrap(), CatmullClark, &[]);
     assert_eq!(
         (mesh.positions.len(), mesh.edges().len(), mesh.faces.len()),
@@ -152,7 +152,7 @@ fn catmull_clark_cube_uses_the_better_warped_quad_diagonal_and_shell_rejects_it(
             .all(|triangle| triangle.contains(&corner) && triangle.contains(&face_point))
     );
     near(mesh.signed_volume(), 10.0 / 3.0, 1e-12);
-    let err = make_shell(
+    let wall = make_shell(
         &mesh,
         0.1,
         ShellDirection::Inward,
@@ -161,9 +161,15 @@ fn catmull_clark_cube_uses_the_better_warped_quad_diagonal_and_shell_rejects_it(
         &mut ledger(),
         None,
     )
-    .unwrap_err();
-    assert_eq!(err.kind, ModelErrorKind::InvalidRecipe);
-    assert!(err.message.contains("non-planar") && err.message.contains("tessellated"));
+    .unwrap();
+    assert_eq!(wall.faces.len(), 2 * mesh.faces.len());
+    let outer = wall.triangulate_face(FaceId(2 * index as u32)).unwrap();
+    for triangle in outer {
+        let vertices = triangle.map(|i| wall.faces[2 * index].corners[i].vertex);
+        let points = vertices.map(|vertex| wall.positions[vertex.0 as usize]);
+        assert!(points.contains(&mesh.positions[corner.0 as usize]));
+        assert!(points.contains(&mesh.positions[face_point.0 as usize]));
+    }
 }
 
 #[test]

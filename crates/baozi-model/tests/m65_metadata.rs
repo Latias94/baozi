@@ -14,8 +14,8 @@ use baozi_model::recipe::metadata::{
     parameter_override, record, record_kinds,
 };
 use baozi_model::recipe::{
-    AnimationTrackDef, AttachToParent, InstanceNode, MotionDef, NodeDef, OscillationChannel,
-    ParamDecl, TrackValues, TransformDef,
+    AnimationTrackDef, AttachToParent, AxisAlign, InstanceNode, MotionDef, NodeDef,
+    OscillationChannel, ParamDecl, TrackValues, TransformDef,
 };
 use baozi_model::rig::{JointDef, SkeletonDef, SkinBindDef, WeightStop, WeightStrategy};
 use baozi_model::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
@@ -343,8 +343,8 @@ fn check_wire(kind: R, roundtrip: impl Fn(Value) -> serde_json::Result<Value>) {
 #[test]
 fn node_ops_are_a_bijection_and_decode_minimal_and_maximal_json() {
     let names: BTreeSet<_> = node_ops().iter().map(|op| op.name).collect();
-    assert_eq!(node_ops().len(), 31);
-    assert_eq!(names.len(), 31);
+    assert_eq!(node_ops().len(), 34);
+    assert_eq!(names.len(), 34);
     let Discriminator::Internal(tag) = record(R::Node).discriminator else {
         panic!("missing op tag")
     };
@@ -366,12 +366,13 @@ fn node_ops_are_a_bijection_and_decode_minimal_and_maximal_json() {
 #[test]
 fn record_descriptors_match_the_wire_fields() {
     let kinds: BTreeSet<_> = record_kinds().iter().collect();
-    assert_eq!(kinds.len(), 41);
+    assert_eq!(kinds.len(), 43);
     for &kind in record_kinds() {
         match kind {
             R::Node => (), // Covered with the operation identity assertions.
             R::Placement => check_wire(kind, roundtrip::<InstanceNode>),
             R::Transform => check_wire(kind, roundtrip::<TransformDef>),
+            R::AxisAlign => check_wire(kind, roundtrip::<AxisAlign>),
             R::Profile => check_wire(kind, roundtrip::<Profile2D>),
             R::Path => check_wire(kind, roundtrip::<Path3D>),
             R::LoftSection => check_wire(kind, roundtrip::<LoftSection>),
@@ -382,6 +383,9 @@ fn record_descriptors_match_the_wire_fields() {
             R::SelectorFacing => check_wire(kind, |value| payload::<FaceSelector>("facing", value)),
             R::SelectorFaceTag => {
                 check_wire(kind, |value| payload::<EdgeSelector>("face_tag", value))
+            }
+            R::SelectorOnSeam => {
+                check_wire(kind, |value| payload::<EdgeSelector>("on_seam", value))
             }
             R::Crease => check_wire(kind, roundtrip::<CreaseRule>),
             R::Assertion => check_wire(kind, roundtrip::<SelectorAssertion>),
@@ -572,8 +576,16 @@ fn session_payloads_and_oscillation_dimension_dispatch_use_wire_tags() {
         .map(|field| (field.name.into(), hint_value(field.default_hint.unwrap())))
         .collect();
     let expected = json!({"default_engine": "auto", "validate_f32_export_precision": false,
-        "smooth_angle_deg": 45.0, "check_coarse_overlap": false, "embed_mating_metadata": false});
+        "smooth_angle_deg": 45.0, "check_coarse_overlap": false, "embed_mating_metadata": false,
+        "normal_weighting": "triangle_area"});
     assert_eq!(Value::Object(profile), expected);
+    let weighting = record(R::CompileProfile)
+        .field(None, "normal_weighting")
+        .unwrap();
+    assert_eq!(
+        weighting.slot.shape,
+        FieldShape::Enum(&["triangle_area", "face_weighted"])
+    );
     for kind in [R::RootTarget, R::ExistingRootTarget] {
         assert_eq!(
             record(kind).field(None, "index").unwrap().slot.shape,

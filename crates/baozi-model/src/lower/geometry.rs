@@ -5,12 +5,15 @@ use baozi_core::{
     TexcoordValues, TopologyKind, TypedAttribute,
 };
 
-use super::{narrow, smooth_corner_normals};
+use super::{narrow, smooth_corner_normals_weighted};
+use crate::NormalWeighting;
 use crate::budget::{ModelLedger, overflow};
 use crate::csg::{CsgControl, ProvenanceTable, Surface, SurfaceTriangle};
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::{FaceMeta, MaterialSlotId, TagInterner, UvScaleMode};
-use crate::math::{Mat4D, Vec3D, det3, dot, invert_affine, is_finite, normalize, transform_point};
+use crate::math::{
+    Mat4D, Vec3D, det3, dot, invert_affine, is_finite, normalize, transform_point, transform_vec,
+};
 use crate::mesh::{FaceId, PolyMesh};
 use crate::rig::{PreparedWeights, WeightRow};
 
@@ -20,27 +23,55 @@ pub(super) struct SkinGeometry<'a> {
     pub(super) ledger: &'a mut ModelLedger,
 }
 
+pub(super) struct PolygonPlacement<'a> {
+    pub(super) residual: &'a Mat4D,
+    pub(super) world: &'a Mat4D,
+    pub(super) actual: &'a Mat4D,
+}
+
 pub(super) fn polygon_mesh(
     mesh: &PolyMesh,
-    residual: &Mat4D,
-    world: &Mat4D,
+    placement: PolygonPlacement<'_>,
     material: Option<MaterialSlotId>,
-    angle: f64,
+    (angle, weighting): (f64, NormalWeighting),
     control: CsgControl<'_>,
-    skin: Option<SkinGeometry<'_>>,
+    skin: Option<&PreparedWeights>,
+    ledger: &mut ModelLedger,
 ) -> Result<LogicalMesh, ModelError> {
-    invert_affine(residual)?;
-    let positions = mesh
-        .positions
-        .iter()
-        .map(|&point| transform_point(residual, point))
-        .collect::<Vec<_>>();
-    if !positions.iter().copied().all(is_finite) {
-        return Err(ModelError::singular_transform(
-            "transform overflowed polygon positions",
-        ));
+    invert_affine(placement.residual)?;
+    let weighted = weighting == NormalWeighting::FaceWeighted;
+    let normal_space = if weighted {
+        placement.world
+    } else {
+        placement.residual
+    };
+    let logical_ids = if weighted {
+        Some(mesh.logical_face_ids(ledger, control)?)
+    } else {
+        None
+    };
+    let mut keys = Vec::new();
+    if weighted {
+        let count = mesh.half_edges().len() - 2 * mesh.faces.len();
+        ledger.charge_buffer(count, size_of::<(u32, u32)>())?;
+        ledger.charge_work(mesh.positions.len())?;
+        ledger.charge_work(count)?;
+        keys.reserve_exact(count);
     }
-    let mirrored = det3(residual) < 0.0;
+    let mut positions = Vec::with_capacity(mesh.positions.len());
+    for (index, &point) in mesh.positions.iter().enumerate() {
+        if index.is_multiple_of(256) {
+            control.check()?;
+        }
+        // Face area and crease angles depend only on the linear part of placement.
+        let placed = if weighted {
+            transform_vec(normal_space, point)
+        } else {
+            transform_point(normal_space, point)
+        };
+        positions.push(checked_polygon_point(placed)?);
+    }
+    let mirrored = det3(normal_space) < 0.0;
     let mut triangles = Vec::new();
     let mut indices = Vec::new();
     let mut groups = Vec::new();
@@ -56,15 +87,19 @@ pub(super) fn polygon_mesh(
             let vertices = corners.map(|corner| corner.vertex.0);
             let uv0 = corners.map(
                 |corner| match (face.meta.uv_scale_mode, face.meta.uv_basis) {
-                    (UvScaleMode::WorldTexelDensity, Some(basis)) => {
-                        basis.project_transformed(mesh.positions[corner.vertex.0 as usize], world)
-                    }
+                    (UvScaleMode::WorldTexelDensity, Some(basis)) => basis.project_transformed(
+                        mesh.positions[corner.vertex.0 as usize],
+                        placement.world,
+                    ),
                     // Attached UVs are vertex values on the delivered triangles.
                     _ => corner.uv0,
                 },
             );
             indices.push(vertices);
             groups.push((0, face.meta.smoothing_group));
+            if let Some(ids) = &logical_ids {
+                keys.push((0, ids[face_id.0 as usize].0));
+            }
             triangles.push(SurfaceTriangle {
                 vertices,
                 uv0,
@@ -75,16 +110,28 @@ pub(super) fn polygon_mesh(
             });
         }
     }
-    let normals = smooth_corner_normals(
+    let normals = smooth_corner_normals_weighted(
         &positions,
         &indices,
         &groups,
         angle,
         mesh.hard_edges(),
+        &keys,
+        weighting,
+        ledger,
         control,
     )?;
     for (triangle, normals) in triangles.iter_mut().zip(normals) {
         triangle.normals = normals;
+    }
+    if weighted {
+        for (index, (placed, &point)) in positions.iter_mut().zip(&mesh.positions).enumerate() {
+            if index.is_multiple_of(256) {
+                control.check()?;
+            }
+            *placed = checked_polygon_point(transform_point(placement.residual, point))?;
+        }
+        rebase_surface_triangles(&mut triangles, placement.actual, control)?;
     }
     lower_surface(
         Surface {
@@ -94,20 +141,52 @@ pub(super) fn polygon_mesh(
         },
         material,
         control,
-        skin,
+        skin.map(|weights| SkinGeometry {
+            weights,
+            provenance: None,
+            ledger,
+        }),
         Some(mesh),
     )
 }
 
-pub(super) fn rebase_surface(surface: &mut Surface, actual: &Mat4D) -> Result<(), ModelError> {
+fn checked_polygon_point(point: Vec3D) -> Result<Vec3D, ModelError> {
+    if is_finite(point) {
+        Ok(point)
+    } else {
+        Err(ModelError::singular_transform(
+            "transform overflowed polygon positions",
+        ))
+    }
+}
+
+pub(super) fn rebase_surface(
+    surface: &mut Surface,
+    actual: &Mat4D,
+    control: CsgControl<'_>,
+) -> Result<(), ModelError> {
     let inverse = invert_affine(actual)?;
+    for (index, point) in surface.positions.iter_mut().enumerate() {
+        if index.is_multiple_of(256) {
+            control.check()?;
+        }
+        *point = transform_point(&inverse, *point);
+    }
+    rebase_surface_triangles(&mut surface.triangles, actual, control)
+}
+
+fn rebase_surface_triangles(
+    triangles: &mut [SurfaceTriangle],
+    actual: &Mat4D,
+    control: CsgControl<'_>,
+) -> Result<(), ModelError> {
     let mirrored = det3(actual) < 0.0;
     let columns: [Vec3D; 3] =
         std::array::from_fn(|column| std::array::from_fn(|row| actual[row][column]));
-    for point in &mut surface.positions {
-        *point = transform_point(&inverse, *point);
-    }
-    for tri in &mut surface.triangles {
+    for (index, tri) in triangles.iter_mut().enumerate() {
+        if index.is_multiple_of(256) {
+            control.check()?;
+        }
         if mirrored {
             tri.vertices.swap(1, 2);
             tri.uv0.swap(1, 2);
@@ -313,6 +392,14 @@ mod tests {
 
     use super::*;
 
+    fn identity_placement() -> PolygonPlacement<'static> {
+        PolygonPlacement {
+            residual: &IDENTITY,
+            world: &IDENTITY,
+            actual: &IDENTITY,
+        }
+    }
+
     #[cfg(feature = "csg")]
     #[test]
     fn attached_corner_uvs_match_between_scene_and_csg() {
@@ -324,7 +411,16 @@ mod tests {
         assert!(face.meta.uv_basis.is_some());
         face.corners[0].uv0 = [0.3125, -0.625];
         let control = CsgControl::default();
-        let lowered = polygon_mesh(&mesh, &IDENTITY, &IDENTITY, None, 0.0, control, None).unwrap();
+        let lowered = polygon_mesh(
+            &mesh,
+            identity_placement(),
+            None,
+            (0.0, NormalWeighting::TriangleArea),
+            control,
+            None,
+            &mut ModelLedger::new(&ModelBudget::default()),
+        )
+        .unwrap();
         let primitive = &lowered.primitives[0];
         let TexcoordValues::Vec2(uvs) = &primitive.texcoords[0].values else {
             panic!("expected two-component corner UVs");
@@ -376,12 +472,12 @@ mod tests {
         let lower = |mesh: &PolyMesh| {
             polygon_mesh(
                 mesh,
-                &IDENTITY,
-                &IDENTITY,
+                identity_placement(),
                 None,
-                0.0,
+                (0.0, NormalWeighting::TriangleArea),
                 CsgControl::default(),
                 None,
+                &mut ModelLedger::new(&ModelBudget::default()),
             )
         };
         assert!(lower(&mesh).is_err());

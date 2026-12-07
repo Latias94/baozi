@@ -61,6 +61,8 @@ impl<'recipe> Graph<'recipe, '_, '_> {
             NodeDef::Transform { source, .. }
             | NodeDef::Mirror { source, .. }
             | NodeDef::Shell { source, .. }
+            | NodeDef::InsetFaces { source, .. }
+            | NodeDef::ExtrudeFaces { source, .. }
             | NodeDef::Deform { source, .. }
             | NodeDef::BevelEdges { source, .. }
             | NodeDef::Subdivide { source, .. }
@@ -73,6 +75,11 @@ impl<'recipe> Graph<'recipe, '_, '_> {
             | NodeDef::CollisionProxy { source, .. }
             | NodeDef::DefineSockets { source, .. } => self.visit(source),
             NodeDef::Boolean { left, right, .. }
+            | NodeDef::Align {
+                source: left,
+                target: right,
+                ..
+            }
             | NodeDef::PlaceOnTop {
                 target: left,
                 child: right,

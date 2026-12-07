@@ -2,12 +2,15 @@
 
 pub mod bevel_edges;
 pub mod deform;
+pub mod face_ops;
+pub(crate) mod motion_swept;
 pub mod shell;
 pub mod slice;
 pub mod subdivide;
 
 pub use bevel_edges::make_bevel_edges;
 pub use deform::{Axis, DeformKind, deform_sockets, make_deform};
+pub use face_ops::{extrude_faces, inset_faces};
 pub use shell::{ShellDirection, make_shell};
 pub use slice::slice_along_axis;
 
@@ -21,7 +24,7 @@ fn invalid(message: impl Into<String>) -> ModelError {
     ModelError::new(ModelErrorKind::InvalidRecipe, message)
 }
 
-fn planar_face(
+pub(crate) fn planar_face(
     mesh: &PolyMesh,
     id: FaceId,
     control: CsgControl<'_>,
@@ -104,15 +107,19 @@ fn charge_mesh_with_prepaid_triangles(
     )?)
 }
 
-fn charge_tags(
+pub(crate) fn charge_tags(
     mesh: &PolyMesh,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
-    for name in mesh.tags.names() {
+    for name in mesh.tags.names().chain(mesh.origins.names()) {
         control.check()?;
         ledger.charge_memory(128)?;
         ledger.charge_buffer(name.len(), 2)?;
+    }
+    for face in &mesh.faces {
+        control.check()?;
+        ledger.charge_buffer(face.meta.origins.len(), size_of::<crate::material::TagId>())?;
     }
     Ok(())
 }

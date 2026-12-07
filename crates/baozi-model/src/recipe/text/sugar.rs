@@ -4,9 +4,11 @@ use crate::recipe::metadata::{self, BareNameRule, FieldDescriptor, FieldShape};
 
 use slots::record_field;
 
+mod alignment;
 pub(super) mod positional;
 mod slots;
 
+pub(super) use alignment::{ALIGN_AXES, align_arguments};
 pub(super) use positional::{node_layouts, value_layouts};
 pub(super) use slots::{Dimension, PLAIN, Record, Rule};
 

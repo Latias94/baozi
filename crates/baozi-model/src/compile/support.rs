@@ -50,22 +50,9 @@ impl Evaluator<'_, '_> {
                 }
             }
             Shape::Solid(solid) => {
-                let (vertices, triangles) = solid.geometry_counts();
-                self.ledger.charge_geometry(vertices, triangles)?;
-                self.ledger.charge_buffer(vertices, 72)?;
-                self.ledger.charge_buffer(triangles, 256)?;
-                let surface = solid.transform(&mat)?.reconstruct_surface_with_control(
-                    self.options.smooth_angle_deg,
-                    self.control,
-                )?;
-                for triangle in surface.triangles {
-                    self.control.check()?;
-                    probe.consider(
-                        triangle
-                            .vertices
-                            .map(|vertex| surface.positions[vertex as usize]),
-                    );
-                }
+                solid.visit_raw_triangles(&mat, &mut self.ledger, self.control, |points| {
+                    probe.consider(points);
+                })?;
             }
             Shape::Group(children) => self.probe_children(children, &mat, probe, depth + 1)?,
             Shape::External(external) => {

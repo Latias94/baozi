@@ -187,14 +187,8 @@ pub(super) fn restore_marks(
                 if mesh.edge_id(key(p, q)).is_none() {
                     return Err(invalid("bevel orphaned a protected boundary edge"));
                 }
-                if marks.construction {
-                    work.ledger.charge_memory(MAP_ENTRY_BYTES)?;
-                    mesh.mark_construction_edge(p, q);
-                }
-                if marks.hard {
-                    work.ledger.charge_memory(MAP_ENTRY_BYTES)?;
-                    mesh.mark_hard_edge(p, q);
-                }
+                work.ledger.charge_buffer(marks.count(), MAP_ENTRY_BYTES)?;
+                mesh.mark_edge_categories(p, q, *marks);
             }
             Ok(())
         };

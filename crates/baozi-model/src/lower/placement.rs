@@ -259,26 +259,30 @@ impl SceneLowerer<'_> {
         let mut mesh = match &placement.value.shape {
             Shape::Polygon(mesh, counts) => {
                 self.bill_surface(*counts)?;
-                let skin_geometry = skin.as_ref().map(|(_, weights)| geometry::SkinGeometry {
-                    weights,
-                    provenance: None,
-                    ledger: &mut self.ledger,
-                });
                 geometry::polygon_mesh(
                     mesh,
-                    &residual,
-                    geometry_exact,
+                    geometry::PolygonPlacement {
+                        residual: &residual,
+                        world: geometry_exact,
+                        actual,
+                    },
                     material,
-                    self.smooth_angle_deg,
+                    (self.smooth_angle_deg, self.normal_weighting),
                     self.control,
-                    skin_geometry,
+                    skin.as_ref().map(|(_, weights)| weights),
+                    &mut self.ledger,
                 )?
             }
             Shape::Solid(solid) => {
                 self.bill_surface(solid.geometry_counts())?;
                 let mut surface = solid
                     .transform(geometry_exact)?
-                    .reconstruct_surface_with_control(self.smooth_angle_deg, self.control)?;
+                    .reconstruct_surface_with_control(
+                        self.smooth_angle_deg,
+                        self.normal_weighting,
+                        &mut self.ledger,
+                        self.control,
+                    )?;
                 self.seams = self
                     .seams
                     .checked_add(surface.boolean_seam_edge_count)
@@ -293,7 +297,7 @@ impl SceneLowerer<'_> {
                         Ok(())
                     };
                 }
-                geometry::rebase_surface(&mut surface, actual)?;
+                geometry::rebase_surface(&mut surface, actual, self.control)?;
                 let skin_geometry = skin.as_ref().map(|(_, weights)| geometry::SkinGeometry {
                     weights,
                     provenance: Some(solid.provenance()),
