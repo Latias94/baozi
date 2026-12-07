@@ -203,7 +203,7 @@ pub struct ContactAuditReport {
 }
 
 impl ContactAuditReport {
-    /// Returns the canonical PartId label for a body in source order.
+    /// Returns the occurrence label within the selected contact bodies in source order.
     ///
     /// `None` means the identity or its label could not be retained within the audit limits.
     pub fn body_label(&self, body_index: usize) -> Option<&str> {

@@ -1,12 +1,12 @@
 use std::collections::BTreeSet;
 
 use baozi_core::{
-    AttributeDomain, CancellationToken, ImageId, LogicalMesh, MeshInstance, MeshInstanceId,
-    Primitive, Scene, Vec3,
+    AttributeDomain, CancellationToken, GeometryRoleFilter, ImageId, LogicalMesh, MeshInstance,
+    MeshInstanceId, Primitive, Scene, Vec3,
 };
 
 use crate::deform::{InstancePose, Morphs, PlacedPrimitive, deform};
-use crate::occurrence::{MeshPlacements, mesh_sources};
+use crate::occurrence::{MeshPlacements, MeshSources};
 use crate::{
     EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose, WidePose, check_cancelled, checkpoint,
 };
@@ -129,6 +129,15 @@ pub(super) struct MeshSource<'a> {
 }
 
 impl<'a> SceneInput<'a> {
+    pub(super) fn visual_sources(&self) -> MeshSources<'a> {
+        MeshSources::filtered(
+            self.scene,
+            self.pose,
+            GeometryRoleFilter::VisualOnly,
+            self.cancellation,
+        )
+    }
+
     pub(super) fn visit_meshes(
         &self,
         mut visit: impl FnMut(MeshSource<'a>) -> Result<(), PreviewError>,
@@ -150,9 +159,10 @@ impl<'a> SceneInput<'a> {
     ) -> Result<[usize; 2], PreviewError> {
         let mut visible = 0;
         let mut hidden = 0;
-        for (index, placements) in mesh_sources(self.scene).enumerate() {
-            checkpoint(self.cancellation, index)?;
-            let is_visible = placements.visible(self.scene, self.pose, self.cancellation)?;
+        let sources = self.visual_sources();
+        for placements in sources.selected() {
+            let placements = placements?;
+            let is_visible = sources.is_visible(placements)?;
             if placements.instance.is_some() {
                 visible += usize::from(is_visible);
                 hidden += usize::from(!is_visible);

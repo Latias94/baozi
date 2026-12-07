@@ -1,9 +1,9 @@
 use std::cell::Cell;
 
-use baozi_core::{LogicalMesh, MeshInstance, MeshInstanceId, Primitive, Scene, TopologyKind};
+use baozi_core::{LogicalMesh, MeshInstance, MeshInstanceId, Primitive, TopologyKind};
 
 use crate::deform::{ABSOLUTE_MORPH_ROW_BYTES, Morphs};
-use crate::occurrence::{MeshPlacements, visible_sources};
+use crate::occurrence::{MeshPlacements, MeshSources};
 use crate::{EvalError, EvaluatedPrimitive, ScenePose, WidePose, preview::topology::convex_planar};
 
 use super::bvh::Bvh;
@@ -32,14 +32,14 @@ pub(super) struct Source<'a> {
 }
 
 pub(super) fn visit_sources(
-    scene: &Scene,
-    pose: Option<&ScenePose>,
+    sources: MeshSources<'_>,
     work: &mut Work<'_>,
     mut visit: impl FnMut(Source<'_>, &mut Work<'_>) -> WorkResult<()>,
 ) -> WorkResult<()> {
-    for source in visible_sources(scene, pose, work.cancellation) {
+    for source in sources.visible() {
         let source = source.map_err(Stop::occurrence)?;
-        let mesh = scene
+        let mesh = sources
+            .scene
             .mesh(source.mesh)
             .ok_or(Stop::Invalid("invalid contact mesh instance"))?;
         for placement in 0..source.count() {

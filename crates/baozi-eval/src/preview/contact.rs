@@ -1,6 +1,23 @@
 use crate::audit::{ContactAnalysis, ContactClassification, ContactTriangleRef};
+use crate::occurrence::MeshPlacements;
 
 use super::raster::mix;
+
+pub(super) fn body_index(
+    analysis: &ContactAnalysis,
+    source: MeshPlacements<'_>,
+    placement: usize,
+) -> usize {
+    let key = (source.instance.map(|(id, _)| id), source.mesh, placement);
+    let bodies = &analysis.report.bodies;
+    // Visual and contact occurrences can select different instances. An unmatched
+    // visual has no triangle evidence and still reflects incomplete extraction.
+    bodies
+        .binary_search_by_key(&key, |body| {
+            (body.instance, body.mesh, body.placement_index)
+        })
+        .unwrap_or(bodies.len())
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum ContactPaint {

@@ -49,7 +49,7 @@ impl PreviewClipPlane {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct PreviewInspection {
-    /// Exact label of a visible occurrence, matching the PartId legend and contact audit.
+    /// Exact label of a visible occurrence, matching the PartId legend.
     pub focus_part: Option<String>,
     /// Opacity multiplier for surrounding occurrences. Defaults to 0.18 and must be in `[0, 1]`.
     /// PartId and Contact retain their ordinary depth-tested colors.
@@ -154,9 +154,7 @@ impl<'a> Inspection<'a> {
             }
             Ok(())
         })?;
-        let labels = Labels::build(input.scene, input.pose, labels, input.cancellation, |_| {
-            true
-        })?;
+        let labels = Labels::build(input.visual_sources(), labels, |_| true)?;
         for (index, (source, label)) in labels.iter().enumerate() {
             checkpoint(input.cancellation, index)?;
             if wanted.strip_prefix(label.path) == Some(label.suffix(&mut [0; 21])) {

@@ -1,6 +1,6 @@
 use baozi_core::{CancellationToken, Scene};
 
-use crate::occurrence::{LabelBudget, Labels, visible_sources};
+use crate::occurrence::{LabelBudget, Labels, MeshSources};
 use crate::{EvalError, ScenePose, WidePose, check_cancelled};
 
 use super::{AuditReport, AuditSeverity};
@@ -80,6 +80,9 @@ impl Default for ContactAuditConfig {
 
 /// Analyzes contacts at the authored rest pose, irrespective of the audit opt-in flag.
 ///
+/// Each node contributes its explicit collision instances when it has any, or its visual
+/// instances otherwise. The selected instances use the node's inherited visibility.
+///
 /// Returns an error for cancellation, invalid thresholds, or incompatible scene data. The report
 /// records budget exhaustion as incomplete analysis.
 pub fn analyze_scene_contacts(
@@ -107,14 +110,17 @@ pub fn analyze_pose_contacts(
     config: &ContactAuditConfig,
     cancellation: Option<&CancellationToken>,
 ) -> Result<ContactAnalysis, EvalError> {
-    analyze(
-        scene,
-        Some(pose),
-        None,
-        config,
-        config.max_memory_bytes,
-        cancellation,
-    )
+    analyze_pose_contacts_with_memory(scene, pose, config, config.max_memory_bytes, cancellation)
+}
+
+pub(super) fn analyze_pose_contacts_with_memory(
+    scene: &Scene,
+    pose: &ScenePose,
+    config: &ContactAuditConfig,
+    memory_limit: usize,
+    cancellation: Option<&CancellationToken>,
+) -> Result<ContactAnalysis, EvalError> {
+    analyze(scene, Some(pose), None, config, memory_limit, cancellation)
 }
 
 fn analyze(
@@ -131,7 +137,18 @@ fn analyze(
         pose.check_scene_match(scene)?;
     }
     let mut work = Work::new(memory_limit, config.max_triangle_checks, cancellation);
-    let mut analysis = count_bodies(scene, pose, &mut work).map_err(Stop::into_eval)?;
+    let collision_nodes = match collision_nodes(scene, &mut work) {
+        Ok(nodes) => nodes,
+        Err(Stop::Budget) => {
+            let mut analysis = ContactAnalysis::default();
+            collect::omitted(&mut analysis, 0);
+            check_cancelled(cancellation)?;
+            return Ok(analysis);
+        }
+        Err(stop) => return Err(stop.into_eval()),
+    };
+    let sources = MeshSources::contact(scene, pose, &collision_nodes, cancellation);
+    let mut analysis = count_bodies(sources, &mut work).map_err(Stop::into_eval)?;
     if analysis.report.body_count == 0 {
         check_cancelled(cancellation)?;
         return Ok(analysis);
@@ -157,7 +174,7 @@ fn analyze(
         let wide = wide.or(built.as_ref()).expect("wide pose is available");
         let pose_bytes = work.bytes;
         collect::run(
-            scene,
+            sources,
             sampled,
             wide,
             units,
@@ -169,7 +186,7 @@ fn analyze(
         // Extraction and pair work have released their geometry and scratch buffers.
         // Labels share only the remaining budget with the retained report and the pose.
         work.bytes = pose_bytes + analysis.bytes().expect("retained bytes were charged");
-        match retain_body_labels(scene, sampled, &mut analysis.report, &mut work) {
+        match retain_body_labels(sources, &mut analysis.report, &mut work) {
             Ok(()) | Err(Stop::Budget) => Ok(()),
             Err(stop) => Err(stop.into_eval()),
         }
@@ -184,9 +201,26 @@ fn analyze(
     Ok(analysis)
 }
 
+fn collision_nodes(scene: &Scene, work: &mut Work<'_>) -> WorkResult<Vec<bool>> {
+    let mut nodes = Vec::new();
+    for instance in &scene.mesh_instances {
+        work.step()?;
+        if instance.collision_role.is_collision() {
+            if nodes.is_empty() {
+                nodes = work.vec(scene.nodes.len())?;
+                nodes.resize(scene.nodes.len(), false);
+            }
+            let explicit = nodes.get_mut(instance.node.index()).ok_or(Stop::Invalid(
+                "collision mesh instance references an unknown node",
+            ))?;
+            *explicit = true;
+        }
+    }
+    Ok(nodes)
+}
+
 fn retain_body_labels(
-    scene: &Scene,
-    pose: &ScenePose,
+    sources: MeshSources<'_>,
     report: &mut ContactAuditReport,
     work: &mut Work<'_>,
 ) -> WorkResult<()> {
@@ -194,8 +228,7 @@ fn retain_body_labels(
         return Ok(());
     }
     let mut budget = LabelBudget::default();
-    let cancellation = work.cancellation;
-    for source in visible_sources(scene, Some(pose), cancellation) {
+    for source in sources.visible() {
         work.step()?;
         budget
             .count(source.map_err(Stop::occurrence)?)
@@ -205,7 +238,7 @@ fn retain_body_labels(
     let mut names = work.vec(report.bodies.len())?;
     names.resize_with(report.bodies.len(), String::new);
     let mut shortest_skipped = usize::MAX;
-    let labels = Labels::build(scene, Some(pose), budget, cancellation, |bytes| {
+    let labels = Labels::build(sources, budget, |bytes| {
         // An owned path must leave enough room for at least one retained copy.
         if work
             .leave_available(bytes, |work| work.charge(Some(bytes)))
@@ -256,7 +289,7 @@ pub(crate) fn analyze_wide_contacts(
     )
 }
 
-fn validate(scene: &Scene, config: &ContactAuditConfig) -> Result<f64, EvalError> {
+pub(super) fn validate(scene: &Scene, config: &ContactAuditConfig) -> Result<f64, EvalError> {
     let [contact, near] = [
         config.contact_tolerance_meters,
         config.near_gap_threshold_meters,
@@ -275,13 +308,9 @@ fn validate(scene: &Scene, config: &ContactAuditConfig) -> Result<f64, EvalError
     Ok(units)
 }
 
-fn count_bodies(
-    scene: &Scene,
-    pose: Option<&ScenePose>,
-    work: &mut Work<'_>,
-) -> WorkResult<ContactAnalysis> {
+fn count_bodies(sources: MeshSources<'_>, work: &mut Work<'_>) -> WorkResult<ContactAnalysis> {
     let mut analysis = ContactAnalysis::default();
-    extract::visit_sources(scene, pose, work, |_, _| {
+    extract::visit_sources(sources, work, |_, _| {
         analysis.report.body_count = analysis
             .report
             .body_count

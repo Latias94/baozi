@@ -6,6 +6,11 @@ use baozi_core::{
 
 use crate::{EvalError, animation, check_cancelled, checkpoint};
 
+mod joint;
+
+pub use joint::evaluate_joint_pose;
+pub(crate) use joint::{evaluate_joint_pose_into, validate_joint_scene};
+
 /// Reusable storage for node transforms and visibility, per-instance morph weights, and skin palettes.
 ///
 /// An empty pose can be filled by [`SceneEvaluator`]. Reuse it between samples of the same
@@ -13,6 +18,8 @@ use crate::{EvalError, animation, check_cancelled, checkpoint};
 #[derive(Debug, Default)]
 pub struct ScenePose {
     locals: Vec<AuthoredTransform>,
+    // Keep driven locals in node order so WidePose can compose them before narrowing.
+    joint_locals: Vec<(usize, [[f64; 4]; 4])>,
     visibility: Vec<bool>,
     worlds: WorldTransforms,
     traversal: WorldTransformScratch,
@@ -58,6 +65,17 @@ impl ScenePose {
     /// Returns the sampled local transforms in node arena order.
     pub fn locals(&self) -> &[AuthoredTransform] {
         &self.locals
+    }
+
+    pub(crate) fn wide_joint_local(&self, index: usize) -> Option<[[f64; 4]; 4]> {
+        self.joint_locals
+            .binary_search_by_key(&index, |&(index, _)| index)
+            .ok()
+            .map(|entry| self.joint_locals[entry].1)
+    }
+
+    pub(crate) fn has_joint_motion(&self) -> bool {
+        !self.joint_locals.is_empty()
     }
 
     /// Returns sampled local visibility in node arena order, before inheritance.
@@ -154,6 +172,7 @@ impl ScenePose {
         check_cancelled(token)?;
         self.sampled_arenas = None;
         self.clip_sample = None;
+        self.joint_locals.clear();
         #[cfg(feature = "vrm")]
         {
             self.spring_bones_applied = false;
