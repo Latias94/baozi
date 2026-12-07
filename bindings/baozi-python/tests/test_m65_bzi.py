@@ -9,6 +9,7 @@ import threading
 import time
 from collections import UserDict
 from functools import lru_cache
+from pathlib import Path
 from typing import Optional, get_type_hints
 
 import numpy as np
@@ -48,6 +49,59 @@ if with_boss {
 }
 assert bolt_count >= 5, "at least five bolts"
 """
+
+M8_BEVEL_FIXTURE = (
+    Path(__file__).resolve().parents[3] / "crates/baozi-model/tests/fixtures/m8_bevel_l_bracket.bzi"
+)
+
+
+def test_bevel_pipe_lowers_like_the_record_form():
+    call = "stock | bevel_edges(all, 3mm, 3)"
+    source = f"""bzi 1
+stock = box(40mm, 20mm, 30mm)
+part = {call}
+root {{source: part}}
+"""
+    record = "bevel_edges {source: stock, selector: all, width: 3mm, segments: 3}"
+    assert model.compile_recipe_text(source).recipe_digest == model.compile_recipe_text(
+        source.replace(call, record),
+    ).recipe_digest
+
+
+@pytest.mark.parametrize(("params", "digest", "vertices", "glb_vertices", "triangles"), [
+    ({}, "5d1d17adb55dd1171c988df3d5d172749be536287216d8bdb51744886be5a870", 256, 848, 504),
+    (
+        {"bevel_w": 0.004, "segs": 2},
+        "684a7e8f71a395e39c35ea9933d16d985cbd66b67568c2d8850bc5e549da75fd", 112, 344, 216,
+    ),
+], ids=["default", "overrides"])
+def test_m8_bevel_fixture_builds_watertight_glb(params, digest, vertices, glb_vertices, triangles):
+    source = M8_BEVEL_FIXTURE.read_text(encoding="utf-8")
+    checked = model.check_recipe_bzi(source, params=params)
+    assert checked["diagnostics"] == []
+    assert checked["stats"]["usage"]["csg_ops"] == 0
+    built = model.compile_recipe_text(source, params=params)
+    assert built.recipe_digest == checked["lowered_digest"] == digest
+    quality = built.scene.quality()
+    assert len(built.scene.meshes) == 2
+    assert quality.is_watertight
+    assert (quality.vertex_count, quality.triangle_count) == (vertices, triangles)
+
+    exported = load_bytes("bevel.glb", built.scene.export_bytes("glb").bytes, mode="strict").scene
+    assert len(exported.meshes) == 2
+    quality = exported.quality()
+    assert quality.is_watertight
+    assert (quality.vertex_count, quality.triangle_count) == (glb_vertices, triangles)
+
+
+def test_m8_bevel_fixture_rejects_in_range_collision():
+    source = M8_BEVEL_FIXTURE.read_text(encoding="utf-8")
+    params = {"bevel_w": 0.006}
+    checked = model.check_recipe_bzi(source, params=params)
+    assert checked["lowered_digest"] is not None, checked["diagnostics"]
+    with pytest.raises(BaoziModelError, match="bevel leaves insufficient clearance") as failure:
+        model.compile_recipe_text(source, params=params)
+    assert failure.value.code == "model.invalid_recipe"
 
 
 def test_check_flange_matches_parser_and_compiler():
