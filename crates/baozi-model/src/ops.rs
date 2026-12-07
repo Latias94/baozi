@@ -13,7 +13,7 @@ pub use slice::slice_along_axis;
 
 use crate::budget::{overflow, product};
 use crate::csg::CsgControl;
-use crate::math::{Vec3D, dot, length, sub};
+use crate::math::{Vec3D, cross, dot, length, normalize, sub};
 use crate::mesh::{FaceId, PolyMesh};
 use crate::{ModelError, ModelErrorKind, ModelLedger};
 
@@ -39,6 +39,37 @@ fn planar_face(
     Ok(Some((n, origin)))
 }
 
+// Chooses a consistently wound diagonal maximizing the minimum triangle angle.
+fn quad_triangles(points: [Vec3D; 4], normal: Vec3D) -> Option<[[u32; 3]; 2]> {
+    let mut best = None;
+    for triangles in [[[0, 1, 2], [0, 2, 3]], [[0, 1, 3], [1, 2, 3]]] {
+        let [a, b] =
+            triangles.map(|triangle| min_angle(triangle.map(|i| points[i as usize]), normal));
+        if let Some((a, b)) = a.zip(b) {
+            let score = a.min(b);
+            if best.is_none_or(|(current, _)| score > current) {
+                best = Some((score, triangles));
+            }
+        }
+    }
+    best.map(|(_, triangles)| triangles)
+}
+
+fn min_angle(points: [Vec3D; 3], normal: Vec3D) -> Option<f64> {
+    let [a, b, c] = points;
+    let area = normalize(cross(sub(b, a), sub(c, a)))?;
+    if dot(area, normal) <= 0.0 {
+        return None;
+    }
+    let mut min = f64::INFINITY;
+    for i in 0..3 {
+        let u = normalize(sub(points[(i + 1) % 3], points[i]))?;
+        let v = normalize(sub(points[(i + 2) % 3], points[i]))?;
+        min = min.min(length(cross(u, v)).atan2(dot(u, v)));
+    }
+    (min > 0.0).then_some(min)
+}
+
 // Includes corner storage, adjacency arenas, sort scratch and construction-edge records.
 fn charge_mesh(
     ledger: &mut ModelLedger,
@@ -46,11 +77,22 @@ fn charge_mesh(
     faces: usize,
     corners: usize,
 ) -> Result<(), ModelError> {
+    charge_mesh_with_prepaid_triangles(ledger, vertices, faces, corners, 0)
+}
+
+fn charge_mesh_with_prepaid_triangles(
+    ledger: &mut ModelLedger,
+    vertices: usize,
+    faces: usize,
+    corners: usize,
+    prepaid_triangles: usize,
+) -> Result<(), ModelError> {
     for count in [vertices, faces, corners] {
         u32::try_from(count).map_err(|_| overflow())?;
     }
     let triangles = corners
         .checked_sub(product(2, faces)?)
+        .and_then(|count| count.checked_sub(prepaid_triangles))
         .ok_or_else(overflow)?;
     ledger.charge_geometry(vertices, triangles)?;
     ledger.charge_buffer(vertices, 64)?;

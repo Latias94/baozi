@@ -1,22 +1,38 @@
-//! Flat chamfers on selected logical edges of a convex polyhedron.
+//! Topology-preserving chamfers and circular fillets on closed polygon meshes.
+
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use baozi_core::CancellationToken;
 
 use crate::budget::{ModelLedger, overflow, product};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
-use crate::material::{MaterialSlotId, TagId};
-use crate::math::{Vec3D, add, cross, dot, length, mul_scalar, normalize, sub};
-use crate::mesh::{FaceId, PolyMesh};
+use crate::material::TagId;
+use crate::math::Vec3D;
+use crate::mesh::{EdgeId, FaceId, ManifoldSummary, PolyMesh, VertId};
 use crate::selector::{EdgeSelector, SelectorAssertion};
 
-use super::charge_mesh;
+use super::{charge_mesh, invalid};
 
-mod clip;
+mod boundary_splits;
+mod coalesce;
+mod convex_k1;
+mod corner;
+mod geometry;
+mod grid;
+mod polygon;
+mod rebuild;
+mod seams;
+mod swept;
+mod uv;
 
-/// Cuts one flat chamfer across each selected convex edge. `width` is the
-/// perpendicular setback measured in each incident face, in mesh units.
-/// Fully selected corners receive a planar cap through their face inset points.
+const MAP_ENTRY_BYTES: usize = 256;
+
+/// Chamfers or rounds selected edges of a closed, embedded polygon mesh.
+/// `width` is the perpendicular setback on each incident face, in mesh units.
+/// One segment makes a flat chamfer; two through 64 sample a circular fillet.
+/// Both incident faces must be planar and the offset must preserve topology.
 pub fn make_bevel_edges(
     source: &PolyMesh,
     selector: &EdgeSelector,
@@ -61,7 +77,8 @@ pub(crate) fn make_bevel_edges_with_control(
         source.half_edges().len(),
     )?;
     charge_source_tags(source, ledger, control)?;
-    ledger.charge_buffer(source.construction_edge_count(), clip::MAP_ENTRY_BYTES)?;
+    ledger.charge_buffer(source.construction_edge_count(), MAP_ENTRY_BYTES)?;
+    ledger.charge_buffer(source.hard_edges().len(), MAP_ENTRY_BYTES)?;
     for (index, face) in source.faces.iter().enumerate() {
         control.check()?;
         if source.has_tessellation(FaceId(index as u32)) {
@@ -89,84 +106,77 @@ pub(crate) fn bevel_replacement_with_control(
         return Err(invalid("bevel width must be finite and positive"));
     }
     ledger.check_segments(segments)?;
-    if segments != 1 {
-        return Err(invalid(
-            "only segments == 1 (flat chamfer) is supported; multi-segment arc fillets are not enabled",
-        ));
+    if !(1..=64).contains(&segments) {
+        return Err(invalid("bevel segments must be in 1..=64"));
     }
-    source
-        .validate_surface_mesh_with_control(ledger, control)
-        .map_err(|err| {
-            if err.kind == ModelErrorKind::NonManifoldInput {
-                invalid(format!(
-                    "bevel requires a closed convex planar polyhedron: {err}"
-                ))
-            } else {
-                err
-            }
-        })?;
-    let mut work = Work { ledger, control };
-    work.step(source.positions.len())?;
-    let bounds = source.aabb().ok_or_else(|| invalid("empty bevel source"))?;
-    let eps = length(sub(bounds.max, bounds.min)) * 64.0 * f64::EPSILON;
-    let normals = supporting_normals(source, eps, &mut work)?;
-    let selected = selector.select_with_control(source, work.ledger, control)?;
+    let (original, components) = source
+        .validate_surface_mesh_with_scratch(ledger, control, 0)
+        .map_err(bevel_error)?;
+    let selected = selector.select_with_control(source, ledger, control)?;
     assertion.check(selected.len())?;
     if selected.is_empty() {
         control.check()?;
         return Ok(None);
     }
-    work.ledger
-        .charge_buffer(source.edges().len(), size_of::<bool>())?;
-    work.ledger
-        .charge_buffer(source.positions.len(), size_of::<usize>())?;
-    work.ledger
-        .charge_buffer(selected.len(), size_of::<Cut>())?;
-    let mut marked = vec![false; source.edges().len()];
-    let mut degree = vec![0_usize; source.positions.len()];
-    let mut cuts = Vec::with_capacity(selected.len());
-    for edge in selected {
+    let mut work = Work { ledger, control };
+    let mut marked = work.vec(source.edges().len())?;
+    marked.resize(source.edges().len(), false);
+    for &edge in &selected {
         work.step(1)?;
-        let [first, second] = source.edge_pair(edge)?;
-        let [a, b] = [first, second].map(|half| normals[half.face.0 as usize]);
-        let direction = unit(sub(
-            source.positions[first.destination.0 as usize],
-            source.positions[first.origin.0 as usize],
-        ))?;
-        let sine = dot(cross(a, b), direction);
-        let angle = sine.atan2(dot(a, b)).to_degrees();
-        if angle <= 1.0 || angle >= 179.0 {
-            return Err(invalid(format!(
-                "selected edge {} requires a convex angle strictly between 1 and 179 degrees (found {angle})",
-                edge.0
-            )));
-        }
         marked[edge.0 as usize] = true;
-        for vertex in [first.origin, first.destination] {
-            degree[vertex.0 as usize] += 1;
-        }
-        let sum = add(a, b);
-        cuts.push(Cut {
-            origin: source.positions[first.origin.0 as usize],
-            normal: unit(sum)?,
-            offset: -width * (length(cross(a, b)) / length(sum)),
-            material: source.faces[first.face.0 as usize]
-                .meta
-                .material
-                .min(source.faces[second.face.0 as usize].meta.material),
-            tag: "bevel",
-        });
     }
-    for (vertex, count) in degree.into_iter().enumerate() {
-        work.step(1)?;
-        if count >= 3 {
-            work.reserve_one(&mut cuts)?;
-            cuts.push(corner_cut(
-                source, vertex, &marked, &normals, width, eps, &mut work,
-            )?);
-        }
+    let supports = coalesce::build(source, &marked, &mut work).map_err(bevel_error)?;
+    let geometry = geometry::Geometry::new(
+        source,
+        supports,
+        &selected,
+        width,
+        segments as usize,
+        &mut work,
+    )
+    .map_err(bevel_error)?;
+    let strip_triangles = product(product(selected.len(), segments as usize)?, 2)?;
+    work.ledger.charge_geometry(0, strip_triangles)?;
+    let mut arena = Arena::new(source, &mut work)?;
+    let layout = geometry
+        .resolve_vertices(&mut arena, &mut work)
+        .map_err(bevel_error)?;
+    let (mesh, anchors, owners, prepaid) = rebuild::build(
+        &geometry,
+        &layout,
+        arena,
+        components,
+        strip_triangles,
+        &mut work,
+    )
+    .map_err(bevel_error)?;
+    swept::check(
+        source,
+        &mesh,
+        &anchors,
+        &owners,
+        &geometry.supports.support_of,
+        &mut work,
+    )
+    .map_err(bevel_error)?;
+    let (result, result_components) = mesh
+        .validate_surface_mesh_with_scratch(work.ledger, work.control, prepaid)
+        .map_err(bevel_error)?;
+    let euler = |mesh: ManifoldSummary| {
+        mesh.vertex_count as i64 - mesh.edge_count as i64 + mesh.face_count as i64
+    };
+    if result_components != components || euler(result) != euler(original) {
+        return Err(invalid("bevel changes the topology of the source surface"));
     }
-    clip::cut_mesh(source, &cuts, &marked, eps, &mut work).map(Some)
+    Ok(Some(mesh))
+}
+
+fn bevel_error(err: ModelError) -> ModelError {
+    if err.kind == ModelErrorKind::NonManifoldInput {
+        invalid(format!("invalid bevel surface: {}", err.message))
+    } else {
+        err
+    }
 }
 
 fn charge_source_tags(
@@ -202,150 +212,214 @@ impl Work<'_> {
         self.ledger.charge_work(count)
     }
 
+    fn vec<T>(&mut self, capacity: usize) -> Result<Vec<T>, ModelError> {
+        self.ledger.charge_buffer(capacity, size_of::<T>())?;
+        let mut buffer = Vec::new();
+        buffer.try_reserve_exact(capacity).map_err(|_| overflow())?;
+        Ok(buffer)
+    }
+
     fn reserve_one<T>(&mut self, buffer: &mut Vec<T>) -> Result<(), ModelError> {
         if buffer.len() == buffer.capacity() {
-            let capacity = product(buffer.capacity().max(2), 2)?;
-            self.ledger.charge_buffer(capacity, size_of::<T>())?;
+            let additional = buffer.capacity().max(4);
+            self.ledger.charge_buffer(additional, size_of::<T>())?;
             buffer
-                .try_reserve_exact(capacity - buffer.len())
+                .try_reserve_exact(additional)
                 .map_err(|_| overflow())?;
+        }
+        Ok(())
+    }
+
+    fn sort(&mut self, count: usize) -> Result<(), ModelError> {
+        self.step(product(
+            count,
+            1 + count.checked_ilog2().unwrap_or(0) as usize,
+        )?)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owner {
+    Retained(FaceId),
+    Edge(EdgeId),
+    Corner(VertId),
+}
+
+#[derive(Clone, Copy, Default)]
+struct Marks {
+    construction: bool,
+    hard: bool,
+}
+
+struct Arena {
+    points: Vec<Vec3D>,
+    anchors: Vec<VertId>,
+    splits: BTreeMap<[VertId; 2], Vec<VertId>>,
+    marks: BTreeMap<[VertId; 2], Marks>,
+}
+
+impl Arena {
+    fn new(source: &PolyMesh, work: &mut Work<'_>) -> Result<Self, ModelError> {
+        let mut points = work.vec(source.positions.len())?;
+        let mut anchors = work.vec(source.positions.len())?;
+        for (index, &point) in source.positions.iter().enumerate() {
+            work.step(1)?;
+            points.push(point);
+            anchors.push(VertId(index as u32));
+        }
+        Ok(Self {
+            points,
+            anchors,
+            splits: BTreeMap::new(),
+            marks: BTreeMap::new(),
+        })
+    }
+
+    fn push(
+        &mut self,
+        point: Vec3D,
+        anchor: VertId,
+        work: &mut Work<'_>,
+    ) -> Result<VertId, ModelError> {
+        if !point.into_iter().all(f64::is_finite) {
+            return Err(invalid("bevel produces a non-finite position"));
+        }
+        let id = VertId(u32::try_from(self.points.len()).map_err(|_| overflow())?);
+        work.reserve_one(&mut self.points)?;
+        work.reserve_one(&mut self.anchors)?;
+        self.points.push(point);
+        self.anchors.push(anchor);
+        Ok(id)
+    }
+
+    fn split(
+        &mut self,
+        a: VertId,
+        b: VertId,
+        point: VertId,
+        work: &mut Work<'_>,
+    ) -> Result<(), ModelError> {
+        if point != a && point != b {
+            let points = match self.splits.entry(key(a, b)) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    work.ledger.charge_memory(MAP_ENTRY_BYTES)?;
+                    entry.insert(Vec::new())
+                }
+            };
+            for &existing in points.iter() {
+                work.step(1)?;
+                if existing == point {
+                    return Ok(());
+                }
+            }
+            work.reserve_one(points)?;
+            points.push(point);
+        }
+        Ok(())
+    }
+
+    fn mark(
+        &mut self,
+        a: VertId,
+        b: VertId,
+        marks: Marks,
+        work: &mut Work<'_>,
+    ) -> Result<(), ModelError> {
+        if a != b && (marks.construction || marks.hard) {
+            match self.marks.entry(key(a, b)) {
+                Entry::Occupied(mut entry) => {
+                    entry.get_mut().hard |= marks.hard;
+                    entry.get_mut().construction |= marks.construction;
+                }
+                Entry::Vacant(entry) => {
+                    work.ledger.charge_memory(MAP_ENTRY_BYTES)?;
+                    entry.insert(marks);
+                }
+            }
         }
         Ok(())
     }
 }
 
-fn invalid(message: impl Into<String>) -> ModelError {
-    ModelError::new(ModelErrorKind::InvalidRecipe, message)
+fn key(a: VertId, b: VertId) -> [VertId; 2] {
+    [a.min(b), a.max(b)]
 }
 
-fn unit(v: Vec3D) -> Result<Vec3D, ModelError> {
-    normalize(v).ok_or_else(|| invalid("degenerate bevel plane"))
-}
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::time::{Duration, Instant};
 
-struct Cut {
-    origin: Vec3D,
-    normal: Vec3D,
-    offset: f64,
-    material: MaterialSlotId,
-    tag: &'static str,
-}
+    use super::*;
+    use crate::ModelBudget;
+    use crate::primitives::{make_box, make_cylinder};
 
-impl Cut {
-    fn distance(&self, p: Vec3D) -> f64 {
-        dot(self.normal, sub(p, self.origin)) - self.offset
+    #[test]
+    fn bevel_checks_the_deadline_before_parameters_and_billing() {
+        let source = make_box([1.0; 3]).unwrap();
+        let mut ledger = ModelLedger::new(&ModelBudget::default());
+        let err = bevel_replacement_with_control(
+            &source,
+            &EdgeSelector::All,
+            f64::NAN,
+            0,
+            &SelectorAssertion::None,
+            &mut ledger,
+            CsgControl {
+                deadline: Some(Instant::now()),
+                cancel: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, ModelErrorKind::DeadlineExceeded);
+        assert_eq!(ledger.usage(), crate::budget::ModelUsage::default());
     }
-}
 
-fn supporting_normals(
-    mesh: &PolyMesh,
-    eps: f64,
-    work: &mut Work<'_>,
-) -> Result<Vec<Vec3D>, ModelError> {
-    // Every outward face plane of a convex solid supports the entire mesh.
-    work.ledger
-        .charge_buffer(mesh.faces.len(), size_of::<Vec3D>())?;
-    let mut normals = Vec::with_capacity(mesh.faces.len());
-    for (i, face) in mesh.faces.iter().enumerate() {
-        let id = FaceId(i as u32);
-        let n = mesh.face_normal_with(id, &mut || work.step(1))?;
-        work.step(face.corners.len())?;
-        let origin = mesh.positions[face.corners[0].vertex.0 as usize];
-        if face
-            .corners
-            .iter()
-            .any(|c| dot(n, sub(mesh.positions[c.vertex.0 as usize], origin)).abs() > eps)
-        {
-            return Err(invalid("bevel requires planar faces"));
-        }
-        for chunk in mesh.positions.chunks(256) {
-            work.step(chunk.len())?;
-            if chunk.iter().any(|&p| dot(n, sub(p, origin)) > eps) {
-                return Err(invalid("bevel requires a single convex polyhedron"));
-            }
-        }
-        normals.push(n);
+    #[test]
+    fn bevel_preserves_interruptions_observed_during_work() {
+        let mut source = make_cylinder(3.0, 0.0, 8.0, 8).unwrap();
+        let apex = source
+            .positions
+            .iter_mut()
+            .find(|point| point[1] > 0.0)
+            .unwrap();
+        apex[0] += 0.3;
+        let run = |control| {
+            let mut ledger = ModelLedger::new(&ModelBudget::default());
+            let error = bevel_replacement_with_control(
+                &source,
+                &EdgeSelector::All,
+                0.05,
+                64,
+                &SelectorAssertion::ExactCount(16),
+                &mut ledger,
+                control,
+            )
+            .unwrap_err();
+            assert!(ledger.usage().memory_bytes > 0);
+            error.kind
+        };
+        let interval = Duration::from_millis(100);
+        assert_eq!(
+            run(CsgControl {
+                deadline: Some(Instant::now() + interval),
+                cancel: None,
+            }),
+            ModelErrorKind::DeadlineExceeded
+        );
+        let token = CancellationToken::new();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(interval);
+                token.cancel();
+            });
+            assert_eq!(
+                run(CsgControl {
+                    cancel: Some(&token),
+                    deadline: None,
+                }),
+                ModelErrorKind::Cancelled
+            );
+        });
     }
-    // The validated surface is embedded. A connected convex polyhedron has Euler characteristic 2.
-    if mesh.positions.len().checked_add(mesh.faces.len()) != mesh.edges().len().checked_add(2) {
-        return Err(invalid("bevel requires a single convex component"));
-    }
-    Ok(normals)
-}
-
-fn corner_cut(
-    mesh: &PolyMesh,
-    vertex: usize,
-    marked: &[bool],
-    normals: &[Vec3D],
-    width: f64,
-    eps: f64,
-    work: &mut Work<'_>,
-) -> Result<Cut, ModelError> {
-    let origin = mesh.positions[vertex];
-    let first = mesh.vertex_outgoing()[vertex].ok_or_else(|| invalid("empty corner fan"))?;
-    let mut current = first;
-    let mut rays = Vec::new();
-    let mut material = MaterialSlotId(u32::MAX);
-    loop {
-        work.step(1)?;
-        let outgoing = mesh.half_edges()[current.0 as usize];
-        let incoming =
-            mesh.half_edges()[outgoing.twin.ok_or_else(|| invalid("open corner fan"))?.0 as usize];
-        current = incoming.next;
-        let next = mesh.half_edges()[current.0 as usize];
-        material = material.min(mesh.faces[next.face.0 as usize].meta.material);
-        // A coplanar seam partitions one supporting face. Its original segment
-        // is clipped and retained, but it does not define a corner inset line.
-        if length(sub(
-            normals[incoming.face.0 as usize],
-            normals[outgoing.face.0 as usize],
-        )) > 64.0 * f64::EPSILON
-        {
-            let direction = unit(sub(mesh.positions[outgoing.destination.0 as usize], origin))?;
-            let inset = if marked[outgoing.edge.0 as usize] {
-                width
-            } else {
-                0.0
-            };
-            work.reserve_one(&mut rays)?;
-            rays.push((direction, inset));
-        }
-        if current == first {
-            break;
-        }
-    }
-    work.step(rays.len())?;
-    work.ledger.charge_buffer(rays.len(), size_of::<Vec3D>())?;
-    let mut points = Vec::with_capacity(rays.len());
-    for (&(a, inset_a), &(b, inset_b)) in rays.iter().zip(rays.iter().cycle().skip(1)) {
-        // Moving along either side by w / sin(theta) sets back w from the opposite side.
-        let sin = length(cross(a, b));
-        if sin <= 64.0 * f64::EPSILON {
-            return Err(invalid("degenerate inset lines in bevel corner"));
-        }
-        points.push(add(
-            mul_scalar(a, inset_b / sin),
-            mul_scalar(b, inset_a / sin),
-        ));
-    }
-    let p = points[0];
-    let area = points[1..].windows(2).fold([0.0; 3], |sum, pair| {
-        add(sum, cross(sub(pair[0], p), sub(pair[1], p)))
-    });
-    let mut normal = unit(area)?;
-    if dot(normal, p) > 0.0 {
-        normal = mul_scalar(normal, -1.0);
-    }
-    if points.iter().any(|&q| dot(normal, sub(q, p)).abs() > eps) || dot(normal, p) >= -eps {
-        return Err(invalid(
-            "unsupported high-valence bevel corner: face insets require a common cutting plane",
-        ));
-    }
-    Ok(Cut {
-        origin,
-        normal,
-        offset: dot(normal, p),
-        material,
-        tag: "bevel_corner",
-    })
 }
