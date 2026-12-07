@@ -21,6 +21,15 @@ pub(super) enum Target {
 }
 
 impl Target {
+    fn sidecar_prefix(self) -> &'static str {
+        match self {
+            #[cfg(feature = "format-urdf")]
+            Self::Urdf => "urdf",
+            #[cfg(feature = "format-mjcf")]
+            Self::Mjcf => "mjcf",
+        }
+    }
+
     fn is_mjcf(self) -> bool {
         match self {
             #[cfg(feature = "format-urdf")]
@@ -341,6 +350,22 @@ pub(super) fn geom_metadata<'a>(
         .chain(owner)
 }
 
+#[cfg(feature = "format-mjcf")]
+pub(super) fn geom_friction(scene: &Scene, instance: MeshInstanceId) -> Option<[f32; 3]> {
+    geom_metadata(scene, &scene[instance]).find_map(|metadata| {
+        match metadata.get("mjcf.geom.friction") {
+            Some(MetadataValue::Vec3(values))
+                if values
+                    .iter()
+                    .all(|&value| value.is_finite() && value >= 0.0) =>
+            {
+                Some(*values)
+            }
+            _ => None,
+        }
+    })
+}
+
 fn warn_joint_loss(
     node: &Node,
     link: &str,
@@ -466,7 +491,7 @@ pub(super) fn project<'a>(
                 .map(|&child| (child, Some(index))),
         );
     }
-    warn_animation_loss(scene, &links, ctx)?;
+    warn_animation_loss(scene, &links, &geometry.visual_materials, ctx)?;
     Ok(links)
 }
 
@@ -506,6 +531,7 @@ impl<'a> Names<'a> {
 fn warn_animation_loss(
     scene: &Scene,
     links: &[Link<'_>],
+    materials: &HashSet<MaterialId>,
     ctx: &mut ExportContext<'_>,
 ) -> Result<(), ExportError> {
     if scene.animations.is_empty() {
@@ -513,11 +539,9 @@ fn warn_animation_loss(
     }
     let mut nodes = HashSet::new();
     let mut instances = HashSet::new();
-    let mut materials = HashSet::new();
     for link in links {
         ctx.check_cancelled()?;
         nodes.insert(link.source);
-        materials.extend(link.visuals.iter().filter_map(|mesh| mesh.material));
         for mesh in link.visuals.iter().chain(&link.collisions) {
             ctx.check_cancelled()?;
             instances.insert(mesh.instance);

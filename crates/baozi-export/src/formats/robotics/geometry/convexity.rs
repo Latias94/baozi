@@ -1,9 +1,7 @@
 use std::collections::{HashMap, hash_map::Entry};
 
+use super::shells::{Point, cross, dot, facet_points, facets, root, sub, vertex_key};
 use crate::{ExportContext, ExportError};
-
-type Point = [f64; 3];
-type Vertex = [u32; 3];
 
 struct Face {
     points: [Point; 3],
@@ -18,13 +16,9 @@ pub(super) fn is_nonconvex(bytes: &[u8], ctx: &ExportContext<'_>) -> Result<bool
     let mut closed = true;
     let mut volume = 0.0;
     let mut turns = [false; 2];
-    // Binary STL has an 84-byte preamble and 50-byte facets, with positions after the normal.
-    for record in bytes[84..].as_chunks::<50>().0 {
+    for record in facets(bytes) {
         ctx.check_cancelled()?;
-        let positions = record[12..48].as_chunks::<4>().0;
-        let points = std::array::from_fn(|i| {
-            std::array::from_fn(|j| f64::from(f32::from_le_bytes(positions[3 * i + j])))
-        });
+        let points = facet_points(record);
         let [a, b, c] = points;
         let area_vector = cross(sub(b, a), sub(c, a));
         let area = dot(area_vector, area_vector).sqrt();
@@ -97,34 +91,4 @@ pub(super) fn is_nonconvex(bytes: &[u8], ctx: &ExportContext<'_>) -> Result<bool
         }
     }
     Ok(false)
-}
-
-fn root(parents: &mut [usize], mut node: usize) -> usize {
-    while node != parents[node] {
-        parents[node] = parents[parents[node]];
-        node = parents[node];
-    }
-    node
-}
-
-fn vertex_key(point: Point) -> Vertex {
-    point.map(|value| {
-        if value == 0.0 {
-            0
-        } else {
-            (value as f32).to_bits()
-        }
-    })
-}
-
-fn sub(a: Point, b: Point) -> Point {
-    std::array::from_fn(|i| a[i] - b[i])
-}
-
-fn dot([ax, ay, az]: Point, [bx, by, bz]: Point) -> f64 {
-    ax * bx + ay * by + az * bz
-}
-
-fn cross([ax, ay, az]: Point, [bx, by, bz]: Point) -> Point {
-    [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]
 }

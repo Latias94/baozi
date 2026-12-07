@@ -230,8 +230,9 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             _ => {}
         }
         if let Form::Param(token) = value.kind {
+            self.interpolation(token)?;
             let name = self.name(token);
-            if self.lexical_role(name) == Some(Role::Loop) {
+            if token.kind == Kind::Ident && self.lexical_role(name) == Some(Role::Loop) {
                 self.lookup(name)?;
                 if !marker_type_matches(slot, &Ty::Int) {
                     self.error(

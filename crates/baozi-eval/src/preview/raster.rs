@@ -229,10 +229,13 @@ impl Frame {
         let rect = camera.rect;
         let mut covered_pixels = 0;
         let mut backfacing_pixels = 0;
-        let draw_silhouettes = matches!(
-            mode,
-            PreviewMode::Clay | PreviewMode::Meshlets | PreviewMode::Albedo
-        );
+        let outline = match mode {
+            PreviewMode::Clay | PreviewMode::Meshlets | PreviewMode::Albedo => {
+                Some(([15, 19, 27], 0.21))
+            }
+            PreviewMode::EdgeHighlight => Some(([255, 190, 84], 0.9)),
+            _ => None,
+        };
         let discontinuity = (0.06 + 2.0 / camera.scale) as f32;
         for y in rect.y..rect.bottom() {
             check_cancelled(cancellation)?;
@@ -244,11 +247,11 @@ impl Frame {
                     covered_pixels += 1;
                     backfacing_pixels += (sample.to_bits() & BACKFACE) as usize;
                     let surface = self.depth_at(x, y);
-                    if draw_silhouettes
+                    if let Some((color, opacity)) = outline
                         && surface.is_finite()
                         && self.at_discontinuity(rect, x, y, surface, discontinuity)
                     {
-                        self.blend(x, y, [15, 19, 27], 0.21);
+                        self.blend(x, y, color, opacity);
                     }
                 }
             }

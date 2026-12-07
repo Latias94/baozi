@@ -40,10 +40,8 @@ let washer_height = 0.8mm
 let gland_seat = boss_face + washer_height + 2 * seat_clearance
 
 fn clipped_rectangle(width: length, depth: length, corner: length) -> [[length; 2]; 8] {
-    let x = width /
-    2
-    let z = depth /
-    2
+    let x = width / 2
+    let z = depth / 2
     [
         [-x + corner, -z],
         [x - corner, -z],
@@ -76,14 +74,12 @@ part seal_profile(
 }
 
 part hex_prism(across_flats: length, height: length) -> shape {
-    let radius = across_flats /
-    (2 * cos(30deg))
+    let radius = across_flats / (2 * cos(30deg))
     extrude {
         profile: {
             outer: [
                 for index in 0..6 {
-                    let angle = index *
-                    60deg
+                    let angle = index * 60deg
                     [radius * cos(angle), radius * sin(angle)]
                 }
             ],
@@ -93,10 +89,8 @@ part hex_prism(across_flats: length, height: length) -> shape {
 }
 
 fn ribbed_outline(width: length, depth: length) -> [[length; 2]] {
-    let x = width /
-    2
-    let z = depth /
-    2
+    let x = width / 2
+    let z = depth / 2
     [
         [-x + 2mm, -z],
         for corner in 0..2 {
@@ -136,11 +130,7 @@ fn slot_outline(cx: length, cz: length) -> [[length; 2]] {
     [
         for end in 0..2 {
             for index in 0..9 {
-                let angle = 90deg -
-                end *
-                180deg -
-                index *
-                22.5deg
+                let angle = 90deg - end * 180deg - index * 22.5deg
                 [cx - side(end) * 4mm + 2.75mm * cos(angle), cz + 2.75mm * sin(angle)]
             }
         }
@@ -148,17 +138,14 @@ fn slot_outline(cx: length, cz: length) -> [[length; 2]] {
 }
 
 fn mounting_outline(width: length, depth: length, tab_z: length) -> [[length; 2]] {
-    let x = width /
-    2
-    let z = depth /
-    2
+    let x = width / 2
+    let z = depth / 2
     [
         [-x + 1.4mm, -z],
         [x - 1.4mm, -z],
         [x, -z + 1.4mm],
         for index in 0..2 {
-            let center = side(index) *
-            tab_z
+            let center = side(index) * tab_z
             [x, center - 11.5mm],
             [x + 14mm, center - 9.5mm],
             [x + 17mm, center - 6.5mm],
@@ -171,8 +158,7 @@ fn mounting_outline(width: length, depth: length, tab_z: length) -> [[length; 2]
         [-x + 1.4mm, z],
         [-x, z - 1.4mm],
         for index in 0..2 {
-            let center = -side(index) *
-            tab_z
+            let center = -side(index) * tab_z
             [-x, center + 11.5mm],
             [-x - 14mm, center + 9.5mm],
             [-x - 17mm, center + 6.5mm],
@@ -194,30 +180,26 @@ mounting_flange = extrude {
         ],
     },
     height: mount_base_height,
-} |
-    translate(0mm, mount_base_height / 2, 0mm)
+}
+  | translate(0mm, mount_base_height / 2, 0mm)
 
 // The extrusion carries the cooling fins; the sealing flange bridges the ribs.
 cast_blank = extrude {
     profile: { outer: ribbed_outline(box_width, box_depth) },
-    height: box_height -
-    8mm -
-    2.5mm,
+    height: box_height - 8mm - 2.5mm,
     top_chamfer: 0.5mm,
     bottom_chamfer: 0.5mm,
-} |
-    translate(0mm, (box_height - 8mm + 2.5mm) / 2, 0mm)
-sealing_flange = chamfered_box(box_width + 3mm, 8.8mm, box_depth + 10mm, 0.9mm) |
-    translate(0mm, box_height - 4.4mm, 0mm)
+}
+  | translate(0mm, (box_height - 8mm + 2.5mm) / 2, 0mm)
+sealing_flange = chamfered_box(box_width + 3mm, 8.8mm, box_depth + 10mm, 0.9mm)
+  | translate(0mm, box_height - 4.4mm, 0mm)
 cast_stock = union(cast_blank, sealing_flange, mounting_flange)
 cavity = extrude {
     profile: { outer: clipped_rectangle(cavity_width, cavity_depth, cavity_corner) },
-    height: box_height -
-    wall_thickness +
-    3mm,
+    height: box_height - wall_thickness + 3mm,
     bottom_chamfer: 1mm,
-} |
-    translate(0mm, (box_height + wall_thickness + 3mm) / 2, 0mm)
+}
+  | translate(0mm, (box_height + wall_thickness + 3mm) / 2, 0mm)
 hollow_body = difference(cast_stock, cavity)
 
 // The outboard chamfer leaves a rectangular fusion seam on each gland pad.
@@ -225,8 +207,8 @@ boss_pad = extrude {
     profile: { outer: [[-13mm, -14.5mm], [13mm, -14.5mm], [13mm, 14.5mm], [-13mm, 14.5mm]] },
     height: 8mm,
     top_chamfer: 0.75mm,
-} |
-    rotate_z(-90deg)
+}
+  | rotate_z(-90deg)
 front_boss = boss_pad | translate(half_width + 1mm, gland_y, gland_spacing)
 rear_boss = boss_pad | translate(half_width + 1mm, gland_y, -gland_spacing)
 bossed_body = union(hollow_body, front_boss, rear_boss)
@@ -250,32 +232,22 @@ channel_tool = seal_profile(
     groove_depth,
     groove_corner,
     groove_band,
-    2 *
-    groove_recess
-) |
-    translate(0mm, box_height, 0mm)
+    2 * groove_recess
+)
+  | translate(0mm, box_height, 0mm)
 gasket = seal_profile(
-    groove_width -
-    2 *
-    seat_clearance,
-    groove_depth -
-    2 *
-    seat_clearance,
-    groove_corner -
-    corner_offset *
-    seat_clearance,
-    groove_band -
-    2 *
-    seat_clearance,
-    groove_recess -
-    seat_clearance
-) |
-    paint(all, elastomer)
+    groove_width - 2 * seat_clearance,
+    groove_depth - 2 * seat_clearance,
+    groove_corner - corner_offset * seat_clearance,
+    groove_band - 2 * seat_clearance,
+    groove_recess - seat_clearance
+)
+  | paint(all, elastomer)
 
 bolt_well = cylinder(2.19mm, 10mm, 24) | translate(0mm, box_height - 4mm, 0mm)
-gland_bore = cylinder(6.05mm, wall_thickness + 13mm, 40) |
-    rotate_z(-90deg) |
-    translate(half_width + (5mm - wall_thickness) / 2, gland_y, 0mm)
+gland_bore = cylinder(6.05mm, wall_thickness + 13mm, 40)
+  | rotate_z(-90deg)
+  | translate(half_width + (5mm - wall_thickness) / 2, gland_y, 0mm)
 vented_casting = difference(
     filleted_body,
     for x in 0..2 {
@@ -369,17 +341,10 @@ lid_skirt = extrude {
                 for z in 0..2 {
                     [
                         for index in 0..20 {
-                            let angle = -18deg *
-                            index
+                            let angle = -18deg * index
                             [
-                                side(x) *
-                                bolt_x +
-                                2.28mm *
-                                cos(angle),
-                                side(z) *
-                                bolt_z +
-                                2.28mm *
-                                sin(angle)
+                                side(x) * bolt_x + 2.28mm * cos(angle),
+                                side(z) * bolt_z + 2.28mm * sin(angle)
                             ]
                         }
                     ],
@@ -388,35 +353,27 @@ lid_skirt = extrude {
         ],
     },
     height: clamp_height,
-} |
-    translate(0mm, clamp_height / 2, 0mm)
+}
+  | translate(0mm, clamp_height / 2, 0mm)
 lid_face = extrude {
     profile: { outer: clipped_rectangle(box_width - 5mm, box_depth - 5mm, 22mm) },
-    height: lid_top -
-    clamp_height +
-    0.75mm,
+    height: lid_top - clamp_height + 0.75mm,
     top_chamfer: 1.1mm,
     bottom_chamfer: 0.4mm,
-} |
-    translate(0mm, (lid_top + clamp_height - 0.75mm) / 2, 0mm)
+}
+  | translate(0mm, (lid_top + clamp_height - 0.75mm) / 2, 0mm)
 register = extrude {
     profile: {
         outer: clipped_rectangle(
-            cavity_width -
-            2 *
-            seat_clearance,
-            cavity_depth -
-            2 *
-            seat_clearance,
-            cavity_corner -
-            corner_offset *
-            seat_clearance
+            cavity_width - 2 * seat_clearance,
+            cavity_depth - 2 * seat_clearance,
+            cavity_corner - corner_offset * seat_clearance
         ),
     },
     height: 2.5mm,
     bottom_chamfer: 0.45mm,
-} |
-    translate(0mm, -0.8mm, 0mm)
+}
+  | translate(0mm, -0.8mm, 0mm)
 lid = union(lid_skirt, lid_face, register) | paint(all, brushed_steel)
 
 bolt_blank = revolve {
@@ -434,8 +391,8 @@ bolt_blank = revolve {
     segments: 32,
 }
 socket_tool = hex_prism(3mm, 2.8mm) | translate(0mm, 2.95mm, 0mm)
-socket_bolt = difference(bolt_blank, socket_tool) |
-    paint(all, stainless)
+socket_bolt = difference(bolt_blank, socket_tool)
+  | paint(all, stainless)
 
 // The open gland body combines wrench flats, turned reliefs and a recessed elastomer insert.
 let gland_stem = wall_thickness + 9mm
@@ -468,8 +425,8 @@ cable_gland = revolve {
         [3.75mm, 16mm],
     ],
     segments: 48,
-} |
-    paint(all, brass)
+}
+  | paint(all, brass)
 wrench_collar = revolve {
     points_rz: [
         [8.32mm, 1.3mm],
@@ -480,14 +437,14 @@ wrench_collar = revolve {
         [8.32mm, 6.6mm]
     ],
     segments: 6,
-} |
-    rotate_y(30deg) |
-    paint(all, brass)
+}
+  | rotate_y(30deg)
+  | paint(all, brass)
 washer = revolve {
     points_rz: [[6.03mm, 0mm], [9.65mm, 0mm], [9.65mm, washer_height], [6.03mm, washer_height]],
     segments: 40,
-} |
-    paint(all, elastomer)
+}
+  | paint(all, elastomer)
 compression_insert = revolve {
     points_rz: [
         [3.55mm, 17.05mm],
@@ -497,8 +454,8 @@ compression_insert = revolve {
         [3.55mm, 18.05mm]
     ],
     segments: 40,
-} |
-    paint(all, elastomer)
+}
+  | paint(all, elastomer)
 
 junction_box = group {
     children: [
@@ -519,20 +476,15 @@ junction_box = group {
                     source: socket_bolt,
                     name: "M4 Socket-Head Bolt {x}-{z}",
                     translate: [
-                        side(x) *
-                        bolt_x,
-                        box_height +
-                        seat_clearance +
-                        bolt_seat,
-                        side(z) *
-                        bolt_z
+                        side(x) * bolt_x,
+                        box_height + seat_clearance + bolt_seat,
+                        side(z) * bolt_z
                     ],
                 },
             }
         },
         for port in 0..2 {
-            let z = side(port) *
-            gland_spacing
+            let z = side(port) * gland_spacing
             {
                 source: washer,
                 name: "Gland Sealing Washer {port}",

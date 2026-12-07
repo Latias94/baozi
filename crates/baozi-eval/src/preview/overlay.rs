@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::fmt::{self, Write};
 
 use super::camera::{Camera, Rect};
-use super::part_id::PartIds;
+use super::part_id::Legend;
 use super::raster::Frame;
 use super::{AXIS_COLORS, PreviewConfig, PreviewError, PreviewLayout, PreviewMode, PreviewView};
 use crate::EvalError;
@@ -119,7 +119,7 @@ pub(super) fn draw(
     camera: &Camera,
     show_overlay: bool,
     dimensions: Option<Dimensions>,
-    parts: Option<&PartIds<'_>>,
+    legend: Option<&Legend<'_>>,
     meters_per_pixel: f64,
 ) {
     let mut overlay = Overlay {
@@ -133,8 +133,8 @@ pub(super) fn draw(
     };
     let hud = dimensions
         .and_then(|dimensions| dimensions.draw(&mut overlay, title, triad, meters_per_pixel));
-    if show_overlay && let Some(parts) = parts {
-        legend::draw(&mut overlay, parts, title, triad, hud);
+    if let Some(legend) = legend {
+        legend::draw(&mut overlay, legend, title, triad, hud);
     }
 }
 

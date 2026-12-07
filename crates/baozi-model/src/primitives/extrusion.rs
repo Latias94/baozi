@@ -1,7 +1,7 @@
 //! Profile extrusion with mapped hole boundaries and checked miter insets.
 
 use crate::budget::{ModelBudget, ModelLedger, overflow, product};
-use crate::error::ModelError;
+use crate::error::{ModelError, ModelErrorKind};
 use crate::mesh::PolyMesh;
 use crate::profile::{Profile2D, ProfileTriangulation};
 
@@ -85,10 +85,10 @@ pub(crate) fn extrude_profile_with_budget(
     let low = -height / 2.0;
     let high = height / 2.0;
     let bottom_inset = bottom_chamfer
-        .map(|distance| inset(source, distance, budget))
+        .map(|distance| inset(source, "bottom_chamfer", distance, budget))
         .transpose()?;
     let top_inset = top_chamfer
-        .map(|distance| inset(source, distance, budget))
+        .map(|distance| inset(source, "top_chamfer", distance, budget))
         .transpose()?;
     if (bottom_inset.is_some() && low + bottom <= low)
         || (top_inset.is_some() && high - top >= high)
@@ -167,7 +167,21 @@ fn add_cap(
     Ok(())
 }
 
-fn inset(source: &[Point], distance: f64, budget: &ModelBudget) -> Result<Vec<Point>, ModelError> {
+fn inset(
+    source: &[Point],
+    chamfer: &str,
+    distance: f64,
+    budget: &ModelBudget,
+) -> Result<Vec<Point>, ModelError> {
+    let collapse = || {
+        ModelError::new(
+            ModelErrorKind::InvalidBevel,
+            format!(
+                "{chamfer} inset of {distance} m is too large for the profile's local wall thickness \
+                 or minimum radius. Use a smaller chamfer."
+            ),
+        )
+    };
     let count = source.len();
     let edges: Vec<_> = (0..count)
         .map(|i| {
@@ -196,13 +210,23 @@ fn inset(source: &[Point], distance: f64, budget: &ModelBudget) -> Result<Vec<Po
         outer: points,
         holes: Vec::new(),
     };
-    inset
-        .validate(budget)
-        .map_err(|error| invalid_bevel(&error.message))?;
+    inset.validate(budget).map_err(|error| match error.kind {
+        ModelErrorKind::InvalidProfile => {
+            if inset.outer.iter().flatten().all(|point| point.is_finite()) {
+                collapse()
+            } else {
+                invalid_bevel(&error.message)
+            }
+        }
+        _ => error,
+    })?;
     for (index, &(direction, normal, length)) in edges.iter().enumerate() {
         let next = (index + 1) % count;
         let projected_length = dot(sub(inset.outer[next], inset.outer[index]), direction);
-        if projected_length <= length * BEVEL_MARGIN || inset.outer[index] == source[index] {
+        if projected_length <= length * BEVEL_MARGIN {
+            return Err(collapse());
+        }
+        if inset.outer[index] == source[index] {
             return Err(invalid_bevel("cap inset collapses or reverses an edge"));
         }
         for (vertex, (&source_point, &inset_point)) in source.iter().zip(&inset.outer).enumerate() {
@@ -217,9 +241,7 @@ fn inset(source: &[Point], distance: f64, budget: &ModelBudget) -> Result<Vec<Po
                 length,
                 projected_length,
             ) {
-                return Err(invalid_bevel(
-                    "cap inset crosses a nonadjacent edge during the bevel",
-                ));
+                return Err(collapse());
             }
         }
     }

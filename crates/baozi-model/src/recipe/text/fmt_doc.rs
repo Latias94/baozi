@@ -7,7 +7,14 @@ use super::cst::{CstDocument, CstKind, Trivia};
 use super::{TextError, TextParseBudget, charge_source, check_limit, growth, parser, push};
 
 const WIDTH: usize = 100;
-const INDENT: &str = "    ";
+
+#[derive(Clone, Copy)]
+pub(super) enum Break {
+    Hard(u8),
+    Soft,
+    /// Keep a space in a broken group if the next run of text fits.
+    Fill,
+}
 
 #[derive(Clone, Copy)]
 enum Doc<'source> {
@@ -17,7 +24,7 @@ enum Doc<'source> {
     Line {
         flat: &'static str,
         indent: usize,
-        hard: u8,
+        kind: Break,
     },
     Group {
         end: usize,
@@ -101,14 +108,14 @@ impl<'source> Layout<'source> {
         &mut self,
         flat: &'static str,
         indent: usize,
-        hard: u8,
+        kind: Break,
         output: &mut Output<'_>,
     ) -> Result<(), TextError> {
         self.width += flat.len();
-        self.hard += usize::from(hard > 0);
+        self.hard += usize::from(matches!(kind, Break::Hard(_)));
         push(
             &mut self.docs,
-            Doc::Line { flat, indent, hard },
+            Doc::Line { flat, indent, kind },
             output.ledger,
         )?;
         Ok(())
@@ -151,9 +158,20 @@ impl<'source> Layout<'source> {
                     flush_suffix(&mut suffix, output)?;
                     suffix = Some(text);
                 }
-                Doc::Line { flat, indent, hard } => {
-                    let hard = hard.max(u8::from(suffix.is_some()));
-                    if hard == 0 && index < flat_end {
+                Doc::Line { flat, indent, kind } => {
+                    let hard = match kind {
+                        Break::Hard(lines) => lines,
+                        _ => u8::from(suffix.is_some()),
+                    };
+                    let mut fits = index < flat_end;
+                    if hard == 0
+                        && !fits
+                        && matches!(kind, Break::Fill)
+                        && let Some(remaining) = WIDTH.checked_sub(column + flat.len())
+                    {
+                        fits = self.tail_fits(index + 1, remaining, output)?;
+                    }
+                    if hard == 0 && fits {
                         output.append(flat)?;
                         column += flat.len();
                     } else {
@@ -162,7 +180,7 @@ impl<'source> Layout<'source> {
                             output.append(eol)?;
                         }
                         pending_indent = indent;
-                        column = INDENT.len() * indent;
+                        column = indent;
                     }
                 }
             }
@@ -245,8 +263,12 @@ impl Output<'_> {
     }
 
     fn indent(&mut self, indent: &mut usize) -> Result<(), TextError> {
-        for _ in 0..std::mem::take(indent) {
-            self.append(INDENT)?;
+        const SPACES: &str = "                ";
+        let mut remaining = std::mem::take(indent);
+        while remaining > 0 {
+            let count = remaining.min(SPACES.len());
+            self.append(&SPACES[..count])?;
+            remaining -= count;
         }
         Ok(())
     }

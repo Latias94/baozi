@@ -27,20 +27,22 @@ pub enum PreviewMode {
     Contact,
     /// Flat colors identifying individual visible mesh occurrences, with an optional legend.
     PartId,
+    /// Clay lighting with high-contrast silhouettes and depth breaks.
+    EdgeHighlight,
 }
 
 impl PreviewMode {
     pub(super) fn samples_vertex_normals(self) -> bool {
         matches!(
             self,
-            Self::Clay | Self::Normals | Self::Albedo | Self::Meshlets
+            Self::Clay | Self::Normals | Self::Albedo | Self::Meshlets | Self::EdgeHighlight
         )
     }
 
     pub(super) fn supports_ssao(self) -> bool {
         matches!(
             self,
-            Self::Clay | Self::Albedo | Self::Shaded | Self::Contact
+            Self::Clay | Self::Albedo | Self::Shaded | Self::Contact | Self::EdgeHighlight
         )
     }
 }
@@ -101,6 +103,8 @@ pub enum PreviewView {
     Bottom,
     /// Looks from above the front-right corner.
     Iso,
+    /// Looks from above the back-right corner.
+    IsoBack,
     /// Looks toward the scene at the given angles in its declared axes.
     Orbit {
         /// Rotation from front toward right in thousandths of a degree, within ±180,000.
@@ -153,6 +157,7 @@ impl PreviewView {
             Self::Top => "TOP",
             Self::Bottom => "BOTTOM",
             Self::Iso => "ISO",
+            Self::IsoBack => "ISO-BACK",
             Self::Orbit { .. } => "ORBIT",
         }
     }

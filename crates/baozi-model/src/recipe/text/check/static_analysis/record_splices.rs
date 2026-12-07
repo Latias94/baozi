@@ -8,6 +8,7 @@ use super::*;
 pub(super) enum Element {
     Slot(&'static SlotDescriptor),
     Placement,
+    Dynamic,
 }
 
 pub(super) enum SpliceTask<'ast> {
@@ -81,6 +82,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                             "bzi.if_value",
                             "each branch must produce exactly one placement",
                         ),
+                        Element::Dynamic => unreachable!("dynamic field has no known shape"),
                     };
                     self.error(code, span, message)?;
                 }
@@ -107,6 +109,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     let task = match element {
                         Element::Slot(slot) => RecordTask::Slot(value, *slot, slot.dimension),
                         Element::Placement => RecordTask::Value(value, RecordKind::Placement),
+                        Element::Dynamic => RecordTask::Dynamic(value),
                     };
                     return self.queue(stack, task);
                 }
@@ -131,8 +134,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     self.queue_splice(stack, SpliceTask::Continue(rest, element, previous))?;
                     self.queue_splice(stack, SpliceTask::Multiply(iterations))?;
                     self.queue_splice(stack, SpliceTask::CloseScope)?;
-                    return self
-                        .queue_splice(stack, SpliceTask::Items(&repeat.body, element, Some(0)));
+                    return self.queue_splice(stack, SpliceTask::Scoped(&repeat.body, element));
                 }
             }
         }

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::num::NonZeroU64;
 use std::path::Path;
@@ -261,12 +262,20 @@ fn locked_mcp_frame_still_exposes_sweep_and_exports_through_generic_tools() {
             .count(),
         2
     );
-    assert_eq!(
-        artifacts
-            .iter()
-            .filter(|item| item["role"] == "sidecar")
-            .count(),
-        6
-    );
+    // Both robotics exports keep all six sidecars under distinct filenames.
+    let mut sidecars = BTreeSet::new();
+    for artifact in artifacts.iter().filter(|item| item["role"] == "sidecar") {
+        assert!(sidecars.insert(artifact["filename"].as_str().unwrap()));
+    }
+    for prefix in ["urdf_", "mjcf_"] {
+        assert_eq!(
+            sidecars
+                .iter()
+                .filter(|name| name.starts_with(prefix))
+                .count(),
+            6
+        );
+    }
+    assert_eq!(sidecars.len(), 12);
     server.finish(0);
 }

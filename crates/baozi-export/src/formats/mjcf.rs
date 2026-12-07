@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::io::Write;
 
-use baozi_core::{KinematicJointKind, MetadataValue, Scene};
+use baozi_core::{KinematicJointKind, Scene};
 
 use super::robotics::{self, Joint, Link, MeshAsset, Numbers, Target, XmlAttr};
 use crate::{ExportContext, ExportError, ExportFormatInfo, FormatExporter};
@@ -245,7 +245,9 @@ fn write_body(
             let physics = mesh.material.and_then(|id| scene[id].physics);
             let sliding =
                 physics.and_then(|physics| physics.dynamic_friction.or(physics.static_friction));
-            if let Some([source_sliding, torsion, rolling]) = geom_friction(scene, mesh) {
+            if let Some([source_sliding, torsion, rolling]) =
+                robotics::geom_friction(scene, mesh.instance)
+            {
                 let sliding = sliding.unwrap_or(f64::from(source_sliding));
                 write!(writer, " friction=\"{sliding} {torsion} {rolling}\"")?;
             } else if !massless && let Some(sliding) = sliding {
@@ -268,21 +270,6 @@ fn write_body(
         }
     }
     Ok(())
-}
-
-fn geom_friction(scene: &Scene, mesh: &MeshAsset) -> Option<[f32; 3]> {
-    robotics::geom_metadata(scene, &scene[mesh.instance]).find_map(|metadata| {
-        match metadata.get("mjcf.geom.friction") {
-            Some(MetadataValue::Vec3(values))
-                if values
-                    .iter()
-                    .all(|&value| value.is_finite() && value >= 0.0) =>
-            {
-                Some(*values)
-            }
-            _ => None,
-        }
-    })
 }
 
 fn write_joint(

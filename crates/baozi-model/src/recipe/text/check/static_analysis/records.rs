@@ -25,6 +25,7 @@ pub(super) enum RecordTask<'a> {
     Slot(&'a Value, SlotDescriptor, ValueDimension),
     Splice(SpliceTask<'a>),
     Unknown(&'a Value),
+    Dynamic(&'a Value),
 }
 
 pub(super) type RecordStack<'a> = Vec<(usize, RecordTask<'a>)>;
@@ -92,6 +93,9 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                         self.nested(value.span, |a| a.slot_inner(value, slot, dim, &mut stack))?;
                     }
                     RecordTask::Splice(task) => self.splice_task(task, &mut count, &mut stack)?,
+                    RecordTask::Dynamic(value) => {
+                        self.nested(value.span, |a| a.dynamic_value(value, &mut stack))?;
+                    }
                     RecordTask::Unknown(value) => {
                         self.tick(value.span)?;
                         match &value.kind {
@@ -132,6 +136,69 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         match key {
             Key::Token(token) => self.decoded_name(token),
             Key::Fixed(name) => Ok(Cow::Borrowed(name)),
+        }
+    }
+
+    fn dynamic_field(
+        &mut self,
+        field: &'ast Field,
+        stack: &mut RecordStack<'ast>,
+    ) -> Result<(), TextError> {
+        if let Key::Token(token) = field.key {
+            self.interpolation(token)?;
+        }
+        self.queue(stack, RecordTask::Dynamic(&field.value))
+    }
+
+    // A computed key determines its slot during lowering. Conservatively treat a
+    // bare loop index here as a possible expression without imposing a slot type.
+    fn dynamic_value(
+        &mut self,
+        value: &'ast Value,
+        stack: &mut RecordStack<'ast>,
+    ) -> Result<(), TextError> {
+        match &value.kind {
+            Form::Scalar(token) | Form::Param(token)
+                if token.kind == Kind::Ident
+                    && self.lexical_role(self.text(*token)) == Some(Role::Loop) =>
+            {
+                self.lookup_lexical(self.text(*token)).map(|_| ())
+            }
+            Form::Scalar(token) | Form::Param(token) => self.interpolation(*token),
+            Form::Expr(_) => self.legacy_expression_references(value.span),
+            Form::Record(fields) | Form::Tagged(_, fields) => {
+                for field in fields.iter().rev() {
+                    self.dynamic_field(field, stack)?;
+                }
+                Ok(())
+            }
+            Form::Array(items) => {
+                self.queue_splice(stack, SpliceTask::Scoped(items, Element::Dynamic))
+            }
+            Form::If(branch) => {
+                self.condition(&branch.condition)?;
+                for items in [&branch.no, &branch.yes] {
+                    self.queue_splice(stack, SpliceTask::Scoped(items, Element::Dynamic))?;
+                }
+                Ok(())
+            }
+            Form::Call(token, _)
+                if is_builtin(self.text(*token))
+                    || self.callable_ids.contains_key(self.text(*token)) =>
+            {
+                self.expression(value).map(|_| ())
+            }
+            Form::Call(_, args) => {
+                for arg in args.iter().rev() {
+                    self.queue(stack, RecordTask::Dynamic(arg))?;
+                }
+                Ok(())
+            }
+            Form::NamedArg(_, inner) => self.queue(stack, RecordTask::Dynamic(inner)),
+            Form::Unary(..) | Form::Binary(..) | Form::Index(..) | Form::Pipe(_) => {
+                self.expression(value).map(|_| ())
+            }
+            Form::Number { .. } => Ok(()),
         }
     }
 
@@ -285,9 +352,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         for (field, name) in fields.iter().zip(&keys) {
             let name = name.as_ref();
             if name.contains(['{', '}']) {
-                if let Key::Token(token) = field.key {
-                    self.interpolation(token)?;
-                }
+                self.dynamic_field(field, stack)?;
                 continue;
             }
             let key_span = match field.key {
@@ -460,9 +525,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         for (field, name) in fields.iter().zip(keys).rev() {
             let name = name.as_ref();
             if name.contains(['{', '}']) {
-                if let Key::Token(token) = field.key {
-                    self.interpolation(token)?;
-                }
+                self.dynamic_field(field, stack)?;
                 continue;
             }
             if let Some(metadata) = descriptor.field(None, name) {

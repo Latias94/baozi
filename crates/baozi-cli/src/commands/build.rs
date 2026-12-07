@@ -32,7 +32,7 @@ use super::{
     Outcome, contact, convert, lint, mating, paths::FileIdentity, pose, recipe_input, render,
     summary_counts, sweep,
 };
-use crate::cli::{BuildArgs, FailOn, RenderMode};
+use crate::cli::{BuildArgs, FailOn, RenderModeArg};
 use crate::output::{OutputContext, diagnostic_json, diagnostics_json};
 
 type PlannedFile = (PathBuf, Vec<u8>);
@@ -593,15 +593,26 @@ fn plan_previews(
     let Some(prefix) = &args.render else {
         return Ok(planned);
     };
-    let config = render::preview_config(args.layout, args.view().map(Into::into), args.size)
+    let config = render::preview_config(args.layout, args.view, args.inspection.orbit, args.size)?
+        .with_budget(render::preview_budget(
+            args.max_triangles,
+            args.max_vertices,
+            args.max_instances,
+            args.max_memory_mb,
+        ))
+        .with_show_grid(!args.no_grid)
+        .with_show_overlay(!args.no_overlay)
         .with_ssao(args.ssao)
-        .with_show_dimensions(args.show_dimensions);
-    let modes = render::unique_modes(args.modes.as_deref().unwrap_or(&[RenderMode::Clay]));
+        .with_show_dimensions(args.show_dimensions)
+        .with_highlight_backfaces(!args.no_backface_highlight)
+        .with_studio_ibl(args.inspection.studio_ibl);
+    let inspection = args.inspection.preview_inspection();
+    let modes = render::unique_modes(args.modes.as_deref().unwrap_or(&[RenderModeArg::Clay]));
     let multiple = modes.len() > 1;
     for mode in modes {
         let path = render::output_path(prefix, mode.as_str(), multiple)?;
         let config = config.with_mode(mode.into());
-        let analysis = if mode == RenderMode::Contact {
+        let analysis = if mode == RenderModeArg::Contact {
             analysis.take()
         } else {
             None
@@ -610,7 +621,7 @@ fn plan_previews(
             scene,
             pose,
             &config,
-            &Default::default(),
+            &inspection,
             Some(contacts),
             analysis,
             cancellation,

@@ -48,7 +48,7 @@ use budget::{Admission, image_pixels, reserve, within};
 use camera::{Basis, Camera, Viewports};
 use geometry::Geometry;
 use inspection::Inspection;
-use part_id::PartIds;
+use part_id::{LEGEND_ROWS, LegendOrder, PartIds};
 use raster::{DrawPanel, Frame};
 use scene::{Recenter, SceneInput};
 
@@ -243,15 +243,49 @@ pub fn render_pose_contact_preview(
     contacts: &ContactAuditConfig,
     cancellation: Option<&CancellationToken>,
 ) -> Result<PreviewOutput, PreviewError> {
-    render_pose(
+    render_configured_contact_preview(
         scene,
-        pose,
-        &config.with_mode(PreviewMode::Contact),
-        &PreviewTextures::default(),
-        &Inspection::default(),
-        ContactInput::Configured(contacts),
+        Some(pose),
+        config,
+        contacts,
+        &PreviewInspection::default(),
         cancellation,
     )
+}
+
+/// Renders contact evidence with custom audit thresholds and optional focus or section clipping.
+/// A missing pose selects authored rest. Inspection only affects the preview geometry and framing.
+pub fn render_configured_contact_preview(
+    scene: &Scene,
+    pose: Option<&ScenePose>,
+    config: &PreviewConfig,
+    contacts: &ContactAuditConfig,
+    inspection: &PreviewInspection,
+    cancellation: Option<&CancellationToken>,
+) -> Result<PreviewOutput, PreviewError> {
+    let config = config.with_mode(PreviewMode::Contact);
+    let textures = PreviewTextures::default();
+    let inspection = Inspection::new(inspection, scene.space.unit_scale_to_meters.unwrap_or(1.0))?;
+    let contacts = ContactInput::Configured(contacts);
+    match pose {
+        Some(pose) => render_pose(
+            scene,
+            pose,
+            &config,
+            &textures,
+            &inspection,
+            contacts,
+            cancellation,
+        ),
+        None => render_scene(
+            scene,
+            &config,
+            &textures,
+            &inspection,
+            contacts,
+            cancellation,
+        ),
+    }
 }
 
 /// Renders [`PreviewMode::Contact`] using already-computed physical and per-triangle evidence.
@@ -390,6 +424,11 @@ fn render_pose(
     };
     let evaluator = SceneEvaluator::new();
     let mut scratch = EvaluatedPrimitive::default();
+    let mut legend_order = LegendOrder::default();
+    let prioritize = config.show_overlay
+        && parts
+            .as_ref()
+            .is_some_and(|parts| parts.len() > LEGEND_ROWS);
     let center = Recenter::measure(
         &input,
         &evaluator,
@@ -397,6 +436,7 @@ fn render_pose(
         &mut scratch,
         &mut admission.coverage,
         admission.focus,
+        prioritize.then_some(&mut legend_order),
     )?;
     let mut geometry = Geometry::build(
         geometry::BuildInput {
@@ -420,6 +460,11 @@ fn render_pose(
     drop(scratch);
     drop(wide);
     let contacts = analysis.map(|analysis| analysis.report);
+    let legend = parts
+        .as_ref()
+        .filter(|_| config.show_overlay)
+        .map(|parts| parts.legend(legend_order, cancellation))
+        .transpose()?;
 
     let viewports = Viewports::new(config.width as usize, config.height as usize, config.layout);
     let mut frame = Frame::new(
@@ -462,7 +507,7 @@ fn render_pose(
             &camera,
             config.show_overlay,
             dimensions,
-            parts.as_ref(),
+            legend.as_ref(),
             camera.meters_per_pixel(&center, units),
         );
         panels.push(panel);

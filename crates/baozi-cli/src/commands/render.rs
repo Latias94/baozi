@@ -10,12 +10,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use baozi::CancellationToken;
 use baozi::eval::ContactAuditConfig;
-use baozi::eval::audit::{ContactAnalysis, analyze_scene_contacts};
+use baozi::eval::audit::ContactAnalysis;
 use baozi::eval::preview::{
     CoverageReport, PanelReport, PreviewBudget, PreviewConfig, PreviewError, PreviewInspection,
-    PreviewLayout, PreviewMode, PreviewReport, PreviewView, render_contact_preview_with_analysis,
-    render_pose_contact_preview, render_pose_preview_with_inspection, render_scene_preview,
-    render_scene_preview_with_inspection,
+    PreviewLayout, PreviewMode, PreviewReport, PreviewView, render_configured_contact_preview,
+    render_contact_preview_with_analysis, render_contact_preview_with_analysis_and_inspection,
+    render_pose_preview_with_inspection, render_scene_preview_with_inspection,
 };
 use baozi::image_codec::encode_rgba8_png;
 use baozi::{Scene, eval::ScenePose};
@@ -23,14 +23,17 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{contact, importer, paths::same_file_path, pose, read, with_import_progress};
-use crate::cli::{RenderArgs, RenderLayout, RenderMode, RenderView};
+use crate::cli::{AssetRenderArgs, RenderLayout, RenderMode, RenderModeArg, RenderViewArg};
 use crate::output::OutputContext;
 
 pub(super) fn run(
-    args: RenderArgs,
+    args: AssetRenderArgs,
     cancellation: &CancellationToken,
     output: &mut OutputContext,
 ) -> Result<(), Box<dyn Error>> {
+    let config = args.preview_config()?;
+    let modes = unique_modes(&args.modes);
+    let args = args.asset;
     let progress = args.progress && !output.quiet();
     let importer = with_import_progress(
         importer(
@@ -56,9 +59,7 @@ pub(super) fn run(
         })
         .transpose()?;
 
-    let config = args.preview_config()?;
     let inspection = args.inspection.preview_inspection();
-    let modes = unique_modes(&args.modes);
     let mut planned = Vec::with_capacity(modes.len());
     let multiple = modes.len() > 1;
     reject_parent_traversal(&args.output, "render")?;
@@ -116,57 +117,65 @@ pub(super) fn run(
     Ok(())
 }
 
-impl RenderArgs {
+impl AssetRenderArgs {
     fn preview_config(&self) -> Result<PreviewConfig, PreviewError> {
-        let view = self
-            .inspection
-            .orbit
-            .map(|[azimuth, elevation]| PreviewView::orbit_deg(azimuth, elevation))
-            .transpose()?
-            .or_else(|| self.view.map(Into::into));
-        let config = preview_config(self.layout, view, self.size);
-        let defaults = PreviewBudget::default();
-        let budget = defaults
-            .with_max_triangles(self.max_triangles.unwrap_or(defaults.max_triangles))
-            .with_max_vertices(
-                self.import
-                    .limits
-                    .max_vertices
-                    .unwrap_or(defaults.max_vertices),
-            )
-            .with_max_instances(self.max_instances.unwrap_or(defaults.max_instances))
-            .with_max_memory_bytes(self.max_memory_mb.map_or(defaults.max_memory_bytes, |mb| {
-                mb.saturating_mul(1024 * 1024)
-            }));
+        let args = &self.asset;
+        let config = preview_config(args.layout, self.view, args.inspection.orbit, args.size)?;
         Ok(config
-            .with_budget(budget)
-            .with_show_grid(!self.no_grid)
-            .with_show_overlay(!self.no_overlay)
-            .with_ssao(self.ssao)
-            .with_show_dimensions(self.show_dimensions)
-            .with_highlight_backfaces(!self.no_backface_highlight)
-            .with_studio_ibl(self.inspection.studio_ibl))
+            .with_budget(preview_budget(
+                args.max_triangles,
+                args.import.limits.max_vertices,
+                args.max_instances,
+                args.max_memory_mb,
+            ))
+            .with_show_grid(!args.no_grid)
+            .with_show_overlay(!args.no_overlay)
+            .with_ssao(args.ssao)
+            .with_show_dimensions(args.show_dimensions)
+            .with_highlight_backfaces(!args.no_backface_highlight)
+            .with_studio_ibl(args.inspection.studio_ibl))
     }
+}
+
+pub(super) fn preview_budget(
+    triangles: Option<usize>,
+    vertices: Option<usize>,
+    instances: Option<usize>,
+    memory_mb: Option<usize>,
+) -> PreviewBudget {
+    let defaults = PreviewBudget::default();
+    defaults
+        .with_max_triangles(triangles.unwrap_or(defaults.max_triangles))
+        .with_max_vertices(vertices.unwrap_or(defaults.max_vertices))
+        .with_max_instances(instances.unwrap_or(defaults.max_instances))
+        .with_max_memory_bytes(memory_mb.map_or(defaults.max_memory_bytes, |mb| {
+            mb.saturating_mul(1024 * 1024)
+        }))
 }
 
 pub(super) fn preview_config(
     layout: Option<RenderLayout>,
-    view: Option<PreviewView>,
+    view: Option<RenderViewArg>,
+    orbit: Option<[f64; 2]>,
     size: Option<u32>,
-) -> PreviewConfig {
+) -> Result<PreviewConfig, PreviewError> {
+    let view = orbit
+        .map(|[azimuth, elevation]| PreviewView::orbit_deg(azimuth, elevation))
+        .transpose()?
+        .or_else(|| view.map(Into::into));
     let config =
         if matches!(layout, Some(RenderLayout::Single)) || layout.is_none() && view.is_some() {
             PreviewConfig::single(view.unwrap_or(PreviewView::Iso))
         } else {
             PreviewConfig::default()
         };
-    match size {
+    Ok(match size {
         Some(size) => config.with_width(size).with_height(size),
         None => config,
-    }
+    })
 }
 
-pub(super) fn unique_modes(requested: &[RenderMode]) -> Vec<RenderMode> {
+pub(super) fn unique_modes<T: Copy + PartialEq>(requested: &[T]) -> Vec<T> {
     let mut modes = Vec::new();
     for &mode in requested {
         if !modes.contains(&mode) {
@@ -185,44 +194,38 @@ pub(super) fn encode_preview(
     analysis: Option<ContactAnalysis>,
     cancellation: &CancellationToken,
 ) -> Result<(Vec<u8>, PreviewReport), Box<dyn Error>> {
-    let rendered = if config.mode == PreviewMode::Contact
-        && inspection.focus_part.is_none()
-        && inspection.clip_plane.is_none()
-    {
-        match (analysis, pose, contacts) {
-            (Some(analysis), _, _) => render_contact_preview_with_analysis(
+    let rendered = if config.mode == PreviewMode::Contact {
+        match analysis {
+            Some(analysis)
+                if inspection.focus_part.is_some() || inspection.clip_plane.is_some() =>
+            {
+                render_contact_preview_with_analysis_and_inspection(
+                    scene,
+                    pose,
+                    config,
+                    &analysis,
+                    inspection,
+                    Some(cancellation),
+                )
+            }
+            Some(analysis) => render_contact_preview_with_analysis(
                 scene,
                 pose,
                 config,
                 analysis,
                 Some(cancellation),
             ),
-            (None, Some(pose), contacts) => {
-                let mut defaults = ContactAuditConfig::default();
-                defaults.max_memory_bytes = defaults
-                    .max_memory_bytes
-                    .min(config.budget.max_memory_bytes);
-                render_pose_contact_preview(
+            None => {
+                let defaults = ContactAuditConfig::default();
+                render_configured_contact_preview(
                     scene,
                     pose,
                     config,
                     contacts.unwrap_or(&defaults),
+                    inspection,
                     Some(cancellation),
                 )
             }
-            (None, None, Some(contacts)) => {
-                let analysis = analyze_scene_contacts(scene, contacts, Some(cancellation))?;
-                render_contact_preview_with_analysis(
-                    scene,
-                    None,
-                    config,
-                    analysis,
-                    Some(cancellation),
-                )
-            }
-            // The evaluator admits rest inputs and caps the default contact analysis with
-            // the preview memory limit before allocating either phase's working buffers.
-            (None, None, None) => render_scene_preview(scene, config, Some(cancellation)),
         }
     } else {
         let mut remaining = config.budget.max_memory_bytes;
@@ -271,9 +274,21 @@ impl RenderMode {
     }
 }
 
-impl From<RenderMode> for PreviewMode {
-    fn from(mode: RenderMode) -> Self {
-        match mode {
+impl RenderModeArg {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::EdgeHighlight => "edge-highlight",
+            _ => self.legacy().as_str(),
+        }
+    }
+}
+
+impl From<RenderModeArg> for PreviewMode {
+    fn from(mode: RenderModeArg) -> Self {
+        if mode == RenderModeArg::EdgeHighlight {
+            return Self::EdgeHighlight;
+        }
+        match mode.legacy() {
             RenderMode::Clay => Self::Clay,
             RenderMode::Normals => Self::Normals,
             RenderMode::Wireframe => Self::Wireframe,
@@ -286,16 +301,17 @@ impl From<RenderMode> for PreviewMode {
     }
 }
 
-impl From<RenderView> for PreviewView {
-    fn from(view: RenderView) -> Self {
+impl From<RenderViewArg> for PreviewView {
+    fn from(view: RenderViewArg) -> Self {
         match view {
-            RenderView::Iso => Self::Iso,
-            RenderView::Front => Self::Front,
-            RenderView::Back => Self::Back,
-            RenderView::Left => Self::Left,
-            RenderView::Right => Self::Right,
-            RenderView::Top => Self::Top,
-            RenderView::Bottom => Self::Bottom,
+            RenderViewArg::Iso => Self::Iso,
+            RenderViewArg::IsoBack => Self::IsoBack,
+            RenderViewArg::Front => Self::Front,
+            RenderViewArg::Back => Self::Back,
+            RenderViewArg::Left => Self::Left,
+            RenderViewArg::Right => Self::Right,
+            RenderViewArg::Top => Self::Top,
+            RenderViewArg::Bottom => Self::Bottom,
         }
     }
 }

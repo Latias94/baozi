@@ -379,7 +379,8 @@ def test_format_source_preserves_comment_anchors_units_and_frozen_bytes():
     assert re.search(r"10mm # before comma\r\n\s*,", output)
     assert "2cm" in output and "translate(1mm, 2mm, 3mm)" in output
     assert frozen in output
-    assert ") # trailing\r\n| // pipe argument" in output
+    # The leading pipe is indented and both comments stay anchored to their tokens.
+    assert ") # trailing\r\n  | // pipe argument" in output
     assert output.endswith("// eof\r\n")
     assert model.format_source_bzi(output) == output
 

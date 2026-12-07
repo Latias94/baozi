@@ -6,13 +6,14 @@ use baozi_core::{
 };
 
 use crate::deform::{InstancePose, Morphs, PlacedPrimitive, deform};
-use crate::occurrence::{MeshPlacements, MeshSources};
+use crate::occurrence::{MeshPlacements, MeshSources, contact_owner};
 use crate::{
     EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose, WidePose, check_cancelled, checkpoint,
 };
 
 use super::albedo::albedo_texture_binding;
 use super::budget::candidate_triangles;
+use super::part_id::LegendOrder;
 use super::shaded::texture_bindings;
 use super::{CoverageReport, PreviewError, PreviewMode, PreviewTextures};
 
@@ -394,6 +395,7 @@ impl Recenter {
         scratch: &mut EvaluatedPrimitive,
         coverage: &mut CoverageReport,
         focus: Option<usize>,
+        mut legend: Option<&mut LegendOrder>,
     ) -> Result<Self, PreviewError> {
         let (mut bounds, mut focused_bounds) = (None, None);
         let mut occurrence = 0;
@@ -401,7 +403,7 @@ impl Recenter {
             for placement in 0..source.placement_count() {
                 checkpoint(input.cancellation, placement)?;
                 let focused = focus == Some(occurrence);
-                occurrence += 1;
+                let mut part_bounds = None;
                 for primitive in source.primitives(placement) {
                     for (index, point) in primitive
                         .positions(input, evaluator, wide, scratch)?
@@ -411,12 +413,23 @@ impl Recenter {
                         if !point.into_iter().all(f64::is_finite) {
                             return Err(EvalError::NonFinite("preview position").into());
                         }
-                        include(&mut bounds, point);
-                        if focused {
-                            include(&mut focused_bounds, point);
-                        }
+                        include(&mut part_bounds, point);
                     }
                 }
+                if let Some((min, max)) = part_bounds {
+                    include(&mut bounds, min);
+                    include(&mut bounds, max);
+                    if focused {
+                        focused_bounds = part_bounds;
+                    }
+                }
+                if let Some(legend) = &mut legend {
+                    let owner = source.placements.instance.and_then(|(_, instance)| {
+                        input.scene.node(contact_owner(input.scene, instance.node))
+                    });
+                    legend.consider(occurrence, owner, part_bounds);
+                }
+                occurrence += 1;
             }
             Ok(())
         })?;

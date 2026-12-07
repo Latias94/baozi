@@ -2,10 +2,13 @@
 
 use std::path::{Path, PathBuf};
 
+use baozi::eval::preview::PreviewClipPlane;
 use baozi::model::csg::CsgEngineKind;
-use clap::{Args, ValueEnum};
+use baozi::session::RenderClipPlane;
+use clap::builder::{EnumValueParser, TypedValueParser as _};
+use clap::{ArgMatches, Args, FromArgMatches, ValueEnum};
 
-use super::delivery::NormalWeightingArg;
+use super::delivery::{InspectionArgs, NormalWeightingArg, RenderArgs};
 use super::{
     EngineTarget, FailOn, GltfStrictPresetArg, NormalHandedness, RenderLayout, RenderMode,
     RenderView, finite_seconds,
@@ -21,7 +24,9 @@ pub(crate) struct BuildArgs {
         "recipe", "out", "params", "asset_root", "engine", "no_f32_precision_check", "check_overlap",
         "target", "normal_handedness", "strict", "lint", "check_contacts", "contact_tolerance", "near_gap",
         "embed_mating_metadata", "fail_on", "render", "modes", "layout", "view", "size", "pose_at", "pack_uvs",
-        "normal_weighting", "ssao", "show_dimensions", "kinematic_sweep"
+        "normal_weighting", "ssao", "show_dimensions", "kinematic_sweep", "studio_ibl", "orbit",
+        "focus_part", "ghost_alpha", "clip_plane", "no_grid", "no_overlay", "no_backface_highlight",
+        "max_triangles", "max_vertices", "max_instances", "max_memory_mb"
     ])]
     pub(crate) session: Option<PathBuf>,
     /// Write a recipe revision from the session. The .bzi or .json suffix selects the format.
@@ -85,23 +90,46 @@ pub(crate) struct BuildArgs {
     #[arg(long, value_name = "PATH")]
     pub(crate) render: Option<PathBuf>,
     /// One or more comma-separated modes [default with --render: clay].
-    #[arg(long = "mode", value_enum, value_delimiter = ',')]
-    pub(crate) modes: Option<Vec<RenderMode>>,
+    #[arg(long = "mode", value_enum, value_delimiter = ',', requires = "render")]
+    pub(crate) modes: Option<Vec<RenderModeArg>>,
     /// Arrange four panels (default), or one panel.
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, requires = "render")]
     pub(crate) layout: Option<RenderLayout>,
     /// Render a single view [default for single layout: iso].
-    #[arg(long, value_enum)]
-    view: Option<BuildView>,
+    #[arg(long, value_enum, requires = "render")]
+    pub(crate) view: Option<RenderViewArg>,
     /// Output width and height [default: 1024 for quad, 512 for single].
-    #[arg(long, value_name = "PX", value_parser = clap::value_parser!(u32).range(2..=2048))]
+    #[arg(long, value_name = "PX", value_parser = clap::value_parser!(u32).range(2..=2048), requires = "render")]
     pub(crate) size: Option<u32>,
+    /// Hide the ground grid.
+    #[arg(long, requires = "render")]
+    pub(crate) no_grid: bool,
+    /// Hide panel labels, orientation axes, and the part legend.
+    #[arg(long, requires = "render")]
+    pub(crate) no_overlay: bool,
     /// Add depth-buffer ambient occlusion in supported preview modes.
     #[arg(long, requires = "render")]
     pub(crate) ssao: bool,
     /// Draw a metric scale bar and model dimensions.
     #[arg(long, requires = "render")]
     pub(crate) show_dimensions: bool,
+    #[command(flatten)]
+    pub(crate) inspection: InspectionArgs,
+    /// Disable crimson tinting of backfaces.
+    #[arg(long, requires = "render")]
+    pub(crate) no_backface_highlight: bool,
+    /// Maximum candidate triangles across all preview placements.
+    #[arg(long, value_name = "COUNT", requires = "render")]
+    pub(crate) max_triangles: Option<usize>,
+    /// Maximum vertices across all preview placements.
+    #[arg(long, value_name = "COUNT", requires = "render")]
+    pub(crate) max_vertices: Option<usize>,
+    /// Maximum visible mesh placements in the preview.
+    #[arg(long, value_name = "COUNT", requires = "render")]
+    pub(crate) max_instances: Option<usize>,
+    /// Maximum estimated preview working memory in MiB.
+    #[arg(long, value_name = "MB", requires = "render")]
+    pub(crate) max_memory_mb: Option<usize>,
     /// Audit and/or render the evaluated pose at this time in seconds.
     #[arg(long, value_name = "SECONDS", value_parser = finite_seconds, allow_negative_numbers = true)]
     pub(crate) pose_at: Option<f64>,
@@ -145,17 +173,8 @@ impl BuildArgs {
         }
         self.contacts
             .check_flags(self.contact_preview() || self.sweep.kinematic_sweep)?;
-        if self.layout.is_some() && self.view.is_some() {
-            return Err("--layout conflicts with --view.");
-        }
-        if self.render.is_none() && self.modes.is_some() {
-            return Err("--mode requires --render.");
-        }
-        if self.render.is_none()
-            && (self.layout.is_some() || self.view.is_some() || self.size.is_some())
-        {
-            return Err("--layout, --view and --size require --render.");
-        }
+        self.inspection
+            .check_layout(self.layout, self.view.is_some())?;
         if self.pose_at.is_some() && self.render.is_none() && !self.lint {
             return Err("--pose-at requires --render or --lint.");
         }
@@ -190,7 +209,7 @@ impl BuildArgs {
             && self
                 .modes
                 .as_deref()
-                .is_some_and(|modes| modes.contains(&RenderMode::Contact))
+                .is_some_and(|modes| modes.contains(&RenderModeArg::Contact))
     }
 
     pub(crate) fn engine(&self) -> CsgEngineKind {
@@ -199,15 +218,6 @@ impl BuildArgs {
             Engine::Exact => CsgEngineKind::Exact,
             Engine::Robust => CsgEngineKind::Robust,
         }
-    }
-
-    pub(crate) fn view(&self) -> Option<RenderView> {
-        self.view.map(|view| match view {
-            BuildView::Iso => RenderView::Iso,
-            BuildView::Front => RenderView::Front,
-            BuildView::Side => RenderView::Right,
-            BuildView::Top => RenderView::Top,
-        })
     }
 }
 
@@ -219,9 +229,160 @@ enum Engine {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
-enum BuildView {
+pub(crate) enum RenderViewArg {
     Iso,
+    /// Isometric view from the back-right corner.
+    #[value(alias = "iso_back")]
+    IsoBack,
     Front,
-    Side,
+    Back,
+    Left,
+    #[value(alias = "side")]
+    Right,
     Top,
+    Bottom,
+}
+
+impl RenderViewArg {
+    fn legacy(self) -> RenderView {
+        match self {
+            Self::Iso => RenderView::Iso,
+            Self::IsoBack | Self::Back => RenderView::Back,
+            Self::Front => RenderView::Front,
+            Self::Left => RenderView::Left,
+            Self::Right => RenderView::Right,
+            Self::Top => RenderView::Top,
+            Self::Bottom => RenderView::Bottom,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum RenderModeArg {
+    Clay,
+    /// World-space surface normals (also normal-map or normal_map).
+    #[value(alias = "normal-map", alias = "normal_map")]
+    Normals,
+    Wireframe,
+    Meshlets,
+    Albedo,
+    Shaded,
+    Contact,
+    #[value(alias = "part_id")]
+    PartId,
+    /// Clay with high-contrast silhouettes and depth breaks.
+    #[value(alias = "edge_highlight")]
+    EdgeHighlight,
+}
+
+impl RenderModeArg {
+    pub(crate) fn legacy(self) -> RenderMode {
+        match self {
+            Self::Clay => RenderMode::Clay,
+            Self::Normals => RenderMode::Normals,
+            Self::Wireframe | Self::EdgeHighlight => RenderMode::Wireframe,
+            Self::Meshlets => RenderMode::Meshlets,
+            Self::Albedo => RenderMode::Albedo,
+            Self::Shaded => RenderMode::Shaded,
+            Self::Contact => RenderMode::Contact,
+            Self::PartId => RenderMode::PartId,
+        }
+    }
+}
+
+/// Extends the asset renderer's selectors while leaving the session selectors on their wire types.
+pub(crate) struct AssetRenderArgs {
+    pub(crate) asset: RenderArgs,
+    pub(crate) modes: Vec<RenderModeArg>,
+    pub(crate) view: Option<RenderViewArg>,
+}
+
+impl FromArgMatches for AssetRenderArgs {
+    fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut ArgMatches) -> Result<Self, clap::Error> {
+        let modes: Vec<_> = matches
+            .get_raw("modes")
+            .into_iter()
+            .flatten()
+            .map(parsed_enum)
+            .collect();
+        let view = matches
+            .get_raw("view")
+            .and_then(|mut raw| raw.next())
+            .map(parsed_enum);
+        let asset = RenderArgs::from_arg_matches_mut(matches)?;
+        Ok(Self { asset, modes, view })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
+        if let Some(modes) = matches.get_raw("modes") {
+            self.modes = modes.map(parsed_enum).collect();
+        }
+        if let Some(view) = matches.get_raw("view").and_then(|mut raw| raw.next()) {
+            self.view = Some(parsed_enum(view));
+        }
+        self.asset.update_from_arg_matches(matches)
+    }
+}
+
+impl Args for AssetRenderArgs {
+    fn augment_args(command: clap::Command) -> clap::Command {
+        asset_render_selectors(RenderArgs::augment_args(command))
+    }
+
+    fn augment_args_for_update(command: clap::Command) -> clap::Command {
+        asset_render_selectors(RenderArgs::augment_args_for_update(command))
+    }
+}
+
+fn parsed_enum<T: ValueEnum>(value: &std::ffi::OsStr) -> T {
+    T::from_str(value.to_str().expect("validated UTF-8 enum"), false).expect("validated enum value")
+}
+
+fn asset_render_selectors(command: clap::Command) -> clap::Command {
+    command
+        .mut_arg("modes", |arg| {
+            arg.value_parser(EnumValueParser::<RenderModeArg>::new().map(RenderModeArg::legacy))
+        })
+        .mut_arg("view", |arg| {
+            arg.value_parser(EnumValueParser::<RenderViewArg>::new().map(RenderViewArg::legacy))
+        })
+        .mut_arg("clip_plane", clip_plane_arg)
+}
+
+pub(super) fn clip_plane_arg(arg: clap::Arg) -> clap::Arg {
+    arg.value_name("AXIS=OFFSET|NX,NY,NZ,OFFSET")
+        .value_parser(parse_preview_clip_plane)
+}
+
+fn parse_preview_clip_plane(raw: &str) -> Result<RenderClipPlane, String> {
+    const EXPECTED: &str = "expected x=offset, y=offset, z=offset or nx,ny,nz,offset";
+    let (normal, offset_m) = if let Some((axis, offset)) = raw.split_once('=') {
+        let normal = match axis.trim() {
+            "x" => [1.0, 0.0, 0.0],
+            "y" => [0.0, 1.0, 0.0],
+            "z" => [0.0, 0.0, 1.0],
+            _ => return Err(EXPECTED.into()),
+        };
+        (normal, offset.trim().parse().map_err(|_| EXPECTED)?)
+    } else {
+        let mut parts = raw.split(',');
+        let mut values = [0.0; 4];
+        for value in &mut values {
+            *value = parts
+                .next()
+                .and_then(|part| part.trim().parse().ok())
+                .ok_or(EXPECTED)?;
+        }
+        if parts.next().is_some() {
+            return Err(EXPECTED.into());
+        }
+        let [x, y, z, offset_m] = values;
+        ([x, y, z], offset_m)
+    };
+    PreviewClipPlane::new(normal, offset_m).map_err(|error| error.to_string())?;
+    Ok(RenderClipPlane { normal, offset_m })
 }
