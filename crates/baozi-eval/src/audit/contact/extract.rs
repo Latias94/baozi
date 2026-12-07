@@ -1,12 +1,11 @@
 use std::cell::Cell;
 
 use baozi_core::{
-    CollisionRole, LogicalMesh, MeshInstance, MeshInstanceId, NodeId, Primitive, Scene,
-    TopologyKind, physics::robotics_geometry_parent,
+    LogicalMesh, MeshInstance, MeshInstanceId, NodeId, Primitive, Scene, TopologyKind,
 };
 
 use crate::deform::{ABSOLUTE_MORPH_ROW_BYTES, Morphs};
-use crate::occurrence::{MeshPlacements, MeshSources};
+use crate::occurrence::{MeshPlacements, MeshSources, contact_owner};
 use crate::{EvalError, EvaluatedPrimitive, ScenePose, WidePose, preview::topology::convex_planar};
 
 use super::bvh::Bvh;
@@ -68,12 +67,12 @@ pub(super) fn visit_sources(
 
 fn link(scene: &Scene, instance: &MeshInstance) -> Option<NodeId> {
     let node = scene.node(instance.node)?;
-    robotics_geometry_parent(node).or_else(|| {
-        (node.rigid_body.is_some()
-            || node.joint.is_some()
-            || instance.collision_role == CollisionRole::Collision)
-            .then_some(instance.node)
-    })
+    let owner = contact_owner(scene, instance.node);
+    (owner != instance.node
+        || node.rigid_body.is_some()
+        || node.joint.is_some()
+        || instance.collision_role.is_collision())
+    .then_some(owner)
 }
 
 impl Source<'_> {

@@ -1,13 +1,18 @@
-use std::{collections::BTreeMap, f64::consts::PI, fmt::Write};
-
-use baozi_core::{
-    CancellationToken, KinematicJointKind, NodeId, Scene, physics::robotics_geometry_parent,
+use std::{
+    collections::BTreeMap,
+    f64::consts::PI,
+    fmt::{self, Write},
 };
 
-use crate::pose::{evaluate_joint_pose_into, validate_joint_scene};
+use baozi_core::{CancellationToken, KinematicJointKind, MetadataValue, NodeId, Scene};
+
+use crate::occurrence::contact_owner;
+use crate::pose::{evaluate_joint_pose_into, prismatic_axis, validate_joint_scene};
 use crate::{EvalError, ScenePose, check_cancelled, checkpoint};
 
 use super::{ContactAuditConfig, ContactAuditReport, ContactClassification, contact};
+
+const DIAGNOSTIC_LABEL_BYTES: usize = 128;
 
 /// How the kinematic sweep covers the joint domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -24,16 +29,17 @@ pub enum SweepCoverage {
 pub struct KinematicSweepConfig {
     /// Number of samples per movable joint, in `2..=33`. Defaults to nine.
     pub samples_per_joint: usize,
-    /// Samples joint pairs in scenes with two to four movable joints. Enabled by default.
+    /// Samples all movable joint pairs with available ranges. Enabled by default.
     pub check_pairs: bool,
-    /// Maximum number of joint pairs to sample in scene order. Defaults to six.
+    /// Maximum number of movable joint pairs to admit when pair checking is enabled.
+    /// Defaults to six.
     pub max_joint_pairs: usize,
     /// Maximum number of pose evaluations to admit, including rest. Defaults to 256.
     pub max_pose_evaluations: usize,
     /// Allows direct parent-child joint neighbors to intersect while retaining their evidence.
     /// Disabled by default.
     pub exempt_direct_joint_neighbors: bool,
-    /// Contact tolerances, mating exemptions, and per-pose budgets.
+    /// Contact tolerances and mating exemptions, with memory shared by the sweep and each audit.
     pub contacts: ContactAuditConfig,
 }
 
@@ -92,6 +98,7 @@ pub struct KinematicSweepReport {
     /// The first diagnostic explaining incomplete results.
     pub incomplete_reason: Option<String>,
     /// Names of movable joints in scene node order, including joints with no sampled range.
+    /// Admission failures can leave this empty.
     pub movable_joints: Vec<String>,
     /// Configured number of samples in each single-joint grid.
     pub samples_per_joint: usize,
@@ -112,8 +119,9 @@ pub struct KinematicSweepReport {
 /// report incomplete. Pair grids use the first, middle, and last samples of each joint
 /// where available. Single-joint and pair grids leave all other joints at zero.
 ///
-/// The pose count and pose storage are admitted before any pose is evaluated. Contact
-/// limits apply at each sample, and missing intersection details leave the report incomplete.
+/// The joint pair count, pose count, and storage are admitted before any pose is evaluated.
+/// Retained intersections share the memory budget with the pose and current contact audit.
+/// Contact limits apply at each sample, and missing intersection details leave the report incomplete.
 /// Use the report to assess the sampled poses. Motion between samples is outside its coverage.
 ///
 /// # Errors
@@ -147,40 +155,67 @@ pub fn analyze_kinematic_sweep(
         pose_evaluations: 0,
         collisions: Vec::new(),
     };
-    let grids = joint_grids(scene, &mut report, meters_per_unit, cancellation)?;
-    let pair_cap = if config.check_pairs && report.movable_joints.len() <= 4 {
-        config.max_joint_pairs
-    } else {
-        0
-    };
-    let pairs = || joint_pairs(&grids).take(pair_cap);
-    let pair_samples = samples.min(3);
-    let planned = grids.len().checked_mul(samples).and_then(|singles| {
-        // At most six pairs can contribute, each with up to nine combinations.
-        singles.checked_add(1 + pairs().count() * pair_samples * pair_samples)
-    });
-    if planned.is_none_or(|count| count > config.max_pose_evaluations) {
-        let count = planned.map_or_else(|| "overflowed".into(), |count| count.to_string());
-        report.reject_admission(format!(
-            "planned pose count ({count}) exceeds max_pose_evaluations ({})",
-            config.max_pose_evaluations
-        ));
+    if scene.metadata.get("baozi.robotics.collision_omitted") == Some(&MetadataValue::Bool(true)) {
+        report.mark_incomplete(|| {
+            "source robotics collision geometry was omitted during import".into()
+        });
         return Ok(report);
     }
 
-    let moved_joints = if pairs().next().is_some() {
+    let storage = joint_storage(scene, cancellation)?;
+    let sampled_pairs = if config.check_pairs {
+        let requested = pair_count(storage.movable);
+        if requested > config.max_joint_pairs as u128 {
+            report.mark_incomplete(|| {
+                format!(
+                    "requested joint pair count ({requested}) exceeds max_joint_pairs ({})",
+                    config.max_joint_pairs
+                )
+            });
+            return Ok(report);
+        }
+        pair_count(storage.grids)
+    } else {
+        0
+    };
+    let pair_samples = samples.min(3);
+    let planned = 1
+        + storage.grids as u128 * samples as u128
+        + sampled_pairs * (pair_samples * pair_samples) as u128;
+    if planned > config.max_pose_evaluations as u128 {
+        report.mark_incomplete(|| {
+            format!(
+                "planned pose count ({planned}) exceeds max_pose_evaluations ({})",
+                config.max_pose_evaluations
+            )
+        });
+        return Ok(report);
+    }
+
+    let Some(storage_bytes) = storage
+        .bytes
+        .and_then(|bytes| config.contacts.max_memory_bytes.checked_sub(bytes))
+    else {
+        report.mark_incomplete(|| {
+            "joint names and sample grids exceed the contact audit memory budget".into()
+        });
+        return Ok(report);
+    };
+    let moved_joints = if sampled_pairs > 0 {
         2
     } else {
-        grids.len().min(1)
+        storage.grids.min(1)
     };
     let pose_bytes = crate::pose_memory::pose_bytes(scene, cancellation, "kinematic sweep pose")?;
     let pose_bytes = pose_bytes.saturating_add(moved_joints * size_of::<(usize, [[f64; 4]; 4])>());
-    let Some(contact_bytes) = config.contacts.max_memory_bytes.checked_sub(pose_bytes) else {
-        report.reject_admission(format!(
-            "joint pose needs {pose_bytes} bytes, exceeding the contact audit memory budget"
+    let Some(mut contact_bytes) = storage_bytes.checked_sub(pose_bytes) else {
+        report.mark_incomplete(|| format!(
+            "joint pose needs {pose_bytes} bytes, exceeding the remaining contact audit memory budget"
         ));
         return Ok(report);
     };
+
+    let grids = joint_grids(scene, &mut report, &storage, meters_per_unit, cancellation)?;
     for (index, grid) in grids.iter().enumerate() {
         checkpoint(cancellation, index)?;
         let largest = if grid.kind == KinematicJointKind::Prismatic {
@@ -196,9 +231,20 @@ pub fn analyze_kinematic_sweep(
     }
 
     let mut pose = ScenePose::default();
-    let mut sample = |values| {
+    let mut sample = |values: &[(&str, f64)]| -> Result<bool, EvalError> {
         check_cancelled(cancellation)?;
-        evaluate_joint_pose_into(scene, &values, meters_per_unit, &mut pose, cancellation)?;
+        evaluate_joint_pose_into(
+            scene,
+            values.len(),
+            |name| {
+                values
+                    .iter()
+                    .find_map(|&(joint, q)| (name == joint).then_some(q))
+            },
+            meters_per_unit,
+            &mut pose,
+            cancellation,
+        )?;
         let analysis = contact::analyze_pose_contacts_with_memory(
             scene,
             &pose,
@@ -207,33 +253,94 @@ pub fn analyze_kinematic_sweep(
             cancellation,
         )?;
         report.pose_evaluations += 1;
-        report.record_contacts(
+        if !analysis.report.incomplete && analysis.report.status_counts.intersecting == 0 {
+            return Ok(true);
+        }
+        let available = contact_bytes.saturating_sub(analysis.bytes().unwrap_or(usize::MAX));
+        let mut record_bytes = available;
+        let can_continue = report.record_contacts(
             scene,
-            &values,
+            values,
             &analysis.report,
             config.exempt_direct_joint_neighbors,
+            &mut record_bytes,
             cancellation,
-        )
+        )?;
+        contact_bytes -= available - record_bytes;
+        Ok(can_continue)
     };
-    sample(BTreeMap::new())?;
-    for grid in &grids {
-        for index in 0..samples {
-            sample(BTreeMap::from([(grid.name, grid.sample(index))]))?;
+    'sweep: {
+        if !sample(&[])? {
+            break 'sweep;
         }
-    }
-    let coarse = &[0, samples / 2, samples - 1][..pair_samples];
-    for (a, b) in pairs() {
-        for &left in coarse {
-            for &right in coarse {
-                sample(BTreeMap::from([
-                    (a.name, a.sample(left)),
-                    (b.name, b.sample(right)),
-                ]))?;
+        for grid in &grids {
+            for index in 0..samples {
+                if !sample(&[(grid.name, grid.sample(index))])? {
+                    break 'sweep;
+                }
+            }
+        }
+        if sampled_pairs > 0 {
+            let coarse = &[0, samples / 2, samples - 1][..pair_samples];
+            for (a, b) in joint_pairs(&grids) {
+                // Keep pair labels in name order while sampling combinations in scene order.
+                for &left in coarse {
+                    for &right in coarse {
+                        let mut values = [(a.name, a.sample(left)), (b.name, b.sample(right))];
+                        if a.name > b.name {
+                            values.swap(0, 1);
+                        }
+                        if !sample(&values)? {
+                            break 'sweep;
+                        }
+                    }
+                }
             }
         }
     }
     check_cancelled(cancellation)?;
     Ok(report)
+}
+
+fn pair_count(joints: usize) -> u128 {
+    joints as u128 * joints.saturating_sub(1) as u128 / 2
+}
+
+struct JointStorage {
+    movable: usize,
+    grids: usize,
+    bytes: Option<usize>,
+}
+
+fn joint_storage(
+    scene: &Scene,
+    cancellation: Option<&CancellationToken>,
+) -> Result<JointStorage, EvalError> {
+    let mut storage = JointStorage {
+        movable: 0,
+        grids: 0,
+        bytes: Some(0),
+    };
+    for (index, node) in scene.nodes.iter().enumerate() {
+        checkpoint(cancellation, index)?;
+        let Some(joint) = &node.joint else {
+            continue;
+        };
+        let has_grid = match joint.kind {
+            KinematicJointKind::Fixed => continue,
+            KinematicJointKind::Continuous | KinematicJointKind::Revolute => true,
+            KinematicJointKind::Prismatic => joint.limits.is_some(),
+            _ => return Err(EvalError::Unsupported("kinematic joint kind")),
+        };
+        storage.movable += 1;
+        storage.grids += usize::from(has_grid);
+        let overhead = size_of::<String>() + usize::from(has_grid) * size_of::<JointGrid<'_>>();
+        storage.bytes = storage
+            .bytes
+            .and_then(|bytes| bytes.checked_add(overhead)?.checked_add(joint.name.len()));
+    }
+    check_cancelled(cancellation)?;
+    Ok(storage)
 }
 
 struct JointGrid<'a> {
@@ -276,38 +383,45 @@ impl JointGrid<'_> {
 fn joint_grids<'a>(
     scene: &'a Scene,
     report: &mut KinematicSweepReport,
+    storage: &JointStorage,
     meters_per_unit: f64,
     cancellation: Option<&CancellationToken>,
 ) -> Result<Vec<JointGrid<'a>>, EvalError> {
     let mut grids = Vec::new();
+    grids.try_reserve_exact(storage.grids)?;
+    report.movable_joints.try_reserve_exact(storage.movable)?;
     for (index, node) in scene.nodes.iter().enumerate() {
         checkpoint(cancellation, index)?;
         let Some(joint) = &node.joint else {
             continue;
         };
-        match joint.kind {
-            KinematicJointKind::Fixed => continue,
-            KinematicJointKind::Revolute
-            | KinematicJointKind::Continuous
-            | KinematicJointKind::Prismatic => (),
-            _ => return Err(EvalError::Unsupported("kinematic joint kind")),
+        if joint.kind == KinematicJointKind::Fixed {
+            continue;
         }
-        report.movable_joints.try_reserve(1)?;
-        report.movable_joints.push(joint.name.clone());
+        report.movable_joints.push(copy_text(&joint.name)?);
         let (lower, upper, intervals) = match joint.limits {
-            Some(limits) if joint.kind == KinematicJointKind::Prismatic => (
-                limits.lower * meters_per_unit,
-                limits.upper * meters_per_unit,
-                report.samples_per_joint - 1,
-            ),
+            Some(limits) if joint.kind == KinematicJointKind::Prismatic => {
+                let (_, scale) =
+                    prismatic_axis(scene, node, joint.axis, meters_per_unit, cancellation)?;
+                (
+                    limits.lower * scale,
+                    limits.upper * scale,
+                    report.samples_per_joint - 1,
+                )
+            }
             Some(limits) => (limits.lower, limits.upper, report.samples_per_joint - 1),
             None if joint.kind == KinematicJointKind::Prismatic => {
-                report.mark_incomplete(|| format!("prismatic joint {} has no limits", joint.name));
+                report.mark_incomplete(|| {
+                    if joint.name.len() <= DIAGNOSTIC_LABEL_BYTES {
+                        format!("prismatic joint {} has no limits", joint.name)
+                    } else {
+                        "a prismatic joint has no limits".into()
+                    }
+                });
                 continue;
             }
             None => (-PI, PI, report.samples_per_joint),
         };
-        grids.try_reserve(1)?;
         grids.push(JointGrid {
             name: &joint.name,
             kind: joint.kind,
@@ -336,29 +450,36 @@ impl KinematicSweepReport {
         self.incomplete_reason.get_or_insert_with(reason);
     }
 
-    fn reject_admission(&mut self, reason: String) {
-        let earlier = self.incomplete_reason.take();
-        self.mark_incomplete(|| match earlier {
-            Some(earlier) => format!("{reason}. {earlier}"),
-            None => reason,
-        });
-    }
-
     fn record_contacts(
         &mut self,
         scene: &Scene,
-        values: &BTreeMap<&str, f64>,
+        values: &[(&str, f64)],
         contacts: &ContactAuditReport,
         exempt_neighbors: bool,
+        remaining: &mut usize,
         cancellation: Option<&CancellationToken>,
-    ) -> Result<(), EvalError> {
-        if !contacts.incomplete && contacts.status_counts.intersecting == 0 {
-            return Ok(());
-        }
-        let label = pose_label(values);
+    ) -> Result<bool, EvalError> {
+        let label = PoseLabel(values);
+        let label_bytes = label.bytes();
+        let diagnostic_label: &dyn fmt::Display =
+            if label_bytes.is_some_and(|bytes| bytes <= DIAGNOSTIC_LABEL_BYTES) {
+                &label
+            } else {
+                &"a sampled pose"
+            };
         if contacts.incomplete {
-            self.mark_incomplete(|| format!("contact audit incomplete at {label}"));
+            self.mark_incomplete(|| format!("contact audit incomplete at {diagnostic_label}"));
         }
+        // Each record stores at most two joint values in one BTreeMap leaf. Allow for
+        // spare slots and node bookkeeping as well as the owned key bytes.
+        let map_bytes = if values.is_empty() { 0 } else { 512 };
+        let payload_bytes = label_bytes.and_then(|bytes| {
+            values
+                .iter()
+                .try_fold(bytes.checked_add(map_bytes)?, |bytes, (name, _)| {
+                    bytes.checked_add(name.len())
+                })
+        });
         let mut retained = 0;
         for (index, pair) in contacts.pairs.iter().enumerate() {
             checkpoint(cancellation, index)?;
@@ -371,25 +492,48 @@ impl KinematicSweepReport {
                 contacts.bodies[pair.body_b].node,
             ) else {
                 self.mark_incomplete(|| {
-                    format!("intersecting contact bodies lack an owning node at {label}")
+                    format!("intersecting contact bodies lack an owning node at {diagnostic_label}")
                 });
                 continue;
             };
-            let node_a = robotics_geometry_parent(&scene[a]).unwrap_or(a);
-            let node_b = robotics_geometry_parent(&scene[b]).unwrap_or(b);
+            let node_a = contact_owner(scene, a);
+            let node_b = contact_owner(scene, b);
             let is_direct_joint_neighbor =
                 direct_joint(scene, node_a, node_b) || direct_joint(scene, node_b, node_a);
             self.passed &= pair.exempted_mating || (exempt_neighbors && is_direct_joint_neighbor);
-            self.collisions.try_reserve(1)?;
+            let label_a = contacts.body_label(pair.body_a);
+            let label_b = contacts.body_label(pair.body_b);
+            let bytes = payload_bytes.and_then(|bytes| {
+                bytes
+                    .checked_add(label_a.map_or(0, str::len))?
+                    .checked_add(label_b.map_or(0, str::len))
+            });
+            if !self.reserve_collision(bytes, remaining)? {
+                let reason =
+                    "kinematic sweep collision records exceed the contact audit memory budget";
+                let earlier = self.incomplete_reason.take();
+                self.mark_incomplete(|| match earlier {
+                    Some(earlier) => format!("{reason}. {earlier}"),
+                    None => reason.into(),
+                });
+                return Ok(false);
+            }
+            let mut pose_label = String::new();
+            pose_label.try_reserve_exact(label_bytes.expect("label bytes were admitted"))?;
+            write!(pose_label, "{label}").expect("writing to String succeeds");
+            let mut joint_values = BTreeMap::new();
+            for &(name, q) in values {
+                joint_values.insert(copy_text(name)?, q);
+            }
             self.collisions.push(KinematicSweepCollision {
-                pose_label: label.clone(),
-                joint_values: values.iter().map(|(&name, &q)| (name.into(), q)).collect(),
+                pose_label,
+                joint_values,
                 body_a: pair.body_a,
                 body_b: pair.body_b,
                 node_a,
                 node_b,
-                label_a: contacts.body_label(pair.body_a).map(str::to_owned),
-                label_b: contacts.body_label(pair.body_b).map(str::to_owned),
+                label_a: label_a.map(copy_text).transpose()?,
+                label_b: label_b.map(copy_text).transpose()?,
                 is_direct_joint_neighbor,
                 min_surface_distance_m: pair.min_surface_distance_m.unwrap_or(0.0),
                 classification: pair.classification,
@@ -397,10 +541,33 @@ impl KinematicSweepReport {
         }
         if retained < contacts.status_counts.intersecting {
             self.mark_incomplete(|| {
-                format!("contact audit omitted intersection details at {label}")
+                format!("contact audit omitted intersection details at {diagnostic_label}")
             });
         }
-        Ok(())
+        Ok(true)
+    }
+
+    fn reserve_collision(
+        &mut self,
+        payload_bytes: Option<usize>,
+        remaining: &mut usize,
+    ) -> Result<bool, EvalError> {
+        let Some(available) = payload_bytes.and_then(|bytes| remaining.checked_sub(bytes)) else {
+            return Ok(false);
+        };
+        let size = size_of::<KinematicSweepCollision>();
+        let capacity = self.collisions.capacity();
+        if self.collisions.len() == capacity {
+            // A reallocation can briefly hold both buffers. Charge the whole replacement
+            // against the remaining budget before releasing the old capacity.
+            let target = (available / size).min(capacity.saturating_mul(2).max(1));
+            if target <= capacity {
+                return Ok(false);
+            }
+            self.collisions.try_reserve_exact(target - capacity)?;
+        }
+        *remaining = available - (self.collisions.capacity() - capacity) * size;
+        Ok(true)
     }
 }
 
@@ -408,16 +575,43 @@ fn direct_joint(scene: &Scene, child: NodeId, parent: NodeId) -> bool {
     scene[child].parent == Some(parent) && scene[child].joint.is_some()
 }
 
-fn pose_label(values: &BTreeMap<&str, f64>) -> String {
-    if values.is_empty() {
-        return "rest".into();
-    }
-    let mut label = String::new();
-    for (name, q) in values {
-        if !label.is_empty() {
-            label.push(',');
+fn copy_text(source: &str) -> Result<String, EvalError> {
+    let mut text = String::new();
+    text.try_reserve_exact(source.len())?;
+    text.push_str(source);
+    Ok(text)
+}
+
+struct PoseLabel<'a>(&'a [(&'a str, f64)]);
+
+impl fmt::Display for PoseLabel<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() {
+            return out.write_str("rest");
         }
-        write!(label, "{name}={q:.4}").expect("writing to String succeeds");
+        for (index, (name, q)) in self.0.iter().enumerate() {
+            if index != 0 {
+                out.write_str(",")?;
+            }
+            write!(out, "{name}={q:.4}")?;
+        }
+        Ok(())
     }
-    label
+}
+
+impl PoseLabel<'_> {
+    fn bytes(&self) -> Option<usize> {
+        struct ByteCount(usize);
+
+        impl Write for ByteCount {
+            fn write_str(&mut self, text: &str) -> fmt::Result {
+                self.0 = self.0.checked_add(text.len()).ok_or(fmt::Error)?;
+                Ok(())
+            }
+        }
+
+        let mut count = ByteCount(0);
+        write!(count, "{self}").ok()?;
+        Some(count.0)
+    }
 }

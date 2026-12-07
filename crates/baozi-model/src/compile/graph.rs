@@ -11,6 +11,7 @@ pub(crate) fn validate(
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
+    control.check()?;
     ledger.charge_buffer(recipe.defs.len(), 4 * size_of::<&str>())?;
     let mut graph = Graph {
         recipe,

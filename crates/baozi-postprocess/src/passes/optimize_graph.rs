@@ -15,7 +15,8 @@ use crate::{PassContext, PostProcessError, PostProcessPass, context::ArenaEdit};
 /// A hoisted single placement uses a local instance transform when its offset is non-identity.
 /// Folding decomposable local transforms preserves their representability as TRS.
 /// Nodes with `baozi:pin = true` keep their authored local transforms and ancestor paths.
-/// Rigid bodies and joints also keep their local transforms and parent paths.
+/// Rigid bodies, joints, and explicit collision owners also keep their local transforms and
+/// parent paths.
 /// Authored hidden nodes, their direct children, and visibility animation targets survive.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -101,7 +102,10 @@ fn protected_nodes(
     }
     for instance in &scene.mesh_instances {
         ctx.check_cancelled()?;
-        if instance.skin.is_some() || instance.instance_transforms.is_some() {
+        if instance.skin.is_some()
+            || instance.instance_transforms.is_some()
+            || instance.collision_role.is_collision()
+        {
             protect_path(Some(instance.node))?;
         }
     }

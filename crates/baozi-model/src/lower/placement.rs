@@ -26,6 +26,23 @@ struct Context<'a> {
     depth: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LinkGeometryRole {
+    Preserve,
+    Visual,
+    Collision,
+}
+
+impl LinkGeometryRole {
+    pub(super) fn map_role(self, source: CollisionRole) -> Option<CollisionRole> {
+        match self {
+            Self::Preserve => Some(source),
+            Self::Visual => source.is_visual().then_some(CollisionRole::Visual),
+            Self::Collision => Some(CollisionRole::Collision),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct PlacedNodes {
     pub(super) node: NodeId,
@@ -76,7 +93,11 @@ impl SceneLowerer<'_> {
         content.path = &path;
         content.depth += 1;
         let content_node = content.parent.expect("placement has a scene node");
-        let exact_to_local = mul(&invert_affine(&content.actual)?, &content.exact);
+        let exact_to_local = if placement.link.is_some() {
+            content.pending
+        } else {
+            mul(&invert_affine(&content.actual)?, &content.exact)
+        };
         let geometry_exact = mul(&content.exact, &placement.value.mat);
         self.publish_sockets(placement, &path, &geometry_exact)?;
         let mut anonymous_index = 0;
@@ -263,7 +284,7 @@ impl SceneLowerer<'_> {
         actual: &Mat4D,
         geometry_exact: &Mat4D,
         material: Option<MaterialSlotId>,
-        link_role: Option<CollisionRole>,
+        link_role: Option<LinkGeometryRole>,
     ) -> Result<Option<MeshInstanceId>, ModelError> {
         let geometry_actual = if link_role.is_some() {
             &IDENTITY
@@ -353,7 +374,9 @@ impl SceneLowerer<'_> {
         let instance = self.add_mesh(mesh_node, mesh)?;
         self.scene[instance].skin = skin.map(|(id, _)| id);
         if let Some(role) = link_role {
-            self.scene[instance].collision_role = role;
+            self.scene[instance].collision_role = role
+                .map_role(CollisionRole::Visual)
+                .expect("generated link geometry is retained");
         }
         Ok(Some(instance))
     }

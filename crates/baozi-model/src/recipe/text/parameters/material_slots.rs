@@ -48,8 +48,9 @@ pub(in crate::recipe::text) fn remap_literal_material_slots(
                     {
                         remap_material_slot(number, slots);
                     }
+                    let variant = shape.joint_variant(object);
                     for (key, item) in object {
-                        push(&mut stack, (item, shape.field(key)), ledger)?;
+                        push(&mut stack, (item, shape.field(key, variant)), ledger)?;
                     }
                 }
                 (Value::Array(items), Shape::Array(child)) => {

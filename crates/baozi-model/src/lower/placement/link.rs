@@ -1,18 +1,20 @@
 use std::sync::Arc;
 
 use baozi_core::{
-    CollisionRole, Material, MaterialId, MeshInstanceId, Node, NodeId, RigidBodyKind,
+    KinematicJointKind, Material, MaterialId, MeshInstanceId, Node, NodeId, RigidBodyKind,
     RigidBodyPhysics,
 };
 
-use super::{Context, SceneLowerer, core_matrix, core_trs, placement_path};
+use super::{Context, LinkGeometryRole, SceneLowerer, core_matrix, core_trs, placement_path};
 use crate::budget::{ModelLedger, overflow};
 use crate::compile::{Link, Placement, Shape};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::external::{core_affine_to_row_major, extract_link_solid};
 use crate::material::MaterialSlotId;
-use crate::math::{IDENTITY, Mat4D, det3, dot, invert_affine, length, mul, scale};
+use crate::math::{
+    IDENTITY, Mat4D, det3, dot, invert_affine, length, mul, orthonormal_frame, transform_point, trs,
+};
 use crate::physics::inertia::{self, MassProperties};
 use crate::recipe::{RigidBodyDef, validate_rigid_body_scale};
 
@@ -42,33 +44,63 @@ impl SceneLowerer<'_> {
             }
             node.joint = Some(joint.clone());
         }
-        let local = mul(&context.pending, &placement.mat);
-        let direct_trs = placement
-            .authored
-            .filter(|_| placement.mount.is_none() && context.pending == IDENTITY);
-        let frame = if link.rigid_body.is_some() {
-            let (frame, residual) = body_frame(local)?;
-            context.pending = residual;
+        let placement_frame = if let Some(mount) = &placement.mount {
+            let authored = placement
+                .authored
+                .expect("mounted link has an authored transform");
+            mul(
+                &mount.frame,
+                &trs(authored.translate, authored.rotate_deg, authored.scale),
+            )
+        } else {
+            placement.mat
+        };
+        let exact_frame = mul(&context.exact, &placement_frame);
+        let world_frame = if link.rigid_body.is_some() {
+            let (frame, reflected) = body_frame(exact_frame)?;
+            if reflected && let Some(joint) = &mut node.joint {
+                // body_frame carries the reflection of the X axis in the residual.
+                match joint.kind {
+                    KinematicJointKind::Prismatic => joint.axis[0] = -joint.axis[0],
+                    KinematicJointKind::Revolute | KinematicJointKind::Continuous => {
+                        joint.axis[1] = -joint.axis[1];
+                        joint.axis[2] = -joint.axis[2];
+                    }
+                    _ => {}
+                }
+            }
             frame
         } else {
-            context.pending = IDENTITY;
-            local
+            exact_frame
         };
-        node.transform = match direct_trs {
-            Some(mut authored)
-                if link.rigid_body.is_some() && authored.scale.iter().all(|&s| s > 0.0) =>
-            {
-                authored.scale = [1.0; 3];
-                core_trs(authored)?
+        let frame = relative_frame(&context.actual, &world_frame)?;
+        let direct_trs = placement.authored.filter(|authored| {
+            placement.mount.is_none()
+                && context.pending == IDENTITY
+                && (link.rigid_body.is_none() || authored.scale.iter().all(|&s| s > 0.0))
+        });
+        node.transform = if let Some(mut authored) = direct_trs {
+            // Recover the joint origin even if a parent's TRS rounded away part
+            // of its transform. Keep the authored rotation for animation.
+            authored.translate = std::array::from_fn(|row| frame[row][3]);
+            if link.rigid_body.is_some() {
+                // The local scale compensates for any scale still baked into the
+                // parent node's world transform, keeping the link frame metric.
+                authored.scale = [length(std::array::from_fn(|row| frame[row][0])); 3];
             }
-            Some(authored) if link.rigid_body.is_none() => core_trs(authored)?,
-            _ => core_matrix(&frame)?,
+            core_trs(authored)?
+        } else {
+            core_matrix(&frame)?
         };
         context.actual = mul(
             &context.actual,
             &core_affine_to_row_major(node.transform.to_matrix()),
         );
-        context.exact = mul(&context.actual, &context.pending);
+        // The authored placement includes the mount's child offset and every
+        // ancestor's unrounded transform. Preserve it independently of the node's
+        // f32 frame, carrying any difference into geometry and child placements.
+        context.exact = mul(&context.exact, &placement.mat);
+        context.pending = relative_frame(&context.actual, &context.exact)?;
         let id = self.add_node(context.parent, node)?;
         context.parent = Some(id);
         self.register_placement(placement, id)?;
@@ -89,14 +121,14 @@ impl SceneLowerer<'_> {
                     || body.mass_kg.is_some()
                     || body.density_kg_m3.is_some()
             })
-            .map(LinkMass::new);
-        self.link_shape(
-            placement,
-            *context,
-            CollisionRole::Visual,
-            anonymous,
-            &mut mass,
-        )?;
+            .map(|body| LinkMass::new(body, &context.actual))
+            .transpose()?;
+        let role = if link.collision.is_some() {
+            LinkGeometryRole::Visual
+        } else {
+            LinkGeometryRole::Preserve
+        };
+        self.link_shape(placement, *context, role, anonymous, &mut mass)?;
         let node = context.parent.expect("link node");
         if let Some(body) = link.rigid_body {
             let physics = if let Some(mass) = mass {
@@ -115,7 +147,7 @@ impl SceneLowerer<'_> {
             self.link_shape(
                 &proxy,
                 *context,
-                CollisionRole::Collision,
+                LinkGeometryRole::Collision,
                 &mut 0,
                 &mut None,
             )?;
@@ -130,7 +162,7 @@ impl SceneLowerer<'_> {
         &mut self,
         placement: &Placement,
         context: Context<'_>,
-        role: CollisionRole,
+        role: LinkGeometryRole,
         anonymous: &mut usize,
         mass: &mut Option<LinkMass>,
     ) -> Result<(), ModelError> {
@@ -144,6 +176,7 @@ impl SceneLowerer<'_> {
                 children,
                 Context {
                     pending: local,
+                    exact: mul(&context.exact, &placement.value.mat),
                     ..context
                 },
                 role,
@@ -170,7 +203,7 @@ impl SceneLowerer<'_> {
         &mut self,
         parts: &[Placement],
         context: Context<'_>,
-        role: CollisionRole,
+        role: LinkGeometryRole,
         anonymous: &mut usize,
         mass: &mut Option<LinkMass>,
     ) -> Result<(), ModelError> {
@@ -189,14 +222,8 @@ impl SceneLowerer<'_> {
                 depth: context.depth + 1,
                 ..context
             };
-            if role == CollisionRole::Visual && part.link.is_some() {
-                self.placement(
-                    part,
-                    &Context {
-                        exact: mul(&context.actual, &context.pending),
-                        ..child
-                    },
-                )?;
+            if role != LinkGeometryRole::Collision && part.link.is_some() {
+                self.placement(part, &child)?;
                 continue;
             }
             let path = placement_path(part.name.as_deref(), &child)?;
@@ -204,11 +231,21 @@ impl SceneLowerer<'_> {
             let child = Context {
                 path: &path,
                 pending,
+                exact: mul(&context.exact, &part.mat),
                 inherited_material: context.inherited_material.or(part.material),
                 ..child
             };
-            if role == CollisionRole::Visual {
-                let world = mul(&context.actual, &mul(&pending, &part.value.mat));
+            if role != LinkGeometryRole::Collision {
+                if let Some(name) = &part.name
+                    && !self.folded_link_parts.contains_key(name)
+                {
+                    self.ledger
+                        .charge_buffer(1, size_of::<(String, NodeId)>() + 32)?;
+                    self.ledger.charge_memory(name.len())?;
+                    self.folded_link_parts
+                        .insert(name.clone(), context.parent.expect("link node"));
+                }
+                let world = mul(&child.exact, &part.value.mat);
                 self.publish_sockets(part, &path, &world)?;
             }
             let mut nested_index = 0;
@@ -226,6 +263,7 @@ impl SceneLowerer<'_> {
         instance: Option<MeshInstanceId>,
         material: Option<MaterialSlotId>,
     ) -> Result<(), ModelError> {
+        let metric = mul(&mass.metric_from_local, local);
         let result = match shape {
             Shape::Polygon(mesh, _) => {
                 mass.read_densities(
@@ -238,7 +276,7 @@ impl SceneLowerer<'_> {
                     &mut self.ledger,
                     self.control,
                 )?;
-                inertia::from_poly_mesh(mesh, local, &mut self.ledger, self.control)?
+                inertia::from_poly_mesh(mesh, &metric, &mut self.ledger, self.control)?
             }
             Shape::External(external) => {
                 let mesh = extract_link_solid(&external.scene, &mut self.ledger, self.control)
@@ -253,7 +291,7 @@ impl SceneLowerer<'_> {
                     &mut self.ledger,
                     self.control,
                 )?;
-                inertia::from_poly_mesh(&mesh, local, &mut self.ledger, self.control)?
+                inertia::from_poly_mesh(&mesh, &metric, &mut self.ledger, self.control)?
             }
             _ => {
                 let Some(id) = instance else { return Ok(()) };
@@ -270,20 +308,38 @@ impl SceneLowerer<'_> {
                     &mut self.ledger,
                     self.control,
                 )?;
-                inertia::from_mesh(mesh, &IDENTITY, &mut self.ledger, self.control)?
+                inertia::from_mesh(
+                    mesh,
+                    &mass.metric_from_local,
+                    &mut self.ledger,
+                    self.control,
+                )?
             }
         };
         mass.push(result, &mut self.ledger)
     }
 }
 
-fn body_frame(mut local: Mat4D) -> Result<(Mat4D, Mat4D), ModelError> {
+fn relative_frame(parent: &Mat4D, child: &Mat4D) -> Result<Mat4D, ModelError> {
+    // Subtract the origins before multiplying by the inverse linear transform.
+    // This retains small translation residuals even far from the world origin.
+    let mut parent = *parent;
+    let mut child = *child;
+    for (parent, child) in parent.iter_mut().zip(&mut child).take(3) {
+        child[3] -= parent[3];
+        parent[3] = 0.0;
+    }
+    Ok(mul(&invert_affine(&parent)?, &child))
+}
+
+fn body_frame(mut local: Mat4D) -> Result<(Mat4D, bool), ModelError> {
     invert_affine(&local)?;
     let columns: [[f64; 3]; 3] =
         std::array::from_fn(|column| std::array::from_fn(|row| local[row][column]));
     let mut scales = columns.map(length);
     validate_rigid_body_scale(scales)?;
-    if det3(&local) < 0.0 {
+    let reflected = det3(&local) < 0.0;
+    if reflected {
         scales[0] = -scales[0];
     }
     let [x, y, z] = std::array::from_fn(|i| columns[i].map(|value| value / scales[i]));
@@ -298,22 +354,33 @@ fn body_frame(mut local: Mat4D) -> Result<(Mat4D, Mat4D), ModelError> {
     }
     // Keep rigid link coordinates metric. Carry uniform scale and reflection
     // in the mesh and downstream placement transforms, leaving a proper link frame.
-    Ok((local, scale(scales)))
+    Ok((local, reflected))
 }
 
 struct LinkMass {
     body: RigidBodyDef,
     density: Option<f64>,
     parts: Vec<MassProperties>,
+    metric_from_local: Mat4D,
 }
 
 impl LinkMass {
-    fn new(body: RigidBodyDef) -> Self {
-        Self {
+    fn new(body: RigidBodyDef, world: &Mat4D) -> Result<Self, ModelError> {
+        // Base the integration axes on the delivered transform. Orthonormalizing
+        // them removes f32 scale and shear drift from the physical mass integral.
+        let [up, forward] = [1, 2].map(|axis| std::array::from_fn(|row| world[row][axis]));
+        let [x, y, z] = orthonormal_frame(up, forward)
+            .ok_or_else(|| invalid("rigid_body frame requires orthogonal axes"))?;
+        let mut metric = *world;
+        for (row, values) in metric.iter_mut().take(3).enumerate() {
+            values[..3].copy_from_slice(&[x[row], y[row], z[row]]);
+        }
+        Ok(Self {
             body,
             density: body.density_kg_m3,
             parts: Vec::new(),
-        }
+            metric_from_local: relative_frame(&metric, world)?,
+        })
     }
 
     fn read_densities(
@@ -379,7 +446,10 @@ impl LinkMass {
         Ok(RigidBodyPhysics::new(
             self.body.kind,
             mass,
-            properties.center_of_mass,
+            transform_point(
+                &invert_affine(&self.metric_from_local)?,
+                properties.center_of_mass,
+            ),
             properties.inertia_tensor.map(|inertia| inertia * density),
         ))
     }

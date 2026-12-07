@@ -12,15 +12,13 @@ use crate::budget::{ModelLedger, overflow};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::{FaceMeta, MaterialSlotId, TagInterner};
-use crate::math::{
-    IDENTITY, Mat4D, Vec3D, canonical_float, det3, invert_affine, is_finite, mul, transform_point,
-};
+use crate::math::{IDENTITY, Mat4D, Vec3D, canonical_float, det3, invert_affine, is_finite, mul};
 use crate::mesh::{Corner, Edge, EdgeId, Face, FaceId, HalfEdge, HalfEdgeId, PolyMesh, VertId};
 
 mod rest_pose;
 
 pub use rest_pose::external_scene_bounds;
-use rest_pose::{active_morphs, morphed_position};
+use rest_pose::{active_morphs, visit_rest_pose_primitives};
 pub(crate) use rest_pose::{transformed_external_scene_bounds, visit_external_positions};
 
 /// Extracts a static closed solid from visible mesh placements in metric modeling space.
@@ -67,6 +65,22 @@ pub(crate) fn extract_link_solid(
     control: CsgControl<'_>,
 ) -> Result<PolyMesh, ModelError> {
     extract_solid(scene, None, None, true, ledger, control)
+}
+
+impl PolyMesh {
+    pub(crate) fn from_external_rest_pose(
+        scene: &Scene,
+        parent: &Mat4D,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Self, ModelError> {
+        let mut builder = SolidBuilder::default();
+        let flip = external_uvs_need_flip(scene.space);
+        visit_rest_pose_primitives(scene, parent, ledger, control, |source, ledger| {
+            builder.append(source, None, flip, ledger, control)
+        })?;
+        builder.finish(scene, ledger, control)
+    }
 }
 
 fn extract_solid(
@@ -117,6 +131,8 @@ fn extract_solid(
                         reverse,
                         targets: &mesh.morph_targets,
                         morphs: &morphs,
+                        palette: &[],
+                        skin_frame: Ok(IDENTITY),
                     },
                     material_override,
                     flip,
@@ -146,31 +162,11 @@ struct PrimitiveSource<'a> {
     reverse: bool,
     targets: &'a [baozi_core::MorphTargetInfo],
     morphs: &'a [(usize, f64)],
+    palette: &'a [Mat4D],
+    skin_frame: Result<Mat4D, &'a ModelError>,
 }
 
 impl PrimitiveSource<'_> {
-    fn point(
-        &self,
-        vertex: usize,
-        ledger: &mut ModelLedger,
-        control: CsgControl<'_>,
-    ) -> Result<Vec3D, ModelError> {
-        let local = if self.morphs.is_empty() {
-            self.primitive.positions.get_f64(vertex)
-        } else {
-            morphed_position(
-                self.primitive,
-                self.targets,
-                self.morphs,
-                vertex,
-                ledger,
-                control,
-            )
-            .map_err(|error| self.context(error))?
-        };
-        checked_position(transform_point(&self.matrix, local)).map_err(|error| self.context(error))
-    }
-
     fn context(&self, error: ModelError) -> ModelError {
         primitive_context(error, self.node_name, self.primitive_index)
     }

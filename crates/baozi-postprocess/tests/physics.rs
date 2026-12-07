@@ -122,6 +122,58 @@ fn handedness_flip_maps_angular_axes_as_axial_vectors() {
 }
 
 #[test]
+fn converts_near_threshold_inertia_in_every_signed_basis() {
+    let a = 2.0_f64.powi(-8);
+    let tensors = [
+        [
+            1.0 + a,
+            a,
+            1.0,
+            0.0,
+            0.0,
+            2.0_f64.powi(-4) * (1.0 - 2.0_f64.powi(-22)),
+        ],
+        [
+            1.0,
+            1.0,
+            1.0,
+            1.0 - 2.0_f64.powi(-30),
+            0.0,
+            2.0_f64.powi(-15),
+        ],
+    ];
+    let axes = [
+        Axis::PosX,
+        Axis::NegX,
+        Axis::PosY,
+        Axis::NegY,
+        Axis::PosZ,
+        Axis::NegZ,
+    ];
+    for tensor in tensors {
+        for up in axes {
+            for front in axes.into_iter().filter(|front| front.is_orthogonal_to(up)) {
+                for handedness in [Handedness::RightHanded, Handedness::LeftHanded] {
+                    let mut scene = articulated_scene();
+                    scene.nodes[0].rigid_body.as_mut().unwrap().inertia_tensor = tensor;
+                    scene.validate().unwrap();
+                    let target = SceneSpace {
+                        up_axis: Some(up),
+                        front_axis: Some(front),
+                        handedness: Some(handedness),
+                        ..SceneSpace::GLTF
+                    };
+                    ConvertSpace::new(target)
+                        .run(&mut scene, &mut PassContext::default())
+                        .unwrap();
+                    scene.validate().unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn rejects_physics_overflow_before_editing_scene_space() {
     let mut scene = articulated_scene();
     scene.nodes[0].rigid_body.as_mut().unwrap().inertia_tensor =
@@ -261,14 +313,87 @@ fn baked_normalization_copies_collision_roles_from_repeated_placements() {
 }
 
 #[test]
+fn static_baking_and_graph_optimization_preserve_collision_owner_boundaries() {
+    let mut primitive = Primitive::new(
+        TopologyKind::Triangles,
+        vec![
+            [0.0_f64, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ]
+        .into(),
+    );
+    primitive.indices = Some(vec![
+        0, 3, 2, 0, 2, 1, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 0, 4, 7, 0, 7, 3,
+        1, 2, 6, 1, 6, 5,
+    ]);
+    let translated = |x| {
+        let mut node = Node::new();
+        node.transform = AuthoredTransform::Trs {
+            translation: [x, 0.0, 0.0].into(),
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        };
+        node
+    };
+    let bake = NormalizeScene::center().with_mode(NormalizeMode::BakeGeometry);
+    let optimize = OptimizeGraph::default();
+    let passes: [&dyn PostProcessPass; 3] = [&bake, &PreTransformVertices, &optimize];
+    for role in [CollisionRole::Collision, CollisionRole::VisualAndCollision] {
+        let mut scene = Scene::new();
+        scene.space = SceneSpace::GLTF;
+        let first = scene.add_root_node(translated(1.0));
+        let second = scene.add_child_node(first, translated(0.25)).unwrap();
+        let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive.clone()]));
+        let explicit = scene.add_mesh_instance(first, mesh).unwrap();
+        scene[explicit].collision_role = role;
+        let visual = scene.add_mesh_instance(second, mesh).unwrap();
+        let verify = |scene: &Scene| {
+            assert_eq!(scene.mesh_instances.len(), 2);
+            assert_ne!(
+                scene[explicit].node, scene[visual].node,
+                "explicit proxy hides the other node's visual geometry"
+            );
+            assert_eq!(scene[explicit].collision_role, role);
+            assert_eq!(scene[visual].collision_role, CollisionRole::Visual);
+            let worlds = scene.compute_world_transforms();
+            let lower_x = |instance: MeshInstanceId| {
+                let instance = &scene[instance];
+                let transform = instance
+                    .instance_transforms
+                    .as_ref()
+                    .map_or(worlds[instance.node], |local| {
+                        worlds[instance.node] * local[0].to_matrix()
+                    });
+                let primitive = &scene[instance.mesh].primitives[0];
+                transform.transform_point3_f64(primitive.positions.get_f64(0))[0]
+            };
+            assert_eq!(lower_x(visual) - lower_x(explicit), 0.25);
+            scene.validate().unwrap();
+        };
+        verify(&scene);
+        for pass in passes {
+            let mut edited = scene.clone();
+            pass.run(&mut edited, &mut PassContext::default()).unwrap();
+            verify(&edited);
+        }
+    }
+}
+
+#[test]
 fn normalization_rejects_an_invalid_rigid_body_fit_without_editing_the_scene() {
     let mut scene = articulated_scene();
     let id = attach_triangle(&mut scene, NodeId(0), CollisionRole::Visual);
     let mesh = scene[id].mesh;
     scene[mesh].primitives[0].positions = Positions::F32(vec![
         [0.0, 0.0, 0.0],
-        [2_000_000.0, 0.0, 0.0],
-        [0.0, 2_000_000.0, 0.0],
+        [2_000_000_000_000.0, 0.0, 0.0],
+        [0.0, 2_000_000_000_000.0, 0.0],
     ]);
     let prior = scene.clone();
     for mode in [NormalizeMode::RootTransform, NormalizeMode::BakeGeometry] {

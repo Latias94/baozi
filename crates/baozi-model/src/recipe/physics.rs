@@ -218,18 +218,38 @@ pub(crate) fn validate_collision_references(
     recipe: &Recipe,
     ledger: Option<&mut ModelLedger>,
 ) -> Result<(), ModelError> {
-    fn has_collision(nodes: &[InstanceNode]) -> bool {
-        nodes
-            .iter()
-            .any(|node| node.collision.is_some() || has_collision(&node.children))
+    validate_collision_references_with_control(recipe, ledger, CsgControl::default())
+}
+
+pub(super) fn validate_collision_references_with_control(
+    recipe: &Recipe,
+    ledger: Option<&mut ModelLedger>,
+    control: CsgControl<'_>,
+) -> Result<(), ModelError> {
+    fn has_collision(nodes: &[InstanceNode], control: CsgControl<'_>) -> Result<bool, ModelError> {
+        for node in nodes {
+            control.check()?;
+            if node.collision.is_some() || has_collision(&node.children, control)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
-    if has_collision(&recipe.roots)
-        || recipe
-            .defs
-            .values()
-            .any(|def| matches!(def, NodeDef::Group { children } if has_collision(children)))
-    {
+    control.check()?;
+    let mut has_references = has_collision(&recipe.roots, control)?;
+    if !has_references {
+        for def in recipe.defs.values() {
+            control.check()?;
+            if let NodeDef::Group { children } = def
+                && has_collision(children, control)?
+            {
+                has_references = true;
+                break;
+            }
+        }
+    }
+    if has_references {
         let mut fallback;
         let ledger = if let Some(ledger) = ledger {
             ledger
@@ -237,7 +257,7 @@ pub(crate) fn validate_collision_references(
             fallback = ModelLedger::new(&ModelBudget::default());
             &mut fallback
         };
-        crate::compile::validate_graph(recipe, ledger, CsgControl::default())?;
+        crate::compile::validate_graph(recipe, ledger, control)?;
     }
     Ok(())
 }

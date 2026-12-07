@@ -1,8 +1,8 @@
-use super::{Frame, Hull, Plane, TOLERANCE, bounds, invalid};
+use super::{Frame, Hull, Plane, TOLERANCE, bounds, encloses, invalid, tetrahedron_faces};
 use crate::budget::{ModelLedger, product};
 use crate::csg::CsgControl;
 use crate::error::ModelError;
-use crate::math::{Vec3D, add, cross, dot, is_finite, mul_scalar, sub};
+use crate::math::{Vec3D, add, canonical_float, cross, dot, is_finite, mul_scalar, sub};
 
 pub(super) fn outer_hull(
     hull: &Hull,
@@ -22,36 +22,50 @@ pub(super) fn outer_hull(
                 }
             })
         });
-        return Hull::build(corners, ledger, control);
+        let hull = Hull::build(corners, ledger, control)?;
+        hull.verify(points.iter().copied(), ledger, control)?;
+        return Ok(hull);
     }
     // Four outward support planes can bound a tetrahedron even when their original
     // faces have additional vertices. Only intersect planes moved beyond the source.
     let frame = Frame::new(&hull.vertices, ledger, control)?;
     let planes = support_planes(hull, points, frame, ledger, control)?;
-    let mut best = None;
+    let mut best: Option<(f64, [Vec3D; 4], [[usize; 3]; 4])> = None;
     for (a, pa) in planes.iter().enumerate() {
         for (b, pb) in planes.iter().enumerate().take(a) {
             for (c, pc) in planes.iter().enumerate().take(b) {
                 for pd in &planes[..c] {
                     control.check()?;
                     ledger.charge_work(16)?;
-                    if let Some((volume, vertices)) = tetrahedron([*pa, *pb, *pc, *pd])
-                        && best.as_ref().is_none_or(|(smallest, _)| volume < *smallest)
+                    let Some((volume, local)) = tetrahedron([*pa, *pb, *pc, *pd]) else {
+                        continue;
+                    };
+                    if best
+                        .as_ref()
+                        .is_some_and(|(smallest, ..)| volume >= *smallest)
                     {
-                        best = Some((volume, vertices));
+                        continue;
+                    }
+                    // Intersections can round inward when restored to source space.
+                    let vertices = local.map(|point| frame.source(point).map(canonical_float));
+                    if vertices.into_iter().all(is_finite)
+                        && let Some(faces) = tetrahedron_faces(&vertices, [0, 1, 2, 3])
+                        && encloses(&vertices, &faces, points.iter().copied(), ledger, control)?
+                    {
+                        best = Some((volume, vertices, faces));
                     }
                 }
             }
         }
     }
-    let vertices = best.ok_or_else(|| invalid(&format!(
+    let (_, vertices, faces) = best.ok_or_else(|| invalid(&format!(
         "convex_hull max_vertices {limit} cannot enclose the source using the available support planes"
-    )))?.1;
-    Hull::build(
-        vertices.into_iter().map(|point| frame.source(point)),
-        ledger,
-        control,
-    )
+    )))?;
+    ledger.charge_buffer(vertices.len(), size_of::<Vec3D>() + size_of::<[usize; 3]>())?;
+    Ok(Hull {
+        vertices: vertices.to_vec(),
+        faces: faces.to_vec(),
+    })
 }
 
 #[derive(Clone, Copy)]

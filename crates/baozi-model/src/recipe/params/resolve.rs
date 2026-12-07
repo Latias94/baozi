@@ -9,6 +9,7 @@ use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::recipe::canonical;
+use crate::recipe::metadata::RecordKind;
 use crate::recipe::text::{
     PathSegment, TextError, TextResolveContext, TextSourceMap, decode, remap_material_slot,
 };
@@ -398,19 +399,32 @@ impl Resolver<'_> {
                     error.prefix_path = true;
                     return Err(error);
                 }
-                for (index, (key, item)) in object.iter_mut().enumerate() {
-                    self.bytes(1 + usize::from(index != 0))?;
-                    self.string(key)?;
+                // Resolve a templated joint discriminator before choosing the limits shape.
+                // Its field and value are billed here, then skipped in the field walk.
+                let resolved_kind = if shape == Shape::Record(RecordKind::KinematicJoint)
+                    && let Some(kind) = object.get_mut("kind")
+                    && kind
+                        .as_object()
+                        .is_some_and(|marker| marker.keys().any(|key| key.starts_with('$')))
+                {
+                    self.walk_field("kind", kind, Shape::Scalar(Scalar::String), false, false)?;
+                    true
+                } else {
+                    false
+                };
+                let variant = shape.joint_variant(object);
+                let mut needs_comma = resolved_kind;
+                for (key, item) in object {
+                    if resolved_kind && key == "kind" {
+                        continue;
+                    }
                     let child = match &node {
                         Some(node) => node.field(key),
-                        None => shape.field(key),
+                        None => shape.field(key, variant),
                     };
                     let material_selector = matches!(shape, Shape::Selector) && key == "material";
-                    self.walk(item, child, material_selector)
-                        .map_err(|mut error| {
-                            error.path.push(PathSegment::Key(key.clone()));
-                            error
-                        })?;
+                    self.walk_field(key, item, child, material_selector, needs_comma)?;
+                    needs_comma = true;
                 }
             }
             Value::Array(array) => {
@@ -433,6 +447,23 @@ impl Resolver<'_> {
             Value::Null => self.bytes(4)?,
         }
         Ok(())
+    }
+
+    fn walk_field(
+        &mut self,
+        key: &str,
+        value: &mut Value,
+        shape: Shape,
+        material_selector: bool,
+        needs_comma: bool,
+    ) -> Result<(), ResolveError> {
+        self.bytes(1 + usize::from(needs_comma))?;
+        self.string(key)?;
+        self.walk(value, shape, material_selector)
+            .map_err(|mut error| {
+                error.path.push(PathSegment::Key(key.to_owned()));
+                error
+            })
     }
 
     fn marker(

@@ -8,6 +8,7 @@ use std::io::{self, Write};
 use super::{Recipe, SCHEMA_VERSION};
 use crate::budget::ModelLedger;
 use crate::builder::{check_json_depth, check_recipe_depth};
+use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 
 pub(super) fn parse_raw(bytes: &[u8], ledger: &mut ModelLedger) -> Result<Value, ModelError> {
@@ -275,7 +276,7 @@ fn parse_number(token: &str, zero_sign: ZeroSign) -> Result<Number, ModelError> 
 }
 
 pub(super) fn json(recipe: &Recipe) -> Result<String, ModelError> {
-    encode(recipe, None, usize::MAX)
+    encode(recipe, None, usize::MAX, false, CsgControl::default())
 }
 
 pub(super) fn json_bounded(
@@ -283,23 +284,48 @@ pub(super) fn json_bounded(
     ledger: &mut ModelLedger,
     max_bytes: usize,
 ) -> Result<String, ModelError> {
-    encode(recipe, Some(ledger), max_bytes)
+    encode(
+        recipe,
+        Some(ledger),
+        max_bytes,
+        false,
+        CsgControl::default(),
+    )
+}
+
+pub(super) fn json_after_graph_validation(
+    recipe: &Recipe,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<String, ModelError> {
+    encode(recipe, Some(ledger), usize::MAX, true, control)
 }
 
 fn encode(
     recipe: &Recipe,
     mut ledger: Option<&mut ModelLedger>,
     max_bytes: usize,
+    graph_validated: bool,
+    control: CsgControl<'_>,
 ) -> Result<String, ModelError> {
+    control.check()?;
     check_version(u64::from(recipe.schema_version))?;
     check_recipe_depth(recipe)?;
-    super::validate_collision_references(recipe, ledger.as_deref_mut())?;
+    if !graph_validated {
+        super::physics::validate_collision_references_with_control(
+            recipe,
+            ledger.as_deref_mut(),
+            control,
+        )?;
+    }
     for (name, material) in &recipe.materials {
+        control.check()?;
         material
             .validate()
             .map_err(|error| error.at_material(name))?;
     }
     for (name, texture) in &recipe.textures {
+        control.check()?;
         texture.validate().map_err(|error| error.at_node(name))?;
     }
     let limit = ledger.as_ref().map_or(max_bytes, |ledger| {
@@ -313,6 +339,7 @@ fn encode(
     });
     let mut counter = CountingWriter { remaining: limit };
     write_canonical(&mut counter, recipe).map_err(bounded_json_error)?;
+    control.check()?;
     let len = limit - counter.remaining;
     if let Some(ledger) = ledger {
         ledger.charge_recipe_bytes(len)?;
@@ -324,6 +351,7 @@ fn encode(
         .try_reserve_exact(len)
         .map_err(|error| ModelError::new(ModelErrorKind::BudgetExceeded, error.to_string()))?;
     write_canonical(&mut output, recipe).map_err(invalid_json)?;
+    control.check()?;
     String::from_utf8(output)
         .map_err(|error| ModelError::new(ModelErrorKind::InvalidRecipe, error.to_string()))
 }

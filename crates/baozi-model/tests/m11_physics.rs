@@ -109,7 +109,20 @@ fn articulated_arm_round_trips_and_lowers_in_si_link_frames() {
     assert_eq!(scene[base].rigid_body.unwrap().mass_kg, 0.0);
     assert_eq!(scene[arm].parent, Some(base));
     assert_eq!(scene[slide].parent, Some(arm));
-    assert!((scene[arm].transform.to_matrix().to_cols_array_2d()[3][1] - 0.1).abs() < 1e-7);
+    assert!((scene[arm].transform.to_matrix().to_cols_array_2d()[3][1] - 0.05).abs() < 1e-7);
+    let arm_world = scene.compute_world_transforms()[arm];
+    let visual = &scene[scene[scene[arm].mesh_instances[0]].mesh];
+    let (min_y, max_y) = visual
+        .primitives
+        .iter()
+        .flat_map(|primitive| {
+            (0..primitive.positions.len()).map(|i| primitive.positions.get_f64(i))
+        })
+        .map(|point| arm_world.transform_point3_f64(point)[1])
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), y| {
+            (min.min(y), max.max(y))
+        });
+    assert!((min_y.midpoint(max_y) - 0.1).abs() < 1e-7);
     assert!((scene[arm].rigid_body.unwrap().mass_kg - 62.4).abs() < 1e-9);
     assert_eq!(scene[slide].rigid_body.unwrap().mass_kg, 2.0);
 
@@ -434,11 +447,34 @@ fn single_solid_material_densities_and_rigid_scale_are_checked() {
     scene.validate().unwrap();
     let body = scene[scene.roots[0]].rigid_body.unwrap();
     relative(body.mass_kg, 480.0, 1e-9);
-    close(
-        body.inertia_tensor,
-        box_inertia([2.0, 4.0, 6.0], 480.0),
-        1e-9,
-    );
+    // Positions retain the exact authored rotation. The delivered f32 frame has
+    // slightly different axes, so express the analytic box tensor in that frame.
+    let [_, up, forward, _] = scene[scene.roots[0]]
+        .transform
+        .to_matrix()
+        .columns
+        .map(|[x, y, z, _]| [x, y, z].map(f64::from));
+    let y = normalize(up).unwrap();
+    let x = normalize(cross(y, normalize(forward).unwrap())).unwrap();
+    let z = cross(x, y);
+    let authored = rotate_deg([15.0, 30.0, 45.0]);
+    let authored_axes: [Vec3D; 3] =
+        std::array::from_fn(|column| std::array::from_fn(|row| authored[row][column]));
+    let axes = [x, y, z].map(|axis| authored_axes.map(|authored_axis| dot(axis, authored_axis)));
+    let [ix, iy, iz, ..] = box_inertia([2.0, 4.0, 6.0], 480.0);
+    let expected = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)].map(|(i, j)| {
+        [ix, iy, iz]
+            .into_iter()
+            .enumerate()
+            .map(|(k, moment)| axes[i][k] * moment * axes[j][k])
+            .sum::<f64>()
+    });
+    for (actual, expected) in body.inertia_tensor.into_iter().zip(expected) {
+        assert!(
+            (actual - expected).abs() < 1e-9,
+            "expected {expected}, got {actual}"
+        );
+    }
     for scale in [[1, 2, 1], [0, 0, 0]] {
         doc["roots"][0]["transform"]["scale"] = json!(scale);
         let error = compile_json(&doc).unwrap_err();
