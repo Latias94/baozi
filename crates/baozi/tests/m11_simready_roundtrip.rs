@@ -170,7 +170,8 @@ fn recipe_round_trips_typed_links_through_urdf_and_mjcf() {
         .unwrap();
     let body = expected[named(&expected, "arm")].rigid_body.unwrap();
     assert_close([body.mass_kg], [62.4], 1e-9);
-    assert_close(body.center_of_mass, [0.03, -0.09, 0.07], 1e-10);
+    // Local COM carries the f32 node-transform residual (~2.4e-8 m) so world COM stays f64-exact.
+    assert_close(body.center_of_mass, [0.03, -0.09, 0.07], 1e-6);
     assert!(body.inertia_tensor[4].abs() > 0.01);
 
     for (name, importer) in [
