@@ -73,6 +73,7 @@ pub(crate) struct Texel {
     pub(crate) triangle: usize,
     pub(crate) position: Vec3D,
     pub(crate) weights: [f64; 3],
+    pub(crate) pixel: [usize; 2],
 }
 
 pub(crate) struct SurfaceColor {
@@ -124,7 +125,7 @@ impl RasterMaps {
     ) -> Result<(), ModelError> {
         let side = atlas.resolution as usize;
         let count = product(side, side)?;
-        ledger.charge_work(product(count, 3)?)?;
+        ledger.charge_bake_work(product(count, 3)?)?;
         let mut owners = buffer(count, ledger)?;
         let mut candidates = buffer(count, ledger)?;
         for row in 1..=side {
@@ -132,7 +133,7 @@ impl RasterMaps {
             owners.resize(row * side, u32::MAX);
             candidates.resize(row * side, Candidate::EMPTY);
         }
-        ledger.charge_work(product(atlas.triangles.len(), 2)?)?;
+        ledger.charge_bake_work(product(atlas.triangles.len(), 2)?)?;
         for (id, triangle) in atlas.triangles.iter().enumerate() {
             control.check()?;
             if atlas
@@ -144,7 +145,7 @@ impl RasterMaps {
             let projected = PixelTriangle::new(triangle, side)?;
             let island = u32::try_from(atlas.islands[id]).map_err(|_| overflow())?;
             let [[lo_x, hi_x], [lo_y, hi_y]] = projected.bounds(side, true);
-            ledger.charge_work(product(hi_x - lo_x, hi_y - lo_y)?)?;
+            ledger.charge_bake_work(product(hi_x - lo_x, hi_y - lo_y)?)?;
             for y in lo_y..hi_y {
                 control.check()?;
                 for x in lo_x..hi_x {
@@ -152,7 +153,7 @@ impl RasterMaps {
                     if owners[pixel] == u32::MAX
                         && let Some(weights) = projected.center_weights(pixel_center(x, y))
                     {
-                        self.write(pixel, shade(texel(id, triangle, weights), ledger)?);
+                        self.write(pixel, shade(texel(id, triangle, weights, [x, y]), ledger)?);
                         owners[pixel] = island;
                     }
                 }
@@ -172,7 +173,7 @@ impl RasterMaps {
             let id = u32::try_from(id).map_err(|_| overflow())?;
             let projected = PixelTriangle::new(triangle, side)?;
             let [[lo_x, hi_x], [lo_y, hi_y]] = projected.bounds(side, false);
-            ledger.charge_work(product(hi_x - lo_x, hi_y - lo_y)?)?;
+            ledger.charge_bake_work(product(hi_x - lo_x, hi_y - lo_y)?)?;
             for y in lo_y..hi_y {
                 control.check()?;
                 for x in lo_x..hi_x {
@@ -198,14 +199,21 @@ impl RasterMaps {
             if candidate.triangle == u32::MAX {
                 continue;
             }
-            ledger.charge_work(1)?;
+            ledger.charge_bake_work(1)?;
             let id = candidate.triangle as usize;
             let triangle = &atlas.triangles[id];
             let projected = PixelTriangle::new(triangle, side)?;
             let (_, weights) = projected.closest_edge(pixel_center(pixel % side, pixel / side));
-            self.write(pixel, shade(texel(id, triangle, weights), ledger)?);
+            self.write(
+                pixel,
+                shade(
+                    texel(id, triangle, weights, [pixel % side, pixel / side]),
+                    ledger,
+                )?,
+            );
             owners[pixel] = atlas.islands[id] as u32;
         }
+        ledger.release_memory(product(count, size_of::<Candidate>())?);
         dilation::dilate(
             self,
             &owners,
@@ -213,7 +221,10 @@ impl RasterMaps {
             atlas.dilation_px as usize,
             ledger,
             control,
-        )
+        )?;
+        drop(owners);
+        ledger.release_memory(product(count, size_of::<u32>())?);
+        Ok(())
     }
 }
 
@@ -315,7 +326,7 @@ fn pixel_center(x: usize, y: usize) -> [f64; 2] {
     [x as f64 + 0.5, y as f64 + 0.5]
 }
 
-fn texel(triangle: usize, data: &SurfaceTriangle, weights: [f64; 3]) -> Texel {
+fn texel(triangle: usize, data: &SurfaceTriangle, weights: [f64; 3], pixel: [usize; 2]) -> Texel {
     let [a, b, c] = data.positions;
     let position = add(
         a,
@@ -328,6 +339,7 @@ fn texel(triangle: usize, data: &SurfaceTriangle, weights: [f64; 3]) -> Texel {
         triangle,
         position,
         weights,
+        pixel,
     }
 }
 

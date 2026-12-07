@@ -17,7 +17,7 @@ pub(super) fn dilate(
         return Ok(());
     }
     let radius_squared = dilation_px * dilation_px;
-    ledger.charge_work(product(owners.len(), 3)?)?;
+    ledger.charge_bake_work(product(owners.len(), 3)?)?;
     let mut row_seeds = buffer(owners.len(), ledger)?;
     for (y, row) in owners.chunks_exact(side).enumerate() {
         control.check()?;
@@ -52,7 +52,7 @@ pub(super) fn dilate(
         let x = pixel % side;
         let y = pixel / side;
         let rows = y.saturating_sub(dilation_px)..=(y + dilation_px).min(side - 1);
-        ledger.charge_work(rows.end() - rows.start() + 1)?;
+        ledger.charge_bake_work(rows.end() - rows.start() + 1)?;
         let mut best = (radius_squared + 1, u32::MAX);
         for row in rows {
             let seed = row_seeds[row * side + x];
@@ -66,5 +66,7 @@ pub(super) fn dilate(
             maps.copy(pixel, best.1 as usize);
         }
     }
+    drop(row_seeds);
+    ledger.release_memory(product(owners.len(), size_of::<u32>())?);
     Ok(())
 }

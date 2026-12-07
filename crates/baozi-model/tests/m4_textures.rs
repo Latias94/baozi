@@ -10,6 +10,10 @@ use baozi_model::{
 };
 use serde_json::{Value, json};
 
+#[path = "../src/texture/png/test_decode.rs"]
+mod png;
+use png::{BlockKind, crc32, decode_png};
+
 fn compile(input: Value, budget: &ModelBudget) -> Result<CompiledModel, baozi_model::ModelError> {
     let recipe = Recipe::from_json_bounded(
         &serde_json::to_vec(&input).unwrap(),
@@ -45,7 +49,7 @@ fn encoded<'a>(model: &'a CompiledModel, name: &str) -> &'a [u8] {
 }
 
 #[test]
-fn png_pixel_bytes_and_stored_block_boundaries() {
+fn png_round_trips_filtered_rgb_and_rgba_across_deflate_blocks() {
     for (width, height) in [(1, 1), (64, 255), (64, 256)] {
         let model = compile(
             json!({
@@ -70,14 +74,37 @@ fn png_pixel_bytes_and_stored_block_boundaries() {
             assert_eq!((decoded.width, decoded.height), (width, height));
             assert_eq!(decoded.channels, expected.len());
             assert_eq!(decoded.pixels, expected.repeat(texels));
-            let blocks = match (name, width, height) {
-                ("rgba", 64, 255) => vec![65_535],
-                ("rgba", 64, 256) => vec![65_535, 257],
-                _ => vec![(width * expected.len() + 1) * height],
-            };
-            assert_eq!(decoded.blocks, blocks);
+            assert!(decoded.blocks.iter().all(|&kind| kind == BlockKind::Fixed));
+            if width == 1 {
+                assert_eq!(decoded.filters, [0]);
+            } else {
+                assert_eq!(decoded.filters[0], 1);
+                assert!(decoded.filters[1..].iter().all(|&filter| filter == 2));
+            }
         }
     }
+}
+
+#[test]
+fn a_1024_procedural_texture_stays_under_256_kib() {
+    let model = compile(
+        json!({
+            "schema_version": 1,
+            "textures": {"checker": {
+                "kind": "checker", "width": 1024, "height": 1024, "tiles": [17, 13],
+                "color_a": [0.25, 0.5, 1.0, 0.5], "color_b": [0, 0, 0, 0]
+            }}
+        }),
+        &ModelBudget::default(),
+    )
+    .unwrap();
+    let bytes = encoded(&model, "checker");
+    assert!(bytes.len() < 256 * 1024, "PNG has {} bytes", bytes.len());
+    assert_eq!(model.stats.usage.texture_bytes, bytes.len());
+    let decoded = decode_png(bytes).unwrap();
+    assert_eq!([decoded.width, decoded.height], [1024; 2]);
+    assert_eq!(decoded.pixel(0, 0), [137, 188, 255, 128]);
+    assert_eq!(decoded.pixel(64, 0), [0; 4]);
 }
 
 #[test]
@@ -101,10 +128,17 @@ fn independent_decoder_rejects_truncated_and_corrupt_pngs() {
         corrupt[index] ^= 1;
         assert!(decode_png(&corrupt).is_none(), "corrupt byte {index}");
     }
+    let length = u32::from_be_bytes(png[33..37].try_into().unwrap()) as usize;
+    let idat_crc = 41 + length;
+    let mut corrupt = png.to_vec();
+    corrupt[idat_crc - 1] ^= 1;
+    let crc = crc32(&corrupt[37..idat_crc]).to_be_bytes();
+    corrupt[idat_crc..idat_crc + 4].copy_from_slice(&crc);
+    assert!(decode_png(&corrupt).is_none(), "corrupt Adler-32");
 }
 
 #[test]
-fn texture_budget_bills_pixels_scanlines_and_png_cumulatively() {
+fn texture_budget_limits_peak_and_reports_retained_png_bytes() {
     let texture = json!({"kind": "metallic_roughness", "width": 1, "height": 1,
                          "occlusion": 0.25, "roughness": 0.5, "metallic": 0.75});
     let recipe = json!({"schema_version": 1, "textures": {"one": texture, "two": texture}});
@@ -117,19 +151,19 @@ fn texture_budget_bills_pixels_scanlines_and_png_cumulatively() {
         ),
         (64, 1024, 32 * 1024 * 1024)
     );
-    let model = compile(
-        recipe.clone(),
-        &ModelBudget {
-            max_textures: 2,
-            max_texture_dimension: 1,
-            max_total_texture_bytes: 164,
-            ..budget.clone()
-        },
-    )
-    .unwrap();
-    assert_eq!(encoded(&model, "one").len(), 73);
-    assert_eq!(model.stats.usage.textures, 2);
-    assert_eq!(model.stats.usage.texture_bytes, 164);
+    let model = compile(recipe.clone(), &budget).unwrap();
+    let usage = model.stats.usage;
+    let retained = encoded(&model, "one").len() + encoded(&model, "two").len();
+    assert_eq!(usage.textures, 2);
+    assert_eq!(usage.texture_bytes, retained);
+    assert!(usage.peak_texture_bytes > retained + 2 * 4);
+    let exact = ModelBudget {
+        max_textures: 2,
+        max_texture_dimension: 1,
+        max_total_texture_bytes: usage.peak_texture_bytes,
+        ..budget.clone()
+    };
+    assert_eq!(compile(recipe.clone(), &exact).unwrap().stats.usage, usage);
     for denied_budget in [
         ModelBudget {
             max_textures: 1,
@@ -140,7 +174,7 @@ fn texture_budget_bills_pixels_scanlines_and_png_cumulatively() {
             ..budget.clone()
         },
         ModelBudget {
-            max_total_texture_bytes: 163,
+            max_total_texture_bytes: usage.peak_texture_bytes - 1,
             ..budget.clone()
         },
         ModelBudget {
@@ -541,113 +575,4 @@ fn stripes_grid_gradient_and_brick_sample_at_pixel_centers() {
             "{name}"
         );
     }
-}
-
-struct DecodedPng {
-    width: usize,
-    height: usize,
-    channels: usize,
-    pixels: Vec<u8>,
-    blocks: Vec<usize>,
-}
-
-fn decode_png(input: &[u8]) -> Option<DecodedPng> {
-    let mut input = input.strip_prefix(b"\x89PNG\r\n\x1a\n")?;
-    let header = png_chunk(&mut input, b"IHDR")?;
-    let width = usize::try_from(u32::from_be_bytes(header.get(..4)?.try_into().ok()?)).ok()?;
-    let height = usize::try_from(u32::from_be_bytes(header.get(4..8)?.try_into().ok()?)).ok()?;
-    let channels = match header.get(8..)? {
-        [8, 2, 0, 0, 0] => 3,
-        [8, 6, 0, 0, 0] => 4,
-        _ => return None,
-    };
-    if width == 0 || height == 0 {
-        return None;
-    }
-    let stride = width.checked_mul(channels)?.checked_add(1)?;
-    let payload = png_chunk(&mut input, b"IDAT")?;
-    if !png_chunk(&mut input, b"IEND")?.is_empty() || !input.is_empty() {
-        return None;
-    }
-    let (checksum_input, checksum) = payload.split_at_checked(payload.len().checked_sub(4)?)?;
-    let [cmf, flags, body @ ..] = checksum_input else {
-        return None;
-    };
-    if cmf & 15 != 8
-        || cmf >> 4 > 7
-        || flags & 32 != 0
-        || u16::from_be_bytes([*cmf, *flags]) % 31 != 0
-    {
-        return None;
-    }
-    let filtered_len = height.checked_mul(stride)?;
-    let mut filtered = Vec::new();
-    let mut blocks = Vec::new();
-    let mut body = body;
-    loop {
-        let [tag, len_lo, len_hi, not_lo, not_hi, data @ ..] = body else {
-            return None;
-        };
-        let len = u16::from_le_bytes([*len_lo, *len_hi]);
-        if *tag > 1 || len != !u16::from_le_bytes([*not_lo, *not_hi]) {
-            return None;
-        }
-        let (block, remainder) = data.split_at_checked(usize::from(len))?;
-        filtered.extend_from_slice(block);
-        blocks.push(block.len());
-        if filtered.len() > filtered_len {
-            return None;
-        }
-        body = remainder;
-        if *tag == 1 {
-            break;
-        }
-    }
-    if !body.is_empty() || filtered.len() != filtered_len {
-        return None;
-    }
-    let (mut sum, mut weighted) = (1u64, filtered.len() as u64);
-    for (index, byte) in filtered.iter().enumerate() {
-        sum += u64::from(*byte);
-        weighted += u64::from(*byte) * (filtered.len() - index) as u64;
-    }
-    let adler = ((weighted % 65_521) << 16) | (sum % 65_521);
-    if checksum != (adler as u32).to_be_bytes() {
-        return None;
-    }
-    let mut pixels = Vec::new();
-    for row in filtered.chunks_exact(stride) {
-        pixels.extend_from_slice(row.strip_prefix(&[0])?);
-    }
-    Some(DecodedPng {
-        width,
-        height,
-        channels,
-        pixels,
-        blocks,
-    })
-}
-
-fn png_chunk<'a>(input: &mut &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
-    let (length, contents) = input.split_at_checked(4)?;
-    let length = usize::try_from(u32::from_be_bytes(length.try_into().ok()?)).ok()?;
-    let (covered, trailer) = contents.split_at_checked(length.checked_add(4)?)?;
-    let data = covered.strip_prefix(tag)?;
-    let (expected, remainder) = trailer.split_at_checked(4)?;
-    let mut crc = u32::MAX;
-    for &byte in covered {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            crc = if crc & 1 == 0 {
-                crc >> 1
-            } else {
-                (crc >> 1) ^ 0xedb8_8320
-            };
-        }
-    }
-    if expected != (!crc).to_be_bytes() {
-        return None;
-    }
-    *input = remainder;
-    Some(data)
 }

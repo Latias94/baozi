@@ -4,6 +4,9 @@ use baozi_core::{
 };
 use baozi_model::math::{Vec3D, cross, dot, length, sub};
 
+#[path = "../../src/texture/png/test_decode.rs"]
+mod png;
+
 pub(super) struct SurfacePoint<'a> {
     scene: &'a Scene,
     primitive: &'a Primitive,
@@ -89,78 +92,13 @@ impl<'a> SurfacePoint<'a> {
         if self.scene.space.uv_origin == Some(UvOrigin::BottomLeft) {
             v = 1.0 - v;
         }
-        let png = StoredPng::read(bytes);
-        Some((png.pixel([u, v]), png.size))
-    }
-}
-
-struct StoredPng {
-    size: [usize; 2],
-    channels: usize,
-    scanlines: Vec<u8>,
-}
-
-impl StoredPng {
-    // The model encoder writes unfiltered scanlines in stored DEFLATE blocks.
-    fn read(bytes: &[u8]) -> Self {
-        let bytes = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n").unwrap();
-        let (header, rest) = chunk(bytes, b"IHDR");
-        let size = [read_u32(header), read_u32(&header[4..])];
-        let channels = match &header[8..] {
-            [8, 2, 0, 0, 0] => 3,
-            [8, 6, 0, 0, 0] => 4,
-            _ => panic!("expected RGB or RGBA PNG"),
-        };
-        let (payload, rest) = chunk(rest, b"IDAT");
-        assert!(chunk(rest, b"IEND").1.is_empty());
-        let mut blocks = &payload[2..payload.len() - 4];
-        let mut scanlines = Vec::new();
-        loop {
-            let last = blocks[0];
-            assert!(last <= 1);
-            let len = u16::from_le_bytes(blocks[1..3].try_into().unwrap());
-            assert_eq!(len, !u16::from_le_bytes(blocks[3..5].try_into().unwrap()));
-            let (block, rest) = blocks[5..].split_at(usize::from(len));
-            scanlines.extend_from_slice(block);
-            blocks = rest;
-            if last == 1 {
-                break;
-            }
-        }
-        assert!(blocks.is_empty());
-        assert_eq!(scanlines.len(), size[1] * (size[0] * channels + 1));
-        Self {
-            size,
-            channels,
-            scanlines,
-        }
-    }
-
-    fn pixel(&self, uv: [f64; 2]) -> [u8; 4] {
         assert!(
-            uv.iter().all(|value| (0.0..1.0).contains(value)),
-            "outside the atlas at {uv:?}"
+            [u, v].iter().all(|value| (0.0..1.0).contains(value)),
+            "outside the atlas at ({u}, {v})"
         );
-        let [width, height] = self.size;
-        let [x, y] = [
-            (uv[0] * width as f64) as usize,
-            (uv[1] * height as f64) as usize,
-        ];
-        let row = y * (width * self.channels + 1);
-        assert_eq!(self.scanlines[row], 0);
-        let start = row + 1 + x * self.channels;
-        let mut pixel = [255; 4];
-        pixel[..self.channels].copy_from_slice(&self.scanlines[start..start + self.channels]);
-        pixel
+        let png = png::decode_png(bytes).expect("valid generated atlas PNG");
+        let x = (u * png.width as f64) as usize;
+        let y = (v * png.height as f64) as usize;
+        Some((png.pixel(x, y), [png.width, png.height]))
     }
-}
-
-fn read_u32(bytes: &[u8]) -> usize {
-    u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize
-}
-
-fn chunk<'a>(bytes: &'a [u8], tag: &[u8; 4]) -> (&'a [u8], &'a [u8]) {
-    let length = read_u32(bytes);
-    assert_eq!(&bytes[4..8], tag);
-    (&bytes[8..8 + length], &bytes[12 + length..])
 }

@@ -7,7 +7,7 @@ use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::{OriginSet, TagId};
 use crate::mesh::PolyMesh;
-use crate::ops::auto_uv::{auto_uv, existing_islands};
+use crate::ops::auto_uv::{auto_uv_weighted, dilation_px, existing_islands};
 use crate::ops::bake_surface::SurfaceBaker;
 use crate::ops::decal::Decal;
 use crate::ops::surface_atlas::{Atlas, RasterMaps, buffer, delivered_triangles, interpolate_uv};
@@ -15,10 +15,36 @@ use crate::recipe::NodeDef;
 use crate::recipe::surface::{MAX_BAKE_RESOLUTION, default_chart_angle};
 
 mod compose;
+mod layers;
+mod live;
 mod materials;
 
-use compose::{Style, validate_roughness};
+use layers::Layers;
+pub(super) use live::retain_live_atlases;
 use materials::{Palette, Rebind, rebind};
+
+pub(super) struct SurfaceStack {
+    previous: Option<Arc<Self>>,
+    name: String,
+    resolution: u32,
+    gutter_px: u32,
+    angle: Option<f64>,
+    has_layers: bool,
+    sample_packed: bool,
+    len: usize,
+}
+
+impl SurfaceStack {
+    fn names(&self, ledger: &mut ModelLedger) -> Result<Vec<&str>, ModelError> {
+        let mut names = buffer(self.len, ledger)?;
+        names.extend(
+            std::iter::successors(Some(self), |stack| stack.previous.as_deref())
+                .map(|stack| stack.name.as_str()),
+        );
+        names.reverse();
+        Ok(names)
+    }
+}
 
 impl Evaluator<'_, '_> {
     pub(super) fn eval_surface(
@@ -26,28 +52,19 @@ impl Evaluator<'_, '_> {
         op: &NodeDef,
         name: &str,
     ) -> Result<Evaluated, ModelError> {
-        let (source, resolution, gutter_px) = match op {
+        let (source, resolution, gutter_px, angle) = match op {
             NodeDef::AutoUv {
                 source,
                 angle_threshold_deg,
                 resolution,
                 gutter_px,
             } => {
-                let (mesh, sockets) = self.modifier_input(source, None)?;
-                let mut value = Evaluated {
-                    sockets,
-                    ..polygon_arc(mesh)
-                };
-                let mesh = self.edit_polygon(&mut value)?;
-                auto_uv(
-                    mesh,
-                    *angle_threshold_deg,
-                    *resolution,
-                    *gutter_px,
-                    &mut self.ledger,
-                    self.control,
-                )?;
-                return self.with_surface_origins(value, source);
+                if !(0.0..=180.0).contains(angle_threshold_deg) {
+                    return Err(invalid(
+                        "auto_uv angle_threshold_deg must be within 0..=180",
+                    ));
+                }
+                (source, *resolution, *gutter_px, Some(*angle_threshold_deg))
             }
             NodeDef::BakeSurfaceMaps {
                 source,
@@ -60,117 +77,180 @@ impl Evaluator<'_, '_> {
                 resolution,
                 gutter_px,
                 ..
-            } => (source, *resolution, *gutter_px),
+            } => (source, *resolution, *gutter_px, None),
             _ => unreachable!("surface operator dispatch"),
         };
+        if angle.is_none() && !(64..=MAX_BAKE_RESOLUTION).contains(&resolution) {
+            return Err(invalid(format!(
+                "surface texture resolution must be in 64..={MAX_BAKE_RESOLUTION}"
+            )));
+        }
+        self.ledger
+            .check_texture_dimensions(resolution, resolution)?;
+        if gutter_px >= resolution.div_ceil(2) {
+            return Err(invalid("surface gutter_px leaves no atlas interior"));
+        }
+
+        let input = self.eval_deferred(source)?;
+        let mut value = if input.surface.is_some() {
+            input.as_ref().clone()
+        } else {
+            let (mesh, sockets) = self.modifier_input(source, None)?;
+            self.with_surface_origins(
+                Evaluated {
+                    sockets,
+                    packed_uv: input.packed_uv,
+                    ..polygon_arc(mesh)
+                },
+                source,
+            )?
+        };
+        let previous = value.surface.take();
+        let resolution = previous
+            .as_ref()
+            .map_or(resolution, |stack| stack.resolution.max(resolution));
+        let gutter_px = previous
+            .as_ref()
+            .map_or(gutter_px, |stack| stack.gutter_px.max(gutter_px));
+        let has_layers = angle.is_none() || previous.as_ref().is_some_and(|stack| stack.has_layers);
+        let sample_packed = previous
+            .as_ref()
+            .map_or(angle.is_some(), |stack| stack.sample_packed);
+        let angle = angle.or_else(|| previous.as_ref().and_then(|stack| stack.angle));
+        let len = previous.as_ref().map_or(1, |stack| stack.len + 1);
+        self.ledger.charge_memory(size_of::<SurfaceStack>())?;
+        self.ledger.charge_memory(name.len())?;
+        value.surface = Some(Arc::new(SurfaceStack {
+            previous,
+            name: name.to_owned(),
+            resolution,
+            gutter_px,
+            angle,
+            has_layers,
+            sample_packed,
+            len,
+        }));
+        Ok(value)
+    }
+
+    pub(super) fn materialize_surface(
+        &mut self,
+        pending: &Evaluated,
+        name: &str,
+    ) -> Result<Evaluated, ModelError> {
+        let stack = pending.surface.as_ref().expect("pending surface stack");
+        let Shape::Polygon(original, _) = &pending.shape else {
+            unreachable!("surface stack requires a polygon mesh")
+        };
+        let mut value = pending.clone();
+        value.surface = None;
+        let resolution = stack.resolution;
+        let gutter_px = stack.gutter_px;
+        let explicit_uv = stack.angle.is_some();
+        if !stack.has_layers {
+            let mesh = self.edit_polygon(&mut value)?;
+            auto_uv_weighted(
+                mesh,
+                stack.angle.unwrap_or_else(default_chart_angle),
+                resolution,
+                gutter_px,
+                None,
+                &mut self.ledger,
+                self.control,
+            )?;
+            value.packed_uv = true;
+            return Ok(value);
+        }
         if !(64..=MAX_BAKE_RESOLUTION).contains(&resolution) {
             return Err(invalid(format!(
                 "surface texture resolution must be in 64..={MAX_BAKE_RESOLUTION}"
             )));
         }
-        if resolution > self.ledger.budget().max_texture_dimension {
-            return Err(ModelError::new(
-                ModelErrorKind::BudgetExceeded,
-                "surface texture resolution exceeds the texture dimension limit",
-            ));
-        }
-        if gutter_px >= resolution.div_ceil(2) {
-            return Err(invalid("surface texture gutter leaves no atlas interior"));
-        }
-        let (original, sockets) = self.modifier_input(source, None)?;
-        let old = delivered_triangles(&original, &mut self.ledger, self.control)?;
-        let (style, selected) = match op {
-            NodeDef::BakeSurfaceMaps {
-                edge_wear,
-                cavity_ao,
-                micro_roughness_noise,
-                ..
-            } => {
-                if let Some(noise) = micro_roughness_noise {
-                    validate_roughness(noise)?;
-                }
-                let baker = SurfaceBaker::new(
-                    &original,
-                    &old,
-                    edge_wear.as_ref(),
-                    cavity_ao.as_ref(),
-                    &mut self.ledger,
-                    self.control,
-                )?;
-                (
-                    Style::Bake {
-                        baker,
-                        wear: *edge_wear,
-                        ao: *cavity_ao,
-                        noise: *micro_roughness_noise,
-                    },
-                    None,
-                )
-            }
-            NodeDef::ProjectDecal {
-                face_selector,
-                projection,
-                pattern,
-                ..
-            } => {
-                let decal = Decal::new(projection, pattern, &mut self.ledger, self.control)?;
-                let faces = face_selector.select_with_origin(
-                    &original,
-                    Some(source),
-                    &mut self.ledger,
-                    self.control,
-                )?;
-                if faces.is_empty() {
-                    return self.with_surface_origins(
-                        Evaluated {
-                            sockets,
-                            ..polygon_arc(original)
-                        },
-                        source,
-                    );
-                }
-                let mut selected = buffer(original.faces.len(), &mut self.ledger)?;
-                selected.resize(original.faces.len(), false);
-                for face in faces {
-                    self.control.check()?;
-                    selected[face.0 as usize] = true;
-                }
-                (Style::Decal(decal), Some(selected))
-            }
-            _ => unreachable!("surface baker dispatch"),
-        };
-        // Bilinear mip 2 sampling reaches one four-pixel texel away. The base
-        // texel centers extend another 1.5 pixels, plus a possible partial block
-        // at the end of a non-power-of-two axis. Bound the diagonal reach.
-        let mip_reach =
-            (std::f64::consts::SQRT_2 * (5.5 + f64::from(resolution % 4))).ceil() as u32;
-        let minimum_gap = gutter_px + mip_reach;
-        let mut islands = existing_islands(
-            &original,
-            resolution,
-            gutter_px,
-            minimum_gap,
+        let old = delivered_triangles(original, &mut self.ledger, self.control)?;
+        let mut layers = Layers::prepare(
+            self.recipe,
+            &stack.names(&mut self.ledger)?,
+            original,
+            (&old, resolution),
             &mut self.ledger,
             self.control,
         )?;
-        let unwrapped = islands.is_none();
-        let bake = selected.is_none();
-        let active_faces = if unwrapped { None } else { selected.as_deref() };
-        let mut value = Evaluated {
-            sockets,
-            ..polygon_arc(Arc::clone(&original))
+        if !explicit_uv && !layers.bake && !layers.selected.contains(&true) {
+            layers.diagnose(&mut self.diagnostics);
+            return Ok(value);
+        }
+        let mut islands = if explicit_uv {
+            None
+        } else {
+            existing_islands(
+                original,
+                resolution,
+                gutter_px,
+                !pending.packed_uv,
+                &mut self.ledger,
+                self.control,
+            )?
         };
+        let changed_uv = islands.is_none();
+        let reproject = changed_uv && !stack.sample_packed;
         let mesh = self.edit_polygon(&mut value)?;
-
-        // Capture sampled bindings by the original material slot before changing UV0.
+        let mut new = Vec::new();
+        if changed_uv {
+            islands = Some(auto_uv_weighted(
+                mesh,
+                stack.angle.unwrap_or_else(default_chart_angle),
+                resolution,
+                gutter_px,
+                (!explicit_uv).then_some(layers.priorities.as_slice()),
+                &mut self.ledger,
+                self.control,
+            )?);
+            new = delivered_triangles(mesh, &mut self.ledger, self.control)?;
+            self.ledger.charge_work(new.len())?;
+            if old.len() != new.len() {
+                return Err(invalid("UV unwrapping changed delivered triangle count"));
+            }
+            for (from, to) in old.iter().zip(&new) {
+                self.control.check()?;
+                if from.positions != to.positions || from.material != to.material {
+                    return Err(invalid("UV unwrapping changed delivered triangle order"));
+                }
+            }
+        }
+        let delivered = if changed_uv { &new } else { &old };
+        let mut active = buffer(mesh.faces.len(), &mut self.ledger)?;
+        active.resize(mesh.faces.len(), false);
+        let mut active_islands = buffer(delivered.len(), &mut self.ledger)?;
+        active_islands.resize(delivered.len(), false);
+        let islands = islands.as_deref().expect("validated or unwrapped atlas");
+        for (from, to) in old.iter().zip(delivered) {
+            self.control.check()?;
+            active[to.face] |= layers.bake || reproject || layers.selected[from.face];
+        }
+        if !active.contains(&true) {
+            layers.diagnose(&mut self.diagnostics);
+            return Ok(value);
+        }
+        // Shade adjacent faces sharing an island so dilation cannot smear a
+        // selected face over an unselected part of a continuous UV chart.
+        for (&island, triangle) in islands.iter().zip(delivered) {
+            self.control.check()?;
+            active_islands[island] |= active[triangle.face];
+        }
+        for (&island, triangle) in islands.iter().zip(delivered) {
+            self.control.check()?;
+            active[triangle.face] |= active_islands[island];
+        }
         let palette = Palette::new(
             &self.scene,
             &self.generated_textures,
-            &old,
+            if stack.sample_packed { delivered } else { &old },
             materials::Sampling {
-                bake,
-                unwrapped,
-                active_faces,
+                bake: layers.bake,
+                reproject,
+                implicit_rewrap: reproject && !explicit_uv,
+                decal: layers.has_decals(),
+                active_faces: (!reproject).then_some(active.as_slice()),
             },
             &mut self.ledger,
             self.control,
@@ -181,79 +261,60 @@ impl Evaluator<'_, '_> {
             &mut self.ledger,
             self.control,
         )?;
-        let new;
-        let delivered = if unwrapped {
-            islands = Some(auto_uv(
-                mesh,
-                default_chart_angle(),
-                resolution,
-                gutter_px.max(minimum_gap.div_ceil(2)),
-                &mut self.ledger,
-                self.control,
-            )?);
-            new = delivered_triangles(mesh, &mut self.ledger, self.control)?;
-            self.ledger.charge_work(new.len())?;
-            if old.len() != new.len() {
-                return Err(invalid("UV unwrapping changed delivered triangle count"));
-            }
-            for (a, b) in old.iter().zip(&new) {
-                self.control.check()?;
-                if a.positions != b.positions || a.material != b.material {
-                    return Err(invalid("UV unwrapping changed delivered triangle order"));
-                }
-            }
-            &new
-        } else {
-            &old
-        };
         let mut painted = buffer(mesh.faces.len(), &mut self.ledger)?;
-        painted.resize(mesh.faces.len(), bake);
+        painted.resize(mesh.faces.len(), layers.bake);
         let atlas = Atlas {
             triangles: delivered,
-            islands: islands.as_deref().expect("validated or unwrapped atlas"),
+            islands,
             resolution,
-            dilation_px: gutter_px.max(mip_reach),
-            active_faces,
+            dilation_px: dilation_px(resolution, gutter_px),
+            active_faces: Some(&active),
         };
         let control = self.control;
         maps.render(atlas, &mut self.ledger, control, |texel, ledger| {
             let from = &old[texel.triangle];
             let to = &delivered[texel.triangle];
-            let uv = interpolate_uv(from.uv0, texel.weights);
+            let uv = interpolate_uv(
+                if stack.sample_packed {
+                    to.uv0
+                } else {
+                    from.uv0
+                },
+                texel.weights,
+            );
             let mut color = palette.sample(from.material, uv, ledger)?;
-            if selected.as_ref().is_none_or(|s| s[from.face])
-                && style.apply(
-                    &texel,
-                    to,
-                    &mut color,
-                    palette.alpha_mode(from.material),
-                    ledger,
-                    control,
-                )?
-            {
-                painted[to.face] = true;
-            }
+            painted[to.face] |= layers.apply(
+                &texel,
+                (from, to),
+                &mut color,
+                palette.ink_material(from.material),
+                ledger,
+                control,
+            )?;
             Ok(color)
         })?;
-        if !bake && !painted.contains(&true) {
-            return self.with_surface_origins(
-                Evaluated {
-                    sockets: value.sockets,
-                    ..polygon_arc(original)
-                },
-                source,
-            );
+        layers.diagnose(&mut self.diagnostics);
+        if !layers.bake && !painted.contains(&true) {
+            maps.base.discard(&mut self.ledger);
+            if let Some(orm) = maps.orm {
+                orm.discard(&mut self.ledger);
+            }
+            if !explicit_uv {
+                value.shape = pending.shape.clone();
+            }
+            value.packed_uv |= explicit_uv;
+            return Ok(value);
         }
         let mut needs_orm = buffer(self.scene.materials.len(), &mut self.ledger)?;
         needs_orm.resize(self.scene.materials.len(), false);
         for (face, affected) in mesh.faces.iter().zip(&mut painted) {
             self.control.check()?;
-            if !unwrapped && !*affected {
+            if !reproject && !*affected {
                 continue;
             }
-            let use_orm = palette.material_orm(face.meta.material);
-            needs_orm[face.meta.material.0 as usize] = use_orm;
-            *affected |= unwrapped && (use_orm || palette.material_has_base(face.meta.material));
+            let use_orm = palette.material_orm(face.meta.material, *affected);
+            needs_orm[face.meta.material.0 as usize] |= use_orm;
+            *affected |= reproject && (use_orm || palette.material_has_base(face.meta.material));
         }
         drop(palette);
         let base = self.generated_textures.register(
@@ -263,18 +324,20 @@ impl Evaluator<'_, '_> {
             &mut self.ledger,
             self.control,
         )?;
-        let orm = maps
-            .orm
-            .map(|pixels| {
-                self.generated_textures.register(
-                    &mut self.scene,
-                    pixels,
-                    surface_name(name, ".orm", &mut self.ledger)?,
-                    &mut self.ledger,
-                    self.control,
-                )
-            })
-            .transpose()?;
+        let orm = match maps.orm {
+            Some(pixels) if needs_orm.contains(&true) => Some(self.generated_textures.register(
+                &mut self.scene,
+                pixels,
+                surface_name(name, ".orm", &mut self.ledger)?,
+                &mut self.ledger,
+                self.control,
+            )?),
+            Some(pixels) => {
+                pixels.discard(&mut self.ledger);
+                None
+            }
+            None => None,
+        };
         rebind(
             mesh,
             &mut self.scene,
@@ -287,7 +350,8 @@ impl Evaluator<'_, '_> {
             &mut self.ledger,
             self.control,
         )?;
-        self.with_surface_origins(value, source)
+        value.packed_uv = true;
+        Ok(value)
     }
 
     fn with_surface_origins(

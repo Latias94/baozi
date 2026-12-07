@@ -440,6 +440,10 @@ mod tests {
 
     #[test]
     fn noise_work_and_texture_bytes_fit_exactly_at_the_budget_boundary() {
+        use baozi_core::{ImageData, Scene};
+
+        use crate::texture::lower_textures;
+
         let perlin =
             json!({"kind":"perlin_fbm", "scale":7, "octaves":3, "persistence_bp":500, "seed":42});
         let worley = json!({"kind":"worley", "cells":7, "jitter_bp":1000, "seed":42});
@@ -464,47 +468,59 @@ mod tests {
             let definition: TextureDef = serde_json::from_value(input).unwrap();
             let pixel_count = width * height;
             let pixel_bytes = pixel_count * channels;
-            let filtered_bytes = pixel_bytes + height;
-            // The small image fits in one stored DEFLATE block with 68 bytes of PNG overhead.
-            let png_bytes = filtered_bytes + 68;
-            let working_bytes = pixel_bytes + filtered_bytes + png_bytes;
             let work = pixel_count * steps_per_pixel;
             let budget = ModelBudget {
                 max_triangles: 0,
                 max_texture_dimension: height as u32,
                 max_textures: 1,
-                max_total_texture_bytes: working_bytes,
-                max_memory_bytes: working_bytes,
                 ..ModelBudget::default()
             };
-            let control = CsgControl::default();
+            let definitions = [("noise".into(), definition)].into();
+            let build = |ledger: &mut ModelLedger| {
+                let mut scene = Scene::new();
+                let (_, generated) =
+                    lower_textures(&definitions, &mut scene, ledger, CsgControl::default())?;
+                let ImageData::Encoded { bytes, .. } = &scene.images[0].data else {
+                    panic!("expected a PNG");
+                };
+                assert_eq!(ledger.usage().texture_bytes, pixel_bytes + bytes.len());
+                generated.release_pixels(ledger);
+                assert_eq!(ledger.usage().texture_bytes, bytes.len());
+                Ok::<_, ModelError>(bytes.len())
+            };
             let mut ledger = ModelLedger::new(&budget);
             let preexisting_work = ledger.max_work_steps() - work;
             ledger.charge_work(preexisting_work).unwrap();
-            assert_eq!(
-                definition.encode(&mut ledger, control).unwrap().len(),
-                png_bytes
-            );
-            assert_eq!(ledger.usage().memory_bytes, working_bytes);
-            assert_eq!(ledger.usage().texture_bytes, working_bytes);
+            let png_bytes = build(&mut ledger).unwrap();
+            let peak = ledger.usage().peak_texture_bytes;
+            assert!(peak > pixel_bytes + png_bytes);
             assert_eq!(
                 ledger.charge_work(1).unwrap_err().kind,
                 ModelErrorKind::BudgetExceeded
             );
 
+            let mut ledger = ModelLedger::new(&ModelBudget {
+                max_total_texture_bytes: peak,
+                ..budget.clone()
+            });
+            ledger.charge_work(preexisting_work).unwrap();
+            assert_eq!(build(&mut ledger).unwrap(), png_bytes);
+            assert_eq!(ledger.usage().peak_texture_bytes, peak);
+
             let mut ledger = ModelLedger::new(&budget);
             ledger.charge_work(preexisting_work + 1).unwrap();
-            let error = definition.encode(&mut ledger, control).unwrap_err();
+            let error = build(&mut ledger).unwrap_err();
             assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
             assert!(error.message.contains("work steps"), "{error}");
 
             let mut ledger = ModelLedger::new(&ModelBudget {
-                max_total_texture_bytes: working_bytes - 1,
+                max_total_texture_bytes: peak - 1,
                 ..budget
             });
-            let error = definition.encode(&mut ledger, control).unwrap_err();
+            let error = build(&mut ledger).unwrap_err();
             assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
             assert!(error.message.contains("texture bytes"), "{error}");
+            assert_eq!(ledger.usage().texture_bytes, 0);
         }
     }
 

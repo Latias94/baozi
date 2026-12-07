@@ -16,6 +16,8 @@ const PAINT_ROUGHNESS: f32 = 0.8;
 
 #[path = "m10_bake_surface/atlas.rs"]
 mod atlas;
+#[path = "../src/texture/png/test_decode.rs"]
+mod png;
 
 fn wear() -> Value {
     json!({
@@ -317,7 +319,7 @@ fn rejects_material_parameters_outside_the_unit_interval() {
 }
 
 #[test]
-fn actual_ao_ray_work_obeys_the_recipe_budget() {
+fn actual_ao_ray_work_has_an_independent_budget() {
     let input = recipe(stock_box(), Value::Null, ao(32), 128);
     let mut fewer_rays = input.clone();
     fewer_rays["defs"]["baked"]["cavity_ao"]["ray_samples"] = json!(4);
@@ -326,10 +328,24 @@ fn actual_ao_ray_work_obeys_the_recipe_budget() {
         max_triangles: 7_000,
         ..ModelBudget::default()
     };
-    compile(&fewer_rays, &budget, CsgControl::default()).unwrap();
-    let error = compile(&input, &budget, CsgControl::default()).unwrap_err();
+    let sparse = compile(&fewer_rays, &budget, CsgControl::default())
+        .unwrap()
+        .stats
+        .usage;
+    let dense = compile(&input, &budget, CsgControl::default())
+        .unwrap()
+        .stats
+        .usage;
+    assert_eq!(sparse.work_steps, dense.work_steps);
+    assert!(dense.bake_compute_units > sparse.bake_compute_units);
+    let mut ledger = baozi_model::ModelLedger::new(&budget);
+    ledger.charge_work(ledger.max_work_steps()).unwrap();
+    ledger
+        .charge_bake_work(ledger.max_bake_compute_units())
+        .unwrap();
+    let error = ledger.charge_bake_work(1).unwrap_err();
     assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
-    assert!(error.message.contains("work steps"), "{error}");
+    assert!(error.message.contains("bake compute units"), "{error}");
 }
 
 #[test]
@@ -398,8 +414,7 @@ struct BakedMap<'a> {
     primitive: &'a Primitive,
     flip_v: bool,
     size: [usize; 2],
-    channels: usize,
-    scanlines: Vec<u8>,
+    pixels: png::DecodedPng,
 }
 
 impl<'a> BakedMap<'a> {
@@ -420,13 +435,12 @@ impl<'a> BakedMap<'a> {
             panic!("expected an encoded atlas image");
         };
         assert_eq!(media_type.as_deref(), Some("image/png"));
-        let (size, channels, scanlines) = stored_png(bytes);
+        let pixels = png::decode_png(bytes).expect("valid generated atlas PNG");
         Self {
             bytes,
             primitive,
-            size,
-            channels,
-            scanlines,
+            size: [pixels.width, pixels.height],
+            pixels,
             flip_v: scene.space.uv_origin == Some(UvOrigin::BottomLeft),
         }
     }
@@ -446,10 +460,7 @@ impl<'a> BakedMap<'a> {
     }
 
     fn pixel(&self, x: usize, y: usize) -> [u8; 4] {
-        let row_stride = self.size[0] * self.channels + 1;
-        assert_eq!(self.scanlines[y * row_stride], 0);
-        let start = y * row_stride + 1 + x * self.channels;
-        self.scanlines[start..start + 4].try_into().unwrap()
+        self.pixels.pixel(x, y)
     }
 
     fn at(&self, point: Vec3D) -> ([u8; 4], Vec3D) {
@@ -500,43 +511,4 @@ fn barycentric([a, b, c]: [Vec3D; 3], p: Vec3D) -> Vec3D {
 
 fn blend(vertices: [Vec3D; 3], weights: Vec3D) -> Vec3D {
     std::array::from_fn(|axis| dot(vertices.map(|v| v[axis]), weights))
-}
-
-// The model encoder writes unfiltered scanlines in stored DEFLATE blocks.
-fn stored_png(bytes: &[u8]) -> ([usize; 2], usize, Vec<u8>) {
-    let mut chunks = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n").unwrap();
-    let (header, next) = png_chunk(chunks, b"IHDR");
-    chunks = next;
-    let w = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
-    let h = u32::from_be_bytes(header[4..8].try_into().unwrap()) as usize;
-    let channels = match &header[8..] {
-        [8, 2, 0, 0, 0] => 3,
-        [8, 6, 0, 0, 0] => 4,
-        _ => panic!("expected RGB or RGBA PNG"),
-    };
-    let (payload, next) = png_chunk(chunks, b"IDAT");
-    assert!(png_chunk(next, b"IEND").1.is_empty());
-    let mut blocks = &payload[2..payload.len() - 4];
-    let mut scanlines = Vec::new();
-    loop {
-        let final_flag = blocks[0];
-        assert!(final_flag <= 1);
-        let len = u16::from_le_bytes(blocks[1..3].try_into().unwrap());
-        assert_eq!(len, !u16::from_le_bytes(blocks[3..5].try_into().unwrap()));
-        let end = 5 + usize::from(len);
-        scanlines.extend_from_slice(&blocks[5..end]);
-        blocks = &blocks[end..];
-        if final_flag == 1 {
-            break;
-        }
-    }
-    assert!(blocks.is_empty());
-    assert_eq!(scanlines.len(), h * (w * channels + 1));
-    ([w, h], channels, scanlines)
-}
-
-fn png_chunk<'a>(bytes: &'a [u8], tag: &[u8; 4]) -> (&'a [u8], &'a [u8]) {
-    let len = u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
-    assert_eq!(&bytes[4..8], tag);
-    (&bytes[8..8 + len], &bytes[12 + len..])
 }

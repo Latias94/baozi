@@ -1,16 +1,18 @@
-use crate::budget::{overflow, product};
+use baozi_core::PixelFormat;
+
+use crate::budget::{ModelLedger, overflow, product};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 
 use super::invalid;
 
+mod deflate;
+use deflate::{BLOCK_LEN, BLOCK_OVERHEAD, Encoder, TRIAL_OVERHEAD, Writer};
+
 const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
-const MAX_DEFLATE_BLOCK: usize = u16::MAX as usize;
 const PNG_LIMIT: u32 = i32::MAX as u32;
 const ADLER_MODULUS: u32 = 65_521;
-// Signature, IHDR, IDAT header and zlib header. The first stored block follows.
-const STORED_BLOCKS: usize = 8 + 12 + 13 + 8 + 2;
-const STORED_HEADER: usize = 5;
+const CHECK_INTERVAL: usize = 4096;
 
 #[derive(Clone, Copy)]
 pub(super) enum Format {
@@ -20,16 +22,20 @@ pub(super) enum Format {
 
 impl Format {
     fn channels(self) -> usize {
-        match self {
-            Self::Rgb => 3,
-            Self::Rgba => 4,
-        }
+        self.pixel_format().channels()
     }
 
     fn color_type(self) -> u8 {
         match self {
             Self::Rgb => 2,
             Self::Rgba => 6,
+        }
+    }
+
+    fn pixel_format(self) -> PixelFormat {
+        match self {
+            Self::Rgb => PixelFormat::Rgb8,
+            Self::Rgba => PixelFormat::Rgba8,
         }
     }
 }
@@ -42,8 +48,7 @@ pub(super) struct Layout {
     format: Format,
     row_bytes: usize,
     filtered_bytes: usize,
-    idat_bytes: u32,
-    pub(super) png_bytes: usize,
+    output_capacity: usize,
 }
 
 impl Layout {
@@ -59,17 +64,15 @@ impl Layout {
         let row_bytes = product(columns, format.channels())?;
         let pixel_bytes = product(row_bytes, rows)?;
         let filtered_bytes = product(row_bytes.checked_add(1).ok_or_else(overflow)?, rows)?;
-        let block_headers = product(filtered_bytes.div_ceil(MAX_DEFLATE_BLOCK), 5)?;
+        let block_headers = product(filtered_bytes.div_ceil(BLOCK_LEN), BLOCK_OVERHEAD)?;
         let idat = filtered_bytes
             .checked_add(block_headers)
             .and_then(|bytes| bytes.checked_add(6))
             .ok_or_else(overflow)?;
-        let idat_bytes = u32::try_from(idat)
-            .ok()
-            .filter(|&bytes| bytes <= PNG_LIMIT)
-            .ok_or_else(overflow)?;
+        if idat > PNG_LIMIT as usize {
+            return Err(overflow());
+        }
         let overhead = SIGNATURE.len() + 13 + 3 * 12;
-        let png_bytes = idat.checked_add(overhead).ok_or_else(overflow)?;
         Ok(Self {
             width,
             height,
@@ -77,21 +80,18 @@ impl Layout {
             format,
             row_bytes,
             filtered_bytes,
-            idat_bytes,
-            png_bytes,
+            output_capacity: idat + overhead + TRIAL_OVERHEAD,
         })
     }
 
-    pub(super) fn working_bytes(self) -> Result<usize, ModelError> {
-        self.pixel_bytes
-            .checked_add(self.filtered_bytes)
-            .and_then(|bytes| bytes.checked_add(self.png_bytes))
-            .ok_or_else(overflow)
+    pub(super) fn pixel_format(self) -> PixelFormat {
+        self.format.pixel_format()
     }
 
     pub(super) fn encode(
         self,
         pixels: &[u8],
+        ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Vec<u8>, ModelError> {
         if pixels.len() != self.pixel_bytes {
@@ -100,16 +100,33 @@ impl Layout {
             ));
         }
         control.check()?;
-        let mut filtered = buffer(self.filtered_bytes)?;
-        for (index, row) in pixels.chunks_exact(self.row_bytes).enumerate() {
-            if index.is_multiple_of(256) {
-                control.check()?;
-            }
-            filtered.push(0);
-            filtered.extend_from_slice(row);
-        }
+        ledger.charge_bake_work(self.filtered_bytes)?;
+        let block_len = self.filtered_bytes.min(BLOCK_LEN);
+        let scratch = block_len + Encoder::scratch_bytes(block_len);
+        ledger.charge_texture_scratch(self.output_capacity + scratch)?;
+        let png = self.write_png(pixels, block_len, ledger, control);
+        ledger.release_texture_bytes(scratch);
 
-        let mut output = buffer(self.png_bytes)?;
+        // SharedBytes retains the Vec allocation. Bill the overlap while copying
+        // from the worst-case output buffer into the exact delivery allocation.
+        let compact = png.and_then(|png| {
+            ledger.charge_texture_scratch(png.len())?;
+            let result = copy_bytes(&png, control);
+            ledger.release_texture_bytes(png.len());
+            result
+        });
+        ledger.release_texture_bytes(self.output_capacity);
+        compact
+    }
+
+    fn write_png(
+        self,
+        pixels: &[u8],
+        block_len: usize,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Vec<u8>, ModelError> {
+        let mut output = buffer(self.output_capacity)?;
         output.extend_from_slice(SIGNATURE);
         let ihdr = start_chunk(&mut output, b"IHDR", 13);
         output.extend_from_slice(&self.width.to_be_bytes());
@@ -117,70 +134,103 @@ impl Layout {
         output.extend_from_slice(&[8, self.format.color_type(), 0, 0, 0]);
         finish_chunk(&mut output, ihdr, control)?;
 
-        let idat = start_chunk(&mut output, b"IDAT", self.idat_bytes);
+        let idat = start_chunk(&mut output, b"IDAT", 0);
         output.extend_from_slice(&[0x78, 0x01]);
         let mut adler = Adler32 {
             sum: 1,
             weighted: 0,
         };
-        let mut blocks = filtered.chunks(MAX_DEFLATE_BLOCK).peekable();
-        while let Some(block) = blocks.next() {
-            control.check()?;
-            let length = block.len() as u16;
-            output.push(u8::from(blocks.peek().is_none()));
-            output.extend_from_slice(&length.to_le_bytes());
-            output.extend_from_slice(&(!length).to_le_bytes());
-            output.extend_from_slice(block);
-            adler.update(block);
+        let mut writer = Writer::new(&mut output);
+        let mut encoder = Encoder::new(block_len)?;
+        let mut block = buffer(block_len)?;
+        let mut remaining = self.filtered_bytes;
+        let channels = self.format.channels();
+        let mut previous = &[][..];
+        for row in pixels.chunks_exact(self.row_bytes) {
+            let filter = Filter::select(row, previous, channels, control)?;
+            let mut bytes =
+                std::iter::once(filter as u8).chain(row.iter().enumerate().map(|(x, &value)| {
+                    value.wrapping_sub(filter.predict(row, previous, channels, x))
+                }));
+            let mut row_left = self.row_bytes + 1;
+            while row_left != 0 {
+                control.check()?;
+                let count = row_left.min(block_len - block.len()).min(CHECK_INTERVAL);
+                block.extend(bytes.by_ref().take(count));
+                remaining -= count;
+                row_left -= count;
+                if block.len() == block_len || remaining == 0 {
+                    encoder.block(&block, remaining == 0, &mut writer, ledger, control)?;
+                    adler.update(&block);
+                    block.clear();
+                }
+            }
+            previous = row;
         }
+        writer.align();
         output.extend_from_slice(&adler.finish().to_be_bytes());
+        let idat_length = (output.len() - idat - 4) as u32;
+        output[idat - 4..idat].copy_from_slice(&idat_length.to_be_bytes());
         finish_chunk(&mut output, idat, control)?;
 
         let iend = start_chunk(&mut output, b"IEND", 0);
         finish_chunk(&mut output, iend, control)?;
-        debug_assert_eq!(output.len(), self.png_bytes);
+        debug_assert_eq!(output.capacity(), self.output_capacity);
         Ok(output)
     }
 }
 
-/// Random access to PNGs produced by `Layout::encode`. The model knows which
-/// images it generated, so it can sample them without a second raster allocation.
-pub(super) struct StoredPixels<'a> {
-    bytes: &'a [u8],
-    layout: Layout,
+#[derive(Clone, Copy)]
+enum Filter {
+    None = 0,
+    Sub = 1,
+    Up = 2,
 }
 
-impl<'a> StoredPixels<'a> {
-    pub(super) fn new(bytes: &'a [u8]) -> Option<Self> {
-        let header = bytes.get(..STORED_BLOCKS)?;
-        let width = u32::from_be_bytes(header[16..20].try_into().ok()?);
-        let height = u32::from_be_bytes(header[20..24].try_into().ok()?);
-        let format = match header[25] {
-            2 => Format::Rgb,
-            6 => Format::Rgba,
-            _ => return None,
-        };
-        let layout = Layout::new(width, height, format).ok()?;
-        (bytes.len() == layout.png_bytes && header.starts_with(SIGNATURE))
-            .then_some(Self { bytes, layout })
-    }
-
-    pub(super) fn dimensions(&self) -> [usize; 2] {
-        [self.layout.width as usize, self.layout.height as usize]
-    }
-
-    pub(super) fn pixel(&self, x: usize, y: usize) -> [f32; 4] {
-        let channels = self.layout.format.channels();
-        let filtered = y * (1 + self.layout.row_bytes) + 1 + x * channels;
-        let mut rgba = [1.0; 4];
-        for (channel, value) in rgba[..channels].iter_mut().enumerate() {
-            let offset = filtered + channel;
-            let block = offset / MAX_DEFLATE_BLOCK;
-            *value =
-                f32::from(self.bytes[STORED_BLOCKS + (block + 1) * STORED_HEADER + offset]) / 255.0;
+impl Filter {
+    fn select(
+        row: &[u8],
+        previous: &[u8],
+        channels: usize,
+        control: CsgControl<'_>,
+    ) -> Result<Self, ModelError> {
+        let mut scores = [0u64; 3];
+        for (x, &value) in row.iter().enumerate() {
+            if x.is_multiple_of(CHECK_INTERVAL) {
+                control.check()?;
+            }
+            let sub = value.wrapping_sub(Self::Sub.predict(row, previous, channels, x));
+            let up = value.wrapping_sub(Self::Up.predict(row, previous, channels, x));
+            for (score, residual) in scores.iter_mut().zip([value, sub, up]) {
+                *score += u64::from((residual as i8).unsigned_abs());
+            }
         }
-        rgba
+        let [none, sub, up] = scores;
+        Ok(if none <= sub.min(up) {
+            Self::None
+        } else if sub <= up {
+            Self::Sub
+        } else {
+            Self::Up
+        })
     }
+
+    fn predict(self, row: &[u8], previous: &[u8], channels: usize, x: usize) -> u8 {
+        match self {
+            Self::Sub if x >= channels => row[x - channels],
+            Self::Up if !previous.is_empty() => previous[x],
+            _ => 0,
+        }
+    }
+}
+
+fn copy_bytes(bytes: &[u8], control: CsgControl<'_>) -> Result<Vec<u8>, ModelError> {
+    let mut output = buffer(bytes.len())?;
+    for batch in bytes.chunks(BLOCK_LEN) {
+        control.check()?;
+        output.extend_from_slice(batch);
+    }
+    Ok(output)
 }
 
 pub(super) fn buffer(bytes: usize) -> Result<Vec<u8>, ModelError> {
@@ -204,7 +254,7 @@ fn finish_chunk(
     control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
     let mut crc = u32::MAX;
-    for batch in output[start..].chunks(MAX_DEFLATE_BLOCK) {
+    for batch in output[start..].chunks(BLOCK_LEN) {
         control.check()?;
         for &byte in batch {
             crc = (crc >> 8) ^ CRC_TABLE[((crc as u8) ^ byte) as usize];
@@ -254,8 +304,62 @@ impl Adler32 {
 }
 
 #[cfg(test)]
+mod test_decode;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ModelBudget;
+    use test_decode::{BlockKind, decode_png};
+
+    #[test]
+    fn fixed_blocks_surround_a_stored_block_of_incompressible_pixels() {
+        let layout = Layout::new(256, 192, Format::Rgba).unwrap();
+        let mut pixels = vec![88; layout.pixel_bytes];
+        let mut seed = 0x6531_c197_u32;
+        for byte in &mut pixels[64 * layout.row_bytes..128 * layout.row_bytes] {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            *byte = seed as u8;
+        }
+        let mut ledger = ModelLedger::new(&ModelBudget::default());
+        let control = CsgControl::default();
+        let png = layout.encode(&pixels, &mut ledger, control).unwrap();
+        let decoded = decode_png(&png).unwrap();
+        assert_eq!(decoded.pixels, pixels);
+        assert_eq!(
+            decoded.blocks[..3],
+            [BlockKind::Fixed, BlockKind::Stored, BlockKind::Fixed]
+        );
+        assert!(png.len() < 2 * BLOCK_LEN);
+        assert_eq!(png.capacity(), png.len());
+        assert_eq!(ledger.usage().texture_bytes, 0);
+        assert_eq!(layout.encode(&pixels, &mut ledger, control).unwrap(), png);
+    }
+
+    #[test]
+    fn encoder_releases_scratch_when_match_work_exceeds_the_budget() {
+        let layout = Layout::new(16, 16, Format::Rgba).unwrap();
+        let mut ledger = ModelLedger::new(&ModelBudget::default());
+        ledger.charge_texture_scratch(layout.pixel_bytes).unwrap();
+        ledger
+            .charge_bake_work(ledger.max_bake_compute_units() - layout.filtered_bytes)
+            .unwrap();
+        let error = layout
+            .encode(
+                &vec![0; layout.pixel_bytes],
+                &mut ledger,
+                CsgControl::default(),
+            )
+            .unwrap_err();
+        assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
+        assert!(error.message.contains("bake compute units"));
+        let usage = ledger.usage();
+        assert_eq!(usage.texture_bytes, layout.pixel_bytes);
+        assert_eq!(usage.memory_bytes, layout.pixel_bytes);
+        assert!(usage.peak_texture_bytes > usage.texture_bytes);
+    }
 
     #[test]
     fn rejects_zero_dimensions_png_limits_and_truncated_pixel_rows() {
@@ -272,9 +376,10 @@ mod tests {
             );
         }
         let layout = Layout::new(4, 3, Format::Rgb).unwrap();
+        let mut ledger = ModelLedger::new(&ModelBudget::default());
         for wrong_length in [0, layout.pixel_bytes - 1, layout.pixel_bytes + 1] {
             let err = layout
-                .encode(&vec![0; wrong_length], CsgControl::default())
+                .encode(&vec![0; wrong_length], &mut ledger, CsgControl::default())
                 .unwrap_err();
             assert_eq!(err.kind, ModelErrorKind::InvalidRecipe);
         }

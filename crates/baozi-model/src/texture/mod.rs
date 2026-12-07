@@ -2,12 +2,14 @@
 
 use std::collections::BTreeMap;
 
-use baozi_core::{Image, ImageData, Scene, Texture, TextureId};
+use baozi_core::{Scene, TextureId};
 use serde::{Deserialize, Serialize};
 
-use crate::budget::{ModelLedger, overflow, product};
+use crate::budget::{ModelLedger, product};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
+
+use self::baked::{GeneratedTextures, RawPixels};
 
 pub(crate) mod baked;
 mod noise;
@@ -355,22 +357,26 @@ impl TextureDef {
         }
     }
 
-    fn encode(
+    fn rasterize(
         &self,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
-    ) -> Result<Vec<u8>, ModelError> {
+    ) -> Result<RawPixels, ModelError> {
         self.validate()?;
         let (width, height) = self.dimensions();
+        ledger.check_texture_dimensions(width, height)?;
         let layout = png::Layout::new(width, height, self.format())?;
-        ledger.charge_texture(layout.working_bytes()?, width, height)?;
         let steps_per_pixel = self.noise_work_per_pixel();
         if steps_per_pixel != 0 {
             let pixels = product(width as usize, height as usize)?;
             ledger.charge_work(product(pixels, steps_per_pixel)?)?;
         }
-        let pixels = self.pixels(layout, control)?;
-        layout.encode(&pixels, control)
+        ledger.charge_texture_scratch(layout.pixel_bytes)?;
+        let result = self.pixels(layout, control);
+        if result.is_err() {
+            ledger.release_texture_bytes(layout.pixel_bytes);
+        }
+        result.map(|pixels| RawPixels::authored(layout, pixels))
     }
 }
 
@@ -402,26 +408,29 @@ pub(crate) fn lower_textures(
     scene: &mut Scene,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
-) -> Result<BTreeMap<String, TextureId>, ModelError> {
-    let mut textures = BTreeMap::new();
-    for (name, definition) in definitions {
-        control.check()?;
-        let bytes = definition
-            .encode(ledger, control)
-            .map_err(|error| error.at_node(name))?;
-        u32::try_from(scene.images.len()).map_err(|_| overflow())?;
-        u32::try_from(scene.textures.len()).map_err(|_| overflow())?;
-        let mut image = Image::new(ImageData::Encoded {
-            bytes: bytes.into(),
-            media_type: Some("image/png".into()),
-            uri: None,
-        });
-        image.name = Some(name.clone());
-        let mut texture = Texture::new(scene.add_image(image));
-        texture.name = Some(name.clone());
-        textures.insert(name.clone(), scene.add_texture(texture));
+) -> Result<(BTreeMap<String, TextureId>, GeneratedTextures), ModelError> {
+    let mut generated = GeneratedTextures::new();
+    let lowered = (|| {
+        let mut textures = BTreeMap::new();
+        for (name, definition) in definitions {
+            control.check()?;
+            let pixels = definition
+                .rasterize(ledger, control)
+                .map_err(|error| error.at_node(name))?;
+            let id = generated
+                .register_pixels(scene, pixels, name.clone(), false, ledger, control)
+                .map_err(|error| error.at_node(name))?;
+            textures.insert(name.clone(), id);
+        }
+        Ok(textures)
+    })();
+    match lowered {
+        Ok(textures) => Ok((textures, generated)),
+        Err(error) => {
+            generated.release_pixels(ledger);
+            Err(error)
+        }
     }
-    Ok(textures)
 }
 
 fn invalid(message: &str) -> ModelError {

@@ -94,6 +94,7 @@ pub enum DecalProjection {
         front_facing_only: bool,
     },
     /// Wraps a pattern around an axis over a specified angular span.
+    /// Lettering and badge borders use the arc length at the midpoint of the radial range.
     Cylindrical {
         /// Point at the center of the axial range, in meters.
         axis_origin: Vec3D,
@@ -120,14 +121,14 @@ pub enum DecalProjection {
 pub enum DecalPattern {
     /// Centered lettering from the built-in stroke font.
     Text {
-        /// Text in the supported uppercase, digit, and symbol repertoire.
+        /// Printable ASCII and the symbols Ω, μ, ±, °, ⌀, and ×.
         text: String,
         /// Linear RGBA of the strokes.
         color: [f32; 4],
         /// Optional solid background over the projection rectangle.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         background: Option<[f32; 4]>,
-        /// Stroke width in normalized pattern coordinates.
+        /// Stroke width as a fraction of the shorter projected dimension.
         stroke_width: f32,
     },
     /// Alternating bands rotated in the projection plane.
@@ -157,7 +158,7 @@ pub enum DecalPattern {
         /// Outer radius of the tick marks in normalized pattern units.
         outer_radius: f32,
     },
-    /// Framed badge with built-in stroke lettering.
+    /// Built-in stroke lettering with a border 6% of the shorter projected dimension.
     Badge {
         /// Linear RGBA of the border.
         border_color: [f32; 4],
@@ -167,6 +168,10 @@ pub enum DecalPattern {
         text: String,
         /// Linear RGBA of the label strokes.
         text_color: [f32; 4],
+        /// Label stroke width as a fraction of the shorter projected dimension.
+        /// When omitted, the stroke width scales with the fitted font size.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stroke_width: Option<f32>,
     },
     /// A sequence of stroked line segments in normalized projection coordinates.
     Polyline {

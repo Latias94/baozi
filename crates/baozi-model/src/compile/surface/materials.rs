@@ -25,18 +25,21 @@ struct SourceMaterial<'a> {
     samples: Vec<ImageSample<'a>>,
     base_texture: bool,
     orm_texture: bool,
+    preserve_orm: bool,
 }
 
 pub(super) struct Sampling<'a> {
     pub(super) bake: bool,
-    pub(super) unwrapped: bool,
+    pub(super) reproject: bool,
+    pub(super) implicit_rewrap: bool,
+    pub(super) decal: bool,
     pub(super) active_faces: Option<&'a [bool]>,
 }
 
 impl<'a> Palette<'a> {
     pub(super) fn new(
         scene: &'a Scene,
-        generated: &GeneratedTextures,
+        generated: &'a GeneratedTextures,
         triangles: &[SurfaceTriangle],
         sampling: Sampling<'_>,
         ledger: &mut ModelLedger,
@@ -88,16 +91,18 @@ impl<'a> Palette<'a> {
         self.write_orm
     }
 
-    pub(super) fn material_orm(&self, id: MaterialSlotId) -> bool {
-        self.get(id).orm_texture
+    pub(super) fn material_orm(&self, id: MaterialSlotId, painted: bool) -> bool {
+        let source = self.get(id);
+        source.preserve_orm || (painted && source.orm_texture)
     }
 
     pub(super) fn material_has_base(&self, id: MaterialSlotId) -> bool {
         self.get(id).base_texture
     }
 
-    pub(super) fn alpha_mode(&self, id: MaterialSlotId) -> AlphaMode {
-        self.get(id).alpha_mode
+    pub(super) fn ink_material(&self, id: MaterialSlotId) -> (AlphaMode, bool) {
+        let source = self.get(id);
+        (source.alpha_mode, source.pbr.metallic > 0.05)
     }
 
     pub(super) fn sample(
@@ -115,7 +120,7 @@ impl<'a> SourceMaterial<'a> {
         material: &'a Material,
         slot: MaterialSlotId,
         scene: &'a Scene,
-        generated: &GeneratedTextures,
+        generated: &'a GeneratedTextures,
         sampling: &Sampling<'_>,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
@@ -132,18 +137,21 @@ impl<'a> SourceMaterial<'a> {
         }
         let pbr = material.pbr_metallic_roughness.unwrap_or_default();
         let base_texture = material.binding(TextureRole::BaseColor).is_some();
-        let orm_texture = sampling.bake
-            || (sampling.unwrapped && material.bindings.iter().any(|b| orm_role(b.role)));
+        let preserve_orm = sampling.bake
+            || (sampling.reproject && material.bindings.iter().any(|b| orm_role(b.role)));
+        let orm_texture = preserve_orm || (sampling.decal && pbr.metallic > 0.05);
         let relevant = |b: &TextureBinding| {
             b.role == TextureRole::BaseColor || (orm_texture && orm_role(b.role))
         };
-        if sampling.unwrapped {
+        if sampling.implicit_rewrap {
             for binding in &material.bindings {
                 control.check()?;
                 if binding.uv_set == 0 && !relevant(binding) {
                     return Err(invalid(format!(
-                        "cannot re-unwrap UV0 with a {:?} texture binding on material slot {}; supply a packed UV0 atlas first",
-                        binding.role, slot.0,
+                        "cannot re-unwrap UV0 with a {:?} texture binding on material {:?} (slot {}); apply auto_uv at the intended resolution and gutter before baking or projecting decals",
+                        binding.role,
+                        material.name.as_deref().unwrap_or("<default>"),
+                        slot.0,
                     )));
                 }
             }
@@ -168,11 +176,12 @@ impl<'a> SourceMaterial<'a> {
             samples,
             base_texture,
             orm_texture,
+            preserve_orm,
         })
     }
 
     fn sample(&self, uv: [f64; 2], ledger: &mut ModelLedger) -> Result<SurfaceColor, ModelError> {
-        ledger.charge_work(product(self.samples.len(), 4)?)?;
+        ledger.charge_bake_work(product(self.samples.len(), 4)?)?;
         let mut base = [1.0; 4];
         let mut orm = [1.0; 3];
         for image in &self.samples {
