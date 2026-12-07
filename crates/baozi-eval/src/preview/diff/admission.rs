@@ -1,9 +1,9 @@
 use baozi_core::{CancellationToken, Scene};
 
-use crate::preview::PreviewLayout;
 use crate::preview::budget::{Scratch, candidate_triangles};
 use crate::preview::camera::Viewports;
 use crate::preview::scene::SceneInput;
+use crate::preview::{PreviewLayout, PreviewView};
 use crate::{EvalError, WidePose, check_cancelled, checkpoint};
 
 use super::appearance::AppearanceSamples;
@@ -13,6 +13,15 @@ use super::{VisualDiffConfig, VisualDiffMode, preview_error};
 const FRAME_BYTES_PER_PIXEL: usize = size_of::<[u8; 4]>() + size_of::<f32>() + size_of::<u8>();
 const HEATMAP_BYTES_PER_PIXEL: usize = 3 * size_of::<[u8; 4]>();
 const MEMORY_LIMIT: EvalError = EvalError::LimitExceeded("visual comparison memory_bytes");
+
+pub(super) fn admit_view(view: PreviewView) -> Result<(), EvalError> {
+    if matches!(view, PreviewView::Orbit { .. }) {
+        return Err(EvalError::InvalidData(
+            "visual comparison does not support orbit views",
+        ));
+    }
+    Ok(())
+}
 
 pub(super) struct Layout {
     pub(super) viewports: Viewports,
@@ -24,6 +33,9 @@ pub(super) struct Layout {
 
 impl Layout {
     pub(super) fn new(config: &VisualDiffConfig) -> Result<Self, EvalError> {
+        if let PreviewLayout::Single(view) = config.layout {
+            admit_view(view)?;
+        }
         let (width, height) = (config.width, config.height);
         let min = if config.layout == PreviewLayout::Quad {
             2

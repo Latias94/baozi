@@ -14,8 +14,9 @@ use baozi_model::recipe::metadata::{
     parameter_override, record, record_kinds,
 };
 use baozi_model::recipe::{
-    AnimationTrackDef, AttachToParent, AxisAlign, InstanceNode, MotionDef, NodeDef,
-    OscillationChannel, ParamDecl, TrackValues, TransformDef,
+    AnimationTrackDef, AttachToParent, AxisAlign, CavityAoSpec, DecalPattern, DecalProjection,
+    EdgeWearSpec, InstanceNode, MotionDef, NodeDef, OscillationChannel, ParamDecl, PathSpec,
+    RoughnessNoiseSpec, TrackValues, TransformDef,
 };
 use baozi_model::rig::{JointDef, SkeletonDef, SkinBindDef, WeightStop, WeightStrategy};
 use baozi_model::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
@@ -23,7 +24,7 @@ use baozi_model::socket::{Socket, SocketRef};
 use baozi_model::texture::{HeightSourceDef, TextureDef, TextureSlotDef};
 use baozi_model::{
     CompileOptions, ExternalCleanupStep, LoftSection, ModelBudget, ModelError, ModelErrorKind,
-    Path3D, Recipe, compile_recipe,
+    Recipe, compile_recipe,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -144,8 +145,10 @@ fn m6_marker_errors_keep_their_kind_message_and_precedence() {
 fn sample_record(kind: R, variant: Option<&VariantDescriptor>, full: bool, depth: usize) -> Value {
     let descriptor = record(kind);
     let mut object = Map::new();
-    if let Discriminator::Internal(tag) = descriptor.discriminator {
-        object.insert(tag.name.into(), json!(variant.unwrap().name));
+    if let Discriminator::Internal(tag) = descriptor.discriminator
+        && let Some(variant) = variant
+    {
+        object.insert(tag.name.into(), json!(variant.name));
     }
     if let Some(variant) = variant
         && descriptor.discriminator == Discriminator::External
@@ -153,7 +156,10 @@ fn sample_record(kind: R, variant: Option<&VariantDescriptor>, full: bool, depth
     {
         return json!(variant.name);
     }
-    let local = variant.map_or(&[][..], |variant| variant.fields);
+    let local = variant.map_or_else(
+        || descriptor.untagged_fields.unwrap_or_default(),
+        |variant| variant.fields,
+    );
     let fields = || descriptor.fields.iter().chain(local);
     for field in fields() {
         if let Some(group) = field.mutual_exclusion_group {
@@ -161,6 +167,8 @@ fn sample_record(kind: R, variant: Option<&VariantDescriptor>, full: bool, depth
             let picked = match (group, full) {
                 (MutualExclusionGroup::ExactlyOne(_), true) => members.next_back(),
                 (MutualExclusionGroup::AtLeastOne(_), true) => Some(field),
+                (MutualExclusionGroup::AtMostOne(_), true) => members.next_back(),
+                (MutualExclusionGroup::AtMostOne(_), false) => None,
                 (_, false) => members.next(),
             };
             if picked.is_none_or(|picked| picked.name != field.name) {
@@ -266,14 +274,15 @@ fn payload<T: DeserializeOwned + Serialize>(tag: &str, value: Value) -> serde_js
 
 fn check_wire(kind: R, roundtrip: impl Fn(Value) -> serde_json::Result<Value>) {
     let descriptor = record(kind);
-    let variants: Vec<_> = if descriptor.variants.is_empty() {
-        vec![None]
-    } else {
-        descriptor.variants.iter().map(Some).collect()
-    };
+    let variants = std::iter::once(None)
+        .filter(|_| descriptor.variants.is_empty() || descriptor.untagged_fields.is_some())
+        .chain(descriptor.variants.iter().map(Some));
     for variant in variants {
         let wire_name = variant.map(|variant| variant.name);
-        let local = variant.map_or(&[][..], |variant| variant.fields);
+        let local = variant.map_or_else(
+            || descriptor.untagged_fields.unwrap_or_default(),
+            |variant| variant.fields,
+        );
         let tag = match descriptor.discriminator {
             Discriminator::Internal(tag) => Some(tag),
             _ => None,
@@ -343,8 +352,8 @@ fn check_wire(kind: R, roundtrip: impl Fn(Value) -> serde_json::Result<Value>) {
 #[test]
 fn node_ops_are_a_bijection_and_decode_minimal_and_maximal_json() {
     let names: BTreeSet<_> = node_ops().iter().map(|op| op.name).collect();
-    assert_eq!(node_ops().len(), 34);
-    assert_eq!(names.len(), 34);
+    assert_eq!(node_ops().len(), 37);
+    assert_eq!(names.len(), 37);
     let Discriminator::Internal(tag) = record(R::Node).discriminator else {
         panic!("missing op tag")
     };
@@ -366,7 +375,7 @@ fn node_ops_are_a_bijection_and_decode_minimal_and_maximal_json() {
 #[test]
 fn record_descriptors_match_the_wire_fields() {
     let kinds: BTreeSet<_> = record_kinds().iter().collect();
-    assert_eq!(kinds.len(), 43);
+    assert_eq!(kinds.len(), 48);
     for &kind in record_kinds() {
         match kind {
             R::Node => (), // Covered with the operation identity assertions.
@@ -374,7 +383,7 @@ fn record_descriptors_match_the_wire_fields() {
             R::Transform => check_wire(kind, roundtrip::<TransformDef>),
             R::AxisAlign => check_wire(kind, roundtrip::<AxisAlign>),
             R::Profile => check_wire(kind, roundtrip::<Profile2D>),
-            R::Path => check_wire(kind, roundtrip::<Path3D>),
+            R::Path => check_wire(kind, roundtrip::<PathSpec>),
             R::LoftSection => check_wire(kind, roundtrip::<LoftSection>),
             R::Deform => check_wire(kind, roundtrip::<DeformKind>),
             R::FaceSelector => check_wire(kind, roundtrip::<FaceSelector>),
@@ -396,6 +405,11 @@ fn record_descriptors_match_the_wire_fields() {
             R::Texture => check_wire(kind, roundtrip::<TextureDef>),
             R::TextureSlot => check_wire(kind, roundtrip::<TextureSlotDef>),
             R::HeightSource => check_wire(kind, roundtrip::<HeightSourceDef>),
+            R::EdgeWear => check_wire(kind, roundtrip::<EdgeWearSpec>),
+            R::CavityAo => check_wire(kind, roundtrip::<CavityAoSpec>),
+            R::RoughnessNoise => check_wire(kind, roundtrip::<RoughnessNoiseSpec>),
+            R::DecalProjection => check_wire(kind, roundtrip::<DecalProjection>),
+            R::DecalPattern => check_wire(kind, roundtrip::<DecalPattern>),
             R::Material => check_wire(kind, roundtrip::<MaterialDef>),
             R::AlphaMode => check_wire(kind, roundtrip::<AlphaModeDef>),
             R::Skeleton => check_wire(kind, roundtrip::<SkeletonDef>),

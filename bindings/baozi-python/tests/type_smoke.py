@@ -467,3 +467,38 @@ def m4_smoke() -> None:
             assert_type(pair.exempted_mating, bool)
             if TYPE_CHECKING:
                 pair.exempted_mating = False  # type: ignore[misc]
+
+
+def m10_smoke(scene: Scene) -> None:
+    from baozi3d import model
+
+    segments = model.ParamRef("segments")
+    path = assert_type(model.PathSpec.arc((0, 0, 0), 1, (0, 1, 0), (1, 0, 0), 90, segments), model.PathSpec)
+    assert_type(model.PathSpec.cubic_bezier((0, 0, 0), (0, 1, 0), (1, 1, 0), (1, 2, 0), segments), model.PathSpec)
+    assert_type(model.PathSpec.catmull_rom([(0, 0, 0), (0, 1, 0)], model.ParamRef("loop"), segments), model.PathSpec)
+    solid = assert_type(model.Solid.sweep(model.Profile2D.rect(0.1, 0.1), path,
+                                          profile_scale_curve=[(0, 1), (0.5, model.ParamRef("scale")), (1, 1)]),
+                        model.Solid)
+    uv = assert_type(solid.auto_uv(resolution=128), model.Solid)
+    wear = model.EdgeWearSpec((0.8, 0.8, 0.8), 0.2, 1, 30, 0.005, 1)
+    cavity = model.CavityAoSpec(0.2, 0.1, 4, 0.1)
+    noise = model.RoughnessNoiseSpec(4, 2, 500, model.ParamRef("seed"), 0.05)
+    baked = assert_type(uv.bake_surface_maps(edge_wear=wear, cavity_ao=cavity, micro_roughness_noise=noise), model.Solid)
+    projector = assert_type(model.DecalProjection.planar((0, 0, 0), (0, 1, 0), (0, 0, 1), 1, 1, 0.05),
+                            model.DecalProjection)
+    red, white = (1, 0, 0, 1), (1, 1, 1, 1)
+    label = assert_type(model.DecalPattern.text("M10", white, 0.05, background=red), model.DecalPattern)
+    assert_type(model.DecalPattern.badge(red, white, "A", red), model.DecalPattern)
+    assert_type(model.DecalPattern.polyline([(0, 0), (1, 1)], red, 0.05), model.DecalPattern)
+    decal = assert_type(baked.project_decal(projector, label, face_selector=model.FaceSelector.all()), model.Solid)
+    assert_type(model.Texture.perlin_fbm(16, 16, red, white, 4, 2, 500), model.Texture)
+    assert_type(model.Texture.worley_cells(16, 16, red, white, 4, 500), model.Texture)
+    assert_type(model.ScalarPattern.perlin_fbm(4, 2, 500), model.ScalarPattern)
+    assert_type(model.ScalarPattern.worley(4, 500), model.ScalarPattern)
+    assert_type(model.Texture.normal_map(16, 16, model.ScalarPattern.diamond_knurl(4, 6, 500)), model.Texture)
+    recipe = (model.Assembly(params={"segments": model.Param.int(8), "scale": model.Param.float(1.2),
+                                     "seed": model.Param.uint(7)})
+              .add(decal, name="case"))
+    assert_type(recipe.compile().preview(mode="shaded", studio_ibl=True, orbit=(30, 15), focus_part="case",
+                                         ghost_alpha=0.25, clip_plane=((1, 0, 0), 0.1)), bytes)
+    assert_type(scene.preview(clip_plane=([0, 0, 1], 0.2), cancellation=CancellationToken()), bytes)

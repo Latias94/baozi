@@ -139,6 +139,9 @@ impl<'a> Targets<'a> {
             | NodeDef::Subdivide { .. }
             | NodeDef::PaintMaterial { .. }
             | NodeDef::TagFaces { .. }
+            | NodeDef::AutoUv { .. }
+            | NodeDef::BakeSurfaceMaps { .. }
+            | NodeDef::ProjectDecal { .. }
             | NodeDef::ExternalPart { .. }
             | NodeDef::ExternalSolid { .. } => Ok(()),
         }

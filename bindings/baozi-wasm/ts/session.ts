@@ -56,7 +56,11 @@ export interface SessionHandle extends Disposable {
   editWithAssets(requestJson: string, paths: readonly string[], payloads: readonly Uint8Array[]): string;
   history(requestJson: string): string;
   query(requestJson: string): string;
-  /** With the preview flavor, `renders` accepts `part_id`, `ssao`, and `show_dimensions`. */
+  /**
+   * With either preview flavor, `renders` accepts `part_id`, `ssao`, and `show_dimensions`.
+   * Use `view: { orbit: { azimuth_deg, elevation_deg } }` for an orbit. Optional inspection
+   * fields are `studio_ibl`, `focus_part`, `ghost_alpha`, and `clip_plane: { normal, offset_m }`.
+   */
   build(requestJson: string): string;
   readArtifactChunk(artifactId: string, storeInstanceId: string, offset?: number, maxBytes?: number): ArtifactChunk;
   free(): void;

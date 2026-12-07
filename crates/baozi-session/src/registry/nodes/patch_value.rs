@@ -80,8 +80,11 @@ fn record_at(
         Discriminator::None => field_at(record.field(None, name)?, current, rest),
         Discriminator::Internal(tag) => match current {
             Some(value) => {
-                let variant = value.get(tag.name)?.as_str()?;
-                field_at(record.field(Some(variant), name)?, current, rest)
+                let variant = value.get(tag.name).and_then(Value::as_str);
+                if tag.required && variant.is_none() {
+                    return None;
+                }
+                field_at(record.field(variant, name)?, current, rest)
             }
             None => record
                 .variants

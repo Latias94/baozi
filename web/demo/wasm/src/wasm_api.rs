@@ -185,10 +185,10 @@ impl WasmWorkbench {
         self.finish_modeling_call(outcome)
     }
 
-    pub fn render_bzi_preview_png(&mut self, style: &str) -> Result<(), JsValue> {
+    pub fn render_bzi_preview_png(&mut self, options: &str) -> Result<(), JsValue> {
         self.last_preview_png = self
             .session
-            .render_bzi_preview_png(style)
+            .render_bzi_preview_png(options)
             .map_err(|err| JsValue::from_str(&err))?;
         Ok(())
     }

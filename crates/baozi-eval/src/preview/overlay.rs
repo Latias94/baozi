@@ -1,9 +1,11 @@
-use std::fmt;
+use std::borrow::Cow;
+use std::fmt::{self, Write};
 
 use super::camera::{Camera, Rect};
 use super::part_id::PartIds;
 use super::raster::Frame;
-use super::{AXIS_COLORS, PreviewConfig, PreviewMode, PreviewView};
+use super::{AXIS_COLORS, PreviewConfig, PreviewError, PreviewLayout, PreviewMode, PreviewView};
+use crate::EvalError;
 
 mod dimensions;
 mod legend;
@@ -15,6 +17,33 @@ const BACKING: [u8; 3] = [12, 16, 24];
 const MARGIN: usize = 6;
 const GAP: usize = 4;
 const GLYPH_HEIGHT: usize = 7;
+const ORBIT_LABEL_BYTES: usize = "ORBIT(-179.999,-89.999)".len();
+
+pub(super) fn panel_label_bytes(layout: PreviewLayout) -> usize {
+    if matches!(layout, PreviewLayout::Single(PreviewView::Orbit { .. })) {
+        ORBIT_LABEL_BYTES
+    } else {
+        0
+    }
+}
+
+pub(super) fn panel_label(view: PreviewView) -> Result<Cow<'static, str>, PreviewError> {
+    let PreviewView::Orbit {
+        azimuth_millideg,
+        elevation_millideg,
+    } = view
+    else {
+        return Ok(Cow::Borrowed(view.label()));
+    };
+    let mut label = String::new();
+    label
+        .try_reserve_exact(ORBIT_LABEL_BYTES)
+        .map_err(EvalError::from)?;
+    let azimuth = f64::from(azimuth_millideg) / 1000.0;
+    let elevation = f64::from(elevation_millideg) / 1000.0;
+    write!(label, "ORBIT({azimuth},{elevation})").expect("writing to String succeeds");
+    Ok(Cow::Owned(label))
+}
 
 // Five pixels per row, most significant bit at the left.
 fn glyph(byte: u8) -> Option<[u8; GLYPH_HEIGHT]> {
@@ -56,6 +85,9 @@ fn glyph(byte: u8) -> Option<[u8; GLYPH_HEIGHT]> {
         b'8' => [14, 17, 17, 14, 17, 17, 14],
         b'9' => [14, 17, 17, 15, 1, 1, 14],
         b'.' => [0, 0, 0, 0, 0, 0, 4],
+        b',' => [0, 0, 0, 0, 0, 4, 8],
+        b'(' => [2, 4, 8, 8, 8, 4, 2],
+        b')' => [8, 4, 2, 2, 2, 4, 8],
         b'-' => [0, 0, 0, 14, 0, 0, 0],
         b'_' => [0, 0, 0, 0, 0, 0, 31],
         b':' => [0, 0, 4, 0, 4, 0, 0],
@@ -83,7 +115,7 @@ pub(super) fn working_bytes(config: &PreviewConfig) -> usize {
 
 pub(super) fn draw(
     frame: &mut Frame,
-    view: PreviewView,
+    label: &str,
     camera: &Camera,
     show_overlay: bool,
     dimensions: Option<Dimensions>,
@@ -95,7 +127,7 @@ pub(super) fn draw(
         rect: camera.rect,
     };
     let (title, triad) = if show_overlay {
-        (overlay.label(view.label()), overlay.triad(camera))
+        (overlay.label(label), overlay.triad(camera))
     } else {
         (None, None)
     };

@@ -1,0 +1,102 @@
+bzi 1
+name = "M4 Fasteners and Rubber Foot"
+
+material black_oxide { base_color: [0.08, 0.09, 0.105, 1], metallic: 0.85, roughness: 0.36 }
+material stainless { base_color: [0.57, 0.62, 0.68, 1], metallic: 0.94, roughness: 0.27 }
+material rubber { base_color: [0.036, 0.042, 0.047, 1], metallic: 0, roughness: 0.88 }
+
+// Annular thread detail at the M4 coarse pitch of 0.7 mm.
+part m4_blank(turns: uint, head: [[length; 2]; 6]) -> shape {
+    revolve {
+        points_rz: [
+            [0mm, 0mm],
+            [1.35mm, 0mm],
+            for turn in 0..turns {
+                let start = 0.45mm +
+                0.7mm *
+                turn
+                [1.62mm, start],
+                [2mm, start + 0.22mm],
+                [2mm, start + 0.33mm],
+                [1.62mm, start + 0.55mm],
+            },
+            for point in 0..6 { head[point] },
+            [0mm, head[5][1]],
+        ],
+        segments: 48,
+    }
+}
+
+part hex_socket(across_flats: length, head_top: length, depth: length) -> shape {
+    let corner_radius = across_flats /
+    (2 * cos(30deg))
+    let overrun = 0.5mm
+    extrude {
+        profile: {
+            outer: [
+                for corner in 0..6 {
+                    let angle = 60deg *
+                    corner
+                    [corner_radius * cos(angle), corner_radius * sin(angle)]
+                }
+            ],
+        },
+        height: depth +
+        overrun,
+    } |
+    translate(0mm, head_top + (overrun - depth) / 2, 0mm)
+}
+
+// The cap is 7 mm in diameter and 4 mm tall above the 12 mm shank.
+cap_blank = m4_blank(
+    16,
+    [
+        [2mm, 11.82mm],
+        [2.14mm, 12mm],
+        [3.36mm, 12mm],
+        [3.5mm, 12.14mm],
+        [3.5mm, 15.76mm],
+        [3.26mm, 16mm],
+    ]
+)
+cap_screw = cap_blank |
+    difference(hex_socket(3mm, 16mm, 2.4mm)) |
+    paint(all, black_oxide)
+
+// The 90-degree countersunk head is included in the 12 mm overall length.
+flush_blank = m4_blank(
+    13,
+    [[2mm, 9.6mm], [2mm, 9.8mm], [3.94mm, 11.74mm], [4mm, 11.84mm], [4mm, 11.91mm], [3.91mm, 12mm],]
+)
+flush_bolt = flush_blank |
+    difference(hex_socket(2.5mm, 12mm, 1.65mm)) |
+    paint(all, stainless)
+
+// The 4.5 mm through bore opens into a counterbore on the contact side.
+foot = revolve {
+    points_rz: [
+        [4.7mm, 0mm],
+        [10.4mm, 0mm],
+        [11mm, 0.6mm],
+        [11mm, 1.5mm],
+        [10.45mm, 1.5mm],
+        [10.45mm, 2.3mm],
+        [11mm, 2.3mm],
+        [11mm, 3.1mm],
+        [10.45mm, 3.1mm],
+        [10.45mm, 3.9mm],
+        [10.75mm, 3.9mm],
+        [9.5mm, 7.3mm],
+        [8.8mm, 8mm],
+        [2.25mm, 8mm],
+        [2.25mm, 3.5mm],
+        [4.1mm, 3.5mm],
+        [4.1mm, 0.6mm],
+    ],
+    segments: 48,
+} |
+    paint(all, rubber)
+
+root { source: cap_screw, name: "M4 x 12 Socket-Head Cap Screw", translate: [-13mm, 0mm, 0mm] }
+root { source: flush_bolt, name: "M4 x 12 Countersunk Bolt" }
+root { source: foot, name: "Counterbored Rubber Foot", translate: [19mm, 0mm, 0mm] }

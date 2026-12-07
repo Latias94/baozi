@@ -38,6 +38,7 @@ pub use deform::{EvaluatedPrimitive, WidePose};
 pub use error::EvalError;
 pub use occurrence::{VisibleMeshSource, visible_mesh_placements};
 pub use pose::{SceneEvaluator, ScenePose};
+pub use preview::render_contact_preview_with_analysis_and_inspection;
 pub use selector::{ClipSelector, PoseRequest, evaluate_pose_request, resolve_clip};
 pub use spatial::{WorldCameraFrame, WorldLightFrame, world_camera_frame, world_light_frame};
 #[cfg(feature = "vrm")]

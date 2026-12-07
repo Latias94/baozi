@@ -65,7 +65,11 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         respond({ id: msg.id, ok: true, result: { revision: commitScene() } });
         return;
       case "renderBziPng": {
-        wb.render_bzi_preview_png(msg.style);
+        const { options } = msg;
+        if (options?.ghostAlpha !== undefined && !Number.isFinite(options.ghostAlpha)) {
+          throw new Error("ghostAlpha must be a finite number.");
+        }
+        wb.render_bzi_preview_png(options ? JSON.stringify(options) : msg.style ?? "clay");
         const bytes = transferableBuffer(wb.take_preview_png());
         respond({ id: msg.id, ok: true, result: bytes }, [bytes]);
         return;

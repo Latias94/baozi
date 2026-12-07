@@ -140,6 +140,9 @@ macro_rules! def_edges {
             | NodeDef::Subdivide { source, .. }
             | NodeDef::PaintMaterial { source, .. }
             | NodeDef::TagFaces { source, .. }
+            | NodeDef::AutoUv { source, .. }
+            | NodeDef::BakeSurfaceMaps { source, .. }
+            | NodeDef::ProjectDecal { source, .. }
             | NodeDef::ArrayLinear { source, .. }
             | NodeDef::ArrayRadial { source, .. }
             | NodeDef::DefineSockets { source, .. }

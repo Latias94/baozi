@@ -1,4 +1,4 @@
-//! CPU-only orthographic diagnostic previews of a scene's geometry.
+//! CPU-only diagnostic previews of a scene's geometry.
 //!
 //! Rendering produces an RGBA8 buffer and a coverage report. Each panel uses the visible
 //! scene's evaluated bounds and tests occlusion before adding the grid and orientation guides.
@@ -11,10 +11,12 @@ use crate::{EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose, WidePose, 
 mod albedo;
 mod budget;
 mod camera;
+mod clip;
 mod contact;
 mod diff;
 mod geometry;
 mod grid;
+mod inspection;
 mod overlay;
 mod part_id;
 mod raster;
@@ -35,6 +37,7 @@ pub use diff::{
     compare_pose_visuals_with_textures, compare_scene_visuals, compare_scene_visuals_with_textures,
     preflight_visual_comparison, visual_comparison_texture_budget,
 };
+pub use inspection::{PreviewClipPlane, PreviewInspection};
 pub use types::{
     CoverageReport, PanelReport, PreviewBudget, PreviewConfig, PreviewError, PreviewImage,
     PreviewLayout, PreviewMode, PreviewOutput, PreviewReport, PreviewTexture, PreviewTextures,
@@ -44,8 +47,9 @@ pub use types::{
 use budget::{Admission, image_pixels, reserve, within};
 use camera::{Basis, Camera, Viewports};
 use geometry::Geometry;
+use inspection::Inspection;
 use part_id::PartIds;
-use raster::Frame;
+use raster::{DrawPanel, Frame};
 use scene::{Recenter, SceneInput};
 
 const AXIS_COLORS: [[u8; 3]; 3] = [[241, 104, 111], [108, 216, 145], [108, 166, 255]];
@@ -70,20 +74,50 @@ pub fn render_scene_preview_with_textures(
     textures: &PreviewTextures,
     cancellation: Option<&CancellationToken>,
 ) -> Result<PreviewOutput, PreviewError> {
-    render_scene(scene, config, textures, ContactInput::Default, cancellation)
+    render_scene(
+        scene,
+        config,
+        textures,
+        &Inspection::default(),
+        ContactInput::Default,
+        cancellation,
+    )
+}
+
+/// Renders the authored rest pose with decoded textures and optional focus or section clipping.
+/// Focus uses an exact visible occurrence label. A section plane is expressed in world meters.
+pub fn render_scene_preview_with_inspection(
+    scene: &Scene,
+    config: &PreviewConfig,
+    textures: &PreviewTextures,
+    inspection: &PreviewInspection,
+    cancellation: Option<&CancellationToken>,
+) -> Result<PreviewOutput, PreviewError> {
+    check_cancelled(cancellation)?;
+    let inspection = Inspection::new(inspection, scene.space.unit_scale_to_meters.unwrap_or(1.0))?;
+    render_scene(
+        scene,
+        config,
+        textures,
+        &inspection,
+        ContactInput::Default,
+        cancellation,
+    )
 }
 
 fn render_scene(
     scene: &Scene,
     config: &PreviewConfig,
     textures: &PreviewTextures,
+    inspection: &Inspection<'_>,
     contacts: ContactInput<'_>,
     cancellation: Option<&CancellationToken>,
 ) -> Result<PreviewOutput, PreviewError> {
     check_cancelled(cancellation)?;
     let pixels = image_pixels(config)?;
     let limit = config.budget.max_memory_bytes;
-    let rest_bytes = if config.uses_wide_pose() {
+    let wide = inspection.uses_wide_pose(config);
+    let rest_bytes = if wide {
         match crate::pose_memory::wide_inputs_bytes(scene, cancellation, "preview memory_bytes") {
             Ok(bytes) => bytes,
             Err(EvalError::LimitExceeded(_)) => return Err(memory_error(usize::MAX, limit)),
@@ -102,8 +136,9 @@ fn render_scene(
             },
             config,
             pixels,
+            inspection,
         )?;
-        let pose = if config.uses_wide_pose() {
+        let pose = if wide {
             ScenePose::prepare_rest_for_wide(scene, cancellation)?
         } else {
             let mut pose = ScenePose::default();
@@ -114,7 +149,15 @@ fn render_scene(
             )?;
             pose
         };
-        render_pose(scene, &pose, config, textures, contacts, cancellation)
+        render_pose(
+            scene,
+            &pose,
+            config,
+            textures,
+            inspection,
+            contacts,
+            cancellation,
+        )
     })
 }
 
@@ -157,6 +200,30 @@ pub fn render_pose_preview_with_textures(
         pose,
         config,
         textures,
+        &Inspection::default(),
+        ContactInput::Default,
+        cancellation,
+    )
+}
+
+/// Renders a sampled pose with decoded textures and optional focus or section clipping.
+/// Focus is resolved using the sampled pose's visibility and evaluated geometry.
+pub fn render_pose_preview_with_inspection(
+    scene: &Scene,
+    pose: &ScenePose,
+    config: &PreviewConfig,
+    textures: &PreviewTextures,
+    inspection: &PreviewInspection,
+    cancellation: Option<&CancellationToken>,
+) -> Result<PreviewOutput, PreviewError> {
+    check_cancelled(cancellation)?;
+    let inspection = Inspection::new(inspection, scene.space.unit_scale_to_meters.unwrap_or(1.0))?;
+    render_pose(
+        scene,
+        pose,
+        config,
+        textures,
+        &inspection,
         ContactInput::Default,
         cancellation,
     )
@@ -179,6 +246,7 @@ pub fn render_pose_contact_preview(
         pose,
         &config.with_mode(PreviewMode::Contact),
         &PreviewTextures::default(),
+        &Inspection::default(),
         ContactInput::Configured(contacts),
         cancellation,
     )
@@ -196,23 +264,73 @@ pub fn render_contact_preview_with_analysis(
     contacts: ContactAnalysis,
     cancellation: Option<&CancellationToken>,
 ) -> Result<PreviewOutput, PreviewError> {
+    let mut output = render_prepared_contact(
+        scene,
+        pose,
+        config,
+        &contacts,
+        &Inspection::default(),
+        cancellation,
+    )?;
+    output.report.contacts = Some(contacts.report);
+    Ok(output)
+}
+
+/// Renders [`PreviewMode::Contact`] with prepared evidence and optional focus or section clipping.
+///
+/// Supply analysis computed for the given scene and pose, or for authored rest when `pose` is
+/// `None`. Inspection affects framing and visible geometry. The output copies the full contact
+/// report. The preview budget reserves space for the copy using the analysis size as an upper
+/// bound. The supplied analysis is borrowed.
+pub fn render_contact_preview_with_analysis_and_inspection(
+    scene: &Scene,
+    pose: Option<&ScenePose>,
+    config: &PreviewConfig,
+    contacts: &ContactAnalysis,
+    inspection: &PreviewInspection,
+    cancellation: Option<&CancellationToken>,
+) -> Result<PreviewOutput, PreviewError> {
+    check_cancelled(cancellation)?;
+    let inspection = Inspection::new(inspection, scene.space.unit_scale_to_meters.unwrap_or(1.0))?;
+    let mut output =
+        render_prepared_contact(scene, pose, config, contacts, &inspection, cancellation)?;
+    output.report.contacts = Some(contacts.report.clone());
+    Ok(output)
+}
+
+fn render_prepared_contact(
+    scene: &Scene,
+    pose: Option<&ScenePose>,
+    config: &PreviewConfig,
+    contacts: &ContactAnalysis,
+    inspection: &Inspection<'_>,
+    cancellation: Option<&CancellationToken>,
+) -> Result<PreviewOutput, PreviewError> {
     check_cancelled(cancellation)?;
     let retained = contacts
         .bytes()
         .ok_or_else(|| memory_error(usize::MAX, config.budget.max_memory_bytes))?;
     let config = config.with_mode(PreviewMode::Contact);
     let textures = PreviewTextures::default();
-    let contacts = ContactInput::Ready(Box::new(contacts));
+    let contacts = ContactInput::Ready(contacts);
     with_reserved_memory(&config, retained, |config| match pose {
-        Some(pose) => render_pose(scene, pose, config, &textures, contacts, cancellation),
-        None => render_scene(scene, config, &textures, contacts, cancellation),
+        Some(pose) => render_pose(
+            scene,
+            pose,
+            config,
+            &textures,
+            inspection,
+            contacts,
+            cancellation,
+        ),
+        None => render_scene(scene, config, &textures, inspection, contacts, cancellation),
     })
 }
 
 enum ContactInput<'a> {
     Default,
     Configured(&'a ContactAuditConfig),
-    Ready(Box<ContactAnalysis>),
+    Ready(&'a ContactAnalysis),
 }
 
 fn render_pose(
@@ -220,6 +338,7 @@ fn render_pose(
     pose: &ScenePose,
     config: &PreviewConfig,
     textures: &PreviewTextures,
+    inspection: &Inspection<'_>,
     contacts: ContactInput<'_>,
     cancellation: Option<&CancellationToken>,
 ) -> Result<PreviewOutput, PreviewError> {
@@ -232,19 +351,19 @@ fn render_pose(
         textures,
         cancellation,
     };
-    let mut admission = Admission::scan(&input, config, pixels)?;
+    let mut admission = Admission::scan(&input, config, pixels, inspection)?;
     let basis = Basis::new(scene.space)?;
     let parts = (config.mode == PreviewMode::PartId)
         .then(|| PartIds::build(&input, admission.part_labels))
         .transpose()?;
-    let wide = config
-        .uses_wide_pose()
+    let wide = inspection
+        .uses_wide_pose(config)
         .then(|| WidePose::new(scene, pose, cancellation))
         .transpose()?;
     let analysis = match contacts {
-        ContactInput::Ready(analysis) => Some(*analysis),
+        ContactInput::Ready(_) => None,
         _ if config.mode != PreviewMode::Contact => None,
-        contacts => {
+        _ => {
             let defaults = ContactAuditConfig::default();
             let options = match contacts {
                 ContactInput::Configured(options) => options,
@@ -276,6 +395,7 @@ fn render_pose(
         wide.as_ref(),
         &mut scratch,
         &mut admission.coverage,
+        admission.focus,
     )?;
     let mut geometry = Geometry::build(
         geometry::BuildInput {
@@ -284,9 +404,14 @@ fn render_pose(
             flip_winding: basis.flip_winding,
             mode: config.mode,
             wide: wide.as_ref(),
-            contact: analysis.as_ref(),
+            contact: match contacts {
+                ContactInput::Ready(prepared) => Some(prepared),
+                _ => analysis.as_ref(),
+            },
             parts: parts.as_ref(),
             evaluator: &evaluator,
+            clip_plane: inspection.clip_plane,
+            ghost_alpha: inspection.ghost_alpha(config.mode),
         },
         &mut admission,
         &mut scratch,
@@ -313,17 +438,17 @@ fn render_pose(
     for (view, rect) in viewports.panels.into_iter().flatten() {
         check_cancelled(cancellation)?;
         let camera = Camera::new(view, rect, &basis, &center);
-        coverage.textured_triangles += frame.draw(
-            &camera,
-            &basis,
+        let panel = DrawPanel {
+            camera: &camera,
+            basis: &basis,
             config,
-            &mut geometry,
-            &mut projected,
             cancellation,
-        )?;
+        };
+        coverage.textured_triangles += frame.draw(&panel, &mut geometry, &mut projected)?;
         if ssao::eligible(config, rect) {
             ssao::draw(&mut frame, &camera, &center, units, cancellation)?;
         }
+        coverage.textured_triangles += frame.draw_context(&panel, &mut geometry, &projected)?;
         let panel = frame.report_panel(view, &camera, config.mode, cancellation)?;
         coverage.covered_pixel_count += panel.covered_pixels;
         coverage.backfacing_pixel_count += panel.backfacing_pixels;
@@ -332,7 +457,7 @@ fn render_pose(
         }
         overlay::draw(
             &mut frame,
-            view,
+            &panel.label,
             &camera,
             config.show_overlay,
             dimensions,

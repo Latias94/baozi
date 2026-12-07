@@ -93,10 +93,12 @@ pub(super) fn build(
             profile,
             path,
             scale_end,
+            profile_scale_curve,
         } => PolyMesh::make_sweep_with_control(
             profile,
             path,
             *scale_end,
+            profile_scale_curve.as_deref(),
             MaterialSlotId(0),
             ledger,
             control,

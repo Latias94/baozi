@@ -672,6 +672,17 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     super::hex_digest(&Sha256::digest(bytes))
 }
 
+pub(crate) fn tag_surface_build(recipe: &Recipe, options_tag: &mut String) {
+    if recipe.defs.values().any(|node| {
+        matches!(
+            node,
+            super::NodeDef::BakeSurfaceMaps { .. } | super::NodeDef::ProjectDecal { .. }
+        )
+    }) {
+        options_tag.push_str(";surface_maps=m10_v2");
+    }
+}
+
 /// Hashes the canonical recipe identity, ordered dependency identities, kernel version, and options.
 /// Each field is length-prefixed to keep distinct input tuples unambiguous.
 pub fn compute_build_key(

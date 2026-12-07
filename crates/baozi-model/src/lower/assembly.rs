@@ -15,7 +15,7 @@ use crate::math::{Mat4D, mul};
 
 mod accounting;
 
-pub(crate) use accounting::bill_scene_clone;
+pub(crate) use accounting::{bill_material_clone, bill_scene_clone};
 
 impl SceneLowerer<'_> {
     pub(super) fn external(

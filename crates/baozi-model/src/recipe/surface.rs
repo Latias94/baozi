@@ -1,0 +1,182 @@
+use serde::{Deserialize, Serialize};
+
+use crate::math::Vec3D;
+
+pub(crate) const fn default_chart_angle() -> f64 {
+    45.0
+}
+
+pub(super) const fn default_atlas_resolution() -> u32 {
+    1024
+}
+
+pub(super) const fn default_bake_resolution() -> u32 {
+    256
+}
+
+pub(super) const fn default_gutter() -> u32 {
+    4
+}
+
+pub(crate) const MAX_BAKE_RESOLUTION: u32 = if cfg!(target_arch = "wasm32") {
+    512
+} else {
+    1024
+};
+
+/// Material exposed by wear near convex logical edges.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeWearSpec {
+    /// Linear RGB of the exposed material, with channels in `[0, 1]`.
+    pub wear_color: [f32; 3],
+    /// Absolute roughness of the exposed material in `[0, 1]`.
+    pub wear_roughness: f32,
+    /// Absolute metallic value of the exposed material in `[0, 1]`.
+    pub wear_metallic: f32,
+    /// Exclusive minimum convex dihedral angle in degrees.
+    pub dihedral_threshold_deg: f64,
+    /// Maximum distance from an eligible edge, in local meters.
+    pub wear_width_m: f64,
+    /// Blend weight at the edge, in `[0, 1]`.
+    pub intensity: f32,
+}
+
+/// Ambient occlusion and the separate material changes from cavity dirt.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CavityAoSpec {
+    /// Maximum proportional reduction of linear base RGB in an occluded cavity.
+    pub ao_darkening: f32,
+    /// Maximum additive roughness change in an occluded cavity.
+    pub ao_roughness_boost: f32,
+    /// Number of Fibonacci hemisphere rays per covered texel, from 4 to 32.
+    pub ray_samples: u32,
+    /// Positive maximum ray distance in local meters.
+    pub max_distance_m: f64,
+}
+
+/// Periodic fBm variation added to absolute roughness in atlas UV space.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoughnessNoiseSpec {
+    /// Integer lattice period of the first octave, from 1 to 256.
+    pub scale: u32,
+    /// Number of octaves, from 1 to 6.
+    pub octaves: u32,
+    /// Amplitude multiplier per octave in thousandths, from 100 to 900.
+    pub persistence_bp: u32,
+    /// Deterministic lattice seed.
+    pub seed: u64,
+    /// Maximum signed change in roughness, in `[0, 1]`.
+    pub amplitude: f32,
+}
+
+/// A projector defined in the local metric space of the receiving mesh.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DecalProjection {
+    /// Projects onto a plane with the authored axes defining the positive normal.
+    Planar {
+        /// Center of the projection in meters.
+        origin: Vec3D,
+        /// Direction of increasing horizontal pattern coordinates.
+        u_axis: Vec3D,
+        /// Direction defining the vertical axis and projector orientation.
+        v_axis: Vec3D,
+        /// Full projected width in meters.
+        width_m: f64,
+        /// Full projected height in meters.
+        height_m: f64,
+        /// Maximum distance from the projector plane, in meters.
+        max_depth_m: f64,
+        /// Restricts the projection to normals pointing toward the positive side.
+        front_facing_only: bool,
+    },
+    /// Wraps a pattern around an axis over a specified angular span.
+    Cylindrical {
+        /// Point at the center of the axial range, in meters.
+        axis_origin: Vec3D,
+        /// Direction of increasing axial coordinate.
+        axis_dir: Vec3D,
+        /// Radial direction at the center of the angular range.
+        zero_angle_dir: Vec3D,
+        /// Full angular coverage in degrees, up to 360.
+        angular_span_deg: f64,
+        /// Full axial coverage in meters.
+        height_m: f64,
+        /// Inner radial limit in meters.
+        min_radius_m: f64,
+        /// Outer radial limit in meters.
+        max_radius_m: f64,
+        /// Restricts the projection to faces pointing radially outward.
+        front_facing_only: bool,
+    },
+}
+
+/// Deterministic two-dimensional patterns with straight linear RGBA colors.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DecalPattern {
+    /// Centered lettering from the built-in stroke font.
+    Text {
+        /// Text in the supported uppercase, digit, and symbol repertoire.
+        text: String,
+        /// Linear RGBA of the strokes.
+        color: [f32; 4],
+        /// Optional solid background over the projection rectangle.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        background: Option<[f32; 4]>,
+        /// Stroke width in normalized pattern coordinates.
+        stroke_width: f32,
+    },
+    /// Alternating bands rotated in the projection plane.
+    CautionStripes {
+        /// Linear RGBA of even bands.
+        color_a: [f32; 4],
+        /// Linear RGBA of odd bands.
+        color_b: [f32; 4],
+        /// Number of band pairs per normalized pattern unit.
+        count: u32,
+        /// Rotation of the bands in degrees.
+        angle_deg: f32,
+    },
+    /// Equally spaced tick marks around a central dial.
+    RadialDial {
+        /// Total number of ticks around the dial.
+        ticks: u32,
+        /// Interval between major ticks.
+        major_every: u32,
+        /// Linear RGBA of the ticks.
+        color: [f32; 4],
+        /// Optional solid background over the projection rectangle.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        background: Option<[f32; 4]>,
+        /// Inner radius of the major tick marks in normalized pattern units.
+        inner_radius: f32,
+        /// Outer radius of the tick marks in normalized pattern units.
+        outer_radius: f32,
+    },
+    /// Framed badge with built-in stroke lettering.
+    Badge {
+        /// Linear RGBA of the border.
+        border_color: [f32; 4],
+        /// Linear RGBA of the interior.
+        fill_color: [f32; 4],
+        /// Label in the supported built-in font repertoire.
+        text: String,
+        /// Linear RGBA of the label strokes.
+        text_color: [f32; 4],
+    },
+    /// A sequence of stroked line segments in normalized projection coordinates.
+    Polyline {
+        /// Control points in the projection rectangle, with coordinates in `[0, 1]`.
+        points: Vec<[f32; 2]>,
+        /// Connects the last point to the first.
+        closed: bool,
+        /// Linear RGBA of the stroke.
+        color: [f32; 4],
+        /// Stroke width in normalized pattern coordinates.
+        stroke_width: f32,
+    },
+}

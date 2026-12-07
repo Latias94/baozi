@@ -76,6 +76,17 @@ tube = sweep {profile: cross_section(), path: guide()}
 root {source: tube}
 ```
 
+In a `path` slot, use `arc_path(center, radius, normal, start_dir, angle_deg, segments)`,
+`cubic_bezier(p0, p1, p2, p3, segments)`, or `catmull_rom(control_points, closed, segments_per_span)`.
+The compiler samples the curve at build time. These constructors also accept `up_hint` and `twist_deg`
+and preserve the priority of authored callables. In Recipe v1 JSON, the curve records use `kind` values
+`"arc"`, `"cubic_bezier"`, and `"catmull_rom"`.
+
+Set `profile_scale_curve: [[0, 1], [0.5, 1.5], [1, 1]]` on `sweep` to scale the section along
+normalized arc length. Each knot inserts a station, even between the original path points. Coordinates
+in the first column must strictly increase within `[0, 1]`, and scales must be positive. Closed paths
+require equal scales at both ends. Choose either `profile_scale_curve` or `scale_end`.
+
 A definition is `name = operation` and a placement is `root {source: name}`. Use `|` to pass geometry to the next operation. The coordinate system is right-handed and Y-up. Each transform applies scale, fixed-axis X/Y/Z rotation, then translation. Separate pipe stages execute in the authored order. `translate` accepts three lengths or a three-element length vector. `rotate` takes three angles or an angle vector. `rotate_x`, `rotate_y`, and `rotate_z` each take one angle. `scale` accepts a scalar, three scalars, or a scalar vector.
 
 `union` and `intersect` require at least one shape and return their input for a single operand. `difference` requires a single base shape as its first argument and returns that shape when the cutter list is empty. All three fold left and apply the selected `engine:` at each Boolean step. Only the cutters of `difference` accept splices or an array of shapes. `union` and `intersect` accept these at any argument. Array operands flatten by one level. A public definition that aliases an existing shape lowers to an identity transform.
@@ -160,6 +171,36 @@ lid = lid_raw | align(housing, y: {source: min, target: max, offset: 3mm})
 root {source: housing, name: "housing"}
 root {source: lid, name: "lid"}
 ```
+
+### UVs, surface maps, and decals
+
+`auto_uv(source, angle_threshold_deg, resolution, gutter_px)` packs non-overlapping UV0 charts at a
+uniform scale in local model space. By default it uses `45deg`, `1024` pixels, and a `4`-pixel gutter.
+The modifier preserves mesh topology and named sockets.
+
+`bake_surface_maps` writes sRGB base color and linear ORM textures. Set `edge_wear` for wear along
+convex edges, `cavity_ao` for local ambient occlusion and cavity darkening, or `micro_roughness_noise`
+for periodic roughness variation. Wear widths and AO ray distances use meters. The baker repacks an
+unsuitable UV0 atlas. It defaults to `256` pixels, with a supported range of `64..1024` on native
+builds and `64..512` on WebAssembly, subject to the model budget. The ORM channels are red for occlusion,
+green for roughness, and blue for metallic. Linear alpha stays in the base-color texture.
+
+`project_decal` selects faces with `face_selector` and composites into the base-color texture.
+Use `planar { ... }` for a badge or `cylindrical { ... }` for markings around a dial. Patterns include
+`text`, `badge`, `caution_stripes`, `radial_dial`, and `polyline`. Both projectors work in local model
+space. For solid-color or untextured inputs, you can run `auto_uv` before `bake_surface_maps` to
+control charting. For inputs with UV0 textures, call `bake_surface_maps` directly. It samples
+the original UV0 and unwraps automatically when needed. If a UV0 binding such as a normal map
+must stay in place, the input needs an atlas the baker can reuse. Apply decals before placing the
+finished part.
+
+Textures can use the seamless `perlin_fbm` and `worley_cells` color generators. In a `normal_map`
+texture, use `perlin_fbm`, `worley`, or `diamond_knurl` as a height source.
+
+The standard recipes cover [M4 fasteners and a rubber foot](../examples/recipes/std_fasteners.bzi),
+an [extruded parametric spur gear](../examples/recipes/std_spur_gear.bzi), and a
+[rangefinder with baked PBR maps and two decal projectors](../examples/recipes/reverse_hybrid_camera_body.bzi).
+Build the rangefinder to GLB or USDZ and preserve its UV0 layout when authoring replacement PBR maps.
 
 ## Check, format, build, and checkout
 

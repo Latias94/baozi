@@ -23,6 +23,16 @@ fn legacy_render_keeps_its_intent_bytes() {
         session.intent_digest(&request).unwrap(),
         "a7c783676efd148c47c8da43995eb6bf29ef608806fde3b01d9eec5f5370730b",
     );
+    let explicit_nulls = legacy.replace(
+        r#""size":256}"#,
+        r#""size":256,"studio_ibl":null,"ghost_alpha":null,"focus_part":null,"clip_plane":null}"#,
+    );
+    let with_nulls = serde_json::from_str(&explicit_nulls).unwrap();
+    assert_eq!(serde_json::to_string(&with_nulls).unwrap(), legacy);
+    assert_eq!(
+        session.intent_digest(&with_nulls).unwrap(),
+        session.intent_digest(&request).unwrap(),
+    );
 }
 
 #[test]

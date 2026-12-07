@@ -1,4 +1,11 @@
-use baozi_eval::preview::{PreviewConfig, PreviewLayout, PreviewMode, PreviewView, VisualDiffMode};
+use std::fmt;
+use std::marker::PhantomData;
+
+use baozi_eval::preview::{
+    PreviewClipPlane, PreviewConfig, PreviewError, PreviewInspection, PreviewLayout, PreviewMode,
+    PreviewView, VisualDiffMode,
+};
+use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{RevisionTarget, VerifySpec};
@@ -43,8 +50,8 @@ impl From<RenderMode> for PreviewMode {
 }
 
 /// Orthographic view for a single-panel preview.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum RenderView {
     /// Front-right isometric view.
     Iso,
@@ -60,11 +67,21 @@ pub enum RenderView {
     Top,
     /// Bottom.
     Bottom,
+    /// Orbit in the scene's declared axes.
+    #[serde(deserialize_with = "deserialize_orbit")]
+    Orbit {
+        /// Rotation from front toward right, in degrees within ±180°.
+        azimuth_deg: f64,
+        /// Angle above the horizontal plane, in degrees within ±90°.
+        elevation_deg: f64,
+    },
 }
 
-impl From<RenderView> for PreviewView {
-    fn from(value: RenderView) -> Self {
-        match value {
+impl TryFrom<RenderView> for PreviewView {
+    type Error = PreviewError;
+
+    fn try_from(value: RenderView) -> Result<Self, Self::Error> {
+        Ok(match value {
             RenderView::Iso => Self::Iso,
             RenderView::Front => Self::Front,
             RenderView::Back => Self::Back,
@@ -72,12 +89,71 @@ impl From<RenderView> for PreviewView {
             RenderView::Right => Self::Right,
             RenderView::Top => Self::Top,
             RenderView::Bottom => Self::Bottom,
-        }
+            RenderView::Orbit {
+                azimuth_deg,
+                elevation_deg,
+            } => return Self::orbit_deg(azimuth_deg, elevation_deg),
+        })
     }
 }
 
+fn deserialize_orbit<'de, D: Deserializer<'de>>(de: D) -> Result<(f64, f64), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OrbitAngles {
+        azimuth_deg: f64,
+        elevation_deg: f64,
+    }
+
+    let angles: OrbitAngles = deserialize_object(de)?;
+    Ok((angles.azimuth_deg, angles.elevation_deg))
+}
+
+/// World-space section plane retaining `dot(point_m, unit_normal) <= offset_m`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct RenderClipPlane {
+    /// Finite nonzero normal. The renderer normalizes it before clipping.
+    pub normal: [f64; 3],
+    /// Signed distance from the world origin along the unit normal, in meters.
+    pub offset_m: f64,
+}
+
+impl<'de> Deserialize<'de> for RenderClipPlane {
+    fn deserialize<D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct PlaneFields {
+            normal: [f64; 3],
+            offset_m: f64,
+        }
+
+        let PlaneFields { normal, offset_m } = deserialize_object(de)?;
+        Ok(Self { normal, offset_m })
+    }
+}
+
+fn deserialize_object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    de: D,
+) -> Result<T, D::Error> {
+    struct Object<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("an object with named fields")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+
+    de.deserialize_map(Object(PhantomData))
+}
+
 /// PNG preview output at the request's selected pose.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RenderSpec {
     /// Logical PNG filename.
@@ -103,12 +179,28 @@ pub struct RenderSpec {
     /// Draw a metric scale bar and model dimensions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_dimensions: Option<bool>,
+    /// Enable world-space studio environment lighting in shaded mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub studio_ibl: Option<bool>,
+    /// Frame an occurrence by its exact visible label, with other parts as context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_part: Option<String>,
+    /// Context opacity in `[0, 1]` when focusing. Defaults to `0.18`.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_ghost_alpha",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ghost_alpha: Option<f64>,
+    /// Clip against a world-space section plane, leaving the cut open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_plane: Option<RenderClipPlane>,
 }
 
 impl RenderSpec {
-    pub(crate) fn preview_config(&self) -> PreviewConfig {
+    pub(crate) fn preview_config(&self) -> Result<PreviewConfig, PreviewError> {
         let mut config = match self.view {
-            Some(view) => PreviewConfig::single(view.into()),
+            Some(view) => PreviewConfig::single(view.try_into()?),
             None => PreviewConfig::default().with_layout(PreviewLayout::Quad),
         };
         if let Some(size) = self.size {
@@ -123,8 +215,22 @@ impl RenderSpec {
         }
         config.ssao = self.ssao.unwrap_or_default();
         config.show_dimensions = self.show_dimensions.unwrap_or_default();
+        config.studio_ibl = self.studio_ibl.unwrap_or_default();
         config.mode = self.mode.into();
-        config
+        Ok(config)
+    }
+
+    pub(crate) fn preview_inspection(&self) -> PreviewInspection {
+        let mut inspection = PreviewInspection::default();
+        inspection.focus_part.clone_from(&self.focus_part);
+        if let Some(alpha) = self.ghost_alpha {
+            inspection.ghost_alpha = alpha as f32;
+        }
+        inspection.clip_plane = self.clip_plane.map(|plane| PreviewClipPlane {
+            normal: plane.normal,
+            offset_m: plane.offset_m,
+        });
+        inspection
     }
 
     pub(crate) fn visual_diff_mode(&self) -> Result<VisualDiffMode, SessionError> {
@@ -138,6 +244,17 @@ impl RenderSpec {
                 "visual comparison cannot enable ssao or show_dimensions",
             ));
         }
+        if self.studio_ibl.is_some() {
+            return Err(invalid("visual comparison does not support studio_ibl"));
+        }
+        if matches!(self.view, Some(RenderView::Orbit { .. })) {
+            return Err(invalid("visual comparison does not support an orbit view"));
+        }
+        if self.focus_part.is_some() || self.ghost_alpha.is_some() || self.clip_plane.is_some() {
+            return Err(invalid(
+                "visual comparison does not support focus_part, ghost_alpha, or clip_plane",
+            ));
+        }
         match self.mode {
             RenderMode::Clay => Ok(VisualDiffMode::Clay),
             RenderMode::Normals => Ok(VisualDiffMode::Normals),
@@ -147,6 +264,19 @@ impl RenderSpec {
             )),
         }
     }
+}
+
+fn deserialize_ghost_alpha<'de, D: Deserializer<'de>>(de: D) -> Result<Option<f64>, D::Error> {
+    let alpha = Option::deserialize(de)?;
+    validate_ghost_alpha(alpha).map_err(serde::de::Error::custom)?;
+    Ok(alpha)
+}
+
+fn validate_ghost_alpha(alpha: Option<f64>) -> Result<(), SessionError> {
+    if alpha.is_some_and(|value| !(0.0..=1.0).contains(&value)) {
+        return Err(invalid("ghost_alpha must be in [0, 1]"));
+    }
+    Ok(())
 }
 
 /// An image comparison against another committed revision.
@@ -161,11 +291,50 @@ pub struct VisualDiffSpec {
 }
 
 fn visual_render<'de, D: Deserializer<'de>>(de: D) -> Result<RenderSpec, D::Error> {
-    let render = RenderSpec::deserialize(de)?;
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct VisualDiffRender {
+        filename: String,
+        #[serde(default)]
+        mode: RenderMode,
+        view: Option<RenderView>,
+        size: Option<u32>,
+        ssao: Option<bool>,
+        show_dimensions: Option<bool>,
+    }
+
+    let wire: VisualDiffRender = deserialize_object(de)?;
+    let render = RenderSpec {
+        filename: wire.filename,
+        mode: wire.mode,
+        view: wire.view,
+        size: wire.size,
+        show_grid: None,
+        show_overlay: None,
+        ssao: wire.ssao,
+        show_dimensions: wire.show_dimensions,
+        studio_ibl: None,
+        focus_part: None,
+        ghost_alpha: None,
+        clip_plane: None,
+    };
     render
         .visual_diff_mode()
         .map_err(serde::de::Error::custom)?;
     Ok(render)
+}
+
+pub(crate) fn validate_render_outputs(
+    renders: &[RenderSpec],
+    visual_diff: Option<&VisualDiffSpec>,
+) -> Result<(), SessionError> {
+    if let Some(diff) = visual_diff {
+        diff.render.visual_diff_mode()?;
+    }
+    for render in renders {
+        validate_ghost_alpha(render.ghost_alpha)?;
+    }
+    Ok(())
 }
 
 /// Encoding of an expanded recipe or template checkout.
@@ -294,9 +463,7 @@ impl BuildRequest {
                 }
             }
             BuildAction::Build => {
-                if let Some(diff) = &self.visual_diff {
-                    diff.render.visual_diff_mode()?;
-                }
+                validate_render_outputs(&self.renders, self.visual_diff.as_ref())?;
                 if !self.artifact_ids.is_empty() {
                     return Err(invalid("artifact_ids require action materialize"));
                 }

@@ -7,7 +7,8 @@ use crate::{EvalError, checkpoint};
 
 use super::super::CoverageReport;
 use super::super::albedo::attribute_index;
-use super::super::topology::TriangleSource;
+use super::super::clip::Barycentric;
+use super::super::topology::{TrianglePoints, TriangleSource};
 
 #[derive(Default)]
 pub(in crate::preview) struct FrameScratch {
@@ -292,6 +293,13 @@ struct CornerTangents {
 }
 
 impl SurfaceFrames {
+    pub(super) fn clip(&mut self, weights: Barycentric) {
+        self.normals = weights.directions(self.normals);
+        if let Some(tangents) = &mut self.tangents {
+            tangents.directions = weights.directions(tangents.directions);
+        }
+    }
+
     pub(super) fn flat(normal: Vec3) -> Self {
         Self {
             geometric: normal,
@@ -349,7 +357,7 @@ struct UvDerivatives {
 }
 
 impl UvDerivatives {
-    fn new([a, b, c]: [Vec3; 3], [origin, second, third]: [[f64; 2]; 3]) -> Self {
+    fn new(points: TrianglePoints, [origin, second, third]: [[f64; 2]; 3]) -> Self {
         let uv1 = std::array::from_fn::<_, 2, _>(|i| second[i] - origin[i]);
         let uv2 = std::array::from_fn::<_, 2, _>(|i| third[i] - origin[i]);
         let scale = uv1.into_iter().chain(uv2).map(f64::abs).fold(0.0, f64::max);
@@ -362,8 +370,7 @@ impl UvDerivatives {
         if determinant == 0.0 {
             return Self::default();
         }
-        let first = (b - a).to_array().map(f64::from);
-        let second = (c - a).to_array().map(f64::from);
+        let [first, second] = points.edges();
         let sign = determinant.signum();
         let values = std::array::from_fn(|i| (first[i] * v2 - second[i] * v1) * sign);
         let length = values.iter().map(|v| v * v).sum::<f64>().sqrt();

@@ -7,7 +7,7 @@ use baozi_model::external::NoopAssetResolver;
 use baozi_model::recipe::text::{
     ParsedBziRecipe, TextError, TextParseBudget, parse_recipe_bzi, parse_recipe_bzi_with_params,
 };
-use baozi_model::recipe::{NodeDef, ParamValue, TemplateBudget, TransformDef};
+use baozi_model::recipe::{NodeDef, ParamValue, PathSpec, TemplateBudget, TransformDef};
 use baozi_model::{CompileOptions, CompiledModel, ModelBudget, ModelErrorKind, Recipe};
 
 fn parse_result(source: &str) -> Result<ParsedBziRecipe, TextError> {
@@ -226,6 +226,9 @@ root {source: twin}
     let mut sweeps = 0;
     for def in parsed.recipe().defs.values() {
         if let NodeDef::Sweep { profile, path, .. } = def {
+            let PathSpec::Polyline(path) = path else {
+                panic!("expected a sampled polyline");
+            };
             sweeps += 1;
             assert_eq!(profile.outer.len(), 4);
             assert_eq!(profile.holes.len(), 1);

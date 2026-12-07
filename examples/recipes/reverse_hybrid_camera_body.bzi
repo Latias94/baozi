@@ -1,0 +1,237 @@
+bzi 1
+name = "R-35 Rangefinder"
+
+param body_width: length = 136mm [124mm..148mm]
+param body_height: length = 72mm [66mm..78mm]
+param body_depth: length = 34mm [32mm..40mm]
+
+material enamel { base_color: [0.045, 0.086, 0.103, 1], metallic: 0, roughness: 0.46 }
+material alloy { base_color: [0.49, 0.53, 0.57, 1], metallic: 0.94, roughness: 0.29 }
+material anodized { base_color: [0.023, 0.028, 0.033, 1], metallic: 0.78, roughness: 0.31 }
+material optics { base_color: [0.025, 0.13, 0.22, 1], metallic: 0.52, roughness: 0.13 }
+material grip_rubber { base_color: [0.027, 0.026, 0.024, 1], metallic: 0, roughness: 0.82 }
+
+let half_width = body_width / 2
+let half_height = body_height / 2
+let front_z = body_depth / 2
+let finder_y = half_height - 12mm
+let viewfinder_x = half_width - 22mm
+let rangefinder_x = viewfinder_x - 25mm
+let housing_resolution: uint = 512
+// Keep seated parts within contact tolerance without overlapping solids.
+let seat_clearance = 0.025mm
+let pocket_depth = 4.75mm
+let top_plate_height = 5mm
+let base_plate_height = 3mm
+let top_plate_top = half_height + seat_clearance + top_plate_height
+
+// Recess the optical windows into the front face so the housing bake sees the pocket walls.
+housing_blank = chamfered_box(body_width, body_height, body_depth, 2.5mm)
+viewfinder_pocket = chamfered_box(22mm, 12mm, 13mm, 1.2mm) |
+    translate(viewfinder_x, finder_y, front_z + 6.5mm - pocket_depth)
+rangefinder_pocket = chamfered_box(13mm, 10mm, 13mm, 1mm) |
+    translate(rangefinder_x, finder_y, front_z + 6.5mm - pocket_depth)
+housing = difference(housing_blank, viewfinder_pocket, rangefinder_pocket) |
+    paint(all, enamel)
+
+// Keep the baked atlas with the exported housing when authoring external PBR maps.
+housing_uv = housing | auto_uv(45deg, housing_resolution, 8)
+housing_baked = bake_surface_maps {
+    source: housing_uv,
+    resolution: housing_resolution,
+    gutter_px: 4,
+    edge_wear: {
+        wear_color: [0.48, 0.51, 0.54],
+        wear_roughness: 0.34,
+        wear_metallic: 1,
+        dihedral_threshold_deg: 35deg,
+        wear_width_m: 0.95mm,
+        intensity: 0.68,
+    },
+    cavity_ao: {
+        ao_darkening: 0.22,
+        ao_roughness_boost: 0.14,
+        ray_samples: 8,
+        max_distance_m: 10mm,
+    },
+    micro_roughness_noise: {
+        scale: 31,
+        octaves: 3,
+        persistence_bp: 520,
+        seed: 35,
+        amplitude: 0.04
+    },
+}
+housing_finish = project_decal {
+    source: housing_baked,
+    face_selector: all,
+    projection: planar {
+        origin: [19.5mm - half_width, half_height - 11mm, front_z],
+        u_axis: [1, 0, 0],
+        v_axis: [0, 1, 0],
+        width_m: 29mm,
+        height_m: 16mm,
+        max_depth_m: 0.6mm,
+        front_facing_only: true,
+    },
+    pattern: badge {
+        border_color: [0.72, 0.46, 0.19, 1],
+        fill_color: [0.025, 0.046, 0.057, 1],
+        text: "35",
+        text_color: [0.97, 0.89, 0.72, 1],
+    },
+    resolution: housing_resolution,
+    gutter_px: 4,
+}
+
+top_plate = chamfered_box(body_width - 5mm, top_plate_height, body_depth - 5mm, 1mm) | paint(all, alloy)
+base_plate = chamfered_box(body_width - 5mm, base_plate_height, body_depth - 5mm, 0.7mm) | paint(all, alloy)
+viewfinder = chamfered_box(19.2mm, 9.2mm, 1.8mm, 0.5mm) | paint(all, optics)
+rangefinder = chamfered_box(10.6mm, 7.6mm, 1.8mm, 0.5mm) | paint(all, optics)
+front_grip = chamfered_box(29mm, 25mm, 2.4mm, 0.75mm) | paint(all, grip_rubber)
+
+let lens_x = -10mm
+let lens_y = -6mm
+let dial_radius = 24mm
+let dial_min_radius = dial_radius - 0.25mm
+let dial_max_radius = dial_radius + 0.25mm
+let mount_z = front_z + seat_clearance
+let dial_z = mount_z + 6mm + seat_clearance + 7mm
+let bezel_z = dial_z + 7mm + seat_clearance
+let lens_seat = 2.35mm
+
+mount = revolve {
+    points_rz: [
+        [20mm, 0mm],
+        [25.7mm, 0mm],
+        [26.5mm, 0.8mm],
+        [26.5mm, 2.1mm],
+        [24.5mm, 4.1mm],
+        [24.5mm, 6mm],
+        [20mm, 6mm]
+    ],
+    segments: 48,
+} |
+    rotate_x(90deg) |
+    paint(all, alloy)
+
+// Project the scale around the local Y axis before rotating the barrel into place.
+focus_barrel = cylinder(dial_radius, 14mm, 48) | paint(all, anodized)
+focus_dial = project_decal {
+    source: focus_barrel,
+    face_selector: sides,
+    projection: cylindrical {
+        axis_origin: [0mm, 0mm, 0mm],
+        axis_dir: [0, 1, 0],
+        zero_angle_dir: [0.7, 0, -1],
+        angular_span_deg: 48deg,
+        height_m: 13mm,
+        min_radius_m: dial_min_radius,
+        max_radius_m: dial_max_radius,
+        front_facing_only: true,
+    },
+    pattern: radial_dial {
+        ticks: 12,
+        major_every: 3,
+        color: [0.96, 0.82, 0.6, 1],
+        inner_radius: 0.19,
+        outer_radius: 0.46,
+    },
+    resolution: 256,
+    gutter_px: 4,
+}
+
+// The stepped front ring shades the slightly convex lens element behind its rim.
+bezel = revolve {
+    points_rz: [
+        [21.5mm, 0mm],
+        [23.8mm, 0mm],
+        [25mm, 1.2mm],
+        [25mm, 5.5mm],
+        [24.3mm, 6.2mm],
+        [21mm, 6.2mm],
+        [20.3mm, 5.4mm],
+        [20.3mm, lens_seat],
+        [19.6mm, lens_seat],
+        [19.6mm, 1.8mm],
+        [21.5mm, 1.2mm],
+    ],
+    segments: 48,
+} |
+    rotate_x(90deg) |
+    paint(all, alloy)
+lens_element = revolve {
+    points_rz: [
+        [0mm, 0mm],
+        [20.25mm, 0mm],
+        [20.25mm, 0.8mm],
+        [17mm, 1.35mm],
+        [11mm, 1.65mm],
+        [0mm, 1.8mm]
+    ],
+    segments: 48,
+} |
+    rotate_x(90deg) |
+    paint(all, optics)
+
+speed_dial = revolve {
+    points_rz: [
+        [0mm, 0mm],
+        [9mm, 0mm],
+        [9.5mm, 0.5mm],
+        [9.5mm, 3.7mm],
+        [8.7mm, 4.5mm],
+        [0mm, 4.5mm]
+    ],
+    segments: 40,
+} |
+    paint(all, anodized)
+shutter_release = cylinder(3.2mm, 2mm, 32) | paint(all, anodized)
+
+camera = group {
+    children: [
+        { source: housing_finish, name: "Baked Housing" },
+        { source: top_plate, name: "Top Plate", translate: [0mm, top_plate_top - top_plate_height / 2, 0mm] },
+        { source: base_plate, name: "Base Plate", translate: [0mm, -half_height - seat_clearance - base_plate_height / 2, 0mm] },
+        {
+            source: viewfinder,
+            name: "Viewfinder Glass",
+            translate: [viewfinder_x, finder_y, front_z - pocket_depth + 0.9mm + seat_clearance]
+        },
+        {
+            source: rangefinder,
+            name: "Rangefinder Glass",
+            translate: [rangefinder_x, finder_y, front_z - pocket_depth + 0.9mm + seat_clearance]
+        },
+        {
+            source: front_grip,
+            name: "Front Grip",
+            translate: [half_width - 23mm, -10mm, front_z + 1.2mm + seat_clearance]
+        },
+        { source: mount, name: "Lens Mount", translate: [lens_x, lens_y, mount_z] },
+        {
+            source: focus_dial,
+            name: "Focus Dial",
+            translate: [lens_x, lens_y, dial_z],
+            rotate_deg: [90deg, 0deg, 0deg],
+        },
+        { source: bezel, name: "Lens Bezel", translate: [lens_x, lens_y, bezel_z] },
+        {
+            source: lens_element,
+            name: "Front Lens Element",
+            translate: [lens_x, lens_y, bezel_z + lens_seat + seat_clearance]
+        },
+        {
+            source: speed_dial,
+            name: "Shutter Speed Dial",
+            translate: [half_width - 38mm, top_plate_top + seat_clearance, 0mm]
+        },
+        {
+            source: shutter_release,
+            name: "Shutter Release",
+            translate: [half_width - 15mm, top_plate_top + 1mm + seat_clearance, 0mm]
+        },
+    ],
+}
+
+root { source: camera, name: "Rangefinder Camera", translate: [0mm, half_height + seat_clearance + base_plate_height, 0mm] }

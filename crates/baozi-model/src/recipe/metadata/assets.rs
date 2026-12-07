@@ -1,3 +1,5 @@
+use std::ops::Bound::Included;
+
 use super::BareNameRule::{SkeletonRef, TextureRef};
 use super::DefaultHint::{Bool, EmptyObject, Float, String, Unsigned, Vector};
 use super::RecordKind as R;
@@ -12,6 +14,16 @@ const TILES: FieldDescriptor = req("tiles", fixed(2, &U32));
 const AXIS_UV: FieldDescriptor = opt("axis", tokens(&["u", "v"]), String("u"));
 const STREAKS: FieldDescriptor = req("streaks", U32);
 const SEED: FieldDescriptor = req("seed", U64);
+const NOISE_PERIOD: SlotDescriptor = U32.number_range(Included(1.0), Included(256.0));
+const THOUSANDTHS: SlotDescriptor = U32.number_range(Included(0.0), Included(1000.0));
+const NOISE_SCALE: FieldDescriptor = req("scale", NOISE_PERIOD);
+const OCTAVES: FieldDescriptor = req("octaves", U32.number_range(Included(1.0), Included(6.0)));
+const PERSISTENCE: FieldDescriptor = req(
+    "persistence_bp",
+    U32.number_range(Included(100.0), Included(900.0)),
+);
+const CELLS: FieldDescriptor = req("cells", NOISE_PERIOD);
+const JITTER: FieldDescriptor = req("jitter_bp", THOUSANDTHS);
 
 pub(super) static TEXTURE: RecordDescriptor = tagged!(
     "kind", &[req("width", U32), req("height", U32)],
@@ -23,6 +35,8 @@ pub(super) static TEXTURE: RecordDescriptor = tagged!(
     "brick" => &[req("brick_color", COLOR), req("mortar_color", COLOR), TILES, req("mortar_width", F32)],
     "metallic_roughness" => &[req("occlusion", F32), req("roughness", F32), req("metallic", F32)],
     "normal_map" => &[req("height_source", rec(R::HeightSource)), opt("strength", F32, Float(1.0))],
+    "perlin_fbm" => &[COLOR_A, COLOR_B, NOISE_SCALE, OCTAVES, PERSISTENCE, SEED],
+    "worley_cells" => &[COLOR_A, COLOR_B, CELLS, JITTER, SEED],
 );
 
 pub(super) static TEXTURE_SLOT: RecordDescriptor = RecordDescriptor::plain(&[
@@ -41,6 +55,9 @@ pub(super) static HEIGHT_SOURCE: RecordDescriptor = tagged!(
     "kind", &[],
     "sine" => &[req("cycles", fixed(2, &U32))],
     "brushed_metal" => &[STREAKS, SEED],
+    "perlin_fbm" => &[NOISE_SCALE, OCTAVES, PERSISTENCE, SEED],
+    "worley" => &[CELLS, JITTER, SEED],
+    "diamond_knurl" => &[req("cells_u", NOISE_PERIOD), req("cells_v", NOISE_PERIOD), req("depth_bp", THOUSANDTHS)],
 );
 
 const SLOT: SlotDescriptor = rec(R::TextureSlot);

@@ -48,4 +48,4 @@ pub use external::{
 pub use mating::MatingRelation;
 pub use path::Path3D;
 pub use primitives::LoftSection;
-pub use recipe::{CollisionProxyKind, ExternalCleanupStep, Recipe};
+pub use recipe::{CollisionProxyKind, ExternalCleanupStep, PathSpec, Recipe};

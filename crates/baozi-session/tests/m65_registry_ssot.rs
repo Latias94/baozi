@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 fn node_catalog_matches_model_metadata_in_order() {
     let nodes = registry::node_ops();
     let descriptors = metadata::node_ops();
-    assert_eq!(nodes.len(), 34);
+    assert_eq!(nodes.len(), 37);
     assert_eq!(nodes.len(), descriptors.len());
     for (operation, descriptor) in nodes.iter().zip(descriptors) {
         assert_eq!(operation.name, descriptor.name);
@@ -33,7 +33,7 @@ fn operation_fields_and_examples_match_the_registry_snapshots() {
     for (operations, expected) in [
         (
             registry::node_ops(),
-            "2d2cc0892d1561f71c697a0d5eaa28fbe73fb85bc6fef0c35c2a75e85c326494",
+            "0703e92352400bd8bd5d149fc2657f4d37808b64dcfb63a80ecc494e32381827",
         ),
         (
             registry::edit_ops(),
@@ -55,6 +55,32 @@ fn operation_fields_and_examples_match_the_registry_snapshots() {
         }
         assert_eq!(hex, expected);
     }
+}
+
+#[test]
+fn describe_sweep_exposes_legacy_and_tagged_paths_with_exclusive_scales() {
+    let description = registry::describe(Some("sweep")).unwrap();
+    let schema = &description["node_ops"][0]["schema"];
+    let paths = schema["$defs"]["path"]["oneOf"].as_array().unwrap();
+    assert_eq!(paths[0]["required"], json!(["points"]));
+    assert_eq!(paths[0]["additionalProperties"], false);
+    assert!(paths[0]["properties"].get("kind").is_none());
+    for (path, kind) in paths[1..]
+        .iter()
+        .zip(["arc", "cubic_bezier", "catmull_rom"])
+    {
+        assert_eq!(path["properties"]["kind"]["const"], kind);
+        assert_eq!(path["required"][0], "kind");
+        assert_eq!(path["additionalProperties"], false);
+    }
+    assert_eq!(paths.len(), 4);
+    let scales = &schema["allOf"][0]["not"]["allOf"];
+    assert_eq!(scales[0]["required"], json!(["scale_end"]));
+    assert_eq!(scales[1]["required"], json!(["profile_scale_curve"]));
+    assert_eq!(
+        scales[1]["properties"]["profile_scale_curve"]["not"],
+        json!({"type":"null"})
+    );
 }
 
 #[test]

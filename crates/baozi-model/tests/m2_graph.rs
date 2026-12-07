@@ -6,7 +6,7 @@ use baozi_model::csg::{BooleanOp, CsgControl};
 use baozi_model::external::{MemoryAssetResolver, NoopAssetResolver};
 use baozi_model::ops::{Axis, DeformKind, ShellDirection};
 use baozi_model::profile::Profile2D;
-use baozi_model::recipe::{InstanceNode, NodeDef, ParamValue, TransformDef};
+use baozi_model::recipe::{InstanceNode, NodeDef, ParamValue, PathSpec, TransformDef};
 use baozi_model::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
 use baozi_model::{
     CompileOptions, CompiledModel, LoftSection, ModelBudget, ModelError, ModelErrorKind, Path3D,
@@ -225,7 +225,10 @@ fn typed_invalid_numbers_fail_before_canonical_serialization() {
     for name in ["rail", "post", "twisted", "tray", "cut"] {
         let mut invalid = recipe.clone();
         match invalid.defs.get_mut(name).unwrap() {
-            NodeDef::Sweep { path, .. } => path.up_hint = Some([0., f64::NAN, 0.]),
+            NodeDef::Sweep {
+                path: PathSpec::Polyline(path),
+                ..
+            } => path.up_hint = Some([0., f64::NAN, 0.]),
             NodeDef::Loft { sections, .. } => sections[0].profile.outer[2][1] = f64::NAN,
             NodeDef::Deform { deform, .. } => {
                 *deform = DeformKind::Taper {
@@ -259,7 +262,11 @@ fn typed_invalid_numbers_fail_before_canonical_serialization() {
     *scale_end = Some(f64::NAN);
     assert!(recipe.digest().is_err());
     let mut negative = literal();
-    let NodeDef::Sweep { path, .. } = negative.defs.get_mut("rail").unwrap() else {
+    let NodeDef::Sweep {
+        path: PathSpec::Polyline(path),
+        ..
+    } = negative.defs.get_mut("rail").unwrap()
+    else {
         unreachable!()
     };
     path.twist_deg = -0.0;
@@ -425,8 +432,9 @@ fn boolean_cuts_closed_hollow_sweep_and_open_top_shell() {
         "pipe".into(),
         NodeDef::Sweep {
             profile,
-            path,
+            path: path.into(),
             scale_end: None,
+            profile_scale_curve: None,
         },
     );
     recipe.defs.insert(

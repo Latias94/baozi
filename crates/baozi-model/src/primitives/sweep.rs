@@ -10,8 +10,16 @@ use crate::math::{Vec3D, add, cross, dot, length, mul_scalar, normalize, sub};
 use crate::mesh::PolyMesh;
 use crate::path::{Path3D, perpendicular, segment};
 use crate::profile::Profile2D;
+use crate::recipe::PathSpec;
 
 use super::{invalid_primitive, sections::SectionMesh};
+
+mod scale_curve;
+
+enum SweepScale<'a> {
+    End(Option<f64>),
+    Stations(&'a [f64]),
+}
 
 struct Frame {
     tangent: Vec3D,
@@ -153,10 +161,10 @@ pub fn make_sweep(
     ledger: &mut ModelLedger,
     cancel: Option<&CancellationToken>,
 ) -> Result<PolyMesh, ModelError> {
-    PolyMesh::make_sweep_with_control(
+    PolyMesh::sweep_stations(
         profile,
         path,
-        scale_end,
+        SweepScale::End(scale_end),
         material,
         ledger,
         CsgControl {
@@ -169,14 +177,56 @@ pub fn make_sweep(
 impl PolyMesh {
     pub(crate) fn make_sweep_with_control(
         profile: &Profile2D,
-        path: &Path3D,
+        path: &PathSpec,
         scale_end: Option<f64>,
+        profile_scale_curve: Option<&[[f64; 2]]>,
         material: MaterialSlotId,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Self, ModelError> {
         control.check()?;
-        if scale_end.is_some_and(|s| path.closed || !s.is_finite() || s <= 0.0) {
+        if scale_end.is_some() && profile_scale_curve.is_some() {
+            return Err(invalid_primitive(
+                "scale_end and profile_scale_curve are mutually exclusive",
+            ));
+        }
+        let uniform_stations = matches!(path, PathSpec::Arc { .. });
+        let path = path.sample(ledger, control)?;
+        if let Some(curve) = profile_scale_curve {
+            let (path, scales) =
+                scale_curve::insert_knots(&path, curve, uniform_stations, ledger, control)?;
+            Self::sweep_stations(
+                profile,
+                &path,
+                SweepScale::Stations(&scales),
+                material,
+                ledger,
+                control,
+            )
+        } else {
+            Self::sweep_stations(
+                profile,
+                &path,
+                SweepScale::End(scale_end),
+                material,
+                ledger,
+                control,
+            )
+        }
+    }
+
+    fn sweep_stations(
+        profile: &Profile2D,
+        path: &Path3D,
+        scales: SweepScale<'_>,
+        material: MaterialSlotId,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Self, ModelError> {
+        control.check()?;
+        if let SweepScale::End(Some(scale)) = scales
+            && (path.closed || !scale.is_finite() || scale <= 0.0)
+        {
             return Err(invalid_primitive(
                 "end scale requires an open sweep and a positive finite value",
             ));
@@ -196,8 +246,13 @@ impl PolyMesh {
         let (frames, total) = frames(path, control)?;
         for (i, frame) in frames.iter().enumerate() {
             let basis = frame.basis(path.points[i]);
-            let t = frame.distance / total;
-            let scale = (1.0 - t) + t * scale_end.unwrap_or(1.0);
+            let scale = match scales {
+                SweepScale::End(scale_end) => {
+                    let t = frame.distance / total;
+                    (1.0 - t) + t * scale_end.unwrap_or(1.0)
+                }
+                SweepScale::Stations(scales) => scales[i],
+            };
             for &[x, y] in &tri.positions {
                 control.check()?;
                 let offset = add(

@@ -24,7 +24,7 @@ mod graph;
 mod lock;
 mod memory;
 mod snapshot;
-pub(crate) use graph::placed_external_definitions;
+pub(crate) use graph::placed_definitions;
 use lock::{build_lock, load_locked, unique_asset_map};
 use snapshot::{AssetName, Capture, Files, Quota, ScopeIo};
 
@@ -328,7 +328,8 @@ pub(crate) fn prepare(
     for id in ctx.policy.explicit_formats() {
         check_format(ctx.host, id)?;
     }
-    let placed = placed_external_definitions(recipe)
+    let mut ledger = ModelLedger::new(&ctx.budget.model);
+    let placed = graph::placed_external_definitions(recipe, &mut ledger, || ctx.control.check())?
         .into_iter()
         .filter_map(logical_ref)
         .collect::<BTreeSet<_>>();

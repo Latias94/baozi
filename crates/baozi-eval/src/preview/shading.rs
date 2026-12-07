@@ -39,7 +39,10 @@ impl Shading {
         albedo: Option<(&'a AlbedoTriangle<'a>, bool)>,
         edge_scales: impl FnOnce() -> [f64; 3],
     ) -> Painter<'a> {
-        let highlight = backface && self.highlight_backfaces && self.mode != PreviewMode::Contact;
+        let highlight = backface
+            && !triangle.ghost
+            && self.highlight_backfaces
+            && self.mode != PreviewMode::Contact;
         if self.mode == PreviewMode::PartId {
             let rgb = triangle.color;
             return Painter::Flat(if highlight {

@@ -29,6 +29,7 @@ mod geometry;
 mod nodes;
 mod payloads;
 mod slots;
+mod surface;
 mod template;
 
 pub use nodes::node_op_for_def;
@@ -212,6 +213,8 @@ pub enum MutualExclusionGroup {
     ExactlyOne(&'static str),
     /// At least one field with this group name must have a non-null value.
     AtLeastOne(&'static str),
+    /// At most one field with this group name may have a non-null value.
+    AtMostOne(&'static str),
 }
 
 /// Selects a field's dimension using a string value elsewhere in its record.
@@ -294,6 +297,8 @@ pub struct RecordDescriptor {
     pub fields: &'static [FieldDescriptor],
     /// Tagged variants in canonical registry order.
     pub variants: &'static [VariantDescriptor],
+    /// Variant-specific fields for an internal discriminator that may be omitted.
+    pub untagged_fields: Option<&'static [FieldDescriptor]>,
 }
 
 impl RecordDescriptor {
@@ -316,10 +321,11 @@ impl RecordDescriptor {
         {
             return Some(tag);
         }
+        let local = variant.map_or_else(|| self.untagged_fields.unwrap_or_default(), |v| v.fields);
         self.fields
             .iter()
+            .chain(local)
             .find(|field| field.name == name)
-            .or_else(|| variant.and_then(|variant| variant.field(name)))
     }
 }
 
@@ -392,6 +398,16 @@ records! {
     TextureSlot => assets::TEXTURE_SLOT,
     /// Height pattern selected by `kind`.
     HeightSource => assets::HEIGHT_SOURCE,
+    /// Convex edge-wear parameters.
+    EdgeWear => surface::EDGE_WEAR,
+    /// Cavity dirt and ambient occlusion parameters.
+    CavityAo => surface::CAVITY_AO,
+    /// Periodic roughness variation.
+    RoughnessNoise => surface::ROUGHNESS_NOISE,
+    /// Geometric decal projector selected by `kind`.
+    DecalProjection => surface::DECAL_PROJECTION,
+    /// Vector decal pattern selected by `kind`.
+    DecalPattern => surface::DECAL_PATTERN,
     /// Metallic-roughness material.
     Material => assets::MATERIAL,
     /// Alpha coverage and blending selected by `mode`.

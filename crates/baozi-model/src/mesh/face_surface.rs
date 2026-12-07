@@ -1,7 +1,9 @@
+use crate::ModelLedger;
+use crate::budget::overflow;
 use crate::csg::CsgControl;
 use crate::error::ModelError;
 use crate::math::{Vec3D, cross, dot, length, normalize, sub};
-use crate::profile::triangulate_loops_with_control;
+use crate::profile::TriangulationScratch;
 
 use super::{Corner, EdgeId, Face, FaceId, HalfEdge, PolyMesh, checked_point, non_manifold};
 
@@ -9,6 +11,28 @@ use super::{Corner, EdgeId, Face, FaceId, HalfEdge, PolyMesh, checked_point, non
 pub(super) enum FaceSurface {
     Planar,
     Tessellated { local_tris: Box<[[u32; 3]]> },
+}
+
+/// Reusable projection and triangulation scratch for planar faces.
+#[derive(Default)]
+pub(crate) struct FaceTriangulationScratch {
+    points: Vec<[f64; 2]>,
+    triangulation: TriangulationScratch,
+}
+
+impl FaceTriangulationScratch {
+    fn reserve(&mut self, corners: usize, ledger: &mut ModelLedger) -> Result<(), ModelError> {
+        if self.points.capacity() < corners {
+            // Earcut does not expose its capacity. Bound its scratch and the
+            // directed-edge validation buffers by the largest polygon seen.
+            ledger.charge_buffer(corners - self.points.capacity(), 512)?;
+            self.points.clear();
+            self.points
+                .try_reserve_exact(corners)
+                .map_err(|_| overflow())?;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) enum BoundaryNormals {
@@ -65,7 +89,26 @@ impl PolyMesh {
                 .map(|triangle| triangle.map(|i| i as usize))
                 .collect());
         }
-        self.triangulate_planar_face(id, self.face(id)?, control)
+        let face = self.face(id)?;
+        if face.corners.len() == 3 {
+            self.face_normal_with(id, &mut || control.check())?;
+            return Ok(vec![[0, 1, 2]]);
+        }
+        let mut scratch = FaceTriangulationScratch::default();
+        self.triangulate_planar_face(id, face, &mut scratch, control)?;
+        Ok(scratch.triangulation.into_triangles())
+    }
+
+    pub(crate) fn triangulate_planar_face_with_scratch<'a>(
+        &self,
+        id: FaceId,
+        scratch: &'a mut FaceTriangulationScratch,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<&'a [[usize; 3]], ModelError> {
+        let face = self.face(id)?;
+        scratch.reserve(face.corners.len(), ledger)?;
+        self.triangulate_planar_face(id, face, scratch, control)
     }
 
     pub(crate) fn triangulated_corners(
@@ -266,16 +309,14 @@ impl PolyMesh {
         Ok(area)
     }
 
-    fn triangulate_planar_face(
+    fn triangulate_planar_face<'a>(
         &self,
         id: FaceId,
         face: &Face,
+        scratch: &'a mut FaceTriangulationScratch,
         control: CsgControl<'_>,
-    ) -> Result<Vec<[usize; 3]>, ModelError> {
+    ) -> Result<&'a [[usize; 3]], ModelError> {
         let normal = self.face_normal_with(id, &mut || control.check())?;
-        if face.corners.len() == 3 {
-            return Ok(vec![[0, 1, 2]]);
-        }
         let mut dominant = 0;
         for (axis, component) in normal.iter().enumerate().skip(1) {
             if component.abs() > normal[dominant].abs() {
@@ -287,21 +328,20 @@ impl PolyMesh {
             axes.swap(0, 1);
         }
         let origin = checked_point(&self.positions, face.corners[0].vertex)?;
-        let points: Result<Vec<_>, ModelError> = face
-            .corners
-            .iter()
-            .map(|corner| {
-                control.check()?;
-                let point = sub(checked_point(&self.positions, corner.vertex)?, origin);
-                if dot(point, normal).abs() > length(point) * 1e-9 {
-                    return Err(non_manifold(format!("face {} is not planar", id.0)));
-                }
-                Ok([point[axes[0]], point[axes[1]]])
+        scratch.points.clear();
+        for corner in &face.corners {
+            control.check()?;
+            let point = sub(checked_point(&self.positions, corner.vertex)?, origin);
+            if dot(point, normal).abs() > length(point) * 1e-9 {
+                return Err(non_manifold(format!("face {} is not planar", id.0)));
+            }
+            scratch.points.push([point[axes[0]], point[axes[1]]]);
+        }
+        scratch
+            .triangulation
+            .triangulate_with_control(&scratch.points, &[], control, |message| {
+                non_manifold(format!("face {} triangulation failed: {message}", id.0))
             })
-            .collect();
-        triangulate_loops_with_control(&points?, &[], control, |message| {
-            non_manifold(format!("face {} triangulation failed: {message}", id.0))
-        })
     }
 }
 

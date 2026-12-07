@@ -72,6 +72,9 @@ impl<'a> SocketLookup<'a> {
             | NodeDef::BevelEdges { source, .. }
             | NodeDef::Subdivide { source, .. }
             | NodeDef::PaintMaterial { source, .. }
+            | NodeDef::AutoUv { source, .. }
+            | NodeDef::BakeSurfaceMaps { source, .. }
+            | NodeDef::ProjectDecal { source, .. }
             | NodeDef::TagFaces { source, .. } => {
                 if local {
                     self.count(source, name, true, depth + 1)?

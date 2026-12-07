@@ -16,11 +16,12 @@ mod adjacency;
 mod edge_marks;
 mod face_surface;
 mod logical_faces;
+mod uv_atlas;
 mod validation;
 
 pub use edge_marks::EdgeMarks;
-pub(crate) use face_surface::BoundaryNormals;
 use face_surface::FaceSurface;
+pub(crate) use face_surface::{BoundaryNormals, FaceTriangulationScratch};
 
 /// Index of a geometric vertex.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

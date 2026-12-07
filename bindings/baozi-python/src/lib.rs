@@ -14,6 +14,7 @@ mod mesh;
 mod model;
 mod options;
 mod path;
+mod preview;
 mod profile;
 mod report;
 mod scene;

@@ -143,8 +143,16 @@ mod tests {
         let config = config.with_budget(config.budget.with_max_memory_bytes(512 * 512 * 4));
         let cancellation = CancellationToken::new();
         let check = |scene: &Scene, pose: Option<&ScenePose>| {
-            let (bytes, report) =
-                encode_preview(scene, pose, &config, None, None, &cancellation).unwrap();
+            let (bytes, report) = encode_preview(
+                scene,
+                pose,
+                &config,
+                &Default::default(),
+                None,
+                None,
+                &cancellation,
+            )
+            .unwrap();
             assert_eq!(report.coverage.fallback_texture_triangles, 0);
             assert_eq!(report.coverage.textured_triangles, 1);
             let decoded =

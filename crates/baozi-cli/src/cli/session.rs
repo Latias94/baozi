@@ -42,7 +42,7 @@ pub(crate) enum SessionCommand {
     /// Compare recipes, compiled scenes, or rendered surfaces. Differences return status 3.
     Diff(SessionDiffArgs),
     /// Build and optionally deliver exports and previews from a committed recipe.
-    Build(SessionBuildArgs),
+    Build(Box<SessionBuildArgs>),
     /// Deliver retained artifacts without recompiling the recipe.
     Materialize(MaterializeArgs),
     /// Validate the session and remove abandoned staging files.

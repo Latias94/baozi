@@ -26,7 +26,7 @@ impl Dimensions {
         if !config.show_dimensions || !units.is_finite() || units <= 0.0 {
             return None;
         }
-        let (min, max) = (coverage.bounds_min?, coverage.bounds_max?);
+        let (min, max) = (coverage.framed_bounds_min?, coverage.framed_bounds_max?);
         let extents_m: [f64; 3] = std::array::from_fn(|axis| {
             let span = max[axis] - min[axis];
             if span.is_finite() {

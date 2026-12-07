@@ -12,10 +12,10 @@ use baozi::CancellationToken;
 use baozi::eval::ContactAuditConfig;
 use baozi::eval::audit::{ContactAnalysis, analyze_scene_contacts};
 use baozi::eval::preview::{
-    CoverageReport, PanelReport, PreviewBudget, PreviewConfig, PreviewError, PreviewLayout,
-    PreviewMode, PreviewReport, PreviewView, render_contact_preview_with_analysis,
-    render_pose_contact_preview, render_pose_preview_with_textures, render_scene_preview,
-    render_scene_preview_with_textures,
+    CoverageReport, PanelReport, PreviewBudget, PreviewConfig, PreviewError, PreviewInspection,
+    PreviewLayout, PreviewMode, PreviewReport, PreviewView, render_contact_preview_with_analysis,
+    render_pose_contact_preview, render_pose_preview_with_inspection, render_scene_preview,
+    render_scene_preview_with_inspection,
 };
 use baozi::image_codec::encode_rgba8_png;
 use baozi::{Scene, eval::ScenePose};
@@ -56,7 +56,8 @@ pub(super) fn run(
         })
         .transpose()?;
 
-    let config = args.preview_config();
+    let config = args.preview_config()?;
+    let inspection = args.inspection.preview_inspection();
     let modes = unique_modes(&args.modes);
     let mut planned = Vec::with_capacity(modes.len());
     let multiple = modes.len() > 1;
@@ -81,10 +82,16 @@ pub(super) fn run(
         if progress {
             OutputContext::progress("render", mode_name, None);
         }
-        let (bytes, report) =
-            encode_preview(scene, pose.as_ref(), &config, None, None, cancellation).map_err(
-                |error| format!("render {} ({mode_name}): {error}", args.input.display()),
-            )?;
+        let (bytes, report) = encode_preview(
+            scene,
+            pose.as_ref(),
+            &config,
+            &inspection,
+            None,
+            None,
+            cancellation,
+        )
+        .map_err(|error| format!("render {} ({mode_name}): {error}", args.input.display()))?;
         if cancellation.is_cancelled() {
             return Err(PreviewError::Cancelled.into());
         }
@@ -110,8 +117,14 @@ pub(super) fn run(
 }
 
 impl RenderArgs {
-    fn preview_config(&self) -> PreviewConfig {
-        let config = preview_config(self.layout, self.view, self.size);
+    fn preview_config(&self) -> Result<PreviewConfig, PreviewError> {
+        let view = self
+            .inspection
+            .orbit
+            .map(|[azimuth, elevation]| PreviewView::orbit_deg(azimuth, elevation))
+            .transpose()?
+            .or_else(|| self.view.map(Into::into));
+        let config = preview_config(self.layout, view, self.size);
         let defaults = PreviewBudget::default();
         let budget = defaults
             .with_max_triangles(self.max_triangles.unwrap_or(defaults.max_triangles))
@@ -125,24 +138,25 @@ impl RenderArgs {
             .with_max_memory_bytes(self.max_memory_mb.map_or(defaults.max_memory_bytes, |mb| {
                 mb.saturating_mul(1024 * 1024)
             }));
-        config
+        Ok(config
             .with_budget(budget)
             .with_show_grid(!self.no_grid)
             .with_show_overlay(!self.no_overlay)
             .with_ssao(self.ssao)
             .with_show_dimensions(self.show_dimensions)
             .with_highlight_backfaces(!self.no_backface_highlight)
+            .with_studio_ibl(self.inspection.studio_ibl))
     }
 }
 
 pub(super) fn preview_config(
     layout: Option<RenderLayout>,
-    view: Option<RenderView>,
+    view: Option<PreviewView>,
     size: Option<u32>,
 ) -> PreviewConfig {
     let config =
         if matches!(layout, Some(RenderLayout::Single)) || layout.is_none() && view.is_some() {
-            PreviewConfig::single(view.unwrap_or(RenderView::Iso).into())
+            PreviewConfig::single(view.unwrap_or(PreviewView::Iso))
         } else {
             PreviewConfig::default()
         };
@@ -166,11 +180,15 @@ pub(super) fn encode_preview(
     scene: &Scene,
     pose: Option<&ScenePose>,
     config: &PreviewConfig,
+    inspection: &PreviewInspection,
     contacts: Option<&ContactAuditConfig>,
     analysis: Option<ContactAnalysis>,
     cancellation: &CancellationToken,
 ) -> Result<(Vec<u8>, PreviewReport), Box<dyn Error>> {
-    let rendered = if config.mode == PreviewMode::Contact {
+    let rendered = if config.mode == PreviewMode::Contact
+        && inspection.focus_part.is_none()
+        && inspection.clip_plane.is_none()
+    {
         match (analysis, pose, contacts) {
             (Some(analysis), _, _) => render_contact_preview_with_analysis(
                 scene,
@@ -216,16 +234,21 @@ pub(super) fn encode_preview(
             cancellation,
         )?;
         match pose {
-            Some(pose) => render_pose_preview_with_textures(
+            Some(pose) => render_pose_preview_with_inspection(
                 scene,
                 pose,
                 config,
                 &textures,
+                inspection,
                 Some(cancellation),
             ),
-            None => {
-                render_scene_preview_with_textures(scene, config, &textures, Some(cancellation))
-            }
+            None => render_scene_preview_with_inspection(
+                scene,
+                config,
+                &textures,
+                inspection,
+                Some(cancellation),
+            ),
         }
     }?;
     let image = &rendered.image;
