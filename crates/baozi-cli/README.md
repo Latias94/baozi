@@ -297,8 +297,9 @@ baozi inspect box.glb --json
 ```
 
 `sweep` carries a profile along a path, and `loft` joins ordered profile sections. Use `shell`
-to hollow a convex solid, `deform` to bend, twist, or taper it, and `bevel_edges` to apply a
-single-segment chamfer to selected convex edges.
+to hollow a convex solid and `deform` to bend, twist, or taper it. Use `bevel_edges` on selected
+convex or concave edges of a closed polygon solid. The segment count defaults to 1 for a flat
+chamfer. Use 2 to 64 segments for a circular-arc fillet, as in `body | bevel_edges(convex, 3mm, 4)`.
 
 - Declare `float`, `int`, `uint`, `bool`, or `string` values in `params`. Reference a value with
   `{"$param":"width"}` or compute a numeric field with `{"$expr":"width / 2"}`.

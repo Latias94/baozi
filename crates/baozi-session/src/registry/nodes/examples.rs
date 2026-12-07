@@ -53,7 +53,11 @@ pub(super) fn documentation(name: &str) -> (&'static str, Value) {
             json!({"source": "body", "deform": {"kind": "twist", "axis": "y", "angle_deg": 30}}),
         ),
         "bevel_edges" => (
-            "Bevel selected convex logical edges",
+            concat!(
+                "Bevel selected convex or concave edges on a closed polygon solid. ",
+                "Use 1 segment for a flat chamfer or 2 to 64 for a circular-arc fillet. ",
+                "In BZI, `body | bevel_edges(concave, 3mm, 4)` applies a four-segment concave fillet."
+            ),
             json!({"source": "body", "selector": "convex", "width": 0.05}),
         ),
         "subdivide" => (

@@ -122,7 +122,10 @@ impl RecipeBuilder {
         )
     }
 
-    /// Applies a flat chamfer to selected convex logical edges.
+    /// Bevels selected convex or concave logical edges on a closed polygon solid.
+    ///
+    /// `width` is the perpendicular setback on each incident face in meters.
+    /// Use one segment for a flat chamfer or 2 to 64 for a circular-arc fillet.
     pub fn bevel_edges(
         self,
         name: impl Into<String>,

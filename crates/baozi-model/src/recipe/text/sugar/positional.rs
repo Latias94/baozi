@@ -131,6 +131,10 @@ pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
         ]],
         "external_part" => &[args![Field("logical_ref")]],
         "external_solid" => &[args![Field("logical_ref")]],
+        "bevel_edges" => &[
+            args![Field("source"), Field("selector"), Field("width")],
+            args![Field("source"), Field("selector"), Field("width"), Field("segments")],
+        ],
         "paint_material" => &[args![Field("source"), Field("selector"), Field("material")]],
         "tag_faces" => &[args![Field("source"), Field("selector"), Field("tag")]],
         "mirror" => &[args![Field("source"), Field("axis")]],

@@ -99,6 +99,26 @@ root {source: mount, translate: [75mm, 0, 0]}
 
 Existing recipes can use `$param` and `$(...)` in legacy Recipe v1 fields that accept template markers. In new expressions and callable bodies, refer to parameters directly. In physical geometry fields, a legacy bare number means meters or degrees. For new recipes, write units or provide a typed `length` or `angle` expression. Run `baozi describe --category node_ops --json` for the operation fields.
 
+### Edge bevels
+
+`bevel_edges` applies a flat chamfer or a circular-arc fillet to selected logical edges of a closed polygon solid. Convex bevels remove material, and concave bevels add it. Each selected edge must have an absolute dihedral angle strictly between `1deg` and `179deg`, with planar incident faces. Builds reject bevels that cause collisions or invalid geometry.
+
+`bevel_edges(body, convex, 3mm, 4)` and `body | bevel_edges(convex, 3mm, 4)` both lower to `bevel_edges {source: body, selector: convex, width: 3mm, segments: 4}`. The width is the positive perpendicular setback on each incident face. Omit the last argument to use one segment for a flat chamfer. Use 2 to 64 segments for a circular-arc fillet.
+
+This fragment uses typed parameters for the setback and segment count. The selector matches edges incident to a face tagged `cap_top` where the angle between the incident face normals exceeds `1deg`.
+
+```text
+param setback: length = 2mm
+param segments: uint = 4
+body = box(40mm, 20mm, 40mm)
+rim = body | bevel_edges(
+    {and: [{face_tag: {tag: "cap_top", match_mode: any}}, {dihedral_angle_gt: 1deg}]},
+    setback,
+    segments
+)
+root {source: rim}
+```
+
 ## Check, format, build, and checkout
 
 The installed `baozi(1)` manual includes the `check` and `fmt` command guides.

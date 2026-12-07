@@ -48,7 +48,7 @@ baozi build box.recipe.json --out box.glb --param width=1.8 --lint --fail-on war
 
 Check `diagnostics`, the lint findings, and `planned_files`. A dry run returns an empty `written_files` list. Once the plan meets the delivery requirements, rerun without `--dry-run`, check each planned path in `written_files`, and inspect `box.glb` with `baozi inspect box.glb --json`.
 
-Use `sweep` for a profile along a path and `loft` for a solid between sections. Use `shell` for walls, `deform` for bend, twist, or taper, and `bevel_edges` for a single-segment chamfer. Use `--param KEY=VALUE` once per override and check the defaults and overrides in `resolved_params`.
+Use `sweep` for a profile along a path, `loft` for a solid between sections, `shell` for walls, and `deform` for bend, twist, or taper. Use `bevel_edges` for flat chamfers or multi-segment fillets on selected convex or concave edges of a closed polygon solid. Use `--param KEY=VALUE` once per override and check the defaults and overrides in `resolved_params`.
 
 Run `baozi check model.bzi --json` for static diagnostics and `baozi fmt --check model.bzi` for formatting verification. `baozi fmt model.bzi` formats in place. Recipe v1 JSON also works with `check`, `build`, and `apply`. Use `length` and `angle` for physical BZI parameters. Save this example beside `scan.glb`, or select its directory with `--asset-root`. [BZI language reference](docs/bzi-language.md)
 
