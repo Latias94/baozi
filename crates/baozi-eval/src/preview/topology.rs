@@ -2,12 +2,11 @@ use std::ops::Range;
 
 use baozi_core::{CancellationToken, Primitive, TopologyKind, Vec3};
 
-use crate::audit::{ContactAnalysis, ContactTriangleRef};
 use crate::{EvalError, EvaluatedPrimitive, checkpoint};
 
 use super::albedo::PrimitiveAlbedo;
 use super::clip::{Barycentric, ClipPlane};
-use super::contact::ContactPaint;
+use super::contact::{ContactPaint, PlacementContact};
 use super::geometry::{Geometry, Triangle, Vertex};
 use super::scene::{PrimitivePlacement, Recenter};
 use super::shaded::{CornerAttributes, PrimitiveShaded};
@@ -39,7 +38,7 @@ pub(super) enum FaceAppearance<'a, 'scene> {
     Plain,
     Albedo(&'a PrimitiveAlbedo<'scene>),
     Shaded(&'a PrimitiveShaded<'scene>, CornerAttributes<'a>),
-    Contact(&'a ContactAnalysis, usize),
+    Contact(PlacementContact<'a>),
 }
 
 pub(super) struct FaceInput<'a, 'scene> {
@@ -173,14 +172,9 @@ impl Faces<'_, '_> {
         reverse: bool,
     ) -> Result<Submission, EvalError> {
         let contact = match self.input.appearance {
-            FaceAppearance::Contact(analysis, body_index) => {
-                let source = ContactTriangleRef::new(
-                    body_index,
-                    self.input.placed.index,
-                    face_index,
-                    subtriangle,
-                );
-                let Some(paint) = ContactPaint::admitted(analysis, source) else {
+            FaceAppearance::Contact(source) => {
+                let Some(paint) = source.admitted(self.input.placed.index, face_index, subtriangle)
+                else {
                     return Ok(Submission::Skipped);
                 };
                 Some(paint)

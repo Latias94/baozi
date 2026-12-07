@@ -25,7 +25,7 @@ pub(super) fn draw_rulers(
     view: PreviewView,
     title: Option<Rect>,
     meters_per_pixel: f64,
-) -> usize {
+) -> (usize, Option<Rect>) {
     let panel = overlay.rect;
     if !matches!(
         view,
@@ -37,15 +37,15 @@ pub(super) fn draw_rulers(
             | PreviewView::Bottom
     ) || panel.width.min(panel.height) < 48
     {
-        return 0;
+        return (0, None);
     }
     let target = (panel.width.min(panel.height) as f64 / 4.0).clamp(16.0, 40.0);
     let Some(distance) = nice_distance(target * 2.5 * meters_per_pixel) else {
-        return 0;
+        return (0, None);
     };
     let step = distance / meters_per_pixel;
     if !step.is_finite() || step < 1.0 {
-        return 0;
+        return (0, None);
     }
     let (factor, unit) = if distance >= 1.0 {
         (1.0, b"M".as_slice())
@@ -107,7 +107,9 @@ pub(super) fn draw_rulers(
             next_label = end;
         }
     }
+    let mut vertical_ruler = None;
     if top < bottom {
+        let mut side_right = left + 1;
         overlay.line([left as i64, top as i64], [left as i64, bottom as i64], INK);
         for (index, offset) in ticks(bottom - top, step).skip(1) {
             let y = bottom - offset;
@@ -126,6 +128,7 @@ pub(super) fn draw_rulers(
             let y = y.saturating_sub(glyph_height / 2).max(top);
             let width = label.width() * scale;
             if x + width < panel.right() {
+                side_right = side_right.max(x + width + 1);
                 overlay.fill(
                     Rect {
                         x: x - 1,
@@ -139,8 +142,14 @@ pub(super) fn draw_rulers(
                 overlay.text([x as i64, y as i64], label.bytes(), scale as i64, INK);
             }
         }
+        vertical_ruler = Some(Rect {
+            x: left,
+            y: top - 1,
+            width: side_right - left,
+            height: bottom - top + 1,
+        });
     }
-    inset
+    (inset, vertical_ruler)
 }
 
 fn ticks(span: usize, step: f64) -> impl Iterator<Item = (usize, usize)> {

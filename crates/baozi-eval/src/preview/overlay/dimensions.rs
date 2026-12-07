@@ -7,6 +7,7 @@ use super::{BACKING, GAP, GLYPH_HEIGHT, INK, MARGIN, Overlay, Text, text_width};
 const PAD: usize = 4;
 const TICK: usize = 5;
 const HEIGHT: usize = 2 * PAD + 2 * GLYPH_HEIGHT + TICK + 2 * GAP;
+const HUD_MARGIN: usize = 4;
 
 type Readout = Text<64>;
 type ScaleLabel = Text<24>;
@@ -108,22 +109,21 @@ impl Dimensions {
         Some(rect)
     }
 
-    pub(super) fn draw_hud(
+    pub(super) fn draw_hud_footer(
         self,
         overlay: &mut Overlay<'_>,
-        top_guides: [Option<Rect>; 2],
+        guides: [Option<Rect>; 3],
         triad: Option<Rect>,
         bottom_inset: usize,
         meters_per_pixel: f64,
     ) -> Option<Rect> {
-        const MARGIN: usize = 4;
         let panel = overlay.rect;
         let scale = overlay.text_scale();
         let pad = 2 * scale;
         let glyph_height = GLYPH_HEIGHT * scale;
         let line_height = glyph_height + scale;
-        let right = panel.right().checked_sub(MARGIN)?;
-        let left = triad.map_or(panel.x + MARGIN, |triad| triad.right() + GAP);
+        let right = panel.right().checked_sub(HUD_MARGIN)?;
+        let left = triad.map_or(panel.x + HUD_MARGIN, |triad| triad.right() + GAP);
         let available = right.checked_sub(left)?.checked_sub(2 * pad)?;
         let readout = self.readout().ok()?;
         let bytes = readout.bytes();
@@ -150,22 +150,18 @@ impl Dimensions {
         let width = content_width + 2 * pad;
         let height = 2 * pad + (rows - 1) * line_height + 2 * glyph_height + 2;
         let x = right - width;
-        let y = panel.bottom().checked_sub(bottom_inset + MARGIN + height)?;
-        if y < panel.y + MARGIN
-            || top_guides
-                .into_iter()
-                .flatten()
-                .any(|guide| x < guide.right() + 2 && right + 2 > guide.x && y < guide.bottom() + 2)
-        {
-            return None;
-        }
-
+        let y = panel
+            .bottom()
+            .checked_sub(bottom_inset + HUD_MARGIN + height)?;
         let rect = Rect {
             x,
             y,
             width,
             height,
         };
+        if y < panel.y + HUD_MARGIN || !hud_background(overlay, rect, &guides) {
+            return None;
+        }
         overlay.fill(rect, BACKING, 0.87);
         let align = |width| (x + pad + (content_width - width) / 2) as i64;
         for (row, line) in lines.into_iter().take(rows).enumerate() {
@@ -194,6 +190,39 @@ impl Dimensions {
         Some(rect)
     }
 
+    pub(super) fn draw_hud_header(
+        self,
+        overlay: &mut Overlay<'_>,
+        guides: [Option<Rect>; 3],
+    ) -> Option<Rect> {
+        let readout = self.readout().ok()?;
+        let panel = overlay.rect;
+        for scale in (1..=overlay.text_scale()).rev() {
+            let pad = 2 * scale;
+            let width = readout.width() * scale + 2 * pad;
+            let height = GLYPH_HEIGHT * scale + 2 * pad;
+            if width + 2 * HUD_MARGIN > panel.width {
+                continue;
+            }
+            for y in [panel.y + 6 * scale, panel.y + 1] {
+                if y + height > panel.bottom() {
+                    continue;
+                }
+                if let Some(rect) = header_rect(overlay, y, width, height, &guides) {
+                    overlay.fill(rect, BACKING, 0.87);
+                    overlay.text(
+                        [(rect.x + pad) as i64, (rect.y + pad) as i64],
+                        readout.bytes(),
+                        scale as i64,
+                        INK,
+                    );
+                    return Some(rect);
+                }
+            }
+        }
+        None
+    }
+
     fn readout(self) -> Result<Readout, fmt::Error> {
         let millimeters = self.0.into_iter().fold(0.0_f64, f64::max) < 1.0;
         let (factor, unit) = if millimeters {
@@ -211,6 +240,56 @@ impl Dimensions {
         text.write_str(unit)?;
         Ok(text)
     }
+}
+
+fn header_rect(
+    overlay: &Overlay<'_>,
+    y: usize,
+    width: usize,
+    height: usize,
+    guides: &[Option<Rect>],
+) -> Option<Rect> {
+    let panel = overlay.rect;
+    let left = panel.x + HUD_MARGIN;
+    let right = panel.right() - HUD_MARGIN;
+    let center = panel.x + (panel.width - width) / 2;
+    let mut start = left;
+    let mut closest = None;
+    // Find a continuous strip of background wide enough for the readout.
+    for x in left..right {
+        let column = Rect {
+            x,
+            y,
+            width: 1,
+            height,
+        };
+        if !hud_background(overlay, column, guides) {
+            start = x + 1;
+        } else if x + 1 - start >= width {
+            let pos = x + 1 - width;
+            if closest
+                .is_none_or(|previous: usize| pos.abs_diff(center) < previous.abs_diff(center))
+            {
+                closest = Some(pos);
+            }
+        }
+    }
+    closest.map(|x| Rect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+fn hud_background(overlay: &Overlay<'_>, rect: Rect, guides: &[Option<Rect>]) -> bool {
+    !guides.iter().flatten().any(|guide| {
+        rect.x < guide.right() + 2
+            && rect.right() + 2 > guide.x
+            && rect.y < guide.bottom() + 2
+            && rect.bottom() + 2 > guide.y
+    }) && !(rect.y..rect.bottom())
+        .any(|y| (rect.x..rect.right()).any(|x| overlay.frame.visible_depth_at(x, y).is_finite()))
 }
 
 pub(super) fn nice_distance(limit: f64) -> Option<f64> {

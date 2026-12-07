@@ -99,7 +99,16 @@ A definition is `name = operation` and a placement is `node {source: name}` (or 
 
 Curved primitives (`cylinder`, `cone`, `sphere`, `capsule`, `torus`, `revolve`) may omit `segments` (and `segments_u`/`segments_v`). The compiler derives deterministic `4k` axis-aligned segment counts from `option chord_tol = 0.05mm` (configurable at the top of a `.bzi` file).
 
-The coordinate system is right-handed and Y-up. Each transform applies scale, fixed-axis X/Y/Z rotation, then translation. Separate pipe stages execute in the authored order. `translate` accepts three lengths or a three-element length vector. `rotate` takes three angles or an angle vector. `rotate_x`, `rotate_y`, and `rotate_z` each take one angle. `scale` accepts a scalar, three scalars, or a scalar vector.
+| Geometry | Coordinates |
+| --- | --- |
+| Scene | Right-handed, with `+Y` up. |
+| `box`, `sphere` | Centered at the origin. |
+| `cylinder`, `cone`, `capsule` | Centered at the origin with the height axis along `Y`. |
+| `torus` | Centered at the origin with the ring in the `XZ` plane. |
+| `extrude(profile, h)` | Maps profile `(x, y)` to model `(X, Z)` and spans `Y` from `-h/2` to `+h/2`. |
+| `project_decal` with `planar` | `origin` is the decal center. `+u` runs left to right and `+v` runs up. |
+
+Each transform applies scale, fixed-axis X/Y/Z rotation, then translation. Separate pipe stages execute in the authored order. `translate` accepts three lengths or a three-element length vector. `rotate` takes three angles or an angle vector. `rotate_x`, `rotate_y`, and `rotate_z` each take one angle. `scale` accepts a scalar, three scalars, or a scalar vector.
 
 `union` and `intersect` require at least one shape and return their input for a single operand. `difference` requires a single base shape as its first argument and returns that shape when the cutter list is empty. Solid-only `array_linear` / `linear_pattern`, `array_radial` / `polar_pattern`, and `group` definitions can be passed directly as Boolean operands (for example `body | difference(slot | array_linear(6, [0, 0, 8mm]))`). All three fold left and apply the selected `engine:` at each Boolean step. Only the cutters of `difference` accept splices or an array of shapes. `union` and `intersect` accept these at any argument. Array operands flatten by one level. A public definition that aliases an existing shape lowers to an identity transform.
 
@@ -208,6 +217,9 @@ built-in vector font covers all printable ASCII (`U+0020–U+007E`, including lo
 projectors work in local model space. `auto_uv` + `paint(normal_map)` + `bake_surface_maps` works in
 either order. Apply decals before placing the finished part.
 
+`radial_dial` measures `inner_radius` and `outer_radius` in `[0, 1]` UV space around `(0.5, 0.5)`.
+For an unclipped dial, use radii in `[0, 0.5]` with `inner_radius < outer_radius`.
+
 Textures can use the seamless `perlin_fbm` and `worley_cells` color generators. In a `normal_map`
 texture, use `perlin_fbm`, `worley`, or `diamond_knurl` as a height source.
 
@@ -276,7 +288,7 @@ baozi session edit --session work --set param.pitch=40mm --set param.count=4
 baozi checkout-recipe --session work --out edited.bzi --format bzi --template
 ```
 
-Compile with `baozi build housing.bzi -o housing.glb --normal-weighting face-weighted` to use logical polygon-face-weighted smooth normals. The default is `triangle-area`. During rapid geometry iteration, pass `--quality draft` to `baozi build` to clamp surface bake/texture resolution to 256px and AO to 4 rays while keeping exact geometry, contacts, and kinematic sweeps. Use `--layout ortho-quad --vlm-hud` on `baozi build --render` or `baozi render` to render a `FRONT`/`RIGHT`/`TOP`/`ISO` 4-panel sheet with calibrated metric rulers, dimensions, and projected red collision witness markers. `baozi build --render` supports the full `baozi render` option set (`--studio-ibl`, `--orbit`, `--focus-part`, `--ghost-alpha`, `--clip-plane`, hyphen/underscore mode & view aliases), and `baozi session lint/edit/apply/build` support `--kinematic-sweep`, `--sweep-samples`, and `--exempt-direct-joint-neighbors`. Session edits set the `normal_weighting` field of `set_compile_profile` to `face_weighted` or `triangle_area`.
+Compile with `baozi build housing.bzi -o housing.glb --normal-weighting face-weighted` to use logical polygon-face-weighted smooth normals. The default is `triangle-area`. During rapid geometry iteration, pass `--quality draft` to `baozi build` to clamp surface bake/texture resolution to 256px and AO to 4 rays while keeping exact geometry, contacts, and kinematic sweeps. Use `baozi build housing.bzi --render preview.png --quality draft` or `baozi render housing.bzi preview.png` to write a preview directly from the recipe. Add `--layout ortho-quad --vlm-hud` for a `FRONT`/`RIGHT`/`TOP`/`ISO` 4-panel sheet with calibrated metric rulers, dimensions, and projected red collision witness markers. `baozi build --render` supports the full `baozi render` option set (`--studio-ibl`, `--orbit`, `--focus-part`, `--ghost-alpha`, `--clip-plane`, hyphen/underscore mode & view aliases), and `baozi session lint/edit/apply/build` support `--kinematic-sweep`, `--sweep-samples`, and `--exempt-direct-joint-neighbors`. Session edits set the `normal_weighting` field of `set_compile_profile` to `face_weighted` or `triangle_area`.
 
 `baozi check` accepts one or more `.bzi` or `.json` inputs and accepts `-` once for stdin. It detects the recipe format from the content, resolves parameters, and checks references without evaluating geometry or reading external assets. `--fail-on` defaults to `error` and also accepts `warning` and `info`. Both reported and omitted diagnostics count toward the threshold. The exit status is 0 on success and 1 if any file fails. A malformed `--param` argument or a repeated parameter key is a usage error with exit status 2 and a message on stderr. `--json` returns `{passed, files}` after argument validation. Each file reports diagnostics, `dropped_diagnostics`, `max_dropped_severity`, `lowered_digest`, and expansion `stats`. Locations use 1-based lines and columns and half-open `byte_span: {start, end}` offsets in the original source. Entries without a source location use `null`. `loop_iterations` contains ordered `[name, integer]` pairs.
 

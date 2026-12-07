@@ -17,7 +17,7 @@ pub(super) const WORKING_BYTES: usize = size_of::<[LegendText; LEGEND_ROWS + 1]>
 pub(super) fn draw(
     overlay: &mut Overlay<'_>,
     parts: &Legend<'_>,
-    top_guides: [Option<Rect>; 2],
+    top_guides: [Option<Rect>; 3],
     bottom_guides: [Option<Rect>; 3],
 ) {
     let panel = overlay.rect;
@@ -143,14 +143,19 @@ fn draw_rows(
 fn write_label(text: &mut LegendText, label: Label<'_>, columns: usize) {
     let mut suffix = [0; 21];
     let suffix = label.suffix(&mut suffix);
-    let prefix = text.len;
-    let suffix = if suffix.len() < columns - prefix {
+    let suffix = if suffix.len() < columns - text.len {
         suffix
     } else {
         ""
     };
     let path_end = columns - suffix.len();
-    let mut characters = label.path.chars();
+    let columns = path_end - text.len;
+    let (path, abbreviated) = abbreviated_path(label.path, columns);
+    if abbreviated {
+        text.write_str(".../").expect("ellipsis fits the label");
+    }
+    let prefix = text.len;
+    let mut characters = path.chars();
     for character in characters.by_ref().take(path_end - prefix) {
         let byte = if character.is_ascii() {
             let byte = (character as u8).to_ascii_uppercase();
@@ -166,6 +171,24 @@ fn write_label(text: &mut LegendText, label: Label<'_>, columns: usize) {
         text.buffer[path_end - dots..path_end].fill(b'.');
     }
     text.write_str(suffix).expect("ordinal fits the label");
+}
+
+fn abbreviated_path(path: &str, columns: usize) -> (&str, bool) {
+    const PREFIX: usize = ".../".len();
+    let Some((_, leaf)) = path.rsplit_once('/') else {
+        return (path, false);
+    };
+    if path.chars().nth(columns).is_none() || leaf.chars().nth(columns).is_some() {
+        return (path, false);
+    }
+    // Grow toward the root while whole trailing segments still fit.
+    let suffix = columns.checked_sub(PREFIX).and_then(|remaining| {
+        path.rmatch_indices('/')
+            .map(|(index, _)| &path[index + 1..])
+            .take_while(|suffix| suffix.chars().nth(remaining).is_none())
+            .last()
+    });
+    suffix.map_or((leaf, false), |suffix| (suffix, true))
 }
 
 #[cfg(test)]
