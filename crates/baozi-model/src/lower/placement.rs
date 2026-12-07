@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use baozi_core::{CollisionRole, MeshInstanceId, Node, NodeId};
 
-use super::{SceneLowerer, core_matrix, core_trs, geometry};
+use super::{SceneLowerer, core_matrix, core_trs, geometry, scene_error};
 use crate::budget::overflow;
 use crate::compile::{Placement, Shape};
 use crate::error::{ModelError, ModelErrorKind};
@@ -105,14 +105,7 @@ impl SceneLowerer<'_> {
             self.emit_link(placement, link, &content, &mut anonymous_index)
                 .map_err(|error| error.at_node(&path))?;
         } else {
-            self.emit_shape(
-                placement,
-                content_node,
-                &content.actual,
-                &geometry_exact,
-                material,
-                None,
-            )?;
+            self.emit_shape(placement, &content, &geometry_exact, material, None)?;
             if let Shape::Group(children) = &placement.value.shape {
                 let source = Context {
                     exact: geometry_exact,
@@ -280,18 +273,42 @@ impl SceneLowerer<'_> {
     fn emit_shape(
         &mut self,
         placement: &Placement,
-        node: NodeId,
-        actual: &Mat4D,
+        context: &Context<'_>,
         geometry_exact: &Mat4D,
         material: Option<MaterialSlotId>,
         link_role: Option<LinkGeometryRole>,
     ) -> Result<Option<MeshInstanceId>, ModelError> {
-        let geometry_actual = if link_role.is_some() {
-            &IDENTITY
+        let node = context.parent.expect("placement has a scene node");
+        let actual = &context.actual;
+        let mut geometry_actual = if link_role.is_some() {
+            IDENTITY
         } else {
-            actual
+            *actual
         };
-        let residual = mul(&invert_affine(geometry_actual)?, geometry_exact);
+        let mut geometry_exact = *geometry_exact;
+        let mut residual = mul(&invert_affine(&geometry_actual)?, &geometry_exact);
+        // Pending transforms still have to be baked into the mesh. In
+        // particular, implicit array offsets have no corresponding node TRS.
+        let key = if placement.skin.is_none() && link_role.is_none() && context.pending == IDENTITY
+        {
+            self.meshes_by_source.prepare(
+                &placement.value,
+                material,
+                &mut residual,
+                &mut geometry_exact,
+                &mut geometry_actual,
+                &mut self.ledger,
+            )?
+        } else {
+            None
+        };
+        if let Some(mesh) = key.as_ref().and_then(|key| self.meshes_by_source.get(key)) {
+            return self
+                .scene
+                .add_mesh_instance(node, mesh)
+                .map(Some)
+                .map_err(scene_error);
+        }
         let skin = if let Some(bind) = &placement.skin {
             let skeletons = Arc::clone(&self.skeletons);
             let skeleton = skeletons.get(&bind.skeleton).ok_or_else(|| {
@@ -311,8 +328,8 @@ impl SceneLowerer<'_> {
                     mesh,
                     geometry::PolygonPlacement {
                         residual: &residual,
-                        world: geometry_exact,
-                        actual: geometry_actual,
+                        world: &geometry_exact,
+                        actual: &geometry_actual,
                     },
                     material,
                     (self.smooth_angle_deg, self.normal_weighting),
@@ -324,7 +341,7 @@ impl SceneLowerer<'_> {
             Shape::Solid(solid) => {
                 self.bill_surface(solid.geometry_counts())?;
                 let mut surface = solid
-                    .transform(geometry_exact)?
+                    .transform(&geometry_exact)?
                     .reconstruct_surface_with_control(
                         self.smooth_angle_deg,
                         self.normal_weighting,
@@ -345,7 +362,7 @@ impl SceneLowerer<'_> {
                         Ok(None)
                     };
                 }
-                geometry::rebase_surface(&mut surface, geometry_actual, self.control)?;
+                geometry::rebase_surface(&mut surface, &geometry_actual, self.control)?;
                 let skin_geometry = skin.as_ref().map(|(_, weights)| geometry::SkinGeometry {
                     weights,
                     provenance: Some(solid.provenance()),
@@ -372,6 +389,10 @@ impl SceneLowerer<'_> {
             node
         };
         let instance = self.add_mesh(mesh_node, mesh)?;
+        if let Some(key) = key {
+            self.meshes_by_source
+                .insert(key, self.scene[instance].mesh, &mut self.ledger)?;
+        }
         self.scene[instance].skin = skin.map(|(id, _)| id);
         if let Some(role) = link_role {
             self.scene[instance].collision_role = role

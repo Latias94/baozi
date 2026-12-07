@@ -4,13 +4,15 @@ use super::{Frame, Hull, TOLERANCE, invalid, sort_factor};
 use crate::budget::{ModelLedger, product};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
-use crate::math::{Vec3D, add, cross, dot, mul_scalar, position_key, sub};
+use crate::math::{Vec3D, add, cross, dot, mul_scalar, normalize, position_key, sub};
 use crate::mesh::{PolyMesh, VolumeSum};
 use crate::physics::inertia::solid_error;
 use crate::socket::Aabb64;
 
 type Triangle = [Vec3D; 3];
 type PointKey = [u64; 3];
+
+mod hull;
 
 /// Splits a closed solid into conservative convex pieces along axis-aligned planes.
 /// `max_concavity` bounds the fraction of each hull outside its solid piece.
@@ -38,7 +40,6 @@ pub fn convex_decomposition(
     mesh.checked_shells(ledger, control, 0, |shell, ledger| {
         let count = shell.triangles().len();
         ledger.charge_work(count)?;
-        ledger.charge_geometry(product(count, 3)?, count)?;
         ledger.charge_buffer(count, size_of::<Triangle>())?;
         surface
             .try_reserve_exact(count)
@@ -54,7 +55,15 @@ pub fn convex_decomposition(
     let max_hulls = max_hulls as usize;
     ledger.charge_buffer(max_hulls, size_of::<Region>() + size_of::<PolyMesh>())?;
     let mut regions = Vec::with_capacity(max_hulls);
-    regions.push(Region::new(surface, span, ledger, control)?);
+    ledger.charge_buffer(mesh.positions.len(), size_of::<Vec3D>())?;
+    ledger.charge_work(mesh.positions.len())?;
+    regions.push(Region::new(
+        surface,
+        mesh.positions.clone(),
+        span,
+        ledger,
+        control,
+    )?);
     while regions.len() < max_hulls {
         control.check()?;
         ledger.charge_work(regions.len())?;
@@ -69,22 +78,25 @@ pub fn convex_decomposition(
         }
         let Some(index) = largest else { break };
         let [low, high] = best_split(&regions[index], resolution, span, ledger, control)?;
+        ledger.release_memory(regions[index].bytes());
         regions[index] = low;
         regions.push(high);
     }
     let mut meshes = Vec::with_capacity(regions.len());
     for region in regions {
         control.check()?;
-        region
-            .hull
-            .verify(vertices(&region.surface), ledger, control)?;
-        meshes.push(region.hull.into_mesh(ledger, control)?);
+        let bytes = region.bytes();
+        let hull = hull::for_delivery(region, ledger, control)?;
+        ledger.release_memory(bytes);
+        ledger.charge_buffer(hull.vertices.capacity(), size_of::<Vec3D>())?;
+        meshes.push(hull.into_mesh(ledger, control)?);
     }
     Ok(meshes)
 }
 
 struct Region {
     surface: Vec<Triangle>,
+    source: Vec<Vec3D>,
     volume: f64,
     hull: Hull,
     hull_volume: f64,
@@ -93,13 +105,15 @@ struct Region {
 impl Region {
     fn new(
         surface: Vec<Triangle>,
+        source: Vec<Vec3D>,
         span: f64,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Self, ModelError> {
         ledger.charge_work(surface.len())?;
         let volume = signed_volume(&surface, span, control)?;
-        let hull = Hull::build(vertices(&surface), ledger, control)?;
+        let hull = hull::build(points(&surface, &source), ledger, control)?;
+        ledger.charge_memory(hull::bytes(&hull))?;
         ledger.charge_work(hull.faces.len())?;
         let origin = hull.vertices[0];
         let hull_volume = tetrahedra(
@@ -115,6 +129,7 @@ impl Region {
         }
         Ok(Self {
             surface,
+            source,
             volume,
             hull,
             hull_volume,
@@ -128,10 +143,26 @@ impl Region {
     fn excess(&self) -> f64 {
         (self.hull_volume - self.volume).max(0.0)
     }
+
+    fn bytes(&self) -> usize {
+        self.surface.capacity() * size_of::<Triangle>()
+            + self.source.capacity() * size_of::<Vec3D>()
+            + hull::bytes(&self.hull)
+    }
 }
 
-fn vertices(surface: &[Triangle]) -> impl ExactSizeIterator<Item = Vec3D> + Clone + '_ {
-    surface.as_flattened().iter().copied()
+fn points<'a>(
+    surface: &'a [Triangle],
+    source: &'a [Vec3D],
+) -> impl ExactSizeIterator<Item = Vec3D> + Clone + 'a {
+    let surface = surface.as_flattened();
+    (0..surface.len() + source.len()).map(|i| {
+        if i < surface.len() {
+            surface[i]
+        } else {
+            source[i - surface.len()]
+        }
+    })
 }
 
 fn signed_volume(
@@ -183,14 +214,26 @@ fn best_split(
             let plane = Split {
                 axis,
                 coordinate: bounds.min[axis] + offset,
+                snap: span * TOLERANCE,
             };
+            let prior_bytes = ledger.usage().memory_bytes;
             match split(region, bounds, plane, span, ledger, control) {
-                Ok(pair) if best.as_ref().is_none_or(|prior| preferred(&pair, prior)) => {
-                    best = Some(pair)
+                Ok(pair) => {
+                    ledger.release_memory(ledger.usage().memory_bytes - prior_bytes);
+                    if best.as_ref().is_none_or(|prior| preferred(&pair, prior)) {
+                        if let Some(prior) = best.take() {
+                            ledger.release_memory(prior.iter().map(Region::bytes).sum());
+                        }
+                        ledger.charge_memory(pair.iter().map(Region::bytes).sum())?;
+                        best = Some(pair);
+                    }
                 }
-                Ok(_) => (),
-                Err(error) if error.kind == ModelErrorKind::InvalidRecipe => (),
-                Err(error) => return Err(error),
+                Err(error) => {
+                    ledger.release_memory(ledger.usage().memory_bytes - prior_bytes);
+                    if error.kind != ModelErrorKind::InvalidRecipe {
+                        return Err(error);
+                    }
+                }
             }
         }
     }
@@ -216,11 +259,10 @@ fn split(
     control: CsgControl<'_>,
 ) -> Result<[Region; 2], ModelError> {
     // Each input triangle can deliver two triangles and a cap edge per side.
-    // Reserve both sides and all edge/volume scratch before even rejecting an empty split.
+    // Reserve both sides and all edge/volume scratch before clipping.
     let count = region.surface.len();
     let output = product(count, 6)?;
     ledger.charge_work(product(output, 8 + sort_factor(output))?)?;
-    ledger.charge_geometry(product(output, 3)?, output)?;
     ledger.charge_buffer(output, size_of::<Triangle>())?;
     ledger.charge_buffer(
         product(count, 2)?,
@@ -232,6 +274,7 @@ fn split(
     let mut halves = std::array::from_fn(|_| Half::new(output / 2));
     for &triangle in &region.surface {
         control.check()?;
+        let triangle = triangle.map(|point| plane.snap_point(point));
         if triangle
             .iter()
             .all(|point| point[plane.axis] == plane.coordinate)
@@ -243,8 +286,23 @@ fn split(
         halves[1].append(triangle, plane, true, control)?;
     }
     let [low, high] = halves;
-    let low = Region::new(low.close(control)?, span, ledger, control)?;
-    let high = Region::new(high.close(control)?, span, ledger, control)?;
+    // Keep the original points in their true half-space even when their
+    // working copies were snapped onto the cut plane for volume integration.
+    ledger.charge_work(region.source.len())?;
+    ledger.charge_buffer(product(region.source.len(), 2)?, size_of::<Vec3D>())?;
+    let mut low_source = Vec::with_capacity(region.source.len());
+    let mut high_source = Vec::with_capacity(region.source.len());
+    for &point in &region.source {
+        control.check()?;
+        if point[plane.axis] <= plane.coordinate {
+            low_source.push(point);
+        }
+        if point[plane.axis] >= plane.coordinate {
+            high_source.push(point);
+        }
+    }
+    let low = Region::new(low.close(control)?, low_source, span, ledger, control)?;
+    let high = Region::new(high.close(control)?, high_source, span, ledger, control)?;
     if (low.volume + high.volume - region.volume).abs() > region.volume * 1e-9 {
         return Err(invalid("decomposition clipping lost solid volume"));
     }
@@ -255,9 +313,17 @@ fn split(
 struct Split {
     axis: usize,
     coordinate: f64,
+    snap: f64,
 }
 
 impl Split {
+    fn snap_point(self, mut point: Vec3D) -> Vec3D {
+        if (point[self.axis] - self.coordinate).abs() <= self.snap {
+            point[self.axis] = self.coordinate;
+        }
+        point
+    }
+
     fn intersection(self, mut a: Vec3D, mut b: Vec3D) -> Vec3D {
         // Interpolate identical edges in the same direction on both sides and
         // on adjacent faces. Preserve vertices already on the cut plane exactly.
@@ -336,8 +402,7 @@ impl Half {
         }
         for i in 1..len - 1 {
             control.check()?;
-            self.triangles
-                .push([clipped[0], clipped[i], clipped[i + 1]]);
+            self.push_triangle([clipped[0], clipped[i], clipped[i + 1]]);
         }
         for i in 0..len {
             control.check()?;
@@ -348,6 +413,12 @@ impl Half {
             }
         }
         Ok(())
+    }
+
+    fn push_triangle(&mut self, [a, b, c]: Triangle) {
+        if normalize(cross(sub(b, a), sub(c, a))).is_some() {
+            self.triangles.push([a, b, c]);
+        }
     }
 
     fn cap_edge(&mut self, a: Vec3D, b: Vec3D) {
@@ -380,7 +451,7 @@ impl Half {
             // A signed fan closes each cut as an oriented chain. It preserves the
             // integral even for concave cuts and holes, and adds only boundary
             // vertices to the hull. Subsequent cuts of this chain stay conservative.
-            for edge in self.cut.into_values() {
+            for edge in std::mem::take(&mut self.cut).into_values() {
                 control.check()?;
                 let [mut a, mut b] = edge.points;
                 if edge.count < 0 {
@@ -391,7 +462,7 @@ impl Half {
                 }
                 for _ in 0..edge.count.unsigned_abs() {
                     control.check()?;
-                    self.triangles.push([anchor, a, b]);
+                    self.push_triangle([anchor, a, b]);
                 }
             }
         }

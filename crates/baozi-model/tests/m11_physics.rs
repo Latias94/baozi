@@ -639,6 +639,55 @@ fn binary_decomposition_tightens_closed_bracket_and_channel_hulls() {
 }
 
 #[test]
+fn grooved_jaw_decomposition_bills_only_delivered_hulls() {
+    let mut outline = vec![[-0.030, -0.018], [0.030, -0.018], [0.030, 0.018]];
+    for groove in (0..10).rev() {
+        let center = (f64::from(groove) - 4.5) * 0.0055;
+        outline.extend((0..50).map(|step| {
+            let angle = PI * f64::from(step) / 49.0;
+            [center + 0.0023 * angle.cos(), 0.018 - 0.014 * angle.sin()]
+        }));
+    }
+    outline.push([-0.030, 0.018]);
+    let profile = Profile2D::from_loops(outline, vec![]).unwrap();
+    let mut source = extrude_profile(&profile, 0.011, None, None).unwrap();
+    source.transform(&rotate_deg([7.0, 13.0, -4.0])).unwrap();
+    let mut budget = ledger();
+    let pieces =
+        convex_decomposition(&source, 4, 0.02, 8, &mut budget, CsgControl::default()).unwrap();
+    assert!((2..=4).contains(&pieces.len()));
+    assert_eq!(
+        budget.usage().vertices,
+        pieces.iter().map(|h| h.positions.len()).sum::<usize>()
+    );
+    assert_eq!(
+        budget.usage().triangles,
+        pieces.iter().map(|h| h.faces.len()).sum::<usize>()
+    );
+    for &point in &source.positions {
+        assert!(
+            pieces
+                .iter()
+                .any(|piece| signed_distance(piece, point) <= 1e-12)
+        );
+    }
+    let mut scene = Scene::new();
+    for piece in pieces {
+        let mut primitive =
+            Primitive::new(TopologyKind::Triangles, Positions::F64(piece.positions));
+        primitive.indices = Some(
+            piece
+                .faces
+                .iter()
+                .flat_map(|face| face.corners.iter().map(|corner| corner.vertex.0))
+                .collect(),
+        );
+        scene.meshes.push(LogicalMesh::new(vec![primitive]));
+    }
+    baozi_model::lower::validate_f32_quantization_safety(&scene).unwrap();
+}
+
+#[test]
 fn decomposition_charges_candidate_splits_and_honors_interruptions() {
     let source = channel();
     let control = CsgControl::default();
@@ -650,7 +699,8 @@ fn decomposition_charges_candidate_splits_and_honors_interruptions() {
     });
     let error = convex_decomposition(&source, 4, 0.01, 32, &mut tight, control).unwrap_err();
     assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
-    assert!(tight.usage().triangles > 0);
+    assert!(error.message.starts_with("work steps:"), "{error}");
+    assert_eq!(tight.usage().triangles, 0);
 
     let token = CancellationToken::new();
     let mut spent = ledger();
@@ -666,7 +716,7 @@ fn decomposition_charges_candidate_splits_and_honors_interruptions() {
         let error = convex_decomposition(&source, 32, 1e-12, 32, &mut spent, control).unwrap_err();
         assert_eq!(error.kind, ModelErrorKind::Cancelled);
     });
-    assert!(spent.usage().triangles > baseline.usage().triangles);
+    assert_eq!(spent.usage().triangles, 0);
 
     let error = convex_decomposition(
         &source,

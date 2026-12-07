@@ -3,6 +3,7 @@ use std::collections::{HashMap, TryReserveError, hash_map::Entry};
 use baozi_core::{AuthoredTransform, LogicalMesh, Mat4, NodeId, Primitive, Scene, TopologyKind};
 use earcut::Earcut;
 
+use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::external::core_affine_to_row_major;
@@ -10,9 +11,19 @@ use crate::math::{
     IDENTITY, Mat4D, Vec3D, cross, dot, is_finite, mul, normalize, position_key, sub,
     transform_point,
 };
+use crate::mesh::PolyMesh;
 
 pub(crate) mod polygon;
+mod repair;
 mod volume;
+
+pub(crate) fn quantize_and_heal_f32(
+    mesh: PolyMesh,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<PolyMesh, ModelError> {
+    repair::heal(mesh, ledger, control)
+}
 
 /// Checks that `f32` delivery preserves welding, triangle area and winding, and the
 /// sign of each closed shell's volume in mesh-local and placed coordinates.
@@ -40,11 +51,18 @@ pub(crate) fn validate_quantization(
     }
     for ((mesh, logical), instances) in scene.meshes_iter().zip(instances_by_mesh) {
         control.check()?;
-        let surface = MeshSurface::new(logical, control)
-            .map_err(|err| err.at_node(format!("mesh {}", mesh.0)))?;
+        let name = |node| scene.node(node).and_then(|node| node.name.as_deref());
+        let mesh_name = instances
+            .iter()
+            .find_map(|&id| name(scene[id].node))
+            .or(logical.name.as_deref());
+        let local_context = |error: ModelError| {
+            error.at_node(mesh_name.map_or_else(|| format!("mesh {}", mesh.0), str::to_owned))
+        };
+        let surface = MeshSurface::new(logical, control).map_err(local_context)?;
         surface
             .check(&IDENTITY, Mat4::IDENTITY, control)
-            .map_err(|err| err.at_node(format!("mesh {}", mesh.0)))?;
+            .map_err(local_context)?;
         for id in instances {
             let instance = &scene[id];
             let Some(reference_world) = reference_worlds.get(instance.node.index()) else {
@@ -66,11 +84,9 @@ pub(crate) fn validate_quantization(
                 }
                 surface
                     .check(&reference, placement.transform, control)
-                    .map_err(|err| {
-                        let name = scene
-                            .node(instance.node)
-                            .and_then(|node| node.name.as_deref());
-                        err.at_node(name.map_or_else(|| format!("mesh {}", mesh.0), str::to_owned))
+                    .map_err(|err| match name(instance.node) {
+                        Some(name) => err.at_node(name),
+                        None => local_context(err),
                     })?;
             }
         }
@@ -295,12 +311,10 @@ impl MeshSurface {
         for (index, triangle) in self.triangles.iter().enumerate() {
             checkpoint(control, index)?;
             let [a, b, c] = triangle.vertices.map(|vertex| positions[vertex]);
-            let before = normalize(cross(sub(b[0], a[0]), sub(c[0], a[0])));
-            let after = normalize(cross(sub(b[1], a[1]), sub(c[1], a[1])));
-            if !before
-                .zip(after)
-                .is_some_and(|(before, after)| dot(before, after) > 0.0)
-            {
+            if !same_winding(
+                triangle_normal([a[0], b[0], c[0]]),
+                triangle_normal([a[1], b[1], c[1]]),
+            ) {
                 return Err(triangle
                     .face
                     .collapse("triangle area or winding would change under f32 quantization"));
@@ -308,6 +322,14 @@ impl MeshSurface {
         }
         self.shells.check(&self.triangles, &positions, control)
     }
+}
+
+fn triangle_normal([a, b, c]: [Vec3D; 3]) -> Option<Vec3D> {
+    normalize(cross(sub(b, a), sub(c, a)))
+}
+
+fn same_winding(a: Option<Vec3D>, b: Option<Vec3D>) -> bool {
+    a.zip(b).is_some_and(|(a, b)| dot(a, b) > 0.0)
 }
 
 fn collect_corners(

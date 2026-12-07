@@ -18,6 +18,7 @@ use crate::socket::Socket;
 mod animation;
 mod assembly;
 mod geometry;
+mod instances;
 mod mating;
 mod normals;
 mod placement;
@@ -30,6 +31,7 @@ pub(crate) use assembly::{bill_material_clone, bill_scene_clone};
 pub(crate) use normals::smooth_corner_normals;
 pub(crate) use normals::smooth_corner_normals_weighted;
 pub(crate) use precision::polygon as delivery_polygon;
+pub(crate) use precision::quantize_and_heal_f32;
 pub use precision::validate_f32_quantization_safety;
 pub(crate) use precision::validate_quantization;
 
@@ -45,6 +47,7 @@ pub(crate) struct SceneLowerer<'control> {
     pub(crate) normal_weighting: crate::NormalWeighting,
     named: BTreeMap<String, NodeId>,
     folded_link_parts: BTreeMap<String, NodeId>,
+    meshes_by_source: instances::MeshCache,
     joint_names: BTreeSet<String>,
     rig_targets: rig::RigTargets,
     pub(crate) skeletons: Arc<crate::rig::ValidatedSkeletons>,
@@ -69,6 +72,7 @@ impl<'control> SceneLowerer<'control> {
             normal_weighting: crate::NormalWeighting::default(),
             named: BTreeMap::new(),
             folded_link_parts: BTreeMap::new(),
+            meshes_by_source: Default::default(),
             joint_names: BTreeSet::new(),
             rig_targets: rig::RigTargets::default(),
             skeletons: Default::default(),
@@ -134,10 +138,9 @@ impl<'control> SceneLowerer<'control> {
             mesh.name.clone_from(&self.scene[node].name);
         }
         for primitive in &mut mesh.primitives {
-            tangents::prepare(
+            tangents::prepare_generated(
                 primitive,
                 &self.scene.materials,
-                None,
                 &mut self.ledger,
                 self.control,
             )?;

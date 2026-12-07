@@ -131,6 +131,9 @@ impl Evaluator<'_, '_> {
                     self.control,
                 )?;
                 let value = match replacement {
+                    Some(mesh) if self.options.validate_f32_export_precision => polygon(
+                        crate::lower::quantize_and_heal_f32(mesh, &mut self.ledger, self.control)?,
+                    ),
                     Some(mesh) => polygon(mesh),
                     None => polygon_arc(mesh),
                 };
@@ -361,6 +364,6 @@ fn bill_mesh_copy(
 fn needs_polygon() -> ModelError {
     ModelError::new(
         ModelErrorKind::InvalidRecipe,
-        "modifier requires a Track A polygon solid or a recoverable Boolean solid",
+        "modifier requires a closed polygon solid or a recoverable Boolean solid",
     )
 }

@@ -7,7 +7,8 @@ use crate::error::ModelError;
 use crate::ops::auto_uv::sort_chunks_polling;
 
 use super::{
-    MAX_TRIANGULATION_POINTS, Point, delta, poll_periodically, positive, turn, twice_signed_area,
+    MAX_TRIANGULATION_POINTS, Point, delta, dot2, poll_periodically, positive, turn,
+    twice_signed_area,
 };
 
 pub(crate) fn triangulate_loops(
@@ -15,7 +16,7 @@ pub(crate) fn triangulate_loops(
     holes: &[usize],
 ) -> Result<Vec<[usize; 3]>, &'static str> {
     let mut scratch = TriangulationScratch::default();
-    scratch.triangulate(points, holes, || Ok(()), |message| message)?;
+    scratch.triangulate(points, holes, None, || Ok(()), |message| message)?;
     Ok(scratch.into_triangles())
 }
 
@@ -35,6 +36,8 @@ pub(crate) fn triangulate_loops_with_control(
 pub(crate) struct TriangulationScratch {
     earcut: Earcut<f64>,
     indices: Vec<usize>,
+    authored_ring: Vec<usize>,
+    simple_ring: Vec<usize>,
     boundaries: Vec<DirectedEdge>,
     oriented: OrientedTriangles,
     repair: EdgeRepair,
@@ -48,7 +51,18 @@ impl TriangulationScratch {
         control: CsgControl<'_>,
         invalid: impl Fn(&'static str) -> ModelError,
     ) -> Result<&[[usize; 3]], ModelError> {
-        self.triangulate(points, holes, || control.check(), invalid)?;
+        self.triangulate(points, holes, None, || control.check(), invalid)?;
+        Ok(&self.oriented.triangles)
+    }
+
+    pub(crate) fn triangulate_sampled_ring(
+        &mut self,
+        points: &[Point],
+        authored: &[bool],
+        control: CsgControl<'_>,
+        invalid: impl Fn(&'static str) -> ModelError,
+    ) -> Result<&[[usize; 3]], ModelError> {
+        self.triangulate(points, &[], Some(authored), || control.check(), invalid)?;
         Ok(&self.oriented.triangles)
     }
 
@@ -60,6 +74,7 @@ impl TriangulationScratch {
         &mut self,
         points: &[Point],
         holes: &[usize],
+        authored: Option<&[bool]>,
         mut poll: impl FnMut() -> Result<(), E>,
         invalid: impl Fn(&'static str) -> E,
     ) -> Result<(), E> {
@@ -79,12 +94,33 @@ impl TriangulationScratch {
         if !positive(expected) {
             return Err(invalid("projected polygon must have positive finite area"));
         }
+        self.simple_ring.clear();
+        let simplified = if holes.is_empty() {
+            self.retain_corners(points, authored, &mut poll)?;
+            self.simple_ring.len() < points.len()
+        } else {
+            false
+        };
         poll()?;
-        self.earcut.earcut(
-            points.iter().map(|&point| delta(point, points[0])),
-            holes,
-            &mut self.indices,
-        );
+        if simplified {
+            self.earcut.earcut(
+                self.simple_ring
+                    .iter()
+                    .map(|&i| delta(points[i], points[0])),
+                &[],
+                &mut self.indices,
+            );
+            for (i, index) in self.indices.iter_mut().enumerate() {
+                poll_periodically(i, &mut poll)?;
+                *index = self.simple_ring[*index];
+            }
+        } else {
+            self.earcut.earcut(
+                points.iter().map(|&point| delta(point, points[0])),
+                holes,
+                &mut self.indices,
+            );
+        }
         poll()?;
         let (triangles, remainder) = self.indices.as_chunks::<3>();
         if triangles.is_empty() || !remainder.is_empty() {
@@ -100,6 +136,16 @@ impl TriangulationScratch {
         }
         self.oriented
             .update(points, triangles, expected, &mut poll, &invalid)?;
+        if simplified {
+            let refined = self.repair.restore_ring(
+                points.len(),
+                &self.simple_ring,
+                &self.oriented.triangles,
+                &mut poll,
+            )?;
+            self.oriented
+                .update(points, refined, expected, &mut poll, &invalid)?;
+        }
         let directed = &self.oriented.directed;
         if any_edge(&self.boundaries, &mut poll, |edge| {
             !contains(directed, edge)
@@ -133,6 +179,34 @@ impl TriangulationScratch {
             return Err(invalid("triangulation contains an unpaired interior edge"));
         }
         poll()
+    }
+
+    fn retain_corners<E>(
+        &mut self,
+        points: &[Point],
+        authored: Option<&[bool]>,
+        poll: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.authored_ring.clear();
+        for index in 0..points.len() {
+            poll_periodically(index, poll)?;
+            // Inserted samples have known ancestry even when interpolation did
+            // not produce an exactly collinear point in floating-point arithmetic.
+            if authored.is_none_or(|mask| mask[index]) {
+                self.authored_ring.push(index);
+            }
+        }
+        let count = self.authored_ring.len();
+        for (index, &corner) in self.authored_ring.iter().enumerate() {
+            poll_periodically(index, poll)?;
+            let a = points[self.authored_ring[(index + count - 1) % count]];
+            let b = points[corner];
+            let c = points[self.authored_ring[(index + 1) % count]];
+            if turn(a, b, c) != 0.0 || dot2(delta(b, a), delta(c, b)) <= 0.0 {
+                self.simple_ring.push(corner);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -215,6 +289,34 @@ struct EdgeRepair {
 }
 
 impl EdgeRepair {
+    fn restore_ring<E>(
+        &mut self,
+        count: usize,
+        ring: &[usize],
+        triangles: &[[usize; 3]],
+        poll: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<&[[usize; 3]], E> {
+        self.splits.clear();
+        self.middle.clear();
+        for (a, b) in ring
+            .iter()
+            .copied()
+            .zip(ring.iter().copied().cycle().skip(1))
+        {
+            let start = self.middle.len();
+            let mut index = (a + 1) % count;
+            while index != b {
+                poll_periodically(self.middle.len(), poll)?;
+                self.middle.push(index);
+                index = (index + 1) % count;
+            }
+            if start != self.middle.len() {
+                self.splits.push(((a, b), start..self.middle.len()));
+            }
+        }
+        self.subdivide(triangles, poll)
+    }
+
     fn refine<E>(
         &mut self,
         points: &[Point],
@@ -225,8 +327,6 @@ impl EdgeRepair {
     ) -> Result<&[[usize; 3]], E> {
         self.splits.clear();
         self.middle.clear();
-        self.pending.clear();
-        self.refined.clear();
         for (i, &(a, b)) in directed.iter().enumerate() {
             poll_periodically(i, poll)?;
             if contains(directed, (b, a)) || contains(boundaries, (a, b)) {
@@ -260,6 +360,16 @@ impl EdgeRepair {
             }
             self.splits.push(((a, b), start..end));
         }
+        self.subdivide(triangles, poll)
+    }
+
+    fn subdivide<E>(
+        &mut self,
+        triangles: &[[usize; 3]],
+        poll: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<&[[usize; 3]], E> {
+        self.pending.clear();
+        self.refined.clear();
         for &triangle in triangles {
             self.pending.push(triangle);
             while let Some(triangle) = self.pending.pop() {
@@ -322,13 +432,13 @@ mod tests {
         let concave = [[0.0, 0.0], [2.0, 0.0], [1.0, 1.0], [2.0, 2.0], [0.0, 2.0]];
         let mut scratch = TriangulationScratch::default();
         scratch
-            .triangulate(&concave, &[], || Ok(()), |message| message)
+            .triangulate(&concave, &[], None, || Ok(()), |message| message)
             .unwrap();
         let triangles = scratch.oriented.triangles.as_ptr();
         let directed = scratch.oriented.directed.as_ptr();
         for points in [quad.as_slice(), concave.as_slice(), quad.as_slice()] {
             scratch
-                .triangulate(points, &[], || Ok(()), |message| message)
+                .triangulate(points, &[], None, || Ok(()), |message| message)
                 .unwrap();
             assert_eq!(
                 scratch.oriented.triangles,
