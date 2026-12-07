@@ -1,4 +1,4 @@
-use std::cmp::Ordering::Equal;
+use std::cmp::Ordering::{self, Equal, Greater, Less};
 use std::collections::BTreeSet;
 use std::ops::Range;
 
@@ -19,7 +19,39 @@ mod intersection;
 mod nesting;
 mod predicates;
 
+use predicates::{determinant, orient2, orient3};
+
 impl PolyMesh {
+    pub(crate) fn projected_orientation(triangle: [Vec3D; 3], dropped_axis: usize) -> Ordering {
+        orient2(triangle, dropped_axis)
+    }
+
+    pub(crate) fn sweep_orientation(triangle: [Vec3D; 3], point: Vec3D) -> Ordering {
+        orient3(triangle, point)
+    }
+
+    pub(crate) fn sweep_projection(triangle: [Vec3D; 3]) -> Option<usize> {
+        (0..3).find(|&axis| Self::projected_orientation(triangle, axis) != Equal)
+    }
+
+    pub(crate) fn sweep_determinant(end: [Vec3D; 3], start: [Vec3D; 3]) -> Ordering {
+        determinant(end, start)
+    }
+
+    // Each input is a nondegenerate segment, triangle or tetrahedron. The
+    // masks permit contact on the corresponding subsimplex of either input.
+    // With no masks, both inputs are tetrahedra and only interior overlap counts.
+    pub(crate) fn simplex_collision(a: &[Vec3D], b: &[Vec3D], allowed: Option<[u8; 2]>) -> bool {
+        let points = [a, b];
+        let forbidden =
+            allowed.map(|mask| std::array::from_fn(|i| ((1 << points[i].len()) - 1) & !mask[i]));
+        if forbidden.is_some_and(|masks| masks.contains(&0)) {
+            return false;
+        }
+        let mut contact = SimplexContact { points, forbidden };
+        contact.intersection().is_some()
+    }
+
     /// Validates the closed triangle surface delivered by [`Self::triangulate_face`].
     /// Checks corner UVs, directed coverage, intersections, and the winding and
     /// volume of each exterior or cavity shell. Bills scratch storage and work
@@ -170,6 +202,139 @@ impl PolyMesh {
         }
         Ok(triangles)
     }
+}
+
+struct SimplexContact<'a> {
+    points: [&'a [Vec3D]; 2],
+    forbidden: Option<[u8; 2]>,
+}
+
+impl SimplexContact<'_> {
+    fn intersection(&mut self) -> Option<()> {
+        let [a, b] = self.points;
+        for (side, simplex) in self.points.into_iter().enumerate() {
+            for (i, j, k) in [(0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3)] {
+                if k >= simplex.len() {
+                    break;
+                }
+                let plane = [simplex[i], simplex[j], simplex[k]];
+                if self.face(side, plane)? && simplex.len() == 3 {
+                    return self.projected_edges(PolyMesh::sweep_projection(plane)?);
+                }
+            }
+        }
+        if let (&[a0, a1], &[b0, b1]) = (a, b) {
+            return self.segments(a0, a1, b0, b1);
+        }
+        // Facets of the Minkowski difference arise from a simplex face or
+        // a pair of edges. A crossed edge axis is compared without rounding
+        // its direction, projection, or intersection point.
+        for (a0, a1) in simplex_edges(a) {
+            for (b0, b1) in simplex_edges(b) {
+                self.axis(|p, q| determinant([a1, b1, p], [a0, b0, q]))?;
+            }
+        }
+        Some(())
+    }
+
+    fn face(&mut self, side: usize, plane: [Vec3D; 3]) -> Option<bool> {
+        let [own, other] = [self.points[side], self.points[1 - side]];
+        let own_signs = exact_sign_masks(own, |p| orient3(plane, p));
+        let other_signs = exact_sign_masks(other, |p| orient3(plane, p));
+        for (outside, inside) in [(0, 2), (2, 0)] {
+            if own_signs[outside] == 0 && other_signs[inside] == 0 {
+                if other_signs[1] == 0 {
+                    return None;
+                }
+                self.restrict(side, own_signs[1])?;
+                self.restrict(1 - side, other_signs[1])?;
+            }
+        }
+        Some(other_signs[0] == 0 && other_signs[2] == 0)
+    }
+
+    fn restrict(&mut self, side: usize, face: u8) -> Option<()> {
+        // Every intersection point is on this extremal face of the simplex, so its
+        // barycentric weights on vertices outside the face must vanish.
+        if let Some(forbidden) = &mut self.forbidden {
+            forbidden[side] &= face;
+            (forbidden[side] != 0).then_some(())
+        } else {
+            (face.count_ones() as usize == self.points[side].len()).then_some(())
+        }
+    }
+
+    fn axis(&mut self, compare: impl Fn(Vec3D, Vec3D) -> Ordering) -> Option<()> {
+        let [[a_min, a_max], [b_min, b_max]] = self.points.map(|points| {
+            let (mut min, mut max) = (points[0], points[0]);
+            for &point in &points[1..] {
+                match compare(point, min) {
+                    Less => min = point,
+                    Greater if compare(point, max) == Greater => max = point,
+                    _ => (),
+                }
+            }
+            [min, max]
+        });
+        for (low, high) in [(a_max, b_min), (b_max, a_min)] {
+            match compare(low, high) {
+                Less => return None,
+                Equal => {
+                    for i in 0..2 {
+                        self.restrict(i, exact_sign_masks(self.points[i], |p| compare(p, low))[1])?;
+                    }
+                }
+                Greater => (),
+            }
+        }
+        Some(())
+    }
+
+    fn projected_edges(&mut self, dropped_axis: usize) -> Option<()> {
+        let mut axis = [0.; 3];
+        axis[dropped_axis] = 1.;
+        for points in self.points {
+            for (a, b) in simplex_edges(points) {
+                self.axis(|p, q| determinant([b, p, axis], [a, q, [0.; 3]]))?;
+            }
+        }
+        Some(())
+    }
+
+    fn segments(&mut self, a: Vec3D, b: Vec3D, c: Vec3D, d: Vec3D) -> Option<()> {
+        if orient3([a, b, c], d) != Equal {
+            return None;
+        }
+        for i in 0..3 {
+            let mut axis = [0.; 3];
+            axis[i] = 1.;
+            if determinant([b, d, axis], [a, c, [0.; 3]]) != Equal {
+                return self.projected_edges(i);
+            }
+        }
+        if PolyMesh::sweep_projection([a, b, c]).is_some() {
+            return None;
+        }
+        let i = (0..3)
+            .find(|&i| a[i] != b[i])
+            .expect("nondegenerate segment");
+        self.axis(|p, q| p[i].partial_cmp(&q[i]).expect("finite swept coordinate"))
+    }
+}
+
+fn simplex_edges(points: &[Vec3D]) -> impl Iterator<Item = (Vec3D, Vec3D)> + '_ {
+    points
+        .iter()
+        .enumerate()
+        .flat_map(|(i, &a)| points[i + 1..].iter().map(move |&b| (a, b)))
+}
+
+fn exact_sign_masks(points: &[Vec3D], sign: impl Fn(Vec3D) -> Ordering) -> [u8; 3] {
+    let mut signs = [0; 3];
+    for (i, &point) in points.iter().enumerate() {
+        signs[(sign(point) as i8 + 1) as usize] |= 1 << i;
+    }
+    signs
 }
 
 struct ValidationWork<'a> {
@@ -401,6 +566,33 @@ mod tests {
     use crate::ModelBudget;
     use crate::ops::subdivide::{SubdivisionScheme, subdivide_with_control};
     use crate::primitives::make_box;
+
+    #[test]
+    fn swept_simplex_intersection_includes_strict_containment() {
+        let tetrahedron = [[0., 0., 0.], [4., 0., 0.], [0., 4., 0.], [0., 0., 4.]];
+        let inside = [[0.5, 0.5, 0.5], [1., 0.5, 0.5], [0.5, 1., 0.5]];
+        assert!(PolyMesh::simplex_collision(
+            &tetrahedron,
+            &inside,
+            Some([0; 2])
+        ));
+        let outside = inside.map(|[x, y, z]| [3. + x, 3. + y, z]);
+        assert!(!PolyMesh::simplex_collision(
+            &tetrahedron,
+            &outside,
+            Some([0; 2])
+        ));
+    }
+
+    #[test]
+    fn swept_simplex_intersection_excludes_only_the_shared_subsimplex() {
+        let a = [[0., 0., 0.], [4., 0., 0.], [0., 4., 0.], [0., 0., 4.]];
+        let b = [a[0], a[1], a[2], [0., 0., -4.]];
+        assert!(PolyMesh::simplex_collision(&a, &b, Some([0; 2])));
+        assert!(!PolyMesh::simplex_collision(&a, &b, Some([0b0111; 2])));
+        assert!(!PolyMesh::simplex_collision(&a, &b, None));
+        assert!(PolyMesh::simplex_collision(&a, &a, None));
+    }
 
     #[test]
     fn one_refined_cube_prepays_only_the_component_capacity_it_uses() {
