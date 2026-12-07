@@ -1,6 +1,8 @@
 use baozi_core::CancellationToken;
-use baozi_model::material::{MaterialSlotId, OriginSet};
-use baozi_model::math::{Vec3D, add, cross, length, mul_scalar, rotate_deg, sub, transform_point};
+use baozi_model::material::{MaterialSlotId, OriginSet, UvScaleMode};
+use baozi_model::math::{
+    Vec3D, add, cross, length, mul_scalar, rotate_deg, scale, sub, transform_point,
+};
 use baozi_model::mesh::{Corner, EdgeMarks, Face, FaceId, PolyMesh, VertId};
 use baozi_model::ops::face_ops::{extrude_faces, inset_faces};
 use baozi_model::primitives::{extrude_profile, make_box};
@@ -84,6 +86,39 @@ fn inset_uses_true_metric_setback_on_an_oblique_plane() {
                 .contains(EdgeMarks::TRIANGULATION_DIAGONAL)
         );
     }
+}
+
+#[test]
+fn inset_intersects_the_offset_lines_at_an_acute_corner() {
+    let source = extrude_profile(
+        &Profile2D::from_loops(vec![[0., 0.], [1., 0.], [1., 1e-5]], vec![]).unwrap(),
+        2.,
+        None,
+        None,
+    )
+    .unwrap();
+    let distance = 1e-7;
+    let out = inset_faces(
+        &source,
+        &tag("cap_top"),
+        distance,
+        0.,
+        false,
+        &SelectorAssertion::ExactCount(1),
+        &mut ledger(),
+        None,
+    )
+    .unwrap();
+    let cap = &out.faces[faces(&out, "inset_cap")[0].0 as usize];
+    let tip = cap
+        .corners
+        .iter()
+        .map(|c| out.positions[c.vertex.0 as usize])
+        .min_by(|a, b| a[0].total_cmp(&b[0]))
+        .unwrap();
+    near(tip[0], distance * (1. + 1e-5_f64.hypot(1.)) / 1e-5);
+    assert!((tip[2] - distance).abs() < 1e-15);
+    near(volume(&out), 1e-5);
 }
 
 fn split_top() -> (PolyMesh, FaceId) {
@@ -284,6 +319,176 @@ fn scale_only_extrusion_shrinks_a_planar_cap_without_changing_volume() {
     }
     assert_eq!(faces(&out, "extrude_wall").len(), 4);
     near(volume(&out), 8.0);
+}
+
+#[test]
+fn extrusion_resolves_cap_scale_independently_of_a_long_normal_move() {
+    let mut mesh = make_box([2.; 3]).unwrap();
+    for p in &mut mesh.positions {
+        *p = add(*p, [2.0_f64.powi(40), 0., 2.0_f64.powi(40)]);
+    }
+    let error = extrude_faces(
+        &mesh,
+        &tag("cap_top"),
+        8192.,
+        1. - 2.0_f64.powi(-15),
+        false,
+        &SelectorAssertion::ExactCount(1),
+        &mut ledger(),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ModelErrorKind::InvalidRecipe);
+    assert!(error.message.contains("cannot be resolved"), "{error}");
+}
+
+#[test]
+fn extrusion_scales_a_triangulated_cap_with_a_vertex_at_its_centroid() {
+    let mut mesh = make_box([2.; 3]).unwrap();
+    let top = faces(&mesh, "cap_top")[0];
+    let face = mesh.faces[top.0 as usize].clone();
+    let center = Corner {
+        vertex: VertId(mesh.positions.len() as u32),
+        uv0: [0.; 2],
+    };
+    mesh.positions.push([0., 1., 0.]);
+    for i in 0..face.corners.len() {
+        let triangle = Face {
+            corners: vec![
+                face.corners[i],
+                face.corners[(i + 1) % face.corners.len()],
+                center,
+            ],
+            meta: face.meta.clone(),
+        };
+        if i == 0 {
+            mesh.faces[top.0 as usize] = triangle;
+        } else {
+            mesh.faces.push(triangle);
+        }
+    }
+    mesh.rebuild_adjacency().unwrap();
+    let rotation = rotate_deg([27., 13., 42.]);
+    mesh.transform(&rotation).unwrap();
+    let out = extrude_faces(
+        &mesh,
+        &tag("cap_top"),
+        0.5,
+        0.75,
+        false,
+        &SelectorAssertion::ExactCount(4),
+        &mut ledger(),
+        None,
+    )
+    .unwrap();
+    near(
+        length(sub(
+            out.positions[center.vertex.0 as usize],
+            transform_point(&rotation, [0., 1.5, 0.]),
+        )),
+        0.,
+    );
+    near(volume(&out), 8. + 0.5 * (4. + 3. + 2.25) / 3.);
+}
+
+#[test]
+fn planar_face_operation_walls_keep_world_texel_density() {
+    let mut mesh = make_box([2.; 3]).unwrap();
+    let top = faces(&mesh, "cap_top")[0];
+    let meta = &mut mesh.faces[top.0 as usize].meta;
+    let tangents = Some([[1., 0., 0.], [0., 0., -1.]]);
+    meta.uv_scale_mode = UvScaleMode::WorldTexelDensity;
+    meta.uv_metric_tangents = tangents;
+    let selector = tag("cap_top");
+    let assertion = SelectorAssertion::ExactCount(1);
+    for (name, out) in [
+        (
+            "inset_wall",
+            inset_faces(
+                &mesh,
+                &selector,
+                0.25,
+                0.5,
+                false,
+                &assertion,
+                &mut ledger(),
+                None,
+            ),
+        ),
+        (
+            "extrude_wall",
+            extrude_faces(
+                &mesh,
+                &selector,
+                0.5,
+                0.75,
+                false,
+                &assertion,
+                &mut ledger(),
+                None,
+            ),
+        ),
+    ] {
+        let mut out = out.unwrap();
+        let walls = faces(&out, name);
+        assert_eq!(walls.len(), 4);
+        assert_eq!(out.faces[top.0 as usize].meta.uv_metric_tangents, tangents);
+        for &id in &walls {
+            let wall = &out.faces[id.0 as usize];
+            assert_eq!(wall.meta.uv_scale_mode, UvScaleMode::WorldTexelDensity);
+            assert_eq!(wall.meta.uv_metric_tangents, None);
+            let basis = wall.meta.uv_basis.unwrap();
+            for c in &wall.corners {
+                assert_eq!(basis.project(out.positions[c.vertex.0 as usize]), c.uv0);
+            }
+        }
+        out.transform(&scale([2., 3., 4.])).unwrap();
+        for id in walls {
+            let [a, b, _, d]: [Corner; 4] = out.faces[id.0 as usize]
+                .corners
+                .as_slice()
+                .try_into()
+                .unwrap();
+            let base = sub(
+                out.positions[b.vertex.0 as usize],
+                out.positions[a.vertex.0 as usize],
+            );
+            let ramp = sub(
+                out.positions[d.vertex.0 as usize],
+                out.positions[a.vertex.0 as usize],
+            );
+            near(f64::from(b.uv0[0] - a.uv0[0]), length(base));
+            let width = length(cross(base, ramp)) / length(base);
+            assert!((f64::from(d.uv0[1]) - width).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn face_operation_bills_only_new_categories_on_a_marked_rim() {
+    let mut mesh = make_box([2.; 3]).unwrap();
+    let extrude = |mesh: &PolyMesh| {
+        let mut budget = ledger();
+        let result = extrude_faces(
+            mesh,
+            &tag("cap_top"),
+            0.25,
+            1.,
+            false,
+            &SelectorAssertion::None,
+            &mut budget,
+            None,
+        )
+        .unwrap();
+        (result, budget.usage().memory_bytes)
+    };
+    let (_, unmarked_bytes) = extrude(&mesh);
+    let top = &mesh.faces[faces(&mesh, "cap_top")[0].0 as usize];
+    let [a, b] = [0, 1].map(|i| top.corners[i].vertex);
+    mesh.mark_edge_categories(a, b, EdgeMarks::BOOLEAN_SEAM);
+    let (out, marked_bytes) = extrude(&mesh);
+    assert_eq!(out.boolean_seam_edges().len(), 2);
+    assert_eq!(marked_bytes - unmarked_bytes, 2 * 64);
 }
 
 fn asymmetric_ring() -> PolyMesh {
@@ -513,6 +718,44 @@ fn whole_shell_and_unrepresentable_offsets_are_rejected() {
         assert_eq!(error.kind, ModelErrorKind::InvalidRecipe);
         assert!(error.message.contains("cannot be resolved"));
     }
+}
+
+#[test]
+fn empty_face_selection_returns_the_validated_mesh_with_its_attributes() {
+    let mut mesh = make_box([2.; 3]).unwrap();
+    let top = faces(&mesh, "cap_top")[0];
+    mesh.set_face_tessellation(top, vec![[0, 1, 3], [1, 2, 3]])
+        .unwrap();
+    let edge = [1, 3].map(|i| mesh.faces[top.0 as usize].corners[i].vertex);
+    mesh.mark_edge_categories(edge[0], edge[1], EdgeMarks::BOOLEAN_SEAM);
+    let missing = tag("missing");
+    let inset = |mesh: &PolyMesh, assertion| {
+        inset_faces(
+            mesh,
+            &missing,
+            0.25,
+            0.,
+            false,
+            &assertion,
+            &mut ledger(),
+            None,
+        )
+    };
+    assert_eq!(
+        inset(&mesh, SelectorAssertion::ExactCount(0)).unwrap(),
+        mesh
+    );
+    assert_eq!(
+        inset(&mesh, SelectorAssertion::NonEmpty).unwrap_err().kind,
+        ModelErrorKind::SelectorMismatch
+    );
+    mesh.positions[0] = [f64::NAN, 0., 0.];
+    assert_eq!(
+        inset(&mesh, SelectorAssertion::ExactCount(0))
+            .unwrap_err()
+            .kind,
+        ModelErrorKind::NonManifoldInput
+    );
 }
 
 #[test]

@@ -53,7 +53,11 @@ fn box_patch(extra_point: bool, depression: f64) -> PatchFixture {
                     &positions,
                     triangle.map(|j| face.corners[j].vertex),
                 ));
-                keys.push((0, i as u32));
+                keys.push(FaceKey {
+                    run: 0,
+                    source: FaceId(i as u32),
+                    logical: FaceId(i as u32),
+                });
             }
             continue;
         }
@@ -83,7 +87,14 @@ fn box_patch(extra_point: bool, depression: f64) -> PatchFixture {
         } else {
             faces.push(make_tri(&positions, [u, v, b]));
         }
-        keys.resize(faces.len(), (0, i as u32));
+        keys.resize(
+            faces.len(),
+            FaceKey {
+                run: 0,
+                source: FaceId(i as u32),
+                logical: FaceId(i as u32),
+            },
+        );
         split_edge = Some([a, b]);
         boundary = Some(u);
     }
@@ -197,8 +208,8 @@ fn deleted_triangles_must_share_every_attribute_and_the_uv_map() {
             1 => triangle.meta.origins = OriginSet::Assigned(Vec::new()),
             2 => triangle.meta.material = MaterialSlotId(5),
             3 => triangle.corners[0].uv0[0] += 0.125,
-            4 => fixture.keys[doomed].0 += 1,
-            5 => fixture.keys[doomed].1 += 1,
+            4 => fixture.keys[doomed].run += 1,
+            5 => fixture.keys[doomed].source.0 += 1,
             _ => unreachable!(),
         }
         assert!(
@@ -259,7 +270,17 @@ fn full_link_condition_rejects_the_shared_opposite_edge_of_a_thin_tetrahedron() 
         ledger: &mut ledger,
         control: CsgControl::default(),
     };
-    let local = LocalMesh::new(&mesh, &[(0, 0); 4], &mut work).unwrap();
+    let local = LocalMesh::new(
+        &mesh,
+        &[FaceKey {
+            run: 0,
+            source: FaceId(0),
+            logical: FaceId(0),
+        }; 4],
+        &Candidates::new(),
+        &mut work,
+    )
+    .unwrap();
     let a = local.link(VertId(0), &mut work).unwrap();
     let b = local.link(VertId(1), &mut work).unwrap();
     assert_eq!(a.vertices.intersection(&b.vertices).count(), 2);
@@ -283,7 +304,11 @@ fn pierced_by_collapse() -> PatchFixture {
             &fixture.mesh.positions,
             tri.map(|v| VertId(apex + v)),
         ));
-        fixture.keys.push((1, i as u32));
+        fixture.keys.push(FaceKey {
+            run: 1,
+            source: FaceId(i as u32),
+            logical: FaceId(i as u32),
+        });
     }
     fixture.mesh.rebuild_adjacency().unwrap();
     fixture
@@ -303,10 +328,19 @@ fn local_collapse_is_rolled_back_when_the_result_intersects_a_separate_shell() {
         ledger: &mut ledger,
         control,
     };
-    let mut local = LocalMesh::new(&fixture.mesh, &fixture.keys, &mut work).unwrap();
+    let mut candidates = Candidates::new();
+    schedule(
+        &fixture.mesh,
+        fixture.edge,
+        1e-5,
+        &mut candidates,
+        &mut work,
+    )
+    .unwrap();
+    let mut local = LocalMesh::new(&fixture.mesh, &fixture.keys, &candidates, &mut work).unwrap();
     assert!(
         local
-            .collapse(fixture.edge, 1e-5, &mut Candidates::new(), &mut work)
+            .collapse(fixture.edge, 1e-5, &mut candidates, &mut work)
             .unwrap()
     );
     let (candidate, _) = local

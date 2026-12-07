@@ -35,8 +35,9 @@ impl ScenePose {
         Ok(pose)
     }
 
-    /// Prepares authored inputs for wide deformation, which evaluates its own worlds and palettes.
-    pub(crate) fn prepare_rest_for_wide(
+    /// Prepares authored locals, visibility and morph weights for [`crate::WidePose`].
+    /// The resulting sample does not contain narrow world transforms or skin palettes.
+    pub fn prepare_rest_for_wide(
         scene: &Scene,
         cancellation: Option<&CancellationToken>,
     ) -> Result<Self, EvalError> {

@@ -82,7 +82,7 @@ impl Admission {
             ..Self::default()
         };
         let budget = config.budget;
-        let wide = config.mode.uses_wide_pose();
+        let wide = config.uses_wide_pose();
         let wide_bytes = if wide {
             match WidePose::bytes(input.scene, input.cancellation) {
                 Ok(bytes) => within("memory_bytes", Some(bytes), budget.max_memory_bytes)?,
@@ -102,6 +102,11 @@ impl Admission {
         if shaded {
             admission.material_samples = MaterialSamples::new(input, budget.max_memory_bytes)?;
         }
+        let max_instances = if config.mode == PreviewMode::PartId {
+            budget.max_instances.min(PartIds::MAX_COLORS)
+        } else {
+            budget.max_instances
+        };
         let (mut placements, mut expanded_vertices) = (0, 0);
         let mut scratch = Scratch::default();
         let [visible, hidden] = input.visit_meshes(|source| {
@@ -114,7 +119,7 @@ impl Admission {
             } else {
                 &[]
             };
-            placements = add("instances", placements, count, 1, budget.max_instances)?;
+            placements = add("instances", placements, count, 1, max_instances)?;
             if config.mode == PreviewMode::PartId {
                 admission
                     .part_labels
@@ -162,14 +167,18 @@ impl Admission {
                         budget.max_vertices,
                     )?;
                 }
+                let mut frames = FrameMorphs::default();
                 if !source.is_unplaced() {
                     if wide {
                         scratch.wide = scratch.wide.max(vertices);
                         scratch.account_winding(primitive, 2);
+                        if surface && config.mode.samples_vertex_normals() {
+                            frames = scratch.account_vertex_frames(primitive);
+                        }
                     } else {
                         scratch.account_evaluation(
                             primitive,
-                            triangles != 0 && config.mode.samples_narrow_normals(),
+                            triangles != 0 && config.mode.samples_vertex_normals(),
                         );
                     }
                 }
@@ -183,7 +192,7 @@ impl Admission {
                             input.cancellation,
                         )?
                     } else {
-                        FrameMorphs::default()
+                        frames
                     };
                     if Morphs::new(
                         primitive,
@@ -198,7 +207,7 @@ impl Admission {
                     })? {
                         scratch.morph_blends = scratch.morph_blends.max(vertices);
                     }
-                    scratch.account_shaded_frames(vertices, active);
+                    scratch.account_frames(vertices, &active);
                 }
                 if shaded
                     && surface
@@ -303,15 +312,8 @@ impl Scratch {
         if primitive.positions.as_f32().is_some() {
             self.narrow = self.narrow.max(vertices);
         }
-        if sample_normals
-            && primitive.normals.as_ref().is_some_and(|normals| {
-                normals.domain == AttributeDomain::Vertex && normals.values.len() == vertices
-            })
-        {
-            self.normals = self.normals.max(vertices);
-            if primitive.tangents.is_some() {
-                self.tangents = self.tangents.max(vertices);
-            }
+        if sample_normals {
+            self.account_vertex_frames(primitive);
         }
         self.account_winding(primitive, 1);
         if !primitive.morph_deltas.is_empty() {
@@ -334,7 +336,20 @@ impl Scratch {
         }
     }
 
-    fn account_shaded_frames(&mut self, vertices: usize, active: FrameMorphs) {
+    fn account_vertex_frames(&mut self, primitive: &Primitive) -> FrameMorphs {
+        let vertices = primitive.positions.len();
+        let normals = primitive.normals.as_ref().is_some_and(|normals| {
+            normals.domain == AttributeDomain::Vertex && normals.values.len() == vertices
+        });
+        let frames = FrameMorphs {
+            normals,
+            tangents: normals && primitive.tangents.is_some(),
+        };
+        self.account_frames(vertices, &frames);
+        frames
+    }
+
+    fn account_frames(&mut self, vertices: usize, active: &FrameMorphs) {
         if active.normals {
             self.normals = self.normals.max(vertices);
         }

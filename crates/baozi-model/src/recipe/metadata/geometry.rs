@@ -59,6 +59,10 @@ pub(super) static DEFORM: RecordDescriptor = tagged!(
     "taper" => &[req("scale_start", fixed(2, &F64)), req("scale_end", fixed(2, &F64))],
 );
 
+const SELECTOR_SHAPE_NAME: SlotDescriptor = SlotDescriptor {
+    resolve_part_shape_name: true,
+    ..STRING
+};
 const FACE: SlotDescriptor = rec(R::FaceSelector);
 pub(super) static FACE_SELECTOR: RecordDescriptor = RecordDescriptor::external(&[
     VariantDescriptor::new("all", &[]),
@@ -73,7 +77,7 @@ pub(super) static FACE_SELECTOR: RecordDescriptor = RecordDescriptor::external(&
     VariantDescriptor::new("top", &[]),
     VariantDescriptor::new("bottom", &[]),
     VariantDescriptor::new("sides", &[]),
-    external!("from_part", STRING),
+    external!("from_part", SELECTOR_SHAPE_NAME),
 ]);
 
 const EDGE: SlotDescriptor = rec(R::EdgeSelector);
@@ -107,7 +111,7 @@ pub(super) static SELECTOR_FACE_TAG: RecordDescriptor = RecordDescriptor::plain(
 ]);
 
 pub(super) static SELECTOR_ON_SEAM: RecordDescriptor =
-    RecordDescriptor::plain(&[req("a", STRING), req("b", STRING)]);
+    RecordDescriptor::plain(&[req("a", SELECTOR_SHAPE_NAME), req("b", SELECTOR_SHAPE_NAME)]);
 
 pub(super) static CREASE: RecordDescriptor = RecordDescriptor::plain(&[
     req("selector", EDGE),

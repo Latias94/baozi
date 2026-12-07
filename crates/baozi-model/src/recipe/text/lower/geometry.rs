@@ -1,5 +1,5 @@
 use super::*;
-use crate::recipe::metadata;
+use crate::recipe::metadata::{self, MutualExclusionGroup};
 use crate::recipe::text::sugar;
 
 mod material;
@@ -138,12 +138,9 @@ impl<'a> Lowerer<'a, '_> {
             }
             Form::Tagged(head, fields) => {
                 let raw = head.text(self.source);
-                if metadata::node_op(raw).is_none() {
-                    return Err(TextError::invalid(
-                        head.span,
-                        format!("unknown shape operation {raw:?}"),
-                    ));
-                }
+                let variant = metadata::node_op(raw).ok_or_else(|| {
+                    TextError::invalid(head.span, format!("unknown shape operation {raw:?}"))
+                })?;
                 let destination = self.destination(destination, span, raw)?;
                 let id = self.begin_definition(&destination, span)?;
                 let json = self.record(
@@ -153,6 +150,20 @@ impl<'a> Lowerer<'a, '_> {
                     Some(*head),
                     upstream,
                 )?;
+                if raw == "align"
+                    && !variant.fields.iter().any(|field| {
+                        matches!(
+                            field.mutual_exclusion_group,
+                            Some(MutualExclusionGroup::AtLeastOne(_))
+                        ) && json.get(field.name).is_some_and(|value| !value.is_null())
+                    })
+                {
+                    return Err(TextError::coded(
+                        "bzi.missing_field",
+                        head.span,
+                        crate::recipe::ALIGN_AXES_REQUIRED,
+                    ));
+                }
                 self.store_node(destination, json)
             }
             _ if upstream.is_none() => {

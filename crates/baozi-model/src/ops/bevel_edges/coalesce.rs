@@ -528,6 +528,7 @@ fn same_appearance(
         || a_meta.smoothing_group != b_meta.smoothing_group
         || a_meta.uv_scale_mode != b_meta.uv_scale_mode
         || a_meta.uv_basis != b_meta.uv_basis
+        || a_meta.uv_metric_tangents != b_meta.uv_metric_tangents
         || a_meta.origins != b_meta.origins
         || a_meta.tags.len() != b_meta.tags.len()
     {

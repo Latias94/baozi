@@ -29,12 +29,11 @@ pub enum PreviewMode {
 }
 
 impl PreviewMode {
-    pub(super) fn uses_wide_pose(self) -> bool {
-        matches!(self, Self::Shaded | Self::Contact)
-    }
-
-    pub(super) fn samples_narrow_normals(self) -> bool {
-        !self.uses_wide_pose() && !matches!(self, Self::Wireframe | Self::PartId)
+    pub(super) fn samples_vertex_normals(self) -> bool {
+        matches!(
+            self,
+            Self::Clay | Self::Normals | Self::Albedo | Self::Meshlets
+        )
     }
 
     pub(super) fn supports_ssao(self) -> bool {
@@ -231,6 +230,14 @@ pub struct PreviewConfig {
 }
 
 impl PreviewConfig {
+    pub(super) fn uses_wide_pose(&self) -> bool {
+        self.show_dimensions
+            || matches!(
+                self.mode,
+                PreviewMode::Shaded | PreviewMode::Contact | PreviewMode::PartId
+            )
+    }
+
     /// Creates a 512×512 single-view preview with the default visual options and budget.
     #[must_use]
     pub fn single(view: PreviewView) -> Self {

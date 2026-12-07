@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 /// Splits a mesh into uniform axis-aligned slabs. Planar faces must be convex.
-/// Cut non-planar faces use their stored triangles. Cut edges share geometry across
-/// faces and interpolate UVs independently within each face's source triangulation.
+/// Cut non-planar faces and marked internal diagonals use their stored triangles.
+/// Cut edges share geometry across faces and interpolate UVs independently within
+/// each face's source triangulation.
 pub fn slice_along_axis(
     source: &PolyMesh,
     axis: Axis,
@@ -91,13 +92,13 @@ pub(crate) fn slice_along_axis_with_control(
     for (id, triangles) in tessellations {
         control.check()?;
         ledger.charge_work(product(triangles.len(), 3)?)?;
+        let n = mesh.faces[id.0 as usize].corners.len();
         for &triangle in &triangles {
             control.check()?;
-            let vertices = triangle.map(|i| mesh.faces[id.0 as usize].corners[i].vertex);
-            for side in 0..3 {
-                let [a, b] = [vertices[side], vertices[(side + 1) % 3]];
+            for side in diagonals(triangle, n) {
+                let [a, b] = side.map(|i| mesh.faces[id.0 as usize].corners[i].vertex);
                 let marks = source.edge_marks([a, b]);
-                if !marks.is_empty() && source.edge_id(canonical_edge(a, b)).is_none() {
+                if !marks.is_empty() {
                     ledger.charge_buffer(marks.count(), 64)?;
                     mesh.mark_edge_categories(a, b, marks);
                 }
@@ -198,8 +199,8 @@ impl Slabs {
 
 struct FacePlan {
     slabs: Range<usize>,
-    // Retain the original tessellation for an uncut face. For a cut face, supplying
-    // triangles means its piecewise UV interpolation needs the original diagonals.
+    // Retain explicit tessellation on uncut faces. On cut faces, triangles keep
+    // the source geometry, piecewise UVs or marked diagonals.
     triangles: Option<Vec<[usize; 3]>>,
 }
 
@@ -242,8 +243,11 @@ impl SlicePlan {
             let tessellated = source.has_tessellation(id);
             let planar = check_face_shape(source, id, face, tessellated, control)?;
             let range = slabs.range(&source.positions, &face.corners, control)?;
-            let split_triangles =
-                range.len() > 1 && n > 3 && (!planar || !affine_uvs(source, face, control)?);
+            let split_triangles = range.len() > 1
+                && n > 3
+                && (!planar
+                    || !affine_uvs(source, face, control)?
+                    || (tessellated && has_marked_diagonal(source, id, face, ledger, control)?));
             let triangles = if split_triangles || (range.len() == 1 && tessellated) {
                 ledger.charge_buffer(n, 256)?;
                 ledger.charge_work(if tessellated { n } else { product(n, n)? })?;
@@ -255,25 +259,24 @@ impl SlicePlan {
             if split_triangles {
                 ledger.charge_buffer(n - 3, 2 * size_of::<[VertId; 2]>())?;
                 ledger.charge_work(product(n, edge_work)?)?;
-                for &[a, b, c] in triangles
+                for &triangle in triangles
                     .as_deref()
                     .expect("source triangles for a split face")
                 {
                     control.check()?;
-                    let polygon = [a, b, c].map(|i| face.corners[i]);
+                    let polygon = triangle.map(|i| face.corners[i]);
                     let range = slabs.range(&source.positions, &polygon, control)?;
                     plan.count_pieces(face, 3, range.len(), ledger)?;
-                    for (start, end) in [(a, b), (b, c), (c, a)] {
-                        if start < end && end != start + 1 && (start, end) != (0, n - 1) {
-                            let edge = [start, end].map(|i| face.corners[i].vertex);
-                            let crossings = slabs.crossings(&source.positions, edge);
-                            plan.count_crossings(crossings)?;
-                            ledger.charge_buffer(
-                                crossings.checked_add(1).ok_or_else(overflow)?,
-                                source.edge_marks(edge).count() * 64,
-                            )?;
-                            plan.diagonals.push(edge);
-                        }
+                    for side in diagonals(triangle, n) {
+                        let edge = side.map(|i| face.corners[i].vertex);
+                        let crossings = slabs.crossings(&source.positions, edge);
+                        plan.count_crossings(crossings)?;
+                        let marks = source.edge_marks(edge) | EdgeMarks::CONSTRUCTION;
+                        ledger.charge_buffer(
+                            crossings.checked_add(1).ok_or_else(overflow)?,
+                            (marks.count() - 1) * 64,
+                        )?;
+                        plan.diagonals.push(edge);
                     }
                 }
             } else {
@@ -317,6 +320,41 @@ impl SlicePlan {
             size_of::<crate::material::TagId>(),
         )
     }
+}
+
+fn diagonals([a, b, c]: [usize; 3], n: usize) -> impl Iterator<Item = [usize; 2]> {
+    // Every internal edge is used in both directions. Visit the ascending use once.
+    [[a, b], [b, c], [c, a]]
+        .into_iter()
+        .filter(move |&[a, b]| a < b && b != a + 1 && (a, b) != (0, n - 1))
+}
+
+fn has_marked_diagonal(
+    source: &PolyMesh,
+    id: FaceId,
+    face: &Face,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<bool, ModelError> {
+    let triangles = source
+        .tessellated_face_with(id, &mut || {
+            control.check()?;
+            ledger.charge_work(1)
+        })?
+        .expect("explicit tessellation");
+    ledger.charge_work(product(triangles.len(), 3)?)?;
+    for &tri in triangles {
+        control.check()?;
+        for side in diagonals(tri.map(|i| i as usize), face.corners.len()) {
+            if !source
+                .edge_marks(side.map(|i| face.corners[i].vertex))
+                .is_empty()
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn check_face_shape(

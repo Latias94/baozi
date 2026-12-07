@@ -116,7 +116,7 @@ export type ModelingEdit = (
 
 export type ModelCommand = ModelingEdit
   | { op: "checkBzi" | "formatBzi"; source: string }
-  | { op: "renderBziPng"; style: "clay" | "shaded" | "normals"; visibleRevision: SceneRevision }
+  | { op: "renderBziPng"; style: "clay" | "shaded" | "normals" | "part_id"; visibleRevision: SceneRevision }
   | { op: "resetBzi" };
 
 type Bundle = { names: string[]; buffers: ArrayBuffer[]; primaryHint: string | null; config: LoadConfig };

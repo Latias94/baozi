@@ -47,6 +47,11 @@ impl BitOrAssign for EdgeMarks {
 }
 
 impl PolyMesh {
+    #[cfg(feature = "csg")]
+    pub(crate) fn clear_triangulation_diagonal(&mut self, [a, b]: [VertId; 2]) {
+        self.triangulation_diagonals.remove(&canonical_edge(a, b));
+    }
+
     /// Returns the edges marked as Boolean seams, keyed by sorted vertex IDs.
     pub fn boolean_seam_edges(&self) -> &BTreeSet<[VertId; 2]> {
         &self.boolean_seam_edges

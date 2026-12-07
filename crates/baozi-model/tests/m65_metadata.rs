@@ -158,10 +158,10 @@ fn sample_record(kind: R, variant: Option<&VariantDescriptor>, full: bool, depth
     for field in fields() {
         if let Some(group) = field.mutual_exclusion_group {
             let mut members = fields().filter(|field| field.mutual_exclusion_group == Some(group));
-            let picked = if full {
-                members.next_back()
-            } else {
-                members.next()
+            let picked = match (group, full) {
+                (MutualExclusionGroup::ExactlyOne(_), true) => members.next_back(),
+                (MutualExclusionGroup::AtLeastOne(_), true) => Some(field),
+                (_, false) => members.next(),
             };
             if picked.is_none_or(|picked| picked.name != field.name) {
                 continue;
@@ -656,6 +656,27 @@ fn template_markers_obey_f32_u32_and_usize_bounds() {
         "expected exact nonnegative integer"
     };
     assert_invalid(&value, &format!("$.defs.array.count: {expected}"));
+}
+
+#[test]
+fn align_axes_share_a_presence_constraint() {
+    let align = node_op("align").unwrap();
+    let group = align.field("x").unwrap().mutual_exclusion_group;
+    assert!(matches!(group, Some(MutualExclusionGroup::AtLeastOne(_))));
+    assert!(
+        align
+            .fields
+            .iter()
+            .filter(|field| field.mutual_exclusion_group == group)
+            .map(|field| field.name)
+            .eq(["x", "y", "z"])
+    );
+    for axis in ["x", "y", "z"] {
+        let field = align.field(axis).unwrap();
+        assert_eq!(field.slot.shape, FieldShape::Record(R::AxisAlign));
+        assert!(!field.required && field.nullable);
+        assert_eq!(field.default_hint, Some(DefaultHint::Null));
+    }
 }
 
 #[test]

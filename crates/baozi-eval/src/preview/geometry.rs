@@ -231,8 +231,8 @@ impl<'scene> Builder<'_, 'scene> {
             return Ok(());
         }
         let vertices = &mut geometry.vertices[vertex_start..];
-        if self.input.mode.samples_narrow_normals()
-            && let Some(normals) = placed.normals(input, self.scratch)?
+        if self.input.mode.samples_vertex_normals()
+            && let Some(normals) = placed.normals(input, self.input.wide, self.scratch)?
         {
             for (index, (vertex, normal)) in vertices.iter_mut().zip(normals).enumerate() {
                 checkpoint(cancellation, index)?;

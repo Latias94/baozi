@@ -6,8 +6,14 @@ use crate::math::{Vec3D, cross, dot, length};
 use super::{EdgeId, FaceId, PolyMesh};
 
 impl PolyMesh {
+    #[cfg(feature = "csg")]
+    pub(crate) fn set_logical_face_groups(&mut self, representatives: Vec<FaceId>) {
+        debug_assert_eq!(representatives.len(), self.faces.len());
+        self.logical_face_groups = representatives;
+    }
+
     /// A recovered coplanar face with holes is represented by several polygons.
-    /// Their marked diagonals join them into one face for area weighting.
+    /// Source groups also retain the identity of disconnected recovered islands.
     pub(crate) fn logical_face_ids(
         &self,
         ledger: &mut ModelLedger,
@@ -16,7 +22,11 @@ impl PolyMesh {
         control.check()?;
         ledger.charge_buffer(self.faces.len(), size_of::<FaceId>())?;
         ledger.charge_work(self.faces.len())?;
-        let mut ids = (0..self.faces.len() as u32).map(FaceId).collect::<Vec<_>>();
+        let mut ids = if self.logical_face_groups.len() == self.faces.len() {
+            self.logical_face_groups.clone()
+        } else {
+            (0..self.faces.len() as u32).map(FaceId).collect()
+        };
         if self.triangulation_diagonals().is_empty() {
             return Ok(ids);
         }

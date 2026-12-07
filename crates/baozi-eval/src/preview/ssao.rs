@@ -24,17 +24,21 @@ struct Tap {
 
 type TapGrid = [[[Tap; TAPS]; TILE]; TILE];
 
+pub(super) fn eligible(config: &PreviewConfig, rect: Rect) -> bool {
+    config.ssao && config.mode.supports_ssao() && rect.width > 1 && rect.height > 1
+}
+
 pub(super) fn working_bytes(config: &PreviewConfig) -> Option<usize> {
-    if !config.ssao || !config.mode.supports_ssao() {
-        return Some(0);
-    }
     let views = Viewports::new(config.width as usize, config.height as usize, config.layout);
-    let width = views
+    let Some(width) = views
         .panels
         .into_iter()
         .flatten()
-        .map(|(_, rect)| rect.width)
-        .max()?;
+        .filter_map(|(_, rect)| eligible(config, rect).then_some(rect.width))
+        .max()
+    else {
+        return Some(0);
+    };
     let row_bytes = width.checked_mul(size_of::<[f32; FILTER_ROWS]>())?;
     size_of::<TapGrid>().checked_add(row_bytes)
 }
@@ -53,13 +57,20 @@ pub(super) fn draw(
     if !meters_per_pixel.is_finite() || meters_per_pixel <= 0.0 {
         return Ok(());
     }
-    // Limit the projected disk to the panel when the physical radius is much larger.
-    let radius_px = (RADIUS_M / meters_per_pixel).min(rect.width.min(rect.height) as f64 * 0.5);
+    // The diagonal bounds the distance between any two pixels in this panel.
+    let max_offset = [(rect.width - 1) as i64, (rect.height - 1) as i64];
+    let diagonal = (max_offset[0] as f64).hypot(max_offset[1] as f64);
+    let radius_px = (RADIUS_M / meters_per_pixel).min(diagonal);
     if radius_px < 1.0 {
         return Ok(());
     }
     let mut grid = [[[Tap::default(); TAPS]; TILE]; TILE];
-    fill_taps(&mut grid, radius_px, meters_per_pixel / RADIUS_M);
+    fill_taps(
+        &mut grid,
+        radius_px,
+        meters_per_pixel / RADIUS_M,
+        max_offset,
+    );
     let mut rows = Vec::new();
     let ring_len = FILTER_ROWS * rect.width;
     reserve(&mut rows, ring_len)?;
@@ -99,7 +110,7 @@ pub(super) fn draw(
     Ok(())
 }
 
-fn fill_taps(grid: &mut TapGrid, radius_px: f64, pixel_radius: f64) {
+fn fill_taps(grid: &mut TapGrid, radius_px: f64, pixel_radius: f64, max_offset: [i64; 2]) {
     for (index, taps) in grid.iter_mut().flatten().enumerate() {
         let [x, y] = [index % TILE, index / TILE];
         // Every 2×2 block covers all four quadrants. A smaller phase step between
@@ -113,7 +124,11 @@ fn fill_taps(grid: &mut TapGrid, radius_px: f64, pixel_radius: f64) {
             let radius = radius_px * ((index as f64 + 0.5) / TAPS as f64).sqrt();
             let (sin, cos) = (index as f64 * GOLDEN_ANGLE + angle).sin_cos();
             let offset = [(radius * cos).round() as i64, (radius * sin).round() as i64];
-            if offset == [0, 0] || taps[..count].iter().any(|tap| tap.offset == offset) {
+            if offset == [0, 0]
+                || offset[0].abs() > max_offset[0]
+                || offset[1].abs() > max_offset[1]
+                || taps[..count].iter().any(|tap| tap.offset == offset)
+            {
                 continue;
             }
             taps[count] = Tap {

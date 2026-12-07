@@ -198,19 +198,40 @@ fn retain_body_labels(
     for source in visible_sources(scene, Some(pose), cancellation) {
         work.step()?;
         budget
-            .add(scene, source.map_err(Stop::occurrence)?, cancellation)
+            .count(source.map_err(Stop::occurrence)?)
             .map_err(Stop::occurrence)?;
     }
     work.charge(budget.bytes())?;
-    let labels =
-        Labels::build(scene, Some(pose), budget, cancellation).map_err(Stop::occurrence)?;
     let mut names = work.vec(report.bodies.len())?;
     names.resize_with(report.bodies.len(), String::new);
+    let mut shortest_skipped = usize::MAX;
+    let labels = Labels::build(scene, Some(pose), budget, cancellation, |bytes| {
+        // An owned path must leave enough room for at least one retained copy.
+        if work
+            .leave_available(bytes, |work| work.charge(Some(bytes)))
+            .is_ok()
+        {
+            true
+        } else {
+            shortest_skipped = shortest_skipped.min(bytes);
+            false
+        }
+    })
+    .map_err(Stop::occurrence)?;
+    // Skipped paths cannot affect disambiguation of shorter final labels.
     for (source, label) in labels.iter() {
         work.step()?;
-        if let Some(name) = names.get_mut(source) {
-            work.charge(Some(label.len()))?;
-            *name = label.to_owned().map_err(Stop::occurrence)?;
+        if let Some(name) = names.get_mut(source)
+            && label.len() < shortest_skipped
+        {
+            match work.transaction(|work| {
+                work.charge(Some(label.len()))?;
+                label.to_owned().map_err(Stop::occurrence)
+            }) {
+                Ok(label) => *name = label,
+                Err(Stop::Budget) => (),
+                Err(stop) => return Err(stop),
+            }
         }
     }
     report.body_labels = names;

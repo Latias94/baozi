@@ -19,7 +19,7 @@ use crate::socket::Aabb64;
 
 use super::{
     BooleanOp, CsgControl, CsgEngineKind, InstanceRunRecord, ProvenanceTable, SourceLeaf,
-    SourceTriangle, Surface, provenance, surface, to_poly,
+    SourceTriangle, Surface, import, provenance, surface, to_poly,
 };
 
 /// Closed solid in the double-precision Manifold backend.
@@ -138,6 +138,15 @@ impl ManifoldSolid {
                 "validated leaf became empty during backend import",
             ));
         }
+        import::validate_protected_geometry(
+            mesh,
+            &input,
+            &triangles,
+            &manifold,
+            material_override,
+            ledger,
+            control,
+        )?;
         let manifold = if *local_to_world == IDENTITY {
             manifold
         } else {

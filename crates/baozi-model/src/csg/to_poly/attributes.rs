@@ -2,10 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use crate::budget::{overflow, product};
 use crate::error::{ModelError, ModelErrorKind};
-use crate::material::{FaceMeta, OriginSet, PlanarUvBasis, TagId, TagInterner, UvScaleMode};
-use crate::math::{
-    IDENTITY, Vec3D, dot, is_finite, length, mul_scalar, transform_point, transform_vec,
-};
+use crate::material::{FaceMeta, OriginSet, TagId, TagInterner};
 use crate::mesh::{Corner, Face, PolyMesh, VertId};
 
 use super::super::provenance::charge_name;
@@ -72,11 +69,16 @@ pub(super) fn triangulated_mesh(
             &mut groups,
             work,
         )?;
-        let uv_basis = source
-            .meta
-            .uv_basis
-            .map(|basis| placed_basis(basis, source.meta.uv_scale_mode, run))
-            .transpose()?;
+        let mut meta = FaceMeta {
+            material: run.record.material_override.unwrap_or(source.meta.material),
+            smoothing_group: group,
+            tags: tag_ids,
+            origins: face_origins,
+            uv_basis: source.meta.uv_basis,
+            uv_scale_mode: source.meta.uv_scale_mode,
+            uv_metric_tangents: source.meta.uv_metric_tangents,
+        };
+        meta.place_uv_basis(&run.effective, &run.effective_inverse)?;
         faces.push(Face {
             corners: (0..3)
                 .map(|i| Corner {
@@ -84,16 +86,13 @@ pub(super) fn triangulated_mesh(
                     uv0: triangle.uv0[i],
                 })
                 .collect(),
-            meta: FaceMeta {
-                material: run.record.material_override.unwrap_or(source.meta.material),
-                smoothing_group: group,
-                tags: tag_ids,
-                origins: face_origins,
-                uv_basis,
-                uv_scale_mode: source.meta.uv_scale_mode,
-            },
+            meta,
         });
-        keys.push((run.original_id, source.face_id.0));
+        keys.push(FaceKey {
+            run: run.original_id,
+            source: source.face_id,
+            logical: source.logical_face_id,
+        });
     }
     let mut mesh = PolyMesh::new_with_control(positions, faces, tags, work.control)?;
     mesh.origins = origins;
@@ -217,41 +216,4 @@ fn remap_group(
             Ok(id)
         }
     }
-}
-
-fn placed_basis(
-    basis: PlanarUvBasis,
-    mode: UvScaleMode,
-    run: &RawRun<'_>,
-) -> Result<PlanarUvBasis, ModelError> {
-    if run.effective == IDENTITY {
-        return Ok(basis);
-    }
-    let axis_in_world = |axis: Vec3D| {
-        let inverse = &run.effective_inverse;
-        let covector =
-            std::array::from_fn(|i| dot(axis, [inverse[0][i], inverse[1][i], inverse[2][i]]));
-        let magnitude = length(axis);
-        if mode == UvScaleMode::WorldTexelDensity && magnitude != 0.0 {
-            mul_scalar(
-                covector,
-                length(transform_vec(&run.effective, axis)) / magnitude,
-            )
-        } else {
-            covector
-        }
-    };
-    let origin = transform_point(&run.effective, basis.origin);
-    let [u_axis, v_axis] = [basis.u_axis, basis.v_axis].map(axis_in_world);
-    if ![origin, u_axis, v_axis].into_iter().all(is_finite) || !basis.texels_per_meter.is_finite() {
-        return Err(ModelError::singular_transform(
-            "placement overflowed the solid's UV basis",
-        ));
-    }
-    Ok(PlanarUvBasis {
-        origin,
-        u_axis,
-        v_axis,
-        ..basis
-    })
 }

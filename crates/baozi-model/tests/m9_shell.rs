@@ -5,7 +5,7 @@ use std::f64::consts::TAU;
 use baozi_model::material::{MaterialSlotId, OriginSet};
 use baozi_model::math::{cross, dot, length, normalize, sub};
 use baozi_model::mesh::{Corner, EdgeMarks, Face, FaceId, PolyMesh, VertId};
-use baozi_model::ops::{ShellDirection, make_shell};
+use baozi_model::ops::{Axis, ShellDirection, make_shell, slice_along_axis};
 use baozi_model::primitives::{extrude_profile, make_box};
 use baozi_model::profile::Profile2D;
 use baozi_model::selector::{FaceSelector, SelectorAssertion};
@@ -69,6 +69,30 @@ fn concave_l_bracket_has_exact_offsets_in_all_directions() {
 }
 
 #[test]
+fn an_exact_acute_miter_can_exceed_three_wall_thicknesses() {
+    let source = extrude_profile(
+        &Profile2D::from_loops(vec![[0., 0.], [4., -1.], [4., 1.]], vec![]).unwrap(),
+        2.,
+        None,
+        None,
+    )
+    .unwrap();
+    let thickness = 0.01;
+    let result = shell(&source, thickness, ShellDirection::Inward, None).unwrap();
+    let n = source.positions.len();
+    assert_eq!(result.positions[..n], source.positions);
+    let tip = result.positions[n..]
+        .iter()
+        .min_by(|a, b| a[0].total_cmp(&b[0]))
+        .unwrap();
+    assert!(tip[0] > 3. * thickness);
+    assert!((tip[0] - thickness * 17_f64.sqrt()).abs() < 1e-12);
+    let inradius = 4. / (1. + 17_f64.sqrt());
+    let cavity = 4. * (1. - thickness / inradius).powi(2) * (2. - 2. * thickness);
+    assert_volume(&result, 8. - cavity);
+}
+
+#[test]
 fn opening_a_concave_holed_cap_uses_both_perimeters_and_no_internal_diagonals() {
     let source = extrude_profile(
         &Profile2D {
@@ -101,6 +125,24 @@ fn opening_a_concave_holed_cap_uses_both_perimeters_and_no_internal_diagonals() 
         seam_starts += usize::from(face.corners[0].uv0[0].abs() < 1e-6);
     }
     assert_eq!(seam_starts, 2);
+}
+
+#[test]
+fn opening_checks_every_face_against_the_same_seed_plane() {
+    let source = make_box([8., 2., 2.]).unwrap();
+    let mut source = slice_along_axis(&source, Axis::X, 4, &mut ledger(), None).unwrap();
+    for [x, y, _] in &mut source.positions {
+        if *y > 0. {
+            let i = (*x + 4.) / 2.;
+            *y += 1.4e-10 * i * (i - 1.) / 2.;
+        }
+    }
+    source.validate_surface_mesh(&mut ledger(), None).unwrap();
+    let top = FaceSelector::Tag("cap_top".into());
+    assert_eq!(top.select(&source).unwrap().len(), 4);
+    let error = shell(&source, 0.25, ShellDirection::Inward, Some(&top)).unwrap_err();
+    assert_eq!(error.kind, ModelErrorKind::InvalidRecipe);
+    assert!(error.message.contains("coplanar"), "{error}");
 }
 
 fn cubes_at(offset: f64) -> PolyMesh {

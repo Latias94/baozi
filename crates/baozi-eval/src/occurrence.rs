@@ -194,15 +194,22 @@ pub(crate) struct LabelBudget {
 }
 
 impl LabelBudget {
+    pub(crate) fn count(&mut self, source: MeshPlacements<'_>) -> Result<(), EvalError> {
+        self.occurrences = self
+            .occurrences
+            .checked_add(source.count())
+            .ok_or(EvalError::LimitExceeded("mesh occurrence label bytes"))?;
+        self.paths += 1;
+        Ok(())
+    }
+
     pub(crate) fn add(
         &mut self,
         scene: &Scene,
         source: MeshPlacements<'_>,
         cancellation: Option<&CancellationToken>,
     ) -> Result<(), EvalError> {
-        let limit = EvalError::LimitExceeded("mesh occurrence label bytes");
-        self.occurrences = self.occurrences.checked_add(source.count()).ok_or(limit)?;
-        self.paths += 1;
+        self.count(source)?;
         self.path_bytes = self
             .path_bytes
             .checked_add(source.path(scene, cancellation)?.owned_bytes())
@@ -224,6 +231,15 @@ struct Row {
     ordinal: usize,
 }
 
+impl Row {
+    fn label<'a>(&self, paths: &'a [Cow<'_, str>]) -> Label<'a> {
+        Label {
+            path: &paths[self.path],
+            ordinal: self.ordinal,
+        }
+    }
+}
+
 pub(crate) struct Labels<'a> {
     paths: Vec<Cow<'a, str>>,
     rows: Vec<Row>,
@@ -235,34 +251,40 @@ impl<'a> Labels<'a> {
         pose: Option<&ScenePose>,
         budget: LabelBudget,
         cancellation: Option<&CancellationToken>,
+        mut admit_path_bytes: impl FnMut(usize) -> bool,
     ) -> Result<Self, EvalError> {
         check_cancelled(cancellation)?;
         let mut paths = Vec::new();
         let mut rows = Vec::new();
         paths.try_reserve_exact(budget.paths)?;
         rows.try_reserve_exact(budget.occurrences)?;
+        let mut source_index = 0;
         for source in visible_sources(scene, pose, cancellation) {
             let source = source?;
-            for placement in 0..source.count() {
-                checkpoint(cancellation, placement)?;
-                rows.push(Row {
-                    path: paths.len(),
-                    source_index: rows.len(),
-                    ordinal: 0,
-                });
+            let path = source.path(scene, cancellation)?;
+            if admit_path_bytes(path.owned_bytes()) {
+                for placement in 0..source.count() {
+                    checkpoint(cancellation, placement)?;
+                    rows.push(Row {
+                        path: paths.len(),
+                        source_index: source_index + placement,
+                        ordinal: 0,
+                    });
+                }
+                paths.push(make_path(scene, source, path, cancellation)?);
             }
-            paths.push(make_path(scene, source, cancellation)?);
+            source_index += source.count();
         }
-        rows.sort_unstable_by(|a, b| {
+        sort_rows(&mut rows, cancellation, |a, b| {
             let path_order = if a.path == b.path {
                 Ordering::Equal
             } else {
                 paths[a.path].cmp(&paths[b.path])
             };
             path_order.then_with(|| a.source_index.cmp(&b.source_index))
-        });
-        check_cancelled(cancellation)?;
+        })?;
         let mut first = 0;
+        let mut disambiguated = false;
         while first < rows.len() {
             checkpoint(cancellation, first)?;
             let path = paths[rows[first].path].as_ref();
@@ -274,6 +296,7 @@ impl<'a> Labels<'a> {
                 end += 1;
             }
             if end - first > 1 {
+                disambiguated = true;
                 let mut ordinal = 0;
                 for index in first..end {
                     loop {
@@ -282,7 +305,7 @@ impl<'a> Labels<'a> {
                         // An authored path can already use a suffix such as `lid#1`.
                         let label = Label { path, ordinal };
                         if rows[end..]
-                            .binary_search_by(|row| label.compare_path(&paths[row.path]))
+                            .binary_search_by(|row| row.label(&paths).compare(label))
                             .is_err()
                         {
                             break;
@@ -293,28 +316,63 @@ impl<'a> Labels<'a> {
             }
             first = end;
         }
+        if disambiguated {
+            sort_rows(&mut rows, cancellation, |a, b| {
+                a.label(&paths).compare(b.label(&paths))
+            })?;
+        }
         Ok(Self { paths, rows })
     }
 
     pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = (usize, Label<'_>)> {
-        self.rows.iter().map(|row| {
-            (
-                row.source_index,
-                Label {
-                    path: &self.paths[row.path],
-                    ordinal: row.ordinal,
-                },
-            )
-        })
+        self.rows
+            .iter()
+            .map(|row| (row.source_index, row.label(&self.paths)))
     }
+}
+
+fn sort_rows(
+    rows: &mut [Row],
+    cancellation: Option<&CancellationToken>,
+    compare: impl Fn(&Row, &Row) -> Ordering,
+) -> Result<(), EvalError> {
+    // Heapsort avoids temporary row storage and lets each sift stop on cancellation.
+    let mut steps = 0_usize;
+    let mut sift = |rows: &mut [Row], mut root: usize| -> Result<(), EvalError> {
+        while root < rows.len() / 2 {
+            checkpoint(cancellation, steps)?;
+            steps = steps.wrapping_add(1);
+            let left = 2 * root + 1;
+            let right = left + 1;
+            let child = if right < rows.len() && compare(&rows[left], &rows[right]).is_lt() {
+                right
+            } else {
+                left
+            };
+            if compare(&rows[root], &rows[child]).is_ge() {
+                break;
+            }
+            rows.swap(root, child);
+            root = child;
+        }
+        Ok(())
+    };
+    for root in (0..rows.len() / 2).rev() {
+        sift(rows, root)?;
+    }
+    for end in (1..rows.len()).rev() {
+        rows.swap(0, end);
+        sift(&mut rows[..end], 0)?;
+    }
+    check_cancelled(cancellation)
 }
 
 fn make_path<'a>(
     scene: &'a Scene,
     source: MeshPlacements<'_>,
+    path: Path<'a>,
     cancellation: Option<&CancellationToken>,
 ) -> Result<Cow<'a, str>, EvalError> {
-    let path = source.path(scene, cancellation)?;
     match path {
         Path::Borrowed(name) => Ok(Cow::Borrowed(name)),
         Path::Joined(length) => {
@@ -380,17 +438,24 @@ impl Label<'_> {
         std::str::from_utf8(&buffer[start..]).expect("ASCII ordinal")
     }
 
-    fn compare_path(self, other: &str) -> Ordering {
-        // Compare an existing path with the generated `path#ordinal` without allocating it.
-        let prefix = self.path.len().min(other.len());
-        other.as_bytes()[..prefix]
-            .cmp(&self.path.as_bytes()[..prefix])
-            .then_with(|| {
-                if other.len() < self.path.len() {
-                    Ordering::Less
-                } else {
-                    other.as_bytes()[prefix..].cmp(self.suffix(&mut [0; 21]).as_bytes())
-                }
-            })
+    fn compare(self, other: Self) -> Ordering {
+        // Compare the final `path#ordinal` byte strings without materializing them.
+        let (left, right) = (self.path.as_bytes(), other.path.as_bytes());
+        let prefix = left.len().min(right.len());
+        if !std::ptr::eq(left, right) {
+            let order = left[..prefix].cmp(&right[..prefix]);
+            if order != Ordering::Equal {
+                return order;
+            }
+        }
+        let (mut left_suffix, mut right_suffix) = ([0; 21], [0; 21]);
+        left[prefix..]
+            .iter()
+            .chain(self.suffix(&mut left_suffix).as_bytes())
+            .cmp(
+                right[prefix..]
+                    .iter()
+                    .chain(other.suffix(&mut right_suffix).as_bytes()),
+            )
     }
 }

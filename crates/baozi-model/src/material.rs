@@ -9,7 +9,9 @@ use baozi_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ModelError, ModelErrorKind};
-use crate::math::{Mat4D, Vec3D, dot, length, sub, transform_vec};
+use crate::math::{
+    IDENTITY, Mat4D, Vec3D, dot, is_finite, length, sub, transform_point, transform_vec,
+};
 use crate::texture::TextureSlotDef;
 
 /// Index into a model's material table.
@@ -92,16 +94,25 @@ impl PlanarUvBasis {
 
     /// Projects a source-local position with world-space distance along each source axis.
     pub fn project_transformed(&self, point: Vec3D, local_to_world: &Mat4D) -> [f32; 2] {
+        self.project_with_tangents(point, local_to_world, [self.u_axis, self.v_axis])
+    }
+
+    fn project_with_tangents(&self, point: Vec3D, mat: &Mat4D, tangents: [Vec3D; 2]) -> [f32; 2] {
         let offset = sub(point, self.origin);
-        [self.u_axis, self.v_axis].map(|axis| {
-            let magnitude = length(axis);
-            let scale = if magnitude == 0.0 {
-                0.0
-            } else {
-                length(transform_vec(local_to_world, axis)) / magnitude
-            };
-            (dot(offset, axis) * scale * self.texels_per_meter) as f32
+        let axes = [self.u_axis, self.v_axis];
+        std::array::from_fn(|i| {
+            let scale = stretch(tangents[i], transform_vec(mat, tangents[i]));
+            (dot(offset, axes[i]) * scale * self.texels_per_meter) as f32
         })
+    }
+}
+
+fn stretch(tangent: Vec3D, placed: Vec3D) -> f64 {
+    let magnitude = length(tangent);
+    if magnitude == 0.0 {
+        1.0
+    } else {
+        length(placed) / magnitude
     }
 }
 
@@ -139,6 +150,68 @@ pub struct FaceMeta {
     pub uv_basis: Option<PlanarUvBasis>,
     /// Texture density policy for planar projections.
     pub uv_scale_mode: UvScaleMode,
+    /// Metric tangents of a placed world-density basis. A newly authored basis
+    /// uses its projection axes as tangents until an affine placement separates them.
+    pub uv_metric_tangents: Option<[Vec3D; 2]>,
+}
+
+impl FaceMeta {
+    pub(crate) fn metric_uv(&self, point: Vec3D, mat: &Mat4D) -> Option<[f32; 2]> {
+        let basis = self.uv_basis?;
+        (self.uv_scale_mode == UvScaleMode::WorldTexelDensity).then(|| {
+            basis.project_with_tangents(
+                point,
+                mat,
+                self.uv_metric_tangents
+                    .unwrap_or([basis.u_axis, basis.v_axis]),
+            )
+        })
+    }
+
+    pub(crate) fn place_uv_basis(
+        &mut self,
+        mat: &Mat4D,
+        inverse: &Mat4D,
+    ) -> Result<(), ModelError> {
+        let Some(basis) = self.uv_basis else {
+            return Ok(());
+        };
+        if *mat == IDENTITY {
+            return Ok(());
+        }
+        let tangents = self
+            .uv_metric_tangents
+            .unwrap_or([basis.u_axis, basis.v_axis]);
+        let placed = if self.uv_scale_mode == UvScaleMode::WorldTexelDensity {
+            Some(tangents.map(|axis| transform_vec(mat, axis)))
+        } else {
+            None
+        };
+        let axes = [basis.u_axis, basis.v_axis];
+        let [u_axis, v_axis] = std::array::from_fn(|i| {
+            let scale = placed.map_or(1.0, |placed| stretch(tangents[i], placed[i]));
+            std::array::from_fn(|j| {
+                dot(axes[i], [inverse[0][j], inverse[1][j], inverse[2][j]]) * scale
+            })
+        });
+        let origin = transform_point(mat, basis.origin);
+        if ![origin, u_axis, v_axis].into_iter().all(is_finite)
+            || !basis.texels_per_meter.is_finite()
+            || placed.is_some_and(|axes| !axes.into_iter().all(is_finite))
+        {
+            return Err(ModelError::singular_transform(
+                "transform produced a non-finite UV basis",
+            ));
+        }
+        self.uv_basis = Some(PlanarUvBasis {
+            origin,
+            u_axis,
+            v_axis,
+            ..basis
+        });
+        self.uv_metric_tangents = placed;
+        Ok(())
+    }
 }
 
 /// Metallic-roughness material used by a recipe.

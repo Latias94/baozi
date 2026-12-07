@@ -1,33 +1,39 @@
 use super::{Layers, invalid};
 use crate::budget::product;
 use crate::csg::CsgControl;
-use crate::math::{Vec3D, length, sub};
+use crate::math::{Vec3D, dot, length, sub};
 use crate::mesh::{FaceId, HalfEdgeId, PolyMesh};
 use crate::ops::planar_face;
 use crate::{ModelError, ModelLedger};
 
+const PLANE_EPS: f64 = 1e-10;
+
 pub(super) struct Openings {
-    pub(super) normals: Vec<Option<Vec3D>>,
+    normals: Vec<Option<Vec3D>>,
     outgoing: Vec<Option<HalfEdgeId>>,
     pub(super) edges: usize,
 }
 
 impl Openings {
+    pub(super) fn normal(&self, index: usize) -> Option<Vec3D> {
+        self.normals.get(index).copied().flatten()
+    }
+
     pub(super) fn new(
         source: &PolyMesh,
         selection: &[FaceId],
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Self, ModelError> {
-        ledger.charge_buffer(source.faces.len(), size_of::<Option<Vec3D>>())?;
-        let mut normals = vec![None; source.faces.len()];
         if selection.is_empty() {
             return Ok(Self {
-                normals,
+                normals: Vec::new(),
                 outgoing: Vec::new(),
                 edges: 0,
             });
         }
+        ledger.charge_buffer(source.faces.len(), size_of::<Option<Vec3D>>())?;
+        let mut normals = vec![None; source.faces.len()];
         for &id in selection {
             control.check()?;
             ledger.charge_work(product(2, source.faces[id.0 as usize].corners.len())?)?;
@@ -36,6 +42,7 @@ impl Openings {
             normals[id.0 as usize] = Some(normal);
         }
         require_retained_faces(source, &normals, ledger, control)?;
+        fix_planes(source, selection, &mut normals, ledger, control)?;
         let half_edges = source.half_edges();
         ledger.charge_buffer(
             source.positions.len(),
@@ -47,15 +54,11 @@ impl Openings {
         let mut edges = 0;
         for (i, h) in half_edges.iter().enumerate() {
             control.check()?;
-            let Some(normal) = normals[h.face.0 as usize] else {
+            if normals[h.face.0 as usize].is_none() {
                 continue;
-            };
+            }
             let opposite = half_edges[h.twin.expect("closed edge").0 as usize];
-            if let Some(neighbor) = normals[opposite.face.0 as usize] {
-                // The shared edge fixes the plane origin, so matching normals certify coplanarity.
-                if length(sub(normal, neighbor)) > 1e-10 {
-                    return Err(invalid("opening faces may only share coplanar edges"));
-                }
+            if normals[opposite.face.0 as usize].is_some() {
                 continue;
             }
             if outgoing[h.origin.0 as usize]
@@ -119,6 +122,58 @@ impl Openings {
         }
         Ok(arcs)
     }
+}
+
+fn fix_planes(
+    source: &PolyMesh,
+    selection: &[FaceId],
+    normals: &mut [Option<Vec3D>],
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<(), ModelError> {
+    let edges = source.half_edges();
+    ledger.charge_buffer(normals.len(), size_of::<bool>())?;
+    ledger.charge_buffer(selection.len(), size_of::<FaceId>())?;
+    ledger.charge_work(product(selection.len(), 2 + edges.len().ilog2() as usize)?)?;
+    let mut seen = vec![false; normals.len()];
+    let mut stack = Vec::with_capacity(selection.len());
+    let non_coplanar = || invalid("connected shell opening faces must be coplanar");
+    for &seed in selection {
+        control.check()?;
+        let i = seed.0 as usize;
+        if std::mem::replace(&mut seen[i], true) {
+            continue;
+        }
+        let normal = normals[i].expect("selected opening");
+        let origin = source.positions[source.faces[i].corners[0].vertex.0 as usize];
+        stack.push(seed);
+        while let Some(id) = stack.pop() {
+            control.check()?;
+            let i = id.0 as usize;
+            let face = &source.faces[i];
+            let start = edges.partition_point(|h| h.face < id);
+            ledger.charge_work(face.corners.len())?;
+            for h in &edges[start..start + face.corners.len()] {
+                control.check()?;
+                let delta = sub(source.positions[h.origin.0 as usize], origin);
+                if dot(delta, normal).abs() > length(delta) * PLANE_EPS {
+                    return Err(non_coplanar());
+                }
+                let neighbor = edges[h.twin.expect("closed edge").0 as usize].face;
+                let j = neighbor.0 as usize;
+                if let Some(other) = normals[j]
+                    && !std::mem::replace(&mut seen[j], true)
+                {
+                    if length(sub(other, normal)) > PLANE_EPS {
+                        return Err(non_coplanar());
+                    }
+                    normals[j] = Some(normal);
+                    stack.push(neighbor);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn require_retained_faces(

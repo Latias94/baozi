@@ -35,7 +35,11 @@ fn inherited_diagonal_keeps_a_disk_with_an_interior_vertex_triangulated() {
                 corners: corners.into(),
                 meta: face.meta.clone(),
             });
-            keys.push((0, index as u32));
+            keys.push(FaceKey {
+                run: 0,
+                source: FaceId(index as u32),
+                logical: FaceId(index as u32),
+            });
         }
     }
     let inherited = faces[0].corners[0].vertex;
@@ -89,7 +93,11 @@ fn a_one_ulp_uv_seam_is_not_dissolved_or_marked_as_triangulation() {
                 corners: local.map(|i| face.corners[i]).into(),
                 meta: face.meta.clone(),
             });
-            keys.push((0, index as u32));
+            keys.push(FaceKey {
+                run: 0,
+                source: FaceId(index as u32),
+                logical: FaceId(index as u32),
+            });
         }
     }
     let [a, b] = [0, 2].map(|i| faces[0].corners[i].vertex);

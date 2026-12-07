@@ -380,6 +380,7 @@ pub(crate) fn make_deform_with_control(
                 .collect(),
         )?;
         mesh.faces[i].meta.uv_basis = None;
+        mesh.faces[i].meta.uv_metric_tangents = None;
     }
     mesh.positions = positions;
     mesh.validate_surface_mesh_with_control(ledger, control)?;

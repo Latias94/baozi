@@ -220,6 +220,7 @@ fn refine(
         };
         let mut meta = face.meta.clone();
         meta.uv_basis = None;
+        meta.uv_metric_tangents = None;
         meta.uv_scale_mode = UvScaleMode::AttachedToLocal;
         meta.smoothing_group = if smooth_normals {
             meta.smoothing_group.max(1)

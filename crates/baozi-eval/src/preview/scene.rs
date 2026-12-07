@@ -226,13 +226,6 @@ pub(super) struct PrimitivePlacement<'a> {
 }
 
 impl<'scene> PrimitivePlacement<'scene> {
-    pub(super) fn sampled_placement(
-        &self,
-        input: &SceneInput<'scene>,
-    ) -> Result<Option<(PlacedPrimitive<'scene>, Morphs<'scene>)>, EvalError> {
-        self.sampled_placement_with_wide_worlds(input, None)
-    }
-
     pub(super) fn sampled_placement_with_wide_worlds<'a>(
         &self,
         input: &SceneInput<'a>,
@@ -303,6 +296,7 @@ impl<'scene> PrimitivePlacement<'scene> {
     pub(super) fn normals<'a>(
         &'a self,
         input: &SceneInput<'_>,
+        wide: Option<&WidePose<'_>>,
         scratch: &'a mut EvaluatedPrimitive,
     ) -> Result<Option<&'a [[f32; 3]]>, EvalError> {
         let primitive = self.primitive;
@@ -312,7 +306,8 @@ impl<'scene> PrimitivePlacement<'scene> {
         }) else {
             return Ok(None);
         };
-        let Some((placement, morphs)) = self.sampled_placement(input)? else {
+        let Some((placement, morphs)) = self.sampled_placement_with_wide_worlds(input, wide)?
+        else {
             return Ok(Some(&normals.values));
         };
         // Frame-only deformation avoids narrowing the world positions a second time.

@@ -39,17 +39,17 @@ pub(super) fn positions(
     } else {
         exact
     };
-    if length(direction) * sides[0].abs().max(sides[1].abs()) > MITER_LIMIT {
-        return Err(invalid("shell offset exceeds the miter limit"));
-    }
     let points = sides.map(|side| add(point, mul_scalar(direction, side * thickness)));
     let realized = points.map(|p| sub(p, point).map(|x| x / thickness));
     let wall = sub(points[0], points[1]).map(|x| x / thickness);
     if !points.into_iter().all(is_finite)
-        || realized
-            .into_iter()
-            .any(|delta| !is_finite(delta) || length(delta) > MITER_LIMIT)
-        || (approximate && length(wall) > MITER_LIMIT)
+        || !realized.into_iter().all(is_finite)
+        || !is_finite(wall)
+        || (approximate
+            && (length(wall) > MITER_LIMIT
+                || realized
+                    .into_iter()
+                    .any(|delta| length(delta) > MITER_LIMIT)))
     {
         return Err(unresolved());
     }

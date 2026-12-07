@@ -650,8 +650,25 @@ fn tessellate(
     if let Some(before) = untouched {
         if let Some(triangles) = source.tessellated_face_with(before, &mut || work.step(1))? {
             let mut copy = work.vec(triangles.len())?;
-            copy.extend_from_slice(triangles);
-            work.step(triangles.len())?;
+            let n = source.faces[before.0 as usize].corners.len() as u32;
+            for &[a, b, c] in triangles {
+                work.step(1)?;
+                copy.push([a, b, c]);
+                for [start, end] in [[a, b], [b, c], [c, a]] {
+                    if start >= end || end == start + 1 || (start, end) == (0, n - 1) {
+                        continue;
+                    }
+                    let vertices = |mesh: &PolyMesh, face: FaceId| {
+                        [start, end].map(|i| mesh.faces[face.0 as usize].corners[i as usize].vertex)
+                    };
+                    let marks = source.edge_marks(vertices(source, before));
+                    if !marks.is_empty() {
+                        work.ledger.charge_buffer(marks.count(), MAP_ENTRY_BYTES)?;
+                        let [p, q] = vertices(mesh, id);
+                        mesh.mark_edge_categories(p, q, marks);
+                    }
+                }
+            }
             mesh.set_face_tessellation(id, copy)?;
         }
         return Ok(());

@@ -83,7 +83,7 @@ fn render_scene(
     check_cancelled(cancellation)?;
     let pixels = image_pixels(config)?;
     let limit = config.budget.max_memory_bytes;
-    let rest_bytes = if config.mode.uses_wide_pose() {
+    let rest_bytes = if config.uses_wide_pose() {
         match crate::pose_memory::wide_inputs_bytes(scene, cancellation, "preview memory_bytes") {
             Ok(bytes) => bytes,
             Err(EvalError::LimitExceeded(_)) => return Err(memory_error(usize::MAX, limit)),
@@ -103,7 +103,7 @@ fn render_scene(
             config,
             pixels,
         )?;
-        let pose = if config.mode.uses_wide_pose() {
+        let pose = if config.uses_wide_pose() {
             ScenePose::prepare_rest_for_wide(scene, cancellation)?
         } else {
             let mut pose = ScenePose::default();
@@ -238,7 +238,6 @@ fn render_pose(
         .then(|| PartIds::build(&input, admission.part_labels))
         .transpose()?;
     let wide = config
-        .mode
         .uses_wide_pose()
         .then(|| WidePose::new(scene, pose, cancellation))
         .transpose()?;
@@ -322,7 +321,7 @@ fn render_pose(
             &mut projected,
             cancellation,
         )?;
-        if config.ssao && config.mode.supports_ssao() {
+        if ssao::eligible(config, rect) {
             ssao::draw(&mut frame, &camera, &center, units, cancellation)?;
         }
         let panel = frame.report_panel(view, &camera, config.mode, cancellation)?;

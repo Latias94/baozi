@@ -1,5 +1,6 @@
 use std::f64::consts::FRAC_1_SQRT_2;
 
+use super::opening::Openings;
 use crate::budget::product;
 use crate::csg::CsgControl;
 use crate::math::{Vec3D, dot, normalize};
@@ -30,7 +31,7 @@ pub(super) struct Surface {
 impl Surface {
     pub(super) fn new(
         mesh: &PolyMesh,
-        opening: &[Option<Vec3D>],
+        opening: &Openings,
         retained_triangles: usize,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
@@ -65,6 +66,7 @@ impl Surface {
             control.check()?;
             let id = FaceId(i as u32);
             let n = face.corners.len();
+            let retained = opening.normal(i).is_none();
             ledger.charge_work(if mesh.has_tessellation(id) {
                 n
             } else {
@@ -79,7 +81,7 @@ impl Surface {
                 let vertices = corners.map(|corner| corner.vertex);
                 for j in 0..3 {
                     counts[vertices[j].0 as usize] += 1;
-                    if opening[i].is_none() {
+                    if retained {
                         let edge = canonical_edge(vertices[j], vertices[(j + 1) % 3]);
                         edges.push((edge, normal));
                     }
@@ -98,11 +100,12 @@ impl Surface {
         }
         for (i, triangles) in faces.iter().enumerate() {
             let face = &mesh.faces[i];
+            let fixed = opening.normal(i);
             for triangle in triangles {
                 control.check()?;
                 let plane = Plane {
-                    normal: triangle.normal,
-                    fixed: opening[i].is_some(),
+                    normal: fixed.unwrap_or(triangle.normal),
+                    fixed: fixed.is_some(),
                     group: face.meta.smoothing_group,
                 };
                 for c in triangle.corners {

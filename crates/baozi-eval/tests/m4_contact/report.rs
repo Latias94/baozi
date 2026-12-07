@@ -129,6 +129,54 @@ fn floating_bodies_are_independent_of_pair_example_limits() {
 }
 
 #[test]
+fn unaffordable_body_labels_do_not_discard_affordable_labels() {
+    for (joined, path_len, short_label) in [
+        (false, 128 * 1024, "shoe".into()),
+        (true, 128 * 1024, "shoe".into()),
+        (true, 48 * 1024, "shoe".repeat(8 * 1024)),
+    ] {
+        let mut scene = Scene::new();
+        let mut named = Node::new();
+        named.name = Some("a".repeat(path_len));
+        let root = scene.add_root_node(named);
+        let large = if joined {
+            let mut child = Node::new();
+            child.name = Some("heel".into());
+            scene.add_child_node(root, child).unwrap()
+        } else {
+            root
+        };
+        let mesh = scene.add_mesh(LogicalMesh::new(vec![cuboid([0.0; 3], [1.0; 3])]));
+        scene.add_mesh_instance(large, mesh).unwrap();
+
+        let mut shoe = Node::new();
+        shoe.name = Some(short_label.clone());
+        shoe.transform = translation([3.0, 0.0, 0.0]);
+        let shoe = scene.add_root_node(shoe);
+        scene.add_mesh_instance(shoe, mesh).unwrap();
+
+        let mut config = ContactAuditConfig::default();
+        config.max_memory_bytes = 64 * 1024;
+        let report = analyze_scene_contacts(&scene, &config, None)
+            .unwrap()
+            .report;
+        assert!(!report.incomplete);
+        assert_eq!(report.floating_body_indices, [0, 1]);
+        assert_eq!(report.body_label(0), None);
+        assert_eq!(
+            report.body_label(1).map(str::len),
+            Some(short_label.len()),
+            "joined={joined}, path bytes={path_len}"
+        );
+        assert!(
+            report
+                .body_label(1)
+                .is_some_and(|label| label == short_label)
+        );
+    }
+}
+
+#[test]
 fn physical_unknown_excludes_both_involved_bodies_from_the_floating_list() {
     let mut scene = Scene::new();
     scene.add_mesh(LogicalMesh::new(vec![cuboid([0.0; 3], [1.0; 3])]));

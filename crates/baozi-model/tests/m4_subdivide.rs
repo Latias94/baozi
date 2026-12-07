@@ -163,13 +163,22 @@ fn catmull_clark_cube_and_shell_use_the_delivered_warped_quad_diagonal() {
     )
     .unwrap();
     assert_eq!(wall.faces.len(), 2 * mesh.faces.len());
-    let outer = wall.triangulate_face(FaceId(2 * index as u32)).unwrap();
-    for triangle in outer {
-        let vertices = triangle.map(|i| wall.faces[2 * index].corners[i].vertex);
-        let points = vertices.map(|vertex| wall.positions[vertex.0 as usize]);
-        assert!(points.contains(&mesh.positions[corner.0 as usize]));
-        assert!(points.contains(&mesh.positions[face_point.0 as usize]));
-    }
+    let outer: Vec<_> = wall
+        .triangulate_face(FaceId(2 * index as u32))
+        .unwrap()
+        .into_iter()
+        .map(|triangle| {
+            triangle.map(|i| wall.positions[wall.faces[2 * index].corners[i].vertex.0 as usize])
+        })
+        .collect();
+    assert_eq!(
+        outer,
+        delivered
+            .iter()
+            .map(|triangle| { triangle.map(|vertex| mesh.positions[vertex.0 as usize]) })
+            .collect::<Vec<_>>()
+    );
+    assert_ne!(outer[0], outer[1]);
 }
 
 #[test]

@@ -264,7 +264,10 @@ impl EdgeSelector {
             work.step()?;
             let id = EdgeId(selector_index(index)?);
             let vertices = mesh.edges()[index].vertices;
-            if mesh.is_construction_edge(id) || mesh.triangulation_diagonals().contains(&vertices) {
+            let diagonal = mesh.triangulation_diagonals().contains(&vertices);
+            if mesh.is_construction_edge(id)
+                || (diagonal && !mesh.boolean_seam_edges().contains(&vertices))
+            {
                 continue;
             }
             let mut target = EdgeMatch {
@@ -274,6 +277,9 @@ impl EdgeSelector {
                 normals: &mut normals,
                 angle: None,
             };
+            if diagonal && target.angle(&mut work)?.abs() <= 1e-9 {
+                continue;
+            }
             if self.matches(&mut target, &mut work)? {
                 work.push(&mut matches, id)?;
             }

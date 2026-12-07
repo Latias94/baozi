@@ -134,7 +134,10 @@ fn intersects(
     let vertices = [a0, a1, a2, b0, b1, b2];
     let contact = Contact::new(&vertices);
     let end = vertices.map(|p| p.end);
-    if contact.intersects(&mut |predicate| Ok(predicate.at_end(&end)))? {
+    if contact.intersects(&mut |predicate| {
+        work.step(1)?;
+        Ok(predicate.at_end(&end))
+    })? {
         return Ok(true);
     }
     if vertices.iter().all(|p| p.start == p.end) {

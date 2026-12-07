@@ -1,6 +1,12 @@
+use baozi_model::ModelBudget;
+use baozi_model::csg::CsgControl;
 use serde_json::{json, to_value};
 
 use crate::edit::tests::{revision, run};
+use crate::edit::{EditOp, apply_ops};
+use crate::{CancellationToken, SessionBudget, SessionErrorKind};
+
+use super::visit_def_references;
 
 #[test]
 fn renames_rewrite_nested_origins_and_geometry_edges_without_touching_tags() {
@@ -51,6 +57,128 @@ fn renames_rewrite_nested_origins_and_geometry_edges_without_touching_tags() {
     assert_eq!(defs["aligned"]["source"], "cover");
     assert_eq!(defs["aligned"]["target"], "housing");
     assert_eq!(renamed.roots[0].source, "housing");
+}
+
+#[test]
+fn rename_checks_cumulative_growth_of_nested_provenance_before_serializing() {
+    let faces = vec![json!({"not":{"from_part":"p"}}); 8];
+    let edges = vec![json!({"not":{"on_seam":{"a":"p","b":"p"}}}); 4];
+    let baseline = revision(json!([{"op":"replace_recipe", "recipe":{
+        "schema_version":1,
+        "defs":{
+            "p":{"op":"box", "size":[1,1,1]},
+            "tagged":{"op":"tag_faces", "source":"p", "tag":"panel", "selector":{"or":faces}},
+            "beveled":{"op":"bevel_edges", "source":"tagged", "width":0.01, "selector":{"and":edges}}
+        },
+        "roots":[{"source":"beveled"}]
+    }}]));
+    let max_recipe_bytes = baseline.recipe_canonical_json.len();
+    let budget = SessionBudget {
+        model: ModelBudget {
+            max_recipe_bytes,
+            ..ModelBudget::default()
+        },
+        ..SessionBudget::default()
+    };
+    let error = apply_ops(
+        Some(&baseline),
+        &[EditOp::RenameDef {
+            from: "p".into(),
+            // Only the combined growth of face and edge origins crosses the limit.
+            to: "n".repeat(max_recipe_bytes / 12 + 1),
+            rewrite_refs: true,
+        }],
+        &budget,
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, SessionErrorKind::BudgetExceeded);
+    assert!(error.message.contains("rename growth"), "{error}");
+}
+
+#[test]
+fn rename_growth_is_cumulative_across_the_edit_batch() {
+    let baseline = revision(json!([{"op":"replace_recipe", "recipe":{
+        "schema_version":1,
+        "defs":{"p":{"op":"box", "size":[1,1,1]}},
+        "roots":[{"source":"p"}]
+    }}]));
+    let baseline_bytes = baseline.recipe_canonical_json.len();
+    let name = "n".repeat(baseline_bytes + 1);
+    let rename = |from: &str, to: &str| EditOp::RenameDef {
+        from: from.into(),
+        to: to.into(),
+        rewrite_refs: true,
+    };
+    let mut budget = SessionBudget::default();
+    budget.model.max_recipe_bytes = 3 * baseline_bytes;
+    let ops = [rename("p", &name), rename(&name, "p"), rename("p", &name)];
+    apply_ops(Some(&baseline), &ops[..2], &budget, None).unwrap();
+    let error = apply_ops(Some(&baseline), &ops, &budget, None).unwrap_err();
+    assert_eq!(error.kind, SessionErrorKind::BudgetExceeded);
+    assert!(error.message.contains("rename growth"), "{error}");
+}
+
+#[test]
+fn renamed_canonical_recipe_checks_the_escaped_output_size() {
+    let baseline = revision(json!([{"op":"replace_recipe", "recipe":{
+        "schema_version":1,
+        "defs":{"p":{"op":"box", "size":[1,1,1]}},
+        "roots":[{"source":"p"}]
+    }}]));
+    let name = "\\\"\né".repeat(16);
+    let escaped = serde_json::to_string(&name).unwrap().len();
+    let limit = baseline.recipe_canonical_json.len() + 2 * (escaped - 3);
+    let op = EditOp::RenameDef {
+        from: "p".into(),
+        to: name.clone(),
+        rewrite_refs: true,
+    };
+    let mut budget = SessionBudget::default();
+    budget.model.max_recipe_bytes = limit;
+    let edited = apply_ops(Some(&baseline), std::slice::from_ref(&op), &budget, None).unwrap();
+    assert_eq!(edited.recipe_canonical_json.len(), limit);
+    assert_eq!(edited.recipe.roots[0].source, name);
+
+    budget.model.max_recipe_bytes -= 1;
+    let error = apply_ops(Some(&baseline), &[op], &budget, None).unwrap_err();
+    assert_eq!(error.kind, SessionErrorKind::BudgetExceeded);
+    assert!(
+        error
+            .message
+            .contains("canonical recipe exceeds byte budget"),
+        "{error}"
+    );
+}
+
+#[test]
+fn provenance_walk_stops_after_cancellation_inside_nested_selectors() {
+    let baseline = revision(json!([{"op":"replace_recipe", "recipe":{
+        "schema_version":1,
+        "defs":{
+            "p":{"op":"box", "size":[1,1,1]},
+            "tagged":{"op":"tag_faces", "source":"p", "tag":"panel", "selector":{
+                "or":[{"not":{"from_part":"first"}}, {"not":{"from_part":"second"}}]
+            }}
+        }
+    }}]));
+    let mut recipe = baseline.recipe(&ModelBudget::default()).unwrap();
+    let token = CancellationToken::new();
+    let control = CsgControl {
+        cancel: Some(&token),
+        ..CsgControl::default()
+    };
+    let mut visited = Vec::new();
+    let error = visit_def_references(&mut recipe, control, |reference| {
+        visited.push(reference.clone());
+        if reference == "first" {
+            token.cancel();
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(error.kind, SessionErrorKind::Cancelled);
+    assert_eq!(visited, ["p", "first"]);
 }
 
 #[test]

@@ -3,8 +3,8 @@ use super::layout::Layout;
 use super::{
     FaceId, ModelError, Operation, PolyMesh, SourceFace, UNSELECTED, VertId, Work, invalid,
 };
-use crate::material::{FaceMeta, TagId};
-use crate::math::{Vec3D, cross, dot, length, normalize, sub};
+use crate::material::{FaceMeta, PlanarUvBasis, TagId, UvScaleMode};
+use crate::math::{Vec3D, cross, dot, length, mul_scalar, normalize, sub};
 use crate::mesh::{Corner, EdgeMarks, Face};
 
 pub(super) fn build(
@@ -23,17 +23,14 @@ pub(super) fn build(
         Operation::Inset { .. } => ["inset_cap", "inset_wall"],
         Operation::Extrude { .. } => ["extrude_cap", "extrude_wall"],
     };
-    let active = walls != 0;
-    if active {
-        work.ledger
-            .charge_memory(256 + 2 * (names[0].len() + names[1].len()))?;
-    }
+    work.ledger
+        .charge_memory(256 + 2 * (names[0].len() + names[1].len()))?;
     let mut tags = source.tags.clone();
-    let [cap_tag, wall_tag] = names.map(|name| active.then(|| tags.intern(name)));
+    let [cap_tag, wall_tag] = names.map(|name| tags.intern(name));
     let mut faces = Vec::with_capacity(face_count);
     for (i, (face, data)) in source.faces.iter().zip(prepared).enumerate() {
         work.step(1)?;
-        let tag = cap_tag.filter(|_| layout.labels[i] != UNSELECTED);
+        let tag = (layout.labels[i] != UNSELECTED).then_some(cap_tag);
         let mut cap = Face {
             meta: metadata(&face.meta, tag, work)?,
             corners: face.corners.clone(),
@@ -62,20 +59,24 @@ pub(super) fn build(
             let meta = &source.faces[h.face.0 as usize].meta;
             work.ledger
                 .charge_buffer(meta.origins.len(), size_of::<TagId>())?;
-            let mut meta = metadata(meta, wall_tag, work)?;
-            meta.uv_basis = None;
-            let (uvs, local, end_arc) =
-                wall(vertices.map(|v| layout.vertices[v.0 as usize].end), arc)?;
+            let mut meta = metadata(meta, Some(wall_tag), work)?;
+            let geometry = wall(
+                vertices.map(|v| layout.vertices[v.0 as usize].end),
+                arc,
+                meta.uv_scale_mode,
+            )?;
+            meta.uv_basis = geometry.basis;
+            meta.uv_metric_tangents = None;
             let corners = vertices
                 .into_iter()
-                .zip(uvs)
+                .zip(geometry.uvs)
                 .map(|(vertex, uv0)| Corner { vertex, uv0 });
             faces.push(Face {
                 corners: corners.collect(),
                 meta,
             });
-            wall_tris.push(local);
-            arc = end_arc;
+            wall_tris.push(geometry.triangles);
+            arc = geometry.end_arc;
             current = next;
         }
     }
@@ -128,9 +129,7 @@ pub(super) fn build(
         out.set_face_tessellation(FaceId(index as u32), local.into())?;
         tracks.extend(local.map(|t| t.map(|j| track([a, b, c, d][j as usize]))));
     }
-    if active {
-        motion_swept::check(&tracks, work.ledger, work.control)?;
-    }
+    motion_swept::check(&tracks, work.ledger, work.control)?;
     Ok(out)
 }
 
@@ -156,16 +155,25 @@ fn mark(
     marks: EdgeMarks,
     work: &mut Work<'_>,
 ) -> Result<(), ModelError> {
-    if !marks.is_empty() && !out.edge_marks([a, b]).contains(marks) {
-        work.ledger.charge_buffer(marks.count(), 64)?;
-        out.mark_edge_categories(a, b, marks);
+    if !marks.is_empty() {
+        let existing = out.edge_marks([a, b]);
+        let added = (existing | marks).count() - existing.count();
+        if added != 0 {
+            work.ledger.charge_buffer(added, 64)?;
+            out.mark_edge_categories(a, b, marks);
+        }
     }
     Ok(())
 }
 
-type WallGeometry = ([[f32; 2]; 4], [[u32; 3]; 2], f64);
+struct WallGeometry {
+    uvs: [[f32; 2]; 4],
+    triangles: [[u32; 3]; 2],
+    end_arc: f64,
+    basis: Option<PlanarUvBasis>,
+}
 
-fn wall(points: [Vec3D; 4], arc: f64) -> Result<WallGeometry, ModelError> {
+fn wall(points: [Vec3D; 4], arc: f64, mode: UvScaleMode) -> Result<WallGeometry, ModelError> {
     let [a, b, c, d] = points;
     let base = sub(b, a);
     let u = normalize(base).ok_or_else(|| invalid("collapsed wall base"))?;
@@ -176,14 +184,42 @@ fn wall(points: [Vec3D; 4], arc: f64) -> Result<WallGeometry, ModelError> {
     let [da, db] = [sub(d, a), sub(c, b)];
     let [ramp_a, ramp_b] = [cross(u, da), cross(u, db)];
     let normal = normalize(ramp_a).ok_or_else(|| invalid("collapsed wall ramp"))?;
-    let local =
+    let triangles =
         quad_triangles(points, normal).ok_or_else(|| invalid("folded or collapsed face wall"))?;
-    let end = arc + length(base);
-    let [ua, ub, uc, ud] = [arc, end, end + dot(u, db), arc + dot(u, da)].map(|x| x as f32);
-    let [vc, vd] = [length(ramp_b) as f32, length(ramp_a) as f32];
-    let finite = [ua, ub, uc, ud, vc, vd].into_iter().all(f32::is_finite);
-    if !finite || ua >= ub || ud >= uc || vc <= 0.0 || vd <= 0.0 {
+    let end_arc = arc + length(base);
+    let basis = (mode == UvScaleMode::WorldTexelDensity
+        && dot(normal, db).abs() <= length(db) * 1e-10)
+        .then(|| PlanarUvBasis {
+            origin: sub(a, mul_scalar(u, arc)),
+            u_axis: u,
+            v_axis: cross(normal, u),
+            texels_per_meter: 1.0,
+        });
+    let uvs = if let Some(basis) = basis {
+        points.map(|p| basis.project(p))
+    } else {
+        let [ua, ub, uc, ud] =
+            [arc, end_arc, end_arc + dot(u, db), arc + dot(u, da)].map(|x| x as f32);
+        [
+            [ua, 0.0],
+            [ub, 0.0],
+            [uc, length(ramp_b) as f32],
+            [ud, length(ramp_a) as f32],
+        ]
+    };
+    let [[ua, va], [ub, vb], [uc, vc], [ud, vd]] = uvs;
+    if !uvs.into_iter().flatten().all(f32::is_finite)
+        || ua >= ub
+        || ud >= uc
+        || vc <= vb
+        || vd <= va
+    {
         return Err(invalid("wall UV distance cannot be represented"));
     }
-    Ok(([[ua, 0.0], [ub, 0.0], [uc, vc], [ud, vd]], local, end))
+    Ok(WallGeometry {
+        uvs,
+        triangles,
+        end_arc,
+        basis,
+    })
 }

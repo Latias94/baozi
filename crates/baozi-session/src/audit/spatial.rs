@@ -1,13 +1,15 @@
-use baozi_core::{Primitive, TopologyKind};
+use baozi_core::{Primitive, Scene, TopologyKind};
 use baozi_eval::{
-    EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose, WidePose, audit::ContactAuditReport,
+    EvalError, EvaluatedPrimitive, ScenePose, WidePose, audit::ContactAuditReport,
     visible_mesh_placements,
 };
+use baozi_model::ModelLedger;
 use serde::Serialize;
 
 use super::{Evaluation, PreparedScene};
 use crate::SessionError;
 use crate::error::{eval_error, invalid};
+use crate::revision::invalid_model;
 
 #[derive(Default, Serialize)]
 struct SpatialSummary<'a> {
@@ -43,11 +45,14 @@ impl<'a> From<&'a ContactAuditReport> for ContactSummary<'a> {
             .floating_body_indices
             .iter()
             .filter_map(|&index| report.body_label(index))
-            .take(MAX_FLOATING_PARTS)
-            .map_while(|label| {
-                remaining = remaining.checked_sub(label.len())?;
-                Some(label)
+            .filter(|label| {
+                let Some(bytes) = remaining.checked_sub(label.len()) else {
+                    return false;
+                };
+                remaining = bytes;
+                true
             })
+            .take(MAX_FLOATING_PARTS)
             .collect();
         let counts = report.status_counts;
         Self {
@@ -58,7 +63,9 @@ impl<'a> From<&'a ContactAuditReport> for ContactSummary<'a> {
             floating_parts_total: report.floating_bodies_total,
             floating_parts_truncated: floating_parts.len() < report.floating_bodies_total,
             floating_parts,
-            contact_incomplete: report.incomplete || report.floating_incomplete,
+            contact_incomplete: report.incomplete
+                || report.floating_incomplete
+                || report.diagnostics.mating_budget_exceeded,
         }
     }
 }
@@ -69,45 +76,43 @@ impl Evaluation<'_, '_> {
         prepared: &PreparedScene,
     ) -> Result<serde_json::Value, SessionError> {
         let scene = &prepared.build.scene;
+        let sampled = prepared.pose.as_ref();
         let cancel = Some(&self.control.cancellation);
-        let mut rest = ScenePose::default();
-        let mut wide = None;
-        let mut scratch = EvaluatedPrimitive::default();
+        let (ledger, needs_wide) = self.admit_spatial(scene, sampled)?;
+        let rest = (needs_wide && sampled.is_none())
+            .then(|| ScenePose::prepare_rest_for_wide(scene, cancel))
+            .transpose()
+            .map_err(eval_error)?;
+        let wide = sampled
+            .or(rest.as_ref())
+            .filter(|_| needs_wide)
+            .map(|pose| WidePose::new(scene, pose, cancel))
+            .transpose()
+            .map_err(eval_error)?;
         let mut bounds: Option<([f64; 3], [f64; 3])> = None;
         let mut summary = SpatialSummary {
+            part_count: ledger.usage().instances,
+            triangle_count: ledger.usage().triangles as u64,
             contact: prepared
                 .contacts
                 .as_ref()
                 .map(|analysis| (&analysis.report).into()),
             ..SpatialSummary::default()
         };
-        if prepared.pose.is_none() && !scene.mesh_instances.is_empty() {
-            SceneEvaluator::new()
-                .evaluate_rest_with_cancellation(scene, &mut rest, cancel)
-                .map_err(eval_error)?;
-        }
-        let pose = prepared.pose.as_ref().unwrap_or(&rest);
-        for source in
-            visible_mesh_placements(scene, prepared.pose.as_ref(), cancel).map_err(eval_error)?
-        {
+        for source in visible_mesh_placements(scene, sampled, cancel).map_err(eval_error)? {
             let (mesh, instance, placements) = source.map_err(eval_error)?;
-            summary.part_count += placements;
             let mesh = &scene[mesh];
             for (index, primitive) in mesh.primitives.iter().enumerate() {
                 self.control.check()?;
-                summary.triangle_count = summary
-                    .triangle_count
-                    .saturating_add(triangles(primitive).saturating_mul(placements as u64));
                 if primitive.positions.is_empty() {
                     continue;
                 }
+                let mut scratch = EvaluatedPrimitive::default();
                 for placement in 0..placements {
+                    self.control.check()?;
                     if let Some(instance) = instance {
-                        if wide.is_none() {
-                            wide = Some(WidePose::new(scene, pose, cancel).map_err(eval_error)?);
-                        }
                         wide.as_ref()
-                            .expect("wide pose initialized")
+                            .expect("spatial admission found instanced vertices")
                             .deform_primitive_at(instance, placement, index, false, &mut scratch)
                             .map_err(eval_error)?;
                     }
@@ -133,6 +138,85 @@ impl Evaluation<'_, '_> {
             summary.set_bounds(min, max, scene.space.unit_scale_to_meters.unwrap_or(1.0))?;
         }
         serde_json::to_value(summary).map_err(invalid)
+    }
+
+    fn admit_spatial(
+        &self,
+        scene: &Scene,
+        pose: Option<&ScenePose>,
+    ) -> Result<(ModelLedger, bool), SessionError> {
+        let cancel = Some(&self.control.cancellation);
+        let mut ledger = ModelLedger::new(&self.budget.model);
+        let mut scratch = 0;
+        for source in visible_mesh_placements(scene, pose, cancel).map_err(eval_error)? {
+            let (mesh, instance, placements) = source.map_err(eval_error)?;
+            ledger.charge_instances(placements).map_err(invalid_model)?;
+            for primitive in &scene[mesh].primitives {
+                self.control.check()?;
+                let vertices = primitive.positions.len();
+                let triangles = self.count_triangles(primitive, &mut ledger)?;
+                ledger
+                    .charge_geometry(
+                        expanded(vertices, placements, "spatial vertices")?,
+                        expanded(triangles, placements, "spatial triangles")?,
+                    )
+                    .map_err(invalid_model)?;
+                let mut steps = vertices.saturating_add(1);
+                if let Some(instance) = instance
+                    && vertices != 0
+                {
+                    let (deformation, bytes) = WidePose::position_deformation_cost(
+                        scene, pose, instance, primitive, cancel,
+                    )
+                    .map_err(eval_error)?;
+                    steps = steps.saturating_add(deformation);
+                    scratch = scratch.max(bytes);
+                }
+                ledger
+                    .charge_work(expanded(steps, placements, "spatial work steps")?)
+                    .map_err(invalid_model)?;
+            }
+        }
+        if scratch != 0 {
+            ledger.charge_memory(scratch).map_err(invalid_model)?;
+            let pose_bytes =
+                WidePose::working_bytes(scene, pose.is_none(), cancel).map_err(eval_error)?;
+            ledger.charge_memory(pose_bytes).map_err(invalid_model)?;
+        }
+        self.control.check()?;
+        Ok((ledger, scratch != 0))
+    }
+
+    fn count_triangles(
+        &self,
+        primitive: &Primitive,
+        ledger: &mut ModelLedger,
+    ) -> Result<usize, SessionError> {
+        Ok(match primitive.topology {
+            TopologyKind::Triangles | TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
+                primitive.face_count()
+            }
+            TopologyKind::Polygons => {
+                ledger
+                    .charge_work(primitive.face_count())
+                    .map_err(invalid_model)?;
+                let mut triangles = 0;
+                for chunk in primitive
+                    .polygon_face_sizes
+                    .as_deref()
+                    .unwrap_or_default()
+                    .chunks(1024)
+                {
+                    self.control.check()?;
+                    triangles += chunk
+                        .iter()
+                        .map(|&corners| corners.saturating_sub(2) as usize)
+                        .sum::<usize>();
+                }
+                triangles
+            }
+            _ => 0,
+        })
     }
 }
 
@@ -169,17 +253,7 @@ impl SpatialSummary<'_> {
     }
 }
 
-fn triangles(primitive: &Primitive) -> u64 {
-    match primitive.topology {
-        TopologyKind::Triangles | TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
-            primitive.face_count() as u64
-        }
-        TopologyKind::Polygons => primitive
-            .polygon_face_sizes
-            .iter()
-            .flatten()
-            .map(|&corners| u64::from(corners.saturating_sub(2)))
-            .sum(),
-        _ => 0,
-    }
+fn expanded(rows: usize, placements: usize, resource: &'static str) -> Result<usize, SessionError> {
+    rows.checked_mul(placements)
+        .ok_or_else(|| eval_error(EvalError::LimitExceeded(resource)))
 }

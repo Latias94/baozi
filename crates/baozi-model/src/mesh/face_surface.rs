@@ -1,7 +1,7 @@
 use crate::csg::CsgControl;
 use crate::error::ModelError;
 use crate::math::{Vec3D, cross, dot, length, normalize, sub};
-use crate::profile::triangulate_loops;
+use crate::profile::triangulate_loops_with_control;
 
 use super::{Corner, EdgeId, Face, FaceId, HalfEdge, PolyMesh, checked_point, non_manifold};
 
@@ -299,9 +299,7 @@ impl PolyMesh {
                 Ok([point[axes[0]], point[axes[1]]])
             })
             .collect();
-        let triangles = triangulate_loops(&points?, &[]);
-        control.check()?;
-        triangles.map_err(|message| {
+        triangulate_loops_with_control(&points?, &[], control, |message| {
             non_manifold(format!("face {} triangulation failed: {message}", id.0))
         })
     }

@@ -413,21 +413,6 @@ impl<'a> Lowerer<'a, '_> {
         } else {
             self.authored_variant(rule, fields)
         };
-        if record == Some(Record::Node)
-            && variant == Some("align")
-            && let Some(token) = tag
-            && !fields.iter().any(|field| {
-                sugar::ALIGN_AXES.contains(&self.raw_key(field))
-                    && !matches!(field.value.kind, Form::Scalar(token)
-                        if token.kind == Kind::Ident && token.text(self.source) == "null")
-            })
-        {
-            return Err(TextError::coded(
-                "bzi.missing_field",
-                token.span,
-                crate::recipe::ALIGN_AXES_REQUIRED,
-            ));
-        }
         if let Some(token) = tag {
             if let Some(field) = rule.tag() {
                 self.generated_field(&mut object, id, field, op, token.span)?;

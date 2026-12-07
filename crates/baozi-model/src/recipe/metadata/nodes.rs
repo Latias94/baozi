@@ -176,8 +176,8 @@ nodes! {
     Align, "align" => &[
         SOURCE,
         req("target", DEF_REF),
-        nullable("x", rec(R::AxisAlign)),
-        nullable("y", rec(R::AxisAlign)),
-        nullable("z", rec(R::AxisAlign)),
+        nullable("x", rec(R::AxisAlign)).at_least_one("align_axes"),
+        nullable("y", rec(R::AxisAlign)).at_least_one("align_axes"),
+        nullable("z", rec(R::AxisAlign)).at_least_one("align_axes"),
     ],
 }

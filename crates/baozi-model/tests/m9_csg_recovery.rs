@@ -119,15 +119,12 @@ fn recovery_keeps_placed_winding_uv_policy_and_face_attributes() {
 }
 
 #[test]
-fn clipping_and_reentry_preserve_all_four_marks_on_surviving_segments() {
+fn clipping_and_reentry_preserve_feature_marks_on_surviving_segments() {
     let mut ledger = ledger();
     let mut source = make_box([4.0; 3]).unwrap();
     let at = |p: Vec3D| VertId(source.positions.iter().position(|&v| v == p).unwrap() as u32);
     let [a, b] = [at([-2.0, -2.0, 2.0]), at([2.0, -2.0, 2.0])];
-    let authored = EdgeMarks::HARD
-        | EdgeMarks::BOOLEAN_SEAM
-        | EdgeMarks::CONSTRUCTION
-        | EdgeMarks::TRIANGULATION_DIAGONAL;
+    let authored = EdgeMarks::HARD | EdgeMarks::BOOLEAN_SEAM | EdgeMarks::CONSTRUCTION;
     source.mark_edge_categories(a, b, authored);
     let stock = solid(&source, &IDENTITY, &mut ledger);
     let cutter_mesh = make_box([2.0, 8.0, 8.0]).unwrap();
@@ -410,4 +407,218 @@ fn recovery_of_a_cut_open_shell_preserves_triangle_winding_at_export_precision()
             ordinal += 1;
         }
     }
+}
+
+#[test]
+fn import_reports_loss_of_protected_micro_faces_and_feature_edges() {
+    use baozi_model::math::{add, mul_scalar};
+    use baozi_model::mesh::Corner;
+
+    let mut mesh = make_box([2.0; 3]).unwrap();
+    let face = mesh.faces.pop().unwrap();
+    let first = mesh.positions[face.corners[0].vertex.0 as usize];
+    let opposite = mesh.positions[face.corners[2].vertex.0 as usize];
+    let center = add(first, mul_scalar(sub(opposite, first), 1e-13));
+    let center_id = VertId(mesh.positions.len() as u32);
+    mesh.positions.push(center);
+    for side in 0..4 {
+        mesh.faces.push(Face {
+            corners: vec![
+                face.corners[side],
+                face.corners[(side + 1) % 4],
+                Corner {
+                    vertex: center_id,
+                    uv0: face.meta.uv_basis.unwrap().project(center),
+                },
+            ],
+            meta: face.meta.clone(),
+        });
+    }
+    mesh.rebuild_adjacency().unwrap();
+    for face in &mut mesh.faces {
+        face.meta.tags.clear();
+    }
+    mesh.validate_surface_mesh(&mut ledger(), None).unwrap();
+    let mut work = ledger();
+    let far = solid(
+        &make_box([1.0; 3]).unwrap(),
+        &translate([40., 0., 0.]),
+        &mut work,
+    );
+    let tag = mesh.tags.intern("micro");
+    let origin = mesh.origins.intern("panel");
+    let index = mesh.faces.len() - 4;
+    let unprotected = mesh.faces[index].meta.clone();
+    for field in 0..4 {
+        let mut protected = mesh.clone();
+        let meta = &mut protected.faces[index].meta;
+        *meta = unprotected.clone();
+        match field {
+            0 => meta.tags.push(tag),
+            1 => meta.material = MaterialSlotId(2),
+            2 => meta.origins = OriginSet::Assigned(vec![origin]),
+            3 => protected.mark_edge_categories(face.corners[0].vertex, center_id, EdgeMarks::HARD),
+            _ => unreachable!(),
+        }
+        let error = ManifoldSolid::from_mesh(&protected, &IDENTITY, None, &mut work, CONTROL)
+            .and_then(|stock| {
+                stock.boolean(
+                    &far,
+                    BooleanOp::Difference,
+                    CsgEngineKind::Exact,
+                    &mut work,
+                    CONTROL,
+                )
+            })
+            .unwrap_err();
+        assert_eq!(error.kind, ModelErrorKind::CsgError);
+        assert!(
+            error.message.contains(if field == 3 {
+                "protected edge"
+            } else {
+                "protected face"
+            }),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn disjoint_difference_recovers_six_faces_from_a_rotated_placed_box() {
+    use baozi_model::math::rotate_deg;
+    use baozi_model::selector::{FaceSelector, SelectorAssertion};
+
+    let mut work = ledger();
+    let mat = mul(&translate([16., 0., 0.]), &rotate_deg([13., 15., 18.]));
+    let body = solid(&make_box([0.2, 0.3, 0.4]).unwrap(), &mat, &mut work);
+    let far = solid(
+        &make_box([1.0; 3]).unwrap(),
+        &translate([40., 0., 0.]),
+        &mut work,
+    );
+    let cut = boolean(&body, &far, BooleanOp::Difference, &mut work);
+    let recovered = cut.to_poly_mesh(&IDENTITY, &mut work, CONTROL).unwrap();
+    SelectorAssertion::ExactCount(6)
+        .check(FaceSelector::All.select(&recovered).unwrap().len())
+        .unwrap();
+}
+
+#[test]
+fn cut_on_a_source_triangulation_diagonal_selects_the_entire_seam() {
+    use baozi_model::selector::EdgeSelector;
+
+    let mut work = ledger();
+    let mut body = make_box([2.0; 3]).unwrap();
+    let top = body
+        .faces
+        .iter()
+        .position(|f| {
+            f.corners
+                .iter()
+                .all(|c| body.positions[c.vertex.0 as usize][1] == 1.)
+        })
+        .unwrap();
+    let corners = &body.faces[top].corners;
+    let [x, _, z] = body.positions[corners[0].vertex.0 as usize];
+    let diagonal = if x == z { [0, 2] } else { [1, 3] };
+    let triangles = if diagonal == [0, 2] {
+        vec![[0, 1, 2], [0, 2, 3]]
+    } else {
+        vec![[0, 1, 3], [1, 2, 3]]
+    };
+    let [a, b] = diagonal.map(|i| corners[i].vertex);
+    body.set_face_tessellation(FaceId(top as u32), triangles)
+        .unwrap();
+    body.mark_edge_categories(a, b, EdgeMarks::TRIANGULATION_DIAGONAL);
+    let mut tool = make_box([4., 6., 8.]).unwrap();
+    for (mesh, name) in [(&mut body, "body"), (&mut tool, "tool")] {
+        let origin = mesh.origins.intern(name);
+        for face in &mut mesh.faces {
+            face.meta.origins = OriginSet::Assigned(vec![origin]);
+        }
+    }
+    let body = solid(&body, &IDENTITY, &mut work);
+    let placement = [
+        [1., 0., 1., 2.],
+        [0., 1., 0., 0.],
+        [-1., 0., 1., -2.],
+        [0., 0., 0., 1.],
+    ];
+    let tool = solid(&tool, &placement, &mut work);
+    let cut = boolean(&body, &tool, BooleanOp::Difference, &mut work);
+    let mut recovered = cut.to_poly_mesh(&IDENTITY, &mut work, CONTROL).unwrap();
+    let selected = EdgeSelector::OnSeam {
+        a: "body".into(),
+        b: "tool".into(),
+    }
+    .select(&recovered)
+    .unwrap();
+    assert_eq!(
+        selected,
+        EdgeSelector::BooleanSeam.select(&recovered).unwrap()
+    );
+    let mut total_length = 0.;
+    for id in &selected {
+        let edge = recovered.edges()[id.0 as usize].vertices;
+        assert!(
+            !recovered
+                .edge_marks(edge)
+                .contains(EdgeMarks::TRIANGULATION_DIAGONAL)
+        );
+        let [a, b] = edge.map(|v| recovered.positions[v.0 as usize]);
+        assert!(a[0] == a[2] && b[0] == b[2]);
+        total_length += length(sub(a, b));
+    }
+    near(total_length, 4. + 4. * 2.0_f64.sqrt(), 1e-12);
+    let [a, b] = recovered.edges()[selected[0].0 as usize].vertices;
+    recovered.mark_edge_categories(a, b, EdgeMarks::TRIANGULATION_DIAGONAL);
+    assert_eq!(
+        selected,
+        EdgeSelector::BooleanSeam.select(&recovered).unwrap()
+    );
+    assert_eq!(
+        selected,
+        EdgeSelector::OnSeam {
+            a: "body".into(),
+            b: "tool".into()
+        }
+        .select(&recovered)
+        .unwrap()
+    );
+}
+
+#[test]
+fn world_texel_density_composes_shear_and_scale_across_csg_reentry() {
+    let mut work = ledger();
+    let mut source = make_box([2., 3., 4.]).unwrap();
+    for face in &mut source.faces {
+        face.meta.uv_scale_mode = UvScaleMode::WorldTexelDensity;
+    }
+    let mut shear = IDENTITY;
+    shear[0][1] = 0.75;
+    shear[1][2] = 0.5;
+    let scale = scale([0.5, 2., 4.]);
+    let composed = mul(&scale, &shear);
+    let direct = solid(&source, &composed, &mut work);
+    let after_shear = solid(&source, &shear, &mut work)
+        .to_poly_mesh(&IDENTITY, &mut work, CONTROL)
+        .unwrap();
+    let reentered = solid(&after_shear, &scale, &mut work);
+    let samples = |solid: &ManifoldSolid| {
+        let surface = solid.reconstruct_surface(0.).unwrap();
+        surface
+            .triangles
+            .into_iter()
+            .flat_map(|tri| {
+                tri.vertices
+                    .map(|v| surface.positions[v as usize].map(f64::to_bits))
+                    .into_iter()
+                    .zip(
+                        tri.uv0
+                            .map(|uv| uv.map(|v| if v == 0. { 0 } else { v.to_bits() })),
+                    )
+            })
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(samples(&reentered), samples(&direct));
 }

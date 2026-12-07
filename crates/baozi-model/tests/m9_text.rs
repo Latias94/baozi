@@ -134,22 +134,58 @@ rim = bevel_edges(from, {or: [boolean_seam, {and: [sharp, vertical, horizontal,
 }
 
 #[test]
+fn selectors_resolve_private_operands_in_each_part_instance() {
+    let recipe = roundtrip(
+        r#"bzi 1
+part mk() -> shape {
+    body = box(40mm, 20mm, 30mm)
+    tool = box(5mm, 5mm, 5mm)
+    cut = difference(body, tool)
+    tagged = tag_faces(cut, from("body"), "body")
+    bevel_edges(tagged, on_seam("body", "tool"), 1mm)
+}
+first = mk()
+second = mk()
+roots [{source: first}, {source: second}]
+"#,
+    );
+    let defs = serde_json::to_value(recipe.defs).unwrap();
+    let operands = ["first", "second"].map(|instance| {
+        let bevel = &defs[defs[instance]["source"].as_str().unwrap()];
+        let tagged = &defs[bevel["source"].as_str().unwrap()];
+        let cut = &defs[tagged["source"].as_str().unwrap()];
+        let body = cut["left"].as_str().unwrap();
+        let tool = cut["right"].as_str().unwrap();
+        assert_ne!(body, "body");
+        assert_ne!(tool, "tool");
+        assert_eq!(tagged["selector"], json!({"from_part": body}));
+        assert_eq!(tagged["tag"], "body");
+        assert_eq!(
+            bevel["selector"],
+            json!({"on_seam": {"a": body, "b": tool}})
+        );
+        [body, tool]
+    });
+    assert!(operands[0].iter().all(|name| !operands[1].contains(name)));
+}
+
+#[test]
 fn align_record_pipe_and_standalone_calls_roundtrip() {
     let recipe = roundtrip(
         r#"bzi 1
 body = box(40mm, 20mm, 30mm)
 lid_raw = box(40mm, 2mm, 30mm)
 param clearance: length = 0.5mm
-record = align {source: lid_raw, target: body, y: {source: min, target: max}}
-standalone = align(lid_raw, body, y: {source: min, target: max, offset: -0.0mm})
-piped = lid_raw | align(body, x: {source: center, target: center},
+record = align {source: lid_raw, target: body, "\u0078": {source: min, target: max}}
+standalone = align(lid_raw, body, "\u0078": {source: min, target: max, offset: -0.0mm})
+piped = lid_raw | align(body, "\u0078": {source: center, target: center},
     y: {source: min, target: max, offset: clearance}, z: {source: max, target: min})
-pipe_record = lid_raw | align {target: body, y: {source: min, target: max}}
+pipe_record = lid_raw | align {target: body, "\u0078": {source: min, target: max}}
 "#,
     );
     let defs = serde_json::to_value(recipe.defs).unwrap();
     let single = json!({"op": "align", "source": "lid_raw", "target": "body",
-        "y": {"source": "min", "target": "max"}});
+        "x": {"source": "min", "target": "max"}});
     for name in ["record", "standalone", "pipe_record"] {
         assert_eq!(defs[name], single);
     }
@@ -192,6 +228,16 @@ fn align_diagnostics_point_to_the_authored_field_after_formatting() {
             "bzi.invalid_number",
         ),
         ("align(lid,body,y:null)", "align", "bzi.missing_field"),
+        (
+            r#"align(lid,body,"\u0078":null,y:null)"#,
+            "align",
+            "bzi.missing_field",
+        ),
+        (
+            r#"align {source:lid,target:body,"\u0078":null,z:null}"#,
+            "align",
+            "bzi.missing_field",
+        ),
         (
             "align {source:lid,target:body}",
             "align",

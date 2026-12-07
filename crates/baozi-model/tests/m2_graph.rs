@@ -474,6 +474,11 @@ fn boolean_cuts_closed_hollow_sweep_and_open_top_shell() {
             recipe.roots = vec![InstanceNode::new("rework")];
             let reworked = compile(&recipe).expect("a closed Boolean surface can be deformed");
             assert_eq!(reworked.scene.mesh_instances.len(), 1);
+            let reworked_volume = volume(&reworked);
+            assert!(
+                (reworked_volume - cut_volume).abs() < 1e-8,
+                "{source}: {reworked_volume} != {cut_volume}"
+            );
         } else {
             assert_eq!(
                 result.unwrap_err().kind,

@@ -23,29 +23,66 @@ pub(super) fn draw(
     hud: Option<Rect>,
 ) {
     let panel = overlay.rect;
-    let top = title.map_or(panel.y + MARGIN, |title| title.bottom() + GAP);
-    let bottom = triad
-        .into_iter()
-        .chain(hud)
-        .map(|rect| rect.y.saturating_sub(GAP))
-        .fold(panel.bottom().saturating_sub(MARGIN), usize::min);
-    let rows = (bottom.saturating_sub(top + 2 * PAD) + ROW_HEIGHT - GLYPH_HEIGHT) / ROW_HEIGHT;
+    let available = panel.height.saturating_sub(2 * MARGIN + 2 * PAD);
     let named = parts.legend().len();
-    let rows = rows.min(named).min(MAX_ROWS);
+    let max_rows = ((available + ROW_HEIGHT - GLYPH_HEIGHT) / ROW_HEIGHT)
+        .min(named)
+        .min(MAX_ROWS);
     let columns = ((panel
         .width
         .saturating_sub(2 * MARGIN + 2 * PAD + GAP + SWATCH)
         + 1)
         / 6)
     .min(MAX_COLUMNS);
-    if rows == 0 || columns < 8 {
+    if columns < 8 {
         return;
     }
-    let show_more = rows > 1 && named > rows;
-    let shown = rows - usize::from(show_more);
     let mut names = [LegendText::new(); MAX_ROWS];
+    for rows in (1..=max_rows).rev() {
+        let show_more = rows > 1 && named > rows;
+        let shown = rows - usize::from(show_more);
+        let names = &mut names[..shown];
+        format_names(parts, names, columns);
+        let mut more = LegendText::new();
+        if show_more {
+            write!(more, "{} MORE", named - shown).expect("legend count fits the buffer");
+            if more.len > columns {
+                more = LegendText::new();
+                more.write_str("...").expect("ellipsis fits the label");
+            }
+        }
+        let name_width = names.iter().map(Text::width).max().unwrap_or(0);
+        let width = (SWATCH + GAP + name_width).max(more.width()) + 2 * PAD;
+        let height = 2 * PAD + (rows - 1) * ROW_HEIGHT + GLYPH_HEIGHT;
+        let right = panel.right() - MARGIN;
+        let left = right - width;
+        let shares_columns = |rect: &Rect| left < rect.right() + GAP && right + GAP > rect.x;
+        let top = title
+            .filter(shares_columns)
+            .map_or(panel.y + MARGIN, |title| title.bottom() + GAP);
+        let bottom = triad
+            .into_iter()
+            .chain(hud)
+            .filter(shares_columns)
+            .map(|rect| rect.y.saturating_sub(GAP))
+            .fold(panel.bottom() - MARGIN, usize::min);
+        if height <= bottom.saturating_sub(top) {
+            let rect = Rect {
+                x: left,
+                y: top,
+                width,
+                height,
+            };
+            draw_rows(overlay, parts, rect, names, more);
+            return;
+        }
+    }
+}
+
+fn format_names(parts: &PartIds<'_>, names: &mut [LegendText], columns: usize) {
     let mut numbered = false;
-    for (index, (label, _)) in parts.legend().take(shown).enumerate() {
+    for (index, (label, _)) in parts.legend().take(names.len()).enumerate() {
+        names[index] = LegendText::new();
         write_label(&mut names[index], label, columns);
         numbered |= names[..index]
             .iter()
@@ -53,32 +90,24 @@ pub(super) fn draw(
     }
     if numbered {
         // A visible rank keeps shortened names and glyph-equivalent names distinct.
-        for (index, (label, _)) in parts.legend().take(shown).enumerate() {
-            let text = &mut names[index];
+        for (index, ((label, _), text)) in parts.legend().zip(names).enumerate() {
             *text = LegendText::new();
             write!(text, "#{} ", index + 1).expect("legend rank fits the label");
             write_label(text, label, columns);
         }
     }
-    let mut more = LegendText::new();
-    if show_more {
-        write!(more, "{} MORE", named - shown).expect("legend count fits the buffer");
-        if more.len > columns {
-            more = LegendText::new();
-            more.write_str("...").expect("ellipsis fits the label");
-        }
-    }
-    let name_width = names[..shown].iter().map(Text::width).max().unwrap_or(0);
-    let width = (SWATCH + GAP + name_width).max(more.width()) + 2 * PAD;
-    let rect = Rect {
-        x: panel.right() - MARGIN - width,
-        y: top,
-        width,
-        height: 2 * PAD + (rows - 1) * ROW_HEIGHT + GLYPH_HEIGHT,
-    };
+}
+
+fn draw_rows(
+    overlay: &mut Overlay<'_>,
+    parts: &PartIds<'_>,
+    rect: Rect,
+    names: &[LegendText],
+    more: LegendText,
+) {
     overlay.fill(rect, BACKING, 0.87);
     let left = rect.x + PAD;
-    for (index, ((_, color), name)) in parts.legend().zip(&names[..shown]).enumerate() {
+    for (index, ((_, color), name)) in parts.legend().zip(names).enumerate() {
         let y = rect.y + PAD + index * ROW_HEIGHT;
         overlay.fill(
             Rect {
@@ -97,9 +126,12 @@ pub(super) fn draw(
             INK,
         );
     }
-    if show_more {
+    if more.len != 0 {
         overlay.text(
-            [left as i64, (rect.y + PAD + shown * ROW_HEIGHT) as i64],
+            [
+                left as i64,
+                (rect.y + PAD + names.len() * ROW_HEIGHT) as i64,
+            ],
             more.bytes(),
             1,
             INK,

@@ -1,5 +1,9 @@
-use baozi_core::{Axis, LogicalMesh, Scene};
-use baozi_eval::preview::{PreviewConfig, PreviewImage, PreviewView};
+use baozi_core::{
+    AuthoredTransform, Axis, LogicalMesh, Node, Primitive, Quat, Scene, TopologyKind, Vec3,
+};
+use baozi_eval::preview::{
+    PreviewConfig, PreviewError, PreviewImage, PreviewMode, PreviewView, render_scene_preview,
+};
 
 use crate::{cuboid, image, pixel};
 
@@ -113,4 +117,95 @@ fn metric_hud_yields_to_the_triad_in_a_narrow_panel() {
         image(&scene, dimensions),
         image(&scene, dimensions.with_show_dimensions(true))
     );
+}
+
+#[test]
+fn part_ids_and_dimensions_preserve_small_offsets_in_large_node_hierarchies() {
+    let translate = |x| AuthoredTransform::Trs {
+        translation: Vec3::new(x, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+    let mut scene = Scene::new();
+    let root = scene.add_root_node(Node::new());
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![cuboid([-0.5; 3], [0.5; 3])]));
+    for (x, name) in [(-2.0, "heel"), (2.0, "toe")] {
+        let mut child = Node::new();
+        child.name = Some(name.into());
+        child.transform = translate(x);
+        let node = scene.add_child_node(root, child).unwrap();
+        scene.add_mesh_instance(node, mesh).unwrap();
+    }
+    let config = PreviewConfig::single(PreviewView::Front)
+        .with_width(360)
+        .with_height(196)
+        .with_show_grid(false)
+        .with_show_overlay(false);
+    for (mode, dimensions) in [
+        (PreviewMode::PartId, false),
+        (PreviewMode::PartId, true),
+        (PreviewMode::Clay, true),
+    ] {
+        let config = config.with_mode(mode).with_show_dimensions(dimensions);
+        scene[root].transform = translate(0.0);
+        let local = image(&scene, config);
+        scene[root].transform = translate(1e9);
+        let output = render_scene_preview(&scene, &config, None).unwrap();
+        assert_eq!(
+            output.report.coverage.bounds_min,
+            Some([999_999_997.5, -0.5, -0.5]),
+            "{mode:?} with dimensions={dimensions}"
+        );
+        assert_eq!(
+            output.report.coverage.bounds_max,
+            Some([1_000_000_002.5, 0.5, 0.5])
+        );
+        assert_eq!(output.image, local);
+        if dimensions {
+            assert_text(&output.image, 297, 159, "5X1X1 M");
+        }
+    }
+}
+
+#[test]
+fn wide_preview_options_bill_pose_memory_at_the_legacy_clay_limit() {
+    let mut scene = Scene::new();
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![Primitive::new(
+        TopologyKind::Points,
+        vec![[1.0_f32, 2.0, 3.0]; 64].into(),
+    )]));
+    let node = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(node, mesh).unwrap();
+    for _ in 0..64 {
+        scene.add_root_node(Node::new());
+    }
+    let config = PreviewConfig::single(PreviewView::Front)
+        .with_width(1)
+        .with_height(1)
+        .with_show_overlay(false);
+    // The legacy budget is set by the narrow and wide position buffers, including growth.
+    let legacy_bytes = 4_608;
+    let at = |bytes| config.with_budget(config.budget.with_max_memory_bytes(bytes));
+    assert_eq!(image(&scene, at(legacy_bytes)), image(&scene, config));
+    assert!(matches!(
+        render_scene_preview(&scene, &at(legacy_bytes - 1), None),
+        Err(PreviewError::BudgetExceeded {
+            resource: "memory_bytes",
+            requested: 4_608,
+            ..
+        })
+    ));
+    let tight = at(legacy_bytes);
+    for config in [
+        tight.with_show_dimensions(true),
+        tight.with_mode(PreviewMode::PartId),
+    ] {
+        assert!(
+            matches!(
+                render_scene_preview(&scene, &config, None),
+                Err(PreviewError::BudgetExceeded { resource: "memory_bytes", requested, .. }) if requested > legacy_bytes
+            ),
+            "{config:?}"
+        );
+    }
 }

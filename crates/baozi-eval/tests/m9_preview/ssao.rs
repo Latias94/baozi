@@ -121,6 +121,35 @@ fn ambient_occlusion_smooths_the_length_of_a_crease() {
 }
 
 #[test]
+fn ambient_occlusion_reaches_across_the_long_axis_of_a_wide_short_panel() {
+    let mut scene = Scene::new();
+    let plate = |left, right, z| {
+        let mut primitive = Primitive::new(
+            TopologyKind::Triangles,
+            vec![
+                [left, -0.01, z],
+                [right, -0.01, z],
+                [right, 0.01, z],
+                [left, 0.01, z],
+            ]
+            .into(),
+        );
+        primitive.indices = Some(vec![0, 1, 2, 0, 2, 3]);
+        primitive
+    };
+    scene.add_mesh(LogicalMesh::new(vec![
+        plate(-0.2_f64, 0.0, 0.0),
+        plate(0.03, 0.2, 0.025),
+    ]));
+    let config = bare(PreviewView::Front).with_width(400).with_height(20);
+    let base = image(&scene, config);
+    let ao = image(&scene, config.with_ssao(true));
+    assert!((170..196).any(|x| (5..15).any(|y| pixel(&base, x, y)[0] > pixel(&ao, x, y)[0])));
+    assert_eq!(pixel(&base, 60, 10), pixel(&ao, 60, 10));
+    assert_eq!(pixel(&base, 214, 10), pixel(&ao, 214, 10));
+}
+
+#[test]
 fn ambient_occlusion_smoothing_stops_at_a_foreground_edge() {
     let mut scene = strip([0.14, 0.0, 0.14], 1.0, false);
     let mut plate = Primitive::new(
@@ -257,6 +286,22 @@ fn ambient_occlusion_bills_rotated_taps_and_three_rows_per_panel() {
             &scene,
             enabled.with_budget(enabled.budget.with_max_memory_bytes(requested)),
         );
+    }
+}
+
+#[test]
+fn ambient_occlusion_needs_no_scratch_when_a_panel_has_no_neighbors_on_an_axis() {
+    let scene = Scene::new();
+    let single = bare(PreviewView::Front).with_width(1).with_height(1);
+    let narrow = single.with_height(96);
+    let quad = single
+        .with_width(3)
+        .with_height(3)
+        .with_layout(PreviewLayout::Quad);
+    for config in [single, narrow, quad] {
+        let framebuffer = (config.width * config.height * 8) as usize;
+        let config = config.with_budget(config.budget.with_max_memory_bytes(framebuffer));
+        assert_eq!(image(&scene, config), image(&scene, config.with_ssao(true)));
     }
 }
 

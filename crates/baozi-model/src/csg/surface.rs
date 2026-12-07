@@ -7,16 +7,17 @@ use crate::NormalWeighting;
 use crate::budget::{ModelLedger, product};
 use crate::error::{ModelError, ModelErrorKind};
 use crate::lower::smooth_corner_normals_weighted;
-use crate::material::UvScaleMode;
 use crate::math::{
-    IDENTITY, Mat4D, Vec3D, canonical_float, cross, det3, dot, invert_affine, is_finite, length,
-    mul, normalize, sub, transform_point,
+    IDENTITY, Mat4D, Vec3D, canonical_float, det3, invert_affine, is_finite, mul, transform_point,
 };
 use crate::mesh::{EdgeMarks, VertId, canonical_edge};
 
 use super::{
     CsgControl, InstanceRunRecord, ProvenanceTable, SourceTriangle, Surface, SurfaceTriangle,
 };
+
+mod source_mapping;
+use source_mapping::SourceMapping;
 
 pub(super) struct RawSurface<'a> {
     pub positions: Vec<Vec3D>,
@@ -109,8 +110,11 @@ pub(super) fn raw<'a>(
                 })?;
             let vertices = outward_vertices(mesh, triangle, reflected);
             let points = vertices.map(|index| points[index as usize].map(canonical_float));
-            let local = points.map(|point| transform_point(&world_to_local, point));
-            let uv0 = local.map(|point| project_uv(source, point, &effective));
+            let mapping = SourceMapping::new(source, &local_to_world);
+            let locations = points.map(|point| mapping.locate(point));
+            let uv0 = std::array::from_fn(|i| {
+                mapping.uv(locations[i], points[i], &world_to_local, &effective)
+            });
             if !uv0.into_iter().flatten().all(f32::is_finite) {
                 return Err(ModelError::new(
                     ModelErrorKind::CsgError,
@@ -124,7 +128,7 @@ pub(super) fn raw<'a>(
                 source,
                 run,
                 uv0,
-                marks: restore_side_marks(source, points, &local_to_world),
+                marks: mapping.side_marks(locations),
             });
         }
     }
@@ -256,46 +260,6 @@ pub(super) fn reconstruct(
     })
 }
 
-fn restore_side_marks(
-    source: &SourceTriangle,
-    points: [Vec3D; 3],
-    local_to_world: &Mat4D,
-) -> [EdgeMarks; 3] {
-    let mut restored = [EdgeMarks::default(); 3];
-    for (side, marks) in source.edge_marks.into_iter().enumerate() {
-        if marks.is_empty() {
-            continue;
-        }
-        let [a, b] = [side, (side + 1) % 3]
-            .map(|corner| transform_point(local_to_world, source.local_positions[corner]));
-        let edge = sub(b, a);
-        let Some(unit) = normalize(edge) else {
-            continue;
-        };
-        let extent = length(edge);
-        let tolerance = extent * 1e-8
-            + 32.0 * f64::EPSILON * a.into_iter().chain(b).map(f64::abs).fold(0.0, f64::max);
-        // Do not let a large translation's error bound reach the opposite corner.
-        let opposite = transform_point(local_to_world, source.local_positions[(side + 2) % 3]);
-        let tolerance = tolerance.min(0.25 * length(cross(unit, sub(opposite, a))));
-        let on_segment = |point| {
-            let offset = sub(point, a);
-            let along = dot(unit, offset);
-            (-tolerance..=extent + tolerance).contains(&along)
-                && length(cross(unit, offset)) <= tolerance
-        };
-        // Compare in output space to avoid a lossy inverse round trip. A cut
-        // can replace corner IDs while keeping a subsegment of the source edge.
-        for (start, restored) in restored.iter_mut().enumerate() {
-            let end = (start + 1) % 3;
-            if on_segment(points[start]) && on_segment(points[end]) {
-                *restored |= marks;
-            }
-        }
-    }
-    restored
-}
-
 fn validate_export(mesh: &MeshGLP<f64, u32>, control: CsgControl<'_>) -> Result<(), ModelError> {
     if mesh.num_prop != 3
         || !mesh.vert_properties.len().is_multiple_of(3)
@@ -356,34 +320,6 @@ fn run_matrices(
         invert_affine(&local_to_world)?
     };
     Ok((local_to_world, world_to_local))
-}
-
-fn project_uv(source: &SourceTriangle, local: Vec3D, local_to_world: &Mat4D) -> [f32; 2] {
-    if let (UvScaleMode::WorldTexelDensity, Some(basis)) =
-        (source.meta.uv_scale_mode, source.meta.uv_basis)
-    {
-        return basis.project_transformed(local, local_to_world);
-    }
-    let [origin, second, third] = source.local_positions;
-    let first_edge = sub(second, origin);
-    let second_edge = sub(third, origin);
-    let offset = sub(local, origin);
-    let area = cross(first_edge, second_edge);
-    let axis = (0..3).fold(0, |largest, index| {
-        if area[index].abs() > area[largest].abs() {
-            index
-        } else {
-            largest
-        }
-    });
-    let second_weight = cross(offset, second_edge)[axis] / area[axis];
-    let third_weight = cross(first_edge, offset)[axis] / area[axis];
-    let first_weight = 1.0 - second_weight - third_weight;
-    std::array::from_fn(|i| {
-        (first_weight * f64::from(source.local_uvs[0][i])
-            + second_weight * f64::from(source.local_uvs[1][i])
-            + third_weight * f64::from(source.local_uvs[2][i])) as f32
-    })
 }
 
 struct EdgeIncidence {

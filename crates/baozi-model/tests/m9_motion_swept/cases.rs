@@ -151,6 +151,18 @@ fn stationary_nonadjacent_triangles_are_checked() {
 }
 
 #[test]
+fn stationary_endpoint_predicates_draw_from_the_work_budget() {
+    let a = layer(0., 0., [0, 1, 2]);
+    let points = [[2., 2., 0.], [2., 0.5, 0.], [0.5, 2., 0.]];
+    let b = triangle(points, points, [3, 4, 5]);
+    let mut work = ModelLedger::new(&ModelBudget::default());
+    // Twelve steps cover the broad phase of this stationary, overlapping-AABB pair.
+    work.charge_work(work.max_work_steps() - 12).unwrap();
+    let error = check(&[a, b], &mut work, CsgControl::default()).unwrap_err();
+    assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
+}
+
+#[test]
 fn motion_gate_bills_scratch_and_work_and_checks_cancellation() {
     let triangles = [layer(0., 1., [0, 1, 2]), layer(1., 2., [3, 4, 5])];
     let mut memory = ModelLedger::new(&ModelBudget {

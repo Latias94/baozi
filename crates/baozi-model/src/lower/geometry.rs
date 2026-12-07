@@ -10,7 +10,7 @@ use crate::NormalWeighting;
 use crate::budget::{ModelLedger, overflow};
 use crate::csg::{CsgControl, ProvenanceTable, Surface, SurfaceTriangle};
 use crate::error::{ModelError, ModelErrorKind};
-use crate::material::{FaceMeta, MaterialSlotId, TagInterner, UvScaleMode};
+use crate::material::{FaceMeta, MaterialSlotId, TagInterner};
 use crate::math::{
     Mat4D, Vec3D, det3, dot, invert_affine, is_finite, normalize, transform_point, transform_vec,
 };
@@ -85,16 +85,11 @@ pub(super) fn polygon_mesh(
                 corners.swap(1, 2);
             }
             let vertices = corners.map(|corner| corner.vertex.0);
-            let uv0 = corners.map(
-                |corner| match (face.meta.uv_scale_mode, face.meta.uv_basis) {
-                    (UvScaleMode::WorldTexelDensity, Some(basis)) => basis.project_transformed(
-                        mesh.positions[corner.vertex.0 as usize],
-                        placement.world,
-                    ),
-                    // Attached UVs are vertex values on the delivered triangles.
-                    _ => corner.uv0,
-                },
-            );
+            let uv0 = corners.map(|corner| {
+                face.meta
+                    .metric_uv(mesh.positions[corner.vertex.0 as usize], placement.world)
+                    .unwrap_or(corner.uv0)
+            });
             indices.push(vertices);
             groups.push((0, face.meta.smoothing_group));
             if let Some(ids) = &logical_ids {
@@ -404,6 +399,7 @@ mod tests {
     #[test]
     fn attached_corner_uvs_match_between_scene_and_csg() {
         use crate::csg::ManifoldSolid;
+        use crate::material::UvScaleMode;
 
         let mut mesh = make_box([2.0; 3]).unwrap();
         let face = &mut mesh.faces[0];

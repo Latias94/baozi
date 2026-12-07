@@ -90,6 +90,16 @@ fn legacy_patch_lengths_keep_their_bits_and_reject_invalid_indices() {
 }
 
 #[test]
+fn describe_align_requires_at_least_one_non_null_axis() {
+    let description = registry::describe(Some("align")).unwrap();
+    let schema = &description["node_ops"][0]["schema"];
+    assert_eq!(schema["required"], json!(["op", "source", "target"]));
+    let choices = ["x", "y", "z"]
+        .map(|axis| json!({"required": [axis], "properties": {(axis): {"not": {"type": "null"}}}}));
+    assert_eq!(schema["anyOf"], json!(choices));
+}
+
+#[test]
 fn describe_replacement_accepts_object_or_string_and_exposes_parameter_shapes() {
     let description = registry::describe(Some("replace_recipe")).unwrap();
     let recipe = &description["edit_ops"][0]["schema"]["properties"]["recipe"];

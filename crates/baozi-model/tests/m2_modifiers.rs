@@ -625,8 +625,15 @@ fn shell_accepts_concave_and_disconnected_sources_and_rejects_nonplanar_faces() 
             None,
         )
     };
-    for mesh in [&concave, &sliced, &pair] {
-        assert!(volume(&shell(mesh).unwrap()) > 0.);
+    let rod_wall = 8. - 7.8 * 0.8 * 0.8;
+    for (mesh, expected) in [
+        (&concave, 5. - 3.84 * 0.8),
+        (&sliced, rod_wall),
+        (&pair, 2. * rod_wall),
+    ] {
+        let wall = shell(mesh).unwrap();
+        near(volume(&wall), expected);
+        assert_eq!(wall.aabb(), mesh.aabb());
     }
     assert_eq!(
         shell(&bent).unwrap_err().kind,

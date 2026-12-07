@@ -39,6 +39,40 @@ def test_same_explicit_name_shares_identical_definitions_and_rejects_conflicts()
         model.Assembly().add(first).add(different).to_template_json()
 
 
+@pytest.mark.parametrize("radius_a,radius_b", [(1, 1.0), (1.0, 1)])
+def test_explicit_definition_names_share_equal_numbers(radius_a, radius_b):
+    first = model.Solid.sphere(radius_a).named("ball")
+    second = model.Solid.sphere(radius_b).named("ball")
+    assembly = model.Assembly().add(first).add(second)
+
+    for encode in (assembly.to_template_json, assembly.to_recipe_json):
+        recipe = json.loads(encode())
+        assert list(recipe["defs"]) == ["ball"]
+        assert [root["source"] for root in recipe["roots"]] == ["ball", "ball"]
+
+
+def test_definition_name_collection_stops_at_the_node_budget(monkeypatch):
+    def tree(depth):
+        if depth == 0:
+            return model.Solid.box((1, 1, 1)).named("leaf")
+        return tree(depth - 1).union(tree(depth - 1))
+
+    solid = tree(9)  # 1,023 separate expressions
+    get_attribute = model.Solid.__getattribute__
+    sources_read = 0
+
+    def count_source_reads(node, name):
+        nonlocal sources_read
+        if name == "_sources":
+            sources_read += 1
+        return get_attribute(node, name)
+
+    monkeypatch.setattr(model.Solid, "__getattribute__", count_source_reads)
+    with pytest.raises(BaoziLimitExceededError, match="nodes"):
+        solid.compile(budget={"max_nodes": 2})
+    assert sources_read <= 2
+
+
 def test_fixed_radial_arrays_keep_distinct_names():
     box = model.Solid.box((1, 1, 1))
     radial = box.array_radial(3, radius=2.0, rotate_items=False)

@@ -1,9 +1,12 @@
 #![forbid(unsafe_code)]
 
-use baozi_core::{LogicalMesh, Primitive, Scene, TopologyKind};
+use baozi_core::{
+    AuthoredTransform, LogicalMesh, Node, Primitive, Quat, Scene, TopologyKind, Vec3,
+};
 use baozi_eval::ContactMatingExemption;
 use baozi_session::{
-    DeliverySpec, HostDiagnostics, MemoryStore, Session, SessionControl, SessionError, SessionHost,
+    DeliverySpec, HostDiagnostics, MemoryStore, Session, SessionBudget, SessionControl,
+    SessionError, SessionHost,
 };
 use serde_json::{Value, json};
 
@@ -156,5 +159,181 @@ fn contact_counts_and_floating_parts_are_independent_of_pair_examples() {
     let summary = &result.data["spatial_summary"];
     assert_eq!(summary["unknown_pairs"], 72 * 71 / 2);
     assert_eq!(summary["floating_parts"], json!([]));
+    assert_eq!(summary["contact_incomplete"], true);
+}
+
+struct MeshlessScale;
+
+impl SessionHost for MeshlessScale {
+    fn condition_scene(
+        &self,
+        scene: &mut Scene,
+        _: &DeliverySpec,
+        _: &mut Vec<ContactMatingExemption>,
+        _: &SessionControl,
+    ) -> Result<HostDiagnostics, SessionError> {
+        let mut node = Node::new();
+        node.transform = AuthoredTransform::Trs {
+            translation: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::new(1e30, 1e30, 1e30),
+        };
+        let root = scene.add_root_node(node.clone());
+        scene.add_child_node(root, node).unwrap();
+        Ok(HostDiagnostics::default())
+    }
+}
+
+#[test]
+fn spatial_rest_bounds_allow_a_wide_meshless_hierarchy() {
+    let session = Session::new(MemoryStore::new()).with_host(MeshlessScale);
+    install(
+        &session,
+        json!({"schema_version":1, "defs":{"box":{"op":"box", "size":[1,1,1]}},
+            "roots":[{"source":"box"}]}),
+    );
+    for request in [
+        json!({"tool":"build"}),
+        json!({"tool":"query", "action":"lint"}),
+    ] {
+        let result = run(&session, request);
+        assert!(!result.rejected(), "{:?}", result.gate_failures);
+        let summary = &result.data["spatial_summary"];
+        assert_eq!(summary["bounds_min_m"], json!([-0.5, -0.5, -0.5]));
+        assert_eq!(summary["bounds_max_m"], json!([0.5, 0.5, 0.5]));
+        assert_eq!(summary["part_count"], 1);
+        assert_eq!(summary["triangle_count"], 12);
+    }
+}
+
+struct PointsBatch {
+    vertices: usize,
+    placements: usize,
+}
+
+impl SessionHost for PointsBatch {
+    fn condition_scene(
+        &self,
+        scene: &mut Scene,
+        _: &DeliverySpec,
+        _: &mut Vec<ContactMatingExemption>,
+        _: &SessionControl,
+    ) -> Result<HostDiagnostics, SessionError> {
+        let mesh = scene.add_mesh(LogicalMesh::new(vec![Primitive::new(
+            TopologyKind::Points,
+            vec![[2.0_f64, 4.0, 8.0]; self.vertices].into(),
+        )]));
+        let node = scene.add_root_node(Node::new());
+        let instance = scene.add_mesh_instance(node, mesh).unwrap();
+        scene[instance].instance_transforms =
+            Some(vec![AuthoredTransform::default(); self.placements]);
+        Ok(HostDiagnostics::default())
+    }
+}
+
+#[test]
+fn spatial_admission_checks_expanded_vertices_and_work_and_peak_scratch() {
+    for (resource, vertices, placements) in [
+        ("vertices", 32, 8),
+        ("work steps", 64, 128),
+        ("memory bytes", 1_024, 1),
+    ] {
+        let mut budget = SessionBudget::default();
+        match resource {
+            "vertices" => budget.model.max_vertices = 128,
+            "work steps" => budget.model.max_triangles = 0,
+            "memory bytes" => budget.model.max_memory_bytes = 4_096,
+            _ => unreachable!(),
+        }
+        let session = Session::new(MemoryStore::new())
+            .with_budget(budget)
+            .with_host(PointsBatch {
+                vertices,
+                placements,
+            });
+        install(&session, json!({"schema_version":1}));
+        let result = run(&session, json!({"tool":"build"}));
+        assert!(result.rejected(), "accepted spatial {resource} overflow");
+        assert!(result.data.get("spatial_summary").is_none());
+        assert!(
+            result.gate_failures.iter().any(|failure| {
+                failure.code == "budget_exceeded" && failure.message.contains(resource)
+            }),
+            "{:?}",
+            result.gate_failures
+        );
+    }
+}
+
+#[test]
+fn floating_names_skip_an_oversized_label_and_keep_shorter_labels() {
+    let session = Session::new(MemoryStore::new());
+    install(
+        &session,
+        json!({"schema_version":1, "defs":{"box":{"op":"box", "size":[1,1,1]}},
+            "roots":[{"source":"box", "name":"a".repeat(16 * 1024 + 1)},
+                     {"source":"box", "name":"shoe", "transform":{"translate":[3,0,0]}}]}),
+    );
+    let result = run(
+        &session,
+        json!({"tool":"build", "lint":{"contact_config":{"enabled":true}}}),
+    );
+    let summary = &result.data["spatial_summary"];
+    assert_eq!(summary["floating_parts_total"], 2);
+    assert_eq!(summary["floating_parts_truncated"], true);
+    assert_eq!(summary["floating_parts"], json!(["shoe"]));
+    assert_eq!(summary["contact_incomplete"], false);
+}
+
+struct OversizedMatingRelation;
+
+impl SessionHost for OversizedMatingRelation {
+    fn condition_scene(
+        &self,
+        scene: &mut Scene,
+        _: &DeliverySpec,
+        mating: &mut Vec<ContactMatingExemption>,
+        _: &SessionControl,
+    ) -> Result<HostDiagnostics, SessionError> {
+        let target = scene.mesh_instances[0].node;
+        let child = scene.mesh_instances[1].node;
+        mating.push(ContactMatingExemption {
+            target_leaf_nodes: vec![target; 4_097],
+            child_leaf_nodes: vec![child],
+            reference_node: target,
+            plane_point_local: [0.5, 0.0, 0.0],
+            plane_normal_local: [1.0, 0.0, 0.0],
+            u_axis_local: [0.0, 1.0, 0.0],
+            v_axis_local: [0.0, 0.0, 1.0],
+            footprint_min_uv: [-0.5, -0.5],
+            footprint_max_uv: [0.5, 0.5],
+            expected_gap_meters: 0.002,
+            band_tolerance_meters: 0.0002,
+            label: None,
+        });
+        Ok(HostDiagnostics::default())
+    }
+}
+
+#[test]
+fn mating_budget_exhaustion_marks_the_spatial_contact_summary_incomplete() {
+    let session = Session::new(MemoryStore::new()).with_host(OversizedMatingRelation);
+    install(
+        &session,
+        json!({"schema_version":1, "defs":{"box":{"op":"box", "size":[1,1,1]}},
+            "roots":[{"source":"box", "name":"target"},
+                     {"source":"box", "name":"child", "transform":{"translate":[1.002,0,0]}}]}),
+    );
+    let result = run(
+        &session,
+        json!({"tool":"build", "lint":{"contact_config":{"enabled":true,"max_triangle_checks":4096}}}),
+    );
+    assert_eq!(
+        result.data["lint"]["contacts"]["mating_budget_exceeded"],
+        true
+    );
+    let summary = &result.data["spatial_summary"];
+    assert_eq!(summary["unknown_pairs"], 0);
+    assert_eq!(summary["near_gap_pairs"], 1);
     assert_eq!(summary["contact_incomplete"], true);
 }

@@ -85,11 +85,11 @@ pub(crate) fn make_shell_with_control(
         Vec::new()
     };
     let opening = opening::Openings::new(source, &selection, ledger, control)?;
-    let mut layers = Layers::new(source, &opening.normals, ledger, control)?;
+    let mut layers = Layers::new(source, &opening, ledger, control)?;
     let (mut retained_corners, mut max_corners) = (0, 0);
-    for (face, plane) in source.faces.iter().zip(&opening.normals) {
+    for (i, face) in source.faces.iter().enumerate() {
         control.check()?;
-        if plane.is_none() {
+        if opening.normal(i).is_none() {
             retained_corners += face.corners.len();
             max_corners = max_corners.max(face.corners.len());
         }
@@ -131,7 +131,7 @@ pub(crate) fn make_shell_with_control(
 
     let surfaces = surface::Surface::new(
         source,
-        &opening.normals,
+        &opening,
         retained_corners - 2 * retained_faces,
         ledger,
         control,
@@ -175,12 +175,13 @@ pub(crate) fn make_shell_with_control(
     for (i, face) in source.faces.iter().enumerate() {
         control.check()?;
         let end = base + face.corners.len();
-        if let Some(normal) = opening.normals[i] {
+        if let Some(normal) = opening.normal(i) {
             for (h, &arc) in source.half_edges()[base..end].iter().zip(&arcs[base..end]) {
                 control.check()?;
                 let Some(arc) = arc else { continue };
                 let wall = source.half_edges()[h.twin.expect("closed edge").0 as usize].face;
                 let meta = &source.faces[wall.0 as usize].meta;
+                charge_metadata_work(meta, 1, ledger)?;
                 ledger.charge_buffer(meta.tags.len() + 1, 8)?;
                 ledger.charge_buffer(meta.origins.len(), size_of::<TagId>())?;
                 let (mut rim, tris) = rim_face(
@@ -195,6 +196,7 @@ pub(crate) fn make_shell_with_control(
                 delivery.push(rim, tris.map(|tri| (tri, normal)))?;
             }
         } else {
+            charge_metadata_work(&face.meta, 2, ledger)?;
             ledger.charge_buffer(face.meta.tags.len() + 1, 16)?;
             // The source tag charge covers one origin copy per source face.
             ledger.charge_buffer(face.meta.origins.len(), size_of::<TagId>())?;
@@ -281,21 +283,34 @@ struct Layers {
 impl Layers {
     fn new(
         source: &PolyMesh,
-        openings: &[Option<Vec3D>],
+        openings: &opening::Openings,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Self, ModelError> {
         let vertices = source.positions.len();
-        ledger.charge_buffer(vertices, size_of::<Option<VertId>>() + size_of::<VertId>())?;
+        ledger.charge_buffer(vertices, size_of::<VertId>())?;
+        ledger.charge_work(vertices)?;
+        let mut starts = Vec::with_capacity(vertices);
+        if openings.edges == 0 {
+            for index in 0..vertices {
+                control.check()?;
+                starts.push(VertId(index as u32));
+            }
+            return Ok(Self {
+                outer_ids: Vec::new(),
+                starts,
+                positions: Vec::new(),
+            });
+        }
+        ledger.charge_buffer(vertices, size_of::<Option<VertId>>())?;
         ledger.charge_work(source.half_edges().len())?;
         let mut outer_ids = vec![None; vertices];
         for edge in source.half_edges() {
             control.check()?;
-            if openings[edge.face.0 as usize].is_none() {
+            if openings.normal(edge.face.0 as usize).is_none() {
                 outer_ids[edge.origin.0 as usize] = Some(VertId(0));
             }
         }
-        let mut starts = Vec::with_capacity(vertices);
         for (index, out) in outer_ids.iter_mut().enumerate() {
             control.check()?;
             if out.is_some() {
@@ -311,7 +326,11 @@ impl Layers {
     }
 
     fn vertex(&self, source: VertId, inner: bool) -> VertId {
-        let outer = self.outer_ids[source.0 as usize].expect("retained vertex");
+        let outer = if self.outer_ids.is_empty() {
+            source
+        } else {
+            self.outer_ids[source.0 as usize].expect("retained vertex")
+        };
         VertId(outer.0 + if inner { self.starts.len() as u32 } else { 0 })
     }
 
@@ -358,6 +377,16 @@ impl Delivery<'_, '_> {
         self.tessellations.push(tessellation);
         Ok(())
     }
+}
+
+fn charge_metadata_work(
+    meta: &FaceMeta,
+    copies: usize,
+    ledger: &mut ModelLedger,
+) -> Result<(), ModelError> {
+    // The inner wall or rim also scans its copied tags before adding its own tag.
+    ledger.charge_work(product(copies + 1, meta.tags.len())?)?;
+    ledger.charge_work(product(copies, meta.origins.len())?)
 }
 
 fn intern_tag(
@@ -417,5 +446,6 @@ fn rim_face(
         })
         .collect();
     meta.uv_basis = Some(basis);
+    meta.uv_metric_tangents = None;
     Ok((Face { corners, meta }, tris))
 }

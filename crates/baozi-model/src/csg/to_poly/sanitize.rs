@@ -32,7 +32,7 @@ pub(super) fn sanitize_micro_edges(
     if candidates.is_empty() {
         return Ok(None);
     }
-    let mut local = LocalMesh::new(mesh, keys, work)?;
+    let mut local = LocalMesh::new(mesh, keys, &candidates, work)?;
     let mut collapses = 0;
     while !candidates.is_empty() {
         work.step(search_cost(candidates.len()))?;
@@ -113,12 +113,14 @@ struct LocalMesh<'a> {
     keys: &'a [FaceKey],
     triangles: Vec<Option<Triangle>>,
     fans: Vec<BTreeSet<usize>>,
+    short_neighbors: Vec<BTreeSet<VertId>>,
 }
 
 impl<'a> LocalMesh<'a> {
     fn new(
         source: &'a PolyMesh,
         keys: &'a [FaceKey],
+        candidates: &Candidates,
         work: &mut Work<'_, '_>,
     ) -> Result<Self, ModelError> {
         let mut fans = work.vec(source.positions.len())?;
@@ -137,12 +139,36 @@ impl<'a> LocalMesh<'a> {
                 fans[corner.vertex.0 as usize].insert(face);
             }
         }
-        Ok(Self {
+        let mut short_neighbors = work.vec(source.positions.len())?;
+        short_neighbors.resize_with(source.positions.len(), BTreeSet::new);
+        let mut local = Self {
             source,
             keys,
             triangles,
             fans,
-        })
+            short_neighbors,
+        };
+        for &(_, [a, b]) in candidates {
+            local.index_short_edge(a, b, work)?;
+        }
+        Ok(local)
+    }
+
+    fn index_short_edge(
+        &mut self,
+        a: VertId,
+        b: VertId,
+        work: &mut Work<'_, '_>,
+    ) -> Result<(), ModelError> {
+        for (from, to) in [(a, b), (b, a)] {
+            let neighbors = &mut self.short_neighbors[from.0 as usize];
+            work.step(search_cost(neighbors.len()))?;
+            if !neighbors.contains(&to) {
+                work.ledger.charge_memory(64)?;
+                neighbors.insert(to);
+            }
+        }
+        Ok(())
     }
 
     fn collapse(
@@ -152,6 +178,11 @@ impl<'a> LocalMesh<'a> {
         candidates: &mut Candidates,
         work: &mut Work<'_, '_>,
     ) -> Result<bool, ModelError> {
+        let neighbors = &self.short_neighbors[a.0 as usize];
+        work.step(search_cost(neighbors.len()))?;
+        if !neighbors.contains(&b) {
+            return Ok(false);
+        }
         let a_fan = &self.fans[a.0 as usize];
         let b_fan = &self.fans[b.0 as usize];
         work.step(product(
@@ -177,29 +208,43 @@ impl<'a> LocalMesh<'a> {
         if !a_link.can_join(&b_link, [first_opposite, second_opposite], work)? {
             return Ok(false);
         }
-        let (keep, moved) = if b_link.pinned { (b, a) } else { (a, b) };
-        let Some(uv) = self.homogeneous_uv([a, b], work)? else {
+        let (keep, moved, moved_link) = if b_link.pinned {
+            (b, a, &a_link)
+        } else {
+            (a, b, &b_link)
+        };
+        let Some(uv0) = self.homogeneous_uv([a, b], keep, work)? else {
             return Ok(false);
         };
         let kept_point = self.source.positions[keep.0 as usize];
-        let uv0 = uv.project(kept_point).map(|value| value as f32);
-        if !uv0.into_iter().all(f32::is_finite)
-            || !self.geometrically_safe(keep, moved, kept_point, work)?
-        {
+        if !self.geometrically_safe(keep, moved, kept_point, work)? {
             return Ok(false);
         }
         self.move_vertex(keep, moved, uv0, work)?;
+        for vertex in std::mem::take(&mut self.short_neighbors[moved.0 as usize]) {
+            let neighbors = &mut self.short_neighbors[vertex.0 as usize];
+            work.step(search_cost(neighbors.len()))?;
+            neighbors.remove(&moved);
+        }
+        for &vertex in &moved_link.vertices {
+            work.step(1)?;
+            if vertex != keep
+                && length(sub(self.source.positions[vertex.0 as usize], kept_point)) < threshold
+            {
+                self.index_short_edge(keep, vertex, work)?;
+            }
+        }
         // Only endpoints whose incident face sets changed can gain a legal candidate.
         for &vertex in a_link.vertices.union(&b_link.vertices) {
-            for &face in &self.fans[vertex.0 as usize] {
-                work.step(1)?;
-                let triangle = self.triangle(face);
-                for i in 0..3 {
-                    let edge = triangle.side(i);
-                    if edge.contains(&vertex) {
-                        schedule(self.source, edge, threshold, candidates, work)?;
-                    }
-                }
+            work.step(1)?;
+            for &other in &self.short_neighbors[vertex.0 as usize] {
+                schedule(
+                    self.source,
+                    canonical_edge(vertex, other),
+                    threshold,
+                    candidates,
+                    work,
+                )?;
             }
         }
         Ok(true)
@@ -219,7 +264,9 @@ impl<'a> LocalMesh<'a> {
             for i in 0..3 {
                 let edge = triangle.side(i);
                 if edge.contains(&vertex) {
-                    link.pinned |= is_feature(triangle.marks[i]);
+                    let marks = triangle.marks[i];
+                    link.pinned |=
+                        is_feature(marks) || marks.contains(EdgeMarks::TRIANGULATION_DIAGONAL);
                 } else {
                     link.vertices.extend(edge);
                     link.edges.insert(edge);
@@ -232,8 +279,9 @@ impl<'a> LocalMesh<'a> {
     fn homogeneous_uv(
         &self,
         [a, b]: Edge,
+        keep: VertId,
         work: &mut Work<'_, '_>,
-    ) -> Result<Option<AffineUv>, ModelError> {
+    ) -> Result<Option<[f32; 2]>, ModelError> {
         let faces = || {
             self.fans[a.0 as usize]
                 .union(&self.fans[b.0 as usize])
@@ -285,7 +333,11 @@ impl<'a> LocalMesh<'a> {
                 }
             }
         }
-        Ok(Some(uv))
+        let kept_uv = vertex_uvs[&keep];
+        let projected = uv
+            .project(self.source.positions[keep.0 as usize])
+            .map(|value| value as f32);
+        Ok((projected == kept_uv && projected.into_iter().all(f32::is_finite)).then_some(kept_uv))
     }
 
     fn geometrically_safe(
@@ -381,6 +433,7 @@ impl<'a> LocalMesh<'a> {
             keys.push(self.keys[id]);
         }
         let (positions, _) = compact_positions(&self.source.positions, &mut faces, work)?;
+        work.ledger.charge_geometry(positions.len(), count)?;
         let mut candidate =
             PolyMesh::new_with_control(positions, faces, self.source.tags.clone(), work.control)?;
         candidate.origins = self.source.origins.clone();

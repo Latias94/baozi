@@ -1,8 +1,8 @@
 use crate::budget::{ModelLedger, overflow, product};
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::{FaceMeta, TagId};
-use crate::math::Vec3D;
-use crate::mesh::{Corner, EdgeId, EdgeMarks, Face, PolyMesh, VertId};
+use crate::math::{Vec3D, cross, dot, length};
+use crate::mesh::{Corner, EdgeId, EdgeMarks, Face, FaceId, PolyMesh, VertId};
 
 use super::provenance::search_cost;
 use super::{CsgControl, surface::RawSurface};
@@ -12,7 +12,18 @@ mod coalesce;
 mod patch;
 mod sanitize;
 
-type FaceKey = (u32, u32);
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FaceKey {
+    run: u32,
+    source: FaceId,
+    logical: FaceId,
+}
+
+impl FaceKey {
+    fn logical_key(self) -> (u32, FaceId) {
+        (self.run, self.logical)
+    }
+}
 
 pub(super) fn recover(
     raw: RawSurface<'_>,
@@ -24,13 +35,13 @@ pub(super) fn recover(
     // Keep the billed, validated original as the rollback snapshot. The sanitizer
     // builds its own mutable local topology only when there are candidate edges.
     let (_, component_count) = raw.validate_surface_mesh_with_scratch(work.ledger, control, 0)?;
-    mark_new_seams(&mut raw, &keys, &mut work)?;
+    classify_edges(&mut raw, &keys, &mut work)?;
     let cleaned = sanitize::sanitize_micro_edges(&raw, &keys, component_count, &mut work)?;
     let (mesh, keys) = cleaned.unwrap_or((raw, keys));
     coalesce::coplanar_faces(mesh, &keys, component_count, &mut work)
 }
 
-fn mark_new_seams(
+fn classify_edges(
     mesh: &mut PolyMesh,
     keys: &[FaceKey],
     work: &mut Work<'_, '_>,
@@ -38,19 +49,58 @@ fn mark_new_seams(
     for index in 0..mesh.edges().len() {
         work.step(1)?;
         let [a, b] = mesh.edge_pair(EdgeId(index as u32))?;
-        if keys[a.face.0 as usize].0 == keys[b.face.0 as usize].0 {
+        let [key_a, key_b] = [a, b].map(|half| keys[half.face.0 as usize]);
+        let same_run = key_a.run == key_b.run;
+        let edge = [a.origin, a.destination];
+        let diagonal = mesh
+            .edge_marks(edge)
+            .contains(EdgeMarks::TRIANGULATION_DIAGONAL);
+        if same_run && !diagonal {
             continue;
         }
-        let normal_a = mesh.face_normal(a.face)?;
-        let normal_b = mesh.face_normal(b.face)?;
-        let angle = mesh.signed_dihedral_from_normals(a, normal_a, normal_b)?;
-        if angle.abs() > 1.0 {
-            mesh.mark_edge_categories(
-                a.origin,
-                a.destination,
-                EdgeMarks::BOOLEAN_SEAM | EdgeMarks::HARD,
-            );
+        let [normal_a, normal_b] = [mesh.face_normal(a.face)?, mesh.face_normal(b.face)?];
+        let coplanar = dot(normal_a, normal_b) > 0.0 && length(cross(normal_a, normal_b)) <= 1e-10;
+        let new_seam = !same_run
+            && mesh
+                .signed_dihedral_from_normals(a, normal_a, normal_b)?
+                .abs()
+                > 1.0;
+        if diagonal && (key_a.logical_key() != key_b.logical_key() || !coplanar) {
+            mesh.clear_triangulation_diagonal(edge);
         }
+        if new_seam {
+            mesh.mark_edge_categories(edge[0], edge[1], EdgeMarks::BOOLEAN_SEAM | EdgeMarks::HARD);
+        }
+    }
+    Ok(())
+}
+
+fn install_logical_groups(
+    mesh: &mut PolyMesh,
+    keys: &[FaceKey],
+    work: &mut Work<'_, '_>,
+) -> Result<(), ModelError> {
+    use std::collections::BTreeMap;
+    use std::collections::btree_map::Entry;
+
+    let mut representatives = BTreeMap::new();
+    let mut ids = work.vec(keys.len())?;
+    let mut shared = false;
+    for (index, key) in keys.iter().enumerate() {
+        work.step(search_cost(representatives.len()))?;
+        let current = FaceId(index as u32);
+        let representative = match representatives.entry(key.logical_key()) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                work.ledger.charge_memory(64)?;
+                *entry.insert(current)
+            }
+        };
+        shared |= representative != current;
+        ids.push(representative);
+    }
+    if shared {
+        mesh.set_logical_face_groups(ids);
     }
     Ok(())
 }

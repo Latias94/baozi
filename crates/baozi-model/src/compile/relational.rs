@@ -28,17 +28,44 @@ impl Evaluator<'_, '_> {
         }
         let source = self.eval(source)?;
         let target = self.eval(target)?;
-        let source_bounds = self.align_bounds(&source, "source")?;
+        let mut placed = source.as_ref().clone();
+        for row in &mut placed.mat[..3] {
+            row[3] = 0.0;
+        }
+        // Keep the source's linear transform and nested placements while measuring
+        // its anchors without the translation that alignment replaces.
+        let source_bounds = self.align_bounds(&placed, "source")?;
         let target_bounds = self.align_bounds(&target, "target")?;
-        let mut delta = [0.0; 3];
+        let mut expected = [None; 3];
         for (i, axis) in axes.into_iter().enumerate() {
             if let Some(axis) = axis {
                 let from = anchor(axis.source, source_bounds.min[i], source_bounds.max[i]);
                 let to = anchor(axis.target, target_bounds.min[i], target_bounds.max[i]);
-                delta[i] = (to - from) + axis.offset;
+                let goal = to + axis.offset;
+                placed.mat[i][3] = goal - from;
+                expected[i] = Some((axis.source, goal));
+            } else {
+                placed.mat[i][3] = source.mat[i][3];
             }
         }
-        source.as_ref().clone().transformed(&translate(delta))
+        invert_affine(&placed.mat)?;
+        let bounds = self.align_bounds(&placed, "source")?;
+        for (i, goal) in expected.into_iter().enumerate() {
+            if let Some((kind, goal)) = goal {
+                let actual = anchor(kind, bounds.min[i], bounds.max[i]);
+                let relative = 8.0 * f64::EPSILON;
+                let width_tolerance =
+                    relative * source_bounds.max[i] - relative * source_bounds.min[i];
+                let tolerance = width_tolerance.max(relative * goal.abs());
+                if (actual - goal).abs() > tolerance {
+                    return Err(ModelError::new(
+                        ModelErrorKind::InvalidRecipe,
+                        "align anchor cannot be resolved at the placed coordinates",
+                    ));
+                }
+            }
+        }
+        Ok(placed)
     }
 
     fn align_bounds(

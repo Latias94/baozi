@@ -13,6 +13,8 @@ use crate::math::{Mat4D, Vec3D};
 use crate::mesh::{EdgeMarks, FaceId};
 
 #[cfg(feature = "csg")]
+mod import;
+#[cfg(feature = "csg")]
 mod manifold_backend;
 #[cfg(feature = "csg")]
 mod provenance;

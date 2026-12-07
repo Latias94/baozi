@@ -9,8 +9,11 @@ use crate::mesh::{Corner, EdgeId, EdgeMarks, Face, FaceId, HalfEdge, PolyMesh};
 
 use super::patch::{AffineUv, Plane, area_vector};
 use super::{
-    FaceKey, Work, compact_positions, is_feature, non_manifold, search_cost, triangle_corners,
+    FaceKey, Work, compact_positions, install_logical_groups, is_feature, non_manifold,
+    search_cost, triangle_corners,
 };
+
+mod straight_seams;
 
 pub(super) fn coplanar_faces(
     mut mesh: PolyMesh,
@@ -21,9 +24,10 @@ pub(super) fn coplanar_faces(
     let (groups, mut loops) = partition(&mesh, keys, work)?;
     if loops.is_empty() {
         mark_internal_diagonals(&mut mesh, &groups, work)?;
+        install_logical_groups(&mut mesh, keys, work)?;
         return Ok(mesh);
     }
-    match assemble(&mesh, &groups, &mut loops, work)
+    match assemble(&mesh, keys, &groups, &mut loops, work)
         .and_then(|out| work.validate_rebuild(&out, component_count).map(|()| out))
     {
         Ok(mut out) => {
@@ -35,6 +39,7 @@ pub(super) fn coplanar_faces(
             // Retriangulation of a nearly coplanar boundary can fail in finite precision.
             work.control.check()?;
             mark_internal_diagonals(&mut mesh, &groups, work)?;
+            install_logical_groups(&mut mesh, keys, work)?;
             Ok(mesh)
         }
         Err(error) => Err(error),
@@ -44,6 +49,7 @@ pub(super) fn coplanar_faces(
 struct Boundary {
     corners: Vec<Corner>,
     triangles: Option<Vec<[u32; 3]>>,
+    inherited_diagonal: bool,
 }
 
 type Boundaries = BTreeMap<usize, Boundary>;
@@ -174,7 +180,11 @@ fn mergeable_boundary(
             if inherited_diagonal && triangles.is_none() {
                 return Ok(None);
             }
-            return Ok(Some(Boundary { corners, triangles }));
+            return Ok(Some(Boundary {
+                corners,
+                triangles,
+                inherited_diagonal,
+            }));
         }
     }
     Ok(None)
@@ -229,11 +239,14 @@ fn mark_internal_diagonals(
 
 fn assemble(
     mesh: &PolyMesh,
+    keys: &[FaceKey],
     groups: &[usize],
     loops: &mut Boundaries,
     work: &mut Work<'_, '_>,
 ) -> Result<PolyMesh, ModelError> {
+    let trim = straight_seams::trim(mesh, groups, loops, work)?;
     let mut faces = work.vec(mesh.faces.len())?;
+    let mut out_keys = work.vec(mesh.faces.len())?;
     let mut tessellations = work.vec(loops.len())?;
     let mut corner_count = 0;
     for (index, source) in mesh.faces.iter().enumerate() {
@@ -258,13 +271,19 @@ fn assemble(
             corners,
             meta: work.clone_meta(&source.meta)?,
         });
+        out_keys.push(keys[index]);
     }
     let (positions, remap) = compact_positions(&mesh.positions, &mut faces, work)?;
+    work.ledger
+        .charge_geometry(positions.len(), corner_count - 2 * faces.len())?;
     work.charge_mesh(positions.len(), faces.len(), corner_count)?;
     let mut result =
         PolyMesh::new_with_control(positions, faces, TagInterner::default(), work.control)?;
     for (index, edge) in mesh.edges().iter().enumerate() {
         work.step(1)?;
+        if edge.vertices.into_iter().any(|v| trim.removed(v)) {
+            continue;
+        }
         let mut marks = mesh.edge_marks(edge.vertices);
         if marks.is_empty() {
             let [first, second] = mesh.edge_pair(EdgeId(index as u32))?;
@@ -285,11 +304,17 @@ fn assemble(
         };
         result.mark_edge_categories(a, b, marks);
     }
+    for [a, b] in trim.joined {
+        work.step(1)?;
+        let [a, b] = [a, b].map(|v| remap[v.0 as usize].expect("joined seam endpoint"));
+        result.mark_edge_categories(a, b, EdgeMarks::BOOLEAN_SEAM | EdgeMarks::HARD);
+    }
     for (id, triangles) in tessellations {
         work.step(2 * search_cost(result.half_edges().len()))?;
         work.step(result.faces[id.0 as usize].corners.len() + triangles.len())?;
         result.set_face_tessellation(id, triangles)?;
     }
+    install_logical_groups(&mut result, &out_keys, work)?;
     work.control.check()?;
     Ok(result)
 }

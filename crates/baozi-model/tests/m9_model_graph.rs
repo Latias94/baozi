@@ -288,6 +288,25 @@ mod booleans {
         let result = build(&doc, &mut NoopAssetResolver).unwrap();
         assert_eq!(result.scene.meshes[0].primitives.len(), 2);
         assert_eq!(result.scene.meshes[1].primitives.len(), 1);
+        let blue = |primitive: &Primitive| {
+            primitive
+                .material
+                .is_some_and(|id| result.scene[id].name.as_deref() == Some("blue"))
+        };
+        let on_stock = |p: &Primitive, start: usize| {
+            let points = [0, 1, 2].map(|i| p.positions.get_f64(p.vertex_index(start + i)));
+            [2., 1., 2.].into_iter().enumerate().any(|(i, bound)| {
+                [-bound, bound]
+                    .into_iter()
+                    .any(|plane| points.iter().all(|point| point[i] == plane))
+            })
+        };
+        for primitive in &result.scene.meshes[0].primitives {
+            for corner in (0..primitive.corner_count()).step_by(3) {
+                assert_eq!(blue(primitive), on_stock(primitive, corner));
+            }
+        }
+        assert!(!blue(&result.scene.meshes[1].primitives[0]));
     }
 
     #[test]
@@ -338,4 +357,32 @@ mod booleans {
             );
         }
     }
+}
+
+#[cfg(feature = "csg")]
+#[test]
+fn one_millimeter_bevel_continues_over_the_open_notch_seam() {
+    let mut doc = json!({
+        "schema_version": 1,
+        "defs": {
+            "stock": {"op":"box", "size":[0.140,0.052,0.096]},
+            "housing_outer": {"op":"bevel_edges", "source":"stock", "selector":"vertical", "width":0.006, "segments":3, "assertion":{"exact_count":4}},
+            "slot": {"op":"box", "size":[0.048,0.024,0.040]},
+            "slot_cut": {"op":"align", "source":"slot", "target":"housing_outer", "y":{"source":"center","target":"max","offset":0.004}, "z":{"source":"center","target":"max","offset":0.008}},
+            "notch": {"op":"boolean", "operation":"difference", "left":"housing_outer", "right":"slot_cut"},
+            "beveled": {"op":"bevel_edges", "source":"notch", "selector":{"on_seam":{"a":"housing_outer","b":"slot_cut"}}, "width":0.001, "segments":1, "assertion":{"exact_count":6}}
+        },
+        "roots":[{"source":"beveled"}]
+    });
+    let result = build(&doc, &mut NoopAssetResolver).unwrap();
+    doc["roots"][0]["source"] = json!("notch");
+    let before = build(&doc, &mut NoopAssetResolver).unwrap();
+    let has_chamfer_corner = |model: &CompiledModel| {
+        model.scene.meshes[0].primitives.iter().any(|p| {
+            (0..p.positions.len())
+                .any(|i| length(sub(p.positions.get_f64(i), [0.024, 0.025, 0.047])) < 1e-12)
+        })
+    };
+    assert!(has_chamfer_corner(&result));
+    assert!(!has_chamfer_corner(&before));
 }

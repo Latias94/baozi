@@ -180,3 +180,40 @@ fn face_weighted_holed_boolean_cap_agrees_after_polygon_recovery() {
         ModelErrorKind::BudgetExceeded
     );
 }
+
+#[cfg(feature = "csg")]
+#[test]
+fn face_weighted_disconnected_source_islands_agree_between_tracks() {
+    let doc = json!({
+        "schema_version": 1,
+        "defs": {
+            "body": {"op":"external_solid", "logical_ref":"smooth"},
+            "slab": {"op":"box", "size":[4,0.4,4]},
+            "tool": {"op":"transform", "source":"slab", "transform":{"rotate_deg":[0,0,25]}},
+            "cut": {"op":"boolean", "operation":"difference", "left":"body", "right":"tool"},
+            "recovered": {"op":"tag_faces", "source":"cut", "selector":{"tag":"unused"}, "tag":"unused"}
+        },
+        "roots": [{"source":"cut"}, {"source":"recovered"}]
+    });
+    let mesh = baozi_model::primitives::make_cylinder(1., 1., 4., 8).unwrap();
+    let model = build(
+        &doc,
+        &mesh,
+        &ModelBudget::default(),
+        NormalWeighting::FaceWeighted,
+    )
+    .unwrap();
+    let direct: Vec<_> = points_and_normals(&model.scene.meshes[0]).collect();
+    let recovered: Vec<_> = points_and_normals(&model.scene.meshes[1]).collect();
+    assert!(recovered.iter().any(|(p, _)| p[1] == 2.));
+    assert!(recovered.iter().any(|(p, _)| p[1] == -2.));
+    for (a, b) in [(&direct, &recovered), (&recovered, &direct)] {
+        for (p, n) in a {
+            assert!(
+                b.iter()
+                    .any(|(q, m)| length(sub(*p, *q)) < 1e-7 && length(sub(*n, *m)) < 1e-6),
+                "no matching normal {n:?} at {p:?}"
+            );
+        }
+    }
+}

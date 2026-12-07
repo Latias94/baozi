@@ -72,8 +72,17 @@ impl Inset {
         };
         let left = |edge| unit([-dot(edge, v), dot(edge, u), 0.0]);
         let [a, b] = [left(sub(p, previous))?, left(sub(next, p))?];
-        let bisector = unit(add(a, b))?;
-        let [x, y, _] = mul_scalar(bisector, distance / dot(a, bisector));
+        let alignment = dot(a, b);
+        let [x, y, _] = if alignment >= 0.0 {
+            mul_scalar(add(a, b), distance / (1.0 + alignment))
+        } else {
+            // Solve both offset lines directly at acute corners, where their
+            // nearly opposing unit normals lose precision in the bisector.
+            let product = a[1] * b[0];
+            let determinant = a[0].mul_add(b[1], -product) + (-a[1]).mul_add(b[0], product);
+            let offset = distance / determinant;
+            [offset * (b[1] - a[1]), offset * (a[0] - b[0]), 0.0]
+        };
         let shift = add(down, add(mul_scalar(u, x), mul_scalar(v, y)));
         let (end, actual) = realize(p, shift)?;
         let projected = self.axes.map(|axis| dot(actual, axis));
@@ -108,11 +117,22 @@ impl Motion {
                 distance,
                 scale,
             } => {
-                let dilate = mul_scalar(sub(sub(p, origin), center), scale - 1.0);
-                let shift = add(dilate, mul_scalar(normal, distance));
+                let local = sub(p, origin);
+                let dilate = mul_scalar(sub(local, center), scale - 1.0);
+                let lift = mul_scalar(normal, distance);
+                let shift = add(dilate, lift);
                 let (end, actual) = realize(p, shift)?;
                 if distance != 0.0 {
                     require_offset(dot(sub(actual, dilate), normal), distance, distance.abs())?;
+                }
+                let tangent = length(cross(dilate, normal));
+                // A vertex at the centroid has no meaningful scale displacement.
+                let centroid_roundoff =
+                    8.0 * f64::EPSILON * length(local).max(length(center)) * (scale - 1.0).abs();
+                if tangent > centroid_roundoff {
+                    // Measure scale error in the cap plane independently of its lift.
+                    let error = sub(sub(actual, lift), dilate);
+                    require_offset(length(cross(error, normal)), 0.0, tangent)?;
                 }
                 Ok(end)
             }

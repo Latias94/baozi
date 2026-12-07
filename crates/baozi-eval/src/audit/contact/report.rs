@@ -207,7 +207,10 @@ impl ContactAuditReport {
     ///
     /// `None` means the identity or its label could not be retained within the audit limits.
     pub fn body_label(&self, body_index: usize) -> Option<&str> {
-        self.body_labels.get(body_index).map(String::as_str)
+        self.body_labels
+            .get(body_index)
+            .filter(|label| !label.is_empty())
+            .map(String::as_str)
     }
 }
 

@@ -265,6 +265,16 @@ def _json(value: object, *, sort_keys: bool = False) -> str:
     return json.dumps(value, default=_wire, allow_nan=False, sort_keys=sort_keys)
 
 
+def _normalize_definition_numbers(value: object) -> object:
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {key: _normalize_definition_numbers(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_normalize_definition_numbers(item) for item in value]
+    return value
+
+
 def _coordinate(value: _Number, *, preserve_zero: bool = False) -> _Number:
     if isinstance(value, _Symbol):
         return value
@@ -1497,6 +1507,7 @@ class _RecipeEncoder:
             node = pending.pop()
             if node in visited:
                 continue
+            self.check_budget(new_defs=len(visited) + 1)
             visited.add(node)
             if node._def_name is not None:
                 self._reserved_def_names.add(node._def_name)
@@ -1613,7 +1624,10 @@ class _RecipeEncoder:
                 references.update((key, self._seen[source]) for key, source in node._sources)
             if node._material is not None:
                 references["material"] = self.material(node._material)
-            key = (node._def_name, _json({**concrete, **references}, sort_keys=True))
+            definition: object = {**concrete, **references}
+            if node._def_name is not None:
+                definition = _normalize_definition_numbers(definition)
+            key = (node._def_name, _json(definition, sort_keys=True))
             if key not in self._definitions:
                 name = self._auto_def_name() if node._def_name is None else node._def_name
                 if name in self.defs:

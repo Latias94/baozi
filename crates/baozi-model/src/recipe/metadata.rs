@@ -179,6 +179,8 @@ pub struct SlotDescriptor {
     pub constraint: ValueConstraint,
     /// Optional documentation for this value.
     pub description: Option<&'static str>,
+    /// Whether a selector name can refer to a local shape inside a `.bzi` part.
+    pub(in crate::recipe) resolve_part_shape_name: bool,
     template_shape: Shape,
 }
 
@@ -204,10 +206,12 @@ pub enum DefaultHint {
 }
 
 /// Presence rule shared by fields in the same record variant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MutualExclusionGroup {
     /// Exactly one field with this group name must have a non-null value.
     ExactlyOne(&'static str),
+    /// At least one field with this group name must have a non-null value.
+    AtLeastOne(&'static str),
 }
 
 /// Selects a field's dimension using a string value elsewhere in its record.

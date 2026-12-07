@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use baozi_model::csg::CsgControl;
 use baozi_model::recipe::{AttachToParent, InstanceNode, NodeDef};
 use baozi_model::rig::{SkinBindDef, WeightStrategy};
 use baozi_model::selector::{EdgeSelector, FaceSelector};
@@ -180,68 +181,146 @@ macro_rules! def_edges {
 }
 use def_edges;
 
-pub(super) fn rename_def(recipe: &mut Recipe, from: &str, to: &str) {
-    fn rewrite(reference: &mut String, from: &str, to: &str) {
-        if reference == from {
-            to.clone_into(reference);
-        }
+pub(super) fn rename_def(
+    recipe: &mut Recipe,
+    from: &str,
+    to: &str,
+    rewrite_refs: bool,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<(), SessionError> {
+    if from == to || recipe.defs.contains_key(to) {
+        return Err(super::invalid_edit(format!(
+            "definition {to:?} is already in use"
+        )));
+    }
+    if !recipe.defs.contains_key(from) {
+        return Err(super::missing("definition", from));
     }
 
-    fn placements(nodes: &mut [InstanceNode], from: &str, to: &str) {
-        for node in nodes {
-            rewrite(&mut node.source, from, to);
-            placements(&mut node.children, from, to);
-        }
-    }
-
-    fn face_origins(selector: &mut FaceSelector, from: &str, to: &str) {
-        match selector {
-            FaceSelector::FromPart(name) => rewrite(name, from, to),
-            FaceSelector::And(items) | FaceSelector::Or(items) => {
-                for item in items {
-                    face_origins(item, from, to);
+    // Account for the key and all matching references before growing any strings.
+    let growth = to.len().saturating_sub(from.len());
+    if growth != 0 {
+        charge_rename_growth(ledger, growth)?;
+        if rewrite_refs {
+            visit_def_references(recipe, control, |reference| {
+                if reference == from {
+                    charge_rename_growth(ledger, growth)?;
                 }
-            }
-            FaceSelector::Not(item) => face_origins(item, from, to),
-            _ => {}
+                Ok(())
+            })?;
         }
     }
 
-    fn edge_origins(selector: &mut EdgeSelector, from: &str, to: &str) {
+    if rewrite_refs {
+        visit_def_references(recipe, control, |reference| {
+            if reference == from {
+                replace_name(reference, to)?;
+            }
+            Ok(())
+        })?;
+    }
+    control.check().map_err(invalid_model)?;
+    let (mut name, def) = recipe.defs.remove_entry(from).expect("checked definition");
+    replace_name(&mut name, to)?;
+    recipe.defs.insert(name, def);
+    Ok(())
+}
+
+fn charge_rename_growth(ledger: &mut ModelLedger, growth: usize) -> Result<(), SessionError> {
+    ledger
+        .charge_recipe_bytes(growth)
+        .and_then(|()| ledger.charge_memory(growth))
+        .map_err(|error| {
+            SessionError::new(
+                SessionErrorKind::BudgetExceeded,
+                format!("definition rename growth: {error}"),
+            )
+        })
+}
+
+fn replace_name(reference: &mut String, to: &str) -> Result<(), SessionError> {
+    reference
+        .try_reserve_exact(to.len().saturating_sub(reference.len()))
+        .map_err(|error| SessionError::new(SessionErrorKind::BudgetExceeded, error))?;
+    reference.clear();
+    reference.push_str(to);
+    Ok(())
+}
+
+fn visit_def_references(
+    recipe: &mut Recipe,
+    control: CsgControl<'_>,
+    mut visit: impl FnMut(&mut String) -> Result<(), SessionError>,
+) -> Result<(), SessionError> {
+    fn placements(
+        nodes: &mut [InstanceNode],
+        control: CsgControl<'_>,
+        visit: &mut impl FnMut(&mut String) -> Result<(), SessionError>,
+    ) -> Result<(), SessionError> {
+        for node in nodes {
+            control.check().map_err(invalid_model)?;
+            visit(&mut node.source)?;
+            placements(&mut node.children, control, visit)?;
+        }
+        Ok(())
+    }
+
+    fn face_origins(
+        selector: &mut FaceSelector,
+        control: CsgControl<'_>,
+        visit: &mut impl FnMut(&mut String) -> Result<(), SessionError>,
+    ) -> Result<(), SessionError> {
+        control.check().map_err(invalid_model)?;
+        match selector {
+            FaceSelector::FromPart(name) => visit(name),
+            FaceSelector::And(items) | FaceSelector::Or(items) => items
+                .iter_mut()
+                .try_for_each(|item| face_origins(item, control, visit)),
+            FaceSelector::Not(item) => face_origins(item, control, visit),
+            _ => Ok(()),
+        }
+    }
+
+    fn edge_origins(
+        selector: &mut EdgeSelector,
+        control: CsgControl<'_>,
+        visit: &mut impl FnMut(&mut String) -> Result<(), SessionError>,
+    ) -> Result<(), SessionError> {
+        control.check().map_err(invalid_model)?;
         match selector {
             EdgeSelector::OnSeam { a, b } => {
-                rewrite(a, from, to);
-                rewrite(b, from, to);
+                visit(a)?;
+                visit(b)
             }
-            EdgeSelector::And(items) | EdgeSelector::Or(items) => {
-                for item in items {
-                    edge_origins(item, from, to);
-                }
-            }
-            EdgeSelector::Not(item) => edge_origins(item, from, to),
-            _ => {}
+            EdgeSelector::And(items) | EdgeSelector::Or(items) => items
+                .iter_mut()
+                .try_for_each(|item| edge_origins(item, control, visit)),
+            EdgeSelector::Not(item) => edge_origins(item, control, visit),
+            _ => Ok(()),
         }
     }
 
     for node in recipe.defs.values_mut() {
+        control.check().map_err(invalid_model)?;
         for reference in def_edges!(&mut *node).into_iter().flatten() {
-            rewrite(reference, from, to);
+            visit(reference)?;
         }
         if let Some((_, selector)) = super::slots::face_selector_mut(node) {
-            face_origins(selector, from, to);
+            face_origins(selector, control, &mut visit)?;
         }
         match node {
-            NodeDef::Group { children } => placements(children, from, to),
-            NodeDef::BevelEdges { selector, .. } => edge_origins(selector, from, to),
+            NodeDef::Group { children } => placements(children, control, &mut visit)?,
+            NodeDef::BevelEdges { selector, .. } => edge_origins(selector, control, &mut visit)?,
             NodeDef::Subdivide { creases, .. } => {
                 for crease in creases {
-                    edge_origins(&mut crease.selector, from, to);
+                    edge_origins(&mut crease.selector, control, &mut visit)?;
                 }
             }
             _ => {}
         }
     }
-    placements(&mut recipe.roots, from, to);
+    placements(&mut recipe.roots, control, &mut visit)
 }
 
 pub(super) fn authored_placement<'a>(
