@@ -43,12 +43,17 @@ fn orbit_angles_use_the_scene_axes_and_report_exact_millidegrees() {
             elevation_millideg: -20_250
         }
     );
-    assert_eq!(panel.label, "ORBIT 35.125/-20.25");
+    assert_eq!(panel.label, "ORBIT(35.125,-20.25)");
 
     let hud = render_scene_preview(&scene, &bare(orbit).with_show_overlay(true), None).unwrap();
-    // The decimal point and slash lie inside the title strip, above the model.
-    assert_eq!(pixel(&hud.image, 11 + 6 * 8 + 2, 16), [231, 238, 248, 255]);
-    assert_eq!(pixel(&hud.image, 11 + 6 * 12 + 4, 10), [231, 238, 248, 255]);
+    // Check the ink cells for the opening parenthesis, decimal point, comma, and closing parenthesis.
+    for index in [5, 8, 12, 19] {
+        let left = 11 + 6 * index;
+        assert!(
+            (left..left + 5)
+                .any(|x| { (10..17).any(|y| pixel(&hud.image, x, y) == [231, 238, 248, 255]) })
+        );
+    }
 }
 
 #[test]
@@ -69,12 +74,8 @@ fn orbit_poles_have_fixed_vertical_axes_at_every_azimuth() {
             assert_eq!(at_pole.image, render(azimuth, elevation).image);
         }
         assert!(at_pole.report.coverage.covered_pixel_count > 10_000);
-        let marker = if elevation > 0.0 { 30 } else { 98 };
-        assert_eq!(pixel(&at_pole.image, 80, marker), [0x8d, 0xc7, 0xe9, 255]);
-        assert_eq!(
-            pixel(&at_pole.image, 80, 128 - marker),
-            [0xef, 0x90, 0x70, 255]
-        );
+        assert_eq!(pixel(&at_pole.image, 80, 30), [0x8d, 0xc7, 0xe9, 255]);
+        assert_eq!(pixel(&at_pole.image, 80, 98), [0xef, 0x90, 0x70, 255]);
     }
 }
 

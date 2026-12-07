@@ -17,7 +17,7 @@ const BACKING: [u8; 3] = [12, 16, 24];
 const MARGIN: usize = 6;
 const GAP: usize = 4;
 const GLYPH_HEIGHT: usize = 7;
-const ORBIT_LABEL_BYTES: usize = 22;
+const ORBIT_LABEL_BYTES: usize = "ORBIT(-179.999,-89.999)".len();
 
 pub(super) fn panel_label_bytes(layout: PreviewLayout) -> usize {
     if matches!(layout, PreviewLayout::Single(PreviewView::Orbit { .. })) {
@@ -41,7 +41,7 @@ pub(super) fn panel_label(view: PreviewView) -> Result<Cow<'static, str>, Previe
         .map_err(EvalError::from)?;
     let azimuth = f64::from(azimuth_millideg) / 1000.0;
     let elevation = f64::from(elevation_millideg) / 1000.0;
-    write!(label, "ORBIT {azimuth}/{elevation}").expect("writing to String succeeds");
+    write!(label, "ORBIT({azimuth},{elevation})").expect("writing to String succeeds");
     Ok(Cow::Owned(label))
 }
 
@@ -85,6 +85,9 @@ fn glyph(byte: u8) -> Option<[u8; GLYPH_HEIGHT]> {
         b'8' => [14, 17, 17, 14, 17, 17, 14],
         b'9' => [14, 17, 17, 15, 1, 1, 14],
         b'.' => [0, 0, 0, 0, 0, 0, 4],
+        b',' => [0, 0, 0, 0, 0, 4, 8],
+        b'(' => [2, 4, 8, 8, 8, 4, 2],
+        b')' => [8, 4, 2, 2, 2, 4, 8],
         b'-' => [0, 0, 0, 14, 0, 0, 0],
         b'_' => [0, 0, 0, 0, 0, 0, 31],
         b':' => [0, 0, 4, 0, 4, 0, 0],

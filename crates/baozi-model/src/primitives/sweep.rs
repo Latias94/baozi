@@ -190,9 +190,11 @@ impl PolyMesh {
                 "scale_end and profile_scale_curve are mutually exclusive",
             ));
         }
+        let uniform_stations = matches!(path, PathSpec::Arc { .. });
         let path = path.sample(ledger, control)?;
         if let Some(curve) = profile_scale_curve {
-            let (path, scales) = scale_curve::insert_knots(&path, curve, ledger, control)?;
+            let (path, scales) =
+                scale_curve::insert_knots(&path, curve, uniform_stations, ledger, control)?;
             Self::sweep_stations(
                 profile,
                 &path,

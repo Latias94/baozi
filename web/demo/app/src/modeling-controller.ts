@@ -3,7 +3,7 @@ import type { SceneCoordinator } from "./scene-coordinator.ts";
 import type { ModelPanelState } from "./ui/model-panel.ts";
 import {
   workerFailure, type HeadToken, type ModelingEdit, type ModelingOutcome,
-  type ModelCommand, type WorkerResults,
+  type ModelingPngOptions, type ModelCommand, type WorkerResults,
 } from "./worker/protocol.ts";
 
 interface Options {
@@ -99,14 +99,14 @@ export class ModelingController {
     this.submit({ op: "rollbackBzi", target });
   }
 
-  renderPng(): void {
+  renderPng(options?: ModelingPngOptions): void {
     const visibleRevision = this.options.scenes.visibleRevision;
     if (this.pending || !this.state.head?.recipe_rev || visibleRevision?.sourceKind !== "bzi") return;
     this.enqueue(async () => {
       if (!this.options.scenes.isVisible(visibleRevision)) return;
-      this.state.status = "Rendering clay preview…";
+      this.state.status = `Rendering ${options?.mode ?? "clay"} preview…`;
       this.refresh();
-      const bytes = await this.options.worker.model({ op: "renderBziPng", style: "clay", visibleRevision });
+      const bytes = await this.options.worker.model({ op: "renderBziPng", visibleRevision, options });
       this.state.status = "";
       this.options.onPng(bytes);
     });

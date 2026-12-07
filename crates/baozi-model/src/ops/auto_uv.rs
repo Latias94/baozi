@@ -1,16 +1,23 @@
 //! Deterministic model-space UV charting and square atlas packing.
 
-use crate::budget::{overflow, product};
+use crate::budget::overflow;
 use crate::csg::CsgControl;
 use crate::mesh::PolyMesh;
 use crate::{ModelError, ModelErrorKind, ModelLedger};
 
 mod charts;
+mod contact;
+mod gap;
 mod packing;
+mod predicates;
+mod sort;
 mod surface;
 #[cfg(test)]
 mod tests;
 mod validation;
+
+pub(crate) use predicates::orient_robust;
+pub(crate) use sort::{sort_chunks, sort_chunks_polling};
 
 type UvTriangle = [[f32; 2]; 3];
 const UNASSIGNED: usize = usize::MAX;
@@ -21,7 +28,8 @@ const UNASSIGNED: usize = usize::MAX;
 /// applies one uniform scale to all charts. UVs are attached to the local geometry
 /// and include `gutter_px` of padding on each side of each island at `resolution`.
 /// The angle limit in `0..=180` degrees applies to both the seed and neighboring
-/// normals. The resolution must exceed twice the gutter width.
+/// normals. Material boundaries are always chart seams. The resolution must
+/// exceed twice the gutter width.
 ///
 /// The returned island IDs are compact in first-appearance order, indexed by face
 /// index and then by [`PolyMesh::triangulate_face`] order. Faces that need two UVs at
@@ -61,16 +69,22 @@ pub fn auto_uv(
             work.step(1)?;
             *uv = layout.place(chart, charts.bounds[chart], charts.projected[i]);
         }
-        match validator.check(&uvs, &charts.islands, atlas, true, &mut work)? {
-            Ok(()) => break,
-            Err(validation::Invalid::Chart(chart))
-                if charts.split(chart, mesh, &surface, &mut work)? => {}
-            Err(_) => {
-                return Err(ModelError::new(
-                    ModelErrorKind::PrecisionCollapse,
-                    "auto_uv could not preserve triangle area, injectivity, or atlas padding at f32 precision",
-                ));
-            }
+        let split =
+            match validator.check(&uvs, &charts.islands, &surface, atlas, true, &mut work)? {
+                Ok(()) => break,
+                Err(validation::Invalid::Degenerate(triangle)) => {
+                    charts.split(triangle, mesh, &surface, &mut work)?
+                }
+                Err(validation::Invalid::Overlap(a, b)) => {
+                    charts.split(a.max(b), mesh, &surface, &mut work)?
+                }
+                Err(validation::Invalid::Atlas) => false,
+            };
+        if !split {
+            return Err(ModelError::new(
+                ModelErrorKind::PrecisionCollapse,
+                "auto_uv could not preserve triangle area, injectivity, or atlas padding at f32 precision",
+            ));
         }
     }
     charts.compact_ids(&mut work)?;
@@ -85,9 +99,9 @@ pub fn auto_uv(
 
 /// Returns compact, delivered-triangle island IDs if UV0 is a usable padded atlas.
 /// A chart may have either orientation, provided all its triangles agree. Adjacent
-/// triangles with matching endpoint UVs form one island. The outside boundary
-/// must have at least `gutter_px` pixels of clearance. Different islands must
-/// leave room for both gutters and the requested minimum sampling clearance.
+/// triangles sharing a material and matching endpoint UVs form one island. The
+/// outside boundary must have at least `gutter_px` pixels of clearance. Different
+/// islands must leave room for both gutters and the requested minimum sampling clearance.
 pub(crate) fn existing_islands(
     mesh: &PolyMesh,
     resolution: u32,
@@ -113,10 +127,12 @@ pub(crate) fn existing_islands(
         work.step(1)?;
         uvs.push(triangle.corners(mesh).map(|corner| corner.uv0));
     }
-    let islands = surface.uv_islands(&mut work)?;
+    let Some(islands) = surface.uv_islands(&mut work)? else {
+        return Ok(None);
+    };
     let mut validator = validation::Validator::new(uvs.len(), &mut work)?;
     let valid = validator
-        .check(&uvs, &islands, atlas, false, &mut work)?
+        .check(&uvs, &islands, &surface, atlas, false, &mut work)?
         .is_ok();
     control.check()?;
     Ok(valid.then_some(islands))
@@ -166,14 +182,18 @@ impl Work<'_> {
         if steps >= self.until_poll {
             self.control.check()?;
             self.until_poll = 256;
-        } else {
-            self.until_poll -= steps;
         }
+        self.until_poll = self.until_poll.saturating_sub(steps);
         self.ledger.charge_work(steps)
     }
 
-    fn sort(&mut self, len: usize) -> Result<(), ModelError> {
-        self.step(product(len, 1 + len.checked_ilog2().unwrap_or(0) as usize)?)
+    fn sort<T: Copy>(
+        &mut self,
+        values: &mut [T],
+        scratch: &mut Vec<T>,
+        compare: impl Fn(&T, &T) -> std::cmp::Ordering,
+    ) -> Result<(), ModelError> {
+        sort_chunks(values, scratch, compare, self.ledger, self.control)
     }
 
     fn vec<T>(&mut self, capacity: usize) -> Result<Vec<T>, ModelError> {
@@ -183,10 +203,13 @@ impl Work<'_> {
         Ok(result)
     }
 
-    fn filled<T: Clone>(&mut self, len: usize, value: T) -> Result<Vec<T>, ModelError> {
-        self.step(len)?;
+    fn filled<T: Copy>(&mut self, len: usize, value: T) -> Result<Vec<T>, ModelError> {
         let mut result = self.vec(len)?;
-        result.resize(len, value);
+        while result.len() < len {
+            let count = (len - result.len()).min(256);
+            self.step(count)?;
+            result.resize(result.len() + count, value);
+        }
         Ok(result)
     }
 

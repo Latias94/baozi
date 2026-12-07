@@ -3,8 +3,10 @@ use crate::math::{Vec3D, cross, dot, length, normalize, sub};
 use crate::mesh::PolyMesh;
 use crate::{ModelError, ModelErrorKind};
 
+use super::contact::{ProjectedTriangle, conflicts};
+use super::orient_robust;
 use super::surface::{Surface, Triangle};
-use super::validation::{Bounds, overlaps, turn};
+use super::validation::Bounds;
 use super::{UNASSIGNED, Work};
 
 pub(super) type Projection = [[f64; 2]; 3];
@@ -13,6 +15,7 @@ pub(super) struct Charts {
     pub(super) islands: Vec<usize>,
     pub(super) projected: Vec<Projection>,
     pub(super) bounds: Vec<Bounds>,
+    members: Vec<usize>,
 }
 
 impl Charts {
@@ -27,8 +30,8 @@ impl Charts {
             islands: work.filled(count, UNASSIGNED)?,
             projected: work.filled(count, [[0.0; 2]; 3])?,
             bounds: Vec::new(),
+            members: work.vec(count)?,
         };
-        let mut members = work.vec(count)?;
         let mut index = ChartIndex::new();
         let angle = angle_deg.to_radians();
         let mut neighbors = work.filled(count, [None; 3])?;
@@ -39,6 +42,7 @@ impl Charts {
                     let j = edge.triangle;
                     let allowed = !edge.uv_seam
                         && !edge.boolean_seam
+                        && !edge.material_seam
                         && within_angle(
                             surface.triangles[i].normal,
                             surface.triangles[j].normal,
@@ -62,12 +66,12 @@ impl Charts {
             let mut chart_bounds = Bounds::of(projected);
             charts.islands[first] = chart;
             charts.projected[first] = projected;
-            members.clear();
-            members.push(first);
+            charts.members.clear();
+            charts.members.push(first);
             index.clear();
             index.insert(first, chart_bounds, work)?;
             let mut head = 0;
-            while let Some(&current) = members.get(head) {
+            while let Some(&current) = charts.members.get(head) {
                 work.step(1)?;
                 head += 1;
                 for &(next, allowed) in neighbors[current].iter().flatten() {
@@ -93,14 +97,20 @@ impl Charts {
                         continue;
                     }
                     let candidate_bounds = Bounds::of(projected);
-                    if index.overlaps(projected, candidate_bounds, &charts.projected, work)? {
+                    if index.conflicts(
+                        surface,
+                        ProjectedTriangle::new(surface, next, projected, false),
+                        candidate_bounds,
+                        &charts.projected,
+                        work,
+                    )? {
                         continue;
                     }
                     index.insert(next, candidate_bounds, work)?;
                     chart_bounds.include(candidate_bounds);
                     charts.islands[next] = chart;
                     charts.projected[next] = projected;
-                    members.push(next);
+                    charts.members.push(next);
                 }
             }
             work.push(&mut charts.bounds, chart_bounds)?;
@@ -108,37 +118,86 @@ impl Charts {
         Ok(charts)
     }
 
-    // Projection can become non-injective after packing and rounding to f32.
-    // Reproject the offending chart as single triangles in delivery order.
+    // Isolate the offending triangle after packing and rounding. Keep the
+    // original projection for each remaining connected component, so a local
+    // collapse does not fragment an otherwise valid chart.
     pub(super) fn split(
         &mut self,
-        chart: usize,
+        offender: usize,
         mesh: &PolyMesh,
         surface: &Surface,
         work: &mut Work<'_>,
     ) -> Result<bool, ModelError> {
-        let mut count = 0;
+        let chart = self.islands[offender];
+        let mut remaining = false;
         for (i, island) in self.islands.iter_mut().enumerate() {
             work.step(1)?;
-            if *island != chart {
+            if *island == chart && i != offender {
+                *island = UNASSIGNED;
+                remaining = true;
+            }
+        }
+        if !remaining {
+            return Ok(false);
+        }
+
+        let bounds = self.reproject(mesh, surface, offender)?;
+        self.islands[offender] = self.bounds.len();
+        work.push(&mut self.bounds, bounds)?;
+
+        let mut next_chart = chart;
+        for first in 0..self.islands.len() {
+            work.step(1)?;
+            if self.islands[first] != UNASSIGNED {
                 continue;
             }
-            let triangle = &surface.triangles[i];
-            let projected = Basis::new(mesh, triangle).project(triangle.points(mesh));
-            if !positive(projected) {
-                return Err(projection_error());
+            self.members.clear();
+            self.members.push(first);
+            self.islands[first] = next_chart;
+            let mut bounds = Bounds::of(self.projected[first]);
+            while let Some(i) = self.members.pop() {
+                work.step(1)?;
+                for neighbor in surface.neighbors[i].iter().flatten() {
+                    let other = neighbor.triangle;
+                    if self.islands[other] == UNASSIGNED {
+                        self.islands[other] = next_chart;
+                        bounds.include(Bounds::of(self.projected[other]));
+                        self.members.push(other);
+                    }
+                }
             }
-            self.projected[i] = projected;
-            let bounds = Bounds::of(projected);
-            if count == 0 {
+            // A component consisting of one triangle gets its own local basis,
+            // just as the offending triangle does.
+            if surface.neighbors[first]
+                .iter()
+                .flatten()
+                .all(|neighbor| self.islands[neighbor.triangle] != next_chart)
+            {
+                bounds = self.reproject(mesh, surface, first)?;
+            }
+            if next_chart == chart {
                 self.bounds[chart] = bounds;
             } else {
-                *island = self.bounds.len();
                 work.push(&mut self.bounds, bounds)?;
             }
-            count += 1;
+            next_chart = self.bounds.len();
         }
-        Ok(count > 1)
+        Ok(true)
+    }
+
+    fn reproject(
+        &mut self,
+        mesh: &PolyMesh,
+        surface: &Surface,
+        index: usize,
+    ) -> Result<Bounds, ModelError> {
+        let triangle = &surface.triangles[index];
+        let projected = Basis::new(mesh, triangle).project(triangle.points(mesh));
+        if !positive(projected) {
+            return Err(projection_error());
+        }
+        self.projected[index] = projected;
+        Ok(Bounds::of(projected))
     }
 
     pub(super) fn compact_ids(&mut self, work: &mut Work<'_>) -> Result<(), ModelError> {
@@ -222,42 +281,48 @@ impl ChartIndex {
         Err(overflow())
     }
 
-    fn overlaps(
+    fn conflicts(
         &self,
-        triangle: Projection,
+        surface: &Surface,
+        triangle: ProjectedTriangle,
         bounds: Bounds,
         projected: &[Projection],
         work: &mut Work<'_>,
     ) -> Result<bool, ModelError> {
         for &root in self.roots.iter().rev().flatten() {
-            if self.overlaps_node(root, triangle, bounds, projected, work)? {
+            if self.conflicts_node(root, surface, triangle, bounds, projected, work)? {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    fn overlaps_node(
+    fn conflicts_node(
         &self,
         root: usize,
-        triangle: Projection,
+        surface: &Surface,
+        triangle: ProjectedTriangle,
         bounds: Bounds,
         projected: &[Projection],
         work: &mut Work<'_>,
     ) -> Result<bool, ModelError> {
         work.step(1)?;
         let node = &self.nodes[root];
-        if !node.bounds.overlaps(bounds) {
+        if !node.bounds.intersects(bounds) {
             return Ok(false);
         }
         match node.contents {
             Contents::Triangle(other) => {
                 work.step(1)?;
-                Ok(overlaps(triangle, projected[other], turn))
+                Ok(conflicts(
+                    surface,
+                    triangle,
+                    ProjectedTriangle::new(surface, other, projected[other], false),
+                ))
             }
             Contents::Branch([left, right]) => Ok(self
-                .overlaps_node(left, triangle, bounds, projected, work)?
-                || self.overlaps_node(right, triangle, bounds, projected, work)?),
+                .conflicts_node(left, surface, triangle, bounds, projected, work)?
+                || self.conflicts_node(right, surface, triangle, bounds, projected, work)?),
         }
     }
 }
@@ -300,7 +365,7 @@ fn within_angle(a: Vec3D, b: Vec3D, radians: f64) -> bool {
 }
 
 fn positive([a, b, c]: Projection) -> bool {
-    let area = turn(a, b, c);
+    let area = orient_robust(a, b, c);
     area > 0.0 && area.is_finite()
 }
 

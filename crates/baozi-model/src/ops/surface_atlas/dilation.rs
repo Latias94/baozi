@@ -3,21 +3,21 @@ use crate::budget::{ModelLedger, product};
 use crate::csg::CsgControl;
 use crate::error::ModelError;
 
-// The atlas admits two disjoint gutters between islands. Propagate only from
-// originally covered pixels, with a fixed Euclidean radius and stable seed IDs.
+// Read only original coverage. The closest foreground seed owns each empty texel,
+// with stable row-major tie breaks along the islands’ Voronoi boundaries.
 pub(super) fn dilate(
     maps: &mut RasterMaps,
     owners: &[u32],
     side: usize,
-    gutter: usize,
+    dilation_px: usize,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
-    if gutter == 0 {
+    if dilation_px == 0 {
         return Ok(());
     }
-    let radius = gutter * gutter;
-    ledger.charge_work(product(owners.len(), 2 + side.min(2 * gutter + 1))?)?;
+    let radius_squared = dilation_px * dilation_px;
+    ledger.charge_work(product(owners.len(), 3)?)?;
     let mut row_seeds = buffer(owners.len(), ledger)?;
     for (y, row) in owners.chunks_exact(side).enumerate() {
         control.check()?;
@@ -51,8 +51,10 @@ pub(super) fn dilate(
         }
         let x = pixel % side;
         let y = pixel / side;
-        let mut best = (radius + 1, u32::MAX);
-        for row in y.saturating_sub(gutter)..=(y + gutter).min(side - 1) {
+        let rows = y.saturating_sub(dilation_px)..=(y + dilation_px).min(side - 1);
+        ledger.charge_work(rows.end() - rows.start() + 1)?;
+        let mut best = (radius_squared + 1, u32::MAX);
+        for row in rows {
             let seed = row_seeds[row * side + x];
             if seed != u32::MAX {
                 let dx = x.abs_diff(seed as usize % side);
@@ -60,7 +62,7 @@ pub(super) fn dilate(
                 best = best.min((dx * dx + dy * dy, seed));
             }
         }
-        if best.0 <= radius {
+        if best.0 <= radius_squared {
             maps.copy(pixel, best.1 as usize);
         }
     }

@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 const WEAR_WIDTH: f64 = 0.4;
 const PAINT_ROUGHNESS: f32 = 0.8;
 
+#[path = "m10_bake_surface/atlas.rs"]
+mod atlas;
+
 fn wear() -> Value {
     json!({
         "wear_color": [0.8, 0.8, 0.8], "wear_roughness": 0.2, "wear_metallic": 1.0,
@@ -405,7 +408,10 @@ impl<'a> BakedMap<'a> {
     }
 
     fn new(scene: &'a Scene, name: &str, role: TextureRole) -> Self {
-        let primitive = primitive(scene, name);
+        Self::for_primitive(scene, primitive(scene, name), role)
+    }
+
+    fn for_primitive(scene: &'a Scene, primitive: &'a Primitive, role: TextureRole) -> Self {
         let image = image(scene, &scene[primitive.material.unwrap()], role);
         let ImageData::Encoded {
             bytes, media_type, ..
@@ -425,12 +431,29 @@ impl<'a> BakedMap<'a> {
         }
     }
 
-    fn at(&self, point: Vec3D) -> ([u8; 4], Vec3D) {
-        let primitive = self.primitive;
-        let uv = &primitive.texcoords[0];
+    fn corner_uv(&self, corner: usize) -> [f64; 2] {
+        let uv = &self.primitive.texcoords[0];
         let TexcoordValues::Vec2(values) = &uv.values else {
             panic!("expected UV0")
         };
+        let index = match uv.domain {
+            AttributeDomain::Vertex => self.primitive.vertex_index(corner),
+            AttributeDomain::Corner => corner,
+            _ => panic!("expected vertex or corner UVs"),
+        };
+        let [u, v] = values[index].map(f64::from);
+        [u, if self.flip_v { 1.0 - v } else { v }]
+    }
+
+    fn pixel(&self, x: usize, y: usize) -> [u8; 4] {
+        let row_stride = self.size[0] * self.channels + 1;
+        assert_eq!(self.scanlines[y * row_stride], 0);
+        let start = y * row_stride + 1 + x * self.channels;
+        self.scanlines[start..start + 4].try_into().unwrap()
+    }
+
+    fn at(&self, point: Vec3D) -> ([u8; 4], Vec3D) {
+        let primitive = self.primitive;
         for i in (0..primitive.corner_count()).step_by(3) {
             let corners = [i, i + 1, i + 2];
             let pos = positions(primitive, corners);
@@ -446,13 +469,8 @@ impl<'a> BakedMap<'a> {
                 continue;
             }
             let uv = corners.map(|corner| {
-                let index = match uv.domain {
-                    AttributeDomain::Vertex => primitive.vertex_index(corner),
-                    AttributeDomain::Corner => corner,
-                    _ => panic!("expected vertex or corner UVs"),
-                };
-                let [u, v] = values[index].map(f64::from);
-                [u, if self.flip_v { 1.0 - v } else { v }, 0.0]
+                let [u, v] = self.corner_uv(corner);
+                [u, v, 0.0]
             });
             let target = blend(uv, weights);
             let [w, h] = self.size;
@@ -463,11 +481,7 @@ impl<'a> BakedMap<'a> {
                 (y as f64 + 0.5) / h as f64,
                 0.0,
             ];
-            let row_stride = w * self.channels + 1;
-            assert_eq!(self.scanlines[y * row_stride], 0);
-            let start = y * row_stride + 1 + x * self.channels;
-            let rgba = self.scanlines[start..start + 4].try_into().unwrap();
-            return (rgba, blend(pos, barycentric(uv, center)));
+            return (self.pixel(x, y), blend(pos, barycentric(uv, center)));
         }
         panic!("no triangle covers {point:?}");
     }

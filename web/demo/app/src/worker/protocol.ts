@@ -114,9 +114,24 @@ export type ModelingEdit = (
   | { op: "rollbackBzi"; target: string }
 ) & { expectedHead: HeadToken | null };
 
+type PreviewStyle = "clay" | "shaded" | "normals" | "part_id";
+
+export interface ModelingPngOptions {
+  mode?: PreviewStyle | "wireframe" | "meshlets" | "albedo" | "contact";
+  view?: "iso" | "front" | "back" | "left" | "right" | "top" | "bottom"
+    | { orbit: { azimuth_deg: number; elevation_deg: number } };
+  studioIbl?: boolean;
+  focusPart?: string;
+  ghostAlpha?: number;
+  clipPlane?: { normal: [number, number, number]; offset_m: number };
+}
+
 export type ModelCommand = ModelingEdit
   | { op: "checkBzi" | "formatBzi"; source: string }
-  | { op: "renderBziPng"; style: "clay" | "shaded" | "normals" | "part_id"; visibleRevision: SceneRevision }
+  | ({ op: "renderBziPng"; visibleRevision: SceneRevision } & (
+    | { options?: ModelingPngOptions; style?: never }
+    | { options?: never; style: PreviewStyle }
+  ))
   | { op: "resetBzi" };
 
 type Bundle = { names: string[]; buffers: ArrayBuffer[]; primaryHint: string | null; config: LoadConfig };

@@ -15,7 +15,7 @@ use super::part_id::PartIds;
 use super::raster::Transparency;
 use super::scene::SceneInput;
 use super::shaded::{self, FrameMorphs, MaterialSamples, PrimitiveShaded, ShadedTriangle};
-use super::topology::visit_polygon_faces;
+use super::topology::{Section, visit_polygon_faces};
 use super::{CoverageReport, PreviewConfig, PreviewError, PreviewLayout, PreviewMode};
 
 const BYTES_PER_PIXEL: usize = size_of::<[u8; 4]>() + size_of::<f32>();
@@ -117,7 +117,7 @@ impl Admission {
         if shaded {
             admission.material_samples = MaterialSamples::new(input, budget.max_memory_bytes)?;
         }
-        let (mut placements, mut expanded_vertices) = (0, 0);
+        let (mut placements, mut input_vertices) = (0, 0);
         let mut scratch = Scratch::default();
         let [visible, hidden] = input.visit_meshes(|source| {
             let count = source.placement_count();
@@ -163,28 +163,25 @@ impl Admission {
                 let candidates = candidate_triangles(primitive, input.cancellation)?;
                 let surface = candidates != 0 || primitive.topology == TopologyKind::Polygons;
                 let triangles = if clipping {
-                    within("triangles", candidates.checked_mul(2), budget.max_triangles)?
+                    within(
+                        "triangles",
+                        candidates.checked_mul(Section::MAX_TRIANGLES_PER_CANDIDATE),
+                        budget.max_triangles,
+                    )?
                 } else {
                     candidates
                 };
-                let output_vertices = if clipping && surface {
-                    // A section can emit two independent triangles per candidate. An indexed
-                    // input can have more triangle corners than unique source vertices.
-                    within(
-                        "vertices",
-                        candidates
-                            .checked_mul(3)
-                            .and_then(|corners| vertices.max(corners).checked_mul(2)),
-                        budget.max_vertices,
-                    )?
+                // Section clipping emits three independent vertices for each output triangle.
+                let output_vertices = if clipping {
+                    within("vertices", triangles.checked_mul(3), budget.max_vertices)?
                 } else {
                     vertices
                 };
-                expanded_vertices = add(
+                input_vertices = add(
                     "vertices",
-                    expanded_vertices,
+                    input_vertices,
                     count,
-                    output_vertices,
+                    vertices,
                     budget.max_vertices,
                 )?;
                 admission.triangles = add(
@@ -457,7 +454,7 @@ fn working_bytes(
             PreviewMode::Contact => size_of::<ContactPaint>(),
             _ => 0,
         };
-    // Evaluation scratch is dropped before the framebuffer and projection stream are allocated.
+    // Output geometry coexists with evaluation scratch, then with the frame and projection stream.
     admission
         .vertices
         .checked_mul(size_of::<Vertex>())?

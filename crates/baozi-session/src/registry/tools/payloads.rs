@@ -57,12 +57,12 @@ pub(super) fn materialize() -> Value {
 pub(super) fn output_properties() -> Value {
     json!({
         "delivery": delivery(),
-        "renders": array(render(false)),
+        "renders": array(render()),
         "exports": array(object(json!({
             "filename": text(), "format": nullable(text()), "bake_at": nullable(pose()),
             "compress": nullable(string_enum(&["none", "quantize", "meshopt"])),
         }), &["filename"])),
-        "visual_diff": nullable(object(json!({ "against": revision(), "render": render(true) }), &["against", "render"])),
+        "visual_diff": nullable(object(json!({ "against": revision(), "render": visual_diff_render() }), &["against", "render"])),
         "checkout_recipe": nullable(object(json!({
             "filename": text(), "template": flag(), "asset_lock_filename": nullable(text()),
             "format": string_enum(&["json", "bzi"]),
@@ -94,59 +94,50 @@ pub(super) fn delivery() -> Value {
     )
 }
 
-fn render(visual_diff: bool) -> Value {
-    let modes: &[&str] = if visual_diff {
-        &["clay", "normals", "albedo"]
-    } else {
-        &[
-            "clay",
-            "normals",
-            "wireframe",
-            "meshlets",
-            "albedo",
-            "shaded",
-            "contact",
-            "part_id",
-        ]
-    };
-    let named_view = string_enum(&["iso", "front", "back", "left", "right", "top", "bottom"]);
-    let view = if visual_diff {
-        named_view
-    } else {
-        json!({"oneOf": [named_view, object(json!({"orbit": object(json!({
-            "azimuth_deg": {"type":"number", "minimum":-180, "maximum":180},
-            "elevation_deg": {"type":"number", "minimum":-90, "maximum":90},
-        }), &["azimuth_deg", "elevation_deg"])}), &["orbit"])]})
-    };
-    let mut properties = json!({
-        "filename": text(),
-        "mode": string_enum(modes),
-        "view": nullable(view),
-        "size": nullable(count()),
-    });
-    let effect = if visual_diff {
-        for field in ["focus_part", "ghost_alpha", "clip_plane"] {
-            properties[field] = json!({"type":"null"});
-        }
-        nullable(json!({"const": false}))
-    } else {
-        properties["show_grid"] = nullable(flag());
-        properties["show_overlay"] = nullable(flag());
-        properties["focus_part"] = nullable(text());
-        properties["ghost_alpha"] = nullable(json!({"type":"number", "minimum":0, "maximum":1}));
-        properties["clip_plane"] = nullable(object(
-            json!({
+fn named_render_view() -> Value {
+    string_enum(&["iso", "front", "back", "left", "right", "top", "bottom"])
+}
+
+fn render() -> Value {
+    let view = json!({"oneOf": [named_render_view(), object(json!({"orbit": object(json!({
+        "azimuth_deg": {"type":"number", "minimum":-180, "maximum":180},
+        "elevation_deg": {"type":"number", "minimum":-90, "maximum":90},
+    }), &["azimuth_deg", "elevation_deg"])}), &["orbit"])]});
+    object(
+        json!({
+            "filename": text(),
+            "mode": string_enum(&["clay", "normals", "wireframe", "meshlets", "albedo", "shaded", "contact", "part_id"]),
+            "view": nullable(view),
+            "size": nullable(count()),
+            "show_grid": nullable(flag()),
+            "show_overlay": nullable(flag()),
+            "focus_part": nullable(text()),
+            "ghost_alpha": nullable(json!({"type":"number", "minimum":0, "maximum":1})),
+            "clip_plane": nullable(object(json!({
                 "normal": {"type":"array", "minItems":3, "maxItems":3, "items":number()},
                 "offset_m": {"type":"number", "x-baozi-unit":"m"},
-            }),
-            &["normal", "offset_m"],
-        ));
-        nullable(flag())
-    };
-    properties["ssao"] = effect.clone();
-    properties["studio_ibl"] = effect.clone();
-    properties["show_dimensions"] = effect;
-    object(properties, &["filename"])
+            }), &["normal", "offset_m"])),
+            "ssao": nullable(flag()),
+            "studio_ibl": nullable(flag()),
+            "show_dimensions": nullable(flag()),
+        }),
+        &["filename"],
+    )
+}
+
+fn visual_diff_render() -> Value {
+    let disabled = nullable(json!({"const": false}));
+    object(
+        json!({
+            "filename": text(),
+            "mode": string_enum(&["clay", "normals", "albedo"]),
+            "view": nullable(named_render_view()),
+            "size": nullable(count()),
+            "ssao": disabled,
+            "show_dimensions": disabled,
+        }),
+        &["filename"],
+    )
 }
 
 pub(super) fn verify() -> Value {

@@ -183,6 +183,22 @@ fn closed_curve_merges_coincident_knots_and_welds_at_matching_endpoints() {
 }
 
 #[test]
+fn large_circular_arc_reuses_the_midpoint_at_its_segment_limit() {
+    let path = PathSpec::Arc {
+        center: [0.0; 3],
+        radius: 1_000.0,
+        normal: [0.0, 0.0, 1.0],
+        start_dir: [1.0, 0.0, 0.0],
+        angle_deg: 360.0,
+        segments: 64,
+        up_hint: Some([0.0, 0.0, 1.0]),
+        twist_deg: 0.0,
+    };
+    let recipe = sweep_recipe(path, None, Some(vec![[0., 1.], [0.5, 2.], [1., 1.]])).unwrap();
+    assert_eq!(triangles(&compile(&recipe, 64).unwrap()), 8 * 64);
+}
+
+#[test]
 fn sweep_rejects_invalid_scale_curves() {
     for (scale_end, knots) in [
         (None, vec![]),

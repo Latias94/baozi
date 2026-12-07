@@ -18,13 +18,19 @@ let finder_y = half_height - 12mm
 let viewfinder_x = half_width - 22mm
 let rangefinder_x = viewfinder_x - 25mm
 let housing_resolution: uint = 512
+// Keep seated parts within contact tolerance without overlapping solids.
+let seat_clearance = 0.025mm
+let pocket_depth = 4.75mm
+let top_plate_height = 5mm
+let base_plate_height = 3mm
+let top_plate_top = half_height + seat_clearance + top_plate_height
 
 // Recess the optical windows into the front face so the housing bake sees the pocket walls.
 housing_blank = chamfered_box(body_width, body_height, body_depth, 2.5mm)
 viewfinder_pocket = chamfered_box(22mm, 12mm, 13mm, 1.2mm) |
-    translate(viewfinder_x, finder_y, front_z + 1.75mm)
+    translate(viewfinder_x, finder_y, front_z + 6.5mm - pocket_depth)
 rangefinder_pocket = chamfered_box(13mm, 10mm, 13mm, 1mm) |
-    translate(rangefinder_x, finder_y, front_z + 1.75mm)
+    translate(rangefinder_x, finder_y, front_z + 6.5mm - pocket_depth)
 housing = difference(housing_blank, viewfinder_pocket, rangefinder_pocket) |
     paint(all, enamel)
 
@@ -78,8 +84,8 @@ housing_finish = project_decal {
     gutter_px: 4,
 }
 
-top_plate = chamfered_box(body_width - 5mm, 5mm, body_depth - 5mm, 1mm) | paint(all, alloy)
-base_plate = chamfered_box(body_width - 5mm, 3mm, body_depth - 5mm, 0.7mm) | paint(all, alloy)
+top_plate = chamfered_box(body_width - 5mm, top_plate_height, body_depth - 5mm, 1mm) | paint(all, alloy)
+base_plate = chamfered_box(body_width - 5mm, base_plate_height, body_depth - 5mm, 0.7mm) | paint(all, alloy)
 viewfinder = chamfered_box(19.2mm, 9.2mm, 1.8mm, 0.5mm) | paint(all, optics)
 rangefinder = chamfered_box(10.6mm, 7.6mm, 1.8mm, 0.5mm) | paint(all, optics)
 front_grip = chamfered_box(29mm, 25mm, 2.4mm, 0.75mm) | paint(all, grip_rubber)
@@ -89,6 +95,10 @@ let lens_y = -6mm
 let dial_radius = 24mm
 let dial_min_radius = dial_radius - 0.25mm
 let dial_max_radius = dial_radius + 0.25mm
+let mount_z = front_z + seat_clearance
+let dial_z = mount_z + 6mm + seat_clearance + 7mm
+let bezel_z = dial_z + 7mm + seat_clearance
+let lens_seat = 2.35mm
 
 mount = revolve {
     points_rz: [
@@ -140,8 +150,10 @@ bezel = revolve {
         [25mm, 5.5mm],
         [24.3mm, 6.2mm],
         [21mm, 6.2mm],
-        [20.2mm, 5.4mm],
-        [20.2mm, 2mm],
+        [20.3mm, 5.4mm],
+        [20.3mm, lens_seat],
+        [19.6mm, lens_seat],
+        [19.6mm, 1.8mm],
         [21.5mm, 1.2mm],
     ],
     segments: 48,
@@ -179,47 +191,47 @@ shutter_release = cylinder(3.2mm, 2mm, 32) | paint(all, anodized)
 camera = group {
     children: [
         { source: housing_finish, name: "Baked Housing" },
-        { source: top_plate, name: "Top Plate", translate: [0mm, half_height + 0.8mm, 0mm] },
-        { source: base_plate, name: "Base Plate", translate: [0mm, -half_height - 0.3mm, 0mm] },
+        { source: top_plate, name: "Top Plate", translate: [0mm, top_plate_top - top_plate_height / 2, 0mm] },
+        { source: base_plate, name: "Base Plate", translate: [0mm, -half_height - seat_clearance - base_plate_height / 2, 0mm] },
         {
             source: viewfinder,
             name: "Viewfinder Glass",
-            translate: [viewfinder_x, finder_y, front_z - 3.35mm]
+            translate: [viewfinder_x, finder_y, front_z - pocket_depth + 0.9mm + seat_clearance]
         },
         {
             source: rangefinder,
             name: "Rangefinder Glass",
-            translate: [rangefinder_x, finder_y, front_z - 3.35mm]
+            translate: [rangefinder_x, finder_y, front_z - pocket_depth + 0.9mm + seat_clearance]
         },
         {
             source: front_grip,
             name: "Front Grip",
-            translate: [half_width - 23mm, -10mm, front_z + 0.45mm]
+            translate: [half_width - 23mm, -10mm, front_z + 1.2mm + seat_clearance]
         },
-        { source: mount, name: "Lens Mount", translate: [lens_x, lens_y, front_z - 0.6mm] },
+        { source: mount, name: "Lens Mount", translate: [lens_x, lens_y, mount_z] },
         {
             source: focus_dial,
             name: "Focus Dial",
-            translate: [lens_x, lens_y, front_z + 12.2mm],
+            translate: [lens_x, lens_y, dial_z],
             rotate_deg: [90deg, 0deg, 0deg],
         },
-        { source: bezel, name: "Lens Bezel", translate: [lens_x, lens_y, front_z + 19mm] },
+        { source: bezel, name: "Lens Bezel", translate: [lens_x, lens_y, bezel_z] },
         {
             source: lens_element,
             name: "Front Lens Element",
-            translate: [lens_x, lens_y, front_z + 21.4mm]
+            translate: [lens_x, lens_y, bezel_z + lens_seat + seat_clearance]
         },
         {
             source: speed_dial,
             name: "Shutter Speed Dial",
-            translate: [half_width - 38mm, half_height + 3.2mm, 0mm]
+            translate: [half_width - 38mm, top_plate_top + seat_clearance, 0mm]
         },
         {
             source: shutter_release,
             name: "Shutter Release",
-            translate: [half_width - 15mm, half_height + 4.1mm, 0mm]
+            translate: [half_width - 15mm, top_plate_top + 1mm + seat_clearance, 0mm]
         },
     ],
 }
 
-root { source: camera, name: "Rangefinder Camera", translate: [0mm, half_height + 1.8mm, 0mm] }
+root { source: camera, name: "Rangefinder Camera", translate: [0mm, half_height + seat_clearance + base_plate_height, 0mm] }

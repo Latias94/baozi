@@ -62,6 +62,11 @@ pub(super) struct Section<'a> {
     pub(super) normals: Option<&'a [[f32; 3]]>,
 }
 
+impl Section<'_> {
+    // A plane clips a triangle to at most a quad, emitted as two independent triangles.
+    pub(super) const MAX_TRIANGLES_PER_CANDIDATE: usize = 2;
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct TriangleSource {
     pub(super) face: usize,

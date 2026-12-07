@@ -295,3 +295,40 @@ fn section_expansion_is_prebilled_only_when_enabled() {
     let exact = config.with_budget(budget.with_max_triangles(4).with_max_vertices(12));
     assert_eq!(render(exact).unwrap().report.coverage.rendered_triangles, 2);
 }
+
+#[test]
+fn indexed_section_budgets_input_positions_and_output_corners_separately() {
+    let mut positions = vec![[0.0_f64; 3]; 100];
+    positions[..3].copy_from_slice(&[[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [-1.0, 1.0, 0.0]]);
+    let mut triangle = Primitive::new(TopologyKind::Triangles, positions.into());
+    triangle.indices = Some(vec![0, 1, 2]);
+    let mut scene = Scene::new();
+    part(&mut scene, named("triangle"), None, triangle);
+
+    let options = cut([1.0, 0.0, 0.0], 0.0);
+    let config = bare(PreviewView::Front);
+    let budget = PreviewBudget::default().with_max_triangles(2);
+    let output = inspect(
+        &scene,
+        config.with_budget(budget.with_max_vertices(110)),
+        &options,
+    );
+    assert_eq!(output.report.coverage.rendered_triangles, 2);
+
+    let error = render_scene_preview_with_inspection(
+        &scene,
+        &config.with_budget(budget.with_max_vertices(99)),
+        &PreviewTextures::default(),
+        &options,
+        None,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        PreviewError::BudgetExceeded {
+            resource: "vertices",
+            requested: 100,
+            limit: 99,
+        }
+    ));
+}

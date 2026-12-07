@@ -11,18 +11,19 @@ use super::invalid_primitive;
 pub(super) fn insert_knots(
     path: &Path3D,
     curve: &[[f64; 2]],
+    uniform_stations: bool,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<(Path3D, Vec<f64>), ModelError> {
     validate_curve(curve, path.closed, ledger, control)?;
-    let (mut stations, total) = normalized_stations(path, ledger, control)?;
+    let (mut stations, coincidence) = normalized_stations(path, uniform_stations, ledger, control)?;
     // Snapping, counting and constructing the union each traverse the two sequences.
     let scan = stations
         .len()
         .checked_add(curve.len())
         .ok_or_else(overflow)?;
     ledger.charge_work(product(scan, 3)?)?;
-    snap_stations(&mut stations, curve, total, control)?;
+    snap_stations(&mut stations, curve, coincidence, control)?;
     let inserted = count_insertions(&stations, curve, control)?;
     let rings = path
         .points
@@ -116,6 +117,7 @@ fn validate_curve(
 
 fn normalized_stations(
     path: &Path3D,
+    uniform: bool,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<(Vec<f64>, f64), ModelError> {
@@ -126,15 +128,30 @@ fn normalized_stations(
     let segments = rings - usize::from(!path.closed);
     ledger.check_segments(u32::try_from(segments).map_err(|_| overflow())?)?;
     let count = segments.checked_add(1).ok_or_else(overflow)?;
-    ledger.charge_work(segments.checked_add(count).ok_or_else(overflow)?)?;
+    ledger.charge_work(if uniform {
+        count
+    } else {
+        segments.checked_add(count).ok_or_else(overflow)?
+    })?;
     ledger.charge_buffer(count, size_of::<f64>())?;
     control.check()?;
     let mut stations = station_buffer(count)?;
+    if uniform {
+        for i in 0..=segments {
+            control.check()?;
+            stations.push(i as f64 / segments as f64);
+        }
+        return Ok((stations, 0.0));
+    }
     let mut total = 0.0;
+    let mut lost = 0.0;
     stations.push(total);
     for i in 0..segments {
         control.check()?;
-        total += segment(path.points[i], path.points[(i + 1) % rings])?.1;
+        let corrected = segment(path.points[i], path.points[(i + 1) % rings])?.1 - lost;
+        let next = total + corrected;
+        lost = (next - total) - corrected;
+        total = next;
         stations.push(total);
     }
     if !total.is_finite() {
@@ -144,18 +161,20 @@ fn normalized_stations(
         control.check()?;
         *t /= total;
     }
-    Ok((stations, total))
+    // Positive chord lengths with compensated accumulation need only a few ulps
+    // of tolerance. Keep a physical minimum for coincidences beyond rounding.
+    Ok((
+        stations,
+        (8.0 * f64::EPSILON).max(MIN_SEGMENT_LENGTH / total),
+    ))
 }
 
 fn snap_stations(
     stations: &mut [f64],
     curve: &[[f64; 2]],
-    total: f64,
+    tolerance: f64,
     control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
-    // A knot can differ from an existing ring by the rounding error of the chord sum.
-    // Reuse that ring only when the implied split is within the path's minimum segment length.
-    let tolerance = (8.0 * f64::EPSILON * stations.len() as f64).min(MIN_SEGMENT_LENGTH / total);
     let mut knot = 0;
     for i in 1..stations.len() - 1 {
         control.check()?;

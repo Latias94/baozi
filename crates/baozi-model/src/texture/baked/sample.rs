@@ -1,5 +1,5 @@
 use baozi_core::{
-    ColorInterpretation, ImageData, PixelFormat, Scene, TexelFilter, TextureAddressMode,
+    ColorInterpretation, ImageData, ImageId, PixelFormat, Scene, TexelFilter, TextureAddressMode,
     TextureBinding, TextureChannel,
 };
 
@@ -19,6 +19,10 @@ enum Pixels<'a> {
 pub(crate) struct ImageSample<'a> {
     pixels: Pixels<'a>,
     binding: TextureBinding,
+    image: ImageId,
+    image_name: Option<&'a str>,
+    material_name: Option<&'a str>,
+    material_slot: u32,
     address: [TextureAddressMode; 2],
     filter: TexelFilter,
     uv_matrix: [[f64; 2]; 2],
@@ -30,6 +34,8 @@ impl<'a> ImageSample<'a> {
         binding: TextureBinding,
         scene: &'a Scene,
         generated: &GeneratedTextures,
+        material_name: Option<&'a str>,
+        material_slot: u32,
     ) -> Result<Self, ModelError> {
         if binding.uv_set != 0 || !binding.is_valid() {
             return Err(invalid(
@@ -74,6 +80,10 @@ impl<'a> ImageSample<'a> {
         Ok(Self {
             pixels,
             binding,
+            image: texture.image,
+            image_name: image.name.as_deref(),
+            material_name,
+            material_slot,
             address: sampler.map_or([TextureAddressMode::Repeat; 2], |s| {
                 [s.address_u, s.address_v]
             }),
@@ -87,7 +97,7 @@ impl<'a> ImageSample<'a> {
         self.binding
     }
 
-    pub(crate) fn sample(&self, uv: [f64; 2]) -> Option<[f32; 4]> {
+    pub(crate) fn sample(&self, uv: [f64; 2]) -> Result<Option<[f32; 4]>, ModelError> {
         let size = match &self.pixels {
             Pixels::Generated(pixels) => pixels.dimensions(),
             Pixels::Decoded { size, .. } => *size,
@@ -97,22 +107,35 @@ impl<'a> ImageSample<'a> {
             let uv = a * uv[0] + b * uv[1] + self.uv_offset[axis];
             axis_samples(uv, size[axis], self.address[axis], self.filter)
         };
-        let u = coordinate(0)?;
-        let v = coordinate(1)?;
-        let ab = mix(
-            self.pixel(u.first, v.first),
-            self.pixel(u.next, v.first),
-            u.weight,
-        );
-        let cd = mix(
-            self.pixel(u.first, v.next),
-            self.pixel(u.next, v.next),
-            u.weight,
-        );
-        let raw = mix(ab, cd, v.weight);
-        let mut value = [1.0; 4];
-        for (lane, &channel) in value.iter_mut().zip(self.binding.swizzle.as_slice()) {
-            *lane = match channel {
+        let (Some(u), Some(v)) = (coordinate(0), coordinate(1)) else {
+            return Ok(None);
+        };
+        let row = |y| u.interpolate(|x| self.pixel(x, y));
+        Ok(Some(v.interpolate(row)?))
+    }
+
+    fn pixel(&self, x: Option<usize>, y: Option<usize>) -> Result<[f32; 4], ModelError> {
+        let Some((x, y)) = x.zip(y) else {
+            return Ok([0.0; 4]);
+        };
+        let (raw, is_float) = match &self.pixels {
+            Pixels::Generated(pixels) => (pixels.pixel(x, y), false),
+            Pixels::Decoded {
+                size,
+                format,
+                bytes,
+            } => (
+                decoded_pixel(*format, bytes, y * size[0] + x),
+                format.is_float(),
+            ),
+        };
+        let mut rgba = [1.0; 4];
+        for (i, (lane, &channel)) in rgba
+            .iter_mut()
+            .zip(self.binding.swizzle.as_slice())
+            .enumerate()
+        {
+            let value = match channel {
                 TextureChannel::Red => raw[0],
                 TextureChannel::Green => raw[1],
                 TextureChannel::Blue => raw[2],
@@ -120,28 +143,25 @@ impl<'a> ImageSample<'a> {
                 TextureChannel::Zero => 0.0,
                 TextureChannel::One => 1.0,
             };
-        }
-        Some(value)
-    }
-
-    fn pixel(&self, x: Option<usize>, y: Option<usize>) -> [f32; 4] {
-        let Some((x, y)) = x.zip(y) else {
-            return [0.0; 4];
-        };
-        let mut rgba = match &self.pixels {
-            Pixels::Generated(pixels) => pixels.pixel(x, y),
-            Pixels::Decoded {
-                size,
-                format,
-                bytes,
-            } => decoded_pixel(*format, bytes, y * size[0] + x),
-        };
-        if self.binding.color_interpretation == ColorInterpretation::SrgbColor {
-            for channel in &mut rgba[..3] {
-                *channel = ColorInterpretation::srgb_to_linear_channel(*channel);
+            // The roles sampled by the baker write normalized BaseColor or ORM.
+            if is_float && !(0.0..=1.0).contains(&value) {
+                return Err(invalid(format!(
+                    "image {} ({:?}) texel ({x}, {y}) channel {channel:?} is outside the finite [0, 1] range for {:?} on material slot {} ({:?})",
+                    self.image.0,
+                    self.image_name,
+                    self.binding.role,
+                    self.material_slot,
+                    self.material_name,
+                )));
             }
+            *lane = if i < 3 && self.binding.color_interpretation == ColorInterpretation::SrgbColor
+            {
+                ColorInterpretation::srgb_to_linear_channel(value)
+            } else {
+                value
+            };
         }
-        rgba
+        Ok(rgba)
     }
 }
 
@@ -149,6 +169,25 @@ struct AxisSamples {
     first: Option<usize>,
     next: Option<usize>,
     weight: f32,
+}
+
+impl AxisSamples {
+    fn interpolate(
+        &self,
+        get: impl Fn(Option<usize>) -> Result<[f32; 4], ModelError>,
+    ) -> Result<[f32; 4], ModelError> {
+        if self.weight == 1.0 {
+            return get(self.next);
+        }
+        let first = get(self.first)?;
+        if self.first == self.next || self.weight == 0.0 {
+            return Ok(first);
+        }
+        let next = get(self.next)?;
+        Ok(std::array::from_fn(|i| {
+            first[i] + (next[i] - first[i]) * self.weight
+        }))
+    }
 }
 
 fn axis_samples(
@@ -193,7 +232,7 @@ fn decoded_pixel(format: PixelFormat, bytes: &[u8], index: usize) -> [f32; 4] {
     let pixel = &bytes[index * stride..][..stride];
     let mut rgba = [0.0, 0.0, 0.0, 1.0];
     for (channel, value) in rgba.iter_mut().enumerate().take(format.channels()) {
-        let value_at = match stride / format.channels() {
+        *value = match stride / format.channels() {
             1 => f32::from(pixel[channel]) / 255.0,
             2 => {
                 f32::from(u16::from_le_bytes(
@@ -202,11 +241,6 @@ fn decoded_pixel(format: PixelFormat, bytes: &[u8], index: usize) -> [f32; 4] {
             }
             _ => f32::from_le_bytes(pixel[channel * 4..][..4].try_into().unwrap()),
         };
-        *value = if value_at.is_finite() {
-            value_at.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
     }
     if format == PixelFormat::Bgra8 {
         rgba.swap(0, 2);
@@ -214,10 +248,6 @@ fn decoded_pixel(format: PixelFormat, bytes: &[u8], index: usize) -> [f32; 4] {
     rgba
 }
 
-fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
-    std::array::from_fn(|axis| a[axis] + (b[axis] - a[axis]) * t)
-}
-
-fn invalid(message: &str) -> ModelError {
+fn invalid(message: impl Into<String>) -> ModelError {
     ModelError::new(ModelErrorKind::InvalidRecipe, message)
 }

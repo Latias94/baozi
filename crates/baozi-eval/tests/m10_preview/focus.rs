@@ -251,6 +251,36 @@ fn named_focus_uses_canonical_labels_for_batches_and_sampled_visibility() {
 }
 
 #[test]
+fn missing_focus_label_has_a_bounded_utf8_excerpt() {
+    let mut scene = Scene::new();
+    part(
+        &mut scene,
+        named("target"),
+        None,
+        cuboid([-0.5; 3], [0.5; 3]),
+    );
+    let config = bare(PreviewView::Front).with_width(8).with_height(8);
+    let config = config.with_budget(config.budget.with_max_memory_bytes(4096));
+    let label = "界".repeat(3414);
+    let expected_excerpt = "界".repeat(21);
+    let options = PreviewInspection::default().with_focus_part(label);
+    let error = render_scene_preview_with_inspection(
+        &scene,
+        &config,
+        &PreviewTextures::default(),
+        &options,
+        None,
+    )
+    .unwrap_err();
+    let PreviewError::InvalidConfig(message) = error else {
+        panic!("{error}");
+    };
+    assert!(message.len() < 160);
+    assert!(message.contains(&format!("{expected_excerpt:?}...")));
+    assert!(message.contains("10242 bytes"));
+}
+
+#[test]
 fn focus_admits_ghost_memory_before_allocating_the_queue() {
     let (scene, _) = chassis_and_screw();
     let pose = ScenePose::from_rest(&scene).unwrap();

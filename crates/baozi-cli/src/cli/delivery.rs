@@ -291,8 +291,8 @@ pub(crate) struct InspectionArgs {
     #[arg(long, value_name = "NAME")]
     pub(crate) focus_part: Option<String>,
     /// Set context opacity when focusing [default: 0.18].
-    #[arg(long, value_name = "ALPHA", value_parser = parse_ghost_alpha)]
-    pub(crate) ghost_alpha: Option<f32>,
+    #[arg(long, value_name = "ALPHA", value_parser = parse_ghost_alpha, allow_hyphen_values = true)]
+    pub(crate) ghost_alpha: Option<f64>,
     /// Keep the half-space dot(point, unit normal) <= offset in world meters.
     #[arg(long, value_name = "NX,NY,NZ,OFFSET", value_parser = parse_clip_plane, allow_hyphen_values = true)]
     pub(crate) clip_plane: Option<RenderClipPlane>,
@@ -321,7 +321,7 @@ impl InspectionArgs {
         let mut inspection = PreviewInspection::default();
         inspection.focus_part.clone_from(&self.focus_part);
         if let Some(alpha) = self.ghost_alpha {
-            inspection.ghost_alpha = alpha;
+            inspection.ghost_alpha = alpha as f32;
         }
         inspection.clip_plane = self.clip_plane.map(|plane| PreviewClipPlane {
             normal: plane.normal,
@@ -347,8 +347,8 @@ fn parse_orbit(raw: &str) -> Result<[f64; 2], String> {
     Ok(angles)
 }
 
-fn parse_ghost_alpha(raw: &str) -> Result<f32, &'static str> {
-    raw.parse::<f32>()
+fn parse_ghost_alpha(raw: &str) -> Result<f64, &'static str> {
+    raw.parse::<f64>()
         .ok()
         .filter(|value| (0.0..=1.0).contains(value))
         .ok_or("expected an opacity in [0, 1]")

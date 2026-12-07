@@ -103,6 +103,33 @@ fn json_auto_uv_reports_atlas_capacity_at_the_definition() {
 }
 
 #[test]
+fn surface_operations_preserve_the_original_implicit_part() {
+    let mut doc = json!({
+        "schema_version": 1,
+        "defs": {
+            "a": {"op": "box", "size": [2, 2, 2]},
+            "b": {"op": "auto_uv", "source": "a", "resolution": 128, "gutter_px": 8},
+            "baked": {"op": "bake_surface_maps", "source": "a", "resolution": 128},
+            "decal": {
+                "op": "project_decal", "source": "a", "face_selector": {"tag": "missing"},
+                "projection": {"kind": "planar", "origin": [0, 1, 0], "u_axis": [1, 0, 0],
+                    "v_axis": [0, 0, -1], "width_m": 2, "height_m": 2, "max_depth_m": 0.1,
+                    "front_facing_only": true},
+                "pattern": {"kind": "caution_stripes", "color_a": [1, 0, 0, 1],
+                    "color_b": [1, 0, 0, 1], "count": 2, "angle_deg": 0}
+            },
+            "checked": {"op": "tag_faces", "source": "b", "selector": {"from_part": "a"},
+                "tag": "checked", "assertion": {"exact_count": 6}}
+        },
+        "roots": [{"source": "checked"}]
+    });
+    for source in ["b", "baked", "decal"] {
+        doc["defs"]["checked"]["source"] = json!(source);
+        build(&doc, &mut NoopAssetResolver).unwrap();
+    }
+}
+
+#[test]
 fn json_auto_uv_rejects_group_and_external_inputs() {
     let mut assets = MemoryAssetResolver::new();
     let mut scene = Scene::new();

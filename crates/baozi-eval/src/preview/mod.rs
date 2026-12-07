@@ -264,39 +264,73 @@ pub fn render_contact_preview_with_analysis(
     contacts: ContactAnalysis,
     cancellation: Option<&CancellationToken>,
 ) -> Result<PreviewOutput, PreviewError> {
+    let mut output = render_prepared_contact(
+        scene,
+        pose,
+        config,
+        &contacts,
+        &Inspection::default(),
+        cancellation,
+    )?;
+    output.report.contacts = Some(contacts.report);
+    Ok(output)
+}
+
+/// Renders [`PreviewMode::Contact`] with prepared evidence and optional focus or section clipping.
+///
+/// Supply analysis computed for the given scene and pose, or for authored rest when `pose` is
+/// `None`. Inspection affects framing and visible geometry. The output copies the full contact
+/// report. The preview budget reserves space for the copy using the analysis size as an upper
+/// bound. The supplied analysis is borrowed.
+pub fn render_contact_preview_with_analysis_and_inspection(
+    scene: &Scene,
+    pose: Option<&ScenePose>,
+    config: &PreviewConfig,
+    contacts: &ContactAnalysis,
+    inspection: &PreviewInspection,
+    cancellation: Option<&CancellationToken>,
+) -> Result<PreviewOutput, PreviewError> {
+    check_cancelled(cancellation)?;
+    let inspection = Inspection::new(inspection, scene.space.unit_scale_to_meters.unwrap_or(1.0))?;
+    let mut output =
+        render_prepared_contact(scene, pose, config, contacts, &inspection, cancellation)?;
+    output.report.contacts = Some(contacts.report.clone());
+    Ok(output)
+}
+
+fn render_prepared_contact(
+    scene: &Scene,
+    pose: Option<&ScenePose>,
+    config: &PreviewConfig,
+    contacts: &ContactAnalysis,
+    inspection: &Inspection<'_>,
+    cancellation: Option<&CancellationToken>,
+) -> Result<PreviewOutput, PreviewError> {
     check_cancelled(cancellation)?;
     let retained = contacts
         .bytes()
         .ok_or_else(|| memory_error(usize::MAX, config.budget.max_memory_bytes))?;
     let config = config.with_mode(PreviewMode::Contact);
     let textures = PreviewTextures::default();
-    let inspection = Inspection::default();
-    let contacts = ContactInput::Ready(Box::new(contacts));
+    let contacts = ContactInput::Ready(contacts);
     with_reserved_memory(&config, retained, |config| match pose {
         Some(pose) => render_pose(
             scene,
             pose,
             config,
             &textures,
-            &inspection,
+            inspection,
             contacts,
             cancellation,
         ),
-        None => render_scene(
-            scene,
-            config,
-            &textures,
-            &inspection,
-            contacts,
-            cancellation,
-        ),
+        None => render_scene(scene, config, &textures, inspection, contacts, cancellation),
     })
 }
 
 enum ContactInput<'a> {
     Default,
     Configured(&'a ContactAuditConfig),
-    Ready(Box<ContactAnalysis>),
+    Ready(&'a ContactAnalysis),
 }
 
 fn render_pose(
@@ -327,9 +361,9 @@ fn render_pose(
         .then(|| WidePose::new(scene, pose, cancellation))
         .transpose()?;
     let analysis = match contacts {
-        ContactInput::Ready(analysis) => Some(*analysis),
+        ContactInput::Ready(_) => None,
         _ if config.mode != PreviewMode::Contact => None,
-        contacts => {
+        _ => {
             let defaults = ContactAuditConfig::default();
             let options = match contacts {
                 ContactInput::Configured(options) => options,
@@ -370,7 +404,10 @@ fn render_pose(
             flip_winding: basis.flip_winding,
             mode: config.mode,
             wide: wide.as_ref(),
-            contact: analysis.as_ref(),
+            contact: match contacts {
+                ContactInput::Ready(prepared) => Some(prepared),
+                _ => analysis.as_ref(),
+            },
             parts: parts.as_ref(),
             evaluator: &evaluator,
             clip_plane: inspection.clip_plane,

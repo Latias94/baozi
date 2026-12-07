@@ -186,8 +186,12 @@ pub struct RenderSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus_part: Option<String>,
     /// Context opacity in `[0, 1]` when focusing. Defaults to `0.18`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ghost_alpha: Option<f32>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_ghost_alpha",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ghost_alpha: Option<f64>,
     /// Clip against a world-space section plane, leaving the cut open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clip_plane: Option<RenderClipPlane>,
@@ -220,7 +224,7 @@ impl RenderSpec {
         let mut inspection = PreviewInspection::default();
         inspection.focus_part.clone_from(&self.focus_part);
         if let Some(alpha) = self.ghost_alpha {
-            inspection.ghost_alpha = alpha;
+            inspection.ghost_alpha = alpha as f32;
         }
         inspection.clip_plane = self.clip_plane.map(|plane| PreviewClipPlane {
             normal: plane.normal,
@@ -240,8 +244,8 @@ impl RenderSpec {
                 "visual comparison cannot enable ssao or show_dimensions",
             ));
         }
-        if self.studio_ibl == Some(true) {
-            return Err(invalid("visual comparison cannot enable studio_ibl"));
+        if self.studio_ibl.is_some() {
+            return Err(invalid("visual comparison does not support studio_ibl"));
         }
         if matches!(self.view, Some(RenderView::Orbit { .. })) {
             return Err(invalid("visual comparison does not support an orbit view"));
@@ -262,6 +266,19 @@ impl RenderSpec {
     }
 }
 
+fn deserialize_ghost_alpha<'de, D: Deserializer<'de>>(de: D) -> Result<Option<f64>, D::Error> {
+    let alpha = Option::deserialize(de)?;
+    validate_ghost_alpha(alpha).map_err(serde::de::Error::custom)?;
+    Ok(alpha)
+}
+
+fn validate_ghost_alpha(alpha: Option<f64>) -> Result<(), SessionError> {
+    if alpha.is_some_and(|value| !(0.0..=1.0).contains(&value)) {
+        return Err(invalid("ghost_alpha must be in [0, 1]"));
+    }
+    Ok(())
+}
+
 /// An image comparison against another committed revision.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -274,11 +291,50 @@ pub struct VisualDiffSpec {
 }
 
 fn visual_render<'de, D: Deserializer<'de>>(de: D) -> Result<RenderSpec, D::Error> {
-    let render = RenderSpec::deserialize(de)?;
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct VisualDiffRender {
+        filename: String,
+        #[serde(default)]
+        mode: RenderMode,
+        view: Option<RenderView>,
+        size: Option<u32>,
+        ssao: Option<bool>,
+        show_dimensions: Option<bool>,
+    }
+
+    let wire: VisualDiffRender = deserialize_object(de)?;
+    let render = RenderSpec {
+        filename: wire.filename,
+        mode: wire.mode,
+        view: wire.view,
+        size: wire.size,
+        show_grid: None,
+        show_overlay: None,
+        ssao: wire.ssao,
+        show_dimensions: wire.show_dimensions,
+        studio_ibl: None,
+        focus_part: None,
+        ghost_alpha: None,
+        clip_plane: None,
+    };
     render
         .visual_diff_mode()
         .map_err(serde::de::Error::custom)?;
     Ok(render)
+}
+
+pub(crate) fn validate_render_outputs(
+    renders: &[RenderSpec],
+    visual_diff: Option<&VisualDiffSpec>,
+) -> Result<(), SessionError> {
+    if let Some(diff) = visual_diff {
+        diff.render.visual_diff_mode()?;
+    }
+    for render in renders {
+        validate_ghost_alpha(render.ghost_alpha)?;
+    }
+    Ok(())
 }
 
 /// Encoding of an expanded recipe or template checkout.
@@ -407,9 +463,7 @@ impl BuildRequest {
                 }
             }
             BuildAction::Build => {
-                if let Some(diff) = &self.visual_diff {
-                    diff.render.visual_diff_mode()?;
-                }
+                validate_render_outputs(&self.renders, self.visual_diff.as_ref())?;
                 if !self.artifact_ids.is_empty() {
                     return Err(invalid("artifact_ids require action materialize"));
                 }

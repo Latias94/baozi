@@ -152,7 +152,6 @@ fn inspection_flags_validate_the_cli_shape() {
             &["--orbit", "20,30", "--layout", "quad"][..],
             "requires a single view",
         ),
-        (&["--ghost-alpha", "1.1"][..], "opacity in [0, 1]"),
         (&["--clip-plane", "0,0,0,0"][..], "finite nonzero normal"),
     ] {
         let mut args = vec!["render", "in.glb", "out.png"];
@@ -171,4 +170,29 @@ fn inspection_flags_validate_the_cli_shape() {
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert_eq!(result.status.code(), Some(2), "{stderr}");
     assert!(stderr.contains("--render"), "{stderr}");
+}
+
+#[test]
+fn ghost_alpha_is_range_checked_in_render_and_session_build() {
+    let temp = tempfile::tempdir().unwrap();
+    for prefix in [
+        &["render", "in.glb", "out.png"][..],
+        &[
+            "session",
+            "build",
+            "--session",
+            "work",
+            "--render",
+            "out.png",
+        ][..],
+    ] {
+        for alpha in ["-1e-50", "1.00000001"] {
+            let mut args = prefix.to_vec();
+            args.extend(["--ghost-alpha", alpha]);
+            let result = command(temp.path(), &args);
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert_eq!(result.status.code(), Some(2), "{args:?}: {stderr}");
+            assert!(stderr.contains("opacity in [0, 1]"), "{args:?}: {stderr}");
+        }
+    }
 }

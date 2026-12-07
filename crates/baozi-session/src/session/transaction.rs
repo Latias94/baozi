@@ -11,6 +11,7 @@ use crate::history::{
     read_revision_with_inputs,
 };
 use crate::materialize::{DeliveryScope, ObservedTargets, protection::InputProtection};
+use crate::request::validate_render_outputs;
 use crate::revision::{BziBudget, bzi_control};
 use crate::store::{Maintenance, ObjectKind, object_id};
 use crate::{
@@ -58,10 +59,8 @@ impl Session {
             self.authorize_write(control)?;
         }
         control.check()?;
-        if let SessionRequest::Edit(edit) = &request
-            && let Some(diff) = &edit.outputs.visual_diff
-        {
-            diff.render.visual_diff_mode()?;
+        if let SessionRequest::Edit(edit) = &request {
+            validate_render_outputs(&edit.outputs.renders, edit.outputs.visual_diff.as_ref())?;
         }
         let (request_id, expected) = request.mutation().expect("mutation request");
         check_request_id(request_id)?;

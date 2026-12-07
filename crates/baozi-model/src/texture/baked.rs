@@ -45,6 +45,8 @@ impl GeneratedTextures {
         u32::try_from(scene.textures.len()).map_err(|_| overflow())?;
         ledger.charge_memory(size_of::<Image>() + size_of::<Texture>() + size_of::<TextureId>())?;
         ledger.charge_memory(name.len().checked_add(9).ok_or_else(overflow)?)?;
+        // SharedBytes moves the encoded Vec into an Arc, retaining its allocation.
+        ledger.charge_memory(size_of::<Vec<u8>>() + 2 * size_of::<usize>())?;
         reserve(&mut scene.images, 1)?;
         reserve(&mut scene.textures, 1)?;
         reserve(&mut self.baked, 1)?;
@@ -91,11 +93,8 @@ impl BakedPixels {
     ) -> Result<Self, ModelError> {
         control.check()?;
         let layout = Layout::new(resolution, resolution, Format::Rgba)?;
-        // Encoding uses a fallibly reserved Vec. Moving its contents into the
-        // scene's shared byte slice temporarily holds a second encoded buffer.
         let bytes = layout.working_bytes()?;
         ledger.charge_texture(bytes, resolution, resolution)?;
-        ledger.charge_memory(layout.png_bytes)?;
         ledger.charge_work(bytes.checked_add(layout.png_bytes).ok_or_else(overflow)?)?;
         let rows = resolution as usize;
         let count = layout.pixel_bytes / 4;
@@ -123,4 +122,45 @@ pub(crate) fn unit_byte(value: f32) -> u8 {
 fn reserve<T>(vec: &mut Vec<T>, count: usize) -> Result<(), ModelError> {
     vec.try_reserve_exact(count)
         .map_err(|err| ModelError::new(ModelErrorKind::BudgetExceeded, err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ModelBudget;
+
+    #[test]
+    fn dual_bake_maps_reuse_the_charged_png_buffer() {
+        let layout = Layout::new(64, 64, Format::Rgba).unwrap();
+        let texture_bytes = 2 * layout.working_bytes().unwrap();
+        let overhead = size_of::<Image>()
+            + size_of::<Texture>()
+            + size_of::<TextureId>()
+            + size_of::<Vec<u8>>()
+            + 2 * size_of::<usize>()
+            + 9;
+        let max_memory_bytes = texture_bytes + 2 * overhead + size_of::<Sampler>() + 7;
+        let mut ledger = ModelLedger::new(&ModelBudget {
+            max_memory_bytes,
+            max_total_texture_bytes: texture_bytes,
+            ..ModelBudget::default()
+        });
+        let mut scene = Scene::new();
+        let mut generated = GeneratedTextures::new(0);
+        let control = CsgControl::default();
+        let base = BakedPixels::new(64, [0; 4], &mut ledger, control).unwrap();
+        let orm = BakedPixels::new(64, [255, 255, 0, 255], &mut ledger, control).unwrap();
+        for (name, pixels) in [("base", base), ("orm", orm)] {
+            generated
+                .register(&mut scene, pixels, name.into(), &mut ledger, control)
+                .unwrap();
+        }
+        assert_eq!(scene.textures.len(), 2);
+        assert_eq!(ledger.usage().memory_bytes, max_memory_bytes);
+        assert_eq!(ledger.usage().texture_bytes, texture_bytes);
+        assert_eq!(
+            ledger.charge_memory(1).unwrap_err().kind,
+            ModelErrorKind::BudgetExceeded
+        );
+    }
 }

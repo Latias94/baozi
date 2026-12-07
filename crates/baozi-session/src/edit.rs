@@ -420,6 +420,7 @@ pub(crate) fn apply_ops_with_control(
     bzi_budget: &mut BziBudget,
     control: CsgControl<'_>,
 ) -> Result<EditCandidate, SessionError> {
+    control.check().map_err(invalid_model)?;
     let mut candidate = EditCandidate {
         recipe: baseline.map_or_else(|| Ok(Recipe::default()), |rev| rev.recipe(&budget.model))?,
         diagnostics: Vec::new(),
@@ -433,8 +434,8 @@ pub(crate) fn apply_ops_with_control(
         resolved_params: baseline.map_or_else(BTreeMap::new, |rev| rev.resolved_params.clone()),
         recipe_canonical_json: String::new(),
     };
-    let mut slots = MaterialSlots::new(&mut candidate.recipe)?;
-    let mut rename_growth = ModelLedger::new(&budget.model);
+    let mut edit_ledger = ModelLedger::new(&budget.model);
+    let mut slots = MaterialSlots::new(&mut candidate.recipe, &mut edit_ledger, control)?;
     for op in ops {
         control.check().map_err(invalid_model)?;
         match op {
@@ -463,7 +464,7 @@ pub(crate) fn apply_ops_with_control(
                     }
                 }
                 candidate.refresh_assets |= refresh_assets;
-                slots = MaterialSlots::new(&mut candidate.recipe)?;
+                slots = MaterialSlots::new(&mut candidate.recipe, &mut edit_ledger, control)?;
             }
             EditOp::SetParam { name, value } => {
                 let mut overrides = candidate.param_overrides.clone();
@@ -482,7 +483,7 @@ pub(crate) fn apply_ops_with_control(
                         bzi_budget,
                     )?;
                 }
-                slots = MaterialSlots::new(&mut candidate.recipe)?;
+                slots = MaterialSlots::new(&mut candidate.recipe, &mut edit_ledger, control)?;
             }
             EditOp::SetCompileProfile { profile } => {
                 if !(0.0..=180.0).contains(&profile.smooth_angle_deg) {
@@ -495,7 +496,7 @@ pub(crate) fn apply_ops_with_control(
                     &mut candidate.recipe,
                     &mut slots,
                     structural,
-                    &mut rename_growth,
+                    &mut edit_ledger,
                     control,
                 )?;
                 candidate.detach_template();
@@ -503,13 +504,11 @@ pub(crate) fn apply_ops_with_control(
         }
         candidate.prune_bzi_asset_activations();
     }
-    let remapped = slots.finish(&mut candidate.recipe)?;
+    let remapped = slots.finish(&mut candidate.recipe, &mut edit_ledger, control)?;
     if remapped != 0 {
         candidate.diagnostics.push(Diagnostic::info(
             "session.material_slot_remapped",
-            format!(
-                "Remapped {remapped} material selector slot(s) to preserve their material names"
-            ),
+            format!("Remapped {remapped} material selector slot(s) to preserve their bindings"),
         ));
     }
     control.check().map_err(invalid_model)?;
@@ -540,22 +539,26 @@ fn apply_structural(
     recipe: &mut Recipe,
     slots: &mut MaterialSlots,
     op: &EditOp,
-    rename_growth: &mut ModelLedger,
+    ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<(), SessionError> {
     match op {
         EditOp::SetName { name } => recipe.name.clone_from(name),
         EditOp::UpsertDef { name, def } => {
-            let mut def = def.clone();
-            slots.bind(&mut def, "")?;
-            recipe.defs.insert(name.clone(), def);
+            recipe.defs.insert(name.clone(), def.clone());
+            slots.bind_edited(recipe, name, "", ledger, control)?;
         }
         EditOp::RemoveDef { name } => remove_key(&mut recipe.defs, name, "definition")?,
         EditOp::RenameDef {
             from,
             to,
             rewrite_refs,
-        } => references::rename_def(recipe, from, to, *rewrite_refs, rename_growth, control)?,
+        } => {
+            references::rename_def(recipe, from, to, *rewrite_refs, ledger, control)?;
+            if *rewrite_refs {
+                slots.rewrite_refs(from, to, ledger, control)?;
+            }
+        }
         EditOp::PatchDefField { name, path, value } => {
             let def = recipe
                 .defs
@@ -563,7 +566,7 @@ fn apply_structural(
                 .ok_or_else(|| missing("definition", name))?;
             let path = patch::parse_path(path)?;
             patch::apply(def, &path, value.clone())?;
-            slots.bind(def, &patch::pointer(&path))?;
+            slots.bind_edited(recipe, name, &patch::pointer(&path), ledger, control)?;
         }
         EditOp::UpsertRoot { target, root } => {
             if matches!(target, RootTarget::Append) {

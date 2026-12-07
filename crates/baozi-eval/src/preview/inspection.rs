@@ -6,6 +6,8 @@ use super::clip::ClipPlane;
 use super::scene::SceneInput;
 use super::{PreviewConfig, PreviewError, PreviewMode, memory_error};
 
+const MAX_FOCUS_LABEL_EXCERPT_BYTES: usize = 64;
+
 /// A world-space plane retaining the half-space `dot(point_m, unit_normal) <= offset_m`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PreviewClipPlane {
@@ -161,8 +163,16 @@ impl<'a> Inspection<'a> {
                 return Ok(Some(source));
             }
         }
-        Err(PreviewError::InvalidConfig(format!(
-            "focus part {wanted:?} does not match a visible occurrence"
-        )))
+        let end = wanted.floor_char_boundary(MAX_FOCUS_LABEL_EXCERPT_BYTES);
+        let message = if end == wanted.len() {
+            format!("focus part {wanted:?} does not match a visible occurrence")
+        } else {
+            format!(
+                "focus part {:?}... ({} bytes) does not match a visible occurrence",
+                &wanted[..end],
+                wanted.len(),
+            )
+        };
+        Err(PreviewError::InvalidConfig(message))
     }
 }

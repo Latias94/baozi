@@ -1,6 +1,6 @@
 use baozi_core::{
-    Material, PbrMetallicRoughness, Scene, ShadingModel, TextureBinding, TextureBlendOp, TextureId,
-    TextureRole,
+    AlphaMode, Material, PbrMetallicRoughness, Scene, ShadingModel, TextureBinding, TextureBlendOp,
+    TextureId, TextureRole,
 };
 
 use super::invalid;
@@ -20,10 +20,17 @@ pub(super) struct Palette<'a> {
 }
 
 struct SourceMaterial<'a> {
+    alpha_mode: AlphaMode,
     pbr: PbrMetallicRoughness,
     samples: Vec<ImageSample<'a>>,
     base_texture: bool,
     orm_texture: bool,
+}
+
+pub(super) struct Sampling<'a> {
+    pub(super) bake: bool,
+    pub(super) unwrapped: bool,
+    pub(super) active_faces: Option<&'a [bool]>,
 }
 
 impl<'a> Palette<'a> {
@@ -31,17 +38,22 @@ impl<'a> Palette<'a> {
         scene: &'a Scene,
         generated: &GeneratedTextures,
         triangles: &[SurfaceTriangle],
-        bake: bool,
-        unwrapped: bool,
+        sampling: Sampling<'_>,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Self, ModelError> {
         let mut sources = buffer(scene.materials.len(), ledger)?;
         sources.resize_with(scene.materials.len(), || None);
-        let mut write_orm = bake;
+        let mut write_orm = sampling.bake;
         ledger.charge_work(triangles.len())?;
         for triangle in triangles {
             control.check()?;
+            if sampling
+                .active_faces
+                .is_some_and(|faces| !faces[triangle.face])
+            {
+                continue;
+            }
             if !triangle.uv0.iter().flatten().all(|uv| uv.is_finite()) {
                 return Err(invalid("surface source UV0 must be finite"));
             }
@@ -52,10 +64,10 @@ impl<'a> Palette<'a> {
             if entry.is_none() {
                 let source = SourceMaterial::new(
                     &scene.materials[index],
+                    triangle.material,
                     scene,
                     generated,
-                    bake,
-                    unwrapped,
+                    &sampling,
                     ledger,
                     control,
                 )?;
@@ -84,6 +96,10 @@ impl<'a> Palette<'a> {
         self.get(id).base_texture
     }
 
+    pub(super) fn alpha_mode(&self, id: MaterialSlotId) -> AlphaMode {
+        self.get(id).alpha_mode
+    }
+
     pub(super) fn sample(
         &self,
         id: MaterialSlotId,
@@ -96,15 +112,15 @@ impl<'a> Palette<'a> {
 
 impl<'a> SourceMaterial<'a> {
     fn new(
-        material: &Material,
+        material: &'a Material,
+        slot: MaterialSlotId,
         scene: &'a Scene,
         generated: &GeneratedTextures,
-        bake: bool,
-        unwrapped: bool,
+        sampling: &Sampling<'_>,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Self, ModelError> {
-        ledger.charge_work(product(material.bindings.len(), 3)?)?;
+        ledger.charge_work(product(material.bindings.len(), 4)?)?;
         if !matches!(
             material.shading_model,
             ShadingModel::PbrMetallicRoughness | ShadingModel::Unlit
@@ -116,16 +132,38 @@ impl<'a> SourceMaterial<'a> {
         }
         let pbr = material.pbr_metallic_roughness.unwrap_or_default();
         let base_texture = material.binding(TextureRole::BaseColor).is_some();
-        let orm_texture = bake || (unwrapped && material.bindings.iter().any(|b| orm_role(b.role)));
-        let relevant = |b: &&TextureBinding| {
+        let orm_texture = sampling.bake
+            || (sampling.unwrapped && material.bindings.iter().any(|b| orm_role(b.role)));
+        let relevant = |b: &TextureBinding| {
             b.role == TextureRole::BaseColor || (orm_texture && orm_role(b.role))
         };
-        let mut samples = buffer(material.bindings.iter().filter(relevant).count(), ledger)?;
-        for &binding in material.bindings.iter().filter(relevant) {
+        if sampling.unwrapped {
+            for binding in &material.bindings {
+                control.check()?;
+                if binding.uv_set == 0 && !relevant(binding) {
+                    return Err(invalid(format!(
+                        "cannot re-unwrap UV0 with a {:?} texture binding on material slot {}; supply a packed UV0 atlas first",
+                        binding.role, slot.0,
+                    )));
+                }
+            }
+        }
+        let mut samples = buffer(
+            material.bindings.iter().filter(|b| relevant(b)).count(),
+            ledger,
+        )?;
+        for &binding in material.bindings.iter().filter(|b| relevant(b)) {
             control.check()?;
-            samples.push(ImageSample::new(binding, scene, generated)?);
+            samples.push(ImageSample::new(
+                binding,
+                scene,
+                generated,
+                material.name.as_deref(),
+                slot.0,
+            )?);
         }
         Ok(Self {
+            alpha_mode: material.alpha_mode,
             pbr,
             samples,
             base_texture,
@@ -138,13 +176,16 @@ impl<'a> SourceMaterial<'a> {
         let mut base = [1.0; 4];
         let mut orm = [1.0; 3];
         for image in &self.samples {
-            let Some(sample) = image.sample(uv) else {
+            let Some(mut sample) = image.sample(uv)? else {
                 continue;
             };
             let binding = image.binding();
             let blend = |old, value| layer(binding.blend_op, old, value);
             match binding.role {
                 TextureRole::BaseColor => {
+                    for channel in &mut sample[..3] {
+                        *channel *= binding.strength;
+                    }
                     for (value, incoming) in base.iter_mut().zip(sample) {
                         *value = blend(*value, incoming);
                     }

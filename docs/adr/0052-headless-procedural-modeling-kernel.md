@@ -142,3 +142,11 @@ flowchart LR
 
 - Added validated Track B to Track A recovery and an explicit backend provenance reset when edited polygons re-enter CSG. Boolean results continue into provenance-based face and seam selection, face detailing, shell, and general bevel.
 - Added declarative axis alignment, scale-invariant face-weighted normals, and PartId, SSAO, metric dimensions, and spatial contact diagnostics across the supported authoring and preview surfaces.
+
+### 2026-12-07 — Curves, UV atlases, surface baking, and inspection previews (M10)
+
+- Added analytical 3D `Arc`, `CubicBezier`, and `CatmullRom` paths and variable-scale `sweep` with `profile_scale_curve` knots.
+- Added deterministic pure-Rust `auto_uv` with mandatory material seams and topologically injective charts, plus seamless periodic `PerlinFbm`, `Worley`, and `DiamondKnurl` noise.
+- Added CPU `BakeSurfaceMaps` with edge wear, BVH cavity AO, micro-roughness, conservative sliver rasterization, and mip-safe Voronoi dilation. `ProjectDecal` composites 2D patterns via planar and cylindrical projectors.
+- VLM Preview Pass 2 added Studio Softbox IBL, the `Orbit` camera labeled `ORBIT(AZ,EL)`, `focus_part` with neutral-gray ghost context and HDR-preserving compositing, and a world-space `clip_plane`.
+- Added reusable `.bzi 1` recipes `std_fasteners`, `std_spur_gear`, and `reverse_hybrid_camera_body`.

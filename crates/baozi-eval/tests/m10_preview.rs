@@ -10,7 +10,9 @@ use baozi_eval::preview::{
 mod m10_preview {
     mod camera_lighting;
     mod clipping;
+    mod contact;
     mod focus;
+    mod ghost_blending;
 }
 
 fn bare(view: PreviewView) -> PreviewConfig {

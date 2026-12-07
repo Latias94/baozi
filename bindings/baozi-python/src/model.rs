@@ -171,7 +171,7 @@ impl CompiledModel {
         studio_ibl: bool,
         orbit: Option<(f64, f64)>,
         focus_part: Option<&str>,
-        ghost_alpha: f32,
+        ghost_alpha: f64,
         clip_plane: Option<([f64; 3], f64)>,
         cancellation: Option<&Bound<'_, CancellationToken>>,
     ) -> PyResult<Bound<'py, PyBytes>> {

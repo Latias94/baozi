@@ -1,8 +1,12 @@
 use std::sync::Arc;
 
 use super::evaluate::polygon_arc;
-use super::{Evaluated, Evaluator};
+use super::{Evaluated, Evaluator, Shape};
+use crate::ModelLedger;
+use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
+use crate::material::{OriginSet, TagId};
+use crate::mesh::PolyMesh;
 use crate::ops::auto_uv::{auto_uv, existing_islands};
 use crate::ops::bake_surface::SurfaceBaker;
 use crate::ops::decal::Decal;
@@ -43,7 +47,7 @@ impl Evaluator<'_, '_> {
                     &mut self.ledger,
                     self.control,
                 )?;
-                return Ok(value);
+                return self.with_surface_origins(value, source);
             }
             NodeDef::BakeSurfaceMaps {
                 source,
@@ -117,10 +121,13 @@ impl Evaluator<'_, '_> {
                     self.control,
                 )?;
                 if faces.is_empty() {
-                    return Ok(Evaluated {
-                        sockets,
-                        ..polygon_arc(original)
-                    });
+                    return self.with_surface_origins(
+                        Evaluated {
+                            sockets,
+                            ..polygon_arc(original)
+                        },
+                        source,
+                    );
                 }
                 let mut selected = buffer(original.faces.len(), &mut self.ledger)?;
                 selected.resize(original.faces.len(), false);
@@ -148,6 +155,7 @@ impl Evaluator<'_, '_> {
         )?;
         let unwrapped = islands.is_none();
         let bake = selected.is_none();
+        let active_faces = if unwrapped { None } else { selected.as_deref() };
         let mut value = Evaluated {
             sockets,
             ..polygon_arc(Arc::clone(&original))
@@ -159,8 +167,11 @@ impl Evaluator<'_, '_> {
             &self.scene,
             &self.generated_textures,
             &old,
-            bake,
-            unwrapped,
+            materials::Sampling {
+                bake,
+                unwrapped,
+                active_faces,
+            },
             &mut self.ledger,
             self.control,
         )?;
@@ -201,7 +212,8 @@ impl Evaluator<'_, '_> {
             triangles: delivered,
             islands: islands.as_deref().expect("validated or unwrapped atlas"),
             resolution,
-            gutter_px,
+            dilation_px: gutter_px.max(mip_reach),
+            active_faces,
         };
         let control = self.control;
         maps.render(atlas, &mut self.ledger, control, |texel, ledger| {
@@ -210,22 +222,35 @@ impl Evaluator<'_, '_> {
             let uv = interpolate_uv(from.uv0, texel.weights);
             let mut color = palette.sample(from.material, uv, ledger)?;
             if selected.as_ref().is_none_or(|s| s[from.face])
-                && style.apply(&texel, to, &mut color, ledger, control)?
+                && style.apply(
+                    &texel,
+                    to,
+                    &mut color,
+                    palette.alpha_mode(from.material),
+                    ledger,
+                    control,
+                )?
             {
                 painted[to.face] = true;
             }
             Ok(color)
         })?;
         if !bake && !painted.contains(&true) {
-            return Ok(Evaluated {
-                sockets: value.sockets,
-                ..polygon_arc(original)
-            });
+            return self.with_surface_origins(
+                Evaluated {
+                    sockets: value.sockets,
+                    ..polygon_arc(original)
+                },
+                source,
+            );
         }
         let mut needs_orm = buffer(self.scene.materials.len(), &mut self.ledger)?;
         needs_orm.resize(self.scene.materials.len(), false);
         for (face, affected) in mesh.faces.iter().zip(&mut painted) {
             self.control.check()?;
+            if !unwrapped && !*affected {
+                continue;
+            }
             let use_orm = palette.material_orm(face.meta.material);
             needs_orm[face.meta.material.0 as usize] = use_orm;
             *affected |= unwrapped && (use_orm || palette.material_has_base(face.meta.material));
@@ -262,8 +287,51 @@ impl Evaluator<'_, '_> {
             &mut self.ledger,
             self.control,
         )?;
+        self.with_surface_origins(value, source)
+    }
+
+    fn with_surface_origins(
+        &mut self,
+        mut value: Evaluated,
+        source: &str,
+    ) -> Result<Evaluated, ModelError> {
+        let Shape::Polygon(mesh, _) = &value.shape else {
+            unreachable!("surface operation emits a polygon")
+        };
+        self.ledger.charge_work(mesh.faces.len())?;
+        for face in &mesh.faces {
+            self.control.check()?;
+            if face.meta.origins == OriginSet::Unassigned {
+                let mesh = self.edit_polygon(&mut value)?;
+                materialize_origins(mesh, source, &mut self.ledger, self.control)?;
+                break;
+            }
+        }
         Ok(value)
     }
+}
+
+fn materialize_origins(
+    mesh: &mut PolyMesh,
+    source: &str,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<(), ModelError> {
+    if mesh.origins.get(source).is_none() {
+        ledger.charge_memory(128)?;
+        ledger.charge_buffer(source.len(), 2)?;
+    }
+    let origin = mesh.origins.intern(source);
+    ledger.charge_work(mesh.faces.len())?;
+    for face in &mut mesh.faces {
+        control.check()?;
+        if face.meta.origins == OriginSet::Unassigned {
+            let mut origins = buffer::<TagId>(1, ledger)?;
+            origins.push(origin);
+            face.meta.origins = OriginSet::Assigned(origins);
+        }
+    }
+    Ok(())
 }
 
 fn surface_name(

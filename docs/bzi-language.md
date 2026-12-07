@@ -188,7 +188,11 @@ green for roughness, and blue for metallic. Linear alpha stays in the base-color
 `project_decal` selects faces with `face_selector` and composites into the base-color texture.
 Use `planar { ... }` for a badge or `cylindrical { ... }` for markings around a dial. Patterns include
 `text`, `badge`, `caution_stripes`, `radial_dial`, and `polyline`. Both projectors work in local model
-space. Chain `auto_uv`, `bake_surface_maps`, and `project_decal` before placing the finished part.
+space. For solid-color or untextured inputs, you can run `auto_uv` before `bake_surface_maps` to
+control charting. For inputs with UV0 textures, call `bake_surface_maps` directly. It samples
+the original UV0 and unwraps automatically when needed. If a UV0 binding such as a normal map
+must stay in place, the input needs an atlas the baker can reuse. Apply decals before placing the
+finished part.
 
 Textures can use the seamless `perlin_fbm` and `worley_cells` color generators. In a `normal_map`
 texture, use `perlin_fbm`, `worley`, or `diamond_knurl` as a height source.

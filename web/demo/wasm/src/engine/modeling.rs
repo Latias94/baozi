@@ -8,14 +8,14 @@ use baozi::model::recipe::text::{TextParseBudget, format_source_bzi};
 use baozi::session::{
     BaoziSessionHost, BuildOutputs, CheckoutRecipeFormat, CheckoutRecipeSpec, DeliveryCompression,
     EditOp, EditRequest, ExpectedHead, ExportSpec, GateFailure, HistoryLogEntry, HistoryRequest,
-    MemoryStore, QueryKind, RecipeRevision, RenderMode, RenderSpec, RenderView, RevisionTarget,
-    Session, SessionBudget, SessionControl, SessionError, SessionErrorKind, SessionHead,
-    SessionReceipt, SessionRequest, UndoTarget,
+    MemoryStore, QueryKind, RecipeRevision, RenderClipPlane, RenderMode, RenderSpec, RenderView,
+    RevisionTarget, Session, SessionBudget, SessionControl, SessionError, SessionErrorKind,
+    SessionHead, SessionReceipt, SessionRequest, UndoTarget,
 };
 use baozi::{
     CustomPropertiesOptions, ImportLimits, ImportMode, ImportOptions, ImportReport, Importer,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 mod diagnostics;
@@ -51,6 +51,49 @@ pub struct ModelingFailure {
     pub diagnostics: Vec<BziDiagnosticDto>,
     pub gate_failures: Vec<GateFailure>,
     pub head: Option<Box<SessionHead>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct ModelingPngOptions {
+    mode: RenderMode,
+    view: Option<RenderView>,
+    studio_ibl: Option<bool>,
+    focus_part: Option<String>,
+    ghost_alpha: Option<f64>,
+    clip_plane: Option<RenderClipPlane>,
+}
+
+fn png_render_spec(options: &str) -> Result<RenderSpec, String> {
+    let options: ModelingPngOptions = if options.trim_start().starts_with('{') {
+        serde_json::from_str(options).map_err(|err| err.to_string())?
+    } else {
+        let mode = match options {
+            "clay" => RenderMode::Clay,
+            "shaded" => RenderMode::Shaded,
+            "normals" => RenderMode::Normals,
+            "part_id" => RenderMode::PartId,
+            _ => return Err(format!("unknown preview style {options:?}")),
+        };
+        ModelingPngOptions {
+            mode,
+            ..Default::default()
+        }
+    };
+    Ok(RenderSpec {
+        filename: PNG.into(),
+        mode: options.mode,
+        view: Some(options.view.unwrap_or(RenderView::Iso)),
+        size: Some(512),
+        show_grid: None,
+        show_overlay: None,
+        ssao: None,
+        show_dimensions: None,
+        studio_ibl: options.studio_ibl,
+        focus_part: options.focus_part,
+        ghost_alpha: options.ghost_alpha,
+        clip_plane: options.clip_plane,
+    })
 }
 
 impl WorkbenchSession {
@@ -178,14 +221,9 @@ impl WorkbenchSession {
         self.restore_model(&call, request, target, true)
     }
 
-    pub fn render_bzi_preview_png(&mut self, style: &str) -> Result<Vec<u8>, String> {
-        let mode = match style {
-            "clay" => RenderMode::Clay,
-            "shaded" => RenderMode::Shaded,
-            "normals" => RenderMode::Normals,
-            "part_id" => RenderMode::PartId,
-            _ => return Err(format!("unknown preview style {style:?}")),
-        };
+    /// Renders the committed recipe using a JSON options object or a legacy style name.
+    pub fn render_bzi_preview_png(&mut self, options: &str) -> Result<Vec<u8>, String> {
+        let render = png_render_spec(options)?;
         let call = self.modeling_call(None).map_err(|err| err.message)?;
         let op = call
             .revision(RevisionTarget::Head)
@@ -196,20 +234,7 @@ impl WorkbenchSession {
             .edit(
                 op,
                 BuildOutputs {
-                    renders: vec![RenderSpec {
-                        filename: PNG.into(),
-                        mode,
-                        view: Some(RenderView::Iso),
-                        size: Some(512),
-                        show_grid: None,
-                        show_overlay: None,
-                        ssao: None,
-                        show_dimensions: None,
-                        studio_ibl: None,
-                        focus_part: None,
-                        ghost_alpha: None,
-                        clip_plane: None,
-                    }],
+                    renders: vec![render],
                     ..BuildOutputs::default()
                 },
             )
@@ -602,5 +627,80 @@ fn failure(
         head,
         diagnostics: vec![],
         gate_failures: vec![],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn png_options_keep_existing_defaults() {
+        let expected = RenderSpec {
+            filename: "preview.png".into(),
+            mode: RenderMode::Clay,
+            view: Some(RenderView::Iso),
+            size: Some(512),
+            show_grid: None,
+            show_overlay: None,
+            ssao: None,
+            show_dimensions: None,
+            studio_ibl: None,
+            focus_part: None,
+            ghost_alpha: None,
+            clip_plane: None,
+        };
+        for input in ["clay", "{}"] {
+            assert_eq!(png_render_spec(input).unwrap(), expected);
+        }
+        for (input, mode) in [
+            ("shaded", RenderMode::Shaded),
+            ("normals", RenderMode::Normals),
+            ("part_id", RenderMode::PartId),
+        ] {
+            assert_eq!(png_render_spec(input).unwrap().mode, mode);
+        }
+    }
+
+    #[test]
+    fn png_options_forward_render_and_inspection_settings() {
+        let render = png_render_spec(
+            r#"{
+                "mode":"shaded",
+                "view":{"orbit":{"azimuth_deg":25.5,"elevation_deg":-10.25}},
+                "studioIbl":true,
+                "focusPart":"body",
+                "ghostAlpha":0.1234567890123456,
+                "clipPlane":{"normal":[0,1,0],"offset_m":0.0025}
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(render.mode, RenderMode::Shaded);
+        assert_eq!(
+            render.view,
+            Some(RenderView::Orbit {
+                azimuth_deg: 25.5,
+                elevation_deg: -10.25,
+            })
+        );
+        assert_eq!(render.studio_ibl, Some(true));
+        assert_eq!(render.focus_part.as_deref(), Some("body"));
+        assert_eq!(render.ghost_alpha, Some(0.1234567890123456_f64));
+        assert_eq!(
+            render.clip_plane,
+            Some(RenderClipPlane {
+                normal: [0.0, 1.0, 0.0],
+                offset_m: 0.0025,
+            })
+        );
+
+        let partial =
+            png_render_spec(r#"{"view":"front","studioIbl":false,"ghostAlpha":0}"#).unwrap();
+        assert_eq!(partial.mode, RenderMode::Clay);
+        assert_eq!(partial.view, Some(RenderView::Front));
+        assert_eq!(partial.studio_ibl, Some(false));
+        assert_eq!(partial.ghost_alpha, Some(0.0));
+        assert_eq!(partial.focus_part, None);
+        assert_eq!(partial.clip_plane, None);
     }
 }

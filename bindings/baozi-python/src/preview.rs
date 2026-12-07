@@ -21,7 +21,7 @@ pub(crate) struct PreviewOptions<'a> {
     pub studio_ibl: bool,
     pub orbit: Option<(f64, f64)>,
     pub focus_part: Option<&'a str>,
-    pub ghost_alpha: f32,
+    pub ghost_alpha: f64,
     pub clip_plane: Option<([f64; 3], f64)>,
 }
 
@@ -59,6 +59,12 @@ pub(crate) fn render_png<'py>(
             .map_err(|err| error::preview(py, err))?;
         config = config.with_layout(PreviewLayout::Single(view));
     }
+    if !(0.0..=1.0).contains(&options.ghost_alpha) {
+        return Err(error::preview(
+            py,
+            PreviewError::InvalidConfig("ghost_alpha must be in [0, 1]".into()),
+        ));
+    }
     let limit = config.budget.max_memory_bytes;
     let focus_bytes = options.focus_part.map_or(0, str::len);
     let mut remaining = limit.checked_sub(focus_bytes).ok_or_else(|| {
@@ -71,7 +77,7 @@ pub(crate) fn render_png<'py>(
             },
         )
     })?;
-    let mut inspection = PreviewInspection::default().with_ghost_alpha(options.ghost_alpha);
+    let mut inspection = PreviewInspection::default().with_ghost_alpha(options.ghost_alpha as f32);
     inspection.focus_part = options.focus_part.map(str::to_owned);
     if let Some((normal, offset_m)) = options.clip_plane {
         let plane =

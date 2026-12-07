@@ -228,7 +228,7 @@ pub(super) fn view_axes(view: PreviewView, right: Vec3, up: Vec3, front: Vec3) -
             elevation_millideg,
         } => match elevation_millideg {
             90_000 => (up, front),
-            -90_000 => (-up, -front),
+            -90_000 => (-up, front),
             _ => {
                 let (azimuth_sin, azimuth_cos) = angle(azimuth_millideg);
                 let (elevation_sin, elevation_cos) = angle(elevation_millideg);

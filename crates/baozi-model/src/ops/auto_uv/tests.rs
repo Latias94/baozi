@@ -1,3 +1,4 @@
+use crate::material::MaterialSlotId;
 use crate::math::Vec3D;
 use crate::mesh::{Corner, Face, FaceId, VertId};
 
@@ -55,6 +56,21 @@ fn existing_uvs_allow_mirrored_charts_and_reject_mixed_winding() {
     });
     mesh.rebuild_adjacency().unwrap();
     assert_eq!(existing(&mesh, 4), Some(vec![0, 0]));
+    let mut material_seam = mesh.clone();
+    material_seam.faces[1].meta.material = MaterialSlotId(1);
+    assert_eq!(existing(&material_seam, 0), None);
+    assert_eq!(existing(&material_seam, 4), None);
+    let islands = auto_uv(
+        &mut material_seam,
+        0.,
+        64,
+        4,
+        &mut ModelLedger::new(&Default::default()),
+        CsgControl::default(),
+    )
+    .unwrap();
+    assert_eq!(islands, [0, 1]);
+    assert_eq!(existing(&material_seam, 4), Some(islands));
     mesh.faces[1].corners[2].uv0 = [0.25, 0.25];
     assert_eq!(existing(&mesh, 4), None);
 }
@@ -104,6 +120,74 @@ fn existing_uvs_can_prove_diagonal_euclidean_clearance() {
     assert_eq!(existing(&atlas(&[first, far]), 4), Some(vec![0, 1]));
     assert_eq!(existing(&atlas(&[first, close]), 4), None);
     assert_eq!(existing(&atlas(&[first, close]), 0), Some(vec![0, 1]));
+}
+
+#[test]
+fn an_exact_diagonal_pixel_gap_is_accepted_down_to_its_boundary() {
+    // The nearest pair is (40, 40) and (52, 56), exactly two 10-pixel gutters apart.
+    let first = [
+        [24. / 128., 24. / 128.],
+        [40. / 128., 24. / 128.],
+        [40. / 128., 40. / 128.],
+    ];
+    let second = |x| [[x, 56. / 128.], [68. / 128., 56. / 128.], [x, 72. / 128.]];
+    let accepts = |x| {
+        existing_islands(
+            &atlas(&[first, second(x)]),
+            128,
+            10,
+            0,
+            &mut ModelLedger::new(&Default::default()),
+            CsgControl::default(),
+        )
+        .unwrap()
+    };
+    let exact = 52.0_f32 / 128.0;
+    assert_eq!(accepts(exact.next_down()), None);
+    assert_eq!(accepts(exact), Some(vec![0, 1]));
+    assert_eq!(accepts(exact.next_up()), Some(vec![0, 1]));
+
+    // Here the closest point on the 3-4-5 edge lies in its interior.
+    let first = [
+        [12. / 64., 10. / 64.],
+        [24. / 64., 19. / 64.],
+        [12. / 64., 24. / 64.],
+    ];
+    let second = |y| {
+        [
+            [21. / 64., y],
+            [24. / 64., 8. / 64.],
+            [25. / 64., 10. / 64.],
+        ]
+    };
+    let accepts = |y| {
+        existing_islands(
+            &atlas(&[first, second(y)]),
+            64,
+            0,
+            5,
+            &mut ModelLedger::new(&Default::default()),
+            CsgControl::default(),
+        )
+        .unwrap()
+    };
+    let exact = 10.5_f32 / 64.0;
+    assert_eq!(accepts(exact.next_up()), None);
+    assert_eq!(accepts(exact), Some(vec![0, 1]));
+    assert_eq!(accepts(exact.next_down()), Some(vec![0, 1]));
+}
+
+#[test]
+fn robust_orientation_preserves_tiny_area_after_pixel_scaling() {
+    let tiny = 2.0_f64.powi(-60);
+    for scale in [1.0, 63.0, 1024.0] {
+        let [a, b, c] = [[0.75, 0.75], [0., 0.], [tiny, 0.]]
+            .map(|point| point.map(|axis| f64::from(axis as f32) * scale));
+        let area = 0.75 * tiny * scale * scale;
+        assert_eq!(orient_robust(a, b, c), area);
+        assert_eq!(orient_robust(b, a, c), -area);
+        assert_eq!(orient_robust(a, b, a), 0.);
+    }
 }
 
 #[test]
@@ -236,4 +320,72 @@ fn nearly_flat_ribbon_splits_before_its_projection_overlaps() {
     .unwrap();
     assert_ne!(ids[0], ids[8]);
     assert_eq!(existing(&mesh, 4), Some(ids));
+}
+
+#[test]
+fn wrapped_ribbon_splits_at_coincident_disconnected_radial_edges() {
+    let radial: [[f64; 2]; 4] = [[1., 0.], [0., 1.], [-1., 0.], [0., -1.]];
+    // A shallow rise moves the closing edge above the start in 3D. The first
+    // delivered triangle is horizontal, so its chart projects those edges
+    // onto exactly the same UV line.
+    let heights = [
+        [0., 0.],
+        [0.0625, 0.],
+        [0.125, 0.125],
+        [0.1875, 0.1875],
+        [0.25, 0.25],
+    ];
+    let mut positions = Vec::new();
+    let mut uvs = Vec::new();
+    for (i, [inner_z, outer_z]) in heights.into_iter().enumerate() {
+        let [x, y] = radial[i % 4];
+        positions.extend([[2. * x, 2. * y, inner_z], [3. * x, 3. * y, outer_z]]);
+        uvs.extend(
+            [2., 3.]
+                .map(|radius| [(4. - radius * y) / 8., (4. + radius * x) / 8.].map(|uv| uv as f32)),
+        );
+    }
+    let faces = (0..4_u32)
+        .map(|i| {
+            let a = 2 * i;
+            Face {
+                corners: [a, a + 1, a + 3, a + 2]
+                    .map(|vertex| Corner {
+                        vertex: VertId(vertex),
+                        uv0: uvs[vertex as usize],
+                    })
+                    .into(),
+                meta: Default::default(),
+            }
+        })
+        .collect();
+    let mut mesh = PolyMesh::new(positions, faces, Default::default()).unwrap();
+    for i in 0..4 {
+        mesh.set_face_tessellation(FaceId(i), vec![[0, 1, 2], [0, 2, 3]])
+            .unwrap();
+    }
+    assert_eq!(existing(&mesh, 0), None);
+    assert_eq!(existing(&mesh, 4), None);
+
+    let mut ledger = ModelLedger::new(&Default::default());
+    let control = CsgControl::default();
+    let ids = auto_uv(&mut mesh, 30., 64, 4, &mut ledger, control).unwrap();
+    assert_ne!(ids[0], ids[7]);
+    assert_eq!(existing(&mesh, 4), Some(ids));
+    let surface = surface::Surface::read(
+        &mesh,
+        &mut Work {
+            ledger: &mut ledger,
+            control,
+            until_poll: 0,
+        },
+    )
+    .unwrap();
+    let start = surface.triangles[0].corners(&mesh);
+    let end = surface.triangles[7].corners(&mesh);
+    for a in start.iter().filter(|corner| corner.vertex.0 < 2) {
+        for b in end.iter().filter(|corner| corner.vertex.0 >= 8) {
+            assert_ne!(a.uv0, b.uv0);
+        }
+    }
 }

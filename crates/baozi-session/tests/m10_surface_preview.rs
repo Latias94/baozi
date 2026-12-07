@@ -2,9 +2,9 @@
 
 use baozi_eval::preview::PreviewImage;
 use baozi_session::{
-    ArtifactRole, BuildRequest, EditRequest, ExpectedHead, MemoryStore, RenderSpec, RenderView,
-    Session, SessionControl, SessionError, SessionErrorKind, SessionHost, SessionRequest,
-    VisualDiffSpec, registry,
+    ArtifactRole, BuildRequest, EditRequest, ExpectedHead, MemoryStore, RenderSpec, Session,
+    SessionControl, SessionError, SessionErrorKind, SessionHost, SessionRequest, VisualDiffSpec,
+    registry,
 };
 use serde_json::{Value, json};
 
@@ -23,11 +23,25 @@ fn orbit_and_clip_plane_require_objects_with_named_fields() {
 }
 
 #[test]
-fn visual_comparison_rejects_pass_two_options_in_json_and_rust_requests() {
+fn visual_comparison_rejects_preview_options_in_json_and_rust_requests() {
     let session = Session::new(MemoryStore::new());
     let control = SessionControl::default();
+    let reject_json = |render: &Value, message: &str| {
+        let diff = json!({"against":"head", "render":render});
+        for request in [
+            json!({"tool":"build", "visual_diff":diff}),
+            json!({"tool":"edit", "request_id":"invalid-diff", "expected_head":"force_latest",
+                "ops":[], "outputs":{"visual_diff":diff}}),
+        ] {
+            let error = session
+                .execute_json(&request.to_string(), &control)
+                .unwrap_err();
+            assert_eq!(error.kind, SessionErrorKind::InvalidRequest);
+            assert!(error.message.contains(message), "{request}: {error}");
+        }
+    };
     for (field, value, message) in [
-        ("studio_ibl", json!(true), "studio_ibl"),
+        ("studio_ibl", json!(false), "studio_ibl"),
         (
             "view",
             json!({"orbit":{"azimuth_deg":15, "elevation_deg":10}}),
@@ -40,13 +54,12 @@ fn visual_comparison_rejects_pass_two_options_in_json_and_rust_requests() {
             json!({"normal":[1,0,0], "offset_m":0}),
             "clip_plane",
         ),
+        ("show_grid", json!(false), "show_grid"),
+        ("show_overlay", json!(false), "show_overlay"),
     ] {
         let mut render = json!({"filename":"diff.png"});
         render[field] = value;
-        let error =
-            serde_json::from_value::<VisualDiffSpec>(json!({"against":"head", "render":render}))
-                .unwrap_err();
-        assert!(error.to_string().contains(message), "{error}");
+        reject_json(&render, message);
 
         let diff = VisualDiffSpec {
             against: Default::default(),
@@ -64,13 +77,35 @@ fn visual_comparison_rejects_pass_two_options_in_json_and_rust_requests() {
             assert!(error.message.contains(message), "{error}");
         }
     }
-    let diff: VisualDiffSpec = serde_json::from_value(json!({"against":"head", "render":{
-        "filename":"diff.png", "view":"front", "studio_ibl":false,
-        "focus_part":null, "ghost_alpha":null, "clip_plane":null,
-    }}))
+    for field in [
+        "studio_ibl",
+        "focus_part",
+        "ghost_alpha",
+        "clip_plane",
+        "show_grid",
+        "show_overlay",
+    ] {
+        let mut render = json!({"filename":"diff.png"});
+        render[field] = Value::Null;
+        reject_json(&render, field);
+    }
+}
+
+#[test]
+fn visual_comparison_keeps_resolution_and_legacy_render_options() {
+    let wire = json!({"against":"head", "render":{
+        "filename":"diff.png", "mode":"albedo", "view":"front", "size":96,
+        "ssao":false, "show_dimensions":false,
+    }});
+    let diff: VisualDiffSpec = serde_json::from_str(&wire.to_string()).unwrap();
+    assert_eq!(serde_json::to_value(diff).unwrap(), wire);
+
+    let diff: VisualDiffSpec = serde_json::from_str(
+        r#"{"against":"head","render":{"filename":"diff.png","ssao":null,"show_dimensions":null}}"#,
+    )
     .unwrap();
-    assert_eq!(diff.render.view, Some(RenderView::Front));
-    assert_eq!(diff.render.studio_ibl, Some(false));
+    assert!(diff.render.ssao.is_none());
+    assert!(diff.render.show_dimensions.is_none());
 }
 
 #[test]
@@ -90,15 +125,18 @@ fn full_discovery_distinguishes_previews_from_visual_comparisons() {
     assert_eq!(orbit["required"], json!(["azimuth_deg", "elevation_deg"]));
     assert_eq!(orbit["properties"]["azimuth_deg"]["minimum"], -180);
     assert_eq!(orbit["properties"]["elevation_deg"]["maximum"], 90);
-    assert_eq!(preview["studio_ibl"]["anyOf"][0], json!({"type":"boolean"}));
-    assert_eq!(
-        diff["properties"]["studio_ibl"]["anyOf"][0],
-        json!({"const":false})
-    );
     assert_eq!(diff["additionalProperties"], false);
-    for field in ["focus_part", "ghost_alpha", "clip_plane"] {
+    assert_eq!(diff["properties"]["size"], preview["size"]);
+    for field in [
+        "studio_ibl",
+        "focus_part",
+        "ghost_alpha",
+        "clip_plane",
+        "show_grid",
+        "show_overlay",
+    ] {
         assert!(preview.get(field).is_some(), "{field}");
-        assert_eq!(diff["properties"][field], json!({"type":"null"}), "{field}");
+        assert!(diff["properties"].get(field).is_none(), "{field}");
     }
 }
 
@@ -109,6 +147,50 @@ impl SessionHost for RgbaHost {
         // Hash the actual preview pixels without an image codec in the session crate.
         assert_eq!((image.width, image.height), (96, 96));
         Ok(image.rgba.clone())
+    }
+}
+
+#[test]
+fn session_rejects_out_of_range_ghost_alpha_before_replaying_edits() {
+    for (valid, distinct, invalid) in [(-0.0, 1e-50, -1e-50), (1.0, 0.99999999, 1.00000001)] {
+        let session = Session::new(MemoryStore::new()).with_host(RgbaHost);
+        let control = SessionControl::default();
+        let mut edit: EditRequest = serde_json::from_str(
+            r#"{"request_id":"opacity","expected_head":"force_latest","ops":[
+                {"op":"replace_recipe","recipe":{"schema_version":1,
+                    "defs":{"box":{"op":"box","size":[1,1,1]}},
+                    "roots":[{"source":"box"}]}}
+            ],"outputs":{"renders":[{"filename":"view.png","size":96}]}}"#,
+        )
+        .unwrap();
+        edit.outputs.renders[0].ghost_alpha = Some(valid);
+        let valid_json = serde_json::to_string(&SessionRequest::Edit(edit.clone())).unwrap();
+        let committed = session.execute_json(&valid_json, &control).unwrap();
+        assert!(committed.committed, "{:?}", committed.gate_failures);
+        let replay = session.execute_json(&valid_json, &control).unwrap();
+        assert_eq!(committed.head, replay.head);
+
+        edit.outputs.renders[0].ghost_alpha = Some(distinct);
+        let distinct_json = serde_json::to_string(&SessionRequest::Edit(edit.clone())).unwrap();
+        let conflict = session.execute_json(&distinct_json, &control).unwrap_err();
+        assert_eq!(conflict.kind, SessionErrorKind::IdempotencyConflict);
+
+        edit.outputs.renders[0].ghost_alpha = Some(invalid);
+        let build = BuildRequest {
+            renders: edit.outputs.renders.clone(),
+            ..Default::default()
+        };
+        for request in [SessionRequest::Edit(edit), SessionRequest::Build(build)] {
+            let raw = serde_json::to_string(&request).unwrap();
+            for error in [
+                session.execute_json(&raw, &control).unwrap_err(),
+                session.execute(request, &control).unwrap_err(),
+            ] {
+                assert_eq!(error.kind, SessionErrorKind::InvalidRequest);
+                assert!(error.message.contains("ghost_alpha"), "{error}");
+            }
+        }
+        assert_eq!(session.head(&control).unwrap(), committed.head);
     }
 }
 

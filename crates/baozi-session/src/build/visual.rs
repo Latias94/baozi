@@ -1,7 +1,7 @@
 use baozi_eval::preview::{
     PreviewError, PreviewMode, VisualDiffConfig, VisualDiffMode, VisualDiffVerdict,
     compare_pose_visuals_with_textures, compare_scene_visuals_with_textures,
-    preflight_visual_comparison, render_contact_preview_with_analysis,
+    preflight_visual_comparison, render_contact_preview_with_analysis_and_inspection,
     render_pose_preview_with_inspection, render_scene_preview_with_inspection,
     visual_comparison_texture_budget,
 };
@@ -32,21 +32,19 @@ impl Evaluation<'_, '_> {
         let scene = &prepared.build.scene;
         let cancel = Some(&self.control.cancellation);
         let pose = prepared.pose.as_ref();
-        let output = if config.mode == PreviewMode::Contact
-            && inspection.focus_part.is_none()
-            && inspection.clip_plane.is_none()
-        {
-            if !(0.0..=1.0).contains(&inspection.ghost_alpha) {
-                return Err(preview_error(PreviewError::InvalidConfig(
-                    "ghost_alpha must be in [0, 1]".into(),
-                )));
-            }
+        let output = if config.mode == PreviewMode::Contact {
             let analysis = prepared
                 .contacts
                 .as_ref()
-                .expect("computed for contact preview")
-                .clone();
-            render_contact_preview_with_analysis(scene, pose, &config, analysis, cancel)
+                .expect("computed for contact preview");
+            render_contact_preview_with_analysis_and_inspection(
+                scene,
+                pose,
+                &config,
+                analysis,
+                &inspection,
+                cancel,
+            )
         } else {
             let max_bytes = self
                 .budget

@@ -324,3 +324,54 @@ fn a_dense_planar_grid_grows_one_chart_within_the_work_budget() {
     assert!(islands.into_iter().all(|i| i == 0));
     assert_eq!(mesh.faces.len(), (side * side) as usize);
 }
+
+#[test]
+fn rounded_slivers_do_not_fragment_the_flat_chart_of_a_subdivided_box() {
+    let side = 5;
+    let mut vertices = BTreeMap::new();
+    let mut positions = Vec::new();
+    let mut faces = Vec::new();
+    for (axis, layer) in [(2, 0), (1, 0), (1, side), (0, 0), (0, side), (2, side)] {
+        for v in 0..side {
+            for u in 0..side {
+                let mut corners = [[u, v], [u + 1, v], [u + 1, v + 1], [u, v + 1]].map(|[u, v]| {
+                    let mut index = [0_u32; 3];
+                    index[axis] = layer;
+                    index[(axis + 1) % 3] = u;
+                    index[(axis + 2) % 3] = v;
+                    *vertices.entry(index).or_insert_with(|| {
+                        let id = positions.len() as u32;
+                        let mut point = index.map(f64::from);
+                        if index == [2, 0, 0] {
+                            point[1] = 1e-10;
+                        }
+                        positions.push(point);
+                        id
+                    })
+                });
+                if layer == 0 {
+                    corners.swap(1, 3);
+                }
+                let [a, b, c, d] = corners;
+                faces.extend([polygon(&[a, b, c]), polygon(&[a, c, d])]);
+            }
+        }
+    }
+    let mut mesh = PolyMesh::new(positions, faces, Default::default()).unwrap();
+    mesh.validate_closed_manifold().unwrap();
+    let labels = auto_uv(
+        &mut mesh,
+        90.,
+        64,
+        4,
+        &mut ModelLedger::new(&Default::default()),
+        CsgControl::default(),
+    )
+    .unwrap();
+    let bottom = 2 * (side * side) as usize;
+    assert_eq!(labels.len(), 6 * bottom);
+    assert!(labels[..bottom].iter().all(|&island| island == 0));
+    assert!(labels[bottom..].iter().all(|&island| island != 0));
+    let islands = labels.into_iter().collect::<BTreeSet<_>>();
+    assert!(islands.len() <= 8, "{islands:?}");
+}

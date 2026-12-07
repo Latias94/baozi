@@ -1,3 +1,5 @@
+use baozi_core::AlphaMode;
+
 use super::{Decal, ModelError, SurfaceBaker, invalid};
 use crate::ModelLedger;
 use crate::csg::CsgControl;
@@ -20,6 +22,7 @@ impl Style<'_> {
         texel: &Texel,
         triangle: &SurfaceTriangle,
         color: &mut SurfaceColor,
+        alpha_mode: AlphaMode,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<bool, ModelError> {
@@ -74,7 +77,7 @@ impl Style<'_> {
                 if over[3] == 0.0 {
                     return Ok(false);
                 }
-                color.base = source_over(color.base, over);
+                color.base = source_over(color.base, over, alpha_mode);
             }
         }
         Ok(true)
@@ -94,9 +97,11 @@ pub(super) fn validate_roughness(spec: &RoughnessNoiseSpec) -> Result<(), ModelE
     Ok(())
 }
 
-fn source_over(base: [f32; 4], over: [f32; 4]) -> [f32; 4] {
-    let remaining = base[3] * (1.0 - over[3]);
-    let alpha = over[3] + remaining;
+fn source_over(base: [f32; 4], over: [f32; 4], mode: AlphaMode) -> [f32; 4] {
+    let opaque = mode == AlphaMode::Opaque;
+    let base_alpha = if opaque { 1.0 } else { base[3] };
+    let remaining = base_alpha * (1.0 - over[3]);
+    let alpha = if opaque { 1.0 } else { over[3] + remaining };
     let mut combined = over;
     for i in 0..3 {
         combined[i] = (over[i] * over[3] + base[i] * remaining) / alpha;

@@ -59,6 +59,11 @@ fn planar(width: f64, height: f64) -> Value {
     })
 }
 
+fn solid_red_decal(alpha: f32) -> Value {
+    json!({"kind": "caution_stripes", "color_a": [1., 0., 0., alpha],
+        "color_b": [1., 0., 0., alpha], "count": 2, "angle_deg": 0})
+}
+
 fn paint_at(scene: &Scene, position: [f64; 3]) -> [u8; 4] {
     let point = SurfacePoint::locate(scene, "finished", position);
     match point.texture(TextureRole::BaseColor) {
@@ -178,6 +183,24 @@ fn unicode_degree_and_times_strokes_are_composited_in_linear_space() {
         paint_at(&model.scene, on_top(0.267, 0.667)),
         [0, 0, 188, 255],
     );
+}
+
+#[test]
+fn opaque_decal_compositing_uses_effective_alpha() {
+    let mut input = recipe(
+        stock_box(),
+        project("painted", "top", planar(2.0, 2.0), solid_red_decal(0.5)),
+    );
+    input["materials"]["paint"]["base_color"][3] = json!(0.0);
+    for (mode, expected) in [
+        ("opaque", [188, 0, 188, 255]),
+        ("blend", [255, 0, 0, 128]),
+        ("mask", [255, 0, 0, 128]),
+    ] {
+        input["materials"]["paint"]["alpha_mode"] = json!({"mode": mode});
+        let model = compile(&input).unwrap();
+        assert_color(paint_at(&model.scene, [0.0, 0.5, 0.0]), expected);
+    }
 }
 
 #[test]

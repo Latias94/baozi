@@ -159,10 +159,12 @@ def test_preview_inspection_changes_the_render_on_both_entry_points():
 @pytest.mark.parametrize("options, message", [
     ({"orbit": (181, 0)}, "orbit"),
     ({"focus_part": "missing"}, "visible occurrence"),
-    ({"ghost_alpha": -0.1}, "ghost_alpha"),
+    ({"ghost_alpha": -1e-50}, "ghost_alpha"),
+    ({"ghost_alpha": 1.00000001}, "ghost_alpha"),
     ({"clip_plane": ((0, 0, 0), 0)}, "clip plane"),
 ])
 def test_preview_reports_invalid_inspection_options(options, message):
     built = model.Solid.box((1, 1, 1)).compile()
-    with pytest.raises(ValueError, match=message):
-        built.preview(width=160, height=120, **options)
+    for target in (built, built.scene):
+        with pytest.raises(ValueError, match=message):
+            target.preview(width=160, height=120, **options)

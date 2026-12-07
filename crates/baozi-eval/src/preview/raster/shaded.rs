@@ -6,6 +6,7 @@ use baozi_core::{BlendMode, CancellationToken, ColorInterpretation};
 
 use crate::{EvalError, check_cancelled, checkpoint};
 
+use super::super::PreviewMode;
 use super::super::shaded::{MaterialFragment, ShadedTriangle, Studio};
 use super::{
     DrawPanel, Frame, Geometry, PreviewError, Projected, Rect, ScreenTriangle, Shading, Triangle,
@@ -95,6 +96,25 @@ enum Resolve {
 }
 
 impl Frame {
+    pub(in crate::preview) fn modulate(&mut self, x: usize, y: usize, factor: f64) {
+        let index = y * self.width + x;
+        let rgb = if self.mode == PreviewMode::Shaded
+            && let Some(pass) = &mut self.transparency
+            && !pass.order.is_empty()
+            && self.depth[index].is_finite()
+        {
+            // SSAO runs between the opaque pass and the queued translucent pass.
+            let rgb = &mut pass.linear[index].rgb;
+            *rgb = rgb.map(|channel| (f64::from(channel) * factor) as f32);
+            encode_rgb(*rgb)
+        } else {
+            std::array::from_fn(|channel| {
+                (f64::from(self.rgba[4 * index + channel]) * factor).round() as u8
+            })
+        };
+        self.paint(index, rgb);
+    }
+
     pub(super) fn queue(&mut self, index: usize, points: [Projected; 3]) {
         let depth = points.iter().map(|point| point.depth).sum::<f64>() / 3.0 + 0.0;
         self.transparency
@@ -236,11 +256,7 @@ impl Frame {
             backface,
             ghost,
         } = draw;
-        let mode = if ghost {
-            Some(BlendMode::Alpha)
-        } else {
-            material.blend_mode()
-        };
+        let mode = material.blend_mode().or(ghost.then_some(BlendMode::Alpha));
         let ghost_alpha = context_alpha.filter(|_| ghost);
         let mut sampled = false;
         screen.fragments(rect, cancellation, |mut pixel| {
@@ -260,14 +276,11 @@ impl Frame {
             if let Some(mode) = mode {
                 if let Some(alpha) = ghost_alpha {
                     fragment.opacity *= alpha;
+                    if mode == BlendMode::PremultipliedAlpha {
+                        fragment.rgb = fragment.rgb.map(|channel| channel * alpha);
+                    }
                 }
-                self.blend_translucent(
-                    index,
-                    (pixel.depth, backface),
-                    fragment,
-                    mode,
-                    context_alpha.is_some(),
-                );
+                self.blend_translucent(index, (pixel.depth, backface), fragment, mode);
             } else {
                 self.depth[index] = with_facing(pixel.depth, backface);
                 if let Some(pass) = &mut self.transparency {
@@ -286,11 +299,13 @@ impl Frame {
         (depth, backface): (f32, bool),
         fragment: MaterialFragment,
         mode: BlendMode,
-        context: bool,
     ) {
         let pass = self.transparency.as_mut().expect("admitted translucency");
         let current = &mut pass.linear[index];
-        if (context || !self.depth[index].is_finite()) && !current.front_translucent.is_finite() {
+        // Shaded opaque fragments have already supplied their full linear color.
+        if !current.front_translucent.is_finite()
+            && (self.mode != PreviewMode::Shaded || !self.depth[index].is_finite())
+        {
             current.rgb = ColorInterpretation::srgb_to_linear_rgb(std::array::from_fn(|channel| {
                 f32::from(self.rgba[4 * index + channel]) / 255.0
             }));

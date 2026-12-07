@@ -15,6 +15,7 @@ function harness(staticDiagnostics = []) {
   const calls = [];
   const checks = [];
   const previews = [];
+  const pngs = [];
   const previewFailures = [];
   const parses = new Map();
   let state;
@@ -49,7 +50,7 @@ function harness(staticDiagnostics = []) {
         viewport = outcome.head.head_commit;
       });
     },
-    onPng: () => {},
+    onPng: (bytes) => pngs.push(bytes),
     loadPreset: () => source,
   });
   function commit(head, { returnedSource = source, canUndo = true } = {}) {
@@ -59,7 +60,7 @@ function harness(staticDiagnostics = []) {
       revision, recipe_digest: head.recipe_rev, params: [], history_truncated: false });
     return command;
   }
-  return { controller, calls, checks, previews, previewFailures, scenes, parses, commit, workerCommit,
+  return { controller, calls, checks, previews, pngs, previewFailures, scenes, parses, commit, workerCommit,
     viewport: () => viewport, setViewport: (value) => { viewport = value; },
     state: () => state, workerScene: () => workerScene, exportFromWorker };
 }
@@ -70,6 +71,29 @@ async function build(h, head) {
   assert.equal(h.commit(head).op, "applyBzi");
   await setImmediate();
 }
+
+test("PNG export forwards optional rendering settings for the visible revision", async () => {
+  const h = harness();
+  await build(h, token(1, "initial"));
+  const visibleRevision = h.scenes.requireVisibleRevision();
+  const customized = {
+    mode: "shaded",
+    view: { orbit: { azimuth_deg: 25, elevation_deg: -10 } },
+    studioIbl: false,
+    focusPart: "body",
+    ghostAlpha: 0,
+    clipPlane: { normal: [1, 0, 0], offset_m: -0.005 },
+  };
+  for (const options of [customized, undefined]) {
+    h.controller.renderPng(options);
+    const { command, resolve } = h.calls.shift();
+    assert.deepEqual(command, { op: "renderBziPng", visibleRevision, options });
+    const bytes = new ArrayBuffer(8);
+    resolve(bytes);
+    await setImmediate();
+    assert.equal(h.pngs.at(-1), bytes);
+  }
+});
 
 test("slider drags serialize and take the newest value per pending parameter", async () => {
   const h = harness();

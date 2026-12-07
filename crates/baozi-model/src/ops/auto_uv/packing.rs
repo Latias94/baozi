@@ -11,6 +11,7 @@ const SCALE_ATTEMPTS: usize = 24;
 pub(super) struct Packer {
     atlas: Atlas,
     items: Vec<Item>,
+    sort_scratch: Vec<Item>,
     free: Vec<Rect>,
     trial: Vec<Placement>,
     best: Vec<Placement>,
@@ -47,6 +48,7 @@ impl Packer {
         Self {
             atlas,
             items: Vec::new(),
+            sort_scratch: Vec::new(),
             free: Vec::new(),
             trial: Vec::new(),
             best: Vec::new(),
@@ -161,10 +163,9 @@ impl Packer {
             work.push(&mut self.items, Item { id, size })?;
         }
         for longest_first in [false, true] {
-            work.sort(self.items.len())?;
-            self.items
-                .sort_unstable_by_key(|item| item.order(longest_first));
-            work.control.check()?;
+            work.sort(&mut self.items, &mut self.sort_scratch, |a, b| {
+                a.order(longest_first).cmp(&b.order(longest_first))
+            })?;
             if self.place(work)? {
                 return Ok(true);
             }
@@ -195,6 +196,7 @@ impl Packer {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Item {
     id: usize,
     size: [u32; 2],

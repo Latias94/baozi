@@ -23,6 +23,7 @@ pub(super) struct Frame {
     pub(super) rgba: Vec<u8>,
     depth: Vec<f32>,
     width: usize,
+    mode: PreviewMode,
     transparency: Option<Transparency>,
 }
 
@@ -79,6 +80,7 @@ impl Frame {
             rgba,
             depth,
             width,
+            mode: config.mode,
             transparency,
         })
     }
@@ -102,13 +104,6 @@ impl Frame {
         let index = y * self.width + x;
         let old = std::array::from_fn(|channel| self.rgba[4 * index + channel]);
         self.paint(index, mix(old, rgb, alpha));
-    }
-
-    pub(super) fn modulate(&mut self, x: usize, y: usize, factor: f64) {
-        let start = 4 * (y * self.width + x);
-        for channel in &mut self.rgba[start..start + 3] {
-            *channel = (f64::from(*channel) * factor).round() as u8;
-        }
     }
 
     fn paint(&mut self, index: usize, rgb: [u8; 3]) {
@@ -211,7 +206,6 @@ impl Frame {
                             reflected_fraction: 1.0,
                         },
                         BlendMode::Alpha,
-                        true,
                     );
                 } else {
                     self.depth[index] = with_facing(fragment.depth, triangle.backface);
