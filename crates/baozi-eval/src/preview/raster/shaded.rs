@@ -4,12 +4,12 @@ use std::mem::size_of;
 
 use baozi_core::{BlendMode, CancellationToken, ColorInterpretation};
 
-use crate::{EvalError, check_cancelled};
+use crate::{EvalError, check_cancelled, checkpoint};
 
 use super::super::shaded::{MaterialFragment, ShadedTriangle, Studio};
 use super::{
-    Camera, Frame, PreviewError, Projected, Rect, ScreenTriangle, Triangle, closer, reserve,
-    with_facing,
+    DrawPanel, Frame, Geometry, PreviewError, Projected, Rect, ScreenTriangle, Shading, Triangle,
+    closer, reserve, with_facing,
 };
 
 pub(in crate::preview) struct Transparency {
@@ -23,6 +23,11 @@ struct LinearPixel {
 }
 
 impl Transparency {
+    pub(super) fn front_depth(&self, index: usize) -> Option<f32> {
+        let depth = self.linear[index].front_translucent;
+        depth.is_finite().then_some(depth)
+    }
+
     pub(in crate::preview) fn bytes(pixels: usize, triangles: usize) -> Option<usize> {
         if triangles == 0 {
             return Some(0);
@@ -83,46 +88,137 @@ impl PartialEq for TransparentTriangle {
 
 impl Eq for TransparentTriangle {}
 
+enum Resolve {
+    Legacy,
+    Opaque,
+    Context,
+}
+
 impl Frame {
+    pub(super) fn queue(&mut self, index: usize, points: [Projected; 3]) {
+        let depth = points.iter().map(|point| point.depth).sum::<f64>() / 3.0 + 0.0;
+        self.transparency
+            .as_mut()
+            .expect("translucent triangles require admission")
+            .order
+            .push(TransparentTriangle { index, depth });
+    }
+
+    fn pop_translucent(&mut self) -> Option<usize> {
+        self.transparency
+            .as_mut()?
+            .order
+            .pop()
+            .map(|entry| entry.index)
+    }
+
     pub(super) fn draw_shaded(
         &mut self,
-        camera: &Camera,
-        studio: &Studio,
-        triangles: &[Triangle],
-        materials: &mut [ShadedTriangle<'_>],
+        panel: &DrawPanel<'_>,
+        geometry: &mut Geometry<'_>,
         projected: &[Projected],
-        cancellation: Option<&CancellationToken>,
     ) -> Result<usize, PreviewError> {
+        let studio = panel.studio();
+        let triangles = &geometry.triangles;
+        let materials = geometry
+            .shaded
+            .as_mut()
+            .expect("shaded geometry has materials");
         let mut textured_triangles = 0;
         for (index, (triangle, material)) in triangles.iter().zip(&mut *materials).enumerate() {
             if index & 1023 == 0 {
-                check_cancelled(cancellation)?;
+                check_cancelled(panel.cancellation)?;
+            }
+            if triangle.ghost && geometry.ghost_alpha == Some(0.0) {
+                continue;
             }
             let points = triangle.indices.map(|vertex| projected[vertex]);
-            if material.blend_mode().is_some() {
-                let depth = points.iter().map(|point| point.depth).sum::<f64>() / 3.0 + 0.0;
-                self.transparency
-                    .as_mut()
-                    .expect("translucent triangles require admission")
-                    .order
-                    .push(TransparentTriangle { index, depth });
+            if triangle.ghost || material.blend_mode().is_some() {
+                self.queue(index, points);
             } else if let Some(screen) = ScreenTriangle::new(points) {
-                let draw = MaterialDraw::new(screen, studio, material, triangle);
-                textured_triangles +=
-                    usize::from(self.draw_material(draw, camera.rect, cancellation)?);
+                let draw = MaterialDraw::new(screen, &studio, material, triangle);
+                textured_triangles += usize::from(self.draw_material(
+                    draw,
+                    panel.camera.rect,
+                    None,
+                    panel.cancellation,
+                )?);
             }
         }
-        while let Some(entry) = self.transparency.as_mut().and_then(|pass| pass.order.pop()) {
-            check_cancelled(cancellation)?;
-            let triangle = &triangles[entry.index];
+        let resolve = if geometry.ghost_alpha.is_some() {
+            // Resolve the focused opaque layer for SSAO before compositing context.
+            Resolve::Opaque
+        } else {
+            textured_triangles +=
+                self.draw_material_queue(panel, &studio, geometry, projected, None)?;
+            Resolve::Legacy
+        };
+        self.finish_transparency(panel.camera.rect, resolve, panel.cancellation)?;
+        Ok(textured_triangles)
+    }
+
+    pub(in crate::preview) fn draw_context(
+        &mut self,
+        panel: &DrawPanel<'_>,
+        geometry: &mut Geometry<'_>,
+        projected: &[Projected],
+    ) -> Result<usize, PreviewError> {
+        let Some(alpha) = geometry.ghost_alpha.filter(|_| {
+            self.transparency
+                .as_ref()
+                .is_some_and(|pass| !pass.order.is_empty())
+        }) else {
+            return Ok(0);
+        };
+        let textured = if geometry.shaded.is_some() {
+            self.draw_material_queue(panel, &panel.studio(), geometry, projected, Some(alpha))?
+        } else {
+            let shading = Shading::new(panel.config, panel.camera, panel.basis);
+            let mut textured = 0;
+            while let Some(index) = self.pop_translucent() {
+                check_cancelled(panel.cancellation)?;
+                textured += usize::from(self.draw_plain(
+                    panel,
+                    geometry,
+                    projected,
+                    index,
+                    &shading,
+                    Some(alpha),
+                )?);
+            }
+            textured
+        };
+        self.finish_transparency(panel.camera.rect, Resolve::Context, panel.cancellation)?;
+        Ok(textured)
+    }
+
+    fn draw_material_queue(
+        &mut self,
+        panel: &DrawPanel<'_>,
+        studio: &Studio,
+        geometry: &mut Geometry<'_>,
+        projected: &[Projected],
+        context_alpha: Option<f32>,
+    ) -> Result<usize, PreviewError> {
+        let materials = geometry
+            .shaded
+            .as_mut()
+            .expect("shaded geometry has materials");
+        let mut textured_triangles = 0;
+        while let Some(index) = self.pop_translucent() {
+            check_cancelled(panel.cancellation)?;
+            let triangle = &geometry.triangles[index];
             let points = triangle.indices.map(|vertex| projected[vertex]);
             if let Some(screen) = ScreenTriangle::new(points) {
-                let draw = MaterialDraw::new(screen, studio, &mut materials[entry.index], triangle);
-                textured_triangles +=
-                    usize::from(self.draw_material(draw, camera.rect, cancellation)?);
+                let draw = MaterialDraw::new(screen, studio, &mut materials[index], triangle);
+                textured_triangles += usize::from(self.draw_material(
+                    draw,
+                    panel.camera.rect,
+                    context_alpha,
+                    panel.cancellation,
+                )?);
             }
         }
-        self.finish_transparency(camera.rect, cancellation)?;
         Ok(textured_triangles)
     }
 
@@ -130,6 +226,7 @@ impl Frame {
         &mut self,
         draw: MaterialDraw<'_, '_>,
         rect: Rect,
+        context_alpha: Option<f32>,
         cancellation: Option<&CancellationToken>,
     ) -> Result<bool, PreviewError> {
         let MaterialDraw {
@@ -137,8 +234,14 @@ impl Frame {
             studio,
             material,
             backface,
+            ghost,
         } = draw;
-        let mode = material.blend_mode();
+        let mode = if ghost {
+            Some(BlendMode::Alpha)
+        } else {
+            material.blend_mode()
+        };
+        let ghost_alpha = context_alpha.filter(|_| ghost);
         let mut sampled = false;
         screen.fragments(rect, cancellation, |mut pixel| {
             let index = pixel.y * self.width + pixel.x;
@@ -149,26 +252,24 @@ impl Frame {
             if screen.reverse {
                 pixel.weights.swap(1, 2);
             }
-            let Some(fragment) = material.fragment(pixel.weights, backface, studio, &mut sampled)
+            let Some(mut fragment) =
+                material.fragment(pixel.weights, backface, studio, &mut sampled)
             else {
                 return;
             };
-            let incoming = with_facing(pixel.depth, backface);
             if let Some(mode) = mode {
-                let pass = self.transparency.as_mut().expect("admitted translucency");
-                let current = &mut pass.linear[index];
-                if !stored.is_finite() && !current.front_translucent.is_finite() {
-                    current.rgb =
-                        ColorInterpretation::srgb_to_linear_rgb(std::array::from_fn(|channel| {
-                            f32::from(self.rgba[4 * index + channel]) / 255.0
-                        }));
+                if let Some(alpha) = ghost_alpha {
+                    fragment.opacity *= alpha;
                 }
-                current.rgb = composite(current.rgb, fragment, mode);
-                if closer(pixel.depth, backface, current.front_translucent) {
-                    current.front_translucent = incoming;
-                }
+                self.blend_translucent(
+                    index,
+                    (pixel.depth, backface),
+                    fragment,
+                    mode,
+                    context_alpha.is_some(),
+                );
             } else {
-                self.depth[index] = incoming;
+                self.depth[index] = with_facing(pixel.depth, backface);
                 if let Some(pass) = &mut self.transparency {
                     pass.linear[index].rgb = fragment.rgb;
                 } else {
@@ -179,25 +280,53 @@ impl Frame {
         Ok(sampled && material.record_sample())
     }
 
+    pub(super) fn blend_translucent(
+        &mut self,
+        index: usize,
+        (depth, backface): (f32, bool),
+        fragment: MaterialFragment,
+        mode: BlendMode,
+        context: bool,
+    ) {
+        let pass = self.transparency.as_mut().expect("admitted translucency");
+        let current = &mut pass.linear[index];
+        if (context || !self.depth[index].is_finite()) && !current.front_translucent.is_finite() {
+            current.rgb = ColorInterpretation::srgb_to_linear_rgb(std::array::from_fn(|channel| {
+                f32::from(self.rgba[4 * index + channel]) / 255.0
+            }));
+        }
+        current.rgb = composite(current.rgb, fragment, mode);
+        if closer(depth, backface, current.front_translucent) {
+            current.front_translucent = with_facing(depth, backface);
+        }
+    }
+
     fn finish_transparency(
         &mut self,
         rect: Rect,
+        resolve: Resolve,
         cancellation: Option<&CancellationToken>,
     ) -> Result<(), PreviewError> {
         let Some(pass) = &self.transparency else {
             return Ok(());
         };
         for y in rect.y..rect.bottom() {
+            check_cancelled(cancellation)?;
             for x in rect.x..rect.right() {
-                if (x - rect.x) & 1023 == 0 {
-                    check_cancelled(cancellation)?;
-                }
+                checkpoint(cancellation, x - rect.x)?;
                 let index = y * self.width + x;
                 let pixel = &pass.linear[index];
-                if pixel.front_translucent.is_finite() {
-                    self.depth[index] = pixel.front_translucent;
-                }
-                if self.depth[index].is_finite() {
+                let paint = match resolve {
+                    Resolve::Legacy => {
+                        if pixel.front_translucent.is_finite() {
+                            self.depth[index] = pixel.front_translucent;
+                        }
+                        self.depth[index].is_finite()
+                    }
+                    Resolve::Opaque => self.depth[index].is_finite(),
+                    Resolve::Context => pixel.front_translucent.is_finite(),
+                };
+                if paint {
                     self.rgba[4 * index..4 * index + 3].copy_from_slice(&encode_rgb(pixel.rgb));
                 }
             }
@@ -211,6 +340,7 @@ struct MaterialDraw<'a, 'scene> {
     studio: &'a Studio,
     material: &'a mut ShadedTriangle<'scene>,
     backface: bool,
+    ghost: bool,
 }
 
 impl<'a, 'scene> MaterialDraw<'a, 'scene> {
@@ -225,6 +355,7 @@ impl<'a, 'scene> MaterialDraw<'a, 'scene> {
             studio,
             material,
             backface: triangle.normal.dot(studio.view) < 0.0,
+            ghost: triangle.ghost,
         }
     }
 }

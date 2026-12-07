@@ -223,6 +223,33 @@ pub(super) fn view_axes(view: PreviewView, right: Vec3, up: Vec3, front: Vec3) -
                 up,
             )
         }
+        PreviewView::Orbit {
+            azimuth_millideg,
+            elevation_millideg,
+        } => match elevation_millideg {
+            90_000 => (up, front),
+            -90_000 => (-up, -front),
+            _ => {
+                let (azimuth_sin, azimuth_cos) = angle(azimuth_millideg);
+                let (elevation_sin, elevation_cos) = angle(elevation_millideg);
+                let horizontal = front * azimuth_cos + right * azimuth_sin;
+                let toward = horizontal * elevation_cos + up * elevation_sin;
+                let vertical = up * elevation_cos - horizontal * elevation_sin;
+                (toward.normalize_or_zero(), vertical)
+            }
+        },
+    }
+}
+
+fn angle(millideg: i32) -> (f32, f32) {
+    match millideg {
+        -180_000 | 180_000 => (0.0, -1.0),
+        -90_000 => (-1.0, 0.0),
+        90_000 => (1.0, 0.0),
+        _ => {
+            let (sin, cos) = (f64::from(millideg) / 1000.0).to_radians().sin_cos();
+            (sin as f32, cos as f32)
+        }
     }
 }
 

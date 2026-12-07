@@ -1,9 +1,11 @@
-use std::fmt;
+use std::borrow::Cow;
+use std::fmt::{self, Write};
 
 use super::camera::{Camera, Rect};
 use super::part_id::PartIds;
 use super::raster::Frame;
-use super::{AXIS_COLORS, PreviewConfig, PreviewMode, PreviewView};
+use super::{AXIS_COLORS, PreviewConfig, PreviewError, PreviewLayout, PreviewMode, PreviewView};
+use crate::EvalError;
 
 mod dimensions;
 mod legend;
@@ -15,6 +17,33 @@ const BACKING: [u8; 3] = [12, 16, 24];
 const MARGIN: usize = 6;
 const GAP: usize = 4;
 const GLYPH_HEIGHT: usize = 7;
+const ORBIT_LABEL_BYTES: usize = 22;
+
+pub(super) fn panel_label_bytes(layout: PreviewLayout) -> usize {
+    if matches!(layout, PreviewLayout::Single(PreviewView::Orbit { .. })) {
+        ORBIT_LABEL_BYTES
+    } else {
+        0
+    }
+}
+
+pub(super) fn panel_label(view: PreviewView) -> Result<Cow<'static, str>, PreviewError> {
+    let PreviewView::Orbit {
+        azimuth_millideg,
+        elevation_millideg,
+    } = view
+    else {
+        return Ok(Cow::Borrowed(view.label()));
+    };
+    let mut label = String::new();
+    label
+        .try_reserve_exact(ORBIT_LABEL_BYTES)
+        .map_err(EvalError::from)?;
+    let azimuth = f64::from(azimuth_millideg) / 1000.0;
+    let elevation = f64::from(elevation_millideg) / 1000.0;
+    write!(label, "ORBIT {azimuth}/{elevation}").expect("writing to String succeeds");
+    Ok(Cow::Owned(label))
+}
 
 // Five pixels per row, most significant bit at the left.
 fn glyph(byte: u8) -> Option<[u8; GLYPH_HEIGHT]> {
@@ -83,7 +112,7 @@ pub(super) fn working_bytes(config: &PreviewConfig) -> usize {
 
 pub(super) fn draw(
     frame: &mut Frame,
-    view: PreviewView,
+    label: &str,
     camera: &Camera,
     show_overlay: bool,
     dimensions: Option<Dimensions>,
@@ -95,7 +124,7 @@ pub(super) fn draw(
         rect: camera.rect,
     };
     let (title, triad) = if show_overlay {
-        (overlay.label(view.label()), overlay.triad(camera))
+        (overlay.label(label), overlay.triad(camera))
     } else {
         (None, None)
     };

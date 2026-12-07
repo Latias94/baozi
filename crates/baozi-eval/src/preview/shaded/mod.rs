@@ -10,6 +10,7 @@ use super::albedo::{
     AlbedoTriangle, PrimitiveAlbedo, PrimitiveTexture, TriangleTexture, albedo_texture_binding,
     base_color, unit,
 };
+use super::clip::Barycentric;
 use super::scene::SceneInput;
 use super::topology::TriangleSource;
 
@@ -281,6 +282,14 @@ pub(super) struct MaterialFragment {
 }
 
 impl ShadedTriangle<'_> {
+    pub(super) fn clip(&mut self, weights: Barycentric) {
+        self.base.clip(weights);
+        for map in self.maps.iter_mut().flatten() {
+            map.uv = weights.wide(map.uv);
+        }
+        self.surface.clip(weights);
+    }
+
     pub(super) fn blend_mode(&self) -> Option<BlendMode> {
         blend_mode(self.material.alpha, self.material.transmission)
     }

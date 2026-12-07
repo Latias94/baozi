@@ -6,9 +6,10 @@ use crate::audit::{ContactAnalysis, ContactTriangleRef};
 use crate::{EvalError, EvaluatedPrimitive, checkpoint};
 
 use super::albedo::PrimitiveAlbedo;
+use super::clip::{Barycentric, ClipPlane};
 use super::contact::ContactPaint;
-use super::geometry::{Geometry, Triangle};
-use super::scene::PrimitivePlacement;
+use super::geometry::{Geometry, Triangle, Vertex};
+use super::scene::{PrimitivePlacement, Recenter};
 use super::shaded::{CornerAttributes, PrimitiveShaded};
 use super::{CoverageReport, PreviewError};
 
@@ -50,6 +51,15 @@ pub(super) struct FaceInput<'a, 'scene> {
     pub(super) appearance: FaceAppearance<'a, 'scene>,
     pub(super) polygon_scale: Option<f64>,
     pub(super) cancellation: Option<&'a CancellationToken>,
+    pub(super) section: Option<Section<'a>>,
+    pub(super) ghost: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Section<'a> {
+    pub(super) plane: ClipPlane,
+    pub(super) center: &'a Recenter,
+    pub(super) normals: Option<&'a [[f32; 3]]>,
 }
 
 #[derive(Clone, Copy)]
@@ -57,8 +67,38 @@ pub(super) struct TriangleSource {
     pub(super) face: usize,
     pub(super) corners: [usize; 3],
     pub(super) vertices: [usize; 3],
-    pub(super) points: [Vec3; 3],
+    pub(super) points: TrianglePoints,
     pub(super) normal: Vec3,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum TrianglePoints {
+    Recentered([Vec3; 3]),
+    World([[f64; 3]; 3]),
+}
+
+impl TrianglePoints {
+    pub(super) fn edges(self) -> [[f64; 3]; 2] {
+        match self {
+            Self::Recentered([a, b, c]) => {
+                [b - a, c - a].map(|edge| edge.to_array().map(f64::from))
+            }
+            Self::World([a, b, c]) => {
+                let mut edges = [b, c].map(|point| std::array::from_fn(|i| point[i] - a[i]));
+                if !edges.into_iter().flatten().all(f64::is_finite) {
+                    edges =
+                        [b, c].map(|point| std::array::from_fn(|i| point[i] * 0.5 - a[i] * 0.5));
+                }
+                // Tangent orientation depends on the ratio of edge lengths.
+                let scale = edges
+                    .into_iter()
+                    .flatten()
+                    .map(f64::abs)
+                    .fold(0.0, f64::max);
+                edges.map(|edge| edge.map(|value| value / scale))
+            }
+        }
+    }
 }
 
 pub(super) fn assemble<'scene>(
@@ -77,14 +117,16 @@ pub(super) fn assemble<'scene>(
     if primitive.topology == TopologyKind::Polygons {
         visit_polygon_faces(primitive, cancellation, |face, corners| {
             let reflected = placed.is_face_reflected(evaluated, face);
-            let added = match corners {
+            let submission = match corners {
                 Some(corners) => {
                     faces.polygon(face, corners, flip_winding ^ reflected, cancellation)?
                 }
-                None => false,
+                None => Submission::Skipped,
             };
-            faces.input.coverage.skipped_polygon_faces += usize::from(!added);
-            faces.input.coverage.reflected_faces += usize::from(added && reflected);
+            faces.input.coverage.skipped_polygon_faces +=
+                usize::from(submission == Submission::Skipped);
+            faces.input.coverage.reflected_faces +=
+                usize::from(submission == Submission::Drawn && reflected);
             Ok(())
         })?;
     } else {
@@ -97,8 +139,9 @@ pub(super) fn assemble<'scene>(
                 return Err(EvalError::InvalidData("invalid preview triangle").into());
             };
             let reflected = placed.is_face_reflected(evaluated, face);
-            let added = faces.triangle(face, 0, corners, flip_winding ^ reflected)?;
-            faces.input.coverage.reflected_faces += usize::from(added && reflected);
+            let submission = faces.triangle(face, 0, corners, flip_winding ^ reflected)?;
+            faces.input.coverage.reflected_faces +=
+                usize::from(submission == Submission::Drawn && reflected);
         }
     }
     Ok(())
@@ -109,6 +152,13 @@ struct Faces<'a, 'scene> {
     input: FaceInput<'a, 'scene>,
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Submission {
+    Skipped,
+    Clipped,
+    Drawn,
+}
+
 impl Faces<'_, '_> {
     fn triangle(
         &mut self,
@@ -116,7 +166,7 @@ impl Faces<'_, '_> {
         subtriangle: usize,
         mut corners: [usize; 3],
         reverse: bool,
-    ) -> Result<bool, EvalError> {
+    ) -> Result<Submission, EvalError> {
         let contact = match self.input.appearance {
             FaceAppearance::Contact(analysis, body_index) => {
                 let source = ContactTriangleRef::new(
@@ -126,63 +176,145 @@ impl Faces<'_, '_> {
                     subtriangle,
                 );
                 let Some(paint) = ContactPaint::admitted(analysis, source) else {
-                    return Ok(false);
+                    return Ok(Submission::Skipped);
                 };
                 Some(paint)
             }
             _ => None,
         };
-        let mut indices = [0; 3];
-        for (index, corner) in indices.iter_mut().zip(corners) {
+        let mut vertices = [0; 3];
+        for (index, corner) in vertices.iter_mut().zip(corners) {
             let Some(vertex) = self.input.placed.primitive.try_vertex_index(corner) else {
                 // An omitted body has no face attribution. Its valid faces are still visible.
                 return if contact.is_some() {
-                    Ok(false)
+                    Ok(Submission::Skipped)
                 } else {
                     Err(EvalError::InvalidData(
                         "preview triangle references an unknown vertex",
                     ))
                 };
             };
-            *index = self.input.base + vertex;
+            *index = vertex;
         }
         if reverse {
-            indices.swap(1, 2);
+            vertices.swap(1, 2);
             corners.swap(1, 2);
         }
+        if let Some(section) = self.input.section {
+            return self.clipped(face_index, corners, vertices, contact, section);
+        }
+        let indices = vertices.map(|vertex| self.input.base + vertex);
         let points = indices.map(|index| self.geometry.vertices[index].position);
         let Some(normal) = geometric_normal(points) else {
             self.input.coverage.skipped_degenerate_triangles += 1;
-            return Ok(false);
+            return Ok(Submission::Skipped);
         };
+        self.push(
+            TriangleSource {
+                face: face_index,
+                corners,
+                vertices,
+                points: TrianglePoints::Recentered(points),
+                normal,
+            },
+            indices,
+            contact,
+            None,
+        )?;
+        Ok(Submission::Drawn)
+    }
+
+    fn clipped(
+        &mut self,
+        face: usize,
+        corners: [usize; 3],
+        vertices: [usize; 3],
+        contact: Option<ContactPaint>,
+        section: Section<'_>,
+    ) -> Result<Submission, EvalError> {
+        let world = vertices.map(|index| self.input.placed.position(self.input.evaluated, index));
+        let Some(normal) = geometric_normal_f64(world) else {
+            self.input.coverage.skipped_degenerate_triangles += 1;
+            return Ok(Submission::Skipped);
+        };
+        let mut clipped = section.plane.triangles(world).peekable();
+        if clipped.peek().is_none() {
+            return Ok(Submission::Clipped);
+        }
+        let normals = section.normals.map_or([normal; 3], |normals| {
+            vertices.map(|index| {
+                let vertex_normal = Vec3::from_array(normals[index]).normalize_or_zero();
+                if vertex_normal.dot(normal) > 0.0 {
+                    vertex_normal
+                } else {
+                    normal
+                }
+            })
+        });
+        // Normal-map derivatives use the original triangle in world coordinates.
+        let source = TriangleSource {
+            face,
+            corners,
+            vertices,
+            points: TrianglePoints::World(world),
+            normal,
+        };
+        let mut submission = Submission::Clipped;
+        for triangle in clipped {
+            let points = triangle.map(|corner| section.center.position(corner.point));
+            if geometric_normal(points).is_none() {
+                self.input.coverage.skipped_degenerate_triangles += 1;
+                continue;
+            }
+            let weights = Barycentric::new(triangle);
+            let start = self.geometry.vertices.len();
+            for (position, normal) in points.into_iter().zip(weights.directions(normals)) {
+                self.geometry.vertices.push(Vertex { position, normal });
+            }
+            self.push(
+                source,
+                [start, start + 1, start + 2],
+                contact,
+                Some(weights),
+            )?;
+            submission = Submission::Drawn;
+        }
+        Ok(submission)
+    }
+
+    fn push(
+        &mut self,
+        source: TriangleSource,
+        indices: [usize; 3],
+        contact: Option<ContactPaint>,
+        weights: Option<Barycentric>,
+    ) -> Result<(), EvalError> {
         self.geometry.triangles.push(Triangle {
             indices,
-            normal,
+            normal: source.normal,
             color: [0; 3],
+            ghost: self.input.ghost,
         });
         match &self.input.appearance {
             FaceAppearance::Plain => {}
-            FaceAppearance::Albedo(source) => {
-                self.geometry.albedo.as_mut().unwrap().push(source.triangle(
-                    face_index,
-                    corners,
-                    indices.map(|index| index - self.input.base),
+            FaceAppearance::Albedo(albedo) => {
+                let mut triangle = albedo.triangle(
+                    source.face,
+                    source.corners,
+                    source.vertices,
                     self.input.coverage,
-                ));
+                );
+                if let Some(weights) = weights {
+                    triangle.clip(weights);
+                }
+                self.geometry.albedo.as_mut().unwrap().push(triangle);
             }
-            FaceAppearance::Shaded(source, frames) => {
-                let triangle = TriangleSource {
-                    face: face_index,
-                    corners,
-                    vertices: indices.map(|index| index - self.input.base),
-                    points,
-                    normal,
-                };
-                self.geometry.shaded.as_mut().unwrap().push(source.triangle(
-                    triangle,
-                    frames,
-                    self.input.coverage,
-                )?);
+            FaceAppearance::Shaded(shaded, frames) => {
+                let mut triangle = shaded.triangle(source, frames, self.input.coverage)?;
+                if let Some(weights) = weights {
+                    triangle.clip(weights);
+                }
+                self.geometry.shaded.as_mut().unwrap().push(triangle);
             }
             FaceAppearance::Contact(..) => {
                 self.geometry
@@ -192,7 +324,7 @@ impl Faces<'_, '_> {
                     .push(contact.expect("contact face was admitted"));
             }
         }
-        Ok(true)
+        Ok(())
     }
 
     fn polygon(
@@ -201,13 +333,13 @@ impl Faces<'_, '_> {
         corners: Range<usize>,
         reverse: bool,
         cancellation: Option<&CancellationToken>,
-    ) -> Result<bool, EvalError> {
+    ) -> Result<Submission, EvalError> {
         let primitive = self.input.placed.primitive;
         let mut scale = self.input.polygon_scale;
         for (index, corner) in corners.clone().enumerate() {
             checkpoint(cancellation, index)?;
             let Some(vertex) = primitive.try_vertex_index(corner) else {
-                return Ok(false);
+                return Ok(Submission::Skipped);
             };
             if scale.is_some_and(|units| {
                 !self
@@ -236,20 +368,20 @@ impl Faces<'_, '_> {
             }
         };
         if !convex_planar(corners.clone(), cancellation, point)? {
-            return Ok(false);
+            return Ok(Submission::Skipped);
         }
-        let mut added = false;
+        let mut submission = Submission::Skipped;
         let first_triangle = corners.start + 2;
         for corner in first_triangle..corners.end {
             checkpoint(cancellation, corner)?;
-            added |= self.triangle(
+            submission = submission.max(self.triangle(
                 face_index,
                 corner - first_triangle,
                 [corners.start, corner - 1, corner],
                 reverse,
-            )?;
+            )?);
         }
-        Ok(added)
+        Ok(submission)
     }
 }
 
