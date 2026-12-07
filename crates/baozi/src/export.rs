@@ -14,12 +14,16 @@ pub use formats::*;
 
 /// Format plugins and their typed options.
 pub mod formats {
+    #[cfg(feature = "export-mjcf")]
+    pub use baozi_export::formats::mjcf;
     #[cfg(feature = "export-obj")]
     pub use baozi_export::formats::obj;
     #[cfg(feature = "export-ply")]
     pub use baozi_export::formats::ply;
     #[cfg(feature = "export-stl")]
     pub use baozi_export::formats::stl;
+    #[cfg(feature = "export-urdf")]
+    pub use baozi_export::formats::urdf;
     #[cfg(feature = "export-3mf")]
     pub use baozi_export_3mf as threemf;
     #[cfg(feature = "export-gltf")]
@@ -33,6 +37,8 @@ pub mod formats {
         GltfExportExtensions, GltfExportOptions, GltfExporter, GltfExtensionTarget,
         GltfImageLayout,
     };
+    #[cfg(feature = "export-mjcf")]
+    pub use mjcf::MjcfExporter;
     #[cfg(feature = "export-obj")]
     pub use obj::ObjExporter;
     #[cfg(feature = "export-ply")]
@@ -41,6 +47,8 @@ pub mod formats {
     pub use stl::{StlEncoding, StlExporter};
     #[cfg(feature = "export-3mf")]
     pub use threemf::{ThreeMfCompression, ThreeMfExportOptions, ThreeMfExporter};
+    #[cfg(feature = "export-urdf")]
+    pub use urdf::UrdfExporter;
     #[cfg(feature = "export-usd")]
     pub use usd::{UsdEncoding, UsdExportOptions, UsdExporter};
 }
@@ -75,6 +83,14 @@ impl Default for Exporter {
         #[cfg(feature = "export-usd")]
         registry
             .register(UsdExporter)
+            .expect("unique built-in format");
+        #[cfg(feature = "export-urdf")]
+        registry
+            .register(UrdfExporter)
+            .expect("unique built-in format");
+        #[cfg(feature = "export-mjcf")]
+        registry
+            .register(MjcfExporter)
             .expect("unique built-in format");
         Self::new(registry)
     }

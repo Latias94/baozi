@@ -26,6 +26,7 @@ use crate::{
 
 mod contacts;
 mod spatial;
+mod sweep;
 
 pub(crate) struct Evaluation<'a, 'store> {
     pub(crate) store: &'a Maintenance<'store>,
@@ -492,6 +493,9 @@ impl Evaluation<'_, '_> {
             "visual_diff": outputs.visual_diff,
             "preview_texture_bytes": self.budget.max_preview_texture_bytes,
         });
+        if let Some(sweep) = &verify.kinematic_sweep {
+            profile["kinematic_sweep"] = serde_json::json!(sweep);
+        }
         let hash = |profile: &serde_json::Value| {
             serde_json::to_vec(profile)
                 .map(|bytes| sha256_hex(&bytes))

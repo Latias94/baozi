@@ -5,6 +5,8 @@
     feature = "export-ply",
     feature = "export-3mf",
     feature = "export-usd",
+    feature = "export-urdf",
+    feature = "export-mjcf",
 ))]
 
 use baozi::Scene;
@@ -35,18 +37,22 @@ fn enabled_export_features_register_working_encoders() {
         ("triangle.3mf", b"PK\x03\x04"),
         #[cfg(feature = "export-usd")]
         ("triangle.usda", b"#usda 1.0\n"),
+        #[cfg(feature = "export-urdf")]
+        ("triangle.urdf", b"<?xml"),
+        #[cfg(feature = "export-mjcf")]
+        ("triangle.mjcf", b"<?xml"),
     ];
-    assert_eq!(
-        baozi::Exporter::default().registry().formats().count(),
-        formats.len()
-    );
+    let exporter = baozi::Exporter::default();
+    assert_eq!(exporter.registry().formats().count(), formats.len());
     for &(name, signature) in formats {
-        let (bytes, _) = baozi::export_bytes(name, &scene).unwrap();
+        let (assets, _) = exporter.export_to_memory(name, &scene).unwrap();
+        let bytes = &assets.primary;
         assert!(bytes.len() > signature.len());
         assert!(bytes.starts_with(signature), "{name}");
         match name {
             "triangle.stl" => assert_eq!(bytes[80..84], 1_u32.to_le_bytes()),
             "triangle.obj" => assert!(bytes.windows(8).any(|row| row == b"f 1 2 3\n")),
+            "triangle.urdf" | "triangle.mjcf" => assert_eq!(assets.sidecars.len(), 2),
             _ => {}
         }
     }

@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use baozi::eval::EvalError;
 use baozi::eval::audit::{
     AuditConfig, AuditFinding, AuditMetrics, AuditSeverity, AuditTarget, ContactAuditConfig,
-    ImageAuditEntry, ImageAuditInput, audit_scene, audit_scene_at_pose,
+    ImageAuditEntry, ImageAuditInput, KinematicSweepReport, audit_scene, audit_scene_at_pose,
 };
 use baozi::export::formats::gltf::{GltfBufferLayout, GltfImageLayout};
 use baozi::export::{ExportErrorKind, ExportMode, Exporter};
@@ -17,7 +17,9 @@ use baozi::{CancellationToken, Scene};
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
-use super::{Outcome, contact, importer, pose, read, with_import_progress};
+use super::{
+    Outcome, contact, importer, pose, read, sweep, with_collision_geometry, with_import_progress,
+};
 use crate::cli::{EngineTarget, ExportFormatArg, FailOn, LintArgs};
 use crate::output::OutputContext;
 
@@ -40,16 +42,22 @@ pub(super) fn run_with_contacts(
     write_json: impl FnOnce(&mut OutputContext, &LintReport<'_>) -> io::Result<()>,
 ) -> Result<Outcome, Box<dyn Error>> {
     let progress = args.progress && !output.quiet();
-    let importer = with_import_progress(
-        importer(
-            args.import.strict,
-            args.import.gltf_strict_preset,
-            (&args.import.limits).into(),
-            args.scene,
-            cancellation,
-        ),
-        progress,
+    let mut importer = importer(
+        args.import.strict,
+        args.import.gltf_strict_preset,
+        (&args.import.limits).into(),
+        args.scene,
+        cancellation,
     );
+    if args.sweep.kinematic_sweep
+        || matches!(
+            args.for_export,
+            Some(ExportFormatArg::Urdf | ExportFormatArg::Mjcf)
+        )
+    {
+        importer = with_collision_geometry(importer);
+    }
+    let importer = with_import_progress(importer, progress);
     let imported = read(&importer, &args.input, args.scene, !args.json, output)?;
     let scene = &imported.scene;
     if progress {
@@ -98,6 +106,13 @@ pub(super) fn run_with_contacts(
         .collect();
     let import_count = findings.len();
     findings.extend(audited.findings.into_iter().map(Finding::from));
+    let kinematic_sweep = sweep::run(
+        &args.sweep,
+        scene,
+        &config.contacts,
+        cancellation,
+        &mut findings,
+    )?;
     let simulation = args
         .for_export
         .map(|format| simulate_export(scene, format, cancellation, progress, &mut findings))
@@ -123,6 +138,7 @@ pub(super) fn run_with_contacts(
             images: audited.images.iter().map(image_json).collect(),
             findings,
             contacts: audited.contacts.as_ref().map(contact::report_json),
+            kinematic_sweep,
             export_simulation: simulation,
         };
         write_json(output, &report)?;
@@ -150,6 +166,9 @@ pub(super) fn run_with_contacts(
             summary.warnings,
             summary.infos
         )?;
+        if let Some(report) = &kinematic_sweep {
+            writeln!(output.stdout(), "  {}", sweep::summary(report))?;
+        }
         if let Some(simulation) = simulation {
             writeln!(
                 output.stdout(),
@@ -231,6 +250,8 @@ pub(super) struct LintReport<'a> {
     findings: Vec<Finding>,
     #[serde(skip_serializing_if = "Option::is_none")]
     contacts: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kinematic_sweep: Option<KinematicSweepReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     export_simulation: Option<ExportSimulation>,
 }

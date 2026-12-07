@@ -7,7 +7,7 @@ use super::robotics::{self, Joint, Link, MeshAsset, Numbers};
 use crate::{ExportContext, ExportError, ExportFormatInfo, FormatExporter};
 
 /// Exports a MuJoCo MJCF body hierarchy and its binary STL companion assets.
-/// Body frames and geometry use right-handed, Z-up meters with +Y forward.
+/// Body frames and geometry use [`baozi_core::SceneSpace::BLENDER`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MjcfExporter;
 

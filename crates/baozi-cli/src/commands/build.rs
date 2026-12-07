@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 
 use super::{
     Outcome, contact, convert, lint, mating, paths::FileIdentity, pose, recipe_input, render,
-    summary_counts,
+    summary_counts, sweep,
 };
 use crate::cli::{BuildArgs, FailOn, RenderMode};
 use crate::output::{OutputContext, diagnostic_json, diagnostics_json};
@@ -273,7 +273,7 @@ fn build(
     if uses_cleanup {
         key_options["cleanup_adapter_version"] = json!(CLEANUP_ADAPTER_TAG);
     }
-    if matches!(extension.as_str(), "gltf" | "obj") {
+    if matches!(extension.as_str(), "gltf" | "obj" | "urdf" | "mjcf") {
         key_options["filename"] = json!(filename);
     }
     if let Some(pack) = args.uv.pass() {
@@ -286,7 +286,11 @@ fn build(
     ));
     report.recipe_digest = Some(compiled.recipe_digest);
     let mut contacts = args.contacts.config();
-    if contacts.enabled || args.embed_mating_metadata || args.contact_preview() {
+    if contacts.enabled
+        || args.embed_mating_metadata
+        || args.contact_preview()
+        || args.sweep.kinematic_sweep
+    {
         contacts.mating_exemptions = compiled
             .mating_relations
             .into_iter()
@@ -307,7 +311,7 @@ fn build(
             mating::update_metadata(&mut compiled.scene, &contacts.mating_exemptions);
         }
         if let Some(message) = mating::unmapped_message(dropped) {
-            if contacts.enabled {
+            if contacts.enabled || args.sweep.kinematic_sweep {
                 dropped_mating = Some(message);
             } else {
                 context.warn_with_code("contact", mating::UNMAPPED_CODE, message);
@@ -496,7 +500,7 @@ fn output_format(args: &BuildArgs) -> Result<(&str, String), Box<dyn Error>> {
         .to_ascii_lowercase();
     if !matches!(
         extension.as_str(),
-        "glb" | "gltf" | "obj" | "stl" | "ply" | "3mf" | "usdz"
+        "glb" | "gltf" | "obj" | "stl" | "ply" | "3mf" | "usdz" | "urdf" | "mjcf"
     ) {
         return Err(format!("unsupported build output format: {}", args.out().display()).into());
     }
@@ -546,6 +550,12 @@ fn audit(
         .into_iter()
         .map(lint::Finding::from)
         .collect();
+    let kinematic_sweep = sweep::run(&args.sweep, scene, contacts, cancellation, &mut findings)?;
+    if let Some(report) = &kinematic_sweep
+        && !args.json
+    {
+        output.diagnostic("lint", Severity::Info, sweep::summary(report))?;
+    }
     for finding in &findings {
         let severity = match finding.severity.as_str() {
             "error" => Severity::Error,
@@ -573,7 +583,7 @@ fn audit(
             "target": audited.target.as_str(),
             "fail_on": fail_on,
             "passed": passed,
-            "finding_set_complete": !extra_findings.truncated,
+            "finding_set_complete": !extra_findings.truncated && kinematic_sweep.as_ref().is_none_or(|report| !report.incomplete),
             "summary": lint::Summary::from_findings(&findings),
             "metrics": lint::metrics_json(&audited.metrics),
             "images": audited.images.iter().map(lint::image_json).collect::<Vec<_>>(),
@@ -581,6 +591,9 @@ fn audit(
     });
     if let Some(contacts) = &audited.contacts {
         audit["contacts"] = contact::report_json(contacts);
+    }
+    if let Some(report) = kinematic_sweep {
+        audit["kinematic_sweep"] = serde_json::to_value(report)?;
     }
     Ok((passed, audit, analysis))
 }

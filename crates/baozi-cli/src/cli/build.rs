@@ -21,7 +21,7 @@ pub(crate) struct BuildArgs {
         "recipe", "out", "params", "asset_root", "engine", "no_f32_precision_check", "check_overlap",
         "target", "normal_handedness", "strict", "lint", "check_contacts", "contact_tolerance", "near_gap",
         "embed_mating_metadata", "fail_on", "render", "modes", "layout", "view", "size", "pose_at", "pack_uvs",
-        "normal_weighting", "ssao", "show_dimensions"
+        "normal_weighting", "ssao", "show_dimensions", "kinematic_sweep"
     ])]
     pub(crate) session: Option<PathBuf>,
     /// Write a recipe revision from the session. The .bzi or .json suffix selects the format.
@@ -35,7 +35,7 @@ pub(crate) struct BuildArgs {
     pub(crate) params: Vec<String>,
     #[command(flatten)]
     pub(crate) uv: super::delivery::UvPackArgs,
-    /// Output asset (.glb, .gltf, .obj, .stl, .ply, .3mf, or .usdz).
+    /// Output asset (.glb, .gltf, .obj, .stl, .ply, .3mf, .usdz, .urdf, or .mjcf).
     #[arg(
         short,
         long,
@@ -77,6 +77,8 @@ pub(crate) struct BuildArgs {
     pub(crate) lint: bool,
     #[command(flatten)]
     pub(crate) contacts: super::delivery::ContactArgs,
+    #[command(flatten)]
+    pub(crate) sweep: super::delivery::SweepArgs,
     /// Embed mating declarations in GLB/glTF extras for later contact audits.
     #[arg(long)]
     pub(crate) embed_mating_metadata: bool,
@@ -140,7 +142,11 @@ impl BuildArgs {
         if !self.lint && self.contacts.check_contacts {
             return Err("--check-contacts requires --lint.");
         }
-        self.contacts.check_flags(self.contact_preview())?;
+        if !self.lint && self.sweep.kinematic_sweep {
+            return Err("--kinematic-sweep requires --lint.");
+        }
+        self.contacts
+            .check_flags(self.contact_preview() || self.sweep.kinematic_sweep)?;
         if self.layout.is_some() && self.view.is_some() {
             return Err("--layout conflicts with --view.");
         }

@@ -6,7 +6,7 @@ use super::robotics::{self, Link, Numbers};
 use crate::{ExportContext, ExportError, ExportFormatInfo, FormatExporter};
 
 /// Exports a single rooted URDF link tree, with binary STL companion assets.
-/// Link frames and geometry use right-handed, Z-up meters with +Y forward.
+/// Link frames and geometry use [`baozi_core::SceneSpace::BLENDER`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UrdfExporter;
 

@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use baozi_core::{
     CancellationToken, CollisionRole, GeometryRoleFilter, MeshId, MeshInstance, MeshInstanceId,
-    NodeId, Scene,
+    NodeId, Scene, physics::robotics_geometry_parent,
 };
 
 use crate::{EvalError, ScenePose, check_cancelled, checkpoint};
@@ -92,7 +92,12 @@ impl<'a> MeshSources<'a> {
                     RoleSelection::Filter(filter) => filter,
                     RoleSelection::Contact(nodes) => {
                         if source.instance.is_some_and(|(_, instance)| {
-                            nodes.get(instance.node.index()) == Some(&true)
+                            let owner = self
+                                .scene
+                                .node(instance.node)
+                                .and_then(robotics_geometry_parent)
+                                .unwrap_or(instance.node);
+                            nodes.get(owner.index()) == Some(&true)
                         }) {
                             GeometryRoleFilter::CollisionOnly
                         } else {

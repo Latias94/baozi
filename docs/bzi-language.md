@@ -202,6 +202,52 @@ an [extruded parametric spur gear](../examples/recipes/std_spur_gear.bzi), and a
 [rangefinder with baked PBR maps and two decal projectors](../examples/recipes/reverse_hybrid_camera_body.bzi).
 Build the rangefinder to GLB or USDZ and preserve its UV0 layout when authoring replacement PBR maps.
 
+## SimReady physics
+
+Materials accept `density_kg_m3`, `static_friction`, `dynamic_friction`, and `restitution`.
+Density is positive, friction coefficients are nonnegative, and restitution is in `[0, 1]`.
+Set `rigid_body` on a placement with `kind: dynamic`, `kinematic`, or `static`. For a dynamic
+link, supply `mass_kg` or a uniform density on the body or its material. Baozi computes the
+center of mass and inertia from the closed solid in the link's local frame.
+
+Set `joint` on a child placement to connect it to its parent link. Give it a unique name and
+choose `fixed`, `revolute`, `continuous`, or `prismatic`. The movable joint's `axis` is in the
+child link's local frame. Write revolute limits with angle units such as `-60deg` and prismatic
+limits with length units such as `120mm`. The compiled scene uses radians and meters.
+
+Use `collision` to reference a collision proxy definition. `convex_hull` encloses the source
+in one convex hull and accepts an optional vertex cap. `convex_decomposition` produces up to
+the requested number of hulls and takes a positive concavity threshold and a split resolution.
+Collision checks prefer the proxy when one is assigned to the link and otherwise use its visual
+geometry. GLB contains the visible meshes. URDF and MJCF write mesh data as sibling STL files.
+
+```bzi
+bzi 1
+material steel {density_kg_m3: 7800, static_friction: 0.6, dynamic_friction: 0.4, restitution: 0.1}
+base_plate = box(140mm, 60mm, 140mm)
+arm = box(100mm, 40mm, 80mm)
+arm_proxy = collision_proxy(arm, convex_hull(8))
+slider = box(40mm, 30mm, 30mm)
+slider_proxy = collision_proxy(slider, convex_decomposition(4, 0.02, 8))
+place {
+    source: base_plate, name: base, rigid_body: {kind: static},
+    children: [place {
+        source: arm, name: upper, material: steel, translate: [0, 150mm, 0],
+        rigid_body: {kind: dynamic}, collision: arm_proxy,
+        joint: {name: hinge, kind: revolute, axis: [0, 1, 0], limits: {lower: -60deg, upper: 60deg}},
+        children: [place {
+            source: slider, name: carriage, translate: [120mm, 0, 0],
+            rigid_body: {kind: dynamic, mass_kg: 0.2}, collision: slider_proxy,
+            joint: {name: rail, kind: prismatic, axis: [1, 0, 0], limits: {lower: 0mm, upper: 40mm}}
+        }]
+    }]
+}
+```
+
+Run `baozi build arm.bzi --out arm.urdf --dry-run --lint --kinematic-sweep` to check for
+intersections at the rest pose and sampled joint positions. Coverage is discrete. Use
+`baozi lint arm.urdf --kinematic-sweep` to check the exported asset and its companion meshes.
+
 ## Check, format, build, and checkout
 
 The installed `baozi(1)` manual includes the `check` and `fmt` command guides.

@@ -1,6 +1,9 @@
 use std::cell::Cell;
 
-use baozi_core::{LogicalMesh, MeshInstance, MeshInstanceId, Primitive, TopologyKind};
+use baozi_core::{
+    CollisionRole, LogicalMesh, MeshInstance, MeshInstanceId, NodeId, Primitive, Scene,
+    TopologyKind, physics::robotics_geometry_parent,
+};
 
 use crate::deform::{ABSOLUTE_MORPH_ROW_BYTES, Morphs};
 use crate::occurrence::{MeshPlacements, MeshSources};
@@ -14,6 +17,7 @@ use super::shells::{self, Component};
 use super::tri_tri::Triangle;
 
 pub(super) struct Body {
+    pub(super) link: Option<NodeId>,
     pub(super) bounds: Option<Bounds>,
     pub(super) triangles: Vec<Triangle>,
     pub(super) components: Vec<Component>,
@@ -29,6 +33,7 @@ pub(super) struct Source<'a> {
     source: MeshPlacements<'a>,
     mesh: &'a LogicalMesh,
     placement: usize,
+    link: Option<NodeId>,
 }
 
 pub(super) fn visit_sources(
@@ -42,6 +47,9 @@ pub(super) fn visit_sources(
             .scene
             .mesh(source.mesh)
             .ok_or(Stop::Invalid("invalid contact mesh instance"))?;
+        let link = source
+            .instance
+            .and_then(|(_, instance)| link(sources.scene, instance));
         for placement in 0..source.count() {
             work.step()?;
             visit(
@@ -49,12 +57,23 @@ pub(super) fn visit_sources(
                     source,
                     mesh,
                     placement,
+                    link,
                 },
                 work,
             )?;
         }
     }
     Ok(())
+}
+
+fn link(scene: &Scene, instance: &MeshInstance) -> Option<NodeId> {
+    let node = scene.node(instance.node)?;
+    robotics_geometry_parent(node).or_else(|| {
+        (node.rigid_body.is_some()
+            || node.joint.is_some()
+            || instance.collision_role == CollisionRole::Collision)
+            .then_some(instance.node)
+    })
 }
 
 impl Source<'_> {
@@ -80,6 +99,7 @@ impl Source<'_> {
         let mut identity = self.identity();
         let mut marks = Vec::new();
         let mut body = Body {
+            link: self.link,
             bounds: None,
             triangles: Vec::new(),
             components: Vec::new(),

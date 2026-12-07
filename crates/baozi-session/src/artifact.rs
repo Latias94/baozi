@@ -304,6 +304,17 @@ impl StagedArtifacts {
         bytes: Vec<u8>,
     ) -> Result<(), SessionError> {
         check_filename(&filename)?;
+        if self.paths.contains(&filename) {
+            // Multiple encoders can reference the same companion asset. Publish it once.
+            if role == ArtifactRole::Sidecar
+                && self.outputs.iter().any(|(existing_role, path, data)| {
+                    *existing_role == role && path == &filename && data.as_ref() == bytes.as_slice()
+                })
+            {
+                return Ok(());
+            }
+            return Err(invalid(format!("multiple outputs target {filename:?}")));
+        }
         let total = self.bytes.checked_add(bytes.len());
         if self.outputs.len() >= budget.max_artifacts
             || total.is_none_or(|size| size > budget.max_artifact_bytes)
@@ -313,9 +324,7 @@ impl StagedArtifacts {
                 "generated output budget exceeded",
             ));
         }
-        if !self.paths.insert(filename.clone()) {
-            return Err(invalid(format!("multiple outputs target {filename:?}")));
-        }
+        self.paths.insert(filename.clone());
         self.bytes = total.expect("output budget checked");
         self.outputs.push((role, filename, bytes.into()));
         Ok(())

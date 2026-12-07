@@ -10,7 +10,8 @@ use crate::{EvalError, check_cancelled, checkpoint};
 /// Evaluates joint motion from the scene's authored rest pose.
 ///
 /// Keys are exact joint names. Omitted joints stay at zero displacement. Revolute and
-/// continuous values are in radians, and prismatic values are in scene length units.
+/// continuous values are in radians, and prismatic values are in meters. The resulting
+/// transforms use scene length units.
 /// Each local transform is composed as `T_rest * T_joint(q)`. Joint limits do not clamp
 /// the requested values. Authored visibility, morph weights, and skin bindings are retained.
 ///
@@ -25,7 +26,19 @@ pub fn evaluate_joint_pose(
 ) -> Result<ScenePose, EvalError> {
     validate_joint_scene(scene, cancellation)?;
     let mut pose = ScenePose::default();
-    evaluate_joint_pose_into(scene, joint_values, &mut pose, cancellation)?;
+    let meters_per_unit = scene.space.unit_scale_to_meters.unwrap_or(1.0);
+    if !meters_per_unit.is_finite() || meters_per_unit <= 0.0 {
+        return Err(EvalError::InvalidData(
+            "joint poses require a positive finite meter scale",
+        ));
+    }
+    evaluate_joint_pose_into(
+        scene,
+        joint_values,
+        meters_per_unit,
+        &mut pose,
+        cancellation,
+    )?;
     Ok(pose)
 }
 
@@ -45,6 +58,7 @@ pub(crate) fn validate_joint_scene(
 pub(crate) fn evaluate_joint_pose_into(
     scene: &Scene,
     joint_values: &BTreeMap<&str, f64>,
+    meters_per_unit: f64,
     pose: &mut ScenePose,
     cancellation: Option<&CancellationToken>,
 ) -> Result<(), EvalError> {
@@ -63,6 +77,11 @@ pub(crate) fn evaluate_joint_pose_into(
                     return Err(EvalError::NonFinite("joint value"));
                 }
                 if q != 0.0 {
+                    let q = if joint.kind == KinematicJointKind::Prismatic {
+                        q / meters_per_unit
+                    } else {
+                        q
+                    };
                     let columns = joint_local(node.transform.to_matrix(), joint, q)?;
                     let local = Mat4::from_cols_array_2d(columns.map(|col| col.map(|v| v as f32)));
                     if !local.is_finite() {

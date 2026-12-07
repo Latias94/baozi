@@ -131,6 +131,9 @@ fn classify_pairs(
     for (left, body_a) in bodies.iter().enumerate() {
         for (right, body_b) in bodies.iter().enumerate().skip(left + 1) {
             work.step()?;
+            if body_a.link.is_some() && body_a.link == body_b.link {
+                continue;
+            }
             let mut report = ContactPairReport::new(left, right);
             if classify::is_candidate(body_a, body_b, config.near_gap_threshold_meters) {
                 if checks_exhausted || analysis.report.candidate_pairs == config.max_candidate_pairs

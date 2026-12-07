@@ -2,6 +2,8 @@ use baozi_core::{MeshId, MeshInstanceId, NodeId};
 
 /// Physical result of a two-body query, ordered from least to most severe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum ContactClassification {
     /// No surface within the near-gap threshold and no detected material overlap.
     #[default]

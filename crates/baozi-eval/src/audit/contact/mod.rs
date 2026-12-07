@@ -1,4 +1,4 @@
-use baozi_core::{CancellationToken, Scene};
+use baozi_core::{CancellationToken, Scene, physics::robotics_geometry_parent};
 
 use crate::occurrence::{LabelBudget, Labels, MeshSources};
 use crate::{EvalError, ScenePose, WidePose, check_cancelled};
@@ -80,8 +80,9 @@ impl Default for ContactAuditConfig {
 
 /// Analyzes contacts at the authored rest pose, irrespective of the audit opt-in flag.
 ///
-/// Each node contributes its explicit collision instances when it has any, or its visual
-/// instances otherwise. The selected instances use the node's inherited visibility.
+/// Each link contributes its explicit collision instances when it has any, or its visual
+/// instances otherwise. The selected instances use inherited visibility. The audit compares
+/// distinct links, so overlapping pieces of one rigid link's collision shape are allowed.
 ///
 /// Returns an error for cancellation, invalid thresholds, or incompatible scene data. The report
 /// records budget exhaustion as incomplete analysis.
@@ -210,7 +211,11 @@ fn collision_nodes(scene: &Scene, work: &mut Work<'_>) -> WorkResult<Vec<bool>> 
                 nodes = work.vec(scene.nodes.len())?;
                 nodes.resize(scene.nodes.len(), false);
             }
-            let explicit = nodes.get_mut(instance.node.index()).ok_or(Stop::Invalid(
+            let owner = scene
+                .node(instance.node)
+                .and_then(robotics_geometry_parent)
+                .unwrap_or(instance.node);
+            let explicit = nodes.get_mut(owner.index()).ok_or(Stop::Invalid(
                 "collision mesh instance references an unknown node",
             ))?;
             *explicit = true;

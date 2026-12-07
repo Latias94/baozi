@@ -19,7 +19,7 @@ all-features = true
 [features]
 default = []
 derive = ["dep:baozi-eval-derive"]
-serde = ["dep:serde"]
+serde = ["dep:serde", "baozi-core/serde"]
 vrm = []
 
 [dependencies]

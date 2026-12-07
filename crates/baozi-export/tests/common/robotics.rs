@@ -217,28 +217,28 @@ pub fn assert_sidecars(assets: &ExportedAssets, units: f64, reference: &str) {
     assert_eq!(
         first_facet(&assets.sidecars[2].1),
         [
-            [0.0, -1.0, 0.0],
+            [0.0, 1.0, 0.0],
             [0.0, 0.0, 0.0],
             [0.0, 0.0, 3.0 * u],
-            [-2.0 * u, 0.0, 0.0]
+            [2.0 * u, 0.0, 0.0]
         ]
     );
     assert_eq!(
         first_facet(&assets.sidecars[3].1),
         [
-            [0.0, -1.0, 0.0],
-            [-u, 3.0 * u, 2.0 * u],
-            [-u, 3.0 * u, 5.0 * u],
-            [-3.0 * u, 3.0 * u, 2.0 * u]
+            [0.0, 1.0, 0.0],
+            [u, -3.0 * u, 2.0 * u],
+            [u, -3.0 * u, 5.0 * u],
+            [3.0 * u, -3.0 * u, 2.0 * u]
         ]
     );
     assert_eq!(
         first_facet(&assets.sidecars[4].1),
         [
-            [0.0, -1.0, 0.0],
+            [0.0, 1.0, 0.0],
             [0.0, 0.0, 0.0],
             [0.0, 0.0, 1.5 * u],
-            [-u, 0.0, 0.0]
+            [u, 0.0, 0.0]
         ]
     );
 }
@@ -262,9 +262,9 @@ pub fn assert_reflected_geometry(assets: &ExportedAssets) {
     assert_eq!(
         first_facet(bytes),
         [
-            [0.0, -1.0, 0.0],
+            [0.0, 1.0, 0.0],
             [0.0, 0.0, 0.0],
-            [2.0, 0.0, 0.0],
+            [-2.0, 0.0, 0.0],
             [0.0, 0.0, 3.0]
         ]
     );

@@ -4,14 +4,15 @@ use std::fmt::{self, Write as _};
 use baozi_core::{
     AuthoredTransform, Handedness, JointLimits, KinematicJoint, KinematicJointKind, Mat4, Material,
     MaterialId, Node, Primitive, RigidBodyPhysics, Scene, SceneSpace, TopologyKind, Vec3,
+    physics::robotics_geometry_parent,
 };
 
 use super::stl;
 use crate::util::sanitize_component;
 use crate::{ExportContext, ExportError};
 
-/// Each target row selects one signed source coordinate. The target is right-handed,
-/// with +Y forward, +Z up, and meters as its length unit.
+/// Each target row selects one signed source coordinate. The target is the same
+/// right-handed, Z-up meter basis used by the robotics importers (`SceneSpace::BLENDER`).
 #[derive(Clone, Copy)]
 struct RoboticsSpaceMap {
     axes: [(usize, i8); 3],
@@ -42,9 +43,9 @@ impl RoboticsSpaceMap {
         let handedness_sign = if reflected { -1 } else { 1 };
         let [fx, fy, fz] = front;
         let [ux, uy, uz] = up;
-        let right = [fy * uz - fz * uy, fz * ux - fx * uz, fx * uy - fy * ux]
+        let right = [uy * fz - uz * fy, uz * fx - ux * fz, ux * fy - uy * fx]
             .map(|value| value * handedness_sign);
-        let axes = [right, front, up].map(|row| {
+        let axes = [right, front.map(|value| -value), up].map(|row| {
             let index = row.iter().position(|&value| value != 0).expect("unit axis");
             (index, row[index])
         });
@@ -319,6 +320,7 @@ pub(super) fn project<'a>(
             node.children
                 .iter()
                 .rev()
+                .filter(|&&child| robotics_geometry_parent(&scene[child]).is_none())
                 .map(|&child| (child, Some(index))),
         );
     }
@@ -351,44 +353,55 @@ fn stage_geometry(
 ) -> Result<(Vec<MeshAsset>, Vec<MeshAsset>), ExportError> {
     let mut visuals = Vec::new();
     let mut collisions = Vec::new();
+    let geometry = std::iter::once((node, Mat4::IDENTITY)).chain(
+        node.children
+            .iter()
+            .map(|&child| &scene[child])
+            .filter(|child| robotics_geometry_parent(child).is_some())
+            .map(|child| (child, child.transform.to_matrix())),
+    );
     let basis = map.basis();
-    for &id in &node.mesh_instances {
+    for (node, local) in geometry {
         ctx.check_cancelled()?;
-        let instance = &scene[id];
-        let transforms = instance
-            .instance_transforms
-            .as_deref()
-            .unwrap_or(&[AuthoredTransform::IDENTITY]);
-        for transform in transforms {
+        let basis = basis * local;
+        for &id in &node.mesh_instances {
             ctx.check_cancelled()?;
-            let transform = basis * transform.to_matrix();
-            for primitive in &scene[instance.mesh].primitives {
+            let instance = &scene[id];
+            let transforms = instance
+                .instance_transforms
+                .as_deref()
+                .unwrap_or(&[AuthoredTransform::IDENTITY]);
+            for transform in transforms {
                 ctx.check_cancelled()?;
-                if primitive.face_count() == 0 {
-                    continue;
-                }
-                if !matches!(
-                    primitive.topology,
-                    TopologyKind::Triangles
-                        | TopologyKind::TriangleStrip
-                        | TopologyKind::TriangleFan
-                        | TopologyKind::Polygons
-                ) {
-                    ctx.warn_loss(
-                        "robotics.topology",
-                        "STL companion meshes omit points and lines",
-                    )?;
-                    continue;
-                }
-                let surface = Surface {
-                    primitive,
-                    transform,
-                };
-                if instance.collision_role.is_visual() {
-                    visuals.push(surface);
-                }
-                if instance.collision_role.is_collision() {
-                    collisions.push(surface);
+                let transform = basis * transform.to_matrix();
+                for primitive in &scene[instance.mesh].primitives {
+                    ctx.check_cancelled()?;
+                    if primitive.face_count() == 0 {
+                        continue;
+                    }
+                    if !matches!(
+                        primitive.topology,
+                        TopologyKind::Triangles
+                            | TopologyKind::TriangleStrip
+                            | TopologyKind::TriangleFan
+                            | TopologyKind::Polygons
+                    ) {
+                        ctx.warn_loss(
+                            "robotics.topology",
+                            "STL companion meshes omit points and lines",
+                        )?;
+                        continue;
+                    }
+                    let surface = Surface {
+                        primitive,
+                        transform,
+                    };
+                    if instance.collision_role.is_visual() {
+                        visuals.push(surface);
+                    }
+                    if instance.collision_role.is_collision() {
+                        collisions.push(surface);
+                    }
                 }
             }
         }

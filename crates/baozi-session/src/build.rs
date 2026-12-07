@@ -98,8 +98,19 @@ impl Evaluation<'_, '_> {
             if verify.contact_config.enabled || wants_contacts {
                 self.contacts(&mut prepared, &verify.contact_config)?;
             }
+            let sweep = self.kinematic_sweep(&mut prepared, verify, summarize_spatial)?;
+            let sweep_passed = sweep.as_ref().map(|report| report.passed);
+            if let Some(report) = sweep {
+                data.insert(
+                    "kinematic_sweep".into(),
+                    serde_json::to_value(report).map_err(invalid)?,
+                );
+            }
             if summarize_spatial {
-                data.insert("spatial_summary".into(), self.spatial_summary(&prepared)?);
+                data.insert(
+                    "spatial_summary".into(),
+                    self.spatial_summary(&prepared, sweep_passed)?,
+                );
             }
             if lint {
                 data.insert("lint".into(), self.audit(&mut prepared, verify)?);

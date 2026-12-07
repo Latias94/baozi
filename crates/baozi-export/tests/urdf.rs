@@ -70,7 +70,7 @@ fn exports_articulated_links_and_meter_space_sidecars() {
         assert!(arm.contains("<color rgba=\"0 0.5 0.75 1\"/>"));
         assert_close(
             values(find(arm, "<origin "), "xyz"),
-            [-0.25 * units, 0.75 * units, 0.5 * units],
+            [0.25 * units, -0.75 * units, 0.5 * units],
         );
         assert_eq!(attr(find(arm, "<origin "), "rpy"), "0 0 0");
         assert_eq!(attr(find(arm, "<mass "), "value"), "2.5");
@@ -80,8 +80,8 @@ fn exports_articulated_links_and_meter_space_sidecars() {
             ("iyy", 6.0),
             ("izz", 5.0),
             ("ixy", 0.5),
-            ("ixz", -0.25),
-            ("iyz", 0.75),
+            ("ixz", 0.25),
+            ("iyz", -0.75),
         ] {
             assert_close(values(inertia, name), [expected * units * units]);
         }
@@ -92,13 +92,13 @@ fn exports_articulated_links_and_meter_space_sidecars() {
         assert_eq!(attr(find(shoulder, "<child "), "link"), "arm");
         assert_close(
             values(find(shoulder, "<origin "), "xyz"),
-            [-units, 3.0 * units, 2.0 * units],
+            [units, -3.0 * units, 2.0 * units],
         );
         assert_close(
             values(find(shoulder, "<origin "), "rpy"),
             [0.0, 0.0, FRAC_PI_2],
         );
-        assert_close(values(find(shoulder, "<axis "), "xyz"), [0.0, 0.8, 0.6]);
+        assert_close(values(find(shoulder, "<axis "), "xyz"), [0.0, -0.8, 0.6]);
         assert!(
             shoulder.contains(
                 "<limit lower=\"-0.5\" upper=\"1.25\" effort=\"100.0\" velocity=\"10.0\"/>"
@@ -112,13 +112,13 @@ fn exports_articulated_links_and_meter_space_sidecars() {
         assert_eq!(attr(find(slide, "<child "), "link"), "slider");
         assert_close(
             values(find(slide, "<origin "), "xyz"),
-            [2.0 * units, 4.0 * units, units],
+            [-2.0 * units, -4.0 * units, units],
         );
         assert_close(
             values(find(slide, "<origin "), "rpy"),
-            [0.0, FRAC_PI_2, 0.0],
+            [0.0, -FRAC_PI_2, 0.0],
         );
-        assert_close(values(find(slide, "<axis "), "xyz"), [-1.0, 0.0, 0.0]);
+        assert_close(values(find(slide, "<axis "), "xyz"), [1.0, 0.0, 0.0]);
         let limits = find(slide, "<limit ");
         assert_close(values(limits, "lower"), [-2.0 * units]);
         assert_close(values(limits, "upper"), [4.0 * units]);
@@ -128,7 +128,7 @@ fn exports_articulated_links_and_meter_space_sidecars() {
         let spin = joint(xml, "spin");
         assert_eq!(attr(spin, "type"), "continuous");
         assert!(!spin.contains("<limit "));
-        assert_close(values(find(spin, "<axis "), "xyz"), [0.0, 1.0, 0.0]);
+        assert_close(values(find(spin, "<axis "), "xyz"), [0.0, -1.0, 0.0]);
         for (name, parent, child) in [
             ("mount", "slider", "tool"),
             ("sensor_joint", "base", "sensor"),
@@ -151,14 +151,14 @@ fn reflects_rotational_axes_and_triangle_winding() {
         .unwrap();
     let xml = text(&assets);
     let shoulder = joint(xml, "shoulder");
-    assert_close(values(find(shoulder, "<axis "), "xyz"), [0.0, -0.8, -0.6]);
+    assert_close(values(find(shoulder, "<axis "), "xyz"), [0.0, 0.8, -0.6]);
     assert_close(
         values(find(shoulder, "<origin "), "rpy"),
         [0.0, 0.0, -FRAC_PI_2],
     );
     assert_close(
         values(find(joint(xml, "extension"), "<axis "), "xyz"),
-        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
     );
     common::assert_reflected_geometry(&assets);
 }

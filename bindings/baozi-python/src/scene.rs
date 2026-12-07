@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use baozi::eval::{
-    BakeOptions, SceneEvaluator, ScenePose, quality::analyze_scene_quality_with_cancellation,
+    BakeOptions, SceneEvaluator, ScenePose, evaluate_joint_pose,
+    quality::analyze_scene_quality_with_cancellation,
 };
 use baozi::postprocess::PostProcessProgress;
 use baozi::scene::{AnimationClipId, Axis, FrontFaceWinding, Handedness, UvOrigin};
@@ -16,7 +17,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
-use crate::audit::{self, AuditOptions, AuditReport, MatingSource};
+use crate::audit::{self, AuditOptions, AuditReport, MatingSource, sweep};
 use crate::control::{CancellationToken, OperationControl};
 use crate::export::ExportSettings;
 use crate::mesh::Mesh;
@@ -156,6 +157,49 @@ impl Scene {
                 cancellation,
             },
         )
+    }
+
+    /// Audits rest and sampled joint poses for collision. Explicit exemptions replace metadata.
+    #[pyo3(signature = (*, samples_per_joint=9, check_pairs=true, exempt_direct_joint_neighbors=false, mating_exemptions=None, cancellation=None))]
+    fn analyze_kinematic_sweep(
+        &self,
+        py: Python<'_>,
+        samples_per_joint: usize,
+        check_pairs: bool,
+        exempt_direct_joint_neighbors: bool,
+        mating_exemptions: Option<&Bound<'_, PyAny>>,
+        cancellation: Option<&Bound<'_, CancellationToken>>,
+    ) -> PyResult<sweep::KinematicSweepReport> {
+        sweep::run(
+            py,
+            &self.inner,
+            samples_per_joint,
+            check_pairs,
+            exempt_direct_joint_neighbors,
+            mating_exemptions,
+            cancellation,
+        )
+    }
+
+    /// Returns column-major world matrices indexed by node ID, with omitted joints at rest.
+    /// Angular values use radians and prismatic values use meters.
+    #[pyo3(signature = (joint_values, *, cancellation=None))]
+    fn evaluate_joint_pose(
+        &self,
+        py: Python<'_>,
+        joint_values: BTreeMap<String, f64>,
+        cancellation: Option<&Bound<'_, CancellationToken>>,
+    ) -> PyResult<Vec<[[f32; 4]; 4]>> {
+        let cancellation = cancellation.map(|token| &token.get().0);
+        py.detach(|| {
+            let borrowed = joint_values
+                .iter()
+                .map(|(name, &value)| (name.as_str(), value))
+                .collect();
+            let worlds = evaluate_joint_pose(&self.inner, &borrowed, cancellation)?.into_worlds();
+            Ok(worlds.into_iter().map(|world| world.columns).collect())
+        })
+        .map_err(|err| error::eval(py, err))
     }
 
     /// The scene's coordinate, unit, and rendering conventions.
@@ -435,6 +479,7 @@ impl Scene {
     }
 
     /// Writes a native file and any sidecars required by its format.
+    /// Use `.urdf` or `.mjcf` for articulated models with sibling STL meshes.
     #[pyo3(signature = (path, *, mode="lenient", compression=None, max_output_bytes=None, cancellation=None, on_progress=None))]
     #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
     fn export_file(
@@ -672,64 +717,4 @@ fn bake(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn noop_normalization_shares_core_scene_storage() {
-        Python::initialize();
-        Python::attach(|py| {
-            let scene = Scene::new(CoreScene::default(), ImportLimits::default(), Vec::new());
-            let result = scene.normalize(py, "none", None, "root_transform").unwrap();
-            assert!(Arc::ptr_eq(&scene.inner, &result.inner));
-        });
-    }
-
-    #[test]
-    fn validation_errors_keep_their_operation_codes() {
-        let mut scene = baozi::load_bytes(
-            "motion.bvh",
-            include_bytes!("../../../fuzz/corpus/bvh_import/motion.bvh"),
-        )
-        .unwrap()
-        .into_scene();
-        scene.space.unit_scale_to_meters = Some(0.0);
-        let scene = Scene::new(scene, ImportLimits::default(), Vec::new());
-
-        Python::initialize();
-        Python::attach(|py| {
-            let pipeline = PyDict::new(py);
-            pipeline.set_item("generate_bounds", true).unwrap();
-            let cases = [
-                (scene.validate(py).unwrap_err(), "scene.validation"),
-                (scene.quality(py, None).err().unwrap(), "eval.validation"),
-                (
-                    scene
-                        .condition(py, Some(&pipeline), None, None, None)
-                        .err()
-                        .unwrap(),
-                    "postprocess.validation",
-                ),
-                (
-                    scene
-                        .bake_frame(py, AnimationClipId(0), 0.0, None)
-                        .err()
-                        .unwrap(),
-                    "eval.validation",
-                ),
-            ];
-            for (error, code) in cases {
-                assert!(error.is_instance_of::<error::BaoziValidationError>(py));
-                assert_eq!(
-                    error
-                        .value(py)
-                        .getattr("code")
-                        .unwrap()
-                        .extract::<String>()
-                        .unwrap(),
-                    code
-                );
-            }
-        });
-    }
-}
+mod tests;

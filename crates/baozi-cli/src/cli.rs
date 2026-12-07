@@ -15,7 +15,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 pub(crate) use build::BuildArgs;
 pub(crate) use delivery::{
     ContactArgs, EngineTarget, ExportFormatArg, FailOn, LintArgs, NormalHandedness, RenderArgs,
-    RenderLayout, RenderMode, RenderView,
+    RenderLayout, RenderMode, RenderView, SweepArgs,
 };
 pub(crate) use recipe_tooling::{CheckArgs, FmtArgs};
 use session::{
@@ -160,7 +160,7 @@ impl Command {
             Self::Build(args) => args.check_flags(),
             Self::Check(args) => args.check_flags(),
             Self::Fmt(args) => args.check_flags(),
-            Self::Lint(args) => args.contacts.check_flags(false),
+            Self::Lint(args) => args.contacts.check_flags(args.sweep.kinematic_sweep),
             Self::Apply(args) => args.edit.check_flags(),
             Self::Session(args) => args.command.check_flags(),
             Self::Mcp(args) if args.init && args.read_only => {
@@ -408,7 +408,7 @@ pub(crate) enum VisualProfileArg {
 pub(crate) struct ConvertArgs {
     #[arg(value_name = "IN")]
     pub(crate) input: PathBuf,
-    /// Output asset. Supports glTF, GLB, OBJ, PLY, STL, 3MF, USDA, USDC, and USDZ.
+    /// Output asset. Supports glTF, GLB, OBJ, PLY, STL, 3MF, USDA, USDC, USDZ, URDF, and MJCF.
     #[arg(value_name = "OUT")]
     pub(crate) output: PathBuf,
     /// Target scene conventions before export. glTF and GLB accept only `gltf`.

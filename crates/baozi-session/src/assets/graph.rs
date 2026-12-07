@@ -54,6 +54,9 @@ pub(crate) fn placed_definitions<'a, T>(
                 if !placement.children.is_empty() {
                     push(&mut pending, Visit::Placements(&placement.children), ledger)?;
                 }
+                if let Some(collision) = &placement.collision {
+                    push(&mut pending, Visit::Definition(collision), ledger)?;
+                }
                 placement.source.as_str()
             }
             Visit::Definition(name) => name,

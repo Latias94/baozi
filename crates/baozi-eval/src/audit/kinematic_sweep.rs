@@ -1,6 +1,8 @@
 use std::{collections::BTreeMap, f64::consts::PI, fmt::Write};
 
-use baozi_core::{CancellationToken, KinematicJointKind, NodeId, Scene};
+use baozi_core::{
+    CancellationToken, KinematicJointKind, NodeId, Scene, physics::robotics_geometry_parent,
+};
 
 use crate::pose::{evaluate_joint_pose_into, validate_joint_scene};
 use crate::{EvalError, ScenePose, check_cancelled, checkpoint};
@@ -10,6 +12,7 @@ use super::{ContactAuditConfig, ContactAuditReport, ContactClassification, conta
 /// How the kinematic sweep covers the joint domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[non_exhaustive]
 pub enum SweepCoverage {
     /// Contacts are evaluated at discrete joint samples.
@@ -49,10 +52,11 @@ impl Default for KinematicSweepConfig {
 
 /// A reported intersection at one sampled pose.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct KinematicSweepCollision {
     /// Display label for the sampled values, or `rest` for the authored pose.
     pub pose_label: String,
-    /// Exact joint state used for the sample. Omitted joints are at zero.
+    /// Joint state in radians and meters. Omitted joints are at zero.
     pub joint_values: BTreeMap<String, f64>,
     /// Index of the first body within this pose's contact report.
     pub body_a: usize,
@@ -77,6 +81,7 @@ pub struct KinematicSweepCollision {
 
 /// Results and coverage of a discrete kinematic sweep.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct KinematicSweepReport {
     /// The sweep's coverage, always [`SweepCoverage::Sampled`].
     pub coverage: SweepCoverage,
@@ -142,7 +147,7 @@ pub fn analyze_kinematic_sweep(
         pose_evaluations: 0,
         collisions: Vec::new(),
     };
-    let grids = joint_grids(scene, &mut report, cancellation)?;
+    let grids = joint_grids(scene, &mut report, meters_per_unit, cancellation)?;
     let pair_cap = if config.check_pairs && report.movable_joints.len() <= 4 {
         config.max_joint_pairs
     } else {
@@ -178,12 +183,12 @@ pub fn analyze_kinematic_sweep(
     };
     for (index, grid) in grids.iter().enumerate() {
         checkpoint(cancellation, index)?;
-        let (largest, scale) = if grid.kind == KinematicJointKind::Prismatic {
-            (&mut report.max_step_m, meters_per_unit)
+        let largest = if grid.kind == KinematicJointKind::Prismatic {
+            &mut report.max_step_m
         } else {
-            (&mut report.max_step_rad, 1.0)
+            &mut report.max_step_rad
         };
-        let step = grid.step() * scale;
+        let step = grid.step();
         if !step.is_finite() {
             return Err(EvalError::NonFinite("kinematic sweep step"));
         }
@@ -193,7 +198,7 @@ pub fn analyze_kinematic_sweep(
     let mut pose = ScenePose::default();
     let mut sample = |values| {
         check_cancelled(cancellation)?;
-        evaluate_joint_pose_into(scene, &values, &mut pose, cancellation)?;
+        evaluate_joint_pose_into(scene, &values, meters_per_unit, &mut pose, cancellation)?;
         let analysis = contact::analyze_pose_contacts_with_memory(
             scene,
             &pose,
@@ -271,6 +276,7 @@ impl JointGrid<'_> {
 fn joint_grids<'a>(
     scene: &'a Scene,
     report: &mut KinematicSweepReport,
+    meters_per_unit: f64,
     cancellation: Option<&CancellationToken>,
 ) -> Result<Vec<JointGrid<'a>>, EvalError> {
     let mut grids = Vec::new();
@@ -289,6 +295,11 @@ fn joint_grids<'a>(
         report.movable_joints.try_reserve(1)?;
         report.movable_joints.push(joint.name.clone());
         let (lower, upper, intervals) = match joint.limits {
+            Some(limits) if joint.kind == KinematicJointKind::Prismatic => (
+                limits.lower * meters_per_unit,
+                limits.upper * meters_per_unit,
+                report.samples_per_joint - 1,
+            ),
             Some(limits) => (limits.lower, limits.upper, report.samples_per_joint - 1),
             None if joint.kind == KinematicJointKind::Prismatic => {
                 report.mark_incomplete(|| format!("prismatic joint {} has no limits", joint.name));
@@ -355,7 +366,7 @@ impl KinematicSweepReport {
                 break;
             }
             retained += 1;
-            let (Some(node_a), Some(node_b)) = (
+            let (Some(a), Some(b)) = (
                 contacts.bodies[pair.body_a].node,
                 contacts.bodies[pair.body_b].node,
             ) else {
@@ -364,6 +375,8 @@ impl KinematicSweepReport {
                 });
                 continue;
             };
+            let node_a = robotics_geometry_parent(&scene[a]).unwrap_or(a);
+            let node_b = robotics_geometry_parent(&scene[b]).unwrap_or(b);
             let is_direct_joint_neighbor =
                 direct_joint(scene, node_a, node_b) || direct_joint(scene, node_b, node_a);
             self.passed &= pair.exempted_mating || (exempt_neighbors && is_direct_joint_neighbor);

@@ -17,7 +17,7 @@ use baozi::postprocess::{
 use baozi::{CancellationToken, ImportLimits, Pipeline, Scene, SceneSpace, ThreadPoolBuilder};
 use serde_json::{Value, json};
 
-use super::{importer, mating, pose, read, summary_counts};
+use super::{importer, mating, pose, read, summary_counts, with_collision_geometry};
 use crate::cli::{
     Buffer, BuildArgs, Compression, ConvertArgs, Images, LossPolicy, NormalHandedness, Preset,
     Space, Unit,
@@ -165,6 +165,10 @@ impl ConvertArgs {
             self.scene,
             cancellation,
         );
+        let robotics_output = self.writes("urdf") || self.writes("mjcf");
+        if robotics_output {
+            importer = with_collision_geometry(importer);
+        }
         if let Some(pool) = &pool {
             importer = importer.with_thread_pool(Arc::clone(pool));
         }
@@ -279,6 +283,8 @@ impl ConvertArgs {
         if let Some(counts_before) = counts_before {
             let output_space = if options.gltf_output {
                 SceneSpace::GLTF
+            } else if robotics_output {
+                SceneSpace::BLENDER
             } else {
                 imported.scene.space
             };

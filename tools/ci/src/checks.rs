@@ -669,8 +669,44 @@ mod tests {
                     WASM,
                 ])
                 .args(features);
-            assert_excluded(&mut cargo, &wasm_forbidden);
+            let tree = dependency_tree(cargo.args(["--format", "{p}\t{f}"]));
+            for name in dependency_names(&tree) {
+                assert!(!wasm_forbidden.contains(&name), "{cargo:?} includes {name}");
+            }
+            let export_features = tree
+                .lines()
+                .filter_map(|line| line.split_once('\t'))
+                .find_map(|(package, features)| {
+                    package.starts_with("baozi-export v").then_some(features)
+                })
+                .expect("WASM includes the base export crate");
+            assert!(
+                export_features
+                    .split(',')
+                    .all(|feature| !matches!(feature, "format-urdf" | "format-mjcf")),
+                "default WASM enables robotics export features: {export_features}"
+            );
         }
+    }
+
+    #[test]
+    fn robotics_importer_dependencies_stay_within_the_import_layer() {
+        let mut cargo = normal_dependency_tree();
+        let tree = dependency_tree(cargo.args([
+            "-p",
+            "baozi-format-robotics",
+            "--all-features",
+            "--target",
+            "all",
+            "--depth",
+            "1",
+        ]));
+        let mut names: Vec<_> = dependency_names(&tree).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            ["baozi-core", "baozi-format-robotics", "baozi-import"]
+        );
     }
 
     #[test]
@@ -723,9 +759,9 @@ mod tests {
     fn normal_dependency_tree() -> Command {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut cargo = Command::new(env!("CARGO"));
-        cargo.current_dir(root).args([
-            "tree", "--locked", "--edges", "normal", "--prefix", "none", "--format", "{p}",
-        ]);
+        cargo
+            .current_dir(root)
+            .args(["tree", "--locked", "--edges", "normal", "--prefix", "none"]);
         cargo
     }
 

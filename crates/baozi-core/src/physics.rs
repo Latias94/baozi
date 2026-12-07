@@ -1,6 +1,26 @@
 //! Rigid bodies, articulated link joints, and geometry roles for simulation-ready scenes.
 
-use crate::Mat4;
+use crate::{Mat4, MetadataValue, Node, NodeId};
+
+/// Returns the link that owns a leaf geometry node from a URDF or MJCF import.
+/// Robotics importers retain these nodes for their local poses, names, and metadata.
+pub fn robotics_geometry_parent(node: &Node) -> Option<NodeId> {
+    if node.children.is_empty()
+        && node.joint.is_none()
+        && node.rigid_body.is_none()
+        && (matches!(
+            node.metadata.get("urdf.geometry.kind"),
+            Some(MetadataValue::String(kind)) if matches!(kind.as_str(), "visual" | "collision")
+        ) || matches!(
+            node.metadata.get("mjcf.geom.group"),
+            Some(MetadataValue::Int(_))
+        ))
+    {
+        node.parent
+    } else {
+        None
+    }
+}
 
 /// Optional physical surface properties independent of scene length units.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

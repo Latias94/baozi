@@ -98,7 +98,7 @@ fn exports_articulated_bodies_and_meter_space_sidecars() {
         );
 
         let arm = body(xml, "arm");
-        assert_close(values(arm, "pos"), [-units, 3.0 * units, 2.0 * units]);
+        assert_close(values(arm, "pos"), [units, -3.0 * units, 2.0 * units]);
         assert_close(
             values(arm, "quat"),
             [FRAC_1_SQRT_2, 0.0, 0.0, FRAC_1_SQRT_2],
@@ -107,39 +107,39 @@ fn exports_articulated_bodies_and_meter_space_sidecars() {
         assert_eq!(attr(inertial, "mass"), "2.5");
         assert_close(
             values(inertial, "pos"),
-            [-0.25 * units, 0.75 * units, 0.5 * units],
+            [0.25 * units, -0.75 * units, 0.5 * units],
         );
         assert_close(
             values(inertial, "fullinertia"),
-            [4.0, 6.0, 5.0, 0.5, -0.25, 0.75].map(|value| value * units * units),
+            [4.0, 6.0, 5.0, 0.5, 0.25, -0.75].map(|value| value * units * units),
         );
 
         let shoulder = joint(xml, "shoulder");
         assert_eq!(attr(shoulder, "type"), "hinge");
         assert_eq!(attr(shoulder, "limited"), "true");
-        assert_close(values(shoulder, "axis"), [0.0, 0.8, 0.6]);
+        assert_close(values(shoulder, "axis"), [0.0, -0.8, 0.6]);
         assert_close(values(shoulder, "range"), [-0.5, 1.25]);
         assert_eq!(attr(shoulder, "damping"), "0.125");
         assert_eq!(attr(shoulder, "frictionloss"), "0.25");
         assert_eq!(attr(shoulder, "stiffness"), "2");
 
         let slider = body(xml, "slider");
-        assert_close(values(slider, "pos"), [2.0 * units, 4.0 * units, units]);
+        assert_close(values(slider, "pos"), [-2.0 * units, -4.0 * units, units]);
         assert_close(
             values(slider, "quat"),
-            [FRAC_1_SQRT_2, 0.0, FRAC_1_SQRT_2, 0.0],
+            [FRAC_1_SQRT_2, 0.0, -FRAC_1_SQRT_2, 0.0],
         );
         let extension = joint(xml, "extension");
         assert_eq!(attr(extension, "type"), "slide");
         assert_eq!(attr(extension, "limited"), "true");
-        assert_close(values(extension, "axis"), [-1.0, 0.0, 0.0]);
+        assert_close(values(extension, "axis"), [1.0, 0.0, 0.0]);
         assert_close(values(extension, "range"), [-2.0 * units, 4.0 * units]);
 
         let spin = joint(xml, "spin");
         assert_eq!(attr(spin, "type"), "hinge");
         assert_eq!(attr(spin, "limited"), "false");
         assert!(!spin.contains("range="));
-        assert_close(values(spin, "axis"), [0.0, 1.0, 0.0]);
+        assert_close(values(spin, "axis"), [0.0, -1.0, 0.0]);
         assert!(!xml.contains("name=\"mount\""));
         assert!(!xml.contains("name=\"sensor_joint\""));
 
@@ -190,13 +190,13 @@ fn preserves_root_pose_and_reflects_axial_joint_directions() {
         .unwrap();
     let xml = text(&assets);
     let base = body(xml, "base");
-    assert_close(values(base, "pos"), [1.0, 3.0, 2.0]);
+    assert_close(values(base, "pos"), [-1.0, -3.0, 2.0]);
     assert_close(
         values(base, "quat"),
-        [FRAC_1_SQRT_2, 0.0, -FRAC_1_SQRT_2, 0.0],
+        [FRAC_1_SQRT_2, 0.0, FRAC_1_SQRT_2, 0.0],
     );
-    assert_close(values(joint(xml, "shoulder"), "axis"), [0.0, -0.8, -0.6]);
-    assert_close(values(joint(xml, "extension"), "axis"), [1.0, 0.0, 0.0]);
+    assert_close(values(joint(xml, "shoulder"), "axis"), [0.0, 0.8, -0.6]);
+    assert_close(values(joint(xml, "extension"), "axis"), [-1.0, 0.0, 0.0]);
     common::assert_reflected_geometry(&assets);
 }
 
