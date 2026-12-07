@@ -210,7 +210,7 @@ fn oversized_extrusion_chamfers_report_the_cap_and_inset_distance() {
 }
 
 #[test]
-fn extrusion_preserves_winding_budget_and_cancellation_errors() {
+fn extrusion_preserves_profile_budget_and_cancellation_errors() {
     let source = extrusion_source("top_chamfer", "2mm");
     let control = CsgControl::default();
     let budget = ModelBudget::default();
@@ -218,9 +218,17 @@ fn extrusion_preserves_winding_budget_and_cancellation_errors() {
         "[2mm, 0], [2mm, 10mm], [0, 10mm]",
         "[0, 10mm], [2mm, 10mm], [2mm, 0]",
     );
+    // `.bzi` normalizes clockwise outer loops automatically, then catches the oversized chamfer.
     let error = compile(&clockwise, &budget, control).unwrap_err();
+    assert_eq!(error.error.kind, ModelErrorKind::InvalidBevel, "{error}");
+    assert!(error.error.message.contains("top_chamfer"), "{error}");
+
+    let bowtie = source.replace(
+        "[2mm, 0], [2mm, 10mm], [0, 10mm]",
+        "[2mm, 10mm], [2mm, 0], [0, 10mm]",
+    );
+    let error = compile(&bowtie, &budget, control).unwrap_err();
     assert_eq!(error.error.kind, ModelErrorKind::InvalidProfile, "{error}");
-    assert!(error.error.message.contains("counterclockwise"), "{error}");
 
     let small_budget = ModelBudget {
         max_profile_points: 3,

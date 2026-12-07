@@ -218,6 +218,7 @@ name = "baozi-model"
 version = "0.2.0"
 dependencies = [
  "baozi-core",
+ "clipper2-rust",
  "earcut",
  "manifold-rust",
  "serde",
