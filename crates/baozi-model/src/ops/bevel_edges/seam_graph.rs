@@ -13,12 +13,13 @@ use crate::mesh::{FaceId, PolyMesh, VertId};
 
 use super::{
     Arena, Line, Marks, Point, Projection, Region, Work, delta, invalid, loop_edges, on_segment,
-    orientation, tolerance, winding_step,
+    orientation, winding_step,
 };
 
 #[derive(Clone, Copy)]
 pub(super) struct FaceHint {
     pub face: FaceId,
+    pub logical: FaceId,
     pub protected: bool,
 }
 
@@ -27,6 +28,11 @@ impl FaceHint {
         a.into_iter()
             .chain(b)
             .max_by_key(|hint| (hint.protected, Reverse(hint.face)))
+    }
+
+    pub(super) fn conflicts(a: Option<Self>, b: Option<Self>) -> bool {
+        a.zip(b)
+            .is_some_and(|(a, b)| a.protected && b.protected && a.logical != b.logical)
     }
 }
 
@@ -75,7 +81,7 @@ pub(super) fn source_face(
     let mut nearest = (f64::INFINITY, region.seed);
     for ends in loop_edges(outer) {
         work.step(1)?;
-        let [start, end] = ends.map(|id| plane.local(arena.points[id.0 as usize]));
+        let [start, end] = ends.map(|id| plane.vertex(&arena.points, id));
         let [dx, dy] = delta(end, start);
         let point = [start[0] + 0.5 * dx, start[1] + 0.5 * dy];
         for &face in &region.faces {
@@ -89,8 +95,7 @@ pub(super) fn source_face(
                 .map(|(a, b)| [a, b])
             {
                 work.step(1)?;
-                let ends =
-                    [a, b].map(|corner| plane.local(source.positions[corner.vertex.0 as usize]));
+                let ends = [a, b].map(|corner| plane.vertex(&source.positions, corner.vertex));
                 let [a, b] = ends;
                 if on_segment(a, b, point) {
                     // Original boundary with material on the same side.
@@ -101,8 +106,7 @@ pub(super) fn source_face(
                     on_boundary = true;
                 }
                 winding += winding_step(a, b, point);
-                let line = Line::new(ends)?;
-                let closest = line.at(line.station(point).clamp(0.0, line.len));
+                let closest = Line::new(ends)?.closest(point);
                 let [x, y] = delta(closest, point);
                 let distance = x.hypot(y);
                 if distance < nearest.0 {
@@ -235,12 +239,7 @@ impl<'a> Graph<'a> {
                 }
                 let [x, y] = delta(point(to), point(from));
                 let distance = x.hypot(y);
-                if distance == 0.0
-                    || nearest.is_some_and(|(d, id)| {
-                        let eps = tolerance(d.max(distance));
-                        distance > d + eps || ((distance - d).abs() <= eps && id <= to)
-                    })
-                {
+                if distance == 0.0 || nearest.is_some_and(|(d, id)| (d, id) <= (distance, to)) {
                     continue;
                 }
                 let ends = [to, from];
@@ -409,10 +408,15 @@ impl<'a> Graph<'a> {
                     return Ok(None);
                 }
                 vertex.seen = start;
-                if collect && let Side::Material(hint) = side {
-                    work.reserve_one(&mut cycle.vertices)?;
-                    cycle.vertices.push(origin(self.edges, current));
+                if let Side::Material(hint) = side {
+                    if FaceHint::conflicts(cycle.hint, hint) {
+                        return Ok(None);
+                    }
                     cycle.hint = FaceHint::preferred(cycle.hint, hint);
+                    if collect {
+                        work.reserve_one(&mut cycle.vertices)?;
+                        cycle.vertices.push(origin(self.edges, current));
+                    }
                 }
                 count += 1;
                 current = link.next;
@@ -482,6 +486,11 @@ impl<'a> Graph<'a> {
             let index = container
                 .ok_or_else(|| invalid("bevel seam hole has no enclosing retained face"))?;
             let (rings, hint) = &mut pieces[index];
+            if FaceHint::conflicts(*hint, hole.hint) {
+                return Err(invalid(
+                    "bevel has incompatible retained sources across a hole",
+                ));
+            }
             *hint = FaceHint::preferred(*hint, hole.hint);
             work.reserve_one(rings)?;
             rings.push(hole.vertices);

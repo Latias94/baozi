@@ -1,11 +1,12 @@
 //! Intersect the full local convex fan with the chamfer planes.
 
-use std::collections::BTreeMap;
+use std::cmp::Ordering::Greater;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ModelError;
 use crate::math::{Vec3D, add, cross, dot, length, mul_scalar, sub};
-use crate::ops::planar_face;
+use crate::mesh::PolyMesh;
 
 use super::geometry::{Layout, Patch, Vertex, Weld, unit};
 use super::{Arena, MAP_ENTRY_BYTES, Marks, Work, invalid};
@@ -45,23 +46,35 @@ pub(super) fn resolve(
     if count < 3 {
         return Ok(false);
     }
+    let source = vertex.geometry.source;
+    let supports = &vertex.geometry.supports;
+    let mut tips = work.vec(count)?;
+    for side in &vertex.sides {
+        work.step(1)?;
+        let edge = source.half_edges()[side.half.0 as usize];
+        tips.push(source.positions[edge.destination.0 as usize]);
+    }
     let mut axis = [0.0; 3];
     for i in 0..count {
         work.step(1)?;
         let n = vertex.normal(i);
         let ray = vertex.sides[i].ray;
-        let prev = vertex.sides[vertex.prev(i)].ray;
-        if vertex.rail(i).is_some_and(|rail| rail.angle < 0.0) || dot(cross(ray, prev), n) <= 0.0 {
+        let prev = vertex.prev(i);
+        if vertex.rail(i).is_some_and(|rail| rail.angle < 0.0)
+            || dot(cross(ray, vertex.sides[prev].ray), n) <= 0.0
+        {
             return Ok(false);
         }
-        let source = vertex.geometry.source;
         let face = vertex.sides[i].face;
-        if source.has_tessellation(face) && planar_face(source, face, work.control)?.is_none() {
+        if source.has_tessellation(face) && supports.planar[face.0 as usize] != Some(true) {
             return Ok(false);
         }
-        for side in &vertex.sides {
+        // Use the source coordinates so normalization cannot change the sign
+        // of a shallow fold. The predicate filters clear signs in floating point.
+        let triangle = [vertex.origin, tips[i], tips[prev]];
+        for (j, &tip) in tips.iter().enumerate() {
             work.step(1)?;
-            if dot(n, side.ray) > 1e-12 {
+            if j != i && j != prev && PolyMesh::sweep_orientation(triangle, tip) == Greater {
                 return Ok(false);
             }
         }
@@ -69,14 +82,6 @@ pub(super) fn resolve(
     }
     let Ok(axis) = unit(axis) else {
         return Ok(false);
-    };
-    let cap = if vertex.degree >= 3 {
-        let Some(plane) = corner_plane(vertex, work)? else {
-            return Ok(false);
-        };
-        Some(plane)
-    } else {
-        None
     };
     let mut extent: f64 = vertex.geometry.width;
     for side in &vertex.sides {
@@ -103,15 +108,19 @@ pub(super) fn resolve(
             )?;
         }
     }
-    if let Some(plane) = cap {
-        cut(
-            &mut points,
-            &mut polygons,
-            plane,
-            Surface::Corner,
-            vertex,
-            work,
-        )?;
+    if vertex.degree >= 3 {
+        if let Some(plane) = corner_plane(vertex, work)? {
+            cut(
+                &mut points,
+                &mut polygons,
+                plane,
+                Surface::Corner,
+                vertex,
+                work,
+            )?;
+        } else {
+            cap_from_chords(&points, &mut polygons, work)?;
+        }
     }
     emit(vertex, points, polygons, arena, layout, work)?;
     Ok(true)
@@ -272,6 +281,15 @@ fn cut(
         }
         polygon.ids = clipped;
     }
+    let ids = boundary_loop(boundary, work)?;
+    polygons.push(Polygon { surface, ids });
+    Ok(())
+}
+
+fn boundary_loop(
+    mut boundary: BTreeMap<usize, usize>,
+    work: &mut Work<'_>,
+) -> Result<Vec<usize>, ModelError> {
     if boundary.len() < 3 {
         return Err(invalid("local chamfer cut has zero area"));
     }
@@ -291,8 +309,75 @@ fn cut(
     if !boundary.is_empty() {
         return Err(invalid("local chamfer cut has disjoint boundaries"));
     }
-    polygons.push(Polygon { surface, ids });
+    Ok(ids)
+}
+
+fn cap_from_chords(
+    points: &[Point],
+    polygons: &mut Vec<Polygon>,
+    work: &mut Work<'_>,
+) -> Result<(), ModelError> {
+    // Replace each clipped face's near chain with its chord. Its endpoints
+    // lie on the retained half-spaces, as does every triangle of the cap.
+    let mut chords = BTreeSet::new();
+    for polygon in polygons.iter_mut() {
+        work.step(1)?;
+        if matches!(polygon.surface, Surface::Base) {
+            continue;
+        }
+        let ids = &mut polygon.ids;
+        let start = near_start(ids, points, work)?;
+        ids.rotate_left(start);
+        let mut count = 0;
+        for &id in ids.iter() {
+            work.step(1)?;
+            if points[id].far {
+                break;
+            }
+            count += 1;
+        }
+        if count == 0 {
+            return Err(invalid("bevel consumes a local corner"));
+        }
+        if count > 1 {
+            let (a, b) = (ids[0], ids[count - 1]);
+            if !chords.remove(&[a, b]) {
+                work.ledger.charge_memory(MAP_ENTRY_BYTES)?;
+                if !chords.insert([b, a]) {
+                    return Err(invalid("local chamfer corner has repeated chords"));
+                }
+            }
+            work.step(ids.len())?;
+            ids.drain(1..count - 1);
+        }
+    }
+    if !chords.is_empty() {
+        let mut boundary = BTreeMap::new();
+        for [a, b] in chords {
+            work.step(1)?;
+            work.ledger.charge_memory(MAP_ENTRY_BYTES)?;
+            if boundary.insert(a, b).is_some() {
+                return Err(invalid("local chamfer corner has an ambiguous boundary"));
+            }
+        }
+        let ids = boundary_loop(boundary, work)?;
+        polygons.push(Polygon {
+            surface: Surface::Corner,
+            ids,
+        });
+    }
     Ok(())
+}
+
+fn near_start(ids: &[usize], points: &[Point], work: &mut Work<'_>) -> Result<usize, ModelError> {
+    for (i, &p) in ids.iter().enumerate() {
+        work.step(1)?;
+        let j = (i + 1) % ids.len();
+        if points[p].far && !points[ids[j]].far {
+            return Ok(j);
+        }
+    }
+    Ok(0)
 }
 
 fn emit(
@@ -312,15 +397,7 @@ fn emit(
             continue;
         }
         let mut chain = work.vec(polygon.ids.len())?;
-        let mut start = 0;
-        for (i, &p) in polygon.ids.iter().enumerate() {
-            work.step(1)?;
-            let j = (i + 1) % polygon.ids.len();
-            if points[p].far && !points[polygon.ids[j]].far {
-                start = j;
-                break;
-            }
-        }
+        let start = near_start(&polygon.ids, &points, work)?;
         for &p in polygon
             .ids
             .iter()
@@ -374,7 +451,7 @@ fn emit(
             Surface::Base => unreachable!(),
         }
     }
-    if vertex.degree == 2 {
+    if vertex.degree == 2 && vertex.hard_miter {
         mark_miter(vertex, layout, arena, work)?;
     }
     Ok(())
@@ -388,35 +465,30 @@ fn mark_miter(
 ) -> Result<(), ModelError> {
     let mut ends = [None; 2];
     let mut count = 0;
-    let mut sharp = false;
     for side in &vertex.sides {
         work.step(1)?;
         if let Some(end) = &layout.ends[side.half.0 as usize] {
             ends[count] = Some(end);
             count += 1;
-        } else {
-            sharp |= vertex.geometry.is_sharp(side.edge);
         }
     }
     let [Some(a), Some(b)] = ends else {
         return Ok(());
     };
-    if sharp {
-        for edge in a.windows(2) {
+    for edge in a.windows(2) {
+        work.step(1)?;
+        for opposite in b.windows(2) {
             work.step(1)?;
-            for opposite in b.windows(2) {
-                work.step(1)?;
-                if edge[0] == opposite[1] && edge[1] == opposite[0] {
-                    arena.mark(
-                        edge[0],
-                        edge[1],
-                        Marks {
-                            hard: true,
-                            ..Marks::default()
-                        },
-                        work,
-                    )?;
-                }
+            if edge[0] == opposite[1] && edge[1] == opposite[0] {
+                arena.mark(
+                    edge[0],
+                    edge[1],
+                    Marks {
+                        hard: true,
+                        ..Marks::default()
+                    },
+                    work,
+                )?;
             }
         }
     }

@@ -211,12 +211,10 @@ impl Profile2D {
             hole_indices.push(positions.len());
             positions.extend_from_slice(hole);
         }
-        control.check()?;
-        let triangles = triangulate_loops(&positions, &hole_indices);
-        control.check()?;
-        let triangles = triangles.map_err(|message| {
-            invalid_profile(format!("profile triangulation failed: {message}"))
-        })?;
+        let triangles =
+            triangulate_loops_with_control(&positions, &hole_indices, control, |message| {
+                invalid_profile(format!("profile triangulation failed: {message}"))
+            })?;
         Ok(ProfileTriangulation {
             positions,
             triangles,
@@ -365,11 +363,16 @@ fn turn(a: Point, b: Point, c: Point) -> f64 {
     cross2(delta(b, a), delta(c, a))
 }
 
-fn twice_signed_area(points: &[Point]) -> f64 {
-    points[1..]
-        .windows(2)
-        .map(|edge| turn(points[0], edge[0], edge[1]))
-        .sum()
+fn twice_signed_area<E>(
+    points: &[Point],
+    mut poll: impl FnMut() -> Result<(), E>,
+) -> Result<f64, E> {
+    let mut area = 0.0;
+    for (i, edge) in points[1..].windows(2).enumerate() {
+        poll_periodically(i, &mut poll)?;
+        area += turn(points[0], edge[0], edge[1]);
+    }
+    Ok(area)
 }
 
 fn edges(points: &[Point]) -> impl Iterator<Item = (Point, Point)> + '_ {
@@ -413,7 +416,7 @@ fn validate_loop(points: &[Point], outer: bool, control: CsgControl<'_>) -> Resu
             "each loop requires at least three finite points",
         ));
     }
-    let area = twice_signed_area(points);
+    let area = twice_signed_area(points, || control.check())?;
     if !positive(if outer { area } else { -area }) {
         return Err(invalid_profile(
             "outer loop must be counterclockwise and holes clockwise, with nonzero area",
@@ -489,93 +492,149 @@ pub(crate) fn triangulate_loops(
     points: &[Point],
     holes: &[usize],
 ) -> Result<Vec<[usize; 3]>, &'static str> {
+    triangulate_loops_polling(points, holes, || Ok(()), |message| message)
+}
+
+pub(crate) fn triangulate_loops_with_control(
+    points: &[Point],
+    holes: &[usize],
+    control: CsgControl<'_>,
+    invalid: impl Fn(&'static str) -> ModelError,
+) -> Result<Vec<[usize; 3]>, ModelError> {
+    triangulate_loops_polling(points, holes, || control.check(), invalid)
+}
+
+fn triangulate_loops_polling<E>(
+    points: &[Point],
+    holes: &[usize],
+    mut poll: impl FnMut() -> Result<(), E>,
+    invalid: impl Fn(&'static str) -> E,
+) -> Result<Vec<[usize; 3]>, E> {
+    poll()?;
     if points.len() > MAX_TRIANGULATION_POINTS {
-        return Err("point count exceeds triangulation capacity");
+        return Err(invalid("point count exceeds triangulation capacity"));
     }
     let ranges = || {
         std::iter::once(0)
             .chain(holes.iter().copied())
             .zip(holes.iter().copied().chain(std::iter::once(points.len())))
     };
-    let expected: f64 = ranges()
-        .map(|(start, end)| twice_signed_area(&points[start..end]))
-        .sum();
-    if !positive(expected) {
-        return Err("projected polygon must have positive finite area");
+    let mut expected = 0.0;
+    for (start, end) in ranges() {
+        expected += twice_signed_area(&points[start..end], &mut poll)?;
     }
+    if !positive(expected) {
+        return Err(invalid("projected polygon must have positive finite area"));
+    }
+    poll()?;
     let mut indices = Vec::new();
     Earcut::<f64>::new().earcut(
         points.iter().map(|&point| delta(point, points[0])),
         holes,
         &mut indices,
     );
+    poll()?;
     let (triangles, remainder) = indices.as_chunks::<3>();
     if triangles.is_empty() || !remainder.is_empty() {
-        return Err("no complete triangulation returned");
+        return Err(invalid("no complete triangulation returned"));
     }
-    let boundaries: DirectedEdges = ranges()
-        .flat_map(|(start, end)| (start..end).zip((start + 1..end).chain([start])))
-        .collect();
-    let (mut oriented, mut directed) = oriented_triangles(points, triangles, expected)?;
-    if !boundaries.is_subset(&directed)
-        || directed
-            .difference(&boundaries)
-            .any(|&(a, b)| !directed.contains(&(b, a)))
+    let edges = ranges().flat_map(|(start, end)| (start..end).zip((start + 1..end).chain([start])));
+    let mut boundaries = DirectedEdges::new();
+    for (i, edge) in edges.enumerate() {
+        poll_periodically(i, &mut poll)?;
+        boundaries.insert(edge);
+    }
+    let (mut oriented, mut directed) =
+        oriented_triangles(points, triangles, expected, &mut poll, &invalid)?;
+    if any_edge(&boundaries, &mut poll, |edge| !directed.contains(&edge))?
+        || any_edge(&directed, &mut poll, |(a, b)| {
+            !directed.contains(&(b, a)) && !boundaries.contains(&(a, b))
+        })?
     {
         // Earcut can bridge aligned holes by spanning several collinear edges.
         // Split those edges at the original vertices before checking the mesh.
-        let refined = split_unpaired_edges(points, &oriented, &directed, &boundaries);
-        (oriented, directed) = oriented_triangles(points, &refined, expected)?;
+        let refined = split_unpaired_edges(points, &oriented, &directed, &boundaries, &mut poll)?;
+        (oriented, directed) = oriented_triangles(points, &refined, expected, &mut poll, &invalid)?;
     }
-    for (a, b) in boundaries {
+    for (i, (a, b)) in boundaries.into_iter().enumerate() {
+        poll_periodically(i, &mut poll)?;
         if !directed.remove(&(a, b)) || directed.contains(&(b, a)) {
-            return Err("triangulation does not preserve a directed boundary edge");
+            return Err(invalid(
+                "triangulation does not preserve a directed boundary edge",
+            ));
         }
     }
-    if directed.iter().any(|&(a, b)| !directed.contains(&(b, a))) {
-        return Err("triangulation contains an unpaired interior edge");
+    if any_edge(&directed, &mut poll, |(a, b)| !directed.contains(&(b, a)))? {
+        return Err(invalid("triangulation contains an unpaired interior edge"));
     }
+    poll()?;
     Ok(oriented)
 }
 
 type DirectedEdges = BTreeSet<(usize, usize)>;
 
-fn oriented_triangles(
+fn poll_periodically<E>(index: usize, poll: &mut impl FnMut() -> Result<(), E>) -> Result<(), E> {
+    if index.is_multiple_of(POLL_INTERVAL) {
+        poll()?;
+    }
+    Ok(())
+}
+
+fn any_edge<E>(
+    edges: &DirectedEdges,
+    poll: &mut impl FnMut() -> Result<(), E>,
+    predicate: impl Fn((usize, usize)) -> bool,
+) -> Result<bool, E> {
+    for (i, &edge) in edges.iter().enumerate() {
+        poll_periodically(i, poll)?;
+        if predicate(edge) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn oriented_triangles<E>(
     points: &[Point],
     triangles: &[[usize; 3]],
     expected: f64,
-) -> Result<(Vec<[usize; 3]>, DirectedEdges), &'static str> {
+    poll: &mut impl FnMut() -> Result<(), E>,
+    invalid: &impl Fn(&'static str) -> E,
+) -> Result<(Vec<[usize; 3]>, DirectedEdges), E> {
     let mut oriented = Vec::with_capacity(triangles.len());
     let mut directed = DirectedEdges::new();
     let mut covered = 0.0;
-    for &indices in triangles {
+    for (i, &indices) in triangles.iter().enumerate() {
+        poll_periodically(i, poll)?;
         let [a, b, c] = indices;
         let area = turn(points[a], points[b], points[c]);
         if !positive(area.abs()) {
-            return Err("triangulation contains a degenerate triangle");
+            return Err(invalid("triangulation contains a degenerate triangle"));
         }
         let [a, b, c] = if area > 0.0 { [a, b, c] } else { [a, c, b] };
         if !directed.insert((a, b)) || !directed.insert((b, c)) || !directed.insert((c, a)) {
-            return Err("a directed edge occurs in multiple triangles");
+            return Err(invalid("a directed edge occurs in multiple triangles"));
         }
         oriented.push([a, b, c]);
         covered += area.abs();
     }
     if !covered.is_finite() || (covered - expected).abs() > expected * 1e-8 {
-        return Err("triangles do not cover the signed polygon area");
+        return Err(invalid("triangles do not cover the signed polygon area"));
     }
     Ok((oriented, directed))
 }
 
-fn split_unpaired_edges(
+fn split_unpaired_edges<E>(
     points: &[Point],
     triangles: &[[usize; 3]],
     directed: &DirectedEdges,
     boundaries: &DirectedEdges,
-) -> Vec<[usize; 3]> {
+    poll: &mut impl FnMut() -> Result<(), E>,
+) -> Result<Vec<[usize; 3]>, E> {
     let mut splits = BTreeMap::new();
-    for &(a, b) in directed.difference(boundaries) {
-        if directed.contains(&(b, a)) {
+    for (i, &(a, b)) in directed.iter().enumerate() {
+        poll_periodically(i, poll)?;
+        if directed.contains(&(b, a)) || boundaries.contains(&(a, b)) {
             continue;
         }
         let [from, to] = [points[a], points[b]];
@@ -583,18 +642,18 @@ fn split_unpaired_edges(
         let axis = usize::from(dy.abs() > dx.abs());
         let min = from[axis].min(to[axis]);
         let max = from[axis].max(to[axis]);
-        let mut middle: Vec<_> = points
-            .iter()
-            .enumerate()
-            .filter(|&(_, point)| {
-                min < point[axis] && point[axis] < max && turn(from, to, *point) == 0.0
-            })
-            .map(|(index, _)| index)
-            .collect();
+        let mut middle = Vec::new();
+        for (index, &point) in points.iter().enumerate() {
+            poll_periodically(index, poll)?;
+            if min < point[axis] && point[axis] < max && turn(from, to, point) == 0.0 {
+                middle.push(index);
+            }
+        }
         if middle.is_empty() {
             continue;
         }
         middle.sort_unstable_by(|&left, &right| points[left][axis].total_cmp(&points[right][axis]));
+        poll()?;
         if from[axis] > to[axis] {
             middle.reverse();
         }
@@ -605,22 +664,24 @@ fn split_unpaired_edges(
     for &triangle in triangles {
         pending.push(triangle);
         while let Some(triangle) = pending.pop() {
+            poll()?;
             if let Some((a, b, c, middle)) = (0..3).find_map(|i| {
                 let [a, b, c] = [triangle[i], triangle[(i + 1) % 3], triangle[(i + 2) % 3]];
                 splits.get(&(a, b)).map(|middle| (a, b, c, middle))
             }) {
-                pending.extend(
-                    std::iter::once(a)
-                        .chain(middle.iter().copied())
-                        .zip(middle.iter().copied().chain([b]))
-                        .map(|(start, end)| [start, end, c]),
-                );
+                let segments = std::iter::once(a)
+                    .chain(middle.iter().copied())
+                    .zip(middle.iter().copied().chain([b]));
+                for (i, (start, end)) in segments.enumerate() {
+                    poll_periodically(i, poll)?;
+                    pending.push([start, end, c]);
+                }
             } else {
                 refined.push(triangle);
             }
         }
     }
-    refined
+    Ok(refined)
 }
 
 #[cfg(test)]
@@ -628,6 +689,27 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn unpaired_edge_scan_returns_interruptions_verbatim() {
+        let mut points = vec![[1.0, 1.0]; 2 * POLL_INTERVAL];
+        points.extend([[0.0, 0.0], [2.0, 0.0]]);
+        let directed = DirectedEdges::from([(points.len() - 2, points.len() - 1)]);
+        let token = baozi_core::CancellationToken::new();
+        token.cancel();
+        for (cancel, deadline) in [(Some(&token), None), (None, Some(Instant::now()))] {
+            let control = CsgControl { cancel, deadline };
+            let mut polls = 0;
+            let mut poll = || {
+                polls += 1;
+                if polls >= 3 { control.check() } else { Ok(()) }
+            };
+            let result =
+                split_unpaired_edges(&points, &[], &directed, &DirectedEdges::new(), &mut poll);
+            assert_eq!(result.unwrap_err(), control.check().unwrap_err());
+        }
+    }
 
     #[test]
     fn profile_scan_returns_deadline_before_a_late_crossing() {

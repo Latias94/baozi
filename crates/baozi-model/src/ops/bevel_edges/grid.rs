@@ -6,9 +6,9 @@ use crate::error::{ModelError, ModelErrorKind};
 use crate::math::{Vec3D, add, cross, dot, is_finite, length, mul_scalar, normalize, sub};
 use crate::mesh::{PolyMesh, VertId};
 use crate::ops::quad_triangles;
-use crate::profile::triangulate_loops;
+use crate::profile::triangulate_loops_with_control;
 
-use super::{Arena, Work, invalid, polygon};
+use super::{Arena, Work, charge_mesh, invalid, polygon};
 
 #[path = "grid_solver.rs"]
 mod solver;
@@ -39,7 +39,11 @@ pub(super) fn fill(
     }
     let grid = samples
         .filter(|&k| k > 1)
-        .map(|k| Grid::new(count / k, k, work))
+        .map(|k| {
+            // Both the grid and its triangulation fallback retain the entire perimeter.
+            work.check_vertex_budget(count)?;
+            Grid::new(count / k, k, work)
+        })
         .transpose()?;
     let mut points = work.vec(grid.as_ref().map_or(count, |g| g.center.end))?;
     for &id in &boundary {
@@ -280,7 +284,13 @@ impl Grid {
         arena: &mut Arena,
         work: &mut Work<'_>,
     ) -> Result<Vec<Vec<VertId>>, ModelError> {
-        let mut interior = work.vec(points.len() - boundary.len())?;
+        let interior_count = self.center.end - boundary.len();
+        let triangle_count = product(self.quads.len(), 2)?
+            .checked_add(self.center.len().saturating_sub(2))
+            .ok_or_else(overflow)?;
+        charge_mesh(work.ledger, interior_count, 0, 0)?;
+        work.ledger.charge_geometry(0, triangle_count)?;
+        let mut interior = work.vec(interior_count)?;
         let mut faces = work.vec(self.quads.len() + usize::from(self.center.len() > 1))?;
         for &point in &points[boundary.len()..] {
             work.step(1)?;
@@ -438,10 +448,9 @@ fn triangulate(points: &[Point], work: &mut Work<'_>) -> Result<Vec<[usize; 3]>,
     // The wrapper can scan the entire polygon per ear and uses linear edge scratch.
     work.step(product(count, count)?)?;
     work.ledger.charge_buffer(count, 384)?;
-    let result = triangulate_loops(points, &[]);
-    work.control.check()?;
-    let triangles =
-        result.map_err(|message| invalid(format!("bevel corner triangulation: {message}")))?;
+    let triangles = triangulate_loops_with_control(points, &[], work.control, |message| {
+        invalid(format!("bevel corner triangulation: {message}"))
+    })?;
     if triangles.len() != count - 2 {
         return Err(invalid(
             "bevel corner triangulation does not cover its boundary",
@@ -525,14 +534,14 @@ mod tests {
         base: Vec3D,
         samples: Option<usize>,
         sphere: Option<Sphere>,
+        ledger: &mut ModelLedger,
     ) -> (Vec<Vec<VertId>>, Arena) {
         let origin = VertId(points.len() as u32);
         let boundary = (0..origin.0).map(VertId).collect();
         points.push(base);
         let mesh = PolyMesh::new(points, Vec::new(), Default::default()).unwrap();
-        let mut ledger = ModelLedger::new(&ModelBudget::default());
         let mut work = Work {
-            ledger: &mut ledger,
+            ledger,
             control: CsgControl::default(),
         };
         let mut arena = Arena::new(&mesh, &mut work).unwrap();
@@ -545,6 +554,7 @@ mod tests {
         let radius = 0.75;
         let center = [-radius; 3];
         let base = [65_536.0, -131_072.0, 32_768.0];
+        let mut ledger = ModelLedger::new(&ModelBudget::default());
         for k in [2, 3, 4, 64] {
             let mut boundary = Vec::new();
             for axis in 0..3 {
@@ -557,7 +567,14 @@ mod tests {
                     boundary.push(add(base, add(center, mul_scalar(unit, radius))));
                 }
             }
-            let (faces, arena) = patch(boundary, base, Some(k), Some(Sphere { center, radius }));
+            let before = ledger.usage();
+            let (faces, arena) = patch(
+                boundary,
+                base,
+                Some(k),
+                Some(Sphere { center, radius }),
+                &mut ledger,
+            );
             let h = k / 2;
             let (vertices, face_count) = if k.is_multiple_of(2) {
                 (3 * h * (h + 1) + 1, 3 * h * h)
@@ -566,6 +583,10 @@ mod tests {
             };
             assert_eq!(faces.len(), face_count, "k = {k}");
             assert_eq!(arena.points.len(), vertices + 1, "k = {k}");
+            let usage = ledger.usage();
+            assert_eq!(usage.vertices - before.vertices, vertices - 3 * k);
+            let triangles: usize = faces.iter().map(|face| face.len() - 2).sum();
+            assert_eq!(usage.triangles - before.triangles, triangles);
             for &point in &arena.points[3 * k + 1..] {
                 let distance = length(sub(sub(point, base), center));
                 assert!(
@@ -590,9 +611,15 @@ mod tests {
         ];
         let points: Vec<_> = points.into_iter().map(|[x, y]| [x, y, 0.]).collect();
         for samples in [Some(2), None] {
-            let (faces, arena) = patch(points.clone(), [0.0; 3], samples, None);
+            let mut ledger = ModelLedger::new(&ModelBudget {
+                max_vertices: points.len(),
+                ..ModelBudget::default()
+            });
+            let (faces, arena) = patch(points.clone(), [0.0; 3], samples, None, &mut ledger);
             assert_eq!(arena.points.len(), points.len() + 1);
             assert_eq!(faces.len(), points.len() - 2);
+            assert_eq!(ledger.usage().vertices, 0);
+            assert_eq!(ledger.usage().triangles, 0);
             for (i, j) in (0..8).zip((1..8).chain([0])) {
                 assert!(faces.iter().any(|face| {
                     polygon::edges(face).any(|[&a, &b]| [a, b] == [VertId(i), VertId(j)])

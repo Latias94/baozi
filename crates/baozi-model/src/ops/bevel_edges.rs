@@ -8,7 +8,7 @@ use baozi_core::CancellationToken;
 use crate::budget::{ModelLedger, overflow, product};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
-use crate::material::TagId;
+use crate::material::{TagId, TagInterner};
 use crate::math::Vec3D;
 use crate::mesh::{EdgeId, FaceId, ManifoldSummary, PolyMesh, VertId};
 use crate::selector::{EdgeSelector, SelectorAssertion};
@@ -16,11 +16,13 @@ use crate::selector::{EdgeSelector, SelectorAssertion};
 use super::{charge_mesh, invalid};
 
 mod boundary_splits;
+mod chamfer_uv;
 mod coalesce;
 mod convex_k1;
 mod corner;
 mod geometry;
 mod grid;
+mod pinches;
 mod polygon;
 mod rebuild;
 mod seams;
@@ -76,7 +78,11 @@ pub(crate) fn make_bevel_edges_with_control(
         source.faces.len(),
         source.half_edges().len(),
     )?;
-    charge_source_tags(source, ledger, control)?;
+    charge_tag_interner(&source.tags, ledger, control)?;
+    for face in &source.faces {
+        control.check()?;
+        ledger.charge_buffer(face.meta.tags.len(), size_of::<TagId>())?;
+    }
     ledger.charge_buffer(source.construction_edge_count(), MAP_ENTRY_BYTES)?;
     ledger.charge_buffer(source.hard_edges().len(), MAP_ENTRY_BYTES)?;
     for (index, face) in source.faces.iter().enumerate() {
@@ -135,18 +141,24 @@ pub(crate) fn bevel_replacement_with_control(
         &mut work,
     )
     .map_err(bevel_error)?;
+    let before_output = work.ledger.usage();
     let strip_triangles = product(product(selected.len(), segments as usize)?, 2)?;
     work.ledger.charge_geometry(0, strip_triangles)?;
     let mut arena = Arena::new(source, &mut work)?;
     let layout = geometry
         .resolve_vertices(&mut arena, &mut work)
         .map_err(bevel_error)?;
+    let billed = work.ledger.usage();
+    let prepaid_geometry = PrepaidGeometry {
+        vertices: billed.vertices - before_output.vertices,
+        triangles: billed.triangles - before_output.triangles,
+    };
     let (mesh, anchors, owners, prepaid) = rebuild::build(
         &geometry,
         &layout,
         arena,
         components,
-        strip_triangles,
+        prepaid_geometry,
         &mut work,
     )
     .map_err(bevel_error)?;
@@ -179,18 +191,14 @@ fn bevel_error(err: ModelError) -> ModelError {
     }
 }
 
-fn charge_source_tags(
-    source: &PolyMesh,
+fn charge_tag_interner(
+    tags: &TagInterner,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
-    for name in source.tags.names() {
+    for name in tags.names() {
         control.check()?;
         charge_tag_name(name, ledger)?;
-    }
-    for face in &source.faces {
-        control.check()?;
-        ledger.charge_buffer(face.meta.tags.len(), size_of::<TagId>())?;
     }
     Ok(())
 }
@@ -201,12 +209,35 @@ fn charge_tag_name(name: &str, ledger: &mut ModelLedger) -> Result<(), ModelErro
     ledger.charge_buffer(name.len(), 2)
 }
 
+struct PrepaidGeometry {
+    vertices: usize,
+    triangles: usize,
+}
+
 struct Work<'a> {
     ledger: &'a mut ModelLedger,
     control: CsgControl<'a>,
 }
 
 impl Work<'_> {
+    fn check_vertex_budget(&self, minimum: usize) -> Result<(), ModelError> {
+        self.control.check()?;
+        let total = self
+            .ledger
+            .usage()
+            .vertices
+            .checked_add(minimum)
+            .ok_or_else(overflow)?;
+        let limit = self.ledger.budget().max_vertices;
+        if total > limit {
+            return Err(ModelError::new(
+                ModelErrorKind::BudgetExceeded,
+                format!("vertices: {total} exceeds limit {limit}"),
+            ));
+        }
+        Ok(())
+    }
+
     fn step(&mut self, count: usize) -> Result<(), ModelError> {
         self.control.check()?;
         self.ledger.charge_work(count)

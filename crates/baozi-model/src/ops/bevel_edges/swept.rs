@@ -48,6 +48,7 @@ pub(super) fn check(
         support_of,
         joins: Vec::new(),
         corner_supports: Vec::new(),
+        retained_tracks: Vec::new(),
         support_vertices: work.vec(
             source
                 .half_edges()
@@ -84,6 +85,8 @@ enum Sample {
     End(VertId),
 }
 
+type SupportPoint = (FaceId, bool, Sample);
+
 struct Scene<'a> {
     source: &'a PolyMesh,
     mesh: &'a PolyMesh,
@@ -93,6 +96,7 @@ struct Scene<'a> {
     joins: Vec<([Group; 2], VertId)>,
     corner_supports: Vec<(VertId, FaceId)>,
     support_vertices: Vec<(Sample, FaceId)>,
+    retained_tracks: Vec<SupportPoint>,
 }
 
 impl Scene<'_> {
@@ -137,8 +141,11 @@ impl Scene<'_> {
             work.step(1)?;
             for corner in &face.corners {
                 work.step(1)?;
-                self.support_vertices
-                    .push((Sample::Start(corner.vertex), self.support_of[index]));
+                let start = Sample::Start(corner.vertex);
+                let support = self.support_of[index];
+                self.support_vertices.push((start, support));
+                work.reserve_one(&mut self.retained_tracks)?;
+                self.retained_tracks.push((support, false, start));
             }
         }
         for (index, face) in self.mesh.faces.iter().enumerate() {
@@ -146,8 +153,12 @@ impl Scene<'_> {
             if let Some(support) = self.retained_support(FaceId(index as u32)) {
                 for corner in &face.corners {
                     work.step(1)?;
-                    self.support_vertices
-                        .push((self.end(corner.vertex), support));
+                    let end = self.end(corner.vertex);
+                    self.support_vertices.push((end, support));
+                    for (at_end, sample) in [(false, self.start(corner.vertex)), (true, end)] {
+                        work.reserve_one(&mut self.retained_tracks)?;
+                        self.retained_tracks.push((support, at_end, sample));
+                    }
                 }
             }
         }
@@ -155,6 +166,10 @@ impl Scene<'_> {
         self.support_vertices.sort_unstable();
         work.step(self.support_vertices.len())?;
         self.support_vertices.dedup();
+        work.sort(self.retained_tracks.len())?;
+        self.retained_tracks.sort_unstable();
+        work.step(self.retained_tracks.len())?;
+        self.retained_tracks.dedup();
         for (i, face) in self.mesh.faces.iter().enumerate() {
             work.step(1)?;
             let Owner::Corner(origin) = self.owners[i] else {
@@ -181,6 +196,15 @@ impl Scene<'_> {
         work.step(self.corner_supports.len())?;
         self.corner_supports.dedup();
         Ok(())
+    }
+
+    fn support_track(&self, support: FaceId, end: bool) -> &[SupportPoint] {
+        let lo = self
+            .retained_tracks
+            .partition_point(|&(face, state, _)| (face, state) < (support, end));
+        let hi = self.retained_tracks[lo..]
+            .partition_point(|&(face, state, _)| (face, state) == (support, end));
+        &self.retained_tracks[lo..lo + hi]
     }
 
     fn on_support(&self, sample: Sample, support: FaceId) -> bool {
@@ -369,24 +393,12 @@ impl Scene<'_> {
         entries: &mut Vec<Entry>,
         work: &mut Work<'_>,
     ) -> Result<(), ModelError> {
-        let mut start = ids.map(|v| self.start(v));
+        let start = ids.map(|v| self.start(v));
         let end = ids.map(|v| self.end(v));
-        let mut seam_split = false;
-        if let Kind::Patch(face) = kind {
-            let origin = match self.owners[face.0 as usize] {
-                Owner::Edge(edge) => self.source.edges()[edge.0 as usize].vertices,
-                Owner::Corner(v) => [v; 2],
-                Owner::Retained(_) => unreachable!("patch owner"),
-            };
-            let [u, v] = origin.map(Sample::Start);
-            if start.iter().any(|&s| s != u && s != v) {
-                // A seam split can carry a source seam endpoint as its
-                // anchor. Its geometric start is on the originating edge
-                // or corner, so bound it by the full source segment.
-                start = [u, v, v];
-                seam_split = true;
-            }
-        }
+        let (start, seam_split) = match kind {
+            Kind::Patch(face) => self.patch_start(face, start),
+            _ => (start, false),
+        };
         if start != end {
             work.reserve_one(entries)?;
             let mut entry = Entry::new(kind, start, end, self);
@@ -396,6 +408,22 @@ impl Scene<'_> {
             entries.push(entry);
         }
         Ok(())
+    }
+
+    fn patch_start(&self, face: FaceId, start: [Sample; 3]) -> ([Sample; 3], bool) {
+        let origin = match self.owners[face.0 as usize] {
+            Owner::Edge(edge) => self.source.edges()[edge.0 as usize].vertices,
+            Owner::Corner(v) => [v; 2],
+            Owner::Retained(_) => unreachable!("patch owner"),
+        };
+        let [u, v] = origin.map(Sample::Start);
+        if start.iter().any(|&s| s != u && s != v) {
+            // A seam split can carry a source seam endpoint as its anchor.
+            // Bound those starts by the whole originating edge or corner.
+            ([u, v, v], true)
+        } else {
+            (start, false)
+        }
     }
 
     fn intersects(
@@ -452,7 +480,7 @@ impl Scene<'_> {
                     ])
                 };
                 if PolyMesh::simplex_collision(a_simplex.points(), b_simplex.points(), allowed) {
-                    return Ok(true);
+                    return Ok(!contact::separates_in_time(self, a, b, support, work)?);
                 }
             }
         }

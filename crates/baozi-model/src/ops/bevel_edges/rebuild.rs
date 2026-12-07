@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::ModelError;
 use crate::budget::{overflow, product};
-use crate::material::{FaceMeta, MaterialSlotId, PlanarUvBasis, TagId, TagInterner};
+use crate::material::{FaceMeta, MaterialSlotId, TagId, TagInterner};
 use crate::math::{Vec3D, cross, dot, length, sub};
 use crate::mesh::{Corner, EdgeId, Face, FaceId, HalfEdgeId, PolyMesh, VertId};
 
@@ -12,13 +12,14 @@ use super::super::{charge_mesh_with_prepaid_triangles, planar_face, quad_triangl
 use super::boundary_splits::{
     expand_corners, expanded, order_splits, push_unique, restore_marks, ring_has_splits,
 };
-use super::coalesce::UvMap;
+use super::chamfer_uv::{Frames, planar_uv};
 use super::geometry::{Geometry, Layout, Rail, tolerance, unit};
+use super::pinches::Pinches;
 use super::seams::{self, Piece};
-use super::uv::{Sampler, order_chamfer};
+use super::uv::{Sampler, UvMap, order_chamfer};
 use super::{
-    Arena, MAP_ENTRY_BYTES, Marks, Owner, Work, charge_source_tags, charge_tag_name, invalid, key,
-    polygon,
+    Arena, MAP_ENTRY_BYTES, Marks, Owner, PrepaidGeometry, Work, charge_tag_interner,
+    charge_tag_name, invalid, key, polygon,
 };
 
 pub(super) type BuiltMesh = (PolyMesh, Vec<VertId>, Vec<Owner>, usize);
@@ -34,6 +35,7 @@ struct Output {
     untouched: Vec<Option<FaceId>>,
     tags: TagInterner,
     bevel_sg: u32,
+    frames: Option<Frames>,
 }
 
 pub(super) fn build(
@@ -41,18 +43,19 @@ pub(super) fn build(
     layout: &Layout,
     mut arena: Arena,
     components: usize,
-    prepaid_triangles: usize,
+    prepaid_geometry: PrepaidGeometry,
     work: &mut Work<'_>,
 ) -> Result<BuiltMesh, ModelError> {
     let mut retained = retained(geometry, layout, &mut arena, work)?;
     order_splits(&mut arena, work)?;
     let source = geometry.source;
-    charge_source_tags(source, work.ledger, work.control)?;
+    charge_tag_interner(&source.tags, work.ledger, work.control)?;
     let mut output = Output {
         faces: work.vec(source.faces.len())?,
         owners: work.vec(source.faces.len())?,
         untouched: work.vec(source.faces.len())?,
         tags: source.tags.clone(),
+        frames: Frames::build(geometry, layout, &arena, components, work)?,
         bevel_sg: if geometry.samples == 1 {
             0
         } else {
@@ -87,7 +90,7 @@ pub(super) fn build(
             }
         }
     }
-    output.finish(source, arena, components, prepaid_triangles, work)
+    output.finish(source, arena, components, prepaid_geometry, work)
 }
 
 fn retained(
@@ -123,13 +126,17 @@ fn retained(
             loops.push(ids);
         }
         let normal = geometry.supports.normals[region.seed.0 as usize];
-        if region.faces.len() != 1 || !verbatim(source, region.seed, &loops, work)? {
-            polygon::validate(&arena.points, &loops, normal, work)?;
-        }
-        for piece in seams::partition(source, region, loops, arena, work)? {
+        let pinched = if region.faces.len() != 1 || !verbatim(source, region.seed, &loops, work)? {
+            let pinches = Pinches::new(source, region, arena, work)?;
+            polygon::validate_region(&arena.points, &loops, normal, Some(&pinches), work)?
+        } else {
+            false
+        };
+        for piece in seams::partition(source, region, loops, pinched, arena, work)? {
             work.step(1)?;
             let n = source.faces[piece.face.0 as usize].corners.len();
             if n >= 4
+                && piece.uv.is_none()
                 && !verbatim(source, piece.face, &piece.loops, work)?
                 && UvMap::fit(source, piece.face, normal, work)?.is_none()
             {
@@ -338,6 +345,8 @@ impl Output {
         if verbatim(source, id, loops, work)? {
             work.ledger
                 .charge_buffer(original.corners.len(), size_of::<Corner>())?;
+            work.ledger
+                .charge_buffer(original.meta.tags.len(), size_of::<TagId>())?;
             work.step(original.corners.len())?;
             return self.push(original.clone(), owner, Some(id), work);
         }
@@ -361,7 +370,7 @@ impl Output {
         }
         let normal = geometry.supports.normals[record.support.0 as usize];
         polygon::validate(&arena.points, loops, normal, work)?;
-        let uv = Sampler::new(source, id, normal, work)?;
+        let uv = Sampler::new(source, id, normal, record.piece.uv, work)?;
         if loops.len() == 1 {
             return self.retain_face(owner, &loops[0], &arena.points, &uv, work);
         }
@@ -482,7 +491,14 @@ impl Output {
                     work.step(1)?;
                     ids.push(id);
                 }
-                order_chamfer(geometry, rail, &mut ids, &arena.points, work)?;
+                if self
+                    .frames
+                    .as_ref()
+                    .and_then(|frames| frames.edge(edge))
+                    .is_none()
+                {
+                    order_chamfer(geometry, rail, &mut ids, &arena.points, work)?;
+                }
                 self.add_generated(
                     &expanded(&ids, arena, work)?,
                     arena,
@@ -517,7 +533,15 @@ impl Output {
         mut meta: FaceMeta,
         work: &mut Work<'_>,
     ) -> Result<(), ModelError> {
-        let projection = planar_uv(ids, &arena.points, work)?;
+        let historical = self.frames.as_ref().and_then(|frames| match owner {
+            Owner::Edge(edge) => frames.edge(edge),
+            Owner::Corner(vertex) => frames.corner(vertex),
+            Owner::Retained(_) => None,
+        });
+        let projection = match historical {
+            Some(frame) => frame,
+            None => planar_uv(ids, &arena.points, work)?,
+        };
         if self.bevel_sg == 0 {
             meta.uv_basis = Some(projection);
         }
@@ -537,7 +561,7 @@ impl Output {
         source: &PolyMesh,
         arena: Arena,
         components: usize,
-        prepaid_triangles: usize,
+        prepaid_geometry: PrepaidGeometry,
         work: &mut Work<'_>,
     ) -> Result<BuiltMesh, ModelError> {
         let mut remap = work.vec(arena.points.len())?;
@@ -555,7 +579,7 @@ impl Output {
                 remap[corner.vertex.0 as usize] = Some(VertId(0));
             }
         }
-        let mut vertex_count = 0;
+        let mut vertex_count = 0usize;
         for id in &mut remap {
             work.step(1)?;
             if let Some(id) = id {
@@ -563,12 +587,15 @@ impl Output {
                 vertex_count += 1;
             }
         }
+        u32::try_from(vertex_count).map_err(|_| overflow())?;
         charge_mesh_with_prepaid_triangles(
             work.ledger,
-            vertex_count,
+            vertex_count
+                .checked_sub(prepaid_geometry.vertices)
+                .ok_or_else(overflow)?,
             self.faces.len(),
             corner_count,
-            prepaid_triangles,
+            prepaid_geometry.triangles,
         )?;
         let triangles = corner_count - product(2, self.faces.len())?;
         let prepaid = PolyMesh::prepay_validation_scratch(
@@ -666,31 +693,6 @@ fn tessellate(
         }
     }
     mesh.set_face_tessellation(id, triangles)
-}
-
-fn planar_uv(
-    ids: &[VertId],
-    points: &[Vec3D],
-    work: &mut Work<'_>,
-) -> Result<PlanarUvBasis, ModelError> {
-    if ids.len() < 3 {
-        return Err(invalid("bevel polygon has fewer than three vertices"));
-    }
-    let origin = points[ids[0].0 as usize];
-    let u_axis = unit(sub(points[ids[1].0 as usize], origin))?;
-    let mut area = [0.0; 3];
-    for [&a, &b] in polygon::edges(ids) {
-        work.step(1)?;
-        let [p, q] = [a, b].map(|id| sub(points[id.0 as usize], origin));
-        area = crate::math::add(area, cross(p, q));
-    }
-    let v_axis = unit(cross(unit(area)?, u_axis))?;
-    Ok(PlanarUvBasis {
-        origin,
-        u_axis,
-        v_axis,
-        texels_per_meter: 1.0,
-    })
 }
 
 fn smooth_group(source: &PolyMesh, work: &mut Work<'_>) -> Result<u32, ModelError> {

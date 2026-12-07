@@ -83,7 +83,9 @@ pub(super) fn resolve(
     } else {
         let faces = match selected.as_slice() {
             [a, _] if miter.is_some() => {
-                mark_miter(vertex, &sector.ends[*a], arena, work)?;
+                if vertex.hard_miter {
+                    mark_miter(&sector.ends[*a], arena, work)?;
+                }
                 Vec::new()
             }
             [a, b] => transition(vertex, [*a, *b], &sector, work)?,
@@ -119,11 +121,22 @@ fn face_end(vertex: &Vertex<'_, '_>, i: usize) -> Result<Vec3D, ModelError> {
     let width = vertex.geometry.width;
     let p = match selected {
         (true, true) => {
-            let denom = 1.0 + dot(a, b);
-            if denom <= 0.0 {
-                return Err(invalid("opposing bevel offsets cannot be mitered"));
+            let cosine = dot(a, b);
+            if cosine >= 0.0 {
+                mul_scalar(add(a, b), width / (1.0 + cosine))
+            } else {
+                // Intersect the first offset line with dot(b, p) = width.
+                // Its directional projection is first order in the acute angle.
+                let ray = vertex.sides[prev].ray;
+                let divisor = dot(b, ray);
+                if divisor == 0.0 {
+                    return Err(invalid("opposing bevel offsets cannot be mitered"));
+                }
+                add(
+                    mul_scalar(a, width),
+                    mul_scalar(ray, (width / divisor) * (1.0 - cosine)),
+                )
             }
-            mul_scalar(add(a, b), width / denom)
         }
         (true, false) => along_side(vertex, i, a)?,
         (false, true) => along_side(vertex, prev, b)?,
@@ -210,16 +223,7 @@ fn extend_middle_faces(
         ) > 0.0;
         if convex && dot(p, vertex.sides[prev].ray) >= 0.0 && dot(q, vertex.sides[i].ray) >= 0.0 {
             if a != vertex.id && b != vertex.id {
-                let seed = vertex.sides[i].face;
-                let mut region = None;
-                for candidate in &vertex.geometry.supports.regions {
-                    work.step(1)?;
-                    if candidate.seed == seed {
-                        region = Some(candidate);
-                        break;
-                    }
-                }
-                let region = region.expect("mapped support region");
+                let region = vertex.geometry.supports.region(vertex.sides[i].face);
                 if !super::polygon::interior_bridge(
                     vertex.geometry.source,
                     &region.loops,
@@ -373,31 +377,18 @@ fn materialize(
     Ok(())
 }
 
-fn mark_miter(
-    vertex: &Vertex<'_, '_>,
-    seam: &[VertId],
-    arena: &mut Arena,
-    work: &mut Work<'_>,
-) -> Result<(), ModelError> {
-    let mut sharp = false;
-    for side in &vertex.sides {
+fn mark_miter(seam: &[VertId], arena: &mut Arena, work: &mut Work<'_>) -> Result<(), ModelError> {
+    for p in seam.windows(2) {
         work.step(1)?;
-        sharp |= vertex.geometry.rails[side.edge.0 as usize].is_none()
-            && vertex.geometry.is_sharp(side.edge);
-    }
-    if sharp {
-        for p in seam.windows(2) {
-            work.step(1)?;
-            arena.mark(
-                p[0],
-                p[1],
-                Marks {
-                    hard: true,
-                    ..Marks::default()
-                },
-                work,
-            )?;
-        }
+        arena.mark(
+            p[0],
+            p[1],
+            Marks {
+                hard: true,
+                ..Marks::default()
+            },
+            work,
+        )?;
     }
     Ok(())
 }
