@@ -96,7 +96,9 @@ pub(crate) struct DeliveryScope<'a> {
     pub(crate) control: &'a crate::SessionControl,
 }
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-pub(crate) use native::{ObservedTargets, deliver_generated, deliver_retained, observe_generated};
+pub(crate) use native::{
+    ObservedTargets, deliver_checkout, deliver_generated, deliver_retained, observe_generated,
+};
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub use native::{exclude_session_path, materialize, preflight_materialization};
 
@@ -164,6 +166,15 @@ mod unsupported {
         Err(unavailable())
     }
 
+    pub(crate) fn deliver_checkout(
+        _scope: &DeliveryScope<'_>,
+        _spec: &MaterializeSpec,
+        _files: &[(String, SharedBytes)],
+        _commit_seq: u64,
+    ) -> Result<MaterializationReport, SessionError> {
+        Err(unavailable())
+    }
+
     pub(crate) fn deliver_retained(
         _scope: &DeliveryScope<'_>,
         _spec: &MaterializeSpec,
@@ -185,7 +196,7 @@ mod unsupported {
 
 #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
 pub(crate) use unsupported::{
-    ObservedTargets, deliver_generated, deliver_retained, observe_generated,
+    ObservedTargets, deliver_checkout, deliver_generated, deliver_retained, observe_generated,
 };
 #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
 pub use unsupported::{exclude_session_path, materialize, preflight_materialization};

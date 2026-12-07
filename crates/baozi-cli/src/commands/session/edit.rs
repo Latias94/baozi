@@ -14,8 +14,8 @@ use baozi::model::recipe::{NodeDef, ParamKind, ParamValue};
 use baozi::model::{ModelError, ModelErrorKind, ModelLedger, Recipe};
 use baozi::session::{
     AssetIngest, BaselineEditPlan, ClipSelector, ContactConfig, EditOp, EditRequest,
-    FindingSeverity, ImportPolicyRecord, PoseRequest, RecipeRevision, SessionBudget,
-    SessionControl, SessionError, SessionErrorKind, SessionRequest, VerifySpec,
+    FindingSeverity, ImportPolicyRecord, KinematicSweepSpec, PoseRequest, RecipeRevision,
+    SessionBudget, SessionControl, SessionError, SessionErrorKind, SessionRequest, VerifySpec,
     apply_patch_def_field, registry,
 };
 use serde_json::{Value, value::RawValue};
@@ -514,6 +514,17 @@ fn invalid_recipe(error: impl std::fmt::Display) -> SessionError {
 
 pub(super) fn verification(args: &VerifyArgs) -> Result<VerifySpec> {
     let contact = args.contacts.config();
+    let sweep = &args.sweep;
+    let kinematic_sweep = sweep.kinematic_sweep.then(|| {
+        let mut spec = KinematicSweepSpec {
+            exempt_direct_joint_neighbors: sweep.exempt_direct_joint_neighbors,
+            ..KinematicSweepSpec::default()
+        };
+        if let Some(samples) = sweep.sweep_samples {
+            spec.samples_per_joint = usize::from(samples);
+        }
+        spec
+    });
     Ok(VerifySpec {
         strict: args.strict(),
         fail_on: match args.fail_on.unwrap_or(FailOn::Error) {
@@ -529,6 +540,7 @@ pub(super) fn verification(args: &VerifyArgs) -> Result<VerifySpec> {
             ..ContactConfig::default()
         },
         pose: pose(&args.pose)?,
+        kinematic_sweep,
         ..VerifySpec::default()
     })
 }

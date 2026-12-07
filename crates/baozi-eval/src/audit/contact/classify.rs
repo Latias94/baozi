@@ -13,6 +13,9 @@ use super::report::{
 };
 use super::tri_tri::{self, Kind};
 
+const FLUSH_PENETRATION_EPSILON_M: f64 = 1e-9;
+const MAX_FLUSH_PENETRATION_EPSILON_M: f64 = 1e-8;
+
 #[derive(Clone, Copy, Default)]
 struct Observation {
     touched: bool,
@@ -53,6 +56,8 @@ pub(super) fn pair(
         .chain(b.bounds)
         .map(Bounds::error_bound)
         .fold(0.0, f64::max);
+    let flush_epsilon = (FLUSH_PENETRATION_EPSILON_M + 4.0 * report.error_bound_m)
+        .min(MAX_FLUSH_PENETRATION_EPSILON_M);
     let [a_components, b_components] = [observations(a, work)?, observations(b, work)?];
     let mut query = Query {
         report,
@@ -61,6 +66,7 @@ pub(super) fn pair(
         analysis,
         surface_witness: None,
         crossing_witness: None,
+        flush_epsilon,
     };
     query.surfaces(config.contact_tolerance_meters, work)?;
     if query.report.classification != Intersecting {
@@ -154,6 +160,7 @@ struct Query<'a> {
     analysis: &'a mut ContactAnalysis,
     surface_witness: Option<([usize; 2], Point)>,
     crossing_witness: Option<[usize; 2]>,
+    flush_epsilon: f64,
 }
 
 impl Query<'_> {
@@ -166,7 +173,7 @@ impl Query<'_> {
                     return Ok(());
                 }
                 work.check_triangle()?;
-                let hit = match tri_tri::intersect(a, b) {
+                let hit = match tri_tri::intersect(a, b, self.flush_epsilon) {
                     Ok(Some(hit)) => hit,
                     Ok(None) => return Ok(()),
                     Err(_) => {
@@ -246,7 +253,14 @@ impl Query<'_> {
             for (index, component) in source.components.iter().enumerate() {
                 work.step()?;
                 let touched = self.components[side][index].touched;
-                match occupancy::probe(component, source, target, touched, work)? {
+                match occupancy::probe(
+                    component,
+                    source,
+                    target,
+                    touched,
+                    self.flush_epsilon,
+                    work,
+                )? {
                     Ok(Some(witness)) if !touched || source.closed => {
                         self.report.classification = Intersecting;
                         self.report.unknown_reason = None;
@@ -314,7 +328,7 @@ fn attribute_zones(
             }
             let prove = active.is_active() && lower <= proof_radius;
             work.check_triangle()?;
-            let hit = match tri_tri::intersect(a, b) {
+            let hit = match tri_tri::intersect(a, b, 0.0) {
                 Ok(hit) => hit,
                 Err(_) => {
                     if prove {

@@ -9,9 +9,13 @@ use baozi_core::{CancellationToken, KinematicJointKind, MetadataValue, NodeId, S
 use crate::pose::{evaluate_joint_pose_into, prismatic_axis, validate_joint_scene};
 use crate::{EvalError, ScenePose, check_cancelled, checkpoint};
 
-use super::{ContactAuditConfig, ContactAuditReport, ContactClassification, contact};
+use super::{
+    ContactAuditConfig, ContactAuditReport, ContactClassification, ContactPairReport, contact,
+};
 
 const DIAGNOSTIC_LABEL_BYTES: usize = 128;
+const DIAGNOSTIC_JOINT_NAME_BYTES: usize = 48;
+const INTERSECTION_MESSAGE_BYTES: usize = 512;
 
 /// How the kinematic sweep covers the joint domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -96,7 +100,8 @@ pub struct KinematicSweepReport {
     pub incomplete: bool,
     /// The first diagnostic explaining incomplete results.
     pub incomplete_reason: Option<String>,
-    /// A named example of a non-exempt intersection, when both labels were retained.
+    /// The first confirmed non-exempt intersection, even if the sweep is incomplete or its
+    /// collision records are truncated. Includes the pose and authored body names when available.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
@@ -229,6 +234,7 @@ pub fn analyze_kinematic_sweep(
         ));
         return Ok(report);
     };
+    contact_bytes = contact_bytes.saturating_sub(INTERSECTION_MESSAGE_BYTES);
 
     let grids = joint_grids(scene, &mut report, &storage, meters_per_unit, cancellation)?;
     for (index, grid) in grids.iter().enumerate() {
@@ -260,11 +266,30 @@ pub fn analyze_kinematic_sweep(
             &mut pose,
             cancellation,
         )?;
+        let mut intersection = None;
+        let mut observe = |pair: &ContactPairReport, nodes| {
+            if intersection.is_none()
+                && !pair.exempted_mating
+                && !(config.exempt_direct_joint_neighbors
+                    && are_direct_joint_neighbors(scene, nodes, cancellation)?)
+            {
+                intersection = Some(Intersection {
+                    bodies: [pair.body_a, pair.body_b],
+                    distance: pair.min_surface_distance_m,
+                });
+            }
+            Ok(())
+        };
+        let observer = report
+            .intersection_message
+            .is_none()
+            .then_some(&mut observe as &mut contact::IntersectionObserver<'_>);
         let analysis = contact::analyze_pose_contacts_with_memory(
             scene,
             &pose,
             &config.contacts,
             contact_bytes,
+            observer,
             cancellation,
         )?;
         report.pose_evaluations += 1;
@@ -277,7 +302,7 @@ pub fn analyze_kinematic_sweep(
             scene,
             values,
             &analysis.report,
-            config.exempt_direct_joint_neighbors,
+            intersection,
             &mut record_bytes,
             cancellation,
         )?;
@@ -458,6 +483,11 @@ fn joint_pairs<'a, 'scene>(
         .flat_map(|(index, a)| grids[index + 1..].iter().map(move |b| (a, b)))
 }
 
+struct Intersection {
+    bodies: [usize; 2],
+    distance: Option<f64>,
+}
+
 impl KinematicSweepReport {
     fn mark_incomplete(&mut self, reason: impl FnOnce() -> String) {
         self.passed = false;
@@ -470,18 +500,32 @@ impl KinematicSweepReport {
         scene: &Scene,
         values: &[(&str, f64)],
         contacts: &ContactAuditReport,
-        exempt_neighbors: bool,
+        intersection: Option<Intersection>,
         remaining: &mut usize,
         cancellation: Option<&CancellationToken>,
     ) -> Result<bool, EvalError> {
-        let label = PoseLabel(values);
+        let label = PoseLabel(values, None);
         let label_bytes = label.bytes();
-        let diagnostic_label: &dyn fmt::Display =
-            if label_bytes.is_some_and(|bytes| bytes <= DIAGNOSTIC_LABEL_BYTES) {
-                &label
-            } else {
-                &"a sampled pose"
-            };
+        let diagnostic_label = PoseLabel(values, Some(DIAGNOSTIC_JOINT_NAME_BYTES));
+        if let Some(Intersection {
+            bodies: [a, b],
+            distance,
+        }) = intersection
+        {
+            let a = contact::diagnostic_body_label(scene, contacts, a, cancellation)?;
+            let b = contact::diagnostic_body_label(scene, contacts, b, cancellation)?;
+            let mut message = String::new();
+            message.try_reserve_exact(INTERSECTION_MESSAGE_BYTES)?;
+            write!(
+                message,
+                "Kinematic sweep found an intersection at {diagnostic_label}: "
+            )
+            .expect("writing to String succeeds");
+            contact::write_intersection(&mut message, [a, b], distance)
+                .expect("writing to String succeeds");
+            self.intersection_message = Some(message);
+            self.passed = false;
+        }
         if contacts.incomplete {
             self.mark_incomplete(|| format!("contact audit incomplete at {diagnostic_label}"));
         }
@@ -513,23 +557,9 @@ impl KinematicSweepReport {
             };
             let node_a = contact::link_owner(scene, a, || check_cancelled(cancellation))?;
             let node_b = contact::link_owner(scene, b, || check_cancelled(cancellation))?;
-            let is_direct_joint_neighbor = direct_joint_parent(scene, node_a, cancellation)?
-                == Some(node_b)
-                || direct_joint_parent(scene, node_b, cancellation)? == Some(node_a);
-            let exempted = pair.exempted_mating || (exempt_neighbors && is_direct_joint_neighbor);
-            self.passed &= exempted;
+            let is_direct_joint_neighbor =
+                are_direct_joint_neighbors(scene, [Some(node_a), Some(node_b)], cancellation)?;
             let [label_a, label_b] = contacts.pair_labels(pair);
-            if !exempted && self.intersection_message.is_none() {
-                self.intersection_message = contact::describe_intersection(
-                    [label_a, label_b],
-                    pair.min_surface_distance_m,
-                )
-                .map(|details| {
-                    format!(
-                        "Kinematic sweep found an intersection at {diagnostic_label}: {details}"
-                    )
-                });
-            }
             let bytes = payload_bytes.and_then(|bytes| {
                 bytes
                     .checked_add(label_a.map_or(0, str::len))?
@@ -598,6 +628,18 @@ impl KinematicSweepReport {
     }
 }
 
+fn are_direct_joint_neighbors(
+    scene: &Scene,
+    nodes: [Option<NodeId>; 2],
+    cancellation: Option<&CancellationToken>,
+) -> Result<bool, EvalError> {
+    let [Some(a), Some(b)] = nodes else {
+        return Ok(false);
+    };
+    Ok(direct_joint_parent(scene, a, cancellation)? == Some(b)
+        || direct_joint_parent(scene, b, cancellation)? == Some(a))
+}
+
 fn direct_joint_parent(
     scene: &Scene,
     child: NodeId,
@@ -617,7 +659,7 @@ fn copy_text(source: &str) -> Result<String, EvalError> {
     Ok(text)
 }
 
-struct PoseLabel<'a>(&'a [(&'a str, f64)]);
+struct PoseLabel<'a>(&'a [(&'a str, f64)], Option<usize>);
 
 impl fmt::Display for PoseLabel<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -628,7 +670,12 @@ impl fmt::Display for PoseLabel<'_> {
             if index != 0 {
                 out.write_str(",")?;
             }
-            write!(out, "{name}={q:.4}")?;
+            let name = contact::DiagnosticLabel(name, self.1.unwrap_or(usize::MAX));
+            if self.1.is_some() && *q != 0.0 && !(5e-5..1e9).contains(&q.abs()) {
+                write!(out, "{name}={q:.4e}")?;
+            } else {
+                write!(out, "{name}={q:.4}")?;
+            }
         }
         Ok(())
     }

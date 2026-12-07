@@ -40,14 +40,19 @@ impl NativeRoot {
     }
 
     pub(super) fn recheck(&self) -> Result<Metadata, SessionError> {
-        let checked = crate::store::checked_root(&self.canonical, false)?;
-        let root = fs::symlink_metadata(&checked)?;
+        let root = match fs::symlink_metadata(&self.canonical) {
+            Ok(root) => root,
+            Err(error) => {
+                crate::store::checked_root(&self.canonical, false)?;
+                return Err(error.into());
+            }
+        };
         if is_link(&root)
             || !root.is_dir()
             || !same_identity(&self.identity, &root)
-            || fs::canonicalize(&checked)? != self.canonical
+            || fs::canonicalize(&self.canonical)? != self.canonical
         {
-            return Err(excluded(&checked, "authorized root changed"));
+            return Err(excluded(&self.canonical, "authorized root changed"));
         }
         Ok(root)
     }
@@ -63,6 +68,20 @@ impl NativeRoot {
     }
 
     pub(crate) fn metadata(&self, path: &Path) -> Result<Option<Metadata>, SessionError> {
+        Ok(self.resolve(path)?.map(|(_, metadata)| metadata))
+    }
+
+    pub(super) fn destination(
+        &self,
+        path: &Path,
+    ) -> Result<(PathBuf, Option<Metadata>), SessionError> {
+        match self.resolve(path)? {
+            Some((canonical, metadata)) => Ok((canonical, Some(metadata))),
+            None => Ok((canonical_destination(path)?, None)),
+        }
+    }
+
+    fn resolve(&self, path: &Path) -> Result<Option<(PathBuf, Metadata)>, SessionError> {
         let relative = path
             .strip_prefix(&self.canonical)
             .map_err(|_| excluded(path, "outside the authorized root"))?;
@@ -85,10 +104,11 @@ impl NativeRoot {
             }
             metadata = next;
         }
-        if !fs::canonicalize(&current)?.starts_with(&self.canonical) {
+        let canonical = fs::canonicalize(&current)?;
+        if !canonical.starts_with(&self.canonical) {
             return Err(excluded(&current, "resolved outside the authorized root"));
         }
-        Ok(Some(metadata))
+        Ok(Some((canonical, metadata)))
     }
 }
 

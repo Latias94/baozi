@@ -13,6 +13,7 @@ use crate::math::{
 use crate::mesh::{Corner, Face, PolyMesh, VertId};
 use crate::socket::Aabb64;
 
+mod clip;
 mod decomposition;
 mod simplify;
 
@@ -38,6 +39,12 @@ pub fn convex_hull(
     if let Some(limit) = max_vertices
         && hull.vertices.len() > limit as usize
     {
+        if limit >= 8 {
+            if let Some(mesh) = clip::outer_mesh(&hull, points, limit as usize, ledger, control)? {
+                return Ok(mesh);
+            }
+            return simplify::bounds_hull(points, ledger, control)?.into_mesh(ledger, control);
+        }
         return simplify::outer_hull(&hull, points, limit, ledger, control)?
             .into_mesh(ledger, control);
     }

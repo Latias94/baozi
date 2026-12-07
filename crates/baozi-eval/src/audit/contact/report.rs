@@ -186,8 +186,9 @@ pub struct ContactAuditReport {
     pub pairs: Vec<ContactPairReport>,
     /// Counts for all unordered pairs, independent of how many details were retained.
     pub status_counts: ContactStatusCounts,
-    /// Indices into [`Self::bodies`] proven to have neither contact nor intersection with any
-    /// other visible occurrence. Requires at least two visible bodies and excludes unresolved bodies.
+    /// Indices into [`Self::bodies`] proven isolated from other visible bodies or rigid links.
+    /// All sub-hulls of a link share its isolation result. Near gaps connect linked bodies.
+    /// A sole body or rigid link and groups with unresolved pairs are excluded.
     pub floating_body_indices: Vec<usize>,
     /// Number of proven floating bodies, independent of the pair-example limit.
     pub floating_bodies_total: usize,
@@ -243,7 +244,7 @@ pub(super) type ContactTriangleMark = (ContactTriangleRef, ContactClassification
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct BodyMark {
     visual: ContactClassification,
-    pub(super) has_contact_or_intersection: bool,
+    pub(super) connected: bool,
     pub(super) has_unknown: bool,
 }
 
@@ -335,13 +336,14 @@ impl ContactAnalysis {
         *visual = (*visual).max(mark);
     }
 
-    pub(super) fn record_pair(&mut self, pair: &ContactPairReport) {
-        use ContactClassification::{Contact, Intersecting, Unknown};
+    pub(super) fn record_pair(&mut self, pair: &ContactPairReport, links: [Option<NodeId>; 2]) {
+        use ContactClassification::{Contact, Intersecting, NearGap, Unknown};
         let indices = [pair.body_a, pair.body_b];
         match pair.classification {
-            Contact | Intersecting => {
-                for index in indices {
-                    self.body_marks[index].has_contact_or_intersection = true;
+            Contact | Intersecting | NearGap => {
+                for (index, link) in indices.into_iter().zip(links) {
+                    self.body_marks[index].connected |=
+                        pair.classification != NearGap || link.is_some();
                 }
             }
             Unknown => {

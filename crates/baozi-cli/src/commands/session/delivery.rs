@@ -63,6 +63,7 @@ pub(super) fn build(
             || args.verify.strict
             || args.verify.no_strict
             || args.verify.fail_on.is_some()
+            || verify.kinematic_sweep.is_some()
             || verify.contact_config != ContactConfig::default())
         .then_some(verify);
         let plan = output_plan(cli, args.outputs, bake)?;
