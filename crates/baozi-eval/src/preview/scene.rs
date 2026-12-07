@@ -300,15 +300,12 @@ impl<'scene> PrimitivePlacement<'scene> {
         scratch: &'a mut EvaluatedPrimitive,
     ) -> Result<Option<&'a [[f32; 3]]>, EvalError> {
         let primitive = self.primitive;
-        let Some(normals) = primitive.normals.as_ref().filter(|attribute| {
-            attribute.domain == AttributeDomain::Vertex
-                && attribute.values.len() == primitive.positions.len()
-        }) else {
+        let Some(normals) = self.authored_vertex_normals() else {
             return Ok(None);
         };
         let Some((placement, morphs)) = self.sampled_placement_with_wide_worlds(input, wide)?
         else {
-            return Ok(Some(&normals.values));
+            return Ok(Some(normals));
         };
         // Frame-only deformation avoids narrowing the world positions a second time.
         match deform(primitive, placement, morphs, (false, true), scratch) {
@@ -316,6 +313,58 @@ impl<'scene> PrimitivePlacement<'scene> {
             Err(error @ (EvalError::Cancelled | EvalError::Allocation)) => Err(error),
             Err(_) => Ok(None),
         }
+    }
+
+    fn authored_vertex_normals(&self) -> Option<&[[f32; 3]]> {
+        self.primitive
+            .normals
+            .as_ref()
+            .filter(|attribute| {
+                attribute.domain == AttributeDomain::Vertex
+                    && attribute.values.len() == self.primitive.positions.len()
+            })
+            .map(|normals| normals.values.as_slice())
+    }
+
+    pub(super) fn evaluate_section(
+        &self,
+        wide: &WidePose<'_>,
+        sample_normals: bool,
+        scratch: &mut EvaluatedPrimitive,
+    ) -> Result<(), EvalError> {
+        let Some((id, _, placement)) = self.instance else {
+            return Ok(());
+        };
+        if sample_normals && self.authored_vertex_normals().is_some() {
+            match wide.deform_primitive_at(id, placement, self.index, true, scratch) {
+                Ok(()) => return Ok(()),
+                Err(error @ (EvalError::Cancelled | EvalError::Allocation)) => return Err(error),
+                // Keep the positions and use geometric normals if the frame is invalid.
+                Err(_) => {}
+            }
+        }
+        wide.deform_primitive_at(id, placement, self.index, false, scratch)
+    }
+
+    pub(super) fn section_normals<'a>(
+        &'a self,
+        scratch: &'a EvaluatedPrimitive,
+    ) -> Option<&'a [[f32; 3]]> {
+        if self.instance.is_some() {
+            scratch.normals()
+        } else {
+            self.authored_vertex_normals()
+        }
+    }
+}
+
+type Bounds = ([f64; 3], [f64; 3]);
+
+fn include(bounds: &mut Option<Bounds>, point: [f64; 3]) {
+    let (min, max) = bounds.get_or_insert((point, point));
+    for (axis, value) in point.into_iter().enumerate() {
+        min[axis] = min[axis].min(value);
+        max[axis] = max[axis].max(value);
     }
 }
 
@@ -334,11 +383,15 @@ impl Recenter {
         wide: Option<&WidePose<'_>>,
         scratch: &mut EvaluatedPrimitive,
         coverage: &mut CoverageReport,
+        focus: Option<usize>,
     ) -> Result<Self, PreviewError> {
-        let mut bounds: Option<([f64; 3], [f64; 3])> = None;
+        let (mut bounds, mut focused_bounds) = (None, None);
+        let mut occurrence = 0;
         input.visit_meshes(|source| {
             for placement in 0..source.placement_count() {
                 checkpoint(input.cancellation, placement)?;
+                let focused = focus == Some(occurrence);
+                occurrence += 1;
                 for primitive in source.primitives(placement) {
                     for (index, point) in primitive
                         .positions(input, evaluator, wide, scratch)?
@@ -348,24 +401,36 @@ impl Recenter {
                         if !point.into_iter().all(f64::is_finite) {
                             return Err(EvalError::NonFinite("preview position").into());
                         }
-                        let (min, max) = bounds.get_or_insert((point, point));
-                        for (axis, value) in point.into_iter().enumerate() {
-                            min[axis] = min[axis].min(value);
-                            max[axis] = max[axis].max(value);
+                        include(&mut bounds, point);
+                        if focused {
+                            include(&mut focused_bounds, point);
                         }
                     }
                 }
             }
             Ok(())
         })?;
-        let Some((min, max)) = bounds else {
-            return Ok(Self {
-                center: [0.0; 3],
-                radius: 1.0,
-                min: Vec3::ZERO,
-                max: Vec3::ZERO,
-            });
+        if let Some((min, max)) = bounds {
+            coverage.bounds_min = Some(min);
+            coverage.bounds_max = Some(max);
+        }
+        let framed = if focus.is_some() {
+            Some(focused_bounds.ok_or_else(|| {
+                PreviewError::InvalidConfig("focus occurrence has no vertices to frame".into())
+            })?)
+        } else {
+            bounds
         };
+        if let Some((min, max)) = framed {
+            coverage.framed_bounds_min = Some(min);
+            coverage.framed_bounds_max = Some(max);
+        }
+        let frame = Self::from_bounds(framed.unwrap_or(([0.0; 3], [0.0; 3])));
+        coverage.recenter_offset_world = frame.center;
+        Ok(frame)
+    }
+
+    fn from_bounds((min, max): Bounds) -> Self {
         let center = std::array::from_fn(|axis| min[axis].midpoint(max[axis]));
         let radius = (0..3)
             .map(|axis| (center[axis] - min[axis]).max(max[axis] - center[axis]))
@@ -378,10 +443,7 @@ impl Recenter {
         };
         frame.min = frame.position(min);
         frame.max = frame.position(max);
-        coverage.bounds_min = Some(min);
-        coverage.bounds_max = Some(max);
-        coverage.recenter_offset_world = center;
-        Ok(frame)
+        frame
     }
 
     pub(super) fn position(&self, point: [f64; 3]) -> Vec3 {

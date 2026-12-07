@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::{error, fmt};
 
@@ -20,7 +21,7 @@ pub enum PreviewMode {
     Meshlets,
     /// Base color factors and optional pre-decoded base-color/diffuse textures with light directional shading.
     Albedo,
-    /// Metallic-roughness materials under fixed studio lights, with optional decoded textures.
+    /// Metallic-roughness materials under studio lighting, with optional decoded textures.
     Shaded,
     /// Physical contact and clearance evidence from the scene contact audit.
     Contact,
@@ -100,10 +101,49 @@ pub enum PreviewView {
     Bottom,
     /// Looks from above the front-right corner.
     Iso,
+    /// Looks toward the scene at the given angles in its declared axes.
+    Orbit {
+        /// Rotation from front toward right in thousandths of a degree, within ±180,000.
+        azimuth_millideg: i32,
+        /// Angle above the horizontal plane in thousandths of a degree, within ±90,000.
+        elevation_millideg: i32,
+    },
 }
 
 impl PreviewView {
-    /// Returns the uppercase panel label for this view.
+    /// Creates an orbit view from degrees, rounded to the nearest thousandth of a degree.
+    ///
+    /// Azimuth must be finite and within ±180°, and elevation must be finite and within ±90°.
+    pub fn orbit_deg(azimuth_deg: f64, elevation_deg: f64) -> Result<Self, PreviewError> {
+        if !(-180.0..=180.0).contains(&azimuth_deg) || !(-90.0..=90.0).contains(&elevation_deg) {
+            return Err(Self::orbit_error());
+        }
+        Ok(Self::Orbit {
+            azimuth_millideg: (azimuth_deg * 1000.0).round() as i32,
+            elevation_millideg: (elevation_deg * 1000.0).round() as i32,
+        })
+    }
+
+    pub(super) fn validate(self) -> Result<(), PreviewError> {
+        if let Self::Orbit {
+            azimuth_millideg,
+            elevation_millideg,
+        } = self
+            && (!(-180_000..=180_000).contains(&azimuth_millideg)
+                || !(-90_000..=90_000).contains(&elevation_millideg))
+        {
+            return Err(Self::orbit_error());
+        }
+        Ok(())
+    }
+
+    fn orbit_error() -> PreviewError {
+        PreviewError::InvalidConfig(
+            "orbit requires azimuth within ±180° and elevation within ±90°".into(),
+        )
+    }
+
+    /// Returns the uppercase name of the view. An orbit's panel label also includes its angles.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Front => "FRONT",
@@ -113,6 +153,7 @@ impl PreviewView {
             Self::Top => "TOP",
             Self::Bottom => "BOTTOM",
             Self::Iso => "ISO",
+            Self::Orbit { .. } => "ORBIT",
         }
     }
 }
@@ -138,9 +179,9 @@ pub struct PreviewBudget {
     pub max_height: u32,
     /// Maximum estimated bytes for rendering, including owned pose and contact work in wide modes.
     pub max_memory_bytes: usize,
-    /// Maximum candidate triangle count across all placements, before degeneracy checks.
+    /// Maximum candidate triangle count across all placements, including section cut expansion.
     pub max_triangles: usize,
-    /// Maximum vertex count across all placements, including points and lines.
+    /// Maximum vertex count across all placements, including points, lines, and section cut expansion.
     pub max_vertices: usize,
     /// Maximum number of visible placements, including unplaced mesh fallbacks.
     pub max_instances: usize,
@@ -219,12 +260,14 @@ pub struct PreviewConfig {
     pub show_grid: bool,
     /// Draws the view label, projected world axes and PartId legend when the panel has room.
     pub show_overlay: bool,
-    /// Draws metric scene dimensions and a scale bar when the panel has room. Off by default.
+    /// Draws metric dimensions of the framed geometry and a scale bar when the panel has room.
     pub show_dimensions: bool,
     /// Enables depth-buffer ambient occlusion in Clay, Albedo, Shaded and Contact. Off by default.
     pub ssao: bool,
     /// Tints visible backfaces without changing which surfaces are counted.
     pub highlight_backfaces: bool,
+    /// Uses procedural studio environment lighting in [`PreviewMode::Shaded`]. Off by default.
+    pub studio_ibl: bool,
     /// Limits checked before allocating render buffers.
     pub budget: PreviewBudget,
 }
@@ -316,6 +359,13 @@ impl PreviewConfig {
         self.highlight_backfaces = value;
         self
     }
+
+    /// Sets whether Shaded previews use the scene-aligned studio environment.
+    #[must_use]
+    pub const fn with_studio_ibl(mut self, value: bool) -> Self {
+        self.studio_ibl = value;
+        self
+    }
 }
 
 impl Default for PreviewConfig {
@@ -330,6 +380,7 @@ impl Default for PreviewConfig {
             show_dimensions: false,
             ssao: false,
             highlight_backfaces: true,
+            studio_ibl: false,
             budget: PreviewBudget::default(),
         }
     }
@@ -341,7 +392,7 @@ impl Default for PreviewConfig {
 pub enum PreviewError {
     /// Scene data or a sampled pose could not be evaluated.
     Eval(EvalError),
-    /// The requested dimensions are too small for the layout.
+    /// The requested dimensions, view, or inspection options are invalid.
     InvalidConfig(String),
     /// Texture dimensions or RGBA8 byte count are invalid.
     InvalidTexture,
@@ -417,8 +468,8 @@ pub struct PreviewImage {
 pub struct PanelReport {
     /// Viewing direction.
     pub view: PreviewView,
-    /// Uppercase label for the viewing direction.
-    pub label: &'static str,
+    /// Uppercase label for the viewing direction, with angles in degrees for orbit views.
+    pub label: Cow<'static, str>,
     /// Left edge in output pixels.
     pub x: u32,
     /// Top edge in output pixels.
@@ -489,6 +540,10 @@ pub struct CoverageReport {
     pub bounds_min: Option<[f64; 3]>,
     /// World-space maximum over visible vertices, including points and lines.
     pub bounds_max: Option<[f64; 3]>,
+    /// World-space minimum used to frame the panels before section clipping.
+    pub framed_bounds_min: Option<[f64; 3]>,
+    /// World-space maximum used to frame the panels before section clipping.
+    pub framed_bounds_max: Option<[f64; 3]>,
 }
 
 /// The selected preview settings and observed geometry and pixel coverage.

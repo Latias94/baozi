@@ -4,6 +4,7 @@ use baozi_core::{
     TextureBlendOp, TextureChannel, TextureChannelSwizzle, TextureRole, UvOrigin,
 };
 
+use super::clip::Barycentric;
 use super::scene::SceneInput;
 use super::{CoverageReport, PreviewTexture};
 
@@ -274,6 +275,13 @@ pub(super) struct AlbedoTriangle<'a> {
 }
 
 impl AlbedoTriangle<'_> {
+    pub(super) fn clip(&mut self, weights: Barycentric) {
+        self.colors = weights.narrow(self.colors);
+        if let Some(texture) = &mut self.texture {
+            texture.uv = weights.wide(texture.uv);
+        }
+    }
+
     pub(super) fn has_texture(&self) -> bool {
         self.texture.is_some()
     }

@@ -10,6 +10,7 @@ use super::albedo::AlbedoTriangle;
 use super::camera::Projected;
 use super::contact::ContactPaint;
 use super::geometry::{Triangle, Vertex};
+use super::inspection::Inspection;
 use super::part_id::PartIds;
 use super::raster::Transparency;
 use super::scene::SceneInput;
@@ -20,6 +21,9 @@ use super::{CoverageReport, PreviewConfig, PreviewError, PreviewLayout, PreviewM
 const BYTES_PER_PIXEL: usize = size_of::<[u8; 4]>() + size_of::<f32>();
 
 pub(super) fn image_pixels(config: &PreviewConfig) -> Result<usize, PreviewError> {
+    if let PreviewLayout::Single(view) = config.layout {
+        view.validate()?;
+    }
     let min = if config.layout == PreviewLayout::Quad {
         2
     } else {
@@ -65,6 +69,7 @@ pub(super) struct Admission {
     pub(super) coverage: CoverageReport,
     pub(super) material_samples: MaterialSamples,
     pub(super) part_labels: LabelBudget,
+    pub(super) focus: Option<usize>,
 }
 
 impl Admission {
@@ -72,17 +77,27 @@ impl Admission {
         input: &SceneInput<'_>,
         config: &PreviewConfig,
         pixels: usize,
+        inspection: &Inspection<'_>,
     ) -> Result<Self, PreviewError> {
+        let budget = config.budget;
+        let max_instances = if config.mode == PreviewMode::PartId {
+            budget.max_instances.min(PartIds::MAX_COLORS)
+        } else {
+            budget.max_instances
+        };
+        let focus = inspection.resolve_focus(input, max_instances, budget.max_memory_bytes)?;
+        let ghost_alpha = inspection.ghost_alpha(config.mode);
+        let clipping = inspection.clip_plane.is_some();
         let mut admission = Self {
             coverage: CoverageReport {
                 is_empty_scene: true,
                 total_pixel_count: pixels,
                 ..CoverageReport::default()
             },
+            focus,
             ..Self::default()
         };
-        let budget = config.budget;
-        let wide = config.uses_wide_pose();
+        let wide = inspection.uses_wide_pose(config);
         let wide_bytes = if wide {
             match WidePose::bytes(input.scene, input.cancellation) {
                 Ok(bytes) => within("memory_bytes", Some(bytes), budget.max_memory_bytes)?,
@@ -102,11 +117,6 @@ impl Admission {
         if shaded {
             admission.material_samples = MaterialSamples::new(input, budget.max_memory_bytes)?;
         }
-        let max_instances = if config.mode == PreviewMode::PartId {
-            budget.max_instances.min(PartIds::MAX_COLORS)
-        } else {
-            budget.max_instances
-        };
         let (mut placements, mut expanded_vertices) = (0, 0);
         let mut scratch = Scratch::default();
         let [visible, hidden] = input.visit_meshes(|source| {
@@ -119,7 +129,15 @@ impl Admission {
             } else {
                 &[]
             };
+            let first_placement = placements;
             placements = add("instances", placements, count, 1, max_instances)?;
+            let focused_here =
+                focus.is_some_and(|focus| (first_placement..placements).contains(&focus));
+            let ghost_count = if ghost_alpha.is_some() {
+                count - usize::from(focused_here)
+            } else {
+                0
+            };
             if config.mode == PreviewMode::PartId {
                 admission
                     .part_labels
@@ -142,14 +160,33 @@ impl Admission {
             for (index, primitive) in source.mesh.primitives.iter().enumerate() {
                 checkpoint(input.cancellation, index)?;
                 let vertices = primitive.positions.len();
+                let candidates = candidate_triangles(primitive, input.cancellation)?;
+                let surface = candidates != 0 || primitive.topology == TopologyKind::Polygons;
+                let triangles = if clipping {
+                    within("triangles", candidates.checked_mul(2), budget.max_triangles)?
+                } else {
+                    candidates
+                };
+                let output_vertices = if clipping && surface {
+                    // A section can emit two independent triangles per candidate. An indexed
+                    // input can have more triangle corners than unique source vertices.
+                    within(
+                        "vertices",
+                        candidates
+                            .checked_mul(3)
+                            .and_then(|corners| vertices.max(corners).checked_mul(2)),
+                        budget.max_vertices,
+                    )?
+                } else {
+                    vertices
+                };
                 expanded_vertices = add(
                     "vertices",
                     expanded_vertices,
                     count,
-                    vertices,
+                    output_vertices,
                     budget.max_vertices,
                 )?;
-                let triangles = candidate_triangles(primitive, input.cancellation)?;
                 admission.triangles = add(
                     "triangles",
                     admission.triangles,
@@ -157,13 +194,12 @@ impl Admission {
                     triangles,
                     budget.max_triangles,
                 )?;
-                let surface = triangles != 0 || primitive.topology == TopologyKind::Polygons;
                 if surface {
                     admission.vertices = add(
                         "vertices",
                         admission.vertices,
                         count,
-                        vertices,
+                        output_vertices,
                         budget.max_vertices,
                     )?;
                 }
@@ -209,22 +245,36 @@ impl Admission {
                     }
                     scratch.account_frames(vertices, &active);
                 }
-                if shaded
+                let material_translucent = shaded
                     && surface
-                    && let Some(material) =
-                        primitive.material.and_then(|id| input.scene.material(id))
-                    && shaded::is_translucent(material, sample)
-                {
+                    && primitive
+                        .material
+                        .and_then(|id| input.scene.material(id))
+                        .is_some_and(|material| shaded::is_translucent(material, sample));
+                let focused_translucent = if material_translucent {
+                    count - ghost_count
+                } else {
+                    0
+                };
+                let translucent = focused_translucent
+                    + if ghost_alpha.is_some_and(|alpha| alpha > 0.0) {
+                        ghost_count
+                    } else {
+                        0
+                    };
+                if translucent != 0 {
                     admission.translucent = add(
                         "triangles",
                         admission.translucent,
-                        count,
+                        translucent,
                         triangles,
                         budget.max_triangles,
                     )?;
                 }
                 if config.mode == PreviewMode::Meshlets && triangles != 0 {
-                    scratch.meshlets = scratch.meshlets.max(meshlet_bytes(vertices, triangles));
+                    scratch.meshlets = scratch
+                        .meshlets
+                        .max(meshlet_bytes(output_vertices, triangles));
                 }
                 within(
                     "memory_bytes",
@@ -391,7 +441,8 @@ fn working_bytes(
     let raster = pixels
         .checked_mul(BYTES_PER_PIXEL)?
         .checked_add(admission.vertices.checked_mul(size_of::<Projected>())?)?
-        .checked_add(Transparency::bytes(pixels, admission.translucent)?)?;
+        .checked_add(Transparency::bytes(pixels, admission.translucent)?)?
+        .checked_add(super::overlay::panel_label_bytes(config.layout))?;
     let panel_scratch =
         super::ssao::working_bytes(config)?.max(super::overlay::working_bytes(config));
     let part_table = if config.mode == PreviewMode::PartId {

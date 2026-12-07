@@ -1,4 +1,4 @@
-use baozi_core::{CancellationToken, Vec3};
+use baozi_core::{BlendMode, CancellationToken, ColorInterpretation, Vec3};
 
 use crate::{check_cancelled, checkpoint};
 
@@ -7,7 +7,7 @@ use super::budget::reserve;
 use super::camera::{Basis, Camera, Projected, Rect, Viewports};
 use super::contact::ContactPaint;
 use super::geometry::{Geometry, Triangle};
-use super::shaded::Studio;
+use super::shaded::{MaterialFragment, Studio};
 use super::shading::{Painter, Shading};
 use super::{PanelReport, PreviewConfig, PreviewError, PreviewMode, PreviewView};
 
@@ -24,6 +24,24 @@ pub(super) struct Frame {
     depth: Vec<f32>,
     width: usize,
     transparency: Option<Transparency>,
+}
+
+pub(super) struct DrawPanel<'a> {
+    pub(super) camera: &'a Camera,
+    pub(super) basis: &'a Basis,
+    pub(super) config: &'a PreviewConfig,
+    pub(super) cancellation: Option<&'a CancellationToken>,
+}
+
+impl DrawPanel<'_> {
+    fn studio(&self) -> Studio {
+        Studio::new(
+            self.basis,
+            self.camera,
+            self.config.highlight_backfaces,
+            self.config.studio_ibl,
+        )
+    }
 }
 
 impl Frame {
@@ -69,6 +87,17 @@ impl Frame {
         surface_depth(self.depth[y * self.width + x])
     }
 
+    pub(super) fn visible_depth_at(&self, x: usize, y: usize) -> f32 {
+        surface_depth(self.visible_sample(y * self.width + x))
+    }
+
+    fn visible_sample(&self, index: usize) -> f32 {
+        self.transparency
+            .as_ref()
+            .and_then(|pass| pass.front_depth(index))
+            .unwrap_or(self.depth[index])
+    }
+
     pub(super) fn blend(&mut self, x: usize, y: usize, rgb: [u8; 3], alpha: f32) {
         let index = y * self.width + x;
         let old = std::array::from_fn(|channel| self.rgba[4 * index + channel]);
@@ -88,52 +117,68 @@ impl Frame {
 
     pub(super) fn draw(
         &mut self,
-        camera: &Camera,
-        basis: &Basis,
-        config: &PreviewConfig,
+        panel: &DrawPanel<'_>,
         geometry: &mut Geometry<'_>,
         projected: &mut Vec<Projected>,
-        cancellation: Option<&CancellationToken>,
     ) -> Result<usize, PreviewError> {
         projected.clear();
         for (index, vertex) in geometry.vertices.iter().enumerate() {
-            checkpoint(cancellation, index)?;
-            projected.push(camera.project(vertex.position));
+            checkpoint(panel.cancellation, index)?;
+            projected.push(panel.camera.project(vertex.position));
         }
-        if let Some(shaded) = &mut geometry.shaded {
-            let studio = Studio::new(basis, camera, config.highlight_backfaces);
-            return self.draw_shaded(
-                camera,
-                &studio,
-                &geometry.triangles,
-                shaded,
-                projected,
-                cancellation,
-            );
+        if geometry.shaded.is_some() {
+            return self.draw_shaded(panel, geometry, projected);
         }
-        let shading = Shading::new(config, camera, basis);
+        let shading = Shading::new(panel.config, panel.camera, panel.basis);
         let mut textured_triangles = 0;
-        for (index, triangle) in geometry.triangles.iter().enumerate() {
-            checkpoint(cancellation, index)?;
-            let points = triangle.indices.map(|vertex| projected[vertex]);
-            let normals = triangle
-                .indices
-                .map(|vertex| geometry.vertices[vertex].normal);
-            let albedo = geometry
-                .albedo
-                .as_mut()
-                .map(|triangles| &mut triangles[index]);
-            if let Some(triangle) =
-                RasterTriangle::new(points, normals, triangle, &shading, albedo.as_deref())
-            {
-                let contact = geometry.contact.as_ref().map(|paints| paints[index]);
-                let sampled = self.draw_triangle(camera.rect, &triangle, contact, cancellation)?;
-                if sampled && let Some(albedo) = albedo {
-                    textured_triangles += usize::from(albedo.record_sample());
+        for index in 0..geometry.triangles.len() {
+            checkpoint(panel.cancellation, index)?;
+            let triangle = &geometry.triangles[index];
+            if triangle.ghost {
+                if geometry.ghost_alpha != Some(0.0) {
+                    self.queue(index, triangle.indices.map(|vertex| projected[vertex]));
                 }
+            } else {
+                textured_triangles += usize::from(
+                    self.draw_plain(panel, geometry, projected, index, &shading, None)?,
+                );
             }
         }
         Ok(textured_triangles)
+    }
+
+    fn draw_plain(
+        &mut self,
+        panel: &DrawPanel<'_>,
+        geometry: &mut Geometry<'_>,
+        projected: &[Projected],
+        index: usize,
+        shading: &Shading,
+        ghost_alpha: Option<f32>,
+    ) -> Result<bool, PreviewError> {
+        let triangle = &geometry.triangles[index];
+        let points = triangle.indices.map(|vertex| projected[vertex]);
+        let normals = triangle
+            .indices
+            .map(|vertex| geometry.vertices[vertex].normal);
+        let albedo = geometry
+            .albedo
+            .as_mut()
+            .map(|triangles| &mut triangles[index]);
+        let Some(triangle) =
+            RasterTriangle::new(points, normals, triangle, shading, albedo.as_deref())
+        else {
+            return Ok(false);
+        };
+        let contact = geometry.contact.as_ref().map(|paints| paints[index]);
+        let sampled = self.draw_triangle(
+            panel.camera.rect,
+            &triangle,
+            contact,
+            ghost_alpha,
+            panel.cancellation,
+        )?;
+        Ok(sampled && albedo.is_some_and(AlbedoTriangle::record_sample))
     }
 
     fn draw_triangle(
@@ -141,6 +186,7 @@ impl Frame {
         rect: Rect,
         triangle: &RasterTriangle<'_>,
         contact: Option<ContactPaint>,
+        ghost_alpha: Option<f32>,
         cancellation: Option<&CancellationToken>,
     ) -> Result<bool, PreviewError> {
         let mut sampled = false;
@@ -152,11 +198,28 @@ impl Frame {
                         .painter
                         .color(fragment.weights, fragment.edges, &mut sampled)
             {
-                self.depth[index] = with_facing(fragment.depth, triangle.backface);
-                self.paint(
-                    index,
-                    contact.map_or(rgb, |contact| contact.color(fragment.x, fragment.y, rgb)),
-                );
+                if let Some(opacity) = ghost_alpha {
+                    let rgb = ColorInterpretation::srgb_to_linear_rgb(
+                        rgb.map(|lane| f32::from(lane) / 255.0),
+                    );
+                    self.blend_translucent(
+                        index,
+                        (fragment.depth, triangle.backface),
+                        MaterialFragment {
+                            rgb,
+                            opacity,
+                            reflected_fraction: 1.0,
+                        },
+                        BlendMode::Alpha,
+                        true,
+                    );
+                } else {
+                    self.depth[index] = with_facing(fragment.depth, triangle.backface);
+                    self.paint(
+                        index,
+                        contact.map_or(rgb, |contact| contact.color(fragment.x, fragment.y, rgb)),
+                    );
+                }
             }
         })?;
         Ok(sampled)
@@ -181,12 +244,16 @@ impl Frame {
             check_cancelled(cancellation)?;
             for x in rect.x..rect.right() {
                 checkpoint(cancellation, x)?;
-                let sample = self.depth[y * self.width + x];
+                let sample = self.visible_sample(y * self.width + x);
                 let depth = surface_depth(sample);
                 if depth.is_finite() {
                     covered_pixels += 1;
                     backfacing_pixels += (sample.to_bits() & BACKFACE) as usize;
-                    if draw_silhouettes && self.at_discontinuity(rect, x, y, depth, discontinuity) {
+                    let surface = self.depth_at(x, y);
+                    if draw_silhouettes
+                        && surface.is_finite()
+                        && self.at_discontinuity(rect, x, y, surface, discontinuity)
+                    {
                         self.blend(x, y, [15, 19, 27], 0.21);
                     }
                 }
@@ -194,7 +261,7 @@ impl Frame {
         }
         Ok(PanelReport {
             view,
-            label: view.label(),
+            label: super::overlay::panel_label(view)?,
             x: rect.x as u32,
             y: rect.y as u32,
             width: rect.width as u32,

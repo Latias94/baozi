@@ -68,7 +68,7 @@ pub(super) fn draw(
             checkpoint(cancellation, x)?;
             let screen_x = (x as f64 + 0.5 - camera.origin[0]) / camera.scale;
             let plane_depth = -(depth_zero + depth_x * screen_x + depth_y * screen_y);
-            if plane_depth + 1e-5 >= f64::from(frame.depth_at(x, y)) {
+            if plane_depth + 1e-5 >= f64::from(frame.visible_depth_at(x, y)) {
                 continue;
             }
             let coords =
@@ -155,7 +155,7 @@ fn draw_edge_on(
         let alpha = stroke((y as f64 + 0.5 - line_y).abs());
         for x in rect.x..rect.right() {
             checkpoint(cancellation, x)?;
-            if !frame.depth_at(x, y).is_finite() {
+            if !frame.visible_depth_at(x, y).is_finite() {
                 let offset = (x as f64 + 0.5 - camera.origin[0]).abs() / camera.scale;
                 let fade = ((2.25 - offset) / 1.25).clamp(0.0, 1.0) as f32;
                 frame.blend(x, y, color, 0.32 * alpha * fade);

@@ -6,11 +6,12 @@ use crate::{EvaluatedPrimitive, SceneEvaluator, WidePose, check_cancelled, check
 
 use super::albedo::{AlbedoTriangle, PrimitiveAlbedo};
 use super::budget::{Admission, reserve};
+use super::clip::ClipPlane;
 use super::contact::ContactPaint;
 use super::part_id::PartIds;
 use super::scene::{PrimitivePlacement, Recenter, SceneInput};
 use super::shaded::{FrameScratch, MaterialSamples, PrimitiveShaded, ShadedTriangle};
-use super::topology::{FaceAppearance, FaceInput, assemble, geometric_normal};
+use super::topology::{FaceAppearance, FaceInput, Section, assemble, geometric_normal};
 use super::{CoverageReport, PreviewError, PreviewMode};
 
 #[derive(Clone, Copy)]
@@ -24,6 +25,7 @@ pub(super) struct Triangle {
     pub(super) indices: [usize; 3],
     pub(super) normal: Vec3,
     pub(super) color: [u8; 3],
+    pub(super) ghost: bool,
 }
 
 #[derive(Default)]
@@ -33,6 +35,7 @@ pub(super) struct Geometry<'a> {
     pub(super) albedo: Option<Vec<AlbedoTriangle<'a>>>,
     pub(super) shaded: Option<Vec<ShadedTriangle<'a>>>,
     pub(super) contact: Option<Vec<ContactPaint>>,
+    pub(super) ghost_alpha: Option<f32>,
 }
 
 pub(super) struct BuildInput<'a, 'scene> {
@@ -44,6 +47,8 @@ pub(super) struct BuildInput<'a, 'scene> {
     pub(super) contact: Option<&'a ContactAnalysis>,
     pub(super) parts: Option<&'a PartIds<'scene>>,
     pub(super) evaluator: &'a SceneEvaluator,
+    pub(super) clip_plane: Option<ClipPlane>,
+    pub(super) ghost_alpha: Option<f32>,
 }
 
 impl<'scene> Geometry<'scene> {
@@ -52,7 +57,10 @@ impl<'scene> Geometry<'scene> {
         admission: &mut Admission,
         scratch: &mut EvaluatedPrimitive,
     ) -> Result<Self, PreviewError> {
-        let mut geometry = Self::default();
+        let mut geometry = Self {
+            ghost_alpha: input.ghost_alpha,
+            ..Self::default()
+        };
         reserve(&mut geometry.vertices, admission.vertices)?;
         reserve(&mut geometry.triangles, admission.triangles)?;
         match input.mode {
@@ -87,9 +95,17 @@ impl<'scene> Geometry<'scene> {
             for placement in 0..source.placement_count() {
                 checkpoint(scene.cancellation, placement)?;
                 let first_triangle = geometry.triangles.len();
+                let ghost = geometry.ghost_alpha.is_some() && admission.focus != Some(body_index);
                 for primitive in source.primitives(placement) {
                     check_cancelled(scene.cancellation)?;
-                    builder.append(&mut geometry, &primitive, weights, coverage, body_index)?;
+                    builder.append(
+                        &mut geometry,
+                        &primitive,
+                        weights,
+                        coverage,
+                        body_index,
+                        ghost,
+                    )?;
                 }
                 body_index += 1;
                 if geometry.triangles.len() > first_triangle {
@@ -137,6 +153,7 @@ impl<'scene> Builder<'_, 'scene> {
         weights: &[f32],
         coverage: &mut CoverageReport,
         body_index: usize,
+        ghost: bool,
     ) -> Result<(), PreviewError> {
         let primitive = placed.primitive;
         if primitive.topology == TopologyKind::Polygons
@@ -145,7 +162,7 @@ impl<'scene> Builder<'_, 'scene> {
                 TopologyKind::Triangles | TopologyKind::TriangleStrip | TopologyKind::TriangleFan
             ) && primitive.face_count() != 0)
         {
-            self.surface(geometry, placed, weights, coverage, body_index)?;
+            self.surface(geometry, placed, weights, coverage, body_index, ghost)?;
         }
         Ok(())
     }
@@ -157,21 +174,38 @@ impl<'scene> Builder<'_, 'scene> {
         weights: &[f32],
         coverage: &mut CoverageReport,
         body_index: usize,
+        ghost: bool,
     ) -> Result<(), PreviewError> {
         let vertex_start = geometry.vertices.len();
         let triangle_start = geometry.triangles.len();
         let input = self.input.scene;
         let cancellation = input.cancellation;
-        for (index, point) in placed
-            .positions(input, self.input.evaluator, self.input.wide, self.scratch)?
-            .enumerate()
-        {
-            checkpoint(cancellation, index)?;
-            geometry.vertices.push(Vertex {
-                position: self.input.center.position(point),
-                normal: Vec3::ZERO,
-            });
-        }
+        let sample_normals = self.input.mode.samples_vertex_normals();
+        let section = if let Some(plane) = self.input.clip_plane {
+            let wide = self.input.wide.expect("section clipping uses a wide pose");
+            placed.evaluate_section(wide, sample_normals, self.scratch)?;
+            Some(Section {
+                plane,
+                center: self.input.center,
+                normals: if sample_normals {
+                    placed.section_normals(self.scratch)
+                } else {
+                    None
+                },
+            })
+        } else {
+            for (index, point) in placed
+                .positions(input, self.input.evaluator, self.input.wide, self.scratch)?
+                .enumerate()
+            {
+                checkpoint(cancellation, index)?;
+                geometry.vertices.push(Vertex {
+                    position: self.input.center.position(point),
+                    normal: Vec3::ZERO,
+                });
+            }
+            None
+        };
         let albedo;
         let shaded;
         let sampled;
@@ -210,6 +244,7 @@ impl<'scene> Builder<'_, 'scene> {
         let polygon_scale = match self.input.mode {
             PreviewMode::Shaded => Some(1.0),
             PreviewMode::Contact => Some(input.scene.space.unit_scale_to_meters.unwrap_or(1.0)),
+            _ if section.is_some() => Some(1.0),
             _ => None,
         };
         assemble(
@@ -223,6 +258,8 @@ impl<'scene> Builder<'_, 'scene> {
                 appearance,
                 polygon_scale,
                 cancellation,
+                section,
+                ghost,
             },
         )?;
         let triangles = &mut geometry.triangles[triangle_start..];
@@ -231,7 +268,8 @@ impl<'scene> Builder<'_, 'scene> {
             return Ok(());
         }
         let vertices = &mut geometry.vertices[vertex_start..];
-        if self.input.mode.samples_vertex_normals()
+        if self.input.clip_plane.is_none()
+            && sample_normals
             && let Some(normals) = placed.normals(input, self.input.wide, self.scratch)?
         {
             for (index, (vertex, normal)) in vertices.iter_mut().zip(normals).enumerate() {
@@ -291,11 +329,10 @@ impl<'scene> Builder<'_, 'scene> {
                         });
                         let normal = geometric_normal(local.map(|index| vertices[index].position))
                             .expect("the partition contains only admitted nondegenerate triangles");
-                        *out.next().expect("a partition emits each triangle once") = Triangle {
-                            indices: local.map(|index| index + base),
-                            normal,
-                            color,
-                        };
+                        let triangle = out.next().expect("a partition emits each triangle once");
+                        triangle.indices = local.map(|index| index + base);
+                        triangle.normal = normal;
+                        triangle.color = color;
                     }
                 }
                 return Ok(());

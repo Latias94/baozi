@@ -117,6 +117,7 @@ pub(super) fn union_bounds(
 impl VisualOrthoFrustum {
     /// Validates the dimensions, finite extents, and right-handed orthonormal camera basis.
     pub fn validate(&self) -> Result<(), EvalError> {
+        super::admission::admit_view(self.view)?;
         const TOLERANCE: f32 = 1e-5;
         let [right, up, toward] = [self.right, self.up, self.toward].map(Vec3::from_array);
         let unit = |axis: Vec3| (axis.dot(axis) - 1.0).abs() <= TOLERANCE;
@@ -149,13 +150,15 @@ impl VisualOrthoFrustum {
     /// of the limiting viewport dimension. Empty bounds use an origin-centered default.
     /// For a shared comparison, supply the same bounds union and viewports to both renderers.
     ///
-    /// Returns an error for zero dimensions, invalid bounds, or extents outside the `f32` range.
+    /// Returns an error for orbit views, zero dimensions, invalid bounds, or extents outside
+    /// the `f32` range.
     pub fn fit(
         bounds: Option<VisualBounds>,
         view: PreviewView,
         viewport_width: u32,
         viewport_height: u32,
     ) -> Result<Self, EvalError> {
+        super::admission::admit_view(view)?;
         if viewport_width == 0 || viewport_height == 0 {
             return Err(EvalError::InvalidData("visual frustum viewport is empty"));
         }
