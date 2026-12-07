@@ -27,7 +27,20 @@ impl NodeFields {
 }
 
 impl Shape {
-    pub(in crate::recipe) fn field(self, key: &str) -> Self {
+    pub(in crate::recipe) fn joint_variant(
+        self,
+        object: &JsonMap<String, Value>,
+    ) -> Option<&'static str> {
+        if self == Self::Record(R::KinematicJoint) {
+            record(R::KinematicJoint)
+                .variant(object.get("kind")?.as_str()?)
+                .map(|variant| variant.name)
+        } else {
+            None
+        }
+    }
+
+    pub(in crate::recipe) fn field(self, key: &str, variant: Option<&str>) -> Self {
         let kind = match self {
             Self::Map(shape) => return *shape,
             Self::Record(kind) => kind,
@@ -38,11 +51,13 @@ impl Shape {
             _ => return Self::Literal,
         };
         let descriptor = record(kind);
-        let field = descriptor.field(None, key).or_else(|| {
+        let field = descriptor.field(variant, key).or_else(|| {
             // M6 resolves markers in nested tagged records by field name before
             // serde validates the variant. The facing and box payloads also used
             // a shared field lookup, including for fields serde later rejects.
             match kind {
+                // Joint kinds have incompatible descriptors for the same limits key.
+                R::KinematicJoint => None,
                 R::SelectorBox => record(R::SelectorFacing).field(None, key),
                 R::SelectorFacing => record(R::SelectorBox).field(None, key),
                 _ if matches!(descriptor.discriminator, Discriminator::Internal(_)) => descriptor
@@ -60,7 +75,10 @@ impl Shape {
             Self::Scalar(scalar) => Some(scalar),
             // Externally tagged enums may have scalar unit variants. Their tag objects
             // remain structural unless they contain a template directive.
-            Self::Selector | Self::EdgeSelector | Self::Assertion
+            Self::Selector
+            | Self::EdgeSelector
+            | Self::Assertion
+            | Self::Record(R::CollisionProxyKind)
                 if object.keys().any(|key| key.starts_with('$')) =>
             {
                 Some(Scalar::String)

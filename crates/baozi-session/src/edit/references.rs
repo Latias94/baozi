@@ -67,6 +67,7 @@ pub(super) fn validate(
             NodeDef::Group { children } => {
                 visit_placements(children, |placement, parent, indices| {
                     dependencies.push(&placement.source);
+                    dependencies.extend(placement.collision.as_deref());
                     check_placement(recipe, &joints, placement, parent, &mut socket_refs).map_err(
                         |error| placement_error(error, placement, Some(name.as_str()), indices),
                     )
@@ -264,6 +265,9 @@ fn visit_def_references(
         for node in nodes {
             control.check().map_err(invalid_model)?;
             visit(&mut node.source)?;
+            if let Some(collision) = &mut node.collision {
+                visit(collision)?;
+            }
             placements(&mut node.children, control, visit)?;
         }
         Ok(())
@@ -447,12 +451,11 @@ fn check_placement<'a>(
     socket_refs: &mut Vec<(&'a str, &'a SocketRef)>,
 ) -> Result<(), SessionError> {
     let name = placement.name.as_deref().unwrap_or(&placement.source);
-    require(recipe.defs.contains_key(&placement.source), || {
-        format!(
-            "placement {name:?} references unknown definition {:?}",
-            placement.source
-        )
-    })?;
+    for source in std::iter::once(&placement.source).chain(&placement.collision) {
+        require(recipe.defs.contains_key(source), || {
+            format!("placement {name:?} references unknown definition {source:?}")
+        })?;
+    }
     if let Some(material) = &placement.material {
         check_material(recipe, name, material)?;
     }

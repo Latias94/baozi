@@ -1,4 +1,4 @@
-use std::ops::Index;
+use std::{collections::HashSet, ops::Index};
 
 use super::{Scene, arena_id};
 use crate::{
@@ -127,7 +127,7 @@ impl Scene {
     /// # Errors
     ///
     /// Both inputs are validated before mutation. Incompatible spaces, conflicting
-    /// metadata, ID overflow, opaque animation pointers, and incompatible VRM versions
+    /// metadata, duplicate joint names, ID overflow, opaque animation pointers, and incompatible VRM versions
     /// are rejected. The destination's scene data is unchanged on error.
     pub fn append(&mut self, other: Scene) -> Result<SceneAppendMap, ValidationError> {
         let (space, map) = self.prepare_append(&other)?;
@@ -159,6 +159,18 @@ impl Scene {
         } else {
             return Err(ValidationError::IncompatibleSceneSpace);
         };
+        let joint_names: HashSet<_> = self
+            .nodes
+            .iter()
+            .filter_map(|node| node.joint.as_ref().map(|joint| joint.name.as_str()))
+            .collect();
+        for joint in other.nodes.iter().filter_map(|node| node.joint.as_ref()) {
+            if joint_names.contains(joint.name.as_str()) {
+                return Err(ValidationError::DuplicateJointName(
+                    joint.name.as_str().into(),
+                ));
+            }
+        }
         check_remappable_animations(self)?;
         check_remappable_animations(other)?;
         if let (Some(target), Some(source)) = (&self.vrm, &other.vrm) {

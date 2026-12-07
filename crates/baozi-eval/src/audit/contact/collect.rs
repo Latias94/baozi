@@ -1,7 +1,6 @@
 use std::cmp::Reverse;
 
-use baozi_core::Scene;
-
+use crate::occurrence::MeshSources;
 use crate::{ScenePose, WidePose};
 
 use super::ContactAuditConfig;
@@ -14,7 +13,7 @@ use super::report::{
 };
 
 pub(super) fn run(
-    scene: &Scene,
+    sources: MeshSources<'_>,
     pose: &ScenePose,
     wide: &WidePose<'_>,
     units: f64,
@@ -39,13 +38,13 @@ pub(super) fn run(
     });
     let (mut bodies, identities, marks, floating_indices) = match initial {
         Ok(buffers) => buffers,
-        Err(Stop::Budget) => return without_geometry(scene, Some(pose), config, analysis, work),
+        Err(Stop::Budget) => return without_geometry(sources, config, analysis, work),
         Err(stop) => return Err(stop),
     };
     analysis.report.bodies = identities;
     analysis.body_marks = marks;
     analysis.report.floating_body_indices = floating_indices;
-    let extraction = extract::visit_sources(scene, Some(pose), work, |source, work| {
+    let extraction = extract::visit_sources(sources, work, |source, work| {
         if bodies.len() == maximum {
             return Err(Stop::Budget);
         }
@@ -78,7 +77,7 @@ pub(super) fn run(
     let reserve = workspace(&bodies, work)?;
     let mut relations = work.leave_available(reserve, |work| {
         Relations::load(
-            scene,
+            sources.scene,
             wide,
             config,
             units,
@@ -86,7 +85,7 @@ pub(super) fn run(
             work,
         )
     })?;
-    let capacity = prepare_details(scene, Some(pose), config, analysis, reserve, work)?;
+    let capacity = prepare_details(sources, config, analysis, reserve, work)?;
     let classified = classify_pairs(&bodies, config, analysis, &mut relations, capacity, work);
     analysis.report.diagnostics.mating_budget_exceeded = relations.budget_exceeded;
     classified?;
@@ -132,6 +131,9 @@ fn classify_pairs(
     for (left, body_a) in bodies.iter().enumerate() {
         for (right, body_b) in bodies.iter().enumerate().skip(left + 1) {
             work.step()?;
+            if body_a.link.is_some() && body_a.link == body_b.link {
+                continue;
+            }
             let mut report = ContactPairReport::new(left, right);
             if classify::is_candidate(body_a, body_b, config.near_gap_threshold_meters) {
                 if checks_exhausted || analysis.report.candidate_pairs == config.max_candidate_pairs
@@ -188,21 +190,19 @@ fn finish_floating(analysis: &mut ContactAnalysis, work: &mut Work<'_>) -> WorkR
     Ok(())
 }
 
-pub(super) fn without_geometry(
-    scene: &Scene,
-    pose: Option<&ScenePose>,
+fn without_geometry(
+    sources: MeshSources<'_>,
     config: &ContactAuditConfig,
     analysis: &mut ContactAnalysis,
     work: &mut Work<'_>,
 ) -> WorkResult<()> {
     omitted(analysis, 0);
-    let capacity = prepare_details(scene, pose, config, analysis, 0, work)?;
+    let capacity = prepare_details(sources, config, analysis, 0, work)?;
     finish_details(analysis, capacity, work)
 }
 
 fn prepare_details(
-    scene: &Scene,
-    pose: Option<&ScenePose>,
+    sources: MeshSources<'_>,
     config: &ContactAuditConfig,
     analysis: &mut ContactAnalysis,
     reserve: usize,
@@ -226,7 +226,7 @@ fn prepare_details(
         let result = work.leave_available(
             reserve.saturating_add(size_of::<ContactPairReport>()),
             |work| {
-                extract::visit_sources(scene, pose, work, |source, work| {
+                extract::visit_sources(sources, work, |source, work| {
                     if index >= extracted {
                         if index - extracted == wanted {
                             return Err(Stop::Budget);
@@ -334,7 +334,7 @@ fn retain(buffer: &mut Vec<ContactPairReport>, maximum: usize, row: ContactPairR
 
 #[cfg(test)]
 mod tests {
-    use baozi_core::{LogicalMesh, Primitive, TopologyKind};
+    use baozi_core::{LogicalMesh, Primitive, Scene, TopologyKind};
 
     use super::*;
 
@@ -360,21 +360,25 @@ mod tests {
         let mut analysis = ContactAnalysis::default();
         let mut extract_work = Work::new(usize::MAX, usize::MAX, None);
         assert!(
-            extract::visit_sources(&scene, Some(&pose), &mut extract_work, |source, work| {
-                let (id, body, mut marks) = source.extract(
-                    &pose,
-                    &wide,
-                    1.0,
-                    bodies.len(),
-                    analysis.triangles.len(),
-                    work,
-                )?;
-                bodies.push(body);
-                analysis.report.bodies.push(id);
-                analysis.body_marks.push(Default::default());
-                analysis.triangles.append(&mut marks);
-                Ok(())
-            })
+            extract::visit_sources(
+                MeshSources::contact(&scene, Some(&pose), &[], None),
+                &mut extract_work,
+                |source, work| {
+                    let (id, body, mut marks) = source.extract(
+                        &pose,
+                        &wide,
+                        1.0,
+                        bodies.len(),
+                        analysis.triangles.len(),
+                        work,
+                    )?;
+                    bodies.push(body);
+                    analysis.report.bodies.push(id);
+                    analysis.body_marks.push(Default::default());
+                    analysis.triangles.append(&mut marks);
+                    Ok(())
+                }
+            )
             .is_ok()
         );
         let scratch = classify::workspace(&bodies[1])[0] + classify::workspace(&bodies[2])[0];

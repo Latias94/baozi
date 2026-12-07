@@ -1,0 +1,201 @@
+use baozi_core::{
+    AuthoredTransform, Mat4, MeshInstance, MeshInstanceId, MetadataValue, Node, Primitive, Scene,
+    TopologyKind, physics::robotics_geometry_parent,
+};
+
+use super::{MeshAsset, Names, RoboticsSpaceMap, Target, geom_metadata};
+use crate::formats::stl;
+use crate::{ExportContext, ExportError};
+
+pub(super) struct Projection<'a> {
+    scene: &'a Scene,
+    map: RoboticsSpaceMap,
+    target: Target,
+    names: Names<'a>,
+}
+
+#[derive(Clone, Copy)]
+struct Surface<'a> {
+    primitive: &'a Primitive,
+    transform: Mat4,
+    instance: MeshInstanceId,
+    contact: [i64; 2],
+    can_fallback: bool,
+}
+
+impl<'a> Projection<'a> {
+    pub(super) fn new(scene: &'a Scene, map: RoboticsSpaceMap, target: Target) -> Self {
+        Self {
+            scene,
+            map,
+            target,
+            names: Names::new(scene.meshes.iter().filter_map(|mesh| mesh.name.as_deref())),
+        }
+    }
+
+    pub(super) fn stage_link(
+        &mut self,
+        node: &Node,
+        link: &str,
+        ctx: &mut ExportContext<'_>,
+    ) -> Result<(Vec<MeshAsset>, Vec<MeshAsset>), ExportError> {
+        let mut visuals = Vec::new();
+        let mut collisions = Vec::new();
+        let mut has_active_collision = false;
+        let scene = self.scene;
+        let geometry = std::iter::once((node, Mat4::IDENTITY)).chain(
+            node.children
+                .iter()
+                .map(|&child| &scene[child])
+                .filter(|child| robotics_geometry_parent(child).is_some())
+                .map(|child| (child, child.transform.to_matrix())),
+        );
+        let basis = self.map.basis();
+        for (node, local) in geometry {
+            ctx.check_cancelled()?;
+            let basis = basis * local;
+            for &id in &node.mesh_instances {
+                ctx.check_cancelled()?;
+                let instance = &scene[id];
+                let role = instance.collision_role;
+                let (contact, from_mjcf) = contact_masks(scene, instance);
+                // A visible MJCF geom carries its own contact masks and can supply mass.
+                let combined = self.target.is_mjcf() && from_mjcf && role.is_visual();
+                let collision_only =
+                    self.target.is_mjcf() && !role.is_visual() && role.is_collision();
+                let transforms = instance
+                    .instance_transforms
+                    .as_deref()
+                    .unwrap_or(&[AuthoredTransform::IDENTITY]);
+                for transform in transforms {
+                    ctx.check_cancelled()?;
+                    let transform = basis * transform.to_matrix();
+                    for primitive in &scene[instance.mesh].primitives {
+                        ctx.check_cancelled()?;
+                        if primitive.face_count() == 0 {
+                            continue;
+                        }
+                        if !matches!(
+                            primitive.topology,
+                            TopologyKind::Triangles
+                                | TopologyKind::TriangleStrip
+                                | TopologyKind::TriangleFan
+                                | TopologyKind::Polygons
+                        ) {
+                            ctx.warn_loss(
+                                "robotics.topology",
+                                "STL companion meshes omit points and lines",
+                            )?;
+                            continue;
+                        }
+                        let surface = Surface {
+                            primitive,
+                            transform,
+                            instance: id,
+                            contact,
+                            can_fallback: !from_mjcf,
+                        };
+                        let active = surface.contact != [0, 0];
+                        if role.is_visual() {
+                            visuals.push(Surface {
+                                contact: if combined { contact } else { [0, 0] },
+                                ..surface
+                            });
+                        }
+                        if !combined && (active || collision_only) {
+                            collisions.push(surface);
+                        }
+                        has_active_collision |= active;
+                    }
+                }
+            }
+        }
+        if !has_active_collision {
+            collisions.extend(visuals.iter().filter(|surface| surface.can_fallback).map(
+                |surface| Surface {
+                    contact: [1, 1],
+                    ..*surface
+                },
+            ));
+        }
+        Ok((
+            self.stage_surfaces(&visuals, link, "visual", ctx)?,
+            self.stage_surfaces(&collisions, link, "collision", ctx)?,
+        ))
+    }
+
+    fn stage_surfaces(
+        &mut self,
+        surfaces: &[Surface<'_>],
+        link: &str,
+        role: &str,
+        ctx: &mut ExportContext<'_>,
+    ) -> Result<Vec<MeshAsset>, ExportError> {
+        if surfaces.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.scene.space.front_face_winding.is_none() {
+            return Err(ExportError::invalid_data(
+                "robotics STL sidecars require an explicit SceneSpace front_face_winding",
+            ));
+        }
+        if !ctx.supports_sidecars() {
+            return Err(ExportError::unsupported(
+                "export.sidecars",
+                "this output requires a sidecar sink",
+            ));
+        }
+        let mut assets = Vec::with_capacity(surfaces.len());
+        let stem = format!("{}_{link}_{role}", ctx.sidecar_stem());
+        for (index, surface) in surfaces.iter().enumerate() {
+            ctx.report_progress("encode", None)?;
+            let candidate = if surfaces.len() == 1 {
+                stem.clone()
+            } else {
+                format!("{stem}_{}", index + 1)
+            };
+            let filename = ctx.reserve_sidecar_name(&candidate, "stl");
+            let payload = stl::encode_sidecar(
+                surface.primitive,
+                surface.transform,
+                self.scene.space,
+                self.map.units,
+                ctx,
+            )?;
+            ctx.stage_sidecar(&filename, || payload)?;
+            let mesh = &self.scene[self.scene[surface.instance].mesh];
+            let source = mesh.name.as_deref().filter(|name| !name.is_empty());
+            let name = if self.target.is_mjcf() {
+                Some(self.names.allocate(source, &candidate))
+            } else {
+                source.map(str::to_owned)
+            };
+            assets.push(MeshAsset {
+                filename,
+                name,
+                material: surface.primitive.material,
+                #[cfg(feature = "format-mjcf")]
+                contact: surface.contact,
+                instance: surface.instance,
+            });
+        }
+        Ok(assets)
+    }
+}
+
+fn contact_masks(scene: &Scene, instance: &MeshInstance) -> ([i64; 2], bool) {
+    let mut metadata = geom_metadata(scene, instance);
+    let values = ["mjcf.geom.contype", "mjcf.geom.conaffinity"].map(|key| {
+        metadata
+            .clone()
+            .find_map(|metadata| match metadata.get(key) {
+                Some(MetadataValue::Int(value)) => Some(*value),
+                _ => None,
+            })
+    });
+    let from_mjcf = values.iter().any(Option::is_some)
+        || metadata
+            .any(|metadata| matches!(metadata.get("mjcf.geom.group"), Some(MetadataValue::Int(_))));
+    let default = i64::from(instance.collision_role.is_collision());
+    (values.map(|value| value.unwrap_or(default)), from_mjcf)
+}

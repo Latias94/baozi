@@ -2,7 +2,10 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt::Write;
 
-use baozi_core::{CancellationToken, MeshId, MeshInstance, MeshInstanceId, NodeId, Scene};
+use baozi_core::{
+    CancellationToken, CollisionRole, GeometryRoleFilter, MeshId, MeshInstance, MeshInstanceId,
+    NodeId, Scene, physics::robotics_geometry_parent,
+};
 
 use crate::{EvalError, ScenePose, check_cancelled, checkpoint};
 
@@ -12,7 +15,7 @@ pub(crate) struct MeshPlacements<'a> {
     pub(crate) instance: Option<(MeshInstanceId, &'a MeshInstance)>,
 }
 
-pub(crate) fn mesh_sources(scene: &Scene) -> impl Iterator<Item = MeshPlacements<'_>> {
+fn mesh_sources(scene: &Scene) -> impl Iterator<Item = MeshPlacements<'_>> {
     let unplaced = if scene.mesh_instances.is_empty() {
         scene.meshes.len()
     } else {
@@ -35,33 +38,110 @@ pub(crate) fn mesh_sources(scene: &Scene) -> impl Iterator<Item = MeshPlacements
         )
 }
 
-pub(crate) fn visible_sources<'a>(
-    scene: &'a Scene,
+pub(crate) fn contact_owner(scene: &Scene, node: NodeId) -> NodeId {
+    scene
+        .node(node)
+        .and_then(robotics_geometry_parent)
+        .unwrap_or(node)
+}
+
+#[derive(Clone, Copy)]
+enum RoleSelection<'a> {
+    Filter(GeometryRoleFilter),
+    Contact(&'a [bool]),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MeshSources<'a> {
+    pub(crate) scene: &'a Scene,
     pose: Option<&'a ScenePose>,
     cancellation: Option<&'a CancellationToken>,
-) -> impl Iterator<Item = Result<MeshPlacements<'a>, EvalError>> {
-    mesh_sources(scene)
-        .enumerate()
-        .filter_map(move |(index, source)| {
-            let visible = checkpoint(cancellation, index).and_then(|()| {
-                if source.count() == 0 {
-                    Ok(false)
-                } else {
-                    source.visible(scene, pose, cancellation)
+    roles: RoleSelection<'a>,
+}
+
+impl<'a> MeshSources<'a> {
+    pub(crate) fn filtered(
+        scene: &'a Scene,
+        pose: Option<&'a ScenePose>,
+        filter: GeometryRoleFilter,
+        cancellation: Option<&'a CancellationToken>,
+    ) -> Self {
+        Self {
+            scene,
+            pose,
+            cancellation,
+            roles: RoleSelection::Filter(filter),
+        }
+    }
+
+    pub(crate) fn contact(
+        scene: &'a Scene,
+        pose: Option<&'a ScenePose>,
+        collision_nodes: &'a [bool],
+        cancellation: Option<&'a CancellationToken>,
+    ) -> Self {
+        Self {
+            scene,
+            pose,
+            cancellation,
+            roles: RoleSelection::Contact(collision_nodes),
+        }
+    }
+
+    pub(crate) fn selected(self) -> impl Iterator<Item = Result<MeshPlacements<'a>, EvalError>> {
+        mesh_sources(self.scene)
+            .enumerate()
+            .filter_map(move |(index, source)| {
+                if let Err(error) = checkpoint(self.cancellation, index) {
+                    return Some(Err(error));
                 }
-            });
+                let filter = match self.roles {
+                    RoleSelection::Filter(filter) => filter,
+                    RoleSelection::Contact(nodes) => {
+                        if source.instance.is_some_and(|(_, instance)| {
+                            let owner = contact_owner(self.scene, instance.node);
+                            nodes.get(owner.index()) == Some(&true)
+                        }) {
+                            GeometryRoleFilter::CollisionOnly
+                        } else {
+                            GeometryRoleFilter::VisualOnly
+                        }
+                    }
+                };
+                let role = source
+                    .instance
+                    .map_or(CollisionRole::Visual, |(_, instance)| {
+                        instance.collision_role
+                    });
+                role.matches(filter).then_some(Ok(source))
+            })
+    }
+
+    pub(crate) fn is_visible(self, source: MeshPlacements<'_>) -> Result<bool, EvalError> {
+        source.visible(self.scene, self.pose, self.cancellation)
+    }
+
+    pub(crate) fn visible(self) -> impl Iterator<Item = Result<MeshPlacements<'a>, EvalError>> {
+        self.selected().filter_map(move |source| {
+            let source = match source {
+                Ok(source) if source.count() == 0 => return None,
+                Ok(source) => source,
+                Err(error) => return Some(Err(error)),
+            };
+            let visible = self.is_visible(source);
             match visible {
                 Ok(true) => Some(Ok(source)),
                 Ok(false) => None,
                 Err(error) => Some(Err(error)),
             }
         })
+    }
 }
 
 /// A visible mesh source as `(mesh, instance, placement_count)`.
 pub type VisibleMeshSource = (MeshId, Option<MeshInstanceId>, usize);
 
-/// Iterates over visible mesh sources in source order.
+/// Iterates over visible mesh sources with a visual role in source order.
 /// When the scene has no mesh instances, each authored mesh contributes one unplaced occurrence.
 /// Pass a pose sampled from the same scene, or `None` to use authored visibility.
 pub fn visible_mesh_placements<'a>(
@@ -72,7 +152,8 @@ pub fn visible_mesh_placements<'a>(
     if let Some(pose) = pose {
         pose.check_scene_match(scene)?;
     }
-    Ok(visible_sources(scene, pose, cancellation).map(|source| {
+    let sources = MeshSources::filtered(scene, pose, GeometryRoleFilter::VisualOnly, cancellation);
+    Ok(sources.visible().map(|source| {
         let source = source?;
         Ok((
             source.mesh,
@@ -247,19 +328,19 @@ pub(crate) struct Labels<'a> {
 
 impl<'a> Labels<'a> {
     pub(crate) fn build(
-        scene: &'a Scene,
-        pose: Option<&ScenePose>,
+        sources: MeshSources<'a>,
         budget: LabelBudget,
-        cancellation: Option<&CancellationToken>,
         mut admit_path_bytes: impl FnMut(usize) -> bool,
     ) -> Result<Self, EvalError> {
+        let scene = sources.scene;
+        let cancellation = sources.cancellation;
         check_cancelled(cancellation)?;
         let mut paths = Vec::new();
         let mut rows = Vec::new();
         paths.try_reserve_exact(budget.paths)?;
         rows.try_reserve_exact(budget.occurrences)?;
         let mut source_index = 0;
-        for source in visible_sources(scene, pose, cancellation) {
+        for source in sources.visible() {
             let source = source?;
             let path = source.path(scene, cancellation)?;
             if admit_path_bytes(path.owned_bytes()) {

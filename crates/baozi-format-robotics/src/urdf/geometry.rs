@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-use std::{borrow::Cow, collections::HashMap};
+use std::{borrow::Cow, collections::HashMap, mem::size_of};
 
 use baozi_core::{
-    AlphaMode, BlendMode, Material, MaterialId, MetadataValue, Node, NodeId, PbrMetallicRoughness,
-    TextureBinding, TextureRole,
+    AlphaMode, BlendMode, CollisionRole, Material, MaterialId, MetadataValue, Node, NodeId,
+    PbrMetallicRoughness, TextureBinding, TextureRole,
 };
 use baozi_import::{
     AssetPath, ImageLoadPolicy, ImportContext, ImportError, ImportErrorKind, IoError,
@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     Build, MeshTransform,
-    build::reserve_map,
+    build::{GeometryPlacement, reserve_map},
     copy_text, invalid,
     numbers::{floats, scalar},
     primitives::Shape,
@@ -50,6 +50,7 @@ pub(super) fn add_geometry(
             }
         }
     }
+    let mut collision_omitted = false;
     for link in links {
         for element in &link.element.children {
             build.ctx.check_cancelled()?;
@@ -59,6 +60,7 @@ pub(super) fn add_geometry(
                 (VisualOnly | VisualAndCollision, "visual")
                     | (CollisionOnly | VisualAndCollision, "collision")
             ) {
+                collision_omitted |= mode == VisualOnly && kind == "collision";
                 continue;
             }
             let [shape] = child(element, "geometry")?.children.as_slice() else {
@@ -80,8 +82,29 @@ pub(super) fn add_geometry(
                 }
                 _ => None,
             };
-            attach(node, shape, segments, material, build)?;
+            let role = if kind == "visual" {
+                CollisionRole::Visual
+            } else {
+                CollisionRole::Collision
+            };
+            attach(
+                node,
+                shape,
+                segments,
+                GeometryPlacement { material, role },
+                build,
+            )?;
         }
+    }
+    if collision_omitted {
+        let key = "baozi.robotics.collision_omitted";
+        build
+            .budget
+            .charge_arrays(&[(1, size_of::<(String, MetadataValue)>()), (key.len(), 1)])?;
+        build
+            .scene
+            .metadata
+            .insert(key.into(), MetadataValue::Bool(true));
     }
     Ok(())
 }
@@ -90,7 +113,7 @@ fn attach(
     node: NodeId,
     element: &Element,
     segments: u32,
-    material: Option<MaterialId>,
+    placement: GeometryPlacement,
     build: &mut Build<'_, '_>,
 ) -> Result<(), ImportError> {
     let shape = match element.name.as_str() {
@@ -132,13 +155,13 @@ fn attach(
                 &element.source,
                 &reference,
                 transform,
-                material,
+                placement,
                 "urdf.mesh_format",
             );
         }
         name => return Err(invalid(format_args!("unsupported URDF geometry <{name}>"))),
     };
-    build.primitive(node, shape, segments, material)
+    build.primitive(node, shape, segments, placement)
 }
 
 fn resolve_material<'a>(

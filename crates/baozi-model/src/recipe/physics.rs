@@ -1,0 +1,292 @@
+use baozi_core::{JointLimits, KinematicJoint};
+use serde::{Deserialize, Serialize};
+
+use super::{InstanceNode, NodeDef, Recipe};
+use crate::budget::{ModelBudget, ModelLedger};
+use crate::builder::normalize_numbers;
+use crate::csg::CsgControl;
+use crate::error::{ModelError, ModelErrorKind};
+use crate::math::normalize;
+
+pub use baozi_core::{KinematicJointKind, RigidBodyKind};
+
+/// Rigid-body mode and optional mass properties authored for a link.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RigidBodyDef {
+    /// Determines how the link moves in a simulator.
+    #[serde(with = "rigid_kind")]
+    pub kind: RigidBodyKind,
+    /// Explicit positive mass in kilograms, taking precedence over density.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mass_kg: Option<f64>,
+    /// Explicit positive density in kilograms per cubic meter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density_kg_m3: Option<f64>,
+}
+
+impl RigidBodyDef {
+    pub(crate) fn validate(self) -> Result<(), ModelError> {
+        if self
+            .mass_kg
+            .into_iter()
+            .chain(self.density_kg_m3)
+            .all(|value| value.is_finite() && value > 0.0)
+        {
+            Ok(())
+        } else {
+            Err(invalid(
+                "rigid_body mass_kg and density_kg_m3 must be finite and positive",
+            ))
+        }
+    }
+}
+
+/// A joint connecting a placement to its parent link.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JointAuthoringDef {
+    /// Nonempty joint name, unique across the compiled scene.
+    pub name: String,
+    /// Determines the relative motion at the joint.
+    #[serde(with = "joint_kind")]
+    pub kind: KinematicJointKind,
+    /// Motion axis in the link frame, normalized during lowering. Defaults to local +Z.
+    #[serde(default = "default_axis")]
+    pub axis: [f64; 3],
+    /// Optional bounds in the authored units appropriate for the joint kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<JointLimitsDef>,
+    /// Optional finite nonnegative damping coefficient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damping: Option<f64>,
+    /// Optional finite nonnegative joint friction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub friction: Option<f64>,
+    /// Optional finite nonnegative spring stiffness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stiffness: Option<f64>,
+}
+
+impl JointAuthoringDef {
+    pub(crate) fn lower(&self) -> Result<KinematicJoint, ModelError> {
+        let axis = normalize(self.axis)
+            .or_else(|| (self.kind == KinematicJointKind::Fixed).then_some(self.axis))
+            .ok_or_else(|| invalid("joint axis must be a finite, nonzero direction"))?;
+        let mut joint = KinematicJoint::new(&self.name, self.kind, axis);
+        joint.limits = self
+            .limits
+            .map(|limits| limits.lower(self.kind))
+            .transpose()?;
+        joint.damping = self.damping;
+        joint.friction = self.friction;
+        joint.stiffness = self.stiffness;
+        if !joint.is_valid() {
+            return Err(invalid(
+                "joint requires a name, finite axis, ordered bounds and nonnegative dynamics",
+            ));
+        }
+        Ok(joint)
+    }
+
+    pub(crate) fn normalize(&mut self) -> Result<(), ModelError> {
+        normalize_numbers(
+            self.axis
+                .iter_mut()
+                .chain(&mut self.damping)
+                .chain(&mut self.friction)
+                .chain(&mut self.stiffness),
+        )?;
+        if let Some(limits) = &mut self.limits {
+            limits.normalize()?;
+        }
+        self.lower().map(|_| ())
+    }
+}
+
+/// Authored bounds, encoded with explicit degree or meter field names in Recipe JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum JointLimitsDef {
+    /// Angular bounds, converted to radians during lowering.
+    Revolute {
+        /// Lower bound in degrees.
+        lower_deg: f64,
+        /// Upper bound in degrees.
+        upper_deg: f64,
+        /// Maximum actuator torque in newton-meters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<f64>,
+        /// Maximum angular speed in radians per second.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        velocity: Option<f64>,
+    },
+    /// Linear bounds in meters.
+    Prismatic {
+        /// Lower bound in meters.
+        lower_m: f64,
+        /// Upper bound in meters.
+        upper_m: f64,
+        /// Maximum actuator force in newtons.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<f64>,
+        /// Maximum linear speed in meters per second.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        velocity: Option<f64>,
+    },
+}
+
+impl JointLimitsDef {
+    fn lower(self, kind: KinematicJointKind) -> Result<JointLimits, ModelError> {
+        let (lower, upper, effort, velocity) = match (self, kind) {
+            (
+                Self::Revolute {
+                    lower_deg,
+                    upper_deg,
+                    effort,
+                    velocity,
+                },
+                KinematicJointKind::Revolute,
+            ) => (
+                lower_deg.to_radians(),
+                upper_deg.to_radians(),
+                effort,
+                velocity,
+            ),
+            (
+                Self::Prismatic {
+                    lower_m,
+                    upper_m,
+                    effort,
+                    velocity,
+                },
+                KinematicJointKind::Prismatic,
+            ) => (lower_m, upper_m, effort, velocity),
+            _ => {
+                return Err(invalid(
+                    "joint limits require degrees for revolute joints or meters for prismatic joints",
+                ));
+            }
+        };
+        let mut limits = JointLimits::new(lower, upper);
+        limits.effort = effort;
+        limits.velocity = velocity;
+        Ok(limits)
+    }
+
+    fn normalize(&mut self) -> Result<(), ModelError> {
+        let (lower, upper, effort, velocity) = match self {
+            Self::Revolute {
+                lower_deg,
+                upper_deg,
+                effort,
+                velocity,
+            } => (lower_deg, upper_deg, effort, velocity),
+            Self::Prismatic {
+                lower_m,
+                upper_m,
+                effort,
+                velocity,
+            } => (lower_m, upper_m, effort, velocity),
+        };
+        normalize_numbers([lower, upper].into_iter().chain(effort).chain(velocity))
+    }
+}
+
+fn default_axis() -> [f64; 3] {
+    [0.0, 0.0, 1.0]
+}
+
+fn invalid(message: &str) -> ModelError {
+    ModelError::new(ModelErrorKind::InvalidRecipe, message)
+}
+
+pub(crate) fn validate_rigid_body_scale(scale: [f64; 3]) -> Result<(), ModelError> {
+    let [x, y, z] = scale.map(f64::abs);
+    let max = x.max(y).max(z);
+    let min = x.min(y).min(z);
+    if scale.into_iter().all(f64::is_finite) && min > 0.0 && max - min <= 1e-12 * max {
+        Ok(())
+    } else {
+        Err(invalid(
+            "rigid_body requires a finite, uniform, nonsingular scale",
+        ))
+    }
+}
+
+pub(crate) fn validate_collision_references(
+    recipe: &Recipe,
+    ledger: Option<&mut ModelLedger>,
+) -> Result<(), ModelError> {
+    validate_collision_references_with_control(recipe, ledger, CsgControl::default())
+}
+
+pub(super) fn validate_collision_references_with_control(
+    recipe: &Recipe,
+    ledger: Option<&mut ModelLedger>,
+    control: CsgControl<'_>,
+) -> Result<(), ModelError> {
+    fn has_collision(nodes: &[InstanceNode], control: CsgControl<'_>) -> Result<bool, ModelError> {
+        for node in nodes {
+            control.check()?;
+            if node.collision.is_some() || has_collision(&node.children, control)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    control.check()?;
+    let mut has_references = has_collision(&recipe.roots, control)?;
+    if !has_references {
+        for def in recipe.defs.values() {
+            control.check()?;
+            if let NodeDef::Group { children } = def
+                && has_collision(children, control)?
+            {
+                has_references = true;
+                break;
+            }
+        }
+    }
+    if has_references {
+        let mut fallback;
+        let ledger = if let Some(ledger) = ledger {
+            ledger
+        } else {
+            fallback = ModelLedger::new(&ModelBudget::default());
+            &mut fallback
+        };
+        crate::compile::validate_graph(recipe, ledger, control)?;
+    }
+    Ok(())
+}
+
+// Core types retain their existing scene wire format. Recipe kinds use BZI tokens.
+macro_rules! kind_tokens {
+    ($module:ident, $kind:ident, $($value:ident => $token:literal),+ $(,)?) => {
+        mod $module {
+            use super::$kind;
+            use serde::{Deserialize, Deserializer, Serializer, de, ser};
+
+            pub(super) fn serialize<S: Serializer>(value: &$kind, serializer: S) -> Result<S::Ok, S::Error> {
+                let token = match value {
+                    $($kind::$value => $token,)+
+                    _ => return Err(ser::Error::custom("unsupported physics kind")),
+                };
+                serializer.serialize_str(token)
+            }
+
+            pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<$kind, D::Error> {
+                let token = String::deserialize(deserializer)?;
+                match token.as_str() {
+                    $($token => Ok($kind::$value),)+
+                    _ => Err(de::Error::unknown_variant(&token, &[$($token),+])),
+                }
+            }
+        }
+    };
+}
+
+kind_tokens!(rigid_kind, RigidBodyKind, Dynamic => "dynamic", Kinematic => "kinematic", Static => "static");
+kind_tokens!(joint_kind, KinematicJointKind, Fixed => "fixed", Revolute => "revolute", Continuous => "continuous", Prismatic => "prismatic");

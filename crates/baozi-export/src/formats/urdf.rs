@@ -1,0 +1,212 @@
+use std::io::Write;
+
+use baozi_core::{JointLimits, KinematicJointKind, Scene};
+
+use super::robotics::{self, Link, Numbers, Target, XmlAttr};
+use crate::{ExportContext, ExportError, ExportFormatInfo, FormatExporter};
+
+/// Exports a single rooted URDF link tree, with binary STL companion assets.
+/// Link frames and geometry use [`baozi_core::SceneSpace::BLENDER`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct UrdfExporter;
+
+impl FormatExporter for UrdfExporter {
+    fn info(&self) -> ExportFormatInfo {
+        ExportFormatInfo::new("urdf", "Unified Robot Description Format (URDF)", &["urdf"])
+    }
+
+    fn export(
+        &self,
+        scene: &Scene,
+        ctx: &mut ExportContext<'_>,
+        writer: &mut dyn Write,
+    ) -> Result<(), ExportError> {
+        if scene.roots.len() != 1 {
+            return Err(ExportError::invalid_data(
+                "URDF requires exactly one root link",
+            ));
+        }
+        let links = robotics::project(scene, Target::Urdf, ctx)?;
+        let root = &links[0].pose;
+        if root.translation != [0.0; 3] || root.rotation != [1.0, 0.0, 0.0, 0.0] {
+            ctx.warn_loss(
+                "urdf.root_pose",
+                "URDF leaves the root link's world pose to the application",
+            )?;
+        }
+        writeln!(writer, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")?;
+        writeln!(
+            writer,
+            "<robot name=\"{}\">",
+            robotics::robot_name(scene, ctx)
+        )?;
+        for link in &links {
+            ctx.check_cancelled()?;
+            write_link(scene, link, ctx, writer)?;
+        }
+        for link in &links[1..] {
+            ctx.check_cancelled()?;
+            write_joint(&links, link, ctx, writer)?;
+        }
+        writeln!(writer, "</robot>")?;
+        Ok(())
+    }
+}
+
+fn write_link(
+    scene: &Scene,
+    link: &Link<'_>,
+    ctx: &ExportContext<'_>,
+    writer: &mut dyn Write,
+) -> Result<(), ExportError> {
+    writeln!(writer, "  <link name=\"{}\">", XmlAttr(&link.name))?;
+    if let Some(body) = &link.inertial {
+        let [xx, yy, zz, xy, xz, yz] = body.inertia_tensor;
+        writeln!(writer, "    <inertial>")?;
+        writeln!(
+            writer,
+            "      <origin xyz=\"{}\" rpy=\"0 0 0\"/>",
+            Numbers(body.center_of_mass)
+        )?;
+        writeln!(writer, "      <mass value=\"{}\"/>", body.mass_kg)?;
+        writeln!(
+            writer,
+            "      <inertia ixx=\"{xx}\" ixy=\"{xy}\" ixz=\"{xz}\" iyy=\"{yy}\" iyz=\"{yz}\" izz=\"{zz}\"/>"
+        )?;
+        writeln!(writer, "    </inertial>")?;
+    }
+    for (role, meshes) in [("visual", &link.visuals), ("collision", &link.collisions)] {
+        for mesh in meshes {
+            ctx.check_cancelled()?;
+            write!(writer, "    <{role}")?;
+            if let Some(name) = &mesh.name {
+                write!(writer, " name=\"{}\"", XmlAttr(name))?;
+            }
+            writeln!(writer, ">")?;
+            writeln!(
+                writer,
+                "      <geometry><mesh filename=\"{}\"/></geometry>",
+                mesh.filename
+            )?;
+            if role == "visual"
+                && let Some(id) = mesh.material
+                && let Some(color) = robotics::base_color(&scene[id])
+            {
+                writeln!(
+                    writer,
+                    "      <material name=\"{}\"><color rgba=\"{}\"/></material>",
+                    robotics::material_name(id),
+                    Numbers(color)
+                )?;
+            }
+            writeln!(writer, "    </{role}>")?;
+        }
+    }
+    writeln!(writer, "  </link>")?;
+    Ok(())
+}
+
+fn write_joint(
+    links: &[Link<'_>],
+    link: &Link<'_>,
+    ctx: &mut ExportContext<'_>,
+    writer: &mut dyn Write,
+) -> Result<(), ExportError> {
+    let joint = link.joint.as_ref().expect("non-root link has a joint");
+    let parent = &links[link.parent.expect("non-root link has a parent")];
+    let kind = match joint.kind {
+        KinematicJointKind::Fixed => "fixed",
+        KinematicJointKind::Revolute => "revolute",
+        KinematicJointKind::Continuous => "continuous",
+        KinematicJointKind::Prismatic => "prismatic",
+        _ => return Err(ExportError::invalid_data("unsupported URDF joint kind")),
+    };
+    writeln!(
+        writer,
+        "  <joint name=\"{}\" type=\"{kind}\">",
+        XmlAttr(&joint.name)
+    )?;
+    writeln!(writer, "    <parent link=\"{}\"/>", XmlAttr(&parent.name))?;
+    writeln!(writer, "    <child link=\"{}\"/>", XmlAttr(&link.name))?;
+    writeln!(
+        writer,
+        "    <origin xyz=\"{}\" rpy=\"{}\"/>",
+        Numbers(link.pose.translation),
+        Numbers(roll_pitch_yaw(link.pose.rotation))
+    )?;
+    if joint.kind != KinematicJointKind::Fixed {
+        writeln!(writer, "    <axis xyz=\"{}\"/>", Numbers(joint.axis))?;
+        let bounds = if matches!(
+            joint.kind,
+            KinematicJointKind::Revolute | KinematicJointKind::Prismatic
+        ) {
+            Some(match joint.limits {
+                Some(limits) => limits,
+                None => {
+                    ctx.warn_loss(
+                        "urdf.joint_limits",
+                        format!(
+                            "joint {:?} has no bounds; URDF uses zero lower and upper limits",
+                            joint.name
+                        ),
+                    )?;
+                    JointLimits::new(0.0, 0.0)
+                }
+            })
+        } else {
+            None
+        };
+        if bounds.is_some() || joint.effort.is_some() || joint.velocity.is_some() {
+            let effort = joint
+                .effort
+                .map_or_else(|| "100.0".to_owned(), |value| value.to_string());
+            let velocity = joint
+                .velocity
+                .map_or_else(|| "10.0".to_owned(), |value| value.to_string());
+            write!(writer, "    <limit")?;
+            if let Some(limits) = bounds {
+                write!(
+                    writer,
+                    " lower=\"{}\" upper=\"{}\"",
+                    limits.lower, limits.upper
+                )?;
+            }
+            writeln!(writer, " effort=\"{effort}\" velocity=\"{velocity}\"/>")?;
+        }
+        if let Some(authored) = joint.authored {
+            if authored.damping.is_some() || authored.friction.is_some() {
+                writeln!(
+                    writer,
+                    "    <dynamics damping=\"{}\" friction=\"{}\"/>",
+                    authored.damping.unwrap_or(0.0),
+                    authored.friction.unwrap_or(0.0)
+                )?;
+            }
+            if authored.stiffness.is_some() {
+                ctx.warn_loss(
+                    "urdf.joint_stiffness",
+                    "URDF 1.0 has no joint spring stiffness field",
+                )?;
+            }
+        }
+    }
+    writeln!(writer, "  </joint>")?;
+    Ok(())
+}
+
+/// URDF applies roll about X, pitch about Y, then yaw about Z (Rz * Ry * Rx).
+/// At gimbal lock the remaining rotation is represented entirely by yaw.
+fn roll_pitch_yaw([w, x, y, z]: [f64; 4]) -> [f64; 3] {
+    let r00 = 1.0 - 2.0 * (y * y + z * z);
+    let r10 = 2.0 * (x * y + w * z);
+    let cos_pitch = r00.hypot(r10);
+    let pitch = (2.0 * (w * y - x * z)).atan2(cos_pitch);
+    if cos_pitch <= 1e-12 {
+        let r01 = 2.0 * (x * y - w * z);
+        let r11 = 1.0 - 2.0 * (x * x + z * z);
+        [0.0, pitch, (-r01).atan2(r11)]
+    } else {
+        let roll = (2.0 * (y * z + w * x)).atan2(1.0 - 2.0 * (x * x + y * y));
+        [roll, pitch, r10.atan2(r00)]
+    }
+}

@@ -2,8 +2,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use baozi_core::{
-    AttributeDomain, FrontFaceWinding, MeshInstance, NodeId, Primitive, Scene, TexcoordValues,
-    TopologyKind, ValidationError,
+    AttributeDomain, FrontFaceWinding, MeshInstance, MeshInstanceId, NodeId, Primitive, Scene,
+    TexcoordValues, TopologyKind, ValidationError,
 };
 
 use super::uv::{external_uvs_need_flip, flip_uv};
@@ -12,110 +12,14 @@ use crate::budget::{ModelLedger, overflow};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::{FaceMeta, MaterialSlotId, TagInterner};
-use crate::math::{
-    IDENTITY, Mat4D, Vec3D, canonical_float, det3, invert_affine, is_finite, mul, transform_point,
-};
+use crate::math::{IDENTITY, Mat4D, Vec3D, canonical_float, det3, invert_affine, is_finite, mul};
 use crate::mesh::{Corner, Edge, EdgeId, Face, FaceId, HalfEdge, HalfEdgeId, PolyMesh, VertId};
-use crate::socket::Aabb64;
 
 mod rest_pose;
 
-use rest_pose::{RestPose, active_morphs, blended_skin_matrix, morphed_position};
-
-/// Returns metric modeling-space bounds of vertices referenced by visible mesh placements.
-/// Includes open meshes, lines, and points in the authored rest pose. Returns `None`
-/// when no topology references a visible position.
-pub fn external_scene_bounds(
-    scene: &Scene,
-    ledger: &mut ModelLedger,
-    control: CsgControl<'_>,
-) -> Result<Option<Aabb64>, ModelError> {
-    transformed_external_scene_bounds(scene, &IDENTITY, ledger, control)
-}
-
-pub(crate) fn transformed_external_scene_bounds(
-    scene: &Scene,
-    parent: &Mat4D,
-    ledger: &mut ModelLedger,
-    control: CsgControl<'_>,
-) -> Result<Option<Aabb64>, ModelError> {
-    control.check()?;
-    let space = scene_space_matrix(scene.space)?;
-    let mut bounds: Option<Aabb64> = None;
-    let apply_parent = *parent != IDENTITY;
-    let skin_to_model = if apply_parent {
-        mul(parent, &space)
-    } else {
-        space
-    };
-    let mut rest_pose = RestPose::default();
-    let mut morphs = Vec::new();
-    visit_instances(scene, None, ledger, control, |source, ledger| {
-        let instance = source.instance;
-        let mesh = &scene[instance.mesh];
-        let weights = instance
-            .morph_weights
-            .as_deref()
-            .unwrap_or(&mesh.default_morph_weights);
-        active_morphs(weights, &mut morphs, ledger, control)?;
-        let palette = rest_pose.palette(scene, instance.skin, ledger, control)?;
-        let world_inverse = (!palette.is_empty() && instance.instance_transforms.is_some())
-            .then(|| invert_affine(&source.world))
-            .transpose();
-        for placed in source.placements() {
-            control.check()?;
-            let mut rigid = mul(&space, &placed);
-            if apply_parent {
-                rigid = mul(parent, &rigid);
-            }
-            // An instanced skin's world-space palette is offset relative to the mesh node.
-            let skin_frame = world_inverse
-                .as_ref()
-                .map(|inverse| inverse.map_or(skin_to_model, |matrix| mul(&rigid, &matrix)));
-            for (index, primitive) in mesh.primitives.iter().enumerate() {
-                control.check()?;
-                let corners = primitive.corner_count();
-                ledger.charge_geometry(primitive.positions.len().min(corners), 0)?;
-                ledger.charge_work(corners)?;
-                for corner in 0..corners {
-                    if corner.is_multiple_of(1024) {
-                        control.check()?;
-                    }
-                    let vertex = primitive.vertex_index(corner);
-                    let p = morphed_position(
-                        primitive,
-                        &mesh.morph_targets,
-                        &morphs,
-                        vertex,
-                        ledger,
-                        control,
-                    )
-                    .map_err(|error| primitive_context(error, source.node_name, index))?;
-                    let point =
-                        match blended_skin_matrix(primitive, palette, vertex, ledger, control)
-                            .map_err(|error| primitive_context(error, source.node_name, index))?
-                        {
-                            Some(blend) => {
-                                let frame = skin_frame.map_err(|error| {
-                                    primitive_context(error.clone(), source.node_name, index)
-                                })?;
-                                // Compose before applying the point to preserve authored skin weight sums.
-                                transform_point(&mul(&frame, &blend), p)
-                            }
-                            None => transform_point(&rigid, p),
-                        };
-                    let point = checked_position(point)
-                        .map_err(|error| primitive_context(error, source.node_name, index))?;
-                    bounds
-                        .get_or_insert_with(|| Aabb64::from_point(point))
-                        .expand(point);
-                }
-            }
-        }
-        Ok(())
-    })?;
-    Ok(bounds)
-}
+pub use rest_pose::external_scene_bounds;
+use rest_pose::{active_morphs, visit_rest_pose_primitives};
+pub(crate) use rest_pose::{transformed_external_scene_bounds, visit_external_positions};
 
 /// Extracts a static closed solid from visible mesh placements in metric modeling space.
 ///
@@ -145,20 +49,77 @@ pub(crate) fn extract_closed_solid_with_control(
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<PolyMesh, ModelError> {
+    extract_solid(
+        scene,
+        node_filter,
+        material_override,
+        false,
+        ledger,
+        control,
+    )
+}
+
+pub(crate) fn extract_link_solid(
+    scene: &Scene,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<PolyMesh, ModelError> {
+    extract_solid(scene, None, None, true, ledger, control)
+}
+
+impl PolyMesh {
+    pub(crate) fn from_external_rest_pose(
+        scene: &Scene,
+        parent: &Mat4D,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Self, ModelError> {
+        let mut builder = SolidBuilder::default();
+        let flip = external_uvs_need_flip(scene.space);
+        visit_rest_pose_primitives(scene, parent, ledger, control, |source, ledger| {
+            builder.append(source, None, flip, ledger, control)
+        })?;
+        builder.finish(scene, ledger, control)
+    }
+}
+
+fn extract_solid(
+    scene: &Scene,
+    node_filter: Option<&str>,
+    material_override: Option<MaterialSlotId>,
+    visual_rest_pose: bool,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<PolyMesh, ModelError> {
     control.check()?;
     let mut builder = SolidBuilder::default();
     let flip = external_uvs_need_flip(scene.space);
     let space = scene_space_matrix(scene.space)?;
     let change_winding = scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise);
+    let mut morphs = Vec::new();
     visit_instances(scene, node_filter, ledger, control, |source, ledger| {
+        let instance = source.instance;
+        let mesh = &scene[instance.mesh];
+        if visual_rest_pose {
+            if !instance.collision_role.is_visual() {
+                return Ok(());
+            }
+            active_morphs(
+                instance
+                    .morph_weights
+                    .as_deref()
+                    .unwrap_or(&mesh.default_morph_weights),
+                &mut morphs,
+                ledger,
+                control,
+            )?;
+        }
         for placed in source.placements() {
             control.check()?;
             invert_affine(&placed).map_err(|error| error.at_node(source.node_name))?;
             let matrix = mul(&space, &placed);
             let reverse = change_winding ^ (det3(&placed) < 0.0);
-            for (primitive_index, primitive) in
-                scene[source.instance.mesh].primitives.iter().enumerate()
-            {
+            for (primitive_index, primitive) in mesh.primitives.iter().enumerate() {
                 control.check()?;
                 builder.append(
                     PrimitiveSource {
@@ -168,6 +129,10 @@ pub(crate) fn extract_closed_solid_with_control(
                         primitive_index,
                         matrix,
                         reverse,
+                        targets: &mesh.morph_targets,
+                        morphs: &morphs,
+                        palette: &[],
+                        skin_frame: Ok(IDENTITY),
                     },
                     material_override,
                     flip,
@@ -195,17 +160,13 @@ struct PrimitiveSource<'a> {
     primitive_index: usize,
     matrix: Mat4D,
     reverse: bool,
+    targets: &'a [baozi_core::MorphTargetInfo],
+    morphs: &'a [(usize, f64)],
+    palette: &'a [Mat4D],
+    skin_frame: Result<Mat4D, &'a ModelError>,
 }
 
 impl PrimitiveSource<'_> {
-    fn point(&self, vertex: usize) -> Result<Vec3D, ModelError> {
-        checked_position(transform_point(
-            &self.matrix,
-            self.primitive.positions.get_f64(vertex),
-        ))
-        .map_err(|error| self.context(error))
-    }
-
     fn context(&self, error: ModelError) -> ModelError {
         primitive_context(error, self.node_name, self.primitive_index)
     }
@@ -225,7 +186,7 @@ fn primitive_context(mut error: ModelError, node: &str, primitive: usize) -> Mod
     error.at_node(node)
 }
 
-fn visit_instances(
+pub(crate) fn visit_instances(
     scene: &Scene,
     node_filter: Option<&str>,
     ledger: &mut ModelLedger,
@@ -277,6 +238,7 @@ fn visit_instances(
         for &instance in &node.mesh_instances {
             let source = InstanceSource {
                 node: id,
+                id: instance,
                 node_name: &node_name,
                 instance: &scene[instance],
                 world,
@@ -297,15 +259,16 @@ fn visit_instances(
     Ok(())
 }
 
-struct InstanceSource<'a> {
+pub(crate) struct InstanceSource<'a> {
     node: NodeId,
+    pub(crate) id: MeshInstanceId,
     node_name: &'a str,
-    instance: &'a MeshInstance,
+    pub(crate) instance: &'a MeshInstance,
     world: Mat4D,
 }
 
 impl InstanceSource<'_> {
-    fn placements(&self) -> impl ExactSizeIterator<Item = Mat4D> + '_ {
+    pub(crate) fn placements(&self) -> impl ExactSizeIterator<Item = Mat4D> + '_ {
         let locals = self.instance.instance_transforms.as_deref();
         (0..locals.map_or(1, <[_]>::len)).map(move |index| {
             locals.map_or(self.world, |locals| {
@@ -500,14 +463,15 @@ impl SolidBuilder {
             }
             let mut corners = if let Some(sizes) = &primitive.polygon_face_sizes {
                 let end = start + sizes[face] as usize;
-                let corners = self.face_corners(&source, start..end, face, flip)?;
+                let corners =
+                    self.face_corners(&source, start..end, face, flip, ledger, control)?;
                 start = end;
                 corners
             } else {
                 let indices = primitive.triangle_corners(face).ok_or_else(|| {
                     source.context(non_manifold(format!("invalid topology for face {face}")))
                 })?;
-                self.face_corners(&source, indices, face, flip)?
+                self.face_corners(&source, indices, face, flip, ledger, control)?
             };
             if source.reverse {
                 corners.reverse();
@@ -534,12 +498,15 @@ impl SolidBuilder {
         indices: impl IntoIterator<Item = usize>,
         face: usize,
         flip: bool,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
     ) -> Result<Vec<Corner>, ModelError> {
         let corners = indices
             .into_iter()
             .map(|index| {
+                control.check()?;
                 let vertex = source.primitive.vertex_index(index);
-                let point = source.point(vertex)?;
+                let point = source.point(vertex, ledger, control)?;
                 let key = point.map(f64::to_bits);
                 let id = match self.welded.entry(key) {
                     std::collections::btree_map::Entry::Vacant(entry) => {

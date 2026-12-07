@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use baozi_core::{
     Aabb, AnimationTarget, LogicalMesh, Mat4, MeshId, MeshInstanceId, Node, NodeId,
     NormalTransform, Primitive, Scene, TangentBasis, TextureRole, Vec3,
+    physics::robotics_geometry_parent,
 };
 
 use super::normals::{dot, to_f32, unit};
@@ -18,6 +19,8 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 /// Meshes affected by transform or visibility animation, morphing, or explicit instancing
 /// keep their authored placements. Meshes with material lengths also keep their placements
 /// when the transform may change those lengths.
+/// Rigid bodies, articulated links, and explicit collision owners keep their mesh attachments
+/// in their link frames.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PreTransformVertices;
 
@@ -31,7 +34,7 @@ impl PostProcessPass for PreTransformVertices {
         if scene.mesh_instances.is_empty() {
             return Ok(());
         }
-        let Some(protected) = protected_nodes(scene, ctx)? else {
+        let Some(protected) = protected_nodes(scene, true, ctx)? else {
             ctx.warn(
                 self.name(),
                 "opaque animation targets may change mesh placement; skipped static baking",
@@ -293,6 +296,7 @@ pub(super) fn preserves_lengths(world: Mat4) -> bool {
 
 pub(super) fn protected_nodes(
     scene: &Scene,
+    preserve_collision_owners: bool,
     ctx: &PassContext<'_>,
 ) -> Result<Option<Vec<bool>>, PostProcessError> {
     let mut protected = filled(scene.nodes.len(), false)?;
@@ -331,14 +335,37 @@ pub(super) fn protected_nodes(
         pending.try_reserve(1)?;
         pending.push(node);
     }
+    if preserve_collision_owners {
+        for instance in &scene.mesh_instances {
+            ctx.check_cancelled()?;
+            if instance.collision_role.is_collision() {
+                // Preserve the whole link, including its visual fallback and imported
+                // robotics geometry children, so baking cannot change proxy selection.
+                let owner = scene
+                    .node(instance.node)
+                    .and_then(robotics_geometry_parent)
+                    .unwrap_or(instance.node);
+                pending.try_reserve(1)?;
+                pending.push(owner);
+            }
+        }
+    }
     for (index, node) in scene.nodes.iter().enumerate() {
         checkpoint(Some(ctx), index)?;
-        if !node.visible || is_pinned(&node.metadata) {
+        if !node.visible
+            || node.rigid_body.is_some()
+            || node.joint.is_some()
+            || is_pinned(&node.metadata)
+        {
             pending.try_reserve(1)?;
             pending.push(
                 NodeId::try_from(index)
                     .map_err(|_| PostProcessError::invalid("node arena exceeds u32 indices"))?,
             );
+        }
+        if let Some(parent) = node.parent.filter(|_| node.joint.is_some()) {
+            pending.try_reserve(1)?;
+            pending.push(parent);
         }
     }
     while let Some(id) = pending.pop() {

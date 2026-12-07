@@ -6,11 +6,15 @@ use baozi_core::{
 };
 
 use baozi_export::{ExportContext, ExportError};
+use glam::DMat4;
 
 use super::{
     layer::{Field, Layer, Prim, Value},
+    matrix_values,
     project::{matrix, xform_order},
 };
+
+const TRS_XFORM_OPS: [&str; 3] = ["xformOp:translate", "xformOp:orient", "xformOp:scale"];
 
 #[derive(Default)]
 pub(super) struct Motion<'a> {
@@ -121,34 +125,43 @@ impl Motion<'_> {
             matrix(prim, transform.to_matrix());
             return Ok(());
         };
-        let rest = Trs::from_transform(transform)?;
-        let order = ["xformOp:translate", "xformOp:orient", "xformOp:scale"];
-        let casts = ["float3", "quatf", "float3"];
-        for (slot, (name, type_name)) in order.into_iter().zip(casts).enumerate() {
-            let default = match slot {
-                0 => Value::Vec3(rest.translation),
-                1 => Value::Quat(rest.rotation),
-                _ => Value::Vec3(rest.scale),
-            };
-            let samples = if let Some(curve) = tracks.curve(slot) {
-                let mut samples = Vec::new();
-                reserve(&mut samples, curve.0.timestamps.len())?;
-                for &time in &curve.0.timestamps {
-                    ctx.check_cancelled()?;
-                    let value = if slot == 1 {
-                        Value::Quat(curve.rotation(time))
-                    } else {
-                        Value::Vec3(curve.vector(time))
-                    };
-                    samples.push((time, value));
-                }
-                samples
-            } else {
-                Vec::new()
-            };
-            prim.sampled(name, type_name, default, samples);
+        tracks.write(transform, prim, TRS_XFORM_OPS, ctx)?;
+        xform_order(prim, TRS_XFORM_OPS);
+        Ok(())
+    }
+
+    pub(super) fn world_node(
+        &self,
+        scene: &Scene,
+        id: NodeId,
+        prim: &mut Prim,
+        ctx: &ExportContext<'_>,
+    ) -> Result<(), ExportError> {
+        let mut ancestors = Vec::new();
+        for id in std::iter::successors(Some(id), |&id| scene[id].parent) {
+            ctx.check_cancelled()?;
+            ancestors.push(id);
         }
-        xform_order(prim, order);
+
+        // Rebuild the world transform on the reset prim. Separate animated ops preserve
+        // each track's timestamps and interpolation as the hierarchy is composed.
+        let mut order = vec!["!resetXformStack!".into()];
+        let mut static_transform = DMat4::IDENTITY;
+        for id in ancestors.into_iter().rev() {
+            ctx.check_cancelled()?;
+            let transform = scene[id].transform;
+            if let Some(tracks) = self.node_tracks(id) {
+                append_static_transform(prim, &mut order, static_transform);
+                static_transform = DMat4::IDENTITY;
+                let ops = TRS_XFORM_OPS.map(|op| format!("{op}:Node{}", id.index()));
+                tracks.write(transform, prim, ops.each_ref().map(String::as_str), ctx)?;
+                order.extend(ops);
+            } else {
+                static_transform *= DMat4::from_cols_array(&matrix_values(transform.to_matrix()));
+            }
+        }
+        append_static_transform(prim, &mut order, static_transform);
+        prim.uniform("xformOpOrder", "token[]", Value::Tokens(order));
         Ok(())
     }
 
@@ -214,6 +227,18 @@ impl Motion<'_> {
     }
 }
 
+fn append_static_transform(prim: &mut Prim, order: &mut Vec<String>, transform: DMat4) {
+    if transform != DMat4::IDENTITY {
+        let name = if order.len() == 1 {
+            "xformOp:transform".into()
+        } else {
+            format!("xformOp:transform:part{}", order.len())
+        };
+        prim.attribute(&name, "matrix4d", Value::Matrix(transform.to_cols_array()));
+        order.push(name);
+    }
+}
+
 fn diagnose_curve(
     channel: &AnimationChannel,
     ctx: &mut ExportContext<'_>,
@@ -256,6 +281,39 @@ impl Trs {
 }
 
 impl NodeMotion<'_> {
+    fn write(
+        &self,
+        transform: AuthoredTransform,
+        prim: &mut Prim,
+        order: [&str; 3],
+        ctx: &ExportContext<'_>,
+    ) -> Result<(), ExportError> {
+        let rest = Trs::from_transform(transform)?;
+        let types = ["float3", "quatf", "float3"];
+        for (slot, (name, type_name)) in order.into_iter().zip(types).enumerate() {
+            let default = match slot {
+                0 => Value::Vec3(rest.translation),
+                1 => Value::Quat(rest.rotation),
+                _ => Value::Vec3(rest.scale),
+            };
+            let mut samples = Vec::new();
+            if let Some(curve) = self.curve(slot) {
+                reserve(&mut samples, curve.0.timestamps.len())?;
+                for &time in &curve.0.timestamps {
+                    ctx.check_cancelled()?;
+                    let value = if slot == 1 {
+                        Value::Quat(curve.rotation(time))
+                    } else {
+                        Value::Vec3(curve.vector(time))
+                    };
+                    samples.push((time, value));
+                }
+            }
+            prim.sampled(name, type_name, default, samples);
+        }
+        Ok(())
+    }
+
     fn curve(&self, lane: usize) -> Option<Curve<'_>> {
         self.curves[lane].as_deref().map(Curve)
     }

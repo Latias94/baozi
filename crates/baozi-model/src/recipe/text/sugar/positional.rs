@@ -192,6 +192,7 @@ pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
             args![Field("source"), Field("face_selector"), Field("projection"), Field("pattern"), Field("resolution"), Field("gutter_px")],
         ],
         "mirror" => &[args![Field("source"), Field("axis")]],
+        "collision_proxy" => &[args![Field("source"), Field("kind")]],
         "place_on_top" => &[
             PositionalLayout {
                 requires_pipe: true,
@@ -212,6 +213,20 @@ pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
 
 pub(in crate::recipe::text) fn value_layouts(record: Record, name: &str) -> Option<NamedCall> {
     let (record, variant, layouts): (_, _, &'static [PositionalLayout]) = match (record, name) {
+        (Record::CollisionProxyKind, "convex_hull") => (
+            Record::ConvexHull,
+            "convex_hull",
+            &[args![], args![Field("max_vertices")]],
+        ),
+        (Record::CollisionProxyKind, "convex_decomposition") => (
+            Record::ConvexDecomposition,
+            "convex_decomposition",
+            &[args![
+                Field("max_hulls"),
+                Field("max_concavity"),
+                Field("resolution")
+            ]],
+        ),
         (Record::Attach, "on_top") => (record, "on_top", &[args![], args![Field("gap")]]),
         (Record::Attach, "socket") => (
             record,

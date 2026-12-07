@@ -158,6 +158,8 @@ impl DiagnosticView for baozi_postprocess::PostProcessDiagnostic {
     feature = "export-ply",
     feature = "export-3mf",
     feature = "export-usd",
+    feature = "export-urdf",
+    feature = "export-mjcf",
 ))]
 impl DiagnosticView for baozi_export::ExportDiagnostic {
     fn severity(&self) -> Severity {

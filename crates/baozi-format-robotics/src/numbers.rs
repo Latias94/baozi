@@ -3,8 +3,19 @@ use baozi_import::ImportError;
 use crate::invalid;
 
 pub(crate) fn floats<const N: usize>(text: &str) -> Result<[f32; N], ImportError> {
+    vector(text, scalar)
+}
+
+pub(crate) fn floats64<const N: usize>(text: &str) -> Result<[f64; N], ImportError> {
+    vector(text, scalar64)
+}
+
+fn vector<T: Copy + Default, const N: usize>(
+    text: &str,
+    scalar: impl Fn(&str) -> Result<T, ImportError>,
+) -> Result<[T; N], ImportError> {
     let mut components = text.split_ascii_whitespace();
-    let mut result = [0.0; N];
+    let mut result = [T::default(); N];
     for lane in &mut result {
         *lane = scalar(
             components
@@ -24,4 +35,16 @@ pub(crate) fn scalar(text: &str) -> Result<f32, ImportError> {
         .ok()
         .filter(|value| value.is_finite())
         .ok_or_else(|| invalid("expected a finite number"))
+}
+
+pub(crate) fn scalar64(text: &str) -> Result<f64, ImportError> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| invalid("expected a finite number"))
+}
+
+pub(crate) fn nonnegative(text: &str) -> Option<f64> {
+    scalar64(text).ok().filter(|&value| value >= 0.0)
 }

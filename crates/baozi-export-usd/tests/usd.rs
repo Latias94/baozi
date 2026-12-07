@@ -1,11 +1,11 @@
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationClipId, AnimationInterpolation, AnimationTarget,
-    AnimationValues, AttributeDomain, AuthoredTransform, Camera, CameraProjection, ColorChannel,
-    ColorInterpretation, Image, ImageData, InfluenceRows, LegacyMaterial, Light, LogicalMesh, Mat4,
-    Material, MeshInstanceId, MorphDelta, MorphTargetDeltas, MorphTargetInfo, Node,
-    PbrMetallicRoughness, PbrSpecularGlossiness, Primitive, Quat, Scene, SceneSpace, ShadingModel,
-    Skin, TangentAttribute, TangentBasis, TexcoordChannel, TexcoordValues, Texture, TextureBinding,
-    TextureRole, ToonFactors, TopologyKind, TypedAttribute, Vec3,
+    AnimationValues, AttributeDomain, AuthoredTransform, Camera, CameraProjection, CollisionRole,
+    ColorChannel, ColorInterpretation, Image, ImageData, InfluenceRows, LegacyMaterial, Light,
+    LogicalMesh, Mat4, Material, MeshInstanceId, MorphDelta, MorphTargetDeltas, MorphTargetInfo,
+    Node, PbrMetallicRoughness, PbrSpecularGlossiness, Primitive, Quat, Scene, SceneSpace,
+    ShadingModel, Skin, TangentAttribute, TangentBasis, TexcoordChannel, TexcoordValues, Texture,
+    TextureBinding, TextureRole, ToonFactors, TopologyKind, TypedAttribute, Vec3,
 };
 use baozi_eval::{EvaluatedPrimitive, SceneEvaluator, ScenePose};
 use baozi_export::{
@@ -775,6 +775,64 @@ fn assert_unplaced_skin(error: &ExportErrorKind) {
         ),
         "{error}"
     );
+}
+
+#[test]
+fn skipped_collision_only_instances_do_not_activate_skins_or_skel_root() {
+    let mut scene = triangle_scene();
+    let joint = scene.add_root_node(Node::new());
+    let skin = scene.add_skin(Skin::new(vec![joint], vec![Mat4::IDENTITY]));
+    let proxy = &mut scene.mesh_instances[0];
+    proxy.skin = Some(skin);
+    proxy.collision_role = CollisionRole::Collision;
+    let mesh = proxy.mesh;
+    scene[mesh].primitives[0].influences = Some(InfluenceRows::new(
+        vec![0, 1, 2, 3],
+        vec![0; 3],
+        vec![1.0; 3],
+    ));
+
+    let strict = exporter().with_mode(ExportMode::Strict);
+    let (assets, report) = strict.export_to_memory(OUTPUTS[0], &scene).unwrap();
+    assert!(report.diagnostics.is_empty());
+    let text = std::str::from_utf8(&assets.primary).unwrap();
+    assert!(text.contains("def SkelRoot"));
+    assert!(text.contains("PhysicsCollisionAPI"));
+
+    let visual_only = strict.with_option(UsdExportOptions::default().with_physics(false));
+    for name in OUTPUTS {
+        let (assets, report) = visual_only.export_to_memory(name, &scene).unwrap();
+        assert!(report.diagnostics.is_empty(), "{name}");
+        if name.ends_with(".usda") {
+            let text = std::str::from_utf8(&assets.primary).unwrap();
+            assert!(!text.contains("SkelRoot"));
+        }
+        let restored = readback(assets);
+        assert!(restored.mesh_instances.is_empty(), "{name}");
+        assert!(restored.skins.is_empty(), "{name}");
+    }
+
+    let empty = scene.add_mesh(LogicalMesh::new(Vec::new()));
+    let visible = scene.add_mesh_instance(scene.roots[0], empty).unwrap();
+    scene[visible].skin = Some(skin);
+    scene[visible].collision_role = CollisionRole::VisualAndCollision;
+    let error = visual_only
+        .export_to_memory(OUTPUTS[0], &scene)
+        .unwrap_err();
+    assert_unplaced_skin(error.kind());
+
+    scene[empty] = scene[mesh].clone();
+    let (assets, report) = visual_only.export_to_memory(OUTPUTS[0], &scene).unwrap();
+    assert!(report.diagnostics.is_empty());
+    assert!(
+        std::str::from_utf8(&assets.primary)
+            .unwrap()
+            .contains("def SkelRoot")
+    );
+    let restored = readback(assets);
+    assert_eq!(restored.skins.len(), 1);
+    assert_eq!(restored.mesh_instances.len(), 1);
+    assert!(restored.mesh_instances[0].skin.is_some());
 }
 
 #[test]

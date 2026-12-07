@@ -1,4 +1,4 @@
-use crate::{MetadataMap, TextureBinding, TextureRole};
+use crate::{MetadataMap, PhysicsMaterial, TextureBinding, TextureRole};
 
 /// A scene-level choice for switching primitive materials together.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -99,6 +99,12 @@ pub struct Material {
     pub metadata: MetadataMap,
     /// Zero-based object index in the source glTF document, when retained.
     pub source_index: Option<u32>,
+    /// Authored physical surface properties.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub physics: Option<PhysicsMaterial>,
 }
 
 impl Material {
@@ -188,6 +194,7 @@ impl Material {
                     && factors.thickness_max >= factors.thickness_min
             })
             && self.toon.is_none_or(ToonFactors::is_valid)
+            && self.physics.as_ref().is_none_or(PhysicsMaterial::is_valid)
             && self.bindings.iter().all(TextureBinding::is_valid)
     }
 }
@@ -218,6 +225,7 @@ impl Default for Material {
             bindings: Vec::new(),
             metadata: MetadataMap::new(),
             source_index: None,
+            physics: None,
         }
     }
 }

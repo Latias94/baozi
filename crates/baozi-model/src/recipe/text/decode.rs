@@ -38,7 +38,7 @@ pub(in crate::recipe) fn recipe(
     for (name, value) in object {
         match name.as_str() {
             "schema_version" => {}
-            "name" => recipe.name = item(map, value, &[name], ROOT.field(name), ledger)?,
+            "name" => recipe.name = item(map, value, &[name], ROOT.field(name, None), ledger)?,
             "defs" => named(map, name, value, &mut recipe.defs, ledger)?,
             "materials" => named(map, name, value, &mut recipe.materials, ledger)?,
             "skeletons" => named(map, name, value, &mut recipe.skeletons, ledger)?,
@@ -88,7 +88,7 @@ fn named<T>(
 where
     T: for<'a> Deserialize<'a>,
 {
-    let Shape::Map(shape) = ROOT.field(collection) else {
+    let Shape::Map(shape) = ROOT.field(collection, None) else {
         unreachable!()
     };
     for (name, value) in value.as_object().expect("named record map") {
@@ -112,7 +112,7 @@ fn ordered<T>(
 where
     T: for<'a> Deserialize<'a>,
 {
-    let Shape::Array(shape) = ROOT.field(collection) else {
+    let Shape::Array(shape) = ROOT.field(collection, None) else {
         unreachable!()
     };
     for (index, value) in value
@@ -237,7 +237,10 @@ fn field_shape(value: &Value, shape: Shape, key: &str) -> Shape {
     if matches!(shape, Shape::Node) {
         NodeFields::new(value.get("op").and_then(Value::as_str).unwrap_or_default()).field(key)
     } else {
-        shape.field(key)
+        let variant = value
+            .as_object()
+            .and_then(|object| shape.joint_variant(object));
+        shape.field(key, variant)
     }
 }
 

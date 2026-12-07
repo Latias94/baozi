@@ -1,4 +1,7 @@
-use crate::{CameraId, LightId, Mat4, MeshInstanceId, MetadataMap, NodeId, Quat, Vec3};
+use crate::{
+    CameraId, KinematicJoint, LightId, Mat4, MeshInstanceId, MetadataMap, NodeId, Quat,
+    RigidBodyPhysics, Vec3,
+};
 
 /// A hierarchy entry with an authored local transform and scene entity attachments.
 ///
@@ -51,6 +54,18 @@ pub struct Node {
     /// Cameras, transforms, and joint deformation are independent of visibility.
     #[cfg_attr(feature = "serde", serde(default = "default_node_visible"))]
     pub visible: bool,
+    /// Mass properties in this node's local frame.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub rigid_body: Option<RigidBodyPhysics>,
+    /// Kinematic joint connecting this node to its parent link.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub joint: Option<KinematicJoint>,
 }
 
 impl Default for Node {
@@ -66,6 +81,8 @@ impl Default for Node {
             metadata: MetadataMap::new(),
             source_index: None,
             visible: true,
+            rigid_body: None,
+            joint: None,
         }
     }
 }

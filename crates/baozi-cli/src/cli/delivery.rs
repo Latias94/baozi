@@ -118,6 +118,8 @@ pub(crate) enum ExportFormatArg {
     Obj,
     Stl,
     Ply,
+    Urdf,
+    Mjcf,
 }
 
 impl ExportFormatArg {
@@ -132,6 +134,8 @@ impl ExportFormatArg {
             Self::Obj => "obj",
             Self::Stl => "stl",
             Self::Ply => "ply",
+            Self::Urdf => "urdf",
+            Self::Mjcf => "mjcf",
         }
     }
 }
@@ -161,13 +165,13 @@ pub(crate) struct ContactArgs {
 }
 
 impl ContactArgs {
-    pub(crate) fn check_flags(&self, contact_preview: bool) -> Result<(), &'static str> {
+    pub(crate) fn check_flags(&self, uses_contact_config: bool) -> Result<(), &'static str> {
         if !self.check_contacts
-            && !contact_preview
+            && !uses_contact_config
             && (self.contact_tolerance.is_some() || self.near_gap.is_some())
         {
             return Err(
-                "--contact-tolerance and --near-gap require --check-contacts or a contact preview with --render --mode contact.",
+                "--contact-tolerance and --near-gap require --check-contacts, --kinematic-sweep, or a contact preview.",
             );
         }
         let config = self.config();
@@ -199,6 +203,19 @@ pub(super) fn nonnegative_meters(raw: &str) -> Result<f64, &'static str> {
 }
 
 #[derive(Args)]
+pub(crate) struct SweepArgs {
+    /// Check sampled joint poses for intersections.
+    #[arg(long)]
+    pub(crate) kinematic_sweep: bool,
+    /// Samples per movable joint [default: 9, range: 2-33].
+    #[arg(long, value_parser = clap::value_parser!(u8).range(2..=33), requires = "kinematic_sweep")]
+    pub(crate) sweep_samples: Option<u8>,
+    /// Allow direct joint neighbors to intersect while retaining them in the report.
+    #[arg(long, requires = "kinematic_sweep")]
+    pub(crate) exempt_direct_joint_neighbors: bool,
+}
+
+#[derive(Args)]
 pub(crate) struct LintArgs {
     pub(crate) input: PathBuf,
     /// Write a structured audit report to stdout.
@@ -218,6 +235,8 @@ pub(crate) struct LintArgs {
     pub(crate) clip: Option<String>,
     #[command(flatten)]
     pub(crate) contacts: ContactArgs,
+    #[command(flatten)]
+    pub(crate) sweep: SweepArgs,
     /// Return status 1 if a finding reaches this severity.
     #[arg(long, value_enum, default_value_t = FailOn::Error)]
     pub(crate) fail_on: FailOn,

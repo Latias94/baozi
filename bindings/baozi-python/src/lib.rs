@@ -41,8 +41,9 @@ fn repr_option(value: Option<impl std::fmt::Debug>) -> String {
 }
 
 /// Loads a file and resolves related assets relative to its directory.
+/// Set `include_collision_geometry=True` to retain URDF and MJCF collision geometry.
 #[pyfunction]
-#[pyo3(signature = (path, *, mode="lenient", gltf_strict_preset=None, limits=None, pipeline=None, pack_uvs=None, cancellation=None, on_progress=None))]
+#[pyo3(signature = (path, *, mode="lenient", gltf_strict_preset=None, limits=None, pipeline=None, pack_uvs=None, cancellation=None, on_progress=None, include_collision_geometry=false))]
 #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
 fn load_file(
     py: Python<'_>,
@@ -54,8 +55,16 @@ fn load_file(
     pack_uvs: Option<&Bound<'_, PyAny>>,
     cancellation: Option<&Bound<'_, CancellationToken>>,
     on_progress: Option<Py<PyAny>>,
+    include_collision_geometry: bool,
 ) -> PyResult<ImportReport> {
-    let options = LoadOptions::parse(mode, gltf_strict_preset, limits, pipeline, pack_uvs)?;
+    let options = LoadOptions::parse(
+        mode,
+        gltf_strict_preset,
+        limits,
+        pipeline,
+        pack_uvs,
+        include_collision_geometry,
+    )?;
     let control = OperationControl::new(py, cancellation, on_progress)?;
     let report = py.detach(|| control.importer(options.importer()).read_file(path));
     control.check_callback(py)?;
@@ -64,8 +73,9 @@ fn load_file(
 }
 
 /// Loads a self-contained byte string using its name as a format hint.
+/// Set `include_collision_geometry=True` to retain URDF and MJCF collision geometry.
 #[pyfunction]
-#[pyo3(signature = (name, data, *, mode="lenient", gltf_strict_preset=None, limits=None, pipeline=None, pack_uvs=None, cancellation=None, on_progress=None))]
+#[pyo3(signature = (name, data, *, mode="lenient", gltf_strict_preset=None, limits=None, pipeline=None, pack_uvs=None, cancellation=None, on_progress=None, include_collision_geometry=false))]
 #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
 fn load_bytes(
     py: Python<'_>,
@@ -78,8 +88,16 @@ fn load_bytes(
     pack_uvs: Option<&Bound<'_, PyAny>>,
     cancellation: Option<&Bound<'_, CancellationToken>>,
     on_progress: Option<Py<PyAny>>,
+    include_collision_geometry: bool,
 ) -> PyResult<ImportReport> {
-    let options = LoadOptions::parse(mode, gltf_strict_preset, limits, pipeline, pack_uvs)?;
+    let options = LoadOptions::parse(
+        mode,
+        gltf_strict_preset,
+        limits,
+        pipeline,
+        pack_uvs,
+        include_collision_geometry,
+    )?;
     let control = OperationControl::new(py, cancellation, on_progress)?;
     let input = data.as_bytes();
     let input_limit = options

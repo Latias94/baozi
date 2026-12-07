@@ -74,6 +74,8 @@ pub const FACADE_FEATURES: &[&str] = &[
     "format-usd,parallel",
     "image-codec,parallel",
     "session",
+    "export-urdf",
+    "export-mjcf",
 ];
 
 pub const FUZZ_TARGETS: &[&str] = &[
@@ -162,8 +164,8 @@ mod tests {
     }
 
     #[test]
-    fn four_feature_shards_cover_all_42_profiles() {
-        assert_four_shards(FACADE_FEATURES, 42, [11, 11, 10, 10]);
+    fn four_feature_shards_cover_all_44_profiles() {
+        assert_four_shards(FACADE_FEATURES, 44, [11, 11, 11, 11]);
         let workflow = include_str!("../../../.github/workflows/validation-jobs.yml");
         let (_, isolated) = workflow.split_once("\n  isolated-features:\n").unwrap();
         let job: Vec<_> = isolated

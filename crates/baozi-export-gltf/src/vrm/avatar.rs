@@ -16,6 +16,7 @@ pub(super) struct OutputIds<'a> {
     pub instance_nodes: &'a [Vec<usize>],
     pub meshes: Option<&'a [Value]>,
     pub images: &'a [Option<usize>],
+    pub material_ids: &'a [Option<usize>],
     pub material_destinations: &'a BTreeMap<usize, BTreeSet<usize>>,
 }
 
@@ -43,7 +44,7 @@ impl OutputIds<'_> {
             .into_iter()
             .flatten()
             .copied()
-            .chain(destinations.is_none().then_some(source))
+            .chain(self.material_ids[source].filter(|_| destinations.is_none()))
     }
 }
 

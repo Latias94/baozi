@@ -6,6 +6,7 @@ mod quat;
 mod vec;
 
 pub use aabb::Aabb;
+pub(crate) use mat::two_sum;
 pub use mat::{Mat4, NormalTransform};
 pub use quat::Quat;
 pub use vec::{Vec2, Vec3, Vec4};

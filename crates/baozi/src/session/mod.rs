@@ -8,6 +8,8 @@ mod delivery;
     feature = "export-ply",
     feature = "export-3mf",
     feature = "export-usd",
+    feature = "export-urdf",
+    feature = "export-mjcf",
 ))]
 mod export;
 mod host;

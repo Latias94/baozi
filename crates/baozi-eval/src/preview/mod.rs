@@ -163,7 +163,7 @@ fn render_scene(
 
 /// Renders the visible geometry of a scene using a pose sampled from that scene.
 ///
-/// Mesh instances inherit node visibility. When the scene has no mesh instance records,
+/// Mesh instances with a visual role inherit node visibility. When there are no instance records,
 /// its authored meshes are rendered in mesh-local coordinates. Triangles are drawn on both
 /// sides, and points and lines contribute to bounds and coverage reporting.
 ///
@@ -232,6 +232,8 @@ pub fn render_pose_preview_with_inspection(
 /// Renders contact evidence at a sampled pose using the supplied audit thresholds and limits.
 ///
 /// Always uses [`PreviewMode::Contact`], regardless of `config.mode` or `contacts.enabled`.
+/// Collision-only proxies contribute to the report. Surface evidence is drawn on rendered
+/// instances that also participated in contact analysis.
 /// The contact phase uses the smaller of the preview and contact memory limits, including
 /// the shared wide pose. Budget exhaustion in the contact phase is reported as incomplete.
 pub fn render_pose_contact_preview(
@@ -356,8 +358,7 @@ fn render_pose(
     let parts = (config.mode == PreviewMode::PartId)
         .then(|| PartIds::build(&input, admission.part_labels))
         .transpose()?;
-    let wide = inspection
-        .uses_wide_pose(config)
+    let wide = (inspection.uses_wide_pose(config) || pose.has_joint_motion())
         .then(|| WidePose::new(scene, pose, cancellation))
         .transpose()?;
     let analysis = match contacts {

@@ -7,7 +7,7 @@ use crate::{EvaluatedPrimitive, SceneEvaluator, WidePose, check_cancelled, check
 use super::albedo::{AlbedoTriangle, PrimitiveAlbedo};
 use super::budget::{Admission, reserve};
 use super::clip::ClipPlane;
-use super::contact::ContactPaint;
+use super::contact::{ContactPaint, body_index};
 use super::part_id::PartIds;
 use super::scene::{PrimitivePlacement, Recenter, SceneInput};
 use super::shaded::{FrameScratch, MaterialSamples, PrimitiveShaded, ShadedTriangle};
@@ -84,7 +84,7 @@ impl<'scene> Geometry<'scene> {
             material_samples: std::mem::take(&mut admission.material_samples),
             next_color: 0,
         };
-        let mut body_index = 0;
+        let mut occurrence = 0;
         scene.visit_meshes(|source| {
             let weights =
                 if builder.input.mode == PreviewMode::Shaded && source.placement_count() != 0 {
@@ -95,19 +95,19 @@ impl<'scene> Geometry<'scene> {
             for placement in 0..source.placement_count() {
                 checkpoint(scene.cancellation, placement)?;
                 let first_triangle = geometry.triangles.len();
-                let ghost = geometry.ghost_alpha.is_some() && admission.focus != Some(body_index);
+                let style = PlacementStyle {
+                    occurrence,
+                    ghost: geometry.ghost_alpha.is_some() && admission.focus != Some(occurrence),
+                    contact_body: builder
+                        .input
+                        .contact
+                        .map(|analysis| body_index(analysis, source.placements, placement)),
+                };
                 for primitive in source.primitives(placement) {
                     check_cancelled(scene.cancellation)?;
-                    builder.append(
-                        &mut geometry,
-                        &primitive,
-                        weights,
-                        coverage,
-                        body_index,
-                        ghost,
-                    )?;
+                    builder.append(&mut geometry, &primitive, weights, coverage, style)?;
                 }
-                body_index += 1;
+                occurrence += 1;
                 if geometry.triangles.len() > first_triangle {
                     if source.is_unplaced() {
                         coverage.unplaced_meshes_rendered += 1;
@@ -145,6 +145,13 @@ struct Builder<'a, 'scene> {
     next_color: usize,
 }
 
+#[derive(Clone, Copy)]
+struct PlacementStyle {
+    occurrence: usize,
+    ghost: bool,
+    contact_body: Option<usize>,
+}
+
 impl<'scene> Builder<'_, 'scene> {
     fn append(
         &mut self,
@@ -152,8 +159,7 @@ impl<'scene> Builder<'_, 'scene> {
         placed: &PrimitivePlacement<'scene>,
         weights: &[f32],
         coverage: &mut CoverageReport,
-        body_index: usize,
-        ghost: bool,
+        style: PlacementStyle,
     ) -> Result<(), PreviewError> {
         let primitive = placed.primitive;
         if primitive.topology == TopologyKind::Polygons
@@ -162,7 +168,7 @@ impl<'scene> Builder<'_, 'scene> {
                 TopologyKind::Triangles | TopologyKind::TriangleStrip | TopologyKind::TriangleFan
             ) && primitive.face_count() != 0)
         {
-            self.surface(geometry, placed, weights, coverage, body_index, ghost)?;
+            self.surface(geometry, placed, weights, coverage, style)?;
         }
         Ok(())
     }
@@ -173,8 +179,7 @@ impl<'scene> Builder<'_, 'scene> {
         placed: &PrimitivePlacement<'scene>,
         weights: &[f32],
         coverage: &mut CoverageReport,
-        body_index: usize,
-        ghost: bool,
+        style: PlacementStyle,
     ) -> Result<(), PreviewError> {
         let vertex_start = geometry.vertices.len();
         let triangle_start = geometry.triangles.len();
@@ -237,7 +242,9 @@ impl<'scene> Builder<'_, 'scene> {
                 self.input
                     .contact
                     .expect("contact geometry has contact evidence"),
-                body_index,
+                style
+                    .contact_body
+                    .expect("contact placement has a body index"),
             ),
             _ => FaceAppearance::Plain,
         };
@@ -259,7 +266,7 @@ impl<'scene> Builder<'_, 'scene> {
                 polygon_scale,
                 cancellation,
                 section,
-                ghost,
+                ghost: style.ghost,
             },
         )?;
         let triangles = &mut geometry.triangles[triangle_start..];
@@ -281,7 +288,7 @@ impl<'scene> Builder<'_, 'scene> {
             self.color_meshlets(vertices, triangles, vertex_start, cancellation)?;
         }
         if let Some(parts) = self.input.parts {
-            let color = parts.color(body_index);
+            let color = parts.color(style.occurrence);
             for (index, triangle) in triangles.iter_mut().enumerate() {
                 checkpoint(cancellation, index)?;
                 triangle.color = color;

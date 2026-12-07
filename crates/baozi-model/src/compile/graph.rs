@@ -6,11 +6,12 @@ use crate::csg::CsgControl;
 use crate::error::ModelError;
 use crate::recipe::{InstanceNode, NodeDef, Recipe};
 
-pub(super) fn validate(
+pub(crate) fn validate(
     recipe: &Recipe,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
+    control.check()?;
     ledger.charge_buffer(recipe.defs.len(), 4 * size_of::<&str>())?;
     let mut graph = Graph {
         recipe,
@@ -75,8 +76,11 @@ impl<'recipe> Graph<'recipe, '_, '_> {
             | NodeDef::ArrayRadial { source, .. }
             | NodeDef::ConditionExternal { source, .. }
             | NodeDef::FitBounds { source, .. }
-            | NodeDef::CollisionProxy { source, .. }
             | NodeDef::DefineSockets { source, .. } => self.visit(source),
+            NodeDef::CollisionProxy { source, kind, .. } => {
+                kind.validate()?;
+                self.visit(source)
+            }
             NodeDef::Boolean { left, right, .. }
             | NodeDef::Align {
                 source: left,
@@ -120,6 +124,7 @@ impl<'recipe> Graph<'recipe, '_, '_> {
         parent: Option<&PlacementPath<'_>>,
     ) -> Result<(), ModelError> {
         for (index, placement) in placements.iter().enumerate() {
+            self.control.check()?;
             let path = PlacementPath {
                 group,
                 parent,
@@ -134,6 +139,10 @@ impl<'recipe> Graph<'recipe, '_, '_> {
             }
             self.visit(&placement.source)
                 .map_err(|error| path.attribute(placement, error))?;
+            if let Some(collision) = &placement.collision {
+                self.visit(collision)
+                    .map_err(|error| path.attribute(placement, error))?;
+            }
             self.placements(&placement.children, group, Some(&path))?;
         }
         Ok(())

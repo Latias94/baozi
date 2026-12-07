@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 
 use baozi::formats::gltf::GltfStrictPreset;
+use baozi::formats::mjcf::{MjcfGeometryMode, MjcfOptions};
+use baozi::formats::urdf::{UrdfGeometryMode, UrdfOptions};
 use baozi::postprocess::{
     NormalizeAnchor, NormalizeMode, NormalizeScene, PackUvs, UvPackDestination, UvPackScope,
     UvTexelDensity,
@@ -18,6 +20,7 @@ use crate::error;
 pub(crate) struct LoadOptions {
     mode: ImportMode,
     gltf_strict_preset: Option<GltfStrictPreset>,
+    include_collision_geometry: bool,
     pub limits: ImportLimits,
     passes: PipelineOptions,
 }
@@ -29,6 +32,7 @@ impl LoadOptions {
         limits: Option<&Bound<'_, PyDict>>,
         pipeline: Option<&Bound<'_, PyDict>>,
         pack_uvs: Option<&Bound<'_, PyAny>>,
+        include_collision_geometry: bool,
     ) -> PyResult<Self> {
         let mode = if strict(mode)? {
             ImportMode::Strict
@@ -53,6 +57,7 @@ impl LoadOptions {
         Ok(Self {
             mode,
             gltf_strict_preset,
+            include_collision_geometry,
             limits: import_limits(limits)?,
             passes: PipelineOptions::parse(pipeline, pack_uvs)?,
         })
@@ -64,6 +69,13 @@ impl LoadOptions {
             .with_limits(self.limits);
         if let Some(preset) = self.gltf_strict_preset {
             importer = importer.with_option(preset);
+        }
+        if self.include_collision_geometry {
+            importer = importer
+                .with_option(
+                    UrdfOptions::default().with_geometry_mode(UrdfGeometryMode::VisualAndCollision),
+                )
+                .with_option(MjcfOptions::default().with_geometry_mode(MjcfGeometryMode::AllGeoms));
         }
         match self.passes.pipeline() {
             Some(pipeline) => importer.with_postprocess(pipeline),

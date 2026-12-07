@@ -488,7 +488,12 @@ impl Scene {
                     .map(|parent| worlds[parent.index()])
                     .or(fitted_parent);
                 let world = parent_world.map_or(local, |parent| parent * local);
-                if fitted_parent.is_some() && (!world.is_affine() || !world.is_finite()) {
+                if fitted_parent.is_some()
+                    && (!world.is_affine()
+                        || !world.is_finite()
+                        || node.rigid_body.is_some()
+                            && !crate::physics::valid_rigid_body_transform(world))
+                {
                     return Err(SceneFitError::Unrepresentable);
                 }
                 worlds[id.index()] = world;

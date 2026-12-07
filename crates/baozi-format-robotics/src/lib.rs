@@ -11,6 +11,8 @@ mod numbers;
 #[cfg(any(feature = "urdf", feature = "mjcf"))]
 mod orientation;
 #[cfg(any(feature = "urdf", feature = "mjcf"))]
+mod physics;
+#[cfg(any(feature = "urdf", feature = "mjcf"))]
 mod primitives;
 #[cfg(any(feature = "urdf", feature = "mjcf"))]
 mod xml;

@@ -73,18 +73,21 @@ impl<'a> Projection<'a> {
             if let Some(uses) = self.material_uses.take() {
                 self.materials = uses.destinations(builder.ctx)?;
             }
-            if let Some(destinations) = self.materials.get(&id.index()) {
-                for &index in destinations {
-                    builder.ctx.check_cancelled()?;
-                    let id = MaterialId::try_from(index)
-                        .map_err(|_| ExportError::invalid_data("glTF material ID exceeds u32"))?;
-                    let mapped = pointer
-                        .with_host(GltfPointerHost::Material(id))
-                        .expect("material pointer");
-                    targets.extend(Target::prepare(builder, mapped, &base)?);
-                }
-            } else {
-                targets.extend(Target::prepare(builder, pointer, &base)?);
+            let destinations = self.materials.get(&id.index());
+            let original = builder.resources.materials[id.index()];
+            for index in destinations
+                .into_iter()
+                .flatten()
+                .copied()
+                .chain(original.filter(|_| destinations.is_none()))
+            {
+                builder.ctx.check_cancelled()?;
+                let id = MaterialId::try_from(index)
+                    .map_err(|_| ExportError::invalid_data("glTF material ID exceeds u32"))?;
+                let mapped = pointer
+                    .with_host(GltfPointerHost::Material(id))
+                    .expect("material pointer");
+                targets.extend(Target::prepare(builder, mapped, &base)?);
             }
         } else if pointer.is_bool() && matches!(pointer.host(), GltfPointerHost::Node(_)) {
             // The graph emits source nodes in arena order and appends attachment nodes afterward.

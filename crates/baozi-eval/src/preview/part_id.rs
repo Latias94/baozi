@@ -20,9 +20,7 @@ impl<'a> PartIds<'a> {
     }
 
     pub(super) fn build(input: &SceneInput<'a>, budget: LabelBudget) -> Result<Self, PreviewError> {
-        let labels = Labels::build(input.scene, input.pose, budget, input.cancellation, |_| {
-            true
-        })?;
+        let labels = Labels::build(input.visual_sources(), budget, |_| true)?;
         let mut colors = Vec::new();
         reserve(&mut colors, budget.occurrences)?;
         colors.resize(budget.occurrences, [0; 3]);

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::default_true;
+use crate::error::{ModelError, ModelErrorKind};
 
 /// One host-provided cleanup step in an external scene's source space.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -45,14 +46,52 @@ pub enum ExternalCleanupStep {
 }
 
 /// Shape of a collision proxy enclosing the evaluated source geometry.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum CollisionProxyKind {
     /// Axis-aligned box with the exact expanded bounds.
     #[default]
     Box,
     /// Y-aligned capsule enclosing all corners of the expanded bounds.
     Capsule,
+    /// Convex enclosure of the source vertices.
+    ConvexHull {
+        /// Optional vertex limit, at least four. Any simplification stays conservative.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_vertices: Option<u32>,
+    },
+    /// Convex enclosures of recursively split regions of a closed solid.
+    ConvexDecomposition {
+        /// Maximum number of hulls (`1..=32`).
+        max_hulls: u32,
+        /// Positive relative hull volume excess at which splitting stops.
+        max_concavity: f64,
+        /// Plane sampling resolution (`4..=32`).
+        resolution: u32,
+    },
+}
+
+impl CollisionProxyKind {
+    pub(crate) fn validate(self) -> Result<(), ModelError> {
+        let message = match self {
+            Self::ConvexHull {
+                max_vertices: Some(limit),
+            } if limit < 4 => "convex_hull max_vertices must be at least 4",
+            Self::ConvexDecomposition {
+                max_hulls,
+                max_concavity,
+                resolution,
+            } if !(1..=32).contains(&max_hulls)
+                || !(4..=32).contains(&resolution)
+                || !max_concavity.is_finite()
+                || max_concavity <= 0.0 =>
+            {
+                "convex_decomposition requires max_hulls in 1..=32, resolution in 4..=32, and finite positive max_concavity"
+            }
+            _ => return Ok(()),
+        };
+        Err(ModelError::new(ModelErrorKind::InvalidRecipe, message))
+    }
 }
 
 pub(super) fn default_proxy_segments() -> u32 {

@@ -1,4 +1,4 @@
-use baozi_eval::audit::ContactAuditConfig;
+use baozi_eval::audit::{ContactAuditConfig, KinematicSweepConfig};
 use serde::{Deserialize, Serialize};
 
 use crate::{FindingSeverity, error::invalid};
@@ -115,6 +115,29 @@ impl From<&ContactConfig> for ContactAuditConfig {
     }
 }
 
+/// Sampling options for articulated collision verification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct KinematicSweepSpec {
+    /// Samples per movable joint, between 2 and 33 inclusive.
+    pub samples_per_joint: usize,
+    /// Sample joint pairs when the scene has at most four movable joints.
+    pub check_pairs: bool,
+    /// Ignore intersections between direct joint neighbors for the pass/fail decision.
+    pub exempt_direct_joint_neighbors: bool,
+}
+
+impl Default for KinematicSweepSpec {
+    fn default() -> Self {
+        let config = KinematicSweepConfig::default();
+        Self {
+            samples_per_joint: config.samples_per_joint,
+            check_pairs: config.check_pairs,
+            exempt_direct_joint_neighbors: config.exempt_direct_joint_neighbors,
+        }
+    }
+}
+
 /// Verification policy shared by edit, lint, and build.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -131,6 +154,9 @@ pub struct VerifySpec {
     pub contact_config: ContactConfig,
     /// Pose for the audit and requested previews.
     pub pose: PoseRequest,
+    /// Run a sampled joint sweep and reject non-exempt intersections or incomplete results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinematic_sweep: Option<KinematicSweepSpec>,
 }
 
 impl Default for VerifySpec {
@@ -142,6 +168,7 @@ impl Default for VerifySpec {
             for_export: None,
             contact_config: ContactConfig::default(),
             pose: PoseRequest::default(),
+            kinematic_sweep: None,
         }
     }
 }
@@ -161,6 +188,13 @@ impl VerifySpec {
             && !time_seconds.is_finite()
         {
             return Err(invalid("pose time must be finite"));
+        }
+        if self
+            .kinematic_sweep
+            .as_ref()
+            .is_some_and(|sweep| !(2..=33).contains(&sweep.samples_per_joint))
+        {
+            return Err(invalid("kinematic sweep requires 2..=33 samples per joint"));
         }
         Ok(())
     }

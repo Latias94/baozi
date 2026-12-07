@@ -19,9 +19,11 @@ impl SessionHost for BaoziSessionHost {
             ("draco", cfg!(feature = "draco")),
             ("export-3mf", cfg!(feature = "export-3mf")),
             ("export-gltf", cfg!(feature = "export-gltf")),
+            ("export-mjcf", cfg!(feature = "export-mjcf")),
             ("export-obj", cfg!(feature = "export-obj")),
             ("export-ply", cfg!(feature = "export-ply")),
             ("export-stl", cfg!(feature = "export-stl")),
+            ("export-urdf", cfg!(feature = "export-urdf")),
             ("export-usd", cfg!(feature = "export-usd")),
             ("format-3mf", cfg!(feature = "format-3mf")),
             ("format-bvh", cfg!(feature = "format-bvh")),
@@ -126,6 +128,8 @@ impl SessionHost for BaoziSessionHost {
         feature = "export-ply",
         feature = "export-3mf",
         feature = "export-usd",
+        feature = "export-urdf",
+        feature = "export-mjcf",
     ))]
     fn export_scene(
         &self,

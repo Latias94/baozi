@@ -377,7 +377,7 @@ pub(super) fn polygon_arc(mesh: Arc<PolyMesh>) -> Evaluated {
     Evaluated::new(Shape::Polygon(mesh, counts), bounds)
 }
 
-fn group(children: Vec<Placement>) -> Evaluated {
+pub(super) fn group(children: Vec<Placement>) -> Evaluated {
     let bounds = union_bounds(children.iter().filter_map(|child| child.bounds));
     Evaluated::new(Shape::Group(children.into()), bounds)
 }

@@ -21,6 +21,8 @@ struct SpatialSummary<'a> {
     triangle_count: u64,
     #[serde(flatten)]
     contact: Option<ContactSummary<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kinematic_sweep_passed: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -74,6 +76,7 @@ impl Evaluation<'_, '_> {
     pub(crate) fn spatial_summary(
         &self,
         prepared: &PreparedScene,
+        kinematic_sweep_passed: Option<bool>,
     ) -> Result<serde_json::Value, SessionError> {
         let scene = &prepared.build.scene;
         let sampled = prepared.pose.as_ref();
@@ -97,6 +100,7 @@ impl Evaluation<'_, '_> {
                 .contacts
                 .as_ref()
                 .map(|analysis| (&analysis.report).into()),
+            kinematic_sweep_passed,
             ..SpatialSummary::default()
         };
         for source in visible_mesh_placements(scene, sampled, cancel).map_err(eval_error)? {

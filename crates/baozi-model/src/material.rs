@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use baozi_core::{
-    AlphaMode, BlendMode, ClearcoatFactors, Material, PbrMetallicRoughness, ShadingModel,
-    TextureId, TextureRole, TransmissionFactors,
+    AlphaMode, BlendMode, ClearcoatFactors, Material, PbrMetallicRoughness, PhysicsMaterial,
+    ShadingModel, TextureId, TextureRole, TransmissionFactors,
 };
 use serde::{Deserialize, Serialize};
 
@@ -270,6 +270,18 @@ pub struct MaterialDef {
     /// Occlusion texture strength in `[0, 1]`. The default is `1`.
     #[serde(skip_serializing_if = "default_one")]
     pub occlusion_strength: Option<f32>,
+    /// Homogeneous density in kilograms per cubic meter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density_kg_m3: Option<f64>,
+    /// Finite nonnegative static friction coefficient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub static_friction: Option<f64>,
+    /// Finite nonnegative dynamic friction coefficient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_friction: Option<f64>,
+    /// Coefficient of restitution in `[0, 1]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restitution: Option<f64>,
 }
 
 impl Default for MaterialDef {
@@ -294,6 +306,10 @@ impl Default for MaterialDef {
             emissive_texture: None,
             occlusion_texture: None,
             occlusion_strength: None,
+            density_kg_m3: None,
+            static_friction: None,
+            dynamic_friction: None,
+            restitution: None,
         }
     }
 }
@@ -335,13 +351,28 @@ impl MaterialDef {
                 "material factors must be finite and within their allowed ranges",
             ));
         }
+        if !self.physics().is_valid() {
+            return Err(ModelError::new(
+                ModelErrorKind::InvalidRecipe,
+                "material physics requires positive density, nonnegative friction, and restitution in [0, 1]",
+            ));
+        }
         for (_, slot) in self.texture_slots() {
             slot.validate()?;
         }
         Ok(())
     }
 
-    /// Resolves named textures and lowers the PBR factors and bindings to a scene material.
+    fn physics(&self) -> PhysicsMaterial {
+        let mut physics = PhysicsMaterial::default();
+        physics.density_kg_m3 = self.density_kg_m3;
+        physics.static_friction = self.static_friction;
+        physics.dynamic_friction = self.dynamic_friction;
+        physics.restitution = self.restitution;
+        physics
+    }
+
+    /// Resolves textures and lowers PBR and physical properties to a scene material.
     pub fn lower(
         &self,
         name: &str,
@@ -354,6 +385,8 @@ impl MaterialDef {
             roughness: self.roughness,
         });
         material.name = Some(name.to_owned());
+        let physics = self.physics();
+        material.physics = (!physics.is_empty()).then_some(physics);
         material.double_sided = self.double_sided;
         material.emissive = self.emissive;
         material.emissive_strength = self.emissive_strength.unwrap_or(1.0);

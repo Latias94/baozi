@@ -97,7 +97,8 @@ impl Admission {
             focus,
             ..Self::default()
         };
-        let wide = inspection.uses_wide_pose(config);
+        let wide = inspection.uses_wide_pose(config)
+            || input.pose.is_some_and(|pose| pose.has_joint_motion());
         let wide_bytes = if wide {
             match WidePose::bytes(input.scene, input.cancellation) {
                 Ok(bytes) => within("memory_bytes", Some(bytes), budget.max_memory_bytes)?,

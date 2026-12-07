@@ -54,6 +54,7 @@ pub(super) fn write(
                 .and_then(Value::as_array)
                 .map(Vec::as_slice),
             images: &builder.image_ids,
+            material_ids: &builder.resources.materials,
             material_destinations: &material_destinations,
         };
         let use_extension = is_v1 && avatar.humanoid.is_some() && avatar.meta.is_some();

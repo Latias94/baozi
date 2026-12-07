@@ -17,6 +17,7 @@ mod pose;
 mod recipe_input;
 mod render;
 mod session;
+mod sweep;
 
 pub(crate) use session::CliHost;
 mod validate;
@@ -30,7 +31,7 @@ use baozi::{
     CancellationToken, Diagnostic, ImportLimits, ImportMode, ImportReport, Importer, Scene,
 };
 
-use crate::cli::{Command, GltfStrictPresetArg};
+use crate::cli::{Command, ExportFormatArg, GltfStrictPresetArg};
 use crate::output::OutputContext;
 
 pub(crate) enum Outcome {
@@ -98,6 +99,28 @@ fn importer(
     } else {
         importer
     }
+}
+
+fn with_collision_geometry(importer: Importer) -> Importer {
+    use baozi::formats::mjcf::{MjcfGeometryMode, MjcfOptions};
+    use baozi::formats::urdf::{UrdfGeometryMode, UrdfOptions};
+
+    importer
+        .with_option(
+            UrdfOptions::default().with_geometry_mode(UrdfGeometryMode::VisualAndCollision),
+        )
+        .with_option(MjcfOptions::default().with_geometry_mode(MjcfGeometryMode::AllGeoms))
+}
+
+fn format_preserves_physics(format: ExportFormatArg) -> bool {
+    matches!(
+        format,
+        ExportFormatArg::Urdf
+            | ExportFormatArg::Mjcf
+            | ExportFormatArg::Usda
+            | ExportFormatArg::Usdc
+            | ExportFormatArg::Usdz
+    )
 }
 
 fn with_import_progress(importer: Importer, enabled: bool) -> Importer {

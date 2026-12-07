@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use baozi_core::{Node, NodeId};
+use baozi_core::{CollisionRole, MeshInstanceId, Node, NodeId};
 
 use super::{SceneLowerer, core_matrix, core_trs, geometry};
 use crate::budget::overflow;
@@ -11,6 +11,8 @@ use crate::external::core_affine_to_row_major;
 use crate::material::MaterialSlotId;
 use crate::math::{IDENTITY, Mat4D, invert_affine, mul, trs};
 use crate::socket::Socket;
+
+mod link;
 
 #[derive(Clone, Copy)]
 struct Context<'a> {
@@ -22,6 +24,23 @@ struct Context<'a> {
     reconcile_mating: bool,
     path: &'a str,
     depth: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LinkGeometryRole {
+    Preserve,
+    Visual,
+    Collision,
+}
+
+impl LinkGeometryRole {
+    pub(super) fn map_role(self, source: CollisionRole) -> Option<CollisionRole> {
+        match self {
+            Self::Preserve => Some(source),
+            Self::Visual => source.is_visual().then_some(CollisionRole::Visual),
+            Self::Collision => Some(CollisionRole::Collision),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -62,32 +81,47 @@ impl SceneLowerer<'_> {
         self.ledger.check_depth(context.depth)?;
         let start = self.scene.nodes.len();
         let path = placement_path(placement.name.as_deref(), context)?;
-        let (mut content, target) = self.placement_nodes(placement, *context)?;
+        let (mut content, target) = self.placement_nodes(placement, *context).map_err(|error| {
+            if placement.link.is_some() {
+                error.at_node(&path)
+            } else {
+                error
+            }
+        })?;
         let material = context.inherited_material.or(placement.material);
         content.inherited_material = material;
         content.path = &path;
         content.depth += 1;
         let content_node = content.parent.expect("placement has a scene node");
-        let exact_to_local = mul(&invert_affine(&content.actual)?, &content.exact);
+        let exact_to_local = if placement.link.is_some() {
+            content.pending
+        } else {
+            mul(&invert_affine(&content.actual)?, &content.exact)
+        };
         let geometry_exact = mul(&content.exact, &placement.value.mat);
         self.publish_sockets(placement, &path, &geometry_exact)?;
-        self.emit_shape(
-            placement,
-            content_node,
-            &content.actual,
-            &geometry_exact,
-            material,
-        )?;
-
         let mut anonymous_index = 0;
-        if let Shape::Group(children) = &placement.value.shape {
-            let source = Context {
-                exact: geometry_exact,
-                pending: mul(&content.pending, &placement.value.mat),
-                reconcile_mating: content.reconcile_mating || placement.value.reconcile_mating,
-                ..content
-            };
-            self.children(children, &source, &mut anonymous_index, None)?;
+        if let Some(link) = &placement.link {
+            self.emit_link(placement, link, &content, &mut anonymous_index)
+                .map_err(|error| error.at_node(&path))?;
+        } else {
+            self.emit_shape(
+                placement,
+                content_node,
+                &content.actual,
+                &geometry_exact,
+                material,
+                None,
+            )?;
+            if let Shape::Group(children) = &placement.value.shape {
+                let source = Context {
+                    exact: geometry_exact,
+                    pending: mul(&content.pending, &placement.value.mat),
+                    reconcile_mating: content.reconcile_mating || placement.value.reconcile_mating,
+                    ..content
+                };
+                self.children(children, &source, &mut anonymous_index, None)?;
+            }
         }
         let mut nodes = PlacedNodes {
             node: content_node,
@@ -112,6 +146,9 @@ impl SceneLowerer<'_> {
         placement: &Placement,
         mut context: Context<'a>,
     ) -> Result<(Context<'a>, NodeId), ModelError> {
+        if let Some(link) = &placement.link {
+            return self.link_node(placement, link, context);
+        }
         let exact = mul(&context.exact, &placement.mat);
         // Keep inherited transforms outside the local TRS that animation can replace.
         let needs_frame = placement.name.is_some()
@@ -146,6 +183,17 @@ impl SceneLowerer<'_> {
         );
         let id = self.add_node(context.parent, node)?;
         context.parent = Some(id);
+        self.register_placement(placement, id)?;
+        if let Some(mount) = &placement.mount
+            && mount.child_offset != IDENTITY
+        {
+            self.frame_node(&mut context, &mount.child_offset)?;
+        }
+        context.exact = exact;
+        Ok((context, id))
+    }
+
+    fn register_placement(&mut self, placement: &Placement, id: NodeId) -> Result<(), ModelError> {
         if let Some(name) = &placement.name
             && self.named.insert(name.clone(), id).is_some()
         {
@@ -154,13 +202,7 @@ impl SceneLowerer<'_> {
                 format!("duplicate placement {name:?}"),
             ));
         }
-        if let Some(mount) = &placement.mount
-            && mount.child_offset != IDENTITY
-        {
-            self.frame_node(&mut context, &mount.child_offset)?;
-        }
-        context.exact = exact;
-        Ok((context, id))
+        Ok(())
     }
 
     fn frame_node(&mut self, context: &mut Context<'_>, matrix: &Mat4D) -> Result<(), ModelError> {
@@ -242,8 +284,14 @@ impl SceneLowerer<'_> {
         actual: &Mat4D,
         geometry_exact: &Mat4D,
         material: Option<MaterialSlotId>,
-    ) -> Result<(), ModelError> {
-        let residual = mul(&invert_affine(actual)?, geometry_exact);
+        link_role: Option<LinkGeometryRole>,
+    ) -> Result<Option<MeshInstanceId>, ModelError> {
+        let geometry_actual = if link_role.is_some() {
+            &IDENTITY
+        } else {
+            actual
+        };
+        let residual = mul(&invert_affine(geometry_actual)?, geometry_exact);
         let skin = if let Some(bind) = &placement.skin {
             let skeletons = Arc::clone(&self.skeletons);
             let skeleton = skeletons.get(&bind.skeleton).ok_or_else(|| {
@@ -264,7 +312,7 @@ impl SceneLowerer<'_> {
                     geometry::PolygonPlacement {
                         residual: &residual,
                         world: geometry_exact,
-                        actual,
+                        actual: geometry_actual,
                     },
                     material,
                     (self.smooth_angle_deg, self.normal_weighting),
@@ -294,10 +342,10 @@ impl SceneLowerer<'_> {
                             "cannot skin an empty solid",
                         ))
                     } else {
-                        Ok(())
+                        Ok(None)
                     };
                 }
-                geometry::rebase_surface(&mut surface, actual, self.control)?;
+                geometry::rebase_surface(&mut surface, geometry_actual, self.control)?;
                 let skin_geometry = skin.as_ref().map(|(_, weights)| geometry::SkinGeometry {
                     weights,
                     provenance: Some(solid.provenance()),
@@ -305,20 +353,32 @@ impl SceneLowerer<'_> {
                 });
                 geometry::surface_mesh(surface, material, self.control, skin_geometry)?
             }
-            Shape::Group(_) => return Ok(()),
+            Shape::Group(_) => return Ok(None),
             Shape::External(external) => {
-                return self.external(&external.scene, node, &residual, material);
+                if let Some(role) = link_role {
+                    self.external_on_link(&external.scene, node, &residual, material, role)?;
+                } else {
+                    self.external(&external.scene, node, &residual, material)?;
+                }
+                return Ok(None);
             }
         };
-        if let Some((skin_id, _)) = skin {
+        if link_role.is_some() || skin.is_some() {
             mesh.name.clone_from(&placement.name);
-            let mesh_node = self.add_node(Some(node), Node::new())?;
-            let instance = self.add_mesh(mesh_node, mesh)?;
-            self.scene[instance].skin = Some(skin_id);
-        } else {
-            self.add_mesh(node, mesh)?;
         }
-        Ok(())
+        let mesh_node = if skin.is_some() && link_role.is_none() {
+            self.add_node(Some(node), Node::new())?
+        } else {
+            node
+        };
+        let instance = self.add_mesh(mesh_node, mesh)?;
+        self.scene[instance].skin = skin.map(|(id, _)| id);
+        if let Some(role) = link_role {
+            self.scene[instance].collision_role = role
+                .map_role(CollisionRole::Visual)
+                .expect("generated link geometry is retained");
+        }
+        Ok(Some(instance))
     }
 }
 

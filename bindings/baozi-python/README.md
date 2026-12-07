@@ -47,6 +47,8 @@ fitted.export_file(Path("model.usdz"))
 
 `load_file(path, *, mode="lenient", limits=None, pipeline=None)` accepts a string or `PathLike[str]` and resolves dependencies through the native filesystem relative to the model directory. `load_bytes(name, data, *, mode="lenient", limits=None, pipeline=None)` accepts `bytes` and uses `name` as a format hint. Use it for self-contained assets. A sidecar unavailable to `load_bytes` is observed as `failed`. A missing file resolved through `load_file` is observed as `missing`.
 
+Pass `include_collision_geometry=True` to either loader to retain URDF collision elements and all MJCF geom groups for physics export or kinematic sweep analysis. The default is `False` (visual geometry only).
+
 In Baozi 0.2.0, Strict glTF and GLB imports default to the `"khronos_validator"` preset. It accepts and normalizes near-unit directions and rotations within the Khronos Validator tolerances. To require the tighter unit checks, pass `mode="strict", gltf_strict_preset="exact"` to either loader. `GltfStrictPreset` types both preset names. Supplying a preset in lenient mode raises `ValueError`.
 
 The import plugins support OBJ/MTL, PLY, STL, glTF/GLB/VRM, 3MF, FBX, COLLADA, USD/USDZ, BVH, URDF, and MJCF within Baozi's format profiles. Both loaders return `ImportReport` with the `scene`, a format ID, `diagnostics`, and `observed_assets`. Use `has_warnings` and `has_errors` to check for the corresponding diagnostic severities. Each observation contains a path, status, and byte count when loaded. [Format profiles](https://github.com/Latias94/baozi/blob/main/docs/formats/support-matrix.md)

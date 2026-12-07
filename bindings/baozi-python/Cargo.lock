@@ -44,6 +44,7 @@ dependencies = [
 name = "baozi-core"
 version = "0.2.0"
 dependencies = [
+ "serde",
  "thiserror",
 ]
 
@@ -62,6 +63,7 @@ name = "baozi-eval"
 version = "0.2.0"
 dependencies = [
  "baozi-core",
+ "serde",
 ]
 
 [[package]]

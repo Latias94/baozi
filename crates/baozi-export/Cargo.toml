@@ -22,6 +22,8 @@ fs = ["dep:tempfile", "dep:libc", "dep:same-file"]
 format-stl = ["dep:earcut"]
 format-obj = []
 format-ply = []
+format-urdf = ["format-stl"]
+format-mjcf = ["format-stl"]
 
 [dependencies]
 baozi-core.workspace = true
@@ -48,3 +50,11 @@ required-features = ["format-obj"]
 [[test]]
 name = "ply"
 required-features = ["format-ply"]
+
+[[test]]
+name = "urdf"
+required-features = ["format-urdf"]
+
+[[test]]
+name = "mjcf"
+required-features = ["format-mjcf"]

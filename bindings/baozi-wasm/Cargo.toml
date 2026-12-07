@@ -19,14 +19,15 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = []
 model = ["baozi/model"]
-session = ["model", "baozi/session"]
+session = ["model", "baozi/session", "baozi/export-urdf", "baozi/export-mjcf"]
 model-csg = ["model", "baozi/model-csg"]
 image-codec = ["baozi/image-codec"]
 preview = ["session", "image-codec"]
 
 [dependencies]
 baozi = { path = "../../crates/baozi", version = "0.2.0", default-features = false, features = [
-    "all-formats", "postprocess", "archive", "export", "eval", "draco",
+    "all-formats", "postprocess", "archive", "eval", "draco",
+    "export-gltf", "export-stl", "export-obj", "export-ply", "export-3mf", "export-usd",
 ] }
 js-sys = "0.3"
 serde = { version = "1", features = ["derive"] }

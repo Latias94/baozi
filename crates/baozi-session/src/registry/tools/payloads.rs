@@ -154,6 +154,11 @@ pub(super) fn verify() -> Value {
                 "max_memory_bytes": count(),
             }), &[]),
             "pose": pose(),
+            "kinematic_sweep": nullable(object(json!({
+                "samples_per_joint": {"type": "integer", "minimum": 2, "maximum": 33},
+                "check_pairs": flag(),
+                "exempt_direct_joint_neighbors": flag(),
+            }), &[])),
         }),
         &[],
     )

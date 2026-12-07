@@ -192,12 +192,14 @@ impl RecipeBuilder {
     }
 
     /// Finishes the recipe and checks names, JSON nesting, material factors, and floats.
-    /// Definition references and modeling operations are resolved by the compiler.
+    /// Checks collision references. The compiler resolves geometry and other operations.
     pub fn build(self) -> Result<Recipe, ModelError> {
         if let Some(error) = self.error {
             return Err(error);
         }
-        self.recipe.normalized()
+        let recipe = self.recipe.normalized()?;
+        crate::recipe::validate_collision_references(&recipe, None)?;
+        Ok(recipe)
     }
 }
 
@@ -217,38 +219,6 @@ fn insert_named<T>(
         std::collections::btree_map::Entry::Vacant(entry) => {
             entry.insert(value);
         }
-    }
-}
-
-impl InstanceNode {
-    /// Names the placement so an animation track can target it.
-    pub fn named(mut self, name: impl Into<String>) -> Self {
-        self.name = Some(name.into());
-        self
-    }
-
-    /// Sets the transform relative to the placement's parent.
-    pub fn transformed(mut self, transform: TransformDef) -> Self {
-        self.transform = transform;
-        self
-    }
-
-    /// Grounds the transformed placement on its parent's `Y = 0` plane.
-    pub fn grounded(mut self) -> Self {
-        self.ground = true;
-        self
-    }
-
-    /// Overrides the placement's material with a named recipe material.
-    pub fn with_material(mut self, material: impl Into<String>) -> Self {
-        self.material = Some(material.into());
-        self
-    }
-
-    /// Appends a child placement relative to this placement's frame.
-    pub fn with_child(mut self, child: Self) -> Self {
-        self.children.push(child);
-        self
     }
 }
 
@@ -497,6 +467,12 @@ fn normalize_placements(placements: &mut [InstanceNode]) -> Result<(), ModelErro
         if let Some(skin) = &mut placement.skin {
             procedural::normalize_skin(skin)?;
         }
+        if let Some(body) = placement.rigid_body {
+            body.validate()?;
+        }
+        if let Some(joint) = &mut placement.joint {
+            joint.normalize()?;
+        }
         normalize_placements(&mut placement.children)?;
     }
     Ok(())
@@ -713,7 +689,10 @@ fn normalize_node(node: &mut NodeDef) -> Result<(), ModelError> {
                 .iter_mut()
                 .chain(fit_box_m.iter_mut().flatten()),
         ),
-        NodeDef::CollisionProxy { margin_m, .. } => normalize_numbers([margin_m]),
+        NodeDef::CollisionProxy { kind, margin_m, .. } => {
+            kind.validate()?;
+            normalize_numbers([margin_m])
+        }
         NodeDef::AutoUv {
             angle_threshold_deg,
             ..

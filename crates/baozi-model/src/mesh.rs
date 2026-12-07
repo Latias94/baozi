@@ -18,6 +18,7 @@ mod face_surface;
 mod logical_faces;
 mod uv_atlas;
 mod validation;
+pub(crate) use validation::SolidShell;
 
 pub use edge_marks::EdgeMarks;
 use face_surface::FaceSurface;
@@ -628,13 +629,13 @@ fn tetrahedron_volume([a, b, c]: [Vec3D; 3], origin: Vec3D) -> f64 {
 }
 
 #[derive(Default)]
-struct VolumeSum {
-    total: f64,
+pub(crate) struct VolumeSum {
+    pub(crate) total: f64,
     correction: f64,
 }
 
 impl VolumeSum {
-    fn add(&mut self, volume: f64) {
+    pub(crate) fn add(&mut self, volume: f64) {
         let contribution = volume - self.correction;
         let next = self.total + contribution;
         self.correction = (next - self.total) - contribution;

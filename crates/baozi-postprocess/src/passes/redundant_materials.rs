@@ -326,12 +326,23 @@ impl PartialEq for MaterialKey<'_> {
                 && a.anisotropy == b.anisotropy
                 && a.iridescence == b.iridescence
                 && a.toon == b.toon
+                && a.physics.map(physics_bits) == b.physics.map(physics_bits)
                 && a.bindings == b.bindings
                 && a.metadata == b.metadata)
     }
 }
 
 impl Eq for MaterialKey<'_> {}
+
+pub(super) fn physics_bits(physics: PhysicsMaterial) -> [Option<u64>; 4] {
+    [
+        physics.density_kg_m3,
+        physics.static_friction,
+        physics.dynamic_friction,
+        physics.restitution,
+    ]
+    .map(|value| value.map(f64_bits))
+}
 
 impl Hash for MaterialKey<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -356,6 +367,7 @@ impl Hash for MaterialKey<'_> {
             anisotropy,
             iridescence,
             toon,
+            physics,
             bindings,
             metadata,
             ..
@@ -453,6 +465,7 @@ impl Hash for MaterialKey<'_> {
             )
         })
         .hash(state);
+        physics.map(physics_bits).hash(state);
         bindings.len().hash(state);
         for binding in bindings {
             let TextureBinding {

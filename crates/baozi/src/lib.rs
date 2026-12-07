@@ -11,6 +11,7 @@ pub mod model_cleanup;
 pub mod session;
 
 pub use baozi_core as scene;
+pub use baozi_core::physics;
 pub use baozi_core::{
     Aabb, CancellationToken, Mat4, Quat, Scene, SceneSpace, SharedBytes, Validated, Vec2, Vec3,
     Vec4,
@@ -87,6 +88,8 @@ pub fn load_bytes(name: &str, bytes: &[u8]) -> Result<ImportReport, ImportError>
     feature = "export-ply",
     feature = "export-3mf",
     feature = "export-usd",
+    feature = "export-urdf",
+    feature = "export-mjcf",
 ))]
 pub mod export;
 
@@ -97,6 +100,8 @@ pub mod export;
     feature = "export-ply",
     feature = "export-3mf",
     feature = "export-usd",
+    feature = "export-urdf",
+    feature = "export-mjcf",
 ))]
 pub use export::{
     ExportError, ExportErrorKind, ExportMode, ExportOption, ExportOptions, ExportReport,
@@ -113,6 +118,8 @@ pub use export::{
         feature = "export-ply",
         feature = "export-3mf",
         feature = "export-usd",
+        feature = "export-urdf",
+        feature = "export-mjcf",
     ),
 ))]
 pub use export::export_file;

@@ -14,7 +14,7 @@ use crate::{PassContext, PostProcessError, PostProcessPass, context::ArenaEdit};
 
 /// Combines adjacent, compatible triangle draws in their original draw order.
 ///
-/// Consecutive instances with matching placements can also join across singly referenced
+/// Consecutive instances with matching placements and collision roles can also join across singly referenced
 /// static meshes attached to the same node. Blended and transmissive draws keep their boundaries.
 /// Opaque animation pointers prevent rewriting mesh and primitive indices.
 /// A direct glTF source index survives only when all merged meshes carry the same one.
@@ -450,6 +450,7 @@ fn merge_placements(
                 let active = draws.last_mut().filter(|merge| merge.sources.end == count);
                 let left = active.as_ref().map_or(last, |merge| &merge.draw);
                 if keep.instance_transforms != next.instance_transforms
+                    || keep.collision_role != next.collision_role
                     || mesh.name != other.name
                     || !same_metadata(&mesh.metadata, &other.metadata)
                     || !same_metadata(&keep.metadata, &next.metadata)

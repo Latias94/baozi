@@ -1,19 +1,19 @@
 //! Project MJCF bodies and visual elements into scene nodes.
 //! Frame elements carry pose and default-class scope without adding nodes.
-//! Keep ordered joint metadata in the local coordinates of its owning body.
+//! Joint metadata retains the authored body frame.
 
 use baozi_core::{
-    Camera, CameraId, CameraProjection, LegacyAttenuation, Light, LightId, LightKind, MetadataMap,
-    MetadataValue, Node, NodeId, Vec3,
+    Camera, CameraId, CameraProjection, CollisionRole, LegacyAttenuation, Light, LightId,
+    LightKind, MetadataValue, Node, NodeId, RigidBodyKind, RigidBodyPhysics,
 };
 use baozi_import::{ImportContext, ImportError};
 
 use crate::{
-    Build, copy_text, invalid,
+    Build,
+    build::GeometryPlacement,
+    copy_text, invalid,
     numbers::{floats, scalar},
-    orientation,
-    primitives::Shape,
-    push,
+    orientation, push,
     xml::Element,
 };
 
@@ -21,10 +21,15 @@ use super::{
     MjcfGeometryMode, MjcfOptions,
     assets::Assets,
     at,
-    defaults::{Attributes, Defaults, Pose, RigidPose},
-    document::{Compiler, boolean},
-    location, metadata,
+    defaults::{Attributes, Defaults, Pose, RigidPose, coordinates},
+    document::{Compiler, boolean, integer},
+    geometry::{self, Geometry},
+    joints::{JointNames, JointSource, free_joint},
+    location, metadata, metadata_key,
+    physics::{self, Inertia},
 };
+
+const COLLISION_OMITTED: &str = "baozi.robotics.collision_omitted";
 
 pub(super) fn read<'a>(
     model: &'a Element,
@@ -39,6 +44,8 @@ pub(super) fn read<'a>(
         defaults,
         assets,
         options,
+        joint_names: JointNames::read(model, build.ctx)?,
+        world_link: None,
         build,
     };
     for element in model.named("worldbody") {
@@ -80,7 +87,16 @@ struct World<'a, 'b, 'ctx, 'io> {
     defaults: &'a Defaults<'a>,
     assets: Assets<'a>,
     options: &'b MjcfOptions,
+    joint_names: JointNames<'a>,
+    world_link: Option<NodeId>,
     build: &'b mut Build<'ctx, 'io>,
+}
+
+#[derive(Default)]
+struct BodyData<'a> {
+    items: Vec<MetadataValue>,
+    first: Option<JointSource<'a>>,
+    inertial: Option<(&'a Element, Scope<'a>)>,
 }
 
 impl<'a> World<'a, '_, '_, '_> {
@@ -135,68 +151,185 @@ impl<'a> World<'a, '_, '_, '_> {
             frame: RigidPose::IDENTITY,
         };
         let pose = Pose::read(attributes, self.compiler)?;
-        let mut body = scope.node(element, pose.rigid, self.build.ctx)?;
-        let mut joints = Vec::new();
-        self.collect_joints(element, body_scope, &mut joints)?;
-        if !joints.is_empty() {
+        let mut pose = scope.frame.compose(pose.rigid, element)?;
+        let mut body = Node::new();
+        body.name = name(element, self.build.ctx)?;
+        let mut data = BodyData::default();
+        self.collect_body(element, body_scope, &mut data)?;
+        body.rigid_body = self.body_inertia(element, body_scope, &data)?;
+
+        let mut parent = scope.parent;
+        if data.items.len() == 1
+            && let Some(first) = data.first.as_ref()
+        {
+            if let Some(reference) = first.reference {
+                metadata(
+                    &mut body.metadata,
+                    "mjcf.joint.ref",
+                    MetadataValue::Float(reference),
+                    self.build,
+                )?;
+            }
+            if let Some(joint) = first.typed(&mut self.joint_names, self.build.ctx)? {
+                // Shift the node origin to the joint. Undo that shift for attachments.
+                let pivot = first.position;
+                pose = pose.compose(RigidPose::translated(pivot), element)?;
+                body_scope.frame = RigidPose::translated(pivot.map(|value| -value));
+                if let Some(inertial) = &mut body.rigid_body {
+                    for (center, offset) in inertial.center_of_mass.iter_mut().zip(pivot) {
+                        *center -= offset;
+                    }
+                }
+                body.joint = Some(joint);
+                if parent.is_none() {
+                    parent = Some(self.world_link()?);
+                }
+            }
+        }
+        body.transform = pose.authored();
+        if !data.items.is_empty() {
             metadata(
                 &mut body.metadata,
                 "mjcf.joint.items",
-                MetadataValue::Array(joints),
+                MetadataValue::Array(data.items),
                 self.build,
             )?;
         }
-        body_scope.parent = Some(self.build.node(scope.parent, body)?);
+        body_scope.parent = Some(self.build.node(parent, body)?);
         self.children(element, body_scope)
     }
 
-    fn collect_joints(
+    fn world_link(&mut self) -> Result<NodeId, ImportError> {
+        if let Some(id) = self.world_link {
+            return Ok(id);
+        }
+        let mut world = Node::new();
+        world.name = Some(copy_text("world", self.build.ctx)?);
+        world.rigid_body = Some(RigidBodyPhysics::new(
+            RigidBodyKind::Static,
+            0.0,
+            [0.0; 3],
+            [0.0; 6],
+        ));
+        let id = self.build.node(None, world)?;
+        self.world_link = Some(id);
+        Ok(id)
+    }
+
+    fn collect_body(
         &self,
         element: &'a Element,
         scope: Scope<'a>,
-        joints: &mut Vec<MetadataValue>,
+        data: &mut BodyData<'a>,
     ) -> Result<(), ImportError> {
         // Walk through frame wrappers in document order. A nested body owns
         // its own joint list, and freejoint bypasses class defaults.
         for child in &element.children {
             self.build.ctx.check_cancelled()?;
             let properties = match child.name.as_str() {
-                "joint" => joint(
-                    self.defaults.attributes(child, scope.class)?,
-                    scope.frame,
-                    self.compiler,
-                    self.build,
-                )?,
+                "joint" => {
+                    let attributes = self.defaults.attributes(child, scope.class)?;
+                    let (source, properties) =
+                        JointSource::read(attributes, scope.frame, self.compiler, self.build)?;
+                    if data.items.is_empty() {
+                        data.first = Some(source);
+                    }
+                    properties
+                }
                 "freejoint" => free_joint(child, self.build)?,
+                "inertial" => {
+                    data.inertial.get_or_insert((child, scope));
+                    continue;
+                }
                 "frame" => {
-                    self.collect_joints(child, self.frame_scope(child, scope)?, joints)?;
+                    self.collect_body(child, self.frame_scope(child, scope)?, data)?;
                     continue;
                 }
                 _ => continue,
             };
-            push(joints, MetadataValue::Map(properties), self.build.ctx)?;
+            push(
+                &mut data.items,
+                MetadataValue::Map(properties),
+                self.build.ctx,
+            )?;
         }
         Ok(())
     }
 
+    fn body_inertia(
+        &mut self,
+        element: &'a Element,
+        scope: Scope<'a>,
+        data: &BodyData<'a>,
+    ) -> Result<Option<RigidBodyPhysics>, ImportError> {
+        if let Some((element, scope)) = data.inertial {
+            return Ok(self
+                .defaults
+                .attributes(element, scope.class)
+                .ok()
+                .and_then(|attributes| physics::inertial(attributes, scope.frame, self.compiler)));
+        }
+        if data.items.is_empty() {
+            return Ok(None);
+        }
+        let mut inertia = Inertia::default();
+        if self.collect_inertia(element, scope, &mut inertia)? {
+            inertia.finish(element, self.build.ctx)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn collect_inertia(
+        &mut self,
+        element: &'a Element,
+        scope: Scope<'a>,
+        inertia: &mut Inertia,
+    ) -> Result<bool, ImportError> {
+        for child in &element.children {
+            self.build.ctx.check_cancelled()?;
+            let complete = match child.name.as_str() {
+                "geom" => inertia.include_geom(
+                    self.defaults.attributes(child, scope.class)?,
+                    scope.frame,
+                    self.compiler,
+                    self.build.ctx,
+                )?,
+                "frame" => self.collect_inertia(child, self.frame_scope(child, scope)?, inertia)?,
+                _ => continue,
+            };
+            if !complete {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn geom(&mut self, attributes: Attributes<'a>, scope: Scope<'a>) -> Result<(), ImportError> {
         let group = attributes.parse("group", integer)?.unwrap_or(0);
+        let visible_group = (0..=2).contains(&group);
         let selected = match &self.options.geometry_mode {
-            MjcfGeometryMode::VisualOnly => (0..=2).contains(&group),
+            MjcfGeometryMode::VisualOnly => visible_group,
             MjcfGeometryMode::AllGeoms => true,
             MjcfGeometryMode::GroupFilter(groups) => groups.binary_search(&group).is_ok(),
         };
         if !selected {
+            if matches!(self.options.geometry_mode, MjcfGeometryMode::VisualOnly) && group >= 3 {
+                let (contype, conaffinity) = geometry::contact(attributes)?;
+                if (contype != 0 || conaffinity != 0)
+                    && !self.build.scene.metadata.contains_key(COLLISION_OMITTED)
+                {
+                    let key = metadata_key(COLLISION_OMITTED, self.build)?;
+                    self.build
+                        .scene
+                        .metadata
+                        .insert(key, MetadataValue::Bool(true));
+                }
+            }
             return Ok(());
         }
         let element = attributes.element;
-        let kind = attributes.attr("type").unwrap_or_else(|| {
-            if attributes.attr("mesh").is_some() {
-                "mesh"
-            } else {
-                "sphere"
-            }
-        });
+        let kind = geometry::kind(attributes);
         if kind != "mesh" && attributes.attr("mesh").is_some_and(|name| !name.is_empty()) {
             return self.build.ctx.recover(
                 "mjcf.geom_mesh_fit",
@@ -205,7 +338,7 @@ impl<'a> World<'a, '_, '_, '_> {
             );
         }
         let pose = Pose::read(attributes, self.compiler)?;
-        let shape = match geometry(
+        let shape = match Geometry::read(
             kind,
             attributes,
             pose.segment_length,
@@ -221,8 +354,13 @@ impl<'a> World<'a, '_, '_, '_> {
                 );
             }
         };
-        let contype = attributes.parse("contype", integer)?.unwrap_or(1);
-        let conaffinity = attributes.parse("conaffinity", integer)?.unwrap_or(1);
+        let (contype, conaffinity) = geometry::contact(attributes)?;
+        let friction = geometry::friction(attributes)?;
+        let role = match (visible_group, contype != 0 || conaffinity != 0) {
+            (true, true) => CollisionRole::VisualAndCollision,
+            (false, true) => CollisionRole::Collision,
+            (_, false) => CollisionRole::Visual,
+        };
         let mut geom = scope.node(element, pose.rigid, self.build.ctx)?;
         for (key, value) in [
             ("mjcf.geom.group", group),
@@ -236,191 +374,31 @@ impl<'a> World<'a, '_, '_, '_> {
                 self.build,
             )?;
         }
+        if let Some(friction) = friction {
+            metadata(
+                &mut geom.metadata,
+                "mjcf.geom.friction",
+                MetadataValue::Vec3(friction.map(|value| value as f32)),
+                self.build,
+            )?;
+        }
         let id = self.build.node(scope.parent, geom)?;
-        let material =
-            self.assets
-                .material(attributes, shape.is_some(), self.compiler, self.build)?;
+        let material = self.assets.material(
+            attributes,
+            shape.is_some(),
+            friction.map(|[sliding, ..]| sliding),
+            self.compiler,
+            self.build,
+        )?;
+        let placement = GeometryPlacement { material, role };
         if let Some(shape) = shape {
             self.build
-                .primitive(id, shape, self.options.primitive_segments, material)
+                .primitive(id, shape, self.options.primitive_segments, placement)
         } else {
             self.assets
-                .mesh(attributes, id, self.compiler, material, self.build)
+                .mesh(attributes, id, self.compiler, placement, self.build)
         }
     }
-}
-
-enum Geometry {
-    Primitive(Shape),
-    Mesh,
-    Unsupported,
-}
-
-fn geometry(
-    kind: &str,
-    attributes: Attributes<'_>,
-    length: Option<f32>,
-    plane_extent: f32,
-) -> Result<Geometry, ImportError> {
-    if length.is_some() && !matches!(kind, "capsule" | "cylinder" | "ellipsoid" | "box") {
-        return Err(at(
-            attributes.element,
-            "MJCF fromto requires a capsule, cylinder, ellipsoid, or box",
-        ));
-    }
-    if kind == "mesh" {
-        return Ok(Geometry::Mesh);
-    }
-    let [x, y, z] = attributes.parse("size", geom_size)?.unwrap_or([0.0; 3]);
-    let half_length = length.map(|length| 0.5 * length);
-    let radii = half_length.map_or([x, y, z], |half_length| [x, x, half_length]);
-    let shape = match kind {
-        "plane" => Shape::Plane {
-            half_extents: [x, y].map(|extent| if extent == 0.0 { plane_extent } else { extent }),
-        },
-        "sphere" => Shape::Sphere { radius: x },
-        "cylinder" => Shape::Cylinder {
-            radius: x,
-            half_length: half_length.unwrap_or(y),
-        },
-        "capsule" => {
-            let half_length = half_length.unwrap_or(y);
-            if half_length <= 0.0 {
-                return Err(at(
-                    attributes.element,
-                    "MJCF capsule half-length must be positive",
-                ));
-            }
-            Shape::Capsule {
-                radius: x,
-                half_length,
-            }
-        }
-        "ellipsoid" => Shape::Ellipsoid { radii },
-        "box" => Shape::Box {
-            half_extents: radii,
-        },
-        _ => return Ok(Geometry::Unsupported),
-    };
-    Ok(Geometry::Primitive(shape))
-}
-
-fn geom_size(value: &str) -> Result<[f32; 3], ImportError> {
-    let mut result = [0.0; 3];
-    let mut parts = value.split_ascii_whitespace();
-    for lane in &mut result {
-        let Some(part) = parts.next() else {
-            return Ok(result);
-        };
-        *lane = scalar(part)?;
-    }
-    if parts.next().is_some() {
-        return Err(invalid("MJCF geom size takes at most three components"));
-    }
-    Ok(result)
-}
-
-fn joint(
-    attributes: Attributes<'_>,
-    frame: RigidPose,
-    compiler: Compiler<'_>,
-    build: &Build<'_, '_>,
-) -> Result<MetadataMap, ImportError> {
-    let kind = attributes.attr("type").unwrap_or("hinge");
-    if !matches!(kind, "free" | "ball" | "slide" | "hinge") {
-        return Err(at(
-            attributes.element,
-            format_args!("unknown MJCF joint type {kind}"),
-        ));
-    }
-    let mut properties = joint_identity(attributes.element, kind, build)?;
-    let mut pos = attributes.parse("pos", floats)?.unwrap_or([0.0; 3]);
-    let mut axis = attributes.parse("axis", floats)?.unwrap_or([0.0, 0.0, 1.0]);
-    if frame != RigidPose::IDENTITY {
-        // Map the anchor as a point and the axis as a direction. Only the
-        // anchor receives the enclosing frame's translation.
-        let frame = frame.authored().to_matrix();
-        let position = frame.transform_point3(Vec3::from(pos));
-        let direction = frame.transform_vector3(Vec3::from(axis));
-        if !position.is_finite() || !direction.is_finite() {
-            return Err(at(
-                attributes.element,
-                "composed MJCF joint position or axis exceeds the finite range",
-            ));
-        }
-        pos = position.to_array();
-        axis = direction.to_array();
-    }
-    let damping = attributes.parse("damping", scalar)?.unwrap_or(0.0);
-    let range = attributes.parse::<[f32; 2]>("range", floats)?;
-    let limited = match attributes.attr("limited").unwrap_or("auto") {
-        "auto" if range.is_some() && !compiler.autolimits => {
-            return Err(at(
-                attributes.element,
-                "MJCF joint range requires explicit limited when autolimits is false",
-            ));
-        }
-        "auto" => range.is_some() && kind != "free",
-        value => {
-            boolean(value).map_err(|error| error.with_location(location(attributes.element)))?
-        }
-    };
-    metadata(&mut properties, "pos", MetadataValue::Vec3(pos), build)?;
-    metadata(&mut properties, "axis", MetadataValue::Vec3(axis), build)?;
-    metadata(
-        &mut properties,
-        "limited",
-        MetadataValue::Bool(limited),
-        build,
-    )?;
-    metadata(
-        &mut properties,
-        "damping",
-        MetadataValue::Float(f64::from(damping)),
-        build,
-    )?;
-    if let Some(mut range) = range {
-        if compiler.degrees && matches!(kind, "hinge" | "ball") {
-            range = range.map(f32::to_radians);
-        }
-        metadata(&mut properties, "range", MetadataValue::Vec2(range), build)?;
-    }
-    Ok(properties)
-}
-
-fn free_joint(element: &Element, build: &Build<'_, '_>) -> Result<MetadataMap, ImportError> {
-    let mut properties = joint_identity(element, "free", build)?;
-    metadata(
-        &mut properties,
-        "limited",
-        MetadataValue::Bool(false),
-        build,
-    )?;
-    metadata(&mut properties, "damping", MetadataValue::Float(0.0), build)?;
-    Ok(properties)
-}
-
-fn joint_identity(
-    element: &Element,
-    kind: &str,
-    build: &Build<'_, '_>,
-) -> Result<MetadataMap, ImportError> {
-    let mut properties = MetadataMap::new();
-    metadata(
-        &mut properties,
-        "type",
-        MetadataValue::String(copy_text(kind, build.ctx)?),
-        build,
-    )?;
-    if let Some(name) = element.attr("name") {
-        metadata(
-            &mut properties,
-            "name",
-            MetadataValue::String(copy_text(name, build.ctx)?),
-            build,
-        )?;
-    }
-    Ok(properties)
 }
 
 fn camera(
@@ -575,9 +553,7 @@ fn light(
     if !light.is_valid() {
         return Err(at(element, "invalid MJCF light parameters"));
     }
-    let pos = attributes
-        .parse("pos", floats)?
-        .map_or(Vec3::ZERO, Vec3::from);
+    let pos = attributes.parse("pos", coordinates)?.unwrap_or([0.0; 3]);
     let dir = attributes.parse("dir", floats)?.unwrap_or([0.0, 0.0, -1.0]);
     let rotation = orientation::zaxis(dir.map(|component| -component))
         .map_err(|error| error.with_location(location(element)))?;
@@ -594,11 +570,4 @@ fn name(element: &Element, ctx: &ImportContext<'_>) -> Result<Option<String>, Im
         .attr("name")
         .map(|name| copy_text(name, ctx))
         .transpose()
-}
-
-fn integer(value: &str) -> Result<i32, ImportError> {
-    value
-        .trim()
-        .parse()
-        .map_err(|_| invalid("expected an MJCF integer"))
 }

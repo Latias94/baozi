@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::budget::{ModelBudget, ModelLedger};
+use crate::csg::CsgControl;
 use crate::error::ModelError;
 use crate::material::MaterialDef;
 use crate::rig::{SkeletonDef, SkinBindDef};
@@ -19,6 +20,7 @@ mod node;
 pub mod params;
 /// Declarative sweep paths.
 pub mod path;
+mod physics;
 pub(crate) mod surface;
 /// Parsing and formatting for the `.bzi 1` recipe language.
 pub mod text;
@@ -30,10 +32,14 @@ pub use conditioning::{CollisionProxyKind, ExternalCleanupStep};
 pub use node::NodeDef;
 pub use params::{ParamDecl, ParamKind, ParamValue, ResolvedRecipe, TemplateBudget};
 pub use path::PathSpec;
+pub use physics::{
+    JointAuthoringDef, JointLimitsDef, KinematicJointKind, RigidBodyDef, RigidBodyKind,
+};
 pub use surface::{CavityAoSpec, DecalPattern, DecalProjection, EdgeWearSpec, RoughnessNoiseSpec};
 
 pub use canonical::compute_build_key;
 pub(crate) use canonical::tag_surface_build;
+pub(crate) use physics::{validate_collision_references, validate_rigid_body_scale};
 
 /// The supported recipe schema version.
 pub use crate::RECIPE_SCHEMA_VERSION as SCHEMA_VERSION;
@@ -184,11 +190,13 @@ impl Recipe {
         )
     }
 
-    pub(crate) fn canonical_json_bounded(
+    /// Serializes canonical JSON after the compiler has validated all graph references.
+    pub(crate) fn canonical_json_after_graph_validation(
         &self,
         ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
     ) -> Result<String, ModelError> {
-        canonical::json_bounded(self, ledger, usize::MAX)
+        canonical::json_after_graph_validation(self, ledger, control)
     }
 
     /// Serializes canonical v1 JSON using the caller's remaining byte and memory limits.
@@ -196,7 +204,7 @@ impl Recipe {
         &self,
         ledger: &mut ModelLedger,
     ) -> Result<String, ModelError> {
-        self.canonical_json_bounded(ledger)
+        canonical::json_bounded(self, ledger, usize::MAX)
     }
 
     /// Serializes v1 JSON with sorted keys, frozen legacy defaults, and canonical floats.
@@ -206,7 +214,7 @@ impl Recipe {
 
     /// Serializes canonical v1 JSON under the model's output byte and memory limits.
     pub fn to_canonical_json_bounded(&self, budget: &ModelBudget) -> Result<String, ModelError> {
-        self.canonical_json_bounded(&mut ModelLedger::new(budget))
+        self.canonical_json_with_ledger(&mut ModelLedger::new(budget))
     }
 
     /// Returns the lowercase SHA-256 hex digest of the canonical recipe JSON.
@@ -298,6 +306,15 @@ pub struct InstanceNode {
     /// Optional skeletal binding for a single mesh placement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<SkinBindDef>,
+    /// Optional rigid-body parameters for this link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rigid_body: Option<RigidBodyDef>,
+    /// Optional joint connecting this link directly to its parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint: Option<JointAuthoringDef>,
+    /// Optional definition providing collision-only geometry in this link's frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collision: Option<String>,
 }
 
 impl InstanceNode {
@@ -312,6 +329,9 @@ impl InstanceNode {
             children: Vec::new(),
             attach: None,
             skin: None,
+            rigid_body: None,
+            joint: None,
+            collision: None,
         }
     }
 }
@@ -334,4 +354,43 @@ pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 
 fn default_true() -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::ModelErrorKind;
+    use baozi_core::CancellationToken;
+
+    #[test]
+    fn collision_graph_and_validated_canonical_json_honor_cancellation() {
+        let budget = ModelBudget::default();
+        let recipe = Recipe::from_json_bounded(
+            br#"{"schema_version":1,"defs":{"body":{"op":"box","size":[1,1,1]}},"roots":[{"source":"body","collision":"body"}]}"#,
+            &budget,
+        )
+        .unwrap();
+        let mut ledger = ModelLedger::new(&budget);
+        let cancel = CancellationToken::new();
+        let control = CsgControl {
+            cancel: Some(&cancel),
+            ..CsgControl::default()
+        };
+        crate::compile::validate_graph(&recipe, &mut ledger, control).unwrap();
+        let usage = ledger.usage();
+        cancel.cancel();
+
+        let error = recipe
+            .canonical_json_after_graph_validation(&mut ledger, control)
+            .unwrap_err();
+        assert_eq!(error.kind, ModelErrorKind::Cancelled);
+        let error = physics::validate_collision_references_with_control(
+            &recipe,
+            Some(&mut ledger),
+            control,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind, ModelErrorKind::Cancelled);
+        assert_eq!(ledger.usage(), usage);
+    }
 }

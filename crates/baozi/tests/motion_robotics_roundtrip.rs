@@ -12,7 +12,7 @@
 ))]
 use baozi::{
     ImportMode, Importer, Scene, SceneSpace, Vec3,
-    export::{ExportReport, Exporter},
+    export::{ExportReport, Exporter, UsdExportOptions},
     postprocess::{PassContext, PostProcessPass, passes::ConvertSpace},
 };
 
@@ -22,7 +22,11 @@ use baozi::{
     all(feature = "format-bvh", feature = "eval")
 ))]
 fn reimport(importer: &Importer, scene: &Scene, name: &str) -> (Scene, ExportReport) {
-    let (bytes, report) = Exporter::default().export_to_bytes(name, scene).unwrap();
+    // This round trip checks the visual profile supported by strict USD import.
+    let (bytes, report) = Exporter::default()
+        .with_option(UsdExportOptions::default().with_physics(false))
+        .export_to_bytes(name, scene)
+        .unwrap();
     let imported = importer.read_bytes(name, &bytes).unwrap();
     assert!(
         imported.diagnostics.is_empty(),

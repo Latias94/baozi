@@ -21,6 +21,18 @@ pub enum ValidationError {
     /// The node's authored local transform fails [`AuthoredTransform::is_valid`](crate::AuthoredTransform::is_valid).
     #[error("invalid local transform for {0:?}")]
     InvalidTransform(NodeId),
+    /// The node's rigid-body mass properties are invalid.
+    #[error("invalid rigid-body mass properties for {0:?}")]
+    InvalidRigidBody(NodeId),
+    /// The rigid body's local or world transform is not a proper, uniformly scaled frame.
+    #[error("rigid body at {0:?} requires proper, uniformly scaled local and world transforms")]
+    InvalidRigidBodyTransform(NodeId),
+    /// The joint has invalid parameters or its owning node has no parent.
+    #[error("invalid kinematic joint or missing parent link for {0:?}")]
+    InvalidJoint(NodeId),
+    /// Multiple nodes carry a kinematic joint with this name.
+    #[error("duplicate kinematic joint name {0:?}")]
+    DuplicateJointName(Box<str>),
     /// The mesh instance is unlinked, linked more than once, or linked by the wrong node.
     /// The payload is the instance's arena index.
     #[error("mesh instance {0} must belong to exactly one node")]

@@ -23,7 +23,7 @@ fs = ["baozi-import/fs"]
 [dependencies]
 baozi-core.workspace = true
 baozi-model.workspace = true
-baozi-eval.workspace = true
+baozi-eval = { workspace = true, features = ["serde"] }
 baozi-import.workspace = true
 baozi-postprocess.workspace = true
 baozi-export.workspace = true
@@ -33,4 +33,5 @@ sha2 = { version = "0.11", default-features = false }
 thiserror.workspace = true
 
 [dev-dependencies]
+baozi-export = { workspace = true, features = ["format-urdf", "format-mjcf"] }
 tempfile = "3"

@@ -2,6 +2,8 @@ use baozi_core::{MeshId, MeshInstanceId, NodeId};
 
 /// Physical result of a two-body query, ordered from least to most severe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 pub enum ContactClassification {
     /// No surface within the near-gap threshold and no detected material overlap.
     #[default]
@@ -203,7 +205,7 @@ pub struct ContactAuditReport {
 }
 
 impl ContactAuditReport {
-    /// Returns the canonical PartId label for a body in source order.
+    /// Returns the occurrence label within the selected contact bodies in source order.
     ///
     /// `None` means the identity or its label could not be retained within the audit limits.
     pub fn body_label(&self, body_index: usize) -> Option<&str> {

@@ -55,6 +55,8 @@ __all__ = [
     "ExportReport",
     "ImageAuditEntry",
     "ImportReport",
+    "KinematicSweepCollision",
+    "KinematicSweepReport",
     "Material",
     "Mesh",
     "MeshQualityReport",
@@ -103,6 +105,7 @@ def load_file(
     pack_uvs: PackUvsOptions | bool | None = None,
     cancellation: CancellationToken | None = None,
     on_progress: _ProgressCallback | None = None,
+    include_collision_geometry: bool = False,
 ) -> ImportReport: ...
 def load_bytes(
     name: str,
@@ -115,6 +118,7 @@ def load_bytes(
     pack_uvs: PackUvsOptions | bool | None = None,
     cancellation: CancellationToken | None = None,
     on_progress: _ProgressCallback | None = None,
+    include_collision_geometry: bool = False,
 ) -> ImportReport: ...
 
 @final
@@ -229,6 +233,25 @@ class Scene:
         mating_exemptions: Sequence[ContactMatingExemption] | None = None,
         cancellation: CancellationToken | None = None,
     ) -> AuditReport: ...
+    def analyze_kinematic_sweep(
+        self,
+        *,
+        samples_per_joint: int = 9,
+        check_pairs: bool = True,
+        exempt_direct_joint_neighbors: bool = False,
+        mating_exemptions: Sequence[ContactMatingExemption] | None = None,
+        cancellation: CancellationToken | None = None,
+    ) -> KinematicSweepReport: ...
+    def evaluate_joint_pose(
+        self,
+        joint_values: dict[str, float],
+        *,
+        cancellation: CancellationToken | None = None,
+    ) -> list[list[list[float]]]:
+        """Return column-major world matrices indexed by node ID.
+
+        Joint values use radians for rotation and meters for translation.
+        """
     def validate(self) -> None: ...
     def inspect_features(self) -> dict[str, list[str]]: ...
     def condition(
@@ -268,7 +291,8 @@ class Scene:
         max_output_bytes: int | None = None,
         cancellation: CancellationToken | None = None,
         on_progress: _ProgressCallback | None = None,
-    ) -> ExportReport: ...
+    ) -> ExportReport:
+        """Write the asset and any sibling files, including STL meshes for URDF or MJCF."""
 
 @final
 class SceneSpace:
@@ -579,6 +603,56 @@ class CompiledModel:
         warn_on_near_gap: bool = False,
         cancellation: CancellationToken | None = None,
     ) -> AuditReport: ...
+
+@final
+class KinematicSweepReport:
+    def __new__(cls, _forbidden: NoReturn, /) -> KinematicSweepReport: ...
+    @property
+    def coverage(self) -> Literal["sampled", "unknown"]: ...
+    @property
+    def passed(self) -> bool: ...
+    @property
+    def incomplete(self) -> bool: ...
+    @property
+    def incomplete_reason(self) -> str | None: ...
+    @property
+    def movable_joints(self) -> list[str]: ...
+    @property
+    def samples_per_joint(self) -> int: ...
+    @property
+    def pose_evaluations(self) -> int: ...
+    @property
+    def max_step_rad(self) -> float | None: ...
+    @property
+    def max_step_m(self) -> float | None: ...
+    @property
+    def collisions(self) -> tuple[KinematicSweepCollision, ...]: ...
+
+@final
+class KinematicSweepCollision:
+    def __new__(cls, _forbidden: NoReturn, /) -> KinematicSweepCollision: ...
+    @property
+    def pose_label(self) -> str: ...
+    @property
+    def joint_values(self) -> dict[str, float]: ...
+    @property
+    def body_a(self) -> int: ...
+    @property
+    def body_b(self) -> int: ...
+    @property
+    def node_a(self) -> int: ...
+    @property
+    def node_b(self) -> int: ...
+    @property
+    def label_a(self) -> str | None: ...
+    @property
+    def label_b(self) -> str | None: ...
+    @property
+    def is_direct_joint_neighbor(self) -> bool: ...
+    @property
+    def min_surface_distance_m(self) -> float: ...
+    @property
+    def classification(self) -> Literal["intersecting"]: ...
 
 @final
 class AuditReport:

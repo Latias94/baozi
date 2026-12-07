@@ -2,6 +2,7 @@
 
 mod contact;
 mod report;
+pub(crate) mod sweep;
 
 use std::borrow::Cow;
 
@@ -206,5 +207,6 @@ fn pose_request(time: Option<f64>, clip: Option<&Bound<'_, PyAny>>) -> PyResult<
 
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     contact::register(module)?;
-    report::register(module)
+    report::register(module)?;
+    sweep::register(module)
 }

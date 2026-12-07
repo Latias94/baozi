@@ -4,14 +4,17 @@
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 
-use baozi_core::{MetadataValue, Node, NodeId};
+use baozi_core::{
+    JointLimits, KinematicJoint, KinematicJointKind, MetadataMap, MetadataValue, Node, NodeId,
+};
 use baozi_import::util::alloc::{try_reserve_map, try_reserve_set};
-use baozi_import::{DecodeBudget, ImportError, ImportLimits};
+use baozi_import::{DecodeBudget, ImportError, ImportLimits, SourceLocation};
 
 use super::{Origin, child, metadata, required};
 use crate::{
     Build, copy_text, invalid,
-    numbers::{floats, scalar},
+    numbers::{floats, floats64, nonnegative, scalar, scalar64},
+    physics::{rigid_body, unit_axis},
     push,
     xml::Element,
 };
@@ -202,7 +205,7 @@ fn read_joint(
     joint: &Joint<'_>,
     parent: &str,
     child: &str,
-    build: &Build<'_, '_>,
+    build: &mut Build<'_, '_>,
 ) -> Result<(), ImportError> {
     let origin = Origin::read(joint.element)?;
     node.transform = origin.transform()?;
@@ -237,11 +240,12 @@ fn read_joint(
         joint.kind,
         "revolute" | "continuous" | "prismatic" | "planar"
     );
-    let axis = joint
+    let authored_axis = joint
         .element
         .child("axis")
-        .map(|axis| floats(required(axis, "xyz")?))
+        .map(|axis| required(axis, "xyz"))
         .transpose()?;
+    let axis = authored_axis.map(floats).transpose()?;
     if let Some(axis) = axis.or(moves_on_axis.then_some([1.0, 0.0, 0.0])) {
         if moves_on_axis && axis == [0.0; 3] {
             return Err(invalid(format_args!(
@@ -251,7 +255,8 @@ fn read_joint(
         }
         metadata(node, "urdf.joint.axis", MetadataValue::Vec3(axis), budget)?;
     }
-    if let Some(limit) = joint.element.child("limit") {
+    let limit = joint.element.child("limit");
+    if let Some(limit) = limit {
         for (attribute, key) in [
             ("lower", "urdf.joint.limit.lower"),
             ("upper", "urdf.joint.limit.upper"),
@@ -259,16 +264,90 @@ fn read_joint(
             ("velocity", "urdf.joint.limit.velocity"),
         ] {
             if let Some(value) = limit.attr(attribute) {
-                metadata(
-                    node,
-                    key,
-                    MetadataValue::Float(scalar(value)?.into()),
-                    budget,
-                )?;
+                metadata(node, key, MetadataValue::Float(scalar64(value)?), budget)?;
             }
         }
     }
+    if let Some(mimic) = joint.element.child("mimic") {
+        let mut properties = MetadataMap::new();
+        for (key, value) in &mimic.attributes {
+            budget.charge_arrays(&[(1, size_of::<(String, MetadataValue)>())])?;
+            let value = match key.as_str() {
+                "multiplier" | "offset" => MetadataValue::Float(scalar64(value)?),
+                _ => MetadataValue::String(copy_text(value, build.ctx)?),
+            };
+            properties.insert(copy_text(key, build.ctx)?, value);
+        }
+        metadata(
+            node,
+            "urdf.joint.mimic",
+            MetadataValue::Map(properties),
+            budget,
+        )?;
+        return build.ctx.recover(
+            "urdf.mimic_joint",
+            format!(
+                "urdf.mimic_joint: joint {:?} on link {child:?} mimics {:?}; dependent joint motion is unsupported",
+                joint.name,
+                mimic.attr("joint").unwrap_or_default()
+            ),
+            Some(SourceLocation::new((*mimic.source).clone())),
+        );
+    }
+    let kind = match joint.kind {
+        "fixed" => KinematicJointKind::Fixed,
+        "revolute" => KinematicJointKind::Revolute,
+        "continuous" => KinematicJointKind::Continuous,
+        "prismatic" => KinematicJointKind::Prismatic,
+        _ => return Ok(()),
+    };
+    let default_axis = if kind == KinematicJointKind::Fixed {
+        [0.0, 0.0, 1.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let axis = authored_axis
+        .map(floats64)
+        .transpose()?
+        .and_then(unit_axis)
+        .unwrap_or(default_axis);
+    let mut typed = KinematicJoint::new(copy_text(joint.name, build.ctx)?, kind, axis);
+    if matches!(
+        kind,
+        KinematicJointKind::Revolute | KinematicJointKind::Prismatic
+    ) {
+        typed.limits = limit
+            .map(|element| joint_limits(element, joint.name))
+            .transpose()?;
+    }
+    if let Some(dynamics) = joint.element.child("dynamics") {
+        typed.damping = dynamics.attr("damping").and_then(nonnegative);
+        typed.friction = dynamics.attr("friction").and_then(nonnegative);
+    }
+    node.joint = Some(typed);
     Ok(())
+}
+
+fn joint_limits(element: &Element, name: &str) -> Result<JointLimits, ImportError> {
+    let lower = element
+        .attr("lower")
+        .map(scalar64)
+        .transpose()?
+        .unwrap_or(0.0);
+    let upper = element
+        .attr("upper")
+        .map(scalar64)
+        .transpose()?
+        .unwrap_or(0.0);
+    if lower > upper {
+        return Err(invalid(format_args!(
+            "URDF joint {name:?} has a lower limit {lower} above its upper limit {upper}"
+        )));
+    }
+    let mut limits = JointLimits::new(lower, upper);
+    limits.effort = element.attr("effort").and_then(nonnegative);
+    limits.velocity = element.attr("velocity").and_then(nonnegative);
+    Ok(limits)
 }
 
 fn read_inertial(
@@ -277,7 +356,8 @@ fn read_inertial(
     budget: &DecodeBudget,
 ) -> Result<(), ImportError> {
     let origin = Origin::read(element)?;
-    let mass = scalar(required(child(element, "mass")?, "value")?)?;
+    let mass_value = required(child(element, "mass")?, "value")?;
+    let mass = scalar(mass_value)?;
     if mass < 0.0 {
         return Err(invalid("URDF inertial mass must be non-negative"));
     }
@@ -300,16 +380,52 @@ fn read_inertial(
         MetadataValue::Vec3(origin.rpy),
         budget,
     )?;
-    for (attribute, key) in [
+    let mut tensor = [0.0; 6];
+    for (index, (attribute, key)) in [
         ("ixx", "urdf.link.inertial.inertia.ixx"),
+        ("iyy", "urdf.link.inertial.inertia.iyy"),
+        ("izz", "urdf.link.inertial.inertia.izz"),
         ("ixy", "urdf.link.inertial.inertia.ixy"),
         ("ixz", "urdf.link.inertial.inertia.ixz"),
-        ("iyy", "urdf.link.inertial.inertia.iyy"),
         ("iyz", "urdf.link.inertial.inertia.iyz"),
-        ("izz", "urdf.link.inertial.inertia.izz"),
-    ] {
-        let value = scalar(required(inertia, attribute)?)?;
-        metadata(node, key, MetadataValue::Float(value.into()), budget)?;
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let value = required(inertia, attribute)?;
+        metadata(
+            node,
+            key,
+            MetadataValue::Float(scalar(value)?.into()),
+            budget,
+        )?;
+        tensor[index] = scalar64(value)?;
     }
+    let element = element.child("origin");
+    let coordinates = |attribute| {
+        element
+            .and_then(|element| element.attr(attribute))
+            .map(floats64::<3>)
+            .transpose()
+            .map(Option::unwrap_or_default)
+    };
+    node.rigid_body = rigid_body(
+        scalar64(mass_value)?,
+        coordinates("xyz")?,
+        tensor,
+        rpy_columns(coordinates("rpy")?),
+    );
     Ok(())
+}
+
+fn rpy_columns([roll, pitch, yaw]: [f64; 3]) -> [[f64; 3]; 3] {
+    // URDF roll, pitch, yaw are fixed-axis rotations, composed as Rz * Ry * Rx.
+    let (sr, cr) = roll.sin_cos();
+    let (sp, cp) = pitch.sin_cos();
+    let (sy, cy) = yaw.sin_cos();
+    [
+        [cy * cp, sy * cp, -sp],
+        [cy * sp * sr - sy * cr, sy * sp * sr + cy * cr, cp * sr],
+        [cy * sp * cr + sy * sr, sy * sp * cr - cy * sr, cp * cr],
+    ]
 }

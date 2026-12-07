@@ -14,6 +14,8 @@ impl Scene {
     /// The selected node and its descendants keep their attachments. Their ancestors,
     /// referenced skin joints and skeleton roots, and their ancestors are retained as
     /// transform-only dependencies so world transforms and skinning remain unchanged.
+    /// Dependency nodes omit rigid bodies and joints. A joint on the selected node still
+    /// connects to its retained parent.
     /// Clips keep only channels targeting retained entities, including supported glTF pointers.
     /// Empty clips are omitted.
     /// Entity arenas are compacted in source order, so IDs can change. Canonical node paths
@@ -90,6 +92,7 @@ impl Scene {
     /// Other instances, appearance resources, cameras, and lights are omitted along with channels
     /// targeting them. VRM thumbnails and material bindings are omitted along with their appearance
     /// resources.
+    /// Nodes keep their rigid-body and joint data.
     /// Application metadata on the scene and retained entities is copied without remapping.
     ///
     /// # Errors
@@ -299,6 +302,10 @@ impl Selection {
             if !visible.is_some_and(|visible| visible[index]) {
                 node.cameras.clear();
                 node.lights.clear();
+                if visible.is_some() {
+                    node.rigid_body = None;
+                    node.joint = None;
+                }
             }
             node
         });
@@ -313,6 +320,7 @@ impl Selection {
                     skin: instance.skin,
                     morph_weights: instance.morph_weights.clone(),
                     metadata: instance.metadata.clone(),
+                    collision_role: instance.collision_role,
                 },
                 |_, mut instance: MeshInstance| {
                     instance.instance_transforms = None;

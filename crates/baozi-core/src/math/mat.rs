@@ -412,7 +412,7 @@ fn max_abs3([x, y, z]: [f64; 3]) -> f64 {
     x.abs().max(y.abs()).max(z.abs())
 }
 
-fn two_sum(a: f64, b: f64) -> (f64, f64) {
+pub(crate) fn two_sum(a: f64, b: f64) -> (f64, f64) {
     let sum = a + b;
     let virtual_b = sum - a;
     let residual = (a - (sum - virtual_b)) + (b - virtual_b);

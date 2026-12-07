@@ -3,6 +3,9 @@
 mod assets;
 mod defaults;
 mod document;
+mod geometry;
+mod joints;
+mod physics;
 mod visuals;
 
 use baozi_core::{MetadataMap, MetadataValue, Scene};
@@ -159,9 +162,13 @@ fn metadata(
     value: MetadataValue,
     build: &Build<'_, '_>,
 ) -> Result<(), ImportError> {
+    entries.insert(metadata_key(key, build)?, value);
+    Ok(())
+}
+
+fn metadata_key(key: &str, build: &Build<'_, '_>) -> Result<String, ImportError> {
     build
         .budget
         .charge_arrays(&[(1, size_of::<(String, MetadataValue)>())])?;
-    entries.insert(copy_text(key, build.ctx)?, value);
-    Ok(())
+    copy_text(key, build.ctx)
 }

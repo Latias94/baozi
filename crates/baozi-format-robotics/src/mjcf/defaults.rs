@@ -1,9 +1,17 @@
 use std::{collections::HashMap, iter};
 
-use baozi_core::{AuthoredTransform, Mat4, Quat, Vec3};
+use baozi_core::{AuthoredTransform, Quat, Vec3};
 use baozi_import::{ImportContext, ImportError};
 
-use crate::{build::reserve_map, numbers::floats, orientation, push, xml::Element};
+use crate::{
+    build::reserve_map,
+    invalid,
+    numbers::{floats, floats64},
+    orientation,
+    physics::rotation_columns,
+    push,
+    xml::Element,
+};
 
 use super::{at, document::Compiler, location};
 
@@ -175,7 +183,7 @@ impl<'a> Attributes<'a> {
 
 pub(super) struct Pose {
     pub(super) rigid: RigidPose,
-    pub(super) segment_length: Option<f32>,
+    pub(super) segment_length: Option<f64>,
 }
 
 impl Pose {
@@ -191,20 +199,18 @@ impl Pose {
                 && rotation.is_none()
                 && let Some(value) = layer.attr("fromto")
             {
-                let (center, length, orientation) = floats(value)
-                    .and_then(orientation::fromto)
-                    .map_err(|error| error.with_location(location(layer)))?;
+                let (center, length, rotation) =
+                    fromto(value).map_err(|error| error.with_location(location(layer)))?;
                 return Ok(Self {
-                    rigid: RigidPose::new(center, orientation),
+                    rigid: RigidPose::new(center, rotation),
                     segment_length: Some(length),
                 });
             }
             if translation.is_none()
                 && let Some(value) = layer.attr("pos")
             {
-                translation = Some(Vec3::from(
-                    floats(value).map_err(|error| error.with_location(location(layer)))?,
-                ));
+                translation =
+                    Some(coordinates(value).map_err(|error| error.with_location(location(layer)))?);
             }
             if rotation.is_none() {
                 rotation = read_rotation(layer, compiler)?;
@@ -215,7 +221,7 @@ impl Pose {
         }
         Ok(Self {
             rigid: RigidPose::new(
-                translation.unwrap_or(Vec3::ZERO),
+                translation.unwrap_or([0.0; 3]),
                 rotation.unwrap_or(Quat::IDENTITY),
             ),
             segment_length: None,
@@ -225,27 +231,30 @@ impl Pose {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct RigidPose {
-    translation: Vec3,
+    pub(super) translation: [f64; 3],
     rotation: Quat,
 }
 
 impl RigidPose {
-    pub(super) const IDENTITY: Self = Self::new(Vec3::ZERO, Quat::IDENTITY);
+    pub(super) const IDENTITY: Self = Self::new([0.0; 3], Quat::IDENTITY);
 
-    pub(super) const fn new(translation: Vec3, rotation: Quat) -> Self {
+    pub(super) const fn new(translation: [f64; 3], rotation: Quat) -> Self {
         Self {
             translation,
             rotation,
         }
     }
 
+    pub(super) const fn translated(translation: [f64; 3]) -> Self {
+        Self::new(translation, Quat::IDENTITY)
+    }
+
     pub(super) fn compose(self, local: Self, element: &Element) -> Result<Self, ImportError> {
         if self == Self::IDENTITY {
             return Ok(local);
         }
-        let parent = Mat4::from_trs(self.translation, self.rotation, Vec3::ONE);
-        let translation = parent.transform_point3(local.translation);
-        if !translation.is_finite() {
+        let translation = self.transform_point(local.translation);
+        if !fits_scene(translation) {
             return Err(at(
                 element,
                 "composed MJCF frame position exceeds the finite range",
@@ -257,16 +266,68 @@ impl RigidPose {
         Ok(Self::new(translation, rotation))
     }
 
+    pub(super) fn transform_vector(self, vector: [f64; 3]) -> [f64; 3] {
+        if self.rotation == Quat::IDENTITY {
+            return vector;
+        }
+        let [x, y, z] = vector;
+        let [rx, ry, rz] = rotation_columns(self.rotation);
+        std::array::from_fn(|i| x * rx[i] + y * ry[i] + z * rz[i])
+    }
+
+    pub(super) fn transform_point(self, point: [f64; 3]) -> [f64; 3] {
+        let rotated = self.transform_vector(point);
+        std::array::from_fn(|i| rotated[i] + self.translation[i])
+    }
+
     pub(super) fn authored(self) -> AuthoredTransform {
         AuthoredTransform::Trs {
-            translation: self.translation,
+            translation: Vec3::from(self.translation.map(|value| value as f32)),
             rotation: self.rotation,
             scale: Vec3::ONE,
         }
     }
+
+    pub(super) fn rotation(self) -> Quat {
+        self.rotation
+    }
 }
 
-fn read_rotation(layer: &Element, compiler: Compiler<'_>) -> Result<Option<Quat>, ImportError> {
+pub(super) fn fits_scene<const N: usize>(values: [f64; N]) -> bool {
+    values.into_iter().all(|value| (value as f32).is_finite())
+}
+
+pub(super) fn coordinates<const N: usize>(text: &str) -> Result<[f64; N], ImportError> {
+    let values = floats64(text)?;
+    if fits_scene(values) {
+        Ok(values)
+    } else {
+        Err(invalid("MJCF coordinates exceed the finite scene range"))
+    }
+}
+
+fn fromto(value: &str) -> Result<([f64; 3], f64, Quat), ImportError> {
+    let [x0, y0, z0, x1, y1, z1] = coordinates(value)?;
+    let start = [x0, y0, z0];
+    let end = [x1, y1, z1];
+    let [x, y, z] = std::array::from_fn(|i| end[i] - start[i]);
+    let length = x.hypot(y).hypot(z);
+    if length as f32 == 0.0 || length > f64::from(f32::MAX) {
+        return Err(invalid(
+            "fromto endpoints must have a finite, nonzero f32 distance",
+        ));
+    }
+    // The orientation only needs a unit direction. Keep both endpoints in f64.
+    let [dx, dy, dz] = [x, y, z].map(|component| (component / length) as f32);
+    let (_, _, rotation) = orientation::fromto([0.0, 0.0, 0.0, dx, dy, dz])?;
+    let center = std::array::from_fn(|i| (start[i] + end[i]) * 0.5);
+    Ok((center, length, rotation))
+}
+
+pub(super) fn read_rotation(
+    layer: &Element,
+    compiler: Compiler<'_>,
+) -> Result<Option<Quat>, ImportError> {
     let mut authored = ["quat", "euler", "axisangle", "xyaxes", "zaxis"]
         .into_iter()
         .filter_map(|name| layer.attr(name).map(|value| (name, value)));

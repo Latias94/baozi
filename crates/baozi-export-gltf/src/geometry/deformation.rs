@@ -284,14 +284,19 @@ mod tests {
     use baozi_export::ExportErrorKind;
 
     use super::*;
-    use crate::{GltfCompression, RegisteredExtensions, tests::with_context};
+    use crate::{GltfCompression, RegisteredExtensions, ResourceIndices, tests::with_context};
 
     #[test]
     fn absolute_morph_preprocessing_stops_before_next_chunk() {
         let error = with_context(|ctx| {
             let token = ctx.cancellation().clone();
-            let mut builder =
-                Builder::new(ctx, GltfCompression::None, RegisteredExtensions::default());
+            let resources = ResourceIndices::default();
+            let mut builder = Builder::new(
+                ctx,
+                GltfCompression::None,
+                RegisteredExtensions::default(),
+                &resources,
+            );
             let vertices = CHECK_ROWS + 1;
             let delta = MorphDelta::Dense(vec![[1.0, 0.0, 0.0]; vertices]);
 
