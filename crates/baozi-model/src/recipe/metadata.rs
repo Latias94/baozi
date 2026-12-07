@@ -28,6 +28,7 @@ mod assets;
 mod geometry;
 mod nodes;
 mod payloads;
+mod physics;
 mod slots;
 mod surface;
 mod template;
@@ -356,6 +357,20 @@ records! {
     Node => nodes::NODE,
     /// Placed instance, including its children.
     Placement => geometry::PLACEMENT,
+    /// Properties of a simulated link.
+    RigidBody => physics::RIGID_BODY,
+    /// Connection to a parent link, selected by motion kind.
+    KinematicJoint => physics::KINEMATIC_JOINT,
+    /// Revolute bounds authored in degrees.
+    RevoluteLimits => physics::REVOLUTE_LIMITS,
+    /// Prismatic bounds authored in meters.
+    PrismaticLimits => physics::PRISMATIC_LIMITS,
+    /// Collision proxy representation.
+    CollisionProxyKind => physics::COLLISION_PROXY_KIND,
+    /// Convex hull vertex limit.
+    ConvexHull => physics::CONVEX_HULL,
+    /// Limits on recursive convex decomposition.
+    ConvexDecomposition => physics::CONVEX_DECOMPOSITION,
     /// Translation, rotation, and scale.
     Transform => geometry::TRANSFORM,
     /// A source bounds anchor, target bounds anchor, and offset along one axis.

@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use baozi_core::{Material, PbrMetallicRoughness, Scene, SceneSpace, TextureBinding};
+use baozi_core::{
+    KinematicJoint, Material, PbrMetallicRoughness, Scene, SceneSpace, TextureBinding,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -16,13 +18,14 @@ use crate::material::MaterialSlotId;
 use crate::math::{IDENTITY, Mat4D, invert_affine, mul, trs};
 use crate::mating::{MatingPatch, MatingRelation};
 use crate::mesh::PolyMesh;
-use crate::recipe::{InstanceNode, Recipe, TransformDef, compute_build_key};
+use crate::recipe::{InstanceNode, Recipe, RigidBodyDef, TransformDef, compute_build_key};
 use crate::rig::SkinBindDef;
 use crate::socket::{Aabb64, Socket};
 use crate::texture::baked::GeneratedTextures;
 
 mod bounds;
 mod conditioning;
+mod convex;
 mod evaluate;
 mod graph;
 mod modifiers;
@@ -31,6 +34,8 @@ mod relational;
 mod sockets;
 mod support;
 mod surface;
+
+pub(crate) use graph::validate as validate_graph;
 
 /// Weighting used to combine incident faces within a smooth corner fan.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,7 +191,14 @@ pub(crate) struct Placement {
     pub(crate) mount: Option<Box<Mount>>,
     pub(crate) legacy_mate: Option<Box<MatingPatch>>,
     pub(crate) skin: Option<Arc<SkinBindDef>>,
+    pub(crate) link: Option<Arc<Link>>,
     bounds: Option<Aabb64>,
+}
+
+pub(crate) struct Link {
+    pub(crate) rigid_body: Option<RigidBodyDef>,
+    pub(crate) joint: Option<KinematicJoint>,
+    pub(crate) collision: Option<Arc<Evaluated>>,
 }
 
 #[derive(Clone)]
@@ -408,6 +420,7 @@ impl Evaluator<'_, '_> {
     ) -> Result<Placement, ModelError> {
         let value = self.eval(&instance.source)?;
         let mut authored = instance.transform;
+        let link = self.link(instance)?;
         let mut mat = matrix(authored);
         invert_affine(&mat)?;
         let mount = if let Some(attach) = &instance.attach {
@@ -484,8 +497,31 @@ impl Evaluator<'_, '_> {
             mount,
             legacy_mate: None,
             skin,
+            link,
             bounds: local_bounds.map(|bounds| bounds.transform(&mat)),
         })
+    }
+
+    fn link(&mut self, instance: &InstanceNode) -> Result<Option<Arc<Link>>, ModelError> {
+        let rigid_body = instance.rigid_body;
+        let joint = instance.joint.as_ref();
+        let collision = instance.collision.as_deref();
+        if rigid_body.is_none() && joint.is_none() && collision.is_none() {
+            return Ok(None);
+        }
+        if let Some(body) = rigid_body {
+            body.validate()?;
+            crate::recipe::validate_rigid_body_scale(instance.transform.scale)?;
+        }
+        self.ledger.charge_buffer(1, size_of::<Link>())?;
+        if let Some(joint) = joint {
+            self.ledger.charge_memory(joint.name.len())?;
+        }
+        Ok(Some(Arc::new(Link {
+            rigid_body,
+            joint: joint.map(|joint| joint.lower()).transpose()?,
+            collision: collision.map(|source| self.eval(source)).transpose()?,
+        })))
     }
 
     fn material(&self, name: &str) -> Result<MaterialSlotId, ModelError> {
@@ -522,7 +558,7 @@ impl Evaluator<'_, '_> {
 }
 
 impl Placement {
-    fn implicit(value: Arc<Evaluated>, mat: Mat4D) -> Self {
+    pub(crate) fn implicit(value: Arc<Evaluated>, mat: Mat4D) -> Self {
         let bounds = value.coarse_bounds().map(|bounds| bounds.transform(&mat));
         Self {
             value,
@@ -534,6 +570,7 @@ impl Placement {
             mount: None,
             legacy_mate: None,
             skin: None,
+            link: None,
             bounds,
         }
     }

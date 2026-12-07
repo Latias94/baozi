@@ -288,11 +288,12 @@ pub(super) fn json_bounded(
 
 fn encode(
     recipe: &Recipe,
-    ledger: Option<&mut ModelLedger>,
+    mut ledger: Option<&mut ModelLedger>,
     max_bytes: usize,
 ) -> Result<String, ModelError> {
     check_version(u64::from(recipe.schema_version))?;
     check_recipe_depth(recipe)?;
+    super::validate_collision_references(recipe, ledger.as_deref_mut())?;
     for (name, material) in &recipe.materials {
         material
             .validate()

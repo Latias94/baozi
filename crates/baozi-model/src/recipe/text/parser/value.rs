@@ -646,7 +646,7 @@ impl Parser<'_, '_, '_> {
 
     fn starts_placement_record(&self) -> bool {
         self.peek().kind == Kind::OpenBrace
-            || self.keyword("root") && {
+            || (self.keyword("root") || self.keyword("place")) && {
                 let (_, end) = self.joined_name(self.cursor);
                 end == self.cursor + 1 && self.at(end).kind == Kind::OpenBrace
             }

@@ -228,10 +228,9 @@ fn mesh_nodes(
     ledger.charge_work(range.len())?;
     let has_active_mesh = |index: usize| {
         visible[index]
-            && scene.nodes[index]
-                .mesh_instances
-                .iter()
-                .any(|&id| active_instance(&scene[id], visible))
+            && scene.nodes[index].mesh_instances.iter().any(|&id| {
+                scene[id].collision_role.is_visual() && active_instance(&scene[id], visible)
+            })
     };
     let count = range.clone().try_fold(0, |count, index| {
         if index.is_multiple_of(1024) {
@@ -302,7 +301,11 @@ impl FrameWalk<'_, '_> {
         for &node in nodes {
             let relative = self.transform_to_reference(node)?;
             for &id in &self.scene[node].mesh_instances {
+                self.control.check()?;
                 let instance = &self.scene[id];
+                if !instance.collision_role.is_visual() {
+                    continue;
+                }
                 for transform in instance_transforms(instance) {
                     let matrix = mul(&relative, &core_affine_to_row_major(transform.to_matrix()));
                     for primitive in &self.scene[instance.mesh].primitives {

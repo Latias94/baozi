@@ -63,9 +63,10 @@ impl SlotDescriptor {
     /// Returns the shape and bare-name and marker rules for a record used as a value.
     pub const fn for_record(kind: RecordKind) -> Self {
         let (bare_name, marker) = match kind {
-            RecordKind::FaceSelector | RecordKind::EdgeSelector | RecordKind::Assertion => {
-                (EnumToken, WholeValueStringOnly)
-            }
+            RecordKind::FaceSelector
+            | RecordKind::EdgeSelector
+            | RecordKind::Assertion
+            | RecordKind::CollisionProxyKind => (EnumToken, WholeValueStringOnly),
             RecordKind::RootTarget => (EnumToken, Disallowed),
             RecordKind::ExistingRootTarget
             | RecordKind::TypedParamValue

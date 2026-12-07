@@ -167,12 +167,12 @@ impl Parser<'_, '_, '_> {
                     value: self.value(depth, Mode::NAMED)?,
                 })
             }
-            "root" | "animation" if suffix == Kind::OpenBrace => {
+            "root" | "place" | "animation" if suffix == Kind::OpenBrace => {
                 self.cursor = next;
-                let collection = if word == "root" {
-                    "roots"
-                } else {
+                let collection = if word == "animation" {
                     "animations"
+                } else {
+                    "roots"
                 };
                 Ok(Statement::Append {
                     collection,
@@ -481,6 +481,7 @@ impl Parser<'_, '_, '_> {
                         | "texture"
                         | "skeleton"
                         | "root"
+                        | "place"
                         | "roots"
                         | "animation"
                         | "motion"

@@ -295,9 +295,14 @@ fn write_document(
             }
             for record in records {
                 control.check()?;
-                writer.token(keyword)?;
+                let fields = object(record)?;
+                let is_link = collection == "roots"
+                    && ["rigid_body", "joint", "collision"]
+                        .iter()
+                        .any(|key| fields.get(*key).is_some_and(|value| !value.is_null()));
+                writer.token(if is_link { b"place" } else { keyword })?;
                 writer.raw(b" ")?;
-                writer.record(object(record)?, None, 1)?;
+                writer.record(fields, None, 1)?;
                 writer.raw(b"\n")?;
             }
         }

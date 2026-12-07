@@ -60,7 +60,10 @@ impl Shape {
             Self::Scalar(scalar) => Some(scalar),
             // Externally tagged enums may have scalar unit variants. Their tag objects
             // remain structural unless they contain a template directive.
-            Self::Selector | Self::EdgeSelector | Self::Assertion
+            Self::Selector
+            | Self::EdgeSelector
+            | Self::Assertion
+            | Self::Record(R::CollisionProxyKind)
                 if object.keys().any(|key| key.starts_with('$')) =>
             {
                 Some(Scalar::String)

@@ -120,6 +120,16 @@ impl PolyMesh {
         control: CsgControl<'_>,
         prepaid_scratch: usize,
     ) -> Result<(ManifoldSummary, usize), ModelError> {
+        self.checked_shells(ledger, control, prepaid_scratch, |_, _| Ok(()))
+    }
+
+    pub(crate) fn checked_shells(
+        &self,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+        prepaid_scratch: usize,
+        mut visit: impl FnMut(SolidShell<'_>, &mut ModelLedger) -> Result<(), ModelError>,
+    ) -> Result<(ManifoldSummary, usize), ModelError> {
         control.check()?;
         let mut work = ValidationWork {
             ledger,
@@ -136,6 +146,16 @@ impl PolyMesh {
         let volume =
             nesting::check_winding(&components, &order, &triangles, &self.positions, &mut work)?;
         check_volume(volume, extent(bounds))?;
+        for component in &components {
+            control.check()?;
+            visit(
+                SolidShell {
+                    order: &order[component.triangles.clone()],
+                    triangles: &triangles,
+                },
+                work.ledger,
+            )?;
+        }
         work.control.check()?;
         Ok((self.manifold_summary(volume), components.len()))
     }
@@ -413,6 +433,19 @@ struct Triangle {
     bounds: Aabb64,
     face: FaceId,
     projection: usize,
+}
+
+pub(crate) struct SolidShell<'a> {
+    order: &'a [usize],
+    triangles: &'a [Triangle],
+}
+
+impl SolidShell<'_> {
+    pub(crate) fn triangles(&self) -> impl ExactSizeIterator<Item = [VertId; 3]> + '_ {
+        self.order
+            .iter()
+            .map(|&index| self.triangles[index].vertices)
+    }
 }
 
 impl Triangle {

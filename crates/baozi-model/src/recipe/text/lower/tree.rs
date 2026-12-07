@@ -237,7 +237,14 @@ impl<'a> Lowerer<'a, '_> {
                         self.insert(object, key, result.take().expect("lowered field"))?;
                     }
                     if let Some(field) = frame.fields.next() {
-                        let (key, key_span) = self.key(field, &field.value)?;
+                        let (mut key, key_span) = self.key(field, &field.value)?;
+                        if let Some(canonical) = frame
+                            .rule
+                            .record_kind()
+                            .and_then(|record| sugar::joint_limit_key(record, &key))
+                        {
+                            key = self.copy_string(canonical)?;
+                        }
                         if frame.pipe_key == Some(key.as_str()) {
                             return Err(TextError::invalid(
                                 key_span,
@@ -439,7 +446,7 @@ impl<'a> Lowerer<'a, '_> {
                     self.ledger,
                 )?;
                 return Ok(None);
-            } else if record.and_then(sugar::record_literal_tag) != Some(op) {
+            } else if !record.is_some_and(|record| sugar::accepts_literal_tag(record, op)) {
                 return Err(TextError::invalid(
                     token.span,
                     "tagged record is not supported here",

@@ -3,19 +3,22 @@ use baozi_core::{MorphDelta, MorphMode, MorphTargetInfo, NodeId, Primitive, Scen
 use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
 use crate::error::ModelError;
-use crate::external::{asset_error, core_affine_to_row_major};
-use crate::math::{IDENTITY, Mat4D, Vec3D, mul};
+use crate::external::{asset_error, core_affine_to_row_major, scene_space_matrix};
+use crate::math::{IDENTITY, Mat4D, Vec3D, invert_affine, mul, transform_point};
+use crate::socket::Aabb64;
+
+use super::{checked_position, primitive_context, visit_instances};
 
 /// Rest-pose matrices shared across placements, including hidden joint nodes.
 #[derive(Default)]
-pub(super) struct RestPose {
+struct RestPose {
     skin: Option<SkinId>,
     worlds: Vec<Mat4D>,
     palette: Vec<Mat4D>,
 }
 
 impl RestPose {
-    pub(super) fn palette(
+    fn palette(
         &mut self,
         scene: &Scene,
         skin: Option<SkinId>,
@@ -160,7 +163,7 @@ pub(super) fn morphed_position(
     }))
 }
 
-pub(super) fn blended_skin_matrix(
+fn blended_skin_matrix(
     primitive: &Primitive,
     palette: &[Mat4D],
     vertex: usize,
@@ -194,4 +197,112 @@ pub(super) fn blended_skin_matrix(
         }
     }
     Ok(active.then_some(blend))
+}
+
+/// Returns metric modeling-space bounds of vertices referenced by visible mesh placements.
+/// Includes open meshes, lines, and points in the authored rest pose. Returns `None`
+/// when no topology references a visible position.
+pub fn external_scene_bounds(
+    scene: &Scene,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<Option<Aabb64>, ModelError> {
+    transformed_external_scene_bounds(scene, &IDENTITY, ledger, control)
+}
+
+pub(crate) fn transformed_external_scene_bounds(
+    scene: &Scene,
+    parent: &Mat4D,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<Option<Aabb64>, ModelError> {
+    let mut bounds: Option<Aabb64> = None;
+    visit_external_positions(scene, parent, ledger, control, |point, _| {
+        bounds
+            .get_or_insert_with(|| Aabb64::from_point(point))
+            .expand(point);
+        Ok(())
+    })?;
+    Ok(bounds)
+}
+
+pub(crate) fn visit_external_positions(
+    scene: &Scene,
+    parent: &Mat4D,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+    mut visit: impl FnMut(Vec3D, &mut ModelLedger) -> Result<(), ModelError>,
+) -> Result<(), ModelError> {
+    control.check()?;
+    let space = scene_space_matrix(scene.space)?;
+    let apply_parent = *parent != IDENTITY;
+    let skin_to_model = if apply_parent {
+        mul(parent, &space)
+    } else {
+        space
+    };
+    let mut rest_pose = RestPose::default();
+    let mut morphs = Vec::new();
+    visit_instances(scene, None, ledger, control, |source, ledger| {
+        let instance = source.instance;
+        let mesh = &scene[instance.mesh];
+        let weights = instance
+            .morph_weights
+            .as_deref()
+            .unwrap_or(&mesh.default_morph_weights);
+        active_morphs(weights, &mut morphs, ledger, control)?;
+        let palette = rest_pose.palette(scene, instance.skin, ledger, control)?;
+        let world_inverse = (!palette.is_empty() && instance.instance_transforms.is_some())
+            .then(|| invert_affine(&source.world))
+            .transpose();
+        for placed in source.placements() {
+            control.check()?;
+            let mut rigid = mul(&space, &placed);
+            if apply_parent {
+                rigid = mul(parent, &rigid);
+            }
+            // An instanced skin's world-space palette is offset relative to the mesh node.
+            let skin_frame = world_inverse
+                .as_ref()
+                .map(|inverse| inverse.map_or(skin_to_model, |matrix| mul(&rigid, &matrix)));
+            for (index, primitive) in mesh.primitives.iter().enumerate() {
+                control.check()?;
+                let corners = primitive.corner_count();
+                ledger.charge_geometry(primitive.positions.len().min(corners), 0)?;
+                ledger.charge_work(corners)?;
+                for corner in 0..corners {
+                    if corner.is_multiple_of(1024) {
+                        control.check()?;
+                    }
+                    let vertex = primitive.vertex_index(corner);
+                    let p = morphed_position(
+                        primitive,
+                        &mesh.morph_targets,
+                        &morphs,
+                        vertex,
+                        ledger,
+                        control,
+                    )
+                    .map_err(|error| primitive_context(error, source.node_name, index))?;
+                    let point =
+                        match blended_skin_matrix(primitive, palette, vertex, ledger, control)
+                            .map_err(|error| primitive_context(error, source.node_name, index))?
+                        {
+                            Some(blend) => {
+                                let frame = skin_frame.map_err(|error| {
+                                    primitive_context(error.clone(), source.node_name, index)
+                                })?;
+                                // Compose before applying the point to preserve authored skin weight sums.
+                                transform_point(&mul(&frame, &blend), p)
+                            }
+                            None => transform_point(&rigid, p),
+                        };
+                    let point = checked_position(point)
+                        .map_err(|error| primitive_context(error, source.node_name, index))?;
+                    visit(point, ledger)?;
+                }
+            }
+        }
+        Ok(())
+    })
 }

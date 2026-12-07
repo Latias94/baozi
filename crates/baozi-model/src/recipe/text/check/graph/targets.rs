@@ -11,6 +11,7 @@ use crate::rig::{SkeletonDef, invalid};
 struct Targets<'recipe> {
     visited: BTreeMap<&'recipe str, bool>,
     placements: BTreeSet<&'recipe str>,
+    kinematic_joints: BTreeSet<&'recipe str>,
     named_skins: BTreeMap<&'recipe str, &'recipe SkeletonDef>,
     bare_joints: BTreeMap<&'recipe str, bool>,
 }
@@ -56,6 +57,16 @@ impl<'recipe> Graph<'recipe, '_, '_> {
             targets
                 .placement(name, skeleton, self.ledger)
                 .map_err(|error| path.attribute(group, error, self.ledger))?;
+            if let Some(joint) = &instance.joint {
+                charge_map_entry::<&str, ()>(self.ledger)?;
+                if !targets.kinematic_joints.insert(&joint.name) {
+                    let error = ModelError::new(
+                        ModelErrorKind::DuplicateName,
+                        format!("duplicate kinematic joint {:?}", joint.name),
+                    );
+                    return Err(path.attribute(group, error, self.ledger));
+                }
+            }
             self.collect_source(&instance.source, depth, targets)?;
             self.collect_placements(&instance.children, group, Some(&path), depth + 1, targets)?;
         }

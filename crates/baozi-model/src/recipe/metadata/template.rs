@@ -62,6 +62,9 @@ impl Shape {
             (WholeValueStringOnly, Record(R::FaceSelector)) => Self::Selector,
             (WholeValueStringOnly, Record(R::EdgeSelector)) => Self::EdgeSelector,
             (WholeValueStringOnly, Record(R::Assertion)) => Self::Assertion,
+            (WholeValueStringOnly, Record(R::CollisionProxyKind)) => {
+                Self::Record(R::CollisionProxyKind)
+            }
             (LeafOnly, Array(element) | FixedArray { element, .. }) => {
                 Self::Array(&element.template_shape)
             }

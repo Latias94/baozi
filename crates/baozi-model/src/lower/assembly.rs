@@ -1,14 +1,15 @@
 use baozi_core::{
-    FrontFaceWinding, Handedness, MaterialId, MetadataValue, Node, NodeId, Positions, Scene,
+    AuthoredTransform, CollisionRole, FrontFaceWinding, Handedness, MaterialId, MetadataValue,
+    Node, NodeId, Positions, Scene,
 };
 
 use super::{SceneLowerer, core_matrix, scene_error};
 use crate::budget::{ModelLedger, overflow, product};
 use crate::csg::CsgControl;
-use crate::error::ModelError;
+use crate::error::{ModelError, ModelErrorKind};
 use crate::external::{
     convert_external_material_uvs, convert_external_primitive_uvs, orient_external_primitive,
-    scene_space_matrix,
+    scene_space_matrix, visit_instances,
 };
 use crate::material::MaterialSlotId;
 use crate::math::{Mat4D, mul};
@@ -25,15 +26,8 @@ impl SceneLowerer<'_> {
         residual: &Mat4D,
         material: Option<MaterialSlotId>,
     ) -> Result<(), ModelError> {
-        bill_external(source, &mut self.ledger, self.control)?;
-        let mut source = source.clone();
+        let mut source = prepare_external(source, &mut self.ledger, self.control)?;
         let mat = mul(residual, &scene_space_matrix(source.space)?);
-        let space = source.space;
-        // Normalize the mesh's local winding for glTF. The basis conversion stays on
-        // the wrapper node, so glTF's mirrored-node rule handles its reflection and
-        // any additional reflections in the placement hierarchy.
-        let reverse = (space.handedness == Some(Handedness::LeftHanded))
-            ^ (space.front_face_winding == Some(FrontFaceWinding::Clockwise));
         let mut placement = Node::new();
         placement.name = source.name.take();
         placement.transform = core_matrix(&mat)?;
@@ -44,20 +38,6 @@ impl SceneLowerer<'_> {
                 MetadataValue::Map(authored_metadata),
             );
         }
-        for mesh in &mut source.meshes {
-            for primitive in &mut mesh.primitives {
-                self.control.check()?;
-                if reverse {
-                    orient_external_primitive(primitive, true, &mut self.ledger, self.control)?;
-                }
-                convert_external_primitive_uvs(space, primitive, self.control)?;
-                if matches!(primitive.positions, Positions::F32(_)) {
-                    primitive.positions =
-                        Positions::F64(std::mem::take(&mut primitive.positions).into_f64_vec());
-                }
-            }
-        }
-        convert_external_material_uvs(space, &mut source.materials, self.control)?;
         source.space = self.scene.space;
         let roots = source.roots.clone();
         let placement_id = self
@@ -88,6 +68,121 @@ impl SceneLowerer<'_> {
         }
         Ok(())
     }
+
+    pub(super) fn external_on_link(
+        &mut self,
+        source: &Scene,
+        node: NodeId,
+        residual: &Mat4D,
+        material: Option<MaterialSlotId>,
+        role: CollisionRole,
+    ) -> Result<(), ModelError> {
+        let basis = mul(residual, &scene_space_matrix(source.space)?);
+        let mut staged = prepare_external(source, &mut self.ledger, self.control)?;
+        staged.space = self.scene.space;
+        let mut instances = std::mem::take(&mut staged.mesh_instances);
+        self.ledger
+            .charge_buffer(instances.len(), size_of::<bool>())?;
+        let mut attached = vec![false; instances.len()];
+        visit_instances(
+            source,
+            None,
+            &mut self.ledger,
+            self.control,
+            |placed, ledger| {
+                if role == CollisionRole::Visual && !placed.instance.collision_role.is_visual() {
+                    return Ok(());
+                }
+                if placed.instance.skin.is_some() {
+                    return Err(ModelError::new(
+                        ModelErrorKind::InvalidRecipe,
+                        "an external link mesh requires a static placement without skinning",
+                    ));
+                }
+                let instance = &mut instances[placed.id.index()];
+                attached[placed.id.index()] = true;
+                ledger.charge_buffer(placed.placements().len(), size_of::<AuthoredTransform>())?;
+                let mut transforms = Vec::with_capacity(placed.placements().len());
+                for local in placed.placements() {
+                    self.control.check()?;
+                    transforms.push(core_matrix(&mul(&basis, &local))?);
+                }
+                instance.collision_role = role;
+                instance.instance_transforms = Some(transforms);
+                Ok(())
+            },
+        )?;
+        // Imported node placement is folded into each mesh occurrence at the
+        // rest pose. Append only the arenas needed by those mesh occurrences.
+        staged.name = None;
+        staged.metadata.clear();
+        staged.roots.clear();
+        staged.nodes.clear();
+        staged.cameras.clear();
+        staged.lights.clear();
+        staged.skins.clear();
+        staged.animations.clear();
+        staged.vrm = None;
+        let map = self.scene.append(staged).map_err(scene_error)?;
+        let material = material.map(|slot| MaterialId::new(slot.0));
+        for mesh in map.meshes.iter().copied() {
+            for primitive in &mut self.scene.meshes[mesh.index()].primitives {
+                self.control.check()?;
+                if let Some(material) = material {
+                    primitive.material = Some(material);
+                    primitive.material_variants.clear();
+                }
+                super::tangents::prepare(
+                    primitive,
+                    &self.scene.materials,
+                    material,
+                    &mut self.ledger,
+                    self.control,
+                )?;
+            }
+        }
+        for (active, mut instance) in attached.into_iter().zip(instances) {
+            self.control.check()?;
+            if active {
+                instance.node = node;
+                instance.mesh = map[instance.mesh];
+                let id = self
+                    .scene
+                    .add_mesh_instance(node, instance.mesh)
+                    .map_err(scene_error)?;
+                self.scene[id] = instance;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn prepare_external(
+    scene: &Scene,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<Scene, ModelError> {
+    bill_external(scene, ledger, control)?;
+    let mut source = scene.clone();
+    let space = source.space;
+    // A mirrored occurrence carries the basis reflection in its transform.
+    let reverse = (space.handedness == Some(Handedness::LeftHanded))
+        ^ (space.front_face_winding == Some(FrontFaceWinding::Clockwise));
+    for mesh in &mut source.meshes {
+        for primitive in &mut mesh.primitives {
+            control.check()?;
+            if reverse {
+                orient_external_primitive(primitive, true, ledger, control)?;
+            }
+            convert_external_primitive_uvs(space, primitive, control)?;
+            if matches!(primitive.positions, Positions::F32(_)) {
+                primitive.positions =
+                    Positions::F64(std::mem::take(&mut primitive.positions).into_f64_vec());
+            }
+        }
+    }
+    convert_external_material_uvs(space, &mut source.materials, control)?;
+    Ok(source)
 }
 
 fn bill_external(

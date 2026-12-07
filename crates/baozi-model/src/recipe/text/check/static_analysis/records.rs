@@ -4,7 +4,8 @@ use crate::recipe::metadata::{
     SlotDescriptor, ValueDimension, record,
 };
 use crate::recipe::text::sugar::{
-    ALIGN_AXES, accepts_inline_shape, flattened_record, record_literal_tag, value_layouts,
+    ALIGN_AXES, accepts_inline_shape, accepts_literal_tag, flattened_record, joint_limit_key,
+    record_literal_tag, value_layouts,
 };
 
 use crate::recipe::text::sugar::Rule;
@@ -227,6 +228,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         for field in fields {
             self.tick(field.value.span)?;
             let key = self.decoded_key(field.key)?;
+            let key = joint_limit_key(kind, &key).map_or(key, Cow::Borrowed);
             push(&mut keys, key, self.ledger)?;
         }
         if let Discriminator::External = descriptor.discriminator {
@@ -238,7 +240,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 None => self.field_at(fields, &keys, &[field.name])?,
             },
             Discriminator::None => {
-                if tag_name.is_some() && tag_name != record_literal_tag(kind) {
+                if tag_name.is_some_and(|tag| !accepts_literal_tag(kind, tag)) {
                     self.error(
                         "bzi.invalid_record_tag",
                         span,

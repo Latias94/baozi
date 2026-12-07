@@ -4,6 +4,7 @@ use super::BareNameRule::{SkeletonRef, TextureRef};
 use super::DefaultHint::{Bool, EmptyObject, Float, String, Unsigned, Vector};
 use super::RecordKind as R;
 use super::ValueDimension::AngleDegrees;
+use super::physics::{NONNEGATIVE, POSITIVE, RESTITUTION};
 use super::slots::*;
 use super::{FieldDescriptor, RecordDescriptor, ScalarWidth, SlotDescriptor, VariantDescriptor};
 
@@ -81,6 +82,10 @@ pub(super) static MATERIAL: RecordDescriptor = RecordDescriptor::plain(&[
     nullable("normal_texture", SLOT),
     nullable("emissive_texture", SLOT),
     nullable("occlusion_texture", SLOT),
+    nullable("density_kg_m3", POSITIVE),
+    nullable("static_friction", NONNEGATIVE),
+    nullable("dynamic_friction", NONNEGATIVE),
+    nullable("restitution", RESTITUTION),
 ]);
 
 pub(super) static ALPHA_MODE: RecordDescriptor = tagged!(
