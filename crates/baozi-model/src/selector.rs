@@ -9,7 +9,13 @@ use crate::material::MaterialSlotId;
 use crate::math::{Vec3D, dot, is_finite, length, normalize};
 use crate::mesh::{BoundaryNormals, EdgeId, Face, FaceId, HalfEdge, PolyMesh};
 
+mod diagnostics;
 mod semantics;
+
+pub(crate) use diagnostics::{explain_edge_mismatch, explain_face_mismatch};
+
+const FLAT_ANGLE_TOLERANCE_DEG: f64 = 1e-9;
+const SHARP_ANGLE_DEG: f64 = 30.0;
 
 /// Predicate over logical polygon faces.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77,6 +83,20 @@ impl FaceSelector {
     ) -> Result<Vec<FaceId>, ModelError> {
         self.validate(&mut work)?;
         let mut matches = Vec::new();
+        Self::visit_faces(mesh, &mut work, |target, work| {
+            if self.matches(target, work)? {
+                work.push(&mut matches, target.id)?;
+            }
+            Ok(())
+        })?;
+        Ok(matches)
+    }
+
+    fn visit_faces(
+        mesh: &PolyMesh,
+        work: &mut SelectionWork<'_>,
+        mut visit: impl FnMut(&mut FaceMatch<'_>, &mut SelectionWork<'_>) -> Result<(), ModelError>,
+    ) -> Result<(), ModelError> {
         for (index, face) in mesh.faces.iter().enumerate() {
             let id = FaceId(selector_index(index)?);
             let mut target = FaceMatch {
@@ -85,12 +105,9 @@ impl FaceSelector {
                 face,
                 measurements: None,
             };
-            if self.matches(&mut target, &mut work)? {
-                work.push(&mut matches, id)?;
-            }
+            visit(&mut target, work)?;
         }
-        work.control.check()?;
-        Ok(matches)
+        work.control.check()
     }
 
     fn validate(&self, work: &mut SelectionWork<'_>) -> Result<(), ModelError> {
@@ -257,9 +274,27 @@ impl EdgeSelector {
         mut work: SelectionWork<'_>,
     ) -> Result<Vec<EdgeId>, ModelError> {
         self.validate(&mut work)?;
+        let mut matches = Vec::new();
+        Self::visit_edges(mesh, &mut work, |id, target, work| {
+            if self.matches(target, work)? {
+                work.push(&mut matches, id)?;
+            }
+            Ok(())
+        })?;
+        Ok(matches)
+    }
+
+    fn visit_edges(
+        mesh: &PolyMesh,
+        work: &mut SelectionWork<'_>,
+        mut visit: impl FnMut(
+            EdgeId,
+            &mut EdgeMatch<'_, '_>,
+            &mut SelectionWork<'_>,
+        ) -> Result<(), ModelError>,
+    ) -> Result<(), ModelError> {
         mesh.ensure_adjacency_with(&mut || work.step())?;
         let mut normals = Vec::new();
-        let mut matches = Vec::new();
         for index in 0..mesh.edges().len() {
             work.step()?;
             let id = EdgeId(selector_index(index)?);
@@ -277,15 +312,12 @@ impl EdgeSelector {
                 normals: &mut normals,
                 angle: None,
             };
-            if diagonal && target.angle(&mut work)?.abs() <= 1e-9 {
+            if diagonal && target.angle(work)?.abs() <= FLAT_ANGLE_TOLERANCE_DEG {
                 continue;
             }
-            if self.matches(&mut target, &mut work)? {
-                work.push(&mut matches, id)?;
-            }
+            visit(id, &mut target, work)?;
         }
-        work.control.check()?;
-        Ok(matches)
+        work.control.check()
     }
 
     fn validate(&self, work: &mut SelectionWork<'_>) -> Result<(), ModelError> {
@@ -305,13 +337,12 @@ impl EdgeSelector {
         target: &mut EdgeMatch<'_, '_>,
         work: &mut SelectionWork<'_>,
     ) -> Result<bool, ModelError> {
-        const FLAT_ANGLE_TOLERANCE_DEG: f64 = 1e-9;
         work.step()?;
         match self {
             Self::All => Ok(true),
             Self::BooleanSeam => Ok(target.is_boolean_seam()),
             Self::OnSeam { a, b } => target.on_seam(a, b, work),
-            Self::Sharp => Ok(target.angle(work)?.abs() >= 30.0 - 32.0 * f64::EPSILON),
+            Self::Sharp => Ok(target.angle(work)?.abs() >= SHARP_ANGLE_DEG - 32.0 * f64::EPSILON),
             Self::Vertical | Self::Horizontal => target.matches_axis(self),
             Self::TopRim | Self::BottomRim => target.is_rim(self, work),
             Self::DihedralAngleGt(angle) => Ok(target.angle(work)?.abs() > *angle),
