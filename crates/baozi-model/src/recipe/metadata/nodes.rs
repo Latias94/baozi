@@ -183,6 +183,15 @@ nodes! {
         opt("individual", BOOL, Bool(false)),
         ASSERTION,
     ],
+    FaceFeature, "face_feature" => &[
+        SOURCE,
+        FACE_SELECTION,
+        nullable("up", VEC3.with_description("Local +Y hint. Defaults to global +Y, or -Z near a parallel normal")),
+        opt("origin", tokens(&["center", "bounds_min"]), String("center")),
+        req("operation", rec(R::FaceFeatureOp)),
+        ASSERTION,
+        nullable("tag", STRING),
+    ],
     Align, "align" => &[
         SOURCE,
         req("target", DEF_REF),

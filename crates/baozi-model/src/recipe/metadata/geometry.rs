@@ -42,6 +42,24 @@ pub(super) static PROFILE: RecordDescriptor = RecordDescriptor::plain(&[
     opt("holes", array(&LENGTH_PAIRS), EmptyArray),
 ]);
 
+const FEATURE_LENGTH: SlotDescriptor = METERS.number_range(Excluded(0.0), Unbounded);
+const FEATURE_MARGIN: SlotDescriptor = METERS.number_range(Included(0.0), Unbounded);
+pub(super) static FACE_FEATURE_OP: RecordDescriptor = tagged!(
+    "kind", &[
+        req("profile", rec(R::Profile)),
+        opt("offset", LENGTH2, Vector(&[0.0; 2])),
+    ],
+    "cut_extrude" => &[
+        req("depth", FEATURE_LENGTH),
+        nullable("through_margin", FEATURE_MARGIN.with_description("Extension above the plane. Defaults to 0.0001 m")),
+    ],
+    "boss_extrude" => &[
+        req("height", FEATURE_LENGTH),
+        nullable("top_chamfer", FEATURE_LENGTH),
+        nullable("embed_margin", FEATURE_MARGIN.with_description("Extension below the plane. Defaults to 0.0001 m")),
+    ],
+);
+
 const CURVE_KINDS: &[&str] = &["arc", "cubic_bezier", "catmull_rom"];
 const PATH_KIND: FieldDescriptor = FieldDescriptor {
     required: false,

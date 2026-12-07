@@ -85,6 +85,7 @@ pub(crate) fn placed_definitions<'a, T>(
             | NodeDef::Shell { source, .. }
             | NodeDef::InsetFaces { source, .. }
             | NodeDef::ExtrudeFaces { source, .. }
+            | NodeDef::FaceFeature { source, .. }
             | NodeDef::Deform { source, .. }
             | NodeDef::BevelEdges { source, .. }
             | NodeDef::Subdivide { source, .. }

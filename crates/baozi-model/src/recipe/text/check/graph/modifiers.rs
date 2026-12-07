@@ -84,10 +84,11 @@ impl<'recipe> Graph<'recipe, '_, '_> {
         ))
     }
 
-    pub(super) fn polygon_modifier(
+    pub(super) fn mesh_modifier(
         &mut self,
         source: &'recipe str,
         depth: usize,
+        kind: ShapeKind,
     ) -> Result<Shape<'recipe>, ModelError> {
         let shape = self.definition(source, depth)?;
         if shape.kind == ShapeKind::External {
@@ -96,10 +97,7 @@ impl<'recipe> Graph<'recipe, '_, '_> {
         if !shape.is_mesh() {
             return Err(invalid("modifier requires a closed polygon solid"));
         }
-        Ok(Shape {
-            kind: ShapeKind::Polygon,
-            ..shape
-        })
+        Ok(Shape { kind, ..shape })
     }
 
     pub(super) fn validate_decal_text(&mut self, pattern: &DecalPattern) -> Result<(), ModelError> {

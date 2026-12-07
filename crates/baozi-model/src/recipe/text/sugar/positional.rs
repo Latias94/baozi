@@ -171,6 +171,9 @@ pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
                 Field("individual"), Field("assertion"),
             ],
         ],
+        "face_feature" => &[args![Field("source"), Field("selector"), Field("operation")]],
+        "array_linear" => &[args![Field("source"), Field("count"), Field("step")]],
+        "array_radial" => &[args![Field("source"), Field("count"), Field("axis"), Field("angle_deg")]],
         "shell" => &[
             args![Field("source"), Field("thickness")],
             args![Field("source"), Field("thickness"), Field("direction")],
@@ -224,6 +227,16 @@ pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
 
 pub(in crate::recipe::text) fn value_layouts(record: Record, name: &str) -> Option<NamedCall> {
     let (record, variant, layouts): (_, _, &'static [PositionalLayout]) = match (record, name) {
+        (Record::FaceFeatureOp, "cut_extrude") => (
+            record,
+            "cut_extrude",
+            &[args![Field("profile"), Field("depth")]],
+        ),
+        (Record::FaceFeatureOp, "boss_extrude") => (
+            record,
+            "boss_extrude",
+            &[args![Field("profile"), Field("height")]],
+        ),
         (Record::CollisionProxyKind, "convex_hull") => (
             Record::ConvexHull,
             "convex_hull",

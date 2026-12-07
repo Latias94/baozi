@@ -27,6 +27,8 @@ fn renames_rewrite_nested_origins_and_geometry_edges_without_touching_tags() {
             "shell":{"op":"shell", "source":"body", "thickness":0.01, "open_faces":face("body")},
             "inset":{"op":"inset_faces", "source":"body", "distance":0.1, "selector":face("body")},
             "extruded":{"op":"extrude_faces", "source":"inset", "distance":0.1, "selector":face("body")},
+            "cut":{"op":"face_feature", "source":"body", "selector":face("body"), "tag":"body",
+                "operation":{"kind":"cut_extrude", "profile":{"outer":[[0,0],[0.1,0],[0,0.1]]}, "depth":0.1}},
             "beveled":{"op":"bevel_edges", "source":"body", "width":0.01, "selector":edge("body")},
             "subdivided":{"op":"subdivide", "source":"body", "levels":1, "creases":[{"selector":edge("body"),"weight":1}]}
         },
@@ -43,10 +45,12 @@ fn renames_rewrite_nested_origins_and_geometry_edges_without_touching_tags() {
     .unwrap()
     .recipe;
     let defs = to_value(renamed.defs).unwrap();
-    for name in ["tagged", "painted", "inset", "extruded"] {
+    for name in ["tagged", "painted", "inset", "extruded", "cut"] {
         assert_eq!(defs[name]["selector"], face("housing"), "{name}");
     }
     assert_eq!(defs["tagged"]["tag"], "body");
+    assert_eq!(defs["cut"]["source"], "housing");
+    assert_eq!(defs["cut"]["tag"], "body");
     assert_eq!(defs["shell"]["open_faces"], face("housing"));
     assert_eq!(defs["beveled"]["selector"], edge("housing"));
     assert_eq!(

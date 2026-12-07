@@ -336,7 +336,7 @@ impl Evaluator<'_, '_> {
         Ok((value, faces))
     }
 
-    fn face_mismatch(
+    pub(super) fn face_mismatch(
         &mut self,
         error: ModelError,
         selector: Option<&FaceSelector>,

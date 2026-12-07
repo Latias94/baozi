@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::LoftSection;
+use crate::builder::normalize_numbers;
 use crate::csg::{BooleanOp, CsgEngineKind};
+use crate::error::ModelError;
 use crate::ops::subdivide::{CreaseRule, SubdivisionScheme};
 use crate::ops::{DeformKind, ShellDirection};
 use crate::profile::Profile2D;
@@ -24,6 +26,94 @@ fn default_face_scale() -> f64 {
 
 fn is_true(flag: &bool) -> bool {
     *flag
+}
+
+/// Anchor for a face feature's local sketch coordinates.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaceFrameOrigin {
+    /// Center of the selected faces' bounding rectangle in the workplane.
+    #[default]
+    Center,
+    /// Corner at the minimum local X and Y of the selected faces.
+    BoundsMin,
+}
+
+/// Profile extrusion and Boolean operation on a selected face workplane.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FaceFeatureOp {
+    /// Subtracts a pocket or through cut along the inward face normal.
+    CutExtrude {
+        /// Outline and optional holes in the workplane's XY coordinates, in meters.
+        profile: Profile2D,
+        /// Positive depth below the workplane in meters.
+        depth: f64,
+        /// Translation along the local X and Y axes in meters.
+        #[serde(default)]
+        offset: [f64; 2],
+        /// Nonnegative tool extension above the plane in meters. Defaults to 0.0001 m.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through_margin: Option<f64>,
+    },
+    /// Unions a boss along the outward face normal.
+    BossExtrude {
+        /// Outline and optional holes in the workplane's XY coordinates, in meters.
+        profile: Profile2D,
+        /// Positive height above the workplane in meters.
+        height: f64,
+        /// Translation along the local X and Y axes in meters.
+        #[serde(default)]
+        offset: [f64; 2],
+        /// Optional chamfer inset at the exposed cap in meters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        top_chamfer: Option<f64>,
+        /// Nonnegative tool extension below the plane in meters. Defaults to 0.0001 m.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        embed_margin: Option<f64>,
+    },
+}
+
+impl FaceFeatureOp {
+    pub(crate) fn normalize_floats(&mut self) -> Result<(), ModelError> {
+        match self {
+            Self::CutExtrude {
+                profile,
+                depth,
+                offset,
+                through_margin,
+            } => {
+                normalize_profile(profile)?;
+                normalize_numbers(offset.iter_mut().chain([depth]).chain(through_margin))
+            }
+            Self::BossExtrude {
+                profile,
+                height,
+                offset,
+                top_chamfer,
+                embed_margin,
+            } => {
+                normalize_profile(profile)?;
+                normalize_numbers(
+                    offset
+                        .iter_mut()
+                        .chain([height])
+                        .chain(top_chamfer)
+                        .chain(embed_margin),
+                )
+            }
+        }
+    }
+}
+
+pub(crate) fn normalize_profile(profile: &mut Profile2D) -> Result<(), ModelError> {
+    normalize_numbers(
+        profile
+            .outer
+            .iter_mut()
+            .chain(profile.holes.iter_mut().flatten())
+            .flatten(),
+    )
 }
 
 /// One reusable procedural modeling operation.
@@ -188,6 +278,29 @@ pub enum NodeDef {
         /// Required number of matched faces, if specified.
         #[serde(default)]
         assertion: SelectorAssertion,
+    },
+    /// Cuts or adds an extruded profile perpendicular to a planar workplane on a solid.
+    FaceFeature {
+        /// Closed polygon or Boolean solid definition receiving the feature.
+        source: String,
+        /// Selects one or more coplanar faces with consistent outward normals.
+        selector: FaceSelector,
+        /// Direction projected into the plane to set local +Y. Defaults to global +Y,
+        /// falling back to global -Z when the absolute dot with the normal exceeds 0.999.
+        /// An explicit direction must be finite, nonzero, and nonparallel to the normal.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        up: Option<[f64; 3]>,
+        /// Anchor for the local XY sketch.
+        #[serde(default)]
+        origin: FaceFrameOrigin,
+        /// Extrusion and Boolean operation relative to the selected workplane.
+        operation: FaceFeatureOp,
+        /// Additional required selection cardinality. A feature always needs a match.
+        #[serde(default)]
+        assertion: SelectorAssertion,
+        /// Semantic tag attached to surviving faces of the extrusion tool.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
     },
     /// Applies a bounded bend, twist, or taper to a polygon solid.
     Deform {

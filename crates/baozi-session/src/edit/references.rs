@@ -136,6 +136,7 @@ macro_rules! def_edges {
             | NodeDef::Shell { source, .. }
             | NodeDef::InsetFaces { source, .. }
             | NodeDef::ExtrudeFaces { source, .. }
+            | NodeDef::FaceFeature { source, .. }
             | NodeDef::Deform { source, .. }
             | NodeDef::BevelEdges { source, .. }
             | NodeDef::Subdivide { source, .. }
@@ -313,7 +314,11 @@ fn visit_def_references(
         for reference in def_edges!(&mut *node).into_iter().flatten() {
             visit(reference)?;
         }
-        if let Some((_, selector)) = super::slots::face_selector_mut(node) {
+        let selector = match node {
+            NodeDef::FaceFeature { selector, .. } => Some(selector),
+            _ => super::slots::face_selector_mut(node).map(|(_, selector)| selector),
+        };
+        if let Some(selector) = selector {
             face_origins(selector, control, &mut visit)?;
         }
         match node {

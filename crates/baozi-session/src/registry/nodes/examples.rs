@@ -58,6 +58,12 @@ pub(super) fn documentation(name: &str) -> (&'static str, Value) {
             "Extrude selected face regions and optionally scale their caps",
             json!({"source": "body", "selector": {"and": ["top", {"from_part": "body"}]}, "distance": 0.02, "scale": 0.9}),
         ),
+        "face_feature" => (
+            "Cut a pocket or add a boss perpendicular to selected coplanar faces",
+            json!({"source": "body", "selector": {"facing": {"dir": [0, 0, 1], "angle_tol_deg": 5}},
+                "operation": {"kind": "cut_extrude", "profile": {"outer": [[-0.03, -0.02], [0.03, -0.02], [0.03, 0.02], [-0.03, 0.02]]}, "depth": 0.004},
+                "assertion": "non_empty", "tag": "screen_pocket"}),
+        ),
         "deform" => (
             "Bend, twist, or taper a polygon solid",
             json!({"source": "body", "deform": {"kind": "twist", "axis": "y", "angle_deg": 30}}),

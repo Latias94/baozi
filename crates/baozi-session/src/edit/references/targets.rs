@@ -134,6 +134,7 @@ impl<'a> Targets<'a> {
             | NodeDef::Shell { .. }
             | NodeDef::InsetFaces { .. }
             | NodeDef::ExtrudeFaces { .. }
+            | NodeDef::FaceFeature { .. }
             | NodeDef::Deform { .. }
             | NodeDef::BevelEdges { .. }
             | NodeDef::Subdivide { .. }

@@ -34,6 +34,7 @@ mod relational;
 mod sockets;
 mod support;
 mod surface;
+mod workplane;
 
 pub(crate) use graph::validate as validate_graph;
 

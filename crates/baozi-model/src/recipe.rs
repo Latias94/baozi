@@ -29,7 +29,8 @@ pub use animation::*;
 pub(crate) use assembly::ALIGN_AXES_REQUIRED;
 pub use assembly::{AlignAnchor, AttachToParent, AxisAlign};
 pub use conditioning::{CollisionProxyKind, ExternalCleanupStep};
-pub use node::NodeDef;
+pub(crate) use node::normalize_profile;
+pub use node::{FaceFeatureOp, FaceFrameOrigin, NodeDef};
 pub use params::{ParamDecl, ParamKind, ParamValue, ResolvedRecipe, TemplateBudget};
 pub use path::PathSpec;
 pub use physics::{
