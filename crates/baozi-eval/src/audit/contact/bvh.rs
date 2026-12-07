@@ -176,19 +176,18 @@ impl Bvh {
             numeric: false,
         };
         search.visit([0, 0], work)?;
-        Ok(
-            if search.numeric || search.lower <= horizon && search.upper() > horizon {
-                Err(Indeterminate)
-            } else {
-                Ok(search
-                    .best
-                    .filter(|best| best.upper <= horizon)
-                    .map(|mut best| {
-                        best.lower = search.lower;
-                        best
-                    }))
-            },
-        )
+        Ok(if search.numeric {
+            Err(Indeterminate)
+        } else {
+            // Keep intervals that straddle the horizon for the caller's threshold check.
+            Ok(search
+                .best
+                .filter(|_| search.lower <= horizon)
+                .map(|best| PairWitness {
+                    lower: search.lower,
+                    ..best
+                }))
+        })
     }
 
     pub(super) fn nearest_point(

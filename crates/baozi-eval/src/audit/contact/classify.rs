@@ -2,7 +2,7 @@ use super::ContactAuditConfig;
 use super::control::{Work, WorkResult};
 use super::distance::{self, Witness};
 use super::extract::Body;
-use super::math::{Bounds, Point};
+use super::math::{Bounds, Point, cross, dot, norm, normalize, sub};
 use super::mating::{Active, Relations};
 use super::occupancy;
 use super::report::{
@@ -11,10 +11,9 @@ use super::report::{
     ContactPairReport,
     ContactUnknownReason::{self, DegenerateGeometry, NumericIndeterminate},
 };
-use super::tri_tri::{self, Kind};
+use super::tri_tri::{self, Kind, SurfaceHit, Triangle};
 
-const FLUSH_PENETRATION_EPSILON_M: f64 = 1e-9;
-const MAX_FLUSH_PENETRATION_EPSILON_M: f64 = 1e-8;
+const MAX_DISTANCE_TIE_INTERVAL_M: f64 = 1e-9;
 
 #[derive(Clone, Copy, Default)]
 struct Observation {
@@ -50,14 +49,14 @@ pub(super) fn pair(
         analysis.report.bodies[report.body_a],
         analysis.report.bodies[report.body_b],
     ];
-    report.error_bound_m = a
-        .bounds
-        .into_iter()
-        .chain(b.bounds)
-        .map(Bounds::error_bound)
-        .fold(0.0, f64::max);
-    let flush_epsilon = (FLUSH_PENETRATION_EPSILON_M + 4.0 * report.error_bound_m)
-        .min(MAX_FLUSH_PENETRATION_EPSILON_M);
+    let bounds = a.bounds.into_iter().chain(b.bounds).reduce(Bounds::union);
+    report.error_bound_m = bounds.map_or(0.0, Bounds::error_bound);
+    let flush_epsilon = if a.has_f32_positions || b.has_f32_positions {
+        let max_abs_coord = bounds.map_or(1.0, Bounds::max_abs_coord).max(1.0);
+        (8.0 * f64::from(f32::EPSILON) * max_abs_coord).clamp(2e-6, 1e-5)
+    } else {
+        (8.0 * report.error_bound_m).clamp(1e-8, 1e-6)
+    };
     let [a_components, b_components] = [observations(a, work)?, observations(b, work)?];
     let mut query = Query {
         report,
@@ -110,19 +109,33 @@ pub(super) fn pair(
                 return Ok(());
             }
             Ok(Some(nearest)) => {
+                let within = |threshold| {
+                    within_threshold(
+                        nearest.lower,
+                        nearest.upper,
+                        nearest.witness.distance,
+                        threshold,
+                    )
+                };
+                let classification = match (
+                    within(config.contact_tolerance_meters),
+                    within(config.near_gap_threshold_meters),
+                ) {
+                    (Some(true), _) => Contact,
+                    (Some(false), Some(true)) => NearGap,
+                    (_, Some(false)) => return Ok(()),
+                    _ => Unknown,
+                };
                 record(report, nearest.witness);
                 report.error_bound_m = report.error_bound_m.max(
                     (nearest.upper - nearest.witness.distance)
                         .max(nearest.witness.distance - nearest.lower),
                 );
-                if nearest.upper <= config.contact_tolerance_meters {
-                    report.classification = Contact;
-                } else if nearest.lower > config.contact_tolerance_meters {
-                    report.classification = NearGap;
-                } else {
+                if classification == Unknown {
                     report.unknown(NumericIndeterminate);
                     return Ok(());
                 }
+                report.classification = classification;
             }
         }
     }
@@ -142,6 +155,18 @@ pub(super) fn pair(
         config.near_gap_threshold_meters
     };
     attribute_zones(report, [a, b], limit, analysis, &mut active, work)
+}
+
+fn within_threshold(lower: f64, upper: f64, distance: f64, threshold: f64) -> Option<bool> {
+    if upper <= threshold {
+        Some(true)
+    } else if lower > threshold {
+        Some(false)
+    } else if upper - lower <= MAX_DISTANCE_TIE_INTERVAL_M {
+        Some(distance <= threshold)
+    } else {
+        None
+    }
 }
 
 fn observations(body: &Body, work: &mut Work<'_>) -> WorkResult<Vec<Observation>> {
@@ -166,6 +191,13 @@ struct Query<'a> {
 impl Query<'_> {
     fn surfaces(&mut self, tolerance: f64, work: &mut Work<'_>) -> WorkResult<()> {
         let [a, b] = self.bodies;
+        let closed_pair = a.closed && b.closed;
+        // Side walls can cross deeply in their own planes even when translating
+        // one body by the flush allowance separates the whole pair along an axis.
+        let mut shallow_overlap = closed_pair
+            && a.bounds
+                .zip(b.bounds)
+                .is_some_and(|(a, b)| a.separation_depth(b) < self.flush_epsilon);
         a.tree
             .visit_pairs(&b.tree, tolerance, work, |left, right, work| {
                 let (a, b) = (&a.triangles[left], &b.triangles[right]);
@@ -189,24 +221,27 @@ impl Query<'_> {
                 }
                 self.components[0][a.component].touched = true;
                 self.components[1][b.component].touched = true;
+                if hit.kind == Kind::Crossing
+                    && closed_pair
+                    && !shallow_overlap
+                    && self.crossing_witness.is_none()
+                {
+                    shallow_overlap = self.shallow_crossing(a, b, &hit, work)?;
+                }
                 let overlap = match hit.kind {
-                    Kind::Crossing => true,
-                    Kind::CoplanarArea { aligned } => {
-                        if self.bodies[0].closed && self.bodies[1].closed {
-                            let left = self.material_side(0, a.component, work)?;
-                            let right = self.material_side(1, b.component, work)?;
-                            match (left, right) {
-                                (Ok(left), Ok(right)) => aligned == (left == right),
-                                (Err(reason), _) | (_, Err(reason)) => {
-                                    self.report.unknown(reason);
-                                    false
-                                }
+                    Kind::Crossing => !shallow_overlap,
+                    Kind::CoplanarArea { aligned } if closed_pair && !shallow_overlap => {
+                        let left = self.material_side(0, a.component, work)?;
+                        let right = self.material_side(1, b.component, work)?;
+                        match (left, right) {
+                            (Ok(left), Ok(right)) => aligned == (left == right),
+                            (Err(reason), _) | (_, Err(reason)) => {
+                                self.report.unknown(reason);
+                                false
                             }
-                        } else {
-                            false
                         }
                     }
-                    Kind::Touch => false,
+                    Kind::Touch | Kind::CoplanarArea { .. } => false,
                 };
                 if overlap {
                     if self.crossing_witness.is_none_or(|key| ids < key) {
@@ -225,11 +260,52 @@ impl Query<'_> {
                     for id in ids {
                         self.analysis.mark_triangle(id, Intersecting);
                     }
-                } else if !self.bodies[0].closed || !self.bodies[1].closed {
+                } else if !closed_pair {
                     self.report.unknown(DegenerateGeometry);
                 }
                 Ok(())
             })
+    }
+
+    fn shallow_crossing(
+        &self,
+        a: &Triangle,
+        b: &Triangle,
+        hit: &SurfaceHit,
+        work: &mut Work<'_>,
+    ) -> WorkResult<bool> {
+        // The first short crossing may follow a rotated flush interface. Verify
+        // that translating along the intersection line separates both bodies.
+        let origin = hit.points[0];
+        if hit.points[1..hit.len]
+            .iter()
+            .any(|&point| norm(sub(point, origin)) >= self.flush_epsilon)
+        {
+            return Ok(false);
+        }
+        let Some(axis) = normalize(cross(a.normal, b.normal)) else {
+            return Ok(false);
+        };
+        let extent = |body: &Body, work: &mut Work<'_>| -> WorkResult<[f64; 2]> {
+            let mut min = f64::INFINITY;
+            let mut max = f64::NEG_INFINITY;
+            for triangle in &body.triangles {
+                work.step()?;
+                for point in triangle.points {
+                    let projection = dot(sub(point, origin), axis);
+                    if !projection.is_finite() {
+                        return Ok([f64::NEG_INFINITY, f64::INFINITY]);
+                    }
+                    min = min.min(projection);
+                    max = max.max(projection);
+                }
+            }
+            Ok([min, max])
+        };
+        let [a_min, a_max] = extent(self.bodies[0], work)?;
+        let [b_min, b_max] = extent(self.bodies[1], work)?;
+        let depth = (a_max - b_min).min(b_max - a_min);
+        Ok(depth + 2.0 * self.report.error_bound_m < self.flush_epsilon)
     }
 
     fn material_side(
@@ -353,7 +429,9 @@ fn attribute_zones(
             if !marked || prove {
                 match distance::triangles(a, b) {
                     Ok(zone) => {
-                        marked |= zone.upper <= limit;
+                        marked |=
+                            within_threshold(zone.lower, zone.upper, zone.best.distance, limit)
+                                == Some(true);
                         if prove {
                             active.observe_features(&zone, [a, b], work)?;
                         }

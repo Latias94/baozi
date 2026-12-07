@@ -4,7 +4,7 @@ use super::{Decal, ModelError, SurfaceBaker, invalid};
 use crate::ModelLedger;
 use crate::csg::CsgControl;
 use crate::ops::surface_atlas::{SurfaceColor, SurfaceTriangle, Texel, interpolate_uv};
-use crate::recipe::{CavityAoSpec, EdgeWearSpec, RoughnessNoiseSpec};
+use crate::recipe::{CavityAoSpec, DecalPattern, EdgeWearSpec, RoughnessNoiseSpec};
 
 pub(super) enum Style<'a> {
     Bake {
@@ -13,7 +13,10 @@ pub(super) enum Style<'a> {
         ao: Option<CavityAoSpec>,
         noise: Option<RoughnessNoiseSpec>,
     },
-    Decal(Decal<'a>),
+    Decal {
+        decal: Decal<'a>,
+        pattern: &'a DecalPattern,
+    },
 }
 
 impl Style<'_> {
@@ -70,7 +73,7 @@ impl Style<'_> {
                     color.orm[1] += (2.0 * t as f32 - 1.0) * noise.amplitude;
                 }
             }
-            Self::Decal(decal) => {
+            Self::Decal { decal, .. } => {
                 let Some(over) = decal.sample(texel.position, triangle.normal, ledger, control)?
                 else {
                     return Ok(false);

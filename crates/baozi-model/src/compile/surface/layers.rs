@@ -5,7 +5,7 @@ use crate::csg::CsgControl;
 use crate::error::{DiagnosticSeverity, ModelDiagnostic};
 use crate::mesh::PolyMesh;
 use crate::ops::surface_atlas::{SurfaceColor, SurfaceTriangle, Texel, buffer};
-use crate::recipe::{NodeDef, Recipe};
+use crate::recipe::{DecalPattern, NodeDef, Recipe};
 use baozi_core::AlphaMode;
 
 pub(super) struct Layers<'a> {
@@ -51,7 +51,7 @@ impl<'a> Layers<'a> {
             else {
                 continue;
             };
-            if let (Style::Decal(decal), Some(faces)) = (&layer.style, &layer.selected) {
+            if let (Style::Decal { decal, .. }, Some(faces)) = (&layer.style, &layer.selected) {
                 ledger.charge_work(triangles.len())?;
                 for triangle in triangles {
                     control.check()?;
@@ -103,7 +103,7 @@ impl<'a> Layers<'a> {
                 .map_err(|error| error.at_definition(layer.name))?
             {
                 layer.hits += 1;
-                if let Style::Decal(decal) = &layer.style
+                if let Style::Decal { decal, .. } = &layer.style
                     && layer.last_measured_triangle != Some(texel.triangle)
                 {
                     layer.last_measured_triangle = Some(texel.triangle);
@@ -122,26 +122,50 @@ impl<'a> Layers<'a> {
 
     pub(super) fn diagnose(&self, diagnostics: &mut Vec<ModelDiagnostic>) {
         for layer in &self.ordered {
-            if layer.selected.is_none() {
+            let Style::Decal { pattern, .. } = &layer.style else {
                 continue;
-            }
-            if layer.hits == 0 {
-                diagnostics.push(ModelDiagnostic {
-                    code: "model.decal_zero_hit".into(),
-                    severity: DiagnosticSeverity::Warning,
-                    message: "decal painted zero texels; check the face selector, projection bounds and opacity or increase the atlas resolution".into(),
-                    node: Some(layer.name.to_owned()),
-                });
-            }
-            if let Some(height) = layer.glyph_height.filter(|height| *height < 6.0) {
-                diagnostics.push(ModelDiagnostic {
-                    code: "model.decal_glyph_too_small".into(),
-                    severity: DiagnosticSeverity::Warning,
-                    message: format!("decal glyph height is {height:.1} px on the atlas (minimum 6 px); enlarge the label or raise its atlas resolution"),
-                    node: Some(layer.name.to_owned()),
-                });
-            }
+            };
+            let (code, detail) = if layer.hits == 0 {
+                (
+                    "model.decal_zero_hit",
+                    "painted zero texels. Check the face selector, projection bounds and opacity or increase the atlas resolution".to_owned(),
+                )
+            } else if let Some(height) = layer.glyph_height.filter(|height| *height < 6.0) {
+                (
+                    "model.decal_glyph_too_small",
+                    format!(
+                        "has a glyph height of {height:.1} px on the atlas (minimum 6 px). Enlarge the label or raise its atlas resolution"
+                    ),
+                )
+            } else {
+                continue;
+            };
+            let name = layer.name;
+            let pattern = describe_pattern(pattern);
+            diagnostics.push(ModelDiagnostic {
+                code: code.into(),
+                severity: DiagnosticSeverity::Warning,
+                message: format!("decal node {name:?} ({pattern}) {detail}"),
+                node: Some(name.to_owned()),
+            });
         }
+    }
+}
+
+fn describe_pattern(pattern: &DecalPattern) -> String {
+    const MAX_SNIPPET_CHARS: usize = 32;
+    let (kind, text) = match pattern {
+        DecalPattern::Text { text, .. } => ("text", text),
+        DecalPattern::Badge { text, .. } => ("badge", text),
+        DecalPattern::CautionStripes { .. } => return "caution_stripes".into(),
+        DecalPattern::RadialDial { .. } => return "radial_dial".into(),
+        DecalPattern::Polyline { .. } => return "polyline".into(),
+    };
+    if let Some((end, _)) = text.char_indices().nth(MAX_SNIPPET_CHARS) {
+        let snippet = format!("{}…", &text[..end]);
+        format!("{kind} {snippet:?}")
+    } else {
+        format!("{kind} {text:?}")
     }
 }
 
@@ -199,7 +223,7 @@ impl<'a> Layer<'a> {
                     control.check()?;
                     selected[face.0 as usize] = true;
                 }
-                (Style::Decal(decal), Some(selected))
+                (Style::Decal { decal, pattern }, Some(selected))
             }
             _ => unreachable!("surface layer dispatch"),
         };

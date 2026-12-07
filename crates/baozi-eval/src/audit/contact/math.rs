@@ -111,11 +111,21 @@ impl Bounds {
             .max(0.0)
     }
 
+    pub(super) fn separation_depth(self, rhs: Self) -> f64 {
+        (0..3)
+            .map(|axis| (self.max[axis] - rhs.min[axis]).min(rhs.max[axis] - self.min[axis]))
+            .fold(f64::INFINITY, f64::min)
+    }
+
     pub(super) fn center(self) -> Point {
         midpoint(self.min, self.max)
     }
 
     pub(super) fn error_bound(self) -> f64 {
-        32.0 * f64::EPSILON * max_abs(self.min).max(max_abs(self.max))
+        32.0 * f64::EPSILON * self.max_abs_coord()
+    }
+
+    pub(super) fn max_abs_coord(self) -> f64 {
+        max_abs(self.min).max(max_abs(self.max))
     }
 }

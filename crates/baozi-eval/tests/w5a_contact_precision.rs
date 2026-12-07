@@ -1,0 +1,157 @@
+use baozi_core::{
+    AuthoredTransform, LogicalMesh, Node, Positions, Primitive, Quat, Scene, TopologyKind, Vec3,
+};
+use baozi_eval::ContactClassification::{self, Contact, Disjoint, Intersecting, NearGap, Unknown};
+use baozi_eval::audit::{AuditConfig, audit_scene};
+use baozi_eval::{ContactAuditConfig, ContactUnknownReason, analyze_scene_contacts};
+
+fn add_box(scene: &mut Scene, [x0, y0, z0]: [f64; 3], [x1, y1, z1]: [f64; 3], narrow: bool) {
+    let corners = [
+        [x0, y0, z0],
+        [x1, y0, z0],
+        [x1, y1, z0],
+        [x0, y1, z0],
+        [x0, y0, z1],
+        [x1, y0, z1],
+        [x1, y1, z1],
+        [x0, y1, z1],
+    ];
+    let positions = if narrow {
+        Positions::F32(
+            corners
+                .map(|point| point.map(|value| value as f32))
+                .to_vec(),
+        )
+    } else {
+        Positions::F64(corners.to_vec())
+    };
+    let mut primitive = Primitive::new(TopologyKind::Triangles, positions);
+    primitive.indices = Some(vec![
+        0, 3, 2, 0, 2, 1, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 0, 4, 7, 0, 7, 3,
+        1, 2, 6, 1, 6, 5,
+    ]);
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+    let node = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(node, mesh).unwrap();
+}
+
+fn crossed_boxes(offset: f64, [left_f32, right_f32]: [bool; 2]) -> Scene {
+    let mut scene = Scene::new();
+    let long = 0.0625;
+    let short = 0.015625;
+    // The end faces overlap without projecting any corner into the opposite face.
+    add_box(
+        &mut scene,
+        [-long, -long, -short],
+        [0.0, long, short],
+        left_f32,
+    );
+    add_box(
+        &mut scene,
+        [offset, -short, -long],
+        [long, short, long],
+        right_f32,
+    );
+    scene
+}
+
+#[track_caller]
+fn assert_pair(scene: &Scene, expected: ContactClassification, distance: Option<f64>) {
+    let mut config = AuditConfig::default();
+    config.contacts.enabled = true;
+    let audit = audit_scene(scene, &config, None, None).unwrap();
+    let report = audit.contacts.as_ref().unwrap();
+    assert_eq!(report.pairs.len(), 1, "{report:?}");
+    let pair = &report.pairs[0];
+    assert_eq!(pair.classification, expected, "{pair:?}");
+    assert_eq!(pair.unknown_reason, None, "{pair:?}");
+    assert!(!report.incomplete, "{report:?}");
+    assert!(
+        audit
+            .findings
+            .iter()
+            .all(|finding| finding.code != "contact.unknown")
+    );
+    assert_eq!(pair.min_surface_distance_m, distance, "{pair:?}");
+}
+
+#[test]
+fn f32_flush_roundoff_is_admitted_but_real_penetration_is_detected() {
+    for storage in [[true, true], [true, false], [false, true]] {
+        for overlap in [1.4e-9, 5e-7] {
+            assert_pair(&crossed_boxes(-overlap, storage), Contact, Some(0.0));
+        }
+        assert_pair(&crossed_boxes(-1.5e-5, storage), Intersecting, Some(0.0));
+    }
+}
+
+#[test]
+fn an_overlap_at_the_f32_allowance_cap_is_intersecting() {
+    let mut scene = crossed_boxes(-1e-5, [true, false]);
+    for node in &mut scene.nodes {
+        node.transform = AuthoredTransform::Trs {
+            translation: Vec3::new(0.0, 16.0, 0.0),
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        };
+    }
+    assert_pair(&scene, Intersecting, Some(0.0));
+}
+
+#[test]
+fn rotating_a_flush_pair_preserves_its_classification() {
+    for (overlap, class) in [(5e-7, Contact), (1.5e-5, Intersecting)] {
+        let mut scene = crossed_boxes(-overlap, [true; 2]);
+        for node in &mut scene.nodes {
+            node.transform = AuthoredTransform::Trs {
+                translation: Vec3::ZERO,
+                rotation: Quat::from_xyzw(0.2, -0.3, 0.1, 0.9),
+                scale: Vec3::ONE,
+            };
+        }
+        assert_pair(&scene, class, Some(0.0));
+    }
+}
+
+#[test]
+fn f64_retains_micrometer_intersection_detection() {
+    assert_pair(&crossed_boxes(-5e-9, [false; 2]), Contact, Some(0.0));
+    assert_pair(&crossed_boxes(-1e-6, [false; 2]), Intersecting, Some(0.0));
+}
+
+#[test]
+fn exact_gap_thresholds_are_inclusive() {
+    let near_gap = 5e-3_f64;
+    let contact = 1e-4_f64;
+    for (gap, class, distance) in [
+        (near_gap, NearGap, Some(near_gap)),
+        (contact, Contact, Some(contact)),
+        (near_gap.next_up(), Disjoint, None),
+        (contact.next_up(), NearGap, Some(contact.next_up())),
+    ] {
+        assert_pair(&crossed_boxes(gap, [false; 2]), class, distance);
+    }
+}
+
+#[test]
+fn a_wide_interval_across_the_gap_threshold_remains_indeterminate() {
+    let mut scene = crossed_boxes(5e-3, [false; 2]);
+    let stretch = 2.0_f32.powi(26);
+    for node in &mut scene.nodes {
+        node.transform = AuthoredTransform::Trs {
+            translation: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::new(1.0, stretch, stretch),
+        };
+    }
+    let report = analyze_scene_contacts(&scene, &ContactAuditConfig::default(), None)
+        .unwrap()
+        .report;
+    let pair = &report.pairs[0];
+    assert_eq!(pair.classification, Unknown, "{pair:?}");
+    assert_eq!(
+        pair.unknown_reason,
+        Some(ContactUnknownReason::NumericIndeterminate)
+    );
+    assert!(pair.error_bound_m > 1e-9, "{pair:?}");
+}

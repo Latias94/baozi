@@ -1,7 +1,7 @@
 use std::cell::Cell;
 
 use baozi_core::{
-    LogicalMesh, MeshInstance, MeshInstanceId, NodeId, Primitive, Scene, TopologyKind,
+    LogicalMesh, MeshInstance, MeshInstanceId, NodeId, Positions, Primitive, Scene, TopologyKind,
 };
 
 use crate::deform::{ABSOLUTE_MORPH_ROW_BYTES, Morphs};
@@ -25,6 +25,7 @@ pub(super) struct Body {
     pub(super) problem: Option<ContactUnknownReason>,
     pub(super) unbounded: bool,
     pub(super) closed: bool,
+    pub(super) has_f32_positions: bool,
     pub(super) occupancy: Cell<Option<Result<(), ContactUnknownReason>>>,
 }
 
@@ -109,10 +110,12 @@ impl Source<'_> {
             problem: None,
             unbounded: false,
             closed: false,
+            has_f32_positions: false,
             occupancy: Cell::new(None),
         };
         for (index, primitive) in self.mesh.primitives.iter().enumerate() {
             work.step()?;
+            body.has_f32_positions |= matches!(primitive.positions, Positions::F32(_));
             let count = triangle_count(primitive, work)?;
             work.reserve(&mut body.triangles, count)?;
             work.reserve(&mut marks, count)?;

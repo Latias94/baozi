@@ -1,8 +1,9 @@
+use std::f64::consts::FRAC_PI_2;
 use std::io::Write;
 
 use baozi_core::{JointLimits, KinematicJointKind, PhysicsMaterial, Scene};
 
-use super::robotics::{self, Link, Numbers, Target, XmlAttr};
+use super::robotics::{self, CARDINAL_EPSILON, Link, Numbers, Target, XmlAttr};
 use crate::{ExportContext, ExportError, ExportFormatInfo, FormatExporter};
 
 /// Exports a single rooted URDF link tree, with binary STL companion assets.
@@ -278,12 +279,20 @@ fn roll_pitch_yaw([w, x, y, z]: [f64; 4]) -> [f64; 3] {
     let r10 = 2.0 * (x * y + w * z);
     let cos_pitch = r00.hypot(r10);
     let pitch = (2.0 * (w * y - x * z)).atan2(cos_pitch);
-    if cos_pitch <= 1e-12 {
+    let angles = if cos_pitch <= CARDINAL_EPSILON {
         let r01 = 2.0 * (x * y - w * z);
         let r11 = 1.0 - 2.0 * (x * x + z * z);
         [0.0, pitch, (-r01).atan2(r11)]
     } else {
         let roll = (2.0 * (y * z + w * x)).atan2(1.0 - 2.0 * (x * x + y * y));
         [roll, pitch, r10.atan2(r00)]
-    }
+    };
+    angles.map(|angle| {
+        let cardinal = (angle / FRAC_PI_2).round() * FRAC_PI_2;
+        if (angle - cardinal).abs() < CARDINAL_EPSILON {
+            cardinal
+        } else {
+            angle
+        }
+    })
 }

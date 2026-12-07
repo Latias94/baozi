@@ -52,6 +52,7 @@ pub(super) fn probe(
         return Ok(Err(reason));
     }
     if !touching {
+        // Disjoint surfaces can enclose a whole component. Test that containment strictly.
         let point = source.triangles[shell.triangles.start].points[0];
         return test_point(target, point, 0.0, work);
     }
@@ -217,9 +218,7 @@ fn test_point(
             .tree
             .nearest_point(&target.triangles, point, horizon, work)?
         {
-            Ok(Some(witness)) if surface_epsilon > 0.0 && witness.distance <= surface_epsilon => {
-                Ok(None)
-            }
+            Ok(Some(witness)) if witness.distance < surface_epsilon => Ok(None),
             Ok(Some(witness)) if inside && witness.distance > 0.0 => Ok(Some(witness)),
             _ => Err(NumericIndeterminate),
         },

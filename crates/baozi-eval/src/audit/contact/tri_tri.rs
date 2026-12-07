@@ -42,7 +42,7 @@ impl Triangle {
         let [origin, first, second] = self.points.map(|point| project(point, axis));
         let projected_area = orient2d(first, second, origin)?.abs();
         let plane_area = projected_area / self.normal[axis].abs();
-        Ok(depth > epsilon * plane_area)
+        Ok(depth >= epsilon * plane_area)
     }
 
     pub(super) fn axis(&self) -> usize {
@@ -201,7 +201,7 @@ fn coplanar_overlap(
         }
         if deep && epsilon > 0.0 {
             let edge_length = norm(sub(lhs.points[next], lhs.points[index]));
-            deep = inside > epsilon * orientation.abs() * edge_length;
+            deep = inside >= epsilon * orientation.abs() * edge_length;
         }
     }
     Ok(Some(deep))
