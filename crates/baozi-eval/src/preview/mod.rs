@@ -300,10 +300,11 @@ pub fn render_contact_preview_with_analysis(
     contacts: ContactAnalysis,
     cancellation: Option<&CancellationToken>,
 ) -> Result<PreviewOutput, PreviewError> {
-    let mut output = render_prepared_contact(
+    let mut output = render_prepared(
         scene,
         pose,
-        config,
+        &config.with_mode(PreviewMode::Contact),
+        &PreviewTextures::default(),
         &contacts,
         &Inspection::default(),
         cancellation,
@@ -326,18 +327,51 @@ pub fn render_contact_preview_with_analysis_and_inspection(
     inspection: &PreviewInspection,
     cancellation: Option<&CancellationToken>,
 ) -> Result<PreviewOutput, PreviewError> {
+    render_preview_with_analysis_and_inspection(
+        scene,
+        pose,
+        &config.with_mode(PreviewMode::Contact),
+        &PreviewTextures::default(),
+        contacts,
+        inspection,
+        cancellation,
+    )
+}
+
+/// Renders a preview in the selected mode and attaches a previously computed contact audit.
+///
+/// Supply analysis for the same scene and pose, or for authored rest when `pose` is `None`.
+/// Contact mode uses its per-triangle evidence. The VLM HUD can display the report in any mode.
+/// The output owns a copy of the report, with its memory reserved inside the preview budget.
+pub fn render_preview_with_analysis_and_inspection(
+    scene: &Scene,
+    pose: Option<&ScenePose>,
+    config: &PreviewConfig,
+    textures: &PreviewTextures,
+    contacts: &ContactAnalysis,
+    inspection: &PreviewInspection,
+    cancellation: Option<&CancellationToken>,
+) -> Result<PreviewOutput, PreviewError> {
     check_cancelled(cancellation)?;
     let inspection = Inspection::new(inspection, scene.space.unit_scale_to_meters.unwrap_or(1.0))?;
-    let mut output =
-        render_prepared_contact(scene, pose, config, contacts, &inspection, cancellation)?;
+    let mut output = render_prepared(
+        scene,
+        pose,
+        config,
+        textures,
+        contacts,
+        &inspection,
+        cancellation,
+    )?;
     output.report.contacts = Some(contacts.report.clone());
     Ok(output)
 }
 
-fn render_prepared_contact(
+fn render_prepared(
     scene: &Scene,
     pose: Option<&ScenePose>,
     config: &PreviewConfig,
+    textures: &PreviewTextures,
     contacts: &ContactAnalysis,
     inspection: &Inspection<'_>,
     cancellation: Option<&CancellationToken>,
@@ -346,20 +380,18 @@ fn render_prepared_contact(
     let retained = contacts
         .bytes()
         .ok_or_else(|| memory_error(usize::MAX, config.budget.max_memory_bytes))?;
-    let config = config.with_mode(PreviewMode::Contact);
-    let textures = PreviewTextures::default();
     let contacts = ContactInput::Ready(contacts);
-    with_reserved_memory(&config, retained, |config| match pose {
+    with_reserved_memory(config, retained, |config| match pose {
         Some(pose) => render_pose(
             scene,
             pose,
             config,
-            &textures,
+            textures,
             inspection,
             contacts,
             cancellation,
         ),
-        None => render_scene(scene, config, &textures, inspection, contacts, cancellation),
+        None => render_scene(scene, config, textures, inspection, contacts, cancellation),
     })
 }
 
@@ -395,33 +427,36 @@ fn render_pose(
     let wide = (inspection.uses_wide_pose(config) || pose.has_joint_motion())
         .then(|| WidePose::new(scene, pose, cancellation))
         .transpose()?;
-    let analysis = match contacts {
-        ContactInput::Ready(_) => None,
-        _ if config.mode != PreviewMode::Contact => None,
-        _ => {
-            let defaults = ContactAuditConfig::default();
-            let options = match contacts {
-                ContactInput::Configured(options) => options,
-                _ => &defaults,
-            };
-            let analysis = analyze_wide_contacts(
-                scene,
-                pose,
-                wide.as_ref().expect("contact uses a wide pose"),
-                options,
-                config.budget.max_memory_bytes,
-                cancellation,
-            )?;
-            within(
-                "memory_bytes",
-                analysis
-                    .bytes()
-                    .and_then(|bytes| bytes.checked_add(admission.memory_bytes)),
-                config.budget.max_memory_bytes,
-            )?;
-            Some(analysis)
-        }
+    let prepared = match contacts {
+        ContactInput::Ready(prepared) => Some(prepared),
+        _ => None,
     };
+    let analysis = if config.mode == PreviewMode::Contact && prepared.is_none() {
+        let defaults = ContactAuditConfig::default();
+        let options = match contacts {
+            ContactInput::Configured(options) => options,
+            _ => &defaults,
+        };
+        let analysis = analyze_wide_contacts(
+            scene,
+            pose,
+            wide.as_ref().expect("contact uses a wide pose"),
+            options,
+            config.budget.max_memory_bytes,
+            cancellation,
+        )?;
+        within(
+            "memory_bytes",
+            analysis
+                .bytes()
+                .and_then(|bytes| bytes.checked_add(admission.memory_bytes)),
+            config.budget.max_memory_bytes,
+        )?;
+        Some(analysis)
+    } else {
+        None
+    };
+    let evidence = prepared.or(analysis.as_ref());
     let evaluator = SceneEvaluator::new();
     let mut scratch = EvaluatedPrimitive::default();
     let mut legend_order = LegendOrder::default();
@@ -445,10 +480,7 @@ fn render_pose(
             flip_winding: basis.flip_winding,
             mode: config.mode,
             wide: wide.as_ref(),
-            contact: match contacts {
-                ContactInput::Ready(prepared) => Some(prepared),
-                _ => analysis.as_ref(),
-            },
+            contact: evidence.filter(|_| config.mode == PreviewMode::Contact),
             parts: parts.as_ref(),
             evaluator: &evaluator,
             clip_plane: inspection.clip_plane,
@@ -459,7 +491,6 @@ fn render_pose(
     )?;
     drop(scratch);
     drop(wide);
-    let contacts = analysis.map(|analysis| analysis.report);
     let legend = parts
         .as_ref()
         .filter(|_| config.show_overlay)
@@ -480,7 +511,14 @@ fn render_pose(
     reserve(&mut panels, viewports.panels.iter().flatten().count())?;
     let mut coverage = admission.coverage;
     let units = scene.space.unit_scale_to_meters.unwrap_or(1.0);
-    let dimensions = overlay::Dimensions::new(config, &coverage, &basis, units);
+    let guides = overlay::Guides {
+        config,
+        dimensions: overlay::Dimensions::new(config, &coverage, &basis, units),
+        legend: legend.as_ref(),
+        bounds: &center,
+        units,
+        contacts: evidence.map(|analysis| &analysis.report),
+    };
     for (view, rect) in viewports.panels.into_iter().flatten() {
         check_cancelled(cancellation)?;
         let camera = Camera::new(view, rect, &basis, &center);
@@ -501,15 +539,7 @@ fn render_pose(
         if config.show_grid && coverage.bounds_min.is_some() {
             grid::draw(&mut frame, &camera, &basis, &center, cancellation)?;
         }
-        overlay::draw(
-            &mut frame,
-            &panel.label,
-            &camera,
-            config.show_overlay,
-            dimensions,
-            legend.as_ref(),
-            camera.meters_per_pixel(&center, units),
-        );
+        guides.draw(&mut frame, &panel, &camera);
         panels.push(panel);
     }
     coverage.fallback_tangent_triangles = geometry.fallback_tangent_triangles(cancellation)?;
@@ -528,7 +558,7 @@ fn render_pose(
             layout: config.layout,
             coverage,
             panels,
-            contacts,
+            contacts: analysis.map(|analysis| analysis.report),
         },
     })
 }

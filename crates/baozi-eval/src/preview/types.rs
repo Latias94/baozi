@@ -170,6 +170,8 @@ pub enum PreviewLayout {
     /// Front and right across the top, top and isometric across the bottom.
     #[default]
     Quad,
+    /// Engineering views in reading order: front, right, top, and isometric.
+    OrthoQuad,
     /// One view occupying the whole image.
     Single(PreviewView),
 }
@@ -267,6 +269,8 @@ pub struct PreviewConfig {
     pub show_overlay: bool,
     /// Draws metric dimensions of the framed geometry and a scale bar when the panel has room.
     pub show_dimensions: bool,
+    /// Draws metric rulers, dimensions, and callouts for any attached contact audit.
+    pub show_vlm_hud: bool,
     /// Enables depth-buffer ambient occlusion in Clay, Albedo, Shaded and Contact. Off by default.
     pub ssao: bool,
     /// Tints visible backfaces without changing which surfaces are counted.
@@ -278,8 +282,12 @@ pub struct PreviewConfig {
 }
 
 impl PreviewConfig {
+    pub(super) const fn displays_dimensions(&self) -> bool {
+        self.show_dimensions || self.show_vlm_hud
+    }
+
     pub(super) fn uses_wide_pose(&self) -> bool {
-        self.show_dimensions
+        self.displays_dimensions()
             || matches!(
                 self.mode,
                 PreviewMode::Shaded | PreviewMode::Contact | PreviewMode::PartId
@@ -351,6 +359,13 @@ impl PreviewConfig {
         self
     }
 
+    /// Sets whether to draw the metric and contact diagnostic HUD.
+    #[must_use]
+    pub const fn with_show_vlm_hud(mut self, value: bool) -> Self {
+        self.show_vlm_hud = value;
+        self
+    }
+
     /// Sets whether supported preview modes darken occluded surfaces using the depth buffer.
     #[must_use]
     pub const fn with_ssao(mut self, value: bool) -> Self {
@@ -383,6 +398,7 @@ impl Default for PreviewConfig {
             show_grid: true,
             show_overlay: true,
             show_dimensions: false,
+            show_vlm_hud: false,
             ssao: false,
             highlight_backfaces: true,
             studio_ibl: false,

@@ -21,13 +21,11 @@ use super::{CoverageReport, PreviewConfig, PreviewError, PreviewLayout, PreviewM
 const BYTES_PER_PIXEL: usize = size_of::<[u8; 4]>() + size_of::<f32>();
 
 pub(super) fn image_pixels(config: &PreviewConfig) -> Result<usize, PreviewError> {
-    if let PreviewLayout::Single(view) = config.layout {
+    let min = if let PreviewLayout::Single(view) = config.layout {
         view.validate()?;
-    }
-    let min = if config.layout == PreviewLayout::Quad {
-        2
-    } else {
         1
+    } else {
+        2
     };
     if config.width < min || config.height < min {
         return Err(PreviewError::InvalidConfig(format!(

@@ -17,9 +17,8 @@ pub(super) const WORKING_BYTES: usize = size_of::<[LegendText; LEGEND_ROWS + 1]>
 pub(super) fn draw(
     overlay: &mut Overlay<'_>,
     parts: &Legend<'_>,
-    title: Option<Rect>,
-    triad: Option<Rect>,
-    hud: Option<Rect>,
+    top_guides: [Option<Rect>; 2],
+    bottom_guides: [Option<Rect>; 3],
 ) {
     let panel = overlay.rect;
     let available = panel.height.saturating_sub(2 * MARGIN + 2 * PAD);
@@ -56,12 +55,15 @@ pub(super) fn draw(
         let right = panel.right() - MARGIN;
         let left = right - width;
         let shares_columns = |rect: &Rect| left < rect.right() + GAP && right + GAP > rect.x;
-        let top = title
-            .filter(shares_columns)
-            .map_or(panel.y + MARGIN, |title| title.bottom() + GAP);
-        let bottom = triad
+        let top = top_guides
             .into_iter()
-            .chain(hud)
+            .flatten()
+            .filter(shares_columns)
+            .map(|rect| rect.bottom() + GAP)
+            .fold(panel.y + MARGIN, usize::max);
+        let bottom = bottom_guides
+            .into_iter()
+            .flatten()
             .filter(shares_columns)
             .map(|rect| rect.y.saturating_sub(GAP))
             .fold(panel.bottom() - MARGIN, usize::min);

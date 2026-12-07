@@ -2,7 +2,7 @@ use std::fmt::{self, Write};
 
 use super::super::camera::{Basis, Rect};
 use super::super::{CoverageReport, PreviewConfig};
-use super::{BACKING, GAP, GLYPH_HEIGHT, INK, MARGIN, Overlay, Text};
+use super::{BACKING, GAP, GLYPH_HEIGHT, INK, MARGIN, Overlay, Text, text_width};
 
 const PAD: usize = 4;
 const TICK: usize = 5;
@@ -23,7 +23,7 @@ impl Dimensions {
         basis: &Basis,
         units: f64,
     ) -> Option<Self> {
-        if !config.show_dimensions || !units.is_finite() || units <= 0.0 {
+        if !config.displays_dimensions() || !units.is_finite() || units <= 0.0 {
             return None;
         }
         let (min, max) = (coverage.framed_bounds_min?, coverage.framed_bounds_max?);
@@ -108,6 +108,92 @@ impl Dimensions {
         Some(rect)
     }
 
+    pub(super) fn draw_hud(
+        self,
+        overlay: &mut Overlay<'_>,
+        top_guides: [Option<Rect>; 2],
+        triad: Option<Rect>,
+        bottom_inset: usize,
+        meters_per_pixel: f64,
+    ) -> Option<Rect> {
+        const MARGIN: usize = 4;
+        let panel = overlay.rect;
+        let scale = overlay.text_scale();
+        let pad = 2 * scale;
+        let glyph_height = GLYPH_HEIGHT * scale;
+        let line_height = glyph_height + scale;
+        let right = panel.right().checked_sub(MARGIN)?;
+        let left = triad.map_or(panel.x + MARGIN, |triad| triad.right() + GAP);
+        let available = right.checked_sub(left)?.checked_sub(2 * pad)?;
+        let readout = self.readout().ok()?;
+        let bytes = readout.bytes();
+        let split = if readout.width() * scale > available {
+            bytes.iter().rposition(|&byte| byte == b'X')?
+        } else {
+            bytes.len()
+        };
+        let lines = [&bytes[..split], &bytes[split..]];
+        let readout_width = lines.into_iter().map(|line| text_width(line.len())).max()? * scale;
+        let rows = 1 + usize::from(split < bytes.len());
+        let bar_limit = (available / 3).min(72);
+        let distance = nice_distance(bar_limit as f64 * meters_per_pixel)?;
+        let bar = (distance / meters_per_pixel).round() as usize;
+        if bar < 3 || bar > bar_limit {
+            return None;
+        }
+        let label = scale_label(distance).ok()?;
+        let scale_width = bar + 1 + GAP + label.width() * scale;
+        let content_width = readout_width.max(scale_width);
+        if content_width > available {
+            return None;
+        }
+        let width = content_width + 2 * pad;
+        let height = 2 * pad + (rows - 1) * line_height + 2 * glyph_height + 2;
+        let x = right - width;
+        let y = panel.bottom().checked_sub(bottom_inset + MARGIN + height)?;
+        if y < panel.y + MARGIN
+            || top_guides
+                .into_iter()
+                .flatten()
+                .any(|guide| x < guide.right() + 2 && right + 2 > guide.x && y < guide.bottom() + 2)
+        {
+            return None;
+        }
+
+        let rect = Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        overlay.fill(rect, BACKING, 0.87);
+        let align = |width| (x + pad + (content_width - width) / 2) as i64;
+        for (row, line) in lines.into_iter().take(rows).enumerate() {
+            let top = y + pad + row * line_height;
+            overlay.text(
+                [align(text_width(line.len()) * scale), top as i64],
+                line,
+                scale as i64,
+                INK,
+            );
+        }
+        let top = (y + height - pad - glyph_height) as i64;
+        let start = align(scale_width);
+        let end = start + bar as i64;
+        let baseline = top + (glyph_height / 2) as i64;
+        overlay.line([start, baseline], [end, baseline], INK);
+        for x in [start, end] {
+            overlay.line([x, baseline - 2], [x, baseline + 2], INK);
+        }
+        overlay.text(
+            [end + 1 + GAP as i64, top],
+            label.bytes(),
+            scale as i64,
+            INK,
+        );
+        Some(rect)
+    }
+
     fn readout(self) -> Result<Readout, fmt::Error> {
         let millimeters = self.0.into_iter().fold(0.0_f64, f64::max) < 1.0;
         let (factor, unit) = if millimeters {
@@ -127,7 +213,7 @@ impl Dimensions {
     }
 }
 
-fn nice_distance(limit: f64) -> Option<f64> {
+pub(super) fn nice_distance(limit: f64) -> Option<f64> {
     if !limit.is_finite() || limit <= 0.0 {
         return None;
     }
@@ -150,7 +236,11 @@ fn scale_label(distance: f64) -> Result<ScaleLabel, fmt::Error> {
     Ok(text)
 }
 
-fn decimal<const N: usize>(text: &mut Text<N>, value: f64, keep_fraction: bool) -> fmt::Result {
+pub(super) fn decimal<const N: usize>(
+    text: &mut Text<N>,
+    value: f64,
+    keep_fraction: bool,
+) -> fmt::Result {
     if value != 0.0 && !(0.001..1e7).contains(&value) {
         return write!(text, "{value:.2E}");
     }
