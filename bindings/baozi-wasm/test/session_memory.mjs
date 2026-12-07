@@ -16,6 +16,7 @@ root {source: stock}
 `;
 const errors = "\uFEFFbzi 1\r\n# 测试 🥟\r\nstock = box(missing, 2, 3)\r\nroot {source: stock}\r\n";
 const fixture = readFileSync(new URL("../../../fuzz/corpus/gltf_import/triangle.glb", import.meta.url));
+const bevelBzi = readFileSync(new URL("../../../crates/baozi-model/tests/fixtures/m8_bevel_l_bracket.bzi", import.meta.url), "utf8");
 const pngMagic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 function editArgs(requestId, ops, expectedHead = "force_latest") {
@@ -171,6 +172,77 @@ for (const { flavor, root } of flavors) {
     session[Symbol.dispose]();
     session.free();
     assert.throws(() => session.history('{"action":"status"}'), hasError("internal", "session.freed"));
+  });
+
+  test(`${flavor}: M8 bevel fixture builds watertight GLBs and rejects colliding fillets`, (t) => {
+    const session = sessionFor(t, SessionHandle);
+    const setWidth = (value) => ({ op: "set_param", name: "bevel_w", value: { kind: "float", value } });
+    const cases = [
+      {
+        name: "defaults", ops: [replace(bevelBzi)],
+        digest: "5d1d17adb55dd1171c988df3d5d172749be536287216d8bdb51744886be5a870",
+        vertices: 256, glbVertices: 848, triangles: 504,
+      },
+      {
+        name: "overrides", ops: [setWidth(0.004), { op: "set_param", name: "segs", value: { kind: "uint", value: 2 } }],
+        digest: "684a7e8f71a395e39c35ea9933d16d985cbd66b67568c2d8850bc5e549da75fd",
+        vertices: 112, glbVertices: 344, triangles: 216,
+      },
+    ];
+    const checked = JSON.parse(checkRecipeBzi(bevelBzi));
+    assert.equal(checked.passed, true, JSON.stringify(checked.diagnostics));
+    assert.equal(checked.loweredDigest, cases[0].digest);
+    assert.equal(checked.stats.usage.csgOps, 0);
+    assert.equal(formatSourceBzi(bevelBzi), bevelBzi);
+
+    const build = { exports: [{ filename: "bevel.glb" }] };
+    const preview = flavor !== "session";
+    if (preview) {
+      build.renders = [{ filename: "bevel.png", view: "iso", mode: "shaded", size: 64, show_grid: false, show_overlay: false }];
+    }
+    const previewHashes = [];
+    let { head } = JSON.parse(session.history('{"action":"status"}'));
+    for (const { name, ops, digest, vertices, glbVertices, triangles } of cases) {
+      ({ head } = committed(session.edit(JSON.stringify(editArgs(name, ops, expected(head))))));
+      const { revision } = JSON.parse(session.query('{"action":"inspect"}')).data;
+      assert.equal(revision.recipe_digest, digest);
+      const { lint } = JSON.parse(session.query('{"action":"lint"}')).data;
+      assert.deepEqual([lint.mesh_count, lint.stored_vertices, lint.stored_triangles, lint.is_watertight],
+        [2, vertices, triangles, true]);
+
+      const receipt = JSON.parse(session.build(JSON.stringify(build)));
+      assert.deepEqual(receipt.gate_failures, []);
+      assert.equal(receipt.artifacts.length, preview ? 2 : 1);
+      const glb = receipt.artifacts.find(({ filename }) => filename === "bevel.glb");
+      const { scene } = loadBytes(glb.filename, artifactBytes(session, glb), { mode: "strict" });
+      t.after(() => scene.free());
+      const { vertexCount, triangleCount, isWatertight } = scene.quality();
+      assert.deepEqual([scene.summary().meshes, vertexCount, triangleCount, isWatertight],
+        [2, glbVertices, triangles, true]);
+
+      if (preview) {
+        const artifact = receipt.artifacts.find(({ filename }) => filename === "bevel.png");
+        const png = Buffer.from(artifactBytes(session, artifact));
+        assert.deepEqual([...png.subarray(0, 8)], pngMagic);
+        assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [64, 64]);
+        previewHashes.push(artifact.sha256);
+      }
+    }
+    if (preview) assert.notEqual(...previewHashes);
+
+    const failures = ["collision", "repeat-collision"].map((name) => {
+      const rejected = JSON.parse(session.edit(JSON.stringify(editArgs(name, [setWidth(0.006)], expected(head)))));
+      assert.equal(rejected.committed, false);
+      assert.deepEqual(rejected.head, head);
+      assert.deepEqual(rejected.artifacts, []);
+      const [failure] = rejected.gate_failures;
+      assert.equal(rejected.gate_failures.length, 1);
+      assert.equal(failure.code, "compile_failed");
+      assert.match(failure.message, /bevel leaves insufficient clearance.*channel/);
+      return failure;
+    });
+    assert.deepEqual(failures[0], failures[1]);
+    assert.deepEqual(JSON.parse(session.history('{"action":"status"}')).head, head);
   });
 
   test(`${flavor}: binary kitbash, GLB${flavor === "session" ? "" : " and PNG"} build, and checked artifact chunks`, (t) => {

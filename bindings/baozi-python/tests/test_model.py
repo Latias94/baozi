@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+import math
 import pickle
 import struct
 import tempfile
@@ -134,6 +135,70 @@ class ModelTests(unittest.TestCase):
         with self.assertRaises(model.BaoziModelError) as mismatch:
             tagged.bevel_edges(edges.face_tag("lid", "both"), width, expect_non_empty=True).compile()
         self.assertEqual(mismatch.exception.code, "model.selector_mismatch")
+
+    def test_m8_l_bracket_bevels_concave_edge_and_saddle_corners(self):
+        profile = model.Profile2D.from_loops([(0, 0), (6, 0), (6, 2), (2, 2), (2, 6), (0, 6)])
+        height, width = 4, 0.2
+        bracket = model.Solid.extrude(profile, height)
+        base = bracket.compile().scene.quality()
+        edges = model.EdgeSelector
+        for segments in (3, 4):
+            with self.subTest(segments=segments):
+                concave = bracket.bevel_edges(
+                    edges.concave(), width, segments=segments, expect_count=1,
+                ).compile().scene.quality()
+                self.assertTrue(concave.is_watertight)
+                self.assertEqual(concave.triangle_count, base.triangle_count + 4 * segments)
+                arc_area = segments * math.sin(math.pi / (2 * segments)) * width**2 / 2
+                self.assertAlmostEqual(concave.signed_volume, base.signed_volume + height * (width**2 - arc_area))
+
+                # The concave fold meets two convex rim edges at each end.
+                rounded = bracket.bevel_edges(
+                    edges.all(), width, segments=segments, expect_count=18,
+                ).compile().scene.quality()
+                self.assertTrue(rounded.is_watertight)
+                self.assertEqual(rounded.inconsistent_winding_edges, 0)
+                self.assertGreater(rounded.triangle_count, concave.triangle_count)
+                self.assertLess(rounded.signed_volume, base.signed_volume)
+
+    def test_m8_bevel_preserves_hole_in_plate(self):
+        profile = model.Profile2D.from_loops(
+            [(0, 0), (10, 0), (10, 8), (0, 8)],
+            [[(2, 2), (2, 4), (3.5, 4), (3.5, 2)]],
+        )
+        plate = model.Solid.extrude(profile, 4)
+        volume = plate.compile().scene.quality().signed_volume
+        edges = model.EdgeSelector
+        rim = edges.and_(edges.face_tag("cap_top"), edges.dihedral_angle_gt(1))
+        for segments in (3, 4):
+            with self.subTest(segments=segments):
+                scene = plate.bevel_edges(rim, 0.2, segments=segments, expect_count=8).compile().scene
+                quality = scene.quality()
+                self.assertTrue(quality.is_watertight)
+                self.assertLess(quality.signed_volume, volume)
+                positions = {
+                    tuple(position)
+                    for mesh in scene.meshes
+                    for primitive in mesh.primitives
+                    for position in primitive.positions()
+                }
+                # A closed triangulated solid with one through-hole has Euler characteristic zero.
+                self.assertEqual(2 * len(positions), quality.triangle_count)
+
+    def test_m8_bevel_rejects_colliding_concave_fillets(self):
+        profile = model.Profile2D.from_loops(
+            [(0, 0), (5, 0), (5, 4), (3, 4), (3, 1), (2, 1), (2, 4), (0, 4)],
+        )
+        channel = model.Solid.extrude(profile, 5)
+        selector = model.EdgeSelector.concave()
+        for segments in (3, 4):
+            with self.subTest(segments=segments):
+                valid = channel.bevel_edges(selector, 0.2, segments=segments, expect_count=2)
+                self.assertTrue(valid.compile().scene.quality().is_watertight)
+                colliding = channel.bevel_edges(selector, 0.6, segments=segments, expect_count=2)
+                with self.assertRaisesRegex(model.BaoziModelError, "bevel leaves insufficient clearance") as failure:
+                    colliding.compile()
+                self.assertEqual(failure.exception.code, "model.invalid_recipe")
 
     def test_template_markers_and_resolved_recipe_identity(self):
         width = model.ParamRef("width")
