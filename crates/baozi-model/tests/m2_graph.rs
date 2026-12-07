@@ -352,7 +352,7 @@ fn modifiers_require_polygon_runtime_shapes() {
         } else {
             let err = result.unwrap_err();
             assert_eq!(err.kind, ModelErrorKind::InvalidRecipe);
-            assert!(err.message.contains("Track A polygon solid"));
+            assert!(err.message.contains("closed polygon solid"));
         }
     }
 }

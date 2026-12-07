@@ -168,7 +168,6 @@ impl SceneLowerer<'_> {
     ) -> Result<(), ModelError> {
         self.control.check()?;
         self.ledger.check_depth(context.depth)?;
-        let node = context.parent.expect("link node");
         let local = mul(&context.pending, &placement.value.mat);
         let material = context.inherited_material;
         if let Shape::Group(children) = &placement.value.shape {
@@ -184,14 +183,7 @@ impl SceneLowerer<'_> {
                 mass,
             )?;
         } else {
-            let instance = self.emit_shape(
-                placement,
-                node,
-                &context.actual,
-                &local,
-                material,
-                Some(role),
-            )?;
+            let instance = self.emit_shape(placement, &context, &local, material, Some(role))?;
             if let Some(mass) = mass {
                 self.link_mass_part(mass, &placement.value.shape, &local, instance, material)?;
             }

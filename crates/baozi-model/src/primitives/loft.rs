@@ -11,7 +11,7 @@ use crate::math::{
     Vec3D, det3, dot, invert_affine, length, normalize, sub, transform_point, transform_vec, trs,
 };
 use crate::mesh::PolyMesh;
-use crate::profile::{Profile2D, triangulate_loops};
+use crate::profile::{Profile2D, TriangulationScratch, triangulate_loops};
 use crate::recipe::TransformDef;
 
 use super::{invalid_primitive, sections::SectionMesh};
@@ -34,6 +34,7 @@ pub struct LoftSection {
 struct Ring {
     points: Vec<Vec3D>,
     sketch: Vec<[f64; 2]>,
+    authored: Vec<bool>,
     basis: PlanarUvBasis,
     seam: Option<usize>,
 }
@@ -45,10 +46,12 @@ fn samples(
     n: usize,
     scale: Vec3D,
     control: CsgControl<'_>,
+    authored: &mut Vec<bool>,
 ) -> Result<Vec<[f64; 2]>, ModelError> {
     if points.len() == n {
         return Ok(points.to_vec());
     }
+    authored.resize(n, true);
     let lengths: Vec<_> = points
         .iter()
         .zip(points.iter().cycle().skip(1))
@@ -73,6 +76,7 @@ fn samples(
         result.push(a);
         for k in 1..count {
             let t = k as f64 / count as f64;
+            authored[result.len()] = false;
             result.push(std::array::from_fn(|axis| {
                 a[axis] + (b[axis] - a[axis]) * t
             }));
@@ -97,7 +101,8 @@ impl Ring {
                 "loft section requires a positive determinant",
             ));
         }
-        let sketch = samples(&s.profile.outer, n, t.scale, control)?;
+        let mut authored = Vec::with_capacity(n);
+        let sketch = samples(&s.profile.outer, n, t.scale, control, &mut authored)?;
         let basis = PlanarUvBasis {
             origin: t.translate,
             u_axis: normalize(transform_vec(&mat, [1.0, 0.0, 0.0])).unwrap(),
@@ -123,6 +128,7 @@ impl Ring {
         Ok(Self {
             points,
             sketch,
+            authored,
             basis,
             seam: s.seam_index,
         })
@@ -252,6 +258,9 @@ impl PolyMesh {
             let shift = (anchor + offset) % n;
             ring.points.rotate_left(shift);
             ring.sketch.rotate_left(shift);
+            if !ring.authored.is_empty() {
+                ring.authored.rotate_left(shift);
+            }
             let mut u = vec![0.0; n + 1];
             for (j, &p) in ring.points.iter().enumerate() {
                 control.check()?;
@@ -286,12 +295,23 @@ impl PolyMesh {
             std::mem::swap(&mut v, &mut next_v);
         }
         if !closed {
+            let mut scratch = TriangulationScratch::default();
             for (i, tag) in [(0, "loft_cap_start"), (r - 1, "loft_cap_end")] {
                 control.check()?;
-                let triangles = triangulate_loops(&rings[i].sketch, &[]);
-                control.check()?;
-                let triangles = triangles.map_err(invalid_primitive)?;
-                mesh.cap(i * n, &triangles, rings[i].basis, i == 0, tag, control)?;
+                let ring = &rings[i];
+                let unsampled;
+                let triangles = if ring.authored.is_empty() {
+                    unsampled = triangulate_loops(&ring.sketch, &[]).map_err(invalid_primitive)?;
+                    &unsampled
+                } else {
+                    scratch.triangulate_sampled_ring(
+                        &ring.sketch,
+                        &ring.authored,
+                        control,
+                        invalid_primitive,
+                    )?
+                };
+                mesh.cap(i * n, triangles, ring.basis, i == 0, tag, control)?;
             }
         }
         mesh.finish(true, ledger, control)

@@ -158,8 +158,9 @@ impl ProxySource<'_, '_> {
         matrix: &Mat4D,
     ) -> Result<(), ModelError> {
         let count = mesh.positions.len();
-        self.ledger
-            .charge_geometry(count, if self.needs_surface { triangles } else { 0 })?;
+        if !self.needs_surface {
+            self.ledger.charge_geometry(count, 0)?;
+        }
         self.ledger.charge_work(count)?;
         reserve(&mut self.positions, count, self.ledger)?;
         let base = self.positions.len();
