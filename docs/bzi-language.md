@@ -57,9 +57,17 @@ if with_cap {
 
 `for i in start..end` uses a half-open range. The bounds must resolve to the same integer type. Inside arrays and Boolean operand lists, `for` and `if` blocks can splice zero or more items. A value-producing `if` has two compatible branches and returns one value. Static checks analyze both branches and the bodies of empty loops. Only active paths evaluate assertions and construct geometry definitions.
 
-## Profiles, paths, and geometry
+## Profiles, 2D sketch algebra, paths, and geometry
 
-A `profile` defines an outer ring and optional holes with opposite winding. A `path` takes 3D points, optionally with `closed`, a unitless `up_hint` vector, and `twist_deg`. Use typed constructors in functions and pass the results to geometry operations.
+A `profile` defines an outer ring and optional holes. In `.bzi` sources, the compiler automatically normalizes winding (counterclockwise outer loop, clockwise holes), cleans consecutive duplicate vertices, and reports exact intersecting edges if a loop self-intersects.
+
+Built-in 2D sketch functions can be composed inside `let` bindings and `profile` slots without manual trigonometry:
+- Primitives: `rect(w, h)`, `rounded_rect(w, h, r)` (scalar radius or 4-corner `[r_tl, r_tr, r_br, r_bl]`), `circle(r)`, `slot(length, width)`, `regular_polygon(sides, r)`, `annulus(r_outer, r_inner)`, `trapezoid(w_bottom, w_top, h)`, and `polygon_rounded([[x, y], [x, y, r], ...])` (per-vertex tangent circular fillets).
+- Transforms & 2D patterns: `translate_2d(p, dx, dy)`, `rotate_2d(p, angle)`, `scale_2d(p, sx, sy)`, `pattern_linear_2d(p, count, [dx, dy])`, `pattern_polar_2d(p, count, angle_span)`.
+- 2D Booleans, offsets & fillets: `union_2d(a, b, ...)`, `difference_2d(base, cutters...)`, `intersect_2d(a, b, ...)`, `offset_2d(p, delta, join)`, `fillet_corners_2d(p, r)`.
+- `extrude` supports `top_chamfer` and `bottom_chamfer` on **both hole-free and holed profiles** (insetting the outer perimeter and countersinking every hole opening cleanly).
+
+A `path` takes 3D points, optionally with `closed`, a unitless `up_hint` vector, and `twist_deg`. Use typed constructors in functions and pass the results to geometry operations.
 
 ```bzi
 bzi 1
@@ -87,9 +95,13 @@ normalized arc length. Each knot inserts a station, even between the original pa
 in the first column must strictly increase within `[0, 1]`, and scales must be positive. Closed paths
 require equal scales at both ends. Choose either `profile_scale_curve` or `scale_end`.
 
-A definition is `name = operation` and a placement is `root {source: name}`. Use `|` to pass geometry to the next operation. The coordinate system is right-handed and Y-up. Each transform applies scale, fixed-axis X/Y/Z rotation, then translation. Separate pipe stages execute in the authored order. `translate` accepts three lengths or a three-element length vector. `rotate` takes three angles or an angle vector. `rotate_x`, `rotate_y`, and `rotate_z` each take one angle. `scale` accepts a scalar, three scalars, or a scalar vector.
+A definition is `name = operation` and a placement is `node {source: name}` (or legacy `root {source: name}` / `place {source: name}`). Use `|` to pass geometry to the next operation. Parenthesized calls accept positional arguments, `key = value` keyword arguments (e.g., `cylinder(r = 6mm, h = 20mm)`, `extrude(p, 10mm, top_chamfer = 1mm)`), or brace records. Mass literals `g` and `kg` (e.g., `250g`, `0.5kg`) and unit-clean field aliases (`mass`, `angle`, `rotate`, `margin`, `max_distance`, `width`, `height`, `max_depth`, `lower`, `upper`, `angle_tol`) are accepted alongside canonical suffixed names.
 
-`union` and `intersect` require at least one shape and return their input for a single operand. `difference` requires a single base shape as its first argument and returns that shape when the cutter list is empty. All three fold left and apply the selected `engine:` at each Boolean step. Only the cutters of `difference` accept splices or an array of shapes. `union` and `intersect` accept these at any argument. Array operands flatten by one level. A public definition that aliases an existing shape lowers to an identity transform.
+Curved primitives (`cylinder`, `cone`, `sphere`, `capsule`, `torus`, `revolve`) may omit `segments` (and `segments_u`/`segments_v`). The compiler derives deterministic `4k` axis-aligned segment counts from `option chord_tol = 0.05mm` (configurable at the top of a `.bzi` file).
+
+The coordinate system is right-handed and Y-up. Each transform applies scale, fixed-axis X/Y/Z rotation, then translation. Separate pipe stages execute in the authored order. `translate` accepts three lengths or a three-element length vector. `rotate` takes three angles or an angle vector. `rotate_x`, `rotate_y`, and `rotate_z` each take one angle. `scale` accepts a scalar, three scalars, or a scalar vector.
+
+`union` and `intersect` require at least one shape and return their input for a single operand. `difference` requires a single base shape as its first argument and returns that shape when the cutter list is empty. Solid-only `array_linear` / `linear_pattern`, `array_radial` / `polar_pattern`, and `group` definitions can be passed directly as Boolean operands (for example `body | difference(slot | array_linear(6, [0, 0, 8mm]))`). All three fold left and apply the selected `engine:` at each Boolean step. Only the cutters of `difference` accept splices or an array of shapes. `union` and `intersect` accept these at any argument. Array operands flatten by one level. A public definition that aliases an existing shape lowers to an identity transform.
 
 `target | place_on_top(child, gap)` places the child above the target using their bounds. The gap is optional and defaults to zero. `target | attach_socket {target_socket: ..., child: ..., child_socket: ...}` aligns the two socket frames. Use `anchor(top_center)` for a built-in anchor or `named(pin)` for a socket from `define_sockets`.
 
@@ -132,7 +144,7 @@ root {source: rim}
 
 ### Semantic and provenance selectors
 
-Face and edge selectors work after Boolean operations and compose with typed `and`, `or`, and `not` records. Use these selectors in the corresponding face or edge selector fields.
+Face and edge selectors work after Boolean operations and compose using infix boolean operators (`&` / `&&` for AND, `||` / `|` for OR, `!` for NOT, parentheses) as well as typed `and`, `or`, and `not` records — for example `convex & !tag("port") & on_seam("a", "b")` or `(top || bottom) & !tag("keep")`. Failed `SelectorAssertion` checks emit a Near-Miss breakdown showing per-clause match counts, available tags and origins, closest normal or dihedral angle, and mesh bounds. Use these selectors in the corresponding face or edge selector fields.
 
 | Selector | Matches |
 | --- | --- |
@@ -150,7 +162,9 @@ Face and edge selectors work after Boolean operations and compose with typed `an
 
 The JSON forms of `from("body")` and `on_seam("body", "tool")` are `{"from_part":"body"}` and `{"on_seam":{"a":"body","b":"tool"}}`. They refer to definition origins. User tags are independent. A surviving face can carry several origins after nested Booleans. For distinct operands, `on_seam` requires the named origins on opposite incident faces exclusively. Pass the same name twice to select a Boolean seam whose incident faces both carry that origin. Newly created bevel strips have no origin. The two call forms are recognized inside selector slots.
 
-### Face operations and alignment
+### Face operations, local workplanes, and alignment
+
+`face_feature` derives a right-handed local workplane `(origin, x, y, z)` directly on selected planar face(s) (including tilted bezels) where `+z` is the outward face normal and `+y` aligns with `up` (defaulting to `[0, 1, 0]`). Its `operation` runs `cut_extrude { profile, depth, offset }` or `boss_extrude { profile, height, offset, top_chamfer }` directly in that face's millimeter plane without manual trigonometry, and can stamp a `tag` onto the generated feature faces for downstream `paint` or `bevel_edges`.
 
 `inset_faces(source, selector, distance, depth, individual, assertion)` sets selected faces back by a positive metric distance. `depth` moves the inset cap along its outward normal and defaults to zero. `extrude_faces(source, selector, distance, scale, individual, assertion)` displaces selected faces by a signed metric distance and scales the cap about its region centroid. `scale` defaults to 1. Both operations default to connected-region processing, with inset regions split at non-coplanar faces. Set `individual: true` for per-face processing. Use `non_empty` for an assertion that requires selected faces. The generated faces carry `inset_cap`, `inset_wall`, `extrude_cap`, or `extrude_wall` tags.
 
@@ -175,24 +189,24 @@ root {source: lid, name: "lid"}
 ### UVs, surface maps, and decals
 
 `auto_uv(source, angle_threshold_deg, resolution, gutter_px)` packs non-overlapping UV0 charts at a
-uniform scale in local model space. By default it uses `45deg`, `1024` pixels, and a `4`-pixel gutter.
-The modifier preserves mesh topology and named sockets.
+uniform scale in local model space with unified mip-safe gutter spacing compatible with downstream
+surface bakes. By default it uses `45deg`, `1024` pixels, and a `4`-pixel gutter. The modifier
+preserves mesh topology and named sockets.
 
-`bake_surface_maps` writes sRGB base color and linear ORM textures. Set `edge_wear` for wear along
-convex edges, `cavity_ao` for local ambient occlusion and cavity darkening, or `micro_roughness_noise`
-for periodic roughness variation. Wear widths and AO ray distances use meters. The baker repacks an
-unsuitable UV0 atlas. It defaults to `256` pixels, with a supported range of `64..1024` on native
-builds and `64..512` on WebAssembly, subject to the model budget. The ORM channels are red for occlusion,
-green for roughness, and blue for metallic. Linear alpha stays in the base-color texture.
+Chained `auto_uv`, `bake_surface_maps`, and `project_decal` stages compile through a deferred
+single-pass `SurfaceStack`: UV0 is unwrapped at most once (automatically boosting texel density on
+decal-targeted faces), all wear/AO/decal layers composite in one raster pass, only the final live
+DEFLATE-compressed PNGs are emitted to the scene, and dielectric silkscreen ink overwrites metallic
+ORM channels cleanly. `bake_surface_maps` uses jittered hemisphere AO sampling, writes sRGB base
+color and linear ORM textures, and bills pixel/ray work to its dedicated bake compute ledger.
 
 `project_decal` selects faces with `face_selector` and composites into the base-color texture.
 Use `planar { ... }` for a badge or `cylindrical { ... }` for markings around a dial. Patterns include
-`text`, `badge`, `caution_stripes`, `radial_dial`, and `polyline`. Both projectors work in local model
-space. For solid-color or untextured inputs, you can run `auto_uv` before `bake_surface_maps` to
-control charting. For inputs with UV0 textures, call `bake_surface_maps` directly. It samples
-the original UV0 and unwraps automatically when needed. If a UV0 binding such as a normal map
-must stay in place, the input needs an atlas the baker can reuse. Apply decals before placing the
-finished part.
+`text`, `badge` (with optional `stroke_width`), `caution_stripes`, `radial_dial`, and `polyline`. The
+built-in vector font covers all printable ASCII (`U+0020–U+007E`, including lowercase) plus `Ω`, `μ`,
+`±`, `°`, `⌀`, and `×`, preserving physical glyph aspect ratio on non-square rectangles. Both
+projectors work in local model space. `auto_uv` + `paint(normal_map)` + `bake_surface_maps` works in
+either order. Apply decals before placing the finished part.
 
 Textures can use the seamless `perlin_fbm` and `worley_cells` color generators. In a `normal_map`
 texture, use `perlin_fbm`, `worley`, or `diamond_knurl` as a height source.
@@ -262,7 +276,7 @@ baozi session edit --session work --set param.pitch=40mm --set param.count=4
 baozi checkout-recipe --session work --out edited.bzi --format bzi --template
 ```
 
-Compile with `baozi build housing.bzi -o housing.glb --normal-weighting face-weighted` to use logical polygon-face-weighted smooth normals. The default is `triangle-area`. Use `baozi render housing.glb clay.png --mode clay --ssao` to inspect occlusion and `baozi render housing.glb parts.png --mode part-id --show-dimensions` to identify visible mesh occurrences and read metric dimensions. Session edits set the `normal_weighting` field of `set_compile_profile` to `face_weighted` or `triangle_area`.
+Compile with `baozi build housing.bzi -o housing.glb --normal-weighting face-weighted` to use logical polygon-face-weighted smooth normals. The default is `triangle-area`. During rapid geometry iteration, pass `--quality draft` to `baozi build` to clamp surface bake/texture resolution to 256px and AO to 4 rays while keeping exact geometry, contacts, and kinematic sweeps. Use `--layout ortho-quad --vlm-hud` on `baozi build --render` or `baozi render` to render a `FRONT`/`RIGHT`/`TOP`/`ISO` 4-panel sheet with calibrated metric rulers, dimensions, and projected red collision witness markers. `baozi build --render` supports the full `baozi render` option set (`--studio-ibl`, `--orbit`, `--focus-part`, `--ghost-alpha`, `--clip-plane`, hyphen/underscore mode & view aliases), and `baozi session lint/edit/apply/build` support `--kinematic-sweep`, `--sweep-samples`, and `--exempt-direct-joint-neighbors`. Session edits set the `normal_weighting` field of `set_compile_profile` to `face_weighted` or `triangle_area`.
 
 `baozi check` accepts one or more `.bzi` or `.json` inputs and accepts `-` once for stdin. It detects the recipe format from the content, resolves parameters, and checks references without evaluating geometry or reading external assets. `--fail-on` defaults to `error` and also accepts `warning` and `info`. Both reported and omitted diagnostics count toward the threshold. The exit status is 0 on success and 1 if any file fails. A malformed `--param` argument or a repeated parameter key is a usage error with exit status 2 and a message on stderr. `--json` returns `{passed, files}` after argument validation. Each file reports diagnostics, `dropped_diagnostics`, `max_dropped_severity`, `lowered_digest`, and expansion `stats`. Locations use 1-based lines and columns and half-open `byte_span: {start, end}` offsets in the original source. Entries without a source location use `null`. `loop_iterations` contains ordered `[name, integer]` pairs.
 
