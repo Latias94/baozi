@@ -370,7 +370,8 @@ pub(super) fn face_selector_mut(def: &mut NodeDef) -> Option<(&'static str, &mut
         NodeDef::PaintMaterial { selector, .. }
         | NodeDef::TagFaces { selector, .. }
         | NodeDef::InsetFaces { selector, .. }
-        | NodeDef::ExtrudeFaces { selector, .. } => Some(("/selector", selector)),
+        | NodeDef::ExtrudeFaces { selector, .. }
+        | NodeDef::FaceFeature { selector, .. } => Some(("/selector", selector)),
         NodeDef::Shell {
             open_faces: Some(selector),
             ..

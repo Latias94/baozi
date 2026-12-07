@@ -15,8 +15,8 @@ use baozi_model::recipe::metadata::{
 };
 use baozi_model::recipe::{
     AnimationTrackDef, AttachToParent, AxisAlign, CavityAoSpec, CollisionProxyKind, DecalPattern,
-    DecalProjection, EdgeWearSpec, InstanceNode, JointAuthoringDef, JointLimitsDef, MotionDef,
-    NodeDef, OscillationChannel, ParamDecl, PathSpec, RigidBodyDef, RoughnessNoiseSpec,
+    DecalProjection, EdgeWearSpec, FaceFeatureOp, InstanceNode, JointAuthoringDef, JointLimitsDef,
+    MotionDef, NodeDef, OscillationChannel, ParamDecl, PathSpec, RigidBodyDef, RoughnessNoiseSpec,
     TrackValues, TransformDef,
 };
 use baozi_model::rig::{JointDef, SkeletonDef, SkinBindDef, WeightStop, WeightStrategy};
@@ -353,8 +353,8 @@ fn check_wire(kind: R, roundtrip: impl Fn(Value) -> serde_json::Result<Value>) {
 #[test]
 fn node_ops_are_a_bijection_and_decode_minimal_and_maximal_json() {
     let names: BTreeSet<_> = node_ops().iter().map(|op| op.name).collect();
-    assert_eq!(node_ops().len(), 37);
-    assert_eq!(names.len(), 37);
+    assert_eq!(node_ops().len(), 38);
+    assert_eq!(names.len(), 38);
     let Discriminator::Internal(tag) = record(R::Node).discriminator else {
         panic!("missing op tag")
     };
@@ -376,10 +376,11 @@ fn node_ops_are_a_bijection_and_decode_minimal_and_maximal_json() {
 #[test]
 fn record_descriptors_match_the_wire_fields() {
     let kinds: BTreeSet<_> = record_kinds().iter().collect();
-    assert_eq!(kinds.len(), 55);
+    assert_eq!(kinds.len(), 56);
     for &kind in record_kinds() {
         match kind {
             R::Node => (), // Covered with the operation identity assertions.
+            R::FaceFeatureOp => check_wire(kind, roundtrip::<FaceFeatureOp>),
             R::Placement => check_wire(kind, roundtrip::<InstanceNode>),
             R::RigidBody => check_wire(kind, roundtrip::<RigidBodyDef>),
             R::KinematicJoint => check_wire(kind, roundtrip::<JointAuthoringDef>),
