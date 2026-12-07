@@ -39,7 +39,8 @@ pub struct ContactAuditConfig {
     /// Includes contact findings in the normal scene audit. Disabled by default.
     pub enabled: bool,
     /// Maximum surface separation counted as contact. Defaults to 0.1 mm.
-    /// Flush penetration is evaluated with a separate roundoff allowance of 1 to 10 nm.
+    /// Flush penetration uses a separate roundoff allowance of 10 nm to 1 µm for
+    /// `f64` positions or 2 to 10 µm when either body stores `f32` positions.
     pub contact_tolerance_meters: f64,
     /// Maximum surface distance counted as a near gap. Defaults to 5 mm.
     pub near_gap_threshold_meters: f64,

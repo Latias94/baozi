@@ -245,6 +245,14 @@ impl Evaluator<'_, '_> {
         deform: Option<DeformKind>,
     ) -> Result<(Arc<PolyMesh>, NamedSockets), ModelError> {
         let source = self.eval(source)?;
+        self.modifier_geometry(&source, deform)
+    }
+
+    fn modifier_geometry(
+        &mut self,
+        source: &Evaluated,
+        deform: Option<DeformKind>,
+    ) -> Result<(Arc<PolyMesh>, NamedSockets), ModelError> {
         let mesh = match &source.shape {
             Shape::Polygon(mesh, counts) => {
                 let mut mesh = Arc::clone(mesh);
@@ -272,7 +280,7 @@ impl Evaluator<'_, '_> {
             }
             Shape::Group(_) | Shape::External(_) => return Err(needs_polygon()),
         };
-        let sockets = self.modifier_sockets(&source, &mesh, deform)?;
+        let sockets = self.modifier_sockets(source, &mesh, deform)?;
         Ok((mesh, sockets))
     }
 
@@ -313,17 +321,18 @@ impl Evaluator<'_, '_> {
         assertion: SelectorAssertion,
     ) -> Result<(Evaluated, Vec<FaceId>), ModelError> {
         let source = self.eval(name)?;
-        let value = match &source.shape {
-            Shape::Polygon(_, _) => source.as_ref().clone(),
-            Shape::Solid(solid) => {
-                let mesh = solid.to_poly_mesh(&source.mat, &mut self.ledger, self.control)?;
-                let sockets = self.modifier_sockets(&source, &mesh, None)?;
-                Evaluated {
-                    sockets,
-                    ..polygon(mesh)
-                }
+        let bake = !matches!(source.shape, Shape::Polygon(..))
+            || (source.mat != IDENTITY && selector_needs_placed_geometry(selector));
+        let value = if bake {
+            let (mesh, sockets) = self.modifier_geometry(&source, None)?;
+            Evaluated {
+                sockets,
+                packed_uv: source.packed_uv,
+                reconcile_mating: source.reconcile_mating,
+                ..polygon_arc(mesh)
             }
-            Shape::Group(_) | Shape::External(_) => return Err(needs_polygon()),
+        } else {
+            source.as_ref().clone()
         };
         let Shape::Polygon(mesh, _) = &value.shape else {
             unreachable!()
@@ -333,6 +342,9 @@ impl Evaluator<'_, '_> {
         assertion
             .check(faces.len())
             .map_err(|error| self.face_mismatch(error, Some(selector), mesh, name))?;
+        if bake && faces.is_empty() && matches!(source.shape, Shape::Polygon(..)) {
+            return Ok((source.as_ref().clone(), faces));
+        }
         Ok((value, faces))
     }
 
@@ -364,6 +376,25 @@ impl Evaluator<'_, '_> {
             bill_mesh_copy(&mut self.ledger, mesh, *counts, self.control)?;
         }
         Ok(Arc::make_mut(mesh))
+    }
+}
+
+fn selector_needs_placed_geometry(selector: &FaceSelector) -> bool {
+    match selector {
+        FaceSelector::All
+        | FaceSelector::FromPart(_)
+        | FaceSelector::Tag(_)
+        | FaceSelector::Material(_) => false,
+        FaceSelector::And(selectors) | FaceSelector::Or(selectors) => {
+            selectors.iter().any(selector_needs_placed_geometry)
+        }
+        FaceSelector::Not(selector) => selector_needs_placed_geometry(selector),
+        FaceSelector::Top
+        | FaceSelector::Bottom
+        | FaceSelector::Sides
+        | FaceSelector::Facing { .. }
+        | FaceSelector::InBox { .. }
+        | FaceSelector::AreaGt(_) => true,
     }
 }
 

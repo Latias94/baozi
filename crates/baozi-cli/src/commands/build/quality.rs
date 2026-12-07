@@ -89,7 +89,7 @@ pub(super) fn compile_file(
 fn apply_draft_quality(recipe: &mut Recipe) {
     const MAX_RESOLUTION: u32 = 256;
     for def in recipe.defs.values_mut() {
-        let (resolution, gutter) = match def {
+        let (resolution, gutter_px) = match def {
             NodeDef::AutoUv {
                 resolution,
                 gutter_px,
@@ -114,8 +114,10 @@ fn apply_draft_quality(recipe: &mut Recipe) {
             _ => continue,
         };
         if *resolution > MAX_RESOLUTION {
+            *gutter_px = ((u64::from(*gutter_px) * u64::from(MAX_RESOLUTION))
+                / u64::from(*resolution))
+            .max(1) as u32;
             *resolution = MAX_RESOLUTION;
-            *gutter = (*gutter).min(4);
         }
     }
     for texture in recipe.textures.values_mut() {
@@ -133,5 +135,65 @@ fn apply_draft_quality(recipe: &mut Recipe) {
         };
         *width = (*width).min(MAX_RESOLUTION);
         *height = (*height).min(MAX_RESOLUTION);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn draft_scales_the_atlas_gutter_with_resolution() {
+        let mut recipe = Recipe::from_json_bounded(
+            br#"{
+                "schema_version": 1,
+                "defs": {
+                    "box": {"op": "box", "size": [1, 1, 1]},
+                    "uv": {"op": "auto_uv", "source": "box", "resolution": 1024, "gutter_px": 4},
+                    "baked": {"op": "bake_surface_maps", "source": "uv", "resolution": 512, "gutter_px": 12},
+                    "small": {"op": "auto_uv", "source": "box", "resolution": 128, "gutter_px": 4},
+                    "decal": {
+                        "op": "project_decal", "source": "baked", "resolution": 1024, "gutter_px": 4,
+                        "face_selector": "top",
+                        "projection": {"kind": "planar", "origin": [0, 0.5, 0], "u_axis": [1, 0, 0],
+                            "v_axis": [0, 0, -1], "width_m": 0.5, "height_m": 0.5, "max_depth_m": 0.01,
+                            "front_facing_only": true},
+                        "pattern": {"kind": "text", "text": "CH1", "color": [1, 1, 1, 1], "stroke_width": 0.05}
+                    }
+                },
+                "roots": [{"source": "decal"}, {"source": "small"}]
+            }"#,
+            &ModelBudget::default(),
+        )
+        .unwrap();
+
+        apply_draft_quality(&mut recipe);
+
+        for (name, expected) in [
+            ("uv", (256, 1)),
+            ("baked", (256, 6)),
+            ("decal", (256, 1)),
+            ("small", (128, 4)),
+        ] {
+            let (resolution, gutter) = match recipe.defs[name] {
+                NodeDef::AutoUv {
+                    resolution,
+                    gutter_px,
+                    ..
+                }
+                | NodeDef::BakeSurfaceMaps {
+                    resolution,
+                    gutter_px,
+                    ..
+                }
+                | NodeDef::ProjectDecal {
+                    resolution,
+                    gutter_px,
+                    ..
+                } => (resolution, gutter_px),
+                _ => unreachable!(),
+            };
+            assert_eq!((resolution, gutter), expected, "{name}");
+        }
     }
 }
