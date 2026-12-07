@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use baozi::eval::audit::{
     AuditSeverity, ContactAuditConfig, KinematicSweepConfig, KinematicSweepReport,
     analyze_kinematic_sweep,
@@ -6,7 +8,7 @@ use baozi::{CancellationToken, EvalError, Scene};
 
 use crate::cli::SweepArgs;
 
-use super::lint::Finding;
+use super::{contact::body_label, lint::Finding};
 
 pub(super) fn run(
     args: &SweepArgs,
@@ -40,10 +42,27 @@ pub(super) fn run(
             code: code.into(),
             message,
             metric: None,
-            hint: None,
+            hint: intersection_details(&report, args.exempt_direct_joint_neighbors),
         });
     }
     Ok(Some(report))
+}
+
+fn intersection_details(report: &KinematicSweepReport, exempt_neighbors: bool) -> Option<String> {
+    let mut seen = BTreeSet::new();
+    let details = report
+        .collisions
+        .iter()
+        .filter(|pair| !(exempt_neighbors && pair.is_direct_joint_neighbor))
+        .filter(|pair| seen.insert((pair.body_a, pair.body_b, pair.node_a, pair.node_b)))
+        .map(|pair| {
+            let a = body_label(pair.body_a, pair.label_a.as_deref());
+            let b = body_label(pair.body_b, pair.label_b.as_deref());
+            format!("{a} intersects {b} at {}", pair.pose_label)
+        })
+        .collect::<Vec<_>>()
+        .join("\n  ");
+    (!details.is_empty()).then_some(details)
 }
 
 pub(super) fn summary(report: &KinematicSweepReport) -> String {

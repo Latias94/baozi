@@ -283,19 +283,24 @@ refined = subdivide {source: cut, levels: 1}
 "#;
     let report = check(source);
     assert!(report.lowered_digest.is_some(), "{report:?}");
-    for invalid in [
-        "group {children: [{source: body}]}",
-        "external_part(\"body.glb\")",
+    for (invalid, message) in [
+        (
+            "group {children: [{source: body}]}",
+            "modifier requires a closed polygon solid",
+        ),
+        (
+            "external_part(\"body.glb\")",
+            "import the mesh with external_solid(...) instead of external_part(...)",
+        ),
     ] {
         let source = source.replace("difference(body, blade)", invalid);
         let report = check(&source);
         assert!(report.lowered_digest.is_none());
         assert!(
-            report.diagnostics.iter().any(|diagnostic| {
-                diagnostic
-                    .message
-                    .contains("modifier requires a Track A polygon solid")
-            }),
+            report
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains(message)),
             "{report:?}"
         );
     }

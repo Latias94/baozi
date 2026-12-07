@@ -12,12 +12,13 @@ use serde_json::Value;
 use super::params::Overrides;
 use super::{ParamValue, Recipe, ResolvedRecipe, TemplateBudget};
 use crate::budget::{ModelBudget, ModelLedger, overflow, product};
-use crate::compile::{CompileOptions, CompiledModel, compile_recipe};
+use crate::compile::{CompileOptions, CompiledModel};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::external::ExternalAssetResolver;
 
 mod check;
+mod conditioned_imports;
 pub(crate) mod cst;
 pub(super) mod decode;
 mod fmt_doc;
@@ -38,6 +39,7 @@ pub use check::{
     LoopIterValue, TextCheckReport, TextCheckStats, TextDiagnostic, TextDiagnosticSeverity,
     check_recipe_bzi, check_recipe_bzi_with_cli_params, check_recipe_graph,
 };
+pub use conditioned_imports::compile_recipe_with_conditioned_imports;
 pub use fmt_print::{format_source_bzi, format_source_bzi_with_control};
 pub use format::{format_recipe_bzi, format_recipe_bzi_with_ledger, format_template_bzi};
 pub use override_patch::{
@@ -192,8 +194,14 @@ impl ParsedBziRecipe {
         resolver: &mut dyn ExternalAssetResolver,
         control: CsgControl<'_>,
     ) -> Result<CompiledModel, TextError> {
-        compile_recipe(&self.resolved.recipe, budget, options, resolver, control)
-            .map_err(|error| self.annotate_error(error).with_source(source))
+        compile_recipe_with_conditioned_imports(
+            &self.resolved.recipe,
+            budget,
+            options,
+            resolver,
+            control,
+        )
+        .map_err(|error| self.annotate_error(error).with_source(source))
     }
 
     /// Attaches the known source origin of a definition, placement, or material named by an error.

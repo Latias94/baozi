@@ -1,7 +1,26 @@
-//! JSON projection of the narrow-phase report shared by audits and contact previews.
+//! Contact reports shared by audits and contact previews.
 
 use baozi::eval::{ContactAuditReport, ContactClassification, ContactUnknownReason};
 use serde_json::{Value, json};
+
+pub(super) fn body_label(index: usize, name: Option<&str>) -> String {
+    match name {
+        Some(name) => format!("{name:?} (body {index})"),
+        None => format!("body {index}"),
+    }
+}
+
+pub(super) fn intersection_details(report: &ContactAuditReport) -> Option<String> {
+    let label = |index| body_label(index, report.body_label(index));
+    let details = report
+        .pairs
+        .iter()
+        .filter(|pair| pair.classification == ContactClassification::Intersecting)
+        .map(|pair| format!("{} intersects {}", label(pair.body_a), label(pair.body_b)))
+        .collect::<Vec<_>>()
+        .join("\n  ");
+    (!details.is_empty()).then_some(details)
+}
 
 pub(super) fn report_json(report: &ContactAuditReport) -> Value {
     let counts = report.status_counts;

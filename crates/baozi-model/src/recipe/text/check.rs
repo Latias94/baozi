@@ -9,6 +9,7 @@ mod graph;
 mod static_analysis;
 
 pub use graph::check_recipe_graph;
+pub(super) use graph::refine_mesh_error;
 pub(super) use static_analysis::{analyze, boundary_type};
 
 /// One active iteration in the authored integer domain.

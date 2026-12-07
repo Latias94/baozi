@@ -78,6 +78,10 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         }
         if let Form::Scalar(token) = value.kind {
             match slot.bare_name {
+                BareNameRule::TextLiteral
+                | BareNameRule::SkeletonRef
+                | BareNameRule::TextureRef
+                    if token.kind == Kind::Ident && self.has_string_binding(self.text(token)) => {}
                 BareNameRule::TextLiteral | BareNameRule::EnumToken
                     if matches!(token.kind, Kind::Ident | Kind::String) =>
                 {

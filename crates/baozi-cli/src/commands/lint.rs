@@ -1,8 +1,10 @@
 //! Audit scene delivery and include losses from a lenient, in-memory export.
 
 use std::error::Error;
+use std::fs;
 use std::io::{self, Write};
 
+use baozi::eval::ContactAuditReport;
 use baozi::eval::EvalError;
 use baozi::eval::audit::{
     AuditConfig, AuditFinding, AuditMetrics, AuditSeverity, AuditTarget, ContactAuditConfig,
@@ -12,14 +14,16 @@ use baozi::export::formats::gltf::{GltfBufferLayout, GltfImageLayout};
 use baozi::export::{ExportErrorKind, ExportMode, Exporter};
 use baozi::image_codec::inspect_image_data;
 use baozi::import::Severity;
+use baozi::model::{CompileOptions, DiagnosticSeverity, ModelDiagnostic};
 use baozi::scene::ImageData;
 use baozi::{CancellationToken, Scene};
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
 use super::{
-    Outcome, contact, format_preserves_physics, importer, pose, read, sweep,
-    with_collision_geometry, with_import_progress,
+    Outcome, build::assets::Resolver, contact, format_preserves_physics, importer, mating, pose,
+    read, recipe_input, sweep, with_collision_geometry, with_import_progress,
+    write_import_diagnostics,
 };
 use crate::cli::{EngineTarget, ExportFormatArg, FailOn, LintArgs};
 use crate::output::OutputContext;
@@ -39,23 +43,68 @@ pub(super) fn run_with_contacts(
     args: LintArgs,
     cancellation: &CancellationToken,
     output: &mut OutputContext,
-    contacts: ContactAuditConfig,
+    mut contacts: ContactAuditConfig,
     write_json: impl FnOnce(&mut OutputContext, &LintReport<'_>) -> io::Result<()>,
 ) -> Result<Outcome, Box<dyn Error>> {
     let progress = args.progress && !output.quiet();
-    let mut importer = importer(
-        args.import.strict,
-        args.import.gltf_strict_preset,
-        (&args.import.limits).into(),
-        args.scene,
-        cancellation,
-    );
-    if args.sweep.kinematic_sweep || args.for_export.is_some_and(format_preserves_physics) {
-        importer = with_collision_geometry(importer);
-    }
-    let importer = with_import_progress(importer, progress);
-    let imported = read(&importer, &args.input, args.scene, !args.json, output)?;
-    let scene = &imported.scene;
+    let (scene, format, import_diagnostics, model_diagnostics) =
+        if let Some(format) = recipe_format(&args) {
+            if args.scene.is_some() {
+                return Err("--scene requires a glTF, GLB, or VRM input".into());
+            }
+            let path = fs::canonicalize(&args.input)?;
+            let root = path
+                .parent()
+                .ok_or("recipe has no parent directory")?
+                .to_owned();
+            let strict = args
+                .import
+                .strict
+                .then(|| args.import.gltf_strict_preset.unwrap_or_default());
+            let mut resolver = Resolver::new(root, path.clone(), strict, cancellation)?
+                .with_limits((&args.import.limits).into());
+            let (compiled, _) = recipe_input::compile_file(
+                &path,
+                &[],
+                &CompileOptions::default(),
+                &mut resolver,
+                cancellation,
+                &mut Default::default(),
+            )?;
+            contacts
+                .mating_exemptions
+                .extend(compiled.mating_relations.into_iter().map(mating::exemption));
+            contacts.read_scene_metadata_exemptions = false;
+            if !args.json {
+                write_import_diagnostics(&resolver.diagnostics, output)?;
+            }
+            (
+                compiled.scene,
+                format,
+                resolver.diagnostics,
+                compiled.diagnostics,
+            )
+        } else {
+            let mut importer = importer(
+                args.import.strict,
+                args.import.gltf_strict_preset,
+                (&args.import.limits).into(),
+                args.scene,
+                cancellation,
+            );
+            if args.sweep.kinematic_sweep || args.for_export.is_some_and(format_preserves_physics) {
+                importer = with_collision_geometry(importer);
+            }
+            let importer = with_import_progress(importer, progress);
+            let imported = read(&importer, &args.input, args.scene, !args.json, output)?;
+            (
+                imported.scene,
+                imported.format.id,
+                imported.diagnostics,
+                Vec::new(),
+            )
+        };
+    let scene = &scene;
     if progress {
         OutputContext::progress("lint", "audit", None);
     }
@@ -85,8 +134,7 @@ pub(super) fn run_with_contacts(
     }
     .map_err(|error| format!("audit {}: {error}", args.input.display()))?;
 
-    let mut findings: Vec<_> = imported
-        .diagnostics
+    let mut findings: Vec<_> = import_diagnostics
         .into_iter()
         .map(|diagnostic| Finding {
             severity: match diagnostic.severity {
@@ -101,7 +149,8 @@ pub(super) fn run_with_contacts(
         })
         .collect();
     let import_count = findings.len();
-    findings.extend(audited.findings.into_iter().map(Finding::from));
+    findings.extend(model_diagnostics.into_iter().map(Finding::from));
+    findings.extend(audit_findings(audited.findings, audited.contacts.as_ref()));
     let kinematic_sweep = sweep::run(
         &args.sweep,
         scene,
@@ -124,7 +173,7 @@ pub(super) fn run_with_contacts(
     if args.json {
         let report = LintReport {
             input: args.input.to_string_lossy(),
-            format: imported.format.id,
+            format,
             target: audited.target.as_str(),
             pose_at: args.pose_at,
             fail_on: args.fail_on,
@@ -142,6 +191,9 @@ pub(super) fn run_with_contacts(
         for finding in &findings[import_count..] {
             if finding.severity == AuditSeverity::Error {
                 output.error(format_args!("lint[{}]: {}", finding.code, finding.message));
+                if let Some(hint) = &finding.hint {
+                    output.error(hint);
+                }
             }
         }
     } else {
@@ -151,7 +203,7 @@ pub(super) fn run_with_contacts(
             format_args!(
                 " {} ({}, target {})",
                 args.input.display(),
-                imported.format.id,
+                format,
                 audited.target.as_str()
             ),
         )?;
@@ -193,6 +245,36 @@ pub(super) fn run_with_contacts(
         Outcome::Success
     } else {
         Outcome::Failed
+    })
+}
+
+fn recipe_format(args: &LintArgs) -> Option<&'static str> {
+    if recipe_input::has_extension(&args.input, "bzi") {
+        Some("bzi")
+    } else if recipe_input::has_extension(&args.input, "json")
+        && args
+            .input
+            .file_stem()
+            .is_some_and(|stem| recipe_input::has_extension(stem.as_ref(), "recipe"))
+    {
+        Some("recipe-json")
+    } else {
+        None
+    }
+}
+
+pub(super) fn audit_findings(
+    findings: Vec<AuditFinding>,
+    contacts: Option<&ContactAuditReport>,
+) -> impl Iterator<Item = Finding> + '_ {
+    findings.into_iter().map(move |entry| {
+        let mut finding = Finding::from(entry);
+        if finding.code == "contact.intersecting"
+            && let Some(report) = contacts
+        {
+            finding.hint = contact::intersection_details(report);
+        }
+        finding
     })
 }
 
@@ -270,6 +352,21 @@ impl From<AuditFinding> for Finding {
             message: finding.message,
             metric: finding.metric,
             hint: finding.hint,
+        }
+    }
+}
+
+impl From<ModelDiagnostic> for Finding {
+    fn from(diagnostic: ModelDiagnostic) -> Self {
+        Self {
+            severity: match diagnostic.severity {
+                DiagnosticSeverity::Info => AuditSeverity::Info,
+                DiagnosticSeverity::Warning => AuditSeverity::Warning,
+            },
+            code: diagnostic.code.into(),
+            message: diagnostic.message,
+            metric: None,
+            hint: None,
         }
     }
 }

@@ -217,6 +217,7 @@ pub(crate) struct SweepArgs {
 
 #[derive(Args)]
 pub(crate) struct LintArgs {
+    /// Input asset, .bzi file, or .recipe.json file.
     pub(crate) input: PathBuf,
     /// Write a structured audit report to stdout.
     #[arg(long)]

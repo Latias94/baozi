@@ -296,6 +296,205 @@ fn dry_run_lints_and_plans_companions_and_previews_without_writes() {
 }
 
 #[test]
+fn dry_run_plans_existing_outputs_without_overwriting_them() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    write_box_recipe(dir, "box.recipe.json", [1.0; 3]);
+    for name in ["box.gltf", "box.bin", "box.png"] {
+        fs::write(dir.join(name), b"original").unwrap();
+    }
+    let flags = &["--render", "box.png", "--size", "64"];
+    let normal = build(dir, "box.recipe.json", "box.gltf", flags);
+    assert_exit(&normal, 1);
+    assert!(String::from_utf8_lossy(&normal.stderr).contains("output exists"));
+
+    let report = build_ok(
+        dir,
+        "box.recipe.json",
+        "box.gltf",
+        &[flags.as_slice(), &["--dry-run"]].concat(),
+    );
+    assert_paths(
+        &report["planned_files"],
+        &["box.gltf", "box.bin", "box.png"],
+    );
+    assert_eq!(report["written_files"], json!([]));
+    for name in ["box.gltf", "box.bin", "box.png"] {
+        assert_eq!(fs::read(dir.join(name)).unwrap(), b"original");
+    }
+}
+
+#[test]
+fn dry_run_can_lint_or_render_without_an_asset_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(
+        dir.join("model.bzi"),
+        "bzi 1\nbody = box(1m, 1m, 1m)\nroot {source: body, ground: true}\n",
+    )
+    .unwrap();
+    let audited = run(
+        dir,
+        &[
+            "build",
+            "model.bzi",
+            "--dry-run",
+            "--lint",
+            "--check-contacts",
+            "--json",
+        ],
+    );
+    assert_exit(&audited, 0);
+    let report = read_report(&audited);
+    assert!(report["output"].is_null());
+    assert_eq!(report["lint"]["passed"], true);
+    assert_eq!(report["lint"]["contacts"]["body_count"], 1);
+    assert_eq!(report["planned_files"], json!([]));
+    assert_eq!(report["written_files"], json!([]));
+
+    let rendered = run(
+        dir,
+        &[
+            "build",
+            "model.bzi",
+            "--dry-run",
+            "--render",
+            "preview.png",
+            "--size",
+            "64",
+            "--json",
+        ],
+    );
+    assert_exit(&rendered, 0);
+    assert_paths(&read_report(&rendered)["planned_files"], &["preview.png"]);
+    assert_entries(dir, &["model.bzi"]);
+
+    for flags in [&[][..], &["--dry-run"], &["--lint"]] {
+        let output = run(dir, &[&["build", "model.bzi"][..], flags].concat());
+        assert_exit(&output, 2);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--out"));
+    }
+}
+
+#[test]
+fn double_precision_mesh_formats_keep_geometry_that_would_weld_in_f32() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(
+        dir.join("micro.bzi"),
+        "bzi 1\nbody = box(1mm, 1mm, 1mm)\nroot {source: body, translate: [100000m, 0, 0]}\n",
+    )
+    .unwrap();
+    let failed = build(dir, "micro.bzi", "micro.glb", &[]);
+    assert_exit(&failed, 1);
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("f32 quantization"));
+    assert!(!dir.join("micro.glb").exists());
+
+    build_ok(dir, "micro.bzi", "micro.obj", &[]);
+    let obj = fs::read_to_string(dir.join("micro.obj")).unwrap();
+    let mut x: Vec<f64> = obj
+        .lines()
+        .filter_map(|line| line.strip_prefix("v "))
+        .map(|vertex| vertex.split_whitespace().next().unwrap().parse().unwrap())
+        .collect();
+    x.sort_by(f64::total_cmp);
+    assert!((x.last().unwrap() - x.first().unwrap() - 0.001).abs() < 1e-9);
+
+    build_ok(dir, "micro.bzi", "micro.ply", &[]);
+    let ply = fs::read(dir.join("micro.ply")).unwrap();
+    assert!(
+        ply.windows(b"property double x\n".len())
+            .any(|bytes| bytes == b"property double x\n")
+    );
+}
+
+#[test]
+fn build_conditions_and_fits_an_external_solid_before_cutting_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    write_glb(dir, "stock.glb", [2.0; 3], &[]);
+    let source = r#"bzi 1
+hole = box(200mm, 200mm, 2m)
+cut = external_solid("stock.glb")
+    | condition_external {steps: [weld_vertices {}]}
+    | fit_bounds {target_extent_m: 1m, ground_y: false}
+    | difference(hole)
+root {source: cut}
+"#;
+    fs::write(dir.join("cut.bzi"), source).unwrap();
+    assert_exit(&run(dir, &["check", "cut.bzi", "--json"]), 0);
+    let report = build_ok(dir, "cut.bzi", "cut.glb", &[]);
+    assert_eq!(report["cleanup"][0]["logical_ref"], "stock.glb");
+    assert!(report["counts"]["triangles"].as_u64().unwrap() > 12);
+
+    fs::write(
+        dir.join("part.bzi"),
+        source.replace("external_solid", "external_part"),
+    )
+    .unwrap();
+    for (command, flags) in [("check", &[][..]), ("build", &["--out", "part.glb"][..])] {
+        let output = run(dir, &[&[command, "part.bzi"][..], flags].concat());
+        assert_exit(&output, 1);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            text.contains("import the mesh with external_solid(...) instead of external_part(...)"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn lint_compiles_recipes_and_identifies_colliding_pairs_in_text() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(
+        dir.join("pair.bzi"),
+        r#"bzi 1
+body = box(1m, 1m, 1m)
+place {source: body, name: stationary}
+place {source: body, name: mover, translate: [400mm, 200mm, 100mm]}
+"#,
+    )
+    .unwrap();
+    write_box_recipe(dir, "single.recipe.json", [1.0; 3]);
+    let result = run(
+        dir,
+        &["lint", "single.recipe.json", "--check-contacts", "--json"],
+    );
+    assert_exit(&result, 0);
+    assert_eq!(read_report(&result)["contacts"]["body_count"], 1);
+
+    let flags = ["lint", "pair.bzi", "--check-contacts", "--kinematic-sweep"];
+    let result = run(dir, &[flags.as_slice(), &["--json"]].concat());
+    assert_exit(&result, 1);
+    let report = read_report(&result);
+    assert_eq!(report["contacts"]["status_counts"]["intersecting"], 1);
+    assert_eq!(
+        report["kinematic_sweep"]["collisions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let result = run(dir, &flags);
+    assert_exit(&result, 1);
+    let text = String::from_utf8_lossy(&result.stdout);
+    for code in ["contact.intersecting", "kinematic_sweep.intersecting"] {
+        let (_, details) = text.split_once(code).unwrap();
+        let details = details.lines().take(2).collect::<Vec<_>>().join("\n");
+        assert!(
+            details.contains("stationary") && details.contains("mover"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn rejects_conflicting_build_flags() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
