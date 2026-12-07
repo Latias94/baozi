@@ -3,7 +3,6 @@ use std::cmp::Reverse;
 use crate::occurrence::MeshSources;
 use crate::{ScenePose, WidePose};
 
-use super::ContactAuditConfig;
 use super::classify;
 use super::control::{self, Stop, Work, WorkResult};
 use super::extract::{self, Body};
@@ -11,14 +10,15 @@ use super::mating::Relations;
 use super::report::{
     ContactAnalysis, ContactClassification, ContactPairReport, ContactUnknownReason,
 };
+use super::{ContactAuditConfig, IntersectionObserver};
 
 pub(super) fn run(
     sources: MeshSources<'_>,
-    pose: &ScenePose,
-    wide: &WidePose<'_>,
+    (pose, wide): (&ScenePose, &WidePose<'_>),
     units: f64,
     config: &ContactAuditConfig,
     analysis: &mut ContactAnalysis,
+    observer: Option<&mut IntersectionObserver<'_>>,
     work: &mut Work<'_>,
 ) -> WorkResult<()> {
     let total = analysis.report.body_count;
@@ -86,10 +86,18 @@ pub(super) fn run(
         )
     })?;
     let capacity = prepare_details(sources, config, analysis, reserve, work)?;
-    let classified = classify_pairs(&bodies, config, analysis, &mut relations, capacity, work);
+    let classified = classify_pairs(
+        &bodies,
+        config,
+        analysis,
+        &mut relations,
+        capacity,
+        observer,
+        work,
+    );
     analysis.report.diagnostics.mating_budget_exceeded = relations.budget_exceeded;
     classified?;
-    finish_floating(analysis, work)?;
+    finish_floating(&bodies, analysis, work)?;
     finish_details(analysis, capacity, work)?;
     analysis.report.triangle_checks = work.triangle_checks;
     Ok(())
@@ -125,6 +133,7 @@ fn classify_pairs(
     analysis: &mut ContactAnalysis,
     relations: &mut Relations,
     capacity: usize,
+    mut observer: Option<&mut IntersectionObserver<'_>>,
     work: &mut Work<'_>,
 ) -> WorkResult<()> {
     let mut checks_exhausted = false;
@@ -163,25 +172,65 @@ fn classify_pairs(
             if report.classification == ContactClassification::NearGap && !report.exempted_mating {
                 analysis.report.non_exempted_near_gaps += 1;
             }
-            analysis.record_pair(&report);
+            let links = [body_a.link, body_b.link];
+            analysis.record_pair(&report, links);
             analysis.report.status_counts.record(report.classification);
+            if report.classification == ContactClassification::Intersecting
+                && let Some(observer) = observer.as_deref_mut()
+            {
+                let nodes = [left, right]
+                    .map(|index| bodies[index].link.or(analysis.report.bodies[index].node));
+                observer(&report, nodes).map_err(Stop::occurrence)?;
+            }
             retain(&mut analysis.report.pairs, capacity, report);
         }
     }
     Ok(())
 }
 
-fn finish_floating(analysis: &mut ContactAnalysis, work: &mut Work<'_>) -> WorkResult<()> {
+fn finish_floating(
+    bodies: &[Body],
+    analysis: &mut ContactAnalysis,
+    work: &mut Work<'_>,
+) -> WorkResult<()> {
     let report = &mut analysis.report;
     report.floating_incomplete = report.incomplete;
     // Every extracted body has an unresolved pair with every omitted body.
-    if !analysis.extraction_incomplete && analysis.body_marks.len() > 1 {
-        for (index, mark) in analysis.body_marks.iter().enumerate() {
+    if !analysis.extraction_incomplete && bodies.len() > 1 {
+        let indices = &mut report.floating_body_indices;
+        for index in 0..bodies.len() {
             work.step()?;
-            if !mark.has_contact_or_intersection && !mark.has_unknown {
-                report.floating_body_indices.push(index);
-            }
+            indices.push(index);
         }
+        control::sort(indices, |&index| (bodies[index].link, index), work)?;
+        let first_link = bodies[indices[0]].link;
+        let last_link = bodies[indices[indices.len() - 1]].link;
+        let sole_link = first_link.is_some() && first_link == last_link;
+        let mut kept = 0;
+        let mut start = 0;
+        while !sole_link && start < indices.len() {
+            let end = match bodies[indices[start]].link {
+                Some(link) => {
+                    start
+                        + indices[start..]
+                            .partition_point(|&index| bodies[index].link == Some(link))
+                }
+                None => start + 1,
+            };
+            let mut isolated = true;
+            for &index in &indices[start..end] {
+                work.step()?;
+                let mark = analysis.body_marks[index];
+                isolated &= !mark.connected && !mark.has_unknown;
+            }
+            if isolated {
+                indices.copy_within(start..end, kept);
+                kept += end - start;
+            }
+            start = end;
+        }
+        indices.truncate(kept);
+        control::sort(indices, |&index| index, work)?;
     }
     report.floating_bodies_total = report.floating_body_indices.len();
     if report.floating_bodies_total == 0 {
@@ -391,6 +440,7 @@ mod tests {
                 &mut analysis,
                 &mut Relations::default(),
                 0,
+                None,
                 &mut pair_work
             )
             .is_ok()

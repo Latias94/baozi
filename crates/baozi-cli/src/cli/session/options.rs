@@ -5,7 +5,7 @@ use clap::{ArgGroup, Args};
 
 use super::super::{
     ContactArgs, EngineTarget, FailOn, NormalHandedness, RenderLayout, RenderMode, RenderView,
-    delivery::{InspectionArgs, UvPackArgs, nonnegative_meters},
+    delivery::{InspectionArgs, SweepArgs, UvPackArgs, nonnegative_meters},
     finite_seconds,
 };
 
@@ -26,6 +26,8 @@ pub(crate) struct VerifyArgs {
     pub(crate) pose: PoseArgs,
     #[command(flatten)]
     pub(crate) contacts: ContactArgs,
+    #[command(flatten)]
+    pub(crate) sweep: SweepArgs,
     /// Return status 1 when a finding reaches this severity [default: error].
     #[arg(long, value_enum)]
     pub(crate) fail_on: Option<FailOn>,
@@ -43,7 +45,8 @@ impl VerifyArgs {
     }
 
     pub(crate) fn check_flags(&self, contact_preview: bool) -> Result<(), &'static str> {
-        self.contacts.check_flags(contact_preview)
+        self.contacts
+            .check_flags(contact_preview || self.sweep.kinematic_sweep)
     }
 }
 

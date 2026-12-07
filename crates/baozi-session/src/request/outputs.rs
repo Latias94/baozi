@@ -434,7 +434,8 @@ pub struct BuildRequest {
     /// Optional requested visual comparison.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visual_diff: Option<VisualDiffSpec>,
-    /// Optional recipe checkout output.
+    /// Optional recipe checkout output. A checkout with a destination and no other build work
+    /// reports the written files in `materialization` without pinning a copy in the store.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checkout_recipe: Option<CheckoutRecipeSpec>,
     /// Optional external destination for the generated or selected artifacts.

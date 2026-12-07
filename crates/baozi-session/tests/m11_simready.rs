@@ -97,7 +97,12 @@ fn sampled_sweep_propagates_to_build_query_and_spatial_summary() {
     for (upper, passed) in [(0.25, true), (1.5, false)] {
         let session = install(slider(upper), RoboticsHost);
         let automatic = run(&session, json!({"tool":"build"}));
-        assert!(!automatic.rejected(), "{:?}", automatic.gate_failures);
+        assert_eq!(
+            automatic.rejected(),
+            !passed,
+            "{:?}",
+            automatic.gate_failures
+        );
         assert_eq!(
             automatic.data["spatial_summary"]["kinematic_sweep_passed"],
             passed

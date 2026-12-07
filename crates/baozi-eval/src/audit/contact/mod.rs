@@ -1,7 +1,9 @@
+use std::fmt::{self, Write};
+
 use baozi_core::{CancellationToken, GeometryRoleFilter, NodeId, Scene};
 
 use crate::occurrence::{LabelBudget, Labels, MeshSources, contact_owner};
-use crate::{EvalError, ScenePose, WidePose, check_cancelled};
+use crate::{EvalError, ScenePose, WidePose, check_cancelled, checkpoint};
 
 use super::{AuditReport, AuditSeverity};
 
@@ -27,13 +29,17 @@ pub use report::{
 
 use control::{Stop, Work, WorkResult};
 
+pub(super) type IntersectionObserver<'a> =
+    dyn FnMut(&ContactPairReport, [Option<NodeId>; 2]) -> Result<(), EvalError> + 'a;
+
 /// Limits and physical thresholds for contact and clearance analysis.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ContactAuditConfig {
     /// Includes contact findings in the normal scene audit. Disabled by default.
     pub enabled: bool,
-    /// Maximum surface distance counted as contact. Defaults to 0.1 mm.
+    /// Maximum surface separation counted as contact. Defaults to 0.1 mm.
+    /// Flush penetration is evaluated with a separate roundoff allowance of 1 to 10 nm.
     pub contact_tolerance_meters: f64,
     /// Maximum surface distance counted as a near gap. Defaults to 5 mm.
     pub near_gap_threshold_meters: f64,
@@ -97,6 +103,7 @@ pub fn analyze_scene_contacts(
         None,
         config,
         config.max_memory_bytes,
+        None,
         cancellation,
     )
 }
@@ -111,7 +118,14 @@ pub fn analyze_pose_contacts(
     config: &ContactAuditConfig,
     cancellation: Option<&CancellationToken>,
 ) -> Result<ContactAnalysis, EvalError> {
-    analyze_pose_contacts_with_memory(scene, pose, config, config.max_memory_bytes, cancellation)
+    analyze_pose_contacts_with_memory(
+        scene,
+        pose,
+        config,
+        config.max_memory_bytes,
+        None,
+        cancellation,
+    )
 }
 
 pub(super) fn analyze_pose_contacts_with_memory(
@@ -119,9 +133,18 @@ pub(super) fn analyze_pose_contacts_with_memory(
     pose: &ScenePose,
     config: &ContactAuditConfig,
     memory_limit: usize,
+    observer: Option<&mut IntersectionObserver<'_>>,
     cancellation: Option<&CancellationToken>,
 ) -> Result<ContactAnalysis, EvalError> {
-    analyze(scene, Some(pose), None, config, memory_limit, cancellation)
+    analyze(
+        scene,
+        Some(pose),
+        None,
+        config,
+        memory_limit,
+        observer,
+        cancellation,
+    )
 }
 
 fn analyze(
@@ -130,6 +153,7 @@ fn analyze(
     wide: Option<&WidePose<'_>>,
     config: &ContactAuditConfig,
     memory_limit: usize,
+    observer: Option<&mut IntersectionObserver<'_>>,
     cancellation: Option<&CancellationToken>,
 ) -> Result<ContactAnalysis, EvalError> {
     check_cancelled(cancellation)?;
@@ -176,11 +200,11 @@ fn analyze(
         let pose_bytes = work.bytes;
         collect::run(
             sources,
-            sampled,
-            wide,
+            (sampled, wide),
             units,
             config,
             &mut analysis,
+            observer,
             &mut work,
         )
         .map_err(Stop::into_eval)?;
@@ -367,6 +391,7 @@ pub(crate) fn analyze_wide_contacts(
         Some(wide),
         config,
         preview_memory_bytes.min(config.max_memory_bytes),
+        None,
         cancellation,
     )
 }
@@ -495,30 +520,98 @@ pub(super) fn findings(
     report.contacts = Some(contact);
 }
 
-pub(super) fn describe_intersection(
-    labels: [Option<&str>; 2],
-    distance: Option<f64>,
-) -> Option<String> {
-    use std::fmt::Write as _;
-
+fn describe_intersection(labels: [Option<&str>; 2], distance: Option<f64>) -> Option<String> {
     let [Some(a), Some(b)] = labels else {
         return None;
     };
     let mut text = String::new();
-    for (index, label) in [a, b].into_iter().enumerate() {
-        if index != 0 {
-            text.push_str(" <-> ");
-        }
-        let bound = label.floor_char_boundary(256);
-        text.push_str(&label[..bound]);
-        if bound < label.len() {
-            text.push('…');
-        }
-    }
-    if let Some(distance) = distance {
-        write!(text, " (dist {:.3} mm)", distance * 1000.0).expect("writing to String succeeds");
-    } else {
-        text.push_str(" (containment)");
-    }
+    write_intersection(
+        &mut text,
+        [a, b].map(|name| DiagnosticLabel(name, 256)),
+        distance,
+    )
+    .expect("writing to String succeeds");
     Some(text)
+}
+
+pub(super) fn write_intersection(
+    out: &mut impl Write,
+    [a, b]: [impl fmt::Display; 2],
+    distance: Option<f64>,
+) -> fmt::Result {
+    write!(out, "{a} <-> {b}")?;
+    if let Some(distance) = distance {
+        write!(out, " (dist {:.3} mm)", distance * 1000.0)
+    } else {
+        out.write_str(" (containment)")
+    }
+}
+
+pub(super) struct DiagnosticLabel<'a>(pub(super) &'a str, pub(super) usize);
+
+impl fmt::Display for DiagnosticLabel<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let end = self.0.floor_char_boundary(self.1);
+        out.write_str(&self.0[..end])?;
+        if end < self.0.len() {
+            out.write_char('…')?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn diagnostic_body_label<'a>(
+    scene: &'a Scene,
+    report: &'a ContactAuditReport,
+    index: usize,
+    cancellation: Option<&CancellationToken>,
+) -> Result<impl fmt::Display + 'a, EvalError> {
+    const BODY_LABEL_BYTES: usize = 128;
+    struct BodyLabel<'a>(Option<&'a str>, ContactBody);
+
+    impl fmt::Display for BodyLabel<'_> {
+        fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+            if let Some(name) = self.0 {
+                write!(out, "{}", DiagnosticLabel(name, BODY_LABEL_BYTES))
+            } else if let Some(node) = self.1.node {
+                write!(out, "node_{node}")
+            } else {
+                write!(out, "mesh_{}", self.1.mesh)
+            }
+        }
+    }
+
+    let body = report.bodies[index];
+    let retained = report.body_label(index);
+    if let Some(name) = retained.filter(|name| {
+        name.len() <= BODY_LABEL_BYTES
+            && name
+                .strip_prefix("mesh_")
+                .and_then(|suffix| suffix.split('#').next()?.parse::<usize>().ok())
+                != Some(body.mesh.index())
+    }) {
+        return Ok(BodyLabel(Some(name), body));
+    }
+    let leaf = body.node.and_then(|id| scene.node(id));
+    let leaf_name = leaf.and_then(|node| node.name.as_deref());
+    let mesh_name = scene.mesh(body.mesh).and_then(|mesh| mesh.name.as_deref());
+    if let Some(name) = [leaf_name, mesh_name]
+        .into_iter()
+        .flatten()
+        .find(|name| !name.is_empty())
+    {
+        return Ok(BodyLabel(Some(name), body));
+    }
+    let mut next = leaf.and_then(|node| node.parent);
+    for depth in 0..scene.nodes.len() {
+        checkpoint(cancellation, depth)?;
+        let Some(node) = next.and_then(|id| scene.node(id)) else {
+            break;
+        };
+        if let Some(name) = node.name.as_deref().filter(|name| !name.is_empty()) {
+            return Ok(BodyLabel(Some(name), body));
+        }
+        next = node.parent;
+    }
+    Ok(BodyLabel(retained, body))
 }

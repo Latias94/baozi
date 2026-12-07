@@ -13,10 +13,10 @@ use crate::query::lookup_artifacts;
 use crate::revision::{BziBudget, bzi_control};
 use crate::store::ObjectKind;
 use crate::{
-    ArtifactRole, BuildAction, BuildOutputs, BuildRequest, DeliverySpec, ExportSpec, GateFailure,
-    MaterializationReport, MaterializeSpec, MaterializedFileOutcome, MaterializedFileStatus,
-    RecipeRevision, RenderMode, SessionError, SessionErrorKind, SessionReceipt, VerifySpec,
-    materialize,
+    ArtifactRole, BuildAction, BuildOutputs, BuildRequest, CheckoutRecipeSpec, DeliverySpec,
+    ExportSpec, GateFailure, MaterializationReport, MaterializeSpec, MaterializedFileOutcome,
+    MaterializedFileStatus, PoseRequest, RecipeRevision, RenderMode, SessionError,
+    SessionErrorKind, SessionReceipt, VerifySpec, materialize,
 };
 
 mod visual;
@@ -159,36 +159,7 @@ impl Evaluation<'_, '_> {
                 data.insert("visual_diff".into(), output.report);
             }
             if let Some(checkout) = &outputs.checkout_recipe {
-                check_filename(&checkout.filename)?;
-                let mut standalone_budget;
-                let bzi_budget = match bzi_budget {
-                    Some(budget) => budget,
-                    None => {
-                        standalone_budget = BziBudget::new(&self.budget.model);
-                        &mut standalone_budget
-                    }
-                };
-                staged.push(
-                    self.budget,
-                    ArtifactRole::Recipe,
-                    checkout.filename.clone(),
-                    revision.checkout_with_budgets(
-                        checkout.template,
-                        checkout.format,
-                        &self.budget.model,
-                        &self.budget.templates,
-                        staged.remaining_bytes(self.budget),
-                        (bzi_budget, bzi_control(self.control)),
-                    )?,
-                )?;
-                if let Some(filename) = &checkout.asset_lock_filename {
-                    staged.push(
-                        self.budget,
-                        ArtifactRole::AssetLock,
-                        filename.clone(),
-                        serde_json::to_vec_pretty(&revision.asset_lock).map_err(invalid)?,
-                    )?;
-                }
+                self.stage_checkout(&mut staged, revision, checkout, bzi_budget)?;
             }
             Ok(())
         })();
@@ -232,6 +203,54 @@ impl Evaluation<'_, '_> {
         })
     }
 
+    fn stage_checkout(
+        &self,
+        staged: &mut StagedArtifacts,
+        revision: &RecipeRevision,
+        checkout: &CheckoutRecipeSpec,
+        bzi_budget: Option<&mut BziBudget>,
+    ) -> Result<(), SessionError> {
+        self.control.check()?;
+        check_filename(&checkout.filename)?;
+        let needed = 1 + usize::from(checkout.asset_lock_filename.is_some());
+        if needed > self.budget.max_artifacts.saturating_sub(staged.len()) {
+            return Err(SessionError::new(
+                SessionErrorKind::BudgetExceeded,
+                "too many requested outputs",
+            ));
+        }
+        let mut standalone_budget;
+        let bzi_budget = match bzi_budget {
+            Some(budget) => budget,
+            None => {
+                standalone_budget = BziBudget::new(&self.budget.model);
+                &mut standalone_budget
+            }
+        };
+        staged.push(
+            self.budget,
+            ArtifactRole::Recipe,
+            checkout.filename.clone(),
+            revision.checkout_with_budgets(
+                checkout.template,
+                checkout.format,
+                &self.budget.model,
+                &self.budget.templates,
+                staged.remaining_bytes(self.budget),
+                (bzi_budget, bzi_control(self.control)),
+            )?,
+        )?;
+        if let Some(filename) = &checkout.asset_lock_filename {
+            staged.push(
+                self.budget,
+                ArtifactRole::AssetLock,
+                filename.clone(),
+                serde_json::to_vec_pretty(&revision.asset_lock).map_err(invalid)?,
+            )?;
+        }
+        Ok(())
+    }
+
     fn export_output(
         &self,
         prepared: &mut PreparedScene,
@@ -259,7 +278,7 @@ impl Evaluation<'_, '_> {
 
     pub(crate) fn build(
         &self,
-        request: BuildRequest,
+        mut request: BuildRequest,
         session_dir: Option<&Path>,
     ) -> Result<SessionReceipt, SessionError> {
         request.validate_shape()?;
@@ -348,59 +367,89 @@ impl Evaluation<'_, '_> {
                 "selected history state has no recipe",
             ));
         };
-        let spec = request.materialize.clone();
+        let spec = request.materialize.take();
         let lint = request.lint.is_some();
-        let verify = request.lint.clone().unwrap_or_else(|| VerifySpec {
+        let verify = request.lint.take().unwrap_or_else(|| VerifySpec {
             strict: false,
             pose: request.pose.clone(),
             ..VerifySpec::default()
         });
         let outputs = request.into_outputs();
-        let build = self
-            .compile_locked(&revision, verify.strict)
-            .and_then(|scene| {
-                self.evaluate(
-                    scene,
-                    &revision,
-                    revision_id,
-                    RunOptions {
-                        outputs: &outputs,
-                        verify: &verify,
-                        lint,
-                        summarize_spatial: true,
-                        bzi_budget: None,
-                    },
-                )
-            });
-        let result = match build {
-            Ok(result) => result,
-            Err(error) => return self.rejected(&mut receipt, error),
+        let checkout_only = outputs.checkout_recipe.as_ref().filter(|_| {
+            !lint
+                && matches!(verify.pose, PoseRequest::Rest {})
+                && outputs.delivery == DeliverySpec::default()
+                && outputs.exports.is_empty()
+                && outputs.renders.is_empty()
+                && outputs.visual_diff.is_none()
+        });
+        let artifacts = if let Some(checkout) = checkout_only {
+            let mut staged = StagedArtifacts::default();
+            staged.add_source_revision(revision_id);
+            if let Err(error) = self.stage_checkout(&mut staged, &revision, checkout, None) {
+                return self.rejected(&mut receipt, error);
+            }
+            staged
+        } else {
+            let build = self
+                .compile_locked(&revision, verify.strict)
+                .and_then(|scene| {
+                    self.evaluate(
+                        scene,
+                        &revision,
+                        revision_id,
+                        RunOptions {
+                            outputs: &outputs,
+                            verify: &verify,
+                            lint,
+                            summarize_spatial: true,
+                            bzi_budget: None,
+                        },
+                    )
+                });
+            let result = match build {
+                Ok(result) => result,
+                Err(error) => return self.rejected(&mut receipt, error),
+            };
+            result.audit.list_in(&mut receipt, None, None);
+            receipt.gate_failures = result.gate_failures;
+            receipt.data = result.data;
+            receipt.build_key = Some(result.build_key);
+            if receipt.rejected() || !outputs.has_artifacts() {
+                return Ok(receipt);
+            }
+            inputs.merge(result.input_protection);
+            result.artifacts
         };
-        result.audit.list_in(&mut receipt, None, None);
-        receipt.gate_failures = result.gate_failures;
-        receipt.data = result.data;
-        receipt.build_key = Some(result.build_key);
-        if receipt.rejected() || !outputs.has_artifacts() {
-            return Ok(receipt);
-        }
-        inputs.merge(result.input_protection);
         inputs.add_paths(&self.control.input_paths, self.control)?;
         let scope = DeliveryScope {
             session_dir,
             inputs: &inputs,
             control: self.control,
         };
+        if checkout_only.is_some()
+            && !self.dry_run
+            && let Some(spec) = &spec
+        {
+            receipt.materialization = Some(materialize::deliver_checkout(
+                &scope,
+                spec,
+                &artifacts.materialize_files(),
+                receipt.head.commit_seq,
+            )?);
+            return Ok(receipt);
+        }
         let delivery = spec
             .as_ref()
-            .map(|spec| preflight(&scope, spec, &result.artifacts))
+            .map(|spec| preflight(&scope, spec, &artifacts))
             .transpose()?;
-        if self.budget.max_ephemeral_pins < result.artifacts.len() {
+        if self.budget.max_ephemeral_pins < artifacts.len() {
             return Err(SessionError::new(
                 SessionErrorKind::BudgetExceeded,
                 "standalone build exceeds its artifact pin allowance",
             ));
         }
-        receipt.artifacts = result.artifacts.stage(
+        receipt.artifacts = artifacts.stage(
             self.store,
             &self.head.public.store_instance_id,
             &inputs,

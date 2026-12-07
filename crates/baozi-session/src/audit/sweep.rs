@@ -46,22 +46,22 @@ impl Evaluation<'_, '_> {
         let report = analyze_kinematic_sweep(scene, &config, Some(&self.control.cancellation))
             .map_err(eval_error)?;
 
-        if verify.kinematic_sweep.is_some() && !report.passed {
-            let findings = &mut prepared.build.findings;
-            let (code, message) = if let Some(reason) = &report.incomplete_reason {
-                findings.incomplete();
-                ("kinematic_sweep.incomplete", reason.clone())
-            } else {
-                (
-                    "kinematic_sweep.intersecting",
-                    "Kinematic sweep found a non-exempt intersection".into(),
-                )
-            };
+        let findings = &mut prepared.build.findings;
+        if let Some(reason) = &report.incomplete_reason {
+            findings.incomplete();
             findings.push(
-                code,
+                "kinematic_sweep.incomplete",
                 FindingSeverity::Error,
                 DiagnosticSubject::Scene,
-                message,
+                reason.as_str(),
+            );
+        }
+        if let Some(message) = &report.intersection_message {
+            findings.push(
+                "kinematic_sweep.intersecting",
+                FindingSeverity::Error,
+                DiagnosticSubject::Scene,
+                message.as_str(),
             );
         }
         Ok(Some(report))

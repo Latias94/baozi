@@ -33,6 +33,7 @@ pub(super) fn probe(
     source: &Body,
     target: &Body,
     touching: bool,
+    flush_epsilon: f64,
     work: &mut Work<'_>,
 ) -> WorkResult<Result<Option<Witness>, ContactUnknownReason>> {
     let Some(target_bounds) = target.bounds else {
@@ -52,7 +53,7 @@ pub(super) fn probe(
     }
     if !touching {
         let point = source.triangles[shell.triangles.start].points[0];
-        return test_point(target, point, false, work);
+        return test_point(target, point, 0.0, work);
     }
     let mut uncertain = None;
     for triangle in &source.triangles[shell.triangles.clone()] {
@@ -62,6 +63,7 @@ pub(super) fn probe(
         }
         let [a, b, c] = triangle.points;
         let centroid = add_scaled(midpoint(a, b), sub(c, midpoint(a, b)), 1.0 / 3.0);
+        let bounded_interpolants = triangle.bounds.error_bound() <= flush_epsilon;
         for (index, point) in [
             a,
             b,
@@ -75,11 +77,13 @@ pub(super) fn probe(
         .enumerate()
         {
             work.step()?;
-            // An interpolant rounded off its own surface is not an interior witness.
-            if index >= 3 && !triangle.contains_point(point).unwrap_or(false) {
+            if index >= 3
+                && !bounded_interpolants
+                && !triangle.contains_point(point).unwrap_or(false)
+            {
                 continue;
             }
-            match test_point(target, point, true, work)? {
+            match test_point(target, point, flush_epsilon, work)? {
                 Ok(Some(witness)) => return Ok(Ok(Some(witness))),
                 Err(reason) => uncertain = Some(reason),
                 Ok(None) => {}
@@ -146,7 +150,7 @@ fn separated_shells(
                     return Ok(true);
                 }
                 work.check_triangle()?;
-                problem = match tri_tri::intersect(triangle, other_triangle) {
+                problem = match tri_tri::intersect(triangle, other_triangle, 0.0) {
                     Ok(None) => return Ok(true),
                     Ok(Some(_)) => Some(DegenerateGeometry),
                     Err(_) => Some(NumericIndeterminate),
@@ -163,7 +167,7 @@ fn separated_shells(
 fn test_point(
     target: &Body,
     point: Point,
-    touching: bool,
+    surface_epsilon: f64,
     work: &mut Work<'_>,
 ) -> WorkResult<Result<Option<Witness>, ContactUnknownReason>> {
     if !target
@@ -172,9 +176,7 @@ fn test_point(
     {
         return Ok(Ok(None));
     }
-    if touching {
-        // The orientation predicates certify zero distance on the represented surface.
-        // Positive distances still go through strict parity, even inside the contact tolerance.
+    if surface_epsilon > 0.0 {
         let bounds = Bounds::of([point]);
         let mut uncertain = false;
         let clear = target.tree.visit_segment(bounds, work, |index, work| {
@@ -199,19 +201,29 @@ fn test_point(
             return Ok(Err(NumericIndeterminate));
         }
     }
-    Ok(match parity(target, point, None, work)? {
-        Ok(false) => Ok(None),
-        Ok(true) => {
-            match target
-                .tree
-                .nearest_point(&target.triangles, point, f64::INFINITY, work)?
-            {
-                Ok(Some(witness)) if witness.distance > 0.0 => Ok(Some(witness)),
-                _ => Err(NumericIndeterminate),
+    let inside = match parity(target, point, None, work)? {
+        Ok(false) => return Ok(Ok(None)),
+        Ok(true) => true,
+        Err(_) if surface_epsilon > 0.0 => false,
+        Err(_) => return Ok(Err(NumericIndeterminate)),
+    };
+    let horizon = if inside {
+        f64::INFINITY
+    } else {
+        surface_epsilon
+    };
+    Ok(
+        match target
+            .tree
+            .nearest_point(&target.triangles, point, horizon, work)?
+        {
+            Ok(Some(witness)) if surface_epsilon > 0.0 && witness.distance <= surface_epsilon => {
+                Ok(None)
             }
-        }
-        Err(_) => Err(NumericIndeterminate),
-    })
+            Ok(Some(witness)) if inside && witness.distance > 0.0 => Ok(Some(witness)),
+            _ => Err(NumericIndeterminate),
+        },
+    )
 }
 
 fn parity(

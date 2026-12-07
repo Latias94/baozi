@@ -160,6 +160,22 @@ pub(crate) fn deliver_generated(
     ))
 }
 
+pub(crate) fn deliver_checkout(
+    scope: &DeliveryScope<'_>,
+    spec: &MaterializeSpec,
+    files: &[(String, SharedBytes)],
+    commit_seq: u64,
+) -> Result<MaterializationReport, SessionError> {
+    let _lock = lock_session(scope)?;
+    let plan = plan_files(scope, spec, generated_files(files))?;
+    Ok(publish::publish_checked(
+        &plan,
+        commit_seq,
+        scope.control,
+        || Ok(()),
+    ))
+}
+
 pub(crate) fn deliver_retained(
     scope: &DeliveryScope<'_>,
     spec: &MaterializeSpec,
@@ -263,9 +279,10 @@ fn plan_files<'a>(
         overrides.remove(name);
         let filename = mapped.map_or(name, String::as_str);
         let requested = output_dir.join(artifact_path(filename)?);
-        guard.inspect(&requested)?;
-        let path = canonical_destination(&requested)?;
-        let before = guard.inspect(&path)?;
+        let (path, mut before) = guard.inspect_destination(&requested)?;
+        if path != requested {
+            before = guard.inspect(&path)?;
+        }
         if !names.insert(path_key(&path)) {
             return Err(conflict(&path, "multiple artifacts name this destination"));
         }
@@ -351,20 +368,22 @@ struct Target<'a> {
 }
 
 impl Target<'_> {
-    fn recheck_spelling(&self, guard: &Guard) -> Result<(), SessionError> {
-        guard.inspect(&self.requested)?;
-        if canonical_destination(&self.requested)? != self.path {
+    fn inspect_current(&self, guard: &Guard) -> Result<Option<Metadata>, SessionError> {
+        let (canonical, metadata) = guard.inspect_destination(&self.requested)?;
+        if canonical != self.path {
             return Err(conflict(
                 &self.requested,
                 "destination alias changed after preflight",
             ));
         }
-        Ok(())
+        if canonical != self.requested {
+            return guard.inspect(&canonical);
+        }
+        Ok(metadata)
     }
 
     fn recheck(&self, guard: &Guard) -> Result<(), SessionError> {
-        self.recheck_spelling(guard)?;
-        match (&self.before, guard.inspect(&self.path)?) {
+        match (&self.before, self.inspect_current(guard)?) {
             (None, None) => Ok(()),
             (Some(before), Some(after)) if same_version(before, &after) => Ok(()),
             _ => Err(conflict(&self.path, "destination changed after preflight")),
@@ -443,8 +462,14 @@ impl Guard {
     }
 
     fn inspect(&self, path: &Path) -> Result<Option<Metadata>, SessionError> {
-        let metadata = self.root.metadata(path)?;
-        let canonical = canonical_destination(path)?;
+        Ok(self.inspect_destination(path)?.1)
+    }
+
+    fn inspect_destination(
+        &self,
+        path: &Path,
+    ) -> Result<(PathBuf, Option<Metadata>), SessionError> {
+        let (canonical, metadata) = self.root.destination(path)?;
         if let Some(session) = &self.session {
             protect_session(session, &canonical, metadata.as_ref())?;
         }
@@ -458,7 +483,7 @@ impl Guard {
                 return Err(excluded(path, "destination aliases a protected input"));
             }
         }
-        Ok(metadata)
+        Ok((canonical, metadata))
     }
 
     pub(super) fn aliases_protected_input(&self, metadata: &Metadata) -> bool {

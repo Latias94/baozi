@@ -291,3 +291,17 @@ fn native_roots_reject_redirects_in_ancestors() {
     assert_eq!(error.kind, Kind::PathExcluded);
     assert!(!real.join("child/asset.bin").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn native_root_recheck_detects_redirect_to_same_directory() {
+    let (_temp, _, control) = fixture();
+    let parent = control.export_root.unwrap();
+    let original = parent.join("original");
+    let moved = parent.join("moved");
+    fs::create_dir_all(original.join("child")).unwrap();
+    let root = NativeRoot::new(&original.join("child")).unwrap();
+    fs::rename(&original, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &original).unwrap();
+    assert_eq!(root.recheck().unwrap_err().kind, Kind::PathExcluded);
+}

@@ -75,8 +75,8 @@ fn checkout(session: &Session, revision: &RecipeRevision, template: bool) -> Vec
         built.artifacts[0].object_id,
         object_id(ObjectKind::Artifact, &bytes)
     );
-    assert_eq!(built.data.as_object().unwrap().len(), 1);
-    assert!(built.data["spatial_summary"].is_object());
+    assert!(built.build_key.is_none());
+    assert!(built.data.get("spatial_summary").is_none());
     bytes
 }
 

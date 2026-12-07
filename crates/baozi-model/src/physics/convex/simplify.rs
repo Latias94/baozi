@@ -4,6 +4,26 @@ use crate::csg::CsgControl;
 use crate::error::ModelError;
 use crate::math::{Vec3D, add, canonical_float, cross, dot, is_finite, mul_scalar, sub};
 
+pub(super) fn bounds_hull(
+    points: &[Vec3D],
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<Hull, ModelError> {
+    let bounds = bounds(points, ledger, control)?;
+    let corners = (0..8).map(|bits| {
+        std::array::from_fn(|axis| {
+            if bits & (1 << axis) == 0 {
+                bounds.min[axis]
+            } else {
+                bounds.max[axis]
+            }
+        })
+    });
+    let hull = Hull::build(corners, ledger, control)?;
+    hull.verify(points.iter().copied(), ledger, control)?;
+    Ok(hull)
+}
+
 pub(super) fn outer_hull(
     hull: &Hull,
     points: &[Vec3D],
@@ -11,21 +31,6 @@ pub(super) fn outer_hull(
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<Hull, ModelError> {
-    if limit >= 8 {
-        let bounds = bounds(points, ledger, control)?;
-        let corners = (0..8).map(|bits| {
-            std::array::from_fn(|axis| {
-                if bits & (1 << axis) == 0 {
-                    bounds.min[axis]
-                } else {
-                    bounds.max[axis]
-                }
-            })
-        });
-        let hull = Hull::build(corners, ledger, control)?;
-        hull.verify(points.iter().copied(), ledger, control)?;
-        return Ok(hull);
-    }
     // Four outward support planes can bound a tetrahedron even when their original
     // faces have additional vertices. Only intersect planes moved beyond the source.
     let frame = Frame::new(&hull.vertices, ledger, control)?;

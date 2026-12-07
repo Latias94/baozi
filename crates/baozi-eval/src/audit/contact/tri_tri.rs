@@ -1,4 +1,4 @@
-use super::math::{Bounds, Point, add_scaled, normalize, sub};
+use super::math::{Bounds, Point, add_scaled, norm, normalize, sub};
 use super::predicates::{Indeterminate, orient2d, orient3d};
 
 #[derive(Clone, Copy)]
@@ -33,6 +33,16 @@ impl Triangle {
     pub(super) fn plane_side(&self, point: Point) -> Result<f64, Indeterminate> {
         let [first, second, third] = self.points;
         orient3d(first, second, third, point)
+    }
+
+    fn straddles_beyond(&self, sides: [f64; 3], epsilon: f64) -> Result<bool, Indeterminate> {
+        let [a, b, c] = sides;
+        let depth = a.max(b).max(c).min(-a.min(b).min(c));
+        let axis = self.axis();
+        let [origin, first, second] = self.points.map(|point| project(point, axis));
+        let projected_area = orient2d(first, second, origin)?.abs();
+        let plane_area = projected_area / self.normal[axis].abs();
+        Ok(depth > epsilon * plane_area)
     }
 
     pub(super) fn axis(&self) -> usize {
@@ -112,7 +122,11 @@ impl SurfaceHit {
     }
 }
 
-pub(super) fn intersect(a: &Triangle, b: &Triangle) -> Result<Option<SurfaceHit>, Indeterminate> {
+pub(super) fn intersect(
+    a: &Triangle,
+    b: &Triangle,
+    flush_epsilon: f64,
+) -> Result<Option<SurfaceHit>, Indeterminate> {
     if !a.bounds.overlaps(b.bounds) {
         return Ok(None);
     }
@@ -132,21 +146,31 @@ pub(super) fn intersect(a: &Triangle, b: &Triangle) -> Result<Option<SurfaceHit>
         return Ok(None);
     }
     let mut hit = SurfaceHit::new();
+    let mut coplanar_area = false;
     if a_side_b == [0.0; 3] && b_side_a == [0.0; 3] {
         let axis = a.axis();
-        let aligned = !opposite(a.normal[axis], b.normal[axis]);
-        let a_projected = a.points.map(|point| project(point, axis));
-        let b_projected = b.points.map(|point| project(point, axis));
-        if interior_overlap(a_projected, b_projected, a.normal[axis])?
-            && interior_overlap(b_projected, a_projected, b.normal[axis])?
+        if let Some(deep_a) = coplanar_overlap(a, b, axis, flush_epsilon)?
+            && let Some(deep_b) = coplanar_overlap(b, a, axis, flush_epsilon)?
         {
-            hit.kind = Kind::CoplanarArea { aligned };
+            coplanar_area = true;
+            if deep_a && deep_b {
+                hit.kind = Kind::CoplanarArea {
+                    aligned: !opposite(a.normal[axis], b.normal[axis]),
+                };
+            }
         }
     }
     edge_hits(a.points, a_side_b, b, &mut hit)?;
     edge_hits(b.points, b_side_a, a, &mut hit)?;
-    if hit.len == 0 && matches!(hit.kind, Kind::CoplanarArea { .. }) {
+    if hit.len == 0 && coplanar_area {
         return Err(Indeterminate);
+    }
+    if hit.kind == Kind::Crossing
+        && flush_epsilon > 0.0
+        && !(b.straddles_beyond(a_side_b, flush_epsilon)?
+            && a.straddles_beyond(b_side_a, flush_epsilon)?)
+    {
+        hit.kind = Kind::Touch;
     }
     Ok((hit.len != 0).then_some(hit))
 }
@@ -155,22 +179,32 @@ fn separated(sides: [f64; 3]) -> bool {
     sides.into_iter().all(|value| value > 0.0) || sides.into_iter().all(|value| value < 0.0)
 }
 
-fn interior_overlap(
-    lhs: [[f64; 2]; 3],
-    rhs: [[f64; 2]; 3],
-    orientation: f64,
-) -> Result<bool, Indeterminate> {
+fn coplanar_overlap(
+    lhs: &Triangle,
+    rhs: &Triangle,
+    axis: usize,
+    epsilon: f64,
+) -> Result<Option<bool>, Indeterminate> {
+    let [left, right] =
+        [lhs, rhs].map(|triangle| triangle.points.map(|point| project(point, axis)));
+    let orientation = lhs.normal[axis];
+    let mut deep = true;
     for index in 0..3 {
-        let mut some_inside = false;
-        for point in rhs {
-            let side = orient2d(lhs[index], lhs[(index + 1) % 3], point)?;
-            some_inside |= side != 0.0 && !opposite(side, orientation);
+        let next = (index + 1) % 3;
+        let mut inside = 0.0_f64;
+        for point in right {
+            let side = orient2d(left[index], left[next], point)?;
+            inside = inside.max(side * orientation.signum());
         }
-        if !some_inside {
-            return Ok(false);
+        if inside == 0.0 {
+            return Ok(None);
+        }
+        if deep && epsilon > 0.0 {
+            let edge_length = norm(sub(lhs.points[next], lhs.points[index]));
+            deep = inside > epsilon * orientation.abs() * edge_length;
         }
     }
-    Ok(true)
+    Ok(Some(deep))
 }
 
 fn edge_hits(

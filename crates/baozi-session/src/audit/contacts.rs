@@ -269,10 +269,7 @@ impl<'a> ContactKeys<'a> {
                 id.0
             }
         });
-        let node_path_or_id = path.unwrap_or_else(|| {
-            body.node
-                .map_or_else(|| format!("mesh:{}", body.mesh), |id| format!("node:{id}"))
-        });
+        let node_path_or_id = path.unwrap_or_else(|| self.fallback(body));
         (
             ContactEndpoint {
                 node_path_or_id,
@@ -281,5 +278,20 @@ impl<'a> ContactKeys<'a> {
             },
             stable,
         )
+    }
+
+    fn fallback(&self, body: &ContactBody) -> String {
+        let id = body.node.map_or_else(
+            || format!("mesh:{}", body.mesh),
+            |node| format!("node:{node}"),
+        );
+        let name = std::iter::successors(body.node, |node| self.parents[node.index()])
+            .filter_map(|node| self.scene[node].name.as_deref())
+            .chain(self.scene[body.mesh].name.as_deref())
+            .find(|name| !name.is_empty());
+        match name {
+            Some(name) => format!("{} ({id})", &name[..name.floor_char_boundary(128)]),
+            None => id,
+        }
     }
 }

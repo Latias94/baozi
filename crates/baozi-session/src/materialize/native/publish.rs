@@ -112,6 +112,10 @@ fn stage_and_publish(
         }
     }
     for (target, outcome) in plan.targets.iter().zip(outcomes.iter_mut()) {
+        if plan.targets.len() == 1 && !target.matched {
+            // Installation rechecks this target immediately before publication.
+            break;
+        }
         let confirm = || {
             control.check()?;
             target.recheck(&plan.guard)?;
@@ -327,16 +331,14 @@ impl<'a> Staged<'a> {
         let path = &self.target.path;
         let result =
             (|| {
-                self.target.recheck_spelling(self.guard)?;
+                let current = self.target.inspect_current(self.guard)?;
                 let matches =
                     if complete {
                         matches_payload(self.guard, path, &installed, &self.target.payload, || {
                             Ok(())
                         })?
                     } else {
-                        self.guard
-                            .inspect(path)?
-                            .is_some_and(|now| same_version(&installed, &now))
+                        current.is_some_and(|now| same_version(&installed, &now))
                     };
                 if !matches {
                     return Err(conflict(path, "destination changed since publication"));
