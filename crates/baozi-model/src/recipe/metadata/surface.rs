@@ -61,6 +61,8 @@ pub(super) static DECAL_PROJECTION: RecordDescriptor = tagged!(
 const PATTERN_COLOR: FieldDescriptor = req("color", COLOR);
 const BACKGROUND: FieldDescriptor = nullable("background", COLOR);
 const STROKE: FieldDescriptor = req("stroke_width", F32.number_range(Excluded(0.0), Unbounded));
+const OPT_STROKE: FieldDescriptor =
+    nullable("stroke_width", F32.number_range(Excluded(0.0), Unbounded));
 pub(super) static DECAL_PATTERN: RecordDescriptor = tagged!(
     "kind", &[],
     "text" => &[req("text", STRING), PATTERN_COLOR, BACKGROUND, STROKE],
@@ -69,6 +71,6 @@ pub(super) static DECAL_PATTERN: RecordDescriptor = tagged!(
         req("ticks", U32), req("major_every", U32), PATTERN_COLOR, BACKGROUND,
         req("inner_radius", F32), req("outer_radius", F32),
     ],
-    "badge" => &[req("border_color", COLOR), req("fill_color", COLOR), req("text", STRING), req("text_color", COLOR)],
+    "badge" => &[req("border_color", COLOR), req("fill_color", COLOR), req("text", STRING), req("text_color", COLOR), OPT_STROKE],
     "polyline" => &[req("points", array(&fixed(2, &UNIT))), req("closed", BOOL), PATTERN_COLOR, STROKE],
 );

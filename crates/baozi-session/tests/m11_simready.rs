@@ -197,7 +197,7 @@ impl SessionHost for RoboticsHost {
 }
 
 #[test]
-fn robotics_exports_share_identical_flat_sidecar_artifacts() {
+fn robotics_exports_disambiguate_flat_sidecar_artifacts() {
     let session = install(slider(0.25), RoboticsHost);
     let receipt = run(
         &session,
@@ -230,14 +230,29 @@ fn robotics_exports_share_identical_flat_sidecar_artifacts() {
             role => panic!("unexpected artifact: {role:?}"),
         }
     }
-    assert_eq!(names.len(), 5);
+    assert_eq!(names.len(), 10);
     assert_eq!(documents.len(), 2);
     assert!(documents[0].contains("<robot "));
     assert!(documents[1].contains("<mujoco "));
-    for name in names {
-        for xml in &documents {
-            assert_eq!(xml.matches(&format!("\"{name}\"")).count(), 1);
-        }
+    let urdf_names: Vec<_> = names
+        .iter()
+        .copied()
+        .filter(|name| name.starts_with("urdf_"))
+        .collect();
+    let mjcf_names: Vec<_> = names
+        .iter()
+        .copied()
+        .filter(|name| name.starts_with("mjcf_"))
+        .collect();
+    assert_eq!(urdf_names.len(), 5);
+    assert_eq!(mjcf_names.len(), 5);
+    for name in urdf_names {
+        assert_eq!(documents[0].matches(&format!("\"{name}\"")).count(), 1);
+        assert_eq!(documents[1].matches(&format!("\"{name}\"")).count(), 0);
+    }
+    for name in mjcf_names {
+        assert_eq!(documents[0].matches(&format!("\"{name}\"")).count(), 0);
+        assert_eq!(documents[1].matches(&format!("\"{name}\"")).count(), 1);
     }
 }
 
