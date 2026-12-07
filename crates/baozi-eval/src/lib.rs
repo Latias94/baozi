@@ -13,6 +13,7 @@ mod constraints;
 mod deform;
 mod error;
 pub mod meshlets;
+mod occurrence;
 pub mod pack;
 mod pose;
 mod pose_memory;

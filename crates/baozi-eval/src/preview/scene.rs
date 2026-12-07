@@ -1,11 +1,12 @@
 use std::collections::BTreeSet;
 
 use baozi_core::{
-    AttributeDomain, CancellationToken, ImageId, LogicalMesh, MeshInstance, MeshInstanceId, NodeId,
+    AttributeDomain, CancellationToken, ImageId, LogicalMesh, MeshInstance, MeshInstanceId,
     Primitive, Scene, Vec3,
 };
 
 use crate::deform::{InstancePose, Morphs, PlacedPrimitive, deform};
+use crate::occurrence::{MeshPlacements, mesh_sources};
 use crate::{
     EvalError, EvaluatedPrimitive, SceneEvaluator, ScenePose, WidePose, check_cancelled, checkpoint,
 };
@@ -124,7 +125,7 @@ pub(super) struct SceneInput<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct MeshSource<'a> {
     pub(super) mesh: &'a LogicalMesh,
-    instance: Option<(MeshInstanceId, &'a MeshInstance)>,
+    pub(super) placements: MeshPlacements<'a>,
 }
 
 impl<'a> SceneInput<'a> {
@@ -149,64 +150,24 @@ impl<'a> SceneInput<'a> {
     ) -> Result<[usize; 2], PreviewError> {
         let mut visible = 0;
         let mut hidden = 0;
-        if self.scene.mesh_instances.is_empty() {
-            for (index, mesh) in self.scene.meshes.iter().enumerate() {
-                checkpoint(self.cancellation, index)?;
-                visit(
-                    MeshSource {
-                        mesh,
-                        instance: None,
-                    },
-                    true,
-                )?;
-            }
-        } else {
-            for (id, instance) in self.scene.mesh_instances_iter() {
-                checkpoint(self.cancellation, id.index())?;
-                let is_visible = self.is_visible(instance.node)?;
+        for (index, placements) in mesh_sources(self.scene).enumerate() {
+            checkpoint(self.cancellation, index)?;
+            let is_visible = placements.visible(self.scene, self.pose, self.cancellation)?;
+            if placements.instance.is_some() {
                 visible += usize::from(is_visible);
                 hidden += usize::from(!is_visible);
-                if is_visible || include_hidden {
-                    let mesh = self
-                        .scene
-                        .mesh(instance.mesh)
-                        .ok_or(EvalError::InvalidData(
-                            "mesh instance references an unknown mesh",
-                        ))?;
-                    visit(
-                        MeshSource {
-                            mesh,
-                            instance: Some((id, instance)),
-                        },
-                        is_visible,
-                    )?;
-                }
+            }
+            if is_visible || include_hidden {
+                let mesh = self
+                    .scene
+                    .mesh(placements.mesh)
+                    .ok_or(EvalError::InvalidData(
+                        "mesh instance references an unknown mesh",
+                    ))?;
+                visit(MeshSource { mesh, placements }, is_visible)?;
             }
         }
         Ok([visible, hidden])
-    }
-
-    fn is_visible(&self, owner: NodeId) -> Result<bool, EvalError> {
-        let mut next = Some(owner);
-        let mut depth = 0;
-        while let Some(id) = next {
-            if depth == self.scene.nodes.len() {
-                return Err(EvalError::InvalidData("cyclic preview node ancestry"));
-            }
-            checkpoint(self.cancellation, depth)?;
-            let node = self.scene.node(id).ok_or(EvalError::InvalidData(
-                "preview node ancestry references an unknown node",
-            ))?;
-            if !self
-                .pose
-                .map_or(node.visible, |pose| pose.local_visibility()[id.index()])
-            {
-                return Ok(false);
-            }
-            next = node.parent;
-            depth += 1;
-        }
-        Ok(true)
     }
 
     fn sampled_pose(&self) -> Result<&'a ScenePose, EvalError> {
@@ -217,17 +178,15 @@ impl<'a> SceneInput<'a> {
 
 impl<'a> MeshSource<'a> {
     pub(super) fn placement_count(self) -> usize {
-        self.instance
-            .and_then(|(_, instance)| instance.instance_transforms.as_ref())
-            .map_or(1, Vec::len)
+        self.placements.count()
     }
 
     pub(super) fn is_unplaced(self) -> bool {
-        self.instance.is_none()
+        self.placements.instance.is_none()
     }
 
     pub(super) fn morph_weights(self, input: &SceneInput<'a>) -> Result<&'a [f32], EvalError> {
-        let Some((id, instance)) = self.instance else {
+        let Some((id, instance)) = self.placements.instance else {
             return Ok(&[]);
         };
         if let Some(pose) = input.pose {
@@ -252,7 +211,10 @@ impl<'a> MeshSource<'a> {
             .map(move |(index, primitive)| PrimitivePlacement {
                 primitive,
                 index,
-                instance: self.instance.map(|(id, source)| (id, source, placement)),
+                instance: self
+                    .placements
+                    .instance
+                    .map(|(id, source)| (id, source, placement)),
             })
     }
 }

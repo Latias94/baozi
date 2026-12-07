@@ -7,6 +7,7 @@ use crate::{EvaluatedPrimitive, SceneEvaluator, WidePose, check_cancelled, check
 use super::albedo::{AlbedoTriangle, PrimitiveAlbedo};
 use super::budget::{Admission, reserve};
 use super::contact::ContactPaint;
+use super::part_id::PartIds;
 use super::scene::{PrimitivePlacement, Recenter, SceneInput};
 use super::shaded::{FrameScratch, MaterialSamples, PrimitiveShaded, ShadedTriangle};
 use super::topology::{FaceAppearance, FaceInput, assemble, geometric_normal};
@@ -41,6 +42,7 @@ pub(super) struct BuildInput<'a, 'scene> {
     pub(super) mode: PreviewMode,
     pub(super) wide: Option<&'a WidePose<'scene>>,
     pub(super) contact: Option<&'a ContactAnalysis>,
+    pub(super) parts: Option<&'a PartIds<'scene>>,
     pub(super) evaluator: &'a SceneEvaluator,
 }
 
@@ -229,8 +231,7 @@ impl<'scene> Builder<'_, 'scene> {
             return Ok(());
         }
         let vertices = &mut geometry.vertices[vertex_start..];
-        if !self.input.mode.uses_wide_pose()
-            && self.input.mode != PreviewMode::Wireframe
+        if self.input.mode.samples_narrow_normals()
             && let Some(normals) = placed.normals(input, self.scratch)?
         {
             for (index, (vertex, normal)) in vertices.iter_mut().zip(normals).enumerate() {
@@ -240,6 +241,13 @@ impl<'scene> Builder<'_, 'scene> {
         }
         if self.input.mode == PreviewMode::Meshlets {
             self.color_meshlets(vertices, triangles, vertex_start, cancellation)?;
+        }
+        if let Some(parts) = self.input.parts {
+            let color = parts.color(body_index);
+            for (index, triangle) in triangles.iter_mut().enumerate() {
+                checkpoint(cancellation, index)?;
+                triangle.color = color;
+            }
         }
         Ok(())
     }

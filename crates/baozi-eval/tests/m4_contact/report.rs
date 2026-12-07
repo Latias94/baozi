@@ -39,6 +39,7 @@ fn contact_audit_is_opt_in_but_direct_analysis_is_not() {
         only_pair(&report).classification,
         ContactClassification::NearGap
     );
+    assert_eq!(report.floating_body_indices, [0, 1]);
     let audit = audit_scene(&scene, &contact_audit_config(), None, None).unwrap();
     assert_finding(&audit, "contact.near_gap", AuditSeverity::Info);
 }
@@ -82,6 +83,74 @@ fn distance_thresholds_are_inclusive_and_invalid_configurations_are_rejected() {
             "accepted thresholds ({contact}, {near})"
         );
     }
+}
+
+#[test]
+fn floating_bodies_are_independent_of_pair_example_limits() {
+    let mut scene = Scene::new();
+    scene.add_mesh(LogicalMesh::new(vec![cuboid([0.0; 3], [1.0; 3])]));
+    assert!(analyze(&scene).floating_body_indices.is_empty());
+    for x in [1.0, 4.0] {
+        scene.add_mesh(LogicalMesh::new(vec![cuboid(
+            [x, 0.0, 0.0],
+            [x + 1.0, 1.0, 1.0],
+        )]));
+    }
+    let mut config = ContactAuditConfig::default();
+    for limit in [0, 1, 3] {
+        config.max_reported_pairs = limit;
+        let report = analyze_scene_contacts(&scene, &config, None)
+            .unwrap()
+            .report;
+        assert_eq!(report.pairs.len(), limit);
+        assert_eq!(report.status_counts.contact, 1);
+        assert_eq!(report.floating_body_indices, [2]);
+        assert_eq!(
+            report.body_label(report.floating_body_indices[0]),
+            Some("mesh_2")
+        );
+        assert_eq!(report.floating_bodies_total, 1);
+        assert!(!report.floating_incomplete);
+    }
+    config.max_reported_pairs = 0;
+    config.max_candidate_pairs = 0;
+    let report = analyze_scene_contacts(&scene, &config, None)
+        .unwrap()
+        .report;
+    assert!(report.budget_incomplete && report.floating_incomplete);
+    assert_eq!(report.floating_body_indices, [2]);
+
+    config.max_bodies = 2;
+    let report = analyze_scene_contacts(&scene, &config, None)
+        .unwrap()
+        .report;
+    assert!(report.budget_incomplete && report.floating_incomplete);
+    assert!(report.floating_body_indices.is_empty());
+}
+
+#[test]
+fn physical_unknown_excludes_both_involved_bodies_from_the_floating_list() {
+    let mut scene = Scene::new();
+    scene.add_mesh(LogicalMesh::new(vec![cuboid([0.0; 3], [1.0; 3])]));
+    scene.add_mesh(LogicalMesh::new(vec![triangle([
+        [0.25, 0.25, 1.0],
+        [0.25, 0.25, 1.0],
+        [0.5, 0.5, 1.0],
+    ])]));
+    scene.add_mesh(LogicalMesh::new(vec![cuboid(
+        [3.0, 0.0, 0.0],
+        [4.0, 1.0, 1.0],
+    )]));
+    let mut config = ContactAuditConfig::default();
+    config.max_reported_pairs = 0;
+    let report = analyze_scene_contacts(&scene, &config, None)
+        .unwrap()
+        .report;
+    assert_eq!(report.status_counts.unknown, 1);
+    assert!(!report.budget_incomplete);
+    assert!(report.floating_incomplete);
+    assert_eq!(report.floating_body_indices, [2]);
+    assert_eq!(report.floating_bodies_total, 1);
 }
 
 #[test]
@@ -179,6 +248,8 @@ fn exhausted_contact_budgets_fail_closed_even_without_retained_pairs() {
             let report = audit.contacts.as_ref().unwrap();
             assert!(report.incomplete, "{name}");
             assert!(report.budget_incomplete, "{name}");
+            assert!(report.floating_incomplete, "{name}");
+            assert!(report.floating_body_indices.is_empty(), "{name}");
             assert_eq!(report.unexamined_pairs, 1, "{name}");
             assert!(report.status_counts.unknown > 0, "{name}");
             assert_eq!(report.status_counts.intersecting, 0, "{name}");

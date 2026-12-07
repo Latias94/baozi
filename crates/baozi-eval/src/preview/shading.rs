@@ -40,6 +40,14 @@ impl Shading {
         edge_scales: impl FnOnce() -> [f64; 3],
     ) -> Painter<'a> {
         let highlight = backface && self.highlight_backfaces && self.mode != PreviewMode::Contact;
+        if self.mode == PreviewMode::PartId {
+            let rgb = triangle.color;
+            return Painter::Flat(if highlight {
+                mix(rgb, [24, 22, 32], 0.25)
+            } else {
+                rgb
+            });
+        }
         if self.mode == PreviewMode::Wireframe {
             let (fill, stroke) = if highlight {
                 ([61, 33, 46], [238, 121, 149])
