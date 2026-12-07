@@ -1,10 +1,11 @@
 # Registry rehearsal and placeholder retirement
 
-[`registry-state.toml`](registry-state.toml) is a draft for the 20-package `0.1.0` release.
-The November 29, 2026 snapshot records the noncanonical `baozi 0.0.1` artifact and marks
-the other nineteen package names absent. The checksum identifies the placeholder
-archive, not the mutable API response. An empty owner or publisher list in the draft is
-not approval and does not assert that no owner or configured publisher exists.
+[`registry-state.toml`](registry-state.toml) is a draft for the 24-package `0.2.0` release.
+The 22 crates published in `0.1.x` are marked `present` with `trusted-publishing`, while the two
+new `0.2.0` crates (`baozi-model` and `baozi-session`) are marked `absent` with `publish-new`.
+The `[placeholder]` block preserves the immutable SHA-256 checksum of the retired `baozi 0.0.1`
+archive (`observed_yanked = true` on December 3, 2026). An empty owner or publisher list in the
+draft is not approval and does not assert that no owner or configured publisher exists.
 
 Each package records its expected presence, `credential_route`, and a
 `max_token_ttl_hours` between 1 and 24. `expected_owners` contains records such as
@@ -53,7 +54,7 @@ only a separate `yank` credential scoped to `baozi` and subject to its own TTL.
   [release order](../contributing/release-policy.md). Use a fresh target directory to keep
   Cargo's temporary package registry isolated. Record archive SHA-256 hashes and test an
   independent consumer with `python3 scripts/check_packaged_consumer.py "$CARGO_TARGET_DIR/package"`.
-  This uses all 22 extracted archives. A dry run does not
+  This uses all 24 extracted archives. A dry run does not
   test authentication or upload availability.
 - [ ] Freeze the source commit and tag. Bind the reviewed registry manifest to their exact
   identities. Keep the approved manifest in release control for that source commit rather
@@ -87,7 +88,7 @@ exact-name, owner, publisher, and credential checks below.
   checksum and the downloaded archive before continuing. Follow ADR 0006 for partial
   train recovery. Do not rebuild or reuse a published version.
 - [ ] In an empty directory without path overrides or workspace patches, build and run
-  a consumer using `baozi = "0.1.0"` and the released feature graph. Install and smoke-test
+  a consumer using `baozi = "0.2.0"` and the released feature graph. Install and smoke-test
   `baozi-cli` from the exact registry version. Verify the GitHub CLI archive checksums
   independently if attaching those assets. If attachment fails partway through, retry the
   failed job with the same verified artifact bundle. Do not replace an existing archive

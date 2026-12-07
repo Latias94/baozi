@@ -10,17 +10,19 @@
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-brightgreen)](crates/baozi/src/lib.rs)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
-**Pure-Rust 3D asset preprocessing, conditioning, and diagnostics.**
+**Pure-Rust 3D asset preprocessing, procedural modeling, SimReady physics, and diagnostics.**
 
-Baozi turns DCC source assets into inspectable, reproducible engine-ready assets. Instead of
-flattening geometry or dropping precision on read, Baozi imports into an owned, validated
-`Scene` IR (preserving `f64` positions, corner-domain attributes, coordinate and unit metadata,
-and authored animations) so callers can inspect, diff, condition, bake, transcode, and export
-with structured diagnostics explaining every conversion, approximation, and loss.
+Baozi turns DCC source assets and declarative `.bzi 1` procedural recipes into inspectable,
+reproducible engine- and simulator-ready assets. Instead of flattening geometry or dropping
+precision on read, Baozi operates on an owned, validated `Scene` IR (preserving `f64` positions,
+corner-domain attributes, coordinate and unit metadata, authored animations, and rigid-body/joint
+physics) so callers and AI agents can author, inspect, lint, render, diff, condition, bake,
+transcode, and export with structured diagnostics explaining every conversion, approximation, and loss.
 
-- **Zero `unsafe`** across all 22 core crates, fuzz harnesses, WASM, Bevy adapter, and Workbench (`#![forbid(unsafe_code)]`)
-- **Primary delivery & DCC paths:** glTF 2.0 / GLB (23 of 28 ratified Khronos extensions, including `KHR_node_visibility`, `KHR_animation_pointer`, Meshopt, WebP, KTX2, and Draco 2.2) and FBX 7.1–7.7 to GLB verified against a pinned `ufbx` world-space oracle
-- **Multi-runtime:** Rust workspace (22 lockstep crates, MSRV 1.95), `baozi` CLI (with completions, man pages, and Nix flake), Python `baozi3d`, `@baozi3d/wasm`, Bevy 0.20 adapter, and an interactive Browser Workbench
+- **Zero `unsafe`** across all 24 publishable crates, fuzz harnesses, WASM, Bevy adapter, and Workbench (`#![forbid(unsafe_code)]`)
+- **Headless procedural modeling & SimReady physics:** Declarative `.bzi 1` language (`baozi-model`), Manifold CSG, 3D edge bevel, provenance selectors, CPU PBR baking & decals, exact tetrahedral inertia, conservative convex collision proxies, kinematic sweep verification, CPU VLM previews, transactional sessions (`baozi-session`), and a compact 4-tool MCP server (`baozi mcp`)
+- **Primary delivery & DCC paths:** glTF 2.0 / GLB (23 of 28 ratified Khronos extensions, including `KHR_node_visibility`, `KHR_animation_pointer`, Meshopt, WebP, KTX2, and Draco 2.2), FBX 7.1–7.7 verified against a pinned `ufbx` oracle, OpenUSD (`UsdPhysics` USDA/USDC/USDZ), and round-trip URDF / MJCF robotics
+- **Multi-runtime:** Rust workspace (24 lockstep crates, MSRV 1.95), `baozi` CLI (including `FROM scratch` static `musl`, completions, man pages, and Nix flake), Python `baozi3d`, `@baozi3d/wasm` (browser, Node, Cloudflare `workerd`), Bevy 0.20 adapter, and an interactive Browser Workbench
 
 **[Open the Browser Workbench](https://frankorz.com/baozi/demo/)** |
 **[Documentation](https://frankorz.com/baozi/)** |
@@ -34,13 +36,14 @@ with structured diagnostics explaining every conversion, approximation, and loss
 ## Pipeline architecture
 
 ```text
-DCC / Interchange Source               Owned Scene IR (baozi-core)              Targets & Runtimes
-────────────────────────               ───────────────────────────              ──────────────────
-glTF / GLB / VRM 0.x–1.0 ─┐          ┌─ Typed arenas (nodes, meshes, skins)  ┌─ GLB / glTF (Meshopt, KTX2, WebP)
-FBX 7.1–7.7 (Bin & ASCII) ├─ Import ─┼─ Source precision (F64, corner UVs) ──┼─ OpenUSD (USDA / USDC / USDZ)
-OpenUSD (USDA/USDC/USDZ)  │  (Strict │  Inspect / Validate / Diff / Quality  │  3MF, OBJ/MTL, PLY, STL
-OBJ, PLY, STL, 3MF        │  Lenient)├─ Post-process & Texture Transcode  ───┼─ wgpu / Custom GPU VertexLayout
-COLLADA, BVH, URDF, MJCF ─┘          └─ Pose Eval, Bake & SpringBone         └─ Bevy 0.20, Python, WASM, CLI
+DCC / Recipes / Interchange             Owned Scene IR (baozi-core)              Targets & Runtimes
+───────────────────────────             ───────────────────────────              ──────────────────
+.bzi 1 / Recipe v1 (CSG/PBR) ─┐       ┌─ Typed arenas (nodes, meshes, skins)  ┌─ GLB / glTF (Meshopt, KTX2, WebP)
+glTF / GLB / VRM 0.x–1.0      ├─Build ├─ Source precision (F64, corner UVs) ──┼─ OpenUSD (UsdPhysics USDA/USDC/USDZ)
+FBX 7.1–7.7 (Bin & ASCII)     │  &    ├─ Rigid bodies, joints & colliders     ├─ URDF / MJCF (STL sidecars)
+OpenUSD (USDA/USDC/USDZ)      │Import ├─ Lint / Contacts / Kinematic Sweep ───┼─ 3MF, OBJ/MTL, PLY, STL
+OBJ, PLY, STL, 3MF            │       ├─ CPU VLM Preview & PBR Baking         ├─ Sessions & 4-tool MCP Server
+COLLADA, BVH, URDF, MJCF     ─┘       └─ Pose Eval, Bake & SpringBone         └─ Bevy 0.20, Python, WASM, Workerd, CLI
 ```
 
 Every stage returns structured diagnostics (`severity`, `code`, `message`, `location`) and
@@ -68,8 +71,8 @@ MJCF samples.
 
 | Surface | Package | Highlights | Docs |
 | --- | --- | --- | --- |
-| Rust library | `baozi` (+ 20 modular crates) | Owned `Scene` IR, `SceneSpace` display, 12 importers, 6 exporters, post-process, eval, image codec, Draco | [Facade README](crates/baozi/README.md) |
-| Native CLI | `baozi-cli` (`baozi`) | `inspect --tree`, batch `validate`, `diff`, `convert --dry-run`/`--threads`, recipe `check` and `fmt`, `formats`, `completions`, `man`, `binstall`, Nix `flake.nix` | [CLI README](crates/baozi-cli/README.md), [BZI language](docs/bzi-language.md) |
+| Rust library | `baozi` (+ 22 modular crates) | Owned `Scene` IR, SimReady physics, 12 importers, 8 exporters, `.bzi 1` modeling (`baozi-model`), sessions (`baozi-session`), post-process, eval, image codec, Draco | [Facade README](crates/baozi/README.md) |
+| Native CLI | `baozi-cli` (`baozi`) | `build`, `check`, `fmt`, `lint` (`--check-contacts`, `--kinematic-sweep`), CPU `render`, `session`, `mcp`, `inspect`, `validate`, `diff`, `convert`, `completions`, `man`, `binstall`, Nix | [CLI README](crates/baozi-cli/README.md), [BZI language](docs/bzi-language.md), [Hero recipes](examples/recipes/README.md) |
 | TypeScript / WASM | `@baozi3d/wasm` | Bundler, browser, and Node ESM entries; `loadBytes`, `loadBundle`, browser `loadFileList`; owned typed arrays | [WASM README](bindings/baozi-wasm/README.md) |
 | Python | `baozi3d` | CPython 3.9+ `abi3` wheels, NumPy views, `scene.space`, `scene.quality()`, GIL release, `ExportBytesResult`, PEP 561 stubs | [Python README](bindings/baozi-python/README.md) |
 | Game engine | `baozi-bevy` | Standalone Bevy 0.20 scene/asset loader with per-format features, `draco`, `parallel`, and zero-conflict `GltfPlugin` coexistence | [Bevy README](integrations/baozi-bevy/README.md) |
@@ -85,7 +88,7 @@ Add `baozi` from [crates.io](https://crates.io/crates/baozi) (requires Rust **1.
 
 ```toml
 [dependencies]
-baozi = "0.1"
+baozi = "0.2"
 ```
 
 ```rust
@@ -188,13 +191,13 @@ Baozi prioritizes honest, verifiable runtime profiles over raw format counts:
 | PLY | `format-ply` | `export-ply` | ASCII & binary, F64 positions, colors, custom attributes |
 | STL | `format-stl` | `export-stl` | ASCII & binary triangles with face normals |
 | BVH | `format-bvh` | — | Joint hierarchies, end sites, 6 intrinsic Euler orders |
-| URDF | `format-urdf` | — | Kinematic links/joints, visual/collision meshes, inertials |
-| MJCF | `format-mjcf` | — | Bodies, defaults, includes, geoms, lights, cameras |
+| URDF | `format-urdf` | `export-urdf` | Kinematic links/joints, visual/collision meshes, inertials, STL sidecars |
+| MJCF | `format-mjcf` | `export-mjcf` | Bodies, defaults, includes, geoms, joints, inertials, lights, cameras |
 
-Default features enable `fs`, `all-formats`, `postprocess`, and `fingerprint`. Disable defaults
+Default features enable `fs`, `all-formats`, `postprocess`, `fingerprint`, `export-urdf`, and `export-mjcf`. Disable defaults
 to pick exact formats, codecs, math interop (`mint`, `glam`, `bytemuck`), `serde`, `tracing`,
-`parallel` (host-owned Rayon pool), `eval`, `eval-derive`, `binary-derive`, `archive`, or
-`image-codec`.
+`parallel` (host-owned Rayon pool), `eval`, `eval-derive`, `binary-derive`, `archive`,
+`image-codec`, `model`, `model-csg`, or `session`.
 
 See [Format details](docs/formats/support-matrix.md),
 [Standards and clause-level gaps](docs/formats/standards-compliance.md), and
@@ -235,6 +238,7 @@ Every example works out of the box with zero external fixture downloads (most al
 | Bevy 0.20 | [`viewer.rs`](integrations/baozi-bevy/examples/viewer.rs) | `BaoziPlugin::new().with_limits(...)`, `#Report` diagnostics & named animation lookup (`animation_by_name`), `#AnimationGraph` playback | `cargo run --manifest-path integrations/baozi-bevy/Cargo.toml --example viewer` |
 | Python (`baozi3d`) | [`inspect_and_convert.py`](bindings/baozi-python/examples/inspect_and_convert.py) | Batch inspect, `CancellationToken`, `on_progress`, `scene.space` / `quality()` / `inspect_features()`, Meshopt GLB export | `python bindings/baozi-python/examples/inspect_and_convert.py` |
 | TypeScript / Node | [`node_bundle_convert.mjs`](bindings/baozi-wasm/examples/node_bundle_convert.mjs) | `loadBundle`, `onProgress`, `quality()`, `inspectFeatures()`, `validate()`, Meshopt GLB export, explicit `free()` | `node bindings/baozi-wasm/examples/node_bundle_convert.mjs` |
+| `.bzi 1` Hero Recipes | [`examples/recipes/`](examples/recipes/README.md) | IP67 junction box, OPS-07 field telemetry case, 4-DOF SimReady robot arm (Delta-Edit, contact lint, kinematic sweep, GLB/USDZ/URDF/MJCF) | `baozi build examples/recipes/hero_desktop_robot_arm_4dof.bzi --out arm.glb --dry-run --lint --check-contacts --kinematic-sweep --json` |
 
 ---
 

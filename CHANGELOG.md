@@ -2,12 +2,78 @@
 
 All notable changes to Baozi are documented in this file.
 
-The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and the 22
+The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), and the 24
 publishable Rust crates share one lockstep version adhering to
 [Semantic Versioning](https://semver.org/) within each `0.x` minor line (see
 [Release policy](docs/contributing/release-policy.md)).
 
 ## [Unreleased]
+
+Upcoming lockstep `0.2.0` minor release expanding the workspace from 22 to 24 publishable crates
+(adding `baozi-model` and `baozi-session`), introducing the headless `.bzi 1` procedural modeling
+and SimReady physics authoring pipeline, transactional session store with a compact 4-tool MCP
+server, CPU VLM preview renderer, robotics URDF/MJCF exporters, and static `musl` / Cloudflare
+`workerd` / multi-flavor WASM portability.
+
+### Added
+
+- **Headless Procedural Modeling Kernel & `.bzi 1` Language (`baozi-model`, `baozi-cli`):**
+  - Added the deterministic, bounded `baozi-model` crate supporting both JSON Recipe v1 and the
+    declarative `.bzi 1` text language (`baozi check`, `baozi fmt`, `baozi build`, `--param`,
+    `--checkout-recipe`, `docs/bzi-language.md`), with optional Manifold CSG (`model-csg`).
+  - Added parametric primitives, `extrude`, `revolve`, `loft`, `shell`, `deform`, crease-aware
+    `subdivide`, analytical 3D curves (`Arc`, `CubicBezier`, `CatmullRom`), scale-varying `sweep`,
+    general topology-safe 3D `bevel_edges`, planar polygon recovery (`recover_polygon`),
+    provenance-aware face/edge selectors (`from`, `on_seam`), `align`, true face-weighted normals
+    (FWN), and hybrid external scan conditioning (`external_part`, `condition_external`,
+    `fit_bounds`).
+  - Added pure-Rust `auto_uv`, seamless periodic procedural noise (`PerlinFbm`, `Worley`,
+    `DiamondKnurl`), CPU PBR surface baking (`bake_surface_maps` with dihedral edge wear, BVH
+    cavity AO, and micro-roughness), and 2D projected decals (`project_decal` supporting `text`,
+    `badge`, `caution_stripes`, `radial_dial`, and `polyline`).
+  - Added production-grade Anti-Toy Hero recipes and standard library recipes under
+    [`examples/recipes/`](examples/recipes/README.md) (`hero_industrial_junction_box.bzi`,
+    `hero_scifi_equipment_case.bzi`, `hero_desktop_robot_arm_4dof.bzi`, `std_fasteners.bzi`,
+    `std_spur_gear.bzi`, `reverse_hybrid_camera_body.bzi`).
+- **SimReady Physics, Kinematic Sweep & Multi-Target Robotics (`baozi-core`, `baozi-model`, `baozi-eval`, `baozi-export`, `baozi-export-usd`, `baozi-format-robotics`, `baozi-cli`, `baozi3d`):**
+  - Added `baozi_core::physics` (`RigidBodyPhysics`, `KinematicJoint`, `KinematicJointKind`,
+    `JointLimits`, `CollisionRole`, `PhysicsMaterialProperties`) and exact tetrahedral mass,
+    center-of-mass, and inertia tensor integration for closed solids.
+  - Added conservative Quickhull and budgeted `ConvexDecomposition` collision proxies (`collision_proxy`),
+    `.bzi 1` `place` physics authoring (`rigid_body`, `joint`, `collision`), and automatic
+    `CollisionRole` visual-only filtering for glTF/GLB export and shaded previews.
+  - Added `evaluate_joint_pose` and sampled `analyze_kinematic_sweep` (`baozi lint --kinematic-sweep`
+    and `baozi build --lint --kinematic-sweep`) covering single-joint and pairwise joint motion
+    grids with collision detection.
+  - Added `UsdPhysics` schema export (USDA, USDC, USDZ with `!resetXformStack!` on nested rigid
+    bodies), plus `UrdfExporter` and `MjcfExporter` in `baozi-export` (`export-urdf`, `export-mjcf`)
+    emitting portable binary STL sidecars and full typed round-trip through `UrdfImporter` and
+    `MjcfImporter` (with `include_collision_geometry` support in Python `baozi3d`).
+- **Transactional Sessions, VLM Visual QA & Compact MCP Server (`baozi-session`, `baozi-eval`, `baozi-cli`):**
+  - Added the content-addressed transactional session store (`baozi-session`) powering `baozi apply`,
+    `baozi session {init,edit,status,log,inspect,lint,diff,build,materialize,gc,recover}`,
+    `checkpoint`, `undo`, `rollback`, `checkout-recipe`, and `baozi describe`.
+  - Added `baozi lint` with engine target profiles (`unity`, `unreal`, `godot`, `bevy`, `web`),
+    physical contact analysis (`--check-contacts`), and mating metadata (`--embed-mating-metadata`).
+  - Added `baozi render` pure-Rust CPU preview renderer supporting `clay`, `normals`, `wireframe`,
+    `meshlets`, `albedo`, `shaded`, `contact`, `part_id`, and `edge_highlight` modes, Studio
+    Softbox IBL (`--studio-ibl`), depth SSAO (`--ssao`), custom orbit cameras (`--orbit AZ,EL`),
+    ghosted part isolation (`--focus-part`), and world-space cutaway planes (`--clip-plane`).
+  - Added the stdio JSON-RPC MCP server (`baozi mcp`) exposing the fixed 4-tool surface
+    (`edit`, `history`, `query`, `build`) with startup-pinned `--asset-root` / `--export-root`.
+- **Web, Edge & Static Linux Portability (`@baozi3d/wasm`, `web/`, `baozi-cli`):**
+  - Qualified the static `x86_64-unknown-linux-musl` CLI/MCP binary in `FROM scratch` containers.
+  - Added multi-flavor `@baozi3d/wasm` packaging (`default`, `preview`, `full`), Cloudflare
+    `workerd` runtime qualification, four-runtime `portable-v1` parity verification across native
+    CLI, Python `baozi3d`, `@baozi3d/wasm`, and `workerd`, and upgraded the Browser Workbench.
+
+### Changed
+
+- **glTF Strict Mode (`baozi-format-gltf`, `baozi-cli`):** Switched `ImportMode::Strict` glTF
+  numeric validation to the `khronos-validator` preset by default in `0.2.0` (`--gltf-strict-preset exact`
+  retains the `0.1.x` numeric rules).
+- **Facade Default Features (`baozi`):** Added `export-urdf` and `export-mjcf` to default facade
+  features alongside opt-in `model`, `model-csg`, and `session` features.
 
 ## [0.1.1] - 2026-12-03
 

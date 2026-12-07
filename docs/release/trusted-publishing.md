@@ -12,21 +12,23 @@ maintainer reviewer before real uploads run):
 
 | Registry | Package(s) | Workflow file | GitHub Environment | Auth mechanism |
 | --- | --- | --- | --- | --- |
-| crates.io | 22 lockstep Rust crates + standalone `baozi-bevy` | `publish-crates.yml` | `crates-io` | `rust-lang/crates-io-auth-action@v1` (`id-token: write`) |
+| crates.io | 24 lockstep Rust crates + standalone `baozi-bevy` | `publish-crates.yml` | `crates-io` | `rust-lang/crates-io-auth-action@v1` (`id-token: write`) |
 | PyPI | `baozi3d` (`cp39-abi3` wheels + sdist) | `publish-pypi.yml` | `pypi` | `pypa/gh-action-pypi-publish@release/v1` (`id-token: write`) |
 | npm | `@baozi3d/wasm` | `publish-npm.yml` | `npm` | Node 24 / `npm >= 11.5.1` native OIDC + `--provenance` (`id-token: write`) |
 
 ---
 
-## 1. crates.io (22 Lockstep Crates + `baozi-bevy`)
+## 1. crates.io (24 Lockstep Crates + `baozi-bevy`)
 
-### First canonical release (`0.1.0`)
+### Initial publication & new lockstep crates
 crates.io only allows configuring a Trusted Publisher on crates that already exist in the
-registry. For the initial `0.1.0` train (22 lockstep workspace crates + standalone `baozi-bevy`):
+registry. For the initial `0.1.0` train (22 lockstep crates + standalone `baozi-bevy`) and
+whenever a minor release introduces new lockstep crates (such as `baozi-model` and `baozi-session`
+in `0.2.0`):
 
-1. Complete [registry-rehearsal.md](registry-rehearsal.md) and publish `0.1.0` locally in
-   topological order using a short-lived `publish-new` / `publish-update` token.
-2. Once all 23 crates exist on crates.io, open each crate's **Settings -> Trusted Publishing**
+1. Complete [registry-rehearsal.md](registry-rehearsal.md) and publish any absent crates in
+   topological order using a short-lived `publish-new` token.
+2. Once the crates exist on crates.io, open each crate's **Settings -> Trusted Publishing**
    page and bind:
    - **Publisher:** `GitHub`
    - **Repository owner:** `Latias94`
@@ -35,9 +37,9 @@ registry. For the initial `0.1.0` train (22 lockstep workspace crates + standalo
    - **Environment:** `crates-io`
 3. Record the approved publisher entries in `registry-state.toml` (`credential_route = "trusted-publishing"`) and delete any local/CI long-lived crates.io tokens.
 
-### Subsequent releases (`0.1.1+`)
+### Subsequent releases (`0.1.1+` / `0.2.0+`)
 Run **Actions -> Publish Rust Crates (OIDC)** on the release tag (`vX.Y.Z`) or `main`:
-- Use `publish_workspace` (default `true`) for the 22 Rust 1.95 lockstep crates, and toggle
+- Use `publish_workspace` (default `true`) for the 24 Rust 1.95 lockstep crates, and toggle
   `publish_bevy` (default `false`) to verify and publish standalone `baozi-bevy` on Rust 1.97.1
   (either alongside the workspace train after `baozi` is indexed, or standalone by setting
   `publish_workspace: false, publish_bevy: true`).

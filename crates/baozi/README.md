@@ -51,12 +51,16 @@ println!("{} meshes, {} diagnostics", report.scene.meshes.len(), report.diagnost
   `ImportOptions::with_thread_pool` or `PassContext::with_thread_pool` for deterministic
   multi-threaded decoding and conditioning (serial fallback on WASM or foreign pools).
 
-## Export & Extensibility
+## Export, Procedural Modeling & Extensibility
 
 - Enable `export` (or individual `export-gltf`, `export-usd`, `export-3mf`, `export-obj`,
-  `export-ply`, `export-stl` features) to encode GLB/glTF, USDA/USDC/USDZ, 3MF, OBJ/MTL, PLY,
-  and STL via `baozi::export::Exporter`. Export loss policy (`Strict` / `Lenient`) is configured
+  `export-ply`, `export-stl`, `export-urdf`, `export-mjcf` features) to encode GLB/glTF,
+  USDA/USDC/USDZ (with `UsdPhysics`), URDF, MJCF, 3MF, OBJ/MTL, PLY, and STL via
+  `baozi::export::Exporter`. Export loss policy (`Strict` / `Lenient`) is configured
   independently of import mode.
+- Enable `model` (and `model-csg` for Manifold CSG) for `.bzi 1` / Recipe v1 procedural modeling,
+  CPU PBR surface baking, decals, and SimReady physics authoring; enable `session` for
+  transactional content-addressed modeling sessions.
 - Opt in to `draco` for pure-Rust budgeted Draco 2.2 triangle mesh decoding on glTF/GLB import
   (or supply a custom decoder via `formats::gltf::GltfOptions::with_draco_decoder`).
 - Disable default features for a parser-free host or pick exact format, codec, and interop
