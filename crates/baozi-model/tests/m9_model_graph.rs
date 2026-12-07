@@ -193,7 +193,7 @@ fn align_accepts_point_bounds_and_rejects_empty_target() {
 }
 
 #[test]
-fn polygon_paint_and_tag_use_local_selection_and_empty_matches_reuse_geometry() {
+fn polygon_paint_and_tag_use_transformed_selection_and_empty_matches_reuse_geometry() {
     let mut doc = json!({
         "schema_version": 1,
         "materials": {"blue": {"base_color": [0.1,0.2,0.8,1.0]}},
@@ -201,7 +201,7 @@ fn polygon_paint_and_tag_use_local_selection_and_empty_matches_reuse_geometry() 
             "base": {"op":"box","size":[2,2,2]},
             "placed": {"op":"transform","source":"base","transform":{"translate":[10,0,0]}},
             "painted": {"op":"paint_material","source":"placed","material":"blue",
-                "selector":{"in_box":{"min":[-1,1,-1],"max":[1,1,1]}},"assertion":{"exact_count":1}},
+                "selector":{"in_box":{"min":[9,1,-1],"max":[11,1,1]}},"assertion":{"exact_count":1}},
             "paint_empty": {"op":"paint_material","source":"placed","material":"blue","selector":{"tag":"absent"}},
             "tag_empty": {"op":"tag_faces","source":"paint_empty","tag":"new","selector":{"tag":"absent"}}
         },

@@ -83,9 +83,9 @@ fn draft_builds_the_effective_surface_recipe_and_reuses_contacts_in_clay() {
     let dir = temp.path();
     let mut recipe = surface_recipe();
     write_recipe(dir, "high.json", &recipe);
-    for name in ["atlas", "baked", "marked"] {
+    for (name, gutter) in [("atlas", 2), ("baked", 3), ("marked", 4)] {
         recipe["defs"][name]["resolution"] = json!(256);
-        recipe["defs"][name]["gutter_px"] = json!(4);
+        recipe["defs"][name]["gutter_px"] = json!(gutter);
     }
     recipe["defs"]["baked"]["cavity_ao"]["ray_samples"] = json!(4);
     recipe["textures"]["tiles"]["width"] = json!(256);
@@ -201,7 +201,7 @@ fn standalone_render_accepts_out_and_projects_contact_callouts() {
         0,
     );
     let clamped = BZI
-        .replace("resolution: 512", "resolution: 256")
+        .replace("resolution: 512", "resolution: 256, gutter_px: 2")
         .replace("ray_samples: 16", "ray_samples: 4");
     fs::write(dir.join("effective.bzi"), clamped).unwrap();
     let effective = run(

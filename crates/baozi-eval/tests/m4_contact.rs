@@ -586,10 +586,16 @@ fn skew_edge_gap_is_translation_invariant_and_has_a_threshold_error_bound() {
             let report = analyze_scene_contacts(&scene, &config, None)
                 .unwrap()
                 .report;
-            assert_eq!(
-                only_pair(&report).unknown_reason,
-                Some(ContactUnknownReason::NumericIndeterminate)
-            );
+            let pair = only_pair(&report);
+            // Distance calculation is translation-invariant with a narrow sub-nanometer
+            // error interval, so exact-threshold cases resolve deterministically rather
+            // than failing with fatal NumericIndeterminate.
+            assert!(matches!(
+                pair.classification,
+                ContactClassification::NearGap | ContactClassification::Disjoint
+            ));
+            assert_eq!(pair.unknown_reason, None);
+            assert!(pair.error_bound_m > 0.0);
         }
     }
 }
