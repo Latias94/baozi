@@ -17,6 +17,8 @@ pub(super) const ALIGN_AXES: [&str; 3] = ["x", "y", "z"];
 pub(super) fn positional_node_name(name: &str) -> &str {
     match name {
         "paint" => "paint_material",
+        "linear_pattern" => "array_linear",
+        "polar_pattern" => "array_radial",
         _ => name,
     }
 }

@@ -8,8 +8,8 @@ use crate::material::MaterialDef;
 use crate::ops::{DeformKind, ShellDirection};
 use crate::profile::Profile2D;
 use crate::recipe::{
-    ALIGN_AXES_REQUIRED, AnimationTrackDef, ExternalCleanupStep, InstanceNode, NodeDef, PathSpec,
-    Recipe, TrackValues, TransformDef,
+    ALIGN_AXES_REQUIRED, AnimationTrackDef, ExternalCleanupStep, FaceFeatureOp, InstanceNode,
+    NodeDef, PathSpec, Recipe, TrackValues, TransformDef, normalize_profile,
 };
 use crate::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
 
@@ -168,6 +168,28 @@ impl RecipeBuilder {
         )
     }
 
+    /// Defines a [`NodeDef::FaceFeature`] with the default workplane frame.
+    pub fn face_feature(
+        self,
+        name: impl Into<String>,
+        source: impl Into<String>,
+        selector: FaceSelector,
+        operation: FaceFeatureOp,
+    ) -> Self {
+        self.define(
+            name,
+            NodeDef::FaceFeature {
+                source: source.into(),
+                selector,
+                up: None,
+                origin: Default::default(),
+                operation,
+                assertion: SelectorAssertion::None,
+                tag: None,
+            },
+        )
+    }
+
     /// Registers a reusable material.
     pub fn material(mut self, name: impl Into<String>, material: MaterialDef) -> Self {
         insert_named(
@@ -255,6 +277,7 @@ pub(crate) fn check_recipe_depth(recipe: &Recipe) -> Result<(), ModelError> {
             | NodeDef::PaintMaterial { selector, .. }
             | NodeDef::TagFaces { selector, .. }
             | NodeDef::InsetFaces { selector, .. }
+            | NodeDef::FaceFeature { selector, .. }
             | NodeDef::ProjectDecal {
                 face_selector: selector,
                 ..
@@ -364,6 +387,7 @@ pub(crate) fn discard_deep_recipe(recipe: Recipe) {
             | NodeDef::PaintMaterial { selector, .. }
             | NodeDef::TagFaces { selector, .. }
             | NodeDef::InsetFaces { selector, .. }
+            | NodeDef::FaceFeature { selector, .. }
             | NodeDef::ProjectDecal {
                 face_selector: selector,
                 ..
@@ -520,16 +544,6 @@ fn normalize_edge_selector(selector: &mut EdgeSelector) -> Result<(), ModelError
     }
 }
 
-fn normalize_profile(profile: &mut Profile2D) -> Result<(), ModelError> {
-    normalize_numbers(
-        profile
-            .outer
-            .iter_mut()
-            .chain(profile.holes.iter_mut().flatten())
-            .flatten(),
-    )
-}
-
 fn normalize_node(node: &mut NodeDef) -> Result<(), ModelError> {
     match node {
         NodeDef::Box { size } => normalize_numbers(size),
@@ -614,6 +628,16 @@ fn normalize_node(node: &mut NodeDef) -> Result<(), ModelError> {
         } => {
             normalize_numbers([distance, scale])?;
             normalize_selector(selector)
+        }
+        NodeDef::FaceFeature {
+            selector,
+            up,
+            operation,
+            ..
+        } => {
+            normalize_selector(selector)?;
+            normalize_numbers(up.iter_mut().flatten())?;
+            operation.normalize_floats()
         }
         NodeDef::Deform { deform, .. } => match deform {
             DeformKind::Bend { angle_deg, .. } | DeformKind::Twist { angle_deg, .. } => {

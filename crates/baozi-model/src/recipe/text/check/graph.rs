@@ -297,18 +297,23 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             | NodeDef::Subdivide { source, .. }
             | NodeDef::AutoUv { source, .. }
             | NodeDef::BakeSurfaceMaps { source, .. }
-            | NodeDef::TagFaces { source, .. } => self.polygon_modifier(source, depth)?,
+            | NodeDef::TagFaces { source, .. } => {
+                self.mesh_modifier(source, depth, ShapeKind::Polygon)?
+            }
+            NodeDef::FaceFeature { source, .. } => {
+                self.mesh_modifier(source, depth, ShapeKind::Solid)?
+            }
             NodeDef::ProjectDecal {
                 source, pattern, ..
             } => {
                 self.validate_decal_text(pattern)?;
-                self.polygon_modifier(source, depth)?
+                self.mesh_modifier(source, depth, ShapeKind::Polygon)?
             }
             NodeDef::PaintMaterial {
                 source, material, ..
             } => {
                 require(&self.recipe.materials, "material", material)?;
-                self.polygon_modifier(source, depth)?
+                self.mesh_modifier(source, depth, ShapeKind::Polygon)?
             }
             NodeDef::DefineSockets { source, sockets } => {
                 let mut shape = self.definition(source, depth)?;

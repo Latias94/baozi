@@ -64,6 +64,7 @@ impl<'recipe> Graph<'recipe, '_, '_> {
             | NodeDef::Shell { source, .. }
             | NodeDef::InsetFaces { source, .. }
             | NodeDef::ExtrudeFaces { source, .. }
+            | NodeDef::FaceFeature { source, .. }
             | NodeDef::Deform { source, .. }
             | NodeDef::BevelEdges { source, .. }
             | NodeDef::Subdivide { source, .. }

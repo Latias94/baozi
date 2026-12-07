@@ -25,6 +25,7 @@ fn definition_name(kind: RecordKind) -> Option<&'static str> {
         Placement => "placement",
         Transform => "transform",
         Profile => "profile",
+        FaceFeatureOp => "face_feature_op",
         Path => "path",
         LoftSection => "loft_section",
         Deform => "deform",

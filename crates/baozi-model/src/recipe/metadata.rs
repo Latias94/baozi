@@ -377,6 +377,8 @@ records! {
     AxisAlign => geometry::AXIS_ALIGN,
     /// Two-dimensional sketch and its holes.
     Profile => geometry::PROFILE,
+    /// Profile extrusion and Boolean operation on a face workplane.
+    FaceFeatureOp => geometry::FACE_FEATURE_OP,
     /// Three-dimensional sweep path.
     Path => geometry::PATH,
     /// One placed section of a loft.

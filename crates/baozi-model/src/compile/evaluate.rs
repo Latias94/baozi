@@ -93,6 +93,7 @@ impl Evaluator<'_, '_> {
             | NodeDef::Subdivide { .. }
             | NodeDef::PaintMaterial { .. }
             | NodeDef::TagFaces { .. } => self.eval_modifier(op, name),
+            NodeDef::FaceFeature { .. } => self.eval_face_feature(op, name),
             NodeDef::AutoUv { .. }
             | NodeDef::BakeSurfaceMaps { .. }
             | NodeDef::ProjectDecal { .. } => self.eval_surface(op, name),
@@ -433,7 +434,7 @@ impl Evaluator<'_, '_> {
         )
     }
 
-    fn place_solid(
+    pub(super) fn place_solid(
         &mut self,
         shape: &Shape,
         mat: &Mat4D,

@@ -84,7 +84,7 @@ fn every_node_example_roundtrips_through_bzi_text_with_the_same_recipe_identity(
         .collect::<serde_json::Map<_, _>>();
     assert_eq!(
         defs.len(),
-        37,
+        38,
         "expected one example per Recipe v1 operation"
     );
     for name in ["body", "cap", "tool", "lid"] {
@@ -114,6 +114,43 @@ fn every_node_example_roundtrips_through_bzi_text_with_the_same_recipe_identity(
         recipe.to_canonical_json().unwrap()
     );
     assert_eq!(reparsed.digest().unwrap(), recipe.digest().unwrap());
+}
+
+#[test]
+fn face_feature_schema_projects_local_frame_and_operation_units() {
+    let entry = describe(Some("face_feature")).unwrap();
+    let node = &entry["node_ops"][0];
+    let schema = &node["schema"];
+    assert_eq!(schema["properties"]["origin"]["default"], "center");
+    assert_eq!(
+        schema["properties"]["origin"]["enum"],
+        json!(["center", "bounds_min"])
+    );
+    let variants = schema["$defs"]["face_feature_op"]["oneOf"]
+        .as_array()
+        .unwrap();
+    for (variant, kind, length) in [
+        (&variants[0], "cut_extrude", "depth"),
+        (&variants[1], "boss_extrude", "height"),
+    ] {
+        let fields = &variant["properties"];
+        assert_eq!(fields["kind"]["const"], kind);
+        assert_eq!(fields[length]["x-baozi-unit"], "m");
+        assert_eq!(fields["offset"]["items"]["x-baozi-unit"], "m");
+        assert_eq!(variant["additionalProperties"], false);
+    }
+    let mut example = node["example"].clone();
+    let feature: NodeDef = serde_json::from_value(example.clone()).unwrap();
+    assert_eq!(
+        parse_patch_value(&feature, "/operation/depth", "8mm").unwrap(),
+        json!(0.008)
+    );
+    assert_eq!(
+        parse_patch_value(&feature, "/operation/offset/1", "-5mm").unwrap(),
+        json!(-0.005)
+    );
+    example["operation"]["height"] = json!(0.01);
+    assert!(serde_json::from_value::<NodeDef>(example).is_err());
 }
 
 #[test]
