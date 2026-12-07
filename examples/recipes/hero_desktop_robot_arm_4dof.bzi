@@ -1,0 +1,497 @@
+bzi 1
+name = "Baozi R4 Desktop Manipulator"
+
+param upper_arm_len: length = 165mm [135mm..215mm]
+param forearm_len: length = 140mm [115mm..185mm]
+param wrist_stroke: length = 35mm [20mm..50mm]
+
+material cast_iron {
+    base_color: [0.055, 0.065, 0.074, 1],
+    metallic: 0.64,
+    roughness: 0.64,
+    density_kg_m3: 7200,
+    static_friction: 0.7,
+    dynamic_friction: 0.48,
+    restitution: 0.08,
+}
+material machined_al {
+    base_color: [0.93, 0.225, 0.025, 1],
+    metallic: 0.5,
+    roughness: 0.37,
+    density_kg_m3: 2700,
+    static_friction: 0.55,
+    dynamic_friction: 0.37,
+    restitution: 0.18,
+}
+material servo_dark {
+    base_color: [0.075, 0.117, 0.154, 1],
+    metallic: 0.75,
+    roughness: 0.34,
+    density_kg_m3: 3200,
+    static_friction: 0.5,
+    dynamic_friction: 0.32,
+    restitution: 0.12,
+}
+material steel_shaft {
+    base_color: [0.53, 0.59, 0.65, 1],
+    metallic: 0.94,
+    roughness: 0.24,
+    density_kg_m3: 7850,
+    static_friction: 0.42,
+    dynamic_friction: 0.27,
+    restitution: 0.15,
+}
+
+let seat_clearance = 0.05mm
+let shoulder_height = 76mm
+let elbow_offset = 39mm
+
+fn polar(radius: length, angle: angle) -> [length; 2] { [radius * cos(angle), radius * sin(angle)] }
+
+// Grounded cast pedestal, with a flat anchor-bolt land and a raised bearing seat.
+pedestal_blank = revolve {
+    points_rz: [
+        [0mm, 0mm],
+        [74mm, 0mm],
+        [78mm, 3mm],
+        [78mm, 10mm],
+        [76mm, 12mm],
+        [57mm, 12mm],
+        [57mm, 16mm],
+        [50mm, 25mm],
+        [38mm, 25mm],
+        [36mm, 30mm],
+        [0mm, 30mm]
+    ],
+    segments: 32,
+}
+let anchor_radius = 66mm
+anchor_bore = cylinder(3.3mm, 12mm, 16) | translate(0, 7mm, 0)
+pedestal = difference(
+    pedestal_blank,
+    for i in 0..6 {
+        anchor_bore |
+        translate(anchor_radius * cos(60deg * i), 0, anchor_radius * sin(60deg * i))
+    }
+) |
+    paint(all, cast_iron)
+anchor_blank = revolve {
+    points_rz: [
+        [0mm, -8mm],
+        [2.7mm, -8mm],
+        [3mm, -7.7mm],
+        [3mm, 0mm],
+        [5mm, 0mm],
+        [5.5mm, 0.5mm],
+        [5.5mm, 4.3mm],
+        [4.9mm, 5mm],
+        [0mm, 5mm]
+    ],
+    segments: 24,
+}
+anchor_socket = extrude {
+    profile: { outer: [for i in 0..6 { polar(2.65mm, 60deg * i) }] },
+    height: 3.5mm,
+} |
+    translate(0, 4.25mm, 0)
+anchor_bolt = difference(anchor_blank, anchor_socket) | paint(all, steel_shaft)
+base_parts = group {
+    children: [
+        { source: pedestal },
+        for i in 0..6 {
+            {
+                source: anchor_bolt,
+                translate: [
+                    anchor_radius *
+                    cos(60deg * i),
+                    12mm +
+                    seat_clearance,
+                    anchor_radius *
+                    sin(60deg * i)
+                ]
+            }
+        },
+    ],
+}
+base_proxy = collision_proxy(base_parts, convex_hull())
+
+// Rotating bearing flange and the chamfered servo housing carry the shoulder fork.
+yaw_flange = revolve {
+    points_rz: [[0mm, 0mm], [33mm, 0mm], [35mm, 1.5mm], [35mm, 3mm], [33mm, 4mm], [0mm, 4mm]],
+    segments: 32,
+} |
+    paint(all, steel_shaft)
+turret_blank = chamfered_box(82mm, 42mm, 68mm, 6mm) |
+    translate(0, 25mm + seat_clearance, 0) |
+    paint(all, servo_dark)
+turret_cover = project_decal {
+    source: turret_blank,
+    face_selector: all,
+    projection: planar {
+        origin: [0mm, 25mm, 34mm],
+        u_axis: [1, 0, 0],
+        v_axis: [0, 1, 0],
+        width_m: 44mm,
+        height_m: 22mm,
+        max_depth_m: 0.3mm,
+        front_facing_only: true,
+    },
+    pattern: badge {
+        border_color: [0.94, 0.38, 0.07, 1],
+        fill_color: [0.036, 0.059, 0.08, 1],
+        text: "R4",
+        text_color: [0.94, 0.96, 0.91, 1],
+    },
+    resolution: 256,
+    gutter_px: 4,
+}
+turret_core = group { children: [{ source: yaw_flange }, { source: turret_cover }] }
+
+// The ears have separate conservative hulls, retaining the open space between them.
+// The shoulder collar is 30 mm wide, with 4 mm axial clearance to both ears.
+ear = extrude {
+    profile: {
+        outer: [
+            [-28mm, 46mm + 2 * seat_clearance],
+            [28mm, 46mm + 2 * seat_clearance],
+            [28mm, 53mm],
+            [23mm, 64mm],
+            for i in 0..13 { [25mm * cos(15deg * i), shoulder_height + 25mm * sin(15deg * i)] },
+            [-23mm, 64mm],
+            [-28mm, 53mm],
+        ]
+    },
+    height: 10mm,
+    top_chamfer: 1.5mm,
+    bottom_chamfer: 1.5mm,
+} |
+    rotate_x(-90deg) |
+    paint(all, servo_dark)
+servo_endcap = revolve {
+    points_rz: [
+        [0mm, 0mm],
+        [18mm, 0mm],
+        [20mm, 1.2mm],
+        [20mm, 2.4mm],
+        [18mm, 3.2mm],
+        [13mm, 3.2mm],
+        [12mm, 4.4mm],
+        [0mm, 4.4mm]
+    ],
+    segments: 32,
+} |
+    paint(all, steel_shaft)
+ear_positive = group {
+    children: [
+        { source: ear, translate: [0mm, 0mm, 24mm] },
+        {
+            source: servo_endcap,
+            translate: [0mm, shoulder_height, 29mm + seat_clearance],
+            rotate_deg: [90deg, 0deg, 0deg]
+        },
+    ]
+}
+ear_negative = group {
+    children: [
+        { source: ear, translate: [0mm, 0mm, -24mm] },
+        {
+            source: servo_endcap,
+            translate: [0mm, shoulder_height, -29mm - seat_clearance],
+            rotate_deg: [-90deg, 0deg, 0deg]
+        },
+    ]
+}
+turret_parts = group {
+    children: [{ source: turret_core }, { source: ear_positive }, { source: ear_negative }]
+}
+turret_core_proxy = collision_proxy(turret_core, convex_hull())
+ear_positive_proxy = collision_proxy(ear_positive, convex_hull())
+ear_negative_proxy = collision_proxy(ear_negative, convex_hull())
+turret_proxy = group {
+    children: [
+        { source: turret_core_proxy },
+        { source: ear_positive_proxy },
+        { source: ear_negative_proxy }
+    ]
+}
+
+// A chamfered dog-bone forging with a recessed pocket machined into each broad side.
+// Both pivot lobes are part of the same closed aluminum solid.
+let upper_profile = profile {
+    outer: [
+        [-14mm, -24mm],
+        [14mm, -24mm],
+        [24mm, -12mm],
+        [24mm, 18mm],
+        [16mm, 35mm],
+        [12mm, upper_arm_len - 36mm],
+        [20mm, upper_arm_len - 17mm],
+        [22mm, upper_arm_len + 8mm],
+        [12mm, upper_arm_len + 22mm],
+        [-12mm, upper_arm_len + 22mm],
+        [-22mm, upper_arm_len + 8mm],
+        [-20mm, upper_arm_len - 17mm],
+        [-12mm, upper_arm_len - 36mm],
+        [-16mm, 35mm],
+        [-24mm, 18mm],
+        [-24mm, -12mm]
+    ]
+}
+upper_forging = extrude {
+    profile: upper_profile,
+    height: 30mm,
+    top_chamfer: 2.6mm,
+    bottom_chamfer: 2.6mm,
+} |
+    rotate_x(-90deg)
+upper_cut = inset_faces(
+    upper_forging,
+    { or: [{ tag: "cap_top" }, { tag: "cap_bottom" }] },
+    5mm,
+    -3mm,
+    false,
+    non_empty
+)
+upper_colored = upper_cut | paint(all, machined_al) | paint({ tag: "inset_cap" }, servo_dark)
+upper_baked = bake_surface_maps {
+    source: upper_colored,
+    resolution: 512,
+    gutter_px: 4,
+    edge_wear: {
+        wear_color: [0.64, 0.65, 0.67],
+        wear_roughness: 0.28,
+        wear_metallic: 1,
+        dihedral_threshold_deg: 29deg,
+        wear_width_m: 1.3mm,
+        intensity: 0.66,
+    },
+    cavity_ao: {
+        ao_darkening: 0.21,
+        ao_roughness_boost: 0.12,
+        ray_samples: 8,
+        max_distance_m: 12mm
+    },
+    micro_roughness_noise: {
+        scale: 37,
+        octaves: 3,
+        persistence_bp: 530,
+        seed: 47,
+        amplitude: 0.055
+    },
+}
+// The unchamfered forging stock is a conservative envelope for both machined pockets.
+// Decompose the stock to keep the concave waist without introducing tiny pocket facets.
+upper_stock = extrude { profile: upper_profile, height: 30mm } | rotate_x(-90deg)
+upper_proxy = collision_proxy(upper_stock, convex_decomposition(3, 0.06, 4))
+
+// A side-mounted elbow keeps the two rotating booms in separate axial planes.
+// The tapered nose stops short of the sliding shaft. Twin guide cheeks flank it.
+forearm_forging = extrude {
+    profile: {
+        outer: [
+            for i in 0..13 { polar(24mm, 180deg + 15deg * i) },
+            [24mm, 13mm],
+            [21mm, 26mm],
+            [19mm, forearm_len - 57mm],
+            [20mm, forearm_len - 50mm],
+            [-20mm, forearm_len - 50mm],
+            [-19mm, forearm_len - 57mm],
+            [-21mm, 26mm],
+            [-24mm, 13mm],
+        ]
+    },
+    height: 25mm,
+    top_chamfer: 2.4mm,
+    bottom_chamfer: 2.4mm,
+} |
+    rotate_x(-90deg) |
+    paint(all, machined_al)
+elbow_drum = revolve {
+    points_rz: [
+        [0mm, 0mm],
+        [19mm, 0mm],
+        [21mm, 1.3mm],
+        [21mm, 3.4mm],
+        [19mm, 5mm],
+        [12mm, 5mm],
+        [11.5mm, 5.7mm],
+        [0mm, 5.7mm]
+    ],
+    segments: 40,
+} |
+    paint(all, servo_dark)
+elbow_face = revolve {
+    points_rz: [[0mm, 0mm], [10mm, 0mm], [11mm, 0.7mm], [11mm, 1.7mm], [10mm, 2.2mm], [0mm, 2.2mm]],
+    segments: 32,
+} |
+    paint(all, steel_shaft)
+part forearm_core(boom: shape, drum: shape, cap: shape) -> shape {
+    group {
+        children: [
+            { source: boom },
+            for i in 0..2 {
+                let sign = 2 *
+                i -
+                1
+                {
+                    source: drum,
+                    translate: [0mm, 0mm, sign * (12.5mm + seat_clearance)],
+                    rotate_deg: [sign * 90deg, 0deg, 0deg]
+                },
+            },
+            {
+                source: cap,
+                translate: [0mm, 0mm, 18.2mm + 2 * seat_clearance],
+                rotate_deg: [90deg, 0deg, 0deg]
+            },
+        ]
+    }
+}
+forearm_visual = forearm_core(forearm_forging, elbow_drum, elbow_face)
+guide_cheek = chamfered_box(9mm, 66mm - seat_clearance, 22mm, 1.6mm) | paint(all, servo_dark)
+let guide_x = 17mm
+let guide_y = forearm_len - 17mm + seat_clearance / 2
+forearm_parts = group {
+    children: [
+        { source: forearm_visual },
+        { source: guide_cheek, translate: [guide_x, guide_y, 0mm] },
+        { source: guide_cheek, translate: [-guide_x, guide_y, 0mm] },
+    ]
+}
+// Hull each piece in its own frame so length edits keep the drum and boom envelopes stable.
+forearm_forging_proxy = collision_proxy(forearm_forging, convex_hull())
+elbow_drum_proxy = collision_proxy(elbow_drum, convex_hull())
+elbow_face_proxy = collision_proxy(elbow_face, convex_hull())
+forearm_core_proxy = forearm_core(forearm_forging_proxy, elbow_drum_proxy, elbow_face_proxy)
+guide_proxy = collision_proxy(guide_cheek, convex_hull())
+forearm_proxy = group {
+    children: [
+        { source: forearm_core_proxy },
+        { source: guide_proxy, translate: [guide_x, guide_y, 0mm] },
+        { source: guide_proxy, translate: [-guide_x, guide_y, 0mm] },
+    ]
+}
+
+// The exposed stainless quill stays engaged with both guide cheeks throughout the
+// 50 mm maximum stroke. Its radius is 9 mm and the guide faces are at +/-12.5 mm.
+let quill_bottom = 4mm - wrist_stroke
+quill_rod = revolve {
+    points_rz: [
+        [0mm, quill_bottom],
+        [7.5mm, quill_bottom],
+        [9mm, quill_bottom + 1.5mm],
+        [9mm, 17.5mm],
+        [8mm, 18.2mm],
+        [8mm, 19.8mm],
+        [9mm, 20mm],
+        [0mm, 20mm]
+    ],
+    segments: 40,
+} |
+    paint(all, steel_shaft)
+tool_flange = revolve {
+    points_rz: [[0mm, 0mm], [14mm, 0mm], [17mm, 2mm], [17mm, 8mm], [15mm, 10mm], [0mm, 10mm]],
+    segments: 32,
+} |
+    paint(all, steel_shaft)
+gripper_actuator = chamfered_box(39mm, 12mm, 27mm, 2mm) | paint(all, servo_dark)
+finger = extrude {
+    profile: { outer: [[7mm, 0mm], [17mm, 0mm], [17mm, 13mm], [14mm, 24mm], [7mm, 24mm]] },
+    height: 11mm,
+    top_chamfer: 0.8mm,
+    bottom_chamfer: 0.8mm,
+} |
+    rotate_x(-90deg) |
+    paint(all, steel_shaft)
+finger_opposite = finger | rotate_y(180deg)
+let flange_y = 20mm + seat_clearance
+let gripper_y = flange_y + 16mm + seat_clearance
+let finger_y = gripper_y + 6mm + seat_clearance
+wrist_head = group {
+    children: [
+        { source: tool_flange, translate: [0mm, flange_y, 0mm] },
+        { source: gripper_actuator, translate: [0mm, gripper_y, 0mm] },
+        { source: finger, translate: [0mm, finger_y, 0mm] },
+        { source: finger_opposite, translate: [0mm, finger_y, 0mm] },
+    ]
+}
+wrist_parts = group { children: [{ source: quill_rod }, { source: wrist_head }] }
+rod_proxy = collision_proxy(quill_rod, convex_hull())
+wrist_head_proxy = collision_proxy(wrist_head, convex_hull(8))
+wrist_proxy = group { children: [{ source: rod_proxy }, { source: wrist_head_proxy }] }
+
+// The joint frames sit on the physical pivot axes. For mixed-metal assemblies,
+// use the density of the dominant bulk material for the link's mass integral.
+place {
+    source: base_parts,
+    name: base_pedestal,
+    rigid_body: { kind: static },
+    collision: base_proxy,
+    children: [
+        place {
+            source: turret_parts,
+            name: turret,
+            translate: [0mm, 32.5mm, 0mm],
+            rigid_body: { kind: dynamic, density_kg_m3: 3200 },
+            collision: turret_proxy,
+            joint: {
+                name: base_yaw,
+                kind: revolute,
+                axis: [0, 1, 0],
+                limits: { lower: -150deg, upper: 150deg, effort: 18, velocity: 2.5 }
+            },
+            children: [
+                place {
+                    source: upper_baked,
+                    name: upper_arm,
+                    translate: [0mm, shoulder_height, 0mm],
+                    rotate_deg: [0deg, 0deg, 20deg],
+                    rigid_body: { kind: dynamic, density_kg_m3: 2700 },
+                    collision: upper_proxy,
+                    joint: {
+                        name: shoulder_pitch,
+                        kind: revolute,
+                        axis: [0, 0, 1],
+                        limits: { lower: -35deg, upper: 45deg, effort: 15, velocity: 2.0 }
+                    },
+                    children: [
+                        place {
+                            source: forearm_parts,
+                            name: forearm,
+                            translate: [0mm, upper_arm_len, elbow_offset],
+                            rotate_deg: [0deg, 0deg, -75deg],
+                            rigid_body: { kind: dynamic, density_kg_m3: 2700 },
+                            collision: forearm_proxy,
+                            joint: {
+                                name: elbow_pitch,
+                                kind: revolute,
+                                axis: [0, 0, 1],
+                                limits: { lower: -45deg, upper: 45deg, effort: 10, velocity: 2.5 }
+                            },
+                            children: [
+                                place {
+                                    source: wrist_parts,
+                                    name: wrist_quill,
+                                    translate: [0mm, forearm_len, 0mm],
+                                    rigid_body: { kind: dynamic, density_kg_m3: 7850 },
+                                    collision: wrist_proxy,
+                                    joint: {
+                                        name: wrist_slide,
+                                        kind: prismatic,
+                                        axis: [0, 1, 0],
+                                        limits: {
+                                            lower: 0mm,
+                                            upper: wrist_stroke,
+                                            effort: 5,
+                                            velocity: 0.4
+                                        }
+                                    },
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+    ],
+}

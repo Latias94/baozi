@@ -1,0 +1,684 @@
+bzi 1
+name = "Field Telemetry Case OPS-07"
+
+param case_width: length = 240mm [200mm..300mm]
+param case_depth: length = 175mm [145mm..220mm]
+param case_height: length = 92mm [76mm..120mm]
+
+material shell_enamel { base_color: [0.105, 0.132, 0.075, 1], metallic: 0.14, roughness: 0.48 }
+material lid_enamel { base_color: [0.153, 0.176, 0.102, 1], metallic: 0.16, roughness: 0.43 }
+material recess_enamel { base_color: [0.052, 0.066, 0.044, 1], metallic: 0.12, roughness: 0.55 }
+material bumper_rubber { base_color: [0.036, 0.044, 0.047, 1], metallic: 0, roughness: 0.84 }
+material grip_rubber { base_color: [0.022, 0.029, 0.031, 1], metallic: 0, roughness: 0.72 }
+material seal_rubber { base_color: [0.017, 0.022, 0.023, 1], metallic: 0, roughness: 0.79 }
+material anodized { base_color: [0.056, 0.073, 0.083, 1], metallic: 0.69, roughness: 0.36 }
+material stainless { base_color: [0.53, 0.57, 0.6, 1], metallic: 0.89, roughness: 0.31 }
+material latch_orange { base_color: [0.75, 0.25, 0.055, 1], metallic: 0.27, roughness: 0.41 }
+material tray_polymer { base_color: [0.083, 0.116, 0.125, 1], metallic: 0.05, roughness: 0.61 }
+material closed_cell_foam { base_color: [0.067, 0.075, 0.079, 1], metallic: 0, roughness: 0.94 }
+
+let half_width = case_width / 2
+let half_depth = case_depth / 2
+let seam_y = case_height - 29mm
+let lid_seat_y = seam_y + 3.2mm
+let floor_y = 8mm
+let fit_gap = 0.07mm
+let armor_setback = 4.6mm
+let corner_cut = 16mm
+let latch_x = half_width - 49mm
+let latch_y = seam_y - 26.5mm
+let latch_floor_z = half_depth - 8.4mm
+let grip_mount_x = case_width * 0.16
+let grip_y = seam_y - 31mm
+let front_skin_z = half_depth - armor_setback
+let valve_y = seam_y - 25mm
+let valve_z = -half_depth * 0.15
+let hinge_x = half_width - 55mm
+let hinge_y = seam_y + 1.6mm
+let hinge_z = -half_depth - 5.8mm
+let atlas_size: uint = 512
+
+fn clipped_corners(x: length, z: length, cut: length) -> [[length; 2]; 8] {
+    [
+        [cut - x, -z],
+        [x - cut, -z],
+        [x, cut - z],
+        [x, z - cut],
+        [x - cut, z],
+        [cut - x, z],
+        [-x, z - cut],
+        [-x, cut - z]
+    ]
+}
+
+fn case_outline(x: length, z: length, cut: length) -> profile {
+    profile { outer: clipped_corners(x, z, cut) }
+}
+
+// Keep the ribs integral to the molded skin. The stepped shoulder doubles as a crush flange.
+fn armored_outline(x: length, z: length, relief: length) -> profile {
+    profile {
+        outer: [
+            for turn in 0..2 {
+                let sign = 1 -
+                2 *
+                turn
+                [sign * (corner_cut - x), -sign * z],
+                for side in 0..2 {
+                    let rib = (2 * side - 1) *
+                    (x - 23mm)
+                    [sign * (rib - 5mm), -sign * z],
+                    [sign * (rib - 3mm), -sign * (z + relief)],
+                    [sign * (rib + 3mm), -sign * (z + relief)],
+                    [sign * (rib + 5mm), -sign * z],
+                },
+                [sign * (x - corner_cut), -sign * z],
+                [sign * x, sign * (corner_cut - z)],
+                for side in 0..2 {
+                    let rib = (2 * side - 1) *
+                    (z - 30mm)
+                    [sign * x, sign * (rib - 5mm)],
+                    [sign * (x + relief), sign * (rib - 3mm)],
+                    [sign * (x + relief), sign * (rib + 3mm)],
+                    [sign * x, sign * (rib + 5mm)],
+                },
+                [sign * x, sign * (z - corner_cut)],
+            }
+        ],
+    }
+}
+
+lower_blank = loft {
+    sections: [
+        {
+            profile: armored_outline(half_width - 9mm, half_depth - 9mm, 0.85mm),
+            transform: { translate: [0mm, 2mm, 0mm] },
+            seam_index: 0
+        },
+        {
+            profile: armored_outline(half_width - armor_setback, front_skin_z, 3.1mm),
+            transform: { translate: [0mm, 9mm, 0mm] },
+            seam_index: 0
+        },
+        {
+            profile: armored_outline(half_width - armor_setback, front_skin_z, 3.1mm),
+            transform: { translate: [0mm, seam_y - 15mm, 0mm] },
+            seam_index: 0
+        },
+        {
+            profile: armored_outline(half_width - 1.25mm, half_depth - 1.25mm, 0.8mm),
+            transform: { translate: [0mm, seam_y - 8mm, 0mm] },
+            seam_index: 0
+        },
+        {
+            profile: armored_outline(half_width - 1.25mm, half_depth - 1.25mm, 0.8mm),
+            transform: { translate: [0mm, seam_y - 1.35mm, 0mm] },
+            seam_index: 0
+        },
+        {
+            profile: armored_outline(half_width - 2.35mm, half_depth - 2.35mm, 0.5mm),
+            transform: { translate: [0mm, seam_y, 0mm] },
+            seam_index: 0
+        },
+    ],
+}
+lower_cavity = loft {
+    sections: [
+        {
+            profile: case_outline(half_width - 13mm, half_depth - 13mm, 11mm),
+            transform: { translate: [0mm, floor_y, 0mm] }
+        },
+        {
+            profile: case_outline(half_width - 10.8mm, half_depth - 10.8mm, 11mm),
+            transform: { translate: [0mm, floor_y + 3mm, 0mm] }
+        },
+        {
+            profile: case_outline(half_width - 10.8mm, half_depth - 10.8mm, 11mm),
+            transform: { translate: [0mm, seam_y + 2mm, 0mm] }
+        },
+    ],
+}
+pocket_blank = extrude {
+    profile: case_outline(12.5mm, 11mm, 1.4mm),
+    height: 16mm,
+    bottom_chamfer: 0.8mm,
+} |
+    rotate_x(90deg)
+left_latch_pocket = pocket_blank | translate(-latch_x, latch_y, latch_floor_z + 8mm)
+right_latch_pocket = pocket_blank | translate(latch_x, latch_y, latch_floor_z + 8mm)
+valve_port = cylinder(4.23mm, 15mm, 32) |
+    rotate_z(-90deg) |
+    translate(half_width - 8mm, valve_y, valve_z)
+lower_shell = difference(
+    lower_blank,
+    lower_cavity,
+    left_latch_pocket,
+    right_latch_pocket,
+    valve_port
+) |
+    paint(all, shell_enamel) |
+    paint({ or: [from("left_latch_pocket"), from("right_latch_pocket")] }, recess_enamel)
+
+lid_blank = loft {
+    sections: [
+        {
+            profile: case_outline(half_width - 1.1mm, half_depth - 1.1mm, 17mm),
+            transform: { translate: [0mm, lid_seat_y, 0mm] }
+        },
+        {
+            profile: case_outline(half_width - 0.4mm, half_depth - 0.4mm, 17mm),
+            transform: { translate: [0mm, lid_seat_y + 1mm, 0mm] }
+        },
+        {
+            profile: case_outline(half_width - 0.4mm, half_depth - 0.4mm, 17mm),
+            transform: { translate: [0mm, lid_seat_y + 6mm, 0mm] }
+        },
+        {
+            profile: case_outline(half_width - 2.8mm, half_depth - 2.8mm, 17mm),
+            transform: { translate: [0mm, case_height - 8mm, 0mm] }
+        },
+        {
+            profile: case_outline(half_width - 10.8mm, half_depth - 10.8mm, 14mm),
+            transform: { translate: [0mm, case_height, 0mm] }
+        },
+    ],
+}
+lid_cavity = loft {
+    sections: [
+        {
+            profile: case_outline(half_width - 10.8mm, half_depth - 10.8mm, 11mm),
+            transform: { translate: [0mm, lid_seat_y - 2mm, 0mm] }
+        },
+        {
+            profile: case_outline(half_width - 10.8mm, half_depth - 10.8mm, 11mm),
+            transform: { translate: [0mm, case_height - 9mm, 0mm] }
+        },
+        {
+            profile: case_outline(half_width - 14.8mm, half_depth - 14.8mm, 11mm),
+            transform: { translate: [0mm, case_height - 5.2mm, 0mm] }
+        },
+    ],
+}
+rail_recess = extrude { profile: case_outline(5mm, half_depth - 27mm, 1.2mm), height: 5mm, }
+let rail_x = half_width - 25mm
+left_rail_recess = rail_recess | translate(-rail_x, case_height + 0.5mm, 0mm)
+right_rail_recess = rail_recess | translate(rail_x, case_height + 0.5mm, 0mm)
+lid_shell = difference(lid_blank, lid_cavity, left_rail_recess, right_rail_recess) |
+    paint(all, lid_enamel) |
+    paint({ or: [from("left_rail_recess"), from("right_rail_recess")] }, recess_enamel)
+
+part baked_enamel(surface: shape) -> shape {
+    uv = surface |
+    auto_uv(42deg, atlas_size, 6)
+    bake_surface_maps {
+        source: uv,
+        resolution: atlas_size,
+        gutter_px: 3,
+        edge_wear: {
+            wear_color: [0.46, 0.49, 0.45],
+            wear_roughness: 0.36,
+            wear_metallic: 0.85,
+            dihedral_threshold_deg: 28deg,
+            wear_width_m: 0.92mm,
+            intensity: 0.58,
+        },
+        cavity_ao: {
+            ao_darkening: 0.38,
+            ao_roughness_boost: 0.1,
+            ray_samples: 8,
+            max_distance_m: 9mm,
+        },
+        micro_roughness_noise: {
+            scale: 48,
+            octaves: 3,
+            persistence_bp: 550,
+            seed: 7,
+            amplitude: 0.066
+        },
+    }
+}
+finished_lower = baked_enamel(lower_shell)
+lid_baked = baked_enamel(lid_shell)
+lid_badge = project_decal {
+    source: lid_baked,
+    face_selector: top,
+    projection: planar {
+        origin: [0mm, case_height, case_depth * 0.15],
+        u_axis: [1, 0, 0],
+        v_axis: [0, 0, -1],
+        width_m: 92mm,
+        height_m: 30mm,
+        max_depth_m: 0.4mm,
+        front_facing_only: true,
+    },
+    pattern: badge {
+        border_color: [0.57, 0.56, 0.4, 1],
+        fill_color: [0.036, 0.048, 0.042, 1],
+        text: "",
+        text_color: [0.94, 0.9, 0.72, 1],
+    },
+    resolution: atlas_size,
+    gutter_px: 3,
+}
+// Use a tall projector for full-height stencil lettering inside the shallow badge.
+finished_lid = project_decal {
+    source: lid_badge,
+    face_selector: top,
+    projection: planar {
+        origin: [0mm, case_height, case_depth * 0.15],
+        u_axis: [1, 0, 0],
+        v_axis: [0, 0, -1],
+        width_m: 90mm,
+        height_m: 76mm,
+        max_depth_m: 0.4mm,
+        front_facing_only: true,
+    },
+    pattern: text { text: "OPS-07", color: [0.94, 0.9, 0.72, 1], stroke_width: 0.037 },
+    resolution: atlas_size,
+    gutter_px: 3,
+}
+
+let seal_inner = clipped_corners(half_width - 10.8mm, half_depth - 10.8mm, 11mm)
+parting_seal = extrude {
+    profile: {
+        outer: clipped_corners(half_width - 4.4mm, half_depth - 4.4mm, 15mm),
+        holes: [[for i in 0..8 { seal_inner[7 - i] }]],
+    },
+    height: lid_seat_y -
+    seam_y -
+    2 *
+    fit_gap,
+} |
+    paint(all, seal_rubber)
+
+// The four guards track the slope of the lower corner and incorporate two molded flex grooves.
+fn guard_outline(span: length, seat: length, reach: length) -> profile {
+    profile {
+        outer: [
+            [1.5mm - span, seat],
+            [span - 1.5mm, seat],
+            [span, seat + 1.5mm],
+            [span, seat + reach - 1.8mm],
+            [span - 1.8mm, seat + reach],
+            [1.8mm - span, seat + reach],
+            [-span, seat + reach - 1.8mm],
+            [-span, seat + 1.5mm]
+        ],
+    }
+}
+let toe_seat = fit_gap - (9mm - armor_setback) * sqrt(2)
+corner_guard = loft {
+    sections: [
+        { profile: guard_outline(11mm, toe_seat + 0.5mm, 6.5mm) },
+        {
+            profile: guard_outline(13.5mm, toe_seat, 8.3mm),
+            transform: { translate: [0mm, 2mm, 0mm] }
+        },
+        { profile: guard_outline(14mm, fit_gap, 7.3mm), transform: { translate: [0mm, 9mm, 0mm] } },
+        for groove in 0..2 {
+            let groove_y = 13mm +
+            6mm *
+            groove
+            {
+                profile: guard_outline(14mm, fit_gap, 7.3mm),
+                transform: { translate: [0mm, groove_y, 0mm] }
+            },
+            {
+                profile: guard_outline(14mm, fit_gap, 6.25mm),
+                transform: { translate: [0mm, groove_y + 1.1mm, 0mm] }
+            },
+            {
+                profile: guard_outline(14mm, fit_gap, 7.3mm),
+                transform: { translate: [0mm, groove_y + 2.2mm, 0mm] }
+            },
+        },
+        {
+            profile: guard_outline(13mm, fit_gap, 7.3mm),
+            transform: { translate: [0mm, seam_y - 19mm, 0mm] }
+        },
+        {
+            profile: guard_outline(10.5mm, fit_gap + 0.5mm, 4.7mm),
+            transform: { translate: [0mm, seam_y - 15.5mm, 0mm] }
+        },
+    ],
+} |
+    paint(all, bumper_rubber)
+
+let bracket_depth = 6mm
+let grip_end_z = front_skin_z + bracket_depth + fit_gap + 0.32mm
+handle_bracket = box(16mm, 14mm, bracket_depth) |
+    bevel_edges(convex, 1.3mm, 3) |
+    paint(all, anodized)
+handle_grip = sweep {
+    profile: case_outline(5.25mm, 5.8mm, 2.1mm),
+    path: cubic_bezier(
+        [-grip_mount_x, grip_y, grip_end_z],
+        [-grip_mount_x, grip_y, grip_end_z + 34mm],
+        [grip_mount_x, grip_y, grip_end_z + 34mm],
+        [grip_mount_x, grip_y, grip_end_z],
+        36,
+        [0, 1, 0]
+    ),
+    profile_scale_curve: [
+        [0, 0.66],
+        [0.11, 0.72],
+        [0.24, 0.96],
+        [0.38, 1.16],
+        [0.5, 1.21],
+        [0.62, 1.16],
+        [0.76, 0.96],
+        [0.89, 0.72],
+        [1, 0.66]
+    ],
+} |
+    paint(all, grip_rubber)
+
+latch_base = chamfered_box(22mm, 20mm, 3.5mm, 0.7mm) | paint(all, anodized)
+latch_lever_blank = extrude {
+    profile: {
+        outer: [
+            [-7mm, -9mm],
+            [7mm, -9mm],
+            [9mm, -7mm],
+            [9mm, -3mm],
+            [6.6mm, 2mm],
+            [6.6mm, 7mm],
+            [4.8mm, 9mm],
+            [-4.8mm, 9mm],
+            [-6.6mm, 7mm],
+            [-6.6mm, 2mm],
+            [-9mm, -3mm],
+            [-9mm, -7mm]
+        ],
+    },
+    height: 5.2mm,
+    top_chamfer: 0.55mm,
+    bottom_chamfer: 0.55mm,
+} |
+    rotate_x(-90deg)
+lever_grip_slot = chamfered_box(13mm, 1.15mm, 1.6mm, 0.28mm)
+latch_lever = difference(
+    latch_lever_blank,
+    lever_grip_slot |
+    translate(0mm, -6.3mm, 2.7mm),
+    lever_grip_slot |
+    translate(0mm, -4mm, 2.7mm)
+) |
+    paint(all, latch_orange)
+keeper = chamfered_box(8.3mm, 4mm, 3.1mm, 0.65mm) | paint(all, anodized)
+
+fn round_section(radius: length, sides: uint) -> profile {
+    profile {
+        outer: [
+            for i in 0..sides {
+                let angle = 360deg *
+                i /
+                sides
+                [radius * cos(angle), radius * sin(angle)]
+            }
+        ],
+    }
+}
+// The bail legs reach the lever, and the rounded crown clears the lid catch.
+draw_bail = sweep {
+    profile: round_section(1.13mm, 12),
+    path: path {
+        points: [
+            [-7.2mm, -20.3mm, 0mm],
+            for i in 0..17 {
+                let heading = 180deg -
+                11.25deg *
+                i
+                [7.2mm * cos(heading), 3.5mm + 7.2mm * sin(heading), 0mm]
+            },
+            [7.2mm, -20.3mm, 0mm],
+        ],
+        up_hint: [0, 0, 1],
+    },
+} |
+    paint(all, stainless)
+
+// Two fork leaves and a center knuckle share a through pin with radial clearance.
+part hinge_leaf(width: length, seat: length) -> shape {
+    extrude {
+        profile: {
+            outer: [
+                for i in 0..25 {
+                    let angle = 45deg +
+                    315deg *
+                    i /
+                    24
+                    [4.8mm * cos(angle), 4.8mm * sin(angle)]
+                },
+                [8.4mm, 1.1mm],
+                [10mm, 3.2mm],
+                [10mm, seat],
+                [7.1mm, seat],
+                [6.2mm, 3.4mm],
+            ],
+            holes: [
+                [
+                    for i in 0..24 {
+                        let angle = -15deg *
+                        i
+                        [2.13mm * cos(angle), 2.13mm * sin(angle)]
+                    }
+                ]
+            ],
+        },
+        height: width,
+    } |
+    paint(all, anodized)
+}
+hinge_fork = hinge_leaf(8.4mm, 7.05mm - fit_gap) | rotate_z(-90deg)
+hinge_knuckle = hinge_leaf(13.6mm, 6.2mm - fit_gap) | rotate_z(90deg)
+hinge_pin = revolve {
+    points_rz: [
+        [0mm, -16.5mm],
+        [2.5mm, -16.5mm],
+        [2.85mm, -16.15mm],
+        [2.85mm, -15.47mm],
+        [2mm, -15.47mm],
+        [2mm, 15.47mm],
+        [2.85mm, 15.47mm],
+        [2.85mm, 16.15mm],
+        [2.5mm, 16.5mm],
+        [0mm, 16.5mm]
+    ],
+    segments: 24,
+} |
+    rotate_z(-90deg) |
+    paint(all, stainless)
+
+// The valve stem clears the wall bore. A stepped bezel seats beneath the fluted cap.
+valve_stem = revolve {
+    points_rz: [
+        [0mm, -5.7mm],
+        [3.72mm, -5.7mm],
+        [4.05mm, -5.37mm],
+        [4.05mm, fit_gap],
+        [8.2mm, fit_gap],
+        [8.8mm, 0.67mm],
+        [8.8mm, 1.37mm],
+        [8.2mm, 1.97mm],
+        [0mm, 1.97mm]
+    ],
+    segments: 32,
+} |
+    rotate_z(-90deg) |
+    paint(all, stainless)
+
+fn fluted_outline(radius: length, flute: length) -> profile {
+    profile {
+        outer: [
+            for tooth in 0..24 {
+                for flank in 0..4 {
+                    let angle = 15deg *
+                    tooth +
+                    3.75deg *
+                    flank
+                    let r = if flank ==
+                    0 ||
+                    flank ==
+                    3 { radius - flute } else { radius }
+                    [r * cos(angle), r * sin(angle)]
+                }
+            }
+        ],
+    }
+}
+valve_cap_blank = loft {
+    sections: [
+        { profile: fluted_outline(8.5mm, 0.4mm), seam_index: 0 },
+        {
+            profile: fluted_outline(9.65mm, 0.85mm),
+            transform: { translate: [0mm, 1.1mm, 0mm] },
+            seam_index: 0
+        },
+        {
+            profile: fluted_outline(9.65mm, 0.85mm),
+            transform: { translate: [0mm, 4.7mm, 0mm] },
+            seam_index: 0
+        },
+        {
+            profile: fluted_outline(8.6mm, 0.32mm),
+            transform: { translate: [0mm, 5.7mm, 0mm] },
+            seam_index: 0
+        },
+    ],
+}
+vent = cylinder(0.9mm, 2.2mm, 12)
+valve_cap = difference(
+    valve_cap_blank,
+    vent |
+    translate(-2.75mm, 5.7mm, 0mm),
+    vent |
+    translate(0mm, 5.7mm, 0mm),
+    vent |
+    translate(2.75mm, 5.7mm, 0mm)
+) |
+    rotate_z(-90deg) |
+    paint(all, anodized)
+
+// The liner sits on a flush tray. The two rear bays and front accessory well are open to the shell cavity.
+let tray_top_y = floor_y + fit_gap + 4mm
+let foam_top_y = tray_top_y + fit_gap + 21mm
+let receiver_x = -case_width * 0.17
+let accessory_x = case_width * 0.23
+equipment_tray = extrude {
+    profile: case_outline(half_width - 13.35mm, half_depth - 13.35mm, 11mm),
+    height: 4mm,
+    top_chamfer: 0.8mm,
+    bottom_chamfer: 0.45mm,
+} |
+    paint(all, tray_polymer)
+foam_blank = extrude {
+    profile: case_outline(half_width - 14mm, half_depth - 14mm, 12.5mm),
+    height: 21mm,
+    top_chamfer: 1.3mm,
+    bottom_chamfer: 0.4mm,
+} |
+    translate(0mm, foam_top_y - 10.5mm, 0mm)
+receiver_well = chamfered_box(case_width * 0.42, 31mm, case_depth - 59mm, 3mm) |
+    translate(receiver_x, foam_top_y - 5mm, -6mm)
+accessory_well = chamfered_box(case_width * 0.29, 20mm, case_depth * 0.27, 2.8mm) |
+    translate(accessory_x, foam_top_y + 1mm, -case_depth * 0.21)
+lead_well = chamfered_box(case_width * 0.29, 22mm, case_depth * 0.25, 3mm) |
+    translate(accessory_x, foam_top_y + 1mm, case_depth * 0.2)
+foam_insert = difference(foam_blank, receiver_well, accessory_well, lead_well) |
+    paint(all, closed_cell_foam)
+
+root { source: finished_lower, name: "Ribbed Lower Shell" }
+root { source: finished_lid, name: "Chamfered Lid OPS-07" }
+root {
+    source: parting_seal,
+    name: "Recessed Perimeter Seal",
+    translate: [0mm, (seam_y + lid_seat_y) / 2, 0mm]
+}
+root { source: handle_grip, name: "Tapered Carry Grip" }
+root {
+    source: equipment_tray,
+    name: "Molded Equipment Tray",
+    translate: [0mm, tray_top_y - 2mm, 0mm]
+}
+root { source: foam_insert, name: "Three-Bay Foam Insert" }
+root {
+    source: valve_stem,
+    name: "Pressure Valve Bezel",
+    translate: [half_width - armor_setback, valve_y, valve_z]
+}
+root {
+    source: valve_cap,
+    name: "Fluted Pressure Valve Cap",
+    translate: [half_width - armor_setback + 1.97mm + fit_gap, valve_y, valve_z]
+}
+
+for corner in 0..4 {
+    let angle = 45deg +
+    90deg *
+    corner
+    root {
+        source: corner_guard,
+        name: "Corner Impact Guard {corner}",
+        rotate_deg: [0deg, angle, 0deg],
+        translate: [
+            (half_width - armor_setback - corner_cut / 2) *
+            sin(angle) *
+            sqrt(2),
+            0mm,
+            (half_depth - armor_setback - corner_cut / 2) *
+            cos(angle) *
+            sqrt(2)
+        ],
+    }
+}
+for side in 0..2 {
+    let sign = 2 *
+    side -
+    1
+    root {
+        source: handle_bracket,
+        name: "Carry Grip Bracket {side}",
+        translate: [sign * grip_mount_x, grip_y, front_skin_z + fit_gap + bracket_depth / 2]
+    }
+    root {
+        source: latch_base,
+        name: "Draw Latch Recess Plate {side}",
+        translate: [sign * latch_x, latch_y, latch_floor_z + fit_gap + 1.75mm]
+    }
+    root {
+        source: latch_lever,
+        name: "Over-Center Draw Lever {side}",
+        translate: [sign * latch_x, latch_y, latch_floor_z + 2 * fit_gap + 6.1mm]
+    }
+    root {
+        source: draw_bail,
+        name: "Stainless Draw Bail {side}",
+        translate: [sign * latch_x, seam_y, half_depth + 1.65mm]
+    }
+    root {
+        source: keeper,
+        name: "Lid Catch {side}",
+        translate: [sign * latch_x, seam_y + 5.5mm, half_depth - 0.4mm + fit_gap + 1.55mm]
+    }
+    root {
+        source: hinge_fork,
+        name: "Rear Hinge Left Fork {side}",
+        translate: [sign * hinge_x - 11.15mm, hinge_y, hinge_z]
+    }
+    root {
+        source: hinge_fork,
+        name: "Rear Hinge Right Fork {side}",
+        translate: [sign * hinge_x + 11.15mm, hinge_y, hinge_z]
+    }
+    root {
+        source: hinge_knuckle,
+        name: "Rear Hinge Center Knuckle {side}",
+        translate: [sign * hinge_x, hinge_y, hinge_z]
+    }
+    root {
+        source: hinge_pin,
+        name: "Rear Hinge Pin {side}",
+        translate: [sign * hinge_x, hinge_y, hinge_z]
+    }
+}

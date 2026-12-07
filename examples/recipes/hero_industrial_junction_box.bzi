@@ -1,0 +1,563 @@
+bzi 1
+name = "IP67 Industrial Junction Box"
+
+param box_width: length = 160mm [130mm..210mm]
+param box_depth: length = 115mm [95mm..150mm]
+param box_height: length = 64mm [52mm..88mm]
+param wall_thickness: length = 6mm [4mm..9mm]
+
+texture brushed_grain = brushed_metal {
+    width: 256,
+    height: 512,
+    color_a: [0.27, 0.31, 0.34, 1],
+    color_b: [0.57, 0.61, 0.64, 1],
+    streaks: 152,
+    seed: 67,
+}
+material cast_aluminum { base_color: [0.052, 0.103, 0.131, 1], metallic: 0.45, roughness: 0.59 }
+material brushed_steel {
+    metallic: 0.91,
+    roughness: 0.35,
+    base_color_texture: { texture: brushed_grain }
+}
+material stainless { base_color: [0.31, 0.35, 0.39, 1], metallic: 0.94, roughness: 0.24 }
+material brass { base_color: [0.69, 0.39, 0.12, 1], metallic: 0.9, roughness: 0.27 }
+material elastomer { base_color: [0.015, 0.021, 0.023, 1], metallic: 0, roughness: 0.86 }
+
+let half_width = box_width / 2
+let half_depth = box_depth / 2
+let cavity_width = box_width - 2 * wall_thickness
+let cavity_depth = box_depth - 2 * wall_thickness
+let cavity_corner = 21.2mm
+let corner_offset = 2 - sqrt(2)
+let seat_clearance = 0.05mm
+let bolt_x = half_width - 8.5mm
+let bolt_z = half_depth - 8.5mm
+let gland_y = box_height * 0.43
+let gland_spacing = 18mm
+let boss_face = half_width + 5mm
+let washer_height = 0.8mm
+let gland_seat = boss_face + washer_height + 2 * seat_clearance
+
+fn clipped_rectangle(width: length, depth: length, corner: length) -> [[length; 2]; 8] {
+    let x = width /
+    2
+    let z = depth /
+    2
+    [
+        [-x + corner, -z],
+        [x - corner, -z],
+        [x, -z + corner],
+        [x, z - corner],
+        [x - corner, z],
+        [-x + corner, z],
+        [-x, z - corner],
+        [-x, -z + corner],
+    ]
+}
+
+fn side(index: int) -> int { 2 * index - 1 }
+
+part seal_profile(
+    width: length,
+    depth: length,
+    corner: length,
+    band: length,
+    height: length
+) -> shape {
+    let inner = clipped_rectangle(width - 2 * band, depth - 2 * band, corner - corner_offset * band)
+    extrude {
+        profile: {
+            outer: clipped_rectangle(width, depth, corner),
+            holes: [[for index in 0..8 { inner[7 - index] }]],
+        },
+        height: height,
+    }
+}
+
+part hex_prism(across_flats: length, height: length) -> shape {
+    let radius = across_flats /
+    (2 * cos(30deg))
+    extrude {
+        profile: {
+            outer: [
+                for index in 0..6 {
+                    let angle = index *
+                    60deg
+                    [radius * cos(angle), radius * sin(angle)]
+                }
+            ],
+        },
+        height: height,
+    }
+}
+
+fn ribbed_outline(width: length, depth: length) -> [[length; 2]] {
+    let x = width /
+    2
+    let z = depth /
+    2
+    [
+        [-x + 2mm, -z],
+        for corner in 0..2 {
+            for rib in 0..3 {
+                let rib_x = if corner ==
+                0 { -x + 11mm + rib * 7mm } else { x - 25mm + rib * 7mm }
+                [rib_x - 1.7mm, -z],
+                [rib_x - 1.35mm, -z - 4.2mm],
+                [rib_x + 1.35mm, -z - 4.2mm],
+                [rib_x + 1.7mm, -z],
+            }
+        },
+        [x - 2mm, -z],
+        [x, -z + 2mm],
+        [x, z - 2mm],
+        [x - 2mm, z],
+        for corner in 0..2 {
+            for rib in 0..3 {
+                let rib_x = if corner ==
+                0 { x - 11mm - rib * 7mm } else { -x + 25mm - rib * 7mm }
+                [rib_x + 1.7mm, z],
+                [rib_x + 1.35mm, z + 4.2mm],
+                [rib_x - 1.35mm, z + 4.2mm],
+                [rib_x - 1.7mm, z],
+            }
+        },
+        [-x + 2mm, z],
+        [-x, z - 2mm],
+        [-x, -z + 2mm],
+    ]
+}
+
+let ear_z = half_depth - 15mm
+let mount_base_height = 5.5mm
+
+fn slot_outline(cx: length, cz: length) -> [[length; 2]] {
+    [
+        for end in 0..2 {
+            for index in 0..9 {
+                let angle = 90deg -
+                end *
+                180deg -
+                index *
+                22.5deg
+                [cx - side(end) * 4mm + 2.75mm * cos(angle), cz + 2.75mm * sin(angle)]
+            }
+        }
+    ]
+}
+
+fn mounting_outline(width: length, depth: length, tab_z: length) -> [[length; 2]] {
+    let x = width /
+    2
+    let z = depth /
+    2
+    [
+        [-x + 1.4mm, -z],
+        [x - 1.4mm, -z],
+        [x, -z + 1.4mm],
+        for index in 0..2 {
+            let center = side(index) *
+            tab_z
+            [x, center - 11.5mm],
+            [x + 14mm, center - 9.5mm],
+            [x + 17mm, center - 6.5mm],
+            [x + 17mm, center + 6.5mm],
+            [x + 14mm, center + 9.5mm],
+            [x, center + 11.5mm],
+        },
+        [x, z - 1.4mm],
+        [x - 1.4mm, z],
+        [-x + 1.4mm, z],
+        [-x, z - 1.4mm],
+        for index in 0..2 {
+            let center = -side(index) *
+            tab_z
+            [-x, center + 11.5mm],
+            [-x - 14mm, center + 9.5mm],
+            [-x - 17mm, center + 6.5mm],
+            [-x - 17mm, center - 6.5mm],
+            [-x - 14mm, center - 9.5mm],
+            [-x, center - 11.5mm],
+        },
+        [-x, -z + 1.4mm],
+    ]
+}
+
+mounting_flange = extrude {
+    profile: {
+        outer: mounting_outline(box_width + 4mm, box_depth + 10mm, ear_z),
+        holes: [
+            for x in 0..2 {
+                for z in 0..2 { slot_outline(side(x) * (half_width + 9mm), side(z) * ear_z) }
+            }
+        ],
+    },
+    height: mount_base_height,
+} |
+    translate(0mm, mount_base_height / 2, 0mm)
+
+// The extrusion carries the cooling fins; the sealing flange bridges the ribs.
+cast_blank = extrude {
+    profile: { outer: ribbed_outline(box_width, box_depth) },
+    height: box_height -
+    8mm -
+    2.5mm,
+    top_chamfer: 0.5mm,
+    bottom_chamfer: 0.5mm,
+} |
+    translate(0mm, (box_height - 8mm + 2.5mm) / 2, 0mm)
+sealing_flange = chamfered_box(box_width + 3mm, 8.8mm, box_depth + 10mm, 0.9mm) |
+    translate(0mm, box_height - 4.4mm, 0mm)
+cast_stock = union(cast_blank, sealing_flange, mounting_flange)
+cavity = extrude {
+    profile: { outer: clipped_rectangle(cavity_width, cavity_depth, cavity_corner) },
+    height: box_height -
+    wall_thickness +
+    3mm,
+    bottom_chamfer: 1mm,
+} |
+    translate(0mm, (box_height + wall_thickness + 3mm) / 2, 0mm)
+hollow_body = difference(cast_stock, cavity)
+
+// The outboard chamfer leaves a rectangular fusion seam on each gland pad.
+boss_pad = extrude {
+    profile: { outer: [[-13mm, -14.5mm], [13mm, -14.5mm], [13mm, 14.5mm], [-13mm, 14.5mm]] },
+    height: 8mm,
+    top_chamfer: 0.75mm,
+} |
+    rotate_z(-90deg)
+front_boss = boss_pad | translate(half_width + 1mm, gland_y, gland_spacing)
+rear_boss = boss_pad | translate(half_width + 1mm, gland_y, -gland_spacing)
+bossed_body = union(hollow_body, front_boss, rear_boss)
+// Beveling recovers logical polygons and selects both concave casting fillets by origin.
+filleted_body = bevel_edges {
+    source: bossed_body,
+    selector: { or: [on_seam("hollow_body", "front_boss"), on_seam("hollow_body", "rear_boss")] },
+    width: 1mm,
+    segments: 4,
+    assertion: non_empty,
+}
+
+// The clipped corners keep the continuous gasket channel inside the bolt circle.
+let groove_width = box_width - 1.6mm
+let groove_depth = box_depth - 1.6mm
+let groove_corner = 21.5mm
+let groove_band = 2.2mm
+let groove_recess = 1.5mm
+channel_tool = seal_profile(
+    groove_width,
+    groove_depth,
+    groove_corner,
+    groove_band,
+    2 *
+    groove_recess
+) |
+    translate(0mm, box_height, 0mm)
+gasket = seal_profile(
+    groove_width -
+    2 *
+    seat_clearance,
+    groove_depth -
+    2 *
+    seat_clearance,
+    groove_corner -
+    corner_offset *
+    seat_clearance,
+    groove_band -
+    2 *
+    seat_clearance,
+    groove_recess -
+    seat_clearance
+) |
+    paint(all, elastomer)
+
+bolt_well = cylinder(2.19mm, 10mm, 24) | translate(0mm, box_height - 4mm, 0mm)
+gland_bore = cylinder(6.05mm, wall_thickness + 13mm, 40) |
+    rotate_z(-90deg) |
+    translate(half_width + (5mm - wall_thickness) / 2, gland_y, 0mm)
+vented_casting = difference(
+    filleted_body,
+    for x in 0..2 {
+        for z in 0..2 { bolt_well | translate(side(x) * bolt_x, 0mm, side(z) * bolt_z) }
+    },
+    for port in 0..2 { gland_bore | translate(0mm, 0mm, side(port) * gland_spacing) },
+    channel_tool
+)
+rated_casting = tag_faces {
+    source: vented_casting,
+    selector: { and: [from("cast_blank"), { facing: { dir: [0, 0, 1], angle_tol_deg: 2deg } }] },
+    tag: "rating_panel",
+    assertion: non_empty,
+}
+housing_uv = rated_casting | paint(all, cast_aluminum) | auto_uv(48deg, 512, 6)
+housing_baked = bake_surface_maps {
+    source: housing_uv,
+    resolution: 512,
+    gutter_px: 4,
+    edge_wear: {
+        wear_color: [0.42, 0.47, 0.48],
+        wear_roughness: 0.39,
+        wear_metallic: 0.92,
+        dihedral_threshold_deg: 32deg,
+        wear_width_m: 1.35mm,
+        intensity: 0.73,
+    },
+    cavity_ao: {
+        ao_darkening: 0.29,
+        ao_roughness_boost: 0.13,
+        ray_samples: 8,
+        max_distance_m: 12mm,
+    },
+    micro_roughness_noise: {
+        scale: 42,
+        octaves: 3,
+        persistence_bp: 540,
+        seed: 67,
+        amplitude: 0.11
+    },
+}
+let panel_center_y = (mount_base_height + box_height - 8.8mm) / 2
+housing_badge = project_decal {
+    source: housing_baked,
+    face_selector: { tag: "rating_panel" },
+    projection: planar {
+        origin: [0mm, panel_center_y, half_depth],
+        u_axis: [1, 0, 0],
+        v_axis: [0, 1, 0],
+        width_m: 60mm,
+        height_m: 24mm,
+        max_depth_m: 0.6mm,
+        front_facing_only: true,
+    },
+    pattern: badge {
+        border_color: [0.84, 0.54, 0.17, 1],
+        fill_color: [0.025, 0.042, 0.048, 1],
+        text: "",
+        text_color: [0.95, 0.88, 0.74, 1],
+    },
+    resolution: 512,
+    gutter_px: 4,
+}
+// Use a square projector so the four-character IP rating keeps natural 2:3 glyph proportions.
+housing = project_decal {
+    source: housing_badge,
+    face_selector: { tag: "rating_panel" },
+    projection: planar {
+        origin: [0mm, panel_center_y, half_depth],
+        u_axis: [1, 0, 0],
+        v_axis: [0, 1, 0],
+        width_m: 54mm,
+        height_m: 54mm,
+        max_depth_m: 0.6mm,
+        front_facing_only: true,
+    },
+    pattern: text { text: "IP67", color: [0.95, 0.88, 0.74, 1], stroke_width: 0.044 },
+    resolution: 512,
+    gutter_px: 4,
+}
+
+// The underside register enters the cavity with 0.05 mm clearance at all eight walls.
+let lid_top = 5.7mm
+let clamp_height = 2.6mm
+let bolt_seat = clamp_height + seat_clearance
+lid_skirt = extrude {
+    profile: {
+        outer: clipped_rectangle(box_width + 2mm, box_depth + 9mm, 2mm),
+        holes: [
+            for x in 0..2 {
+                for z in 0..2 {
+                    [
+                        for index in 0..20 {
+                            let angle = -18deg *
+                            index
+                            [
+                                side(x) *
+                                bolt_x +
+                                2.28mm *
+                                cos(angle),
+                                side(z) *
+                                bolt_z +
+                                2.28mm *
+                                sin(angle)
+                            ]
+                        }
+                    ],
+                }
+            }
+        ],
+    },
+    height: clamp_height,
+} |
+    translate(0mm, clamp_height / 2, 0mm)
+lid_face = extrude {
+    profile: { outer: clipped_rectangle(box_width - 5mm, box_depth - 5mm, 22mm) },
+    height: lid_top -
+    clamp_height +
+    0.75mm,
+    top_chamfer: 1.1mm,
+    bottom_chamfer: 0.4mm,
+} |
+    translate(0mm, (lid_top + clamp_height - 0.75mm) / 2, 0mm)
+register = extrude {
+    profile: {
+        outer: clipped_rectangle(
+            cavity_width -
+            2 *
+            seat_clearance,
+            cavity_depth -
+            2 *
+            seat_clearance,
+            cavity_corner -
+            corner_offset *
+            seat_clearance
+        ),
+    },
+    height: 2.5mm,
+    bottom_chamfer: 0.45mm,
+} |
+    translate(0mm, -0.8mm, 0mm)
+lid = union(lid_skirt, lid_face, register) | paint(all, brushed_steel)
+
+bolt_blank = revolve {
+    points_rz: [
+        [0mm, -9.5mm],
+        [1.65mm, -9.5mm],
+        [2mm, -9.1mm],
+        [2mm, 0mm],
+        [3.48mm, 0mm],
+        [3.8mm, 0.3mm],
+        [3.8mm, 3.25mm],
+        [3.25mm, 3.8mm],
+        [0mm, 3.8mm]
+    ],
+    segments: 32,
+}
+socket_tool = hex_prism(3mm, 2.8mm) | translate(0mm, 2.95mm, 0mm)
+socket_bolt = difference(bolt_blank, socket_tool) |
+    paint(all, stainless)
+
+// The open gland body combines wrench flats, turned reliefs and a recessed elastomer insert.
+let gland_stem = wall_thickness + 9mm
+cable_gland = revolve {
+    points_rz: [
+        [3.75mm, -gland_stem],
+        [5.35mm, -gland_stem],
+        [5.8mm, -gland_stem + 0.45mm],
+        [5.8mm, 0mm],
+        [9.35mm, 0mm],
+        [10.2mm, 0.75mm],
+        [10.2mm, 1.25mm],
+        [7.13mm, 1.25mm],
+        [7.13mm, 6.65mm],
+        [9.15mm, 6.65mm],
+        [9.15mm, 7.35mm],
+        [7.4mm, 8mm],
+        [8.75mm, 8.75mm],
+        [8.75mm, 11.6mm],
+        [8.15mm, 11.6mm],
+        [8.15mm, 12.45mm],
+        [8.75mm, 12.45mm],
+        [8.75mm, 15.35mm],
+        [8.2mm, 15.35mm],
+        [8.2mm, 16.2mm],
+        [8.55mm, 16.2mm],
+        [7.1mm, 18.55mm],
+        [5.18mm, 18.55mm],
+        [5.18mm, 16.85mm],
+        [3.75mm, 16mm],
+    ],
+    segments: 48,
+} |
+    paint(all, brass)
+wrench_collar = revolve {
+    points_rz: [
+        [8.32mm, 1.3mm],
+        [10.05mm, 1.3mm],
+        [10.9mm, 2.05mm],
+        [10.9mm, 5.85mm],
+        [10.05mm, 6.6mm],
+        [8.32mm, 6.6mm]
+    ],
+    segments: 6,
+} |
+    rotate_y(30deg) |
+    paint(all, brass)
+washer = revolve {
+    points_rz: [[6.03mm, 0mm], [9.65mm, 0mm], [9.65mm, washer_height], [6.03mm, washer_height]],
+    segments: 40,
+} |
+    paint(all, elastomer)
+compression_insert = revolve {
+    points_rz: [
+        [3.55mm, 17.05mm],
+        [5.05mm, 17.05mm],
+        [5.05mm, 18.35mm],
+        [3.8mm, 18.35mm],
+        [3.55mm, 18.05mm]
+    ],
+    segments: 40,
+} |
+    paint(all, elastomer)
+
+junction_box = group {
+    children: [
+        { source: housing, name: "Die-Cast Housing" },
+        {
+            source: gasket,
+            name: "Perimeter Gasket",
+            translate: [0mm, box_height - (groove_recess - seat_clearance) / 2, 0mm]
+        },
+        {
+            source: lid,
+            name: "Brushed Stainless Lid",
+            translate: [0mm, box_height + seat_clearance, 0mm]
+        },
+        for x in 0..2 {
+            for z in 0..2 {
+                {
+                    source: socket_bolt,
+                    name: "M4 Socket-Head Bolt {x}-{z}",
+                    translate: [
+                        side(x) *
+                        bolt_x,
+                        box_height +
+                        seat_clearance +
+                        bolt_seat,
+                        side(z) *
+                        bolt_z
+                    ],
+                },
+            }
+        },
+        for port in 0..2 {
+            let z = side(port) *
+            gland_spacing
+            {
+                source: washer,
+                name: "Gland Sealing Washer {port}",
+                translate: [boss_face + seat_clearance, gland_y, z],
+                rotate_deg: [0deg, 0deg, -90deg],
+            },
+            {
+                source: cable_gland,
+                name: "Brass Cable Gland {port}",
+                translate: [gland_seat, gland_y, z],
+                rotate_deg: [0deg, 0deg, -90deg],
+            },
+            {
+                source: wrench_collar,
+                name: "Hexagonal Wrench Collar {port}",
+                translate: [gland_seat, gland_y, z],
+                rotate_deg: [0deg, 0deg, -90deg],
+            },
+            {
+                source: compression_insert,
+                name: "Compression Insert {port}",
+                translate: [gland_seat, gland_y, z],
+                rotate_deg: [0deg, 0deg, -90deg],
+            },
+        }
+    ],
+}
+root { source: junction_box, name: "IP67 Industrial Junction Box" }
