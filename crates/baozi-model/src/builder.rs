@@ -2,18 +2,19 @@
 
 use std::collections::BTreeMap;
 
+use crate::LoftSection;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::MaterialDef;
 use crate::ops::{DeformKind, ShellDirection};
 use crate::profile::Profile2D;
 use crate::recipe::{
-    ALIGN_AXES_REQUIRED, AnimationTrackDef, ExternalCleanupStep, InstanceNode, NodeDef, Recipe,
-    TrackValues, TransformDef,
+    ALIGN_AXES_REQUIRED, AnimationTrackDef, ExternalCleanupStep, InstanceNode, NodeDef, PathSpec,
+    Recipe, TrackValues, TransformDef,
 };
 use crate::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
-use crate::{LoftSection, Path3D};
 
 mod procedural;
+mod surface;
 
 /// Builds a Recipe v1 while preserving authored placement and animation order.
 /// Duplicate definitions and materials are reported by [`Self::build`].
@@ -46,20 +47,40 @@ impl RecipeBuilder {
         self.define(name, NodeDef::Box { size })
     }
 
-    /// Sweeps a 2D profile along a 3D path using rotation-minimizing frames.
+    /// Sweeps a 2D profile along a sampled or declarative path using rotation-minimizing frames.
     pub fn sweep(
         self,
         name: impl Into<String>,
         profile: Profile2D,
-        path: Path3D,
+        path: impl Into<PathSpec>,
         scale_end: Option<f64>,
     ) -> Self {
         self.define(
             name,
             NodeDef::Sweep {
                 profile,
-                path,
+                path: path.into(),
                 scale_end,
+                profile_scale_curve: None,
+            },
+        )
+    }
+
+    /// Sweeps a profile with piecewise-linear scale knots `[t, scale]` at normalized path lengths.
+    pub fn sweep_with_scale_curve(
+        self,
+        name: impl Into<String>,
+        profile: Profile2D,
+        path: impl Into<PathSpec>,
+        profile_scale_curve: Vec<[f64; 2]>,
+    ) -> Self {
+        self.define(
+            name,
+            NodeDef::Sweep {
+                profile,
+                path: path.into(),
+                scale_end: None,
+                profile_scale_curve: Some(profile_scale_curve),
             },
         )
     }
@@ -264,6 +285,10 @@ pub(crate) fn check_recipe_depth(recipe: &Recipe) -> Result<(), ModelError> {
             | NodeDef::PaintMaterial { selector, .. }
             | NodeDef::TagFaces { selector, .. }
             | NodeDef::InsetFaces { selector, .. }
+            | NodeDef::ProjectDecal {
+                face_selector: selector,
+                ..
+            }
             | NodeDef::ExtrudeFaces { selector, .. } => {
                 check_tree(std::slice::from_ref(selector), 3, |selector| {
                     Ok(match selector {
@@ -369,6 +394,10 @@ pub(crate) fn discard_deep_recipe(recipe: Recipe) {
             | NodeDef::PaintMaterial { selector, .. }
             | NodeDef::TagFaces { selector, .. }
             | NodeDef::InsetFaces { selector, .. }
+            | NodeDef::ProjectDecal {
+                face_selector: selector,
+                ..
+            }
             | NodeDef::ExtrudeFaces { selector, .. } => {
                 drain(vec![selector], |node, pending| match node {
                     FaceSelector::Not(inner) => pending.push(*inner),
@@ -398,7 +427,7 @@ fn drain_edge(node: EdgeSelector, pending: &mut Vec<EdgeSelector>) {
 }
 
 // Visit the typed numbers before serde_json can encode a non-finite Option as null.
-fn normalize_numbers<'a, T: 'a + Copy + Into<f64> + From<f32>>(
+pub(crate) fn normalize_numbers<'a, T: 'a + Copy + Into<f64> + From<f32>>(
     values: impl IntoIterator<Item = &'a mut T>,
 ) -> Result<(), ModelError> {
     for value in values {
@@ -567,15 +596,14 @@ fn normalize_node(node: &mut NodeDef) -> Result<(), ModelError> {
             profile,
             path,
             scale_end,
+            profile_scale_curve,
         } => {
             normalize_profile(profile)?;
+            path.normalize_floats()?;
             normalize_numbers(
-                path.points
+                scale_end
                     .iter_mut()
-                    .chain(&mut path.up_hint)
-                    .flatten()
-                    .chain([&mut path.twist_deg])
-                    .chain(scale_end),
+                    .chain(profile_scale_curve.iter_mut().flatten().flatten()),
             )
         }
         NodeDef::Loft { sections, .. } => sections.iter_mut().try_for_each(|section| {
@@ -686,6 +714,30 @@ fn normalize_node(node: &mut NodeDef) -> Result<(), ModelError> {
                 .chain(fit_box_m.iter_mut().flatten()),
         ),
         NodeDef::CollisionProxy { margin_m, .. } => normalize_numbers([margin_m]),
+        NodeDef::AutoUv {
+            angle_threshold_deg,
+            ..
+        } => normalize_numbers([angle_threshold_deg]),
+        NodeDef::BakeSurfaceMaps {
+            edge_wear,
+            cavity_ao,
+            micro_roughness_noise,
+            ..
+        } => surface::normalize_bake(
+            edge_wear.as_mut(),
+            cavity_ao.as_mut(),
+            micro_roughness_noise.as_mut(),
+        ),
+        NodeDef::ProjectDecal {
+            face_selector,
+            projection,
+            pattern,
+            ..
+        } => {
+            normalize_selector(face_selector)?;
+            surface::normalize_projection(projection)?;
+            surface::normalize_pattern(pattern)
+        }
         NodeDef::Mirror { .. }
         | NodeDef::Boolean { .. }
         | NodeDef::AttachSocket { .. }

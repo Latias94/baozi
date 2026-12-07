@@ -73,6 +73,9 @@ impl Evaluator<'_, '_> {
             | NodeDef::Subdivide { .. }
             | NodeDef::PaintMaterial { .. }
             | NodeDef::TagFaces { .. } => self.eval_modifier(op, name),
+            NodeDef::AutoUv { .. }
+            | NodeDef::BakeSurfaceMaps { .. }
+            | NodeDef::ProjectDecal { .. } => self.eval_surface(op, name),
             NodeDef::DefineSockets { source, sockets } => {
                 let mut value = self.eval(source)?.as_ref().clone();
                 self.ledger

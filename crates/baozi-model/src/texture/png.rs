@@ -8,6 +8,9 @@ const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const MAX_DEFLATE_BLOCK: usize = u16::MAX as usize;
 const PNG_LIMIT: u32 = i32::MAX as u32;
 const ADLER_MODULUS: u32 = 65_521;
+// Signature, IHDR, IDAT header and zlib header. The first stored block follows.
+const STORED_BLOCKS: usize = 8 + 12 + 13 + 8 + 2;
+const STORED_HEADER: usize = 5;
 
 #[derive(Clone, Copy)]
 pub(super) enum Format {
@@ -40,7 +43,7 @@ pub(super) struct Layout {
     row_bytes: usize,
     filtered_bytes: usize,
     idat_bytes: u32,
-    png_bytes: usize,
+    pub(super) png_bytes: usize,
 }
 
 impl Layout {
@@ -137,6 +140,46 @@ impl Layout {
         finish_chunk(&mut output, iend, control)?;
         debug_assert_eq!(output.len(), self.png_bytes);
         Ok(output)
+    }
+}
+
+/// Random access to PNGs produced by `Layout::encode`. The model knows which
+/// images it generated, so it can sample them without a second raster allocation.
+pub(super) struct StoredPixels<'a> {
+    bytes: &'a [u8],
+    layout: Layout,
+}
+
+impl<'a> StoredPixels<'a> {
+    pub(super) fn new(bytes: &'a [u8]) -> Option<Self> {
+        let header = bytes.get(..STORED_BLOCKS)?;
+        let width = u32::from_be_bytes(header[16..20].try_into().ok()?);
+        let height = u32::from_be_bytes(header[20..24].try_into().ok()?);
+        let format = match header[25] {
+            2 => Format::Rgb,
+            6 => Format::Rgba,
+            _ => return None,
+        };
+        let layout = Layout::new(width, height, format).ok()?;
+        (bytes.len() == layout.png_bytes && header.starts_with(SIGNATURE))
+            .then_some(Self { bytes, layout })
+    }
+
+    pub(super) fn dimensions(&self) -> [usize; 2] {
+        [self.layout.width as usize, self.layout.height as usize]
+    }
+
+    pub(super) fn pixel(&self, x: usize, y: usize) -> [f32; 4] {
+        let channels = self.layout.format.channels();
+        let filtered = y * (1 + self.layout.row_bytes) + 1 + x * channels;
+        let mut rgba = [1.0; 4];
+        for (channel, value) in rgba[..channels].iter_mut().enumerate() {
+            let offset = filtered + channel;
+            let block = offset / MAX_DEFLATE_BLOCK;
+            *value =
+                f32::from(self.bytes[STORED_BLOCKS + (block + 1) * STORED_HEADER + offset]) / 255.0;
+        }
+        rgba
     }
 }
 

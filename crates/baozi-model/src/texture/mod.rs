@@ -5,14 +5,17 @@ use std::collections::BTreeMap;
 use baozi_core::{Image, ImageData, Scene, Texture, TextureId};
 use serde::{Deserialize, Serialize};
 
-use crate::budget::{ModelLedger, overflow};
+use crate::budget::{ModelLedger, overflow, product};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 
+pub(crate) mod baked;
+mod noise;
 mod png;
 mod sample;
 mod slot;
 
+pub(crate) use noise::perlin_fbm;
 pub use slot::TextureSlotDef;
 
 /// A procedural image sampled at pixel centers and embedded as an 8-bit PNG.
@@ -136,6 +139,42 @@ pub enum TextureDef {
         #[serde(default = "unit_strength", skip_serializing_if = "default_strength")]
         strength: f32,
     },
+    /// Tileable fractal Brownian motion built from periodic Perlin noise.
+    PerlinFbm {
+        /// Number of pixel columns.
+        width: u32,
+        /// Number of pixel rows.
+        height: u32,
+        /// Linear RGBA at noise value zero.
+        color_a: [f32; 4],
+        /// Linear RGBA at noise value one.
+        color_b: [f32; 4],
+        /// Base lattice period along each UV axis, in `1..=256`.
+        scale: u32,
+        /// Number of octaves in `1..=6`. The period doubles each octave.
+        octaves: u32,
+        /// Amplitude multiplier per octave, in thousandths (`100..=900`).
+        persistence_bp: u32,
+        /// Seed for the lattice gradients.
+        seed: u64,
+    },
+    /// Tileable distance to the nearest seeded feature point in a cell grid.
+    WorleyCells {
+        /// Number of pixel columns.
+        width: u32,
+        /// Number of pixel rows.
+        height: u32,
+        /// Linear RGBA at distance zero.
+        color_a: [f32; 4],
+        /// Linear RGBA at a distance of one cell or more.
+        color_b: [f32; 4],
+        /// Cells along each UV axis, in `1..=256`.
+        cells: u32,
+        /// Feature-point displacement from cell centers, in thousandths (`0..=1000`).
+        jitter_bp: u32,
+        /// Seed for feature-point positions.
+        seed: u64,
+    },
 }
 
 /// UV component used by one-dimensional color patterns.
@@ -164,6 +203,35 @@ pub enum HeightSourceDef {
         streaks: u32,
         /// SplitMix64 seed.
         seed: u64,
+    },
+    /// The same periodic fractal noise used by [`TextureDef::PerlinFbm`].
+    PerlinFbm {
+        /// Base lattice period along each UV axis, in `1..=256`.
+        scale: u32,
+        /// Number of octaves in `1..=6`. The period doubles each octave.
+        octaves: u32,
+        /// Amplitude multiplier per octave, in thousandths (`100..=900`).
+        persistence_bp: u32,
+        /// Seed for the lattice gradients.
+        seed: u64,
+    },
+    /// The same periodic nearest-feature distance used by [`TextureDef::WorleyCells`].
+    Worley {
+        /// Cells along each UV axis, in `1..=256`.
+        cells: u32,
+        /// Feature-point displacement from cell centers, in thousandths (`0..=1000`).
+        jitter_bp: u32,
+        /// Seed for feature-point positions.
+        seed: u64,
+    },
+    /// Raised diamond peaks formed by intersecting diagonal grooves.
+    DiamondKnurl {
+        /// Periods of the diamond pattern along U, in `1..=256`.
+        cells_u: u32,
+        /// Periods of the diamond pattern along V, in `1..=256`.
+        cells_v: u32,
+        /// Height from groove to peak, in thousandths (`0..=1000`).
+        depth_bp: u32,
     },
 }
 
@@ -224,13 +292,22 @@ impl TextureDef {
                 height_source,
                 strength,
                 ..
-            } => {
-                !matches!(
-                    height_source,
-                    HeightSourceDef::BrushedMetal { streaks: 0, .. }
-                ) && strength.is_finite()
-                    && *strength >= 0.0
-            }
+            } => height_source.valid() && strength.is_finite() && *strength >= 0.0,
+            Self::PerlinFbm {
+                color_a,
+                color_b,
+                scale,
+                octaves,
+                persistence_bp,
+                ..
+            } => palette_in_range(color_a, color_b) && valid_fbm(*scale, *octaves, *persistence_bp),
+            Self::WorleyCells {
+                color_a,
+                color_b,
+                cells,
+                jitter_bp,
+                ..
+            } => palette_in_range(color_a, color_b) && valid_worley(*cells, *jitter_bp),
         };
         if !valid {
             return Err(invalid(
@@ -249,7 +326,9 @@ impl TextureDef {
             | Self::BrushedMetal { width, height, .. }
             | Self::Brick { width, height, .. }
             | Self::MetallicRoughness { width, height, .. }
-            | Self::NormalMap { width, height, .. } => (width, height),
+            | Self::NormalMap { width, height, .. }
+            | Self::PerlinFbm { width, height, .. }
+            | Self::WorleyCells { width, height, .. } => (width, height),
         }
     }
 
@@ -257,6 +336,22 @@ impl TextureDef {
         match self {
             Self::NormalMap { .. } => png::Format::Rgb,
             _ => png::Format::Rgba,
+        }
+    }
+
+    fn noise_work_per_pixel(&self) -> usize {
+        match *self {
+            Self::PerlinFbm { octaves, .. } => octaves as usize,
+            Self::WorleyCells { .. } => 1,
+            Self::NormalMap { height_source, .. } => {
+                // A normal evaluates the height twice along each axis.
+                4 * match height_source {
+                    HeightSourceDef::PerlinFbm { octaves, .. } => octaves as usize,
+                    HeightSourceDef::Worley { .. } | HeightSourceDef::DiamondKnurl { .. } => 1,
+                    HeightSourceDef::Sine { .. } | HeightSourceDef::BrushedMetal { .. } => 0,
+                }
+            }
+            _ => 0,
         }
     }
 
@@ -269,8 +364,36 @@ impl TextureDef {
         let (width, height) = self.dimensions();
         let layout = png::Layout::new(width, height, self.format())?;
         ledger.charge_texture(layout.working_bytes()?, width, height)?;
+        let steps_per_pixel = self.noise_work_per_pixel();
+        if steps_per_pixel != 0 {
+            let pixels = product(width as usize, height as usize)?;
+            ledger.charge_work(product(pixels, steps_per_pixel)?)?;
+        }
         let pixels = self.pixels(layout, control)?;
         layout.encode(&pixels, control)
+    }
+}
+
+impl HeightSourceDef {
+    fn valid(self) -> bool {
+        match self {
+            Self::Sine { .. } => true,
+            Self::BrushedMetal { streaks, .. } => streaks != 0,
+            Self::PerlinFbm {
+                scale,
+                octaves,
+                persistence_bp,
+                ..
+            } => valid_fbm(scale, octaves, persistence_bp),
+            Self::Worley {
+                cells, jitter_bp, ..
+            } => valid_worley(cells, jitter_bp),
+            Self::DiamondKnurl {
+                cells_u,
+                cells_v,
+                depth_bp,
+            } => valid_noise_period(cells_u) && valid_noise_period(cells_v) && depth_bp <= 1000,
+        }
     }
 }
 
@@ -311,6 +434,18 @@ fn unit(value: f32) -> bool {
 
 fn palette_in_range(first: &[f32; 4], second: &[f32; 4]) -> bool {
     first.iter().chain(second).copied().all(unit)
+}
+
+fn valid_noise_period(period: u32) -> bool {
+    (1..=256).contains(&period)
+}
+
+fn valid_fbm(scale: u32, octaves: u32, persistence_bp: u32) -> bool {
+    valid_noise_period(scale) && (1..=6).contains(&octaves) && (100..=900).contains(&persistence_bp)
+}
+
+fn valid_worley(cells: u32, jitter_bp: u32) -> bool {
+    valid_noise_period(cells) && jitter_bp <= 1000
 }
 
 fn default_axis(axis: &TextureAxis) -> bool {

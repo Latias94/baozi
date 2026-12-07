@@ -1,12 +1,16 @@
 //! Solid modeling operations on materialized polygon meshes.
 
+pub mod auto_uv;
+pub(crate) mod bake_surface;
 pub mod bevel_edges;
+pub(crate) mod decal;
 pub mod deform;
 pub mod face_ops;
 pub(crate) mod motion_swept;
 pub mod shell;
 pub mod slice;
 pub mod subdivide;
+pub(crate) mod surface_atlas;
 
 pub use bevel_edges::make_bevel_edges;
 pub use deform::{Axis, DeformKind, deform_sockets, make_deform};

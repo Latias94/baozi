@@ -1,12 +1,22 @@
 use baozi_core::vrm::{VrmData, VrmExpression, VrmMeta};
 use baozi_core::{
-    AnimationClip, AnimationTarget, AnimationValues, CustomAttributeData, ImageData, MetadataMap,
-    MetadataValue, MorphDelta, Primitive, Scene, TexcoordValues,
+    AnimationClip, AnimationTarget, AnimationValues, CustomAttributeData, ImageData, Material,
+    MetadataMap, MetadataValue, MorphDelta, Primitive, Scene, TexcoordValues,
 };
 
 use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
 use crate::error::ModelError;
+
+pub(crate) fn bill_material_clone(
+    material: &Material,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<(), ModelError> {
+    ledger.charge_memory(size_of::<Material>())?;
+    let mut bill = CloneCost { ledger, control };
+    bill.material(material)
+}
 
 pub(crate) fn bill_scene_clone(
     scene: &Scene,
@@ -36,10 +46,7 @@ pub(crate) fn bill_scene_clone(
         bill.rows(instance.morph_weights.as_deref().unwrap_or_default())?;
         bill.metadata(&instance.metadata)
     })?;
-    bill.arena(&scene.materials, |bill, material| {
-        bill.named(material.name.as_deref(), &material.metadata)?;
-        bill.rows(&material.bindings)
-    })?;
+    bill.arena(&scene.materials, CloneCost::material)?;
     bill.arena(&scene.material_variants, |bill, variant| {
         bill.named(variant.name.as_deref(), &variant.metadata)
     })?;
@@ -90,6 +97,11 @@ struct CloneCost<'ledger, 'control> {
 }
 
 impl CloneCost<'_, '_> {
+    fn material(&mut self, material: &Material) -> Result<(), ModelError> {
+        self.named(material.name.as_deref(), &material.metadata)?;
+        self.rows(&material.bindings)
+    }
+
     fn rows<T>(&mut self, rows: &[T]) -> Result<(), ModelError> {
         self.ledger.charge_buffer(rows.len(), size_of::<T>())
     }

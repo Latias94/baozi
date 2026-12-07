@@ -2,8 +2,9 @@ use crate::csg::CsgControl;
 use crate::error::ModelError;
 use crate::math::normalize;
 
+use super::noise::{diamond_knurl, splitmix64, worley};
 use super::png::{Layout, buffer};
-use super::{HeightSourceDef, TextureAxis, TextureDef};
+use super::{HeightSourceDef, TextureAxis, TextureDef, perlin_fbm};
 
 impl TextureDef {
     pub(super) fn pixels(
@@ -131,8 +132,45 @@ impl TextureDef {
                     )
                 }
             }),
+            Self::PerlinFbm {
+                color_a,
+                color_b,
+                scale,
+                octaves,
+                persistence_bp,
+                seed,
+                ..
+            } => noise_color(layout, control, color_a, color_b, |u, v| {
+                perlin_fbm(u, v, scale, octaves, persistence_bp, seed)
+            }),
+            Self::WorleyCells {
+                color_a,
+                color_b,
+                cells,
+                jitter_bp,
+                seed,
+                ..
+            } => noise_color(layout, control, color_a, color_b, |u, v| {
+                worley(u, v, cells, jitter_bp, seed)
+            }),
         }
     }
+}
+
+fn noise_color(
+    layout: Layout,
+    control: CsgControl<'_>,
+    color_a: [f32; 4],
+    color_b: [f32; 4],
+    amount: impl Fn(f64, f64) -> f64,
+) -> Result<Vec<u8>, ModelError> {
+    let start = color_a.map(f64::from);
+    let end = color_b.map(f64::from);
+    raster(layout, control, |row| {
+        let v = sample_center(row, layout.height);
+        let amount = &amount;
+        move |column| color_mix(start, end, amount(sample_center(column, layout.width), v))
+    })
 }
 
 fn ramp<const LANES: usize>(
@@ -161,9 +199,10 @@ fn raster<const LANES: usize, Row: Fn(u32) -> [u8; LANES]>(
     control.check()?;
     let mut pixels = buffer(layout.pixel_bytes)?;
     for row in 0..layout.height {
+        control.check()?;
         let sample = start_row(row);
         for column in 0..layout.width {
-            if column.is_multiple_of(4096) {
+            if column != 0 && column.is_multiple_of(1024) {
                 control.check()?;
             }
             pixels.extend_from_slice(&sample(column));
@@ -237,10 +276,7 @@ fn brushed(position: f64, streaks: u32, seed: u64) -> f64 {
 }
 
 fn splitmix_unit(seed: u64, index: u32) -> f64 {
-    let mut value = seed.wrapping_add((u64::from(index) + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^= value >> 31;
+    let value = splitmix64(seed, u64::from(index));
     (value >> 11) as f64 * (1.0 / ((1u64 << 53) as f64))
 }
 
@@ -254,6 +290,22 @@ fn height_at(source: HeightSourceDef, u: f64, v: f64) -> f64 {
             0.5 + 0.25 * waves.sum::<f64>()
         }
         HeightSourceDef::BrushedMetal { streaks, seed } => brushed(v, streaks, seed),
+        HeightSourceDef::PerlinFbm {
+            scale,
+            octaves,
+            persistence_bp,
+            seed,
+        } => perlin_fbm(u, v, scale, octaves, persistence_bp, seed),
+        HeightSourceDef::Worley {
+            cells,
+            jitter_bp,
+            seed,
+        } => worley(u, v, cells, jitter_bp, seed),
+        HeightSourceDef::DiamondKnurl {
+            cells_u,
+            cells_v,
+            depth_bp,
+        } => diamond_knurl(u, v, cells_u, cells_v, depth_bp),
     }
 }
 
@@ -273,14 +325,209 @@ fn normal_pixel(
     width: u32,
     height: u32,
 ) -> [u8; 3] {
-    let u = sample_center(column, width);
-    let v = sample_center(row, height);
-    let ds = height_at(source, sample_center(next(column, width), width), v)
-        - height_at(source, sample_center(previous(column, width), width), v);
-    let dt = height_at(source, u, sample_center(next(row, height), height))
-        - height_at(source, u, sample_center(previous(row, height), height));
+    let u = [previous(column, width), column, next(column, width)]
+        .map(|index| sample_center(index, width));
+    let v =
+        [previous(row, height), row, next(row, height)].map(|index| sample_center(index, height));
+    normal_from_taps(source, strength, u, v, width, height).map(|lane| byte(lane * 0.5 + 0.5))
+}
+
+fn normal_from_taps(
+    source: HeightSourceDef,
+    strength: f64,
+    [left, u, right]: [f64; 3],
+    [up, v, down]: [f64; 3],
+    width: u32,
+    height: u32,
+) -> [f64; 3] {
+    let ds = height_at(source, right, v) - height_at(source, left, v);
+    let dt = height_at(source, u, down) - height_at(source, u, up);
     let tangent = -0.5 * f64::from(width) * ds * strength;
     let bitangent = 0.5 * f64::from(height) * dt * strength;
-    let normal = normalize([tangent, bitangent, 1.0]).expect("finite gradient with nonzero Z");
-    normal.map(|lane| byte(lane * 0.5 + 0.5))
+    normalize([tangent, bitangent, 1.0]).expect("finite gradient with nonzero Z")
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::budget::{ModelBudget, ModelLedger};
+    use crate::error::ModelErrorKind;
+
+    #[test]
+    fn noise_maps_use_linear_palettes_and_expected_cell_centers() {
+        let definition = TextureDef::PerlinFbm {
+            width: 1,
+            height: 1,
+            color_a: [0.0; 4],
+            color_b: [0.5, 1.0, 0.25, 1.0],
+            scale: 2,
+            octaves: 6,
+            persistence_bp: 900,
+            seed: u64::MAX,
+        };
+        let layout = Layout::new(1, 1, definition.format()).unwrap();
+        // The pixel center is a lattice point in every octave and mixes the palette equally.
+        assert_eq!(
+            definition.pixels(layout, CsgControl::default()).unwrap(),
+            [137, 188, 99, 128]
+        );
+        assert_eq!(worley(0.25, 0.25, 2, 0, u64::MAX), 0.0);
+        assert_eq!(worley(0.0, 0.25, 2, 0, u64::MAX), 0.5);
+        assert_eq!(diamond_knurl(0.25, 0.0, 2, 3, 750), 0.75);
+        assert_eq!(diamond_knurl(0.25, 0.5, 2, 3, 750), 0.0);
+    }
+
+    #[test]
+    fn periodic_heights_and_four_tap_normals_match_at_both_uv_seams() {
+        let height_sources = [
+            HeightSourceDef::PerlinFbm {
+                scale: 7,
+                octaves: 4,
+                persistence_bp: 625,
+                seed: u64::MAX,
+            },
+            HeightSourceDef::Worley {
+                cells: 11,
+                jitter_bp: 1000,
+                seed: u64::MAX,
+            },
+            HeightSourceDef::DiamondKnurl {
+                cells_u: 19,
+                cells_v: 17,
+                depth_bp: 750,
+            },
+        ];
+        let (width, height) = (64, 128);
+        let taps = |coord, extent| {
+            let step = 1.0 / f64::from(extent);
+            [coord - step, coord, coord + step]
+        };
+        let near_edge = 1.0 / 4_294_967_296.0;
+        for source in height_sources {
+            for along_u in [true, false] {
+                for other in [0.0, 0.0625, 0.265625, 0.515625, 0.984375, 1.0] {
+                    let sample = |edge| {
+                        let (u, v) = if along_u {
+                            (edge, other)
+                        } else {
+                            (other, edge)
+                        };
+                        (
+                            height_at(source, u, v),
+                            normal_from_taps(
+                                source,
+                                0.5,
+                                taps(u, width),
+                                taps(v, height),
+                                width,
+                                height,
+                            ),
+                        )
+                    };
+                    assert_eq!(sample(0.0), sample(1.0), "{source:?}, {along_u}, {other}");
+                    let (left, left_normal) = sample(near_edge);
+                    let (right, right_normal) = sample(1.0 - near_edge);
+                    assert!((left - right).abs() < 1e-6, "{source:?}");
+                    for (left, right) in left_normal.into_iter().zip(right_normal) {
+                        assert!((left - right).abs() < 1e-6, "{source:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn noise_work_and_texture_bytes_fit_exactly_at_the_budget_boundary() {
+        let perlin =
+            json!({"kind":"perlin_fbm", "scale":7, "octaves":3, "persistence_bp":500, "seed":42});
+        let worley = json!({"kind":"worley", "cells":7, "jitter_bp":1000, "seed":42});
+        let knurl = json!({"kind":"diamond_knurl", "cells_u":7, "cells_v":11, "depth_bp":750});
+        let (width, height) = (7, 11);
+        let normal = |height_source| json!({"kind":"normal_map", "width":width, "height":height, "height_source":height_source});
+        let color = |mut source: serde_json::Value, kind| {
+            source["kind"] = json!(kind);
+            source["width"] = json!(width);
+            source["height"] = json!(height);
+            source["color_a"] = json!([0, 0, 0, 0]);
+            source["color_b"] = json!([1, 1, 1, 1]);
+            source
+        };
+        for (input, channels, steps_per_pixel) in [
+            (color(perlin.clone(), "perlin_fbm"), 4, 3),
+            (color(worley.clone(), "worley_cells"), 4, 1),
+            (normal(perlin), 3, 12),
+            (normal(worley), 3, 4),
+            (normal(knurl), 3, 4),
+        ] {
+            let definition: TextureDef = serde_json::from_value(input).unwrap();
+            let pixel_count = width * height;
+            let pixel_bytes = pixel_count * channels;
+            let filtered_bytes = pixel_bytes + height;
+            // The small image fits in one stored DEFLATE block with 68 bytes of PNG overhead.
+            let png_bytes = filtered_bytes + 68;
+            let working_bytes = pixel_bytes + filtered_bytes + png_bytes;
+            let work = pixel_count * steps_per_pixel;
+            let budget = ModelBudget {
+                max_triangles: 0,
+                max_texture_dimension: height as u32,
+                max_textures: 1,
+                max_total_texture_bytes: working_bytes,
+                max_memory_bytes: working_bytes,
+                ..ModelBudget::default()
+            };
+            let control = CsgControl::default();
+            let mut ledger = ModelLedger::new(&budget);
+            let preexisting_work = ledger.max_work_steps() - work;
+            ledger.charge_work(preexisting_work).unwrap();
+            assert_eq!(
+                definition.encode(&mut ledger, control).unwrap().len(),
+                png_bytes
+            );
+            assert_eq!(ledger.usage().memory_bytes, working_bytes);
+            assert_eq!(ledger.usage().texture_bytes, working_bytes);
+            assert_eq!(
+                ledger.charge_work(1).unwrap_err().kind,
+                ModelErrorKind::BudgetExceeded
+            );
+
+            let mut ledger = ModelLedger::new(&budget);
+            ledger.charge_work(preexisting_work + 1).unwrap();
+            let error = definition.encode(&mut ledger, control).unwrap_err();
+            assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
+            assert!(error.message.contains("work steps"), "{error}");
+
+            let mut ledger = ModelLedger::new(&ModelBudget {
+                max_total_texture_bytes: working_bytes - 1,
+                ..budget
+            });
+            let error = definition.encode(&mut ledger, control).unwrap_err();
+            assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
+            assert!(error.message.contains("texture bytes"), "{error}");
+        }
+    }
+
+    #[test]
+    fn noise_pixels_poll_control() {
+        let definition = TextureDef::PerlinFbm {
+            width: 1,
+            height: 1,
+            color_a: [0.0; 4],
+            color_b: [1.0; 4],
+            scale: 1,
+            octaves: 1,
+            persistence_bp: 500,
+            seed: 0,
+        };
+        let layout = Layout::new(1, 1, definition.format()).unwrap();
+        let cancel = baozi_core::CancellationToken::default();
+        cancel.cancel();
+        let control = CsgControl {
+            cancel: Some(&cancel),
+            ..CsgControl::default()
+        };
+        let error = definition.pixels(layout, control).unwrap_err();
+        assert_eq!(error.kind, ModelErrorKind::Cancelled);
+    }
 }

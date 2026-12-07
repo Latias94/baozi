@@ -191,6 +191,11 @@ impl FieldDescriptor {
         self
     }
 
+    pub(super) const fn at_most_one(mut self, group: &'static str) -> Self {
+        self.mutual_exclusion_group = Some(MutualExclusionGroup::AtMostOne(group));
+        self
+    }
+
     pub(super) const fn with_dispatch(mut self, dispatch: DimensionDispatch) -> Self {
         self.dimension_dispatch = Some(dispatch);
         self
@@ -209,6 +214,7 @@ impl RecordDescriptor {
             discriminator: Discriminator::None,
             fields,
             variants: &[],
+            untagged_fields: None,
         }
     }
 
@@ -221,6 +227,7 @@ impl RecordDescriptor {
             discriminator: Discriminator::Internal(tag),
             fields,
             variants,
+            untagged_fields: None,
         }
     }
 
@@ -229,6 +236,7 @@ impl RecordDescriptor {
             discriminator: Discriminator::External,
             fields: &[],
             variants,
+            untagged_fields: None,
         }
     }
 }

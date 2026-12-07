@@ -259,8 +259,17 @@ impl InstanceNode {
 }
 
 pub(super) fn normalize_assets(recipe: &mut Recipe) -> Result<(), ModelError> {
-    for (name, texture) in &recipe.textures {
+    for (name, texture) in &mut recipe.textures {
         texture.validate().map_err(|error| error.at_node(name))?;
+        if let TextureDef::PerlinFbm {
+            color_a, color_b, ..
+        }
+        | TextureDef::WorleyCells {
+            color_a, color_b, ..
+        } = texture
+        {
+            normalize_numbers(color_a.iter_mut().chain(color_b))?;
+        }
     }
     for skeleton in recipe.skeletons.values_mut() {
         for joint in &mut skeleton.joints {

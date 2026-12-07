@@ -265,6 +265,9 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             | NodeDef::Deform { source, .. }
             | NodeDef::BevelEdges { source, .. }
             | NodeDef::Subdivide { source, .. }
+            | NodeDef::AutoUv { source, .. }
+            | NodeDef::BakeSurfaceMaps { source, .. }
+            | NodeDef::ProjectDecal { source, .. }
             | NodeDef::TagFaces { source, .. } => self.polygon_modifier(source, depth)?,
             NodeDef::PaintMaterial {
                 source, material, ..

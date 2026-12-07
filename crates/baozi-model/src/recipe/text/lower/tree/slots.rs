@@ -83,10 +83,12 @@ impl Lowerer<'_, '_> {
                     .map_err(|error| TextError::at(error, span))?
             }
             Form::Call(name, args)
-                if rule
-                    .record_kind()
-                    .and_then(|record| sugar::value_layouts(record, name.text(self.source)))
-                    .is_some() =>
+                if !(rule.record_kind() == Some(Record::Path)
+                    && self.callables.contains_key(name.text(self.source)))
+                    && rule
+                        .record_kind()
+                        .and_then(|record| sugar::value_layouts(record, name.text(self.source)))
+                        .is_some() =>
             {
                 return self.value_call(*name, args, rule, id);
             }
