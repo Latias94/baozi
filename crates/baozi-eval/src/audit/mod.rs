@@ -10,9 +10,11 @@ mod config;
 pub(crate) mod contact;
 mod geometry;
 mod images;
+mod kinematic_sweep;
 mod report;
 mod surface;
 
+pub use crate::pose::evaluate_joint_pose;
 pub use config::{AuditConfig, AuditTarget};
 pub use contact::{
     ContactAnalysis, ContactAuditConfig, ContactAuditReport, ContactBody, ContactClassification,
@@ -20,6 +22,10 @@ pub use contact::{
     ContactTriangleRef, ContactUnknownReason, analyze_pose_contacts, analyze_scene_contacts,
 };
 pub use images::ImageAuditInput;
+pub use kinematic_sweep::{
+    KinematicSweepCollision, KinematicSweepConfig, KinematicSweepReport, SweepCoverage,
+    analyze_kinematic_sweep,
+};
 pub use report::{
     AuditFinding, AuditMetrics, AuditReport, AuditSeverity, AuditSubject, ImageAuditEntry,
 };

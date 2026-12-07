@@ -60,6 +60,7 @@ impl StaticScene<'_> {
                 .instance_transforms
                 .clone_from(&instance.instance_transforms);
             local.metadata.clone_from(&instance.metadata);
+            local.collision_role = instance.collision_role;
             return self.attach(local);
         }
 
@@ -126,6 +127,7 @@ impl StaticScene<'_> {
                     rigid
                 };
                 baked.metadata.clone_from(&instance.metadata);
+                baked.collision_role = instance.collision_role;
                 self.attach(baked)?;
             }
         }

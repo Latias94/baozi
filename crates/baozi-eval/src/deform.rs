@@ -196,13 +196,18 @@ impl SceneEvaluator {
         if scene.mesh_instances.is_empty() {
             return Ok(scene.compute_bounds_f64());
         }
+        let wide = pose
+            .has_joint_motion()
+            .then(|| WidePose::new(scene, pose, None))
+            .transpose()?;
         let mut extrema = None;
         for (id, source) in scene.mesh_instances_iter() {
             let locals = source.instance_transforms.as_deref();
             if locals.is_some_and(<[_]>::is_empty) {
                 continue;
             }
-            let instance = InstancePose::new(scene, pose, id, source, None)?;
+            let instance =
+                InstancePose::with_wide_worlds(scene, pose, id, source, None, wide.as_ref())?;
             for primitive in &instance.mesh.primitives {
                 if primitive.positions.is_empty() {
                     continue;

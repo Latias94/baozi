@@ -361,7 +361,10 @@ fn compute_worlds(
         if std::mem::replace(&mut visited[id.index()], true) || node.parent != parent {
             return Err(EvalError::InvalidData("invalid wide node hierarchy"));
         }
-        let local = Matrix::from(pose.locals()[id.index()].to_matrix());
+        let local = pose.wide_joint_local(id.index()).map_or_else(
+            || Matrix::from(pose.locals()[id.index()].to_matrix()),
+            Matrix,
+        );
         let world = parent.map_or(local, |parent| worlds[parent.index()].combine(local));
         if !world.is_finite() {
             return Err(EvalError::NonFinite("wide world transform"));
