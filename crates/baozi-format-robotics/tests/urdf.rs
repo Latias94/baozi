@@ -82,7 +82,7 @@ fn projects_the_kinematic_tree_and_preserves_every_joint_mode() {
           <dynamics damping="0.25" friction="0.5"/>
         </joint>
         <joint name="j_spin" type="continuous"><parent link="hinge"/><child link="spin"/>
-          <limit effort="5" velocity="10"/>
+          <limit effort="5.000000001" velocity="10"/>
         </joint>
         <joint name="j_slide" type="prismatic"><parent link="spin"/><child link="slide"/>
           <axis xyz="0 1 0"/><limit lower="0" upper="0.25" effort="2" velocity="1"/>
@@ -183,6 +183,14 @@ fn projects_the_kinematic_tree_and_preserves_every_joint_mode() {
             .metadata
             .contains_key("urdf.joint.limit.lower")
     );
+    assert_eq!(
+        node(&scene, "spin").metadata["urdf.joint.limit.effort"],
+        MetadataValue::Float(5.000000001)
+    );
+    assert_eq!(
+        node(&scene, "spin").metadata["urdf.joint.limit.velocity"],
+        MetadataValue::Float(10.0)
+    );
     for (link, kind, axis) in [
         ("fixed", KinematicJointKind::Fixed, [0.0, 0.0, 1.0]),
         ("hinge", KinematicJointKind::Revolute, [0.0, 0.0, 1.0]),
@@ -212,6 +220,81 @@ fn projects_the_kinematic_tree_and_preserves_every_joint_mode() {
     assert!(node(&scene, "free").joint.is_none());
     assert!(node(&scene, "tip").joint.is_none());
     assert_eq!(scene.validate(), Ok(()));
+}
+
+#[test]
+fn defaults_each_omitted_joint_bound_and_preserves_actuator_limits() {
+    for (kind, attributes, lower, upper) in [
+        ("revolute", "upper='1.25'", 0.0, 1.25),
+        ("prismatic", "lower='-0.3'", -0.3, 0.0),
+        ("revolute", "", 0.0, 0.0),
+    ] {
+        let xml = robot(&format!(
+            "<link name='base'/><link name='child'/><joint name='motion' type='{kind}'>\
+             <parent link='base'/><child link='child'/>\
+             <limit {attributes} effort='20.000000001' velocity='0.125'/></joint>"
+        ));
+        let scene = importer()
+            .with_mode(ImportMode::Strict)
+            .read_bytes("bounds.urdf", xml.as_bytes())
+            .unwrap()
+            .scene;
+        let child = node(&scene, "child");
+        let limits = child.joint.as_ref().unwrap().limits.unwrap();
+        assert_eq!((limits.lower, limits.upper), (lower, upper));
+        assert_eq!(limits.effort, Some(20.000000001));
+        assert_eq!(limits.velocity, Some(0.125));
+        assert_eq!(
+            child.metadata["urdf.joint.limit.effort"],
+            MetadataValue::Float(20.000000001)
+        );
+    }
+    let invalid = robot(
+        "<link name='base'/><link name='child'/><joint name='motion' type='revolute'>\
+         <parent link='base'/><child link='child'/><limit lower='1'/></joint>",
+    );
+    let error = importer()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("bounds.urdf", invalid.as_bytes())
+        .unwrap_err();
+    assert!(error.to_string().contains("motion"));
+    assert!(error.to_string().contains("lower"));
+}
+
+#[test]
+fn mimic_joints_preserve_their_declaration_without_an_independent_dof() {
+    let xml = robot(
+        r#"<link name="base"/><link name="driver"/><link name="follower"/>
+        <joint name="drive" type="continuous">
+          <parent link="base"/><child link="driver"/>
+        </joint>
+        <joint name="follow" type="continuous">
+          <parent link="driver"/><child link="follower"/>
+          <mimic joint="drive" multiplier="-2" offset="0.125"/>
+        </joint>"#,
+    );
+    let strict = importer()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("mimic.urdf", xml.as_bytes())
+        .unwrap_err();
+    assert!(strict.to_string().contains("urdf.mimic_joint"));
+    assert!(strict.to_string().contains("follow"));
+
+    let report = importer().read_bytes("mimic.urdf", xml.as_bytes()).unwrap();
+    assert!(report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.code == "urdf.mimic_joint" && diagnostic.message.contains("follow")
+    }));
+    let scene = report.scene;
+    assert!(node(&scene, "driver").joint.is_some());
+    let follower = node(&scene, "follower");
+    assert!(follower.joint.is_none());
+    let MetadataValue::Map(mimic) = &follower.metadata["urdf.joint.mimic"] else {
+        panic!("expected mimic declaration metadata");
+    };
+    assert_eq!(mimic["joint"], MetadataValue::String("drive".into()));
+    assert_eq!(mimic["multiplier"], MetadataValue::Float(-2.0));
+    assert_eq!(mimic["offset"], MetadataValue::Float(0.125));
+    scene.validate().unwrap();
 }
 
 #[test]
@@ -290,6 +373,10 @@ fn selects_geometry_and_resolves_named_and_inline_materials() {
         .scene;
     assert_eq!(default.meshes.len(), 3);
     assert_eq!(default.nodes.len(), 4);
+    assert_eq!(
+        default.metadata["baozi.robotics.collision_omitted"],
+        MetadataValue::Bool(true)
+    );
     assert!(
         default
             .mesh_instances
@@ -338,6 +425,11 @@ fn selects_geometry_and_resolves_named_and_inline_materials() {
             .unwrap()
             .scene;
         assert_eq!(scene.meshes.len(), count);
+        assert!(
+            !scene
+                .metadata
+                .contains_key("baozi.robotics.collision_omitted")
+        );
         assert_eq!(
             scene[node(&scene, "hull").mesh_instances[0]].collision_role,
             CollisionRole::Collision

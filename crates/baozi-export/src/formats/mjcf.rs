@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 use std::io::Write;
 
-use baozi_core::{KinematicJointKind, Scene};
+use baozi_core::{KinematicJointKind, MetadataValue, Scene};
 
-use super::robotics::{self, Joint, Link, MeshAsset, Numbers};
+use super::robotics::{self, Joint, Link, MeshAsset, Numbers, Target, XmlAttr};
 use crate::{ExportContext, ExportError, ExportFormatInfo, FormatExporter};
 
 /// Exports a MuJoCo MJCF body hierarchy and its binary STL companion assets.
@@ -27,7 +27,7 @@ impl FormatExporter for MjcfExporter {
                 "MJCF requires at least one root body",
             ));
         }
-        let links = robotics::project(scene, ctx)?;
+        let links = robotics::project(scene, Target::Mjcf, ctx)?;
         validate_links(&links, ctx)?;
         writeln!(writer, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")?;
         writeln!(
@@ -58,12 +58,17 @@ impl FormatExporter for MjcfExporter {
 }
 
 /// MuJoCo requires a moving body's mass and inertia to come from the body itself or
-/// a descendant welded to it. A collision mesh can supply inferred mass properties.
-fn validate_links(links: &[Link<'_>], ctx: &ExportContext<'_>) -> Result<(), ExportError> {
+/// a descendant welded to it. Mesh geoms with mass or density can supply inferred mass properties.
+fn validate_links(links: &[Link<'_>], ctx: &mut ExportContext<'_>) -> Result<(), ExportError> {
     let mut has_mass_source = vec![false; links.len()];
     for (index, link) in links.iter().enumerate().rev() {
         ctx.check_cancelled()?;
-        has_mass_source[index] |= link.inertial.is_some() || !link.collisions.is_empty();
+        if let Some(body) = &link.inertial {
+            validate_inertia(&link.name, body.inertia_tensor)?;
+        }
+        has_mass_source[index] |= link.inertial.is_some()
+            || !link.collisions.is_empty()
+            || link.visuals.iter().any(|mesh| mesh.contact != [0, 0]);
         if let Some(joint) = &link.joint
             && joint.kind != KinematicJointKind::Fixed
         {
@@ -82,6 +87,15 @@ fn validate_links(links: &[Link<'_>], ctx: &ExportContext<'_>) -> Result<(), Exp
                     link.name
                 )));
             }
+            if joint.effort.is_some() || joint.velocity.is_some() {
+                ctx.warn_loss(
+                    "mjcf.joint_actuator_limits",
+                    format!(
+                        "MJCF export omits effort or velocity limits for joint {:?}",
+                        joint.name
+                    ),
+                )?;
+            }
         } else if let Some(parent) = link.parent {
             has_mass_source[parent] |= has_mass_source[index];
         }
@@ -89,8 +103,50 @@ fn validate_links(links: &[Link<'_>], ctx: &ExportContext<'_>) -> Result<(), Exp
     Ok(())
 }
 
-fn mesh_name(mesh: &MeshAsset) -> &str {
-    mesh.filename.strip_suffix(".stl").expect("STL sidecar")
+fn validate_inertia(body: &str, [xx, yy, zz, xy, xz, yz]: [f64; 6]) -> Result<(), ExportError> {
+    // Scale the positive definite tensor before Jacobi rotations and the trace comparison.
+    let scale = xx.max(yy).max(zz);
+    let mut tensor =
+        [[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]].map(|row| row.map(|value| value / scale));
+    for _ in 0..24 {
+        let (p, q) = [(0, 1), (0, 2), (1, 2)]
+            .into_iter()
+            .max_by(|&(a, b), &(c, d)| tensor[a][b].abs().total_cmp(&tensor[c][d].abs()))
+            .expect("off-diagonal entries");
+        let off_diagonal = tensor[p][q];
+        if off_diagonal.abs() <= f64::EPSILON {
+            break;
+        }
+        let half_gap = (tensor[q][q] - tensor[p][p]) / 2.0;
+        let tangent = off_diagonal / (half_gap + half_gap.hypot(off_diagonal).copysign(half_gap));
+        let cosine = 1.0 / tangent.hypot(1.0);
+        let sine = tangent * cosine;
+        tensor[p][p] -= tangent * off_diagonal;
+        tensor[q][q] += tangent * off_diagonal;
+        tensor[p][q] = 0.0;
+        tensor[q][p] = 0.0;
+        let r = 3 - p - q;
+        let a = cosine * tensor[p][r] - sine * tensor[q][r];
+        let b = sine * tensor[p][r] + cosine * tensor[q][r];
+        tensor[p][r] = a;
+        tensor[r][p] = a;
+        tensor[q][r] = b;
+        tensor[r][q] = b;
+    }
+    let mut moments = [tensor[0][0], tensor[1][1], tensor[2][2]];
+    moments.sort_by(f64::total_cmp);
+    let [smallest, middle, largest] = moments;
+    if largest > smallest + middle + 1e-6 * (smallest + middle + largest) {
+        let moments = moments.map(|value| value * scale);
+        return Err(ExportError::invalid_data(format!(
+            "MJCF body {body:?} has principal moments {moments:?} that violate the inertia triangle inequality"
+        )));
+    }
+    Ok(())
+}
+
+fn mesh_name(mesh: &MeshAsset) -> XmlAttr<'_> {
+    XmlAttr(mesh.name.as_deref().expect("MJCF mesh has a name"))
 }
 
 fn write_assets(
@@ -149,7 +205,7 @@ fn write_body(
         writer,
         "{:indent$}<body name=\"{}\" pos=\"{}\" quat=\"{}\">",
         "",
-        link.name,
+        XmlAttr(&link.name),
         Numbers(link.pose.translation),
         Numbers(link.pose.rotation)
     )?;
@@ -169,40 +225,56 @@ fn write_body(
     {
         write_joint(joint, indent, writer)?;
     }
-    for mesh in &link.visuals {
-        ctx.check_cancelled()?;
-        write!(
-            writer,
-            "{:indent$}<geom type=\"mesh\" mesh=\"{}\" group=\"0\" contype=\"0\" conaffinity=\"0\"",
-            "",
-            mesh_name(mesh)
-        )?;
-        if let Some(id) = mesh.material
-            && robotics::base_color(&scene[id]).is_some()
-        {
-            write!(writer, " material=\"{}\"", robotics::material_name(id))?;
-        }
-        writeln!(writer, " mass=\"0\"/>")?;
-    }
-    for mesh in &link.collisions {
-        ctx.check_cancelled()?;
-        write!(
-            writer,
-            "{:indent$}<geom type=\"mesh\" mesh=\"{}\" group=\"3\" contype=\"1\" conaffinity=\"1\"",
-            "",
-            mesh_name(mesh)
-        )?;
-        if let Some(physics) = mesh.material.and_then(|id| scene[id].physics) {
-            if let Some(sliding) = physics.dynamic_friction.or(physics.static_friction) {
+    for (group, meshes) in [(0, &link.visuals), (3, &link.collisions)] {
+        for mesh in meshes {
+            ctx.check_cancelled()?;
+            let [contype, conaffinity] = mesh.contact;
+            write!(
+                writer,
+                "{:indent$}<geom type=\"mesh\" mesh=\"{}\" group=\"{group}\" contype=\"{contype}\" conaffinity=\"{conaffinity}\"",
+                "",
+                mesh_name(mesh)
+            )?;
+            if group == 0
+                && let Some(id) = mesh.material
+                && robotics::base_color(&scene[id]).is_some()
+            {
+                write!(writer, " material=\"{}\"", robotics::material_name(id))?;
+            }
+            let massless = group == 0 && mesh.contact == [0, 0];
+            let physics = mesh.material.and_then(|id| scene[id].physics);
+            let sliding =
+                physics.and_then(|physics| physics.dynamic_friction.or(physics.static_friction));
+            if let Some([source_sliding, torsion, rolling]) = geom_friction(scene, mesh) {
+                let sliding = sliding.unwrap_or(f64::from(source_sliding));
+                write!(writer, " friction=\"{sliding} {torsion} {rolling}\"")?;
+            } else if !massless && let Some(sliding) = sliding {
                 write!(writer, " friction=\"{sliding} 0.005 0.0001\"")?;
             }
-            if let Some(density) = physics.density_kg_m3 {
+            if massless {
+                write!(writer, " mass=\"0\"")?;
+            } else if let Some(density) = physics.and_then(|physics| physics.density_kg_m3) {
                 write!(writer, " density=\"{density}\"")?;
             }
+            writeln!(writer, "/>")?;
         }
-        writeln!(writer, "/>")?;
     }
     Ok(())
+}
+
+fn geom_friction(scene: &Scene, mesh: &MeshAsset) -> Option<[f32; 3]> {
+    robotics::geom_metadata(scene, &scene[mesh.instance]).find_map(|metadata| {
+        match metadata.get("mjcf.geom.friction") {
+            Some(MetadataValue::Vec3(values))
+                if values
+                    .iter()
+                    .all(|&value| value.is_finite() && value >= 0.0) =>
+            {
+                Some(*values)
+            }
+            _ => None,
+        }
+    })
 }
 
 fn write_joint(
@@ -219,7 +291,7 @@ fn write_joint(
         writer,
         "{:indent$}<joint name=\"{}\" type=\"{kind}\" axis=\"{}\"",
         "",
-        joint.name,
+        XmlAttr(&joint.name),
         Numbers(joint.axis)
     )?;
     if let Some(limits) = joint.limits {

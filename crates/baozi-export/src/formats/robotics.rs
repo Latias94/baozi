@@ -1,15 +1,35 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
 
 use baozi_core::{
-    AuthoredTransform, Handedness, JointLimits, KinematicJoint, KinematicJointKind, Mat4, Material,
-    MaterialId, Node, Primitive, RigidBodyPhysics, Scene, SceneSpace, TopologyKind, Vec3,
-    physics::robotics_geometry_parent,
+    AnimationTarget, AuthoredTransform, GltfAnimationPointer, GltfPointerHost, Handedness,
+    JointLimits, KinematicJoint, KinematicJointKind, Mat4, Material, MaterialId, MeshInstance,
+    MeshInstanceId, MetadataMap, MetadataValue, Node, NodeId, RigidBodyPhysics, Scene, SceneSpace,
+    Vec3, physics::robotics_geometry_parent,
 };
 
-use super::stl;
-use crate::util::sanitize_component;
 use crate::{ExportContext, ExportError};
+
+mod geometry;
+
+#[derive(Clone, Copy)]
+pub(super) enum Target {
+    #[cfg(feature = "format-urdf")]
+    Urdf,
+    #[cfg(feature = "format-mjcf")]
+    Mjcf,
+}
+
+impl Target {
+    fn is_mjcf(self) -> bool {
+        match self {
+            #[cfg(feature = "format-urdf")]
+            Self::Urdf => false,
+            #[cfg(feature = "format-mjcf")]
+            Self::Mjcf => true,
+        }
+    }
+}
 
 /// Each target row selects one signed source coordinate. The target is the same
 /// right-handed, Z-up meter basis used by the robotics importers (`SceneSpace::BLENDER`).
@@ -224,20 +244,20 @@ pub(super) struct Joint<'a> {
     pub(super) kind: KinematicJointKind,
     pub(super) axis: [f64; 3],
     pub(super) limits: Option<JointLimits>,
+    pub(super) effort: Option<f64>,
+    pub(super) velocity: Option<f64>,
     pub(super) authored: Option<&'a KinematicJoint>,
 }
 
 impl<'a> Joint<'a> {
     fn new(
-        authored: Option<&'a KinematicJoint>,
+        node: &'a Node,
         link: &str,
-        names: &mut HashSet<String>,
+        names: &mut Names<'_>,
         map: RoboticsSpaceMap,
     ) -> Result<Self, ExportError> {
-        let name = match authored {
-            Some(joint) => unique_name(&joint.name, names),
-            None => unique_name(&format!("{link}_joint"), names),
-        };
+        let authored = node.joint.as_ref();
+        let name = names.allocate(source_joint_name(node), &format!("{link}_joint"));
         let kind = authored.map_or(KinematicJointKind::Fixed, |joint| joint.kind);
         let mut axis = authored.map_or([0.0; 3], |joint| joint.axis);
         axis = match kind {
@@ -254,22 +274,146 @@ impl<'a> Joint<'a> {
             .and_then(|joint| joint.limits)
             .map(|limits| map.limits(limits, kind))
             .transpose()?;
+        let (effort, velocity) = if kind == KinematicJointKind::Continuous {
+            // URDF stores these independently of motion bounds on continuous joints.
+            (
+                metadata_float(&node.metadata, "urdf.joint.limit.effort"),
+                metadata_float(&node.metadata, "urdf.joint.limit.velocity"),
+            )
+        } else {
+            limits.map_or((None, None), |limits| (limits.effort, limits.velocity))
+        };
         Ok(Self {
             name,
             kind,
             axis,
             limits,
+            effort,
+            velocity,
             authored,
         })
     }
 }
 
+fn source_joint_name(node: &Node) -> Option<&str> {
+    if let Some(joint) = &node.joint {
+        return Some(&joint.name);
+    }
+    if let Some(name) = metadata_text(&node.metadata, "urdf.joint.name") {
+        return Some(name);
+    }
+    match node.metadata.get("mjcf.joint.items") {
+        Some(MetadataValue::Array(items)) => match items.as_slice() {
+            [MetadataValue::Map(item)] => metadata_text(item, "name"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn metadata_text<'a>(metadata: &'a MetadataMap, key: &str) -> Option<&'a str> {
+    match metadata.get(key) {
+        Some(MetadataValue::String(value)) if !value.is_empty() => Some(value),
+        _ => None,
+    }
+}
+
+fn metadata_float(metadata: &MetadataMap, key: &str) -> Option<f64> {
+    match metadata.get(key) {
+        Some(MetadataValue::Float(value)) if value.is_finite() => Some(*value),
+        _ => None,
+    }
+}
+
+pub(super) fn geom_metadata<'a>(
+    scene: &'a Scene,
+    instance: &'a MeshInstance,
+) -> impl Iterator<Item = &'a MetadataMap> + Clone {
+    let node = &scene[instance.node];
+    // The importer puts hidden nested mesh placements under their owning geom node.
+    let owner = node.parent.and_then(|id| {
+        let parent = &scene[id];
+        (!node.visible && parent.metadata.contains_key("mjcf.geom.group"))
+            .then_some(&parent.metadata)
+    });
+    [&instance.metadata, &node.metadata]
+        .into_iter()
+        .chain(owner)
+}
+
+fn warn_joint_loss(
+    node: &Node,
+    link: &str,
+    ctx: &mut ExportContext<'_>,
+) -> Result<(), ExportError> {
+    let metadata = &node.metadata;
+    if node.joint.is_none() {
+        let urdf_kind = metadata_text(metadata, "urdf.joint.type");
+        let mimic = metadata.get("urdf.joint.mimic");
+        if mimic.is_some() || matches!(urdf_kind, Some("floating" | "planar")) {
+            let name = metadata_text(metadata, "urdf.joint.name").unwrap_or("<unnamed>");
+            let kind = if mimic.is_some() {
+                "mimic"
+            } else {
+                urdf_kind.unwrap_or_default()
+            };
+            let mut message =
+                format!("link {link:?} has an unsupported URDF {kind} joint {name:?}");
+            if let Some(MetadataValue::Map(mimic)) = mimic
+                && let Some(driver) = metadata_text(mimic, "joint")
+            {
+                message.push_str(&format!(" driven by {driver:?}"));
+            }
+            ctx.warn_loss("robotics.unsupported_joint", message)?;
+        }
+        if let Some(MetadataValue::Array(items)) = metadata.get("mjcf.joint.items")
+            && !items.is_empty()
+        {
+            let mut declarations = Vec::with_capacity(items.len());
+            for item in items {
+                ctx.check_cancelled()?;
+                if let MetadataValue::Map(item) = item {
+                    let kind = metadata_text(item, "type").unwrap_or("unknown type");
+                    let name = metadata_text(item, "name").unwrap_or("<unnamed>");
+                    declarations.push(format!("{name:?} ({kind})"));
+                }
+            }
+            ctx.warn_loss(
+                "robotics.unsupported_joint",
+                format!(
+                    "link {link:?} has unsupported MJCF joints: {}",
+                    declarations.join(", ")
+                ),
+            )?;
+        }
+    }
+    if let Some(joint) = &node.joint
+        && joint.kind != KinematicJointKind::Fixed
+        && let Some(reference) = metadata_float(metadata, "mjcf.joint.ref")
+        && reference != 0.0
+    {
+        ctx.warn_loss(
+            "mjcf.joint_ref",
+            format!(
+                "export uses zero reference for joint {:?} on link {link:?}, omitting its MJCF ref {reference} (SI)",
+                joint.name
+            ),
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) struct MeshAsset {
     pub(super) filename: String,
+    pub(super) name: Option<String>,
     pub(super) material: Option<MaterialId>,
+    #[cfg(feature = "format-mjcf")]
+    pub(super) contact: [i64; 2],
+    pub(super) instance: MeshInstanceId,
 }
 
 pub(super) struct Link<'a> {
+    source: NodeId,
     pub(super) name: String,
     pub(super) parent: Option<usize>,
     pub(super) pose: Pose,
@@ -282,32 +426,30 @@ pub(super) struct Link<'a> {
 /// Projects the validated tree in authored depth-first order, then stages its link-local meshes.
 pub(super) fn project<'a>(
     scene: &'a Scene,
+    target: Target,
     ctx: &mut ExportContext<'_>,
 ) -> Result<Vec<Link<'a>>, ExportError> {
     ctx.check_cancelled()?;
     let map = RoboticsSpaceMap::new(scene.space)?;
-    let mut link_names = HashSet::new();
-    let mut joint_names = HashSet::new();
+    let mut link_names = Names::new(scene.nodes.iter().filter_map(|node| node.name.as_deref()));
+    let mut joint_names = Names::new(scene.nodes.iter().filter_map(source_joint_name));
+    let mut geometry = geometry::Projection::new(scene, map, target);
     let mut links = Vec::with_capacity(scene.nodes.len());
     let mut pending: Vec<_> = scene.roots.iter().rev().map(|&root| (root, None)).collect();
     while let Some((id, parent)) = pending.pop() {
         ctx.check_cancelled()?;
         let node = &scene[id];
-        let name = unique_name(
-            node.name
-                .as_deref()
-                .filter(|name| !name.is_empty())
-                .unwrap_or("link"),
-            &mut link_names,
-        );
+        let name = link_names.allocate(node.name.as_deref(), "link");
+        warn_joint_loss(node, &name, ctx)?;
         let pose = map.pose(node.transform, &name)?;
         let inertial = map.inertial(node)?;
         let joint = parent
-            .map(|_| Joint::new(node.joint.as_ref(), &name, &mut joint_names, map))
+            .map(|_| Joint::new(node, &name, &mut joint_names, map))
             .transpose()?;
-        let (visuals, collisions) = stage_geometry(scene, node, &name, map, ctx)?;
+        let (visuals, collisions) = geometry.stage_link(node, &name, ctx)?;
         let index = links.len();
         links.push(Link {
+            source: id,
             name,
             parent,
             pose,
@@ -324,144 +466,90 @@ pub(super) fn project<'a>(
                 .map(|&child| (child, Some(index))),
         );
     }
+    warn_animation_loss(scene, &links, ctx)?;
     Ok(links)
 }
 
-fn unique_name(value: &str, names: &mut HashSet<String>) -> String {
-    let base = sanitize_component(value, 64);
-    let mut name = base.clone();
-    let mut ordinal = 2;
-    while !names.insert(name.to_ascii_lowercase()) {
-        name = format!("{base}_{ordinal}");
-        ordinal += 1;
+struct Names<'a> {
+    source: HashSet<&'a str>,
+    used: HashSet<String>,
+    next_ordinal: HashMap<String, usize>,
+}
+
+impl<'a> Names<'a> {
+    fn new(source: impl Iterator<Item = &'a str>) -> Self {
+        Self {
+            source: source.collect(),
+            used: HashSet::new(),
+            next_ordinal: HashMap::new(),
+        }
     }
-    name
-}
 
-#[derive(Clone, Copy)]
-struct Surface<'a> {
-    primitive: &'a Primitive,
-    transform: Mat4,
-}
-
-fn stage_geometry(
-    scene: &Scene,
-    node: &Node,
-    link: &str,
-    map: RoboticsSpaceMap,
-    ctx: &mut ExportContext<'_>,
-) -> Result<(Vec<MeshAsset>, Vec<MeshAsset>), ExportError> {
-    let mut visuals = Vec::new();
-    let mut collisions = Vec::new();
-    let geometry = std::iter::once((node, Mat4::IDENTITY)).chain(
-        node.children
-            .iter()
-            .map(|&child| &scene[child])
-            .filter(|child| robotics_geometry_parent(child).is_some())
-            .map(|child| (child, child.transform.to_matrix())),
-    );
-    let basis = map.basis();
-    for (node, local) in geometry {
-        ctx.check_cancelled()?;
-        let basis = basis * local;
-        for &id in &node.mesh_instances {
-            ctx.check_cancelled()?;
-            let instance = &scene[id];
-            let transforms = instance
-                .instance_transforms
-                .as_deref()
-                .unwrap_or(&[AuthoredTransform::IDENTITY]);
-            for transform in transforms {
-                ctx.check_cancelled()?;
-                let transform = basis * transform.to_matrix();
-                for primitive in &scene[instance.mesh].primitives {
-                    ctx.check_cancelled()?;
-                    if primitive.face_count() == 0 {
-                        continue;
-                    }
-                    if !matches!(
-                        primitive.topology,
-                        TopologyKind::Triangles
-                            | TopologyKind::TriangleStrip
-                            | TopologyKind::TriangleFan
-                            | TopologyKind::Polygons
-                    ) {
-                        ctx.warn_loss(
-                            "robotics.topology",
-                            "STL companion meshes omit points and lines",
-                        )?;
-                        continue;
-                    }
-                    let surface = Surface {
-                        primitive,
-                        transform,
-                    };
-                    if instance.collision_role.is_visual() {
-                        visuals.push(surface);
-                    }
-                    if instance.collision_role.is_collision() {
-                        collisions.push(surface);
-                    }
-                }
+    // Preserve distinct authored names and reserve them ahead of generated names.
+    fn allocate(&mut self, source: Option<&str>, fallback: &str) -> String {
+        let source = source.filter(|name| !name.is_empty());
+        let base = source.unwrap_or(fallback);
+        if (source.is_some() || !self.source.contains(base)) && self.used.insert(base.to_owned()) {
+            return base.to_owned();
+        }
+        let ordinal = self.next_ordinal.entry(base.to_owned()).or_insert(2);
+        loop {
+            let name = format!("{base}_{ordinal}");
+            *ordinal += 1;
+            if !self.source.contains(name.as_str()) && self.used.insert(name.clone()) {
+                return name;
             }
         }
     }
-    let collision_surfaces = if collisions.is_empty() {
-        &visuals
-    } else {
-        &collisions
-    };
-    Ok((
-        stage_surfaces(&visuals, link, "visual", scene.space, map.units, ctx)?,
-        stage_surfaces(
-            collision_surfaces,
-            link,
-            "collision",
-            scene.space,
-            map.units,
-            ctx,
-        )?,
-    ))
 }
 
-fn stage_surfaces(
-    surfaces: &[Surface<'_>],
-    link: &str,
-    role: &str,
-    source_space: SceneSpace,
-    units: f64,
+fn warn_animation_loss(
+    scene: &Scene,
+    links: &[Link<'_>],
     ctx: &mut ExportContext<'_>,
-) -> Result<Vec<MeshAsset>, ExportError> {
-    if !surfaces.is_empty() && !ctx.supports_sidecars() {
-        return Err(ExportError::unsupported(
-            "export.sidecars",
-            "this output requires a sidecar sink",
-        ));
+) -> Result<(), ExportError> {
+    if scene.animations.is_empty() {
+        return Ok(());
     }
-    let mut assets = Vec::with_capacity(surfaces.len());
-    let stem = format!("{}_{link}_{role}", ctx.sidecar_stem());
-    for (index, surface) in surfaces.iter().enumerate() {
-        ctx.report_progress("encode", None)?;
-        let candidate = if surfaces.len() == 1 {
-            stem.clone()
-        } else {
-            format!("{stem}_{}", index + 1)
+    let mut nodes = HashSet::new();
+    let mut instances = HashSet::new();
+    let mut materials = HashSet::new();
+    for link in links {
+        ctx.check_cancelled()?;
+        nodes.insert(link.source);
+        materials.extend(link.visuals.iter().filter_map(|mesh| mesh.material));
+        for mesh in link.visuals.iter().chain(&link.collisions) {
+            ctx.check_cancelled()?;
+            instances.insert(mesh.instance);
+            nodes.insert(scene[mesh.instance].node);
+        }
+    }
+    for channel in scene.animations.iter().flat_map(|clip| &clip.channels) {
+        ctx.check_cancelled()?;
+        let affects_export = match &channel.target {
+            AnimationTarget::NodeTranslation(node)
+            | AnimationTarget::NodeRotation(node)
+            | AnimationTarget::NodeScale(node)
+            | AnimationTarget::NodeEulerRotation { node, .. } => nodes.contains(node),
+            AnimationTarget::MeshInstanceMorphWeights(instance)
+            | AnimationTarget::SparseMorphWeight { instance, .. } => instances.contains(instance),
+            AnimationTarget::Pointer(path) => {
+                match GltfAnimationPointer::parse(path).map(|pointer| pointer.host()) {
+                    Some(GltfPointerHost::Node(node)) => nodes.contains(&node),
+                    Some(GltfPointerHost::Material(material)) => materials.contains(&material),
+                    _ => false,
+                }
+            }
+            _ => false,
         };
-        let filename = ctx.reserve_sidecar_name(&candidate, "stl");
-        let payload = stl::encode_sidecar(
-            surface.primitive,
-            surface.transform,
-            source_space,
-            units,
-            ctx,
-        )?;
-        ctx.stage_sidecar(&filename, || payload)?;
-        assets.push(MeshAsset {
-            filename,
-            material: surface.primitive.material,
-        });
+        if affects_export {
+            return ctx.warn_loss(
+                "robotics.animations",
+                "robotics export writes the base pose and omits animation of exported links and meshes",
+            );
+        }
     }
-    Ok(assets)
+    Ok(())
 }
 
 pub(super) fn base_color(material: &Material) -> Option<[f32; 4]> {
@@ -498,7 +586,7 @@ pub(super) fn robot_name<'a>(
     )
 }
 
-struct XmlAttr<'a>(&'a str);
+pub(super) struct XmlAttr<'a>(pub(super) &'a str);
 
 impl fmt::Display for XmlAttr<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -128,17 +128,35 @@ impl Skeletons {
 
     pub(super) fn warn_unplaced(
         &self,
-        skin_count: usize,
+        scene: &Scene,
+        write_physics: bool,
         ctx: &mut ExportContext<'_>,
     ) -> Result<(), ExportError> {
-        let mut placed = vec![false; skin_count];
+        let mut accounted_for = vec![false; scene.skins.len()];
+        if !write_physics && !accounted_for.is_empty() {
+            let mut retained = vec![false; scene.skins.len()];
+            for instance in &scene.mesh_instances {
+                ctx.check_cancelled()?;
+                if let Some(skin) = instance.skin {
+                    if instance.collision_role.is_visual() {
+                        retained[skin.index()] = true;
+                    } else {
+                        accounted_for[skin.index()] = true;
+                    }
+                }
+            }
+            // A retained placement still needs a binding when it shares a proxy's skin.
+            for (excluded, retained) in accounted_for.iter_mut().zip(retained) {
+                *excluded &= !retained;
+            }
+        }
         for (&(skin, _), rig) in &self.rigs {
             ctx.check_cancelled()?;
             if rig.is_some() {
-                placed[skin.index()] = true;
+                accounted_for[skin.index()] = true;
             }
         }
-        if let Some(index) = placed.iter().position(|&placed| !placed) {
+        if let Some(index) = accounted_for.iter().position(|&accounted| !accounted) {
             ctx.warn_loss(
                 "usd.unplaced_skin",
                 format!("OpenUSD export omits skins without a projected mesh binding (starting at ID {index})"),

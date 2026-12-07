@@ -166,14 +166,18 @@ impl Graph {
         builder: &mut Builder<'scene, '_>,
         scene: &'scene Scene,
     ) -> Result<Vec<Value>, ExportError> {
-        if scene.skins.is_empty() {
+        let skin_ids = &builder.resources.skins;
+        if skin_ids.iter().all(Option::is_none) {
             return Ok(Vec::new());
         }
         let hierarchy = hierarchy_ranges(scene);
         let mut skins = Vec::with_capacity(scene.skins.len());
         let mut common_root_needed = false;
-        for (index, skin) in scene.skins.iter().enumerate() {
+        for (skin, &index) in scene.skins.iter().zip(skin_ids) {
             builder.ctx.check_cancelled()?;
+            let Some(index) = index else {
+                continue;
+            };
             let mut output = builder.host_object(
                 Some(Target::Skin(index)),
                 skin.name.as_deref(),
@@ -255,7 +259,8 @@ impl Graph {
             let node = &mut graph.nodes[host];
             node.insert("mesh".into(), json!(mesh));
             if let Some(skin) = instance.skin {
-                node.insert("skin".into(), json!(skin.0));
+                let index = builder.resources.skins[skin.index()].expect("retained instance skin");
+                node.insert("skin".into(), json!(index));
             }
             if let Some(weights) = instance
                 .morph_weights

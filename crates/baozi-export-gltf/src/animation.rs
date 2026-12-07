@@ -5,6 +5,10 @@
 
 mod morph;
 mod pointer;
+mod projection;
+
+use projection::ClipProjection;
+pub(super) use projection::omit_collision_only_tracks;
 
 use std::borrow::Cow;
 
@@ -43,6 +47,14 @@ pub(super) fn write<'scene>(
     let mut animations = Vec::with_capacity(scene.animations.len());
     for (clip_index, clip) in scene.animations.iter().enumerate() {
         builder.ctx.check_cancelled()?;
+        let projection = if builder.resources.has_collision_only_instances {
+            ClipProjection::select(&scene.mesh_instances, clip, builder.resources, builder.ctx)?
+        } else {
+            None
+        };
+        if projection.as_ref().is_some_and(|p| p.omits_all(clip)) {
+            continue;
+        }
         let target = Target::Animation(animations.len());
         let mut animation = builder.host_object(
             Some(target),
@@ -56,6 +68,9 @@ pub(super) fn write<'scene>(
         let morphs = morph::collect(clip, builder.ctx)?;
         for (channel_index, mut channel) in clip.channels.iter().enumerate() {
             builder.ctx.check_cancelled()?;
+            if projection.as_ref().is_some_and(|p| p.omits(channel_index)) {
+                continue;
+            }
             let lowered;
             let mut collided = false;
             let target = match channel.target {
@@ -159,7 +174,8 @@ pub(super) fn write<'scene>(
             builder.omit_extension_host(target)?;
             continue;
         }
-        if last_time != clip.duration {
+        let duration = projection.map_or(clip.duration, |p| p.duration);
+        if last_time != duration {
             builder.ctx.warn_loss(
                 "gltf.animation_duration",
                 "glTF derives the clip duration from its last animation key",

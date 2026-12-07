@@ -1,6 +1,9 @@
 use std::f64::consts::FRAC_PI_2;
 
-use baozi_core::{AuthoredTransform, Node, Scene, SceneSpace, Vec3};
+use baozi_core::{
+    AuthoredTransform, KinematicJoint, KinematicJointKind, MetadataValue, Node, Scene, SceneSpace,
+    Vec3,
+};
 use baozi_export::{ExportErrorKind, ExportMode, Exporter};
 
 #[path = "common/robotics.rs"]
@@ -186,10 +189,17 @@ fn names_and_sidecar_references_are_unique_and_portable() {
     let (assets, _) = Exporter::default()
         .export_to_memory("robot.urdf", &scene)
         .unwrap();
-    assert!(text(&assets).contains("<link name=\"arm_\">"));
-    assert!(text(&assets).contains("<link name=\"ARM__2\">"));
-    assert_eq!(attr(joint(text(&assets), "joint_"), "type"), "continuous");
-    assert_eq!(attr(joint(text(&assets), "joint__2"), "type"), "continuous");
+    let xml = text(&assets);
+    let root = "base &amp; / &lt;fixture&gt;";
+    link(xml, root);
+    for (name, child) in [("joint/ &amp; &quot;轴&quot;", "arm?"), ("joint?", "ARM*")] {
+        let geometry = link(xml, child);
+        assert!(geometry.contains("<visual name=\"mesh &amp; &quot;fixture&quot; / 轴\">"));
+        let joint = joint(xml, name);
+        assert_eq!(attr(joint, "type"), "continuous");
+        assert_eq!(attr(find(joint, "<parent "), "link"), root);
+        assert_eq!(attr(find(joint, "<child "), "link"), child);
+    }
     common::assert_unique_sidecars(&assets);
     common::assert_long_sidecar_names("urdf", "filename");
 }
@@ -197,6 +207,110 @@ fn names_and_sidecar_references_are_unique_and_portable() {
 #[test]
 fn cancellation_discards_the_unpublished_bundle() {
     common::assert_cancellation("robot.urdf");
+}
+
+#[test]
+fn requires_winding_only_for_stl_sidecars() {
+    common::assert_explicit_sidecar_winding("robot.urdf");
+}
+
+#[test]
+fn reports_animation_on_exported_links_and_geometry() {
+    common::assert_animation_loss("robot.urdf");
+}
+
+#[test]
+fn reports_nonzero_mjcf_joint_reference() {
+    common::assert_mjcf_joint_reference_loss("robot.urdf");
+}
+
+#[test]
+fn reports_unsupported_urdf_joint_declarations_before_fixing_links() {
+    for (name, kind) in [
+        ("floating_joint", "floating"),
+        ("planar_joint", "planar"),
+        ("follower_joint", "revolute"),
+    ] {
+        let mut scene = Scene::new();
+        scene.space = SceneSpace::BLENDER;
+        let root = scene.add_root_node(common::named_node("base"));
+        let mut child = common::named_node("moving_link");
+        child.metadata.extend([
+            ("urdf.joint.name".into(), MetadataValue::String(name.into())),
+            ("urdf.joint.type".into(), MetadataValue::String(kind.into())),
+        ]);
+        if name == "follower_joint" {
+            child.metadata.insert(
+                "urdf.joint.mimic".into(),
+                MetadataValue::Map(
+                    [("joint".into(), MetadataValue::String("driver".into()))].into(),
+                ),
+            );
+        }
+        scene.add_child_node(root, child).unwrap();
+        let error = Exporter::default()
+            .with_mode(ExportMode::Strict)
+            .export_to_bytes("robot.urdf", &scene)
+            .unwrap_err();
+        assert_eq!(error.code(), "robotics.unsupported_joint");
+        let message = error.to_string();
+        assert!(
+            message.contains(name) && message.contains("moving_link"),
+            "{message}"
+        );
+        if name == "follower_joint" {
+            assert!(message.contains("driver"), "{message}");
+        }
+
+        let (bytes, report) = Exporter::default()
+            .export_to_bytes("robot.urdf", &scene)
+            .unwrap();
+        assert_eq!(report.diagnostics[0].code, "robotics.unsupported_joint");
+        let xml = std::str::from_utf8(&bytes).unwrap();
+        assert_eq!(attr(joint(xml, name), "type"), "fixed");
+    }
+}
+
+#[test]
+fn emits_continuous_actuator_limits_without_motion_bounds() {
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::BLENDER;
+    let base = scene.add_root_node(common::named_node("base"));
+    let mut rotor = common::named_node("rotor");
+    rotor.joint = Some(KinematicJoint::new(
+        "spin",
+        KinematicJointKind::Continuous,
+        [0.0, 0.0, 1.0],
+    ));
+    for (key, value) in [("lower", -2.0), ("upper", 2.0), ("effort", 12.500000000001)] {
+        rotor.metadata.insert(
+            format!("urdf.joint.limit.{key}"),
+            MetadataValue::Float(value),
+        );
+    }
+    let rotor = scene.add_child_node(base, rotor).unwrap();
+    let exporter = Exporter::default().with_mode(ExportMode::Strict);
+    for (velocity, expected) in [(Some(0.0), "0"), (None, "10.0")] {
+        if let Some(velocity) = velocity {
+            scene[rotor].metadata.insert(
+                "urdf.joint.limit.velocity".into(),
+                MetadataValue::Float(velocity),
+            );
+        } else {
+            scene[rotor].metadata.remove("urdf.joint.limit.velocity");
+        }
+        let (bytes, report) = exporter.export_to_bytes("robot.urdf", &scene).unwrap();
+        let spin = joint(std::str::from_utf8(&bytes).unwrap(), "spin");
+        assert_eq!(attr(spin, "type"), "continuous");
+        let limits = find(spin, "<limit ");
+        assert_eq!(
+            attr(limits, "effort").parse::<f64>().unwrap(),
+            12.500000000001
+        );
+        assert_eq!(attr(limits, "velocity"), expected);
+        assert!(!limits.contains("lower=") && !limits.contains("upper="));
+        assert!(report.diagnostics.is_empty());
+    }
 }
 
 #[test]

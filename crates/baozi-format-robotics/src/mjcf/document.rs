@@ -148,6 +148,7 @@ pub(super) struct Compiler<'a> {
     pub(super) degrees: bool,
     pub(super) eulerseq: &'a str,
     pub(super) autolimits: bool,
+    pub(super) inertia_groups: [i32; 2],
     pub(super) meshdir: &'a str,
     pub(super) texturedir: &'a str,
     strippath: bool,
@@ -159,6 +160,7 @@ impl<'a> Compiler<'a> {
             degrees: true,
             eulerseq: "xyz",
             autolimits: true,
+            inertia_groups: [0, 5],
             meshdir: "",
             texturedir: "",
             strippath: false,
@@ -187,6 +189,10 @@ impl<'a> Compiler<'a> {
             if let Some(value) = element.attr("autolimits") {
                 compiler.autolimits =
                     boolean(value).map_err(|error| error.with_location(location(element)))?;
+            }
+            if let Some(value) = element.attr("inertiagrouprange") {
+                compiler.inertia_groups = inertia_groups(value)
+                    .map_err(|error| error.with_location(location(element)))?;
             }
             if let Some(dir) = element.attr("assetdir") {
                 assetdir = Some(dir);
@@ -241,6 +247,26 @@ pub(super) fn boolean(value: &str) -> Result<bool, ImportError> {
         "false" => Ok(false),
         _ => Err(crate::invalid("expected an MJCF boolean (true or false)")),
     }
+}
+
+pub(super) fn integer(value: &str) -> Result<i32, ImportError> {
+    value
+        .trim()
+        .parse()
+        .map_err(|_| crate::invalid("expected an MJCF integer"))
+}
+
+fn inertia_groups(value: &str) -> Result<[i32; 2], ImportError> {
+    let mut parts = value.split_ascii_whitespace();
+    if let (Some(lower), Some(upper), None) = (parts.next(), parts.next(), parts.next()) {
+        let bounds = [integer(lower)?, integer(upper)?];
+        if bounds[0] <= bounds[1] {
+            return Ok(bounds);
+        }
+    }
+    Err(crate::invalid(
+        "MJCF inertiagrouprange requires two ordered integers",
+    ))
 }
 
 pub(super) fn basename(file: &str) -> &str {

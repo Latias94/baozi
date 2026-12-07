@@ -145,6 +145,36 @@ fn build_exports_visual_usd_and_robotics_assets_with_sibling_meshes() {
 }
 
 #[test]
+fn robotics_conversion_and_export_lint_keep_usd_collision_geometry() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    fs::write(
+        dir.join("boxes.urdf"),
+        r#"<robot name="boxes"><link name="base">
+          <visual><geometry><box size="1 1 1"/></geometry></visual>
+          <collision><geometry><box size="2 2 2"/></geometry></collision>
+        </link></robot>"#,
+    )
+    .unwrap();
+    for extension in ["usda", "usdc", "usdz"] {
+        let name = format!("boxes.{extension}");
+        cli(dir, &["convert", "boxes.urdf", &name], 0);
+        let bytes = fs::read(dir.join(name)).unwrap();
+        if extension == "usda" {
+            let text = std::str::from_utf8(&bytes).unwrap();
+            assert!(text.contains("PhysicsCollisionAPI"));
+            assert!(text.contains("purpose = \"guide\""));
+        }
+        let lint = report(
+            dir,
+            &["lint", "boxes.urdf", "--for-export", extension, "--json"],
+            0,
+        );
+        assert_eq!(lint["export_simulation"]["output_bytes"], bytes.len());
+    }
+}
+
+#[test]
 fn dry_run_lint_passes_clear_motion_and_gates_sampled_collisions() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();

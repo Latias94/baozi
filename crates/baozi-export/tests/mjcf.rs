@@ -1,10 +1,10 @@
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use baozi_core::{
-    AuthoredTransform, JointLimits, KinematicJoint, KinematicJointKind, Node, Quat, RigidBodyKind,
-    RigidBodyPhysics, Scene, SceneSpace, Vec3,
+    AuthoredTransform, CollisionRole, JointLimits, KinematicJoint, KinematicJointKind, LogicalMesh,
+    MetadataValue, Node, NodeId, Quat, RigidBodyKind, RigidBodyPhysics, Scene, SceneSpace, Vec3,
 };
-use baozi_export::{ExportErrorKind, Exporter};
+use baozi_export::{ExportErrorKind, ExportMode, Exporter};
 
 #[path = "common/robotics.rs"]
 mod common;
@@ -58,7 +58,9 @@ fn exports_articulated_bodies_and_meter_space_sidecars() {
         assert_eq!(xml.matches("<joint ").count(), 3);
         assert!(xml.ends_with("</worldbody>\n</mujoco>\n"));
         assert_eq!(report.format.id, "mjcf");
-        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "mjcf.joint_actuator_limits");
+        assert!(report.diagnostics[0].message.contains("extension"));
         assert_eq!(
             report.written_sidecars,
             assets
@@ -216,10 +218,29 @@ fn names_and_sidecar_references_are_unique_and_portable() {
     let (assets, _) = Exporter::default()
         .export_to_memory("robot.mjcf", &scene)
         .unwrap();
-    assert_eq!(attr(body(text(&assets), "arm_"), "name"), "arm_");
-    assert_eq!(attr(body(text(&assets), "ARM__2"), "name"), "ARM__2");
-    assert_eq!(attr(joint(text(&assets), "joint_"), "type"), "hinge");
-    assert_eq!(attr(joint(text(&assets), "joint__2"), "type"), "hinge");
+    let xml = text(&assets);
+    body(xml, "base &amp; / &lt;fixture&gt;");
+    body(xml, "arm?");
+    body(xml, "ARM*");
+    assert_eq!(
+        attr(joint(xml, "joint/ &amp; &quot;轴&quot;"), "type"),
+        "hinge"
+    );
+    assert_eq!(attr(joint(xml, "joint?"), "type"), "hinge");
+    let name = "mesh &amp; &quot;fixture&quot; / 轴";
+    let mesh = find(xml, &format!("<mesh name=\"{name}\""));
+    assert_eq!(attr(mesh, "file"), "robot_arm__visual.stl");
+    assert_eq!(xml.matches(&format!(" mesh=\"{name}\"")).count(), 1);
+    for geom in xml
+        .lines()
+        .filter(|line| line.trim_start().starts_with("<geom "))
+    {
+        let reference = attr(geom, "mesh");
+        assert_eq!(
+            xml.matches(&format!("<mesh name=\"{reference}\"")).count(),
+            1
+        );
+    }
     common::assert_unique_sidecars(&assets);
     common::assert_long_sidecar_names("mjcf", "file");
 }
@@ -227,6 +248,265 @@ fn names_and_sidecar_references_are_unique_and_portable() {
 #[test]
 fn cancellation_discards_the_unpublished_bundle() {
     common::assert_cancellation("robot.mjcf");
+}
+
+#[test]
+fn requires_winding_only_for_stl_sidecars() {
+    common::assert_explicit_sidecar_winding("robot.mjcf");
+}
+
+#[test]
+fn reports_animation_on_exported_links_and_geometry() {
+    common::assert_animation_loss("robot.mjcf");
+}
+
+#[test]
+fn reports_unsupported_mjcf_joints_including_on_the_root_body() {
+    for (is_root, joints) in [
+        (true, &[("floating_base", "free")][..]),
+        (false, &[("spherical_wrist", "ball")][..]),
+        (false, &[("arm_hinge", "hinge"), ("arm_slide", "slide")][..]),
+    ] {
+        let mut scene = Scene::new();
+        scene.space = SceneSpace::BLENDER;
+        let mut body = common::named_node("declaring_body");
+        let items = joints.iter().map(|&(name, kind)| {
+            MetadataValue::Map(
+                [
+                    ("name".into(), MetadataValue::String(name.into())),
+                    ("type".into(), MetadataValue::String(kind.into())),
+                ]
+                .into(),
+            )
+        });
+        body.metadata.insert(
+            "mjcf.joint.items".into(),
+            MetadataValue::Array(items.collect()),
+        );
+        if is_root {
+            scene.add_root_node(body);
+        } else {
+            let root = scene.add_root_node(common::named_node("base"));
+            scene.add_child_node(root, body).unwrap();
+        }
+        let error = Exporter::default()
+            .with_mode(ExportMode::Strict)
+            .export_to_bytes("robot.mjcf", &scene)
+            .unwrap_err();
+        assert_eq!(error.code(), "robotics.unsupported_joint");
+        let message = error.to_string();
+        assert!(message.contains("declaring_body"), "{message}");
+        for &(name, kind) in joints {
+            assert!(
+                message.contains(name) && message.contains(kind),
+                "{message}"
+            );
+        }
+
+        let (bytes, report) = Exporter::default()
+            .export_to_bytes("robot.mjcf", &scene)
+            .unwrap();
+        assert_eq!(report.diagnostics[0].code, "robotics.unsupported_joint");
+        let xml = std::str::from_utf8(&bytes).unwrap();
+        assert!(!xml.contains("<joint ") && !xml.contains("<freejoint"));
+    }
+}
+
+fn moving_body(kind: KinematicJointKind) -> (Scene, NodeId) {
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::BLENDER;
+    let root = scene.add_root_node(common::named_node("base"));
+    let mut moving = common::named_node("moving_body");
+    moving.joint = Some(KinematicJoint::new("drive", kind, [1.0, 0.0, 0.0]));
+    moving.rigid_body = Some(RigidBodyPhysics::new(
+        RigidBodyKind::Dynamic,
+        1.0,
+        [0.0; 3],
+        [1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+    ));
+    let node = scene.add_child_node(root, moving).unwrap();
+    (scene, node)
+}
+
+#[test]
+fn rejects_fullinertia_with_impossible_principal_moments() {
+    let (mut scene, moving) = moving_body(KinematicJointKind::Continuous);
+    let exporter = Exporter::default();
+    for tensor in [
+        [1.0, 1.0, 3.0, 0.0, 0.0, 0.0],
+        [
+            5.0 / 3.0,
+            5.0 / 3.0,
+            5.0 / 3.0,
+            2.0 / 3.0,
+            2.0 / 3.0,
+            2.0 / 3.0,
+        ],
+        [1.500_004, 1.500_004, 1.0, 0.500_004, 0.0, 0.0],
+    ] {
+        scene[moving].rigid_body.as_mut().unwrap().inertia_tensor = tensor;
+        let error = exporter.export_to_bytes("robot.mjcf", &scene).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            ExportErrorKind::InvalidData(message) if message.contains("moving_body")
+                && message.contains("principal moments")
+        ));
+    }
+
+    let tensor = [1.500_001, 1.500_001, 1.0, 0.500_001, 0.0, 0.0];
+    scene[moving].rigid_body.as_mut().unwrap().inertia_tensor = tensor;
+    let (bytes, _) = exporter.export_to_bytes("robot.mjcf", &scene).unwrap();
+    let inertial = find(std::str::from_utf8(&bytes).unwrap(), "<inertial ");
+    assert_close(values(inertial, "fullinertia"), tensor);
+}
+
+#[test]
+fn reports_unrepresented_actuator_effort_and_velocity() {
+    let strict = Exporter::default().with_mode(ExportMode::Strict);
+    for (key, effort, velocity) in [("effort", Some(0.0), None), ("velocity", None, Some(3.25))] {
+        let (mut bounded, drive) = moving_body(KinematicJointKind::Revolute);
+        let mut limits = JointLimits::new(-1.0, 1.0);
+        limits.effort = effort;
+        limits.velocity = velocity;
+        bounded[drive].joint.as_mut().unwrap().limits = Some(limits);
+
+        let (mut continuous, drive) = moving_body(KinematicJointKind::Continuous);
+        continuous[drive].metadata.insert(
+            format!("urdf.joint.limit.{key}"),
+            MetadataValue::Float(effort.or(velocity).unwrap()),
+        );
+
+        for scene in [bounded, continuous] {
+            let error = strict.export_to_bytes("robot.mjcf", &scene).unwrap_err();
+            assert_eq!(error.code(), "mjcf.joint_actuator_limits");
+            assert!(error.to_string().contains("drive"), "{error}");
+        }
+    }
+}
+
+#[test]
+fn reports_nonzero_mjcf_joint_reference() {
+    common::assert_mjcf_joint_reference_loss("robot.mjcf");
+}
+
+fn geom_node(name: &str, [contype, conaffinity]: [i64; 2]) -> Node {
+    let mut node = common::named_node(name);
+    node.metadata.extend([
+        ("mjcf.geom.group".into(), MetadataValue::Int(0)),
+        ("mjcf.geom.contype".into(), MetadataValue::Int(contype)),
+        (
+            "mjcf.geom.conaffinity".into(),
+            MetadataValue::Int(conaffinity),
+        ),
+    ]);
+    node
+}
+
+fn geom_masks(xml: &str) -> Vec<(&str, &str, &str)> {
+    xml.lines()
+        .filter(|line| line.trim_start().starts_with("<geom "))
+        .map(|line| {
+            (
+                attr(line, "group"),
+                attr(line, "contype"),
+                attr(line, "conaffinity"),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn preserves_contact_masks_without_duplicating_active_geoms() {
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::BLENDER;
+    let root = scene.add_root_node(common::named_node("base"));
+    let visible = scene
+        .add_child_node(root, geom_node("visible", [2, 4]))
+        .unwrap();
+    scene[visible].metadata.insert(
+        "mjcf.geom.friction".into(),
+        MetadataValue::Vec3([0.75, 0.125, 0.25]),
+    );
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![common::tetrahedron(1.0)]));
+    let first = scene.add_mesh_instance(visible, mesh).unwrap();
+    scene[first].collision_role = CollisionRole::VisualAndCollision;
+    let second = scene.add_mesh_instance(visible, mesh).unwrap();
+    scene[second]
+        .metadata
+        .insert("mjcf.geom.contype".into(), MetadataValue::Int(8));
+    let third = scene.add_mesh_instance(root, mesh).unwrap();
+    scene[third].collision_role = CollisionRole::Collision;
+    scene[third].metadata.extend([
+        ("mjcf.geom.contype".into(), MetadataValue::Int(0)),
+        ("mjcf.geom.conaffinity".into(), MetadataValue::Int(16)),
+    ]);
+
+    let (assets, report) = Exporter::default()
+        .with_mode(ExportMode::Strict)
+        .export_to_memory("robot.mjcf", &scene)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(
+        geom_masks(text(&assets)),
+        [("0", "2", "4"), ("0", "8", "4"), ("3", "0", "16")]
+    );
+    assert_eq!(assets.sidecars.len(), 3);
+    let geom = find(
+        text(&assets),
+        "<geom type=\"mesh\" mesh=\"robot_base_visual_1\"",
+    );
+    assert_eq!(attr(geom, "friction"), "0.75 0.125 0.25");
+}
+
+#[test]
+fn excludes_explicitly_disabled_mjcf_geometry_from_collision_fallback() {
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::BLENDER;
+    let root = scene.add_root_node(common::named_node("base"));
+    let first = scene
+        .add_child_node(root, geom_node("visual_only", [0, 0]))
+        .unwrap();
+    let second = scene
+        .add_child_node(root, geom_node("dual_role", [0, 0]))
+        .unwrap();
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![common::tetrahedron(1.0)]));
+    scene.add_mesh_instance(first, mesh).unwrap();
+    let dual = scene.add_mesh_instance(second, mesh).unwrap();
+    scene[dual].collision_role = CollisionRole::VisualAndCollision;
+    let exporter = Exporter::default().with_mode(ExportMode::Strict);
+
+    let (assets, _) = exporter.export_to_memory("robot.mjcf", &scene).unwrap();
+    assert_eq!(geom_masks(text(&assets)), [("0", "0", "0"); 2]);
+    assert_eq!(assets.sidecars.len(), 2);
+
+    scene.add_mesh_instance(root, mesh).unwrap();
+    let (assets, _) = exporter.export_to_memory("robot.mjcf", &scene).unwrap();
+    assert_eq!(
+        geom_masks(text(&assets)),
+        [
+            ("0", "0", "0"),
+            ("0", "0", "0"),
+            ("0", "0", "0"),
+            ("3", "1", "1")
+        ]
+    );
+    assert_eq!(assets.sidecars.len(), 4);
+    assert_eq!(assets.sidecars[0].1, assets.sidecars[3].1);
+
+    let mut hidden = Node::new();
+    hidden.visible = false;
+    let hidden = scene.add_child_node(first, hidden).unwrap();
+    scene.add_mesh_instance(hidden, mesh).unwrap();
+    let (assets, _) = exporter.export_to_memory("robot.mjcf", &scene).unwrap();
+    let masks = geom_masks(text(&assets));
+    assert_eq!(masks.len(), 5);
+    assert_eq!(
+        masks
+            .iter()
+            .filter(|&&mask| mask == ("3", "1", "1"))
+            .count(),
+        1
+    );
 }
 
 #[test]

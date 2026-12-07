@@ -1,15 +1,25 @@
 use std::collections::HashSet;
 
 use baozi_core::{
-    AuthoredTransform, Axis, CollisionRole, KinematicJoint, KinematicJointKind, PhysicsMaterial,
+    Axis, CollisionRole, KinematicJoint, KinematicJointKind, NodeId, PhysicsMaterial,
     RigidBodyKind, RigidBodyPhysics, Scene, SceneSpace,
 };
 use baozi_export::{ExportContext, ExportError};
-use glam::{DMat3, DQuat, DVec3};
+use glam::{DMat3, DMat4, DQuat, DVec3};
 
-use super::layer::{Layer, Prim, PropertyValue, Value};
+use super::{
+    layer::{Layer, Prim, PropertyValue, Value},
+    matrix_values,
+    project::numbered_name,
+};
 
 mod inertia;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct BodyEndpoint {
+    pub(super) node: NodeId,
+    pub(super) prim: usize,
+}
 
 pub(super) fn has_data(scene: &Scene, ctx: &ExportContext<'_>) -> Result<bool, ExportError> {
     let authored = scene
@@ -150,14 +160,46 @@ pub(super) fn collider(
     Ok(())
 }
 
-pub(super) fn joint(
+pub(super) fn joints(
+    layer: &mut Layer,
+    root: usize,
+    scene: &Scene,
+    joints: &[(NodeId, [Option<BodyEndpoint>; 2])],
+    ctx: &mut ExportContext<'_>,
+) -> Result<(), ExportError> {
+    let mut scope = None;
+    for &(id, bodies) in joints {
+        ctx.check_cancelled()?;
+        let joint = scene[id]
+            .joint
+            .as_ref()
+            .expect("collected an authored joint");
+        if bodies[0] == bodies[1] {
+            let reason = if bodies[0].is_some() {
+                "both endpoints resolve to the same rigid body"
+            } else {
+                "no rigid body was found for either endpoint"
+            };
+            ctx.warn_loss(
+                "usd.joint_endpoints",
+                format!("OpenUSD omits joint {:?} because {reason}", joint.name),
+            )?;
+            continue;
+        }
+        let scope = *scope.get_or_insert_with(|| layer.add_prim(Some(root), "Joints", "Scope"));
+        write_joint(layer, scope, scene, id, bodies, joint, ctx)?;
+    }
+    Ok(())
+}
+
+fn write_joint(
     layer: &mut Layer,
     scope: usize,
-    name: String,
-    bodies: [usize; 2],
-    rest: AuthoredTransform,
+    scene: &Scene,
+    id: NodeId,
+    bodies: [Option<BodyEndpoint>; 2],
     joint: &KinematicJoint,
-    space: SceneSpace,
+    ctx: &mut ExportContext<'_>,
 ) -> Result<(), ExportError> {
     let (schema, drive_kind) = match joint.kind {
         KinematicJointKind::Fixed => ("PhysicsFixedJoint", None),
@@ -167,18 +209,21 @@ pub(super) fn joint(
         KinematicJointKind::Prismatic => ("PhysicsPrismaticJoint", Some("linear")),
         _ => return Err(ExportError::invalid_data("unsupported OpenUSD joint kind")),
     };
-    let [parent, child] = bodies.map(|prim| layer.path(prim));
+    let paths = bodies.map(|body| body.map(|body| layer.path(body.prim)));
+    let name = numbered_name("Joint", id.index(), Some(&joint.name));
     let prim = layer.add_prim(Some(scope), name, schema);
     let prim = &mut layer.prims[prim];
     prim.display_name(Some(&joint.name));
-    prim.relationship("physics:body0", vec![parent]);
-    prim.relationship("physics:body1", vec![child]);
+    for (name, path) in ["physics:body0", "physics:body1"].into_iter().zip(paths) {
+        if let Some(path) = path {
+            prim.relationship(name, vec![path]);
+        }
+    }
 
-    let (offset, child_rotation) = joint_rest_frame(rest)?;
-    let mut local_rot1 = DQuat::IDENTITY;
+    let mut axis_rotation = DQuat::IDENTITY;
     if let Some(drive_kind) = drive_kind {
         let (token, rotation) = joint_axis(DVec3::from_array(joint.axis).normalize());
-        local_rot1 = rotation;
+        axis_rotation = rotation;
         prim.uniform("physics:axis", "token", Value::Token(token.into()));
         if let Some(limits) = joint.limits {
             let limit = |value: f64| {
@@ -191,21 +236,40 @@ pub(super) fn joint(
             float(prim, "physics:lowerLimit", limit(limits.lower))?;
             float(prim, "physics:upperLimit", limit(limits.upper))?;
         }
-        drive(prim, joint, drive_kind, space)?;
+        drive(prim, joint, drive_kind, scene.space, ctx)?;
     }
-    point(prim, "physics:localPos0", offset);
-    point(prim, "physics:localPos1", [0.0; 3]);
-    let local_rot0 = quaternion(child_rotation * local_rot1);
-    let local_rot1 = quaternion(local_rot1);
-    prim.attribute("physics:localRot0", "quatf", Value::Quat(local_rot0));
-    prim.attribute("physics:localRot1", "quatf", Value::Quat(local_rot1));
+    for (body, position, orientation) in [
+        (bodies[0], "physics:localPos0", "physics:localRot0"),
+        (bodies[1], "physics:localPos1", "physics:localRot1"),
+    ] {
+        let (offset, rotation) = joint_rest_frame(scene, id, body.map(|body| body.node), ctx)?;
+        point(prim, position, narrow_vec3(position, offset.to_array())?);
+        prim.attribute(
+            orientation,
+            "quatf",
+            Value::Quat(quaternion(rotation * axis_rotation)),
+        );
+    }
     Ok(())
 }
 
-fn joint_rest_frame(rest: AuthoredTransform) -> Result<([f32; 3], DQuat), ExportError> {
-    let [first, second, third, [tx, ty, tz, _]] = rest.to_matrix().to_cols_array_2d();
-    let [x_axis, y_axis, z_axis] = [first, second, third]
-        .map(|[x, y, z, _]| DVec3::from_array([x, y, z].map(f64::from)).normalize_or_zero());
+fn joint_rest_frame(
+    scene: &Scene,
+    id: NodeId,
+    body: Option<NodeId>,
+    ctx: &ExportContext<'_>,
+) -> Result<(DVec3, DQuat), ExportError> {
+    // Compose only the transforms below the endpoint to preserve small relative offsets.
+    let mut rest = DMat4::IDENTITY;
+    for id in
+        std::iter::successors(Some(id), |&id| scene[id].parent).take_while(|&id| Some(id) != body)
+    {
+        ctx.check_cancelled()?;
+        let local = DMat4::from_cols_array(&matrix_values(scene[id].transform.to_matrix()));
+        rest = local * rest;
+    }
+    let [x_axis, y_axis, z_axis] =
+        [rest.x_axis, rest.y_axis, rest.z_axis].map(|column| column.truncate().normalize_or_zero());
     let rotation = DMat3::from_cols(x_axis, y_axis, z_axis);
     const TOLERANCE: f64 = 1e-6;
     if (rotation.determinant() - 1.0).abs() > TOLERANCE
@@ -220,7 +284,10 @@ fn joint_rest_frame(rest: AuthoredTransform) -> Result<([f32; 3], DQuat), Export
             "OpenUSD joints require a nonsingular, unreflected rest transform without shear",
         ));
     }
-    Ok(([tx, ty, tz], DQuat::from_mat3(&rotation).normalize()))
+    Ok((
+        rest.w_axis.truncate(),
+        DQuat::from_mat3(&rotation).normalize(),
+    ))
 }
 
 /// Returns the joint-frame rotation from the token's positive axis to the authored direction.
@@ -243,28 +310,64 @@ fn joint_axis(axis: DVec3) -> (&'static str, DQuat) {
     ("Z", DQuat::from_axis_angle(perpendicular / sine, angle))
 }
 
-/// Writes damping and stiffness as a force drive with zero rest position and velocity.
+/// Writes damping, stiffness, and the effort limit of a force drive.
 /// Angular coefficients use torque in stage units and degrees.
 fn drive(
     prim: &mut Prim,
     joint: &KinematicJoint,
     kind: &str,
     space: SceneSpace,
+    ctx: &mut ExportContext<'_>,
 ) -> Result<(), ExportError> {
-    if joint.damping.is_none() && joint.stiffness.is_none() {
+    if joint.limits.is_some_and(|limits| limits.velocity.is_some()) {
+        ctx.warn_loss(
+            "usd.joint_velocity_limit",
+            format!(
+                "OpenUSD has no maximum speed property for joint {:?}",
+                joint.name
+            ),
+        )?;
+    }
+    let units = meters_per_unit(space);
+    let angular = kind == "angular";
+    let max_force = if let Some(effort) = joint.limits.and_then(|limits| limits.effort) {
+        let force = effort / units;
+        let value = (if angular { force / units } else { force }) as f32;
+        if !value.is_finite() || value == 0.0 && effort != 0.0 {
+            ctx.warn_loss(
+                "usd.joint_actuator_limits",
+                format!(
+                    "OpenUSD cannot represent the effort limit for joint {:?} in stage units",
+                    joint.name
+                ),
+            )?;
+            None
+        } else {
+            Some(value)
+        }
+    } else {
+        None
+    };
+    if joint.damping.is_none() && joint.stiffness.is_none() && max_force.is_none() {
         return Ok(());
     }
     prim.apply_schema(&format!("PhysicsDriveAPI:{kind}"));
     for (name, value) in [("damping", joint.damping), ("stiffness", joint.stiffness)] {
         if let Some(value) = value {
-            let value = if kind == "angular" {
-                let units = meters_per_unit(space);
+            let value = if angular {
                 value.to_radians() / units / units
             } else {
                 value
             };
             float(prim, &format!("drive:{kind}:physics:{name}"), value)?;
         }
+    }
+    if let Some(max_force) = max_force {
+        prim.attribute(
+            format!("drive:{kind}:physics:maxForce"),
+            "float",
+            Value::Float(max_force),
+        );
     }
     Ok(())
 }
@@ -298,21 +401,31 @@ fn point(prim: &mut Prim, name: &str, value: [f32; 3]) {
 }
 
 fn quaternion(value: DQuat) -> [f32; 4] {
-    let [x, y, z, w] = value.normalize().to_array();
-    let sign = if w.abs() <= 1e-12 {
-        [x, y, z]
-            .into_iter()
-            .find(|component| *component != 0.0)
-            .unwrap_or(w)
-    } else {
-        w
-    };
+    let [x, y, z, w] = value.normalize().to_array().map(|value| value as f32);
+    let negative = [w, x, y, z]
+        .into_iter()
+        .find(|&component| component != 0.0)
+        .is_some_and(|component| component < 0.0);
     [w, x, y, z].map(|value| {
-        let value = if sign.is_sign_negative() {
+        if value == 0.0 {
+            0.0
+        } else if negative {
             -value
         } else {
             value
-        } as f32;
-        if value == 0.0 { 0.0 } else { value }
+        }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DQuat, quaternion};
+
+    #[test]
+    fn quaternion_selects_hemisphere_after_narrowing() {
+        let rotation = DQuat::from_xyzw(1e-60, -1.0, -0.0, 1e-60);
+        let canonical = [0.0_f32, 0.0, 1.0, 0.0].map(f32::to_bits);
+        assert_eq!(quaternion(rotation).map(f32::to_bits), canonical);
+        assert_eq!(quaternion(-rotation).map(f32::to_bits), canonical);
+    }
 }

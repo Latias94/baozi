@@ -4,12 +4,15 @@ use std::{
 };
 
 use baozi_core::{
+    AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
     AuthoredTransform, Axis, CollisionRole, JointLimits, KinematicJoint, KinematicJointKind,
-    LogicalMesh, Mat4, Material, Node, PbrMetallicRoughness, PhysicsMaterial, Primitive, Quat,
-    RigidBodyKind, RigidBodyPhysics, Scene, SceneSpace, TopologyKind, Vec3,
+    LogicalMesh, Mat4, Material, MetadataValue, MorphDelta, MorphTargetDeltas, MorphTargetInfo,
+    Node, PbrMetallicRoughness, PhysicsMaterial, Primitive, Quat, RigidBodyKind, RigidBodyPhysics,
+    Scene, SceneSpace, TopologyKind, Vec3,
 };
 use baozi_export::{
-    CancellationToken, ExportErrorKind, ExportedAssets, Exporter, util::is_portable_sidecar,
+    CancellationToken, ExportErrorKind, ExportMode, ExportedAssets, Exporter,
+    util::is_portable_sidecar,
 };
 
 pub fn named_node(name: &str) -> Node {
@@ -27,7 +30,7 @@ fn dynamic_body() -> RigidBodyPhysics {
     )
 }
 
-fn tetrahedron(size: f64) -> Primitive {
+pub fn tetrahedron(size: f64) -> Primitive {
     let mut primitive = Primitive::new(
         TopologyKind::Triangles,
         vec![
@@ -383,10 +386,10 @@ pub fn assert_cancellation(filename: &str) {
 pub fn duplicate_names() -> Scene {
     let mut scene = Scene::new();
     scene.space = SceneSpace::GLTF;
-    let root = scene.add_root_node(named_node("base & /"));
+    let root = scene.add_root_node(named_node("base & / <fixture>"));
     let mut first = named_node("arm?");
     first.joint = Some(KinematicJoint::new(
-        "joint/",
+        "joint/ & \"轴\"",
         KinematicJointKind::Continuous,
         [1.0, 0.0, 0.0],
     ));
@@ -398,7 +401,9 @@ pub fn duplicate_names() -> Scene {
         [1.0, 0.0, 0.0],
     ));
     let second = scene.add_child_node(root, second).unwrap();
-    let mesh = scene.add_mesh(LogicalMesh::new(vec![tetrahedron(1.0)]));
+    let mut mesh = LogicalMesh::new(vec![tetrahedron(1.0)]);
+    mesh.name = Some("mesh & \"fixture\" / 轴".into());
+    let mesh = scene.add_mesh(mesh);
     scene.add_mesh_instance(first, mesh).unwrap();
     scene.add_mesh_instance(second, mesh).unwrap();
     scene
@@ -415,8 +420,8 @@ pub fn assert_unique_sidecars(assets: &ExportedAssets) {
         [
             "robot_arm__visual.stl",
             "robot_arm__collision.stl",
-            "robot_ARM__2_visual.stl",
-            "robot_ARM__2_collision.stl"
+            "robot_ARM__visual_2.stl",
+            "robot_ARM__collision_2.stl"
         ]
     );
     assert!(names.iter().all(|name| is_portable_sidecar(name)));
@@ -446,4 +451,148 @@ pub fn assert_long_sidecar_names(extension: &str, reference: &str) {
             1
         );
     }
+}
+
+pub fn assert_explicit_sidecar_winding(filename: &str) {
+    let mut scene = Scene::new();
+    scene.space = SceneSpace {
+        front_face_winding: None,
+        ..SceneSpace::BLENDER
+    };
+    let root = scene.add_root_node(named_node("base"));
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![tetrahedron(1.0)]));
+    let instance = scene.add_mesh_instance(root, mesh).unwrap();
+    let exporter = Exporter::default().with_mode(ExportMode::Strict);
+
+    scene[instance].instance_transforms = Some(Vec::new());
+    let (_, report) = exporter.export_to_bytes(filename, &scene).unwrap();
+    assert!(report.written_sidecars.is_empty());
+
+    scene[instance].instance_transforms = None;
+    let error = exporter.export_to_memory(filename, &scene).unwrap_err();
+    assert!(matches!(
+        error.kind(),
+        ExportErrorKind::InvalidData(message) if message.contains("front_face_winding")
+    ));
+}
+
+pub fn assert_animation_loss(filename: &str) {
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::BLENDER;
+    let root = scene.add_root_node(named_node("base"));
+    let mut geometry = named_node("geometry");
+    geometry
+        .metadata
+        .insert("mjcf.geom.group".into(), MetadataValue::Int(0));
+    let unused = scene.add_child_node(root, geometry.clone()).unwrap();
+    let visible = scene.add_child_node(root, geometry).unwrap();
+    let mut primitive = tetrahedron(1.0);
+    primitive.morph_deltas.push(
+        MorphTargetDeltas::default()
+            .with_positions(Some(MorphDelta::Dense(vec![[0.25, 0.0, 0.0]; 4]))),
+    );
+    let mut mesh = LogicalMesh::new(vec![primitive]);
+    mesh.morph_targets.push(MorphTargetInfo::default());
+    mesh.default_morph_weights.push(0.0);
+    let mesh = scene.add_mesh(mesh);
+    let empty = scene.add_mesh_instance(unused, mesh).unwrap();
+    scene[empty].instance_transforms = Some(Vec::new());
+    let instance = scene.add_mesh_instance(visible, mesh).unwrap();
+
+    let translation = |node| {
+        AnimationChannel::new(
+            AnimationTarget::NodeTranslation(node),
+            AnimationInterpolation::Linear,
+            vec![0.0, 1.0],
+            AnimationValues::Vec3(vec![[0.0; 3], [1.0, 0.0, 0.0]]),
+        )
+    };
+    let sparse_morph = |instance| {
+        AnimationChannel::new(
+            AnimationTarget::SparseMorphWeight {
+                instance,
+                target_index: 0,
+            },
+            AnimationInterpolation::Linear,
+            vec![0.0, 1.0],
+            AnimationValues::Scalar(vec![0.0, 1.0]),
+        )
+    };
+    scene.animations.push(AnimationClip::new(
+        1.0,
+        vec![translation(unused), sparse_morph(empty)],
+    ));
+    let strict = Exporter::default().with_mode(ExportMode::Strict);
+    strict.export_to_memory(filename, &scene).unwrap();
+
+    let grouped_morph = AnimationChannel::new(
+        AnimationTarget::MeshInstanceMorphWeights(instance),
+        AnimationInterpolation::Linear,
+        vec![0.0, 1.0],
+        AnimationValues::MorphWeights {
+            target_count: 1,
+            values: vec![0.0, 1.0],
+        },
+    );
+    for channel in [
+        translation(root),
+        translation(visible),
+        grouped_morph,
+        sparse_morph(instance),
+    ] {
+        scene.animations[0].channels.push(channel);
+        let published = Cell::new(0);
+        let error = strict
+            .export_to_sink(filename, &scene, |_: &str, _: &[u8]| {
+                published.set(published.get() + 1);
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(error.code(), "robotics.animations");
+        assert_eq!(published.get(), 0);
+
+        let (_, report) = Exporter::default()
+            .export_to_memory(filename, &scene)
+            .unwrap();
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "robotics.animations");
+        scene.animations[0].channels.pop();
+    }
+}
+
+pub fn assert_mjcf_joint_reference_loss(filename: &str) {
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::BLENDER;
+    let root = scene.add_root_node(named_node("base"));
+    let mut link = named_node("moving");
+    let mut pivot = KinematicJoint::new("pivot", KinematicJointKind::Revolute, [0.0, 0.0, 1.0]);
+    pivot.limits = Some(JointLimits::new(-1.0, 1.0));
+    link.joint = Some(pivot);
+    link.rigid_body = Some(dynamic_body());
+    let moving = scene.add_child_node(root, link).unwrap();
+
+    let strict = Exporter::default().with_mode(ExportMode::Strict);
+    scene[moving]
+        .metadata
+        .insert("mjcf.joint.ref".into(), MetadataValue::Float(-0.0));
+    strict.export_to_bytes(filename, &scene).unwrap();
+
+    scene[moving]
+        .metadata
+        .insert("mjcf.joint.ref".into(), MetadataValue::Float(0.5));
+    let error = strict.export_to_bytes(filename, &scene).unwrap_err();
+    assert_eq!(error.code(), "mjcf.joint_ref");
+    let message = error.to_string();
+    assert!(
+        message.contains("pivot") && message.contains("0.5"),
+        "{message}"
+    );
+
+    let (_, report) = Exporter::default()
+        .export_to_bytes(filename, &scene)
+        .unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    let loss = &report.diagnostics[0];
+    assert_eq!(loss.code, "mjcf.joint_ref");
+    assert!(loss.message.contains("ref") && loss.message.contains("pivot"));
 }

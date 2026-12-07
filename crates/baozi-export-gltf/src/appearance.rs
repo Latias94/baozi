@@ -82,11 +82,15 @@ pub(super) fn write<'scene>(
     scene: &'scene Scene,
     storage: GltfImageLayout,
 ) -> Result<(), ExportError> {
+    let resources = builder.resources;
     let mut images = Vec::new();
     let mut image_ids = Vec::with_capacity(scene.images.len());
-    for (index, image) in scene.images.iter().enumerate() {
+    for (image, &index) in scene.images.iter().zip(&resources.images) {
         builder.ctx.check_cancelled()?;
-        let row = write_image(builder, index, image, storage)?;
+        let row = match index {
+            Some(index) => write_image(builder, index, image, storage)?,
+            None => None,
+        };
         image_ids.push(row.map(|(row, format)| {
             let index = images.len();
             images.push(Value::Object(row));
@@ -96,16 +100,21 @@ pub(super) fn write<'scene>(
     builder.array("images", images);
 
     let mut samplers = Vec::with_capacity(scene.samplers.len());
-    for (index, sampler) in scene.samplers.iter().enumerate() {
+    for (sampler, &index) in scene.samplers.iter().zip(&resources.samplers) {
         builder.ctx.check_cancelled()?;
-        samplers.push(Value::Object(write_sampler(builder.ctx, index, sampler)?));
+        if let Some(index) = index {
+            samplers.push(Value::Object(write_sampler(builder.ctx, index, sampler)?));
+        }
     }
     builder.array("samplers", samplers);
 
     let mut textures = Vec::new();
-    let mut texture_ids = Vec::with_capacity(scene.textures.len());
+    let mut texture_ids = vec![None; scene.textures.len()];
     for (index, texture) in scene.textures.iter().enumerate() {
         builder.ctx.check_cancelled()?;
+        if !resources.textures[index] {
+            continue;
+        }
         let core_fallback = texture.metadata.get(CORE_FALLBACK_METADATA);
         if let Some(MetadataValue::Uint(source)) = core_fallback {
             builder.ctx.warn_loss(
@@ -114,7 +123,6 @@ pub(super) fn write<'scene>(
             )?;
         }
         let Some((source, format)) = image_ids[texture.image.index()] else {
-            texture_ids.push(None);
             continue;
         };
         let mut row = appearance_host_object(
@@ -135,25 +143,28 @@ pub(super) fn write<'scene>(
             row.insert("source".into(), json!(source));
         }
         if let Some(sampler) = texture.sampler {
-            row.insert("sampler".into(), json!(sampler.index()));
+            let sampler = resources.samplers[sampler.index()].expect("retained texture sampler");
+            row.insert("sampler".into(), json!(sampler));
         }
-        texture_ids.push(Some(TextureSource {
+        texture_ids[index] = Some(TextureSource {
             index: textures.len(),
             basis_dfd: format.basis_dfd,
-        }));
+        });
         textures.push(Value::Object(row));
     }
     builder.array("textures", textures);
 
     let mut materials = Vec::with_capacity(scene.materials.len());
-    for (index, material) in scene.materials.iter().enumerate() {
+    for (material, &index) in scene.materials.iter().zip(&resources.materials) {
         builder.ctx.check_cancelled()?;
-        materials.push(Value::Object(material::write(
-            builder,
-            &texture_ids,
-            index,
-            material,
-        )?));
+        if let Some(index) = index {
+            materials.push(Value::Object(material::write(
+                builder,
+                &texture_ids,
+                index,
+                material,
+            )?));
+        }
     }
     builder.array("materials", materials);
     builder.image_ids = image_ids

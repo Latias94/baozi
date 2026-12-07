@@ -1,13 +1,19 @@
 use std::f64::consts::FRAC_PI_2;
 
 use baozi_core::{
-    AuthoredTransform, CollisionRole, JointLimits, KinematicJoint, KinematicJointKind, LogicalMesh,
-    Mat4, Material, Node, NodeId, PhysicsMaterial, Primitive, RigidBodyKind, RigidBodyPhysics,
-    Scene, SceneSpace, TopologyKind,
+    AnimationChannel, AnimationClip, AnimationClipId, AnimationInterpolation, AnimationTarget,
+    AnimationValues, AuthoredTransform, CollisionRole, JointLimits, KinematicJoint,
+    KinematicJointKind, LogicalMesh, Mat4, Material, Node, NodeId, PhysicsMaterial, Primitive,
+    Quat, RigidBodyKind, RigidBodyPhysics, Scene, SceneSpace, TopologyKind, Vec3,
 };
-use baozi_export::{ExportMode, ExportRegistry, Exporter};
+use baozi_eval::{SceneEvaluator, ScenePose};
+use baozi_export::{ExportErrorKind, ExportMode, ExportRegistry, ExportedAssets, Exporter};
 use baozi_export_usd::{UsdExportOptions, UsdExporter};
+use baozi_format_usd::UsdImporter;
+use baozi_import::{AssetPath, ImportMode, Importer, MemoryAssetIo};
 use glam::{DMat3, DQuat, DVec3};
+
+const ENCODINGS: [&str; 3] = ["usda", "usdc", "usdz"];
 
 fn exporter() -> Exporter {
     let mut registry = ExportRegistry::new();
@@ -75,7 +81,9 @@ fn articulated() -> Scene {
         KinematicJointKind::Revolute,
         DVec3::new(1.0, 2.0, 3.0).normalize().to_array(),
     );
-    joint.limits = Some(JointLimits::new(-FRAC_PI_2, FRAC_PI_2 / 2.0));
+    let mut limits = JointLimits::new(-FRAC_PI_2, FRAC_PI_2 / 2.0);
+    limits.effort = Some(0.125);
+    joint.limits = Some(limits);
     joint.damping = Some(0.5);
     joint.stiffness = Some(2.0);
     arm.joint = Some(joint);
@@ -94,6 +102,94 @@ fn articulated() -> Scene {
         let instance = scene.add_mesh_instance(node, mesh).unwrap();
         scene[instance].collision_role = role;
     }
+    scene
+}
+
+fn nested_bodies() -> Scene {
+    let mut scene = Scene::new();
+    scene.name = Some("Chain".into());
+    scene.space = SceneSpace::GLTF;
+    let quarter_turn = Quat::from_array([
+        0.0,
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+        std::f32::consts::FRAC_1_SQRT_2,
+    ]);
+    let transform = |translation: [f32; 3], rotation| AuthoredTransform::Trs {
+        translation: translation.into(),
+        rotation,
+        scale: Vec3::ONE,
+    };
+    let mut origin = Node::new();
+    origin.name = Some("Origin".into());
+    origin.transform = transform([10.0, 0.0, 0.0], quarter_turn);
+    let origin = scene.add_root_node(origin);
+    let mut driver = Node::new();
+    driver.name = Some("Driver".into());
+    driver.transform = transform([2.0, 0.0, 0.0], Quat::IDENTITY);
+    driver.rigid_body = Some(RigidBodyPhysics::new(
+        RigidBodyKind::Kinematic,
+        0.0,
+        [0.0; 3],
+        [0.0; 6],
+    ));
+    driver.joint = Some(KinematicJoint::new(
+        "World anchor",
+        KinematicJointKind::Fixed,
+        [0.0; 3],
+    ));
+    let driver = scene.add_child_node(origin, driver).unwrap();
+    let mut spacer = Node::new();
+    spacer.name = Some("Spacer".into());
+    spacer.transform = transform([0.0, 3.0, 0.0], quarter_turn);
+    let spacer = scene.add_child_node(driver, spacer).unwrap();
+    let mut link = Node::new();
+    link.name = Some("Link".into());
+    link.transform = transform([2.0, 0.0, 0.0], Quat::IDENTITY);
+    link.rigid_body = Some(RigidBodyPhysics::new(
+        RigidBodyKind::Dynamic,
+        1.0,
+        [0.0; 3],
+        [1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+    ));
+    link.joint = Some(KinematicJoint::new(
+        "Slider",
+        KinematicJointKind::Prismatic,
+        [1.0, 0.0, 0.0],
+    ));
+    let link = scene.add_child_node(spacer, link).unwrap();
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![tetrahedron()]));
+    let instance = scene.add_mesh_instance(link, mesh).unwrap();
+    scene[instance].collision_role = CollisionRole::VisualAndCollision;
+    scene.animations.push(AnimationClip::new(
+        1.0,
+        vec![
+            AnimationChannel::new(
+                AnimationTarget::NodeRotation(origin),
+                AnimationInterpolation::Slerp,
+                vec![0.0, 1.0],
+                AnimationValues::Quat(vec![Quat::IDENTITY.to_array(), quarter_turn.to_array()]),
+            ),
+            AnimationChannel::new(
+                AnimationTarget::NodeTranslation(driver),
+                AnimationInterpolation::Linear,
+                vec![0.25, 0.75],
+                AnimationValues::Vec3(vec![[2.0, 0.0, 0.0], [4.0, 0.0, 0.0]]),
+            ),
+            AnimationChannel::new(
+                AnimationTarget::NodeScale(spacer),
+                AnimationInterpolation::Linear,
+                vec![0.0, 0.5, 1.0],
+                AnimationValues::Vec3(vec![[1.0; 3], [2.0; 3], [1.0; 3]]),
+            ),
+            AnimationChannel::new(
+                AnimationTarget::NodeTranslation(link),
+                AnimationInterpolation::Linear,
+                vec![0.0, 1.0],
+                AnimationValues::Vec3(vec![[2.0, 0.0, 0.0], [3.0, 0.0, 0.0]]),
+            ),
+        ],
+    ));
     scene
 }
 
@@ -142,6 +238,7 @@ fn check_articulated(text: &str) {
         "PhysicsRevoluteJoint",
         "Shoulder_hinge",
         "PhysicsDriveAPI:angular",
+        "\"!resetXformStack!\"",
         "float physics:mass = 2",
         "point3f physics:centerOfMass = (1, 2, 3)",
         "rel physics:body0 = </Robot/Node0_Base>",
@@ -172,6 +269,7 @@ fn check_articulated(text: &str) {
     assert!((scalar(text, "physics:density") - 0.001).abs() <= 1e-9);
     let expected_damping = 0.5_f64.to_radians() / 0.01_f64.powi(2);
     assert!((scalar(text, "drive:angular:physics:damping") - expected_damping).abs() < 1e-5);
+    assert_eq!(scalar(text, "drive:angular:physics:maxForce"), 1250.0);
 
     let child_axis = DVec3::new(1.0, 2.0, 3.0).normalize();
     let parent_axis = DVec3::new(-2.0, 1.0, 3.0).normalize();
@@ -265,6 +363,7 @@ fn tilted_and_half_turn_inertias_keep_a_right_handed_frame() {
     for inertia in [
         [6.0, 4.0, 3.0, 1.0, -0.75, 0.5],
         [4.0, 5.0, 3.0, 0.0, 0.0, 0.0],
+        [4.0, 5.0, 3.0, 0.0, -1e-12, 0.0],
     ] {
         let mut scene = Scene::new();
         scene.space = SceneSpace::BLENDER;
@@ -280,11 +379,10 @@ fn tilted_and_half_turn_inertias_keep_a_right_handed_frame() {
         assert_eq!(property(&text, "physics:kinematicEnabled"), "true");
         check_inertia(&text, inertia);
         let [real, first, second, third] = tuple::<4>(&text, "physics:principalAxes");
-        if inertia[3] == 0.0 {
-            assert!(real.abs() < 1e-12);
+        assert!(real >= 0.0);
+        if inertia[3] == 0.0 && inertia[4] == 0.0 {
+            assert_eq!(real.to_bits(), 0.0_f64.to_bits());
             assert!(first > 0.0 && second > 0.0 && third == 0.0);
-        } else {
-            assert!(real > 0.0);
         }
     }
 }
@@ -353,6 +451,12 @@ fn prismatic_and_fixed_joint_defaults_use_stage_frames() {
     joint.axis = [-1.0, 0.0, 0.0];
     joint.limits = Some(JointLimits::new(-5.0, 17.0));
     let mut tip = Node::new();
+    tip.rigid_body = Some(RigidBodyPhysics::new(
+        RigidBodyKind::Static,
+        0.0,
+        [0.0; 3],
+        [0.0; 6],
+    ));
     tip.joint = Some(KinematicJoint::new(
         "Mount",
         KinematicJointKind::Fixed,
@@ -366,6 +470,213 @@ fn prismatic_and_fixed_joint_defaults_use_stage_frames() {
     assert_eq!(scalar(&text, "physics:upperLimit"), 17.0);
     assert_eq!(property(&text, "physics:axis"), "\"X\"");
     assert_eq!(quaternion(&text, "physics:localRot1") * DVec3::X, -DVec3::X);
+    assert_eq!(text.matches("\"!resetXformStack!\"").count(), 2);
+}
+
+fn joint_properties<'a>(text: &'a str, header: &str) -> &'a str {
+    text.split_once(header)
+        .unwrap()
+        .1
+        .split_once('}')
+        .unwrap()
+        .0
+}
+
+fn check_joint_chain(text: &str, sign: f64) {
+    let world = joint_properties(text, "def PhysicsFixedJoint \"Joint1_World_anchor\"");
+    assert!(!world.contains("physics:body0"));
+    assert_eq!(
+        property(world, "physics:body1"),
+        "</Chain/Node0_Origin/Node1_Driver>"
+    );
+    assert_eq!(tuple(world, "physics:localPos0"), [sign * 10.0, 2.0, 0.0]);
+    assert_eq!(tuple(world, "physics:localPos1"), [0.0; 3]);
+    assert!((quaternion(world, "physics:localRot0") * DVec3::X - sign * DVec3::Y).length() < 1e-6);
+    assert_eq!(quaternion(world, "physics:localRot1"), DQuat::IDENTITY);
+
+    let slider = joint_properties(text, "def PhysicsPrismaticJoint \"Joint3_Slider\"");
+    assert_eq!(
+        property(slider, "physics:body0"),
+        "</Chain/Node0_Origin/Node1_Driver>"
+    );
+    assert_eq!(
+        property(slider, "physics:body1"),
+        "</Chain/Node0_Origin/Node1_Driver/Node2_Spacer/Node3_Link>"
+    );
+    assert_eq!(tuple(slider, "physics:localPos0"), [0.0, 5.0, 0.0]);
+    assert_eq!(tuple(slider, "physics:localPos1"), [0.0; 3]);
+    assert!((quaternion(slider, "physics:localRot0") * DVec3::X - DVec3::Y).length() < 1e-6);
+    assert!((quaternion(slider, "physics:localRot1") * DVec3::X - sign * DVec3::X).length() < 1e-6);
+    assert_eq!(text.matches("\"!resetXformStack!\"").count(), 1);
+}
+
+#[test]
+fn joint_endpoints_resolve_to_nearest_bodies_or_world_in_stage_space() {
+    let mut scene = nested_bodies();
+    check_joint_chain(&usda(&exporter(), &scene), 1.0);
+    scene.space = SceneSpace::UNITY;
+    check_joint_chain(&usda(&exporter(), &scene), -1.0);
+}
+
+fn read_back(assets: ExportedAssets) -> Scene {
+    let path = AssetPath::new(&assets.primary_name).unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(path.clone(), assets.primary);
+    Importer::default()
+        .with_format(UsdImporter)
+        .with_mode(ImportMode::Lenient)
+        .read_asset(&io, &path)
+        .unwrap()
+        .scene
+}
+
+#[test]
+fn nested_rigid_bodies_preserve_world_pose_and_motion() {
+    let mut source = nested_bodies();
+    let evaluator = SceneEvaluator::new();
+    for animated in [true, false] {
+        if !animated {
+            source.animations.clear();
+        }
+        for extension in ENCODINGS {
+            let (assets, report) = exporter()
+                .export_to_memory(&format!("chain.{extension}"), &source)
+                .unwrap();
+            assert!(report.diagnostics.is_empty());
+            let restored = read_back(assets);
+            let node_id = |name| {
+                restored
+                    .nodes
+                    .iter()
+                    .position(|node| node.name.as_deref() == Some(name))
+                    .map(|index| NodeId(index as u32))
+                    .unwrap()
+            };
+            let driver = node_id("Driver");
+            let link = node_id("Link");
+            let mut ancestors =
+                std::iter::successors(restored[link].parent, |&id| restored[id].parent);
+            assert!(!ancestors.any(|id| id == driver), "{extension}");
+
+            let mut expected = ScenePose::from_rest(&source).unwrap();
+            let mut actual = ScenePose::from_rest(&restored).unwrap();
+            let times = [0.0, 0.125, 0.25, 0.5, 0.625, 0.75, 1.0];
+            for time in
+                std::iter::once(None).chain(times.into_iter().filter(|_| animated).map(Some))
+            {
+                if let Some(time) = time {
+                    evaluator
+                        .evaluate_clip(&source, AnimationClipId(0), time, &mut expected)
+                        .unwrap();
+                    evaluator
+                        .evaluate_clip(&restored, AnimationClipId(0), time, &mut actual)
+                        .unwrap();
+                }
+                let expected = expected.worlds()[NodeId(3)].to_cols_array_2d();
+                let actual = actual.worlds()[link].to_cols_array_2d();
+                for (expected, actual) in expected
+                    .into_iter()
+                    .flatten()
+                    .zip(actual.into_iter().flatten())
+                {
+                    assert!(
+                        (expected - actual).abs() < 2e-5,
+                        "{extension} {time:?}: {expected} != {actual}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn export_with_loss(scene: &Scene, code: &str) -> (String, String) {
+    let mut bytes = Vec::new();
+    let error = exporter()
+        .export_to_writer("robot.usda", scene, &mut bytes)
+        .unwrap_err();
+    assert!(
+        matches!(error.kind(), ExportErrorKind::UnsupportedFeature { code: actual, .. } if *actual == code)
+    );
+    assert!(bytes.is_empty());
+    let (assets, report) = exporter()
+        .with_mode(ExportMode::Lenient)
+        .export_to_memory("robot.usda", scene)
+        .unwrap();
+    assert!(report.has_losses());
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, code);
+    (
+        String::from_utf8(assets.primary).unwrap(),
+        report.diagnostics[0].message.clone(),
+    )
+}
+
+#[test]
+fn joints_without_two_distinct_endpoints_report_loss_and_are_omitted() {
+    let mut scene = nested_bodies();
+    scene.animations.clear();
+    scene[NodeId(1)].joint = None;
+    scene[NodeId(3)].rigid_body = None;
+    for (has_body, reason) in [(true, "same rigid body"), (false, "no rigid body")] {
+        if !has_body {
+            scene[NodeId(1)].rigid_body = None;
+        }
+        let (text, message) = export_with_loss(&scene, "usd.joint_endpoints");
+        assert!(
+            message.contains("Slider") && message.contains(reason),
+            "{message}"
+        );
+        assert!(!text.contains("PhysicsPrismaticJoint"));
+    }
+}
+
+#[test]
+fn authored_effort_creates_a_drive_without_spring_coefficients() {
+    for (kind, drive, expected) in [
+        (KinematicJointKind::Revolute, "angular", 1250.0),
+        (KinematicJointKind::Prismatic, "linear", 12.5),
+    ] {
+        let mut scene = articulated();
+        let joint = scene[NodeId(1)].joint.as_mut().unwrap();
+        joint.kind = kind;
+        joint.stiffness = None;
+        joint.damping = None;
+        let text = usda(&exporter(), &scene);
+        assert!(text.contains(&format!("PhysicsDriveAPI:{drive}")));
+        assert_eq!(
+            scalar(&text, &format!("drive:{drive}:physics:maxForce")),
+            expected
+        );
+    }
+}
+
+#[test]
+fn velocity_and_unrepresentable_effort_report_actuator_losses() {
+    let mut scene = articulated();
+    let limits = scene[NodeId(1)]
+        .joint
+        .as_mut()
+        .unwrap()
+        .limits
+        .as_mut()
+        .unwrap();
+    limits.velocity = Some(2.0);
+    let (text, _) = export_with_loss(&scene, "usd.joint_velocity_limit");
+    assert_eq!(scalar(&text, "drive:angular:physics:maxForce"), 1250.0);
+    for effort in [f64::MAX, f64::MIN_POSITIVE] {
+        let limits = scene[NodeId(1)]
+            .joint
+            .as_mut()
+            .unwrap()
+            .limits
+            .as_mut()
+            .unwrap();
+        limits.velocity = None;
+        limits.effort = Some(effort);
+        let (text, _) = export_with_loss(&scene, "usd.joint_actuator_limits");
+        assert!(!text.contains("physics:maxForce"));
+        assert!(text.contains("drive:angular:physics:damping"));
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -383,29 +694,36 @@ fn pixar_tools_validate_and_read_back_every_encoding() {
     let checker = executable("/usr/bin/usdchecker", "usdchecker");
     let cat = executable("/usr/bin/usdcat", "usdcat");
     let temporary = tempfile::tempdir().unwrap();
-    let scene = articulated();
-    for filename in ["robot.usda", "robot.usdc", "robot.usdz"] {
-        let path = temporary.path().join(filename);
-        let (assets, report) = exporter().export_to_memory(filename, &scene).unwrap();
-        assert!(report.diagnostics.is_empty());
-        std::fs::write(&path, assets.primary).unwrap();
+    for (stem, scene, check) in [
+        ("robot", articulated(), check_articulated as fn(&str)),
+        ("chain", nested_bodies(), |text| {
+            check_joint_chain(text, 1.0)
+        }),
+    ] {
+        for extension in ENCODINGS {
+            let filename = format!("{stem}.{extension}");
+            let path = temporary.path().join(&filename);
+            let (assets, report) = exporter().export_to_memory(&filename, &scene).unwrap();
+            assert!(report.diagnostics.is_empty());
+            std::fs::write(&path, assets.primary).unwrap();
 
-        let checked = match Command::new(checker).arg("--strict").arg(&path).output() {
-            Err(error) if error.kind() == ErrorKind::NotFound => return,
-            result => result.unwrap(),
-        };
-        assert!(
-            checked.status.success(),
-            "usdchecker {filename}: {}\n{}",
-            String::from_utf8_lossy(&checked.stdout),
-            String::from_utf8_lossy(&checked.stderr),
-        );
-        let converted = Command::new(cat).arg(&path).output().unwrap();
-        assert!(
-            converted.status.success() && converted.stderr.is_empty(),
-            "usdcat {filename}: {}",
-            String::from_utf8_lossy(&converted.stderr),
-        );
-        check_articulated(&String::from_utf8(converted.stdout).unwrap());
+            let checked = match Command::new(checker).arg("--strict").arg(&path).output() {
+                Err(error) if error.kind() == ErrorKind::NotFound => return,
+                result => result.unwrap(),
+            };
+            assert!(
+                checked.status.success(),
+                "usdchecker {filename}: {}\n{}",
+                String::from_utf8_lossy(&checked.stdout),
+                String::from_utf8_lossy(&checked.stderr),
+            );
+            let converted = Command::new(cat).arg(&path).output().unwrap();
+            assert!(
+                converted.status.success() && converted.stderr.is_empty(),
+                "usdcat {filename}: {}",
+                String::from_utf8_lossy(&converted.stderr),
+            );
+            check(&String::from_utf8(converted.stdout).unwrap());
+        }
     }
 }

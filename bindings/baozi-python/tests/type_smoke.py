@@ -74,6 +74,8 @@ def smoke(path: Path, data: bytes) -> None:
     preset: GltfStrictPreset = "exact"
     assert_type(load_file(path, mode="strict", gltf_strict_preset=preset), ImportReport)
     assert_type(load_bytes("triangle.glb", data, mode="strict", gltf_strict_preset="khronos_validator"), ImportReport)
+    assert_type(load_file(path, include_collision_geometry=True), ImportReport)
+    assert_type(load_bytes("arm.urdf", data, include_collision_geometry=True), ImportReport)
     if TYPE_CHECKING:
         load_file(path, mode="strict", gltf_strict_preset="permissive")  # type: ignore[arg-type]
     assert_type(load_bytes("triangle.obj", data, pipeline=pipeline, on_progress=progress), ImportReport)

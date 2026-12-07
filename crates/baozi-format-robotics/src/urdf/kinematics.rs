@@ -4,9 +4,11 @@
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 
-use baozi_core::{JointLimits, KinematicJoint, KinematicJointKind, MetadataValue, Node, NodeId};
+use baozi_core::{
+    JointLimits, KinematicJoint, KinematicJointKind, MetadataMap, MetadataValue, Node, NodeId,
+};
 use baozi_import::util::alloc::{try_reserve_map, try_reserve_set};
-use baozi_import::{DecodeBudget, ImportError, ImportLimits};
+use baozi_import::{DecodeBudget, ImportError, ImportLimits, SourceLocation};
 
 use super::{Origin, child, metadata, required};
 use crate::{
@@ -203,7 +205,7 @@ fn read_joint(
     joint: &Joint<'_>,
     parent: &str,
     child: &str,
-    build: &Build<'_, '_>,
+    build: &mut Build<'_, '_>,
 ) -> Result<(), ImportError> {
     let origin = Origin::read(joint.element)?;
     node.transform = origin.transform()?;
@@ -262,14 +264,35 @@ fn read_joint(
             ("velocity", "urdf.joint.limit.velocity"),
         ] {
             if let Some(value) = limit.attr(attribute) {
-                metadata(
-                    node,
-                    key,
-                    MetadataValue::Float(scalar(value)?.into()),
-                    budget,
-                )?;
+                metadata(node, key, MetadataValue::Float(scalar64(value)?), budget)?;
             }
         }
+    }
+    if let Some(mimic) = joint.element.child("mimic") {
+        let mut properties = MetadataMap::new();
+        for (key, value) in &mimic.attributes {
+            budget.charge_arrays(&[(1, size_of::<(String, MetadataValue)>())])?;
+            let value = match key.as_str() {
+                "multiplier" | "offset" => MetadataValue::Float(scalar64(value)?),
+                _ => MetadataValue::String(copy_text(value, build.ctx)?),
+            };
+            properties.insert(copy_text(key, build.ctx)?, value);
+        }
+        metadata(
+            node,
+            "urdf.joint.mimic",
+            MetadataValue::Map(properties),
+            budget,
+        )?;
+        return build.ctx.recover(
+            "urdf.mimic_joint",
+            format!(
+                "urdf.mimic_joint: joint {:?} on link {child:?} mimics {:?}; dependent joint motion is unsupported",
+                joint.name,
+                mimic.attr("joint").unwrap_or_default()
+            ),
+            Some(SourceLocation::new((*mimic.source).clone())),
+        );
     }
     let kind = match joint.kind {
         "fixed" => KinematicJointKind::Fixed,
@@ -293,7 +316,9 @@ fn read_joint(
         kind,
         KinematicJointKind::Revolute | KinematicJointKind::Prismatic
     ) {
-        typed.limits = limit.and_then(joint_limits);
+        typed.limits = limit
+            .map(|element| joint_limits(element, joint.name))
+            .transpose()?;
     }
     if let Some(dynamics) = joint.element.child("dynamics") {
         typed.damping = dynamics.attr("damping").and_then(nonnegative);
@@ -303,13 +328,26 @@ fn read_joint(
     Ok(())
 }
 
-fn joint_limits(element: &Element) -> Option<JointLimits> {
-    let lower = scalar64(element.attr("lower")?).ok()?;
-    let upper = scalar64(element.attr("upper")?).ok()?;
+fn joint_limits(element: &Element, name: &str) -> Result<JointLimits, ImportError> {
+    let lower = element
+        .attr("lower")
+        .map(scalar64)
+        .transpose()?
+        .unwrap_or(0.0);
+    let upper = element
+        .attr("upper")
+        .map(scalar64)
+        .transpose()?
+        .unwrap_or(0.0);
+    if lower > upper {
+        return Err(invalid(format_args!(
+            "URDF joint {name:?} has a lower limit {lower} above its upper limit {upper}"
+        )));
+    }
     let mut limits = JointLimits::new(lower, upper);
     limits.effort = element.attr("effort").and_then(nonnegative);
     limits.velocity = element.attr("velocity").and_then(nonnegative);
-    limits.is_valid().then_some(limits)
+    Ok(limits)
 }
 
 fn read_inertial(

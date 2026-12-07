@@ -5,16 +5,17 @@
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_4};
 
 use baozi_core::{
-    AlphaMode, CameraProjection, CollisionRole, KinematicJointKind, LightKind, LogicalMesh,
-    MetadataValue, NodeId, Primitive, RigidBodyKind, Scene, SceneSpace, TextureRole, TopologyKind,
-    Vec3,
+    AlphaMode, CameraProjection, CollisionRole, KinematicJointKind, LightKind, MetadataValue,
+    NodeId, Primitive, RigidBodyKind, Scene, SceneSpace, TextureRole, Vec3,
 };
 use baozi_format_robotics::{MjcfGeometryMode, MjcfImporter, MjcfOptions};
 use baozi_import::{
-    AssetHandle, AssetIo, AssetPath, CancellationToken, FormatImporter, FormatInfo, ImportContext,
-    ImportError, ImportErrorKind, ImportLimits, ImportMode, Importer, IoError, MatchConfidence,
-    MemoryAssetIo, ProbeInput,
+    AssetHandle, AssetIo, AssetPath, CancellationToken, FormatImporter, ImportErrorKind,
+    ImportLimits, ImportMode, Importer, IoError, MatchConfidence, MemoryAssetIo, ProbeInput,
 };
+
+#[path = "mjcf/triangle.rs"]
+mod triangle;
 
 fn importer() -> Importer {
     Importer::default().with_format(MjcfImporter)
@@ -97,30 +98,6 @@ fn only_the_mujoco_root_matches_generic_xml() {
     ));
 }
 
-struct TriangleImporter;
-
-impl FormatImporter for TriangleImporter {
-    fn info(&self) -> FormatInfo {
-        FormatInfo::new("test_triangle", "Test triangle", &["obj"])
-    }
-
-    fn import(&self, ctx: &mut ImportContext<'_>) -> Result<Scene, ImportError> {
-        assert_eq!(
-            ctx.source_path().as_str(),
-            "bundle/parts/models/mesh/tri.obj"
-        );
-        assert_eq!(&*ctx.read_primary()?, b"triangle data");
-        let mut scene = Scene::new();
-        scene.space = SceneSpace::BLENDER;
-        let positions = vec![[1.0f32, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 0.0]];
-        scene.add_mesh(LogicalMesh::new(vec![Primitive::new(
-            TopologyKind::Triangles,
-            positions.into(),
-        )]));
-        Ok(scene)
-    }
-}
-
 #[test]
 fn includes_keep_asset_origins_and_apply_mesh_and_material_overrides() {
     let mut io = MemoryAssetIo::new();
@@ -165,7 +142,9 @@ fn includes_keep_asset_origins_and_apply_mesh_and_material_overrides() {
     );
 
     let report = importer()
-        .with_format(TriangleImporter)
+        .with_format(triangle::TriangleImporter {
+            path: "bundle/parts/models/mesh/tri.obj",
+        })
         .with_mode(ImportMode::Strict)
         .read_asset(&io, &path("bundle/model.xml"))
         .unwrap();
@@ -565,6 +544,10 @@ fn geometry_modes_and_tessellation_follow_options() {
     let default = read(MjcfOptions::default());
     assert_eq!(default.meshes.len(), 2);
     assert_eq!(
+        default.metadata["baozi.robotics.collision_omitted"],
+        MetadataValue::Bool(true)
+    );
+    assert_eq!(
         default[node(&default, "sphere")].metadata["mjcf.geom.contype"],
         MetadataValue::Int(4)
     );
@@ -603,6 +586,13 @@ fn geometry_modes_and_tessellation_follow_options() {
         .filter_map(|node| node.name.as_deref())
         .collect::<Vec<_>>();
     assert_eq!(names, ["sphere", "ellipsoid"]);
+    for scene in [&all, &filtered] {
+        assert!(
+            !scene
+                .metadata
+                .contains_key("baozi.robotics.collision_omitted")
+        );
+    }
     for scene in [default, all, filtered] {
         assert_eq!(scene.validate(), Ok(()));
     }
@@ -627,8 +617,6 @@ fn projects_framed_joints_and_rotated_inertial_tensors() {
           </body>
           <body name="spin"><joint name="spin" limited="false" range="-1 1"/></body>
           <body name="compound"><joint name="hx"/><joint name="hy"/></body>
-          <body name="duplicate_a"><joint name="duplicate"/></body>
-          <body name="duplicate_b"><joint name="duplicate"/></body>
           <body name="legacy"><joint type="slide"/><inertial pos="0 0 0" mass="0" diaginertia="0 0 0"/></body>
         </body></worldbody>
     "#,
@@ -680,22 +668,26 @@ fn projects_framed_joints_and_rotated_inertial_tensors() {
     let spin = scene[node(&scene, "spin")].joint.as_ref().unwrap();
     assert_eq!(spin.kind, KinematicJointKind::Continuous);
     assert!(spin.limits.is_none());
-    for name in ["base", "compound", "duplicate_a", "duplicate_b", "legacy"] {
-        let node = &scene[node(&scene, name)];
-        assert!(node.joint.is_none(), "{name}");
-        assert!(node.metadata.contains_key("mjcf.joint.items"), "{name}");
-    }
+    let base = &scene[node(&scene, "base")];
+    assert_eq!(base.joint.as_ref().unwrap().name, "root_joint");
+    let compound = &scene[node(&scene, "compound")];
+    assert!(compound.joint.is_none());
+    assert!(compound.metadata.contains_key("mjcf.joint.items"));
+    assert_eq!(
+        scene[node(&scene, "legacy")].joint.as_ref().unwrap().kind,
+        KinematicJointKind::Prismatic
+    );
     assert!(scene[node(&scene, "legacy")].rigid_body.is_none());
     assert_eq!(scene.validate(), Ok(()));
 }
 
 #[test]
-fn preserves_mjcf_joint_ranges_authored_in_radians() {
+fn rebases_mjcf_joint_ranges_authored_in_radians() {
     let xml = model(
         r#"
         <compiler angle="radian"/>
         <worldbody><body name="base"><body name="child">
-          <joint name="hinge" range="-1.25 2.5"/>
+          <joint name="hinge" range="-1.25 2.5" ref="0.25"/>
         </body></body></worldbody>
     "#,
     );
@@ -703,10 +695,12 @@ fn preserves_mjcf_joint_ranges_authored_in_radians() {
         .read_bytes("arm.xml", xml.as_bytes())
         .unwrap()
         .scene;
-    let joint = scene[node(&scene, "child")].joint.as_ref().unwrap();
+    let child = &scene[node(&scene, "child")];
+    let joint = child.joint.as_ref().unwrap();
     let limits = joint.limits.unwrap();
     assert_eq!(joint.kind, KinematicJointKind::Revolute);
-    assert_eq!((limits.lower, limits.upper), (-1.25, 2.5));
+    assert_eq!((limits.lower, limits.upper), (-1.5, 2.25));
+    assert_eq!(child.metadata["mjcf.joint.ref"], MetadataValue::Float(0.25));
     assert_eq!(scene.validate(), Ok(()));
 }
 
