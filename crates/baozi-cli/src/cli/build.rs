@@ -5,13 +5,14 @@ use std::path::{Path, PathBuf};
 use baozi::eval::preview::PreviewClipPlane;
 use baozi::model::csg::CsgEngineKind;
 use baozi::session::RenderClipPlane;
-use clap::builder::{EnumValueParser, TypedValueParser as _};
-use clap::{ArgMatches, Args, FromArgMatches, ValueEnum};
+use clap::builder::{ArgPredicate, EnumValueParser, TypedValueParser as _};
+use clap::{Arg, ArgAction, ArgMatches, Args, FromArgMatches, ValueEnum};
 
+use super::asset_render::RenderLayout;
 use super::delivery::{InspectionArgs, NormalWeightingArg, RenderArgs};
 use super::{
-    EngineTarget, FailOn, GltfStrictPresetArg, NormalHandedness, RenderLayout, RenderMode,
-    RenderView, finite_seconds,
+    EngineTarget, FailOn, GltfStrictPresetArg, NormalHandedness, RenderMode, RenderView,
+    finite_seconds,
 };
 
 #[derive(Args)]
@@ -21,10 +22,10 @@ pub(crate) struct BuildArgs {
     recipe: Option<PathBuf>,
     /// Session to read for --checkout-recipe.
     #[arg(long, value_name = "DIR", requires = "checkout_recipe", conflicts_with_all = [
-        "recipe", "out", "params", "asset_root", "engine", "no_f32_precision_check", "check_overlap",
+        "recipe", "out", "params", "asset_root", "engine", "quality", "no_f32_precision_check", "check_overlap",
         "target", "normal_handedness", "strict", "lint", "check_contacts", "contact_tolerance", "near_gap",
         "embed_mating_metadata", "fail_on", "render", "modes", "layout", "view", "size", "pose_at", "pack_uvs",
-        "normal_weighting", "ssao", "show_dimensions", "kinematic_sweep", "studio_ibl", "orbit",
+        "normal_weighting", "ssao", "show_dimensions", "vlm_hud", "kinematic_sweep", "studio_ibl", "orbit",
         "focus_part", "ghost_alpha", "clip_plane", "no_grid", "no_overlay", "no_backface_highlight",
         "max_triangles", "max_vertices", "max_instances", "max_memory_mb"
     ])]
@@ -52,6 +53,9 @@ pub(crate) struct BuildArgs {
     /// Default Boolean engine for operations without an explicit engine.
     #[arg(long, value_enum, default_value_t = Engine::Auto)]
     engine: Engine,
+    /// Surface bake and procedural texture quality.
+    #[arg(long, value_enum, default_value = "production")]
+    pub(crate) quality: BuildQuality,
     /// Weight normals by triangle area (default) or logical face area.
     #[arg(long, value_enum)]
     pub(crate) normal_weighting: Option<NormalWeightingArg>,
@@ -113,6 +117,10 @@ pub(crate) struct BuildArgs {
     /// Draw a metric scale bar and model dimensions.
     #[arg(long, requires = "render")]
     pub(crate) show_dimensions: bool,
+    /// Draw metric rulers, model dimensions, and contact callouts in the preview.
+    /// Contact lint can still write this preview when intersections block asset export.
+    #[arg(long, requires = "render")]
+    pub(crate) vlm_hud: bool,
     #[command(flatten)]
     pub(crate) inspection: InspectionArgs,
     /// Disable crimson tinting of backfaces.
@@ -174,7 +182,7 @@ impl BuildArgs {
         self.contacts
             .check_flags(self.contact_preview() || self.sweep.kinematic_sweep)?;
         self.inspection
-            .check_layout(self.layout, self.view.is_some())?;
+            .check_layout(self.layout.map(RenderLayout::legacy), self.view.is_some())?;
         if self.pose_at.is_some() && self.render.is_none() && !self.lint {
             return Err("--pose-at requires --render or --lint.");
         }
@@ -226,6 +234,15 @@ enum Engine {
     Auto,
     Exact,
     Robust,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum BuildQuality {
+    /// Limit surface textures and AO samples for fast iteration.
+    Draft,
+    /// Use the authored bake and texture settings.
+    Production,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -295,6 +312,8 @@ pub(crate) struct AssetRenderArgs {
     pub(crate) asset: RenderArgs,
     pub(crate) modes: Vec<RenderModeArg>,
     pub(crate) view: Option<RenderViewArg>,
+    pub(crate) layout: Option<RenderLayout>,
+    pub(crate) vlm_hud: bool,
 }
 
 impl FromArgMatches for AssetRenderArgs {
@@ -313,8 +332,23 @@ impl FromArgMatches for AssetRenderArgs {
             .get_raw("view")
             .and_then(|mut raw| raw.next())
             .map(parsed_enum);
-        let asset = RenderArgs::from_arg_matches_mut(matches)?;
-        Ok(Self { asset, modes, view })
+        let layout = matches
+            .get_raw("layout")
+            .and_then(|mut raw| raw.next())
+            .map(parsed_enum);
+        let out = matches.remove_one::<PathBuf>("out");
+        let vlm_hud = matches.get_flag("vlm_hud");
+        let mut asset = RenderArgs::from_arg_matches_mut(matches)?;
+        if let Some(out) = out {
+            asset.output = out;
+        }
+        Ok(Self {
+            asset,
+            modes,
+            view,
+            layout,
+            vlm_hud,
+        })
     }
 
     fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
@@ -324,7 +358,17 @@ impl FromArgMatches for AssetRenderArgs {
         if let Some(view) = matches.get_raw("view").and_then(|mut raw| raw.next()) {
             self.view = Some(parsed_enum(view));
         }
-        self.asset.update_from_arg_matches(matches)
+        if let Some(layout) = matches.get_raw("layout").and_then(|mut raw| raw.next()) {
+            self.layout = Some(parsed_enum(layout));
+        }
+        self.asset.update_from_arg_matches(matches)?;
+        if let Some(out) = matches.get_one::<PathBuf>("out") {
+            self.asset.output.clone_from(out);
+        }
+        if matches.get_flag("vlm_hud") {
+            self.vlm_hud = true;
+        }
+        Ok(())
     }
 }
 
@@ -344,6 +388,30 @@ fn parsed_enum<T: ValueEnum>(value: &std::ffi::OsStr) -> T {
 
 fn asset_render_selectors(command: clap::Command) -> clap::Command {
     command
+        .arg(
+            Arg::new("out")
+                .short('o')
+                .long("out")
+                .value_name("OUTPUT")
+                .value_parser(clap::value_parser!(PathBuf))
+                .help("PNG output path, as an alternative to the positional output")
+                .conflicts_with("output"),
+        )
+        .arg(
+            Arg::new("vlm_hud")
+                .long("vlm-hud")
+                .action(ArgAction::SetTrue)
+                .help("Draw metric rulers, model dimensions, and contact callouts"),
+        )
+        .mut_arg("output", |arg| {
+            // RenderArgs expects a path. Replace this placeholder with --out after parsing.
+            arg.required(false)
+                .required_unless_present("out")
+                .default_value_if("out", ArgPredicate::IsPresent, Some("."))
+        })
+        .mut_arg("layout", |arg| {
+            arg.value_parser(EnumValueParser::<RenderLayout>::new().map(RenderLayout::legacy))
+        })
         .mut_arg("modes", |arg| {
             arg.value_parser(EnumValueParser::<RenderModeArg>::new().map(RenderModeArg::legacy))
         })

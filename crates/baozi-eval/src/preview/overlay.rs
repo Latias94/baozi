@@ -4,11 +4,16 @@ use std::fmt::{self, Write};
 use super::camera::{Camera, Rect};
 use super::part_id::Legend;
 use super::raster::Frame;
-use super::{AXIS_COLORS, PreviewConfig, PreviewError, PreviewLayout, PreviewMode, PreviewView};
+use super::scene::Recenter;
+use super::{
+    AXIS_COLORS, PanelReport, PreviewConfig, PreviewError, PreviewLayout, PreviewMode, PreviewView,
+};
 use crate::EvalError;
+use crate::audit::ContactAuditReport;
 
 mod dimensions;
 mod legend;
+mod vlm_hud;
 
 pub(super) use dimensions::Dimensions;
 
@@ -100,7 +105,7 @@ fn glyph(byte: u8) -> Option<[u8; GLYPH_HEIGHT]> {
 }
 
 pub(super) fn working_bytes(config: &PreviewConfig) -> usize {
-    let dimensions = if config.show_dimensions {
+    let dimensions = if config.displays_dimensions() {
         dimensions::WORKING_BYTES
     } else {
         0
@@ -110,31 +115,66 @@ pub(super) fn working_bytes(config: &PreviewConfig) -> usize {
     } else {
         0
     };
-    dimensions.max(legend)
+    let vlm_hud = if config.show_vlm_hud {
+        vlm_hud::WORKING_BYTES
+    } else {
+        0
+    };
+    dimensions.max(legend).max(vlm_hud)
 }
 
-pub(super) fn draw(
-    frame: &mut Frame,
-    label: &str,
-    camera: &Camera,
-    show_overlay: bool,
-    dimensions: Option<Dimensions>,
-    legend: Option<&Legend<'_>>,
-    meters_per_pixel: f64,
-) {
-    let mut overlay = Overlay {
-        frame,
-        rect: camera.rect,
-    };
-    let (title, triad) = if show_overlay {
-        (overlay.label(label), overlay.triad(camera))
-    } else {
-        (None, None)
-    };
-    let hud = dimensions
-        .and_then(|dimensions| dimensions.draw(&mut overlay, title, triad, meters_per_pixel));
-    if let Some(legend) = legend {
-        legend::draw(&mut overlay, legend, title, triad, hud);
+pub(super) struct Guides<'a> {
+    pub(super) config: &'a PreviewConfig,
+    pub(super) dimensions: Option<Dimensions>,
+    pub(super) legend: Option<&'a Legend<'a>>,
+    pub(super) bounds: &'a Recenter,
+    pub(super) units: f64,
+    pub(super) contacts: Option<&'a ContactAuditReport>,
+}
+
+impl Guides<'_> {
+    pub(super) fn draw(&self, frame: &mut Frame, panel: &PanelReport, camera: &Camera) {
+        let mut overlay = Overlay {
+            frame,
+            rect: camera.rect,
+        };
+        let title = if self.config.show_overlay {
+            overlay.label(&panel.label)
+        } else {
+            None
+        };
+        let meters_per_pixel = camera.meters_per_pixel(self.bounds, self.units);
+        let inset = if self.config.show_vlm_hud && self.dimensions.is_some() {
+            vlm_hud::draw_rulers(&mut overlay, panel.view, title, meters_per_pixel)
+        } else {
+            0
+        };
+        let triad = if self.config.show_overlay && inset == 0 {
+            overlay.triad(camera)
+        } else {
+            None
+        };
+        let contacts = self.contacts.filter(|_| self.config.show_vlm_hud);
+        let badge = contacts.and_then(|report| vlm_hud::draw_status(&mut overlay, title, report));
+        let top = [title, badge];
+        let dimensions = self.dimensions.and_then(|dimensions| {
+            if self.config.show_vlm_hud {
+                dimensions.draw_hud(&mut overlay, top, triad, inset, meters_per_pixel)
+            } else {
+                dimensions.draw(&mut overlay, title, triad, meters_per_pixel)
+            }
+        });
+        if let Some(legend) = self.legend {
+            let ruler = (inset > 0).then_some(Rect {
+                y: camera.rect.bottom() - inset,
+                height: inset,
+                ..camera.rect
+            });
+            legend::draw(&mut overlay, legend, top, [triad, dimensions, ruler]);
+        }
+        if let Some(report) = contacts {
+            vlm_hud::draw_witnesses(&mut overlay, camera, self.bounds, self.units, report);
+        }
     }
 }
 
@@ -144,12 +184,12 @@ struct Overlay<'a> {
 }
 
 impl Overlay<'_> {
+    fn text_scale(&self) -> usize {
+        1 + usize::from(self.rect.width.min(self.rect.height) >= 380)
+    }
+
     fn label(&mut self, text: &str) -> Option<Rect> {
-        let scale = if self.rect.width.min(self.rect.height) >= 380 {
-            2
-        } else {
-            1
-        };
+        let scale = self.text_scale() as i64;
         let margin = 6 * scale;
         let width = (text_width(text.len()) as i64 + 10) * scale;
         let height = 15 * scale;

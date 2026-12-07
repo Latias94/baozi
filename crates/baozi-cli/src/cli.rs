@@ -12,7 +12,7 @@ use baozi::formats::gltf::GltfStrictPreset;
 use baozi::session::GltfStrictPresetRecord;
 use clap::{Args, Parser, Subcommand, ValueEnum, builder::TypedValueParser as _};
 
-pub(crate) use build::{AssetRenderArgs, BuildArgs, RenderModeArg, RenderViewArg};
+pub(crate) use build::{AssetRenderArgs, BuildArgs, BuildQuality, RenderModeArg, RenderViewArg};
 pub(crate) use delivery::{
     ContactArgs, EngineTarget, ExportFormatArg, FailOn, LintArgs, NormalHandedness, RenderLayout,
     RenderMode, RenderView, SweepArgs,
@@ -22,6 +22,29 @@ use session::{
     ApplyArgs, CheckoutArgs, CheckpointArgs, DescribeArgs, McpArgs, RollbackArgs, SessionArgs,
     UndoArgs,
 };
+
+pub(crate) mod asset_render {
+    use clap::ValueEnum;
+
+    use super::RenderLayout as SessionLayout;
+
+    #[derive(Clone, Copy, ValueEnum)]
+    pub(crate) enum RenderLayout {
+        Quad,
+        #[value(alias = "ortho_quad")]
+        OrthoQuad,
+        Single,
+    }
+
+    impl RenderLayout {
+        pub(super) fn legacy(self) -> SessionLayout {
+            match self {
+                Self::Quad | Self::OrthoQuad => SessionLayout::Quad,
+                Self::Single => SessionLayout::Single,
+            }
+        }
+    }
+}
 
 #[derive(Parser)]
 #[command(

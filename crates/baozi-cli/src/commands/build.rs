@@ -3,6 +3,7 @@
 pub(super) mod assets;
 mod cleanup;
 mod publish;
+mod quality;
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -29,10 +30,11 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{
-    Outcome, contact, convert, lint, mating, paths::FileIdentity, pose, recipe_input, render,
-    summary_counts, sweep,
+    Outcome, contact, convert, lint, mating,
+    paths::{FileIdentity, path_key},
+    pose, recipe_input, render, summary_counts, sweep,
 };
-use crate::cli::{BuildArgs, FailOn, RenderModeArg};
+use crate::cli::{BuildArgs, BuildQuality, FailOn, RenderModeArg};
 use crate::output::{OutputContext, diagnostic_json, diagnostics_json};
 
 type PlannedFile = (PathBuf, Vec<u8>);
@@ -104,6 +106,7 @@ struct BuildReport {
     build_key: Option<String>,
     output: Option<String>,
     dry_run: bool,
+    quality: BuildQuality,
     #[serde(skip_serializing_if = "Option::is_none")]
     pose_at: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -221,13 +224,14 @@ fn build(
         embed_mating_metadata: args.embed_mating_metadata,
         ..CompileOptions::default()
     };
-    let (mut compiled, uses_cleanup) = recipe_input::compile_file(
+    let (mut compiled, uses_cleanup) = quality::compile_file(
         &recipe_path,
         &pairs,
         &options,
         &mut resolver,
         cancellation,
         &mut report.resolved_params,
+        args.quality,
     )?;
     report.cleanup = std::mem::take(&mut compiled.cleanup_reports);
     let mut extra_findings = cleanup::findings(&report.cleanup, &mut report.diagnostics, output)?;
@@ -336,6 +340,7 @@ fn build(
         }));
     }
     let mut contact_analysis = None;
+    let mut lint_passed = true;
     if args.lint {
         if let Some(message) = dropped_mating {
             output.diagnostic(
@@ -362,20 +367,28 @@ fn build(
             output,
         )?;
         report.lint = Some(audit);
+        contact_analysis = analysis;
+        lint_passed = passed;
         if !passed {
             output.error(if strict_truncation {
                 "strict lint requires complete diagnostics"
             } else {
                 "lint threshold reached"
             });
-            return Ok(Outcome::Failed);
+            // Keep the diagnostic preview available for confirmed collisions while blocking export.
+            if !args.vlm_hud
+                || contact_analysis
+                    .as_ref()
+                    .is_none_or(|analysis| analysis.report.status_counts.intersecting == 0)
+            {
+                return Ok(Outcome::Failed);
+            }
         }
-        contact_analysis = analysis;
     }
 
     let mut planned = Vec::new();
     let mut primary = None;
-    if let Some((path, filename, _)) = asset {
+    if let Some((path, filename, _)) = asset.filter(|_| lint_passed) {
         let mode = if args.strict {
             ExportMode::Strict
         } else {
@@ -412,7 +425,7 @@ fn build(
         scene,
         pose,
         &contacts,
-        contact_analysis,
+        contact_analysis.as_ref(),
         cancellation,
         &mut report.renders,
     )?);
@@ -427,6 +440,22 @@ fn build(
         &resolver.resolved_inputs,
         args.overwrite || args.dry_run,
     )?;
+    if !lint_passed && let Some(path) = args.out() {
+        let asset = FileIdentity::read_output(path)?;
+        let asset_key = path_key(&asset.path);
+        if targets.iter().any(|target| {
+            let target_key = path_key(&target.path);
+            asset.aliases(target)
+                || asset_key.starts_with(&target_key)
+                || target_key.starts_with(&asset_key)
+        }) {
+            return Err(format!(
+                "diagnostic preview path collides with asset {}",
+                path.display()
+            )
+            .into());
+        }
+    }
     control.check()?;
     if !args.dry_run {
         publish::publish(
@@ -438,7 +467,11 @@ fn build(
         )?;
         report.written_files.clone_from(&report.planned_files);
     }
-    Ok(Outcome::Success)
+    Ok(if lint_passed {
+        Outcome::Success
+    } else {
+        Outcome::Failed
+    })
 }
 
 fn packing_key_options(pack: PackUvs) -> Result<Value, &'static str> {
@@ -505,7 +538,7 @@ fn audit(
         .iter()
         .map(|image| lint::image_input(&image.data))
         .collect::<Vec<_>>();
-    let analysis = if contacts.enabled && args.contact_preview() {
+    let analysis = if contacts.enabled && (args.contact_preview() || args.vlm_hud) {
         Some(match pose {
             Some(pose) => analyze_pose_contacts(scene, pose, contacts, Some(cancellation)),
             None => analyze_scene_contacts(scene, contacts, Some(cancellation)),
@@ -585,7 +618,7 @@ fn plan_previews(
     scene: &Scene,
     pose: Option<&ScenePose>,
     contacts: &ContactAuditConfig,
-    mut analysis: Option<ContactAnalysis>,
+    analysis: Option<&ContactAnalysis>,
     cancellation: &CancellationToken,
     reports: &mut Vec<Value>,
 ) -> Result<Vec<PlannedFile>, Box<dyn Error>> {
@@ -604,6 +637,7 @@ fn plan_previews(
         .with_show_overlay(!args.no_overlay)
         .with_ssao(args.ssao)
         .with_show_dimensions(args.show_dimensions)
+        .with_show_vlm_hud(args.vlm_hud)
         .with_highlight_backfaces(!args.no_backface_highlight)
         .with_studio_ibl(args.inspection.studio_ibl);
     let inspection = args.inspection.preview_inspection();
@@ -612,11 +646,6 @@ fn plan_previews(
     for mode in modes {
         let path = render::output_path(prefix, mode.as_str(), multiple)?;
         let config = config.with_mode(mode.into());
-        let analysis = if mode == RenderModeArg::Contact {
-            analysis.take()
-        } else {
-            None
-        };
         let (bytes, report) = render::encode_preview(
             scene,
             pose,
@@ -647,6 +676,7 @@ impl BuildReport {
             build_key: None,
             output: args.out().map(|path| path.display().to_string()),
             dry_run: args.dry_run,
+            quality: args.quality,
             pose_at: args.pose_at,
             clip: None,
             counts: BTreeMap::new(),

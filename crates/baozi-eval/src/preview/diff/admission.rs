@@ -33,14 +33,12 @@ pub(super) struct Layout {
 
 impl Layout {
     pub(super) fn new(config: &VisualDiffConfig) -> Result<Self, EvalError> {
-        if let PreviewLayout::Single(view) = config.layout {
-            admit_view(view)?;
-        }
         let (width, height) = (config.width, config.height);
-        let min = if config.layout == PreviewLayout::Quad {
-            2
-        } else {
+        let min = if let PreviewLayout::Single(view) = config.layout {
+            admit_view(view)?;
             1
+        } else {
+            2
         };
         if width < min || height < min {
             return Err(EvalError::InvalidData(

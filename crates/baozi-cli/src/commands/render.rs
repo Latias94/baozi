@@ -14,8 +14,8 @@ use baozi::eval::audit::ContactAnalysis;
 use baozi::eval::preview::{
     CoverageReport, PanelReport, PreviewBudget, PreviewConfig, PreviewError, PreviewInspection,
     PreviewLayout, PreviewMode, PreviewReport, PreviewView, render_configured_contact_preview,
-    render_contact_preview_with_analysis, render_contact_preview_with_analysis_and_inspection,
-    render_pose_preview_with_inspection, render_scene_preview_with_inspection,
+    render_pose_preview_with_inspection, render_preview_with_analysis_and_inspection,
+    render_scene_preview_with_inspection,
 };
 use baozi::image_codec::encode_rgba8_png;
 use baozi::{Scene, eval::ScenePose};
@@ -23,7 +23,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{contact, importer, paths::same_file_path, pose, read, with_import_progress};
-use crate::cli::{AssetRenderArgs, RenderLayout, RenderMode, RenderModeArg, RenderViewArg};
+use crate::cli::asset_render::RenderLayout;
+use crate::cli::{AssetRenderArgs, RenderMode, RenderModeArg, RenderViewArg};
 use crate::output::OutputContext;
 
 pub(super) fn run(
@@ -120,7 +121,7 @@ pub(super) fn run(
 impl AssetRenderArgs {
     fn preview_config(&self) -> Result<PreviewConfig, PreviewError> {
         let args = &self.asset;
-        let config = preview_config(args.layout, self.view, args.inspection.orbit, args.size)?;
+        let config = preview_config(self.layout, self.view, args.inspection.orbit, args.size)?;
         Ok(config
             .with_budget(preview_budget(
                 args.max_triangles,
@@ -132,6 +133,7 @@ impl AssetRenderArgs {
             .with_show_overlay(!args.no_overlay)
             .with_ssao(args.ssao)
             .with_show_dimensions(args.show_dimensions)
+            .with_show_vlm_hud(self.vlm_hud)
             .with_highlight_backfaces(!args.no_backface_highlight)
             .with_studio_ibl(args.inspection.studio_ibl))
     }
@@ -163,12 +165,14 @@ pub(super) fn preview_config(
         .map(|[azimuth, elevation]| PreviewView::orbit_deg(azimuth, elevation))
         .transpose()?
         .or_else(|| view.map(Into::into));
-    let config =
-        if matches!(layout, Some(RenderLayout::Single)) || layout.is_none() && view.is_some() {
-            PreviewConfig::single(view.unwrap_or(PreviewView::Iso))
-        } else {
-            PreviewConfig::default()
-        };
+    let config = match layout {
+        Some(RenderLayout::Quad) => PreviewConfig::default(),
+        Some(RenderLayout::OrthoQuad) => {
+            PreviewConfig::default().with_layout(PreviewLayout::OrthoQuad)
+        }
+        Some(RenderLayout::Single) => PreviewConfig::single(view.unwrap_or(PreviewView::Iso)),
+        None => view.map_or_else(PreviewConfig::default, PreviewConfig::single),
+    };
     Ok(match size {
         Some(size) => config.with_width(size).with_height(size),
         None => config,
@@ -191,42 +195,21 @@ pub(super) fn encode_preview(
     config: &PreviewConfig,
     inspection: &PreviewInspection,
     contacts: Option<&ContactAuditConfig>,
-    analysis: Option<ContactAnalysis>,
+    analysis: Option<&ContactAnalysis>,
     cancellation: &CancellationToken,
 ) -> Result<(Vec<u8>, PreviewReport), Box<dyn Error>> {
-    let rendered = if config.mode == PreviewMode::Contact {
-        match analysis {
-            Some(analysis)
-                if inspection.focus_part.is_some() || inspection.clip_plane.is_some() =>
-            {
-                render_contact_preview_with_analysis_and_inspection(
-                    scene,
-                    pose,
-                    config,
-                    &analysis,
-                    inspection,
-                    Some(cancellation),
-                )
-            }
-            Some(analysis) => render_contact_preview_with_analysis(
-                scene,
-                pose,
-                config,
-                analysis,
-                Some(cancellation),
-            ),
-            None => {
-                let defaults = ContactAuditConfig::default();
-                render_configured_contact_preview(
-                    scene,
-                    pose,
-                    config,
-                    contacts.unwrap_or(&defaults),
-                    inspection,
-                    Some(cancellation),
-                )
-            }
-        }
+    let contact_mode = config.mode == PreviewMode::Contact;
+    let analysis = analysis.filter(|_| config.show_vlm_hud || contact_mode);
+    let rendered = if contact_mode && analysis.is_none() {
+        let defaults = ContactAuditConfig::default();
+        render_configured_contact_preview(
+            scene,
+            pose,
+            config,
+            contacts.unwrap_or(&defaults),
+            inspection,
+            Some(cancellation),
+        )
     } else {
         let mut remaining = config.budget.max_memory_bytes;
         let textures = textures::decode_with_remaining(
@@ -236,8 +219,17 @@ pub(super) fn encode_preview(
             &mut remaining,
             cancellation,
         )?;
-        match pose {
-            Some(pose) => render_pose_preview_with_inspection(
+        match (analysis, pose) {
+            (Some(analysis), pose) => render_preview_with_analysis_and_inspection(
+                scene,
+                pose,
+                config,
+                &textures,
+                analysis,
+                inspection,
+                Some(cancellation),
+            ),
+            (None, Some(pose)) => render_pose_preview_with_inspection(
                 scene,
                 pose,
                 config,
@@ -245,7 +237,7 @@ pub(super) fn encode_preview(
                 inspection,
                 Some(cancellation),
             ),
-            None => render_scene_preview_with_inspection(
+            (None, None) => render_scene_preview_with_inspection(
                 scene,
                 config,
                 &textures,
@@ -568,10 +560,11 @@ struct RenderReport<'a> {
 }
 
 pub(super) fn output_json(mode: &str, path: &Path, bytes: usize, report: &PreviewReport) -> Value {
-    let layout = if report.layout == PreviewLayout::Quad {
-        "quad"
-    } else {
-        "single"
+    let layout = match report.layout {
+        PreviewLayout::Quad => "quad",
+        PreviewLayout::OrthoQuad => "ortho-quad",
+        PreviewLayout::Single(_) => "single",
+        _ => "unknown",
     };
     let mut output = json!({
         "mode": mode,
