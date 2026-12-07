@@ -311,13 +311,21 @@ pub(crate) fn make_shell_with_control(
     for (i, edge) in source.edges().iter().enumerate() {
         control.check()?;
         let id = EdgeId(i as u32);
-        if source.is_construction_edge(id) && !edge_removed(source, &supports, id) {
-            let [a, b] = edge.vertices.map(|v| wall_vertex(&vertex_ids, v));
+        let construction = source.is_construction_edge(id);
+        let hard = source.hard_edges().contains(&edge.vertices);
+        if (!construction && !hard) || edge_removed(source, &supports, id) {
+            continue;
+        }
+        let [a, b] = edge.vertices.map(|v| wall_vertex(&vertex_ids, v));
+        let [inner_a, inner_b] = [a, b].map(|v| VertId(v.0 + layer_vertices as u32));
+        if construction {
             mesh.mark_construction_edge(a, b);
-            mesh.mark_construction_edge(
-                VertId(a.0 + layer_vertices as u32),
-                VertId(b.0 + layer_vertices as u32),
-            );
+            mesh.mark_construction_edge(inner_a, inner_b);
+        }
+        if hard {
+            ledger.charge_buffer(2, 64)?;
+            mesh.mark_hard_edge(a, b);
+            mesh.mark_hard_edge(inner_a, inner_b);
         }
     }
     mesh.validate_surface_mesh_with_control(ledger, control)
@@ -535,4 +543,83 @@ fn rim_face(
         .collect();
     meta.uv_basis = Some(basis);
     Ok(Face { corners, meta })
+}
+
+#[cfg(test)]
+#[test]
+fn shell_preserves_hard_edges_on_both_retained_layers() {
+    use crate::ModelBudget;
+    use crate::material::MaterialSlotId;
+    use crate::primitives::make_box;
+
+    let mut base = make_box([2.; 3]).unwrap();
+    let cap = base.faces.pop().unwrap();
+    let [a, b, c, d]: [_; 4] = cap.corners.try_into().unwrap();
+    let material = MaterialSlotId(7);
+    let mut meta = cap.meta;
+    meta.material = material;
+    for corners in [[a, b, c], [c, d, a]] {
+        base.faces.push(Face {
+            corners: corners.into(),
+            meta: meta.clone(),
+        });
+    }
+    base.rebuild_adjacency().unwrap();
+    base.mark_construction_edge(a.vertex, c.vertex);
+    base.mark_construction_edge(b.vertex, c.vertex);
+
+    // A wall edge, an opening boundary edge, and a diagonal inside the opening.
+    let hard_edges = [
+        [VertId(0), VertId(1)],
+        [a.vertex, b.vertex],
+        [a.vertex, c.vertex],
+    ];
+    let mut source = base.clone();
+    for [a, b] in hard_edges {
+        source.mark_hard_edge(a, b);
+    }
+    let opening = FaceSelector::Material(material);
+    let shell = |mesh: &PolyMesh, opening: Option<&FaceSelector>, ledger: &mut ModelLedger| {
+        make_shell(
+            mesh,
+            0.25,
+            ShellDirection::Inward,
+            opening,
+            &SelectorAssertion::None,
+            ledger,
+            None,
+        )
+    };
+    for opening in [None, Some(&opening)] {
+        let mut base_ledger = ModelLedger::new(&ModelBudget::default());
+        let mut expected = shell(&base, opening, &mut base_ledger).unwrap();
+        let retained_edges = if opening.is_some() {
+            &hard_edges[..2]
+        } else {
+            &hard_edges[..]
+        };
+        let layer = base.positions.len() as u32;
+        for &[a, b] in retained_edges {
+            expected.mark_hard_edge(a, b);
+            expected.mark_hard_edge(VertId(a.0 + layer), VertId(b.0 + layer));
+        }
+
+        let mut ledger = ModelLedger::new(&ModelBudget::default());
+        let mesh = shell(&source, opening, &mut ledger).unwrap();
+        assert_eq!(mesh.hard_edges(), expected.hard_edges());
+        assert_eq!(mesh, expected);
+        assert_eq!(
+            ledger.usage().memory_bytes,
+            base_ledger.usage().memory_bytes + retained_edges.len() * 2 * 64
+        );
+
+        let mut tight = ModelLedger::new(&ModelBudget {
+            max_memory_bytes: ledger.usage().memory_bytes - 1,
+            ..Default::default()
+        });
+        assert_eq!(
+            shell(&source, opening, &mut tight).unwrap_err().kind,
+            ModelErrorKind::BudgetExceeded
+        );
+    }
 }

@@ -649,6 +649,51 @@ legacy = box($ # ignored right paren )
 }
 
 #[test]
+fn bevel_edges_calls_match_the_record_and_recipe_v1() {
+    for (segments, direct, piped) in [
+        (
+            1,
+            "bevel_edges(body, convex, 3mm)",
+            "body | bevel_edges(convex, 3mm)",
+        ),
+        (
+            4,
+            "bevel_edges(body, convex, 3mm, 4)",
+            "body | bevel_edges(convex, 3mm, 4)",
+        ),
+    ] {
+        let json = serde_json::json!({
+            "schema_version": 1,
+            "defs": {
+                "body": {"op": "box", "size": [1, 1, 1]},
+                "out": {"op": "bevel_edges", "source": "body", "selector": "convex",
+                        "width": 0.003, "segments": segments}
+            },
+            "roots": [{"source": "out"}]
+        });
+        let expected =
+            Recipe::from_json_bounded(json.to_string().as_bytes(), &ModelBudget::default())
+                .unwrap();
+        let canonical = expected.to_canonical_json().unwrap();
+        let digest = expected.digest().unwrap();
+        let record = format!(
+            "bevel_edges {{source: body, selector: convex, width: 3mm, segments: {segments}}}"
+        );
+        for call in [record.as_str(), direct, piped] {
+            let parsed = parse(&format!(
+                "bzi 1\nbody = box(1m, 1m, 1m)\nout = {call}\nroot {{source: out}}\n"
+            ));
+            assert_eq!(
+                parsed.recipe().to_canonical_json().unwrap(),
+                canonical,
+                "{call}"
+            );
+            assert_eq!(parsed.recipe().digest().unwrap(), digest, "{call}");
+        }
+    }
+}
+
+#[test]
 fn flattened_records_and_socket_pipes_lower_to_canonical_nodes() {
     let parsed = parse(
         r#"bzi 1

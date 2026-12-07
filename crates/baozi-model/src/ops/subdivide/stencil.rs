@@ -1,7 +1,7 @@
 use super::{SubdivisionScheme, invalid};
 use crate::ModelError;
 use crate::csg::CsgControl;
-use crate::math::{Vec3D, add, cross, dot, length, mul_scalar, normalize, sub};
+use crate::math::{Vec3D, add, mul_scalar, sub};
 use crate::mesh::{EdgeId, Face, FaceId, PolyMesh, VertId};
 
 pub(super) fn face_point(
@@ -168,38 +168,12 @@ pub(super) fn quad_triangles(mesh: &PolyMesh, face: FaceId) -> Result<[[u32; 3];
         mesh.positions[mesh.faces[face.0 as usize].corners[i].vertex.0 as usize]
     });
     let normal = mesh.face_normal(face)?;
-    let mut best = None;
-    for triangles in [[[0, 1, 2], [0, 2, 3]], [[0, 1, 3], [1, 2, 3]]] {
-        let [a, b] =
-            triangles.map(|triangle| min_angle(triangle.map(|i| points[i as usize]), normal));
-        if let Some((a, b)) = a.zip(b) {
-            let score = a.min(b);
-            if best.is_none_or(|(current, _)| score > current) {
-                best = Some((score, triangles));
-            }
-        }
-    }
-    best.map(|(_, triangles)| triangles).ok_or_else(|| {
+    super::super::quad_triangles(points, normal).ok_or_else(|| {
         invalid(format!(
             "subdivision face {} has no consistently wound quad diagonal",
             face.0
         ))
     })
-}
-
-fn min_angle(points: [Vec3D; 3], normal: Vec3D) -> Option<f64> {
-    let [a, b, c] = points;
-    let area = normalize(cross(sub(b, a), sub(c, a)))?;
-    if dot(area, normal) <= 0.0 {
-        return None;
-    }
-    let mut min = f64::INFINITY;
-    for i in 0..3 {
-        let u = normalize(sub(points[(i + 1) % 3], points[i]))?;
-        let v = normalize(sub(points[(i + 2) % 3], points[i]))?;
-        min = min.min(length(cross(u, v)).atan2(dot(u, v)));
-    }
-    (min > 0.0).then_some(min)
 }
 
 fn midpoint(a: Vec3D, b: Vec3D) -> Vec3D {

@@ -476,15 +476,15 @@ pub enum NodeDef {
         #[serde(default)]
         segments: Option<u32>,
     },
-    /// Applies a flat chamfer to selected convex logical edges.
+    /// Bevels selected convex or concave logical edges on a closed polygon solid.
     BevelEdges {
-        /// Polygon definition to chamfer.
+        /// Closed polygon solid to bevel.
         source: String,
         /// Predicate evaluated on logical edges.
         selector: EdgeSelector,
-        /// Setback on each incident face in meters.
+        /// Positive perpendicular setback on each incident face in meters.
         width: f64,
-        /// Number of bevel segments. Only one is supported.
+        /// One segment for a flat chamfer (the default), or 2 to 64 for a circular-arc fillet.
         #[serde(default = "default_bevel_segments")]
         segments: u32,
         /// Required number of selected edges.

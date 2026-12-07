@@ -1,5 +1,5 @@
 use baozi_core::CancellationToken;
-use baozi_model::material::MaterialSlotId;
+use baozi_model::material::{MaterialSlotId, PlanarUvBasis};
 use baozi_model::math::{cross, dot, length, normalize, sub, translate};
 use baozi_model::mesh::{EdgeId, FaceId, PolyMesh};
 use baozi_model::ops::bevel_edges::make_bevel_edges;
@@ -99,6 +99,120 @@ fn full_box_matches_analytical_faces_normals_volume_and_uvs() {
             }
         }
     }
+}
+
+#[test]
+fn full_box_keeps_the_absolute_m2_chamfer_uv_frames() {
+    let source = make_box([2.; 3]).unwrap();
+    for w in [0.2, 0.25] {
+        let d = 1.0 - w;
+        // The origin and directed first edge when each M2 cut was made.
+        let cuts = [
+            ([-1., -d, -1.], [1., 0., 0.]),
+            ([-1., -1., -d], [0., 1., 0.]),
+            ([-1., -d, 1.], [0., 0., -1.]),
+            ([1., -1., -d], [-1., 1., -1.]),
+            ([1., -d, 1.], [-1., -1., 0.]),
+            ([-1., 1., -d], [1., 0., 0.]),
+            ([-1., d, 1.], [1., 1., 0.]),
+            ([1., d, 1.], [0., 0., -1.]),
+            ([-1., -d, 1.], [1., -1., -1.]),
+            ([-d, 1., 1.], [-1., -1., -1.]),
+            ([d, 1., 1.], [0., -1., 0.]),
+            ([d, 1., d], [-1., 0., 0.]),
+        ];
+        let corners = [
+            ([-d, -d, -1.], [0., -1., 1.]),
+            ([d, -d, -1.], [1., 0., 1.]),
+            ([-d, d, -1.], [-1., 0., 1.]),
+            ([d, d, -1.], [0., 1., 1.]),
+            ([-d, -1., d], [0., 1., 1.]),
+            ([d, -1., d], [1., 1., 0.]),
+            ([-1., d, d], [1., 0., 1.]),
+            ([1., d, d], [-1., 1., 0.]),
+        ];
+        let out = bevel(&source, &EdgeSelector::All, w, 12).unwrap();
+        for (i, (origin, u)) in cuts.into_iter().chain(corners).enumerate() {
+            let (vertices, normal) = if i < 12 {
+                let [a, b] = source.edges()[i]
+                    .vertices
+                    .map(|v| source.positions[v.0 as usize]);
+                let axes: Vec<_> = (0..3).filter(|&j| a[j] == b[j]).collect();
+                let vertices = [a, b]
+                    .into_iter()
+                    .flat_map(|p| {
+                        axes.iter().map(move |&j| {
+                            std::array::from_fn(
+                                |axis| if axis == j { p[axis] } else { p[axis] * d },
+                            )
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let normal = std::array::from_fn(|j| if a[j] == b[j] { a[j] } else { 0. });
+                (vertices, normal)
+            } else {
+                let p = source.positions[i - 12];
+                let vertices = (0..3)
+                    .map(|axis| std::array::from_fn(|j| if j == axis { p[j] } else { p[j] * d }))
+                    .collect::<Vec<_>>();
+                (vertices, p)
+            };
+            let u_axis = normalize(u).unwrap();
+            let basis = PlanarUvBasis {
+                origin,
+                u_axis,
+                v_axis: cross(normalize(normal).unwrap(), u_axis),
+                texels_per_meter: 1.0,
+            };
+            let face = out
+                .faces
+                .iter()
+                .find(|face| {
+                    face.corners.len() == vertices.len()
+                        && face.corners.iter().all(|c| {
+                            let p = out.positions[c.vertex.0 as usize];
+                            vertices.iter().any(|&q| near(p, q))
+                        })
+                })
+                .unwrap();
+            for p in vertices {
+                let c = face
+                    .corners
+                    .iter()
+                    .find(|c| near(out.positions[c.vertex.0 as usize], p))
+                    .unwrap();
+                let expected = basis.project(p);
+                assert!(
+                    c.uv0
+                        .into_iter()
+                        .zip(expected)
+                        .all(|(actual, expected)| { (actual - expected).abs() <= f32::EPSILON }),
+                    "w={w}, cut={i}, {p:?}: {:?} != {expected:?}",
+                    c.uv0
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn skew_pyramid_corner_axes_lie_in_its_newell_plane() {
+    let mut pyramid = make_cylinder(1., 0., 2., 5).unwrap();
+    let apex = pyramid.positions.iter_mut().find(|p| p[1] > 0.).unwrap();
+    apex[0] += 0.3;
+    apex[2] += 0.11;
+    let out = bevel(&pyramid, &EdgeSelector::All, 0.05, 10).unwrap();
+    let tag = out.tags.get("bevel_corner").unwrap();
+    let (index, cap) = out
+        .faces
+        .iter()
+        .enumerate()
+        .find(|(_, face)| face.corners.len() == 5 && face.meta.tags.contains(&tag))
+        .unwrap();
+    let normal = out.face_normal(FaceId(index as u32)).unwrap();
+    let basis = cap.meta.uv_basis.unwrap();
+    assert!(dot(basis.u_axis, normal).abs() < 1e-12);
+    assert!(dot(basis.v_axis, normal).abs() < 1e-12);
 }
 
 #[test]
@@ -202,7 +316,7 @@ fn oblique_edge_has_metric_setback_on_both_faces() {
 }
 
 #[test]
-fn high_valence_corner_requires_coplanar_insets() {
+fn high_valence_corner_supports_skewed_insets() {
     let mut pyramid = make_cylinder(1., 0., 2., 5).unwrap();
     let out = bevel(&pyramid, &EdgeSelector::All, 0.05, 10).unwrap();
     assert!(out.faces.iter().any(
@@ -210,9 +324,26 @@ fn high_valence_corner_requires_coplanar_insets() {
     ));
     let apex = pyramid.positions.iter_mut().find(|p| p[1] > 0.).unwrap();
     apex[0] += 0.3;
-    let err = bevel(&pyramid, &EdgeSelector::All, 0.05, 10).unwrap_err();
-    assert_eq!(err.kind, ModelErrorKind::InvalidRecipe);
-    assert!(err.message.contains("high-valence"));
+    let skewed = bevel(&pyramid, &EdgeSelector::All, 0.05, 10).unwrap();
+    let summary = skewed.validate_surface_mesh(&mut ledger(), None).unwrap();
+    assert!(summary.signed_volume < pyramid.signed_volume());
+    let corner_tag = skewed.tags.get("bevel_corner").unwrap();
+    let (index, _) = skewed
+        .faces
+        .iter()
+        .enumerate()
+        .find(|(_, f)| f.meta.tags.contains(&corner_tag) && f.corners.len() == 5)
+        .unwrap();
+    assert_eq!(
+        skewed.triangulate_face(FaceId(index as u32)).unwrap().len(),
+        3
+    );
+    assert_eq!(
+        bevel(&pyramid, &EdgeSelector::All, 2.0, 10)
+            .unwrap_err()
+            .kind,
+        ModelErrorKind::InvalidRecipe
+    );
 }
 
 #[test]
@@ -242,14 +373,25 @@ fn input_domain_is_checked_even_for_an_empty_selection() {
         faces.push(face);
     }
     let disjoint = PolyMesh::new(positions, faces, source.tags.clone()).unwrap();
-    for bad in [warped, disjoint, make_torus(2., 0.5, 8, 6).unwrap()] {
-        assert_eq!(
-            bevel(&bad, &EdgeSelector::Concave, 0.1, 0)
-                .unwrap_err()
-                .kind,
-            ModelErrorKind::InvalidRecipe
-        );
+    let empty = tag("no_such_face");
+    assert_eq!(
+        bevel(&warped, &empty, 0.1, 0).unwrap_err().kind,
+        ModelErrorKind::InvalidRecipe
+    );
+    let torus = make_torus(2., 0.5, 8, 6).unwrap();
+    for valid in [&disjoint, &torus] {
+        assert_eq!(bevel(valid, &empty, 0.1, 0).unwrap(), *valid);
     }
+    assert_eq!(
+        bevel(&torus, &EdgeSelector::Concave, 0.1, 0)
+            .unwrap_err()
+            .kind,
+        ModelErrorKind::SelectorMismatch
+    );
+    let out = bevel(&disjoint, &EdgeSelector::All, 0.1, 24).unwrap();
+    let summary = out.validate_surface_mesh(&mut ledger(), None).unwrap();
+    let expected = 2.0 * make_chamfered_box([2.; 3], 0.1).unwrap().signed_volume();
+    assert!((summary.signed_volume - expected).abs() < 1e-10);
 }
 
 #[test]
@@ -295,9 +437,14 @@ fn flat_edges_are_checked_after_the_selector_assertion() {
 fn rejects_bad_width_segments_clearance_and_honors_cancellation() {
     let source = make_box([2.; 3]).unwrap();
     for width in [0., -1., f64::NAN, f64::INFINITY, 1., 2.] {
-        assert!(bevel(&source, &EdgeSelector::All, width, 12).is_err());
+        assert_eq!(
+            bevel(&source, &EdgeSelector::All, width, 12)
+                .unwrap_err()
+                .kind,
+            ModelErrorKind::InvalidRecipe
+        );
     }
-    for segments in [0, 2, 3] {
+    for segments in [0, 65] {
         let err = make_bevel_edges(
             &source,
             &EdgeSelector::All,
@@ -309,7 +456,29 @@ fn rejects_bad_width_segments_clearance_and_honors_cancellation() {
         )
         .unwrap_err();
         assert_eq!(err.kind, ModelErrorKind::InvalidRecipe);
-        assert!(err.message.contains("segments == 1"));
+    }
+    for segments in [2, 3] {
+        let out = make_bevel_edges(
+            &source,
+            &EdgeSelector::All,
+            0.1,
+            segments,
+            &SelectorAssertion::ExactCount(12),
+            &mut ledger(),
+            None,
+        )
+        .unwrap();
+        let summary = out.validate_surface_mesh(&mut ledger(), None).unwrap();
+        assert!(summary.signed_volume < 8.0);
+        assert!(summary.signed_volume > make_chamfered_box([2.; 3], 0.1).unwrap().signed_volume());
+        let strip_tag = out.tags.get("bevel").unwrap();
+        let strips: Vec<_> = out
+            .faces
+            .iter()
+            .filter(|f| f.meta.tags.contains(&strip_tag))
+            .collect();
+        assert_eq!(strips.len(), 12 * segments as usize);
+        assert!(strips.iter().all(|f| f.meta.smoothing_group > 0));
     }
     let token = CancellationToken::new();
     token.cancel();

@@ -135,6 +135,28 @@ fn sibling_dispatch_and_positional_paths_use_metadata() {
 }
 
 #[test]
+fn bevel_edges_layouts_use_source_as_the_pipe_input() {
+    use PositionalArg::Field;
+
+    let call = node_layouts("bevel_edges").expect("bevel_edges positional call");
+    let pipe_key = pipe_input(call.variant).unwrap().name;
+    assert_eq!(pipe_key, "source");
+    let fields = [
+        Field("source"),
+        Field("selector"),
+        Field("width"),
+        Field("segments"),
+    ];
+    for arity in [3, 4] {
+        assert_eq!(call.layout(arity, None).unwrap().1, &fields[..arity]);
+        assert_eq!(
+            call.layout(arity - 1, Some(pipe_key)).unwrap().1,
+            &fields[1..arity]
+        );
+    }
+}
+
+#[test]
 fn all_positional_layouts_land_on_canonical_slots() {
     let nodes = metadata::node_ops()
         .iter()

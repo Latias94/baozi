@@ -3,10 +3,11 @@ use std::collections::BTreeMap;
 use baozi_core::CancellationToken;
 use baozi_model::csg::CsgControl;
 use baozi_model::recipe::text::{
-    TextParseBudget, format_source_bzi, format_source_bzi_with_control, parse_recipe_bzi,
-    parse_recipe_bzi_with_params,
+    NullResolver, TextParseBudget, check_recipe_bzi, format_source_bzi,
+    format_source_bzi_with_control, parse_recipe_bzi, parse_recipe_bzi_with_params,
 };
-use baozi_model::recipe::{ParamValue, TemplateBudget};
+use baozi_model::recipe::{NodeDef, ParamValue, TemplateBudget};
+use baozi_model::selector::{AdjacentFaceMatch, EdgeSelector};
 use baozi_model::{ModelBudget, ModelErrorKind};
 
 fn formatted(source: &str) -> String {
@@ -117,6 +118,76 @@ fn model_and_text_limits_and_cancellation_are_enforced() {
         .kind,
         ModelErrorKind::Cancelled
     );
+}
+
+#[test]
+fn bevel_edges_check_and_format_preserve_typed_calls() {
+    let source = r#"bzi 1
+param r:length=2mm
+param segs:uint=4
+body=box(40mm,20mm,40mm)
+flat=bevel_edges(body,convex,r)
+chamfered=body|bevel_edges(convex,r)
+rounded=bevel_edges(body,convex,r,segs)
+rim=body|bevel_edges({and:[{face_tag:{tag:"cap_top",match_mode:any}},{dihedral_angle_gt:1deg}]},r/2,segs+1)
+roots[{source:flat},{source:chamfered},{source:rounded},{source:rim}]
+"#;
+    let output = formatted(source);
+    let overrides = BTreeMap::from([
+        ("r".into(), ParamValue::Float(0.004)),
+        ("segs".into(), ParamValue::Uint(5)),
+    ]);
+    let budget = ModelBudget::default();
+    let limits = TextParseBudget::default();
+    let templates = TemplateBudget::default();
+    let parse = |input| {
+        parse_recipe_bzi_with_params(input, &overrides, &budget, &limits, &templates).unwrap()
+    };
+    let before = parse(source);
+    let after = parse(&output);
+    assert_eq!(
+        before.recipe().to_canonical_json().unwrap(),
+        after.recipe().to_canonical_json().unwrap()
+    );
+    let digest = before.recipe().digest().unwrap();
+    assert_eq!(after.recipe().digest().unwrap(), digest);
+    let NodeDef::BevelEdges {
+        selector,
+        width,
+        segments,
+        ..
+    } = &after.recipe().defs["rim"]
+    else {
+        panic!("expected a bevel on the top rim");
+    };
+    assert_eq!((*width, *segments), (0.002, 6));
+    assert_eq!(
+        *selector,
+        EdgeSelector::And(vec![
+            EdgeSelector::FaceTag {
+                tag: "cap_top".into(),
+                match_mode: AdjacentFaceMatch::Any
+            },
+            EdgeSelector::DihedralAngleGt(1.0),
+        ])
+    );
+    for input in [source, &output] {
+        let report = check_recipe_bzi(
+            input,
+            &overrides,
+            &budget,
+            &limits,
+            &templates,
+            CsgControl::default(),
+            &NullResolver,
+        );
+        assert_eq!(
+            report.lowered_digest.as_deref(),
+            Some(digest.as_str()),
+            "{:#?}",
+            report.diagnostics
+        );
+    }
 }
 
 #[test]
