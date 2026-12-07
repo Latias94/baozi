@@ -13,8 +13,11 @@ use crate::recipe::{
 use crate::rig::{invalid, validate_skeletons};
 use crate::socket::{BuiltInAnchor, Socket, SocketFrame, SocketRef};
 
+mod modifiers;
 mod rigs;
 mod targets;
+
+pub(in crate::recipe::text) use modifiers::refine_mesh_error;
 
 #[cfg(test)]
 mod tests;
@@ -243,8 +246,15 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                 self.ledger.charge_work(steps.len())?;
                 crate::external::validate_cleanup_steps(steps)?;
                 let shape = self.definition(source, depth)?;
-                if shape.kind != ShapeKind::External {
-                    return Err(invalid("condition_external requires an external scene"));
+                let solid_import = shape.kind == ShapeKind::Solid
+                    && matches!(
+                        self.recipe.defs[source],
+                        NodeDef::ExternalSolid { .. } | NodeDef::ConditionExternal { .. }
+                    );
+                if shape.kind != ShapeKind::External && !solid_import {
+                    return Err(invalid(
+                        "condition_external requires an external scene or an external_solid import before fit_bounds or other mesh operations",
+                    ));
                 }
                 shape
             }
@@ -269,8 +279,13 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             | NodeDef::Subdivide { source, .. }
             | NodeDef::AutoUv { source, .. }
             | NodeDef::BakeSurfaceMaps { source, .. }
-            | NodeDef::ProjectDecal { source, .. }
             | NodeDef::TagFaces { source, .. } => self.polygon_modifier(source, depth)?,
+            NodeDef::ProjectDecal {
+                source, pattern, ..
+            } => {
+                self.validate_decal_text(pattern)?;
+                self.polygon_modifier(source, depth)?
+            }
             NodeDef::PaintMaterial {
                 source, material, ..
             } => {
@@ -334,20 +349,7 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                 self.require_stack(target, child)?;
                 pair
             }
-            NodeDef::Boolean { left, right, .. } => {
-                let left = self.definition(left, depth)?;
-                let right = self.definition(right, depth)?;
-                if [left, right].iter().any(|shape| !shape.is_mesh()) {
-                    return Err(ModelError::new(
-                        ModelErrorKind::NonManifoldInput,
-                        "boolean operands require single compiled solids",
-                    ));
-                }
-                Shape {
-                    kind: ShapeKind::Solid,
-                    ..Shape::POLYGON
-                }
-            }
+            NodeDef::Boolean { left, right, .. } => self.boolean(left, right, depth)?,
             NodeDef::CollisionProxy { source, kind, .. } => {
                 kind.validate()?;
                 self.source_with_bounds(source, "collision_proxy", depth)?;
@@ -361,7 +363,10 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                 if let Some(material) = material {
                     require(&self.recipe.materials, "material", material)?;
                 }
-                Shape::POLYGON
+                Shape {
+                    kind: ShapeKind::Solid,
+                    ..Shape::POLYGON
+                }
             }
             NodeDef::ExternalPart { .. } => Shape {
                 kind: ShapeKind::External,
@@ -380,21 +385,6 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             | NodeDef::Revolve { .. } => Shape::POLYGON,
         };
         Ok(shape)
-    }
-
-    fn polygon_modifier(
-        &mut self,
-        source: &'recipe str,
-        depth: usize,
-    ) -> Result<Shape<'recipe>, ModelError> {
-        let shape = self.definition(source, depth)?;
-        if !shape.is_mesh() {
-            return Err(invalid("modifier requires a Track A polygon solid"));
-        }
-        Ok(Shape {
-            kind: ShapeKind::Polygon,
-            ..shape
-        })
     }
 
     fn source_with_bounds(

@@ -149,16 +149,28 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         Ok(())
     }
 
+    fn lexical_binding(&self, name: &str) -> Option<&Binding> {
+        self.scopes.iter().rev().find_map(|scope| scope.get(name))
+    }
+
     pub(super) fn lexical_role(&self, name: &str) -> Option<Role> {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(name).map(|binding| binding.role))
+        self.lexical_binding(name)
+            .map(|binding| binding.role)
             .or_else(|| {
                 self.parameters
                     .contains_key(name)
                     .then_some(Role::Parameter)
             })
+    }
+
+    pub(super) fn has_string_binding(&self, name: &str) -> bool {
+        match self.lexical_binding(name) {
+            Some(binding) => binding
+                .fact
+                .as_ref()
+                .is_some_and(|fact| fact.ty == Ty::String),
+            None => self.parameters.get(name) == Some(&Ty::String),
+        }
     }
 
     pub(super) fn mark_global(&mut self, name: &'ast str, role: Role) {

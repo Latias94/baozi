@@ -35,13 +35,9 @@ pub(crate) struct BuildArgs {
     pub(crate) params: Vec<String>,
     #[command(flatten)]
     pub(crate) uv: super::delivery::UvPackArgs,
-    /// Output asset (.glb, .gltf, .obj, .stl, .ply, .3mf, .usdz, .urdf, or .mjcf).
-    #[arg(
-        short,
-        long,
-        value_name = "OUTPUT",
-        required_unless_present = "session"
-    )]
+    /// Output asset (.glb, .gltf, .obj, .stl, .ply, .3mf, .usdz, .usda, .usdc, .urdf, or .mjcf).
+    /// Optional with --dry-run and --lint or --render.
+    #[arg(short, long, value_name = "OUTPUT", required_unless_present_any = ["session", "dry_run"])]
     out: Option<PathBuf>,
     /// Root for kitbash assets and sidecars [default: recipe's canonical parent].
     ///
@@ -135,6 +131,8 @@ impl BuildArgs {
             }) {
                 return Err("--checkout-recipe requires a .bzi or .json output filename");
             }
+        } else if self.out.is_none() && !(self.dry_run && (self.lint || self.render.is_some())) {
+            return Err("--out is required unless --dry-run is paired with --lint or --render.");
         }
         if !self.lint && self.fail_on.is_some() {
             return Err("--fail-on requires --lint.");
@@ -177,13 +175,13 @@ impl BuildArgs {
         self.recipe.as_deref().expect("parsed recipe input")
     }
 
-    pub(crate) fn out(&self) -> &Path {
-        self.out.as_deref().expect("parsed asset output")
+    pub(crate) fn out(&self) -> Option<&Path> {
+        self.out.as_deref()
     }
 
     pub(crate) fn is_gltf_output(&self) -> bool {
         self.out()
-            .extension()
+            .and_then(Path::extension)
             .is_some_and(|ext| ext.eq_ignore_ascii_case("gltf") || ext.eq_ignore_ascii_case("glb"))
     }
 

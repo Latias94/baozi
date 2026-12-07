@@ -1,20 +1,80 @@
 //! Shared text-recipe and parameter decoding for file-based CLI commands.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek};
 use std::path::Path;
 
 use baozi::CancellationToken;
 use baozi::model::csg::CsgControl;
+use baozi::model::external::ExternalAssetResolver;
 use baozi::model::recipe::text::{
-    NullResolver, ParsedBziRecipe, RecipeFormat, TextError, TextParseBudget, detect_recipe_format,
-    parse_recipe_bzi_with_raw_params_with_control,
+    NullResolver, ParsedBziRecipe, RecipeFormat, TextError, TextParseBudget,
+    compile_recipe_with_conditioned_imports, detect_recipe_format,
+    parse_recipe_bzi_with_raw_params_with_control, recipe_source_payload,
 };
-use baozi::model::recipe::{ParamDecl, ParamValue, TemplateBudget};
-use baozi::model::{ModelBudget, ModelError, ModelErrorKind};
+use baozi::model::recipe::{NodeDef, ParamDecl, ParamValue, TemplateBudget};
+use baozi::model::{
+    CompileOptions, CompiledModel, ModelBudget, ModelError, ModelErrorKind, Recipe,
+};
 use baozi::session::{SessionError, SessionErrorKind};
 use serde::Deserialize;
+
+pub(super) fn compile_file(
+    path: &Path,
+    pairs: &[(String, String)],
+    options: &CompileOptions,
+    resolver: &mut dyn ExternalAssetResolver,
+    cancellation: &CancellationToken,
+    resolved_params: &mut BTreeMap<String, ParamValue>,
+) -> Result<(CompiledModel, bool), Box<dyn Error>> {
+    let budget = ModelBudget::default();
+    let templates = TemplateBudget::default();
+    let load_error =
+        |error: &dyn std::fmt::Display| format!("read recipe {}: {error}", path.display());
+    let (format, bytes) = read(
+        path,
+        budget.max_recipe_bytes,
+        budget.max_recipe_bytes,
+        cancellation,
+    )
+    .map_err(|error| load_error(&error))?;
+    let has_cleanup = |recipe: &Recipe| {
+        recipe
+            .defs
+            .values()
+            .any(|def| matches!(def, NodeDef::ConditionExternal { .. }))
+    };
+    let control = control(cancellation);
+    match format {
+        RecipeFormat::Json => {
+            let resolved = Recipe::from_json_with_cli_params(
+                recipe_source_payload(&bytes),
+                pairs,
+                &budget,
+                &templates,
+            )
+            .map_err(|error| load_error(&error))?;
+            *resolved_params = resolved.resolved_params;
+            let compiled = compile_recipe_with_conditioned_imports(
+                &resolved.recipe,
+                &budget,
+                options,
+                resolver,
+                control,
+            )?;
+            Ok((compiled, has_cleanup(&resolved.recipe)))
+        }
+        RecipeFormat::BziText => {
+            let (source, parsed) = parse_bzi(&bytes, pairs, &budget, &templates, cancellation)?;
+            let uses_cleanup = has_cleanup(parsed.recipe());
+            let compiled = parsed.compile(source, &budget, options, resolver, control);
+            *resolved_params = parsed.resolved.resolved_params;
+            Ok((compiled?, uses_cleanup))
+        }
+    }
+}
 
 pub(super) fn read(
     path: &Path,

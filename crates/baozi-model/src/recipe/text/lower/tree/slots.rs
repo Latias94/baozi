@@ -19,6 +19,14 @@ impl Lowerer<'_, '_> {
                 } else {
                     let name = token.text(self.source);
                     match rule.bare_name() {
+                        BareNameRule::TextLiteral
+                        | BareNameRule::SkeletonRef
+                        | BareNameRule::TextureRef
+                            if self.has_string_binding(name) =>
+                        {
+                            let evaluated = self.eval(value)?;
+                            self.typed_json(evaluated, rule, span)?
+                        }
                         BareNameRule::TextLiteral | BareNameRule::EnumToken => {
                             if matches!(name, "true" | "false" | "null") {
                                 self.scalar(*token)?
@@ -49,7 +57,10 @@ impl Lowerer<'_, '_> {
                         BareNameRule::SkeletonRef | BareNameRule::TextureRef => {
                             self.scalar(*token)?
                         }
-                        BareNameRule::ValueExpr if self.loop_value(name).is_some() => {
+                        BareNameRule::ValueExpr
+                            if rule.width() != Some(ScalarWidth::String)
+                                && self.loop_value(name).is_some() =>
+                        {
                             self.scalar(*token)?
                         }
                         BareNameRule::ValueExpr

@@ -1,13 +1,13 @@
 //! Compile recipes, condition the final scene, and publish the complete build.
 
-mod assets;
+pub(super) mod assets;
 mod cleanup;
 mod publish;
 
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use baozi::eval::audit::{
     AuditConfig, AuditSeverity, AuditTarget, ContactAnalysis, analyze_pose_contacts,
@@ -18,11 +18,9 @@ use baozi::export::formats::gltf::{GltfBufferLayout, GltfImageLayout};
 use baozi::export::{ExportMode, Exporter};
 use baozi::model::csg::CsgControl;
 use baozi::model::lower::validate_f32_quantization_safety;
-use baozi::model::recipe::text::{RecipeFormat, TextError, recipe_source_payload};
-use baozi::model::recipe::{NodeDef, ParamValue, TemplateBudget, compute_build_key};
-use baozi::model::{
-    CompileOptions, DiagnosticSeverity, ExternalCleanupReport, ModelBudget, Recipe, compile_recipe,
-};
+use baozi::model::recipe::text::TextError;
+use baozi::model::recipe::{ParamValue, compute_build_key};
+use baozi::model::{CompileOptions, DiagnosticSeverity, ExternalCleanupReport};
 use baozi::model_cleanup::CLEANUP_ADAPTER_TAG;
 use baozi::postprocess::{PackUvs, UvPackDestination, UvPackScope, UvTexelDensity};
 use baozi::session::GltfStrictPresetRecord;
@@ -104,7 +102,7 @@ struct BuildReport {
     resolved_params: BTreeMap<String, ParamValue>,
     recipe_digest: Option<String>,
     build_key: Option<String>,
-    output: String,
+    output: Option<String>,
     dry_run: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pose_at: Option<f64>,
@@ -183,10 +181,13 @@ fn build(
     output: &mut OutputContext,
     report: &mut BuildReport,
 ) -> Result<Outcome, Box<dyn Error>> {
-    let (filename, extension) = output_format(args)?;
+    let asset = args.out().map(output_format).transpose()?;
+    let extension = asset.as_ref().map(|(_, _, extension)| extension.as_str());
     let recipe_path = fs::canonicalize(args.recipe())
         .map_err(|error| format!("open recipe {}: {error}", args.recipe().display()))?;
-    if FileIdentity::read(&recipe_path)?.aliases(&FileIdentity::read_output(args.out())?) {
+    if let Some(path) = args.out()
+        && FileIdentity::read(&recipe_path)?.aliases(&FileIdentity::read_output(path)?)
+    {
         return Err(format!(
             "refusing to overwrite input recipe {}",
             args.recipe().display()
@@ -201,62 +202,33 @@ fn build(
             .ok_or("recipe has no parent directory")?
             .to_owned(),
     };
-    let budget = ModelBudget::default();
     let pairs = recipe_input::param_pairs(&args.params)?;
-    let (format, bytes) = recipe_input::read(
-        &recipe_path,
-        budget.max_recipe_bytes,
-        budget.max_recipe_bytes,
-        cancellation,
-    )
-    .map_err(|error| format!("read recipe {}: {error}", args.recipe().display()))?;
     let strict_preset = args
         .strict
         .then(|| args.gltf_strict_preset.unwrap_or_default());
-    let mut resolver = assets::Resolver::new(asset_root, recipe_path, strict_preset, cancellation)?;
+    let mut resolver =
+        assets::Resolver::new(asset_root, recipe_path.clone(), strict_preset, cancellation)?;
     let control = CsgControl {
         cancel: Some(cancellation),
         deadline: None,
     };
     let options = CompileOptions {
         default_engine: args.engine(),
-        validate_f32_export_precision: !args.no_f32_precision_check,
+        validate_f32_export_precision: !args.no_f32_precision_check
+            && extension.is_some_and(|ext| !matches!(ext, "obj" | "ply")),
         normal_weighting: args.normal_weighting.unwrap_or_default().into(),
         check_coarse_overlap: args.check_overlap,
         embed_mating_metadata: args.embed_mating_metadata,
         ..CompileOptions::default()
     };
-    let templates = TemplateBudget::default();
-    let has_cleanup = |recipe: &Recipe| {
-        recipe
-            .defs
-            .values()
-            .any(|def| matches!(def, NodeDef::ConditionExternal { .. }))
-    };
-    let (mut compiled, uses_cleanup) = match format {
-        RecipeFormat::Json => {
-            let resolved = Recipe::from_json_with_cli_params(
-                recipe_source_payload(&bytes),
-                &pairs,
-                &budget,
-                &templates,
-            )
-            .map_err(|error| format!("read recipe {}: {error}", args.recipe().display()))?;
-            report.resolved_params = resolved.resolved_params;
-            (
-                compile_recipe(&resolved.recipe, &budget, &options, &mut resolver, control)?,
-                has_cleanup(&resolved.recipe),
-            )
-        }
-        RecipeFormat::BziText => {
-            let (source, parsed) =
-                recipe_input::parse_bzi(&bytes, &pairs, &budget, &templates, cancellation)?;
-            let uses_cleanup = has_cleanup(parsed.recipe());
-            let compiled = parsed.compile(source, &budget, &options, &mut resolver, control);
-            report.resolved_params = parsed.resolved.resolved_params;
-            (compiled?, uses_cleanup)
-        }
-    };
+    let (mut compiled, uses_cleanup) = recipe_input::compile_file(
+        &recipe_path,
+        &pairs,
+        &options,
+        &mut resolver,
+        cancellation,
+        &mut report.resolved_params,
+    )?;
     report.cleanup = std::mem::take(&mut compiled.cleanup_reports);
     let mut extra_findings = cleanup::findings(&report.cleanup, &mut report.diagnostics, output)?;
     let (pipeline, compression, normal_handedness) =
@@ -273,7 +245,9 @@ fn build(
     if uses_cleanup {
         key_options["cleanup_adapter_version"] = json!(CLEANUP_ADAPTER_TAG);
     }
-    if matches!(extension.as_str(), "gltf" | "obj" | "urdf" | "mjcf") {
+    if let Some((_, filename, _)) = &asset
+        && matches!(extension, Some("gltf" | "obj" | "urdf" | "mjcf"))
+    {
         key_options["filename"] = json!(filename);
     }
     if let Some(pack) = args.uv.pass() {
@@ -399,34 +373,40 @@ fn build(
         contact_analysis = analysis;
     }
 
-    let mode = if args.strict {
-        ExportMode::Strict
-    } else {
-        ExportMode::Lenient
-    };
-    let exporter = Exporter::default()
-        .with_cancellation(cancellation.clone())
-        .with_mode(mode)
-        .with_option(GltfBufferLayout::Auto)
-        .with_option(GltfImageLayout::EmbeddedInBuffer)
-        .with_option(compression);
-    let (exported, export_report) = exporter
-        .export_to_memory(filename, scene)
-        .map_err(|error| format!("export {}: {error}", args.out().display()))?;
-    for diagnostic in &export_report.diagnostics {
-        output.diagnostic("export", Severity::Warning, diagnostic)?;
-        report.diagnostics.push(diagnostic_json(
-            Severity::Warning,
-            diagnostic.code,
-            &diagnostic.message,
-            None,
-        ));
+    let mut planned = Vec::new();
+    let mut primary = None;
+    if let Some((path, filename, _)) = asset {
+        let mode = if args.strict {
+            ExportMode::Strict
+        } else {
+            ExportMode::Lenient
+        };
+        let exporter = Exporter::default()
+            .with_cancellation(cancellation.clone())
+            .with_mode(mode)
+            .with_option(GltfBufferLayout::Auto)
+            .with_option(GltfImageLayout::EmbeddedInBuffer)
+            .with_option(compression);
+        let (exported, export_report) = exporter
+            .export_to_memory(filename, scene)
+            .map_err(|error| format!("export {}: {error}", path.display()))?;
+        for diagnostic in &export_report.diagnostics {
+            output.diagnostic("export", Severity::Warning, diagnostic)?;
+            report.diagnostics.push(diagnostic_json(
+                Severity::Warning,
+                diagnostic.code,
+                &diagnostic.message,
+                None,
+            ));
+        }
+        planned.extend(
+            exported
+                .sidecars
+                .into_iter()
+                .map(|(name, bytes)| (path.with_file_name(name), bytes)),
+        );
+        primary = Some((path.to_owned(), exported.primary));
     }
-    let mut planned: Vec<PlannedFile> = exported
-        .sidecars
-        .into_iter()
-        .map(|(name, bytes)| (args.out().with_file_name(name), bytes))
-        .collect();
     planned.extend(plan_previews(
         args,
         scene,
@@ -437,12 +417,16 @@ fn build(
         &mut report.renders,
     )?);
     // Publish the asset last so it only becomes visible once its companions exist.
-    planned.push((args.out().to_owned(), exported.primary));
+    planned.extend(primary);
     report.planned_files = planned
         .iter()
         .map(|(path, _)| path.display().to_string())
         .collect();
-    let targets = publish::preflight(&planned, &resolver.resolved_inputs, args.overwrite)?;
+    let targets = publish::preflight(
+        &planned,
+        &resolver.resolved_inputs,
+        args.overwrite || args.dry_run,
+    )?;
     control.check()?;
     if !args.dry_run {
         publish::publish(
@@ -486,25 +470,23 @@ fn packing_key_options(pack: PackUvs) -> Result<Value, &'static str> {
     }))
 }
 
-fn output_format(args: &BuildArgs) -> Result<(&str, String), Box<dyn Error>> {
-    let filename = args
-        .out()
+fn output_format(path: &Path) -> Result<(&Path, &str, String), Box<dyn Error>> {
+    let filename = path
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("expected a UTF-8 output filename")?;
-    let extension = args
-        .out()
+    let extension = path
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
     if !matches!(
         extension.as_str(),
-        "glb" | "gltf" | "obj" | "stl" | "ply" | "3mf" | "usdz" | "urdf" | "mjcf"
+        "glb" | "gltf" | "obj" | "stl" | "ply" | "3mf" | "usdz" | "usda" | "usdc" | "urdf" | "mjcf"
     ) {
-        return Err(format!("unsupported build output format: {}", args.out().display()).into());
+        return Err(format!("unsupported build output format: {}", path.display()).into());
     }
-    Ok((filename, extension))
+    Ok((path, filename, extension))
 }
 
 fn audit(
@@ -545,11 +527,8 @@ fn audit(
         }
         (None, None) => audit_scene(scene, &config, Some(&images), Some(cancellation)),
     }?;
-    let mut findings: Vec<_> = audited
-        .findings
-        .into_iter()
-        .map(lint::Finding::from)
-        .collect();
+    let mut findings: Vec<_> =
+        lint::audit_findings(audited.findings, audited.contacts.as_ref()).collect();
     let kinematic_sweep = sweep::run(&args.sweep, scene, contacts, cancellation, &mut findings)?;
     if let Some(report) = &kinematic_sweep
         && !args.json
@@ -572,6 +551,9 @@ fn audit(
                 finding.message
             ),
         )?;
+        if let Some(hint) = &finding.hint {
+            output.diagnostic("lint", severity, format_args!("  {hint}"))?;
+        }
     }
     findings.extend(extra_findings.entries);
     let fail_on = args.fail_on.unwrap_or(FailOn::Error);
@@ -652,7 +634,7 @@ impl BuildReport {
             resolved_params: BTreeMap::new(),
             recipe_digest: None,
             build_key: None,
-            output: args.out().display().to_string(),
+            output: args.out().map(|path| path.display().to_string()),
             dry_run: args.dry_run,
             pose_at: args.pose_at,
             clip: None,

@@ -154,7 +154,7 @@ fn lints_are_positioned_and_pure_definition_libraries_are_exempt() {
         param unused: float = 1.0\r\n\
         fn unused_fn(unused_arg: int) -> int { 4 }\r\n\
         part unused_part() -> shape { box(1m, 1m, 1m) }\r\n\
-        let label = \"renamed\"\r\n\
+        let label = 42\r\n\
         name = label\r\n\
         let rounded = round(15mm)\r\n\
         let equals = 0.5 == 0.5\r\n\
@@ -231,7 +231,7 @@ fn external_anchor_validation_is_deferred_and_module_resolution_is_never_called(
         }
     }
     let source = r#"bzi 1
-external = external_part(unavailable)
+external = external_part("unavailable")
 piece = box(1m,1m,1m)
 joined = external | attach_socket {target_socket: anchor(top_center), child: piece, child_socket: anchor(bottom_center)}
 root {source: joined}

@@ -22,16 +22,17 @@ use baozi::{
 use crate::cli::GltfStrictPresetArg;
 use crate::commands::{importer, paths::canonical_destination};
 
-pub(super) struct Resolver<'a> {
+pub(in crate::commands) struct Resolver<'a> {
     io: SnapshotIo<'a>,
     pub(super) resolved_inputs: Vec<PathBuf>,
-    pub(super) diagnostics: Vec<Diagnostic>,
+    pub(in crate::commands) diagnostics: Vec<Diagnostic>,
     strict_preset: Option<GltfStrictPresetArg>,
     cancellation: &'a CancellationToken,
+    limits: ImportLimits,
 }
 
 impl<'a> Resolver<'a> {
-    pub(super) fn new(
+    pub(in crate::commands) fn new(
         root: PathBuf,
         recipe: PathBuf,
         strict_preset: Option<GltfStrictPresetArg>,
@@ -55,7 +56,13 @@ impl<'a> Resolver<'a> {
             diagnostics: Vec::new(),
             strict_preset,
             cancellation,
+            limits: ImportLimits::default(),
         })
+    }
+
+    pub(in crate::commands) fn with_limits(mut self, limits: ImportLimits) -> Self {
+        self.limits = limits;
+        self
     }
 
     fn fingerprint(
@@ -98,7 +105,7 @@ impl ExternalAssetResolver for Resolver<'_> {
             .map_err(|error| asset_error(&req.logical_ref, error))?;
         let budget = ledger.budget();
         let remaining_bytes = (budget.max_memory_bytes - ledger.usage().memory_bytes) as u64;
-        let defaults = ImportLimits::default();
+        let defaults = self.limits;
         let limits = defaults
             .with_max_total_bytes(defaults.max_total_bytes.min(remaining_bytes))
             .with_max_vertices(defaults.max_vertices.min(budget.max_vertices))

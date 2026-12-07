@@ -80,6 +80,12 @@ impl Rule {
             Self::Field(field, dimension) => {
                 let mut slot = field.slot;
                 slot.dimension = dimension;
+                // These strings carry text or a path, rather than a Recipe name.
+                if slot.bare_name == BareNameRule::TextLiteral
+                    && matches!(field.name, "text" | "logical_ref")
+                {
+                    slot.bare_name = BareNameRule::ValueExpr;
+                }
                 Some(slot)
             }
             Self::Value(_) => None,

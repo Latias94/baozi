@@ -261,7 +261,7 @@ fn physical_suffixes_follow_field_dimensions_including_cleanup_and_motion() {
 
     let parsed = parse(
         r#"bzi 1
-        base = external_part(scan)
+        base = external_part("scan")
         leaf = condition_external {source: base, steps: [remove_degenerates {}, simplify {target_ratio: 0.5, max_error: 0.02}, recompute_normals {smooth_angle_deg: 1rad}]}
             | fit_bounds {fit_box_m: [80mm, 2.5in, 3m]}
             | collision_proxy {margin_m: 1cm}

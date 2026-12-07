@@ -562,8 +562,10 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 Some(rule) => self.field_at(fields, keys, rule.sibling_path)?,
                 None => None,
             };
-            let dimension = field.dimension_with_sibling(sibling.as_deref());
-            self.queue(stack, RecordTask::Slot(value, field.slot, dimension))?;
+            let slot = Rule::from_field(field, sibling.as_deref())
+                .slot()
+                .expect("field slot");
+            self.queue(stack, RecordTask::Slot(value, slot, slot.dimension))?;
         }
         Ok(())
     }

@@ -111,7 +111,7 @@ fn value_keywords_and_expression_rewriting_keep_lexical_boundaries() {
     for source in [
         "bzi 1\nleaf = box($(1m.5),1,1)",
         "bzi 1\nleaf = box($(1e0.5),1,1)",
-        "bzi 1\nscan = external_part(asset) | condition_external {steps:[true {}]}",
+        "bzi 1\nscan = external_part(\"asset\") | condition_external {steps:[true {}]}",
     ] {
         assert_eq!(
             parse_error(source).error.kind,

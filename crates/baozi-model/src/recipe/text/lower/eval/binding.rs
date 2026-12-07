@@ -18,8 +18,7 @@ impl<'a> Lowerer<'a, '_> {
                 },
             }));
         }
-        if let Some(value) = local_binding(&self.bindings[self.binding_base..], name)
-            .or_else(|| self.globals.get(name))
+        if let Some(value) = scope_binding(&self.bindings[self.binding_base..], &self.globals, name)
         {
             charge_type(&value.ty, self.ledger)?;
             charge_value(&value.value, self.ledger)?;
@@ -42,6 +41,14 @@ impl<'a> Lowerer<'a, '_> {
             }
         };
         Ok(Some(Typed { ty, value }))
+    }
+
+    pub(in crate::recipe::text::lower) fn has_string_binding(&self, name: &str) -> bool {
+        self.loop_value(name).is_none()
+            && scope_binding(&self.bindings[self.binding_base..], &self.globals, name).map_or_else(
+                || self.param_types.get(name) == Some(&Ty::String),
+                |value| value.ty == Ty::String,
+            )
     }
 
     pub(in crate::recipe::text::lower) fn selector_shape_name(
@@ -227,4 +234,12 @@ fn local_binding<'a>(bindings: &'a [(String, Typed)], name: &str) -> Option<&'a 
         .iter()
         .rev()
         .find_map(|(key, value)| (key == name).then_some(value))
+}
+
+fn scope_binding<'a>(
+    bindings: &'a [(String, Typed)],
+    globals: &'a BTreeMap<String, Typed>,
+    name: &str,
+) -> Option<&'a Typed> {
+    local_binding(bindings, name).or_else(|| globals.get(name))
 }

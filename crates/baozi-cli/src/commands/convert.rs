@@ -35,7 +35,7 @@ pub(super) fn build_delivery(
 ) -> (Option<Pipeline>, GltfCompression, NormalHandedness) {
     let delivery = ConvertArgs {
         input: args.recipe().to_owned(),
-        output: args.out().to_owned(),
+        output: args.out().map(ToOwned::to_owned).unwrap_or_default(),
         target: args.target,
         normal_handedness: Some(args.normal_handedness),
         space: None,
