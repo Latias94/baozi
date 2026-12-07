@@ -1,13 +1,12 @@
 use baozi_core::{CancellationToken, Primitive, TopologyKind, Vec3};
 
-use crate::audit::ContactAnalysis;
 use crate::meshlets::{MeshletConfig, build_meshlets};
 use crate::{EvaluatedPrimitive, SceneEvaluator, WidePose, check_cancelled, checkpoint};
 
 use super::albedo::{AlbedoTriangle, PrimitiveAlbedo};
 use super::budget::{Admission, reserve};
 use super::clip::ClipPlane;
-use super::contact::{ContactPaint, body_index};
+use super::contact::{ContactPaint, ContactPaints, PlacementContact};
 use super::part_id::PartIds;
 use super::scene::{PrimitivePlacement, Recenter, SceneInput};
 use super::shaded::{FrameScratch, MaterialSamples, PrimitiveShaded, ShadedTriangle};
@@ -44,7 +43,7 @@ pub(super) struct BuildInput<'a, 'scene> {
     pub(super) flip_winding: bool,
     pub(super) mode: PreviewMode,
     pub(super) wide: Option<&'a WidePose<'scene>>,
-    pub(super) contact: Option<&'a ContactAnalysis>,
+    pub(super) contact: Option<&'a ContactPaints<'a>>,
     pub(super) parts: Option<&'a PartIds<'scene>>,
     pub(super) evaluator: &'a SceneEvaluator,
     pub(super) clip_plane: Option<ClipPlane>,
@@ -86,6 +85,12 @@ impl<'scene> Geometry<'scene> {
         };
         let mut occurrence = 0;
         scene.visit_meshes(|source| {
+            let contacts = builder.input.contact;
+            let link_paint = if let Some(contacts) = contacts {
+                contacts.link_paint(scene, source.placements)?
+            } else {
+                None
+            };
             let weights =
                 if builder.input.mode == PreviewMode::Shaded && source.placement_count() != 0 {
                     source.morph_weights(scene)?
@@ -98,10 +103,9 @@ impl<'scene> Geometry<'scene> {
                 let style = PlacementStyle {
                     occurrence,
                     ghost: geometry.ghost_alpha.is_some() && admission.focus != Some(occurrence),
-                    contact_body: builder
-                        .input
-                        .contact
-                        .map(|analysis| body_index(analysis, source.placements, placement)),
+                    contact: contacts.map(|contacts| {
+                        contacts.placement(source.placements, placement, link_paint)
+                    }),
                 };
                 for primitive in source.primitives(placement) {
                     check_cancelled(scene.cancellation)?;
@@ -146,10 +150,10 @@ struct Builder<'a, 'scene> {
 }
 
 #[derive(Clone, Copy)]
-struct PlacementStyle {
+struct PlacementStyle<'a> {
     occurrence: usize,
     ghost: bool,
-    contact_body: Option<usize>,
+    contact: Option<PlacementContact<'a>>,
 }
 
 impl<'scene> Builder<'_, 'scene> {
@@ -159,7 +163,7 @@ impl<'scene> Builder<'_, 'scene> {
         placed: &PrimitivePlacement<'scene>,
         weights: &[f32],
         coverage: &mut CoverageReport,
-        style: PlacementStyle,
+        style: PlacementStyle<'_>,
     ) -> Result<(), PreviewError> {
         let primitive = placed.primitive;
         if primitive.topology == TopologyKind::Polygons
@@ -179,7 +183,7 @@ impl<'scene> Builder<'_, 'scene> {
         placed: &PrimitivePlacement<'scene>,
         weights: &[f32],
         coverage: &mut CoverageReport,
-        style: PlacementStyle,
+        style: PlacementStyle<'_>,
     ) -> Result<(), PreviewError> {
         let vertex_start = geometry.vertices.len();
         let triangle_start = geometry.triangles.len();
@@ -239,12 +243,9 @@ impl<'scene> Builder<'_, 'scene> {
                 FaceAppearance::Shaded(&shaded, frames)
             }
             PreviewMode::Contact => FaceAppearance::Contact(
-                self.input
-                    .contact
-                    .expect("contact geometry has contact evidence"),
                 style
-                    .contact_body
-                    .expect("contact placement has a body index"),
+                    .contact
+                    .expect("contact placement has contact evidence"),
             ),
             _ => FaceAppearance::Plain,
         };

@@ -42,8 +42,8 @@ pub(crate) struct BuildArgs {
     #[command(flatten)]
     pub(crate) uv: super::delivery::UvPackArgs,
     /// Output asset (.glb, .gltf, .obj, .stl, .ply, .3mf, .usdz, .usda, .usdc, .urdf, or .mjcf).
-    /// Optional with --dry-run and --lint or --render.
-    #[arg(short, long, value_name = "OUTPUT", required_unless_present_any = ["session", "dry_run"])]
+    /// Optional with --render or with --dry-run --lint.
+    #[arg(short, long, value_name = "OUTPUT", required_unless_present_any = ["session", "dry_run", "render"])]
     out: Option<PathBuf>,
     /// Root for kitbash assets and sidecars [default: recipe's canonical parent].
     ///
@@ -87,7 +87,7 @@ pub(crate) struct BuildArgs {
     /// Embed mating declarations in GLB/glTF extras for later contact audits.
     #[arg(long)]
     pub(crate) embed_mating_metadata: bool,
-    /// Stop publication when lint reaches this severity [default: error with --lint].
+    /// Fail the build and block asset export at this severity [default: error with --lint].
     #[arg(long, value_enum)]
     pub(crate) fail_on: Option<FailOn>,
     /// PNG path for one mode. With multiple modes, use a prefix or a directory such as quad/.
@@ -167,8 +167,10 @@ impl BuildArgs {
             }) {
                 return Err("--checkout-recipe requires a .bzi or .json output filename");
             }
-        } else if self.out.is_none() && !(self.dry_run && (self.lint || self.render.is_some())) {
-            return Err("--out is required unless --dry-run is paired with --lint or --render.");
+        } else if self.out.is_none() && self.render.is_none() && !(self.dry_run && self.lint) {
+            return Err(
+                "--out is required unless --render is given or --dry-run is paired with --lint.",
+            );
         }
         if !self.lint && self.fail_on.is_some() {
             return Err("--fail-on requires --lint.");
@@ -403,6 +405,7 @@ fn asset_render_selectors(command: clap::Command) -> clap::Command {
                 .action(ArgAction::SetTrue)
                 .help("Draw metric rulers, model dimensions, and contact callouts"),
         )
+        .mut_arg("input", |arg| arg.help("Input asset or .bzi recipe"))
         .mut_arg("output", |arg| {
             // RenderArgs expects a path. Replace this placeholder with --out after parsing.
             arg.required(false)

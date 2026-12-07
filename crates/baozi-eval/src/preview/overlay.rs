@@ -144,10 +144,10 @@ impl Guides<'_> {
             None
         };
         let meters_per_pixel = camera.meters_per_pixel(self.bounds, self.units);
-        let inset = if self.config.show_vlm_hud && self.dimensions.is_some() {
+        let (inset, vertical_ruler) = if self.config.show_vlm_hud && self.dimensions.is_some() {
             vlm_hud::draw_rulers(&mut overlay, panel.view, title, meters_per_pixel)
         } else {
-            0
+            (0, None)
         };
         let triad = if self.config.show_overlay && inset == 0 {
             overlay.triad(camera)
@@ -156,10 +156,21 @@ impl Guides<'_> {
         };
         let contacts = self.contacts.filter(|_| self.config.show_vlm_hud);
         let badge = contacts.and_then(|report| vlm_hud::draw_status(&mut overlay, title, report));
-        let top = [title, badge];
-        let dimensions = self.dimensions.and_then(|dimensions| {
+        let mut header = None;
+        let footer = self.dimensions.and_then(|dimensions| {
             if self.config.show_vlm_hud {
-                dimensions.draw_hud(&mut overlay, top, triad, inset, meters_per_pixel)
+                let guides = [title, badge, vertical_ruler];
+                let footer = dimensions.draw_hud_footer(
+                    &mut overlay,
+                    guides,
+                    triad,
+                    inset,
+                    meters_per_pixel,
+                );
+                if footer.is_none() {
+                    header = dimensions.draw_hud_header(&mut overlay, guides);
+                }
+                footer
             } else {
                 dimensions.draw(&mut overlay, title, triad, meters_per_pixel)
             }
@@ -170,7 +181,12 @@ impl Guides<'_> {
                 height: inset,
                 ..camera.rect
             });
-            legend::draw(&mut overlay, legend, top, [triad, dimensions, ruler]);
+            legend::draw(
+                &mut overlay,
+                legend,
+                [title, badge, header],
+                [triad, footer, ruler],
+            );
         }
         if let Some(report) = contacts {
             vlm_hud::draw_witnesses(&mut overlay, camera, self.bounds, self.units, report);

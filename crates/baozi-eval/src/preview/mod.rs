@@ -46,6 +46,7 @@ pub use types::{
 
 use budget::{Admission, image_pixels, reserve, within};
 use camera::{Basis, Camera, Viewports};
+use contact::ContactPaints;
 use geometry::Geometry;
 use inspection::Inspection;
 use part_id::{LEGEND_ROWS, LegendOrder, PartIds};
@@ -232,8 +233,8 @@ pub fn render_pose_preview_with_inspection(
 /// Renders contact evidence at a sampled pose using the supplied audit thresholds and limits.
 ///
 /// Always uses [`PreviewMode::Contact`], regardless of `config.mode` or `contacts.enabled`.
-/// Collision-only proxies contribute to the report. Surface evidence is drawn on rendered
-/// instances that also participated in contact analysis.
+/// Surface evidence is drawn on rendered instances that participated in contact analysis.
+/// Links audited through collision proxies can also tint their visual instances.
 /// The contact phase uses the smaller of the preview and contact memory limits, including
 /// the shared wide pose. Budget exhaustion in the contact phase is reported as incomplete.
 pub fn render_pose_contact_preview(
@@ -437,26 +438,37 @@ fn render_pose(
             ContactInput::Configured(options) => options,
             _ => &defaults,
         };
-        let analysis = analyze_wide_contacts(
+        Some(analyze_wide_contacts(
             scene,
             pose,
             wide.as_ref().expect("contact uses a wide pose"),
             options,
             config.budget.max_memory_bytes,
             cancellation,
-        )?;
-        within(
-            "memory_bytes",
-            analysis
-                .bytes()
-                .and_then(|bytes| bytes.checked_add(admission.memory_bytes)),
-            config.budget.max_memory_bytes,
-        )?;
-        Some(analysis)
+        )?)
     } else {
         None
     };
     let evidence = prepared.or(analysis.as_ref());
+    let paints = if let Some(evidence) = evidence.filter(|_| config.mode == PreviewMode::Contact) {
+        // render_prepared already reserved memory for any borrowed analysis.
+        let used = within(
+            "memory_bytes",
+            analysis
+                .as_ref()
+                .map_or(Some(0), ContactAnalysis::bytes)
+                .and_then(|bytes| bytes.checked_add(admission.memory_bytes)),
+            config.budget.max_memory_bytes,
+        )?;
+        Some(ContactPaints::new(
+            evidence,
+            &input,
+            used,
+            config.budget.max_memory_bytes,
+        )?)
+    } else {
+        None
+    };
     let evaluator = SceneEvaluator::new();
     let mut scratch = EvaluatedPrimitive::default();
     let mut legend_order = LegendOrder::default();
@@ -480,7 +492,7 @@ fn render_pose(
             flip_winding: basis.flip_winding,
             mode: config.mode,
             wide: wide.as_ref(),
-            contact: evidence.filter(|_| config.mode == PreviewMode::Contact),
+            contact: paints.as_ref(),
             parts: parts.as_ref(),
             evaluator: &evaluator,
             clip_plane: inspection.clip_plane,
@@ -489,6 +501,7 @@ fn render_pose(
         &mut admission,
         &mut scratch,
     )?;
+    drop(paints);
     drop(scratch);
     drop(wide);
     let legend = parts

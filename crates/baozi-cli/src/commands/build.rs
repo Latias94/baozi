@@ -39,6 +39,12 @@ use crate::output::{OutputContext, diagnostic_json, diagnostics_json};
 
 type PlannedFile = (PathBuf, Vec<u8>);
 
+impl assets::Resolver<'_> {
+    pub(super) fn into_resolved_inputs(self) -> Vec<PathBuf> {
+        self.resolved_inputs
+    }
+}
+
 #[derive(Default)]
 struct BuildFindings {
     entries: Vec<lint::Finding>,
@@ -375,12 +381,12 @@ fn build(
             } else {
                 "lint threshold reached"
             });
-            // Keep the diagnostic preview available for confirmed collisions while blocking export.
-            if !args.vlm_hud
-                || contact_analysis
+            let preview_only = !args.dry_run && args.out().is_none() && args.render.is_some();
+            let collision_hud = args.vlm_hud
+                && contact_analysis
                     .as_ref()
-                    .is_none_or(|analysis| analysis.report.status_counts.intersecting == 0)
-            {
+                    .is_some_and(|analysis| analysis.report.status_counts.intersecting != 0);
+            if !preview_only && !collision_hud {
                 return Ok(Outcome::Failed);
             }
         }

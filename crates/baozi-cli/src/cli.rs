@@ -114,12 +114,12 @@ pub(crate) enum Command {
     /// Findings include stable diagnostic codes and suggested fixes when available.
     /// The report is written even when findings meet the --fail-on threshold.
     Lint(LintArgs),
-    /// Render diagnostic PNGs of an asset's geometry on the CPU.
+    /// Render diagnostic PNGs from an asset or a bzi 1 recipe on the CPU.
     ///
     /// Render geometry, material appearance, or physical contacts in orthographic views.
     /// JSON reports the geometry and pixel coverage for each output.
     Render(AssetRenderArgs),
-    /// Compile a Recipe v1 JSON or bzi 1 text file and export the scene.
+    /// Compile a Recipe v1 JSON or bzi 1 text file for preview or asset export.
     #[command(
         mut_arg("studio_ibl", |arg| arg.requires("render")),
         mut_arg("orbit", |arg| arg.conflicts_with(clap::builder::Resettable::Reset).requires("render")

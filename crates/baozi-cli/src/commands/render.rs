@@ -18,11 +18,15 @@ use baozi::eval::preview::{
     render_scene_preview_with_inspection,
 };
 use baozi::image_codec::encode_rgba8_png;
-use baozi::{Scene, eval::ScenePose};
+use baozi::model::{CompileOptions, DiagnosticSeverity};
+use baozi::{Scene, Severity, eval::ScenePose};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::{contact, importer, paths::same_file_path, pose, read, with_import_progress};
+use super::{
+    build::assets::Resolver, contact, importer, mating, paths::same_file_path, pose, read,
+    recipe_input, with_import_progress, write_import_diagnostics,
+};
 use crate::cli::asset_render::RenderLayout;
 use crate::cli::{AssetRenderArgs, RenderMode, RenderModeArg, RenderViewArg};
 use crate::output::OutputContext;
@@ -36,18 +40,84 @@ pub(super) fn run(
     let modes = unique_modes(&args.modes);
     let args = args.asset;
     let progress = args.progress && !output.quiet();
-    let importer = with_import_progress(
-        importer(
-            args.import.strict,
-            args.import.gltf_strict_preset,
-            (&args.import.limits).into(),
-            args.scene,
+    let limits = (&args.import.limits).into();
+    let (scene, format, contacts, inputs) = if recipe_input::has_extension(&args.input, "bzi") {
+        if args.scene.is_some() {
+            return Err("--scene requires a glTF, GLB, or VRM input".into());
+        }
+        if progress {
+            OutputContext::progress("render", "compile recipe", None);
+        }
+        let path = fs::canonicalize(&args.input)
+            .map_err(|error| format!("open recipe {}: {error}", args.input.display()))?;
+        let root = path
+            .parent()
+            .ok_or("recipe has no parent directory")?
+            .to_owned();
+        let strict = args
+            .import
+            .strict
+            .then(|| args.import.gltf_strict_preset.unwrap_or_default());
+        let mut resolver =
+            Resolver::new(root, path.clone(), strict, cancellation)?.with_limits(limits);
+        let (compiled, _) = recipe_input::compile_file(
+            &path,
+            &[],
+            &CompileOptions::default(),
+            &mut resolver,
             cancellation,
-        ),
-        progress,
-    );
-    let imported = read(&importer, &args.input, args.scene, !args.json, output)?;
-    let scene = &imported.scene;
+            &mut Default::default(),
+        )?;
+        if !args.json {
+            write_import_diagnostics(&resolver.diagnostics, output)?;
+            for diagnostic in &compiled.diagnostics {
+                let severity = match diagnostic.severity {
+                    DiagnosticSeverity::Info => Severity::Info,
+                    DiagnosticSeverity::Warning => Severity::Warning,
+                };
+                output.diagnostic(
+                    "model",
+                    severity,
+                    format_args!("{}: {}", diagnostic.code, diagnostic.message),
+                )?;
+            }
+        }
+        let contacts = modes.contains(&RenderModeArg::Contact).then(|| {
+            let mut contacts = ContactAuditConfig::default();
+            contacts.mating_exemptions = compiled
+                .mating_relations
+                .into_iter()
+                .map(mating::exemption)
+                .collect();
+            contacts.read_scene_metadata_exemptions = false;
+            contacts
+        });
+        (
+            compiled.scene,
+            "bzi",
+            contacts,
+            resolver.into_resolved_inputs(),
+        )
+    } else {
+        let importer = with_import_progress(
+            importer(
+                args.import.strict,
+                args.import.gltf_strict_preset,
+                limits,
+                args.scene,
+                cancellation,
+            ),
+            progress,
+        );
+        let imported = read(&importer, &args.input, args.scene, !args.json, output)?;
+        (
+            imported.scene,
+            imported.format.id,
+            None,
+            vec![args.input.clone()],
+        )
+    };
+    let scene = &scene;
     let pose = args
         .pose_at
         .map(|seconds| {
@@ -68,13 +138,15 @@ pub(super) fn run(
         let mode_name = mode.as_str();
         let path = output_path(&args.output, mode_name, multiple)?;
         let destination = checked_png_path(&path)?;
-        if same_file_path(&args.input, &destination)? {
-            return Err(format!(
-                "refusing to overwrite input asset {} with rendered PNG {}",
-                args.input.display(),
-                path.display()
-            )
-            .into());
+        for input in &inputs {
+            if same_file_path(input, &destination)? {
+                return Err(format!(
+                    "refusing to overwrite input asset {} with rendered PNG {}",
+                    input.display(),
+                    path.display()
+                )
+                .into());
+            }
         }
         planned.push((mode, mode_name, path, destination));
     }
@@ -89,7 +161,7 @@ pub(super) fn run(
             pose.as_ref(),
             &config,
             &inspection,
-            None,
+            contacts.as_ref(),
             None,
             cancellation,
         )
@@ -110,7 +182,7 @@ pub(super) fn run(
     if args.json {
         output.json(&RenderReport {
             input: args.input.to_string_lossy(),
-            format: imported.format.id,
+            format,
             pose_at: args.pose_at,
             outputs,
         })?;
