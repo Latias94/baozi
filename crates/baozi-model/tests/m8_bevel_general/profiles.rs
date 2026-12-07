@@ -1,13 +1,15 @@
 use std::f64::consts::FRAC_PI_2;
 
 use baozi_model::ModelErrorKind;
+use baozi_model::mesh::{EdgeId, PolyMesh};
 use baozi_model::ops::{ShellDirection, make_shell};
 use baozi_model::primitives::{extrude_profile, make_box, make_torus};
 use baozi_model::profile::Profile2D;
 use baozi_model::selector::{EdgeSelector, SelectorAssertion};
 
 use super::support::{
-    assert_euler, bevel, close, face_points, ledger, rim, tag, tagged_faces, validate,
+    assert_euler, bevel, close, face, face_points, incident_faces, ledger, point, polygon_mesh,
+    rim, tag, tagged_faces, validate,
 };
 
 fn l_profile() -> Profile2D {
@@ -66,9 +68,13 @@ fn plate(hole_count: usize) -> baozi_model::mesh::PolyMesh {
         vec![[2.0, 2.0], [2.0, 4.0], [3.5, 4.0], [3.5, 2.0]],
         vec![[6.0, 3.0], [6.0, 5.0], [8.0, 5.0], [8.0, 3.0]],
     ];
+    plate_with_holes(holes[..hole_count].to_vec())
+}
+
+fn plate_with_holes(holes: Vec<Vec<[f64; 2]>>) -> PolyMesh {
     let profile = Profile2D::from_loops(
         vec![[0.0, 0.0], [10.0, 0.0], [10.0, 8.0], [0.0, 8.0]],
-        holes[..hole_count].to_vec(),
+        holes,
     )
     .unwrap();
     let mut mesh = extrude_profile(&profile, 4.0, None, None).unwrap();
@@ -135,10 +141,123 @@ fn outer_and_hole_rims_rebuild_flat_regions_with_one_or_two_holes() {
         );
 
         let first = bevel(&source, &outer, width, 3, 4).unwrap();
+        let cap = first.tags.get("cap_top").unwrap();
+        let selected = tag("cap_top").select(&first).unwrap();
+        let mut diagonals = 0;
+        for (i, edge) in first.edges().iter().enumerate() {
+            let id = EdgeId(i as u32);
+            if !incident_faces(&first, id)
+                .into_iter()
+                .all(|id| first.faces[id.0 as usize].meta.tags.contains(&cap))
+            {
+                continue;
+            }
+            let ends = edge.vertices.map(|v| point(&first, v));
+            let existed = source.edges().iter().any(|edge| {
+                let old = edge.vertices.map(|v| point(&source, v));
+                ends == old || ends == [old[1], old[0]]
+            });
+            if !existed {
+                diagonals += 1;
+                assert!(first.is_construction_edge(id), "cap diagonal {ends:?}");
+                assert!(!selected.contains(&id), "selected cap diagonal {ends:?}");
+            }
+        }
+        assert!(diagonals > 0);
         let chained = bevel(&first, &inner, width, 2, 4 * hole_count).unwrap();
         assert_euler(&chained, euler);
         assert!(chained.signed_volume() < first.signed_volume());
     }
+}
+
+fn diagonal_pits(lo: f64, n: usize, height: f64, start: usize) -> PolyMesh {
+    let at = |x, y| y * (n + 1) + x;
+    let mut positions = Vec::new();
+    let mut faces = Vec::new();
+    let coord = |i| lo + i as f64;
+    for y in 0..=n {
+        for x in 0..=n {
+            positions.push([coord(x), coord(y), height]);
+        }
+    }
+    let mut cap = Vec::new();
+    for y in 0..n {
+        for x in 0..n {
+            let ring = [at(x, y), at(x + 1, y), at(x + 1, y + 1), at(x, y + 1)];
+            if x == y && (start..=start + 1).contains(&x) {
+                let tip = positions.len();
+                positions.push([coord(x) + 0.5, coord(y) + 0.5, height - 0.25]);
+                for (a, b) in ring.into_iter().zip(ring.into_iter().cycle().skip(1)) {
+                    faces.push(face([a, b, tip]));
+                }
+            } else {
+                cap.push(faces.len());
+                faces.push(face(ring));
+            }
+        }
+    }
+    let base = positions.len();
+    for [x, y] in [[0, 0], [n, 0], [n, n], [0, n]] {
+        positions.push([coord(x), coord(y), 0.0]);
+    }
+    faces.push(face((base..base + 4).rev()));
+    let walls = faces.len();
+    for i in 0..4 {
+        let top = (0..=n).rev().map(|j| match i {
+            0 => at(j, 0),
+            1 => at(n, j),
+            2 => at(n - j, n),
+            _ => at(0, n - j),
+        });
+        faces.push(face([base + i, base + (i + 1) % 4].into_iter().chain(top)));
+    }
+    let mut mesh = polygon_mesh(positions, faces);
+    let tag = mesh.tags.intern("cap_top");
+    for i in cap {
+        mesh.faces[i].meta.tags.push(tag);
+    }
+    let tag = mesh.tags.intern("wall_x_min");
+    mesh.faces[walls + 3].meta.tags.push(tag);
+    mesh
+}
+
+#[test]
+fn distant_chamfers_preserve_the_shared_vertex_of_diagonal_pits() {
+    let source = diagonal_pits(-2.0, 5, 1.0, 1);
+    assert_euler(&source, 2);
+    let selector = EdgeSelector::And(vec![tag("cap_top"), tag("wall_x_min")]);
+    let out = bevel(&source, &selector, 0.05, 1, 5).unwrap();
+    assert_euler(&out, 2);
+    assert_eq!(
+        out.positions.iter().filter(|&&p| p == [0., 0., 1.]).count(),
+        1
+    );
+}
+
+#[test]
+fn rounding_the_box_edges_preserves_two_pinched_pit_loops() {
+    let source = diagonal_pits(-3.0, 6, 2.0, 2);
+    assert_euler(&source, 2);
+    let selector = EdgeSelector::DihedralAngleGt(89.0);
+    let out = bevel(&source, &selector, 0.125, 2, 32).unwrap();
+    assert_euler(&out, 2);
+    assert_eq!(
+        out.positions.iter().filter(|&&p| p == [0., 0., 2.]).count(),
+        1
+    );
+}
+
+#[test]
+fn bevel_rejects_genuinely_crossing_hole_boundaries() {
+    let source = plate_with_holes(vec![
+        vec![[2., 2.], [2., 4.], [4., 4.], [4., 2.]],
+        vec![[4.25, 3.], [4.25, 5.], [6., 5.], [6., 3.]],
+    ]);
+    let (_, rims, _) = plate_selectors();
+    validate(&bevel(&source, &rims, 0.1, 1, 8).unwrap());
+    let error = bevel(&source, &rims, 0.15, 1, 8).unwrap_err();
+    assert_eq!(error.kind, ModelErrorKind::InvalidRecipe);
+    assert!(error.message.contains("crosses a hole"), "{error}");
 }
 
 #[test]

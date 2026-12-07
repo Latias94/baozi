@@ -1,31 +1,38 @@
 //! Clipping and reconstruction of source seams in a retained support plane.
 
-use std::cmp::Ordering::{self, Equal, Greater, Less};
+use std::cmp::Ordering::{Greater, Less};
 
 use crate::error::ModelError;
-use crate::math::{Vec3D, add, length, mul_scalar, sub};
+use crate::math::{Vec3D, length, sub};
 use crate::mesh::{EdgeId, FaceId, PolyMesh, VertId};
 
+use super::boundary_splits::split_point;
 use super::coalesce::Region;
-use super::geometry::tolerance;
+use super::uv::UvMap;
 use super::{Arena, Marks, Work, invalid, key, polygon};
 
 #[path = "seam_graph.rs"]
 mod graph;
+#[path = "seam_intersection.rs"]
+mod intersection;
 
 use graph::{Edge, FaceHint, FaceLoops, Graph, Side, source_face};
+use intersection::{Contact, Line, Location, Point, delta, on_segment, orientation};
 
 pub(super) struct Piece {
     /// Counterclockwise outer boundary followed by clockwise holes.
     pub loops: Vec<Vec<VertId>>,
     /// Source face on the material side for metadata and UV interpolation.
     pub face: FaceId,
+    /// Affine map validated across the merged source faces of this logical cell.
+    pub uv: Option<UvMap>,
 }
 
 pub(super) fn partition(
     source: &PolyMesh,
     region: &Region,
     loops: Vec<Vec<VertId>>,
+    pinched: bool,
     arena: &mut Arena,
     work: &mut Work<'_>,
 ) -> Result<Vec<Piece>, ModelError> {
@@ -33,11 +40,12 @@ pub(super) fn partition(
     if loops.is_empty() {
         return Ok(Vec::new());
     }
-    if region.seams.is_empty() {
+    if region.seams.is_empty() && !pinched {
         let mut pieces = work.vec(1)?;
         pieces.push(Piece {
             loops,
             face: region.seed,
+            uv: region.uv_map(region.seed, work)?,
         });
         return Ok(pieces);
     }
@@ -46,7 +54,7 @@ pub(super) fn partition(
     let mut clipper = Clipper::new(plane, loops, arena, work)?;
     for &edge in &region.seams {
         work.step(1)?;
-        clipper.clip(Seam::new(source, edge, false)?, arena, work)?;
+        clipper.clip(Seam::new(source, region, edge, false, work)?, arena, work)?;
     }
 
     let pieces = clipper.finish(Some((source, region)), arena, work)?;
@@ -57,7 +65,11 @@ pub(super) fn partition(
             Some(hint) => hint.face,
             None => source_face(source, region, &loops[0], plane, arena, work)?,
         };
-        result.push(Piece { loops, face });
+        result.push(Piece {
+            loops,
+            face,
+            uv: region.uv_map(face, work)?,
+        });
     }
     Ok(result)
 }
@@ -77,7 +89,11 @@ pub(super) fn partition_uvs(
         clipper.clip(
             Seam {
                 ends,
-                faces: [face; 2],
+                hints: [FaceHint {
+                    face,
+                    logical: face,
+                    protected: true,
+                }; 2],
                 marks: Marks {
                     construction: true,
                     hard: false,
@@ -93,52 +109,34 @@ pub(super) fn partition_uvs(
     let mut result = work.vec(pieces.len())?;
     for (loops, _) in pieces {
         work.step(1)?;
-        result.push(Piece { loops, face });
+        result.push(Piece {
+            loops,
+            face,
+            uv: None,
+        });
     }
     Ok(result)
 }
 
-type Point = [f64; 2];
-
 #[derive(Clone, Copy)]
 struct Projection {
     axes: [usize; 2],
-    origin: Point,
 }
 
 impl Projection {
     fn new(source: &PolyMesh, seed: FaceId, work: &mut Work<'_>) -> Result<Self, ModelError> {
         let normal = source.face_normal_with(seed, &mut || work.step(1))?;
         let (_, u, v) = polygon::projection(normal);
-        let axes = [u, v];
-        let corner = source.faces[seed.0 as usize].corners[0].vertex;
-        let origin = axes.map(|i| source.positions[corner.0 as usize][i]);
-        Ok(Self { axes, origin })
+        Ok(Self { axes: [u, v] })
     }
 
     fn project(self, point: Vec3D) -> Point {
         self.axes.map(|i| point[i])
     }
 
-    fn local(self, point: Vec3D) -> Point {
-        delta(self.project(point), self.origin)
-    }
-
     fn vertex(self, points: &[Vec3D], id: VertId) -> Point {
         self.project(points[id.0 as usize])
     }
-}
-
-fn delta(a: Point, b: Point) -> Point {
-    [a[0] - b[0], a[1] - b[1]]
-}
-
-fn wedge(a: Point, b: Point) -> f64 {
-    a[0] * b[1] - a[1] * b[0]
-}
-
-fn orientation(a: Point, b: Point, c: Point) -> Ordering {
-    PolyMesh::projected_orientation([a, b, c].map(|[x, y]| [x, y, 0.0]), 2)
 }
 
 fn winding_step(a: Point, b: Point, p: Point) -> i32 {
@@ -151,11 +149,6 @@ fn winding_step(a: Point, b: Point, p: Point) -> i32 {
     }
 }
 
-fn on_segment(a: Point, b: Point, p: Point) -> bool {
-    (0..2).all(|axis| (a[axis].min(b[axis])..=a[axis].max(b[axis])).contains(&p[axis]))
-        && orientation(a, b, p) == Equal
-}
-
 fn loop_edges<T: Copy>(vertices: &[T]) -> impl Iterator<Item = [T; 2]> + '_ {
     vertices
         .iter()
@@ -164,117 +157,36 @@ fn loop_edges<T: Copy>(vertices: &[T]) -> impl Iterator<Item = [T; 2]> + '_ {
         .map(|(a, b)| [a, b])
 }
 
-#[derive(Clone, Copy)]
-struct Line {
-    ends: [Point; 2],
-    unit: Point,
-    len: f64,
-}
-
-impl Line {
-    fn new(ends: [Point; 2]) -> Result<Self, ModelError> {
-        let [x, y] = delta(ends[1], ends[0]);
-        let len = x.hypot(y);
-        if !(len.is_finite() && len > 0.0) {
-            return Err(invalid("bevel seam has a collapsed projected segment"));
-        }
-        Ok(Self {
-            ends,
-            unit: [x / len, y / len],
-            len,
-        })
-    }
-
-    fn at(self, station: f64) -> Point {
-        if station == 0.0 {
-            self.ends[0]
-        } else if station == self.len {
-            self.ends[1]
-        } else {
-            std::array::from_fn(|i| self.ends[0][i] + station * self.unit[i])
-        }
-    }
-
-    fn station(self, point: Point) -> f64 {
-        let [x, y] = delta(point, self.ends[0]);
-        x * self.unit[0] + y * self.unit[1]
-    }
-
-    fn distance(self, point: Point) -> f64 {
-        wedge(self.unit, delta(point, self.ends[0])).abs()
-    }
-
-    fn contact(self, boundary: Self) -> Contact {
-        let eps = tolerance(self.len.max(boundary.len)).min(self.len.min(boundary.len) * 1e-8);
-        let offset = delta(boundary.ends[0], self.ends[0]);
-        let divisor = wedge(self.unit, boundary.unit);
-        if boundary.ends.into_iter().all(|p| self.distance(p) <= eps)
-            && self.ends.into_iter().all(|p| boundary.distance(p) <= eps)
-        {
-            let [a, b] = self.ends.map(|p| boundary.station(p));
-            let [start, end] = [a.min(b).max(0.0), a.max(b).min(boundary.len)];
-            if start > end + eps {
-                return Contact::None;
-            }
-            let stations = [start, end.max(start)].map(|value| value.clamp(0.0, boundary.len));
-            return Contact::Overlap(stations.map(|u| [self.station(boundary.at(u)), u]), eps);
-        }
-        if divisor != 0.0 {
-            let s = wedge(offset, boundary.unit) / divisor;
-            let u = wedge(offset, self.unit) / divisor;
-            if (-eps..=self.len + eps).contains(&s) && (-eps..=boundary.len + eps).contains(&u) {
-                return Contact::Point([s, u], eps);
-            }
-        }
-        // An almost parallel hit at a finite endpoint can be better conditioned
-        // in distance than in the intersection of the two supporting lines.
-        for (s, point) in [0.0, self.len].into_iter().zip(self.ends) {
-            let u = boundary.station(point);
-            if boundary.distance(point) <= eps && (-eps..=boundary.len + eps).contains(&u) {
-                return Contact::Point([s, u], eps);
-            }
-        }
-        for (u, point) in [0.0, boundary.len].into_iter().zip(boundary.ends) {
-            let s = self.station(point);
-            if self.distance(point) <= eps && (-eps..=self.len + eps).contains(&s) {
-                return Contact::Point([s, u], eps);
-            }
-        }
-        Contact::None
-    }
-}
-
-enum Contact {
-    None,
-    Point([f64; 2], f64),
-    Overlap([[f64; 2]; 2], f64),
-}
-
-fn snap_station(station: f64, len: f64, eps: f64) -> f64 {
-    if station <= eps {
-        0.0
-    } else if station >= len - eps {
-        len
-    } else {
-        station
-    }
-}
-
 struct Seam {
     ends: [VertId; 2],
-    faces: [FaceId; 2],
+    hints: [FaceHint; 2],
     marks: Marks,
     connector: bool,
     original: bool,
 }
 
 impl Seam {
-    fn new(source: &PolyMesh, edge: EdgeId, connector: bool) -> Result<Self, ModelError> {
+    fn new(
+        source: &PolyMesh,
+        region: &Region,
+        edge: EdgeId,
+        connector: bool,
+        work: &mut Work<'_>,
+    ) -> Result<Self, ModelError> {
         let [left, right] = source.edge_pair(edge)?;
         let ends = [left.origin, left.destination];
+        let mut hints = [FaceHint {
+            face: left.face,
+            logical: left.face,
+            protected: !connector,
+        }; 2];
+        for (hint, face) in hints.iter_mut().zip([left.face, right.face]) {
+            hint.face = face;
+            hint.logical = region.logical_face(face, work)?;
+        }
         Ok(Self {
             ends,
-            faces: [left.face, right.face],
+            hints,
             marks: Marks {
                 construction: connector || source.is_construction_edge(edge),
                 hard: source.hard_edges().contains(&key(ends[0], ends[1])),
@@ -284,19 +196,12 @@ impl Seam {
         })
     }
 
-    fn anchor(&self, along: f64, len: f64, boundary: [VertId; 2], arena: &Arena) -> VertId {
+    fn anchor(&self, t: f64, boundary: [VertId; 2], arena: &Arena) -> VertId {
         let anchors = boundary.map(|id| arena.anchors[id.0 as usize]);
         match self.ends.map(|id| anchors.contains(&id)) {
             [true, false] => self.ends[0],
             [false, true] => self.ends[1],
-            _ => self.ends[usize::from(along > 0.5 * len)],
-        }
-    }
-
-    fn hint(&self, index: usize) -> FaceHint {
-        FaceHint {
-            face: self.faces[index],
-            protected: !self.connector,
+            _ => self.ends[usize::from(t > 0.5)],
         }
     }
 
@@ -342,67 +247,75 @@ impl Boundary {
         &mut self,
         seam: &Seam,
         seam_line: Line,
-        [s, u]: [f64; 2],
-        eps: f64,
+        [s, u]: [Location; 2],
+        plane: Projection,
         arena: &mut Arena,
         work: &mut Work<'_>,
     ) -> Result<(f64, VertId), ModelError> {
-        let s = snap_station(s, seam_line.len, eps);
-        let u = snap_station(u, self.line.len, eps);
-        if u == 0.0 || u == self.line.len {
-            return Ok((s, self.ends[usize::from(u != 0.0)]));
-        }
-        let [a, b] = self.ends.map(|id| arena.points[id.0 as usize]);
-        let point = add(a, mul_scalar(sub(b, a), u / self.line.len));
-        for id in self.ends {
-            if length(sub(point, arena.points[id.0 as usize])) <= eps {
-                return Ok((s, id));
-            }
+        let along = s.parameter();
+        let Location::Interior(t) = u else {
+            return Ok((along, self.ends[u.parameter() as usize]));
+        };
+        let source = match s {
+            Location::Endpoint(i) => Some(seam.ends[i]),
+            Location::Interior(_) => None,
+        };
+        let parent = self.ends.map(|id| arena.points[id.0 as usize]);
+        let point = source.map_or_else(|| split_point(parent, t), |id| arena.points[id.0 as usize]);
+        let projected = plane.project(point);
+        let station = self.line.parameter(projected);
+        if !(station > 0.0 && station < 1.0) {
+            return Err(invalid(
+                "bevel seam hit rounds to a bevel boundary endpoint",
+            ));
         }
         for hit in &mut self.hits {
             work.step(1)?;
-            if length(sub(point, arena.points[hit.id.0 as usize])) <= eps {
+            if source == Some(hit.id)
+                || (point == arena.points[hit.id.0 as usize]
+                    && on_segment(self.line.ends[0], self.line.ends[1], projected)
+                    && on_segment(seam_line.ends[0], seam_line.ends[1], projected))
+            {
                 hit.required |= !seam.connector;
-                return Ok((s, hit.id));
+                return Ok((along, hit.id));
             }
         }
-        let anchor = seam.anchor(s, seam_line.len, self.ends, arena);
-        let id = if (s == 0.0 || s == seam_line.len)
-            && length(sub(
-                point,
-                arena.points[seam.ends[usize::from(s != 0.0)].0 as usize],
-            )) <= eps
-        {
-            seam.ends[usize::from(s != 0.0)]
+        let id = if let Some(id) = source {
+            id
         } else {
+            let anchor = seam.anchor(along, self.ends, arena);
             arena.push(point, anchor, work)?
         };
         work.reserve_one(&mut self.hits)?;
         self.hits.push(Hit {
             id,
-            station: u,
+            station,
             required: !seam.connector,
         });
-        Ok((s, id))
+        Ok((along, id))
     }
 
     fn append_edges(&self, edges: &mut Vec<Edge>, work: &mut Work<'_>) -> Result<(), ModelError> {
         let mut start = (0.0, self.ends[0]);
         let cuts = self.hits.iter().map(|hit| (hit.station, hit.id));
-        for end in cuts.chain([(self.line.len, self.ends[1])]) {
+        for end in cuts.chain([(1.0, self.ends[1])]) {
             work.step(1)?;
             if end.1 == start.1 || end.0 <= start.0 {
                 return Err(invalid(
                     "bevel seam splits collapse a retained boundary segment",
                 ));
             }
-            let middle = start.0 + 0.5 * (end.0 - start.0);
             let mut hint = None;
             let mut marks = Marks::default();
             for overlap in &self.overlaps {
                 work.step(1)?;
                 let [a, b] = overlap.stations;
-                if a <= middle && middle <= b {
+                if a <= start.0 && end.0 <= b {
+                    if FaceHint::conflicts(hint, Some(overlap.hint)) {
+                        return Err(invalid(
+                            "bevel boundary overlaps incompatible retained sources",
+                        ));
+                    }
                     hint = FaceHint::preferred(hint, Some(overlap.hint));
                     marks.hard |= overlap.marks.hard;
                     marks.construction |= overlap.marks.construction;
@@ -444,13 +357,13 @@ impl Clipper {
             }
             for ends in loop_edges(&ring) {
                 work.step(1)?;
-                let line = Line::new(ends.map(|id| plane.local(arena.points[id.0 as usize])))?;
+                let line = Line::new(ends.map(|id| plane.vertex(&arena.points, id)))?;
                 let mut hits = Vec::new();
                 if let Some(splits) = arena.splits.get(&key(ends[0], ends[1])) {
                     hits = work.vec(splits.len())?;
                     for &id in splits {
                         work.step(1)?;
-                        let station = line.station(plane.local(arena.points[id.0 as usize]));
+                        let station = line.parameter(plane.vertex(&arena.points, id));
                         hits.push(Hit {
                             id,
                             station,
@@ -480,24 +393,21 @@ impl Clipper {
         arena: &mut Arena,
         work: &mut Work<'_>,
     ) -> Result<(), ModelError> {
-        let line = Line::new(
-            seam.ends
-                .map(|id| self.plane.local(arena.points[id.0 as usize])),
-        )?;
+        let line = Line::new(seam.ends.map(|id| self.plane.vertex(&arena.points, id)))?;
         let mut hits = work.vec(2)?;
         let mut overlaps = Vec::new();
         for boundary in &mut self.boundary {
             work.step(1)?;
-            match line.contact(boundary.line) {
+            match line.contact(boundary.line)? {
                 Contact::None => (),
-                Contact::Point(contact, eps) => {
+                Contact::Point(contact) => {
                     work.reserve_one(&mut hits)?;
-                    hits.push(boundary.resolve_hit(&seam, line, contact, eps, arena, work)?);
+                    hits.push(boundary.resolve_hit(&seam, line, contact, self.plane, arena, work)?);
                 }
-                Contact::Overlap(contacts, eps) => {
+                Contact::Overlap(contacts) => {
                     let [a, b] = contacts;
-                    let first = boundary.resolve_hit(&seam, line, a, eps, arena, work)?;
-                    let last = boundary.resolve_hit(&seam, line, b, eps, arena, work)?;
+                    let first = boundary.resolve_hit(&seam, line, a, self.plane, arena, work)?;
+                    let last = boundary.resolve_hit(&seam, line, b, self.plane, arena, work)?;
                     for hit in [first, last] {
                         work.reserve_one(&mut hits)?;
                         hits.push(hit);
@@ -509,8 +419,8 @@ impl Clipper {
                             let reversed = first.0 > last.0;
                             work.reserve_one(&mut boundary.overlaps)?;
                             boundary.overlaps.push(Overlap {
-                                stations: [a[1], b[1]],
-                                hint: seam.hint(usize::from(reversed)),
+                                stations: [a[1].parameter(), b[1].parameter()],
+                                hint: seam.hints[usize::from(reversed)],
                                 marks: seam.marks,
                             });
                         }
@@ -521,7 +431,7 @@ impl Clipper {
         // Use the boundary ID at a coincident source endpoint, including exact
         // miter hits shared by two boundary segments.
         work.step(hits.len())?;
-        for (s, id) in [0.0, line.len].into_iter().zip(seam.ends) {
+        for (s, id) in [0.0, 1.0].into_iter().zip(seam.ends) {
             if !hits.iter().any(|&(station, _)| station == s) {
                 work.reserve_one(&mut hits)?;
                 hits.push((s, id));
@@ -542,9 +452,9 @@ impl Clipper {
                     "bevel seam intersects coincident boundary vertices",
                 ));
             }
-            let mid = start + 0.5 * (end - start);
             work.step(overlaps.len())?;
-            let on_boundary = overlaps.iter().any(|&[a, b]| a <= mid && mid <= b);
+            let on_boundary = overlaps.iter().any(|&[a, b]| a <= start && end <= b);
+            let mid = start + 0.5 * (end - start);
             if !on_boundary && !self.contains(line.at(mid), work)? {
                 seam.check_clearance(retained_start.take(), a, &arena.points)?;
                 continue;
@@ -557,8 +467,8 @@ impl Clipper {
                 self.seams.push(Edge {
                     ends: [a, b],
                     sides: [
-                        Side::Material(Some(seam.hint(0))),
-                        Side::Material(Some(seam.hint(1))),
+                        Side::Material(Some(seam.hints[0])),
+                        Side::Material(Some(seam.hints[1])),
                     ],
                     marks: seam.marks,
                     connector: seam.connector,
@@ -574,6 +484,9 @@ impl Clipper {
         for edge in &self.boundary {
             work.step(1)?;
             let [a, b] = edge.line.ends;
+            if on_segment(a, b, point) {
+                return Err(invalid("bevel cannot resolve the side of a seam span"));
+            }
             winding += winding_step(a, b, point);
         }
         Ok(winding > 0)
@@ -686,7 +599,11 @@ impl Clipper {
                     && region.faces.binary_search(&other).is_ok()
                     && seams.binary_search(&half.edge).is_err()
                 {
-                    self.clip(Seam::new(source, half.edge, true)?, arena, work)?;
+                    self.clip(
+                        Seam::new(source, region, half.edge, true, work)?,
+                        arena,
+                        work,
+                    )?;
                 }
             }
         }

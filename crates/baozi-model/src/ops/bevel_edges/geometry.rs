@@ -1,7 +1,7 @@
 use crate::ModelError;
 use crate::material::MaterialSlotId;
 use crate::math::{Vec3D, add, cross, dot, length, mul_scalar, sub};
-use crate::mesh::{EdgeId, FaceId, HalfEdgeId, PolyMesh, VertId};
+use crate::mesh::{EdgeId, FaceId, HalfEdge, HalfEdgeId, PolyMesh, VertId};
 
 use super::coalesce::Supports;
 use super::{Arena, Marks, Work, convex_k1, corner, invalid};
@@ -52,6 +52,7 @@ pub(super) struct Vertex<'a, 'b> {
     pub sides: Vec<Side>,
     pub degree: usize,
     pub eps: f64,
+    pub hard_miter: bool,
 }
 
 impl<'a> Geometry<'a> {
@@ -182,13 +183,10 @@ impl<'a> Geometry<'a> {
         }
     }
 
-    pub(super) fn is_sharp(&self, edge: EdgeId) -> bool {
-        let [a, b] = self
-            .source
-            .edge_pair(edge)
-            .expect("validated edge")
-            .map(|h| self.source.faces[h.face.0 as usize].meta.smoothing_group);
-        a == 0 || a != b || self.marks(edge).hard
+    fn is_sharp(&self, edge: HalfEdge, twin: HalfEdge, distinct_supports: bool) -> bool {
+        let [a, b] =
+            [edge, twin].map(|h| self.source.faces[h.face.0 as usize].meta.smoothing_group);
+        a != b || (distinct_supports && a == 0) || self.marks(edge.edge).hard
     }
 }
 
@@ -205,13 +203,17 @@ impl<'a, 'b> Vertex<'a, 'b> {
         let mut next = first;
         let mut degree = 0;
         let mut scale = geometry.width;
+        let mut hard_miter = false;
         loop {
             work.step(1)?;
             let h = source.half_edges()[next.0 as usize];
             let t = source.half_edges()[h.twin.expect("validated twin").0 as usize];
             let face = geometry.supports.support_of[h.face.0 as usize];
             let selected = geometry.rails[h.edge.0 as usize].is_some();
-            if selected || face != geometry.supports.support_of[t.face.0 as usize] {
+            let distinct_supports = face != geometry.supports.support_of[t.face.0 as usize];
+            // Coplanar cross-edges can carry a crease even when they contribute no fan ray.
+            hard_miter |= !selected && geometry.is_sharp(h, t, distinct_supports);
+            if selected || distinct_supports {
                 let delta = sub(source.positions[h.destination.0 as usize], origin);
                 let len = length(delta);
                 scale = scale.max(len);
@@ -240,6 +242,7 @@ impl<'a, 'b> Vertex<'a, 'b> {
             sides,
             degree,
             eps: tolerance(scale),
+            hard_miter,
         })
     }
 
@@ -278,16 +281,13 @@ impl<'a, 'b> Vertex<'a, 'b> {
         (i + 1) % self.sides.len()
     }
 
-    pub(super) fn width_tolerance(&self) -> f64 {
-        (self.geometry.width * 1e-7).max(self.eps)
-    }
-
     pub(super) fn verify_rail(&self, i: usize, j: usize, point: Vec3D) -> Result<f64, ModelError> {
         let delta = sub(point, self.origin);
         let ray = self.sides[i].ray;
         let station = dot(delta, ray);
         let offset = self.offset(i, j);
-        let tol = self.width_tolerance();
+        // Measure the transverse error on the scale of the requested offset.
+        let tol = (self.geometry.width * 1e-7).max(tolerance(length(offset)));
         if !station.is_finite() || length(sub(sub(delta, mul_scalar(ray, station)), offset)) > tol {
             return Err(invalid("bevel setback cannot be resolved at this vertex"));
         }
@@ -401,4 +401,128 @@ pub(super) fn closest_rails(a: Vec3D, u: Vec3D, b: Vec3D, v: Vec3D) -> Option<[f
         dot(cross(offset, v), axis) / divisor,
         dot(cross(offset, u), axis) / divisor,
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::csg::CsgControl;
+    use crate::lower::smooth_corner_normals;
+    use crate::primitives::make_box;
+    use crate::selector::{AdjacentFaceMatch, EdgeSelector, SelectorAssertion};
+    use crate::{ModelBudget, ModelLedger};
+
+    use super::*;
+    use crate::ops::make_bevel_edges;
+
+    #[test]
+    fn collinear_miters_split_normals_at_coplanar_source_creases() {
+        let mut source = make_box([4.0; 3]).unwrap();
+        for i in 0..4 {
+            let [_, y, z] = source.positions[2 * i];
+            source.positions.push([1.0, y, z]);
+        }
+        for i in 2..6 {
+            let mut right = source.faces[i].clone();
+            for (left, right) in source.faces[i].corners.iter_mut().zip(&mut right.corners) {
+                let id = left.vertex.0;
+                let midpoint = VertId(8 + id / 2);
+                if id.is_multiple_of(2) {
+                    right.vertex = midpoint;
+                } else {
+                    left.vertex = midpoint;
+                }
+            }
+            source.faces.push(right);
+        }
+        for face in &mut source.faces {
+            face.meta.smoothing_group = 1;
+            let basis = face.meta.uv_basis.unwrap();
+            for corner in &mut face.corners {
+                corner.uv0 = basis.project(source.positions[corner.vertex.0 as usize]);
+            }
+        }
+        source.rebuild_adjacency().unwrap();
+        let selector = EdgeSelector::And(vec![
+            EdgeSelector::FaceTag {
+                tag: "cap_top".into(),
+                match_mode: AdjacentFaceMatch::Any,
+            },
+            EdgeSelector::DihedralAngleGt(1.0),
+        ]);
+
+        let mut groups = source.clone();
+        groups.faces[1].meta.smoothing_group = 2;
+        for face in &mut groups.faces[6..] {
+            face.meta.smoothing_group = 2;
+        }
+        let mut hard = source.clone();
+        for [a, b] in [[8, 9], [9, 11], [11, 10], [10, 8]] {
+            hard.mark_hard_edge(VertId(a), VertId(b));
+        }
+
+        for (source, sharp) in [(&source, false), (&groups, true), (&hard, true)] {
+            let out = make_bevel_edges(
+                source,
+                &selector,
+                0.25,
+                3,
+                &SelectorAssertion::ExactCount(6),
+                &mut ModelLedger::new(&ModelBudget::default()),
+                None,
+            )
+            .unwrap();
+            let bevel = out.tags.get("bevel").unwrap();
+            let mut triangles = Vec::new();
+            let mut groups = Vec::new();
+            let mut strips = Vec::new();
+            for (i, face) in out.faces.iter().enumerate() {
+                for tri in out.triangulate_face(FaceId(i as u32)).unwrap() {
+                    triangles.push(tri.map(|i| face.corners[i].vertex.0));
+                    groups.push((0, face.meta.smoothing_group));
+                    strips.push(face.meta.tags.contains(&bevel));
+                }
+            }
+            let normals = smooth_corner_normals(
+                &out.positions,
+                &triangles,
+                &groups,
+                180.0,
+                out.hard_edges(),
+                CsgControl::default(),
+            )
+            .unwrap();
+            let mut miters = 0;
+            let mut distinct_normals = false;
+            for edge in out.edges() {
+                if !edge
+                    .vertices
+                    .iter()
+                    .all(|v| out.positions[v.0 as usize][0] == 1.0)
+                {
+                    continue;
+                }
+                let incidences: Vec<_> = triangles
+                    .iter()
+                    .zip(&normals)
+                    .zip(&strips)
+                    .filter_map(|((triangle, normals), &strip)| {
+                        let [a, b] = edge
+                            .vertices
+                            .map(|v| triangle.iter().position(|&id| id == v.0));
+                        strip.then_some([normals[a?], normals[b?]])
+                    })
+                    .collect();
+                if let [a, b] = incidences.as_slice() {
+                    miters += 1;
+                    assert_eq!(out.hard_edges().contains(&edge.vertices), sharp);
+                    distinct_normals |= a
+                        .iter()
+                        .zip(b)
+                        .any(|(&a, &b)| length(sub(a.map(f64::from), b.map(f64::from))) > 1e-3);
+                }
+            }
+            assert_eq!(miters, 6);
+            assert_eq!(distinct_normals, sharp);
+        }
+    }
 }

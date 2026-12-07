@@ -1,5 +1,5 @@
 use baozi_core::CancellationToken;
-use baozi_model::material::MaterialSlotId;
+use baozi_model::material::{MaterialSlotId, PlanarUvBasis};
 use baozi_model::math::{cross, dot, length, normalize, sub, translate};
 use baozi_model::mesh::{EdgeId, FaceId, PolyMesh};
 use baozi_model::ops::bevel_edges::make_bevel_edges;
@@ -99,6 +99,120 @@ fn full_box_matches_analytical_faces_normals_volume_and_uvs() {
             }
         }
     }
+}
+
+#[test]
+fn full_box_keeps_the_absolute_m2_chamfer_uv_frames() {
+    let source = make_box([2.; 3]).unwrap();
+    for w in [0.2, 0.25] {
+        let d = 1.0 - w;
+        // The origin and directed first edge when each M2 cut was made.
+        let cuts = [
+            ([-1., -d, -1.], [1., 0., 0.]),
+            ([-1., -1., -d], [0., 1., 0.]),
+            ([-1., -d, 1.], [0., 0., -1.]),
+            ([1., -1., -d], [-1., 1., -1.]),
+            ([1., -d, 1.], [-1., -1., 0.]),
+            ([-1., 1., -d], [1., 0., 0.]),
+            ([-1., d, 1.], [1., 1., 0.]),
+            ([1., d, 1.], [0., 0., -1.]),
+            ([-1., -d, 1.], [1., -1., -1.]),
+            ([-d, 1., 1.], [-1., -1., -1.]),
+            ([d, 1., 1.], [0., -1., 0.]),
+            ([d, 1., d], [-1., 0., 0.]),
+        ];
+        let corners = [
+            ([-d, -d, -1.], [0., -1., 1.]),
+            ([d, -d, -1.], [1., 0., 1.]),
+            ([-d, d, -1.], [-1., 0., 1.]),
+            ([d, d, -1.], [0., 1., 1.]),
+            ([-d, -1., d], [0., 1., 1.]),
+            ([d, -1., d], [1., 1., 0.]),
+            ([-1., d, d], [1., 0., 1.]),
+            ([1., d, d], [-1., 1., 0.]),
+        ];
+        let out = bevel(&source, &EdgeSelector::All, w, 12).unwrap();
+        for (i, (origin, u)) in cuts.into_iter().chain(corners).enumerate() {
+            let (vertices, normal) = if i < 12 {
+                let [a, b] = source.edges()[i]
+                    .vertices
+                    .map(|v| source.positions[v.0 as usize]);
+                let axes: Vec<_> = (0..3).filter(|&j| a[j] == b[j]).collect();
+                let vertices = [a, b]
+                    .into_iter()
+                    .flat_map(|p| {
+                        axes.iter().map(move |&j| {
+                            std::array::from_fn(
+                                |axis| if axis == j { p[axis] } else { p[axis] * d },
+                            )
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                let normal = std::array::from_fn(|j| if a[j] == b[j] { a[j] } else { 0. });
+                (vertices, normal)
+            } else {
+                let p = source.positions[i - 12];
+                let vertices = (0..3)
+                    .map(|axis| std::array::from_fn(|j| if j == axis { p[j] } else { p[j] * d }))
+                    .collect::<Vec<_>>();
+                (vertices, p)
+            };
+            let u_axis = normalize(u).unwrap();
+            let basis = PlanarUvBasis {
+                origin,
+                u_axis,
+                v_axis: cross(normalize(normal).unwrap(), u_axis),
+                texels_per_meter: 1.0,
+            };
+            let face = out
+                .faces
+                .iter()
+                .find(|face| {
+                    face.corners.len() == vertices.len()
+                        && face.corners.iter().all(|c| {
+                            let p = out.positions[c.vertex.0 as usize];
+                            vertices.iter().any(|&q| near(p, q))
+                        })
+                })
+                .unwrap();
+            for p in vertices {
+                let c = face
+                    .corners
+                    .iter()
+                    .find(|c| near(out.positions[c.vertex.0 as usize], p))
+                    .unwrap();
+                let expected = basis.project(p);
+                assert!(
+                    c.uv0
+                        .into_iter()
+                        .zip(expected)
+                        .all(|(actual, expected)| { (actual - expected).abs() <= f32::EPSILON }),
+                    "w={w}, cut={i}, {p:?}: {:?} != {expected:?}",
+                    c.uv0
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn skew_pyramid_corner_axes_lie_in_its_newell_plane() {
+    let mut pyramid = make_cylinder(1., 0., 2., 5).unwrap();
+    let apex = pyramid.positions.iter_mut().find(|p| p[1] > 0.).unwrap();
+    apex[0] += 0.3;
+    apex[2] += 0.11;
+    let out = bevel(&pyramid, &EdgeSelector::All, 0.05, 10).unwrap();
+    let tag = out.tags.get("bevel_corner").unwrap();
+    let (index, cap) = out
+        .faces
+        .iter()
+        .enumerate()
+        .find(|(_, face)| face.corners.len() == 5 && face.meta.tags.contains(&tag))
+        .unwrap();
+    let normal = out.face_normal(FaceId(index as u32)).unwrap();
+    let basis = cap.meta.uv_basis.unwrap();
+    assert!(dot(basis.u_axis, normal).abs() < 1e-12);
+    assert!(dot(basis.v_axis, normal).abs() < 1e-12);
 }
 
 #[test]

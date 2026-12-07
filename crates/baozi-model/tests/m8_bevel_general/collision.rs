@@ -132,6 +132,38 @@ fn a_thin_shell_rejects_an_outer_bevel_that_pierces_the_inner_cavity() {
 }
 
 #[test]
+fn matching_chamfers_stay_apart_throughout_the_sweep() {
+    let mut shell = make_shell(
+        &make_box([10.0; 3]).unwrap(),
+        0.25,
+        ShellDirection::Inward,
+        None,
+        &SelectorAssertion::ExactCount(0),
+        &mut ledger(),
+        None,
+    )
+    .unwrap();
+    shell.positions.iter_mut().for_each(|point| {
+        point.iter_mut().for_each(|coordinate| *coordinate += 5.0);
+    });
+    validate(&shell);
+    let selector = matching_edges(&mut shell);
+    for width in [0.125, 0.75, 1.0, 1.25, 2.0] {
+        let out =
+            bevel(&shell, &selector, width, 1, 2).unwrap_or_else(|err| panic!("w={width}: {err}"));
+        validate(&out);
+    }
+}
+
+fn matching_edges(source: &mut PolyMesh) -> EdgeSelector {
+    select_edges(source, |ends| {
+        [0.0, 0.25]
+            .into_iter()
+            .any(|p| ends.iter().all(|&[x, y, _]| [x, y] == [p, p]))
+    })
+}
+
+#[test]
 fn triple_shell_rejects_tunneling_even_when_both_endpoints_are_valid() {
     let mut source = triple_shell(0.0);
     validate(&source);
@@ -144,14 +176,11 @@ fn triple_shell_rejects_tunneling_even_when_both_endpoints_are_valid() {
     }
 
     // Both cut planes move past the island at x + y = 1.25.
-    let selector = select_edges(&mut source, |ends| {
-        [0.0, 0.25]
-            .into_iter()
-            .any(|p| ends.iter().all(|&[x, y, _]| [x, y] == [p, p]))
-    });
+    let selector = matching_edges(&mut source);
     validate(&bevel(&source, &selector, 0.125, 1, 2).unwrap());
     for width in [0.75, 1.0, 1.25, 2.0] {
         let err = bevel(&source, &selector, width, 1, 2).unwrap_err();
         assert_eq!(err.kind, ModelErrorKind::InvalidRecipe, "w={width}: {err}");
+        assert!(err.message.contains("swept collision"), "w={width}: {err}");
     }
 }

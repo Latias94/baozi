@@ -1,33 +1,74 @@
 //! Install the same finite seam hits on every incidence of a boundary segment.
 
 use crate::ModelError;
-use crate::math::{dot, sub};
+use crate::math::{Vec3D, dot, sub};
 use crate::mesh::{Corner, PolyMesh, VertId};
 
 use super::{Arena, MAP_ENTRY_BYTES, Work, invalid, key, polygon};
+
+pub(super) fn split_point([a, b]: [Vec3D; 2], t: f64) -> Vec3D {
+    std::array::from_fn(|i| (b[i] - a[i]).mul_add(t, a[i]))
+}
 
 pub(super) fn order_splits(arena: &mut Arena, work: &mut Work<'_>) -> Result<(), ModelError> {
     for (&[a, b], splits) in &mut arena.splits {
         work.step(1)?;
         let [p, q] = [a, b].map(|id| arena.points[id.0 as usize]);
         let direction = sub(q, p);
-        let station = |id: VertId| dot(sub(arena.points[id.0 as usize], p), direction);
+        let axis = (1..3).fold(0, |a, b| {
+            if direction[b].abs() > direction[a].abs() {
+                b
+            } else {
+                a
+            }
+        });
+        let station = |id: VertId| arena.points[id.0 as usize][axis];
+        let order = |a: f64, b: f64| {
+            let ordered = a.total_cmp(&b);
+            if direction[axis] > 0.0 {
+                ordered
+            } else {
+                ordered.reverse()
+            }
+        };
         work.sort(splits.len())?;
-        splits.sort_unstable_by(|&a, &b| station(a).total_cmp(&station(b)).then(a.cmp(&b)));
-        let mut previous = 0.0;
-        let end = station(b);
+        splits.sort_unstable_by(|&a, &b| order(station(a), station(b)).then(a.cmp(&b)));
+        let mut previous = station(a);
         for &id in splits.iter() {
             work.step(1)?;
-            let t = station(id);
-            if t <= previous || t >= end {
+            let point = arena.points[id.0 as usize];
+            let current = point[axis];
+            if current == previous
+                || !order(previous, current).is_lt()
+                || !on_parent_segment([p, q], direction, point, axis)
+            {
                 return Err(invalid(
                     "protected seam does not split a finite bevel boundary",
                 ));
             }
-            previous = t;
+            previous = current;
         }
     }
     Ok(())
+}
+
+fn on_parent_segment([a, b]: [Vec3D; 2], d: Vec3D, point: Vec3D, axis: usize) -> bool {
+    let t = (point[axis] - a[axis]) / d[axis];
+    if !(t > 0.0 && t < 1.0) {
+        return false;
+    }
+    let expected = split_point([a, b], t);
+    // Recovering t from one rounded coordinate also introduces roundoff on the
+    // other coordinates. This check only validates a registered split. Contacts
+    // with existing vertices are decided by exact predicates before registration.
+    let axis_roundoff = point[axis].abs() * f64::EPSILON;
+    (0..3).all(|i| {
+        let roundoff = axis_roundoff * (d[i] / d[axis]).abs()
+            + 8.0 * f64::EPSILON * d[i].abs()
+            + point[i].abs() * f64::EPSILON;
+        (a[i].min(b[i])..=a[i].max(b[i])).contains(&point[i])
+            && (point[i] - expected[i]).abs() <= roundoff
+    })
 }
 
 pub(super) fn ring_has_splits(

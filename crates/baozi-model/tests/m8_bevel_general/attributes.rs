@@ -2,7 +2,7 @@ use std::f64::consts::SQRT_2;
 
 use baozi_model::csg::CsgControl;
 use baozi_model::material::UvScaleMode;
-use baozi_model::math::{Vec3D, add, dot, length, mul_scalar, sub};
+use baozi_model::math::{Vec3D, add, dot, length, mul_scalar, rotate_deg, sub, transform_point};
 use baozi_model::mesh::{EdgeId, FaceId, PolyMesh, VertId};
 use baozi_model::ops::subdivide::{CreaseRule, SubdivisionScheme, subdivide_with_control};
 use baozi_model::ops::{ShellDirection, make_shell};
@@ -313,13 +313,260 @@ fn a_trimmed_polygon_preserves_its_authored_uv_tessellation() {
 }
 
 #[test]
+fn merged_cap_uses_the_affine_map_validated_across_all_its_strips() {
+    let xs = [0., 100., 101., 102.];
+    let outline = xs
+        .into_iter()
+        .map(|x| [x, 0.])
+        .chain(xs.into_iter().rev().map(|x| [x, 4.]))
+        .collect();
+    let profile = Profile2D::from_loops(outline, vec![]).unwrap();
+    let mut mesh = extrude_profile(&profile, 4., None, None).unwrap();
+    let (top, _) = tagged_faces(&mesh, "cap_top").next().unwrap();
+    let mut cap = mesh.faces.remove(top.0 as usize);
+    cap.meta.uv_basis = None;
+    let left_face = mesh
+        .faces
+        .iter()
+        .position(|f| face_points(&mesh, f).all(|p| p[0] == 0.))
+        .unwrap();
+    mesh.faces[left_face]
+        .meta
+        .tags
+        .push(mesh.tags.intern("left"));
+    let vertex = |p| mesh.positions.iter().position(|&q| p == q).unwrap();
+    let mut replacement = Vec::new();
+    for (strip, pair) in xs.windows(2).enumerate() {
+        let [a, b] = [pair[0], pair[1]];
+        let points = [[a, 2., 0.], [a, 2., 4.], [b, 2., 4.], [b, 2., 0.]];
+        for triangle in [[0, 1, 2], [0, 2, 3]] {
+            let mut piece = face(triangle.map(|i| vertex(points[i])));
+            piece.meta = cap.meta.clone();
+            for (corner, i) in piece.corners.iter_mut().zip(triangle) {
+                corner.uv0[0] = match (strip, i) {
+                    (1, 2 | 3) => 8e-6,
+                    (2, _) => 0.5,
+                    _ => 0.,
+                };
+            }
+            replacement.push(piece);
+        }
+    }
+    mesh.faces.extend(replacement);
+    mesh.rebuild_adjacency().unwrap();
+
+    let select = EdgeSelector::And(vec![tag("cap_top"), tag("left")]);
+    let out = bevel(&mesh, &select, 0.1, 2, 1).unwrap();
+    validate(&out);
+    for z in [0., 4.] {
+        for [u, _] in corner_uv_at(&out, [0.1, 2., z]) {
+            close(u, 0., 1e-5);
+        }
+    }
+    assert_eq!(tagged_faces(&out, "cap_top").count(), 2);
+}
+
+#[test]
+fn a_protected_uv_island_keeps_the_thin_strip_next_to_the_bevel() {
+    let mut mesh = make_box([4.; 3]).unwrap();
+    for p in &mut mesh.positions {
+        *p = add(*p, [2.; 3]);
+    }
+    let (top, _) = tagged_faces(&mesh, "cap_top").next().unwrap();
+    let mut cap = mesh.faces.remove(top.0 as usize);
+    cap.meta.uv_basis = None;
+    let outer = std::array::from_fn::<_, 4, _>(|i| cap.corners[i].vertex.0 as usize);
+    let start = mesh.positions.len();
+    for id in outer {
+        let [x, _, z] = mesh.positions[id];
+        mesh.positions.push([
+            if x == 0. { 1.25 } else { 2.75 },
+            4.,
+            if z == 0. { 1. } else { 2.5 },
+        ]);
+    }
+    let inner = std::array::from_fn::<_, 4, _>(|i| start + i);
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        let mut surround = face([outer[i], outer[j], inner[j], inner[i]]);
+        surround.meta = cap.meta.clone();
+        mesh.faces.push(surround);
+    }
+    let mut island = face(inner);
+    island.meta = cap.meta;
+    for corner in &mut island.corners {
+        corner.uv0[0] = 1.;
+    }
+    mesh.faces.push(island);
+    mesh.rebuild_adjacency().unwrap();
+
+    for power in [34, 48] {
+        let width = 1. - 2_f64.powi(-power);
+        let out = bevel(&mesh, &rim("cap_top"), width, 2, 4)
+            .unwrap_or_else(|error| panic!("representable bevel at {width}: {error}"));
+        validate(&out);
+        let edge = out
+            .edges()
+            .iter()
+            .position(|edge| {
+                let ends = edge.vertices.map(|v| point(&out, v));
+                ends == [[1.25, 4., 1.], [2.75, 4., 1.]] || ends == [[2.75, 4., 1.], [1.25, 4., 1.]]
+            })
+            .expect("the original UV island edge survives");
+        let caps = incident_faces(&out, EdgeId(edge as u32)).map(|id| &out.faces[id.0 as usize]);
+        assert!(
+            caps.iter()
+                .all(|f| face_points(&out, f).all(|p| p[1] == 4.))
+        );
+        assert!(caps.iter().any(|f| face_points(&out, f).any(|p| p[2] < 1.)));
+        let mut uvs = caps.map(|f| f.corners[0].uv0[0]);
+        uvs.sort_by(f32::total_cmp);
+        assert_eq!(uvs, [0., 1.]);
+    }
+}
+
+#[test]
+fn sampling_next_to_a_uv_diagonal_uses_the_containing_triangle_in_both_corner_orders() {
+    for rotate in [false, true] {
+        let mut mesh = make_box([1.; 3]).unwrap();
+        for p in &mut mesh.positions {
+            *p = add(*p, [0.5; 3]);
+            p[2] *= 1. + 2_f64.powi(-40);
+        }
+        let (top, _) = tagged_faces(&mesh, "cap_top").next().unwrap();
+        let cap = &mut mesh.faces[top.0 as usize];
+        cap.meta.uv_basis = None;
+        for corner in &mut cap.corners {
+            let [x, _, z] = mesh.positions[corner.vertex.0 as usize];
+            corner.uv0 = [
+                if x == 1. && z == 0. {
+                    2_f32.powi(42)
+                } else {
+                    0.
+                },
+                0.,
+            ];
+        }
+        if rotate {
+            cap.corners.rotate_left(2);
+            mesh.rebuild_adjacency().unwrap();
+        }
+        mesh.set_face_tessellation(top, vec![[0, 1, 2], [0, 2, 3]])
+            .unwrap();
+
+        let out = bevel(&mesh, &EdgeSelector::All, 0.25, 2, 12).unwrap();
+        validate(&out);
+        let target = [0.25, 1., 0.25];
+        let mut seen = false;
+        for (_, cap) in tagged_faces(&out, "cap_top") {
+            for corner in &cap.corners {
+                if point(&out, corner.vertex) == target {
+                    seen = true;
+                    assert_eq!(corner.uv0[0], 1., "rotate={rotate}");
+                }
+            }
+        }
+        assert!(seen, "missing inset corner at {target:?}");
+    }
+}
+
+const L_LOOP: [[f64; 2]; 6] = [[0., 0.], [6., 0.], [6., 2.], [2., 2.], [2., 6.], [0., 6.]];
+const L_TRIANGLES: [[usize; 3]; 4] = [[1, 3, 2], [0, 3, 1], [3, 0, 5], [3, 5, 4]];
+
+fn l_bracket() -> PolyMesh {
+    let profile = Profile2D::from_loops(L_LOOP.to_vec(), vec![]).unwrap();
+    extrude_profile(&profile, 4.0, None, None).unwrap()
+}
+
+#[test]
+fn adding_cap_material_keeps_both_original_uv_islands() {
+    for reverse in [false, true] {
+        let mut mesh = l_bracket();
+        let (top, _) = tagged_faces(&mesh, "cap_top").next().unwrap();
+        let mut cap = mesh.faces.remove(top.0 as usize);
+        cap.meta.uv_basis = None;
+        let vertices = L_LOOP.map(|[x, z]| {
+            mesh.positions
+                .iter()
+                .position(|&p| p == [x, 2., z])
+                .unwrap()
+        });
+        let mut replacement = L_TRIANGLES.map(|tri| face(tri.map(|i| vertices[i])));
+        for (i, tri) in replacement.iter_mut().enumerate() {
+            tri.meta = cap.meta.clone();
+            for corner in &mut tri.corners {
+                corner.uv0[0] = (i + 1) as f32;
+            }
+        }
+        if reverse {
+            replacement.reverse();
+        }
+        mesh.faces.extend(replacement);
+        mesh.rebuild_adjacency().unwrap();
+
+        let out = bevel(&mesh, &EdgeSelector::Concave, 0.25, 3, 1).unwrap();
+        validate(&out);
+        for (p, expected) in [([5., 2., 1.8], 1.), ([1.8, 2., 5.], 4.)] {
+            for [u, _] in corner_uv_at(&out, p) {
+                close(u, expected, 1e-6);
+            }
+        }
+    }
+}
+
+#[test]
+fn concave_uv_extrapolation_uses_the_same_nearest_edge_after_rotation() {
+    let width = 0.25;
+    let theta = std::f64::consts::FRAC_PI_2 * 31. / 64.;
+    let target = [
+        2. + width * (1. - theta.cos()),
+        2.,
+        2. + width * (1. - theta.sin()),
+    ];
+    for angle in [0., 44.] {
+        let mut mesh = l_bracket();
+        let (top, _) = tagged_faces(&mesh, "cap_top").next().unwrap();
+        let cap = &mut mesh.faces[top.0 as usize];
+        cap.meta.uv_basis = None;
+        for corner in &mut cap.corners {
+            let [x, _, _] = mesh.positions[corner.vertex.0 as usize];
+            corner.uv0[0] = if x == 6. { 1. } else { 0. };
+        }
+        let local = L_LOOP.map(|[x, z]| {
+            cap.corners
+                .iter()
+                .position(|c| mesh.positions[c.vertex.0 as usize] == [x, 2., z])
+                .unwrap() as u32
+        });
+        mesh.set_face_tessellation(top, L_TRIANGLES.map(|tri| tri.map(|i| local[i])).to_vec())
+            .unwrap();
+        let rotation = rotate_deg([angle, 0., 0.]);
+        mesh.transform(&rotation).unwrap();
+
+        let out = bevel(&mesh, &EdgeSelector::Concave, width, 64, 1).unwrap();
+        validate(&out);
+        let mut seen = false;
+        for (_, cap) in tagged_faces(&out, "cap_top") {
+            for corner in &cap.corners {
+                if near(
+                    point(&out, corner.vertex),
+                    transform_point(&rotation, target),
+                ) {
+                    seen = true;
+                    close(f64::from(corner.uv0[0]), 0., 1e-6);
+                }
+            }
+        }
+        assert!(
+            seen,
+            "missing added cap corner at {target:?} (rotation={angle})"
+        );
+    }
+}
+
+#[test]
 fn a_concave_fillet_extrapolates_authored_uvs_into_the_added_cap_area() {
-    let profile = Profile2D::from_loops(
-        vec![[0., 0.], [6., 0.], [6., 2.], [2., 2.], [2., 6.], [0., 6.]],
-        vec![],
-    )
-    .unwrap();
-    let mut mesh = extrude_profile(&profile, 4.0, None, None).unwrap();
+    let mut mesh = l_bracket();
     let (top, _) = tagged_faces(&mesh, "cap_top").next().unwrap();
     let expected = |x: f64, z: f64| [2.0 * x + 3.0 * z + 0.125, x - 4.0 * z - 0.5];
     for corner in &mut mesh.faces[top.0 as usize].corners {

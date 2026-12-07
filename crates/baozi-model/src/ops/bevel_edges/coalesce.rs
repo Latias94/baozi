@@ -3,25 +3,34 @@
 use std::ops::Range;
 
 use super::super::planar_face;
+use super::uv::{UvMap, close_uv, uses_world_basis};
 use super::{Work, invalid};
 use crate::error::{ModelError, ModelErrorKind};
-use crate::material::{FaceMeta, UvScaleMode};
-use crate::math::{Vec3D, cross, dot, length, normalize, sub};
-use crate::mesh::{Corner, EdgeId, FaceId, HalfEdgeId, PolyMesh};
+use crate::math::{Vec3D, cross, dot, length, sub};
+use crate::mesh::{EdgeId, FaceId, HalfEdgeId, PolyMesh};
 
 const UNASSIGNED: FaceId = FaceId(u32::MAX);
 const NORMAL_EPS: f64 = 1e-9;
 const PLANE_EPS: f64 = 64.0 * f64::EPSILON;
-const UV_EPS: f64 = 1e-5;
 
 pub(super) struct Supports {
     /// Face-indexed geometric representatives for the bevel fan.
     pub support_of: Vec<FaceId>,
     /// Complete geometric domains, ordered by their first source face.
     pub regions: Vec<Region>,
+    region_indices: Vec<usize>,
     /// Source normals, with zero for an untouched tessellation lacking a net normal.
     /// Index by the representative for a geometric support normal.
     pub normals: Vec<Vec3D>,
+    /// Face-indexed planarity results cached during support discovery.
+    pub planar: Vec<Option<bool>>,
+}
+
+impl Supports {
+    pub(super) fn region(&self, face: FaceId) -> &Region {
+        let support = self.support_of[face.0 as usize];
+        &self.regions[self.region_indices[support.0 as usize]]
+    }
 }
 
 pub(super) struct Region {
@@ -35,6 +44,46 @@ pub(super) struct Region {
     /// Internal logical boundaries to clip against the finite retained domain. Both source
     /// incidences remain available through `PolyMesh::edge_half_edges`.
     pub seams: Vec<EdgeId>,
+    /// Logical representatives in `faces` order for a multi-face support.
+    logical: Vec<FaceId>,
+    /// Validated maps for merged logical cells, sorted by representative.
+    uv_maps: Vec<(FaceId, UvMap)>,
+}
+
+impl Region {
+    pub(super) fn logical_face(
+        &self,
+        face: FaceId,
+        work: &mut Work<'_>,
+    ) -> Result<FaceId, ModelError> {
+        if self.logical.is_empty() {
+            return Ok(face);
+        }
+        work.step(search_cost(self.faces.len()))?;
+        let index = self
+            .faces
+            .binary_search(&face)
+            .map_err(|_| invalid("bevel seam face lies outside its support"))?;
+        Ok(self.logical[index])
+    }
+
+    pub(super) fn uv_map(
+        &self,
+        face: FaceId,
+        work: &mut Work<'_>,
+    ) -> Result<Option<UvMap>, ModelError> {
+        let logical = self.logical_face(face, work)?;
+        work.step(search_cost(self.uv_maps.len()))?;
+        Ok(self
+            .uv_maps
+            .binary_search_by_key(&logical, |&(id, _)| id)
+            .ok()
+            .map(|index| self.uv_maps[index].1))
+    }
+}
+
+fn search_cost(len: usize) -> usize {
+    1 + len.checked_ilog2().unwrap_or(0) as usize
 }
 
 /// Arranges an already validated source surface. A virtual support crosses coplanar seams
@@ -67,7 +116,8 @@ pub(super) fn build(
     }
 
     let mut logical_of = filled(count, UNASSIGNED, work)?;
-    let mut regions = arrangement.regions(&mut support_of, &mut logical_of, work)?;
+    let (mut regions, region_indices) =
+        arrangement.regions(&mut support_of, &mut logical_of, work)?;
     if regions.len() < count {
         let mut partition = Partition::new(&arrangement, &support_of, &mut logical_of, work)?;
         let mut boundaries = Boundaries::new(&arrangement, &support_of, work)?;
@@ -82,7 +132,9 @@ pub(super) fn build(
     Ok(Supports {
         support_of,
         regions,
+        region_indices,
         normals: arrangement.normals,
+        planar: arrangement.planar,
     })
 }
 
@@ -298,7 +350,7 @@ impl<'a> Arrangement<'a> {
         support_of: &mut [FaceId],
         logical_of: &mut [FaceId],
         work: &mut Work<'_>,
-    ) -> Result<Vec<Region>, ModelError> {
+    ) -> Result<(Vec<Region>, Vec<usize>), ModelError> {
         let mut indices = filled(support_of.len(), usize::MAX, work)?;
         let mut regions = Vec::<Region>::new();
         for (index, seed) in support_of.iter_mut().enumerate() {
@@ -316,6 +368,8 @@ impl<'a> Arrangement<'a> {
                     faces: work.vec(1)?,
                     loops: Vec::new(),
                     seams: Vec::new(),
+                    logical: Vec::new(),
+                    uv_maps: Vec::new(),
                 });
             }
             let faces = &mut regions[*slot].faces;
@@ -336,7 +390,7 @@ impl<'a> Arrangement<'a> {
                 region.loops.push(boundary);
             }
         }
-        Ok(regions)
+        Ok((regions, indices))
     }
 }
 
@@ -380,7 +434,7 @@ impl<'a> Partition<'a> {
     fn split(
         &mut self,
         arrangement: &Arrangement<'_>,
-        region: &Region,
+        region: &mut Region,
         queue: &mut Vec<FaceId>,
         work: &mut Work<'_>,
     ) -> Result<(), ModelError> {
@@ -425,6 +479,15 @@ impl<'a> Partition<'a> {
                     queue.push(neighbor);
                 }
             }
+            if queue.len() > 1 {
+                work.reserve_one(&mut region.uv_maps)?;
+                region.uv_maps.push((seed, uv));
+            }
+        }
+        region.logical = work.vec(region.faces.len())?;
+        for face in &region.faces {
+            work.step(1)?;
+            region.logical.push(self.logical_of[face.0 as usize]);
         }
         Ok(())
     }
@@ -485,110 +548,6 @@ fn same_appearance(
     };
     let ([a0, a1], [b0, b1]) = (ends(halves[0], faces[0]), ends(halves[1], faces[1]));
     Ok(close_uv(a0.map(f64::from), b1) && close_uv(a1.map(f64::from), b0))
-}
-
-fn uses_world_basis(meta: &FaceMeta) -> bool {
-    meta.uv_scale_mode == UvScaleMode::WorldTexelDensity && meta.uv_basis.is_some()
-}
-
-fn close_uv(expected: [f64; 2], actual: [f32; 2]) -> bool {
-    (expected[0] - f64::from(actual[0])).abs() <= UV_EPS
-        && (expected[1] - f64::from(actual[1])).abs() <= UV_EPS
-}
-
-pub(super) enum UvMap {
-    WorldBasis,
-    Affine {
-        origin: Vec3D,
-        along: Vec3D,
-        across: Vec3D,
-        base: f64,
-        tip: [f64; 2],
-        samples: [[f64; 2]; 3],
-    },
-}
-
-impl UvMap {
-    pub(super) fn fit(
-        source: &PolyMesh,
-        seed: FaceId,
-        normal: Vec3D,
-        work: &mut Work<'_>,
-    ) -> Result<Option<Self>, ModelError> {
-        let face = &source.faces[seed.0 as usize];
-        if uses_world_basis(&face.meta) {
-            return Ok(Some(Self::WorldBasis));
-        }
-        let first = face.corners[0];
-        let origin = source.positions[first.vertex.0 as usize];
-        let delta = |corner: Corner| sub(source.positions[corner.vertex.0 as usize], origin);
-        let (mut second, mut span) = (first, 0.0);
-        for &corner in &face.corners[1..] {
-            work.step(1)?;
-            let distance = length(delta(corner));
-            if distance > span {
-                (second, span) = (corner, distance);
-            }
-        }
-        let Some(along) = normalize(delta(second)) else {
-            return Ok(None);
-        };
-        let across = cross(normal, along);
-        let (mut third, mut height) = (first, 0.0_f64);
-        for &corner in &face.corners[1..] {
-            work.step(1)?;
-            let side = dot(delta(corner), across);
-            if side.abs() > height.abs() {
-                (third, height) = (corner, side);
-            }
-        }
-        if height == 0.0 {
-            return Ok(None);
-        }
-        let uv = Self::Affine {
-            origin,
-            along,
-            across,
-            base: dot(delta(second), along),
-            tip: [dot(delta(third), along), height],
-            samples: [first, second, third].map(|corner| corner.uv0.map(f64::from)),
-        };
-        Ok(uv.matches(source, &face.corners, work)?.then_some(uv))
-    }
-
-    fn matches(
-        &self,
-        source: &PolyMesh,
-        corners: &[Corner],
-        work: &mut Work<'_>,
-    ) -> Result<bool, ModelError> {
-        let Self::Affine {
-            origin,
-            along,
-            across,
-            base,
-            tip,
-            samples,
-        } = *self
-        else {
-            return Ok(true);
-        };
-        for corner in corners {
-            work.step(1)?;
-            let delta = sub(source.positions[corner.vertex.0 as usize], origin);
-            let b = dot(delta, across) / tip[1];
-            let a = (dot(delta, along) - b * tip[0]) / base;
-            let expected = std::array::from_fn(|i| {
-                samples[0][i]
-                    + a * (samples[1][i] - samples[0][i])
-                    + b * (samples[2][i] - samples[0][i])
-            });
-            if !close_uv(expected, corner.uv0) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
 }
 
 struct Boundaries<'a, 'b> {

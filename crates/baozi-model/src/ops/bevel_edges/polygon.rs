@@ -4,8 +4,9 @@ use crate::ModelError;
 use crate::budget::product;
 use crate::math::{Vec3D, cross, dot, sub};
 use crate::mesh::{HalfEdgeId, PolyMesh, VertId};
-use crate::profile::triangulate_loops;
+use crate::profile::triangulate_loops_with_control;
 
+use super::pinches::{Pinches, crosses_at};
 use super::{Work, invalid};
 
 pub(super) fn projection(normal: Vec3D) -> (usize, usize, usize) {
@@ -42,9 +43,9 @@ pub(super) fn triangles(
     // The ear search and collinear boundary recovery can scan the whole polygon.
     work.step(product(ids.len(), ids.len())?)?;
     work.ledger.charge_buffer(ids.len(), 384)?;
-    let result = triangulate_loops(&projected, holes);
-    work.control.check()?;
-    result.map_err(|error| invalid(format!("bevel polygon triangulation: {error}")))
+    triangulate_loops_with_control(&projected, holes, work.control, |error| {
+        invalid(format!("bevel polygon triangulation: {error}"))
+    })
 }
 
 pub(super) fn validate(
@@ -53,7 +54,18 @@ pub(super) fn validate(
     normal: Vec3D,
     work: &mut Work<'_>,
 ) -> Result<(), ModelError> {
-    let (axis, u, v) = projection(normal);
+    validate_region(points, loops, normal, None, work).map(|_| ())
+}
+
+pub(super) fn validate_region(
+    points: &[Vec3D],
+    loops: &[Vec<VertId>],
+    normal: Vec3D,
+    pinches: Option<&Pinches<'_>>,
+    work: &mut Work<'_>,
+) -> Result<bool, ModelError> {
+    let axes @ (axis, u, v) = projection(normal);
+    let mut pinched = false;
     for (i, ring) in loops.iter().enumerate() {
         work.step(1)?;
         if ring.len() < 3 {
@@ -87,11 +99,26 @@ pub(super) fn validate(
             }
             for other in &loops[..i] {
                 work.step(1)?;
-                for [&c, &d] in edges(other) {
+                for (k, [&c, &d]) in edges(other).enumerate() {
                     work.step(1)?;
                     let [r, s] = [c, d].map(|id| points[id.0 as usize]);
                     if intersects([p, q], [r, s], axis, u, v) {
-                        return Err(invalid("bevel retained boundary crosses a hole"));
+                        let shared = [a, b].into_iter().find(|id| [c, d].contains(id));
+                        let Some(id) = shared.filter(|&id| {
+                            pinches.is_some_and(|pinches| pinches.has_source_contact(id))
+                        }) else {
+                            return Err(invalid("bevel retained boundary crosses a hole"));
+                        };
+                        let point = points[id.0 as usize];
+                        let rays = [
+                            neighbors(ring, j + usize::from(id == b)),
+                            neighbors(other, k + usize::from(id == d)),
+                        ]
+                        .map(|ids| ids.map(|v| points[v.0 as usize]));
+                        if crosses_at(point, rays, axes) {
+                            return Err(invalid("bevel retained boundary crosses a hole"));
+                        }
+                        pinched = true;
                     }
                 }
             }
@@ -99,22 +126,62 @@ pub(super) fn validate(
         if !area.is_finite() || if i == 0 { area <= 0.0 } else { area >= 0.0 } {
             return Err(invalid("bevel reverses a retained face loop"));
         }
-        if i > 0 && !contains(points, &loops[0], origin, (axis, u, v), work)? {
+        if i == 0 {
+            continue;
+        }
+        let outer = &loops[0];
+        let point = sample(points, ring, outer, pinches, work)?;
+        if contains(points, outer, point, axes, work)? != Some(true) {
             return Err(invalid(
                 "bevel hole must stay inside its retained outer boundary",
             ));
         }
-        for other in &loops[1..i.max(1)] {
+        for other in &loops[1..i] {
             work.step(1)?;
-            let vertex = points[other[0].0 as usize];
-            if contains(points, other, origin, (axis, u, v), work)?
-                || contains(points, ring, vertex, (axis, u, v), work)?
+            let point = sample(points, ring, other, pinches, work)?;
+            if contains(points, other, point, axes, work)? == Some(true)
+                || contains(
+                    points,
+                    ring,
+                    sample(points, other, ring, pinches, work)?,
+                    axes,
+                    work,
+                )? == Some(true)
             {
                 return Err(invalid("bevel retained holes overlap"));
             }
         }
     }
-    Ok(())
+    Ok(pinched)
+}
+
+fn neighbors(ring: &[VertId], index: usize) -> [VertId; 2] {
+    [
+        ring[(index + ring.len() - 1) % ring.len()],
+        ring[(index + 1) % ring.len()],
+    ]
+}
+
+fn sample(
+    points: &[Vec3D],
+    ring: &[VertId],
+    other: &[VertId],
+    pinches: Option<&Pinches<'_>>,
+    work: &mut Work<'_>,
+) -> Result<Vec3D, ModelError> {
+    for &id in ring {
+        work.step(1)?;
+        if pinches.is_some_and(|pinches| pinches.has_source_contact(id)) {
+            work.step(other.len())?;
+            if other.contains(&id) {
+                continue;
+            }
+        }
+        return Ok(points[id.0 as usize]);
+    }
+    Err(invalid(
+        "bevel retained boundary shares all of its vertices with a hole",
+    ))
 }
 
 pub(super) fn edges<T>(ring: &[T]) -> impl Iterator<Item = [&T; 2]> {
@@ -196,18 +263,18 @@ fn contains(
     p: Vec3D,
     (axis, u, v): (usize, usize, usize),
     work: &mut Work<'_>,
-) -> Result<bool, ModelError> {
+) -> Result<Option<bool>, ModelError> {
     let mut inside = false;
     for [&a, &b] in edges(ring) {
         work.step(1)?;
         let [a, b] = [a, b].map(|id| points[id.0 as usize]);
         let side = PolyMesh::projected_orientation([a, b, p], axis);
         if side == Equal && on_segment(a, b, p, u, v) {
-            return Ok(false);
+            return Ok(None);
         }
         if crosses_ray(a, b, p, side, axis, u, v) {
             inside = !inside;
         }
     }
-    Ok(inside)
+    Ok(Some(inside))
 }
