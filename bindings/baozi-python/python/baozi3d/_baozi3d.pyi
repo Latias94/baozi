@@ -105,6 +105,7 @@ def load_file(
     pack_uvs: PackUvsOptions | bool | None = None,
     cancellation: CancellationToken | None = None,
     on_progress: _ProgressCallback | None = None,
+    include_collision_geometry: bool = False,
 ) -> ImportReport: ...
 def load_bytes(
     name: str,
@@ -117,6 +118,7 @@ def load_bytes(
     pack_uvs: PackUvsOptions | bool | None = None,
     cancellation: CancellationToken | None = None,
     on_progress: _ProgressCallback | None = None,
+    include_collision_geometry: bool = False,
 ) -> ImportReport: ...
 
 @final

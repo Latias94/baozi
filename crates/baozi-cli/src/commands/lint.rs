@@ -18,7 +18,8 @@ use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 
 use super::{
-    Outcome, contact, importer, pose, read, sweep, with_collision_geometry, with_import_progress,
+    Outcome, contact, format_preserves_physics, importer, pose, read, sweep,
+    with_collision_geometry, with_import_progress,
 };
 use crate::cli::{EngineTarget, ExportFormatArg, FailOn, LintArgs};
 use crate::output::OutputContext;
@@ -49,12 +50,7 @@ pub(super) fn run_with_contacts(
         args.scene,
         cancellation,
     );
-    if args.sweep.kinematic_sweep
-        || matches!(
-            args.for_export,
-            Some(ExportFormatArg::Urdf | ExportFormatArg::Mjcf)
-        )
-    {
+    if args.sweep.kinematic_sweep || args.for_export.is_some_and(format_preserves_physics) {
         importer = with_collision_geometry(importer);
     }
     let importer = with_import_progress(importer, progress);

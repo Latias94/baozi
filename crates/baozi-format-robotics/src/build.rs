@@ -25,8 +25,6 @@ pub(crate) struct Build<'a, 'io> {
     pub(super) placements: HashMap<(AssetPath, Option<MaterialId>), Vec<meshes::Placement>>,
     depths: Vec<usize>,
     textures: HashMap<AssetPath, TextureId>,
-    #[cfg(feature = "mjcf")]
-    joint_names: HashMap<String, bool>,
 }
 
 impl<'a, 'io> Build<'a, 'io> {
@@ -42,8 +40,6 @@ impl<'a, 'io> Build<'a, 'io> {
             placements: HashMap::new(),
             depths: Vec::new(),
             textures: HashMap::new(),
-            #[cfg(feature = "mjcf")]
-            joint_names: HashMap::new(),
         }
     }
 
@@ -143,32 +139,6 @@ impl<'a, 'io> Build<'a, 'io> {
         meshes::place(
             self, node, origin, reference, transform, placement, diagnostic,
         )
-    }
-
-    #[cfg(feature = "mjcf")]
-    pub(crate) fn observe_joint_name(&mut self, name: &str) -> Result<(), ImportError> {
-        if let Some(duplicate) = self.joint_names.get_mut(name) {
-            *duplicate = true;
-        } else {
-            reserve_map(&mut self.joint_names, self.ctx)?;
-            self.joint_names.insert(copy_text(name, self.ctx)?, false);
-        }
-        Ok(())
-    }
-
-    #[cfg(feature = "mjcf")]
-    pub(crate) fn remove_duplicate_joints(&mut self) -> Result<(), ImportError> {
-        for node in &mut self.scene.nodes {
-            self.ctx.check_cancelled()?;
-            if node
-                .joint
-                .as_ref()
-                .is_some_and(|joint| self.joint_names.get(joint.name.as_str()) == Some(&true))
-            {
-                node.joint = None;
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn material(&mut self, material: Material) -> Result<MaterialId, ImportError> {

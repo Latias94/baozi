@@ -4,12 +4,14 @@
 //! those rows to four bytes and records the decoded stride as meshopt `byteStride`.
 
 mod deformation;
+mod materials;
 mod usage;
 
+pub(super) use materials::MaterialUses;
 pub(super) use usage::{MeshUsage, mesh_usage};
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::BTreeMap;
 
 use baozi_core::{
     AttributeDomain, ColorInterpretation, CustomAttribute, CustomAttributeData, LogicalMesh,
@@ -44,21 +46,20 @@ pub(super) fn write<'scene>(
     scene: &'scene Scene,
     usage: &[MeshUsage],
 ) -> Result<(Vec<MeshVariants>, MaterialUses), ExportError> {
-    if !scene.material_variants.is_empty() {
-        let variants: Vec<_> = scene
-            .material_variants
-            .iter()
-            .enumerate()
-            .map(|(index, variant)| {
-                builder.ctx.check_cancelled()?;
-                let fallback = format!("Variant {}", index + 1);
-                builder.entity_object(
-                    Some(variant.name.as_deref().unwrap_or(&fallback)),
-                    &variant.metadata,
-                    "material variant",
-                )
-            })
-            .collect::<Result<_, _>>()?;
+    let variant_ids = &builder.resources.variants;
+    let mut variants = Vec::new();
+    for (variant, &index) in scene.material_variants.iter().zip(variant_ids) {
+        builder.ctx.check_cancelled()?;
+        if let Some(index) = index {
+            let fallback = format!("Variant {}", index + 1);
+            variants.push(builder.entity_object(
+                Some(variant.name.as_deref().unwrap_or(&fallback)),
+                &variant.metadata,
+                "material variant",
+            )?);
+        }
+    }
+    if !variants.is_empty() {
         builder.root_extension(VARIANTS, json!({"variants": variants}));
     }
     let mut meshes = Vec::new();
@@ -311,10 +312,12 @@ fn write_primitive(
         output.insert("material".into(), json!(material));
     }
     if !primitive.material_variants.is_empty() {
-        let mut groups: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
+        let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for &(variant, material) in &primitive.material_variants {
             let material = materials.resolve(builder, material.index(), uv_sets)?;
-            groups.entry(material).or_default().push(variant.0);
+            let variant =
+                builder.resources.variants[variant.index()].expect("retained material variant");
+            groups.entry(material).or_default().push(variant);
         }
         let mappings: Vec<_> = groups
             .into_iter()
@@ -357,94 +360,6 @@ fn topology_mode(
             return Ok(None);
         }
     }))
-}
-
-#[derive(Default)]
-pub(super) struct MaterialUses(HashMap<(usize, usize), usize>);
-
-impl MaterialUses {
-    pub(super) fn destinations(
-        &self,
-        ctx: &ExportContext<'_>,
-    ) -> Result<BTreeMap<usize, BTreeSet<usize>>, ExportError> {
-        let mut destinations: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
-        for (index, (&(source, _), &emitted)) in self.0.iter().enumerate() {
-            if index % CHECK_ROWS == 0 {
-                ctx.check_cancelled()?;
-            }
-            destinations.entry(source).or_default().insert(emitted);
-        }
-        Ok(destinations)
-    }
-
-    fn resolve(
-        &mut self,
-        builder: &mut Builder<'_, '_>,
-        material: usize,
-        uv_sets: usize,
-    ) -> Result<usize, ExportError> {
-        let entry = match self.0.entry((material, uv_sets)) {
-            std::collections::hash_map::Entry::Occupied(entry) => return Ok(*entry.get()),
-            std::collections::hash_map::Entry::Vacant(entry) => entry,
-        };
-        let materials = builder
-            .root
-            .get_mut("materials")
-            .and_then(Value::as_array_mut)
-            .expect("wrote referenced materials");
-        let original = materials[material].as_object().expect("material object");
-        let id = if has_unbound_textures(original, uv_sets) {
-            builder.ctx.warn_loss("gltf.material_uv", format!("material {material} references unavailable texture coordinates; omitted affected textures"))?;
-            let mut mapped = original.clone();
-            omit_unbound_textures(&mut mapped, uv_sets);
-            let index = materials.len();
-            builder
-                .deferred_metadata
-                .clone_material(material, index, &mut mapped);
-            materials.push(Value::Object(mapped));
-            index
-        } else {
-            material
-        };
-        entry.insert(id);
-        Ok(id)
-    }
-}
-
-fn has_unbound_textures(fields: &Map<String, Value>, sets: usize) -> bool {
-    fields.iter().any(|(field, entry)| {
-        field != "extras"
-            && (uses_unavailable_uv(field, entry, sets)
-                || entry
-                    .as_object()
-                    .is_some_and(|nested| has_unbound_textures(nested, sets)))
-    })
-}
-
-fn omit_unbound_textures(fields: &mut Map<String, Value>, sets: usize) {
-    fields.retain(|field, entry| {
-        if uses_unavailable_uv(field, entry, sets) {
-            return false;
-        }
-        if field != "extras"
-            && let Some(nested) = entry.as_object_mut()
-        {
-            omit_unbound_textures(nested, sets);
-        }
-        true
-    });
-}
-
-fn uses_unavailable_uv(field: &str, entry: &Value, sets: usize) -> bool {
-    field.ends_with("Texture")
-        && field != "matcapTexture"
-        && entry.get("index").is_some()
-        && entry
-            .pointer("/extensions/KHR_texture_transform/texCoord")
-            .or_else(|| entry.get("texCoord"))
-            .and_then(Value::as_u64)
-            .unwrap_or_default()
-            >= sets as u64
 }
 
 fn positions<'a>(

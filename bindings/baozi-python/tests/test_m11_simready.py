@@ -6,7 +6,7 @@ from xml.etree import ElementTree
 
 import pytest
 
-from baozi3d import BaoziCancelledError, CancellationToken, KinematicSweepReport, load_file, model
+from baozi3d import BaoziCancelledError, CancellationToken, KinematicSweepReport, load_bytes, load_file, model
 
 
 ARM = """bzi 1
@@ -79,6 +79,58 @@ def test_sweep_reports_sampled_motion_collisions_and_neighbor_exemptions():
         colliding.analyze_kinematic_sweep(cancellation=token)
 
 
+COLLISION_BOXES = b"""<robot name="boxes">
+  <link name="base">
+    <visual><origin xyz="-3 0 0"/><geometry><box size="0.2 0.2 0.2"/></geometry></visual>
+    <collision><geometry><box size="1 1 1"/></geometry></collision>
+  </link>
+  <link name="slider">
+    <visual><origin xyz="3 0 0"/><geometry><box size="0.2 0.2 0.2"/></geometry></visual>
+    <collision><origin xyz="0.4 0.15 0.12"/><geometry><box size="1 1 1"/></geometry></collision>
+  </link>
+  <joint name="slide" type="prismatic"><parent link="base"/><child link="slider"/>
+    <axis xyz="1 0 0"/><limit lower="-0.1" upper="0.1" effort="2" velocity="1"/>
+  </joint>
+</robot>"""
+
+MJCF_COLLISION_BOXES = b"""<mujoco model="boxes"><worldbody>
+  <body name="base">
+    <geom type="box" size="0.1 0.1 0.1" pos="-3 0 0" contype="0" conaffinity="0" mass="0"/>
+    <geom type="box" size="0.5 0.5 0.5" group="3"/>
+    <body name="slider">
+      <joint name="slide" type="slide" axis="1 0 0" range="-0.1 0.1"/>
+      <geom type="box" size="0.1 0.1 0.1" pos="3 0 0" contype="0" conaffinity="0" mass="0"/>
+      <geom type="box" size="0.5 0.5 0.5" pos="0.4 0.15 0.12" group="3"/>
+    </body>
+  </body>
+</worldbody></mujoco>"""
+
+
+@pytest.mark.parametrize("from_file", [False, True])
+@pytest.mark.parametrize("name,data", [("boxes.urdf", COLLISION_BOXES), ("boxes.mjcf", MJCF_COLLISION_BOXES)])
+def test_load_can_include_collision_geometry_for_kinematic_sweeps(tmp_path, from_file, name, data):
+    if from_file:
+        path = tmp_path / name
+        path.write_bytes(data)
+
+        def load(**options):
+            return load_file(path, **options).scene
+    else:
+        def load(**options):
+            return load_bytes(name, data, **options).scene
+
+    default = load()
+    assert len(default.meshes) == 2
+    assert not default.analyze_kinematic_sweep().collisions
+
+    collision_scene = load(include_collision_geometry=True)
+    assert len(collision_scene.meshes) == 4
+    sweep = collision_scene.analyze_kinematic_sweep()
+    assert not sweep.passed and not sweep.incomplete
+    assert sweep.movable_joints == ["slide"]
+    assert any(hit.pose_label == "rest" and hit.classification == "intersecting" for hit in sweep.collisions)
+
+
 @pytest.mark.parametrize(
     ("extension", "root_tag", "reference"),
     [("urdf", "robot", "filename"), ("mjcf", "mujoco", "file")],
@@ -99,6 +151,6 @@ def test_robotics_export_file_delivers_flat_stl_sidecars(tmp_path, extension, ro
         bytes_ = (tmp_path / name).read_bytes()
         assert int.from_bytes(bytes_[80:84], "little") == 12
         assert len(bytes_) == 84 + 12 * 50
-    imported = load_file(path).scene
+    imported = load_file(path, include_collision_geometry=True).scene
     imported.validate()
     assert imported.analyze_kinematic_sweep().movable_joints == ["hinge", "rail"]

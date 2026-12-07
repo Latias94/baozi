@@ -15,12 +15,15 @@ use baozi::postprocess::{
     PostProcessProgress,
 };
 use baozi::{CancellationToken, ImportLimits, Pipeline, Scene, SceneSpace, ThreadPoolBuilder};
+use clap::ValueEnum as _;
 use serde_json::{Value, json};
 
-use super::{importer, mating, pose, read, summary_counts, with_collision_geometry};
+use super::{
+    format_preserves_physics, importer, mating, pose, read, summary_counts, with_collision_geometry,
+};
 use crate::cli::{
-    Buffer, BuildArgs, Compression, ConvertArgs, Images, LossPolicy, NormalHandedness, Preset,
-    Space, Unit,
+    Buffer, BuildArgs, Compression, ConvertArgs, ExportFormatArg, Images, LossPolicy,
+    NormalHandedness, Preset, Space, Unit,
 };
 use crate::output::{OutputContext, diagnostic_json, diagnostics_json};
 use presets::PresetOptions;
@@ -166,7 +169,11 @@ impl ConvertArgs {
             cancellation,
         );
         let robotics_output = self.writes("urdf") || self.writes("mjcf");
-        if robotics_output {
+        if ExportFormatArg::value_variants()
+            .iter()
+            .copied()
+            .any(|format| format_preserves_physics(format) && self.writes(format.extension()))
+        {
             importer = with_collision_geometry(importer);
         }
         if let Some(pool) = &pool {

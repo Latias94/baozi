@@ -3,8 +3,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use baozi_core::{
-    AuthoredTransform, Axis, Mat4, MeshInstance, MeshInstanceId, NodeId, Scene, SceneSpace,
-    UvOrigin,
+    AuthoredTransform, Axis, Mat4, MeshInstance, MeshInstanceId, Scene, SceneSpace, UvOrigin,
 };
 use baozi_postprocess::{ConvertSpace, PassContext, PostProcessErrorKind, PostProcessPass as _};
 
@@ -56,11 +55,7 @@ pub(super) fn build(
     let has_deformation = scene
         .mesh_instances
         .iter()
-        .any(|instance| instance.skin.is_some())
-        || scene
-            .meshes
-            .iter()
-            .any(|mesh| !mesh.morph_targets.is_empty());
+        .any(|instance| retains_instance(instance, write_physics) && is_deforming(scene, instance));
     let root = layer.add_prim(
         None,
         name.clone(),
@@ -143,9 +138,9 @@ impl Projection<'_> {
             .roots
             .iter()
             .rev()
-            .map(|&id| (id, self.root))
+            .map(|&id| (id, self.root, None))
             .collect::<Vec<_>>();
-        while let Some((id, parent)) = nodes.pop() {
+        while let Some((id, parent, parent_body)) = nodes.pop() {
             ctx.check_cancelled()?;
             let node = &scene[id];
             if !node.metadata.is_empty() {
@@ -164,19 +159,25 @@ impl Projection<'_> {
             if !node.visible {
                 xform.attribute("visibility", "token", Value::Token("invisible".into()));
             }
-            self.motion.node(id, node.transform, xform, ctx)?;
-            if self.write_physics {
-                if let Some(body) = node.rigid_body {
-                    physics::rigid_body(xform, body)?;
-                }
-                if node.joint.is_some() {
-                    joints.push((id, parent, prim));
-                }
+            let rigid_body = node.rigid_body.filter(|_| self.write_physics);
+            if rigid_body.is_some() && parent_body.is_some() {
+                self.motion.world_node(scene, id, xform, ctx)?;
+            } else {
+                self.motion.node(id, node.transform, xform, ctx)?;
+            }
+            let body = if let Some(body) = rigid_body {
+                physics::rigid_body(xform, body)?;
+                Some(physics::BodyEndpoint { node: id, prim })
+            } else {
+                parent_body
+            };
+            if self.write_physics && node.joint.is_some() {
+                joints.push((id, [parent_body, body]));
             }
             for &instance in &node.mesh_instances {
                 ctx.check_cancelled()?;
                 let value = &scene[instance];
-                if !self.write_physics && !value.collision_role.is_visual() {
+                if !retains_instance(value, self.write_physics) {
                     continue;
                 }
                 if !value.metadata.is_empty() {
@@ -210,36 +211,10 @@ impl Projection<'_> {
             for (slot, &light) in node.lights.iter().enumerate() {
                 visuals::light(&mut self.layer, prim, slot, &scene[light], ctx)?;
             }
-            nodes.extend(node.children.iter().rev().map(|&child| (child, prim)));
+            nodes.extend(node.children.iter().rev().map(|&child| (child, prim, body)));
         }
-        self.joints(joints, ctx)?;
-        self.skeletons.warn_unplaced(scene.skins.len(), ctx)
-    }
-
-    fn joints(
-        &mut self,
-        joints: Vec<(NodeId, usize, usize)>,
-        ctx: &ExportContext<'_>,
-    ) -> Result<(), ExportError> {
-        if joints.is_empty() {
-            return Ok(());
-        }
-        let scope = self.layer.add_prim(Some(self.root), "Joints", "Scope");
-        for (id, parent, child) in joints {
-            ctx.check_cancelled()?;
-            let node = &self.scene[id];
-            let joint = node.joint.as_ref().expect("collected an authored joint");
-            physics::joint(
-                &mut self.layer,
-                scope,
-                numbered_name("Joint", id.index(), Some(&joint.name)),
-                [parent, child],
-                node.transform,
-                joint,
-                self.scene.space,
-            )?;
-        }
-        Ok(())
+        physics::joints(&mut self.layer, self.root, scene, &joints, ctx)?;
+        self.skeletons.warn_unplaced(scene, self.write_physics, ctx)
     }
 
     fn mesh(
@@ -343,6 +318,10 @@ fn is_deforming(scene: &Scene, instance: &MeshInstance) -> bool {
     instance.skin.is_some() || !scene[instance.mesh].morph_targets.is_empty()
 }
 
+fn retains_instance(instance: &MeshInstance, write_physics: bool) -> bool {
+    write_physics || instance.collision_role.is_visual()
+}
+
 fn warn_source_losses(
     scene: &Scene,
     write_physics: bool,
@@ -352,7 +331,7 @@ fn warn_source_losses(
     for instance in &scene.mesh_instances {
         ctx.check_cancelled()?;
         let usage = &mut meshes[instance.mesh.index()];
-        if !write_physics && !instance.collision_role.is_visual() {
+        if !retains_instance(instance, write_physics) {
             usage.excluded_collision = true;
             continue;
         }

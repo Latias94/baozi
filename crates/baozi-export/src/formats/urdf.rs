@@ -2,7 +2,7 @@ use std::io::Write;
 
 use baozi_core::{JointLimits, KinematicJointKind, Scene};
 
-use super::robotics::{self, Link, Numbers};
+use super::robotics::{self, Link, Numbers, Target, XmlAttr};
 use crate::{ExportContext, ExportError, ExportFormatInfo, FormatExporter};
 
 /// Exports a single rooted URDF link tree, with binary STL companion assets.
@@ -26,7 +26,7 @@ impl FormatExporter for UrdfExporter {
                 "URDF requires exactly one root link",
             ));
         }
-        let links = robotics::project(scene, ctx)?;
+        let links = robotics::project(scene, Target::Urdf, ctx)?;
         let root = &links[0].pose;
         if root.translation != [0.0; 3] || root.rotation != [1.0, 0.0, 0.0, 0.0] {
             ctx.warn_loss(
@@ -59,7 +59,7 @@ fn write_link(
     ctx: &ExportContext<'_>,
     writer: &mut dyn Write,
 ) -> Result<(), ExportError> {
-    writeln!(writer, "  <link name=\"{}\">", link.name)?;
+    writeln!(writer, "  <link name=\"{}\">", XmlAttr(&link.name))?;
     if let Some(body) = &link.inertial {
         let [xx, yy, zz, xy, xz, yz] = body.inertia_tensor;
         writeln!(writer, "    <inertial>")?;
@@ -78,7 +78,11 @@ fn write_link(
     for (role, meshes) in [("visual", &link.visuals), ("collision", &link.collisions)] {
         for mesh in meshes {
             ctx.check_cancelled()?;
-            writeln!(writer, "    <{role}>")?;
+            write!(writer, "    <{role}")?;
+            if let Some(name) = &mesh.name {
+                write!(writer, " name=\"{}\"", XmlAttr(name))?;
+            }
+            writeln!(writer, ">")?;
             writeln!(
                 writer,
                 "      <geometry><mesh filename=\"{}\"/></geometry>",
@@ -117,9 +121,13 @@ fn write_joint(
         KinematicJointKind::Prismatic => "prismatic",
         _ => return Err(ExportError::invalid_data("unsupported URDF joint kind")),
     };
-    writeln!(writer, "  <joint name=\"{}\" type=\"{kind}\">", joint.name)?;
-    writeln!(writer, "    <parent link=\"{}\"/>", parent.name)?;
-    writeln!(writer, "    <child link=\"{}\"/>", link.name)?;
+    writeln!(
+        writer,
+        "  <joint name=\"{}\" type=\"{kind}\">",
+        XmlAttr(&joint.name)
+    )?;
+    writeln!(writer, "    <parent link=\"{}\"/>", XmlAttr(&parent.name))?;
+    writeln!(writer, "    <child link=\"{}\"/>", XmlAttr(&link.name))?;
     writeln!(
         writer,
         "    <origin xyz=\"{}\" rpy=\"{}\"/>",
@@ -128,11 +136,11 @@ fn write_joint(
     )?;
     if joint.kind != KinematicJointKind::Fixed {
         writeln!(writer, "    <axis xyz=\"{}\"/>", Numbers(joint.axis))?;
-        if matches!(
+        let bounds = if matches!(
             joint.kind,
             KinematicJointKind::Revolute | KinematicJointKind::Prismatic
         ) {
-            let limits = match joint.limits {
+            Some(match joint.limits {
                 Some(limits) => limits,
                 None => {
                     ctx.warn_loss(
@@ -144,18 +152,26 @@ fn write_joint(
                     )?;
                     JointLimits::new(0.0, 0.0)
                 }
-            };
-            let effort = limits
+            })
+        } else {
+            None
+        };
+        if bounds.is_some() || joint.effort.is_some() || joint.velocity.is_some() {
+            let effort = joint
                 .effort
                 .map_or_else(|| "100.0".to_owned(), |value| value.to_string());
-            let velocity = limits
+            let velocity = joint
                 .velocity
                 .map_or_else(|| "10.0".to_owned(), |value| value.to_string());
-            writeln!(
-                writer,
-                "    <limit lower=\"{}\" upper=\"{}\" effort=\"{effort}\" velocity=\"{velocity}\"/>",
-                limits.lower, limits.upper
-            )?;
+            write!(writer, "    <limit")?;
+            if let Some(limits) = bounds {
+                write!(
+                    writer,
+                    " lower=\"{}\" upper=\"{}\"",
+                    limits.lower, limits.upper
+                )?;
+            }
+            writeln!(writer, " effort=\"{effort}\" velocity=\"{velocity}\"/>")?;
         }
         if let Some(authored) = joint.authored {
             if authored.damping.is_some() || authored.friction.is_some() {

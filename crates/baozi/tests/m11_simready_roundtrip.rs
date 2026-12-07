@@ -13,9 +13,9 @@
     feature = "export-mjcf",
 ))]
 
-use std::f64::consts::PI;
+use std::{collections::BTreeMap, f64::consts::PI};
 
-use baozi::export::{ExportedAssets, Exporter, util::is_portable_sidecar};
+use baozi::export::{ExportMode, ExportedAssets, Exporter, util::is_portable_sidecar};
 use baozi::formats::mjcf::{MjcfGeometryMode, MjcfImporter, MjcfOptions};
 use baozi::formats::urdf::{UrdfGeometryMode, UrdfImporter, UrdfOptions};
 use baozi::physics::{CollisionRole, KinematicJointKind, RigidBodyKind};
@@ -215,6 +215,65 @@ fn glb_keeps_only_the_three_visual_mesh_occurrences() {
     }
 }
 
+#[test]
+fn imported_mjcf_joint_pivot_and_reference_survive_pose_evaluation() {
+    let xml = br#"<mujoco model="pivot"><compiler angle="degree"/>
+      <worldbody><body name="base"><body name="arm" pos="1 -2 0">
+        <frame pos="0 0.5 0" euler="0 0 90">
+          <joint name="pivot" type="hinge" pos="0.5 0 0" axis="0 0 1" range="-30 120" ref="30"/>
+        </frame>
+        <geom name="housing" type="box" size="0.5 0.25 0.25" pos="1 0 0" mass="3"/>
+        <body name="tip" pos="2 0 0"/>
+      </body></body></worldbody>
+    </mujoco>"#;
+    let scene = Importer::default()
+        .with_format(MjcfImporter)
+        .with_option(MjcfOptions::default().with_geometry_mode(MjcfGeometryMode::AllGeoms))
+        .read_bytes("pivot.mjcf", xml)
+        .unwrap()
+        .scene;
+    scene.validate().unwrap();
+    let arm = named(&scene, "arm");
+    let limits = scene[arm].joint.as_ref().unwrap().limits.unwrap();
+    assert_close([limits.lower, limits.upper], [-PI / 3.0, PI / 2.0], 1e-12);
+    let body = scene[arm].rigid_body.unwrap();
+    assert_eq!(body.mass_kg, 3.0);
+    assert_close(body.center_of_mass, [1.0, -1.0, 0.0], 1e-6);
+    let rest = baozi_eval::evaluate_joint_pose(&scene, &BTreeMap::new(), None).unwrap();
+    let bent =
+        baozi_eval::evaluate_joint_pose(&scene, &BTreeMap::from([("pivot", PI / 2.0)]), None)
+            .unwrap();
+    for (name, rest_point, bent_point) in [
+        ("arm", [1.0, -1.0, 0.0], [1.0, -1.0, 0.0]),
+        ("housing", [2.0, -2.0, 0.0], [2.0, 0.0, 0.0]),
+        ("tip", [3.0, -2.0, 0.0], [2.0, 1.0, 0.0]),
+    ] {
+        let id = named(&scene, name);
+        for (pose, expected) in [(&rest, rest_point), (&bent, bent_point)] {
+            assert_close(
+                pose.worlds()[id].transform_point3_f64([0.0; 3]),
+                expected,
+                1e-6,
+            );
+        }
+    }
+    for target in ["pivot.urdf", "pivot.mjcf"] {
+        let (_, report) = Exporter::default()
+            .export_to_memory(target, &scene)
+            .unwrap();
+        assert!(report.has_losses());
+        assert!(report.diagnostics.iter().any(|diagnostic| {
+            diagnostic.message.contains("ref") && diagnostic.message.contains("pivot")
+        }));
+        assert!(
+            Exporter::default()
+                .with_mode(ExportMode::Strict)
+                .export_to_memory(target, &scene)
+                .is_err()
+        );
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn assert_usd_physics(text: &str) {
     for expected in [
@@ -232,6 +291,7 @@ fn assert_usd_physics(text: &str) {
         "physics:diagonalInertia",
         "physics:principalAxes",
         "purpose = \"guide\"",
+        "!resetXformStack!",
     ] {
         assert!(text.contains(expected), "missing {expected}");
     }

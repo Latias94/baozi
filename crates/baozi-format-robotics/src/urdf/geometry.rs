@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-use std::{borrow::Cow, collections::HashMap};
+use std::{borrow::Cow, collections::HashMap, mem::size_of};
 
 use baozi_core::{
     AlphaMode, BlendMode, CollisionRole, Material, MaterialId, MetadataValue, Node, NodeId,
@@ -50,6 +50,7 @@ pub(super) fn add_geometry(
             }
         }
     }
+    let mut collision_omitted = false;
     for link in links {
         for element in &link.element.children {
             build.ctx.check_cancelled()?;
@@ -59,6 +60,7 @@ pub(super) fn add_geometry(
                 (VisualOnly | VisualAndCollision, "visual")
                     | (CollisionOnly | VisualAndCollision, "collision")
             ) {
+                collision_omitted |= mode == VisualOnly && kind == "collision";
                 continue;
             }
             let [shape] = child(element, "geometry")?.children.as_slice() else {
@@ -93,6 +95,16 @@ pub(super) fn add_geometry(
                 build,
             )?;
         }
+    }
+    if collision_omitted {
+        let key = "baozi.robotics.collision_omitted";
+        build
+            .budget
+            .charge_arrays(&[(1, size_of::<(String, MetadataValue)>()), (key.len(), 1)])?;
+        build
+            .scene
+            .metadata
+            .insert(key.into(), MetadataValue::Bool(true));
     }
     Ok(())
 }
