@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use baozi_core::{JointLimits, KinematicJointKind, Scene};
+use baozi_core::{JointLimits, KinematicJointKind, PhysicsMaterial, Scene};
 
 use super::robotics::{self, Link, Numbers, Target, XmlAttr};
 use crate::{ExportContext, ExportError, ExportFormatInfo, FormatExporter};
@@ -43,6 +43,7 @@ impl FormatExporter for UrdfExporter {
         for link in &links {
             ctx.check_cancelled()?;
             write_link(scene, link, ctx, writer)?;
+            write_gazebo_surface(scene, link, ctx, writer)?;
         }
         for link in &links[1..] {
             ctx.check_cancelled()?;
@@ -99,10 +100,86 @@ fn write_link(
                     Numbers(color)
                 )?;
             }
+            if role == "collision"
+                && let Some(physics) = mesh.material.and_then(|id| scene[id].physics)
+            {
+                write_collision_friction(physics, writer)?;
+            }
             writeln!(writer, "    </{role}>")?;
         }
     }
     writeln!(writer, "  </link>")?;
+    Ok(())
+}
+
+fn write_collision_friction(
+    physics: PhysicsMaterial,
+    writer: &mut dyn Write,
+) -> Result<(), ExportError> {
+    if physics.static_friction.is_none() && physics.dynamic_friction.is_none() {
+        return Ok(());
+    }
+    writeln!(
+        writer,
+        "      <drake:proximity_properties xmlns:drake=\"http://drake.mit.edu\">"
+    )?;
+    for (name, value) in [
+        ("mu_static", physics.static_friction),
+        ("mu_dynamic", physics.dynamic_friction),
+    ] {
+        if let Some(value) = value {
+            writeln!(writer, "        <drake:{name} value=\"{value}\"/>")?;
+        }
+    }
+    writeln!(writer, "      </drake:proximity_properties>")?;
+    Ok(())
+}
+
+fn write_gazebo_surface(
+    scene: &Scene,
+    link: &Link<'_>,
+    ctx: &mut ExportContext<'_>,
+    writer: &mut dyn Write,
+) -> Result<(), ExportError> {
+    let mut friction = None;
+    let mut restitution = None;
+    for mesh in &link.collisions {
+        ctx.check_cancelled()?;
+        if let Some(physics) = mesh.material.and_then(|id| scene[id].physics) {
+            let sliding = physics.dynamic_friction.or(physics.static_friction);
+            if friction.zip(sliding).is_some_and(|(a, b)| a != b)
+                || restitution
+                    .zip(physics.restitution)
+                    .is_some_and(|(a, b)| a != b)
+            {
+                ctx.warn_loss("urdf.collision_materials", format!(
+                    "URDF Gazebo collision settings are shared by link {:?}; using the first authored friction and restitution",
+                    link.name,
+                ))?;
+            }
+            friction = friction.or(sliding);
+            restitution = restitution.or(physics.restitution);
+        }
+    }
+    if friction.is_none() && restitution.is_none() {
+        return Ok(());
+    }
+    // Gazebo's URDF converter copies the SDF surface to the link's collisions.
+    writeln!(writer, "  <gazebo reference=\"{}\">", XmlAttr(&link.name))?;
+    writeln!(writer, "    <collision><surface>")?;
+    if let Some(value) = friction {
+        writeln!(
+            writer,
+            "      <friction><ode><mu>{value}</mu><mu2>{value}</mu2></ode></friction>"
+        )?;
+    }
+    if let Some(value) = restitution {
+        writeln!(
+            writer,
+            "      <bounce><restitution_coefficient>{value}</restitution_coefficient><threshold>0</threshold></bounce>"
+        )?;
+    }
+    writeln!(writer, "    </surface></collision>\n  </gazebo>")?;
     Ok(())
 }
 

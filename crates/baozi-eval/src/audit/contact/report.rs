@@ -85,6 +85,10 @@ pub struct ContactPairReport {
     pub body_a: usize,
     /// Index of the second body in [`ContactAuditReport::bodies`].
     pub body_b: usize,
+    /// Display label of the first body, when retained within the report budget.
+    pub label_a: Option<String>,
+    /// Display label of the second body, when retained within the report budget.
+    pub label_b: Option<String>,
     /// Physical result, independently of a mating exemption.
     pub classification: ContactClassification,
     /// Minimum surface distance in meters when measured within the search radius.
@@ -108,6 +112,8 @@ impl ContactPairReport {
         Self {
             body_a,
             body_b,
+            label_a: None,
+            label_b: None,
             classification: ContactClassification::Disjoint,
             min_surface_distance_m: None,
             containment_clearance_m: None,
@@ -205,6 +211,11 @@ pub struct ContactAuditReport {
 }
 
 impl ContactAuditReport {
+    /// Returns the display labels of a pair in A and B order, when retained.
+    pub fn pair_labels(&self, pair: &ContactPairReport) -> [Option<&str>; 2] {
+        [pair.body_a, pair.body_b].map(|index| self.body_label(index))
+    }
+
     /// Returns the occurrence label within the selected contact bodies in source order.
     ///
     /// `None` means the identity or its label could not be retained within the audit limits.
@@ -284,6 +295,11 @@ impl ContactAnalysis {
                     .capacity()
                     .checked_mul(size_of::<ContactPairReport>())?,
             )?
+            .checked_add(self.report.pairs.iter().try_fold(0_usize, |bytes, pair| {
+                bytes
+                    .checked_add(pair.label_a.as_ref().map_or(0, String::capacity))?
+                    .checked_add(pair.label_b.as_ref().map_or(0, String::capacity))
+            })?)?
             .checked_add(
                 self.body_marks
                     .capacity()

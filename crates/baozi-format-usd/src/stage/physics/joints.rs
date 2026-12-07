@@ -1,0 +1,316 @@
+use baozi_core::{
+    AuthoredTransform, JointLimits, KinematicJoint, KinematicJointKind, NodeId, Scene,
+};
+use baozi_import::{DecodeBudget, ImportContext, ImportError};
+use glam::{DMat4, DVec3};
+
+use crate::{
+    copy_text, invalid,
+    layer::{Prim, Value, paths, push},
+    xform,
+};
+
+use super::{Units, authored, boolean, has_schema, omit, rotation, scalar, tuple};
+use crate::stage::{Index, Timeline, add_node, prim_label};
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::stage) fn project(
+    rows: Vec<usize>,
+    index: &Index<'_, '_>,
+    nodes: &[Option<NodeId>],
+    scene: &mut Scene,
+    timeline: &Timeline,
+    units: Units,
+    budget: &DecodeBudget,
+    ctx: &mut ImportContext<'_>,
+) -> Result<(), ImportError> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let (mut names, _reservation) = paths::lookup(rows.len(), ctx)?;
+    let mut world_anchor = None;
+    for row in rows {
+        ctx.check_cancelled()?;
+        let prim = index.nth(row);
+        let path = index.path(row);
+        let mut joint = match read(prim, units) {
+            Ok(Some(joint)) => joint,
+            Ok(None) => continue,
+            Err(reason) => {
+                omit(scene, ctx, path, reason)?;
+                continue;
+            }
+        };
+        let body0 = endpoint(index, row, "physics:body0", nodes, ctx)?;
+        let body1 = endpoint(index, row, "physics:body1", nodes, ctx)?;
+        let (Endpoint::Bound(parent), Endpoint::Bound(Some(child))) = (body0, body1) else {
+            omit(
+                scene,
+                ctx,
+                path,
+                "joint must resolve body1 and at most one body0",
+            )?;
+            continue;
+        };
+        if scene[child].joint.is_some() || parent == Some(child) {
+            omit(
+                scene,
+                ctx,
+                path,
+                "multiple or self-referential joints cannot drive one link",
+            )?;
+            continue;
+        }
+        if !bind(
+            scene,
+            child,
+            parent,
+            &mut world_anchor,
+            timeline,
+            budget,
+            ctx,
+        )? {
+            omit(
+                scene,
+                ctx,
+                path,
+                "joint endpoints cannot be linked while preserving the authored transforms",
+            )?;
+            continue;
+        }
+        let label = prim_label(prim);
+        let label = if label.is_empty() || names.contains_key(label) {
+            path
+        } else {
+            label
+        };
+        joint.name = copy_text(label, ctx)?;
+        while names.contains_key(joint.name.as_str()) {
+            let charge = ctx.reserve_bytes("OpenUSD unique joint name", 1)?;
+            joint
+                .name
+                .try_reserve_exact(1)
+                .map_err(|_| ImportError::allocation("OpenUSD unique joint name", 1))?;
+            joint.name.push('_');
+            charge.commit();
+        }
+        names.insert(copy_text(&joint.name, ctx)?, ());
+        scene[child].joint = Some(joint);
+    }
+    Ok(())
+}
+
+fn read(prim: &Prim<'_>, units: Units) -> Result<Option<KinematicJoint>, ImportError> {
+    if !boolean(prim, "physics:jointEnabled", true)? {
+        return Ok(None);
+    }
+    let kind = match prim.type_name.as_ref() {
+        "PhysicsFixedJoint" => KinematicJointKind::Fixed,
+        "PhysicsRevoluteJoint" => KinematicJointKind::Revolute,
+        "PhysicsPrismaticJoint" => KinematicJointKind::Prismatic,
+        _ => return Err(invalid("unsupported joint schema")),
+    };
+    let mut joint = KinematicJoint::new(prim.name.as_ref(), kind, [0.0; 3]);
+    if kind == KinematicJointKind::Fixed {
+        return Ok(Some(joint));
+    }
+    let axis = match authored(prim, "physics:axis") {
+        None => DVec3::X,
+        Some(value) => match value.text() {
+            Some("X") => DVec3::X,
+            Some("Y") => DVec3::Y,
+            Some("Z") => DVec3::Z,
+            _ => return Err(invalid("joint axis must be X, Y, or Z")),
+        },
+    };
+    let axis = rotation(prim, "physics:localRot1")? * axis;
+    joint.axis = axis.to_array();
+    let angular = kind == KinematicJointKind::Revolute;
+    if angular {
+        let pivot = DVec3::from_array(tuple(prim, "physics:localPos1", [0.0; 3])?);
+        if pivot.cross(axis).length() > 1e-9 {
+            return Err(invalid(
+                "revolute joint pivot must lie on the child link's axis through its origin",
+            ));
+        }
+    }
+    let limit = |name, unbounded| {
+        authored(prim, name)
+            .map_or(Some(unbounded), Value::number)
+            .filter(|&value| value.is_finite() || value == unbounded)
+            .ok_or_else(|| invalid(format_args!("invalid joint {name}")))
+    };
+    let lower = limit("physics:lowerLimit", f64::NEG_INFINITY)?;
+    let upper = limit("physics:upperLimit", f64::INFINITY)?;
+    match [lower.is_finite(), upper.is_finite()] {
+        [true, true] => {
+            let [lower, upper] =
+                [lower, upper].map(|value| if angular { value.to_radians() } else { value });
+            joint.limits = Some(JointLimits::new(lower, upper));
+        }
+        [false, false] if angular => joint.kind = KinematicJointKind::Continuous,
+        [false, false] => (),
+        _ => return Err(invalid("one-sided joint limits are not representable")),
+    }
+    drive(prim, &mut joint, angular, units)?;
+    if !joint.is_valid() {
+        return Err(invalid("invalid joint limits, axis, or dynamics"));
+    }
+    Ok(Some(joint))
+}
+
+fn drive(
+    prim: &Prim<'_>,
+    joint: &mut KinematicJoint,
+    angular: bool,
+    units: Units,
+) -> Result<(), ImportError> {
+    let name = if angular { "angular" } else { "linear" };
+    if !has_schema(prim, &format!("PhysicsDriveAPI:{name}")) {
+        return Ok(());
+    }
+    let field = |attribute| format!("drive:{name}:physics:{attribute}");
+    if authored(prim, &field("type")).is_some_and(|value| value.text() != Some("force"))
+        || scalar(prim, &field("targetPosition"))?.is_some_and(|value| value != 0.0)
+        || scalar(prim, &field("targetVelocity"))?.is_some_and(|value| value != 0.0)
+    {
+        return Err(invalid("joint drive requires force mode and a zero target"));
+    }
+    let convert = |value: f64| {
+        if angular {
+            (value * units.kilograms * units.meters.powi(2)).to_degrees()
+        } else {
+            value * units.kilograms
+        }
+    };
+    joint.damping = scalar(prim, &field("damping"))?.map(convert);
+    joint.stiffness = scalar(prim, &field("stiffness"))?.map(convert);
+    if let Some(value) = authored(prim, &field("maxForce")) {
+        let force = value
+            .number()
+            .filter(|&value| value >= 0.0)
+            .ok_or_else(|| invalid("invalid joint drive maxForce"))?;
+        if force.is_finite() {
+            let limits = joint
+                .limits
+                .as_mut()
+                .ok_or_else(|| invalid("effort limit requires bounded joint motion"))?;
+            limits.effort =
+                Some(force * units.kilograms * units.meters.powi(if angular { 2 } else { 1 }));
+        }
+    }
+    Ok(())
+}
+
+enum Endpoint {
+    Bound(Option<NodeId>),
+    Unresolved,
+}
+
+fn endpoint(
+    index: &Index<'_, '_>,
+    row: usize,
+    name: &str,
+    nodes: &[Option<NodeId>],
+    ctx: &ImportContext<'_>,
+) -> Result<Endpoint, ImportError> {
+    let target = match authored(index.nth(row), name) {
+        None => return Ok(Endpoint::Bound(None)),
+        Some(Value::Array(targets)) => match targets.as_slice() {
+            [] => return Ok(Endpoint::Bound(None)),
+            [target] => target,
+            _ => return Ok(Endpoint::Unresolved),
+        },
+        Some(target) => target,
+    };
+    let Value::Path(path) = target else {
+        return Ok(Endpoint::Unresolved);
+    };
+    if path.is_empty() {
+        return Ok(Endpoint::Bound(None));
+    }
+    Ok(index
+        .resolve_path(row, path, ctx)?
+        .and_then(|row| nodes[row])
+        .map_or(Endpoint::Unresolved, |node| Endpoint::Bound(Some(node))))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bind(
+    scene: &mut Scene,
+    child: NodeId,
+    parent: Option<NodeId>,
+    world_anchor: &mut Option<NodeId>,
+    timeline: &Timeline,
+    budget: &DecodeBudget,
+    ctx: &ImportContext<'_>,
+) -> Result<bool, ImportError> {
+    let old_parent = scene[child].parent;
+    let mut nearest_body = None;
+    let mut cursor = old_parent;
+    while let Some(id) = cursor {
+        ctx.check_cancelled()?;
+        if parent == Some(id) {
+            return Ok(true);
+        }
+        if scene[id].rigid_body.is_some() || scene[id].joint.is_some() {
+            nearest_body = Some(id);
+            break;
+        }
+        cursor = scene[id].parent;
+    }
+    if parent.is_none() && old_parent.is_some() && nearest_body.is_none() {
+        return Ok(true);
+    }
+    // A reset or externally related body may start in another namespace branch.
+    // Reparent its static frame without moving it in world space.
+    let Some(world) = static_world(scene, Some(child), None, timeline, ctx)? else {
+        return Ok(false);
+    };
+    let Some(parent_world) = static_world(scene, parent, Some(child), timeline, ctx)? else {
+        return Ok(false);
+    };
+    if parent_world.determinant() == 0.0 {
+        return Ok(false);
+    }
+    let Ok(local) = xform::to_scene_matrix(parent_world.inverse() * world) else {
+        return Ok(false);
+    };
+    let parent = match parent.or(*world_anchor) {
+        Some(parent) => parent,
+        None => {
+            let anchor = add_node(scene, None, None, AuthoredTransform::IDENTITY, budget, ctx)?;
+            *world_anchor = Some(anchor);
+            anchor
+        }
+    };
+    push(&mut scene[parent].children, child, budget)?;
+    if let Some(old_parent) = old_parent {
+        scene[old_parent].children.retain(|&id| id != child);
+    } else {
+        scene.roots.retain(|&id| id != child);
+    }
+    scene[child].parent = Some(parent);
+    scene[child].transform = AuthoredTransform::Matrix(local);
+    Ok(true)
+}
+
+fn static_world(
+    scene: &Scene,
+    mut node: Option<NodeId>,
+    rejected: Option<NodeId>,
+    timeline: &Timeline,
+    ctx: &ImportContext<'_>,
+) -> Result<Option<DMat4>, ImportError> {
+    let mut world = DMat4::IDENTITY;
+    while let Some(id) = node {
+        ctx.check_cancelled()?;
+        if Some(id) == rejected || timeline.has_motion(id) {
+            return Ok(None);
+        }
+        let local = scene[id].transform.to_matrix().to_cols_array_2d();
+        world = DMat4::from_cols_array_2d(&local.map(|column| column.map(f64::from))) * world;
+        node = scene[id].parent;
+    }
+    Ok(Some(world))
+}

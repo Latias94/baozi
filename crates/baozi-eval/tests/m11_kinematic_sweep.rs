@@ -479,6 +479,10 @@ fn sweep_catches_a_collision_at_sixty_degrees_after_a_clear_rest_pose() {
     assert!(!hit.is_direct_joint_neighbor);
     assert_eq!(hit.min_surface_distance_m, 0.0);
     assert_eq!(hit.classification, ContactClassification::Intersecting);
+    let message = report.intersection_message.as_deref().unwrap();
+    assert!(
+        message.contains("shoulder=1.0472") && message.contains("base/shoulder <-> base/obstacle")
+    );
 }
 
 #[test]
@@ -514,6 +518,7 @@ fn direct_joint_neighbors_require_an_explicit_exemption_and_remain_reported() {
     config.exempt_direct_joint_neighbors = true;
     let exempt = analyze_kinematic_sweep(&scene, &config, None).unwrap();
     assert!(exempt.passed);
+    assert!(exempt.intersection_message.is_none());
     assert_eq!(exempt.collisions, report.collisions);
 }
 

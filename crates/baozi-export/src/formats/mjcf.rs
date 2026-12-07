@@ -251,6 +251,14 @@ fn write_body(
             } else if !massless && let Some(sliding) = sliding {
                 write!(writer, " friction=\"{sliding} 0.005 0.0001\"")?;
             }
+            if !massless && let Some(restitution) = physics.and_then(|physics| physics.restitution)
+            {
+                // Convert restitution to the damping ratio of an underdamped spring-damper.
+                // MuJoCo's contact impedance and solver also affect the resulting bounce.
+                let log = restitution.max(f64::MIN_POSITIVE).ln();
+                let ratio = (-log / log.hypot(std::f64::consts::PI)).max(1e-6);
+                write!(writer, " solref=\"0.02 {ratio}\"")?;
+            }
             if massless {
                 write!(writer, " mass=\"0\"")?;
             } else if let Some(density) = physics.and_then(|physics| physics.density_kg_m3) {

@@ -6,9 +6,9 @@ use crate::WidePose;
 
 use super::ContactAuditConfig;
 use super::control::{Stop, Work, WorkResult, sort};
-use super::distance::Witness;
-use super::math::Point;
+use super::distance::{Closest, Witness};
 use super::report::{ContactBody, ContactClassification, ContactDiagnostics};
+use super::tri_tri::Triangle;
 use frame::{LocalFrame, WorldFrame};
 
 const KEY: &str = "baozi_mating_relations_v1";
@@ -67,6 +67,7 @@ impl Membership {
 struct Candidate {
     relation: usize,
     flip: bool,
+    proof_radius: f64,
 }
 
 #[derive(Default)]
@@ -284,7 +285,7 @@ impl Relations {
         &mut self,
         bodies: [ContactBody; 2],
         classification: ContactClassification,
-        distance: f64,
+        [distance, contact_tolerance]: [f64; 2],
         diagnostics: &mut ContactDiagnostics,
         work: &mut Work<'_>,
     ) -> WorkResult<Active<'_>> {
@@ -295,7 +296,13 @@ impl Relations {
                 ContactClassification::Contact | ContactClassification::NearGap
             )
         {
-            match self.collect_candidates(bodies, classification, distance, diagnostics, work) {
+            match self.collect_candidates(
+                bodies,
+                classification,
+                [distance, contact_tolerance],
+                diagnostics,
+                work,
+            ) {
                 Err(Stop::Budget) => {
                     self.budget_exceeded = true;
                     self.candidates.clear();
@@ -303,14 +310,22 @@ impl Relations {
                 result => result?,
             }
         }
-        Ok(Active { relations: self })
+        let proof_radius = self
+            .candidates
+            .iter()
+            .map(|c| c.proof_radius)
+            .fold(0.0, f64::max);
+        Ok(Active {
+            relations: self,
+            proof_radius,
+        })
     }
 
     fn collect_candidates(
         &mut self,
         [a, b]: [ContactBody; 2],
         classification: ContactClassification,
-        distance: f64,
+        [distance, contact_tolerance]: [f64; 2],
         diagnostics: &mut ContactDiagnostics,
         work: &mut Work<'_>,
     ) -> WorkResult<()> {
@@ -356,9 +371,8 @@ impl Relations {
             };
             let forward = a.sides & TARGET != 0 && b.sides & CHILD != 0;
             let reverse = a.sides & CHILD != 0 && b.sides & TARGET != 0;
-            if (forward || reverse)
-                && self.frames[entry.relation].eligible(classification, distance)
-            {
+            let frame = &self.frames[entry.relation];
+            if (forward || reverse) && frame.eligible(classification, distance) {
                 if deformed {
                     diagnostics.deformed_mating_pairs += 1;
                     break;
@@ -369,6 +383,7 @@ impl Relations {
                 self.candidates.push(Candidate {
                     relation: entry.relation,
                     flip: !forward,
+                    proof_radius: frame.proof_radius(contact_tolerance, distance),
                 });
             }
         }
@@ -378,6 +393,7 @@ impl Relations {
 
 pub(super) struct Active<'a> {
     relations: &'a mut Relations,
+    pub(super) proof_radius: f64,
 }
 
 impl Active<'_> {
@@ -405,34 +421,49 @@ impl Active<'_> {
     }
 
     pub(super) fn observe(&mut self, witness: Witness, work: &mut Work<'_>) -> WorkResult<()> {
-        self.retain(work, |frame, flip| {
-            let pair = if flip { witness.flip() } else { witness };
+        self.retain(work, |frame, candidate| {
+            let pair = if candidate.flip {
+                witness.flip()
+            } else {
+                witness
+            };
             frame.matches(pair.a, pair.b, pair.distance)
         })
     }
 
-    pub(super) fn observe_region(
+    pub(super) fn observe_features(
         &mut self,
-        a: [Point; 3],
-        b: [Point; 3],
-        limit: f64,
+        zone: &Closest,
+        [a, b]: [&Triangle; 2],
         work: &mut Work<'_>,
     ) -> WorkResult<()> {
-        self.retain(work, |frame, flip| {
-            let (target, child) = if flip { (b, a) } else { (a, b) };
-            frame.covers_region(target, child, limit)
+        self.retain(work, |frame, candidate| {
+            let limit = candidate.proof_radius;
+            if zone.lower > limit {
+                return true;
+            }
+            let (target, child) = if candidate.flip { (b, a) } else { (a, b) };
+            frame.covers_region(target.points, child.points, limit)
+                && zone.witnesses(limit).all(|witness| {
+                    let pair = if candidate.flip {
+                        witness.flip()
+                    } else {
+                        witness
+                    };
+                    frame.matches(pair.a, pair.b, pair.distance)
+                })
         })
     }
 
     fn retain(
         &mut self,
         work: &mut Work<'_>,
-        keep: impl Fn(&WorldFrame, bool) -> bool,
+        keep: impl Fn(&WorldFrame, Candidate) -> bool,
     ) -> WorkResult<()> {
         let mut index = 0;
         while index < self.relations.candidates.len() && self.check_candidate(work)? {
             let candidate = self.relations.candidates[index];
-            if keep(&self.relations.frames[candidate.relation], candidate.flip) {
+            if keep(&self.relations.frames[candidate.relation], candidate) {
                 index += 1;
             } else {
                 self.relations.candidates.swap_remove(index);

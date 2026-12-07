@@ -6,7 +6,6 @@ use std::{
 
 use baozi_core::{CancellationToken, KinematicJointKind, MetadataValue, NodeId, Scene};
 
-use crate::occurrence::contact_owner;
 use crate::pose::{evaluate_joint_pose_into, prismatic_axis, validate_joint_scene};
 use crate::{EvalError, ScenePose, check_cancelled, checkpoint};
 
@@ -97,6 +96,12 @@ pub struct KinematicSweepReport {
     pub incomplete: bool,
     /// The first diagnostic explaining incomplete results.
     pub incomplete_reason: Option<String>,
+    /// A named example of a non-exempt intersection, when both labels were retained.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub intersection_message: Option<String>,
     /// Names of movable joints in scene node order, including joints with no sampled range.
     /// Admission failures can leave this empty.
     pub movable_joints: Vec<String>,
@@ -148,6 +153,7 @@ pub fn analyze_kinematic_sweep(
         passed: true,
         incomplete: false,
         incomplete_reason: None,
+        intersection_message: None,
         movable_joints: Vec::new(),
         samples_per_joint: samples,
         max_step_rad: None,
@@ -155,11 +161,20 @@ pub fn analyze_kinematic_sweep(
         pose_evaluations: 0,
         collisions: Vec::new(),
     };
-    if scene.metadata.get("baozi.robotics.collision_omitted") == Some(&MetadataValue::Bool(true)) {
-        report.mark_incomplete(|| {
-            "source robotics collision geometry was omitted during import".into()
-        });
-        return Ok(report);
+    for (key, reason) in [
+        (
+            "baozi.robotics.collision_omitted",
+            "source robotics collision geometry was omitted during import",
+        ),
+        (
+            "baozi.usd.physics_omitted",
+            "source OpenUSD physics was omitted during import",
+        ),
+    ] {
+        if scene.metadata.get(key) == Some(&MetadataValue::Bool(true)) {
+            report.mark_incomplete(|| reason.into());
+            return Ok(report);
+        }
     }
 
     let storage = joint_storage(scene, cancellation)?;
@@ -496,13 +511,25 @@ impl KinematicSweepReport {
                 });
                 continue;
             };
-            let node_a = contact_owner(scene, a);
-            let node_b = contact_owner(scene, b);
-            let is_direct_joint_neighbor =
-                direct_joint(scene, node_a, node_b) || direct_joint(scene, node_b, node_a);
-            self.passed &= pair.exempted_mating || (exempt_neighbors && is_direct_joint_neighbor);
-            let label_a = contacts.body_label(pair.body_a);
-            let label_b = contacts.body_label(pair.body_b);
+            let node_a = contact::link_owner(scene, a, || check_cancelled(cancellation))?;
+            let node_b = contact::link_owner(scene, b, || check_cancelled(cancellation))?;
+            let is_direct_joint_neighbor = direct_joint_parent(scene, node_a, cancellation)?
+                == Some(node_b)
+                || direct_joint_parent(scene, node_b, cancellation)? == Some(node_a);
+            let exempted = pair.exempted_mating || (exempt_neighbors && is_direct_joint_neighbor);
+            self.passed &= exempted;
+            let [label_a, label_b] = contacts.pair_labels(pair);
+            if !exempted && self.intersection_message.is_none() {
+                self.intersection_message = contact::describe_intersection(
+                    [label_a, label_b],
+                    pair.min_surface_distance_m,
+                )
+                .map(|details| {
+                    format!(
+                        "Kinematic sweep found an intersection at {diagnostic_label}: {details}"
+                    )
+                });
+            }
             let bytes = payload_bytes.and_then(|bytes| {
                 bytes
                     .checked_add(label_a.map_or(0, str::len))?
@@ -571,8 +598,16 @@ impl KinematicSweepReport {
     }
 }
 
-fn direct_joint(scene: &Scene, child: NodeId, parent: NodeId) -> bool {
-    scene[child].parent == Some(parent) && scene[child].joint.is_some()
+fn direct_joint_parent(
+    scene: &Scene,
+    child: NodeId,
+    cancellation: Option<&CancellationToken>,
+) -> Result<Option<NodeId>, EvalError> {
+    let node = &scene[child];
+    node.parent
+        .filter(|_| node.joint.is_some())
+        .map(|parent| contact::link_owner(scene, parent, || check_cancelled(cancellation)))
+        .transpose()
 }
 
 fn copy_text(source: &str) -> Result<String, EvalError> {

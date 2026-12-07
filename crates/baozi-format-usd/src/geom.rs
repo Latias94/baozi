@@ -180,6 +180,7 @@ pub(crate) fn read<'a>(
     let mut points = budget.array(point_count, "OpenUSD generated vertex map")?;
     let mut bindings = budget.array(1, "OpenUSD mesh material bindings")?;
     let mut binding_owners = budget.array(1, "OpenUSD material binding owners")?;
+    let mut subset_physics = budget.array(1, "OpenUSD subset physics materials")?;
     for point in 0..point_count {
         checkpoint(point, ctx)?;
         points.push(point as u32);
@@ -187,6 +188,7 @@ pub(crate) fn read<'a>(
     source_points.push(points);
     bindings.push(mesh::material_binding(prim, ctx)?.map(|binding| binding.target));
     binding_owners.push(None);
+    subset_physics.push(None);
     primitives.push(primitive);
     let mut mesh = LogicalMesh::new(primitives);
     mesh.name = Some(owned_name(&prim.name, budget)?);
@@ -197,6 +199,7 @@ pub(crate) fn read<'a>(
         source_points,
         bindings,
         binding_owners,
+        subset_physics,
     })
 }
 

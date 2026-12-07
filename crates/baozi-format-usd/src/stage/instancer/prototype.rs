@@ -389,44 +389,10 @@ fn path_items<'a, 'data>(value: &'a Value<'data>) -> Option<&'a [Value<'data>]> 
 pub(super) fn target(
     index: &Index<'_, '_>,
     owner: usize,
-    mut path: &str,
+    path: &str,
     ctx: &ImportContext<'_>,
 ) -> Result<Option<usize>, ImportError> {
-    ctx.check_cancelled()?;
-    if path.starts_with('/') {
-        return Ok(index.ordinal(path));
-    }
-    if path.is_empty() {
-        return Ok(None);
-    }
-    let mut anchor = Some(owner);
-    path = path.strip_prefix("./").unwrap_or(path);
-    while let Some(rest) = path.strip_prefix("../").or((path == "..").then_some("")) {
-        ctx.check_cancelled()?;
-        let Some(row) = anchor else {
-            return Ok(None);
-        };
-        anchor = index.parent(row);
-        path = rest;
-    }
-    if matches!(path, "" | ".") {
-        return Ok(anchor);
-    }
-    let prefix = anchor.map_or("", |row| index.path(row));
-    let len = prefix
-        .len()
-        .checked_add(path.len())
-        .and_then(|n| n.checked_add(1))
-        .ok_or_else(|| invalid("point prototype path length overflows"))?;
-    let _bytes = ctx.reserve_bytes("OpenUSD point prototype path", len as u64)?;
-    let mut absolute = String::new();
-    absolute
-        .try_reserve_exact(len)
-        .map_err(|_| ImportError::allocation("OpenUSD point prototype path", len))?;
-    absolute.push_str(prefix);
-    absolute.push('/');
-    absolute.push_str(path);
-    Ok(index.ordinal(&absolute))
+    index.resolve_path(owner, path, ctx)
 }
 
 #[derive(Clone, Copy)]

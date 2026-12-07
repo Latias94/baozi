@@ -1,6 +1,6 @@
 use super::ContactAuditConfig;
 use super::control::{Work, WorkResult};
-use super::distance::{self, Closest, Witness};
+use super::distance::{self, Witness};
 use super::extract::Body;
 use super::math::{Bounds, Point};
 use super::mating::{Active, Relations};
@@ -123,7 +123,10 @@ pub(super) fn pair(
     let mut active = relations.start_pair(
         identities,
         report.classification,
-        report.min_surface_distance_m.unwrap_or(0.0),
+        [
+            report.min_surface_distance_m.unwrap_or(0.0),
+            config.contact_tolerance_meters,
+        ],
         &mut analysis.report.diagnostics,
         work,
     )?;
@@ -132,14 +135,7 @@ pub(super) fn pair(
     } else {
         config.near_gap_threshold_meters
     };
-    attribute_zones(
-        report,
-        [a, b],
-        [limit, config.near_gap_threshold_meters],
-        analysis,
-        &mut active,
-        work,
-    )
+    attribute_zones(report, [a, b], limit, analysis, &mut active, work)
 }
 
 fn observations(body: &Body, work: &mut Work<'_>) -> WorkResult<Vec<Observation>> {
@@ -300,7 +296,7 @@ impl Query<'_> {
 fn attribute_zones(
     report: &mut ContactPairReport,
     [a, b]: [&Body; 2],
-    [limit, near]: [f64; 2],
+    limit: f64,
     analysis: &mut ContactAnalysis,
     active: &mut Active<'_>,
     work: &mut Work<'_>,
@@ -308,17 +304,22 @@ fn attribute_zones(
     let mut marked_a = zone_marks(a, work)?;
     let mut marked_b = zone_marks(b, work)?;
     let mut found = false;
+    let proof_radius = active.proof_radius;
     a.tree
         .visit_pairs(&b.tree, limit, work, |left, right, work| {
             let (a, b) = (&a.triangles[left], &b.triangles[right]);
-            if a.bounds.distance_lower(b.bounds) > limit {
+            let lower = a.bounds.distance_lower(b.bounds);
+            if lower > limit {
                 return Ok(());
             }
+            let prove = active.is_active() && lower <= proof_radius;
             work.check_triangle()?;
             let hit = match tri_tri::intersect(a, b) {
                 Ok(hit) => hit,
                 Err(_) => {
-                    active.reject();
+                    if prove {
+                        active.reject();
+                    }
                     return Ok(());
                 }
             };
@@ -335,13 +336,16 @@ fn attribute_zones(
                     )?;
                 }
             }
-            if !marked || active.is_active() {
+            if !marked || prove {
                 match distance::triangles(a, b) {
                     Ok(zone) => {
                         marked |= zone.upper <= limit;
-                        observe_features(&zone, a, b, near, active, work)?;
+                        if prove {
+                            active.observe_features(&zone, [a, b], work)?;
+                        }
                     }
-                    Err(_) => active.reject(),
+                    Err(_) if prove => active.reject(),
+                    Err(_) => (),
                 }
             }
             if marked {
@@ -351,18 +355,18 @@ fn attribute_zones(
             }
             Ok(())
         })?;
-    if limit < near && active.is_active() {
-        // The farther zones affect exemptions only. Use the independent mating allowance.
+    if limit < proof_radius && active.is_active() {
+        // Proof can include zones beyond the reporting limit for a tightly scoped query.
         a.tree
-            .visit_pairs_while(&b.tree, near, work, |left, right, work| {
+            .visit_pairs_while(&b.tree, proof_radius, work, |left, right, work| {
                 if !active.check_candidate(work)? {
                     return Ok(false);
                 }
                 let (a, b) = (&a.triangles[left], &b.triangles[right]);
                 let lower = a.bounds.distance_lower(b.bounds);
-                if lower > limit && lower <= near {
+                if lower > limit && lower <= proof_radius {
                     match distance::triangles(a, b) {
-                        Ok(zone) => observe_features(&zone, a, b, near, active, work)?,
+                        Ok(zone) => active.observe_features(&zone, [a, b], work)?,
                         Err(_) => active.reject(),
                     }
                 }
@@ -379,26 +383,6 @@ fn attribute_zones(
     apply_zone_marks(b, &marked_b, mark, analysis, work)?;
     work.release(marked_a);
     work.release(marked_b);
-    Ok(())
-}
-
-fn observe_features(
-    zone: &Closest,
-    a: &tri_tri::Triangle,
-    b: &tri_tri::Triangle,
-    near: f64,
-    active: &mut Active<'_>,
-    work: &mut Work<'_>,
-) -> WorkResult<()> {
-    if active.is_active() && zone.lower <= near {
-        active.observe_region(a.points, b.points, near, work)?;
-        for witness in zone.witnesses(near) {
-            if !active.is_active() {
-                break;
-            }
-            active.observe(witness, work)?;
-        }
-    }
     Ok(())
 }
 

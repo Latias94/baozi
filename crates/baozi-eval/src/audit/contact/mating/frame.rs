@@ -145,6 +145,12 @@ impl LocalFrame {
 }
 
 impl WorldFrame {
+    pub(super) fn proof_radius(&self, contact_tolerance: f64, distance: f64) -> f64 {
+        // Cap the band padding by the gap so a wide declaration band cannot
+        // draw distant surfaces into proof of a tight mating.
+        (self.gap.max(distance) + self.band.min(self.gap) + contact_tolerance).min(f64::MAX)
+    }
+
     pub(super) fn eligible(&self, classification: ContactClassification, distance: f64) -> bool {
         self.gap >= 0.0
             && match classification {

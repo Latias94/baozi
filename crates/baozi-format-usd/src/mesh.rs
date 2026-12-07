@@ -14,7 +14,7 @@ mod subsets;
 mod topology;
 
 pub(crate) use primvars::{color_space, uses_primvar};
-pub(crate) use subsets::{MaterialBinding, material_binding};
+pub(crate) use subsets::{MaterialBinding, material_binding, physics_binding};
 
 #[cfg(test)]
 mod tests;
@@ -29,6 +29,8 @@ pub(crate) struct Geometry<'a> {
     pub(crate) bindings: Vec<Option<&'a str>>,
     /// Subset name for each relative subset binding. Other targets use the mesh anchor.
     pub(crate) binding_owners: Vec<Option<&'a str>>,
+    /// Physics material and owning subset name, in primitive order.
+    pub(crate) subset_physics: Vec<Option<(&'a str, &'a str)>>,
 }
 
 pub(crate) fn read<'a, 'data>(
@@ -66,6 +68,7 @@ fn read_projected<'a, 'data>(
     let mut source_points = budget.array(groups.len(), "OpenUSD point maps")?;
     let mut bindings = budget.array(groups.len(), "OpenUSD mesh material bindings")?;
     let mut binding_owners = budget.array(groups.len(), "OpenUSD material binding owners")?;
+    let mut subset_physics = budget.array(groups.len(), "OpenUSD subset physics materials")?;
     for group in groups {
         context.check_cancelled()?;
         let seam_normals = if morph_normals {
@@ -82,6 +85,7 @@ fn read_projected<'a, 'data>(
         source_points.push(points);
         bindings.push(group.binding.target);
         binding_owners.push(group.binding.subset);
+        subset_physics.push(group.binding.physics);
     }
     context.check_cancelled()?;
     let mut mesh = LogicalMesh::new(primitives);
@@ -92,6 +96,7 @@ fn read_projected<'a, 'data>(
         source_points,
         bindings,
         binding_owners,
+        subset_physics,
     })
 }
 

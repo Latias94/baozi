@@ -18,7 +18,7 @@ use baozi_import::{
 };
 
 use crate::layer::{Value, push};
-use crate::stage::Index;
+use crate::stage::{Index, physics, prim_label};
 use crate::{Files, copy_text};
 
 mod image;
@@ -67,7 +67,8 @@ pub(crate) struct Materials {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Variant {
-    material: usize,
+    material: Option<usize>,
+    physics: Option<usize>,
     samples: [Option<SampleKey>; INPUTS.len()],
     double_sided: bool,
 }
@@ -93,8 +94,9 @@ impl Materials {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn resolve(
         &mut self,
-        binding: &str,
-        owner_path: &str,
+        surface: Option<(&str, &str)>,
+        physical: Option<usize>,
+        units: physics::Units,
         index: &Index<'_, '_>,
         files: &Files<'_>,
         primitive: &Primitive,
@@ -103,6 +105,9 @@ impl Materials {
         budget: &DecodeBudget,
         ctx: &mut ImportContext<'_>,
     ) -> Result<Option<MaterialId>, ImportError> {
+        if surface.is_none() && physical.is_none() {
+            return Ok(None);
+        }
         ctx.check_cancelled()?;
         let mut network = Network {
             index,
@@ -110,32 +115,34 @@ impl Materials {
             ctx,
             report_losses: true,
         };
-        let Some(target) = network.lookup(owner_path, binding)? else {
-            let location = network.location();
-            network.ctx.recover(
-                "usd.material_binding",
-                format!("OpenUSD {owner_path}.material:binding: cannot resolve {binding}"),
-                Some(location),
-            )?;
-            return Ok(None);
+        let target = surface_target(surface, &mut network)?;
+        let physical = physical.or_else(|| {
+            target.filter(|&row| physics::has_schema(index.nth(row), "PhysicsMaterialAPI"))
+        });
+        let prepared = match target {
+            Some(row)
+                if physical != Some(row)
+                    || index
+                        .nth(row)
+                        .properties
+                        .iter()
+                        .any(|p| p.name.starts_with("outputs:")) =>
+            {
+                Prepared::read(row, primitive, &mut network)?
+            }
+            _ => None,
         };
-        if network.prim(target).type_name != "Material" {
-            network.loss(
-                target,
-                "usd.material_binding",
-                "material:binding",
-                "binding target must be a Material prim",
-            )?;
+        if prepared.is_none() && physical.is_none() {
             return Ok(None);
         }
-        let Some(prepared) = Prepared::read(target, primitive, &mut network)? else {
-            return Ok(None);
-        };
         // Texture sampling and double-sidedness can vary by primitive even
         // when the binding resolves to the same Material prim.
         let key = Variant {
             material: target,
-            samples: prepared.samples.map(|sample| sample.map(Sample::key)),
+            physics: physical,
+            samples: prepared.as_ref().map_or([None; INPUTS.len()], |prepared| {
+                prepared.samples.map(|sample| sample.map(Sample::key))
+            }),
             double_sided,
         };
         if let Some(&id) = self
@@ -145,7 +152,17 @@ impl Materials {
         {
             return Ok(Some(id));
         }
-        let Prepared {
+        let row = target.or(physical).expect("a resolved material");
+        let mut material = Material::default();
+        material.name = Some(copy_text(prim_label(network.prim(row)), network.ctx)?);
+        material.double_sided = double_sided;
+        if let Some(physical) = physical {
+            match physics::material(index.nth(physical), units) {
+                Ok(value) => material.physics = value,
+                Err(reason) => physics::omit(scene, network.ctx, index.path(physical), reason)?,
+            }
+        }
+        let Some(Prepared {
             shader,
             model,
             specular,
@@ -153,7 +170,12 @@ impl Materials {
             uniform: mut values,
             samples,
             controls,
-        } = prepared;
+        }) = prepared
+        else {
+            return self
+                .store(row, material, key, &mut network, scene, budget)
+                .map(Some);
+        };
         let (cutoff, ior) = if let Some(controls) = controls {
             (controls.cutoff, controls.ior)
         } else {
@@ -174,10 +196,7 @@ impl Materials {
                 "negative IOR cannot be represented",
             )?;
         }
-        let mut material = Material::default();
-        material.name = Some(copy_text(&network.prim(target).name, network.ctx)?);
         material.ior = Some(ior.max(0.0));
-        material.double_sided = double_sided;
         let mut bindings = [None; INPUTS.len()];
         for (slot, sample) in samples.into_iter().enumerate() {
             if (matches!(slot, COAT_ROUGHNESS | COAT_NORMAL)
@@ -274,8 +293,21 @@ impl Materials {
             "OpenUSD material texture slots",
         )?;
         material.bindings.extend(bindings.into_iter().flatten());
+        self.store(row, material, key, &mut network, scene, budget)
+            .map(Some)
+    }
+
+    fn store(
+        &mut self,
+        row: usize,
+        mut material: Material,
+        key: Variant,
+        network: &mut Network<'_, '_, '_, '_>,
+        scene: &mut Scene,
+        budget: &DecodeBudget,
+    ) -> Result<MaterialId, ImportError> {
         crate::custom_properties::capture(
-            network.prim(target),
+            network.prim(row),
             &mut material.metadata,
             budget,
             network.ctx,
@@ -290,7 +322,7 @@ impl Materials {
             id
         } else {
             let id = MaterialId::try_from(scene.materials.len()).map_err(|_| {
-                network.invalid(target, "outputs:surface", "material index exceeds u32")
+                network.invalid(row, "outputs:surface", "material index exceeds u32")
             })?;
             if !self.materials_by_name.contains_key(name) {
                 reserve_entry(
@@ -304,19 +336,48 @@ impl Materials {
             push(&mut scene.materials, material, budget)?;
             id
         };
-        if !self.layers.contains_key(files.origin) {
-            budget.charge_arrays(&[(files.origin.as_str().len(), 1)])?;
+        let origin = network.files.origin;
+        if !self.layers.contains_key(origin) {
+            budget.charge_arrays(&[(origin.as_str().len(), 1)])?;
             reserve_entry(&mut self.layers, budget, "OpenUSD material layers")?;
-            self.layers.insert(files.origin.clone(), HashMap::new());
+            self.layers.insert(origin.clone(), HashMap::new());
         }
         let variants = self
             .layers
-            .get_mut(files.origin)
+            .get_mut(origin)
             .expect("material layer registered");
         reserve_entry(variants, budget, "OpenUSD material variants")?;
         variants.insert(key, id);
-        Ok(Some(id))
+        Ok(id)
     }
+}
+
+fn surface_target(
+    surface: Option<(&str, &str)>,
+    network: &mut Network<'_, '_, '_, '_>,
+) -> Result<Option<usize>, ImportError> {
+    let Some((owner, binding)) = surface else {
+        return Ok(None);
+    };
+    let Some(target) = network.lookup(owner, binding)? else {
+        let location = network.location();
+        network.ctx.recover(
+            "usd.material_binding",
+            format!("OpenUSD {owner}.material:binding: cannot resolve {binding}"),
+            Some(location),
+        )?;
+        return Ok(None);
+    };
+    if network.prim(target).type_name != "Material" {
+        network.loss(
+            target,
+            "usd.material_binding",
+            "material:binding",
+            "binding target must be a Material prim",
+        )?;
+        return Ok(None);
+    }
+    Ok(Some(target))
 }
 
 const DIFFUSE: usize = 0;

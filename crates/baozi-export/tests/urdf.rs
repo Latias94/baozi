@@ -23,6 +23,33 @@ fn exports_a_single_root_link_by_extension() {
     assert!(std::str::from_utf8(&bytes).unwrap().contains("<link "));
 }
 
+#[test]
+fn unpainted_proxy_inherits_surface_properties_in_urdf_extensions() {
+    let mut scene = robot(1.0);
+    let proxy = scene.nodes[1].mesh_instances[2];
+    let mesh = scene[proxy].mesh;
+    let material = scene[mesh].primitives[0].material.take().unwrap();
+    scene[material].physics.as_mut().unwrap().restitution = Some(0.5);
+    let (assets, report) = Exporter::default()
+        .with_mode(ExportMode::Strict)
+        .export_to_memory("robot.urdf", &scene)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let xml = text(&assets);
+    let arm = link(xml, "arm");
+    assert!(arm.contains("<drake:mu_static value=\"0.9\"/>"));
+    assert!(arm.contains("<drake:mu_dynamic value=\"0.7\"/>"));
+    let gazebo = xml
+        .split_once("<gazebo reference=\"arm\">")
+        .unwrap()
+        .1
+        .split_once("</gazebo>")
+        .unwrap()
+        .0;
+    assert!(gazebo.contains("<restitution_coefficient>0.5</restitution_coefficient>"));
+    assert!(gazebo.contains("<mu>0.7</mu><mu2>0.7</mu2>"));
+}
+
 fn link<'a>(xml: &'a str, name: &str) -> &'a str {
     xml.split_once(&format!("<link name=\"{name}\">"))
         .unwrap()

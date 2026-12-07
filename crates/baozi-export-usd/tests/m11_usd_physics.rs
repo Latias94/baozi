@@ -3,10 +3,13 @@ use std::f64::consts::FRAC_PI_2;
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationClipId, AnimationInterpolation, AnimationTarget,
     AnimationValues, AuthoredTransform, CollisionRole, JointLimits, KinematicJoint,
-    KinematicJointKind, LogicalMesh, Mat4, Material, Node, NodeId, PhysicsMaterial, Primitive,
-    Quat, RigidBodyKind, RigidBodyPhysics, Scene, SceneSpace, TopologyKind, Vec3,
+    KinematicJointKind, LogicalMesh, Mat4, Material, MetadataValue, Node, NodeId, PhysicsMaterial,
+    Primitive, Quat, RigidBodyKind, RigidBodyPhysics, Scene, SceneSpace, TopologyKind, Vec3,
 };
-use baozi_eval::{SceneEvaluator, ScenePose};
+use baozi_eval::{
+    ContactAuditConfig, KinematicSweepConfig, SceneEvaluator, ScenePose, analyze_scene_contacts,
+    audit::analyze_kinematic_sweep,
+};
 use baozi_export::{ExportErrorKind, ExportMode, ExportRegistry, ExportedAssets, Exporter};
 use baozi_export_usd::{UsdExportOptions, UsdExporter};
 use baozi_format_usd::UsdImporter;
@@ -531,6 +534,196 @@ fn read_back(assets: ExportedAssets) -> Scene {
 }
 
 #[test]
+fn usd_physics_roundtrip_reconstructs_bodies_joints_material_and_roles() {
+    let mut scene = articulated();
+    let arm = NodeId(1);
+    scene[arm].rigid_body.as_mut().unwrap().inertia_tensor = [6.0, 4.0, 3.0, 1.0, -0.75, 0.5];
+    let mut slide = Node::new();
+    slide.name = Some("Slide".into());
+    slide.rigid_body = Some(RigidBodyPhysics::new(
+        RigidBodyKind::Kinematic,
+        1.5,
+        [0.25, 0.0, -0.5],
+        [2.0, 3.0, 4.0, 0.0, 0.0, 0.0],
+    ));
+    let mut joint = KinematicJoint::new(
+        "Slide axis",
+        KinematicJointKind::Prismatic,
+        [0.0, -1.0, 0.0],
+    );
+    joint.limits = Some(JointLimits::new(-5.0, 17.0));
+    slide.joint = Some(joint);
+    let mut tip = Node::new();
+    tip.name = Some("Tip".into());
+    tip.rigid_body = scene[NodeId(0)].rigid_body;
+    tip.joint = Some(KinematicJoint::new(
+        "Mount",
+        KinematicJointKind::Fixed,
+        [0.0; 3],
+    ));
+    let slide = scene.add_child_node(arm, slide).unwrap();
+    scene.add_child_node(slide, tip).unwrap();
+
+    for encoding in ENCODINGS {
+        let path = format!("robot.{encoding}");
+        let (assets, _) = exporter().export_to_memory(&path, &scene).unwrap();
+        let restored = read_physics(assets);
+        let node = |name: &str| {
+            restored
+                .nodes
+                .iter()
+                .position(|n| n.name.as_deref() == Some(name))
+                .map(|id| NodeId(id as u32))
+                .unwrap()
+        };
+        for (original, decoded) in scene
+            .nodes
+            .iter()
+            .zip(["Base", "Arm", "Slide", "Tip"].map(node))
+        {
+            let source = original.rigid_body.unwrap();
+            let body = restored[decoded].rigid_body.unwrap();
+            assert_eq!(body.kind, source.kind);
+            assert_eq!(body.mass_kg, source.mass_kg);
+            assert_eq!(body.center_of_mass, source.center_of_mass);
+            for (a, b) in body.inertia_tensor.into_iter().zip(source.inertia_tensor) {
+                assert!((a - b).abs() < 5e-7, "{a} != {b}");
+            }
+            if let Some(expected) = &original.joint {
+                let joint = restored[decoded].joint.as_ref().unwrap();
+                assert_eq!(joint.name, expected.name);
+                assert_eq!(joint.kind, expected.kind);
+                assert_eq!(
+                    restored[decoded].parent,
+                    original
+                        .parent
+                        .map(|id| node(scene[id].name.as_deref().unwrap()))
+                );
+                assert!(
+                    (DVec3::from_array(joint.axis) - DVec3::from_array(expected.axis)).length()
+                        < 1e-7
+                );
+                assert_eq!(joint.limits, expected.limits);
+            }
+        }
+        let material = restored.materials[0].physics.unwrap();
+        assert_eq!(material.static_friction, Some(0.75));
+        assert_eq!(material.dynamic_friction, Some(0.5));
+        assert_eq!(material.restitution, Some(0.25));
+        assert!((material.density_kg_m3.unwrap() - 1000.0).abs() < 1e-4);
+        let role = |name| {
+            restored
+                .mesh_instances
+                .iter()
+                .find(|instance| restored[instance.mesh].name.as_deref() == Some(name))
+                .unwrap()
+                .collision_role
+        };
+        assert_eq!(role("Skin"), CollisionRole::Visual);
+        assert_eq!(role("Proxy"), CollisionRole::Collision);
+        assert_eq!(role("BaseMesh"), CollisionRole::VisualAndCollision);
+        let contacts =
+            analyze_scene_contacts(&restored, &ContactAuditConfig::default(), None).unwrap();
+        assert_eq!(contacts.report.body_count, 2);
+        assert_eq!(contacts.report.status_counts.intersecting, 0);
+        let (_, report) = exporter().export_to_memory(&path, &restored).unwrap();
+        assert!(report.diagnostics.is_empty());
+    }
+}
+
+fn read_physics(assets: ExportedAssets) -> Scene {
+    let path = AssetPath::new(&assets.primary_name).unwrap();
+    let mut io = MemoryAssetIo::new();
+    io.insert(path.clone(), assets.primary);
+    let report = Importer::default()
+        .with_format(UsdImporter)
+        .with_mode(ImportMode::Strict)
+        .read_asset(&io, &path)
+        .unwrap();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    report.scene
+}
+
+fn sweep_scene() -> Scene {
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::GLTF;
+    let mut base = Node::new();
+    base.name = Some("Base".into());
+    base.rigid_body = Some(RigidBodyPhysics::new(
+        RigidBodyKind::Static,
+        0.0,
+        [0.0; 3],
+        [0.0; 6],
+    ));
+    let base = scene.add_root_node(base);
+    let frame = scene.add_child_node(base, Node::new()).unwrap();
+    let mut slide = Node::new();
+    slide.name = Some("Slide".into());
+    slide.transform = AuthoredTransform::Trs {
+        translation: Vec3::new(3.0, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+    slide.rigid_body = Some(RigidBodyPhysics::new(
+        RigidBodyKind::Dynamic,
+        1.0,
+        [0.0; 3],
+        [1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+    ));
+    let mut joint =
+        KinematicJoint::new("Slide axis", KinematicJointKind::Prismatic, [1.0, 0.0, 0.0]);
+    joint.limits = Some(JointLimits::new(-3.0, 0.0));
+    slide.joint = Some(joint);
+    let slide = scene.add_child_node(frame, slide).unwrap();
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![tetrahedron()]));
+    for node in [base, slide] {
+        scene.add_mesh_instance(node, mesh).unwrap();
+    }
+    scene
+}
+
+#[test]
+fn usdz_visual_fallback_colliders_intersect_during_sweep() {
+    let (assets, _) = exporter()
+        .export_to_memory("sweep.usdz", &sweep_scene())
+        .unwrap();
+    let restored = read_physics(assets);
+    let (assets, report) = exporter()
+        .export_to_memory("sweep.usdz", &restored)
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    for scene in [&restored, &read_physics(assets)] {
+        assert_eq!(scene.mesh_instances.len(), 2);
+        for instance in &scene.mesh_instances {
+            assert_eq!(instance.collision_role, CollisionRole::VisualAndCollision);
+            assert!(matches!(
+                instance.metadata.get("baozi.usd.collider_approximation"),
+                Some(MetadataValue::String(approximation)) if approximation == "none"
+            ));
+        }
+    }
+    let contacts = analyze_scene_contacts(&restored, &ContactAuditConfig::default(), None).unwrap();
+    assert_eq!(contacts.report.status_counts.intersecting, 0);
+    let sweep = analyze_kinematic_sweep(&restored, &KinematicSweepConfig::default(), None).unwrap();
+    assert_eq!(sweep.movable_joints, ["Slide axis"]);
+    assert_eq!(sweep.pose_evaluations, 10);
+    assert!(!sweep.incomplete && !sweep.passed);
+    assert!(!sweep.collisions.is_empty());
+    assert!(
+        sweep
+            .collisions
+            .iter()
+            .all(|collision| collision.pose_label != "rest" && collision.is_direct_joint_neighbor)
+    );
+    let config = KinematicSweepConfig {
+        exempt_direct_joint_neighbors: true,
+        ..KinematicSweepConfig::default()
+    };
+    let exempt = analyze_kinematic_sweep(&restored, &config, None).unwrap();
+    assert!(!exempt.incomplete && exempt.passed);
+}
+
+#[test]
 fn nested_rigid_bodies_preserve_world_pose_and_motion() {
     let mut source = nested_bodies();
     let evaluator = SceneEvaluator::new();
@@ -556,7 +749,7 @@ fn nested_rigid_bodies_preserve_world_pose_and_motion() {
             let link = node_id("Link");
             let mut ancestors =
                 std::iter::successors(restored[link].parent, |&id| restored[id].parent);
-            assert!(!ancestors.any(|id| id == driver), "{extension}");
+            assert!(ancestors.any(|id| id == driver), "{extension}");
 
             let mut expected = ScenePose::from_rest(&source).unwrap();
             let mut actual = ScenePose::from_rest(&restored).unwrap();
@@ -699,6 +892,10 @@ fn pixar_tools_validate_and_read_back_every_encoding() {
         ("chain", nested_bodies(), |text| {
             check_joint_chain(text, 1.0)
         }),
+        ("sweep", sweep_scene(), |text| {
+            assert_eq!(text.matches("PhysicsCollisionAPI").count(), 2);
+            assert_eq!(text.matches("physics:approximation = \"none\"").count(), 2);
+        }),
     ] {
         for extension in ENCODINGS {
             let filename = format!("{stem}.{extension}");
@@ -712,10 +909,21 @@ fn pixar_tools_validate_and_read_back_every_encoding() {
                 result => result.unwrap(),
             };
             assert!(
-                checked.status.success(),
+                checked.status.success() && checked.stderr.is_empty(),
                 "usdchecker {filename}: {}\n{}",
                 String::from_utf8_lossy(&checked.stdout),
                 String::from_utf8_lossy(&checked.stderr),
+            );
+            let loaded = Command::new(cat)
+                .arg("--loadOnly")
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(
+                loaded.status.success() && loaded.stderr.is_empty(),
+                "usdcat --loadOnly {filename}: {}\n{}",
+                String::from_utf8_lossy(&loaded.stdout),
+                String::from_utf8_lossy(&loaded.stderr)
             );
             let converted = Command::new(cat).arg(&path).output().unwrap();
             assert!(

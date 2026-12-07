@@ -134,6 +134,7 @@ impl Motion<'_> {
         &self,
         scene: &Scene,
         id: NodeId,
+        joint_local: bool,
         prim: &mut Prim,
         ctx: &ExportContext<'_>,
     ) -> Result<(), ExportError> {
@@ -147,13 +148,31 @@ impl Motion<'_> {
         // each track's timestamps and interpolation as the hierarchy is composed.
         let mut order = vec!["!resetXformStack!".into()];
         let mut static_transform = DMat4::IDENTITY;
-        for id in ancestors.into_iter().rev() {
+        for ancestor in ancestors.into_iter().rev() {
             ctx.check_cancelled()?;
-            let transform = scene[id].transform;
-            if let Some(tracks) = self.node_tracks(id) {
+            let transform = scene[ancestor].transform;
+            if joint_local && ancestor == id {
+                // Keep the link's local ops distinct so a reader rebuilding the
+                // constraint tree can reuse their curves without rebaking motion.
+                append_static_transform(prim, &mut order, static_transform);
+                if let Some(tracks) = self.node_tracks(id) {
+                    let names = TRS_XFORM_OPS.map(|op| format!("{op}:baoziJointLocal"));
+                    tracks.write(transform, prim, names.each_ref().map(String::as_str), ctx)?;
+                    order.extend(names);
+                } else {
+                    let name = "xformOp:transform:baoziJointLocal";
+                    prim.attribute(
+                        name,
+                        "matrix4d",
+                        Value::Matrix(matrix_values(transform.to_matrix())),
+                    );
+                    order.push(name.into());
+                }
+                static_transform = DMat4::IDENTITY;
+            } else if let Some(tracks) = self.node_tracks(ancestor) {
                 append_static_transform(prim, &mut order, static_transform);
                 static_transform = DMat4::IDENTITY;
-                let ops = TRS_XFORM_OPS.map(|op| format!("{op}:Node{}", id.index()));
+                let ops = TRS_XFORM_OPS.map(|op| format!("{op}:Node{}", ancestor.index()));
                 tracks.write(transform, prim, ops.each_ref().map(String::as_str), ctx)?;
                 order.extend(ops);
             } else {

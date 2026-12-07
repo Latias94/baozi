@@ -111,6 +111,11 @@ pub(super) fn build(
         material_paths: &materials.material_paths,
         write_physics,
         physics_materials,
+        explicit_colliders: if write_physics {
+            explicit_colliders(scene, ctx)?
+        } else {
+            Vec::new()
+        },
     };
     project.write(ctx)?;
     Ok(Stage {
@@ -128,6 +133,7 @@ struct Projection<'a> {
     material_paths: &'a [String],
     write_physics: bool,
     physics_materials: HashSet<&'a str>,
+    explicit_colliders: Vec<bool>,
 }
 
 impl Projection<'_> {
@@ -161,7 +167,8 @@ impl Projection<'_> {
             }
             let rigid_body = node.rigid_body.filter(|_| self.write_physics);
             if rigid_body.is_some() && parent_body.is_some() {
-                self.motion.world_node(scene, id, xform, ctx)?;
+                self.motion
+                    .world_node(scene, id, node.joint.is_some(), xform, ctx)?;
             } else {
                 self.motion.node(id, node.transform, xform, ctx)?;
             }
@@ -174,13 +181,19 @@ impl Projection<'_> {
             if self.write_physics && node.joint.is_some() {
                 joints.push((id, [parent_body, body]));
             }
+            let fallback = body.is_some_and(|body| !self.explicit_colliders[body.node.index()]);
             for &instance in &node.mesh_instances {
                 ctx.check_cancelled()?;
                 let value = &scene[instance];
                 if !retains_instance(value, self.write_physics) {
                     continue;
                 }
-                if !value.metadata.is_empty() {
+                if value.metadata.iter().any(|(name, metadata)| {
+                    name != physics::COLLIDER_APPROXIMATION
+                        || !self.write_physics
+                        || !value.collision_role.is_collision()
+                        || !physics::triangle_collider(metadata)
+                }) {
                     ctx.warn_loss(
                         "usd.instance_metadata",
                         "mesh instance metadata has no mapping in the OpenUSD export profile",
@@ -192,10 +205,10 @@ impl Projection<'_> {
                         "OpenUSD export expands instance batches into separate mesh prims",
                     )?;
                     for (placement, transform) in transforms.iter().enumerate() {
-                        self.mesh(prim, instance, Some((placement, *transform)), ctx)?;
+                        self.mesh(prim, instance, Some((placement, *transform)), fallback, ctx)?;
                     }
                 } else {
-                    self.mesh(prim, instance, None, ctx)?;
+                    self.mesh(prim, instance, None, fallback, ctx)?;
                 }
             }
             for (slot, &camera) in node.cameras.iter().enumerate() {
@@ -222,6 +235,7 @@ impl Projection<'_> {
         parent: usize,
         instance: MeshInstanceId,
         placement: Option<(usize, AuthoredTransform)>,
+        fallback: bool,
         ctx: &mut ExportContext<'_>,
     ) -> Result<(), ExportError> {
         ctx.check_cancelled()?;
@@ -259,10 +273,15 @@ impl Projection<'_> {
             self.layer.prims[prim].schema = "Xform";
             return Ok(());
         }
-        if self.write_physics && value.collision_role.is_collision() {
+        if self.write_physics && (value.collision_role.is_collision() || fallback) {
             physics::collider(
                 &mut self.layer.prims[prim..],
                 value.collision_role,
+                !value.collision_role.is_collision()
+                    || value
+                        .metadata
+                        .get(physics::COLLIDER_APPROXIMATION)
+                        .is_some_and(physics::triangle_collider),
                 &self.physics_materials,
                 ctx,
             )?;
@@ -279,6 +298,39 @@ impl Projection<'_> {
             ctx,
         )
     }
+}
+
+fn explicit_colliders(scene: &Scene, ctx: &ExportContext<'_>) -> Result<Vec<bool>, ExportError> {
+    let mut explicit = vec![false; scene.nodes.len()];
+    let mut pending: Vec<_> = scene.roots.iter().map(|&id| (id, None)).collect();
+    while let Some((id, parent)) = pending.pop() {
+        ctx.check_cancelled()?;
+        let node = &scene[id];
+        let owner = if node.rigid_body.is_some() {
+            Some(id)
+        } else if node.joint.is_some() {
+            None
+        } else {
+            parent
+        };
+        if let Some(owner) = owner {
+            for &id in &node.mesh_instances {
+                ctx.check_cancelled()?;
+                let instance = &scene[id];
+                explicit[owner.index()] |= instance.collision_role.is_collision()
+                    && instance
+                        .instance_transforms
+                        .as_ref()
+                        .is_none_or(|placements| !placements.is_empty())
+                    && scene[instance.mesh]
+                        .primitives
+                        .iter()
+                        .any(geometry::is_surface);
+            }
+        }
+        pending.extend(node.children.iter().map(|&child| (child, owner)));
+    }
+    Ok(explicit)
 }
 
 pub(super) fn numbered_name(prefix: &str, ordinal: usize, name: Option<&str>) -> String {

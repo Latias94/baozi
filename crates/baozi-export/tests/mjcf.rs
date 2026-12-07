@@ -2,7 +2,8 @@ use std::f64::consts::FRAC_1_SQRT_2;
 
 use baozi_core::{
     AuthoredTransform, CollisionRole, JointLimits, KinematicJoint, KinematicJointKind, LogicalMesh,
-    MetadataValue, Node, NodeId, Quat, RigidBodyKind, RigidBodyPhysics, Scene, SceneSpace, Vec3,
+    MetadataValue, Node, NodeId, Primitive, Quat, RigidBodyKind, RigidBodyPhysics, Scene,
+    SceneSpace, TopologyKind, Vec3,
 };
 use baozi_export::{ExportErrorKind, ExportMode, Exporter};
 
@@ -28,6 +29,88 @@ fn exports_multiple_world_bodies_by_extension() {
             .count(),
         2
     );
+}
+
+#[test]
+fn concave_collision_fallback_is_a_loss_and_convex_proxies_avoid_it() {
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::BLENDER;
+    let mut link = common::named_node("channel");
+    link.rigid_body = Some(RigidBodyPhysics::new(
+        RigidBodyKind::Static,
+        0.0,
+        [0.0; 3],
+        [0.0; 6],
+    ));
+    let link = scene.add_root_node(link);
+    let mut channel = Primitive::new(
+        TopologyKind::Triangles,
+        vec![
+            [0.0_f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [0.5, 0.5, 0.5],
+        ]
+        .into(),
+    );
+    channel.indices = Some(vec![
+        0, 2, 1, 0, 3, 2, 4, 5, 8, 5, 6, 8, 6, 7, 8, 7, 4, 8, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5,
+        2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7,
+    ]);
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![channel]));
+    scene.add_mesh_instance(link, mesh).unwrap();
+    let strict = Exporter::default().with_mode(ExportMode::Strict);
+    let (_, report) = Exporter::default()
+        .export_to_memory("channel.mjcf", &scene)
+        .unwrap();
+    assert!(report.has_losses());
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "mjcf.concave_fallback");
+    assert!(
+        report.diagnostics[0].message.contains("channel")
+            && report.diagnostics[0].message.contains("convex hull")
+    );
+    assert_eq!(
+        strict
+            .export_to_memory("channel.mjcf", &scene)
+            .unwrap_err()
+            .code(),
+        "mjcf.concave_fallback"
+    );
+
+    let proxy = scene.add_mesh(LogicalMesh::new(vec![
+        common::tetrahedron(0.1),
+        common::tetrahedron(0.2),
+    ]));
+    let proxy = scene.add_mesh_instance(link, proxy).unwrap();
+    scene[proxy].collision_role = CollisionRole::Collision;
+    let (_, report) = strict.export_to_memory("channel.mjcf", &scene).unwrap();
+    assert!(report.diagnostics.is_empty());
+}
+
+#[test]
+fn unpainted_proxy_inherits_friction_and_restitution() {
+    let mut scene = robot(1.0);
+    let proxy = scene.nodes[1].mesh_instances[2];
+    let mesh = scene[proxy].mesh;
+    let material = scene[mesh].primitives[0].material.take().unwrap();
+    scene[material].physics.as_mut().unwrap().restitution = Some(0.5);
+    let (assets, _) = Exporter::default()
+        .export_to_memory("robot.mjcf", &scene)
+        .unwrap();
+    let geom = find(
+        text(&assets),
+        "<geom type=\"mesh\" mesh=\"robot_arm_collision\"",
+    );
+    assert_eq!(attr(geom, "friction"), "0.7 0.005 0.0001");
+    let [time_constant, damping_ratio] = values(geom, "solref");
+    assert_eq!(time_constant, 0.02);
+    assert!(damping_ratio > 0.0 && damping_ratio < 1.0);
 }
 
 fn body<'a>(xml: &'a str, name: &str) -> &'a str {

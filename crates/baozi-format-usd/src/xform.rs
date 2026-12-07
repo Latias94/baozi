@@ -264,6 +264,15 @@ pub(crate) fn read(
     budget: &DecodeBudget,
     ctx: &mut ImportContext<'_>,
 ) -> Result<Transform, ImportError> {
+    read_ops(prim, false, budget, ctx)
+}
+
+pub(crate) fn read_ops(
+    prim: &Prim<'_>,
+    joint_local: bool,
+    budget: &DecodeBudget,
+    ctx: &mut ImportContext<'_>,
+) -> Result<Transform, ImportError> {
     let mut transform = Transform {
         reset: false,
         steps: Vec::new(),
@@ -271,8 +280,13 @@ pub(crate) fn read(
     let Some(order) = prim.value("xformOpOrder") else {
         return Ok(transform);
     };
-    let (reset, order) = active_ops(order, ctx)?;
-    transform.reset = reset;
+    let (reset, active) = active_ops(order, ctx)?;
+    let local = |row: &Row<'_, '_>| {
+        row.text()
+            .is_some_and(|name| name.ends_with(":baoziJointLocal"))
+    };
+    let use_local = reset && joint_local && active_ops(order, ctx)?.1.any(|row| local(&row));
+    transform.reset = reset && !use_local;
     let count = prim
         .properties
         .iter()
@@ -293,8 +307,11 @@ pub(crate) fn read(
     let mut matrix = DMat4::IDENTITY;
     let mut steps = Vec::new();
     let mut sample_name = String::new();
-    for (index, name) in order.enumerate() {
+    for (index, name) in active.enumerate() {
         checkpoint(index, ctx)?;
+        if use_local && !local(&name) {
+            continue;
+        }
         let name = name
             .text()
             .ok_or_else(|| invalid("xformOpOrder entries must be tokens"))?;

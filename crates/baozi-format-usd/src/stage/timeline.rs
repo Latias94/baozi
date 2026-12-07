@@ -53,6 +53,12 @@ impl Timeline {
         push(&mut self.motions, (node, motion), budget)
     }
 
+    pub(super) fn has_motion(&self, node: NodeId) -> bool {
+        self.motions
+            .binary_search_by_key(&node, |(id, _)| *id)
+            .is_ok()
+    }
+
     pub(crate) fn add_channel(
         &mut self,
         channel: AnimationChannel,

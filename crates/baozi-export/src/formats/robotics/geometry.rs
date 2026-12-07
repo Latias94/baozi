@@ -1,11 +1,16 @@
+use std::collections::HashMap;
+
 use baozi_core::{
-    AuthoredTransform, Mat4, MeshInstance, MeshInstanceId, MetadataValue, Node, Primitive, Scene,
-    TopologyKind, physics::robotics_geometry_parent,
+    AuthoredTransform, Mat4, MaterialId, MeshInstance, MeshInstanceId, MetadataValue, Node,
+    Primitive, Scene, TopologyKind, physics::robotics_geometry_parent,
 };
 
 use super::{MeshAsset, Names, RoboticsSpaceMap, Target, geom_metadata};
 use crate::formats::stl;
 use crate::{ExportContext, ExportError};
+
+#[cfg(feature = "format-mjcf")]
+mod convexity;
 
 pub(super) struct Projection<'a> {
     scene: &'a Scene,
@@ -110,6 +115,8 @@ impl<'a> Projection<'a> {
                 }
             }
         }
+        #[cfg(feature = "format-mjcf")]
+        let fallback_start = collisions.len();
         if !has_active_collision {
             collisions.extend(visuals.iter().filter(|surface| surface.can_fallback).map(
                 |surface| Surface {
@@ -118,9 +125,19 @@ impl<'a> Projection<'a> {
                 },
             ));
         }
+        let dominant_material = dominant_physics_material(scene, &visuals);
         Ok((
-            self.stage_surfaces(&visuals, link, "visual", ctx)?,
-            self.stage_surfaces(&collisions, link, "collision", ctx)?,
+            self.stage_surfaces(&visuals, link, GeometryRole::Visual, ctx)?,
+            self.stage_surfaces(
+                &collisions,
+                link,
+                GeometryRole::Collision {
+                    dominant_material,
+                    #[cfg(feature = "format-mjcf")]
+                    fallback_start,
+                },
+                ctx,
+            )?,
         ))
     }
 
@@ -128,7 +145,7 @@ impl<'a> Projection<'a> {
         &mut self,
         surfaces: &[Surface<'_>],
         link: &str,
-        role: &str,
+        role: GeometryRole,
         ctx: &mut ExportContext<'_>,
     ) -> Result<Vec<MeshAsset>, ExportError> {
         if surfaces.is_empty() {
@@ -146,7 +163,7 @@ impl<'a> Projection<'a> {
             ));
         }
         let mut assets = Vec::with_capacity(surfaces.len());
-        let stem = format!("{}_{link}_{role}", ctx.sidecar_stem());
+        let stem = format!("{}_{link}_{}", ctx.sidecar_stem(), role.name());
         for (index, surface) in surfaces.iter().enumerate() {
             ctx.report_progress("encode", None)?;
             let candidate = if surfaces.len() == 1 {
@@ -162,6 +179,16 @@ impl<'a> Projection<'a> {
                 self.map.units,
                 ctx,
             )?;
+            #[cfg(feature = "format-mjcf")]
+            if self.target.is_mjcf()
+                && matches!(role, GeometryRole::Collision { fallback_start, .. } if index >= fallback_start)
+                && convexity::is_nonconvex(&payload, ctx)?
+            {
+                ctx.warn_loss(
+                    "mjcf.concave_fallback",
+                    format!("MJCF collider on link {link:?} is non-convex without a convex decomposition proxy; MuJoCo will collide its convex hull and may seal cavities"),
+                )?;
+            }
             ctx.stage_sidecar(&filename, || payload)?;
             let mesh = &self.scene[self.scene[surface.instance].mesh];
             let source = mesh.name.as_deref().filter(|name| !name.is_empty());
@@ -173,7 +200,16 @@ impl<'a> Projection<'a> {
             assets.push(MeshAsset {
                 filename,
                 name,
-                material: surface.primitive.material,
+                material: match role {
+                    GeometryRole::Visual => surface.primitive.material,
+                    GeometryRole::Collision {
+                        dominant_material, ..
+                    } => surface
+                        .primitive
+                        .material
+                        .filter(|&id| has_physics(self.scene, id))
+                        .or(dominant_material),
+                },
                 #[cfg(feature = "format-mjcf")]
                 contact: surface.contact,
                 instance: surface.instance,
@@ -181,6 +217,47 @@ impl<'a> Projection<'a> {
         }
         Ok(assets)
     }
+}
+
+#[derive(Clone, Copy)]
+enum GeometryRole {
+    Visual,
+    Collision {
+        dominant_material: Option<MaterialId>,
+        #[cfg(feature = "format-mjcf")]
+        fallback_start: usize,
+    },
+}
+
+impl GeometryRole {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Visual => "visual",
+            Self::Collision { .. } => "collision",
+        }
+    }
+}
+
+fn has_physics(scene: &Scene, id: MaterialId) -> bool {
+    scene[id].physics.is_some_and(|physics| !physics.is_empty())
+}
+
+fn dominant_physics_material(scene: &Scene, surfaces: &[Surface<'_>]) -> Option<MaterialId> {
+    let mut faces = HashMap::<MaterialId, usize>::new();
+    for surface in surfaces {
+        if let Some(id) = surface
+            .primitive
+            .material
+            .filter(|&id| has_physics(scene, id))
+        {
+            let count = faces.entry(id).or_default();
+            *count = count.saturating_add(surface.primitive.face_count());
+        }
+    }
+    faces
+        .into_iter()
+        .max_by_key(|&(id, count)| (count, std::cmp::Reverse(id)))
+        .map(|(id, _)| id)
 }
 
 fn contact_masks(scene: &Scene, instance: &MeshInstance) -> ([i64; 2], bool) {

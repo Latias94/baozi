@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use baozi_core::{
-    Axis, CollisionRole, KinematicJoint, KinematicJointKind, NodeId, PhysicsMaterial,
-    RigidBodyKind, RigidBodyPhysics, Scene, SceneSpace,
+    Axis, CollisionRole, KinematicJoint, KinematicJointKind, MetadataValue, NodeId,
+    PhysicsMaterial, RigidBodyKind, RigidBodyPhysics, Scene, SceneSpace,
 };
 use baozi_export::{ExportContext, ExportError};
 use glam::{DMat3, DMat4, DQuat, DVec3};
@@ -14,6 +14,12 @@ use super::{
 };
 
 mod inertia;
+
+pub(super) const COLLIDER_APPROXIMATION: &str = "baozi.usd.collider_approximation";
+
+pub(super) fn triangle_collider(value: &MetadataValue) -> bool {
+    matches!(value, MetadataValue::String(token) if token == "none")
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct BodyEndpoint {
@@ -101,7 +107,6 @@ pub(super) fn rigid_body(prim: &mut Prim, body: RigidBodyPhysics) -> Result<(), 
         }
         RigidBodyKind::Static => {
             prim.attribute("physics:rigidBodyEnabled", "bool", Value::Bool(false));
-            return Ok(());
         }
         _ => {
             return Err(ExportError::invalid_data(
@@ -109,7 +114,7 @@ pub(super) fn rigid_body(prim: &mut Prim, body: RigidBodyPhysics) -> Result<(), 
             ));
         }
     }
-    if body.mass_kg > 0.0 {
+    if body.mass_kg > 0.0 || body.center_of_mass != [0.0; 3] || body.inertia_tensor != [0.0; 6] {
         let (diagonal, axes) = inertia::principal(body.inertia_tensor)?;
         prim.apply_schema("PhysicsMassAPI");
         float(prim, "physics:mass", body.mass_kg)?;
@@ -124,6 +129,7 @@ pub(super) fn rigid_body(prim: &mut Prim, body: RigidBodyPhysics) -> Result<(), 
 pub(super) fn collider(
     mesh_and_material_subsets: &mut [Prim],
     role: CollisionRole,
+    triangle_collider: bool,
     physics_materials: &HashSet<&str>,
     ctx: &ExportContext<'_>,
 ) -> Result<(), ExportError> {
@@ -133,7 +139,14 @@ pub(super) fn collider(
     mesh.uniform(
         "physics:approximation",
         "token",
-        Value::Token("convexHull".into()),
+        Value::Token(
+            if triangle_collider {
+                "none"
+            } else {
+                "convexHull"
+            }
+            .into(),
+        ),
     );
     if !role.is_visual() {
         mesh.uniform("purpose", "token", Value::Token("guide".into()));

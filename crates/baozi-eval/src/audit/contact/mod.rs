@@ -1,4 +1,4 @@
-use baozi_core::{CancellationToken, GeometryRoleFilter, Scene};
+use baozi_core::{CancellationToken, GeometryRoleFilter, NodeId, Scene};
 
 use crate::occurrence::{LabelBudget, Labels, MeshSources, contact_owner};
 use crate::{EvalError, ScenePose, WidePose, check_cancelled};
@@ -188,9 +188,11 @@ fn analyze(
         // Labels share only the remaining budget with the retained report and the pose.
         work.bytes = pose_bytes + analysis.bytes().expect("retained bytes were charged");
         match retain_body_labels(sources, &mut analysis.report, &mut work) {
-            Ok(()) | Err(Stop::Budget) => Ok(()),
-            Err(stop) => Err(stop.into_eval()),
+            Ok(()) | Err(Stop::Budget) => (),
+            Err(stop) => return Err(stop.into_eval()),
         }
+        work.bytes = pose_bytes + analysis.bytes().expect("retained bytes were charged");
+        retain_pair_labels(&mut analysis.report, &mut work).map_err(Stop::into_eval)
     });
     if let Err(error) = result {
         match Stop::from_eval(error)? {
@@ -227,13 +229,47 @@ fn collision_nodes(
             nodes = work.vec(scene.nodes.len())?;
             nodes.resize(scene.nodes.len(), false);
         }
-        let owner = contact_owner(scene, instance.node);
-        let explicit = nodes.get_mut(owner.index()).ok_or(Stop::Invalid(
-            "collision mesh instance references an unknown node",
-        ))?;
-        *explicit = true;
+        let owner = link_owner(scene, instance.node, || work.step())?;
+        for node in [owner, contact_owner(scene, instance.node)] {
+            let explicit = nodes.get_mut(node.index()).ok_or(Stop::Invalid(
+                "collision mesh instance references an unknown node",
+            ))?;
+            *explicit = true;
+        }
+    }
+    if !nodes.is_empty() {
+        // MeshSources resolves roles at the geometry node (or its robotics link).
+        // Propagate collider ownership to the attachment nodes of rigid links.
+        for instance in &scene.mesh_instances {
+            work.step()?;
+            let owner = link_owner(scene, instance.node, || work.step())?;
+            if nodes.get(owner.index()) == Some(&true) {
+                nodes[contact_owner(scene, instance.node).index()] = true;
+            }
+        }
     }
     Ok(nodes)
+}
+
+pub(super) fn link_owner<E>(
+    scene: &Scene,
+    node: NodeId,
+    mut step: impl FnMut() -> Result<(), E>,
+) -> Result<NodeId, E> {
+    let owner = contact_owner(scene, node);
+    let mut current = owner;
+    for _ in 0..scene.nodes.len() {
+        step()?;
+        let Some(node) = scene.node(current) else {
+            break;
+        };
+        if node.rigid_body.is_some() || node.joint.is_some() {
+            return Ok(current);
+        }
+        let Some(parent) = node.parent else { break };
+        current = parent;
+    }
+    Ok(owner)
 }
 
 fn retain_body_labels(
@@ -285,6 +321,35 @@ fn retain_body_labels(
         }
     }
     report.body_labels = names;
+    Ok(())
+}
+
+fn retain_pair_labels(report: &mut ContactAuditReport, work: &mut Work<'_>) -> WorkResult<()> {
+    for pair in &mut report.pairs {
+        work.step()?;
+        for (index, slot) in [
+            (pair.body_a, &mut pair.label_a),
+            (pair.body_b, &mut pair.label_b),
+        ] {
+            let Some(label) = report
+                .body_labels
+                .get(index)
+                .filter(|label| !label.is_empty())
+            else {
+                continue;
+            };
+            if let Ok(copy) = work.transaction(|work| {
+                work.charge(Some(label.len()))?;
+                let mut copy = String::new();
+                copy.try_reserve_exact(label.len())
+                    .map_err(|_| Stop::Budget)?;
+                copy.push_str(label);
+                Ok(copy)
+            }) {
+                *slot = Some(copy);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -345,10 +410,21 @@ pub(super) fn findings(
 ) {
     let counts = contact.status_counts;
     if counts.intersecting > 0 {
+        let mut message = format!("{} body pairs intersect", counts.intersecting);
+        if let Some(example) = contact.pairs.iter().find_map(|pair| {
+            (pair.classification == ContactClassification::Intersecting)
+                .then(|| {
+                    describe_intersection(contact.pair_labels(pair), pair.min_surface_distance_m)
+                })
+                .flatten()
+        }) {
+            message.push_str(": ");
+            message.push_str(&example);
+        }
         report.push_finding(
             AuditSeverity::Error,
             "contact.intersecting",
-            format!("{} body pairs intersect", counts.intersecting),
+            message,
             None,
             None,
         );
@@ -417,4 +493,32 @@ pub(super) fn findings(
         );
     }
     report.contacts = Some(contact);
+}
+
+pub(super) fn describe_intersection(
+    labels: [Option<&str>; 2],
+    distance: Option<f64>,
+) -> Option<String> {
+    use std::fmt::Write as _;
+
+    let [Some(a), Some(b)] = labels else {
+        return None;
+    };
+    let mut text = String::new();
+    for (index, label) in [a, b].into_iter().enumerate() {
+        if index != 0 {
+            text.push_str(" <-> ");
+        }
+        let bound = label.floor_char_boundary(256);
+        text.push_str(&label[..bound]);
+        if bound < label.len() {
+            text.push('…');
+        }
+    }
+    if let Some(distance) = distance {
+        write!(text, " (dist {:.3} mm)", distance * 1000.0).expect("writing to String succeeds");
+    } else {
+        text.push_str(" (containment)");
+    }
+    Some(text)
 }

@@ -14,6 +14,7 @@ use super::{
 pub(super) struct Binding<'a> {
     pub(super) target: Option<&'a str>,
     pub(super) subset: Option<&'a str>,
+    pub(super) physics: Option<(&'a str, &'a str)>,
 }
 
 pub(super) struct Group<'a> {
@@ -45,6 +46,7 @@ pub(super) fn read<'a, 'data>(
     let base = Binding {
         target: binding.map(|binding| binding.target),
         subset: None,
+        physics: None,
     };
     let mesh_owns_binding = binding.is_some_and(|binding| binding.stronger);
     let partition = match value(prim, "subsetFamily:materialBind:familyType", context)? {
@@ -90,9 +92,11 @@ pub(super) fn read<'a, 'data>(
         }
         check_animation(subset, context)?;
         let target = material_binding(subset, context)?.map(|binding| binding.target);
+        let physics =
+            physics_binding(subset, context)?.map(|binding| (binding.target, subset.name.as_ref()));
         if !matches!(value(subset, "familyName", context)?, Some(Value::Text(family)) if family == "materialBind")
         {
-            if target.is_some() {
+            if target.is_some() || physics.is_some() {
                 recover(
                     subset,
                     "usd.geom_subset",
@@ -141,16 +145,18 @@ pub(super) fn read<'a, 'data>(
                 context,
             )?;
         }
-        let target = if mesh_owns_binding {
+        let mut target = if mesh_owns_binding {
             base
         } else if let Some(target) = target {
             Binding {
                 target: Some(target),
                 subset: (!target.starts_with('/')).then_some(subset.name.as_ref()),
+                physics: None,
             }
         } else {
             base
         };
+        target.physics = physics;
         let group = if target == base {
             0
         } else if let Some(&group) = by_binding.get(&target) {
@@ -236,6 +242,7 @@ pub(crate) fn material_binding<'a>(
     for (row, property) in prim.properties.iter().enumerate() {
         checkpoint(row, context)?;
         if property.name.starts_with("material:binding:")
+            && property.name != "material:binding:physics"
             && contributes_paths(property, "targetPaths")
             && property
                 .value
@@ -253,7 +260,22 @@ pub(crate) fn material_binding<'a>(
             )?;
         }
     }
-    let Some(property) = prim.property("material:binding") else {
+    direct_binding(prim, "material:binding", context)
+}
+
+pub(crate) fn physics_binding<'a>(
+    prim: &'a Prim<'_>,
+    context: &mut ImportContext<'_>,
+) -> Result<Option<MaterialBinding<'a>>, ImportError> {
+    direct_binding(prim, "material:binding:physics", context)
+}
+
+fn direct_binding<'a>(
+    prim: &'a Prim<'_>,
+    name: &str,
+    context: &mut ImportContext<'_>,
+) -> Result<Option<MaterialBinding<'a>>, ImportError> {
+    let Some(property) = prim.property(name) else {
         return Ok(None);
     };
     if !contributes_paths(property, "targetPaths") {

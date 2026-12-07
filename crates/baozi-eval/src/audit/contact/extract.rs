@@ -5,11 +5,12 @@ use baozi_core::{
 };
 
 use crate::deform::{ABSOLUTE_MORPH_ROW_BYTES, Morphs};
-use crate::occurrence::{MeshPlacements, MeshSources, contact_owner};
+use crate::occurrence::{MeshPlacements, MeshSources};
 use crate::{EvalError, EvaluatedPrimitive, ScenePose, WidePose, preview::topology::convex_planar};
 
 use super::bvh::Bvh;
 use super::control::{Stop, Work, WorkResult};
+use super::link_owner;
 use super::math::{Bounds, Point, scale};
 use super::report::{ContactBody, ContactTriangleMark, ContactTriangleRef, ContactUnknownReason};
 use super::shells::{self, Component};
@@ -48,7 +49,9 @@ pub(super) fn visit_sources(
             .ok_or(Stop::Invalid("invalid contact mesh instance"))?;
         let link = source
             .instance
-            .and_then(|(_, instance)| link(sources.scene, instance));
+            .map(|(_, instance)| link(sources.scene, instance, work))
+            .transpose()?
+            .flatten();
         for placement in 0..source.count() {
             work.step()?;
             visit(
@@ -65,14 +68,14 @@ pub(super) fn visit_sources(
     Ok(())
 }
 
-fn link(scene: &Scene, instance: &MeshInstance) -> Option<NodeId> {
-    let node = scene.node(instance.node)?;
-    let owner = contact_owner(scene, instance.node);
-    (owner != instance.node
-        || node.rigid_body.is_some()
-        || node.joint.is_some()
+fn link(scene: &Scene, instance: &MeshInstance, work: &mut Work<'_>) -> WorkResult<Option<NodeId>> {
+    let owner = link_owner(scene, instance.node, || work.step())?;
+    Ok((owner != instance.node
+        || scene
+            .node(owner)
+            .is_some_and(|node| node.rigid_body.is_some() || node.joint.is_some())
         || instance.collision_role.is_collision())
-    .then_some(owner)
+    .then_some(owner))
 }
 
 impl Source<'_> {

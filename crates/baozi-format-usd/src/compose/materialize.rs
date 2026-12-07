@@ -55,6 +55,7 @@ impl<'data> Composer<'data, '_, '_, '_> {
                 self.context.check_cancelled()?;
                 if !composition_field(&field.name)
                     && !unsupported_field(&field.name)
+                    && field.name != "apiSchemas"
                     && field_names.insert(field.name.as_ref(), ()).is_none()
                 {
                     push(&mut merged.fields, copy.field(field)?, self.budget)?;
@@ -171,6 +172,34 @@ impl<'data> Composer<'data, '_, '_, '_> {
             if let Some(opinions) = opinions {
                 property.value = Some(list::compose_paths(opinions, self.budget, self.context)?);
             }
+        }
+        let schemas = self.list(sites, &["apiSchemas"], |item| {
+            self.item(item)
+                .text()
+                .ok_or_else(|| invalid("apiSchemas entries must be tokens"))
+        })?;
+        if !schemas.is_empty() {
+            let mut tokens = self
+                .budget
+                .array(schemas.len(), "OpenUSD applied schemas")?;
+            let copy = self.copier(None);
+            for item in schemas {
+                self.context.check_cancelled()?;
+                let token = self
+                    .item(item)
+                    .text()
+                    .ok_or_else(|| invalid("apiSchemas entries must be tokens"))?;
+                tokens.push(Value::Text(copy.name(token)?));
+            }
+            push(
+                &mut merged.fields,
+                Field {
+                    name: Cow::Borrowed("apiSchemas"),
+                    value: Value::Array(tokens),
+                    operation: None,
+                },
+                self.budget,
+            )?;
         }
         Ok(merged)
     }

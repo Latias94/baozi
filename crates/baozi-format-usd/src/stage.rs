@@ -18,6 +18,7 @@ use self::{display_primvars::DisplayAncestors, material_bindings::MaterialAncest
 pub(crate) mod display_primvars;
 mod instancer;
 mod material_bindings;
+pub(crate) mod physics;
 mod timeline;
 
 // Concrete Imageables in OpenUSD 25.11 outside the runtime projection profile.
@@ -34,12 +35,6 @@ const UNSUPPORTED_IMAGEABLES: &[&str] = &[
     "NurbsCurves",
     "NurbsPatch",
     "OpenVDBAsset",
-    "PhysicsDistanceJoint",
-    "PhysicsFixedJoint",
-    "PhysicsJoint",
-    "PhysicsPrismaticJoint",
-    "PhysicsRevoluteJoint",
-    "PhysicsSphericalJoint",
     "Plane",
     "PluginLight",
     "PluginLightFilter",
@@ -132,6 +127,47 @@ impl<'a, 'data> Index<'a, 'data> {
             .map(|index| self.ordinals[index])
     }
 
+    pub(crate) fn resolve_path(
+        &self,
+        owner: usize,
+        mut path: &str,
+        ctx: &ImportContext<'_>,
+    ) -> Result<Option<usize>, ImportError> {
+        ctx.check_cancelled()?;
+        if path.starts_with('/') {
+            return Ok(self.ordinal(path));
+        }
+        if path.is_empty() {
+            return Ok(None);
+        }
+        let mut anchor = Some(owner);
+        path = path.strip_prefix("./").unwrap_or(path);
+        while let Some(rest) = path.strip_prefix("../").or((path == "..").then_some("")) {
+            ctx.check_cancelled()?;
+            let Some(row) = anchor else { return Ok(None) };
+            anchor = self.parent(row);
+            path = rest;
+        }
+        if matches!(path, "" | ".") {
+            return Ok(anchor);
+        }
+        let prefix = anchor.map_or("", |row| self.path(row));
+        let len = prefix
+            .len()
+            .checked_add(path.len())
+            .and_then(|n| n.checked_add(1))
+            .ok_or_else(|| invalid("relative prim path length overflows"))?;
+        let _bytes = ctx.reserve_bytes("OpenUSD relative prim path", len as u64)?;
+        let mut absolute = String::new();
+        absolute
+            .try_reserve_exact(len)
+            .map_err(|_| ImportError::allocation("OpenUSD relative prim path", len))?;
+        absolute.push_str(prefix);
+        absolute.push('/');
+        absolute.push_str(path);
+        Ok(self.ordinal(&absolute))
+    }
+
     pub(crate) fn path(&self, index: usize) -> &str {
         &self.paths[index]
     }
@@ -192,6 +228,7 @@ pub(crate) fn project(
         .transpose()?;
     scene.space = space(layer)?;
     let mut projection = Projection {
+        units: physics::Units::new(&index, &scene)?,
         scene,
         materials: Materials::default(),
         timeline: Timeline::new(layer)?,
@@ -228,6 +265,7 @@ fn space(layer: &Layer<'_>) -> Result<SceneSpace, ImportError> {
 }
 
 struct Projection<'a> {
+    units: physics::Units,
     scene: Scene,
     materials: Materials,
     timeline: Timeline,
@@ -254,6 +292,7 @@ impl Projection<'_> {
         nodes.resize(count, None);
         let mut attachments = Vec::new();
         let mut point_instancers = Vec::new();
+        let mut joints = Vec::new();
         let mut invisible_until = 0;
         let mut row = 0;
         while row < count {
@@ -267,9 +306,29 @@ impl Projection<'_> {
                 continue;
             }
             let prim_type = prim.type_name.as_ref();
+            physics::inspect(index, row, is_geometry(prim_type), &mut self.scene, ctx)?;
             let read_visibility = match prim_type {
                 "Material" | "Shader" | "NodeGraph" | "GeomSubset" | "SkelAnimation"
                 | "BlendShape" => {
+                    row = index.ends[row];
+                    continue;
+                }
+                "PhysicsScene" => {
+                    row = index.ends[row];
+                    continue;
+                }
+                "PhysicsFixedJoint" | "PhysicsRevoluteJoint" | "PhysicsPrismaticJoint" => {
+                    push(&mut joints, row, self.budget)?;
+                    row = index.ends[row];
+                    continue;
+                }
+                kind if kind.starts_with("Physics") => {
+                    physics::omit(
+                        &mut self.scene,
+                        ctx,
+                        index.path(row),
+                        format_args!("unsupported {kind} prim"),
+                    )?;
                     row = index.ends[row];
                     continue;
                 }
@@ -297,7 +356,8 @@ impl Projection<'_> {
             } else {
                 check_prim_fields(prim, index.path(row), ctx)?;
             }
-            let xform = xform::read(prim, self.budget, ctx)?;
+            let rigid = physics::has_schema(prim, "PhysicsRigidBodyAPI");
+            let xform = xform::read_ops(prim, rigid && parent.is_some(), self.budget, ctx)?;
             if xform.reset {
                 parent = None;
             }
@@ -329,6 +389,12 @@ impl Projection<'_> {
             }
             let node = parent.ok_or_else(|| invalid("expected a projected node"))?;
             self.scene[node].visible = authored_visible;
+            if rigid {
+                match physics::rigid_body(prim, self.units) {
+                    Ok(body) => self.scene[node].rigid_body = body,
+                    Err(reason) => physics::omit(&mut self.scene, ctx, index.path(row), reason)?,
+                }
+            }
             if xform.reset && inherits_invisibility {
                 self.scene[first_node.unwrap_or(node)].visible = false;
             }
@@ -352,6 +418,16 @@ impl Projection<'_> {
             }
             row += 1;
         }
+        physics::joints::project(
+            joints,
+            index,
+            &nodes,
+            &mut self.scene,
+            &self.timeline,
+            self.units,
+            self.budget,
+            ctx,
+        )?;
         let mut meshes = MeshScope {
             files,
             nodes: &nodes,
@@ -428,6 +504,7 @@ impl Projection<'_> {
         )?;
         let instance = add_instance(&mut self.scene, node, id, self.budget)?;
         self.scene[instance].skin = skeleton_binding.skin;
+        physics::apply_collider(index, row, instance, &mut self.scene, ctx)?;
         skeleton_binding.animate_morphs(
             &mut self.scene[id],
             shapes.tokens(),
@@ -470,80 +547,6 @@ impl Projection<'_> {
         display_ancestors.apply(index, row, &mut geometry.mesh.primitives, self.budget, ctx)?;
         custom_properties::capture(prim, &mut geometry.mesh.metadata, self.budget, ctx)?;
         Ok(geometry)
-    }
-
-    fn store_mesh<'layer>(
-        &mut self,
-        index: &Index<'layer, '_>,
-        row: usize,
-        files: &Files<'_>,
-        material_ancestors: &mut MaterialAncestors<'layer>,
-        mut geometry: mesh::Geometry<'layer>,
-        ctx: &mut ImportContext<'_>,
-    ) -> Result<MeshId, ImportError> {
-        let double_sided = match index.nth(row).value("doubleSided") {
-            Some(Value::Bool(value)) => *value,
-            None | Some(Value::None) => false,
-            _ => return Err(invalid("doubleSided must be a boolean")),
-        };
-        let inherited = material_ancestors.resolve(index, row, self.budget, ctx)?;
-        let inherited_target =
-            inherited.map(|(owner, binding)| (index.path(owner), binding.target));
-        let strong_ancestor = inherited.is_some_and(|(_, binding)| binding.stronger);
-        for ((primitive, binding), owner) in geometry
-            .mesh
-            .primitives
-            .iter_mut()
-            .zip(geometry.bindings)
-            .zip(geometry.binding_owners)
-        {
-            ctx.check_cancelled()?;
-            let binding = binding.filter(|_| !strong_ancestor);
-            let owner = owner.filter(|_| binding.is_some());
-            let path = index.path(row);
-            let mut subset_path = String::new();
-            let _reservation = if let Some(subset) = owner {
-                let length = path.len().saturating_add(1).saturating_add(subset.len());
-                let reservation =
-                    ctx.reserve_bytes("OpenUSD material binding path", length as u64)?;
-                subset_path.try_reserve_exact(length).map_err(|_| {
-                    ImportError::allocation("OpenUSD material binding path", length)
-                })?;
-                subset_path.push_str(path);
-                subset_path.push('/');
-                subset_path.push_str(subset);
-                Some(reservation)
-            } else {
-                None
-            };
-            let owner_path = owner.map_or(path, |_| subset_path.as_str());
-            if let Some((owner_path, binding)) = binding
-                .map(|binding| (owner_path, binding))
-                .or(inherited_target)
-            {
-                primitive.material = self.materials.resolve(
-                    binding,
-                    owner_path,
-                    index,
-                    files,
-                    primitive,
-                    double_sided,
-                    &mut self.scene,
-                    self.budget,
-                    ctx,
-                )?;
-            }
-            if primitive.material.is_none() && double_sided {
-                primitive.material = Some(
-                    self.materials
-                        .default_double_sided(&mut self.scene, self.budget)?,
-                );
-            }
-        }
-        let id = MeshId::try_from(self.scene.meshes.len())
-            .map_err(|_| invalid("scene mesh IDs exceed u32"))?;
-        push(&mut self.scene.meshes, geometry.mesh, self.budget)?;
-        Ok(id)
     }
 }
 

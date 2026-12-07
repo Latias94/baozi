@@ -45,6 +45,29 @@ fn contact_audit_is_opt_in_but_direct_analysis_is_not() {
 }
 
 #[test]
+fn intersection_finding_names_both_bodies() {
+    let (mut scene, _) = horizontal_pair(-0.001);
+    scene.nodes[0].name = Some("base".into());
+    scene.nodes[1].name = Some("flange neck".into());
+    let report = audit_scene(&scene, &contact_audit_config(), None, None).unwrap();
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.code == "contact.intersecting")
+        .unwrap();
+    assert!(
+        finding
+            .message
+            .contains("base <-> flange neck (dist 0.000 mm)")
+    );
+    let contact = report.contacts.unwrap();
+    let pair = only_pair(&contact);
+    assert_eq!([pair.body_a, pair.body_b], [0, 1]);
+    assert_eq!(pair.label_a.as_deref(), Some("base"));
+    assert_eq!(pair.label_b.as_deref(), Some("flange neck"));
+}
+
+#[test]
 fn distance_thresholds_are_inclusive_and_invalid_configurations_are_rejected() {
     let mut config = ContactAuditConfig::default();
     config.contact_tolerance_meters = 1.0 / 8192.0;
