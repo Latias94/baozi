@@ -1,8 +1,8 @@
 use std::{collections::HashMap, fmt::Display, mem::size_of};
 
 use baozi_core::{
-    AuthoredTransform, Image, ImageData, ImageId, LogicalMesh, Material, MaterialId, MeshId,
-    MeshInstance, MeshInstanceId, Node, NodeId, Scene, SceneSpace, Texture, TextureId,
+    AuthoredTransform, CollisionRole, Image, ImageData, ImageId, LogicalMesh, Material, MaterialId,
+    MeshId, MeshInstance, MeshInstanceId, Node, NodeId, Scene, SceneSpace, Texture, TextureId,
 };
 use baozi_import::util::alloc::{try_reserve_exact, try_reserve_map};
 use baozi_import::{
@@ -12,6 +12,12 @@ use baozi_import::{
 
 use crate::{meshes, meshes::MeshTransform, primitives::Shape};
 
+#[derive(Clone, Copy)]
+pub(crate) struct GeometryPlacement {
+    pub(crate) material: Option<MaterialId>,
+    pub(crate) role: CollisionRole,
+}
+
 pub(crate) struct Build<'a, 'io> {
     pub(crate) scene: Scene,
     pub(crate) ctx: &'a mut ImportContext<'io>,
@@ -19,6 +25,8 @@ pub(crate) struct Build<'a, 'io> {
     pub(super) placements: HashMap<(AssetPath, Option<MaterialId>), Vec<meshes::Placement>>,
     depths: Vec<usize>,
     textures: HashMap<AssetPath, TextureId>,
+    #[cfg(feature = "mjcf")]
+    joint_names: HashMap<String, bool>,
 }
 
 impl<'a, 'io> Build<'a, 'io> {
@@ -34,6 +42,8 @@ impl<'a, 'io> Build<'a, 'io> {
             placements: HashMap::new(),
             depths: Vec::new(),
             textures: HashMap::new(),
+            #[cfg(feature = "mjcf")]
+            joint_names: HashMap::new(),
         }
     }
 
@@ -76,16 +86,16 @@ impl<'a, 'io> Build<'a, 'io> {
         node: NodeId,
         shape: Shape,
         segments: u32,
-        material: Option<MaterialId>,
+        placement: GeometryPlacement,
     ) -> Result<(), ImportError> {
         let (vertices, indices) = shape.counts(segments)?;
         self.budget.count_geometry(vertices, indices)?;
         let mut primitive = shape.build(segments, &self.budget, self.ctx)?;
-        primitive.material = material;
+        primitive.material = placement.material;
         let mut primitives = self.budget.array(1, "robotics mesh primitives")?;
         primitives.push(primitive);
         let mesh = self.add_mesh(LogicalMesh::new(primitives))?;
-        self.place(node, mesh, AuthoredTransform::IDENTITY)
+        self.place(node, mesh, AuthoredTransform::IDENTITY, placement.role)
     }
 
     pub(super) fn add_mesh(&mut self, mesh: LogicalMesh) -> Result<MeshId, ImportError> {
@@ -105,11 +115,13 @@ impl<'a, 'io> Build<'a, 'io> {
         node: NodeId,
         mesh: MeshId,
         transform: AuthoredTransform,
+        role: CollisionRole,
     ) -> Result<(), ImportError> {
         let length = self.scene.mesh_instances.len();
         let id = MeshInstanceId::try_from(length)
             .map_err(|_| invalid("mesh instance index exceeds u32"))?;
         let mut instance = MeshInstance::new(mesh, node);
+        instance.collision_role = role;
         if transform != AuthoredTransform::IDENTITY {
             let mut locals = self.budget.array(1, "robotics mesh placement transform")?;
             locals.push(transform);
@@ -125,12 +137,38 @@ impl<'a, 'io> Build<'a, 'io> {
         origin: &AssetPath,
         reference: &str,
         transform: MeshTransform,
-        material: Option<MaterialId>,
+        placement: GeometryPlacement,
         diagnostic: &'static str,
     ) -> Result<(), ImportError> {
         meshes::place(
-            self, node, origin, reference, transform, material, diagnostic,
+            self, node, origin, reference, transform, placement, diagnostic,
         )
+    }
+
+    #[cfg(feature = "mjcf")]
+    pub(crate) fn observe_joint_name(&mut self, name: &str) -> Result<(), ImportError> {
+        if let Some(duplicate) = self.joint_names.get_mut(name) {
+            *duplicate = true;
+        } else {
+            reserve_map(&mut self.joint_names, self.ctx)?;
+            self.joint_names.insert(copy_text(name, self.ctx)?, false);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "mjcf")]
+    pub(crate) fn remove_duplicate_joints(&mut self) -> Result<(), ImportError> {
+        for node in &mut self.scene.nodes {
+            self.ctx.check_cancelled()?;
+            if node
+                .joint
+                .as_ref()
+                .is_some_and(|joint| self.joint_names.get(joint.name.as_str()) == Some(&true))
+            {
+                node.joint = None;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn material(&mut self, material: Material) -> Result<MaterialId, ImportError> {

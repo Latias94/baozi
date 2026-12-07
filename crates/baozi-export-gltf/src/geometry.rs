@@ -4,6 +4,9 @@
 //! those rows to four bytes and records the decoded stride as meshopt `byteStride`.
 
 mod deformation;
+mod usage;
+
+pub(super) use usage::{MeshUsage, mesh_usage};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -39,6 +42,7 @@ impl MeshVariants {
 pub(super) fn write<'scene>(
     builder: &mut Builder<'scene, '_>,
     scene: &'scene Scene,
+    usage: &[MeshUsage],
 ) -> Result<(Vec<MeshVariants>, MaterialUses), ExportError> {
     if !scene.material_variants.is_empty() {
         let variants: Vec<_> = scene
@@ -57,27 +61,25 @@ pub(super) fn write<'scene>(
             .collect::<Result<_, _>>()?;
         builder.root_extension(VARIANTS, json!({"variants": variants}));
     }
-    let mut usage = vec![(false, false); scene.meshes.len()];
-    for instance in &scene.mesh_instances {
-        builder.ctx.check_cancelled()?;
-        let (rigid, skinned) = &mut usage[instance.mesh.index()];
-        if instance.skin.is_some() {
-            *skinned = true;
-        } else {
-            *rigid = true;
-        }
-    }
     let mut meshes = Vec::new();
     let mut materials = MaterialUses::default();
     let mut ids = Vec::with_capacity(scene.meshes.len());
-    for (mesh, (rigid, skinned)) in scene.meshes.iter().zip(usage) {
+    for (
+        mesh,
+        &MeshUsage {
+            placed,
+            rigid,
+            skinned,
+        },
+    ) in scene.meshes.iter().zip(usage)
+    {
         builder.ctx.check_cancelled()?;
         let mut mapping = MeshVariants {
-            placed: rigid || skinned,
+            placed,
             ..MeshVariants::default()
         };
         // Only the variant referenced by skinned nodes carries joint attributes.
-        if rigid || !skinned {
+        if rigid || !placed {
             mapping.rigid = write_mesh(builder, &mut meshes, &mut materials, mesh, false, skinned)?;
         }
         if skinned {

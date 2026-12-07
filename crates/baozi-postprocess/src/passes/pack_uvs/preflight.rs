@@ -17,6 +17,7 @@ use crate::{
     PostProcessError,
     passes::{
         float_scale::canonical_f32_bits as f32_bits,
+        redundant_materials::physics_bits,
         scene_references::animation_pointers,
         tangents::TANGENT_SPACE_TEXTURE_ROLES,
         topology::{checked_vertex, validate_topology},
@@ -534,6 +535,9 @@ fn material_fingerprint(material: &Material, work: &Work<'_, '_>) -> Result<u64,
             )
         })
         .hash(&mut h);
+    if let Some(physics) = material.physics {
+        physics_bits(physics).hash(&mut h);
+    }
     material.bindings.len().hash(&mut h);
     for b in &material.bindings {
         work.tick(1)?;
@@ -581,6 +585,7 @@ fn could_merge(a: &Material, b: &Material, work: &Work<'_, '_>) -> Result<bool, 
         || a.anisotropy != b.anisotropy
         || a.iridescence != b.iridescence
         || a.toon != b.toon
+        || a.physics.map(physics_bits) != b.physics.map(physics_bits)
         || a.bindings.len() != b.bindings.len()
     {
         return Ok(false);

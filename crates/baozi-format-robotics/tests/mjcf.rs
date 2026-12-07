@@ -5,8 +5,9 @@
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_4};
 
 use baozi_core::{
-    AlphaMode, CameraProjection, LightKind, LogicalMesh, MetadataValue, NodeId, Primitive, Scene,
-    SceneSpace, TextureRole, TopologyKind, Vec3,
+    AlphaMode, CameraProjection, CollisionRole, KinematicJointKind, LightKind, LogicalMesh,
+    MetadataValue, NodeId, Primitive, RigidBodyKind, Scene, SceneSpace, TextureRole, TopologyKind,
+    Vec3,
 };
 use baozi_format_robotics::{MjcfGeometryMode, MjcfImporter, MjcfOptions};
 use baozi_import::{
@@ -547,11 +548,11 @@ fn geometry_modes_and_tessellation_follow_options() {
     let xml = model(
         r#"
         <worldbody>
-          <geom name="ground" type="plane" size="0 2 1"/>
+          <geom name="ground" type="plane" size="0 2 1" contype="0" conaffinity="0"/>
           <geom name="sphere" size="0.5" group="2" contype="4" conaffinity="0"/>
           <geom name="capsule" type="capsule" size="0.5" fromto="0 0 0 0 0 2" group="3"/>
           <geom name="cylinder" type="cylinder" size="0.5 1" group="4"/>
-          <geom name="ellipsoid" type="ellipsoid" size="0.5 0.25 0.125" group="5"/>
+          <geom name="ellipsoid" type="ellipsoid" size="0.5 0.25 0.125" group="5" contype="0" conaffinity="0"/>
         </worldbody>"#,
     );
     let read = |options| {
@@ -578,6 +579,15 @@ fn geometry_modes_and_tessellation_follow_options() {
             .with_plane_extent(7.0),
     );
     assert_eq!(all.meshes.len(), 5);
+    for (name, role) in [
+        ("ground", CollisionRole::Visual),
+        ("sphere", CollisionRole::VisualAndCollision),
+        ("capsule", CollisionRole::Collision),
+        ("ellipsoid", CollisionRole::Visual),
+    ] {
+        let instance = all[node(&all, name)].mesh_instances[0];
+        assert_eq!(all[instance].collision_role, role);
+    }
     assert!(
         primitive(&all, "sphere").positions.len() < primitive(&default, "sphere").positions.len()
     );
@@ -593,6 +603,111 @@ fn geometry_modes_and_tessellation_follow_options() {
         .filter_map(|node| node.name.as_deref())
         .collect::<Vec<_>>();
     assert_eq!(names, ["sphere", "ellipsoid"]);
+    for scene in [default, all, filtered] {
+        assert_eq!(scene.validate(), Ok(()));
+    }
+}
+
+#[test]
+fn projects_framed_joints_and_rotated_inertial_tensors() {
+    let xml = model(
+        r#"
+        <compiler angle="degree"/>
+        <worldbody><body name="base">
+          <joint name="root_joint"/>
+          <body name="arm">
+            <inertial pos="0.123456789012 2 3" euler="0 0 90" mass="2.0000000001" diaginertia="1 2 3"/>
+            <frame euler="0 0 90">
+              <joint name="hinge" range="-90 45" axis="2 0 0" damping="0.25" frictionloss="0.5" stiffness="3"/>
+            </frame>
+          </body>
+          <body name="tool">
+            <joint name="carriage" type="slide" range="-0.25 2" axis="0 3 0"/>
+            <inertial pos="0 0.5 0" quat="1 0 0 1" mass="3" fullinertia="1 2 3 0.125 -0.25 0.5"/>
+          </body>
+          <body name="spin"><joint name="spin" limited="false" range="-1 1"/></body>
+          <body name="compound"><joint name="hx"/><joint name="hy"/></body>
+          <body name="duplicate_a"><joint name="duplicate"/></body>
+          <body name="duplicate_b"><joint name="duplicate"/></body>
+          <body name="legacy"><joint type="slide"/><inertial pos="0 0 0" mass="0" diaginertia="0 0 0"/></body>
+        </body></worldbody>
+    "#,
+    );
+    let scene = importer()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("arm.xml", xml.as_bytes())
+        .unwrap()
+        .scene;
+    let arm = &scene[node(&scene, "arm")];
+    let hinge = arm.joint.as_ref().unwrap();
+    assert_eq!(hinge.name, "hinge");
+    assert_eq!(hinge.kind, KinematicJointKind::Revolute);
+    assert!((hinge.axis[0]).abs() < 1e-7);
+    assert!((hinge.axis[1] - 1.0).abs() < 1e-7);
+    assert_eq!(hinge.axis[2], 0.0);
+    let limits = hinge.limits.unwrap();
+    assert_eq!(limits.lower, -std::f64::consts::FRAC_PI_2);
+    assert_eq!(limits.upper, std::f64::consts::FRAC_PI_4);
+    assert_eq!(hinge.damping, Some(0.25));
+    assert_eq!(hinge.friction, Some(0.5));
+    assert_eq!(hinge.stiffness, Some(3.0));
+
+    let body = arm.rigid_body.unwrap();
+    assert_eq!(body.kind, RigidBodyKind::Dynamic);
+    assert_eq!(body.mass_kg, 2.0000000001);
+    assert_eq!(body.center_of_mass, [0.123456789012, 2.0, 3.0]);
+    let tool = &scene[node(&scene, "tool")];
+    let slide = tool.joint.as_ref().unwrap();
+    assert_eq!(slide.kind, KinematicJointKind::Prismatic);
+    assert_eq!(slide.axis, [0.0, 1.0, 0.0]);
+    let limits = slide.limits.unwrap();
+    assert_eq!((limits.lower, limits.upper), (-0.25, 2.0));
+    let tool_body = tool.rigid_body.unwrap();
+    assert_eq!(tool_body.mass_kg, 3.0);
+    assert_eq!(tool_body.center_of_mass, [0.0, 0.5, 0.0]);
+    for (tensor, expected) in [
+        (body.inertia_tensor, [2.0, 1.0, 3.0, 0.0, 0.0, 0.0]),
+        (
+            tool_body.inertia_tensor,
+            [2.0, 1.0, 3.0, -0.125, -0.5, -0.25],
+        ),
+    ] {
+        for (actual, expected) in tensor.into_iter().zip(expected) {
+            assert!((actual - expected).abs() < 1e-7, "{actual} != {expected}");
+        }
+    }
+
+    let spin = scene[node(&scene, "spin")].joint.as_ref().unwrap();
+    assert_eq!(spin.kind, KinematicJointKind::Continuous);
+    assert!(spin.limits.is_none());
+    for name in ["base", "compound", "duplicate_a", "duplicate_b", "legacy"] {
+        let node = &scene[node(&scene, name)];
+        assert!(node.joint.is_none(), "{name}");
+        assert!(node.metadata.contains_key("mjcf.joint.items"), "{name}");
+    }
+    assert!(scene[node(&scene, "legacy")].rigid_body.is_none());
+    assert_eq!(scene.validate(), Ok(()));
+}
+
+#[test]
+fn preserves_mjcf_joint_ranges_authored_in_radians() {
+    let xml = model(
+        r#"
+        <compiler angle="radian"/>
+        <worldbody><body name="base"><body name="child">
+          <joint name="hinge" range="-1.25 2.5"/>
+        </body></body></worldbody>
+    "#,
+    );
+    let scene = importer()
+        .read_bytes("arm.xml", xml.as_bytes())
+        .unwrap()
+        .scene;
+    let joint = scene[node(&scene, "child")].joint.as_ref().unwrap();
+    let limits = joint.limits.unwrap();
+    assert_eq!(joint.kind, KinematicJointKind::Revolute);
+    assert_eq!((limits.lower, limits.upper), (-1.25, 2.5));
+    assert_eq!(scene.validate(), Ok(()));
 }
 
 #[test]

@@ -884,6 +884,7 @@ fn extract_animations_keeps_morph_binding_stubs_without_render_payloads() {
     scene[AnimationClipId(0)].channels.clear();
     scene[map[MeshId(0)]].name = Some("Morph driver".into());
     scene[map[MeshId(0)]].morph_targets[1].name = Some("Brow".into());
+    scene[map.mesh_instances[0]].collision_role = baozi_core::CollisionRole::Collision;
     let extracted = scene.extract_animations().unwrap();
     extracted.validate().unwrap();
 
@@ -914,6 +915,7 @@ fn extract_animations_keeps_morph_binding_stubs_without_render_payloads() {
         assert_eq!(instance.node, original.node);
         assert_eq!(instance.morph_weights, original.morph_weights);
         assert_eq!(instance.skin, original.skin);
+        assert_eq!(instance.collision_role, original.collision_role);
         assert!(instance.instance_transforms.is_none());
         assert_eq!(extracted[instance.node].mesh_instances, [id]);
     }

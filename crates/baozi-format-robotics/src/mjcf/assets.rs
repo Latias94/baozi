@@ -8,7 +8,7 @@ use baozi_import::{ImageLoadPolicy, ImportContext, ImportError};
 
 use crate::{
     Build, MeshTransform,
-    build::reserve_map,
+    build::{GeometryPlacement, reserve_map},
     copy_text, invalid,
     numbers::{floats, scalar},
     orientation, push,
@@ -144,7 +144,7 @@ impl<'a> Assets<'a> {
         geom: Attributes<'_>,
         node: NodeId,
         compiler: Compiler<'a>,
-        material: Option<MaterialId>,
+        placement: GeometryPlacement,
         build: &mut Build<'_, '_>,
     ) -> Result<(), ImportError> {
         let name = geom.attr("mesh").filter(|name| !name.is_empty());
@@ -181,7 +181,7 @@ impl<'a> Assets<'a> {
             &declaration.source,
             &reference,
             transform,
-            material,
+            placement,
             "mjcf.mesh_format",
         )
     }

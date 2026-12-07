@@ -1,0 +1,323 @@
+//! Rigid bodies, articulated link joints, and geometry roles for simulation-ready scenes.
+
+use crate::Mat4;
+
+/// Optional physical surface properties independent of scene length units.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct PhysicsMaterial {
+    /// Finite positive density in kilograms per cubic meter.
+    pub density_kg_m3: Option<f64>,
+    /// Finite nonnegative coefficient of static friction.
+    pub static_friction: Option<f64>,
+    /// Finite nonnegative coefficient of dynamic friction.
+    pub dynamic_friction: Option<f64>,
+    /// Finite coefficient of restitution in `[0, 1]`.
+    pub restitution: Option<f64>,
+}
+
+impl PhysicsMaterial {
+    /// Checks the bounds of each authored surface property.
+    pub fn is_valid(&self) -> bool {
+        self.density_kg_m3
+            .is_none_or(|value| value.is_finite() && value > 0.0)
+            && self.static_friction.is_none_or(nonnegative_finite)
+            && self.dynamic_friction.is_none_or(nonnegative_finite)
+            && self
+                .restitution
+                .is_none_or(|value| (0.0..=1.0).contains(&value))
+    }
+
+    /// Returns whether no physical surface properties are authored.
+    pub fn is_empty(&self) -> bool {
+        self.density_kg_m3.is_none()
+            && self.static_friction.is_none()
+            && self.dynamic_friction.is_none()
+            && self.restitution.is_none()
+    }
+}
+
+/// How a rigid body's pose is determined during simulation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum RigidBodyKind {
+    /// The simulation advances the pose in response to forces and constraints.
+    #[default]
+    Dynamic,
+    /// External input drives the pose.
+    Kinematic,
+    /// The pose is fixed in the simulation.
+    Static,
+}
+
+/// Mass properties in the owning node's local link frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct RigidBodyPhysics {
+    /// How the simulation treats the body's pose.
+    pub kind: RigidBodyKind,
+    /// Mass in kilograms, strictly positive for dynamic bodies.
+    pub mass_kg: f64,
+    /// Center of mass in scene length units (meters in an SI scene).
+    pub center_of_mass: [f64; 3],
+    /// Symmetric inertia about the center of mass in kilograms times squared scene length units.
+    /// Stored as `[ixx, iyy, izz, ixy, ixz, iyz]`.
+    pub inertia_tensor: [f64; 6],
+}
+
+impl RigidBodyPhysics {
+    /// Creates mass properties for the given body kind. Use [`Self::is_valid`] to check them.
+    pub const fn new(
+        kind: RigidBodyKind,
+        mass_kg: f64,
+        center_of_mass: [f64; 3],
+        inertia_tensor: [f64; 6],
+    ) -> Self {
+        Self {
+            kind,
+            mass_kg,
+            center_of_mass,
+            inertia_tensor,
+        }
+    }
+
+    /// Checks finite mass properties and the inertia requirements of the body kind.
+    pub fn is_valid(&self) -> bool {
+        nonnegative_finite(self.mass_kg)
+            && self.center_of_mass.into_iter().all(f64::is_finite)
+            && match self.kind {
+                RigidBodyKind::Dynamic => {
+                    self.mass_kg > 0.0 && Self::inertia_is_positive_definite(self.inertia_tensor)
+                }
+                RigidBodyKind::Kinematic | RigidBodyKind::Static => {
+                    self.inertia_tensor.into_iter().all(f64::is_finite)
+                        && (self.mass_kg == 0.0
+                            || self.inertia_tensor[..3].iter().all(|&value| value >= 0.0))
+                }
+            }
+    }
+
+    /// Checks the symmetric tensor with Cholesky decomposition after dividing by its largest diagonal.
+    /// All three normalized pivots must be strictly greater than `1e-9`.
+    pub fn inertia_is_positive_definite(inertia: [f64; 6]) -> bool {
+        const MIN_PIVOT: f64 = 1e-9;
+        let [ixx, iyy, izz, ..] = inertia;
+        if !inertia.into_iter().all(f64::is_finite) || ixx <= 0.0 || iyy <= 0.0 || izz <= 0.0 {
+            return false;
+        }
+        let scale = ixx.max(iyy).max(izz);
+        let [xx, yy, zz, xy, xz, yz] = inertia.map(|value| value / scale);
+        if xx <= MIN_PIVOT {
+            return false;
+        }
+        let l00 = xx.sqrt();
+        let l10 = xy / l00;
+        let l20 = xz / l00;
+        let pivot_y = yy - l10 * l10;
+        if pivot_y <= MIN_PIVOT {
+            return false;
+        }
+        let l21 = (yz - l20 * l10) / pivot_y.sqrt();
+        zz - l20 * l20 - l21 * l21 > MIN_PIVOT
+    }
+}
+
+/// Allowed motion of a child link relative to its parent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum KinematicJointKind {
+    /// No relative motion.
+    #[default]
+    Fixed,
+    /// Rotation about an axis, with optional angular bounds.
+    Revolute,
+    /// Rotation about an axis without angular bounds.
+    Continuous,
+    /// Translation along an axis, with optional linear bounds.
+    Prismatic,
+}
+
+/// Bounds and optional actuator limits for a revolute or prismatic joint.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct JointLimits {
+    /// Finite lower bound in radians or scene length units (meters in an SI scene).
+    pub lower: f64,
+    /// Finite upper bound in the same units as [`Self::lower`], no smaller than it.
+    pub upper: f64,
+    /// Finite nonnegative maximum actuator effort, in newtons or newton-meters.
+    pub effort: Option<f64>,
+    /// Finite nonnegative maximum speed, in radians or scene length units per second.
+    pub velocity: Option<f64>,
+}
+
+impl JointLimits {
+    /// Creates bounds with neither an effort nor a velocity limit.
+    pub const fn new(lower: f64, upper: f64) -> Self {
+        Self {
+            lower,
+            upper,
+            effort: None,
+            velocity: None,
+        }
+    }
+
+    /// Checks that the bounds are finite and ordered, with valid optional effort and speed.
+    pub fn is_valid(&self) -> bool {
+        self.lower.is_finite()
+            && self.upper.is_finite()
+            && self.lower <= self.upper
+            && self.effort.is_none_or(nonnegative_finite)
+            && self.velocity.is_none_or(nonnegative_finite)
+    }
+}
+
+/// A joint connecting the owning child node directly to its parent link.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct KinematicJoint {
+    /// Nonempty joint name, unique within the scene.
+    pub name: String,
+    /// Allowed relative motion.
+    pub kind: KinematicJointKind,
+    /// Axis in the child link's local frame. Movable joints require a unit vector.
+    pub axis: [f64; 3],
+    /// Optional motion and actuator bounds for revolute and prismatic joints.
+    pub limits: Option<JointLimits>,
+    /// Finite nonnegative damping coefficient.
+    pub damping: Option<f64>,
+    /// Finite nonnegative joint friction.
+    pub friction: Option<f64>,
+    /// Finite nonnegative spring stiffness.
+    pub stiffness: Option<f64>,
+}
+
+impl KinematicJoint {
+    /// Creates a joint with no bounds or dynamics. Use [`Self::is_valid`] to check it.
+    pub fn new(name: impl Into<String>, kind: KinematicJointKind, axis: [f64; 3]) -> Self {
+        Self {
+            name: name.into(),
+            kind,
+            axis,
+            limits: None,
+            damping: None,
+            friction: None,
+            stiffness: None,
+        }
+    }
+
+    /// Checks the name, local axis, limits, and dynamics. Scene validation checks the parent
+    /// link and uniqueness of the name.
+    pub fn is_valid(&self) -> bool {
+        !self.name.is_empty()
+            && self.axis.into_iter().all(f64::is_finite)
+            && (self.kind == KinematicJointKind::Fixed
+                || (self.axis[0].hypot(self.axis[1]).hypot(self.axis[2]) - 1.0).abs() <= 1e-3)
+            && self.limits.as_ref().is_none_or(|limits| {
+                matches!(
+                    self.kind,
+                    KinematicJointKind::Revolute | KinematicJointKind::Prismatic
+                ) && limits.is_valid()
+            })
+            && self.damping.is_none_or(nonnegative_finite)
+            && self.friction.is_none_or(nonnegative_finite)
+            && self.stiffness.is_none_or(nonnegative_finite)
+    }
+}
+
+/// Whether a mesh instance provides visible geometry, collision geometry, or both.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum CollisionRole {
+    /// Visible geometry with no explicit collision role.
+    #[default]
+    Visual,
+    /// Collision geometry excluded from visual rendering.
+    Collision,
+    /// Geometry used for both rendering and collisions.
+    VisualAndCollision,
+}
+
+impl CollisionRole {
+    /// Returns whether the instance has the default visual-only role.
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::Visual)
+    }
+
+    /// Returns whether this role includes visible geometry.
+    pub fn is_visual(self) -> bool {
+        matches!(self, Self::Visual | Self::VisualAndCollision)
+    }
+
+    /// Returns whether this role includes collision geometry.
+    pub fn is_collision(self) -> bool {
+        matches!(self, Self::Collision | Self::VisualAndCollision)
+    }
+
+    /// Returns whether this role is included by the given geometry filter.
+    pub fn matches(self, filter: GeometryRoleFilter) -> bool {
+        match filter {
+            GeometryRoleFilter::VisualOnly => self.is_visual(),
+            GeometryRoleFilter::CollisionOnly => self.is_collision(),
+            GeometryRoleFilter::All => true,
+        }
+    }
+}
+
+/// Selects mesh instances by the geometry roles they provide.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum GeometryRoleFilter {
+    /// Includes instances with a visible role.
+    #[default]
+    VisualOnly,
+    /// Includes instances with an explicit collision role.
+    CollisionOnly,
+    /// Includes every instance.
+    All,
+}
+
+fn nonnegative_finite(value: f64) -> bool {
+    value.is_finite() && value >= 0.0
+}
+
+pub(crate) fn valid_rigid_body_transform(transform: Mat4) -> bool {
+    const MIN_SCALE: f64 = 1e-6;
+    const TOLERANCE: f64 = 1e-3;
+    if !transform.is_finite() || !transform.is_affine() {
+        return false;
+    }
+
+    let [x, y, z, _] = transform.to_cols_array_2d();
+    let columns = [x, y, z].map(|[x, y, z, _]| [f64::from(x), f64::from(y), f64::from(z)]);
+    let lengths = columns.map(|column| dot(column, column).sqrt());
+    let [a, b, c] = lengths;
+    let min = a.min(b).min(c);
+    let max = a.max(b).max(c);
+    if min <= MIN_SCALE || max - min > TOLERANCE * max {
+        return false;
+    }
+
+    let [x, y, z] = std::array::from_fn(|index| columns[index].map(|value| value / lengths[index]));
+    let cross_xy = [
+        x[1] * y[2] - x[2] * y[1],
+        x[2] * y[0] - x[0] * y[2],
+        x[0] * y[1] - x[1] * y[0],
+    ];
+    dot(x, y).abs() <= TOLERANCE
+        && dot(x, z).abs() <= TOLERANCE
+        && dot(y, z).abs() <= TOLERANCE
+        && dot(cross_xy, z) > 0.0
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}

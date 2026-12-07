@@ -6,6 +6,7 @@ use baozi_core::{
 mod animation;
 mod geometry;
 mod node;
+mod physics;
 mod texture;
 
 use geometry::flip_primitive_uvs;
@@ -114,6 +115,11 @@ impl ConvertSpace {
         let spatial = map.basis != Basis::IDENTITY || map.units != 1.0;
         let reverse = self.changes_front_winding(source);
         let flip_uv = differs(source.uv_origin, target.uv_origin);
+        let physics_edits = if spatial {
+            map.physics_edits(&scene.nodes, ctx)?
+        } else {
+            Vec::new()
+        };
 
         if spatial {
             for node in &mut scene.nodes {
@@ -185,6 +191,9 @@ impl ConvertSpace {
                 ctx.check_cancelled()?;
                 convert_material(material, map.units, flip_uv)?;
             }
+        }
+        for edit in physics_edits {
+            edit.apply(&mut scene.nodes);
         }
         scene.space = target;
         Ok(())
@@ -390,6 +399,10 @@ impl Basis {
         std::array::from_fn(|lane| f32::from(self.signs[lane]) * value[self.lanes[lane]])
     }
 
+    fn direction64(self, value: [f64; 3]) -> [f64; 3] {
+        std::array::from_fn(|lane| value[self.lanes[lane]] * f64::from(self.signs[lane]))
+    }
+
     fn scale(self, value: [f32; 3]) -> [f32; 3] {
         self.lanes.map(|lane| value[lane])
     }
@@ -454,9 +467,7 @@ impl SpaceMap {
     }
 
     pub(super) fn point(&self, value: [f64; 3]) -> [f64; 3] {
-        std::array::from_fn(|i| {
-            value[self.basis.lanes[i]] * f64::from(self.basis.signs[i]) * self.units
-        })
+        self.basis.direction64(value).map(|lane| lane * self.units)
     }
 
     fn point32(&self, value: [f32; 3]) -> Result<[f32; 3], PostProcessError> {

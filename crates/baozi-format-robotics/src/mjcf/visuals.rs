@@ -3,13 +3,15 @@
 //! Keep ordered joint metadata in the local coordinates of its owning body.
 
 use baozi_core::{
-    Camera, CameraId, CameraProjection, LegacyAttenuation, Light, LightId, LightKind, MetadataMap,
-    MetadataValue, Node, NodeId, Vec3,
+    Camera, CameraId, CameraProjection, CollisionRole, LegacyAttenuation, Light, LightId,
+    LightKind, MetadataMap, MetadataValue, Node, NodeId, Vec3,
 };
 use baozi_import::{ImportContext, ImportError};
 
 use crate::{
-    Build, copy_text, invalid,
+    Build,
+    build::GeometryPlacement,
+    copy_text, invalid,
     numbers::{floats, scalar},
     orientation,
     primitives::Shape,
@@ -24,6 +26,7 @@ use super::{
     defaults::{Attributes, Defaults, Pose, RigidPose},
     document::{Compiler, boolean},
     location, metadata,
+    physics::{self, JointSource},
 };
 
 pub(super) fn read<'a>(
@@ -51,7 +54,7 @@ pub(super) fn read<'a>(
             },
         )?;
     }
-    Ok(())
+    world.build.remove_duplicate_joints()
 }
 
 #[derive(Clone, Copy)]
@@ -81,6 +84,12 @@ struct World<'a, 'b, 'ctx, 'io> {
     assets: Assets<'a>,
     options: &'b MjcfOptions,
     build: &'b mut Build<'ctx, 'io>,
+}
+
+#[derive(Default)]
+struct BodyJoints<'a> {
+    items: Vec<MetadataValue>,
+    first: Option<JointSource<'a>>,
 }
 
 impl<'a> World<'a, '_, '_, '_> {
@@ -136,13 +145,23 @@ impl<'a> World<'a, '_, '_, '_> {
         };
         let pose = Pose::read(attributes, self.compiler)?;
         let mut body = scope.node(element, pose.rigid, self.build.ctx)?;
-        let mut joints = Vec::new();
+        body.rigid_body = element
+            .child("inertial")
+            .and_then(|element| self.defaults.attributes(element, body_scope.class).ok())
+            .and_then(|attributes| physics::inertial(attributes, self.compiler));
+        let mut joints = BodyJoints::default();
         self.collect_joints(element, body_scope, &mut joints)?;
-        if !joints.is_empty() {
+        if scope.parent.is_some()
+            && joints.items.len() == 1
+            && let Some(first) = joints.first
+        {
+            body.joint = first.typed(self.compiler, self.build.ctx)?;
+        }
+        if !joints.items.is_empty() {
             metadata(
                 &mut body.metadata,
                 "mjcf.joint.items",
-                MetadataValue::Array(joints),
+                MetadataValue::Array(joints.items),
                 self.build,
             )?;
         }
@@ -151,22 +170,29 @@ impl<'a> World<'a, '_, '_, '_> {
     }
 
     fn collect_joints(
-        &self,
+        &mut self,
         element: &'a Element,
         scope: Scope<'a>,
-        joints: &mut Vec<MetadataValue>,
+        joints: &mut BodyJoints<'a>,
     ) -> Result<(), ImportError> {
         // Walk through frame wrappers in document order. A nested body owns
         // its own joint list, and freejoint bypasses class defaults.
         for child in &element.children {
             self.build.ctx.check_cancelled()?;
             let properties = match child.name.as_str() {
-                "joint" => joint(
-                    self.defaults.attributes(child, scope.class)?,
-                    scope.frame,
-                    self.compiler,
-                    self.build,
-                )?,
+                "joint" => {
+                    let attributes = self.defaults.attributes(child, scope.class)?;
+                    let (properties, limited) =
+                        joint(attributes, scope.frame, self.compiler, self.build)?;
+                    if joints.items.is_empty() {
+                        joints.first = Some(JointSource {
+                            attributes,
+                            frame: scope.frame,
+                            limited,
+                        });
+                    }
+                    properties
+                }
                 "freejoint" => free_joint(child, self.build)?,
                 "frame" => {
                     self.collect_joints(child, self.frame_scope(child, scope)?, joints)?;
@@ -174,15 +200,23 @@ impl<'a> World<'a, '_, '_, '_> {
                 }
                 _ => continue,
             };
-            push(joints, MetadataValue::Map(properties), self.build.ctx)?;
+            if let Some(name) = child.attr("name").filter(|name| !name.trim().is_empty()) {
+                self.build.observe_joint_name(name)?;
+            }
+            push(
+                &mut joints.items,
+                MetadataValue::Map(properties),
+                self.build.ctx,
+            )?;
         }
         Ok(())
     }
 
     fn geom(&mut self, attributes: Attributes<'a>, scope: Scope<'a>) -> Result<(), ImportError> {
         let group = attributes.parse("group", integer)?.unwrap_or(0);
+        let visible_group = (0..=2).contains(&group);
         let selected = match &self.options.geometry_mode {
-            MjcfGeometryMode::VisualOnly => (0..=2).contains(&group),
+            MjcfGeometryMode::VisualOnly => visible_group,
             MjcfGeometryMode::AllGeoms => true,
             MjcfGeometryMode::GroupFilter(groups) => groups.binary_search(&group).is_ok(),
         };
@@ -223,6 +257,11 @@ impl<'a> World<'a, '_, '_, '_> {
         };
         let contype = attributes.parse("contype", integer)?.unwrap_or(1);
         let conaffinity = attributes.parse("conaffinity", integer)?.unwrap_or(1);
+        let role = match (visible_group, contype != 0 || conaffinity != 0) {
+            (true, true) => CollisionRole::VisualAndCollision,
+            (false, true) => CollisionRole::Collision,
+            (_, false) => CollisionRole::Visual,
+        };
         let mut geom = scope.node(element, pose.rigid, self.build.ctx)?;
         for (key, value) in [
             ("mjcf.geom.group", group),
@@ -240,12 +279,13 @@ impl<'a> World<'a, '_, '_, '_> {
         let material =
             self.assets
                 .material(attributes, shape.is_some(), self.compiler, self.build)?;
+        let placement = GeometryPlacement { material, role };
         if let Some(shape) = shape {
             self.build
-                .primitive(id, shape, self.options.primitive_segments, material)
+                .primitive(id, shape, self.options.primitive_segments, placement)
         } else {
             self.assets
-                .mesh(attributes, id, self.compiler, material, self.build)
+                .mesh(attributes, id, self.compiler, placement, self.build)
         }
     }
 }
@@ -325,7 +365,7 @@ fn joint(
     frame: RigidPose,
     compiler: Compiler<'_>,
     build: &Build<'_, '_>,
-) -> Result<MetadataMap, ImportError> {
+) -> Result<(MetadataMap, bool), ImportError> {
     let kind = attributes.attr("type").unwrap_or("hinge");
     if !matches!(kind, "free" | "ball" | "slide" | "hinge") {
         return Err(at(
@@ -385,7 +425,7 @@ fn joint(
         }
         metadata(&mut properties, "range", MetadataValue::Vec2(range), build)?;
     }
-    Ok(properties)
+    Ok((properties, limited))
 }
 
 fn free_joint(element: &Element, build: &Build<'_, '_>) -> Result<MetadataMap, ImportError> {

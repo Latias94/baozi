@@ -3,6 +3,7 @@
 mod assets;
 mod defaults;
 mod document;
+mod physics;
 mod visuals;
 
 use baozi_core::{MetadataMap, MetadataValue, Scene};

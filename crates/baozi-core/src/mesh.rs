@@ -1,7 +1,7 @@
 use crate::{
-    Aabb, AttributeDomain, AuthoredTransform, ColorChannel, CustomAttribute, InfluenceRows,
-    MaterialId, MaterialVariantId, MeshId, MetadataMap, MorphTargetDeltas, MorphTargetInfo, NodeId,
-    SkinId, TangentAttribute, TexcoordChannel, TypedAttribute,
+    Aabb, AttributeDomain, AuthoredTransform, CollisionRole, ColorChannel, CustomAttribute,
+    InfluenceRows, MaterialId, MaterialVariantId, MeshId, MetadataMap, MorphTargetDeltas,
+    MorphTargetInfo, NodeId, SkinId, TangentAttribute, TexcoordChannel, TypedAttribute,
 };
 
 /// How a primitive's ordered corner stream is assembled into faces.
@@ -397,6 +397,12 @@ pub struct MeshInstance {
     pub morph_weights: Option<Vec<f32>>,
     /// Application or source metadata attached to the instance.
     pub metadata: MetadataMap,
+    /// Whether the placed geometry is used for rendering, collisions, or both.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "CollisionRole::is_default")
+    )]
+    pub collision_role: CollisionRole,
 }
 
 impl MeshInstance {
@@ -409,6 +415,7 @@ impl MeshInstance {
             skin: None,
             morph_weights: None,
             metadata: MetadataMap::new(),
+            collision_role: CollisionRole::default(),
         }
     }
 }

@@ -4,8 +4,9 @@ use std::{
 };
 
 use crate::{
-    AttributeDomain, CancellationToken, CustomAttributeData, MorphDelta, NodeId, Positions,
+    AttributeDomain, CancellationToken, CustomAttributeData, Mat4, MorphDelta, NodeId, Positions,
     Primitive, Scene, TangentBasis, TexcoordValues, TopologyKind, TypedAttribute,
+    physics::valid_rigid_body_transform,
 };
 
 mod animations;
@@ -88,6 +89,8 @@ impl Scene {
     /// must agree. Each mesh instance must appear exactly once on its placing node.
     /// Primitive checks include topology counts, vertex indices, attribute lengths, and numeric
     /// values. Encoded images are checked for nonempty bytes, and external images for a nonempty URI.
+    /// Rigid bodies require uniformly scaled local and world frames. Joints require a parent
+    /// link and a name unique within the scene.
     /// VRM checks include referenced entities, spring parameters and links, and constraint dependencies.
     ///
     /// # Errors
@@ -165,6 +168,8 @@ impl Scene {
             self.check_link(&mut linked, root, None)?;
         }
         let mut placed = vec![false; self.mesh_instances.len()];
+        let mut joint_names = HashSet::new();
+        let mut has_rigid_bodies = false;
         for (index, node) in self.nodes.iter().enumerate() {
             check.at(index)?;
             let id = NodeId(index as u32);
@@ -173,6 +178,25 @@ impl Scene {
             }
             if !node.transform.is_valid() {
                 return Err(ValidationError::InvalidTransform(id));
+            }
+            if let Some(body) = &node.rigid_body {
+                has_rigid_bodies = true;
+                if !body.is_valid() {
+                    return Err(ValidationError::InvalidRigidBody(id));
+                }
+                if !valid_rigid_body_transform(node.transform.to_matrix()) {
+                    return Err(ValidationError::InvalidRigidBodyTransform(id));
+                }
+            }
+            if let Some(joint) = &node.joint {
+                if node.parent.is_none() || !joint.is_valid() {
+                    return Err(ValidationError::InvalidJoint(id));
+                }
+                if !joint_names.insert(joint.name.as_str()) {
+                    return Err(ValidationError::DuplicateJointName(
+                        joint.name.as_str().into(),
+                    ));
+                }
             }
             for (index, &child) in node.children.iter().enumerate() {
                 check.at(index)?;
@@ -218,12 +242,30 @@ impl Scene {
         linked.fill(false);
         let mut pending = self.roots.clone();
         let mut visited = 0;
-        while let Some(node) = pending.pop() {
+        let mut worlds = Vec::new();
+        if has_rigid_bodies {
+            worlds
+                .try_reserve_exact(self.nodes.len())
+                .map_err(|_| ValidationError::AllocationFailed("rigid-body world transforms"))?;
+            worlds.resize(self.nodes.len(), Mat4::IDENTITY);
+        }
+        while let Some(id) = pending.pop() {
             check.at(visited)?;
             visited += 1;
             // Unique, matching incoming links were checked above.
-            linked[node.index()] = true;
-            pending.extend_from_slice(&self[node].children);
+            let node = &self[id];
+            linked[id.index()] = true;
+            if has_rigid_bodies {
+                let local = node.transform.to_matrix();
+                let world = node
+                    .parent
+                    .map_or(local, |parent| worlds[parent.index()] * local);
+                if node.rigid_body.is_some() && !valid_rigid_body_transform(world) {
+                    return Err(ValidationError::InvalidRigidBodyTransform(id));
+                }
+                worlds[id.index()] = world;
+            }
+            pending.extend_from_slice(&node.children);
         }
         if let Some((index, _)) = check.find(linked.iter().enumerate(), |(_, linked)| !**linked)? {
             return Err(ValidationError::CycleDetected(NodeId(index as u32)));

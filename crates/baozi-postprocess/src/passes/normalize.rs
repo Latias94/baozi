@@ -341,6 +341,7 @@ fn bake_geometry(
             } else {
                 let mut duplicate = MeshInstance::new(instance.mesh, root_id);
                 duplicate.metadata = instance.metadata.clone();
+                duplicate.collision_role = instance.collision_role;
                 edits.add_instance(duplicate, Some(variant))?;
             }
         }

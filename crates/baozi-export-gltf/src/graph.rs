@@ -106,7 +106,9 @@ impl Graph {
             for &instance in &node.mesh_instances {
                 builder.ctx.check_cancelled()?;
                 let source = &scene[instance];
-                if let Some(mesh) = meshes[source.mesh.index()].index(source.skin.is_some()) {
+                if source.collision_role.is_visual()
+                    && let Some(mesh) = meshes[source.mesh.index()].index(source.skin.is_some())
+                {
                     graph.instance_nodes[instance.index()] =
                         graph.place_mesh(builder, index, mesh, source)?;
                 }

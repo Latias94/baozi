@@ -18,6 +18,7 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 /// Meshes affected by transform or visibility animation, morphing, or explicit instancing
 /// keep their authored placements. Meshes with material lengths also keep their placements
 /// when the transform may change those lengths.
+/// Rigid bodies and articulated links keep their mesh attachments in their link frames.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PreTransformVertices;
 
@@ -333,12 +334,20 @@ pub(super) fn protected_nodes(
     }
     for (index, node) in scene.nodes.iter().enumerate() {
         checkpoint(Some(ctx), index)?;
-        if !node.visible || is_pinned(&node.metadata) {
+        if !node.visible
+            || node.rigid_body.is_some()
+            || node.joint.is_some()
+            || is_pinned(&node.metadata)
+        {
             pending.try_reserve(1)?;
             pending.push(
                 NodeId::try_from(index)
                     .map_err(|_| PostProcessError::invalid("node arena exceeds u32 indices"))?,
             );
+        }
+        if let Some(parent) = node.parent.filter(|_| node.joint.is_some()) {
+            pending.try_reserve(1)?;
+            pending.push(parent);
         }
     }
     while let Some(id) = pending.pop() {

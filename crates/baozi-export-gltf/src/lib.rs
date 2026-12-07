@@ -91,13 +91,14 @@ fn build_document(
         ));
     }
     let source_space = scene.space;
-    let converted = adapt_scene(scene, ctx)?;
+    let usage = geometry::mesh_usage(scene, ctx)?;
+    let converted = adapt_scene(scene, &usage, ctx)?;
     let scene = converted.scene.as_ref();
     let extensions = RegisteredExtensions::prepare(ctx)?;
     let mut builder = Builder::new(ctx, options.compression, extensions);
     builder.document_metadata(&scene.metadata)?;
     appearance::write(&mut builder, scene, options.image_layout)?;
-    let (meshes, materials) = geometry::write(&mut builder, scene)?;
+    let (meshes, materials) = geometry::write(&mut builder, scene, &usage)?;
     let mut graph = graph::Graph::write(&mut builder, scene, &meshes)?;
     animation::write(
         &mut builder,
@@ -124,18 +125,22 @@ struct AdaptedScene<'a> {
 
 fn adapt_scene<'a>(
     scene: &'a Scene,
+    usage: &[geometry::MeshUsage],
     ctx: &mut ExportContext<'_>,
 ) -> Result<AdaptedScene<'a>, ExportError> {
     let borrowed = || AdaptedScene {
         scene: Cow::Borrowed(scene),
         uv_animation_losses: Vec::new(),
     };
-    let topologies = || {
+    let draws = || {
         scene
             .meshes
             .iter()
-            .flat_map(|mesh| mesh.primitives.iter().map(|primitive| primitive.topology))
+            .zip(usage)
+            .filter(|(_, usage)| usage.is_visual())
+            .flat_map(|(mesh, _)| &mesh.primitives)
     };
+    let topologies = || draws().map(|primitive| primitive.topology);
     let polygons = topologies().any(|topology| topology == TopologyKind::Polygons);
     let convert_space = scene.space != SceneSpace::GLTF;
     if !polygons && !convert_space {
@@ -221,14 +226,11 @@ fn adapt_scene<'a>(
         .is_some_and(|extensions| !extensions.is_empty());
     // Extension callbacks require the complete glTF space declaration even for identity conversions.
     if !polygons && !has_extensions {
-        let skip_uv_conversion = !scene.meshes.iter().any(|mesh| {
-            mesh.primitives
+        let skip_uv_conversion = !draws().any(|primitive| !primitive.texcoords.is_empty())
+            && scene
+                .materials
                 .iter()
-                .any(|primitive| !primitive.texcoords.is_empty())
-        }) && scene
-            .materials
-            .iter()
-            .all(|material| material.bindings.is_empty());
+                .all(|material| material.bindings.is_empty());
         let target = SceneSpace {
             uv_origin: if skip_uv_conversion {
                 scene.space.uv_origin
@@ -246,6 +248,12 @@ fn adapt_scene<'a>(
     }
     let mut converted = scene.clone();
     let mut passes = PassContext::new().with_cancellation(ctx.cancellation().clone());
+    for (mesh, usage) in converted.meshes.iter_mut().zip(usage) {
+        if !usage.is_visual() {
+            ctx.check_cancelled()?;
+            mesh.primitives.clear();
+        }
+    }
     if polygons {
         Triangulate::polygons(&mut converted, &mut passes).map_err(adaptation_error)?;
     }

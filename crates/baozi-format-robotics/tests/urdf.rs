@@ -4,8 +4,8 @@
 //! Standalone URDF import tests through the format registry.
 
 use baozi_core::{
-    AlphaMode, BlendMode, LogicalMesh, MetadataValue, Node, Primitive, Scene, SceneSpace,
-    TextureRole, TopologyKind, Vec3,
+    AlphaMode, BlendMode, CollisionRole, KinematicJointKind, LogicalMesh, MetadataValue, Node,
+    Primitive, RigidBodyKind, Scene, SceneSpace, TextureRole, TopologyKind, Vec3,
 };
 use baozi_format_robotics::{UrdfGeometryMode, UrdfImporter, UrdfOptions};
 use baozi_import::{
@@ -79,6 +79,7 @@ fn projects_the_kinematic_tree_and_preserves_every_joint_mode() {
           <parent link="fixed"/><child link="hinge"/>
           <origin xyz="1 2 3" rpy="1.5707963268 0 1.5707963268"/>
           <axis xyz="0 0 2"/><limit lower="-0.5" upper="1.5" effort="20" velocity="3"/>
+          <dynamics damping="0.25" friction="0.5"/>
         </joint>
         <joint name="j_spin" type="continuous"><parent link="hinge"/><child link="spin"/>
           <limit effort="5" velocity="10"/>
@@ -182,6 +183,84 @@ fn projects_the_kinematic_tree_and_preserves_every_joint_mode() {
             .metadata
             .contains_key("urdf.joint.limit.lower")
     );
+    for (link, kind, axis) in [
+        ("fixed", KinematicJointKind::Fixed, [0.0, 0.0, 1.0]),
+        ("hinge", KinematicJointKind::Revolute, [0.0, 0.0, 1.0]),
+        ("spin", KinematicJointKind::Continuous, [1.0, 0.0, 0.0]),
+        ("slide", KinematicJointKind::Prismatic, [0.0, 1.0, 0.0]),
+    ] {
+        let joint = node(&scene, link).joint.as_ref().unwrap();
+        assert_eq!(joint.name, format!("j_{link}"));
+        assert_eq!(joint.kind, kind);
+        assert_eq!(joint.axis, axis);
+    }
+    let joint = hinge.joint.as_ref().unwrap();
+    let limits = joint.limits.unwrap();
+    assert_eq!((limits.lower, limits.upper), (-0.5, 1.5));
+    assert_eq!(limits.effort, Some(20.0));
+    assert_eq!(limits.velocity, Some(3.0));
+    assert_eq!(joint.damping, Some(0.25));
+    assert_eq!(joint.friction, Some(0.5));
+    assert!(
+        node(&scene, "spin")
+            .joint
+            .as_ref()
+            .unwrap()
+            .limits
+            .is_none()
+    );
+    assert!(node(&scene, "free").joint.is_none());
+    assert!(node(&scene, "tip").joint.is_none());
+    assert_eq!(scene.validate(), Ok(()));
+}
+
+#[test]
+fn rotates_inertia_into_the_link_frame_without_narrowing_typed_values() {
+    let xml = robot(
+        r#"
+        <link name="base">
+          <inertial>
+            <origin xyz="0.123456789012 2 3" rpy="0 0 1.5707963267948966"/>
+            <mass value="2.0000000001"/>
+            <inertia ixx="1" iyy="2" izz="3" ixy="0.125" ixz="-0.25" iyz="0.5"/>
+          </inertial>
+        </link>
+        <link name="legacy">
+          <inertial><mass value="0"/>
+            <inertia ixx="0" iyy="0" izz="0" ixy="0" ixz="0" iyz="0"/>
+          </inertial>
+        </link>
+        <joint name="static_mount" type="fixed"><parent link="base"/><child link="legacy"/></joint>
+    "#,
+    );
+    let scene = importer()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("arm.urdf", xml.as_bytes())
+        .unwrap()
+        .scene;
+    let base = node(&scene, "base");
+    let body = base.rigid_body.unwrap();
+    assert_eq!(body.kind, RigidBodyKind::Dynamic);
+    assert_eq!(body.mass_kg, 2.0000000001);
+    assert_eq!(body.center_of_mass, [0.123456789012, 2.0, 3.0]);
+    for (actual, expected) in body
+        .inertia_tensor
+        .into_iter()
+        .zip([2.0, 1.0, 3.0, -0.125, -0.5, -0.25])
+    {
+        assert!((actual - expected).abs() < 1e-12, "{actual} != {expected}");
+    }
+    assert_eq!(
+        base.metadata["urdf.link.inertial.mass"],
+        MetadataValue::Float(2.0)
+    );
+    let legacy = node(&scene, "legacy");
+    assert_eq!(
+        legacy.metadata["urdf.link.inertial.mass"],
+        MetadataValue::Float(0.0)
+    );
+    assert!(legacy.rigid_body.is_none());
+    assert_eq!(scene.validate(), Ok(()));
 }
 
 #[test]
@@ -211,6 +290,13 @@ fn selects_geometry_and_resolves_named_and_inline_materials() {
         .scene;
     assert_eq!(default.meshes.len(), 3);
     assert_eq!(default.nodes.len(), 4);
+    assert!(
+        default
+            .mesh_instances
+            .iter()
+            .all(|instance| instance.collision_role == CollisionRole::Visual)
+    );
+    assert_eq!(default.validate(), Ok(()));
     let painted = node(&default, "painted");
     let position = painted
         .transform
@@ -252,6 +338,11 @@ fn selects_geometry_and_resolves_named_and_inline_materials() {
             .unwrap()
             .scene;
         assert_eq!(scene.meshes.len(), count);
+        assert_eq!(
+            scene[node(&scene, "hull").mesh_instances[0]].collision_role,
+            CollisionRole::Collision
+        );
+        assert_eq!(scene.validate(), Ok(()));
         assert_eq!(
             node(&scene, "hull").metadata["urdf.geometry.kind"],
             MetadataValue::String("collision".into())

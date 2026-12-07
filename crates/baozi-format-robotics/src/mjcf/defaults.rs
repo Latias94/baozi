@@ -264,6 +264,10 @@ impl RigidPose {
             scale: Vec3::ONE,
         }
     }
+
+    pub(super) fn rotation(self) -> Quat {
+        self.rotation
+    }
 }
 
 fn read_rotation(layer: &Element, compiler: Compiler<'_>) -> Result<Option<Quat>, ImportError> {

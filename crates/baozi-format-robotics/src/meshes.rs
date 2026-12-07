@@ -7,7 +7,7 @@ use baozi_core::{
 };
 use baozi_import::{AssetPath, ImportError, ImportErrorKind, ImportLimits, ImportMode, IoError};
 
-use crate::build::{Build, invalid, push, reserve_map};
+use crate::build::{Build, GeometryPlacement, invalid, push, reserve_map};
 
 mod streams;
 
@@ -55,7 +55,7 @@ pub(super) fn place(
     origin: &AssetPath,
     reference: &str,
     transform: MeshTransform,
-    material: Option<MaterialId>,
+    geometry: GeometryPlacement,
     diagnostic: &'static str,
 ) -> Result<(), ImportError> {
     build.ctx.check_cancelled()?;
@@ -64,9 +64,16 @@ pub(super) fn place(
     let path_copy = build
         .ctx
         .reserve_bytes("robotics mesh path", path.as_str().len() as u64)?;
-    let key = (path.clone(), material);
+    let key = (path.clone(), geometry.material);
     if !build.placements.contains_key(&key) {
-        let placements = load(build, origin, reference, &path, material, diagnostic)?;
+        let placements = load(
+            build,
+            origin,
+            reference,
+            &path,
+            geometry.material,
+            diagnostic,
+        )?;
         reserve_map(&mut build.placements, build.ctx)?;
         build.placements.insert(key.clone(), placements);
         path_copy.commit();
@@ -97,7 +104,7 @@ pub(super) fn place(
             hidden = Some(id);
             id
         };
-        build.place(parent, placement.mesh, local)?;
+        build.place(parent, placement.mesh, local, geometry.role)?;
     }
     Ok(())
 }

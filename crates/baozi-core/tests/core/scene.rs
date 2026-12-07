@@ -348,6 +348,11 @@ fn populated_scene_round_trips_with_all_image_representations_and_nested_metadat
     let validated = Validated::try_from(scene.clone()).unwrap();
     let json = serde_json::to_string(&validated).unwrap();
     assert_eq!(json, serde_json::to_string(&scene).unwrap());
+    let encoded: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert!(encoded["materials"][0].get("physics").is_none());
+    assert!(encoded["nodes"][0].get("rigid_body").is_none());
+    assert!(encoded["nodes"][0].get("joint").is_none());
+    assert!(encoded["mesh_instances"][0].get("collision_role").is_none());
 
     let decoded: Scene = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, scene);
