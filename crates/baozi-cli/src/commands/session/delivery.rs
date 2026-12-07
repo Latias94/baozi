@@ -169,9 +169,27 @@ pub(super) fn output_plan(
     } else {
         render::unique_modes(&args.modes)
     };
-    let view = args
+    let named_view = args
         .view
-        .or_else(|| matches!(args.layout, Some(RenderLayout::Single)).then_some(ViewArg::Iso));
+        .or_else(|| matches!(args.layout, Some(RenderLayout::Single)).then_some(ViewArg::Iso))
+        .map(|view| match view {
+            ViewArg::Iso => RenderView::Iso,
+            ViewArg::Front => RenderView::Front,
+            ViewArg::Back => RenderView::Back,
+            ViewArg::Left => RenderView::Left,
+            ViewArg::Right => RenderView::Right,
+            ViewArg::Top => RenderView::Top,
+            ViewArg::Bottom => RenderView::Bottom,
+        });
+    let view = args
+        .inspection
+        .orbit
+        .map_or(named_view, |[azimuth_deg, elevation_deg]| {
+            Some(RenderView::Orbit {
+                azimuth_deg,
+                elevation_deg,
+            })
+        });
     let mut paths = args.out;
     let export_count = paths.len();
     if let Some(render) = args.render {
@@ -214,20 +232,16 @@ pub(super) fn output_plan(
                 ModeArg::Contact => RenderMode::Contact,
                 ModeArg::PartId => RenderMode::PartId,
             },
-            view: view.map(|view| match view {
-                ViewArg::Iso => RenderView::Iso,
-                ViewArg::Front => RenderView::Front,
-                ViewArg::Back => RenderView::Back,
-                ViewArg::Left => RenderView::Left,
-                ViewArg::Right => RenderView::Right,
-                ViewArg::Top => RenderView::Top,
-                ViewArg::Bottom => RenderView::Bottom,
-            }),
+            view,
             size: args.size,
             show_grid: None,
             show_overlay: None,
             ssao: args.ssao.then_some(true),
             show_dimensions: args.show_dimensions.then_some(true),
+            studio_ibl: args.inspection.studio_ibl.then_some(true),
+            focus_part: args.inspection.focus_part.clone(),
+            ghost_alpha: args.inspection.ghost_alpha,
+            clip_plane: args.inspection.clip_plane,
         })
         .collect();
     Ok(OutputPlan {

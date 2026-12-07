@@ -38,6 +38,11 @@ fn definition_name(kind: RecordKind) -> Option<&'static str> {
         Texture => "texture",
         TextureSlot => "texture_slot",
         HeightSource => "height_source",
+        EdgeWear => "edge_wear",
+        CavityAo => "cavity_ao",
+        RoughnessNoise => "roughness_noise",
+        DecalProjection => "decal_projection",
+        DecalPattern => "decal_pattern",
         Material => "material",
         Skeleton => "skeleton",
         Skin => "skin",
@@ -60,10 +65,17 @@ fn record_schema(kind: RecordKind) -> Value {
     match record.discriminator {
         Discriminator::None => fields_schema(None, record.fields.iter()),
         Discriminator::Internal(tag) => {
-            let variants: Vec<_> = record
-                .variants
-                .iter()
-                .map(|variant| internal_variant(record, tag, variant))
+            let untagged = record
+                .untagged_fields
+                .map(|fields| fields_schema(None, record.fields.iter().chain(fields)));
+            let variants: Vec<_> = untagged
+                .into_iter()
+                .chain(
+                    record
+                        .variants
+                        .iter()
+                        .map(|variant| internal_variant(record, tag, variant)),
+                )
                 .collect();
             json!({"oneOf": variants})
         }
@@ -97,7 +109,11 @@ pub(super) fn internal_variant(
     variant: &VariantDescriptor,
 ) -> Value {
     fields_schema(
-        Some((tag.name, tag.required, literal(variant.name))),
+        Some((
+            tag.name,
+            tag.required || record.untagged_fields.is_some(),
+            literal(variant.name),
+        )),
         record.fields.iter().chain(variant.fields),
     )
 }
@@ -132,6 +148,13 @@ fn fields_schema<'a>(
     for (group, choices) in groups {
         match group {
             MutualExclusionGroup::ExactlyOne(_) => all_of.push(json!({"oneOf": choices})),
+            MutualExclusionGroup::AtMostOne(_) => {
+                for (index, first) in choices.iter().enumerate() {
+                    for second in &choices[index + 1..] {
+                        all_of.push(json!({"not": {"allOf": [first, second]}}));
+                    }
+                }
+            }
             MutualExclusionGroup::AtLeastOne(_) if schema.get("anyOf").is_none() => {
                 schema["anyOf"] = json!(choices);
             }

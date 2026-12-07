@@ -209,6 +209,11 @@ class Scene:
         show_overlay: bool = True,
         ssao: bool = False,
         show_dimensions: bool = False,
+        studio_ibl: bool = False,
+        orbit: tuple[float, float] | None = None,
+        focus_part: str | None = None,
+        ghost_alpha: float = 0.18,
+        clip_plane: tuple[Sequence[float], float] | None = None,
         cancellation: CancellationToken | None = None,
     ) -> bytes: ...
     def audit(
@@ -555,6 +560,11 @@ class CompiledModel:
         show_overlay: bool = True,
         ssao: bool = False,
         show_dimensions: bool = False,
+        studio_ibl: bool = False,
+        orbit: tuple[float, float] | None = None,
+        focus_part: str | None = None,
+        ghost_alpha: float = 0.18,
+        clip_plane: tuple[Sequence[float], float] | None = None,
         cancellation: CancellationToken | None = None,
     ) -> bytes: ...
     def audit(

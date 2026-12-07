@@ -6,7 +6,7 @@ use baozi_model::material::{MaterialDef, MaterialSlotId};
 use baozi_model::recipe::NodeDef;
 use baozi_model::selector::FaceSelector;
 
-use crate::assets::placed_external_definitions;
+use crate::assets::placed_definitions;
 use crate::{SessionError, SessionErrorKind};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -21,11 +21,18 @@ enum Binding {
     },
 }
 
+#[derive(PartialEq, Eq)]
+enum RuntimeMaterialSource {
+    Imported(String),
+    Baked { definition: String, source: String },
+    Decaled { definition: String, source: String },
+}
+
 /// Interns selector bindings until publication, so a removed slot cannot alias a
 /// surviving material simply because an edit gave the two the same slot number.
 pub(super) struct MaterialSlots {
     palette: Vec<String>,
-    imported_sources: Vec<String>,
+    runtime_sources: Vec<RuntimeMaterialSource>,
     bindings: Vec<Binding>,
     ids: BTreeMap<Binding, u32>,
 }
@@ -34,7 +41,7 @@ impl MaterialSlots {
     pub(super) fn new(recipe: &mut Recipe) -> Result<Self, SessionError> {
         let mut slots = Self {
             palette: Vec::new(),
-            imported_sources: imported_sources(recipe).map(str::to_owned).collect(),
+            runtime_sources: material_sources(recipe),
             bindings: Vec::new(),
             ids: BTreeMap::new(),
         };
@@ -94,16 +101,22 @@ impl MaterialSlots {
             .enumerate()
             .map(|(index, name)| Ok((name.as_str(), slot_number(index + 1)?)))
             .collect::<Result<BTreeMap<_, _>, SessionError>>()?;
-        let has_imported_slots = recipe
-            .defs
-            .values()
-            .any(|def| matches!(def, NodeDef::ExternalSolid { material: None, .. }));
-        let can_shift_imported_slots = !self.imported_sources.is_empty()
-            && self
-                .imported_sources
-                .iter()
-                .map(String::as_str)
-                .eq(imported_sources(recipe));
+        let has_runtime_slots = recipe.defs.values().any(|def| {
+            matches!(
+                def,
+                NodeDef::ExternalSolid { material: None, .. }
+                    | NodeDef::BakeSurfaceMaps { .. }
+                    | NodeDef::ProjectDecal { .. }
+            )
+        });
+        let can_shift_runtime_slots =
+            !self.runtime_sources.is_empty() && self.runtime_sources == material_sources(recipe);
+        let had_derived_slots = self.runtime_sources.iter().any(|source| {
+            matches!(
+                source,
+                RuntimeMaterialSource::Baked { .. } | RuntimeMaterialSource::Decaled { .. }
+            )
+        });
         let mut remapped = 0;
         for (definition, def) in &mut recipe.defs {
             visit(def, |path, slot| {
@@ -128,13 +141,13 @@ impl MaterialSlots {
                     Binding::Unassigned {
                         authored_slot,
                         palette_size,
-                    } if has_imported_slots && *palette_size == final_slots.len() => {
+                    } if has_runtime_slots && *palette_size == final_slots.len() => {
                         (*authored_slot, *authored_slot)
                     }
                     Binding::Unassigned {
                         authored_slot,
                         palette_size,
-                    } if can_shift_imported_slots => {
+                    } if can_shift_runtime_slots => {
                         let offset = *authored_slot as usize - *palette_size;
                         let index = final_slots
                             .len()
@@ -144,7 +157,8 @@ impl MaterialSlots {
                         (new, *authored_slot)
                     }
                     Binding::Unassigned { authored_slot, .. }
-                        if !has_imported_slots
+                        if !has_runtime_slots
+                            && !had_derived_slots
                             && (*authored_slot as usize) <= final_slots.len() =>
                     {
                         (*authored_slot, *authored_slot)
@@ -168,17 +182,23 @@ impl MaterialSlots {
     }
 }
 
-fn imported_sources(recipe: &Recipe) -> impl Iterator<Item = &str> {
-    placed_external_definitions(recipe)
-        .into_iter()
-        .filter_map(|def| match def {
-            NodeDef::ExternalSolid {
-                logical_ref,
-                material: None,
-                ..
-            } => Some(logical_ref.as_str()),
-            _ => None,
-        })
+fn material_sources(recipe: &Recipe) -> Vec<RuntimeMaterialSource> {
+    placed_definitions(recipe, |name, def| match def {
+        NodeDef::ExternalSolid {
+            logical_ref,
+            material: None,
+            ..
+        } => Some(RuntimeMaterialSource::Imported(logical_ref.clone())),
+        NodeDef::BakeSurfaceMaps { source, .. } => Some(RuntimeMaterialSource::Baked {
+            definition: name.to_owned(),
+            source: source.clone(),
+        }),
+        NodeDef::ProjectDecal { source, .. } => Some(RuntimeMaterialSource::Decaled {
+            definition: name.to_owned(),
+            source: source.clone(),
+        }),
+        _ => None,
+    })
 }
 
 fn slot_number(index: usize) -> Result<u32, SessionError> {
@@ -219,6 +239,7 @@ pub(super) fn face_selector_mut(def: &mut NodeDef) -> Option<(&'static str, &mut
             open_faces: Some(selector),
             ..
         } => Some(("/open_faces", selector)),
+        NodeDef::ProjectDecal { face_selector, .. } => Some(("/face_selector", face_selector)),
         _ => None,
     }
 }

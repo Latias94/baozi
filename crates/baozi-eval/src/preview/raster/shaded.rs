@@ -253,7 +253,7 @@ impl Frame {
                 pixel.weights.swap(1, 2);
             }
             let Some(mut fragment) =
-                material.fragment(pixel.weights, backface, studio, &mut sampled)
+                material.fragment(pixel.weights, backface, ghost, studio, &mut sampled)
             else {
                 return;
             };

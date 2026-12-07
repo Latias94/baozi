@@ -2,7 +2,7 @@ use baozi_eval::preview::{
     PreviewError, PreviewMode, VisualDiffConfig, VisualDiffMode, VisualDiffVerdict,
     compare_pose_visuals_with_textures, compare_scene_visuals_with_textures,
     preflight_visual_comparison, render_contact_preview_with_analysis,
-    render_pose_preview_with_textures, render_scene_preview_with_textures,
+    render_pose_preview_with_inspection, render_scene_preview_with_inspection,
     visual_comparison_texture_budget,
 };
 
@@ -27,11 +27,20 @@ impl Evaluation<'_, '_> {
         render: &RenderSpec,
         strict: bool,
     ) -> Result<Vec<u8>, SessionError> {
-        let mut config = render.preview_config();
+        let mut config = render.preview_config().map_err(preview_error)?;
+        let inspection = render.preview_inspection();
         let scene = &prepared.build.scene;
         let cancel = Some(&self.control.cancellation);
         let pose = prepared.pose.as_ref();
-        let output = if config.mode == PreviewMode::Contact {
+        let output = if config.mode == PreviewMode::Contact
+            && inspection.focus_part.is_none()
+            && inspection.clip_plane.is_none()
+        {
+            if !(0.0..=1.0).contains(&inspection.ghost_alpha) {
+                return Err(preview_error(PreviewError::InvalidConfig(
+                    "ghost_alpha must be in [0, 1]".into(),
+                )));
+            }
             let analysis = prepared
                 .contacts
                 .as_ref()
@@ -56,16 +65,21 @@ impl Evaluation<'_, '_> {
                 .max_memory_bytes
                 .saturating_sub(textures.decoded_bytes);
             match pose {
-                Some(pose) => render_pose_preview_with_textures(
+                Some(pose) => render_pose_preview_with_inspection(
                     scene,
                     pose,
                     &config,
                     &textures.textures,
+                    &inspection,
                     cancel,
                 ),
-                None => {
-                    render_scene_preview_with_textures(scene, &config, &textures.textures, cancel)
-                }
+                None => render_scene_preview_with_inspection(
+                    scene,
+                    &config,
+                    &textures.textures,
+                    &inspection,
+                    cancel,
+                ),
             }
         }
         .map_err(preview_error)?;
@@ -100,7 +114,7 @@ impl Evaluation<'_, '_> {
         preparation?;
         let left = &baseline.build.scene;
         let right = &candidate.build.scene;
-        let preview_config = spec.render.preview_config();
+        let preview_config = spec.render.preview_config().map_err(preview_error)?;
         let mut config = VisualDiffConfig::default();
         config.width = spec.render.size.unwrap_or(512);
         config.height = config.width;

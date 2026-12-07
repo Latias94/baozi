@@ -46,11 +46,12 @@ from ._typing import (
 )
 
 __all__ = [
-    "Path3D", "LoftSection", "EdgeSelector", "DeformKind", "Param", "ParamDecl", "ParamKind", "ParamRef", "ParamExpr",
+    "Path3D", "PathSpec", "LoftSection", "EdgeSelector", "DeformKind", "Param", "ParamDecl", "ParamKind", "ParamRef", "ParamExpr",
     "min_", "max_", "abs_", "clamp", "floor", "ceil", "round",
     "Assembly", "BaoziModelError", "CompiledModel", "FaceSelector", "Material",
     "ModelBudget", "ModelDiagnostic", "Profile2D", "Socket", "SocketRef", "Solid",
-    "AlignAnchor", "AlphaMode", "Attach", "AxisAlign", "CreaseRule", "Joint", "Motion",
+    "AlignAnchor", "AlphaMode", "Attach", "AxisAlign", "CavityAoSpec", "CreaseRule", "DecalPattern",
+    "DecalProjection", "EdgeWearSpec", "Joint", "Motion", "RoughnessNoiseSpec",
     "NormalWeighting", "PreviewMode", "ScalarPattern", "Skeleton", "SkinBind", "Texture", "TextureSlot",
     "TemplateBudget", "TextByteSpan", "TextCheckReport", "TextCheckStats", "TextCheckUsage",
     "TextDiagnostic", "TextParseBudget",
@@ -254,9 +255,9 @@ def _wire(value: object) -> object:
         return {f.name: v for f in fields(value) if (v := getattr(value, f.name)) is not None}
     if isinstance(value, (Material, TextureSlot, AlphaMode, CreaseRule, Joint, Skeleton)):
         return value._encode()
-    if isinstance(value, (Attach, Motion, ScalarPattern, SkinBind, Texture)):
+    if isinstance(value, (Attach, DecalPattern, DecalProjection, Motion, PathSpec, ScalarPattern, SkinBind, Texture)):
         return json.loads(value._json)
-    if isinstance(value, (Socket, Path3D)):
+    if isinstance(value, (CavityAoSpec, EdgeWearSpec, Path3D, RoughnessNoiseSpec, Socket)):
         return {f.name: getattr(value, f.name) for f in fields(value)}
     raise TypeError(f"unsupported recipe value {type(value).__name__}")
 
@@ -337,6 +338,40 @@ class Path3D:
     @staticmethod
     def catmull_rom(control_points: abc.Sequence[abc.Sequence[float]], closed: bool, segments_per_span: int) -> Path3D:
         return Path3D._from_native(*_native._path_catmull_rom(control_points, closed, segments_per_span))
+
+
+@dataclass(frozen=True)
+class PathSpec:
+    """Declarative sweep curve sampled under the model budget after parameters resolve."""
+
+    _json: str
+
+    @staticmethod
+    def _curve(kind: str, up_hint: abc.Sequence[_Number] | None, twist_deg: _Number, **values: object) -> PathSpec:
+        return PathSpec(_json({"kind": kind, **values, "up_hint": _vector(up_hint) if up_hint is not None else None,
+                               "twist_deg": twist_deg}))
+
+    @staticmethod
+    def arc(center: abc.Sequence[_Number], radius: _Number, normal: abc.Sequence[_Number],
+            start_dir: abc.Sequence[_Number], angle_deg: _Number, segments: _Count, *,
+            up_hint: abc.Sequence[_Number] | None = None, twist_deg: _Number = 0.0) -> PathSpec:
+        """Describe a signed circular arc. Exactly one revolution closes the path."""
+        return PathSpec._curve("arc", up_hint, twist_deg, center=_vector(center), radius=radius,
+                               normal=_vector(normal), start_dir=_vector(start_dir), angle_deg=angle_deg,
+                               segments=segments)
+
+    @staticmethod
+    def cubic_bezier(p0: abc.Sequence[_Number], p1: abc.Sequence[_Number], p2: abc.Sequence[_Number],
+                     p3: abc.Sequence[_Number], segments: _Count, *,
+                     up_hint: abc.Sequence[_Number] | None = None, twist_deg: _Number = 0.0) -> PathSpec:
+        return PathSpec._curve("cubic_bezier", up_hint, twist_deg, p0=_vector(p0), p1=_vector(p1),
+                               p2=_vector(p2), p3=_vector(p3), segments=segments)
+
+    @staticmethod
+    def catmull_rom(control_points: abc.Sequence[abc.Sequence[_Number]], closed: _Flag, segments_per_span: _Count, *,
+                    up_hint: abc.Sequence[_Number] | None = None, twist_deg: _Number = 0.0) -> PathSpec:
+        return PathSpec._curve("catmull_rom", up_hint, twist_deg, control_points=[_vector(p) for p in control_points],
+                               closed=closed, segments_per_span=segments_per_span)
 
 
 @dataclass(frozen=True)
@@ -487,6 +522,23 @@ class ScalarPattern:
     def brushed_metal(streaks: _Count, seed: _Count = 0) -> ScalarPattern:
         return ScalarPattern(_json({"kind": "brushed_metal", "streaks": streaks, "seed": seed}))
 
+    @staticmethod
+    def perlin_fbm(scale: _Count, octaves: _Count, persistence_bp: _Count, seed: _Count = 0) -> ScalarPattern:
+        """Periodic Perlin fBm with octave persistence in thousandths."""
+        return ScalarPattern(_json({"kind": "perlin_fbm", "scale": scale, "octaves": octaves,
+                                    "persistence_bp": persistence_bp, "seed": seed}))
+
+    @staticmethod
+    def worley(cells: _Count, jitter_bp: _Count, seed: _Count = 0) -> ScalarPattern:
+        """Periodic distance to the nearest cell feature, with jitter in thousandths."""
+        return ScalarPattern(_json({"kind": "worley", "cells": cells, "jitter_bp": jitter_bp, "seed": seed}))
+
+    @staticmethod
+    def diamond_knurl(cells_u: _Count, cells_v: _Count, depth_bp: _Count) -> ScalarPattern:
+        """Raise periodic diamond peaks to a height specified in thousandths."""
+        return ScalarPattern(_json({"kind": "diamond_knurl", "cells_u": cells_u, "cells_v": cells_v,
+                                    "depth_bp": depth_bp}))
+
 
 @dataclass(frozen=True)
 class Texture:
@@ -533,6 +585,20 @@ class Texture:
               tiles: tuple[_Count, _Count], mortar_width: _Number) -> Texture:
         return Texture._pattern("brick", width, height, brick_color=_vector(brick_color, 4),
                                 mortar_color=_vector(mortar_color, 4), tiles=tiles, mortar_width=mortar_width)
+
+    @staticmethod
+    def perlin_fbm(width: _Count, height: _Count, color_a: abc.Sequence[_Number], color_b: abc.Sequence[_Number],
+                   scale: _Count, octaves: _Count, persistence_bp: _Count, seed: _Count = 0) -> Texture:
+        """Blend linear RGBA colors with periodic Perlin fBm."""
+        return Texture._pattern("perlin_fbm", width, height, color_a=_vector(color_a, 4), color_b=_vector(color_b, 4),
+                                scale=scale, octaves=octaves, persistence_bp=persistence_bp, seed=seed)
+
+    @staticmethod
+    def worley_cells(width: _Count, height: _Count, color_a: abc.Sequence[_Number], color_b: abc.Sequence[_Number],
+                     cells: _Count, jitter_bp: _Count, seed: _Count = 0) -> Texture:
+        """Blend linear RGBA colors with periodic nearest-cell distances."""
+        return Texture._pattern("worley_cells", width, height, color_a=_vector(color_a, 4), color_b=_vector(color_b, 4),
+                                cells=cells, jitter_bp=jitter_bp, seed=seed)
 
     @staticmethod
     def metallic_roughness(width: _Count, height: _Count, occlusion: _Number, roughness: _Number,
@@ -901,6 +967,111 @@ class FaceSelector:
 
 
 @dataclass(frozen=True)
+class EdgeWearSpec:
+    """Blend exposed linear RGB, roughness, and metallic near convex edges in local meters."""
+
+    wear_color: abc.Sequence[_Number]
+    wear_roughness: _Number
+    wear_metallic: _Number
+    dihedral_threshold_deg: _Number
+    wear_width_m: _Number
+    intensity: _Number
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "wear_color", _vector(self.wear_color, 3))
+
+
+@dataclass(frozen=True)
+class CavityAoSpec:
+    """Bake cavity darkening and roughness with 4 to 32 rays per texel in local meters."""
+
+    ao_darkening: _Number
+    ao_roughness_boost: _Number
+    ray_samples: _Count
+    max_distance_m: _Number
+
+
+@dataclass(frozen=True)
+class RoughnessNoiseSpec:
+    """Add periodic fBm roughness variation using persistence in thousandths."""
+
+    scale: _Count
+    octaves: _Count
+    persistence_bp: _Count
+    seed: _Count
+    amplitude: _Number
+
+
+@dataclass(frozen=True)
+class DecalProjection:
+    """A projection defined in the receiving geometry's local metric space."""
+
+    _json: str
+
+    @staticmethod
+    def planar(origin: abc.Sequence[_Number], u_axis: abc.Sequence[_Number], v_axis: abc.Sequence[_Number],
+               width_m: _Number, height_m: _Number, max_depth_m: _Number, *,
+               front_facing_only: _Flag = True) -> DecalProjection:
+        return DecalProjection(_json({"kind": "planar", "origin": _vector(origin), "u_axis": _vector(u_axis),
+                                      "v_axis": _vector(v_axis), "width_m": width_m, "height_m": height_m,
+                                      "max_depth_m": max_depth_m, "front_facing_only": front_facing_only}))
+
+    @staticmethod
+    def cylindrical(axis_origin: abc.Sequence[_Number], axis_dir: abc.Sequence[_Number],
+                    zero_angle_dir: abc.Sequence[_Number], angular_span_deg: _Number, height_m: _Number,
+                    min_radius_m: _Number, max_radius_m: _Number, *,
+                    front_facing_only: _Flag = True) -> DecalProjection:
+        return DecalProjection(_json({"kind": "cylindrical", "axis_origin": _vector(axis_origin),
+                                      "axis_dir": _vector(axis_dir), "zero_angle_dir": _vector(zero_angle_dir),
+                                      "angular_span_deg": angular_span_deg, "height_m": height_m,
+                                      "min_radius_m": min_radius_m, "max_radius_m": max_radius_m,
+                                      "front_facing_only": front_facing_only}))
+
+
+@dataclass(frozen=True)
+class DecalPattern:
+    """A deterministic decal in normalized projection coordinates with straight linear RGBA."""
+
+    _json: str
+
+    @staticmethod
+    def text(text: _Name, color: abc.Sequence[_Number], stroke_width: _Number, *,
+             background: abc.Sequence[_Number] | None = None) -> DecalPattern:
+        """Use the built-in stroke font for uppercase letters, digits, and supported symbols."""
+        return DecalPattern(_json({"kind": "text", "text": text, "color": _vector(color, 4),
+                                   "background": _vector(background, 4) if background is not None else None,
+                                   "stroke_width": stroke_width}))
+
+    @staticmethod
+    def caution_stripes(color_a: abc.Sequence[_Number], color_b: abc.Sequence[_Number],
+                        count: _Count, angle_deg: _Number) -> DecalPattern:
+        return DecalPattern(_json({"kind": "caution_stripes", "color_a": _vector(color_a, 4),
+                                   "color_b": _vector(color_b, 4), "count": count, "angle_deg": angle_deg}))
+
+    @staticmethod
+    def radial_dial(ticks: _Count, major_every: _Count, color: abc.Sequence[_Number],
+                    inner_radius: _Number, outer_radius: _Number, *,
+                    background: abc.Sequence[_Number] | None = None) -> DecalPattern:
+        return DecalPattern(_json({"kind": "radial_dial", "ticks": ticks, "major_every": major_every,
+                                   "color": _vector(color, 4), "inner_radius": inner_radius,
+                                   "outer_radius": outer_radius,
+                                   "background": _vector(background, 4) if background is not None else None}))
+
+    @staticmethod
+    def badge(border_color: abc.Sequence[_Number], fill_color: abc.Sequence[_Number], text: _Name,
+              text_color: abc.Sequence[_Number]) -> DecalPattern:
+        return DecalPattern(_json({"kind": "badge", "border_color": _vector(border_color, 4),
+                                   "fill_color": _vector(fill_color, 4), "text": text,
+                                   "text_color": _vector(text_color, 4)}))
+
+    @staticmethod
+    def polyline(points: abc.Sequence[abc.Sequence[_Number]], color: abc.Sequence[_Number], stroke_width: _Number, *,
+                 closed: _Flag = False) -> DecalPattern:
+        return DecalPattern(_json({"kind": "polyline", "points": [_vector(point, 2) for point in points],
+                                   "closed": closed, "color": _vector(color, 4), "stroke_width": stroke_width}))
+
+
+@dataclass(frozen=True)
 class _MaterialRef:
     value: Material
     name: str | None = None
@@ -1048,8 +1219,17 @@ class Solid:
                          height=height, top_chamfer=top_chamfer, bottom_chamfer=bottom_chamfer)
 
     @staticmethod
-    def sweep(profile: Profile2D, path: Path3D, *, scale_end: _Number | None = None) -> Solid:
-        return Solid._op("sweep", profile=profile, path=path, scale_end=scale_end)
+    def sweep(profile: Profile2D, path: Path3D | PathSpec, *, scale_end: _Number | None = None,
+              profile_scale_curve: abc.Sequence[abc.Sequence[_Number]] | None = None) -> Solid:
+        """Sweep with an end scale or (normalized arc length, scale) knots.
+
+        Knots increase along the path from 0 to 1 and use positive scales. Closed
+        paths require equal scales at the two ends of the curve.
+        """
+        if profile_scale_curve is None:
+            return Solid._op("sweep", profile=profile, path=path, scale_end=scale_end)
+        return Solid._op("sweep", profile=profile, path=path, scale_end=scale_end,
+                         profile_scale_curve=[_vector(knot, 2) for knot in profile_scale_curve])
 
     @staticmethod
     def loft(sections: abc.Sequence[LoftSection], *, closed: bool | ParamRef = False,
@@ -1117,6 +1297,24 @@ class Solid:
 
     def _derive(self, op: str, **fields: object) -> Solid:
         return replace(Solid._op(op, **fields), _sources=(("source", self),), _sockets=self._sockets)
+
+    def auto_uv(self, *, angle_threshold_deg: _Number = 45.0, resolution: _Count = 1024, gutter_px: _Count = 4) -> Solid:
+        """Pack UV0 charts with uniform local-metric scaling and pixel gutters."""
+        return self._derive("auto_uv", angle_threshold_deg=angle_threshold_deg, resolution=resolution,
+                            gutter_px=gutter_px)
+
+    def bake_surface_maps(self, *, resolution: _Count = 256, gutter_px: _Count = 4,
+                          edge_wear: EdgeWearSpec | None = None, cavity_ao: CavityAoSpec | None = None,
+                          micro_roughness_noise: RoughnessNoiseSpec | None = None) -> Solid:
+        """Bake local-space wear, cavity occlusion, and roughness into base color and packed ORM maps."""
+        return self._derive("bake_surface_maps", resolution=resolution, gutter_px=gutter_px, edge_wear=edge_wear,
+                            cavity_ao=cavity_ao, micro_roughness_noise=micro_roughness_noise)
+
+    def project_decal(self, projection: DecalProjection, pattern: DecalPattern, *,
+                      face_selector: FaceSelector | None = None, resolution: _Count = 256, gutter_px: _Count = 4) -> Solid:
+        """Composite a decal over base color on faces selected in the local space of the source."""
+        return self._derive("project_decal", projection=projection, pattern=pattern, resolution=resolution,
+                            gutter_px=gutter_px, face_selector=json.loads((face_selector or FaceSelector.all())._json))
 
     def condition_external(self, steps: abc.Sequence[abc.Mapping[str, object]]) -> Solid:
         """Apply ordered Recipe v1 cleanup step records to an external part."""

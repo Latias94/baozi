@@ -208,7 +208,7 @@ impl Invocation<'_> {
                 })
             }
             SessionCommand::Diff(args) => scene::diff(self, args),
-            SessionCommand::Build(args) => delivery::build(self, args),
+            SessionCommand::Build(args) => delivery::build(self, *args),
             SessionCommand::Materialize(args) => delivery::retained(self, args),
             SessionCommand::Recover { path, recreate } => self.existing(path, |cli| {
                 let recovery = cli.session.recover(recreate, &cli.control)?;

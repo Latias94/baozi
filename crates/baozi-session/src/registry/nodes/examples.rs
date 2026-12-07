@@ -37,8 +37,10 @@ pub(super) fn documentation(name: &str) -> (&'static str, Value) {
             json!({"points_rz": [[0.5, 0], [1, 0], [1, 1], [0.5, 1]], "segments": 24}),
         ),
         "sweep" => (
-            "Sweep a sketch along a sampled spatial path",
-            json!({"profile": sketch, "path": {"points": [[0, 0, 0], [0, 1, 0]]}}),
+            "Sweep a sketch along a polyline or declarative curve with optional profile scaling",
+            json!({"profile": sketch, "path": {"kind":"arc", "center":[0,0,0], "radius":2,
+                "normal":[0,1,0], "start_dir":[1,0,0], "angle_deg":90, "segments":16},
+                "profile_scale_curve": [[0,1],[0.5,0.7],[1,1]]}),
         ),
         "loft" => (
             "Loft ordered placed sketches into a solid",
@@ -145,6 +147,27 @@ pub(super) fn documentation(name: &str) -> (&'static str, Value) {
         "collision_proxy" => (
             "Replace a shape with a closed box or capsule enclosing its evaluated bounds",
             json!({"source": "body", "kind": "capsule", "margin_m": 0.02, "segments": 16}),
+        ),
+        "auto_uv" => (
+            "Pack non-overlapping charts into UV0 using a uniform scale in local model space",
+            json!({"source":"body", "angle_threshold_deg":45, "resolution":256, "gutter_px":4}),
+        ),
+        "bake_surface_maps" => (
+            "Bake edge wear and cavity occlusion into base color and linear ORM textures",
+            json!({"source":"body", "resolution":256, "edge_wear":{
+                "wear_color":[0.5,0.5,0.5], "wear_roughness":0.35, "wear_metallic":1,
+                "dihedral_threshold_deg":30, "wear_width_m":0.001, "intensity":0.8
+            }, "cavity_ao":{
+                "ao_darkening":0.2, "ao_roughness_boost":0.1, "ray_samples":8, "max_distance_m":0.02
+            }}),
+        ),
+        "project_decal" => (
+            "Project a vector decal onto selected faces using a planar or cylindrical projector",
+            json!({"source":"body", "resolution":256, "face_selector":"all",
+                "projection":{"kind":"planar", "origin":[0,0,0], "u_axis":[1,0,0], "v_axis":[0,1,0],
+                    "width_m":0.1, "height_m":0.05, "max_depth_m":0.01, "front_facing_only":true},
+                "pattern":{"kind":"text", "text":"M10", "color":[1,1,1,1], "stroke_width":0.04}
+            }),
         ),
         _ => panic!("missing registry documentation for node operation {name:?}"),
     }

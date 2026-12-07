@@ -205,6 +205,10 @@ impl WorkbenchSession {
                         show_overlay: None,
                         ssao: None,
                         show_dimensions: None,
+                        studio_ibl: None,
+                        focus_part: None,
+                        ghost_alpha: None,
+                        clip_plane: None,
                     }],
                     ..BuildOutputs::default()
                 },

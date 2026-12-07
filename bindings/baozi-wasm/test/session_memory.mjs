@@ -17,6 +17,24 @@ root {source: stock}
 const errors = "\uFEFFbzi 1\r\n# 测试 🥟\r\nstock = box(missing, 2, 3)\r\nroot {source: stock}\r\n";
 const fixture = readFileSync(new URL("../../../fuzz/corpus/gltf_import/triangle.glb", import.meta.url));
 const bevelBzi = readFileSync(new URL("../../../crates/baozi-model/tests/fixtures/m8_bevel_l_bracket.bzi", import.meta.url), "utf8");
+const inspectionBzi = `bzi 1
+subject = box(180mm, 90mm, 110mm) | translate(200mm, 0, 0)
+context = box(160mm, 40mm, 36mm) | translate(110mm, 70mm, 0)
+root {source: subject, name: "subject"}
+root {source: context, name: "context"}
+`;
+const surfaceBzi = `bzi 1
+stock = box(80mm, 12mm, 60mm)
+atlas = auto_uv {source: stock, resolution: 64, gutter_px: 2}
+baked = bake_surface_maps {source: atlas, resolution: 64, gutter_px: 2}
+marked = project_decal {
+    source: baked, resolution: 64, gutter_px: 2, face_selector: top,
+    projection: {kind: "planar", origin: [0, 6mm, 0], u_axis: [1, 0, 0], v_axis: [0, 0, -1],
+        width_m: 70mm, height_m: 50mm, max_depth_m: 1mm, front_facing_only: true},
+    pattern: {kind: "text", text: "M10", color: [1, 0.5, 0, 1], stroke_width: 0.06}
+}
+root {source: marked, name: "stock"}
+`;
 const pngMagic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
 function editArgs(requestId, ops, expectedHead = "force_latest") {
@@ -284,6 +302,127 @@ root {source: wall, name: "wall"}
     assert.notEqual(hashes.get("clay.png"), hashes.get("occlusion.png"));
     assert.notEqual(hashes.get("clay.png"), hashes.get("parts.png"));
     assert.notEqual(hashes.get("parts.png"), hashes.get("dimensions.png"));
+  });
+
+  test(`${flavor}: M10 renders honor orbit, studio lighting, focus, ghost opacity, and clipping`, (t) => {
+    const session = sessionFor(t, SessionHandle);
+    committed(session.edit(JSON.stringify(editArgs("inspection-source", [replace(inspectionBzi)]))));
+    const settings = { view: "front", mode: "shaded", size: 128, show_grid: false, show_overlay: false };
+    const orbit = { azimuth_deg: 35.5, elevation_deg: 20.25 };
+    const focus = { focus_part: "subject" };
+    const clipPlane = { normal: [1, 0, 0], offset_m: 0.2 };
+    const build = (renders) => session.build(JSON.stringify({ renders }));
+    for (const malformed of [{ view: { orbit: [35, 20] } }, { clip_plane: [[1, 0, 0], 0.2] }]) {
+      assert.throws(() => build([{ ...settings, filename: "invalid.png", ...malformed }]),
+        hasError("session", "invalid_request", /object with named fields/));
+    }
+
+    if (flavor === "session") {
+      const render = { ...settings, filename: "orbit.png", view: { orbit } };
+      assert.throws(() => build([render]), hasError("session", "unsupported_feature", /PNG encoding/));
+      return;
+    }
+
+    const variants = {
+      legacy: {},
+      "studio-off": { studio_ibl: false },
+      studio: { studio_ibl: true },
+      orbit: { view: { orbit } },
+      "orbit-left": { view: { orbit: { ...orbit, azimuth_deg: -35.5 } } },
+      "orbit-low": { view: { orbit: { ...orbit, elevation_deg: -15.75 } } },
+      focus,
+      "ghost-default": { ...focus, ghost_alpha: 0.18 },
+      "ghost-strong": { ...focus, ghost_alpha: 0.75 },
+      section: { clip_plane: clipPlane },
+      "section-outside": { clip_plane: { ...clipPlane, offset_m: 0.4 } },
+    };
+    const renders = Object.entries(variants).map(([name, options]) => ({
+      ...settings, ...options, filename: `${name}.png`,
+    }));
+    const receipt = JSON.parse(build(renders));
+    assert.deepEqual(receipt.gate_failures, []);
+    assert.deepEqual(
+      receipt.artifacts.map(({ filename }) => filename).sort(),
+      renders.map(({ filename }) => filename).sort(),
+    );
+    const hashes = new Map();
+    for (const artifact of receipt.artifacts) {
+      assert.equal(artifact.role, "preview");
+      const png = Buffer.from(artifactBytes(session, artifact));
+      assert.deepEqual([...png.subarray(0, 8)], pngMagic);
+      assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [settings.size, settings.size]);
+      hashes.set(artifact.filename, artifact.sha256);
+    }
+    assert.equal(hashes.get("legacy.png"), hashes.get("studio-off.png"), "studio lighting defaults to off");
+    assert.notEqual(hashes.get("legacy.png"), hashes.get("studio.png"), "studio lighting changes shading");
+    assert.notEqual(hashes.get("orbit.png"), hashes.get("orbit-left.png"), "orbit azimuth changes the view");
+    assert.notEqual(hashes.get("orbit.png"), hashes.get("orbit-low.png"), "orbit elevation changes the view");
+    assert.notEqual(hashes.get("legacy.png"), hashes.get("focus.png"), "focus changes framing");
+    assert.equal(hashes.get("focus.png"), hashes.get("ghost-default.png"), "ghost opacity defaults to 0.18");
+    assert.notEqual(hashes.get("focus.png"), hashes.get("ghost-strong.png"), "ghost opacity changes the context");
+    assert.notEqual(hashes.get("section.png"), hashes.get("section-outside.png"), "clipping uses the plane offset");
+
+    const rejected = JSON.parse(build([{ ...settings, filename: "missing.png", focus_part: "Subject" }]));
+    assert.deepEqual(rejected.artifacts, []);
+    assert.equal(rejected.gate_failures.length, 1);
+    assert.equal(rejected.gate_failures[0].code, "validation_failed");
+    assert.match(rejected.gate_failures[0].message, /Subject.*visible occurrence/);
+  });
+
+  test(`${flavor}: M10 exports baked ORM and a projected decal within the WASM atlas limit`, (t) => {
+    const session = sessionFor(t, SessionHandle);
+    const { head } = committed(session.edit(JSON.stringify(editArgs("surface", [replace(surfaceBzi)]))));
+    const receipt = JSON.parse(session.build('{"exports":[{"filename":"marked.glb"}]}'));
+    assert.deepEqual(receipt.gate_failures, []);
+    assert.equal(receipt.artifacts.length, 1);
+    const glb = Buffer.from(artifactBytes(session, receipt.artifacts[0]));
+    assert.equal(glb.toString("ascii", 0, 4), "glTF");
+    const document = JSON.parse(glb.toString("utf8", 20, 20 + glb.readUInt32LE(12)));
+    const used = document.meshes.flatMap(({ primitives }) => primitives.map(({ material }) => document.materials[material]));
+    const material = used.find(({ occlusionTexture }) => occlusionTexture);
+    assert(material);
+    const { baseColorTexture, metallicRoughnessTexture } = material.pbrMetallicRoughness;
+    assert.equal(metallicRoughnessTexture.index, material.occlusionTexture.index);
+    assert.notEqual(baseColorTexture.index, metallicRoughnessTexture.index);
+    for (const { index } of [baseColorTexture, metallicRoughnessTexture]) {
+      assert.equal(document.images[document.textures[index].source].mimeType, "image/png");
+    }
+
+    const oversized = surfaceBzi.replace("source: atlas, resolution: 64", "source: atlas, resolution: 513");
+    const rejected = JSON.parse(session.edit(JSON.stringify(editArgs("oversized", [replace(oversized)], expected(head)))));
+    assert.equal(rejected.committed, false);
+    assert.deepEqual(rejected.head, head);
+    assert.match(rejected.gate_failures[0].message, /512/);
+  });
+
+  test(`${flavor}: M10 visual diff rejects inspection options and accepts legacy views`, (t) => {
+    const session = sessionFor(t, SessionHandle);
+    const { head } = committed(session.edit(JSON.stringify(editArgs("comparison-source", [replace(inspectionBzi)]))));
+    const render = { filename: "diff.png", view: "iso", size: 64, studio_ibl: false };
+    if (flavor !== "session") {
+      const receipt = JSON.parse(session.build(JSON.stringify({ visual_diff: { against: "head", render } })));
+      assert.deepEqual(receipt.gate_failures, []);
+      assert.equal(receipt.data.visual_diff.verdict, "match");
+      assert.equal(receipt.artifacts.length, 1);
+      assert.equal(receipt.artifacts[0].role, "visual_diff");
+      assert.deepEqual([...artifactBytes(session, receipt.artifacts[0]).subarray(0, 8)], pngMagic);
+    }
+
+    const variants = [
+      { studio_ibl: true },
+      { view: { orbit: { azimuth_deg: 35.5, elevation_deg: 20.25 } } },
+      { focus_part: "subject" },
+      { ghost_alpha: 0 },
+      { clip_plane: { normal: [1, 0, 0], offset_m: 0.2 } },
+    ];
+    const invalid = hasError("session", "invalid_request", /visual comparison|visual_diff/);
+    for (const [index, options] of variants.entries()) {
+      const visual_diff = { against: "head", render: { ...render, ...options } };
+      const edit = { ...editArgs(`invalid-diff-${index}`, [replace(inspectionBzi)], expected(head)), outputs: { visual_diff } };
+      assert.throws(() => session.build(JSON.stringify({ visual_diff })), invalid, JSON.stringify(options));
+      assert.throws(() => session.edit(JSON.stringify(edit)), invalid, JSON.stringify(options));
+    }
+    assert.deepEqual(JSON.parse(session.history('{"action":"status"}')).head, head);
   });
 
   test(`${flavor}: binary kitbash, GLB${flavor === "session" ? "" : " and PNG"} build, and checked artifact chunks`, (t) => {

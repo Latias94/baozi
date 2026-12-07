@@ -223,6 +223,30 @@ normals. With either preview flavor, `build` accepts `renders` entries such as
 Evaluated builds and lint queries report metric bounds, visible occurrence counts, and available
 contact evidence in `data.spatial_summary`.
 
+Use a named view such as `"iso"` or `"front"` in `renders`, or supply orbit angles in
+degrees. Orbit supports azimuth from −180° to 180° and elevation from −90° to 90°.
+
+```json
+{
+  "renders": [{
+    "filename": "inspection.png",
+    "mode": "shaded",
+    "view": { "orbit": { "azimuth_deg": 35.5, "elevation_deg": 20.25 } },
+    "studio_ibl": true,
+    "focus_part": "housing",
+    "ghost_alpha": 0.35,
+    "clip_plane": { "normal": [1, 0, 0], "offset_m": 0.02 }
+  }]
+}
+```
+
+`studio_ibl` enables studio lighting in `shaded` mode and defaults to `false`.
+`focus_part` takes an exact visible occurrence label. The surrounding geometry uses
+`ghost_alpha` in shaded mode, with a default of `0.18`. A section plane uses a finite,
+nonzero normal and an `offset_m` in world meters. It keeps points where
+`dot(point_m, unit_normal) <= offset_m`.
+Use named views in `visual_diff.render`.
+
 `editWithAssets(requestJson, paths, payloads)` takes normalized relative paths and parallel
 `Uint8Array` payloads. The Rust session still encodes those bytes as JSON for the intent
 digest, so the serialized intent can hit the request limit before the binary asset limit.

@@ -5,7 +5,7 @@ use clap::{ArgGroup, Args};
 
 use super::super::{
     ContactArgs, EngineTarget, FailOn, NormalHandedness, RenderLayout, RenderMode, RenderView,
-    delivery::{UvPackArgs, nonnegative_meters},
+    delivery::{InspectionArgs, UvPackArgs, nonnegative_meters},
     finite_seconds,
 };
 
@@ -82,6 +82,8 @@ impl InspectContactArgs {
 }
 
 #[derive(Args)]
+#[command(group(ArgGroup::new("preview_inspection").multiple(true).requires("render")
+    .args(["studio_ibl", "orbit", "focus_part", "ghost_alpha", "clip_plane"])))]
 pub(crate) struct OutputsArgs {
     /// Export an asset to this path. Repeat for additional outputs.
     #[arg(long, value_name = "PATH")]
@@ -92,7 +94,7 @@ pub(crate) struct OutputsArgs {
     /// Comma-separated preview modes [default: clay].
     #[arg(long = "mode", value_enum, value_delimiter = ',', requires = "render")]
     pub(crate) modes: Vec<RenderMode>,
-    /// Draw one view or four panels [default: quad, or single with --view].
+    /// Draw one view or four panels [default: quad, or single with --view or --orbit].
     #[arg(long, value_enum, requires = "render")]
     pub(crate) layout: Option<RenderLayout>,
     /// View for the single layout [default: iso].
@@ -107,6 +109,8 @@ pub(crate) struct OutputsArgs {
     /// Draw a metric scale bar and model dimensions.
     #[arg(long, requires = "render")]
     pub(crate) show_dimensions: bool,
+    #[command(flatten)]
+    pub(crate) inspection: InspectionArgs,
     /// Allow replacing differing output files.
     #[arg(long)]
     pub(crate) overwrite: bool,
@@ -117,10 +121,8 @@ pub(crate) struct OutputsArgs {
 
 impl OutputsArgs {
     pub(crate) fn check_flags(&self) -> Result<(), &'static str> {
-        if matches!(self.layout, Some(RenderLayout::Quad)) && self.view.is_some() {
-            return Err("--view requires a single view. Omit --layout or use --layout single.");
-        }
-        Ok(())
+        self.inspection
+            .check_layout(self.layout, self.view.is_some())
     }
 
     pub(crate) fn contact_preview(&self) -> bool {

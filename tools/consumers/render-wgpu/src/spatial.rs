@@ -50,7 +50,6 @@ impl CameraInput {
 #[derive(Debug, Clone, Copy)]
 pub struct ExplicitOrthoCamera {
     pub(crate) frustum: VisualOrthoFrustum,
-    origin_wgpu_m: [f64; 3],
     frame: CameraFrame,
 }
 
@@ -82,10 +81,8 @@ impl ExplicitOrthoCamera {
                 "explicit orthographic projection is not finite".into(),
             ));
         }
-        let [origin_x, origin_y, origin_z] = frustum.origin_m;
         Ok(Self {
             frustum,
-            origin_wgpu_m: [-origin_x, origin_y, -origin_z],
             frame: CameraFrame {
                 view_projection: matrix,
                 eye: -toward * frustum.near_m,
@@ -97,7 +94,9 @@ impl ExplicitOrthoCamera {
     }
 
     pub(crate) fn recenter(&self, world: [f64; 3]) -> Result<[f32; 3]> {
-        let local = std::array::from_fn(|lane| (world[lane] - self.origin_wgpu_m[lane]) as f32);
+        let [origin_x, origin_y, origin_z] = self.frustum.origin_m;
+        let origin_wgpu_m = [-origin_x, origin_y, -origin_z];
+        let local = std::array::from_fn(|lane| (world[lane] - origin_wgpu_m[lane]) as f32);
         if local.into_iter().all(f32::is_finite) {
             Ok(local)
         } else {

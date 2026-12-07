@@ -71,6 +71,8 @@ Recipe v1 also supports crease-aware `subdivide`, nested `children` with `on_top
 
 `build` and `convert` both accept `--pack-uvs`. The default appends an unbound atlas from UV0. Use `--uv-destination replace:0` to pack untextured procedural UV0 in place. Adjust `--uv-padding`, `--uv-resolution`, or `--uv-scope` with packing enabled.
 
+For declarative sweep curves, `profile_scale_curve`, and the `auto_uv` → `bake_surface_maps` → `project_decal` workflow, see the language reference. Start from the standard recipes for M4 fasteners, a spur gear, or a textured rangefinder. [BZI language reference](docs/bzi-language.md#profiles-paths-and-geometry) · [Standard recipes](examples/recipes/)
+
 On an M4 build, audit an animated assembly before publishing it with `baozi build machine.recipe.json -o machine.glb --lint --check-contacts --pose-at 0.5 --clip spin --json`. This checks one sample, not the whole motion. Add `--embed-mating-metadata` to carry mating declarations into GLB/glTF for later standalone audits.
 
 For engine targets, PNG previews, and external asset resolution, see the build reference. [Baozi CLI README](crates/baozi-cli/README.md#build-from-a-recipe)
@@ -126,6 +128,8 @@ baozi render input.glb quad/ --layout quad --mode clay,normals,albedo --json
 Open the previews to check silhouette, orientation, ground contact, and backfaces in front, right, top, and isometric views. `wireframe` shows triangle edges and `meshlets` colors meshlet partitions. `albedo` shows material and vertex colors, available base-color or diffuse textures, and alpha cutouts. Use `--mode shaded` to inspect PBR textures and `--mode contact` to see penetration in red, unknown in magenta, near gaps in amber, and contact or exempted mating in teal. Both `baozi render` and `baozi build --render` support these modes.
 
 Use `--mode clay --ssao` for occlusion shading and `--mode part-id --show-dimensions` for distinct mesh occurrence colors, a legend, and metric dimensions. The same flags work with `--render` on builds and session outputs. Session JSON uses `part_id`, `ssao`, and `show_dimensions`. Keep visual comparisons in clay, normals, or albedo with the effects disabled.
+
+Use `--studio-ibl --mode shaded` for studio lighting and `--orbit AZ,EL` for a custom view in degrees. Use the case-sensitive occurrence path with `--focus-part NAME`, set context opacity with `--ghost-alpha`, and section the scene with `--clip-plane NX,NY,NZ,OFFSET` in world meters. These flags also work with session `--render` outputs. [Preview options](crates/baozi-cli/README.md#render)
 
 With multiple modes, a trailing `/` or an existing directory writes one `<mode>.png` per mode. Use `--render quad/ --mode shaded,normals` on `build`, `apply`, or `session build` to select the same naming. Dry runs plan these paths without creating the directory.
 

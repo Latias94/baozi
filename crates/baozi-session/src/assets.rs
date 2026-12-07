@@ -24,7 +24,7 @@ mod graph;
 mod lock;
 mod memory;
 mod snapshot;
-pub(crate) use graph::placed_external_definitions;
+pub(crate) use graph::{placed_definitions, placed_external_definitions};
 use lock::{build_lock, load_locked, unique_asset_map};
 use snapshot::{AssetName, Capture, Files, Quota, ScopeIo};
 

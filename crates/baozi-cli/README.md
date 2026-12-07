@@ -257,6 +257,18 @@ baozi render housing.glb clay.png --mode clay --ssao
 baozi render housing.glb parts.png --mode part-id --show-dimensions
 ```
 
+Use `--studio-ibl` for world-space studio lighting in shaded mode. `--orbit AZ,EL` selects a single
+view using degrees, with azimuth in `[-180, 180]` and elevation in `[-90, 90]`. Use `--focus-part NAME`
+with the case-sensitive occurrence path. `baozi inspect --tree --json` shows the original names in
+the hierarchy. Join nested names with `/` and use the `#N` suffix for repeated occurrences. The
+surrounding parts use `--ghost-alpha ALPHA` in surface modes, from `0` through `1`, defaulting to `0.18`.
+`--clip-plane NX,NY,NZ,OFFSET` keeps the side where `dot(point_m, unit_normal) <= OFFSET` in world meters.
+
+```sh
+baozi build examples/recipes/reverse_hybrid_camera_body.bzi --out camera.glb
+baozi render camera.glb camera.png --mode shaded --studio-ibl --orbit 35,20 --clip-plane 1,0,0,0.04
+```
+
 One unique mode writes directly to `OUTPUT`. Multiple modes write `preview-clay.png`,
 `preview-normals.png`, and so on for `OUTPUT=preview.png`. A path ending in `/`, such as `quad/`,
 or an existing directory receives `clay.png`, `normals.png`, and so on. Missing parent directories
@@ -424,10 +436,12 @@ The contact options are `--contact-tolerance METERS`, `--near-gap METERS`, and
 
 Set a session's persisted compiler weighting with a structured edit such as
 `baozi session edit --session work --ops-json '[{"op":"set_compile_profile","profile":{"normal_weighting":"face_weighted"}}]'`.
-This operation replaces the compile profile. Session `--render` accepts `--mode part-id`,
-`--ssao`, and `--show-dimensions` on `apply`, `session edit`, and `session build`.
-JSON render specifications use `mode: "part_id"`, `ssao`, and `show_dimensions`.
-`visual_diff.render` accepts clay, normals, or albedo with both effects disabled.
+This operation replaces the compile profile. On `apply`, `session edit`, and `session build`, use
+`--render PATH` with `--mode part-id`, `--ssao`, `--show-dimensions`, or the inspection flags above.
+JSON render specifications use `mode: "part_id"`, `ssao`, `show_dimensions`, `studio_ibl`, `focus_part`,
+`ghost_alpha`, and `clip_plane: {"normal":[1,0,0],"offset_m":0.04}`. Use
+`view: {"orbit":{"azimuth_deg":35,"elevation_deg":20}}` for an orbit.
+For `visual_diff.render`, select clay, normals, or albedo with a named view or the default layout.
 
 Use `--asset-root DIR` to capture external assets and `--asset-lock FILE` to verify the capture
 against a lock exported by `checkout-recipe --lock-out`. Committed revisions build using the

@@ -3,8 +3,10 @@
 use std::path::PathBuf;
 
 use baozi::eval::ContactAuditConfig;
+use baozi::eval::preview::{PreviewClipPlane, PreviewInspection, PreviewView};
 use baozi::model::NormalWeighting;
 use baozi::postprocess::{PackUvs, UvPackDestination, UvPackScope};
+use baozi::session::RenderClipPlane;
 use clap::{Args, ValueEnum};
 use serde::Serialize;
 
@@ -278,11 +280,93 @@ impl From<NormalWeightingArg> for NormalWeighting {
 }
 
 #[derive(Args)]
+pub(crate) struct InspectionArgs {
+    /// Use the studio environment for shaded previews.
+    #[arg(long)]
+    pub(crate) studio_ibl: bool,
+    /// Draw a single orbit view with azimuth and elevation in degrees.
+    #[arg(long, value_name = "AZ,EL", value_parser = parse_orbit, allow_hyphen_values = true, conflicts_with = "view")]
+    pub(crate) orbit: Option<[f64; 2]>,
+    /// Frame a visible occurrence by its exact label.
+    #[arg(long, value_name = "NAME")]
+    pub(crate) focus_part: Option<String>,
+    /// Set context opacity when focusing [default: 0.18].
+    #[arg(long, value_name = "ALPHA", value_parser = parse_ghost_alpha)]
+    pub(crate) ghost_alpha: Option<f32>,
+    /// Keep the half-space dot(point, unit normal) <= offset in world meters.
+    #[arg(long, value_name = "NX,NY,NZ,OFFSET", value_parser = parse_clip_plane, allow_hyphen_values = true)]
+    pub(crate) clip_plane: Option<RenderClipPlane>,
+}
+
+impl InspectionArgs {
+    pub(crate) fn check_layout(
+        &self,
+        layout: Option<RenderLayout>,
+        view: bool,
+    ) -> Result<(), &'static str> {
+        if matches!(layout, Some(RenderLayout::Quad)) {
+            if view {
+                return Err("--view requires a single view. Omit --layout or use --layout single.");
+            }
+            if self.orbit.is_some() {
+                return Err(
+                    "--orbit requires a single view. Omit --layout or use --layout single.",
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn preview_inspection(&self) -> PreviewInspection {
+        let mut inspection = PreviewInspection::default();
+        inspection.focus_part.clone_from(&self.focus_part);
+        if let Some(alpha) = self.ghost_alpha {
+            inspection.ghost_alpha = alpha;
+        }
+        inspection.clip_plane = self.clip_plane.map(|plane| PreviewClipPlane {
+            normal: plane.normal,
+            offset_m: plane.offset_m,
+        });
+        inspection
+    }
+}
+
+fn comma_numbers<const N: usize>(raw: &str) -> Option<[f64; N]> {
+    let mut values = [0.0; N];
+    let mut parts = raw.split(',');
+    for value in &mut values {
+        *value = parts.next()?.trim().parse().ok()?;
+    }
+    parts.next().is_none().then_some(values)
+}
+
+fn parse_orbit(raw: &str) -> Result<[f64; 2], String> {
+    let angles = comma_numbers(raw).ok_or("expected azimuth,elevation in degrees")?;
+    let [azimuth, elevation] = angles;
+    PreviewView::orbit_deg(azimuth, elevation).map_err(|error| error.to_string())?;
+    Ok(angles)
+}
+
+fn parse_ghost_alpha(raw: &str) -> Result<f32, &'static str> {
+    raw.parse::<f32>()
+        .ok()
+        .filter(|value| (0.0..=1.0).contains(value))
+        .ok_or("expected an opacity in [0, 1]")
+}
+
+fn parse_clip_plane(raw: &str) -> Result<RenderClipPlane, String> {
+    let [x, y, z, offset_m] = comma_numbers(raw).ok_or("expected nx,ny,nz,offset")?;
+    let normal = [x, y, z];
+    PreviewClipPlane::new(normal, offset_m).map_err(|error| error.to_string())?;
+    Ok(RenderClipPlane { normal, offset_m })
+}
+
+#[derive(Args)]
 pub(crate) struct RenderArgs {
     pub(crate) input: PathBuf,
     /// PNG path for one mode. With multiple modes, use a prefix or a directory such as quad/.
     pub(crate) output: PathBuf,
-    /// Arrange four panels (default), or one panel when --view is given.
+    /// Arrange four panels (default), or one panel when --view or --orbit is given.
     #[arg(long, value_enum)]
     pub(crate) layout: Option<RenderLayout>,
     /// View for the single layout [default: iso].
@@ -311,6 +395,8 @@ pub(crate) struct RenderArgs {
     /// Draw a metric scale bar and model dimensions.
     #[arg(long)]
     pub(crate) show_dimensions: bool,
+    #[command(flatten)]
+    pub(crate) inspection: InspectionArgs,
     /// Disable crimson tinting of backfaces.
     #[arg(long)]
     pub(crate) no_backface_highlight: bool,
@@ -344,9 +430,8 @@ pub(crate) struct RenderArgs {
 
 impl RenderArgs {
     pub(crate) fn check_flags(&self) -> Result<(), &'static str> {
-        if matches!(self.layout, Some(RenderLayout::Quad)) && self.view.is_some() {
-            return Err("--view requires a single view. Omit --layout or use --layout single.");
-        }
+        self.inspection
+            .check_layout(self.layout, self.view.is_some())?;
         if self.modes.is_empty() {
             return Err("--mode requires at least one render mode.");
         }

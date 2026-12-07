@@ -84,7 +84,7 @@ fn every_node_example_roundtrips_through_bzi_text_with_the_same_recipe_identity(
         .collect::<serde_json::Map<_, _>>();
     assert_eq!(
         defs.len(),
-        34,
+        37,
         "expected one example per Recipe v1 operation"
     );
     for name in ["body", "cap", "tool", "lid"] {
@@ -140,6 +140,15 @@ fn recursive_node_metadata_drives_cli_unit_parsing() {
         json!(0.0508)
     );
     assert!(parse_patch_value(&body, "/size/3", "1m").is_err());
+
+    let profile = json!({"outer":[[0,0],[0.1,0],[0,0.1]]});
+    let polyline =
+        node(json!({"op":"sweep", "profile":profile, "path":{"points":[[0,0,0],[0,1,0]]}}));
+    assert_eq!(
+        parse_patch_value(&polyline, "/path/points/1/0", "25mm").unwrap(),
+        json!(0.025)
+    );
+    assert!(parse_patch_value(&polyline, "/path/radius", "25mm").is_err());
 
     let group =
         node(json!({"op":"group","children":[{"source":"body","children":[{"source":"body"}]}]}));

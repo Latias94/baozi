@@ -1,0 +1,78 @@
+bzi 1
+name = "Involute Spur Gear"
+
+param tooth_count: uint = 24 [18..32]
+param gear_module: length = 1.5mm [1mm..2.5mm]
+param face_width: length = 8mm [4mm..14mm]
+param bore_diameter: length = 8mm [6mm..12mm]
+
+material gear_steel { base_color: [0.41, 0.48, 0.55, 1], metallic: 0.92, roughness: 0.29 }
+
+fn polar(radius: length, azimuth: angle) -> [length; 2] {
+    [radius * cos(azimuth), radius * sin(azimuth)]
+}
+
+// The involute function tan(a) - a uses radians. BZI angles use degrees.
+fn involute(a: angle) -> angle { 57.29577951308232deg * tan(a) - a }
+
+fn flank_angle(radius: length, base_radius: length, base_half_angle: angle) -> angle {
+    base_half_angle -
+    involute(acos(base_radius / radius))
+}
+
+let pressure_angle = 20deg
+let tooth_pitch = 360deg / tooth_count
+let pitch_radius = gear_module * tooth_count / 2
+let base_radius = pitch_radius * cos(pressure_angle)
+let tip_radius = pitch_radius + gear_module
+let root_radius = pitch_radius - 1.25 * gear_module
+let pitch_half_angle = tooth_pitch / 4
+let base_half_angle = pitch_half_angle + involute(pressure_angle)
+let root_half_angle = base_half_angle + 0.05 * tooth_pitch
+let lower_flank_radius = (base_radius + pitch_radius) / 2
+let upper_flank_radius = (pitch_radius + tip_radius) / 2
+let lower_flank_angle = flank_angle(lower_flank_radius, base_radius, base_half_angle)
+let upper_flank_angle = flank_angle(upper_flank_radius, base_radius, base_half_angle)
+let tip_half_angle = flank_angle(tip_radius, base_radius, base_half_angle)
+
+// The clockwise bore loop includes a 2 mm wide keyway cut into the +X side.
+let bore_radius = bore_diameter / 2
+let keyway_half_width = 1mm
+let keyway_angle = asin(keyway_half_width / bore_radius)
+let bore_sweep = 360deg - 2 * keyway_angle
+let keyway_end = bore_radius + 1mm
+let keyed_bore = [
+    for point in 0..48 { polar(bore_radius, -keyway_angle - bore_sweep * point / 48) },
+    polar(bore_radius, keyway_angle),
+    [keyway_end, keyway_half_width],
+    [keyway_end, -keyway_half_width],
+]
+
+// One counterclockwise contour connects the sampled flanks through the root gaps.
+let gear_profile = profile {
+    outer: [
+        for tooth in 0..tooth_count {
+            let center = tooth_pitch *
+            tooth
+            polar(root_radius, center - root_half_angle),
+            polar(base_radius, center - base_half_angle),
+            polar(lower_flank_radius, center - lower_flank_angle),
+            polar(pitch_radius, center - pitch_half_angle),
+            polar(upper_flank_radius, center - upper_flank_angle),
+            polar(tip_radius, center - tip_half_angle),
+            polar(tip_radius, center),
+            polar(tip_radius, center + tip_half_angle),
+            polar(upper_flank_radius, center + upper_flank_angle),
+            polar(pitch_radius, center + pitch_half_angle),
+            polar(lower_flank_radius, center + lower_flank_angle),
+            polar(base_radius, center + base_half_angle),
+            polar(root_radius, center + root_half_angle),
+            polar(root_radius, center + tooth_pitch / 2),
+        }
+    ],
+    holes: [keyed_bore],
+}
+
+gear = extrude { profile: gear_profile, height: face_width } | paint(all, gear_steel)
+
+root { source: gear, name: "Keyed Spur Gear", translate: [0mm, face_width / 2, 0mm] }

@@ -99,12 +99,19 @@ fn small_wide_pose_focus_fills_the_panel_through_an_opaque_shell() {
     assert_ne!(ink(&focused), ink(&full));
 }
 
-fn overlap() -> Scene {
+fn overlap(shelf_rise: f64) -> Scene {
     let mut scene = Scene::new();
     let mut target = quad([-0.03; 2], [0.03; 2], 0.0);
     target.material = Some(scene.add_material(unlit([0.75, 0.25, 0.08, 1.0])));
     part(&mut scene, named("target"), None, target);
     let mut shelf = quad([-0.03; 2], [0.0, 0.03], 0.018);
+    shelf.positions = vec![
+        [-0.03, -0.03, 0.018],
+        [0.0, -0.03, 0.018 + shelf_rise],
+        [0.0, 0.03, 0.018 + shelf_rise],
+        [-0.03, 0.03, 0.018],
+    ]
+    .into();
     // A reversed shelf also makes the context visible in the neutral and normal palettes.
     for triangle in shelf.indices.as_mut().unwrap().as_chunks_mut::<3>().0 {
         triangle.swap(1, 2);
@@ -116,7 +123,7 @@ fn overlap() -> Scene {
 
 #[test]
 fn ghost_fragments_do_not_participate_in_ssao() {
-    let scene = overlap();
+    let scene = overlap(0.0);
     let config = bare(PreviewView::Front).with_mode(PreviewMode::Shaded);
     let options = PreviewInspection::default().with_focus_part("target");
     let legacy = render_scene_preview(&scene, &config, None).unwrap();
@@ -133,7 +140,7 @@ fn ghost_fragments_do_not_participate_in_ssao() {
 
 #[test]
 fn focus_ghosting_supports_each_display_mode_and_preserves_flat_evidence() {
-    let scene = overlap();
+    let scene = overlap(0.008);
     let options = PreviewInspection::default().with_focus_part("target");
     let high = options.clone().with_ghost_alpha(1.0);
     let config = bare(PreviewView::Front);
@@ -147,11 +154,16 @@ fn focus_ghosting_supports_each_display_mode_and_preserves_flat_evidence() {
     ] {
         let low = inspect(&scene, config.with_mode(mode), &options);
         let high = inspect(&scene, config.with_mode(mode), &high);
-        assert_ne!(
-            pixel(&low.image, 56, 64),
-            pixel(&high.image, 56, 64),
-            "{mode:?}"
+        let without_highlight = inspect(
+            &scene,
+            config.with_mode(mode).with_highlight_backfaces(false),
+            &options,
         );
+        assert!(
+            low.image == without_highlight.image,
+            "{mode:?} tinted the ghost backface"
+        );
+        assert!(low.image != high.image, "{mode:?} ignored ghost opacity");
         assert_eq!(
             pixel(&low.image, 100, 64),
             pixel(&high.image, 100, 64),

@@ -109,20 +109,42 @@ fn render(visual_diff: bool) -> Value {
             "part_id",
         ]
     };
+    let named_view = string_enum(&["iso", "front", "back", "left", "right", "top", "bottom"]);
+    let view = if visual_diff {
+        named_view
+    } else {
+        json!({"oneOf": [named_view, object(json!({"orbit": object(json!({
+            "azimuth_deg": {"type":"number", "minimum":-180, "maximum":180},
+            "elevation_deg": {"type":"number", "minimum":-90, "maximum":90},
+        }), &["azimuth_deg", "elevation_deg"])}), &["orbit"])]})
+    };
     let mut properties = json!({
         "filename": text(),
         "mode": string_enum(modes),
-        "view": nullable(string_enum(&["iso", "front", "back", "left", "right", "top", "bottom"])),
+        "view": nullable(view),
         "size": nullable(count()),
     });
     let effect = if visual_diff {
+        for field in ["focus_part", "ghost_alpha", "clip_plane"] {
+            properties[field] = json!({"type":"null"});
+        }
         nullable(json!({"const": false}))
     } else {
         properties["show_grid"] = nullable(flag());
         properties["show_overlay"] = nullable(flag());
+        properties["focus_part"] = nullable(text());
+        properties["ghost_alpha"] = nullable(json!({"type":"number", "minimum":0, "maximum":1}));
+        properties["clip_plane"] = nullable(object(
+            json!({
+                "normal": {"type":"array", "minItems":3, "maxItems":3, "items":number()},
+                "offset_m": {"type":"number", "x-baozi-unit":"m"},
+            }),
+            &["normal", "offset_m"],
+        ));
         nullable(flag())
     };
     properties["ssao"] = effect.clone();
+    properties["studio_ibl"] = effect.clone();
     properties["show_dimensions"] = effect;
     object(properties, &["filename"])
 }

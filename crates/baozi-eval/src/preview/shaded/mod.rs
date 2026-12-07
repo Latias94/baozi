@@ -306,6 +306,7 @@ impl ShadedTriangle<'_> {
         &mut self,
         weights: [f64; 3],
         backface: bool,
+        ghost: bool,
         studio: &Studio,
         sampled: &mut bool,
     ) -> Option<MaterialFragment> {
@@ -362,7 +363,7 @@ impl ShadedTriangle<'_> {
         };
         let opacity = opacity * reflected_fraction;
         (opacity > 0.0).then(|| MaterialFragment {
-            rgb: studio.tint(rgb, backface && !self.base.double_sided),
+            rgb: studio.tint(rgb, backface && !ghost && !self.base.double_sided),
             opacity,
             reflected_fraction,
         })

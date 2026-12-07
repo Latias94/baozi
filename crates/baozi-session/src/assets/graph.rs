@@ -5,9 +5,21 @@ use baozi_model::recipe::{InstanceNode, NodeDef};
 
 /// External definitions in the order the compiler first evaluates them.
 pub(crate) fn placed_external_definitions(recipe: &Recipe) -> Vec<&NodeDef> {
-    enum Visit<'a> {
+    placed_definitions(recipe, |_, def| match def {
+        NodeDef::ExternalPart { .. } | NodeDef::ExternalSolid { .. } => Some(def),
+        _ => None,
+    })
+}
+
+/// Selects reachable definitions in the order their operations run, after their inputs.
+pub(crate) fn placed_definitions<'a, T>(
+    recipe: &'a Recipe,
+    select: impl Fn(&'a str, &'a NodeDef) -> Option<T>,
+) -> Vec<T> {
+    enum Visit<'a, T> {
         Placement(&'a InstanceNode),
         Definition(&'a str),
+        Selected(T),
     }
 
     let mut pending = recipe
@@ -17,7 +29,7 @@ pub(crate) fn placed_external_definitions(recipe: &Recipe) -> Vec<&NodeDef> {
         .map(Visit::Placement)
         .collect::<Vec<_>>();
     let mut seen = BTreeSet::new();
-    let mut external = Vec::new();
+    let mut definitions = Vec::new();
     while let Some(visit) = pending.pop() {
         let name = match visit {
             Visit::Placement(placement) => {
@@ -25,6 +37,10 @@ pub(crate) fn placed_external_definitions(recipe: &Recipe) -> Vec<&NodeDef> {
                 placement.source.as_str()
             }
             Visit::Definition(name) => name,
+            Visit::Selected(selected) => {
+                definitions.push(selected);
+                continue;
+            }
         };
         if !seen.insert(name) {
             continue;
@@ -32,8 +48,10 @@ pub(crate) fn placed_external_definitions(recipe: &Recipe) -> Vec<&NodeDef> {
         let Some(def) = recipe.defs.get(name) else {
             continue;
         };
+        if let Some(selected) = select(name, def) {
+            pending.push(Visit::Selected(selected));
+        }
         match def {
-            NodeDef::ExternalPart { .. } | NodeDef::ExternalSolid { .. } => external.push(def),
             NodeDef::Transform { source, .. }
             | NodeDef::Mirror { source, .. }
             | NodeDef::Shell { source, .. }
@@ -44,6 +62,9 @@ pub(crate) fn placed_external_definitions(recipe: &Recipe) -> Vec<&NodeDef> {
             | NodeDef::Subdivide { source, .. }
             | NodeDef::PaintMaterial { source, .. }
             | NodeDef::TagFaces { source, .. }
+            | NodeDef::AutoUv { source, .. }
+            | NodeDef::BakeSurfaceMaps { source, .. }
+            | NodeDef::ProjectDecal { source, .. }
             | NodeDef::ArrayLinear { source, .. }
             | NodeDef::ArrayRadial { source, .. }
             | NodeDef::DefineSockets { source, .. }
@@ -73,6 +94,8 @@ pub(crate) fn placed_external_definitions(recipe: &Recipe) -> Vec<&NodeDef> {
                 pending.extend(children.iter().rev().map(Visit::Placement));
             }
             NodeDef::Box { .. }
+            | NodeDef::ExternalPart { .. }
+            | NodeDef::ExternalSolid { .. }
             | NodeDef::ChamferedBox { .. }
             | NodeDef::Cylinder { .. }
             | NodeDef::Cone { .. }
@@ -85,7 +108,7 @@ pub(crate) fn placed_external_definitions(recipe: &Recipe) -> Vec<&NodeDef> {
             | NodeDef::Revolve { .. } => {}
         }
     }
-    external
+    definitions
 }
 
 #[cfg(test)]
@@ -106,7 +129,15 @@ mod tests {
                 "detail": {"op": "external_solid", "logical_ref": "detail.glb"},
                 "inset": {"op": "inset_faces", "source": "detail", "selector": "top", "distance": 0.01},
                 "extruded": {"op": "extrude_faces", "source": "inset", "selector": "top", "distance": 0.01},
-                "aligned": {"op": "align", "source": "proxy", "target": "extruded", "y": {"source": "min", "target": "max"}},
+                "uv": {"op": "auto_uv", "source": "extruded"},
+                "baked": {"op": "bake_surface_maps", "source": "uv"},
+                "marked": {
+                    "op": "project_decal", "source": "baked", "face_selector": "all",
+                    "projection": {"kind":"planar", "origin":[0,0,0], "u_axis":[1,0,0], "v_axis":[0,1,0],
+                        "width_m":1, "height_m":1, "max_depth_m":1, "front_facing_only":true},
+                    "pattern": {"kind":"text", "text":"M10", "color":[1,1,1,1], "stroke_width":0.04}
+                },
+                "aligned": {"op": "align", "source": "proxy", "target": "marked", "y": {"source": "min", "target": "max"}},
                 "unused": {"op": "external_part", "logical_ref": "unused.glb"}
             },
             "roots": [{"source": "aligned"}, {"source": "fitted"}]

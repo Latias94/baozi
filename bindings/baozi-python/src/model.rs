@@ -156,8 +156,8 @@ impl CompiledModel {
             .cast_into::<PyList>()?)
     }
 
-    /// Renders a diagnostic PNG of the compiled scene in its rest pose.
-    #[pyo3(signature = (*, mode="clay", width=1024, height=1024, show_overlay=true, ssao=false, show_dimensions=false, cancellation=None))]
+    /// Renders a diagnostic PNG with the same view and inspection options as Scene.preview.
+    #[pyo3(signature = (*, mode="clay", width=1024, height=1024, show_overlay=true, ssao=false, show_dimensions=false, studio_ibl=false, orbit=None, focus_part=None, ghost_alpha=0.18, clip_plane=None, cancellation=None))]
     #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
     fn preview<'py>(
         &self,
@@ -168,6 +168,11 @@ impl CompiledModel {
         show_overlay: bool,
         ssao: bool,
         show_dimensions: bool,
+        studio_ibl: bool,
+        orbit: Option<(f64, f64)>,
+        focus_part: Option<&str>,
+        ghost_alpha: f32,
+        clip_plane: Option<([f64; 3], f64)>,
         cancellation: Option<&Bound<'_, CancellationToken>>,
     ) -> PyResult<Bound<'py, PyBytes>> {
         self.scene.get().preview(
@@ -178,6 +183,11 @@ impl CompiledModel {
             show_overlay,
             ssao,
             show_dimensions,
+            studio_ibl,
+            orbit,
+            focus_part,
+            ghost_alpha,
+            clip_plane,
             cancellation,
         )
     }

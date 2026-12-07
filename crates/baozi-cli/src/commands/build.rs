@@ -598,7 +598,7 @@ fn plan_previews(
     let Some(prefix) = &args.render else {
         return Ok(planned);
     };
-    let config = render::preview_config(args.layout, args.view(), args.size)
+    let config = render::preview_config(args.layout, args.view().map(Into::into), args.size)
         .with_ssao(args.ssao)
         .with_show_dimensions(args.show_dimensions);
     let modes = render::unique_modes(args.modes.as_deref().unwrap_or(&[RenderMode::Clay]));
@@ -611,9 +611,16 @@ fn plan_previews(
         } else {
             None
         };
-        let (bytes, report) =
-            render::encode_preview(scene, pose, &config, Some(contacts), analysis, cancellation)
-                .map_err(|error| format!("render {}: {error}", path.display()))?;
+        let (bytes, report) = render::encode_preview(
+            scene,
+            pose,
+            &config,
+            &Default::default(),
+            Some(contacts),
+            analysis,
+            cancellation,
+        )
+        .map_err(|error| format!("render {}: {error}", path.display()))?;
         reports.push(render::output_json(
             mode.as_str(),
             &path,
