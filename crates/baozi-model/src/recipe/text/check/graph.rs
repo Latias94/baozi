@@ -46,23 +46,41 @@ struct Graph<'recipe, 'ledger, 'control> {
 struct Shape<'recipe> {
     socket_owner: Option<&'recipe str>,
     children: Children<'recipe>,
-    may_have_bounds: bool,
+    contents: AssemblyContents,
     kind: ShapeKind,
+}
+
+#[derive(Clone, Copy, Default)]
+struct AssemblyContents {
+    may_have_bounds: bool,
+    contains_external: bool,
+}
+
+impl AssemblyContents {
+    fn merge(self, other: Self) -> Self {
+        Self {
+            may_have_bounds: self.may_have_bounds || other.may_have_bounds,
+            contains_external: self.contains_external || other.contains_external,
+        }
+    }
 }
 
 impl<'recipe> Shape<'recipe> {
     const POLYGON: Self = Self {
         socket_owner: None,
         children: Children::None,
-        may_have_bounds: true,
+        contents: AssemblyContents {
+            may_have_bounds: true,
+            contains_external: false,
+        },
         kind: ShapeKind::Polygon,
     };
 
-    const fn assembly(children: Children<'recipe>, may_have_bounds: bool) -> Self {
+    const fn assembly(children: Children<'recipe>, contents: AssemblyContents) -> Self {
         Self {
             socket_owner: None,
             children,
-            may_have_bounds,
+            contents,
             kind: ShapeKind::Assembly,
         }
     }
@@ -303,7 +321,11 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                 let shape = self.definition(source, depth)?;
                 Shape::assembly(
                     Children::Array(source, *count),
-                    *count != 0 && shape.may_have_bounds,
+                    if *count == 0 {
+                        AssemblyContents::default()
+                    } else {
+                        shape.contents
+                    },
                 )
             }
             NodeDef::Group { children } => Shape::assembly(
@@ -354,7 +376,7 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                 kind.validate()?;
                 self.source_with_bounds(source, "collision_proxy", depth)?;
                 if matches!(kind, CollisionProxyKind::ConvexDecomposition { .. }) {
-                    Shape::assembly(Children::None, true)
+                    Shape::assembly(Children::None, Shape::POLYGON.contents)
                 } else {
                     Shape::POLYGON
                 }
@@ -370,6 +392,10 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             }
             NodeDef::ExternalPart { .. } => Shape {
                 kind: ShapeKind::External,
+                contents: AssemblyContents {
+                    contains_external: true,
+                    ..Shape::POLYGON.contents
+                },
                 ..Shape::POLYGON
             },
             NodeDef::Box { .. }
@@ -394,36 +420,12 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
         depth: usize,
     ) -> Result<Shape<'recipe>, ModelError> {
         let shape = self.definition(source, depth)?;
-        if !shape.may_have_bounds {
+        if !shape.contents.may_have_bounds {
             return Err(invalid(format!(
                 "{operation} requires nonempty evaluated bounds"
             )));
         }
         Ok(shape)
-    }
-
-    fn pair(
-        &mut self,
-        owner: &'recipe str,
-        target: &'recipe str,
-        child: &'recipe str,
-        names: [Option<&'recipe str>; 2],
-        depth: usize,
-    ) -> Result<Shape<'recipe>, ModelError> {
-        let target_shape = self.definition(target, depth)?;
-        let child_shape = self.definition(child, depth)?;
-        for name in names.into_iter().flatten() {
-            targets::validate_name(name)?;
-        }
-        Ok(Shape::assembly(
-            Children::Pair {
-                owner,
-                target,
-                child,
-                names,
-            },
-            target_shape.may_have_bounds || child_shape.may_have_bounds,
-        ))
     }
 
     fn define_sockets(
@@ -458,19 +460,20 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
         group: Option<&str>,
         parent: Option<&PlacementPath<'_, 'recipe>>,
         depth: usize,
-    ) -> Result<bool, ModelError> {
-        let mut may_have_bounds = false;
+    ) -> Result<AssemblyContents, ModelError> {
+        let mut contents = AssemblyContents::default();
         for (index, instance) in placements.iter().enumerate() {
             let path = PlacementPath {
                 instance,
                 index,
                 parent,
             };
-            may_have_bounds |= self
+            let child = self
                 .placement(&path, group, depth)
                 .map_err(|error| path.attribute(group, error, self.ledger))?;
+            contents = contents.merge(child);
         }
-        Ok(may_have_bounds)
+        Ok(contents)
     }
 
     fn placement(
@@ -478,7 +481,7 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
         path: &PlacementPath<'_, 'recipe>,
         group: Option<&str>,
         depth: usize,
-    ) -> Result<bool, ModelError> {
+    ) -> Result<AssemblyContents, ModelError> {
         self.step()?;
         self.ledger.check_depth(depth)?;
         let instance = path.instance;
@@ -532,11 +535,11 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             }
         }
         let children = self.placements(&instance.children, group, Some(path), depth + 1)?;
-        let may_have_bounds = shape.may_have_bounds || children;
-        if instance.ground && !may_have_bounds {
+        let contents = shape.contents.merge(children);
+        if instance.ground && !contents.may_have_bounds {
             return Err(invalid("cannot ground a placement without bounds"));
         }
-        Ok(may_have_bounds)
+        Ok(contents)
     }
 
     fn require_socket(
@@ -567,7 +570,7 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
 
     fn require_anchor(&self, source: &str, anchor: BuiltInAnchor) -> Result<(), ModelError> {
         // Only a structurally empty assembly is known to lack bounds here.
-        if self.shape(source).may_have_bounds {
+        if self.shape(source).contents.may_have_bounds {
             Ok(())
         } else {
             Err(ModelError::new(

@@ -8,7 +8,7 @@ use super::{
     unknown,
 };
 use crate::budget::overflow;
-use crate::csg::{CsgEngineKind, ManifoldSolid};
+use crate::csg::{BooleanOp, CsgEngineKind, ManifoldSolid};
 use crate::error::{ModelError, ModelErrorKind};
 use crate::external::{
     ExternalAssetRequest, convert_external_material_uvs, external_scene_bounds,
@@ -68,6 +68,8 @@ impl Evaluator<'_, '_> {
                 self.transformed(source, matrix(*transform))
             }
             NodeDef::Mirror { source, axis } => {
+                // Polygon materialization and Manifold both reverse winding when
+                // applying a reflected placement, including composed transforms.
                 let mut factors = [1.0; 3];
                 factors[match axis {
                     MirrorAxis::X => 0,
@@ -259,8 +261,8 @@ impl Evaluator<'_, '_> {
                 let engine = engine.unwrap_or(self.options.default_engine);
                 let left_value = self.eval(left)?;
                 let right_value = self.eval(right)?;
-                let mut placed_left = self.solid(&left_value, &IDENTITY, None, engine, 1)?;
-                let mut placed_right = self.solid(&right_value, &IDENTITY, None, engine, 1)?;
+                let mut placed_left = self.boolean_operand(&left_value, engine)?;
+                let mut placed_right = self.boolean_operand(&right_value, engine)?;
                 placed_left.stamp_origin(left, &mut self.ledger, self.control)?;
                 placed_right.stamp_origin(right, &mut self.ledger, self.control)?;
                 let solid = placed_left.boolean(
@@ -339,20 +341,107 @@ impl Evaluator<'_, '_> {
         Ok(group(children))
     }
 
-    fn solid(
+    fn boolean_operand(
         &mut self,
         value: &Evaluated,
-        parent: &Mat4D,
-        material: Option<MaterialSlotId>,
         engine: CsgEngineKind,
-        depth: usize,
     ) -> Result<ManifoldSolid, ModelError> {
         self.control.check()?;
+        self.ledger.check_depth(1)?;
+        let Shape::Group(children) = &value.shape else {
+            return self.place_solid(&value.shape, &value.mat, None);
+        };
+        let mut leaves = Vec::new();
+        self.collect_operand_solids(children, &value.mat, None, 2, &mut leaves)?;
+        let count = leaves.len();
+        if count == 0 {
+            return Err(ModelError::new(
+                ModelErrorKind::NonManifoldInput,
+                "boolean operand group contains no solids",
+            ));
+        }
+        self.union_solids(&mut leaves.into_iter(), count, engine)
+    }
+
+    fn collect_operand_solids(
+        &mut self,
+        placements: &[Placement],
+        parent: &Mat4D,
+        material: Option<MaterialSlotId>,
+        depth: usize,
+        leaves: &mut Vec<ManifoldSolid>,
+    ) -> Result<(), ModelError> {
+        if placements.is_empty() {
+            return Ok(());
+        }
         self.ledger.check_depth(depth)?;
-        let mat = mul(parent, &value.mat);
-        match &value.shape {
+        self.ledger.charge_instances(placements.len())?;
+        for placement in placements {
+            self.control.check()?;
+            self.ledger.charge_work(1)?;
+            let mat = mul(parent, &placement.mat);
+            let source_mat = mul(&mat, &placement.value.mat);
+            let material = material.or(placement.material);
+            match &placement.value.shape {
+                Shape::Group(children) => {
+                    self.collect_operand_solids(
+                        children,
+                        &source_mat,
+                        material,
+                        depth + 1,
+                        leaves,
+                    )?;
+                }
+                shape => {
+                    let solid = self.place_solid(shape, &source_mat, material)?;
+                    if leaves.len() == leaves.capacity() {
+                        let additional = leaves.capacity().max(1);
+                        self.ledger
+                            .charge_buffer(additional, size_of::<ManifoldSolid>())?;
+                        leaves
+                            .try_reserve_exact(additional)
+                            .map_err(|_| overflow())?;
+                    }
+                    leaves.push(solid);
+                }
+            }
+            // Authored children inherit the placement frame, independently of its source.
+            self.collect_operand_solids(&placement.children, &mat, material, depth + 1, leaves)?;
+        }
+        Ok(())
+    }
+
+    fn union_solids(
+        &mut self,
+        leaves: &mut std::vec::IntoIter<ManifoldSolid>,
+        count: usize,
+        engine: CsgEngineKind,
+    ) -> Result<ManifoldSolid, ModelError> {
+        self.control.check()?;
+        if count == 1 {
+            return Ok(leaves.next().expect("counted solid leaves"));
+        }
+        let half = count / 2;
+        let left = self.union_solids(leaves, half, engine)?;
+        let right = self.union_solids(leaves, count - half, engine)?;
+        left.boolean(
+            &right,
+            BooleanOp::Union,
+            engine,
+            &mut self.ledger,
+            self.control,
+        )
+    }
+
+    fn place_solid(
+        &mut self,
+        shape: &Shape,
+        mat: &Mat4D,
+        material: Option<MaterialSlotId>,
+    ) -> Result<ManifoldSolid, ModelError> {
+        match shape {
             Shape::Polygon(mesh, _) => {
-                ManifoldSolid::from_mesh(mesh, &mat, material, &mut self.ledger, self.control)
+                ManifoldSolid::from_mesh(mesh, mat, material, &mut self.ledger, self.control)
             }
             Shape::Solid(solid) => {
                 let (vertices, triangles) = solid.geometry_counts();
@@ -361,20 +450,21 @@ impl Evaluator<'_, '_> {
                     solid.provenance().runs.len(),
                     size_of::<crate::csg::InstanceRunRecord>(),
                 )?;
-                let mut placed = if mat == IDENTITY {
+                let mut placed = if *mat == IDENTITY {
                     solid.as_ref().clone()
                 } else {
-                    solid.transform(&mat)?
+                    solid.transform(mat)?
                 };
                 if let Some(material) = material {
                     placed.apply_material_override(material);
                 }
                 Ok(placed)
             }
-            Shape::Group(_) | Shape::External(_) => Err(ModelError::new(
+            Shape::External(_) => Err(ModelError::new(
                 ModelErrorKind::NonManifoldInput,
-                format!("boolean operand must be a solid, not an assembly ({engine:?})"),
+                "Boolean operands require closed solids; import the mesh with external_solid(...) instead of external_part(...)",
             )),
+            Shape::Group(_) => unreachable!("boolean operand groups are flattened before import"),
         }
     }
 }

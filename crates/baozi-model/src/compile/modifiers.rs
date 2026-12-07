@@ -9,7 +9,9 @@ use crate::math::IDENTITY;
 use crate::mesh::{FaceId, PolyMesh};
 use crate::ops::{self, DeformKind};
 use crate::recipe::NodeDef;
-use crate::selector::{FaceSelector, SelectorAssertion};
+use crate::selector::{
+    FaceSelector, SelectorAssertion, explain_edge_mismatch, explain_face_mismatch,
+};
 use crate::socket::Socket;
 
 type NamedSockets = Arc<BTreeMap<String, Socket>>;
@@ -40,7 +42,8 @@ impl Evaluator<'_, '_> {
                     Some(source),
                     &mut self.ledger,
                     self.control,
-                )?;
+                )
+                .map_err(|error| self.face_mismatch(error, Some(selector), &mesh, source))?;
                 Ok(Evaluated {
                     sockets,
                     ..polygon(mesh)
@@ -65,7 +68,8 @@ impl Evaluator<'_, '_> {
                     Some(source),
                     &mut self.ledger,
                     self.control,
-                )?;
+                )
+                .map_err(|error| self.face_mismatch(error, Some(selector), &mesh, source))?;
                 Ok(Evaluated {
                     sockets,
                     ..polygon(mesh)
@@ -88,7 +92,8 @@ impl Evaluator<'_, '_> {
                     Some(source),
                     &mut self.ledger,
                     self.control,
-                )?;
+                )
+                .map_err(|error| self.face_mismatch(error, open_faces.as_ref(), &mesh, source))?;
                 Ok(Evaluated {
                     sockets,
                     ..polygon(mesh)
@@ -129,7 +134,17 @@ impl Evaluator<'_, '_> {
                     Some(source),
                     &mut self.ledger,
                     self.control,
-                )?;
+                )
+                .map_err(|error| {
+                    explain_edge_mismatch(
+                        error,
+                        selector,
+                        &mesh,
+                        source,
+                        &mut self.ledger,
+                        self.control,
+                    )
+                })?;
                 let value = match replacement {
                     Some(mesh) => polygon(mesh),
                     None => polygon_arc(mesh),
@@ -315,8 +330,27 @@ impl Evaluator<'_, '_> {
         };
         let faces =
             selector.select_with_origin(mesh, Some(name), &mut self.ledger, self.control)?;
-        assertion.check(faces.len())?;
+        assertion
+            .check(faces.len())
+            .map_err(|error| self.face_mismatch(error, Some(selector), mesh, name))?;
         Ok((value, faces))
+    }
+
+    fn face_mismatch(
+        &mut self,
+        error: ModelError,
+        selector: Option<&FaceSelector>,
+        mesh: &PolyMesh,
+        source: &str,
+    ) -> ModelError {
+        explain_face_mismatch(
+            error,
+            selector,
+            mesh,
+            source,
+            &mut self.ledger,
+            self.control,
+        )
     }
 
     pub(super) fn edit_polygon<'a>(

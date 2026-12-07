@@ -4,6 +4,7 @@ use crate::recipe::DecalPattern;
 use super::*;
 
 const EXTERNAL_SOLID_REQUIRED: &str = "Boolean and solid modifiers require a single closed solid; import the mesh with external_solid(...) instead of external_part(...)";
+const GROUP_EXTERNAL_SOLID_REQUIRED: &str = "Boolean operand groups require closed solids in every member. Import the mesh with external_solid(...) instead of external_part(...)";
 
 pub(in crate::recipe::text) fn refine_mesh_error(
     recipe: &Recipe,
@@ -17,7 +18,10 @@ pub(in crate::recipe::text) fn refine_mesh_error(
     ) && let Some(name) = error.node.as_deref()
         && let Err(diagnostic) =
             Graph::new(recipe, &mut ModelLedger::new(budget), control).definition(name, 1)
-        && diagnostic.message == EXTERNAL_SOLID_REQUIRED
+        && matches!(
+            diagnostic.message.as_str(),
+            EXTERNAL_SOLID_REQUIRED | GROUP_EXTERNAL_SOLID_REQUIRED
+        )
     {
         diagnostic
     } else {
@@ -36,22 +40,48 @@ impl<'recipe> Graph<'recipe, '_, '_> {
             self.definition(left, depth)?,
             self.definition(right, depth)?,
         ];
-        if shapes.iter().any(|shape| shape.kind == ShapeKind::External) {
-            return Err(ModelError::new(
-                ModelErrorKind::NonManifoldInput,
-                EXTERNAL_SOLID_REQUIRED,
-            ));
+        if let Some(shape) = shapes.iter().find(|shape| shape.contents.contains_external) {
+            let message = if shape.kind == ShapeKind::External {
+                EXTERNAL_SOLID_REQUIRED
+            } else {
+                GROUP_EXTERNAL_SOLID_REQUIRED
+            };
+            return Err(ModelError::new(ModelErrorKind::NonManifoldInput, message));
         }
-        if shapes.iter().any(|shape| !shape.is_mesh()) {
+        if shapes.iter().any(|shape| !shape.contents.may_have_bounds) {
             return Err(ModelError::new(
                 ModelErrorKind::NonManifoldInput,
-                "boolean operands require single compiled solids",
+                "boolean operand group contains no solids",
             ));
         }
         Ok(Shape {
             kind: ShapeKind::Solid,
             ..Shape::POLYGON
         })
+    }
+
+    pub(super) fn pair(
+        &mut self,
+        owner: &'recipe str,
+        target: &'recipe str,
+        child: &'recipe str,
+        names: [Option<&'recipe str>; 2],
+        depth: usize,
+    ) -> Result<Shape<'recipe>, ModelError> {
+        let target_shape = self.definition(target, depth)?;
+        let child_shape = self.definition(child, depth)?;
+        for name in names.into_iter().flatten() {
+            targets::validate_name(name)?;
+        }
+        Ok(Shape::assembly(
+            Children::Pair {
+                owner,
+                target,
+                child,
+                names,
+            },
+            target_shape.contents.merge(child_shape.contents),
+        ))
     }
 
     pub(super) fn polygon_modifier(
