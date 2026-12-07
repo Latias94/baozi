@@ -228,6 +228,7 @@ impl SiteBuilder<'_, '_> {
             | Statement::Append { value, .. }
             | Statement::Roots(value)
             | Statement::Params(value)
+            | Statement::ChordTolerance(value)
             | Statement::Override { value, .. } => self.enqueue(stack, Work::Value(value))?,
             Statement::Assert { condition, message } => {
                 if let Some(message) = message {
@@ -261,7 +262,7 @@ pub(super) fn contains_natural(statements: &[Item<Statement>], source: &str) -> 
         | Statement::Append { value, .. }
         | Statement::Roots(value)
         | Statement::Params(value) => natural_value(value, source),
-        Statement::Override { .. } => false,
+        Statement::Override { .. } | Statement::ChordTolerance(_) => false,
     })
 }
 

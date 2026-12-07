@@ -27,26 +27,7 @@ impl Lowerer<'_, '_> {
         let layout = sugar::node_layouts(name).ok_or_else(|| {
             TextError::invalid(token.span, format!("operation {name:?} requires a record"))
         })?;
-        if layout.variant == "align" {
-            let arguments =
-                sugar::align_arguments(token, args, pipe_key.is_some(), self.source, |name| {
-                    self.name(name)
-                })?;
-            self.positional(&mut map, token, arguments.operands, id, layout, pipe_key)?;
-            for axis in arguments.axes.into_iter().flatten() {
-                let rule = Rule::Record(layout.record).field_with_sibling(
-                    axis.axis,
-                    Some(layout.variant),
-                    |_| None,
-                );
-                self.json_bytes.field(axis.axis, true)?;
-                let child = self.map.key(id, axis.axis, self.ledger)?;
-                let value = self.value(axis.value, rule, child, Some(axis.key_span))?;
-                self.insert_fixed(&mut map, axis.axis, value)?;
-            }
-        } else {
-            self.positional(&mut map, token, args, id, layout, pipe_key)?;
-        }
+        self.call_fields(&mut map, token, args, id, layout, pipe_key)?;
         Ok(Json::Object(map))
     }
 
@@ -75,18 +56,18 @@ impl Lowerer<'_, '_> {
             let child = self.map.key(id, call.variant, self.ledger)?;
             self.origin(child, token.span, None)?;
             let mut payload = Map::new();
-            self.positional(&mut payload, token, args, child, call, None)?;
+            self.call_fields(&mut payload, token, args, child, call, None)?;
             self.insert_fixed(&mut map, call.variant, Json::Object(payload))?;
             return Ok(Json::Object(map));
         }
         if let Some(tag) = rule.tag() {
             self.generated_field(&mut map, id, tag, call.variant, token.span)?;
         }
-        self.positional(&mut map, token, args, id, call, None)?;
+        self.call_fields(&mut map, token, args, id, call, None)?;
         Ok(Json::Object(map))
     }
 
-    fn positional(
+    fn call_fields(
         &mut self,
         map: &mut Map<String, Json>,
         token: Token,
@@ -95,14 +76,16 @@ impl Lowerer<'_, '_> {
         call: NamedCall,
         pipe_key: Option<&str>,
     ) -> Result<(), TextError> {
-        let (layout, fields) = call.layout(args.len(), pipe_key).ok_or_else(|| {
-            TextError::invalid(
-                token.span,
-                format!("invalid positional arguments for {:?}", call.variant),
-            )
-        })?;
+        let bound = call.bind(
+            token,
+            args,
+            pipe_key,
+            self.source,
+            self.ledger,
+            self.control,
+        )?;
         let mut pending: Option<(&str, Vec<Json>)> = None;
-        for (&field, value) in fields.iter().zip(args) {
+        for (&field, value) in bound.slots.iter().zip(bound.positionals) {
             let key = field.key();
             if let PositionalArg::Element(_, index) = field {
                 if index == 0 {
@@ -151,11 +134,65 @@ impl Lowerer<'_, '_> {
         if let Some((key, array)) = pending {
             self.insert_fixed(map, key, Json::Array(array))?;
         }
-        if let Some(key) = layout.copy_first_to {
+        if let Some(key) = bound.copy_first_to {
             let rule =
                 Rule::Record(call.record).field_with_sibling(key, Some(call.variant), |_| None);
-            self.argument(map, id, key, &args[0], rule)?;
+            self.argument(map, id, key, &bound.positionals[0], rule)?;
         }
+        let mut flat = if let Some(flat) = bound.flat {
+            self.json_bytes.field(flat.outer.name, !map.is_empty())?;
+            self.json_bytes.add(2)?;
+            let child = self.map.key(id, flat.outer.name, self.ledger)?;
+            self.origin(child, token.span, None)?;
+            Some((flat.outer.name, child, Map::new()))
+        } else {
+            None
+        };
+        for keyword in &bound.keywords {
+            let rule = Rule::from_field(keyword.field, None);
+            let (parent, object) = if keyword.flattened {
+                let (_, parent, object) = flat.as_mut().expect("flattened keyword");
+                (*parent, object)
+            } else {
+                (id, &mut *map)
+            };
+            self.argument_at(
+                object,
+                parent,
+                keyword.field.name,
+                keyword.value,
+                rule,
+                Some(keyword.span),
+            )?;
+            if keyword.uniform_radius {
+                self.copy_uniform_radius(object, parent, keyword.value.span, keyword.span)?;
+            }
+        }
+        if let Some((key, _, object)) = flat {
+            self.insert_fixed(map, key, Json::Object(object))?;
+        }
+        if call.default_match_mode(token.text(self.source)) && !map.contains_key("match_mode") {
+            self.generated_field(map, id, "match_mode", "any", token.span)?;
+        }
+        bound.release(self.ledger);
+        Ok(())
+    }
+
+    pub(super) fn copy_uniform_radius(
+        &mut self,
+        map: &mut Map<String, Json>,
+        parent: usize,
+        span: TextSpan,
+        key_span: TextSpan,
+    ) -> Result<(), TextError> {
+        let source = &map["radius_bottom"];
+        self.json_bytes.field("radius_top", true)?;
+        self.json_bytes.value(source)?;
+        super::super::decode::charge_decode(self.ledger, source)?;
+        let value = source.clone();
+        let id = self.map.key(parent, "radius_top", self.ledger)?;
+        self.origin(id, span, Some(key_span))?;
+        self.insert_fixed(map, "radius_top", value)?;
         Ok(())
     }
 
@@ -174,9 +211,21 @@ impl Lowerer<'_, '_> {
         value: &Value,
         rule: Rule,
     ) -> Result<(), TextError> {
+        self.argument_at(map, parent, key, value, rule, None)
+    }
+
+    fn argument_at(
+        &mut self,
+        map: &mut Map<String, Json>,
+        parent: usize,
+        key: &str,
+        value: &Value,
+        rule: Rule,
+        key_span: Option<TextSpan>,
+    ) -> Result<(), TextError> {
         self.json_bytes.field(key, !map.is_empty())?;
         let id = self.map.key(parent, key, self.ledger)?;
-        let value = self.value(value, rule, id, None)?;
+        let value = self.value(value, rule, id, key_span)?;
         Ok(self.insert_fixed(map, key, value)?)
     }
 }

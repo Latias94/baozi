@@ -8,7 +8,10 @@ use super::*;
 use crate::recipe::metadata::{Discriminator, ScalarWidth};
 use crate::recipe::text::sugar::{self, FlattenedRecord};
 
+mod selectors;
 mod slots;
+
+use selectors::SelectorFrame;
 
 struct RecordFrame<'v> {
     fields: Iter<'v, Field>,
@@ -19,7 +22,15 @@ struct RecordFrame<'v> {
     pipe_key: Option<&'static str>,
     flat: Option<FlatFrame>,
     object: Map<String, Json>,
-    pending: Option<(String, bool)>,
+    pending: Option<PendingField>,
+}
+
+struct PendingField {
+    key: String,
+    flattened: bool,
+    uniform_radius: bool,
+    span: TextSpan,
+    key_span: TextSpan,
 }
 
 struct FlatFrame {
@@ -80,6 +91,7 @@ enum Task<'v> {
     },
     Fields(RecordFrame<'v>),
     Elements(ArrayFrame<'v>),
+    SelectorTerms(SelectorFrame<'v>),
     ExternalTag(String),
     EndPlacement,
 }
@@ -167,6 +179,12 @@ impl<'a> Lowerer<'a, '_> {
                         push(&mut tasks, Task::EndPlacement, self.ledger)?;
                     }
                     self.origin(id, value.span, key_span)?;
+                    if rule.is_selector()
+                        && let Some(selector) = sugar::selector_expression(value, self.source)
+                    {
+                        self.selector(selector, rule, id, value.span, &mut tasks)?;
+                        continue;
+                    }
                     match &value.kind {
                         Form::Record(fields) => push(
                             &mut tasks,
@@ -228,21 +246,34 @@ impl<'a> Lowerer<'a, '_> {
                     }
                 }
                 Task::Fields(mut frame) => {
-                    if let Some((key, flattened)) = frame.pending.take() {
-                        let object = if flattened {
+                    if let Some(pending) = frame.pending.take() {
+                        let object = if pending.flattened {
                             &mut frame.flat.as_mut().expect("flattened field").object
                         } else {
                             &mut frame.object
                         };
-                        self.insert(object, key, result.take().expect("lowered field"))?;
+                        self.insert(object, pending.key, result.take().expect("lowered field"))?;
+                        if pending.uniform_radius {
+                            self.copy_uniform_radius(
+                                object,
+                                frame.id,
+                                pending.span,
+                                pending.key_span,
+                            )?;
+                        }
                     }
                     if let Some(field) = frame.fields.next() {
                         let (mut key, key_span) = self.key(field, &field.value)?;
-                        if let Some(canonical) = frame
-                            .rule
-                            .record_kind()
-                            .and_then(|record| sugar::joint_limit_key(record, &key))
-                        {
+                        let record = frame.rule.record_kind();
+                        let uniform = record
+                            .is_some_and(|kind| sugar::uniform_radius(kind, frame.variant, &key));
+                        let canonical = record
+                            .and_then(|kind| sugar::field_alias(kind, frame.variant, &key))
+                            .or_else(|| {
+                                let flat = frame.flat.as_ref()?;
+                                sugar::field_alias(flat.rule.record_kind()?, flat.variant, &key)
+                            });
+                        if let Some(canonical) = canonical {
                             key = self.copy_string(canonical)?;
                         }
                         if frame.pipe_key == Some(key.as_str()) {
@@ -294,9 +325,18 @@ impl<'a> Lowerer<'a, '_> {
                             ));
                         }
                         self.ensure_unique(object, &key, key_span)?;
+                        if uniform {
+                            self.ensure_unique(object, "radius_top", key_span)?;
+                        }
                         self.json_bytes.field(&key, !object.is_empty())?;
                         let id = self.map.key(parent, &key, self.ledger)?;
-                        frame.pending = Some((key, flat_rule.is_some()));
+                        frame.pending = Some(PendingField {
+                            key,
+                            flattened: flat_rule.is_some(),
+                            uniform_radius: uniform,
+                            span: field.value.span,
+                            key_span,
+                        });
                         if matches!(frame.rule, Rule::Parameter(_))
                             && rule.descriptor().is_some_and(|field| field.name == "type")
                             && let Form::Scalar(token) = field.value.kind
@@ -363,6 +403,7 @@ impl<'a> Lowerer<'a, '_> {
                         result = Some(Json::Array(frame.output));
                     }
                 }
+                Task::SelectorTerms(frame) => self.selector_term(frame, &mut result, &mut tasks)?,
                 Task::ExternalTag(key) => {
                     let mut object = Map::new();
                     self.insert(

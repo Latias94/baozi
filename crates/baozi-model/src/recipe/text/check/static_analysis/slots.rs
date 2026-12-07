@@ -11,6 +11,9 @@ use super::*;
 
 impl<'ast> Analyzer<'ast, '_, '_, '_> {
     pub(super) fn apply_rule(&mut self, value: &'ast Value, rule: Rule) -> Result<(), TextError> {
+        if self.mass_literal(value, rule)? {
+            return Ok(());
+        }
         if let Some(slot) = rule.slot() {
             if !self.is_null(value)
                 || !rule
@@ -23,6 +26,22 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             self.expression(value)?;
         }
         Ok(())
+    }
+
+    pub(super) fn mass_literal(&mut self, value: &Value, rule: Rule) -> Result<bool, TextError> {
+        if rule.is_mass()
+            && let Form::Number { token, negative } = value.kind
+            && let Some(number) = units::mass_number(self.text(token), negative, self.ledger)
+        {
+            if let Err(error) = number {
+                if error.kind != crate::error::ModelErrorKind::InvalidRecipe {
+                    return Err(TextError::at(error, value.span));
+                }
+                self.error("bzi.invalid_number", value.span, error.message)?;
+            }
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub(super) fn slot(

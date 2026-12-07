@@ -4,8 +4,8 @@ use crate::recipe::metadata::{
     SlotDescriptor, ValueDimension, record,
 };
 use crate::recipe::text::sugar::{
-    ALIGN_AXES, accepts_inline_shape, accepts_literal_tag, flattened_record, joint_limit_key,
-    record_literal_tag, value_layouts,
+    ALIGN_AXES, Selector, accepts_inline_shape, accepts_literal_tag, field_alias, flattened_record,
+    inferred_segments, record_literal_tag, selector_expression, uniform_radius, value_layouts,
 };
 
 use crate::recipe::text::sugar::Rule;
@@ -209,6 +209,16 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         stack: &mut RecordStack<'ast>,
     ) -> Result<(), TextError> {
         self.tick(value.span)?;
+        if Rule::Record(kind).is_selector()
+            && let Some(selector) = selector_expression(value, self.source)
+        {
+            return match selector {
+                Selector::Not(value) => self.queue(stack, RecordTask::Value(value, kind)),
+                Selector::Many(_, terms) => {
+                    terms.visit_reverse(|value| self.queue(stack, RecordTask::Value(value, kind)))
+                }
+            };
+        }
         match &value.kind {
             Form::Record(fields) => self.check_fields(fields, kind, None, None, value.span, stack),
             Form::Tagged(token, fields) => {
@@ -232,7 +242,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             {
                 let call =
                     value_layouts(kind, self.text(*name)).expect("checked positional layout");
-                self.positional(*name, args, call, None)
+                self.call_fields(*name, args, call, None)
             }
             Form::Scalar(token) if record(kind).discriminator == Discriminator::External => {
                 self.legacy_name(*token)?;
@@ -294,9 +304,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         let mut keys = Vec::new();
         for field in fields {
             self.tick(field.value.span)?;
-            let key = self.decoded_key(field.key)?;
-            let key = joint_limit_key(kind, &key).map_or(key, Cow::Borrowed);
-            push(&mut keys, key, self.ledger)?;
+            push(&mut keys, self.decoded_key(field.key)?, self.ledger)?;
         }
         if let Discriminator::External = descriptor.discriminator {
             return self.external_record(fields, &keys, kind, tag_name, span, stack);
@@ -347,9 +355,20 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             _ => None,
         };
         let inner_variant = inner_variant.as_deref();
+        let mut uniform_index = None;
+        for (index, key) in keys.iter_mut().enumerate() {
+            if uniform_radius(kind, variant, key) {
+                uniform_index.get_or_insert(index);
+            }
+            if let Some(canonical) = field_alias(kind, variant, key)
+                .or_else(|| field_alias(inner?.inner, inner_variant, key))
+            {
+                *key = Cow::Borrowed(canonical);
+            }
+        }
         let mut seen = BTreeMap::new();
         let pending = stack.len();
-        for (field, name) in fields.iter().zip(&keys) {
+        for (index, (field, name)) in fields.iter().zip(&keys).enumerate() {
             let name = name.as_ref();
             if name.contains(['{', '}']) {
                 self.dynamic_field(field, stack)?;
@@ -359,11 +378,9 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 Key::Token(token) => token.span,
                 Key::Fixed(_) => field.value.span,
             };
-            if seen.contains_key(name) {
-                self.error("bzi.duplicate_field", key_span, "duplicate Recipe field")?;
-            } else {
-                charge_map_entry::<&str, &Value>(self.ledger)?;
-                seen.insert(name, &field.value);
+            self.seen_field(&mut seen, name, &field.value, key_span)?;
+            if uniform_index == Some(index) {
+                self.seen_field(&mut seen, "radius_top", &field.value, key_span)?;
             }
             if injected == Some(name) {
                 self.error(
@@ -449,6 +466,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             &seen,
             injected,
             inner.map(|flat| flat.outer.name),
+            None,
             span,
         )?;
         let local_fields = match variant {
@@ -461,14 +479,15 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 &seen,
                 injected,
                 inner.map(|flat| flat.outer.name),
+                variant.filter(|_| kind == RecordKind::Node),
                 span,
             )?;
         }
         if let Some(flat) = inner {
             let inner_record = record(flat.inner);
-            self.required_fields(inner_record.fields, &seen, None, None, span)?;
+            self.required_fields(inner_record.fields, &seen, None, None, None, span)?;
             if let Some(variant) = inner_variant.and_then(|tag| inner_record.variant(tag)) {
-                self.required_fields(variant.fields, &seen, None, None, span)?;
+                self.required_fields(variant.fields, &seen, None, None, None, span)?;
             }
             if let Discriminator::Internal(field) = inner_record.discriminator
                 && !seen.contains_key(field.name)
@@ -492,6 +511,27 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             )?;
         }
         Ok(())
+    }
+
+    fn seen_field<'key>(
+        &mut self,
+        seen: &mut BTreeMap<&'key str, &'ast Value>,
+        name: &'key str,
+        value: &'ast Value,
+        span: TextSpan,
+    ) -> Result<(), TextError> {
+        if seen.contains_key(name) {
+            self.ledger.charge_memory(name.len())?;
+            self.error(
+                "bzi.duplicate_field",
+                span,
+                format!("duplicate field `{name}`"),
+            )
+        } else {
+            charge_map_entry::<&str, &Value>(self.ledger)?;
+            seen.insert(name, value);
+            Ok(())
+        }
     }
 
     fn external_record(
@@ -557,12 +597,14 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         seen: &BTreeMap<&str, &Value>,
         injected: Option<&str>,
         flattened: Option<&str>,
+        node_variant: Option<&str>,
         span: TextSpan,
     ) -> Result<(), TextError> {
         for (index, field) in fields.iter().enumerate() {
             if field.required
                 && injected != Some(field.name)
                 && flattened != Some(field.name)
+                && !inferred_segments(RecordKind::Node, node_variant, field.name)
                 && !seen.contains_key(field.name)
             {
                 self.ledger.charge_memory(30 + field.name.len())?;
@@ -625,10 +667,11 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 Some(rule) => self.field_at(fields, keys, rule.sibling_path)?,
                 None => None,
             };
-            let slot = Rule::from_field(field, sibling.as_deref())
-                .slot()
-                .expect("field slot");
-            self.queue(stack, RecordTask::Slot(value, slot, slot.dimension))?;
+            let rule = Rule::from_field(field, sibling.as_deref());
+            if !self.mass_literal(value, rule)? {
+                let slot = rule.slot().expect("field slot");
+                self.queue(stack, RecordTask::Slot(value, slot, slot.dimension))?;
+            }
         }
         Ok(())
     }

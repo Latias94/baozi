@@ -1,8 +1,8 @@
 use crate::recipe::metadata::{FieldShape, RecordKind, node_op};
 use crate::recipe::text::sugar::positional::NamedCall;
 use crate::recipe::text::sugar::{
-    BooleanOperand, BooleanShortcut, Rule, TransformForm, TransformShortcut, align_arguments,
-    boolean_shortcut, node_layouts, pipe_input, transform_shortcut,
+    BooleanOperand, BooleanShortcut, Rule, TransformForm, TransformShortcut, boolean_shortcut,
+    node_layouts, pipe_input, transform_shortcut,
 };
 
 use super::bindings::charge_type_storage;
@@ -85,11 +85,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             } else {
                 None
             };
-            if layout.variant == "align" {
-                self.align_call(token, args, layout, pipe)?;
-            } else {
-                self.positional(token, args, layout, pipe)?;
-            }
+            self.call_fields(token, args, layout, pipe)?;
         } else {
             let message = if node_op(name).is_some() {
                 "this operation requires a record"
@@ -190,62 +186,21 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         Ok(Symbol::of(ty))
     }
 
-    fn align_call(
-        &mut self,
-        token: Token,
-        args: &'ast [Value],
-        layout: NamedCall,
-        pipe: Option<&str>,
-    ) -> Result<(), TextError> {
-        let arguments = align_arguments(token, args, pipe.is_some(), self.source, |name| {
-            self.decoded_name(name)
-        });
-        let arguments = match arguments {
-            Ok(arguments) => arguments,
-            Err(error) if error.error.kind == crate::error::ModelErrorKind::InvalidRecipe => {
-                return self.out.error(error, self.ledger);
-            }
-            Err(error) => return Err(error),
-        };
-        self.positional(token, arguments.operands, layout, pipe)?;
-        for axis in arguments.axes.into_iter().flatten() {
-            let rule = Rule::Record(layout.record).field_with_sibling(
-                axis.axis,
-                Some(layout.variant),
-                |_| None,
-            );
-            self.apply_rule(axis.value, rule)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn positional(
+    pub(super) fn call_fields(
         &mut self,
         token: Token,
         args: &'ast [Value],
         layout: NamedCall,
         piped: Option<&str>,
     ) -> Result<(), TextError> {
-        let Some((_, arguments)) = layout.layout(args.len(), piped) else {
-            self.error(
-                "bzi.call_arity",
-                token.span,
-                "argument count does not match an operation shortcut",
-            )?;
-            for arg in args {
-                self.expression(named_argument(arg).1)?;
+        let bound = match layout.bind(token, args, piped, self.source, self.ledger, self.control) {
+            Ok(bound) => bound,
+            Err(error) if error.error.kind == crate::error::ModelErrorKind::InvalidRecipe => {
+                return self.out.error(error, self.ledger);
             }
-            return Ok(());
+            Err(error) => return Err(error),
         };
-        for (arg, slot) in args.iter().zip(arguments) {
-            let (name, arg) = named_argument(arg);
-            if name.is_some() {
-                self.error(
-                    "bzi.named_argument",
-                    arg.span,
-                    "this shortcut uses positional arguments",
-                )?;
-            }
+        for (arg, slot) in bound.positionals.iter().zip(bound.slots) {
             let rule = if matches!(arg.kind, Form::Scalar(_) | Form::Param(_)) {
                 slot.implicit_named_rule(layout.record, Some(layout.variant))
             } else {
@@ -256,6 +211,10 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 rule.unwrap_or_else(|| slot.rule(layout.record, Some(layout.variant))),
             )?;
         }
+        for keyword in &bound.keywords {
+            self.apply_rule(keyword.value, Rule::from_field(keyword.field, None))?;
+        }
+        bound.release(self.ledger);
         Ok(())
     }
 

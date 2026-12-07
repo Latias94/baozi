@@ -385,6 +385,14 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         right: &'ast Value,
         span: TextSpan,
     ) -> Result<Fact, TextError> {
+        if kind == Kind::Amp {
+            self.error(
+                "bzi.selector_operator",
+                span,
+                "`&` requires a face or edge selector slot",
+            )?;
+            return Ok(None);
+        }
         let left = self.expression(left)?;
         let right = self.expression(right)?;
         let (Some(left), Some(right)) = (left, right) else {

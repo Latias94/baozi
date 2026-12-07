@@ -87,7 +87,9 @@ pub(super) fn lower<'a>(
         expression_types: BTreeMap::new(),
         placement_depth: 0,
         site_ordinals: BTreeMap::new(),
+        chord_tol: geometry::DEFAULT_CHORD_TOL,
     };
+    lowerer.configure_chord_tolerance(statements)?;
     lowerer.site_ordinals =
         syntax::build_site_ordinals(statements, lowerer.ledger, lowerer.control)?;
     lowerer.map = TextSourceMap::new(lowerer.ledger)?;
@@ -168,6 +170,7 @@ struct Lowerer<'a, 'ledger> {
     expression_types: BTreeMap<(usize, usize), Ty>,
     placement_depth: usize,
     site_ordinals: BTreeMap<(syntax::SiteKind, usize, usize), usize>,
+    chord_tol: f64,
 }
 
 struct CallFrame<'a> {
@@ -304,7 +307,10 @@ impl<'a> Lowerer<'a, '_> {
             Statement::Expression(value) => {
                 self.eval(value)?;
             }
-            Statement::Params(_) | Statement::Override { .. } | Statement::Callable(_) => {}
+            Statement::Params(_)
+            | Statement::ChordTolerance(_)
+            | Statement::Override { .. }
+            | Statement::Callable(_) => {}
         }
         Ok(())
     }

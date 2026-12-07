@@ -74,6 +74,7 @@ struct List {
     body: ListBody,
     height: usize,
     marker: Option<TextSpan>,
+    keywords: bool,
 }
 
 enum ListBody {
@@ -111,7 +112,7 @@ pub(super) fn binding_power(kind: Kind) -> Option<u8> {
     Some(match kind {
         Kind::Pipe => 1,
         Kind::OrOr => 2,
-        Kind::AndAnd => 3,
+        Kind::Amp | Kind::AndAnd => 3,
         Kind::EqualEqual
         | Kind::NotEqual
         | Kind::Less
@@ -452,6 +453,7 @@ impl Parser<'_, '_, '_> {
                 body,
                 height: 0,
                 marker: None,
+                keywords: false,
             }),
             self.ledger,
         )?;
@@ -460,7 +462,7 @@ impl Parser<'_, '_, '_> {
 
     fn list_value(
         &mut self,
-        list: List,
+        mut list: List,
         after_member: bool,
         work: &mut Vec<Work>,
         output: &mut Option<Parsed>,
@@ -492,12 +494,19 @@ impl Parser<'_, '_, '_> {
             }
             ListBody::Call(..) => {
                 let (key, end) = self.joined_name(self.cursor);
-                let colon = self.significant(end);
+                let separator = self.significant(end);
+                let kind = self.at(separator).kind;
                 let named = matches!(key.kind, Kind::Ident | Kind::String)
-                    && self.at(colon).kind == Kind::Colon;
+                    && matches!(kind, Kind::Colon | Kind::Equal);
                 if named {
-                    self.cursor = colon + 1;
+                    list.keywords |= kind == Kind::Equal;
+                    self.cursor = separator + 1;
                     self.lines();
+                } else if list.keywords {
+                    return Err(self.invalid(
+                        key.span,
+                        "positional arguments must precede keyword arguments",
+                    ));
                 }
                 child.splice = !named;
                 Member::Argument(named.then_some(key))
@@ -646,7 +655,7 @@ impl Parser<'_, '_, '_> {
 
     fn starts_placement_record(&self) -> bool {
         self.peek().kind == Kind::OpenBrace
-            || (self.keyword("root") || self.keyword("place")) && {
+            || (self.keyword("root") || self.keyword("place") || self.keyword("node")) && {
                 let (_, end) = self.joined_name(self.cursor);
                 end == self.cursor + 1 && self.at(end).kind == Kind::OpenBrace
             }
