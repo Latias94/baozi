@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use baozi::eval::ContactAuditConfig;
+use baozi::model::NormalWeighting;
 use baozi::postprocess::{PackUvs, UvPackDestination, UvPackScope};
 use clap::{Args, ValueEnum};
 use serde::Serialize;
@@ -257,6 +258,23 @@ pub(crate) enum RenderMode {
     Albedo,
     Shaded,
     Contact,
+    PartId,
+}
+
+#[derive(Clone, Copy, Default, ValueEnum)]
+pub(crate) enum NormalWeightingArg {
+    #[default]
+    TriangleArea,
+    FaceWeighted,
+}
+
+impl From<NormalWeightingArg> for NormalWeighting {
+    fn from(weighting: NormalWeightingArg) -> Self {
+        match weighting {
+            NormalWeightingArg::TriangleArea => Self::TriangleArea,
+            NormalWeightingArg::FaceWeighted => Self::FaceWeighted,
+        }
+    }
 }
 
 #[derive(Args)]
@@ -287,6 +305,12 @@ pub(crate) struct RenderArgs {
     /// Hide panel labels and orientation axes.
     #[arg(long)]
     pub(crate) no_overlay: bool,
+    /// Add depth-buffer ambient occlusion in supported modes.
+    #[arg(long)]
+    pub(crate) ssao: bool,
+    /// Draw a metric scale bar and model dimensions.
+    #[arg(long)]
+    pub(crate) show_dimensions: bool,
     /// Disable crimson tinting of backfaces.
     #[arg(long)]
     pub(crate) no_backface_highlight: bool,

@@ -37,6 +37,8 @@ pub(crate) fn placed_external_definitions(recipe: &Recipe) -> Vec<&NodeDef> {
             NodeDef::Transform { source, .. }
             | NodeDef::Mirror { source, .. }
             | NodeDef::Shell { source, .. }
+            | NodeDef::InsetFaces { source, .. }
+            | NodeDef::ExtrudeFaces { source, .. }
             | NodeDef::Deform { source, .. }
             | NodeDef::BevelEdges { source, .. }
             | NodeDef::Subdivide { source, .. }
@@ -49,6 +51,11 @@ pub(crate) fn placed_external_definitions(recipe: &Recipe) -> Vec<&NodeDef> {
             | NodeDef::FitBounds { source, .. }
             | NodeDef::CollisionProxy { source, .. } => pending.push(Visit::Definition(source)),
             NodeDef::Boolean { left, right, .. }
+            | NodeDef::Align {
+                source: left,
+                target: right,
+                ..
+            }
             | NodeDef::PlaceOnTop {
                 target: left,
                 child: right,
@@ -97,9 +104,12 @@ mod tests {
                 "fitted": {"op": "fit_bounds", "source": "cleanup", "target_extent_m": 1.0},
                 "proxy": {"op": "collision_proxy", "source": "fitted"},
                 "detail": {"op": "external_solid", "logical_ref": "detail.glb"},
+                "inset": {"op": "inset_faces", "source": "detail", "selector": "top", "distance": 0.01},
+                "extruded": {"op": "extrude_faces", "source": "inset", "selector": "top", "distance": 0.01},
+                "aligned": {"op": "align", "source": "proxy", "target": "extruded", "y": {"source": "min", "target": "max"}},
                 "unused": {"op": "external_part", "logical_ref": "unused.glb"}
             },
-            "roots": [{"source": "proxy"}, {"source": "detail"}, {"source": "fitted"}]
+            "roots": [{"source": "aligned"}, {"source": "fitted"}]
         }))
         .unwrap();
         let placed = placed_external_definitions(&recipe);

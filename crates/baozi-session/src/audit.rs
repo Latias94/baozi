@@ -25,6 +25,7 @@ use crate::{
 };
 
 mod contacts;
+mod spatial;
 
 pub(crate) struct Evaluation<'a, 'store> {
     pub(crate) store: &'a Maintenance<'store>,

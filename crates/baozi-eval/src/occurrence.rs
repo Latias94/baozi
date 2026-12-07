@@ -58,6 +58,30 @@ pub(crate) fn visible_sources<'a>(
         })
 }
 
+/// A visible mesh source as `(mesh, instance, placement_count)`.
+pub type VisibleMeshSource = (MeshId, Option<MeshInstanceId>, usize);
+
+/// Iterates over visible mesh sources in source order.
+/// When the scene has no mesh instances, each authored mesh contributes one unplaced occurrence.
+/// Pass a pose sampled from the same scene, or `None` to use authored visibility.
+pub fn visible_mesh_placements<'a>(
+    scene: &'a Scene,
+    pose: Option<&'a ScenePose>,
+    cancellation: Option<&'a CancellationToken>,
+) -> Result<impl Iterator<Item = Result<VisibleMeshSource, EvalError>> + 'a, EvalError> {
+    if let Some(pose) = pose {
+        pose.check_scene_match(scene)?;
+    }
+    Ok(visible_sources(scene, pose, cancellation).map(|source| {
+        let source = source?;
+        Ok((
+            source.mesh,
+            source.instance.map(|(id, _)| id),
+            source.count(),
+        ))
+    }))
+}
+
 impl MeshPlacements<'_> {
     pub(crate) fn count(self) -> usize {
         self.instance

@@ -106,17 +106,25 @@ fn render(visual_diff: bool) -> Value {
             "albedo",
             "shaded",
             "contact",
+            "part_id",
         ]
     };
-    object(
-        json!({
-            "filename": text(),
-            "mode": string_enum(modes),
-            "view": nullable(string_enum(&["iso", "front", "back", "left", "right", "top", "bottom"])),
-            "size": nullable(count()),
-        }),
-        &["filename"],
-    )
+    let mut properties = json!({
+        "filename": text(),
+        "mode": string_enum(modes),
+        "view": nullable(string_enum(&["iso", "front", "back", "left", "right", "top", "bottom"])),
+        "size": nullable(count()),
+    });
+    let effect = if visual_diff {
+        nullable(json!({"const": false}))
+    } else {
+        properties["show_grid"] = nullable(flag());
+        properties["show_overlay"] = nullable(flag());
+        nullable(flag())
+    };
+    properties["ssao"] = effect.clone();
+    properties["show_dimensions"] = effect;
+    object(properties, &["filename"])
 }
 
 pub(super) fn verify() -> Value {

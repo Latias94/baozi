@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use baozi_model::recipe::{AttachToParent, InstanceNode, NodeDef};
 use baozi_model::rig::{SkinBindDef, WeightStrategy};
+use baozi_model::selector::{EdgeSelector, FaceSelector};
 use baozi_model::socket::SocketRef;
 use baozi_model::{ModelBudget, ModelError, ModelErrorKind, ModelLedger, Recipe};
 
@@ -9,6 +10,8 @@ use crate::revision::invalid_model;
 use crate::session::RecipeErrorFormatter;
 use crate::{SessionError, SessionErrorKind};
 
+#[cfg(test)]
+mod m9_tests;
 mod sockets;
 mod targets;
 
@@ -129,6 +132,8 @@ macro_rules! def_edges {
             NodeDef::Transform { source, .. }
             | NodeDef::Mirror { source, .. }
             | NodeDef::Shell { source, .. }
+            | NodeDef::InsetFaces { source, .. }
+            | NodeDef::ExtrudeFaces { source, .. }
             | NodeDef::Deform { source, .. }
             | NodeDef::BevelEdges { source, .. }
             | NodeDef::Subdivide { source, .. }
@@ -141,6 +146,11 @@ macro_rules! def_edges {
             | NodeDef::FitBounds { source, .. }
             | NodeDef::CollisionProxy { source, .. } => [Some(source), None],
             NodeDef::Boolean { left, right, .. }
+            | NodeDef::Align {
+                source: left,
+                target: right,
+                ..
+            }
             | NodeDef::PlaceOnTop {
                 target: left,
                 child: right,
@@ -184,12 +194,51 @@ pub(super) fn rename_def(recipe: &mut Recipe, from: &str, to: &str) {
         }
     }
 
+    fn face_origins(selector: &mut FaceSelector, from: &str, to: &str) {
+        match selector {
+            FaceSelector::FromPart(name) => rewrite(name, from, to),
+            FaceSelector::And(items) | FaceSelector::Or(items) => {
+                for item in items {
+                    face_origins(item, from, to);
+                }
+            }
+            FaceSelector::Not(item) => face_origins(item, from, to),
+            _ => {}
+        }
+    }
+
+    fn edge_origins(selector: &mut EdgeSelector, from: &str, to: &str) {
+        match selector {
+            EdgeSelector::OnSeam { a, b } => {
+                rewrite(a, from, to);
+                rewrite(b, from, to);
+            }
+            EdgeSelector::And(items) | EdgeSelector::Or(items) => {
+                for item in items {
+                    edge_origins(item, from, to);
+                }
+            }
+            EdgeSelector::Not(item) => edge_origins(item, from, to),
+            _ => {}
+        }
+    }
+
     for node in recipe.defs.values_mut() {
         for reference in def_edges!(&mut *node).into_iter().flatten() {
             rewrite(reference, from, to);
         }
-        if let NodeDef::Group { children } = node {
-            placements(children, from, to);
+        if let Some((_, selector)) = super::slots::face_selector_mut(node) {
+            face_origins(selector, from, to);
+        }
+        match node {
+            NodeDef::Group { children } => placements(children, from, to),
+            NodeDef::BevelEdges { selector, .. } => edge_origins(selector, from, to),
+            NodeDef::Subdivide { creases, .. } => {
+                for crease in creases {
+                    edge_origins(&mut crease.selector, from, to);
+                }
+            }
+            _ => {}
         }
     }
     placements(&mut recipe.roots, from, to);

@@ -90,6 +90,27 @@ The explicit selection also works with literal names, including authored sockets
 built-in anchors. `Assembly.add(..., parent="base")` selects a previously registered placement
 by its literal name when the method is called.
 
+## Hard-surface modeling and previews
+
+Name Boolean operands with `Solid.named("housing")` or `Solid.named("slot")`.
+Use `FaceSelector.from_part("housing")` to select faces by their origin and
+`EdgeSelector.on_seam("housing", "slot")` to bevel the seam between them.
+Identical geometry can have distinct definition names. Reusing a definition name
+requires the same definition. To name an occurrence in the scene, use
+`Assembly.add(solid, name="housing")`.
+
+Use `inset_faces(selector, distance, depth=...)` for a metric setback and
+`extrude_faces(selector, distance, scale=...)` to displace and scale the selected
+caps. For axis-by-axis placement, `lid.align(housing, y=model.AxisAlign("min", "max", 0.0005))`
+puts the bottom of the lid 0.5 mm above the housing. Compile with
+`normal_weighting="face_weighted"` to weight smooth normals by logical polygon
+area. The default is `"triangle_area"`.
+
+`CompiledModel.preview()` and `Scene.preview()` return PNG bytes from the rest pose.
+Use `mode="part_id"` to distinguish mesh occurrences, `mode="clay", ssao=True`
+to darken occluded surfaces, and `show_dimensions=True` for metric dimensions
+and a scale bar. The dimensions can appear independently of `show_overlay`.
+
 ## Read, write, and compile `.bzi` recipes
 
 The `baozi3d.model` text helpers use the same Recipe v1 schema as JSON. A `.bzi` document begins with `bzi 1` and supports physical units, parameters, reusable `part` and `fn` definitions, and `if` and `for` blocks.

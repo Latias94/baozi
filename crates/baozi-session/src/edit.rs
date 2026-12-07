@@ -293,6 +293,9 @@ impl EditOp {
             Self::SetParam { value, .. } => param(hash, value),
             Self::SetCompileProfile { profile } => {
                 hash.update(profile.smooth_angle_deg.to_bits().to_le_bytes());
+                if profile.normal_weighting == baozi_model::NormalWeighting::FaceWeighted {
+                    hash.update(b";normal_weighting=face_weighted");
+                }
             }
             _ => {}
         }

@@ -48,6 +48,14 @@ pub(super) fn documentation(name: &str) -> (&'static str, Value) {
             "Offset a polygon solid into a wall shell",
             json!({"source": "body", "thickness": 0.05, "open_faces": {"facing": {"dir": [0, 1, 0], "angle_tol_deg": 10}}}),
         ),
+        "inset_faces" => (
+            "Set back selected faces and optionally move their caps along the face normal",
+            json!({"source": "body", "selector": "top", "distance": 0.02, "depth": -0.01}),
+        ),
+        "extrude_faces" => (
+            "Extrude selected face regions and optionally scale their caps",
+            json!({"source": "body", "selector": {"and": ["top", {"from_part": "body"}]}, "distance": 0.02, "scale": 0.9}),
+        ),
         "deform" => (
             "Bend, twist, or taper a polygon solid",
             json!({"source": "body", "deform": {"kind": "twist", "axis": "y", "angle_deg": 30}}),
@@ -67,6 +75,10 @@ pub(super) fn documentation(name: &str) -> (&'static str, Value) {
         "transform" => (
             "Transform a definition in its local space",
             json!({"source": "body", "transform": {"translate": [0, 1, 0]}}),
+        ),
+        "align" => (
+            "Translate a definition to align selected bounds anchors with another definition",
+            json!({"source": "lid", "target": "body", "y": {"source": "min", "target": "max", "offset": 0.001}}),
         ),
         "mirror" => (
             "Reflect a definition across a local axis plane",

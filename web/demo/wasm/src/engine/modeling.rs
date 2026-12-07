@@ -183,6 +183,7 @@ impl WorkbenchSession {
             "clay" => RenderMode::Clay,
             "shaded" => RenderMode::Shaded,
             "normals" => RenderMode::Normals,
+            "part_id" => RenderMode::PartId,
             _ => return Err(format!("unknown preview style {style:?}")),
         };
         let call = self.modeling_call(None).map_err(|err| err.message)?;
@@ -202,6 +203,8 @@ impl WorkbenchSession {
                         size: Some(512),
                         show_grid: None,
                         show_overlay: None,
+                        ssao: None,
+                        show_dimensions: None,
                     }],
                     ..BuildOutputs::default()
                 },

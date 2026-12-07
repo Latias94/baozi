@@ -1,4 +1,4 @@
-use baozi_eval::preview::{PreviewConfig, PreviewLayout, PreviewMode, PreviewView};
+use baozi_eval::preview::{PreviewConfig, PreviewLayout, PreviewMode, PreviewView, VisualDiffMode};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{RevisionTarget, VerifySpec};
@@ -23,6 +23,8 @@ pub enum RenderMode {
     Shaded,
     /// Physical contact and clearance.
     Contact,
+    /// Deterministic flat colors identifying individual visible mesh occurrences.
+    PartId,
 }
 
 impl From<RenderMode> for PreviewMode {
@@ -35,6 +37,7 @@ impl From<RenderMode> for PreviewMode {
             RenderMode::Albedo => Self::Albedo,
             RenderMode::Shaded => Self::Shaded,
             RenderMode::Contact => Self::Contact,
+            RenderMode::PartId => Self::PartId,
         }
     }
 }
@@ -94,6 +97,12 @@ pub struct RenderSpec {
     /// Optional override for drawing view overlays and labels (`None` uses the layout default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_overlay: Option<bool>,
+    /// Enable depth-buffer ambient occlusion in supported modes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssao: Option<bool>,
+    /// Draw a metric scale bar and model dimensions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_dimensions: Option<bool>,
 }
 
 impl RenderSpec {
@@ -112,8 +121,31 @@ impl RenderSpec {
         if let Some(show_overlay) = self.show_overlay {
             config.show_overlay = show_overlay;
         }
+        config.ssao = self.ssao.unwrap_or_default();
+        config.show_dimensions = self.show_dimensions.unwrap_or_default();
         config.mode = self.mode.into();
         config
+    }
+
+    pub(crate) fn visual_diff_mode(&self) -> Result<VisualDiffMode, SessionError> {
+        if self.show_grid.is_some() || self.show_overlay.is_some() {
+            return Err(invalid(
+                "visual comparison does not support show_grid or show_overlay",
+            ));
+        }
+        if self.ssao == Some(true) || self.show_dimensions == Some(true) {
+            return Err(invalid(
+                "visual comparison cannot enable ssao or show_dimensions",
+            ));
+        }
+        match self.mode {
+            RenderMode::Clay => Ok(VisualDiffMode::Clay),
+            RenderMode::Normals => Ok(VisualDiffMode::Normals),
+            RenderMode::Albedo => Ok(VisualDiffMode::Albedo),
+            _ => Err(invalid(
+                "visual comparison mode must be clay, normals, or albedo",
+            )),
+        }
     }
 }
 
@@ -130,19 +162,9 @@ pub struct VisualDiffSpec {
 
 fn visual_render<'de, D: Deserializer<'de>>(de: D) -> Result<RenderSpec, D::Error> {
     let render = RenderSpec::deserialize(de)?;
-    if !matches!(
-        render.mode,
-        RenderMode::Clay | RenderMode::Normals | RenderMode::Albedo
-    ) {
-        return Err(serde::de::Error::custom(
-            "visual comparison mode must be clay, normals, or albedo",
-        ));
-    }
-    if render.show_grid.is_some() || render.show_overlay.is_some() {
-        return Err(serde::de::Error::custom(
-            "visual comparison does not support show_grid or show_overlay",
-        ));
-    }
+    render
+        .visual_diff_mode()
+        .map_err(serde::de::Error::custom)?;
     Ok(render)
 }
 
@@ -272,6 +294,9 @@ impl BuildRequest {
                 }
             }
             BuildAction::Build => {
+                if let Some(diff) = &self.visual_diff {
+                    diff.render.visual_diff_mode()?;
+                }
                 if !self.artifact_ids.is_empty() {
                     return Err(invalid("artifact_ids require action materialize"));
                 }

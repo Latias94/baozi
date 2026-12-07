@@ -58,6 +58,11 @@ impl Session {
             self.authorize_write(control)?;
         }
         control.check()?;
+        if let SessionRequest::Edit(edit) = &request
+            && let Some(diff) = &edit.outputs.visual_diff
+        {
+            diff.render.visual_diff_mode()?;
+        }
         let (request_id, expected) = request.mutation().expect("mutation request");
         check_request_id(request_id)?;
         // The intent and replay index use the caller's policy before revision defaults apply.
@@ -387,6 +392,7 @@ impl Session {
                 outputs: &request.outputs,
                 verify: &request.verify,
                 lint: true,
+                summarize_spatial: false,
                 bzi_budget: Some(&mut bzi_budget),
             },
         )?;

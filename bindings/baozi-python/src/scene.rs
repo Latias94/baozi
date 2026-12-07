@@ -2,19 +2,21 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use baozi::eval::preview::{PreviewConfig, PreviewError, PreviewMode, render_scene_preview};
 use baozi::eval::{
     BakeOptions, SceneEvaluator, ScenePose, quality::analyze_scene_quality_with_cancellation,
 };
+use baozi::image_codec::encode_rgba8_png;
 use baozi::postprocess::PostProcessProgress;
 use baozi::scene::{AnimationClipId, Axis, FrontFaceWinding, Handedness, UvOrigin};
 use baozi::{
     Aabb, CancellationToken as CoreToken, EvalError, ImportError, ImportLimits, PassContext,
     Pipeline, PostProcessError, Scene as CoreScene, SceneSpace as CoreSceneSpace,
 };
-use pyo3::exceptions::PyOverflowError;
+use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyBytes, PyDict, PyList};
 
 use crate::audit::{self, AuditOptions, AuditReport, MatingSource};
 use crate::control::{CancellationToken, OperationControl};
@@ -255,6 +257,52 @@ impl Scene {
         py.detach(|| analyze_scene_quality_with_cancellation(&self.inner, cancellation))
             .map(MeshQualityReport::from)
             .map_err(|err| error::eval(py, err))
+    }
+
+    /// Renders four orthographic views of the rest pose and returns PNG bytes.
+    #[pyo3(signature = (*, mode="clay", width=1024, height=1024, show_overlay=true, ssao=false, show_dimensions=false, cancellation=None))]
+    #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
+    pub(crate) fn preview<'py>(
+        &self,
+        py: Python<'py>,
+        mode: &str,
+        width: u32,
+        height: u32,
+        show_overlay: bool,
+        ssao: bool,
+        show_dimensions: bool,
+        cancellation: Option<&Bound<'_, CancellationToken>>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let mode = match mode {
+            "clay" => PreviewMode::Clay,
+            "normals" => PreviewMode::Normals,
+            "wireframe" => PreviewMode::Wireframe,
+            "part_id" => PreviewMode::PartId,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "mode must be 'clay', 'normals', 'wireframe', or 'part_id'",
+                ));
+            }
+        };
+        let config = PreviewConfig::default()
+            .with_width(width)
+            .with_height(height)
+            .with_mode(mode)
+            .with_show_overlay(show_overlay)
+            .with_ssao(ssao)
+            .with_show_dimensions(show_dimensions);
+        let cancellation = cancellation.map(|token| &token.get().0);
+        let image = py
+            .detach(|| render_scene_preview(&self.inner, &config, cancellation))
+            .map_err(|err| error::preview(py, err))?
+            .image;
+        let png = py
+            .detach(|| encode_rgba8_png(image.width, image.height, &image.rgba))
+            .map_err(|err| error::postprocess(py, err, Vec::new()))?;
+        if cancellation.is_some_and(CoreToken::is_cancelled) {
+            return Err(error::preview(py, PreviewError::Cancelled));
+        }
+        Ok(PyBytes::new(py, &png))
     }
 
     /// Checks arena references, topology, and payloads.

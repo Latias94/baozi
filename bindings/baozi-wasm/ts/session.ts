@@ -51,10 +51,12 @@ export interface ArtifactChunk {
 
 /** A disposable in-memory session. Tool arguments and receipts use raw JSON strings. */
 export interface SessionHandle extends Disposable {
+  /** Apply edits such as `set_compile_profile` with `normal_weighting: "face_weighted"`. */
   edit(requestJson: string): string;
   editWithAssets(requestJson: string, paths: readonly string[], payloads: readonly Uint8Array[]): string;
   history(requestJson: string): string;
   query(requestJson: string): string;
+  /** With the preview flavor, `renders` accepts `part_id`, `ssao`, and `show_dimensions`. */
   build(requestJson: string): string;
   readArtifactChunk(artifactId: string, storeInstanceId: string, offset?: number, maxBytes?: number): ArtifactChunk;
   free(): void;

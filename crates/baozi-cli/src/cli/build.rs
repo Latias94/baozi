@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use baozi::model::csg::CsgEngineKind;
 use clap::{Args, ValueEnum};
 
+use super::delivery::NormalWeightingArg;
 use super::{
     EngineTarget, FailOn, GltfStrictPresetArg, NormalHandedness, RenderLayout, RenderMode,
     RenderView, finite_seconds,
@@ -19,7 +20,8 @@ pub(crate) struct BuildArgs {
     #[arg(long, value_name = "DIR", requires = "checkout_recipe", conflicts_with_all = [
         "recipe", "out", "params", "asset_root", "engine", "no_f32_precision_check", "check_overlap",
         "target", "normal_handedness", "strict", "lint", "check_contacts", "contact_tolerance", "near_gap",
-        "embed_mating_metadata", "fail_on", "render", "modes", "layout", "view", "size", "pose_at", "pack_uvs"
+        "embed_mating_metadata", "fail_on", "render", "modes", "layout", "view", "size", "pose_at", "pack_uvs",
+        "normal_weighting", "ssao", "show_dimensions"
     ])]
     pub(crate) session: Option<PathBuf>,
     /// Write a recipe revision from the session. The .bzi or .json suffix selects the format.
@@ -49,6 +51,9 @@ pub(crate) struct BuildArgs {
     /// Default Boolean engine for operations without an explicit engine.
     #[arg(long, value_enum, default_value_t = Engine::Auto)]
     engine: Engine,
+    /// Weight normals by triangle area (default) or logical face area.
+    #[arg(long, value_enum)]
+    pub(crate) normal_weighting: Option<NormalWeightingArg>,
     /// Disable the single-precision export geometry check.
     #[arg(long)]
     pub(crate) no_f32_precision_check: bool,
@@ -93,6 +98,12 @@ pub(crate) struct BuildArgs {
     /// Output width and height [default: 1024 for quad, 512 for single].
     #[arg(long, value_name = "PX", value_parser = clap::value_parser!(u32).range(2..=2048))]
     pub(crate) size: Option<u32>,
+    /// Add depth-buffer ambient occlusion in supported preview modes.
+    #[arg(long, requires = "render")]
+    pub(crate) ssao: bool,
+    /// Draw a metric scale bar and model dimensions.
+    #[arg(long, requires = "render")]
+    pub(crate) show_dimensions: bool,
     /// Audit and/or render the evaluated pose at this time in seconds.
     #[arg(long, value_name = "SECONDS", value_parser = finite_seconds, allow_negative_numbers = true)]
     pub(crate) pose_at: Option<f64>,

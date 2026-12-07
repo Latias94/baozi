@@ -30,9 +30,12 @@ from ._baozi3d import (
     format_source_bzi as format_source_bzi,
     parse_bzi_to_recipe_json as parse_bzi_to_recipe_json,
 )
-from ._typing import ModelBudget as ModelBudget
-from ._typing import ParamKind as ParamKind, ParamValue as _Value
 from ._typing import (
+    ModelBudget as ModelBudget,
+    NormalWeighting as NormalWeighting,
+    ParamKind as ParamKind,
+    ParamValue as _Value,
+    PreviewMode as PreviewMode,
     TemplateBudget as TemplateBudget,
     TextByteSpan as TextByteSpan,
     TextCheckReport as TextCheckReport,
@@ -47,8 +50,8 @@ __all__ = [
     "min_", "max_", "abs_", "clamp", "floor", "ceil", "round",
     "Assembly", "BaoziModelError", "CompiledModel", "FaceSelector", "Material",
     "ModelBudget", "ModelDiagnostic", "Profile2D", "Socket", "SocketRef", "Solid",
-    "AlphaMode", "Attach", "CreaseRule", "Joint", "Motion", "ScalarPattern", "Skeleton",
-    "SkinBind", "Texture", "TextureSlot",
+    "AlignAnchor", "AlphaMode", "Attach", "AxisAlign", "CreaseRule", "Joint", "Motion",
+    "NormalWeighting", "PreviewMode", "ScalarPattern", "Skeleton", "SkinBind", "Texture", "TextureSlot",
     "TemplateBudget", "TextByteSpan", "TextCheckReport", "TextCheckStats", "TextCheckUsage",
     "TextDiagnostic", "TextParseBudget",
     "check_recipe_bzi", "compile_recipe_text", "format_recipe_bzi", "format_source_bzi", "parse_bzi_to_recipe_json",
@@ -111,6 +114,7 @@ _Interpolation = Union[Literal["linear"], Literal["step"], Literal["slerp"]]
 _Extrapolation = Union[Literal["clamp"], Literal["repeat"], Literal["ping_pong"]]
 _EulerOrder = Union[Literal["xyz"], Literal["xzy"], Literal["yxz"], Literal["yzx"], Literal["zxy"], Literal["zyx"]]
 _OscillationChannel = Union[Literal["rotate"], Literal["translate"], Literal["scale"]]
+AlignAnchor = Union[Literal["min"], Literal["center"], Literal["max"]]
 
 
 class _ParameterSnapshot(abc.Mapping[str, _Value]):
@@ -364,6 +368,41 @@ class EdgeSelector:
     @staticmethod
     def concave() -> EdgeSelector:
         return EdgeSelector('"concave"')
+
+    @staticmethod
+    def boolean_seam() -> EdgeSelector:
+        """Match edges introduced by a Boolean operation."""
+        return EdgeSelector('"boolean_seam"')
+
+    @staticmethod
+    def on_seam(a: _Name, b: _Name) -> EdgeSelector:
+        """Match a Boolean seam between two named origins, or within one if they are equal."""
+        return EdgeSelector(_json({"on_seam": {"a": a, "b": b}}))
+
+    @staticmethod
+    def sharp() -> EdgeSelector:
+        """Match edges whose unsigned dihedral angle is at least 30 degrees."""
+        return EdgeSelector('"sharp"')
+
+    @staticmethod
+    def vertical() -> EdgeSelector:
+        """Match edges within 15 degrees of the Y axis."""
+        return EdgeSelector('"vertical"')
+
+    @staticmethod
+    def horizontal() -> EdgeSelector:
+        """Match edges within 15 degrees of the XZ plane."""
+        return EdgeSelector('"horizontal"')
+
+    @staticmethod
+    def top_rim() -> EdgeSelector:
+        """Match edges with exactly one incident boundary normal within 15 degrees of +Y."""
+        return EdgeSelector('"top_rim"')
+
+    @staticmethod
+    def bottom_rim() -> EdgeSelector:
+        """Match edges with exactly one incident boundary normal within 15 degrees of -Y."""
+        return EdgeSelector('"bottom_rim"')
 
     @staticmethod
     def face_tag(tag: str | ParamRef, match_mode: Literal["any", "both"] = "any") -> EdgeSelector:
@@ -806,6 +845,26 @@ class FaceSelector:
         return FaceSelector('"all"')
 
     @staticmethod
+    def top() -> FaceSelector:
+        """Match faces whose normals are within 15 degrees of +Y."""
+        return FaceSelector('"top"')
+
+    @staticmethod
+    def bottom() -> FaceSelector:
+        """Match faces whose normals are within 15 degrees of -Y."""
+        return FaceSelector('"bottom"')
+
+    @staticmethod
+    def sides() -> FaceSelector:
+        """Match faces whose normals are within 15 degrees of the XZ plane."""
+        return FaceSelector('"sides"')
+
+    @staticmethod
+    def from_part(name: _Name) -> FaceSelector:
+        """Match faces originating from the named definition."""
+        return FaceSelector(_json({"from_part": name}))
+
+    @staticmethod
     def facing(direction: abc.Sequence[_Number], angle_tol_deg: _Number = 15.0) -> FaceSelector:
         return FaceSelector(_json({"facing": {"dir": _vector(direction), "angle_tol_deg": angle_tol_deg}}))
 
@@ -901,6 +960,21 @@ def _mating_names(target: _Name | None, child: _Name | None) -> dict[str, _Name]
     return {key: name for key, name in (("target_name", target), ("child_name", child)) if name is not None}
 
 
+@dataclass(frozen=True)
+class AxisAlign:
+    """Match two bounds anchors along one axis with a signed offset in meters."""
+
+    source: AlignAnchor | ParamRef
+    target: AlignAnchor | ParamRef
+    offset: _Number = 0.0
+
+    def _encode(self) -> dict[str, object]:
+        result: dict[str, object] = {"source": self.source, "target": self.target}
+        if self.offset != 0.0:
+            result["offset"] = self.offset
+        return result
+
+
 @dataclass(frozen=True, eq=False)
 class Solid:
     """An immutable, reusable expression in the procedural operation DAG."""
@@ -912,10 +986,19 @@ class Solid:
     _radial: _FixedRadial | None = None
     _params: tuple[tuple[str, ParamDecl], ...] = ()
     _elide_zero_offset: bool = False
+    _def_name: str | None = None
 
     @staticmethod
     def _op(op: str, **fields: object) -> Solid:
         return Solid(_json({"op": op, **fields}))
+
+    def named(self, name: str) -> Solid:
+        """Name this recipe definition for references such as from_part() and on_seam()."""
+        if not isinstance(name, str):
+            raise TypeError("definition name must be a string")
+        if not name:
+            raise ValueError("definition name must be nonempty")
+        return replace(self, _def_name=name)
 
     @staticmethod
     def box(size: abc.Sequence[_Number]) -> Solid:
@@ -970,6 +1053,20 @@ class Solid:
         return self._derive("shell", thickness=thickness, direction=direction,
                             open_faces=json.loads(open_faces._json) if open_faces else None,
                             assertion=_assertion(expect_count, expect_non_empty))
+
+    def inset_faces(self, selector: FaceSelector, distance: _Number, *, depth: _Number = 0.0,
+                    individual: _Flag = False, expect_count: _Count | None = None,
+                    expect_non_empty: bool = False) -> Solid:
+        """Set selected faces back by a distance in meters and optionally displace their caps."""
+        return self._derive("inset_faces", selector=json.loads(selector._json), distance=distance,
+                            depth=depth, individual=individual, assertion=_assertion(expect_count, expect_non_empty))
+
+    def extrude_faces(self, selector: FaceSelector, distance: _Number, *, scale: _Number = 1.0,
+                      individual: _Flag = False, expect_count: _Count | None = None,
+                      expect_non_empty: bool = False) -> Solid:
+        """Displace selected faces by a signed distance in meters and optionally scale their caps."""
+        return self._derive("extrude_faces", selector=json.loads(selector._json), distance=distance,
+                            scale=scale, individual=individual, assertion=_assertion(expect_count, expect_non_empty))
 
     def deform(self, deform: DeformKind, *, segments: _Count | None = None) -> Solid:
         return self._derive("deform", deform=json.loads(deform._json), segments=segments)
@@ -1061,6 +1158,15 @@ class Solid:
         return self._derive("transform", transform={"translate": _vector(translate),
                             "rotate_deg": _vector(rotate_deg), "scale": _vector(scale)})
 
+    def align(self, target: Solid, *, x: AxisAlign | None = None, y: AxisAlign | None = None,
+              z: AxisAlign | None = None) -> Solid:
+        """Translate this solid using evaluated bounds on the supplied axes."""
+        axes = {axis: rule._encode() for axis, rule in (("x", x), ("y", y), ("z", z)) if rule is not None}
+        if not axes:
+            raise ValueError("align requires at least one of x, y, or z")
+        return replace(Solid._op("align", **axes), _sources=(("source", self), ("target", target)),
+                       _sockets=self._sockets)
+
     def mirror(self, plane: str | ParamRef) -> Solid:
         if isinstance(plane, ParamRef):
             return self._derive("mirror", axis=plane)
@@ -1134,15 +1240,16 @@ class Solid:
     def compile(
         self, *, name: str | None = None, params: _Params | None = None, budget: ModelBudget | None = None,
         engine: Literal["auto", "exact", "robust"] = "auto", validate_f32_precision: bool = False,
-        smooth_angle_deg: float = 45.0, check_coarse_overlap: bool = False,
-        embed_mating_metadata: bool = False,
+        smooth_angle_deg: float = 45.0, normal_weighting: NormalWeighting = "triangle_area",
+        check_coarse_overlap: bool = False, embed_mating_metadata: bool = False,
         assets: dict[str, Scene] | None = None,
         cancellation: CancellationToken | None = None,
     ) -> CompiledModel:
         return Assembly(name).add(self).compile(
             params=params, budget=budget, engine=engine, validate_f32_precision=validate_f32_precision,
-            smooth_angle_deg=smooth_angle_deg, check_coarse_overlap=check_coarse_overlap,
-            embed_mating_metadata=embed_mating_metadata, assets=assets, cancellation=cancellation,
+            smooth_angle_deg=smooth_angle_deg, normal_weighting=normal_weighting,
+            check_coarse_overlap=check_coarse_overlap, embed_mating_metadata=embed_mating_metadata,
+            assets=assets, cancellation=cancellation,
         )
 
 
@@ -1298,6 +1405,7 @@ class Assembly:
         return self._encode_recipe(_RecipeEncoder(budget, len(self._placements), self.params), template=template)
 
     def _encode_recipe(self, encoder: _RecipeEncoder, *, template: bool = False) -> str:
+        encoder.reserve_def_names(placement.solid for placement in self._placements)
         roots = self._encode_placements(encoder)
         encoded = _json({
             "schema_version": 1,
@@ -1345,8 +1453,8 @@ class Assembly:
     def compile(
         self, *, params: _Params | None = None, budget: ModelBudget | None = None, engine: Literal["auto", "exact", "robust"] = "auto",
         validate_f32_precision: bool = False, smooth_angle_deg: float = 45.0,
-        check_coarse_overlap: bool = False, embed_mating_metadata: bool = False, assets: dict[str, Scene] | None = None,
-        cancellation: CancellationToken | None = None,
+        normal_weighting: NormalWeighting = "triangle_area", check_coarse_overlap: bool = False,
+        embed_mating_metadata: bool = False, assets: dict[str, Scene] | None = None, cancellation: CancellationToken | None = None,
     ) -> CompiledModel:
         if cancellation is not None and cancellation.is_cancelled:
             # Native code constructs the structured cancellation error before parsing.
@@ -1355,8 +1463,8 @@ class Assembly:
         return _native.compile_recipe_json(
             encoded, params=overrides, budget=budget, engine=engine,
             validate_f32_precision=validate_f32_precision, smooth_angle_deg=smooth_angle_deg,
-            check_coarse_overlap=check_coarse_overlap, embed_mating_metadata=embed_mating_metadata,
-            assets=assets, cancellation=cancellation,
+            normal_weighting=normal_weighting, check_coarse_overlap=check_coarse_overlap,
+            embed_mating_metadata=embed_mating_metadata, assets=assets, cancellation=cancellation,
         )
 
 
@@ -1373,11 +1481,33 @@ class _RecipeEncoder:
         self.materials: dict[str, Material] = {}
         self._material_values: dict[str, str] = {}
         self._seen: dict[Solid, str] = {}
-        self._definitions: dict[str, str] = {}
-        self._radials: dict[tuple[str, _FixedRadial], str] = {}
+        self._definitions: dict[tuple[str | None, str], str] = {}
+        self._radials: dict[tuple[str | None, str, _FixedRadial], str] = {}
+        self._reserved_def_names: set[str] = set()
+        self._next_def_index = 0
         self._resolved_defs = resolved_defs
         self._resolved_materials = resolved_materials or {}
         self.check_budget()
+
+    def reserve_def_names(self, roots: abc.Iterable[Solid]) -> None:
+        # A later explicit definition can claim a name that would otherwise be generated earlier.
+        pending = list(roots)
+        visited: set[Solid] = set()
+        while pending:
+            node = pending.pop()
+            if node in visited:
+                continue
+            visited.add(node)
+            if node._def_name is not None:
+                self._reserved_def_names.add(node._def_name)
+            pending.extend(source for _, source in node._sources)
+
+    def _auto_def_name(self) -> str:
+        while True:
+            name = f"def_{self._next_def_index}"
+            self._next_def_index += 1
+            if name not in self._reserved_def_names:
+                return name
 
     def resolved(self, placements: int, defs: abc.Mapping[str, dict[str, object]],
                  params: _Params | None) -> _RecipeEncoder:
@@ -1461,7 +1591,7 @@ class _RecipeEncoder:
                     raise ValueError(f"conflicting parameter declaration {name!r}")
             fields: dict[str, object] = json.loads(node._json)
             concrete = fields if self._resolved_defs is None else self._resolved_defs[node]
-            if node._elide_zero_offset and self._resolved_defs is not None:
+            if node._elide_zero_offset and node._def_name is None and self._resolved_defs is not None:
                 transform = cast(abc.Mapping[str, abc.Sequence[float]], concrete["transform"])
                 if not any(transform["translate"]):
                     self._seen[node] = self._seen[node._sources[0][1]]
@@ -1471,7 +1601,7 @@ class _RecipeEncoder:
             radial = node._radial
             if radial is not None:
                 source = node._sources[0][1]
-                radial_key = (self._seen[source], radial)
+                radial_key = (node._def_name, self._seen[source], radial)
                 if radial_key in self._radials:
                     self._seen[node] = self._radials[radial_key]
                     continue
@@ -1483,13 +1613,15 @@ class _RecipeEncoder:
                 references.update((key, self._seen[source]) for key, source in node._sources)
             if node._material is not None:
                 references["material"] = self.material(node._material)
-            key = _json({**concrete, **references}, sort_keys=True)
+            key = (node._def_name, _json({**concrete, **references}, sort_keys=True))
             if key not in self._definitions:
+                name = self._auto_def_name() if node._def_name is None else node._def_name
+                if name in self.defs:
+                    raise ValueError(f"conflicting definition {name!r}")
                 if radial is None:
                     self.check_budget(new_defs=1)
                 else:
                     self._placements += radial.count
-                name = f"def_{len(self.defs)}"
                 fields.update(references)
                 self.defs[name] = fields
                 self._definitions[key] = name
