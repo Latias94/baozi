@@ -233,7 +233,7 @@ fn valid_extension(extension: &str) -> bool {
 
 /// Validates scenes and exports them with registered format plugins.
 ///
-/// `Exporter::default()` registers the enabled classic mesh writers. Use [`Self::new`]
+/// `Exporter::default()` registers the enabled built-in writers. Use [`Self::new`]
 /// for a custom registry, or [`Self::register`] to add another encoder.
 ///
 /// ```
@@ -265,6 +265,10 @@ impl Default for Exporter {
             Box::new(crate::formats::ObjExporter),
             #[cfg(feature = "format-ply")]
             Box::new(crate::formats::PlyExporter),
+            #[cfg(feature = "format-urdf")]
+            Box::new(crate::formats::UrdfExporter),
+            #[cfg(feature = "format-mjcf")]
+            Box::new(crate::formats::MjcfExporter),
         ];
         let routes = formats
             .iter()

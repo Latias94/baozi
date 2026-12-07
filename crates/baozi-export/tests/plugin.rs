@@ -538,6 +538,8 @@ fn default_registry_has_only_enabled_plugins() {
         ("stl", cfg!(feature = "format-stl")),
         ("obj", cfg!(feature = "format-obj")),
         ("ply", cfg!(feature = "format-ply")),
+        ("urdf", cfg!(feature = "format-urdf")),
+        ("mjcf", cfg!(feature = "format-mjcf")),
     ]
     .into_iter()
     .filter_map(|(id, enabled)| enabled.then_some(id))
