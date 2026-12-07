@@ -1,5 +1,6 @@
 use baozi_core::{CancellationToken, Scene};
 
+use crate::occurrence::{LabelBudget, Labels, visible_sources};
 use crate::{EvalError, ScenePose, WidePose, check_cancelled};
 
 use super::{AuditReport, AuditSeverity};
@@ -154,6 +155,7 @@ fn analyze(
             .then(|| WidePose::new(scene, sampled, cancellation))
             .transpose()?;
         let wide = wide.or(built.as_ref()).expect("wide pose is available");
+        let pose_bytes = work.bytes;
         collect::run(
             scene,
             sampled,
@@ -163,7 +165,14 @@ fn analyze(
             &mut analysis,
             &mut work,
         )
-        .map_err(Stop::into_eval)
+        .map_err(Stop::into_eval)?;
+        // Extraction and pair work have released their geometry and scratch buffers.
+        // Labels share only the remaining budget with the retained report and the pose.
+        work.bytes = pose_bytes + analysis.bytes().expect("retained bytes were charged");
+        match retain_body_labels(scene, sampled, &mut analysis.report, &mut work) {
+            Ok(()) | Err(Stop::Budget) => Ok(()),
+            Err(stop) => Err(stop.into_eval()),
+        }
     });
     if let Err(error) = result {
         match Stop::from_eval(error)? {
@@ -173,6 +182,60 @@ fn analyze(
     }
     check_cancelled(cancellation)?;
     Ok(analysis)
+}
+
+fn retain_body_labels(
+    scene: &Scene,
+    pose: &ScenePose,
+    report: &mut ContactAuditReport,
+    work: &mut Work<'_>,
+) -> WorkResult<()> {
+    if report.bodies.is_empty() {
+        return Ok(());
+    }
+    let mut budget = LabelBudget::default();
+    let cancellation = work.cancellation;
+    for source in visible_sources(scene, Some(pose), cancellation) {
+        work.step()?;
+        budget
+            .count(source.map_err(Stop::occurrence)?)
+            .map_err(Stop::occurrence)?;
+    }
+    work.charge(budget.bytes())?;
+    let mut names = work.vec(report.bodies.len())?;
+    names.resize_with(report.bodies.len(), String::new);
+    let mut shortest_skipped = usize::MAX;
+    let labels = Labels::build(scene, Some(pose), budget, cancellation, |bytes| {
+        // An owned path must leave enough room for at least one retained copy.
+        if work
+            .leave_available(bytes, |work| work.charge(Some(bytes)))
+            .is_ok()
+        {
+            true
+        } else {
+            shortest_skipped = shortest_skipped.min(bytes);
+            false
+        }
+    })
+    .map_err(Stop::occurrence)?;
+    // Skipped paths cannot affect disambiguation of shorter final labels.
+    for (source, label) in labels.iter() {
+        work.step()?;
+        if let Some(name) = names.get_mut(source)
+            && label.len() < shortest_skipped
+        {
+            match work.transaction(|work| {
+                work.charge(Some(label.len()))?;
+                label.to_owned().map_err(Stop::occurrence)
+            }) {
+                Ok(label) => *name = label,
+                Err(Stop::Budget) => (),
+                Err(stop) => return Err(stop),
+            }
+        }
+    }
+    report.body_labels = names;
+    Ok(())
 }
 
 pub(crate) fn analyze_wide_contacts(

@@ -1,13 +1,87 @@
 use std::sync::Arc;
 
 use super::{Evaluated, Evaluator, Mount, Placement, Shape, union_bounds};
-use crate::error::ModelError;
+use crate::error::{ModelError, ModelErrorKind};
 use crate::math::{IDENTITY, invert_affine, mul, mul_scalar, sub, translate};
 use crate::mating::{MatingPatch, anchor_normal};
-use crate::recipe::{AttachToParent, TransformDef};
+use crate::recipe::{ALIGN_AXES_REQUIRED, AlignAnchor, AttachToParent, AxisAlign, TransformDef};
 use crate::socket::{BuiltInAnchor, SocketFrame, SocketRef, align_child_to_target};
 
 impl Evaluator<'_, '_> {
+    pub(super) fn align(
+        &mut self,
+        source: &str,
+        target: &str,
+        axes: [Option<AxisAlign>; 3],
+    ) -> Result<Evaluated, ModelError> {
+        if axes.iter().all(Option::is_none) {
+            return Err(ModelError::new(
+                ModelErrorKind::InvalidRecipe,
+                ALIGN_AXES_REQUIRED,
+            ));
+        }
+        if axes.iter().flatten().any(|a| !a.offset.is_finite()) {
+            return Err(ModelError::new(
+                ModelErrorKind::InvalidRecipe,
+                "align offsets must be finite",
+            ));
+        }
+        let source = self.eval(source)?;
+        let target = self.eval(target)?;
+        let mut placed = source.as_ref().clone();
+        for row in &mut placed.mat[..3] {
+            row[3] = 0.0;
+        }
+        // Keep the source's linear transform and nested placements while measuring
+        // its anchors without the translation that alignment replaces.
+        let source_bounds = self.align_bounds(&placed, "source")?;
+        let target_bounds = self.align_bounds(&target, "target")?;
+        let mut expected = [None; 3];
+        for (i, axis) in axes.into_iter().enumerate() {
+            if let Some(axis) = axis {
+                let from = anchor(axis.source, source_bounds.min[i], source_bounds.max[i]);
+                let to = anchor(axis.target, target_bounds.min[i], target_bounds.max[i]);
+                let goal = to + axis.offset;
+                placed.mat[i][3] = goal - from;
+                expected[i] = Some((axis.source, goal));
+            } else {
+                placed.mat[i][3] = source.mat[i][3];
+            }
+        }
+        invert_affine(&placed.mat)?;
+        let bounds = self.align_bounds(&placed, "source")?;
+        for (i, goal) in expected.into_iter().enumerate() {
+            if let Some((kind, goal)) = goal {
+                let actual = anchor(kind, bounds.min[i], bounds.max[i]);
+                let relative = 8.0 * f64::EPSILON;
+                let width_tolerance =
+                    relative * source_bounds.max[i] - relative * source_bounds.min[i];
+                let tolerance = width_tolerance.max(relative * goal.abs());
+                if (actual - goal).abs() > tolerance {
+                    return Err(ModelError::new(
+                        ModelErrorKind::InvalidRecipe,
+                        "align anchor cannot be resolved at the placed coordinates",
+                    ));
+                }
+            }
+        }
+        Ok(placed)
+    }
+
+    fn align_bounds(
+        &mut self,
+        value: &Evaluated,
+        operand: &str,
+    ) -> Result<crate::socket::Aabb64, ModelError> {
+        self.placed_bounds(value, &[], &IDENTITY, 1)?
+            .ok_or_else(|| {
+                ModelError::new(
+                    ModelErrorKind::InvalidRecipe,
+                    format!("align {operand} has empty bounds"),
+                )
+            })
+    }
+
     pub(super) fn mount(
         &mut self,
         parent: &Arc<Evaluated>,
@@ -125,6 +199,14 @@ impl Evaluator<'_, '_> {
         };
         let bounds = union_bounds(children.iter().filter_map(|child| child.bounds));
         Ok(Evaluated::new(Shape::Group(children.into()), bounds))
+    }
+}
+
+fn anchor(anchor: AlignAnchor, min: f64, max: f64) -> f64 {
+    match anchor {
+        AlignAnchor::Min => min,
+        AlignAnchor::Center => min.midpoint(max),
+        AlignAnchor::Max => max,
     }
 }
 

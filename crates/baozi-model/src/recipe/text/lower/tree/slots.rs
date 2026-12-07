@@ -115,6 +115,12 @@ impl Lowerer<'_, '_> {
                 self.typed_json(evaluated, rule, span)?
             }
         };
+        let scalar = match scalar {
+            Json::String(name) if rule.slot().is_some_and(|slot| slot.resolve_part_shape_name) => {
+                Json::String(self.selector_shape_name(name, span)?)
+            }
+            _ => scalar,
+        };
         self.json_bytes
             .value(&scalar)
             .map_err(|error| TextError::at(error, span))?;

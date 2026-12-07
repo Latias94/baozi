@@ -212,6 +212,7 @@ pub(super) fn output_plan(
                 ModeArg::Albedo => RenderMode::Albedo,
                 ModeArg::Shaded => RenderMode::Shaded,
                 ModeArg::Contact => RenderMode::Contact,
+                ModeArg::PartId => RenderMode::PartId,
             },
             view: view.map(|view| match view {
                 ViewArg::Iso => RenderView::Iso,
@@ -225,6 +226,8 @@ pub(super) fn output_plan(
             size: args.size,
             show_grid: None,
             show_overlay: None,
+            ssao: args.ssao.then_some(true),
+            show_dimensions: args.show_dimensions.then_some(true),
         })
         .collect();
     Ok(OutputPlan {

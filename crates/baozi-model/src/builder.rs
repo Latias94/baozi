@@ -7,8 +7,8 @@ use crate::material::MaterialDef;
 use crate::ops::{DeformKind, ShellDirection};
 use crate::profile::Profile2D;
 use crate::recipe::{
-    AnimationTrackDef, ExternalCleanupStep, InstanceNode, NodeDef, Recipe, TrackValues,
-    TransformDef,
+    ALIGN_AXES_REQUIRED, AnimationTrackDef, ExternalCleanupStep, InstanceNode, NodeDef, Recipe,
+    TrackValues, TransformDef,
 };
 use crate::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
 use crate::{LoftSection, Path3D};
@@ -82,7 +82,7 @@ impl RecipeBuilder {
         )
     }
 
-    /// Offsets a convex planar solid into a closed or open-faced wall shell.
+    /// Offsets a solid into a closed or open-faced wall shell.
     pub fn shell(
         self,
         name: impl Into<String>,
@@ -262,7 +262,9 @@ pub(crate) fn check_recipe_depth(recipe: &Recipe) -> Result<(), ModelError> {
                 ..
             }
             | NodeDef::PaintMaterial { selector, .. }
-            | NodeDef::TagFaces { selector, .. } => {
+            | NodeDef::TagFaces { selector, .. }
+            | NodeDef::InsetFaces { selector, .. }
+            | NodeDef::ExtrudeFaces { selector, .. } => {
                 check_tree(std::slice::from_ref(selector), 3, |selector| {
                     Ok(match selector {
                         FaceSelector::Not(inner) => (0, 1, std::slice::from_ref(inner.as_ref())),
@@ -270,8 +272,12 @@ pub(crate) fn check_recipe_depth(recipe: &Recipe) -> Result<(), ModelError> {
                         FaceSelector::Facing { .. } | FaceSelector::InBox { .. } => (3, 0, &[]),
                         FaceSelector::AreaGt(_)
                         | FaceSelector::Tag(_)
-                        | FaceSelector::Material(_) => (1, 0, &[]),
-                        FaceSelector::All => (0, 0, &[]),
+                        | FaceSelector::Material(_)
+                        | FaceSelector::FromPart(_) => (1, 0, &[]),
+                        FaceSelector::All
+                        | FaceSelector::Top
+                        | FaceSelector::Bottom
+                        | FaceSelector::Sides => (0, 0, &[]),
                     })
                 })?;
             }
@@ -299,9 +305,17 @@ pub(crate) fn check_edge_depth(
         Ok(match selector {
             EdgeSelector::Not(inner) => (0, 1, std::slice::from_ref(inner.as_ref())),
             EdgeSelector::And(items) | EdgeSelector::Or(items) => (1, 2, items),
-            EdgeSelector::FaceTag { .. } => (2, 0, &[]),
+            EdgeSelector::FaceTag { .. } | EdgeSelector::OnSeam { .. } => (2, 0, &[]),
             EdgeSelector::DihedralAngleGt(_) => (1, 0, &[]),
-            EdgeSelector::All | EdgeSelector::Convex | EdgeSelector::Concave => (0, 0, &[]),
+            EdgeSelector::All
+            | EdgeSelector::Convex
+            | EdgeSelector::Concave
+            | EdgeSelector::BooleanSeam
+            | EdgeSelector::Sharp
+            | EdgeSelector::Vertical
+            | EdgeSelector::Horizontal
+            | EdgeSelector::TopRim
+            | EdgeSelector::BottomRim => (0, 0, &[]),
         })
     })
 }
@@ -353,7 +367,9 @@ pub(crate) fn discard_deep_recipe(recipe: Recipe) {
                 ..
             }
             | NodeDef::PaintMaterial { selector, .. }
-            | NodeDef::TagFaces { selector, .. } => {
+            | NodeDef::TagFaces { selector, .. }
+            | NodeDef::InsetFaces { selector, .. }
+            | NodeDef::ExtrudeFaces { selector, .. } => {
                 drain(vec![selector], |node, pending| match node {
                     FaceSelector::Not(inner) => pending.push(*inner),
                     FaceSelector::And(mut items) | FaceSelector::Or(mut items) => {
@@ -468,7 +484,13 @@ fn normalize_selector(selector: &mut FaceSelector) -> Result<(), ModelError> {
             selectors.iter_mut().try_for_each(normalize_selector)
         }
         FaceSelector::Not(selector) => normalize_selector(selector),
-        FaceSelector::All | FaceSelector::Tag(_) | FaceSelector::Material(_) => Ok(()),
+        FaceSelector::All
+        | FaceSelector::Top
+        | FaceSelector::Bottom
+        | FaceSelector::Sides
+        | FaceSelector::FromPart(_)
+        | FaceSelector::Tag(_)
+        | FaceSelector::Material(_) => Ok(()),
     }
 }
 
@@ -482,6 +504,13 @@ fn normalize_edge_selector(selector: &mut EdgeSelector) -> Result<(), ModelError
         EdgeSelector::All
         | EdgeSelector::Convex
         | EdgeSelector::Concave
+        | EdgeSelector::BooleanSeam
+        | EdgeSelector::OnSeam { .. }
+        | EdgeSelector::Sharp
+        | EdgeSelector::Vertical
+        | EdgeSelector::Horizontal
+        | EdgeSelector::TopRim
+        | EdgeSelector::BottomRim
         | EdgeSelector::FaceTag { .. } => Ok(()),
     }
 }
@@ -564,6 +593,24 @@ fn normalize_node(node: &mut NodeDef) -> Result<(), ModelError> {
             }
             Ok(())
         }
+        NodeDef::InsetFaces {
+            selector,
+            distance,
+            depth,
+            ..
+        } => {
+            normalize_numbers([distance, depth])?;
+            normalize_selector(selector)
+        }
+        NodeDef::ExtrudeFaces {
+            selector,
+            distance,
+            scale,
+            ..
+        } => {
+            normalize_numbers([distance, scale])?;
+            normalize_selector(selector)
+        }
         NodeDef::Deform { deform, .. } => match deform {
             DeformKind::Bend { angle_deg, .. } | DeformKind::Twist { angle_deg, .. } => {
                 normalize_numbers([angle_deg])
@@ -586,6 +633,16 @@ fn normalize_node(node: &mut NodeDef) -> Result<(), ModelError> {
         }),
         NodeDef::Revolve { points_rz, .. } => normalize_numbers(points_rz.iter_mut().flatten()),
         NodeDef::Transform { transform, .. } => normalize_transform(transform),
+        NodeDef::Align { x, y, z, .. } => {
+            let axes = [x, y, z];
+            if axes.iter().all(|axis| axis.is_none()) {
+                return Err(ModelError::new(
+                    ModelErrorKind::InvalidRecipe,
+                    ALIGN_AXES_REQUIRED,
+                ));
+            }
+            normalize_numbers(axes.into_iter().flatten().map(|axis| &mut axis.offset))
+        }
         NodeDef::PaintMaterial { selector, .. } | NodeDef::TagFaces { selector, .. } => {
             normalize_selector(selector)
         }

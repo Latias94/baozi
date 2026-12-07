@@ -114,7 +114,7 @@ fn fields_schema<'a>(
     let mut all_of = Vec::new();
     let mut schema = object_schema(tag.into_iter().chain(fields.map(|field| {
         let name = field.name;
-        if let Some(MutualExclusionGroup::ExactlyOne(group)) = field.mutual_exclusion_group {
+        if let Some(group) = field.mutual_exclusion_group {
             groups.entry(group).or_default().push(json!({
                 "required": [name], "properties": {(name): {"not": {"type": "null"}}}
             }));
@@ -129,11 +129,15 @@ fn fields_schema<'a>(
         }
         (name, field.required, field_schema(field))
     })));
-    all_of.extend(
-        groups
-            .into_values()
-            .map(|choices| json!({"oneOf": choices})),
-    );
+    for (group, choices) in groups {
+        match group {
+            MutualExclusionGroup::ExactlyOne(_) => all_of.push(json!({"oneOf": choices})),
+            MutualExclusionGroup::AtLeastOne(_) if schema.get("anyOf").is_none() => {
+                schema["anyOf"] = json!(choices);
+            }
+            MutualExclusionGroup::AtLeastOne(_) => all_of.push(json!({"anyOf": choices})),
+        }
+    }
     if !all_of.is_empty() {
         schema["allOf"] = json!(all_of);
     }

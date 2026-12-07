@@ -257,10 +257,7 @@ impl<'a> Graph<'a> {
                 connectors.push(Edge {
                     ends: [to, from],
                     sides,
-                    marks: Marks {
-                        construction: true,
-                        hard: false,
-                    },
+                    marks: Marks::CONSTRUCTION,
                     connector: true,
                 });
             }

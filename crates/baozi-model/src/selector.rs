@@ -9,12 +9,22 @@ use crate::material::MaterialSlotId;
 use crate::math::{Vec3D, dot, is_finite, length, normalize};
 use crate::mesh::{BoundaryNormals, EdgeId, Face, FaceId, HalfEdge, PolyMesh};
 
+mod semantics;
+
 /// Predicate over logical polygon faces.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum FaceSelector {
     /// Matches every logical face.
     All,
+    /// Matches faces whose delivered normals lie within 15 degrees of +Y.
+    Top,
+    /// Matches faces whose delivered normals lie within 15 degrees of -Y.
+    Bottom,
+    /// Matches faces whose delivered normals lie within 15 degrees of the XZ plane.
+    Sides,
+    /// Matches faces with provenance from the named definition.
+    FromPart(String),
     /// Matches faces whose normals are within an angle of the given direction.
     /// Every triangle of a tessellated face must match.
     Facing {
@@ -50,13 +60,14 @@ impl FaceSelector {
         self.select_with_work(mesh, SelectionWork::default())
     }
 
-    pub(crate) fn select_with_control(
+    pub(crate) fn select_with_origin(
         &self,
         mesh: &PolyMesh,
+        implicit_origin: Option<&str>,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Vec<FaceId>, ModelError> {
-        self.select_with_work(mesh, SelectionWork::new(ledger, control))
+        self.select_with_work(mesh, SelectionWork::new(ledger, control, implicit_origin))
     }
 
     fn select_with_work(
@@ -118,6 +129,8 @@ impl FaceSelector {
         work.step()?;
         match self {
             Self::All => Ok(true),
+            Self::Top | Self::Bottom | Self::Sides => target.matches_axis(self, work),
+            Self::FromPart(name) => semantics::has_origin(target.mesh, target.face, name, work),
             Self::Facing { dir, angle_tol_deg } => {
                 let direction =
                     normalize(*dir).ok_or_else(|| invalid_selector("invalid facing direction"))?;
@@ -176,12 +189,31 @@ pub enum AdjacentFaceMatch {
 }
 
 /// Predicate over undirected polygon boundary edges with two opposing half-edges.
-/// Construction edges are excluded.
+/// Construction edges and internal triangulation diagonals are excluded.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum EdgeSelector {
     /// Matches all manifold polygon edges.
     All,
+    /// Matches recorded Boolean intersection edges.
+    BooleanSeam,
+    /// Matches a Boolean seam separating faces of the named definitions.
+    OnSeam {
+        /// Provenance name on one side of the seam.
+        a: String,
+        /// Provenance name on the other side of the seam.
+        b: String,
+    },
+    /// Matches edges with an unsigned dihedral of at least 30 degrees.
+    Sharp,
+    /// Matches edge directions within 15 degrees of the Y axis.
+    Vertical,
+    /// Matches edge directions within 15 degrees of the XZ plane.
+    Horizontal,
+    /// Matches edges with exactly one incident boundary normal within 15 degrees of +Y.
+    TopRim,
+    /// Matches edges with exactly one incident boundary normal within 15 degrees of -Y.
+    BottomRim,
     /// Matches edges whose unsigned angle between incident normals is above the threshold.
     DihedralAngleGt(f64),
     /// Matches convex folds, excluding flat edges.
@@ -209,13 +241,14 @@ impl EdgeSelector {
         self.select_with_work(mesh, SelectionWork::default())
     }
 
-    pub(crate) fn select_with_control(
+    pub(crate) fn select_with_origin(
         &self,
         mesh: &PolyMesh,
+        implicit_origin: Option<&str>,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Vec<EdgeId>, ModelError> {
-        self.select_with_work(mesh, SelectionWork::new(ledger, control))
+        self.select_with_work(mesh, SelectionWork::new(ledger, control, implicit_origin))
     }
 
     fn select_with_work(
@@ -230,15 +263,23 @@ impl EdgeSelector {
         for index in 0..mesh.edges().len() {
             work.step()?;
             let id = EdgeId(selector_index(index)?);
-            if mesh.is_construction_edge(id) {
+            let vertices = mesh.edges()[index].vertices;
+            let diagonal = mesh.triangulation_diagonals().contains(&vertices);
+            if mesh.is_construction_edge(id)
+                || (diagonal && !mesh.boolean_seam_edges().contains(&vertices))
+            {
                 continue;
             }
             let mut target = EdgeMatch {
                 mesh,
+                vertices,
                 pair: mesh.edge_pair(id)?,
                 normals: &mut normals,
                 angle: None,
             };
+            if diagonal && target.angle(&mut work)?.abs() <= 1e-9 {
+                continue;
+            }
             if self.matches(&mut target, &mut work)? {
                 work.push(&mut matches, id)?;
             }
@@ -268,6 +309,11 @@ impl EdgeSelector {
         work.step()?;
         match self {
             Self::All => Ok(true),
+            Self::BooleanSeam => Ok(target.is_boolean_seam()),
+            Self::OnSeam { a, b } => target.on_seam(a, b, work),
+            Self::Sharp => Ok(target.angle(work)?.abs() >= 30.0 - 32.0 * f64::EPSILON),
+            Self::Vertical | Self::Horizontal => target.matches_axis(self),
+            Self::TopRim | Self::BottomRim => target.is_rim(self, work),
             Self::DihedralAngleGt(angle) => Ok(target.angle(work)?.abs() > *angle),
             Self::Convex => Ok(target.angle(work)? > FLAT_ANGLE_TOLERANCE_DEG),
             Self::Concave => Ok(target.angle(work)? < -FLAT_ANGLE_TOLERANCE_DEG),
@@ -331,14 +377,20 @@ impl SelectorAssertion {
 struct SelectionWork<'a> {
     ledger: Option<&'a mut ModelLedger>,
     control: CsgControl<'a>,
+    implicit_origin: Option<&'a str>,
     until_poll: usize,
 }
 
 impl<'a> SelectionWork<'a> {
-    fn new(ledger: &'a mut ModelLedger, control: CsgControl<'a>) -> Self {
+    fn new(
+        ledger: &'a mut ModelLedger,
+        control: CsgControl<'a>,
+        implicit_origin: Option<&'a str>,
+    ) -> Self {
         Self {
             ledger: Some(ledger),
             control,
+            implicit_origin,
             until_poll: 0,
         }
     }
@@ -448,6 +500,7 @@ fn invalid_face_area(id: FaceId) -> ModelError {
 
 struct EdgeMatch<'mesh, 'cache> {
     mesh: &'mesh PolyMesh,
+    vertices: [crate::mesh::VertId; 2],
     pair: [&'mesh HalfEdge; 2],
     normals: &'cache mut Vec<Option<BoundaryNormals>>,
     angle: Option<f64>,
@@ -458,6 +511,13 @@ impl EdgeMatch<'_, '_> {
         if let Some(angle) = self.angle {
             return Ok(angle);
         }
+        let [a, b] = self.boundary_pair(work)?;
+        let angle = self.mesh.signed_dihedral_from_normals(self.pair[0], a, b)?;
+        self.angle = Some(angle);
+        Ok(angle)
+    }
+
+    fn boundary_pair(&mut self, work: &mut SelectionWork<'_>) -> Result<[Vec3D; 2], ModelError> {
         if self.normals.is_empty() {
             work.reserve::<Option<BoundaryNormals>>(self.mesh.faces.len())?;
             self.normals.resize_with(self.mesh.faces.len(), || None);
@@ -477,11 +537,7 @@ impl EdgeMatch<'_, '_> {
                 .expect("boundary normals were cached")
                 .normal_at(self.mesh.boundary_corner(edge))
         });
-        let angle = self
-            .mesh
-            .signed_dihedral_from_normals(self.pair[0], a?, b?)?;
-        self.angle = Some(angle);
-        Ok(angle)
+        Ok([a?, b?])
     }
 }
 
@@ -561,10 +617,10 @@ mod tests {
         assert!(edges.select(&mesh).unwrap().is_empty());
         let control = CsgControl::default();
         let face_error = faces
-            .select_with_control(&mesh, &mut ModelLedger::new(&budget), control)
+            .select_with_origin(&mesh, None, &mut ModelLedger::new(&budget), control)
             .unwrap_err();
         let edge_error = edges
-            .select_with_control(&mesh, &mut ModelLedger::new(&budget), control)
+            .select_with_origin(&mesh, None, &mut ModelLedger::new(&budget), control)
             .unwrap_err();
         for error in [face_error, edge_error] {
             assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);

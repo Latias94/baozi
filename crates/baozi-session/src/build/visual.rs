@@ -79,6 +79,7 @@ impl Evaluation<'_, '_> {
         spec: &VisualDiffSpec,
         verify: &VerifySpec,
     ) -> Result<VisualOutput, SessionError> {
+        let mode = spec.render.visual_diff_mode()?;
         crate::artifact::check_filename(&spec.render.filename)?;
         let selected = find_revision(self.store, self.head, &spec.against)?;
         let revision_id = selected.revision_id().ok_or_else(|| {
@@ -105,16 +106,7 @@ impl Evaluation<'_, '_> {
         config.height = config.width;
         config.layout = preview_config.layout;
         config.heatmap = true;
-        config.mode = match preview_config.mode {
-            PreviewMode::Clay => VisualDiffMode::Clay,
-            PreviewMode::Normals => VisualDiffMode::Normals,
-            PreviewMode::Albedo => VisualDiffMode::Albedo,
-            _ => {
-                return Err(invalid(
-                    "visual comparison mode must be clay, normals, or albedo",
-                ));
-            }
-        };
+        config.mode = mode;
         let cancel = &self.control.cancellation;
         preflight_visual_comparison([left, right], &config, cancel).map_err(eval_error)?;
         let mut max_bytes = self.budget.max_preview_texture_bytes;

@@ -203,17 +203,24 @@ fn visit(
     def: &mut NodeDef,
     mut visitor: impl FnMut(&str, &mut MaterialSlotId) -> Result<(), SessionError>,
 ) -> Result<(), SessionError> {
-    let (path, selector) = match def {
-        NodeDef::PaintMaterial { selector, .. } | NodeDef::TagFaces { selector, .. } => {
-            ("/selector", selector)
-        }
+    if let Some((path, selector)) = face_selector_mut(def) {
+        walk(selector, &mut path.to_owned(), &mut visitor)?;
+    }
+    Ok(())
+}
+
+pub(super) fn face_selector_mut(def: &mut NodeDef) -> Option<(&'static str, &mut FaceSelector)> {
+    match def {
+        NodeDef::PaintMaterial { selector, .. }
+        | NodeDef::TagFaces { selector, .. }
+        | NodeDef::InsetFaces { selector, .. }
+        | NodeDef::ExtrudeFaces { selector, .. } => Some(("/selector", selector)),
         NodeDef::Shell {
             open_faces: Some(selector),
             ..
-        } => ("/open_faces", selector),
-        _ => return Ok(()),
-    };
-    walk(selector, &mut path.to_owned(), &mut visitor)
+        } => Some(("/open_faces", selector)),
+        _ => None,
+    }
 }
 
 fn walk(
@@ -234,6 +241,10 @@ fn walk(
         FaceSelector::And(items) => walk_items(items, "and", path, visitor)?,
         FaceSelector::Or(items) => walk_items(items, "or", path, visitor)?,
         FaceSelector::All
+        | FaceSelector::Top
+        | FaceSelector::Bottom
+        | FaceSelector::Sides
+        | FaceSelector::FromPart(_)
         | FaceSelector::Facing { .. }
         | FaceSelector::InBox { .. }
         | FaceSelector::Tag(_)
@@ -265,6 +276,33 @@ mod tests {
     use crate::edit::tests::{revision, run};
 
     use super::*;
+
+    #[test]
+    fn face_ops_remap_nested_material_slots() {
+        let baseline = revision(json!([{"op":"replace_recipe","recipe":{
+            "schema_version":1, "materials":{"blue":{}},
+            "defs":{
+                "body":{"op":"box","size":[1,1,1]},
+                "inset":{"op":"inset_faces","source":"body","distance":0.1,"selector":{"and":["top",{"material":1}]}},
+                "extruded":{"op":"extrude_faces","source":"inset","distance":0.1,"selector":{"not":{"material":1}}}
+            },
+            "roots":[{"source":"extruded"}]
+        }}]));
+        let recipe = run(
+            json!([{"op":"upsert_material","name":"aqua","material":{}}]),
+            Some(&baseline),
+        )
+        .unwrap()
+        .recipe;
+        assert_eq!(
+            to_value(&recipe.defs["inset"]).unwrap()["selector"]["and"][1],
+            json!({"material":2})
+        );
+        assert_eq!(
+            to_value(&recipe.defs["extruded"]).unwrap()["selector"]["not"],
+            json!({"material":2})
+        );
+    }
 
     #[test]
     fn imported_slots_shift_with_the_named_palette_if_import_order_agrees() {

@@ -84,10 +84,10 @@ fn every_node_example_roundtrips_through_bzi_text_with_the_same_recipe_identity(
         .collect::<serde_json::Map<_, _>>();
     assert_eq!(
         defs.len(),
-        31,
+        34,
         "expected one example per Recipe v1 operation"
     );
-    for name in ["body", "cap", "tool"] {
+    for name in ["body", "cap", "tool", "lid"] {
         defs.insert(name.into(), json!({"op": "box", "size": [1, 1, 1]}));
     }
     defs.insert(

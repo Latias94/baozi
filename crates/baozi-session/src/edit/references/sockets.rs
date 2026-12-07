@@ -62,9 +62,12 @@ impl<'a> SocketLookup<'a> {
             }
             NodeDef::Transform { source, .. }
             | NodeDef::Mirror { source, .. }
+            | NodeDef::Align { source, .. }
             | NodeDef::ConditionExternal { source, .. }
             | NodeDef::FitBounds { source, .. } => self.count(source, name, local, depth + 1)?,
             NodeDef::Shell { source, .. }
+            | NodeDef::InsetFaces { source, .. }
+            | NodeDef::ExtrudeFaces { source, .. }
             | NodeDef::Deform { source, .. }
             | NodeDef::BevelEdges { source, .. }
             | NodeDef::Subdivide { source, .. }

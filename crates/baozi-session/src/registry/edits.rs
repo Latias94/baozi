@@ -39,7 +39,7 @@ pub(crate) fn entries() -> Vec<Operation> {
             "set_compile_profile",
             "Replace the compiler settings while keeping the attached template",
             vec![req("profile", record(RecordKind::CompileProfile))],
-            json!({"profile": {"smooth_angle_deg": 30}}),
+            json!({"profile": {"smooth_angle_deg": 30, "normal_weighting": "face_weighted"}}),
         ),
         make(
             "set_name",

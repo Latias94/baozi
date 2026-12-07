@@ -265,6 +265,17 @@ impl<'a> Lowerer<'a, '_> {
                             };
                             (&frame.object, frame.id, rule)
                         };
+                        if rule.descriptor().is_none()
+                            && (frame.rule.record_kind() == Some(Record::AxisAlign)
+                                || (frame.rule.record_kind() == Some(Record::Node)
+                                    && frame.variant == Some("align")))
+                        {
+                            return Err(TextError::coded(
+                                "bzi.unknown_field",
+                                key_span,
+                                "field is not part of the Recipe record",
+                            ));
+                        }
                         if self.in_part()
                             && frame.rule.record_kind() == Some(Record::FaceSelector)
                             && key == "material"

@@ -297,7 +297,7 @@ def model_text_smoke(scene: Scene, source: str, recipe: str) -> None:
     assert_type(model.format_recipe_bzi(resolved), str)
     assert_type(model.format_recipe_bzi(recipe, params={"size": 2.0}, template=True, budget=budget), str)
     assert_type(model.compile_recipe_text(source, params={"size": 2.0}, budget=budget, engine="exact",
-                                         validate_f32_precision=True, smooth_angle_deg=30.0,
+                                         validate_f32_precision=True, smooth_angle_deg=30.0, normal_weighting="face_weighted",
                                          check_coarse_overlap=True, embed_mating_metadata=True,
                                          assets={"scan.glb": scene}, cancellation=CancellationToken()),
                 model.CompiledModel)
@@ -306,6 +306,34 @@ def model_text_smoke(scene: Scene, source: str, recipe: str) -> None:
     ]), model.Solid)
     fitted = assert_type(cleaned.fit_bounds(target_extent_m=model.ParamRef("size"), ground_y=True), model.Solid)
     assert_type(fitted.collision_proxy(kind="capsule", margin_m=0.05, segments=8), model.Solid)
+
+
+def hard_surface_smoke(scene: Scene) -> None:
+    from baozi3d import model
+    from baozi3d._baozi3d import compile_recipe_json
+
+    base = assert_type(model.Solid.box((0.04, 0.02, 0.03)).named("base"), model.Solid)
+    cutter = model.Solid.box((0.01, 0.04, 0.01)).named("cutter")
+    faces, edges = model.FaceSelector, model.EdgeSelector
+    seam = assert_type(edges.and_(edges.on_seam("base", "cutter"), edges.boolean_seam()), model.EdgeSelector)
+    rounded = (base - cutter).bevel_edges(seam, 0.0005)
+    cap = assert_type(faces.from_part("base") & faces.top() & ~faces.bottom() & ~faces.sides(), model.FaceSelector)
+    inset = assert_type(rounded.inset_faces(cap, 0.001, depth=0.0002, individual=True), model.Solid)
+    raised = assert_type(inset.extrude_faces(faces.tag("inset_cap"), 0.002, scale=0.9), model.Solid)
+    minimum: model.AlignAnchor = "min"
+    placed = assert_type(raised.align(base, y=model.AxisAlign(minimum, "max", 0.0005)), model.Solid)
+    weighting: model.NormalWeighting = "face_weighted"
+    built = assert_type(placed.compile(normal_weighting=weighting), model.CompiledModel)
+    assert_type(model.Assembly().add(placed).compile(normal_weighting=weighting), model.CompiledModel)
+    assert_type(compile_recipe_json(placed.to_recipe_json(), normal_weighting=weighting), model.CompiledModel)
+    mode: model.PreviewMode = "part_id"
+    assert_type(built.preview(mode=mode, show_dimensions=True), bytes)
+    assert_type(scene.preview(mode="clay", ssao=True, cancellation=CancellationToken()), bytes)
+    assert_type(edges.or_(edges.sharp(), edges.vertical(), edges.horizontal(), edges.top_rim(), edges.bottom_rim()),
+                model.EdgeSelector)
+    if TYPE_CHECKING:
+        placed.compile(normal_weighting="uniform")  # type: ignore[arg-type]
+        scene.preview(mode="part-id")  # type: ignore[arg-type]
 
 
 def m2_smoke(path: Path, scene: Scene) -> None:

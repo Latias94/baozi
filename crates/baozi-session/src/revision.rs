@@ -6,7 +6,9 @@ use baozi_model::recipe::text::{
     ParsedBziRecipe, TextParseBudget, format_template_bzi, parse_recipe_bzi,
 };
 use baozi_model::recipe::{ParamValue, TemplateBudget};
-use baozi_model::{CompileOptions, ModelBudget, ModelError, ModelErrorKind, Recipe};
+use baozi_model::{
+    CompileOptions, ModelBudget, ModelError, ModelErrorKind, NormalWeighting, Recipe,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
@@ -70,6 +72,13 @@ pub struct CompileProfile {
     pub check_coarse_overlap: bool,
     /// Serialize compiled mating declarations into scene metadata.
     pub embed_mating_metadata: bool,
+    /// Weighting used to combine incident faces within a smooth corner fan.
+    #[serde(default, skip_serializing_if = "is_legacy_triangle_area")]
+    pub normal_weighting: NormalWeighting,
+}
+
+fn is_legacy_triangle_area(weighting: &NormalWeighting) -> bool {
+    *weighting == NormalWeighting::TriangleArea
 }
 
 impl Default for CompileProfile {
@@ -86,6 +95,7 @@ impl From<CompileOptions> for CompileProfile {
             smooth_angle_deg: options.smooth_angle_deg,
             check_coarse_overlap: options.check_coarse_overlap,
             embed_mating_metadata: options.embed_mating_metadata,
+            normal_weighting: options.normal_weighting,
         }
     }
 }
@@ -98,6 +108,7 @@ impl From<CompileProfile> for CompileOptions {
             smooth_angle_deg: profile.smooth_angle_deg,
             check_coarse_overlap: profile.check_coarse_overlap,
             embed_mating_metadata: profile.embed_mating_metadata,
+            normal_weighting: profile.normal_weighting,
         }
     }
 }
@@ -109,6 +120,7 @@ impl PartialEq for CompileProfile {
             && self.smooth_angle_deg.to_bits() == other.smooth_angle_deg.to_bits()
             && self.check_coarse_overlap == other.check_coarse_overlap
             && self.embed_mating_metadata == other.embed_mating_metadata
+            && self.normal_weighting == other.normal_weighting
     }
 }
 

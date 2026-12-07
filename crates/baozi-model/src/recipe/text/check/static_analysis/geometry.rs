@@ -1,8 +1,8 @@
 use crate::recipe::metadata::{FieldShape, RecordKind, node_op};
 use crate::recipe::text::sugar::positional::NamedCall;
 use crate::recipe::text::sugar::{
-    BooleanOperand, BooleanShortcut, TransformForm, TransformShortcut, boolean_shortcut,
-    node_layouts, pipe_input, transform_shortcut,
+    BooleanOperand, BooleanShortcut, Rule, TransformForm, TransformShortcut, align_arguments,
+    boolean_shortcut, node_layouts, pipe_input, transform_shortcut,
 };
 
 use super::bindings::charge_type_storage;
@@ -85,7 +85,11 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             } else {
                 None
             };
-            self.positional(token, args, layout, pipe)?;
+            if layout.variant == "align" {
+                self.align_call(token, args, layout, pipe)?;
+            } else {
+                self.positional(token, args, layout, pipe)?;
+            }
         } else {
             let message = if node_op(name).is_some() {
                 "this operation requires a record"
@@ -186,6 +190,35 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         Ok(Symbol::of(ty))
     }
 
+    fn align_call(
+        &mut self,
+        token: Token,
+        args: &'ast [Value],
+        layout: NamedCall,
+        pipe: Option<&str>,
+    ) -> Result<(), TextError> {
+        let arguments = align_arguments(token, args, pipe.is_some(), self.source, |name| {
+            self.decoded_name(name)
+        });
+        let arguments = match arguments {
+            Ok(arguments) => arguments,
+            Err(error) if error.error.kind == crate::error::ModelErrorKind::InvalidRecipe => {
+                return self.out.error(error, self.ledger);
+            }
+            Err(error) => return Err(error),
+        };
+        self.positional(token, arguments.operands, layout, pipe)?;
+        for axis in arguments.axes.into_iter().flatten() {
+            let rule = Rule::Record(layout.record).field_with_sibling(
+                axis.axis,
+                Some(layout.variant),
+                |_| None,
+            );
+            self.apply_rule(axis.value, rule)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn positional(
         &mut self,
         token: Token,
@@ -193,12 +226,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         layout: NamedCall,
         piped: Option<&str>,
     ) -> Result<(), TextError> {
-        let arguments = layout
-            .layouts
-            .iter()
-            .filter_map(|layout| layout.arguments(piped))
-            .find(|arguments| arguments.len() == args.len());
-        let Some(arguments) = arguments else {
+        let Some((_, arguments)) = layout.layout(args.len(), piped) else {
             self.error(
                 "bzi.call_arity",
                 token.span,

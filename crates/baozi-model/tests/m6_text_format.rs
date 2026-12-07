@@ -53,10 +53,13 @@ fn roundtrips_every_node_operation() {
             "sweep": {"op":"sweep","profile":{"outer":[[0,0],[1,0],[0,1]]},"path":{"points":[[0,0,0],[0,1,0]],"up_hint":[1,0,0],"twist_deg":10},"scale_end":0.8},
             "loft": {"op":"loft","sections":[{"profile":{"outer":[[0,0],[1,0],[0,1]]}},{"profile":{"outer":[[0,0],[1,0],[0,1]]},"transform":{"translate":[0,0,1]},"seam_index":0}],"resample_segments":8},
             "shell": {"op":"shell","source":"box","thickness":0.1,"direction":"centered","open_faces":{"facing":{"dir":[0,1,0],"angle_tol_deg":5}},"assertion":"non_empty"},
+            "inset": {"op":"inset_faces","source":"box","selector":{"from_part":"box"},"distance":0.1},
+            "face_extrude": {"op":"extrude_faces","source":"box","selector":"top","distance":0.2,"scale":0.75,"individual":true},
             "deform": {"op":"deform","source":"box","deform":{"kind":"bend","axis":"z","bend_axis":"x","angle_deg":45},"segments":8},
             "bevel": {"op":"bevel_edges","source":"box","selector":{"and":["convex",{"not":"concave"},{"or":[{"dihedral_angle_gt":30},{"face_tag":{"tag":"false","match_mode":"both"}}]}]},"width":0.01,"assertion":{"exact_count":4}},
             "subdivide": {"op":"subdivide","source":"box","levels":1,"scheme":"loop","creases":[{"selector":"all","weight":1,"assertion":"non_empty"}],"smooth_normals":false},
             "transform": {"op":"transform","source":"box","transform":{"translate":[0,1,2],"rotate_deg":[90,0,0],"scale":[1,2,3]}},
+            "aligned": {"op":"align","source":"box","target":"sphere","y":{"source":"min","target":"max","offset":0.1}},
             "mirror": {"op":"mirror","source":"box","axis":"z"},
             "paint": {"op":"paint_material","source":"box","selector":{"and":["all",{"tag":"false"},{"or":[{"material":1},{"area_gt":1},{"not":{"in_box":{"min":[0,0,0],"max":[1,1,1]}}}]}]},"material":"null"},
             "tag": {"op":"tag_faces","source":"box","selector":"all","tag":"false"},
@@ -77,7 +80,7 @@ fn roundtrips_every_node_operation() {
         "roots":[{"source":"group","name":"first","ground":true},{"source":"proxy","name":"last"}]
     }"#;
     let recipe = Recipe::from_json_bounded(json, &ModelBudget::default()).unwrap();
-    assert_eq!(recipe.defs.len(), 31);
+    assert_eq!(recipe.defs.len(), 34);
     let formatted = roundtrip(&recipe);
     assert!(formatted.contains("clean = condition_external {"));
     assert!(formatted.contains("material \"null\" {"));

@@ -48,7 +48,9 @@ baozi build box.recipe.json --out box.glb --param width=1.8 --lint --fail-on war
 
 Check `diagnostics`, the lint findings, and `planned_files`. A dry run returns an empty `written_files` list. Once the plan meets the delivery requirements, rerun without `--dry-run`, check each planned path in `written_files`, and inspect `box.glb` with `baozi inspect box.glb --json`.
 
-Use `sweep` for a profile along a path, `loft` for a solid between sections, `shell` for walls, and `deform` for bend, twist, or taper. Use `bevel_edges` for flat chamfers or multi-segment fillets on selected convex or concave edges of a closed polygon solid. Use `--param KEY=VALUE` once per override and check the defaults and overrides in `resolved_params`.
+Use `sweep` for a profile along a path, `loft` for a solid between sections, `shell` for walls of polygon solids, and `deform` for bend, twist, or taper. Use `bevel_edges` for flat chamfers or multi-segment fillets on selected convex or concave edges. Use `inset_faces` for a metric setback and depth and `extrude_faces` for a face displacement and optional cap scale. These operations can follow Booleans. Use `--param KEY=VALUE` once per override and check the defaults and overrides in `resolved_params`.
+
+Select faces with `top`, `bottom`, `sides`, or `from("body")` (JSON `{"from_part":"body"}`), and edges with `boolean_seam`, `on_seam("body", "tool")`, `sharp`, `vertical`, `horizontal`, `top_rim`, or `bottom_rim`. Use definition names for origins and `non_empty` assertions to verify selections. Place a part with `lid | align(housing, y: {source: min, target: max, offset: 3mm})`. For logical polygon-face-weighted normals, compile with `--normal-weighting face-weighted`. The default is `triangle-area`. [Hard-surface operations](docs/bzi-language.md#face-operations-and-alignment)
 
 Run `baozi check model.bzi --json` for static diagnostics and `baozi fmt --check model.bzi` for formatting verification. `baozi fmt model.bzi` formats in place. Recipe v1 JSON also works with `check`, `build`, and `apply`. Use `length` and `angle` for physical BZI parameters. Save this example beside `scan.glb`, or select its directory with `--asset-root`. [BZI language reference](docs/bzi-language.md)
 
@@ -91,6 +93,8 @@ Pass structured batches as JSON arrays with `--ops-file edits.json`, or pipe the
 
 `apply`, `session edit`, `session lint`, and `session build --lint` verify strictly by default. Use `--no-strict` to allow reported export losses such as glTF position conversion. Explicit `--strict` on `apply` or `session edit` also selects strict asset import. Use `session build --pose-at SEC` with optional `--clip NAME|INDEX` to sample previews and lint. Use `--lint --fail-on LEVEL --check-contacts` to configure the gate. Export baking with `--bake-at SEC` requires `--out`.
 
+Set `normal_weighting` in a session with `{"op":"set_compile_profile","profile":{"normal_weighting":"face_weighted"}}`. This replaces the compile profile. Inspect `data.spatial_summary` on evaluated `session build` and `session lint` receipts for metric bounds, extents, aspect ratio, visible occurrence and triangle counts. With contact auditing, check pair counts, `floating_parts_total`, the bounded `floating_parts` list, `floating_parts_truncated`, and `contact_incomplete` before accepting placement.
+
 `checkout-recipe` defaults to JSON. Use `--format bzi --template` to preserve BZI comments and declarations and write explicit overrides. `baozi build --session work.session --checkout-recipe box.bzi --template` infers BZI from the suffix. Edit typed BZI parameters with `--set param.height=150cm` or `--set param.angle=45deg`. Strict glTF import defaults to `khronos-validator`. Use `--strict --gltf-strict-preset exact` for the 0.1.x numeric rules. `apply` and `session edit` can also select a preset when the session already imports strictly. [Strict numeric tolerances](docs/formats/gltf.md#strict-numeric-tolerances)
 
 Use `--dry-run` on `apply`, `session edit`, or `session build` to preflight real output paths and return `data.planned_artifacts` without creating files. An edit's `--message MSG` is recorded in `data.message` and commit history. Reuse the original `--request-id`, message, and precondition to replay the same mutation.
@@ -120,6 +124,8 @@ baozi render input.glb quad/ --layout quad --mode clay,normals,albedo --json
 ```
 
 Open the previews to check silhouette, orientation, ground contact, and backfaces in front, right, top, and isometric views. `wireframe` shows triangle edges and `meshlets` colors meshlet partitions. `albedo` shows material and vertex colors, available base-color or diffuse textures, and alpha cutouts. Use `--mode shaded` to inspect PBR textures and `--mode contact` to see penetration in red, unknown in magenta, near gaps in amber, and contact or exempted mating in teal. Both `baozi render` and `baozi build --render` support these modes.
+
+Use `--mode clay --ssao` for occlusion shading and `--mode part-id --show-dimensions` for distinct mesh occurrence colors, a legend, and metric dimensions. The same flags work with `--render` on builds and session outputs. Session JSON uses `part_id`, `ssao`, and `show_dimensions`. Keep visual comparisons in clay, normals, or albedo with the effects disabled.
 
 With multiple modes, a trailing `/` or an existing directory writes one `<mode>.png` per mode. Use `--render quad/ --mode shaded,normals` on `build`, `apply`, or `session build` to select the same naming. Dry runs plan these paths without creating the directory.
 

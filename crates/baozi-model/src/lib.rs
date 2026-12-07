@@ -37,7 +37,7 @@ pub mod texture;
 
 pub use budget::{ModelBudget, ModelLedger};
 pub use builder::RecipeBuilder;
-pub use compile::{CompileOptions, CompileStats, CompiledModel, compile_recipe};
+pub use compile::{CompileOptions, CompileStats, CompiledModel, NormalWeighting, compile_recipe};
 pub use error::{
     DiagnosticSeverity, ModelDiagnostic, ModelError, ModelErrorKind, ModelErrorSubject,
 };

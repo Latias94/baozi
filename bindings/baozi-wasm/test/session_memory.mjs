@@ -245,6 +245,47 @@ for (const { flavor, root } of flavors) {
     assert.deepEqual(JSON.parse(session.history('{"action":"status"}')).head, head);
   });
 
+  test(`${flavor}: normal weighting changes build identity and previews honor render options`, (t) => {
+    const session = sessionFor(t, SessionHandle);
+    const source = `bzi 1
+base = box(180mm, 20mm, 160mm)
+wall = box(180mm, 100mm, 20mm) | translate(0, 60mm, -70mm)
+root {source: base, name: "base"}
+root {source: wall, name: "wall"}
+`;
+    committed(session.edit(JSON.stringify(editArgs("preview-source", [replace(source)]))));
+    const legacy = JSON.parse(session.build("{}"));
+    assert.equal(legacy.data.spatial_summary.part_count, 2);
+    const edit = committed(session.edit(JSON.stringify(editArgs("weighted", [
+      { op: "set_compile_profile", profile: { normal_weighting: "face_weighted" } },
+    ]))));
+    assert.equal(edit.changed_parts.profile_changed, true);
+    assert.notEqual(edit.build_key, legacy.build_key);
+    const { revision } = JSON.parse(session.query('{"action":"inspect"}')).data;
+    assert.equal(revision.compile_profile.normal_weighting, "face_weighted");
+
+    if (flavor === "session") return;
+    const settings = { view: "iso", size: 320, show_grid: false, show_overlay: false };
+    const renders = [
+      { filename: "clay.png", mode: "clay" },
+      { filename: "occlusion.png", mode: "clay", ssao: true },
+      { filename: "parts.png", mode: "part_id" },
+      { filename: "dimensions.png", mode: "part_id", show_dimensions: true },
+    ].map((render) => ({ ...settings, ...render }));
+    const receipt = JSON.parse(session.build(JSON.stringify({ renders })));
+    assert.deepEqual(receipt.gate_failures, []);
+    assert.equal(receipt.artifacts.length, renders.length);
+    for (const artifact of receipt.artifacts) {
+      const png = Buffer.from(artifactBytes(session, artifact));
+      assert.deepEqual([...png.subarray(0, 8)], pngMagic);
+      assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [320, 320]);
+    }
+    const hashes = new Map(receipt.artifacts.map(({ filename, sha256 }) => [filename, sha256]));
+    assert.notEqual(hashes.get("clay.png"), hashes.get("occlusion.png"));
+    assert.notEqual(hashes.get("clay.png"), hashes.get("parts.png"));
+    assert.notEqual(hashes.get("parts.png"), hashes.get("dimensions.png"));
+  });
+
   test(`${flavor}: binary kitbash, GLB${flavor === "session" ? "" : " and PNG"} build, and checked artifact chunks`, (t) => {
     const session = sessionFor(t, SessionHandle);
     const kitbash = `bzi 1\npart_mesh = external_part("parts/triangle.glb")\nstock = box(1,1,1) | translate(2,0,0)\nroot {source: part_mesh}\nroot {source: stock}\n`;

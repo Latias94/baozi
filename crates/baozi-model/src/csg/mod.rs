@@ -10,12 +10,18 @@ use serde::{Deserialize, Serialize};
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::{FaceMeta, MaterialSlotId, TagInterner};
 use crate::math::{Mat4D, Vec3D};
-use crate::mesh::FaceId;
+use crate::mesh::{EdgeMarks, FaceId};
 
+#[cfg(feature = "csg")]
+mod import;
 #[cfg(feature = "csg")]
 mod manifold_backend;
 #[cfg(feature = "csg")]
+mod provenance;
+#[cfg(feature = "csg")]
 mod surface;
+#[cfg(feature = "csg")]
+mod to_poly;
 #[cfg(not(feature = "csg"))]
 mod unavailable;
 
@@ -91,12 +97,14 @@ pub struct SourceTriangle {
     pub local_positions: [Vec3D; 3],
     /// Corner UVs, including the source's choice of wrap discontinuity.
     pub local_uvs: [[f32; 2]; 3],
-    /// Logical polygon that contributed this triangle.
+    /// Input polygon that contributed this triangle and its metadata.
     pub face_id: FaceId,
+    /// Representative input polygon used to aggregate face-weighted normals across triangulation islands.
+    pub logical_face_id: FaceId,
     /// Unmodified metadata in the source leaf's coordinates and tag namespace.
     pub meta: FaceMeta,
-    /// Which directed sides from each corner to the next carry an authored hard edge.
-    pub hard_edges: [bool; 3],
+    /// Edge categories on the directed side from each corner to the next.
+    pub edge_marks: [EdgeMarks; 3],
 }
 
 /// Immutable geometry metadata shared by placements of a source leaf.
@@ -106,6 +114,8 @@ pub struct SourceLeaf {
     pub triangles: Vec<SourceTriangle>,
     /// Tag namespace used by the source triangles.
     pub tags: TagInterner,
+    /// Part name namespace used by the source triangles.
+    pub origins: TagInterner,
 }
 
 /// Source metadata and the current placement of one backend original run.
@@ -121,6 +131,8 @@ pub struct InstanceRunRecord {
     pub det_sign: f64,
     /// Optional uniform material assignment for this placement.
     pub material_override: Option<MaterialSlotId>,
+    /// Sorted, deduplicated operand names applied to this run's inheriting faces.
+    pub origin_names: Arc<[String]>,
 }
 
 /// Source leaf placements indexed by backend original run ID.

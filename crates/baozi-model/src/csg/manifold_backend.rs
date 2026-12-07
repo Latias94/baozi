@@ -9,16 +9,17 @@ use manifold_rust::linalg::{Mat3x4, Vec3};
 use manifold_rust::manifold::Manifold;
 use manifold_rust::types::{BooleanEngine, Error, MeshGLP, OpType};
 
-use crate::budget::{ModelLedger, overflow, product};
+use crate::NormalWeighting;
+use crate::budget::{ModelBudget, ModelLedger, overflow, product};
 use crate::error::{ModelError, ModelErrorKind};
-use crate::material::MaterialSlotId;
-use crate::math::{IDENTITY, Mat4D, det3, invert_affine, is_finite, mul, transform_point};
+use crate::material::{MaterialSlotId, TagId};
+use crate::math::{IDENTITY, Mat4D, Vec3D, det3, invert_affine, is_finite, mul, transform_point};
 use crate::mesh::{FaceId, PolyMesh};
 use crate::socket::Aabb64;
 
 use super::{
     BooleanOp, CsgControl, CsgEngineKind, InstanceRunRecord, ProvenanceTable, SourceLeaf,
-    SourceTriangle, Surface, surface,
+    SourceTriangle, Surface, import, provenance, surface, to_poly,
 };
 
 /// Closed solid in the double-precision Manifold backend.
@@ -50,14 +51,20 @@ impl ManifoldSolid {
     ) -> Result<Self, ModelError> {
         control.check()?;
         let world_to_local = invert_affine(local_to_world)?;
-        let (triangle_count, tag_count) = mesh.faces.iter().try_fold(
+        let (triangle_count, name_ids) = mesh.faces.iter().try_fold(
             (0usize, 0usize),
-            |(triangles, tags), face| -> Result<_, ModelError> {
+            |(triangles, ids), face| -> Result<_, ModelError> {
                 control.check()?;
                 let count = face.corners.len().saturating_sub(2);
+                let names = face
+                    .meta
+                    .tags
+                    .len()
+                    .checked_add(face.meta.origins.len())
+                    .ok_or_else(overflow)?;
                 Ok((
                     triangles.checked_add(count).ok_or_else(overflow)?,
-                    tags.checked_add(product(count, face.meta.tags.len())?)
+                    ids.checked_add(product(count, names)?)
                         .ok_or_else(overflow)?,
                 ))
             },
@@ -69,14 +76,13 @@ impl ManifoldSolid {
         ledger.charge_geometry(vertex_count, triangle_count)?;
         charge_backend_buffers(ledger, vertex_count, triangle_count)?;
         ledger.charge_buffer(triangle_count, size_of::<SourceTriangle>())?;
-        ledger.charge_buffer(tag_count, size_of::<crate::material::TagId>())?;
+        ledger.charge_buffer(name_ids, size_of::<TagId>())?;
         charge_run_records(ledger, 1)?;
         ledger.charge_buffer(1, size_of::<SourceLeaf>())?;
-        for name in mesh.tags.names() {
-            ledger.charge_buffer(2, name.len())?;
-            ledger.charge_buffer(1, 4 * size_of::<String>())?;
-        }
+        provenance::charge_interner(ledger, &mesh.tags, control)?;
+        provenance::charge_interner(ledger, &mesh.origins, control)?;
         mesh.validate_surface_mesh_with_control(ledger, control)?;
+        let logical_faces = mesh.logical_face_ids(ledger, control)?;
         control.check()?;
 
         let mut input = MeshGLP::<f64, u32> {
@@ -93,6 +99,7 @@ impl ManifoldSolid {
         for (index, face) in mesh.faces.iter().enumerate() {
             control.check()?;
             let face_id = FaceId(backend_index(index)?);
+            let logical_face_id = logical_faces[index];
             for local in mesh.triangulate_face_with_control(face_id, control)? {
                 control.check()?;
                 let corners = local.map(|i| face.corners[i]);
@@ -104,13 +111,10 @@ impl ManifoldSolid {
                     local_positions: corners.map(|corner| mesh.positions[corner.vertex.0 as usize]),
                     local_uvs: corners.map(|corner| corner.uv0),
                     face_id,
+                    logical_face_id,
                     meta: face.meta.clone(),
-                    hard_edges: std::array::from_fn(|side| {
-                        let vertices = crate::mesh::canonical_edge(
-                            corners[side].vertex,
-                            corners[(side + 1) % 3].vertex,
-                        );
-                        mesh.hard_edges().contains(&vertices)
+                    edge_marks: std::array::from_fn(|side| {
+                        mesh.edge_marks([corners[side].vertex, corners[(side + 1) % 3].vertex])
                     }),
                 });
             }
@@ -134,6 +138,15 @@ impl ManifoldSolid {
                 "validated leaf became empty during backend import",
             ));
         }
+        import::validate_protected_geometry(
+            mesh,
+            &input,
+            &triangles,
+            &manifold,
+            material_override,
+            ledger,
+            control,
+        )?;
         let manifold = if *local_to_world == IDENTITY {
             manifold
         } else {
@@ -144,11 +157,13 @@ impl ManifoldSolid {
             leaf: Arc::new(SourceLeaf {
                 triangles,
                 tags: mesh.tags.clone(),
+                origins: mesh.origins.clone(),
             }),
             local_to_world: *local_to_world,
             world_to_local,
             det_sign: det3(local_to_world).signum(),
             material_override,
+            origin_names: Arc::default(),
         };
         Self::from_backend(
             manifold,
@@ -280,14 +295,81 @@ impl ManifoldSolid {
         }
     }
 
-    /// Reconstructs the world-space surface with a crease threshold in degrees.
+    pub(crate) fn stamp_origin(
+        &mut self,
+        name: &str,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<(), ModelError> {
+        provenance::stamp(&mut self.provenance, name, ledger, control)
+    }
+
+    /// Recovers a closed polygon mesh after applying `external_mat` to the solid.
+    /// Preserves source attributes and edge categories and rejects an empty solid.
+    pub fn to_poly_mesh(
+        &self,
+        external_mat: &Mat4D,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<PolyMesh, ModelError> {
+        control.check()?;
+        if self.is_empty() {
+            return Err(ModelError::new(
+                ModelErrorKind::NonManifoldInput,
+                "cannot recover polygons from an empty solid",
+            ));
+        }
+        let mesh = self.export_mesh(ledger)?;
+        let raw = surface::raw(&mesh, &self.provenance, external_mat, ledger, control)?;
+        to_poly::recover(raw, ledger, control)
+    }
+
+    pub(crate) fn visit_raw_triangles(
+        &self,
+        mat: &Mat4D,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+        visit: impl FnMut([Vec3D; 3]),
+    ) -> Result<(), ModelError> {
+        control.check()?;
+        if self.is_empty() {
+            invert_affine(mat)?;
+            return Ok(());
+        }
+        surface::visit_triangles(&self.export_mesh(ledger)?, mat, ledger, control, visit)
+    }
+
+    /// Reconstructs the world-space surface using triangle-area-weighted normals.
     pub fn reconstruct_surface(&self, smooth_angle_deg: f64) -> Result<Surface, ModelError> {
-        self.reconstruct_surface_with_control(smooth_angle_deg, CsgControl::default())
+        self.reconstruct_surface_with_weighting(smooth_angle_deg, NormalWeighting::TriangleArea)
+    }
+
+    /// Reconstructs the world-space surface with a crease threshold in degrees
+    /// and the selected weighting for smooth corner normals.
+    pub fn reconstruct_surface_with_weighting(
+        &self,
+        smooth_angle_deg: f64,
+        weighting: NormalWeighting,
+    ) -> Result<Surface, ModelError> {
+        // The standalone API has no caller-supplied resource limit.
+        let mut ledger = ModelLedger::new(&ModelBudget {
+            max_triangles: usize::MAX,
+            max_memory_bytes: usize::MAX,
+            ..ModelBudget::default()
+        });
+        self.reconstruct_surface_with_control(
+            smooth_angle_deg,
+            weighting,
+            &mut ledger,
+            CsgControl::default(),
+        )
     }
 
     pub(crate) fn reconstruct_surface_with_control(
         &self,
         smooth_angle_deg: f64,
+        weighting: NormalWeighting,
+        ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Surface, ModelError> {
         control.check()?;
@@ -300,12 +382,16 @@ impl ManifoldSolid {
         if self.is_empty() {
             return Ok(Surface::default());
         }
-        surface::reconstruct(
-            self.manifold.get_mesh_glp::<f64, u32>(-1),
-            &self.provenance,
-            smooth_angle_deg,
-            control,
-        )
+        let mesh = self.export_mesh(ledger)?;
+        let raw = surface::raw(&mesh, &self.provenance, &IDENTITY, ledger, control)?;
+        surface::reconstruct(raw, smooth_angle_deg, weighting, ledger, control)
+    }
+
+    fn export_mesh(&self, ledger: &mut ModelLedger) -> Result<MeshGLP<f64, u32>, ModelError> {
+        let (vertices, triangles) = self.geometry_counts();
+        charge_backend_buffers(ledger, vertices, triangles)?;
+        ledger.charge_work(vertices.checked_add(triangles).ok_or_else(overflow)?)?;
+        Ok(self.manifold.get_mesh_glp::<f64, u32>(-1))
     }
 
     fn from_backend(manifold: Manifold, provenance: ProvenanceTable) -> Result<Self, ModelError> {

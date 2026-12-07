@@ -101,6 +101,12 @@ pub(crate) struct OutputsArgs {
     /// Preview width and height in pixels.
     #[arg(long, value_name = "PX", value_parser = clap::value_parser!(u32).range(2..=2048), requires = "render")]
     pub(crate) size: Option<u32>,
+    /// Add depth-buffer ambient occlusion in supported preview modes.
+    #[arg(long, requires = "render")]
+    pub(crate) ssao: bool,
+    /// Draw a metric scale bar and model dimensions.
+    #[arg(long, requires = "render")]
+    pub(crate) show_dimensions: bool,
     /// Allow replacing differing output files.
     #[arg(long)]
     pub(crate) overwrite: bool,

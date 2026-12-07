@@ -1,3 +1,4 @@
+use baozi::eval::preview::PreviewError;
 use baozi::model::{ModelError, ModelErrorKind};
 use baozi::scene::ValidationError;
 use baozi::session::{SessionError, SessionErrorKind};
@@ -6,7 +7,7 @@ use baozi::{
     PostProcessErrorKind,
 };
 use pyo3::create_exception;
-use pyo3::exceptions::PyException;
+use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -254,6 +255,21 @@ pub(crate) fn eval(py: Python<'_>, error: EvalError) -> PyErr {
         _ => BaoziEvalError::new_err(message),
     };
     details(py, exception, error.code(), Vec::new())
+}
+
+pub(crate) fn preview(py: Python<'_>, error: PreviewError) -> PyErr {
+    let message = error.to_string();
+    let (exception, code) = match error {
+        PreviewError::Eval(error) => return eval(py, error),
+        PreviewError::InvalidConfig(_) => return PyValueError::new_err(message),
+        PreviewError::BudgetExceeded { .. } => (
+            BaoziLimitExceededError::new_err(message),
+            "eval.limit_exceeded",
+        ),
+        PreviewError::Cancelled => (BaoziCancelledError::new_err(message), "eval.cancelled"),
+        _ => (BaoziEvalError::new_err(message), "eval.invalid_data"),
+    };
+    details(py, exception, code, Vec::new())
 }
 
 pub(crate) enum OutputDomain {

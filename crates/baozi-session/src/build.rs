@@ -34,6 +34,7 @@ pub(crate) struct RunOptions<'a> {
     pub(crate) outputs: &'a BuildOutputs,
     pub(crate) verify: &'a VerifySpec,
     pub(crate) lint: bool,
+    pub(crate) summarize_spatial: bool,
     pub(crate) bzi_budget: Option<&'a mut BziBudget>,
 }
 
@@ -49,6 +50,7 @@ impl Evaluation<'_, '_> {
             outputs,
             verify,
             lint,
+            summarize_spatial,
             bzi_budget,
         } = options;
         verify.validate()?;
@@ -95,6 +97,9 @@ impl Evaluation<'_, '_> {
                 .any(|render| render.mode == RenderMode::Contact);
             if verify.contact_config.enabled || wants_contacts {
                 self.contacts(&mut prepared, &verify.contact_config)?;
+            }
+            if summarize_spatial {
+                data.insert("spatial_summary".into(), self.spatial_summary(&prepared)?);
             }
             if lint {
                 data.insert("lint".into(), self.audit(&mut prepared, verify)?);
@@ -351,6 +356,7 @@ impl Evaluation<'_, '_> {
                         outputs: &outputs,
                         verify: &verify,
                         lint,
+                        summarize_spatial: true,
                         bzi_budget: None,
                     },
                 )

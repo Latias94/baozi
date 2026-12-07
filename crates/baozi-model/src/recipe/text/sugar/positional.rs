@@ -56,6 +56,7 @@ impl PositionalLayout {
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::recipe::text) struct NamedCall {
+    // A record-valued external variant uses its payload's fields.
     pub(in crate::recipe::text) record: Record,
     pub(in crate::recipe::text) variant: &'static str,
     pub(in crate::recipe::text) layouts: &'static [PositionalLayout],
@@ -135,6 +136,40 @@ pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
             args![Field("source"), Field("selector"), Field("width")],
             args![Field("source"), Field("selector"), Field("width"), Field("segments")],
         ],
+        "inset_faces" => &[
+            args![Field("source"), Field("selector"), Field("distance")],
+            args![Field("source"), Field("selector"), Field("distance"), Field("depth")],
+            args![
+                Field("source"), Field("selector"), Field("distance"), Field("depth"),
+                Field("individual"),
+            ],
+            args![
+                Field("source"), Field("selector"), Field("distance"), Field("depth"),
+                Field("individual"), Field("assertion"),
+            ],
+        ],
+        "extrude_faces" => &[
+            args![Field("source"), Field("selector"), Field("distance")],
+            args![Field("source"), Field("selector"), Field("distance"), Field("scale")],
+            args![
+                Field("source"), Field("selector"), Field("distance"), Field("scale"),
+                Field("individual"),
+            ],
+            args![
+                Field("source"), Field("selector"), Field("distance"), Field("scale"),
+                Field("individual"), Field("assertion"),
+            ],
+        ],
+        "shell" => &[
+            args![Field("source"), Field("thickness")],
+            args![Field("source"), Field("thickness"), Field("direction")],
+            args![Field("source"), Field("thickness"), Field("direction"), Field("open_faces")],
+            args![
+                Field("source"), Field("thickness"), Field("direction"), Field("open_faces"),
+                Field("assertion"),
+            ],
+        ],
+        "align" => &[args![Field("source"), Field("target")]],
         "paint_material" => &[args![Field("source"), Field("selector"), Field("material")]],
         "tag_faces" => &[args![Field("source"), Field("selector"), Field("tag")]],
         "mirror" => &[args![Field("source"), Field("axis")]],
@@ -157,9 +192,10 @@ pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
 }
 
 pub(in crate::recipe::text) fn value_layouts(record: Record, name: &str) -> Option<NamedCall> {
-    let (variant, layouts): (_, &'static [PositionalLayout]) = match (record, name) {
-        (Record::Attach, "on_top") => ("on_top", &[args![], args![Field("gap")]]),
+    let (record, variant, layouts): (_, _, &'static [PositionalLayout]) = match (record, name) {
+        (Record::Attach, "on_top") => (record, "on_top", &[args![], args![Field("gap")]]),
         (Record::Attach, "socket") => (
+            record,
             "socket",
             &[
                 args![Socket("parent_socket"), Socket("child_socket")],
@@ -170,8 +206,14 @@ pub(in crate::recipe::text) fn value_layouts(record: Record, name: &str) -> Opti
                 ],
             ],
         ),
-        (Record::SocketRef, "named") => ("named", &[args![Field("named")]]),
-        (Record::SocketRef, "anchor") => ("anchor", &[args![Field("anchor")]]),
+        (Record::SocketRef, "named") => (record, "named", &[args![Field("named")]]),
+        (Record::SocketRef, "anchor") => (record, "anchor", &[args![Field("anchor")]]),
+        (Record::FaceSelector, "from") => (record, "from_part", &[args![Field("from_part")]]),
+        (Record::EdgeSelector, "on_seam") => (
+            Record::SelectorOnSeam,
+            "on_seam",
+            &[args![Field("a"), Field("b")]],
+        ),
         _ => return None,
     };
     Some(NamedCall {

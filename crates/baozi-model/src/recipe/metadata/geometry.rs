@@ -27,6 +27,13 @@ pub(super) static TRANSFORM: RecordDescriptor = RecordDescriptor::plain(&[
     opt("scale", VEC3, Vector(&[1.0; 3])),
 ]);
 
+const ALIGN_ANCHOR: SlotDescriptor = tokens(&["min", "center", "max"]);
+pub(super) static AXIS_ALIGN: RecordDescriptor = RecordDescriptor::plain(&[
+    req("source", ALIGN_ANCHOR),
+    req("target", ALIGN_ANCHOR),
+    opt("offset", METERS, Float(0.0)),
+]);
+
 pub(super) static PROFILE: RecordDescriptor = RecordDescriptor::plain(&[
     req("outer", LENGTH_PAIRS),
     opt("holes", array(&LENGTH_PAIRS), EmptyArray),
@@ -52,6 +59,10 @@ pub(super) static DEFORM: RecordDescriptor = tagged!(
     "taper" => &[req("scale_start", fixed(2, &F64)), req("scale_end", fixed(2, &F64))],
 );
 
+const SELECTOR_SHAPE_NAME: SlotDescriptor = SlotDescriptor {
+    resolve_part_shape_name: true,
+    ..STRING
+};
 const FACE: SlotDescriptor = rec(R::FaceSelector);
 pub(super) static FACE_SELECTOR: RecordDescriptor = RecordDescriptor::external(&[
     VariantDescriptor::new("all", &[]),
@@ -63,6 +74,10 @@ pub(super) static FACE_SELECTOR: RecordDescriptor = RecordDescriptor::external(&
     external!("and", array(&FACE)),
     external!("or", array(&FACE)),
     external!("not", FACE),
+    VariantDescriptor::new("top", &[]),
+    VariantDescriptor::new("bottom", &[]),
+    VariantDescriptor::new("sides", &[]),
+    external!("from_part", SELECTOR_SHAPE_NAME),
 ]);
 
 const EDGE: SlotDescriptor = rec(R::EdgeSelector);
@@ -75,6 +90,13 @@ pub(super) static EDGE_SELECTOR: RecordDescriptor = RecordDescriptor::external(&
     external!("and", array(&EDGE)),
     external!("or", array(&EDGE)),
     external!("not", EDGE),
+    VariantDescriptor::new("boolean_seam", &[]),
+    external!("on_seam", rec(R::SelectorOnSeam)),
+    VariantDescriptor::new("sharp", &[]),
+    VariantDescriptor::new("vertical", &[]),
+    VariantDescriptor::new("horizontal", &[]),
+    VariantDescriptor::new("top_rim", &[]),
+    VariantDescriptor::new("bottom_rim", &[]),
 ]);
 
 pub(super) static SELECTOR_BOX: RecordDescriptor =
@@ -87,6 +109,9 @@ pub(super) static SELECTOR_FACE_TAG: RecordDescriptor = RecordDescriptor::plain(
     req("tag", STRING),
     req("match_mode", tokens(&["any", "both"])),
 ]);
+
+pub(super) static SELECTOR_ON_SEAM: RecordDescriptor =
+    RecordDescriptor::plain(&[req("a", SELECTOR_SHAPE_NAME), req("b", SELECTOR_SHAPE_NAME)]);
 
 pub(super) static CREASE: RecordDescriptor = RecordDescriptor::plain(&[
     req("selector", EDGE),

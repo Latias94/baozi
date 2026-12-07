@@ -2,14 +2,93 @@ use super::{RecipeBuilder, insert_named, normalize_numbers, normalize_transform}
 use crate::error::ModelError;
 use crate::ops::subdivide::{CreaseRule, SubdivisionScheme};
 use crate::recipe::{
-    AttachToParent, CollisionProxyKind, ExternalCleanupStep, InstanceNode, MotionDef, NodeDef,
-    OscillationChannel, Recipe,
+    AttachToParent, AxisAlign, CollisionProxyKind, ExternalCleanupStep, InstanceNode, MotionDef,
+    NodeDef, OscillationChannel, Recipe,
 };
 use crate::rig::{SkeletonDef, SkinBindDef, WeightStrategy};
+use crate::selector::{FaceSelector, SelectorAssertion};
 use crate::socket::SocketRef;
 use crate::texture::TextureDef;
 
 impl RecipeBuilder {
+    /// Defines an inset with setback and signed cap depth in meters.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "matches the recipe operation fields"
+    )]
+    pub fn inset_faces(
+        self,
+        name: impl Into<String>,
+        source: impl Into<String>,
+        selector: FaceSelector,
+        distance: f64,
+        depth: f64,
+        individual: bool,
+        assertion: SelectorAssertion,
+    ) -> Self {
+        self.define(
+            name,
+            NodeDef::InsetFaces {
+                source: source.into(),
+                selector,
+                distance,
+                depth,
+                individual,
+                assertion,
+            },
+        )
+    }
+
+    /// Defines an extrusion with signed distance in meters and a cap scale.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "matches the recipe operation fields"
+    )]
+    pub fn extrude_faces(
+        self,
+        name: impl Into<String>,
+        source: impl Into<String>,
+        selector: FaceSelector,
+        distance: f64,
+        scale: f64,
+        individual: bool,
+        assertion: SelectorAssertion,
+    ) -> Self {
+        self.define(
+            name,
+            NodeDef::ExtrudeFaces {
+                source: source.into(),
+                selector,
+                distance,
+                scale,
+                individual,
+                assertion,
+            },
+        )
+    }
+
+    /// Aligns a source's bounds to a target on one or more specified axes.
+    pub fn align(
+        self,
+        name: impl Into<String>,
+        source: impl Into<String>,
+        target: impl Into<String>,
+        x: Option<AxisAlign>,
+        y: Option<AxisAlign>,
+        z: Option<AxisAlign>,
+    ) -> Self {
+        self.define(
+            name,
+            NodeDef::Align {
+                source: source.into(),
+                target: target.into(),
+                x,
+                y,
+                z,
+            },
+        )
+    }
+
     /// Defines an external scene with ordered host cleanup steps.
     pub fn condition_external(
         self,

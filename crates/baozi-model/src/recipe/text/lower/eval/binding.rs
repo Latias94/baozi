@@ -18,10 +18,7 @@ impl<'a> Lowerer<'a, '_> {
                 },
             }));
         }
-        if let Some(value) = self.bindings[self.binding_base..]
-            .iter()
-            .rev()
-            .find_map(|(key, value)| (key == name).then_some(value))
+        if let Some(value) = local_binding(&self.bindings[self.binding_base..], name)
             .or_else(|| self.globals.get(name))
         {
             charge_type(&value.ty, self.ledger)?;
@@ -45,6 +42,26 @@ impl<'a> Lowerer<'a, '_> {
             }
         };
         Ok(Some(Typed { ty, value }))
+    }
+
+    pub(in crate::recipe::text::lower) fn selector_shape_name(
+        &mut self,
+        name: String,
+        span: TextSpan,
+    ) -> Result<String, TextError> {
+        if self.in_part()
+            && self.loop_value(&name).is_none()
+            && let Some(Val::Shape(definition)) =
+                local_binding(&self.bindings[self.binding_base..], &name)
+                    .map(|binding| &binding.value)
+        {
+            self.ledger
+                .charge_memory(definition.len())
+                .map_err(|error| TextError::at(error, span))?;
+            Ok(definition.clone())
+        } else {
+            Ok(name)
+        }
     }
 
     pub(in crate::recipe::text::lower) fn call(
@@ -203,4 +220,11 @@ impl<'a> Lowerer<'a, '_> {
     pub(in crate::recipe::text::lower) fn in_part(&self) -> bool {
         self.calls.last().is_some_and(|frame| frame.is_part)
     }
+}
+
+fn local_binding<'a>(bindings: &'a [(String, Typed)], name: &str) -> Option<&'a Typed> {
+    bindings
+        .iter()
+        .rev()
+        .find_map(|(key, value)| (key == name).then_some(value))
 }

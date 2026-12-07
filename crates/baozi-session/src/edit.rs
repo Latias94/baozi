@@ -10,7 +10,7 @@ use baozi_model::recipe::{
 };
 use baozi_model::rig::SkeletonDef;
 use baozi_model::texture::TextureDef;
-use baozi_model::{ModelError, Recipe};
+use baozi_model::{ModelError, ModelLedger, Recipe};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, value::RawValue};
 use sha2::{Digest, Sha256};
@@ -293,6 +293,9 @@ impl EditOp {
             Self::SetParam { value, .. } => param(hash, value),
             Self::SetCompileProfile { profile } => {
                 hash.update(profile.smooth_angle_deg.to_bits().to_le_bytes());
+                if profile.normal_weighting == baozi_model::NormalWeighting::FaceWeighted {
+                    hash.update(b";normal_weighting=face_weighted");
+                }
             }
             _ => {}
         }
@@ -431,6 +434,7 @@ pub(crate) fn apply_ops_with_control(
         recipe_canonical_json: String::new(),
     };
     let mut slots = MaterialSlots::new(&mut candidate.recipe)?;
+    let mut rename_growth = ModelLedger::new(&budget.model);
     for op in ops {
         control.check().map_err(invalid_model)?;
         match op {
@@ -487,7 +491,13 @@ pub(crate) fn apply_ops_with_control(
                 candidate.compile_profile = *profile;
             }
             structural => {
-                apply_structural(&mut candidate.recipe, &mut slots, structural)?;
+                apply_structural(
+                    &mut candidate.recipe,
+                    &mut slots,
+                    structural,
+                    &mut rename_growth,
+                    control,
+                )?;
                 candidate.detach_template();
             }
         }
@@ -502,9 +512,10 @@ pub(crate) fn apply_ops_with_control(
             ),
         ));
     }
+    control.check().map_err(invalid_model)?;
     candidate.recipe_canonical_json = candidate
         .recipe
-        .to_canonical_json()
+        .to_canonical_json_bounded(&budget.model)
         .map_err(invalid_model)?;
     candidate.recipe =
         Recipe::from_json_bounded(candidate.recipe_canonical_json.as_bytes(), &budget.model)
@@ -529,6 +540,8 @@ fn apply_structural(
     recipe: &mut Recipe,
     slots: &mut MaterialSlots,
     op: &EditOp,
+    rename_growth: &mut ModelLedger,
+    control: CsgControl<'_>,
 ) -> Result<(), SessionError> {
     match op {
         EditOp::SetName { name } => recipe.name.clone_from(name),
@@ -542,19 +555,7 @@ fn apply_structural(
             from,
             to,
             rewrite_refs,
-        } => {
-            if from == to || recipe.defs.contains_key(to) {
-                return Err(invalid_edit(format!("definition {to:?} is already in use")));
-            }
-            let def = recipe
-                .defs
-                .remove(from)
-                .ok_or_else(|| missing("definition", from))?;
-            recipe.defs.insert(to.clone(), def);
-            if *rewrite_refs {
-                references::rename_def(recipe, from, to);
-            }
-        }
+        } => references::rename_def(recipe, from, to, *rewrite_refs, rename_growth, control)?,
         EditOp::PatchDefField { name, path, value } => {
             let def = recipe
                 .defs

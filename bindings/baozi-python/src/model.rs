@@ -15,7 +15,7 @@ use baozi::model::socket::Socket;
 use baozi::model::{
     CompileOptions, CompileStats, CompiledModel as CoreModel, DiagnosticSeverity,
     ExternalCleanupControl, ExternalCleanupReport, ExternalCleanupStep, ModelBudget, ModelError,
-    ModelErrorKind, ModelLedger, Recipe, compile_recipe,
+    ModelErrorKind, ModelLedger, NormalWeighting, Recipe, compile_recipe,
 };
 use baozi::{ImportLimits, Scene as CoreScene};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
@@ -154,6 +154,32 @@ impl CompiledModel {
             .import("json")?
             .call_method1("loads", (json,))?
             .cast_into::<PyList>()?)
+    }
+
+    /// Renders a diagnostic PNG of the compiled scene in its rest pose.
+    #[pyo3(signature = (*, mode="clay", width=1024, height=1024, show_overlay=true, ssao=false, show_dimensions=false, cancellation=None))]
+    #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
+    fn preview<'py>(
+        &self,
+        py: Python<'py>,
+        mode: &str,
+        width: u32,
+        height: u32,
+        show_overlay: bool,
+        ssao: bool,
+        show_dimensions: bool,
+        cancellation: Option<&Bound<'_, CancellationToken>>,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        self.scene.get().preview(
+            py,
+            mode,
+            width,
+            height,
+            show_overlay,
+            ssao,
+            show_dimensions,
+            cancellation,
+        )
     }
 
     /// Audits the compiled scene, using its compiled relations when checking contacts.
@@ -447,7 +473,7 @@ fn canonicalize_recipe_json(
 
 /// Compiles bounded v1 recipe JSON using assets supplied by the caller.
 #[pyfunction]
-#[pyo3(signature = (recipe_json, *, params=None, budget=None, engine="auto", validate_f32_precision=false, smooth_angle_deg=45.0, check_coarse_overlap=false, embed_mating_metadata=false, assets=None, cancellation=None))]
+#[pyo3(signature = (recipe_json, *, params=None, budget=None, engine="auto", validate_f32_precision=false, smooth_angle_deg=45.0, normal_weighting="triangle_area", check_coarse_overlap=false, embed_mating_metadata=false, assets=None, cancellation=None))]
 #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
 fn compile_recipe_json(
     py: Python<'_>,
@@ -457,6 +483,7 @@ fn compile_recipe_json(
     engine: &str,
     validate_f32_precision: bool,
     smooth_angle_deg: f64,
+    normal_weighting: &str,
     check_coarse_overlap: bool,
     embed_mating_metadata: bool,
     assets: Option<&Bound<'_, PyDict>>,
@@ -470,6 +497,7 @@ fn compile_recipe_json(
         engine,
         validate_f32_precision,
         smooth_angle_deg,
+        normal_weighting,
         check_coarse_overlap,
         embed_mating_metadata,
         assets,
@@ -479,7 +507,7 @@ fn compile_recipe_json(
 
 /// Compiles v1 JSON or `bzi 1` text, preserving BZI source locations on errors.
 #[pyfunction]
-#[pyo3(signature = (source, *, params=None, budget=None, engine="auto", validate_f32_precision=false, smooth_angle_deg=45.0, check_coarse_overlap=false, embed_mating_metadata=false, assets=None, cancellation=None))]
+#[pyo3(signature = (source, *, params=None, budget=None, engine="auto", validate_f32_precision=false, smooth_angle_deg=45.0, normal_weighting="triangle_area", check_coarse_overlap=false, embed_mating_metadata=false, assets=None, cancellation=None))]
 #[allow(clippy::too_many_arguments, reason = "public Python keyword options")]
 fn compile_recipe_text(
     py: Python<'_>,
@@ -489,6 +517,7 @@ fn compile_recipe_text(
     engine: &str,
     validate_f32_precision: bool,
     smooth_angle_deg: f64,
+    normal_weighting: &str,
     check_coarse_overlap: bool,
     embed_mating_metadata: bool,
     assets: Option<&Bound<'_, PyDict>>,
@@ -502,6 +531,7 @@ fn compile_recipe_text(
         engine,
         validate_f32_precision,
         smooth_angle_deg,
+        normal_weighting,
         check_coarse_overlap,
         embed_mating_metadata,
         assets,
@@ -523,6 +553,7 @@ fn compile_source(
     engine: &str,
     validate_f32_precision: bool,
     smooth_angle_deg: f64,
+    normal_weighting: &str,
     check_coarse_overlap: bool,
     embed_mating_metadata: bool,
     assets: Option<&Bound<'_, PyDict>>,
@@ -552,10 +583,20 @@ fn compile_source(
             ));
         }
     };
+    let normal_weighting = match normal_weighting {
+        "triangle_area" => NormalWeighting::TriangleArea,
+        "face_weighted" => NormalWeighting::FaceWeighted,
+        _ => {
+            return Err(PyValueError::new_err(
+                "normal_weighting must be 'triangle_area' or 'face_weighted'",
+            ));
+        }
+    };
     let options = CompileOptions {
         default_engine,
         validate_f32_export_precision: validate_f32_precision,
         smooth_angle_deg,
+        normal_weighting,
         check_coarse_overlap,
         embed_mating_metadata,
     };

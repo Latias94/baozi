@@ -217,6 +217,12 @@ comma-separated list to select flavors. Pass `-- --no-build` to test flavors you
 `edit`, `history`, `query`, and `build` take raw JSON arguments for their respective tools
 and return raw JSON receipts. Supply only the tool arguments, with no `tool` field. Pass an
 existing JSON string directly to preserve exact numeric lexemes and duplicate-key validation.
+Use a `set_compile_profile` edit with `normal_weighting: "face_weighted"` to select polygon-face-weighted
+normals. With either preview flavor, `build` accepts `renders` entries such as
+`{"filename":"clay.png","ssao":true}` and `{"filename":"parts.png","mode":"part_id","show_dimensions":true}`.
+Evaluated builds and lint queries report metric bounds, visible occurrence counts, and available
+contact evidence in `data.spatial_summary`.
+
 `editWithAssets(requestJson, paths, payloads)` takes normalized relative paths and parallel
 `Uint8Array` payloads. The Rust session still encodes those bytes as JSON for the intent
 digest, so the serialized intent can hit the request limit before the binary asset limit.

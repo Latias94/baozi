@@ -221,6 +221,7 @@ fn build(
     let options = CompileOptions {
         default_engine: args.engine(),
         validate_f32_export_precision: !args.no_f32_precision_check,
+        normal_weighting: args.normal_weighting.unwrap_or_default().into(),
         check_coarse_overlap: args.check_overlap,
         embed_mating_metadata: args.embed_mating_metadata,
         ..CompileOptions::default()
@@ -597,7 +598,9 @@ fn plan_previews(
     let Some(prefix) = &args.render else {
         return Ok(planned);
     };
-    let config = render::preview_config(args.layout, args.view(), args.size);
+    let config = render::preview_config(args.layout, args.view(), args.size)
+        .with_ssao(args.ssao)
+        .with_show_dimensions(args.show_dimensions);
     let modes = render::unique_modes(args.modes.as_deref().unwrap_or(&[RenderMode::Clay]));
     let multiple = modes.len() > 1;
     for mode in modes {

@@ -84,6 +84,7 @@ impl<'a> Targets<'a> {
         match def {
             NodeDef::Transform { source, .. }
             | NodeDef::Mirror { source, .. }
+            | NodeDef::Align { source, .. }
             | NodeDef::DefineSockets { source, .. }
             | NodeDef::ConditionExternal { source, .. }
             | NodeDef::FitBounds { source, .. } => self.shape(source, depth),
@@ -131,6 +132,8 @@ impl<'a> Targets<'a> {
             | NodeDef::Sweep { .. }
             | NodeDef::Loft { .. }
             | NodeDef::Shell { .. }
+            | NodeDef::InsetFaces { .. }
+            | NodeDef::ExtrudeFaces { .. }
             | NodeDef::Deform { .. }
             | NodeDef::BevelEdges { .. }
             | NodeDef::Subdivide { .. }

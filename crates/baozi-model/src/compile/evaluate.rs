@@ -18,11 +18,7 @@ use crate::lower::scene_error;
 use crate::material::MaterialSlotId;
 use crate::math::{IDENTITY, Mat4D, Vec3D, mul, mul_scalar, normalize, scale, translate};
 use crate::mesh::PolyMesh;
-use crate::ops::{self, DeformKind};
 use crate::recipe::{AttachToParent, MirrorAxis, NodeDef};
-use crate::socket::Socket;
-
-type NamedSockets = Arc<BTreeMap<String, Socket>>;
 
 impl Evaluator<'_, '_> {
     pub(super) fn eval(&mut self, name: &str) -> Result<Arc<Evaluated>, ModelError> {
@@ -62,142 +58,21 @@ impl Evaluator<'_, '_> {
                 }] = -1.0;
                 self.transformed(source, scale(factors))
             }
-            NodeDef::Shell {
+            NodeDef::Align {
                 source,
-                thickness,
-                direction,
-                open_faces,
-                assertion,
-            } => {
-                let (mesh, sockets) = self.modifier_input(source, None)?;
-                let mesh = ops::shell::make_shell_with_control(
-                    &mesh,
-                    *thickness,
-                    *direction,
-                    open_faces.as_ref(),
-                    assertion,
-                    &mut self.ledger,
-                    self.control,
-                )?;
-                Ok(Evaluated {
-                    sockets,
-                    ..polygon(mesh)
-                })
-            }
-            NodeDef::Deform {
-                source,
-                deform,
-                segments,
-            } => {
-                let (mesh, sockets) = self.modifier_input(source, Some(*deform))?;
-                let mesh = ops::deform::make_deform_with_control(
-                    &mesh,
-                    *deform,
-                    *segments,
-                    &mut self.ledger,
-                    self.control,
-                )?;
-                Ok(Evaluated {
-                    sockets,
-                    ..polygon(mesh)
-                })
-            }
-            NodeDef::BevelEdges {
-                source,
-                selector,
-                width,
-                segments,
-                assertion,
-            } => {
-                let (mesh, sockets) = self.modifier_input(source, None)?;
-                let replacement = ops::bevel_edges::bevel_replacement_with_control(
-                    &mesh,
-                    selector,
-                    *width,
-                    *segments,
-                    assertion,
-                    &mut self.ledger,
-                    self.control,
-                )?;
-                let value = match replacement {
-                    Some(mesh) => polygon(mesh),
-                    None => polygon_arc(mesh),
-                };
-                Ok(Evaluated { sockets, ..value })
-            }
-            NodeDef::Subdivide {
-                source,
-                levels,
-                scheme,
-                creases,
-                smooth_normals,
-            } => {
-                let (mesh, sockets) = self.modifier_input(source, None)?;
-                let mesh = ops::subdivide::subdivide_with_control(
-                    &mesh,
-                    *levels,
-                    *scheme,
-                    creases,
-                    *smooth_normals,
-                    &mut self.ledger,
-                    self.control,
-                )?;
-                Ok(Evaluated {
-                    sockets,
-                    ..polygon(mesh)
-                })
-            }
-            NodeDef::PaintMaterial {
-                source,
-                selector,
-                material,
-                assertion,
-            } => {
-                let slot = self.material(material)?;
-                let mut value = self.eval(source)?.as_ref().clone();
-                let Shape::Polygon(mesh, counts) = &mut value.shape else {
-                    return Err(needs_polygon());
-                };
-                let faces = selector.select_with_control(mesh, &mut self.ledger, self.control)?;
-                assertion.check(faces.len())?;
-                if faces.is_empty() {
-                    return Ok(value);
-                }
-                bill_mesh_copy(&mut self.ledger, *counts)?;
-                let mesh = Arc::make_mut(mesh);
-                for id in faces {
-                    self.control.check()?;
-                    mesh.faces[id.0 as usize].meta.material = slot;
-                }
-                Ok(value)
-            }
-            NodeDef::TagFaces {
-                source,
-                selector,
-                tag,
-                assertion,
-            } => {
-                let mut value = self.eval(source)?.as_ref().clone();
-                let Shape::Polygon(mesh, counts) = &mut value.shape else {
-                    return Err(needs_polygon());
-                };
-                let faces = selector.select_with_control(mesh, &mut self.ledger, self.control)?;
-                assertion.check(faces.len())?;
-                if faces.is_empty() {
-                    return Ok(value);
-                }
-                bill_mesh_copy(&mut self.ledger, *counts)?;
-                let mesh = Arc::make_mut(mesh);
-                let tag = mesh.tags.intern(tag);
-                for id in faces {
-                    self.control.check()?;
-                    let tags = &mut mesh.faces[id.0 as usize].meta.tags;
-                    if !tags.contains(&tag) {
-                        tags.push(tag);
-                    }
-                }
-                Ok(value)
-            }
+                target,
+                x,
+                y,
+                z,
+            } => self.align(source, target, [*x, *y, *z]),
+            NodeDef::InsetFaces { .. }
+            | NodeDef::ExtrudeFaces { .. }
+            | NodeDef::Shell { .. }
+            | NodeDef::Deform { .. }
+            | NodeDef::BevelEdges { .. }
+            | NodeDef::Subdivide { .. }
+            | NodeDef::PaintMaterial { .. }
+            | NodeDef::TagFaces { .. } => self.eval_modifier(op, name),
             NodeDef::DefineSockets { source, sockets } => {
                 let mut value = self.eval(source)?.as_ref().clone();
                 self.ledger
@@ -361,73 +236,24 @@ impl Evaluator<'_, '_> {
                     ));
                 }
                 let engine = engine.unwrap_or(self.options.default_engine);
-                let left = self.eval(left)?;
-                let right = self.eval(right)?;
-                let left = self.solid(&left, &IDENTITY, None, engine, 1)?;
-                let right = self.solid(&right, &IDENTITY, None, engine, 1)?;
-                let solid = left.boolean(&right, *op, engine, &mut self.ledger, self.control)?;
+                let left_value = self.eval(left)?;
+                let right_value = self.eval(right)?;
+                let mut placed_left = self.solid(&left_value, &IDENTITY, None, engine, 1)?;
+                let mut placed_right = self.solid(&right_value, &IDENTITY, None, engine, 1)?;
+                placed_left.stamp_origin(left, &mut self.ledger, self.control)?;
+                placed_right.stamp_origin(right, &mut self.ledger, self.control)?;
+                let solid = placed_left.boolean(
+                    &placed_right,
+                    *op,
+                    engine,
+                    &mut self.ledger,
+                    self.control,
+                )?;
                 let bounds = solid.bounds();
                 Ok(Evaluated::new(Shape::Solid(Arc::new(solid)), bounds))
             }
             _ => unreachable!("primitive operations are handled before graph operations"),
         }
-    }
-
-    fn modifier_input(
-        &mut self,
-        source: &str,
-        deform: Option<DeformKind>,
-    ) -> Result<(Arc<PolyMesh>, NamedSockets), ModelError> {
-        let source = self.eval(source)?;
-        let Shape::Polygon(mesh, counts) = &source.shape else {
-            return Err(ModelError::new(
-                ModelErrorKind::InvalidRecipe,
-                "modifier requires a Track A polygon solid",
-            ));
-        };
-        let mut mesh = Arc::clone(mesh);
-        if source.mat != IDENTITY {
-            bill_mesh_copy(&mut self.ledger, *counts)?;
-            // transform stages a second set of faces and may rebuild reflected adjacency.
-            let corners = mesh.half_edges().len();
-            self.ledger.charge_buffer(corners, 192)?;
-            self.ledger.charge_work(crate::budget::product(
-                corners,
-                1 + corners.checked_ilog2().unwrap_or(0) as usize,
-            )?)?;
-            for face in &mesh.faces {
-                self.control.check()?;
-                self.ledger.charge_buffer(face.meta.tags.len(), 8)?;
-            }
-            for name in mesh.tags.names() {
-                self.control.check()?;
-                self.ledger.charge_buffer(name.len(), 2)?;
-            }
-            Arc::make_mut(&mut mesh).transform(&source.mat)?;
-            self.control.check()?;
-        }
-        if source.sockets.is_empty() || (source.mat == IDENTITY && deform.is_none()) {
-            return Ok((mesh, Arc::clone(&source.sockets)));
-        }
-        let count = source.sockets.len();
-        self.ledger.charge_work(count)?;
-        self.ledger
-            .charge_buffer(count, size_of::<Socket>() * 3 + size_of::<String>())?;
-        let mut sockets = Vec::with_capacity(count);
-        for socket in source.sockets.values() {
-            self.control.check()?;
-            self.ledger.charge_buffer(socket.name.len(), 3)?;
-            sockets.push(socket.transform(&source.mat)?);
-        }
-        if let Some(deform) = deform {
-            let bounds = mesh.aabb().ok_or_else(|| {
-                ModelError::new(ModelErrorKind::InvalidRecipe, "empty deform source")
-            })?;
-            sockets =
-                ops::deform::deform_sockets_with_control(&sockets, bounds, deform, self.control)?;
-        }
-        let sockets = sockets.into_iter().map(|s| (s.name.clone(), s)).collect();
-        Ok((mesh, Arc::new(sockets)))
     }
 
     fn external(&mut self, logical_ref: &str) -> Result<Scene, ModelError> {
@@ -532,27 +358,11 @@ impl Evaluator<'_, '_> {
     }
 }
 
-fn bill_mesh_copy(
-    ledger: &mut crate::ModelLedger,
-    (vertices, triangles): (usize, usize),
-) -> Result<(), ModelError> {
-    ledger.charge_geometry(vertices, triangles)?;
-    ledger.charge_buffer(vertices, 40)?;
-    ledger.charge_buffer(triangles, 192)
-}
-
-fn needs_polygon() -> ModelError {
-    ModelError::new(
-        ModelErrorKind::InvalidRecipe,
-        "logical face selection requires a polygonal solid before CSG lowering",
-    )
-}
-
 pub(super) fn polygon(mesh: PolyMesh) -> Evaluated {
     polygon_arc(Arc::new(mesh))
 }
 
-fn polygon_arc(mesh: Arc<PolyMesh>) -> Evaluated {
+pub(super) fn polygon_arc(mesh: Arc<PolyMesh>) -> Evaluated {
     let counts = (
         mesh.positions.len(),
         mesh.faces

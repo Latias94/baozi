@@ -5,17 +5,20 @@ use std::ops::Range;
 
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
-use crate::material::{FaceMeta, PlanarUvBasis, TagInterner, UvScaleMode};
+use crate::material::{FaceMeta, TagInterner, UvScaleMode};
 use crate::math::{
-    Mat4D, Vec3D, add, cross, det3, dot, invert_affine, is_finite, length, mul_scalar, normalize,
-    sub, transform_point, transform_vec,
+    Mat4D, Vec3D, add, cross, det3, dot, invert_affine, is_finite, length, normalize, sub,
+    transform_point,
 };
 use crate::socket::Aabb64;
 
 mod adjacency;
+mod edge_marks;
 mod face_surface;
+mod logical_faces;
 mod validation;
 
+pub use edge_marks::EdgeMarks;
 pub(crate) use face_surface::BoundaryNormals;
 use face_surface::FaceSurface;
 
@@ -112,10 +115,15 @@ pub struct PolyMesh {
     pub faces: Vec<Face>,
     /// Interned tag names local to the mesh.
     pub tags: TagInterner,
+    /// Interned part names used by face provenance.
+    pub origins: TagInterner,
     adjacency: Adjacency,
     face_surfaces: Vec<FaceSurface>,
+    logical_face_groups: Vec<FaceId>,
     construction_edges: BTreeSet<[VertId; 2]>,
     hard_edges: BTreeSet<[VertId; 2]>,
+    boolean_seam_edges: BTreeSet<[VertId; 2]>,
+    triangulation_diagonals: BTreeSet<[VertId; 2]>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -149,10 +157,14 @@ impl PolyMesh {
             positions,
             faces,
             tags,
+            origins: TagInterner::default(),
             adjacency,
             face_surfaces,
+            logical_face_groups: Vec::new(),
             construction_edges: BTreeSet::new(),
             hard_edges: BTreeSet::new(),
+            boolean_seam_edges: BTreeSet::new(),
+            triangulation_diagonals: BTreeSet::new(),
         })
     }
 
@@ -161,14 +173,41 @@ impl PolyMesh {
     pub fn rebuild_adjacency(&mut self) -> Result<(), ModelError> {
         self.ensure_tessellation_boundaries()?;
         self.adjacency = Adjacency::build(self.positions.len(), &self.faces)?;
-        self.hard_edges.retain(|edge| {
-            self.adjacency
-                .edges
-                .binary_search_by_key(edge, |entry| entry.vertices)
-                .is_ok()
-        });
+        let mut delivered = BTreeSet::new();
+        if !(self.hard_edges.is_empty()
+            && self.boolean_seam_edges.is_empty()
+            && self.triangulation_diagonals.is_empty())
+        {
+            for (face, surface) in self.faces.iter().zip(&self.face_surfaces) {
+                if let FaceSurface::Tessellated { local_tris } = surface {
+                    for triangle in local_tris {
+                        let vertices = triangle.map(|i| face.corners[i as usize].vertex);
+                        delivered.extend(
+                            (0..3).map(|i| canonical_edge(vertices[i], vertices[(i + 1) % 3])),
+                        );
+                    }
+                }
+            }
+        }
+        for marks in [
+            &mut self.hard_edges,
+            &mut self.boolean_seam_edges,
+            &mut self.triangulation_diagonals,
+        ] {
+            marks.retain(|edge| {
+                delivered.contains(edge)
+                    || self
+                        .adjacency
+                        .edges
+                        .binary_search_by_key(edge, |entry| entry.vertices)
+                        .is_ok()
+            });
+        }
         self.face_surfaces
             .resize(self.faces.len(), FaceSurface::Planar);
+        if self.logical_face_groups.len() != self.faces.len() {
+            self.logical_face_groups.clear();
+        }
         Ok(())
     }
 
@@ -183,6 +222,7 @@ impl PolyMesh {
         &self.hard_edges
     }
 
+    #[cfg(test)]
     pub(crate) fn mark_hard_edge(&mut self, a: VertId, b: VertId) {
         self.hard_edges.insert(canonical_edge(a, b));
     }
@@ -343,20 +383,19 @@ impl PolyMesh {
         self.ensure_tessellation_boundaries()?;
         let mut faces = self.faces.clone();
         for face in &mut faces {
-            if let Some(basis) = face.meta.uv_basis {
-                let basis = transformed_basis(basis, face.meta.uv_scale_mode, mat, &inverse)?;
-                if face.meta.uv_scale_mode == UvScaleMode::WorldTexelDensity {
-                    for corner in &mut face.corners {
-                        let point = checked_point(&positions, corner.vertex)?;
-                        corner.uv0 = basis.project(point);
-                        if corner.uv0.iter().any(|value| !value.is_finite()) {
-                            return Err(ModelError::singular_transform(
-                                "transform produced a non-finite UV",
-                            ));
-                        }
+            face.meta.place_uv_basis(mat, &inverse)?;
+            if let Some(basis) = face.meta.uv_basis
+                && face.meta.uv_scale_mode == UvScaleMode::WorldTexelDensity
+            {
+                for corner in &mut face.corners {
+                    let point = checked_point(&positions, corner.vertex)?;
+                    corner.uv0 = basis.project(point);
+                    if corner.uv0.iter().any(|value| !value.is_finite()) {
+                        return Err(ModelError::singular_transform(
+                            "transform produced a non-finite UV",
+                        ));
                     }
                 }
-                face.meta.uv_basis = Some(basis);
             }
             if reflected {
                 face.corners.reverse();
@@ -563,45 +602,6 @@ fn area_vector_with(
         previous = current;
     }
     Ok(area)
-}
-
-fn transformed_basis(
-    basis: PlanarUvBasis,
-    mode: UvScaleMode,
-    mat: &Mat4D,
-    inverse: &Mat4D,
-) -> Result<PlanarUvBasis, ModelError> {
-    let project_axis = |axis| {
-        let covector = std::array::from_fn(|column| {
-            dot(
-                axis,
-                [inverse[0][column], inverse[1][column], inverse[2][column]],
-            )
-        });
-        if mode == UvScaleMode::WorldTexelDensity && length(axis) > 0.0 {
-            mul_scalar(covector, length(transform_vec(mat, axis)) / length(axis))
-        } else {
-            covector
-        }
-    };
-    let origin = transform_point(mat, basis.origin);
-    let u_axis = project_axis(basis.u_axis);
-    let v_axis = project_axis(basis.v_axis);
-    if !is_finite(origin)
-        || !is_finite(u_axis)
-        || !is_finite(v_axis)
-        || !basis.texels_per_meter.is_finite()
-    {
-        return Err(ModelError::singular_transform(
-            "transform produced a non-finite UV basis",
-        ));
-    }
-    Ok(PlanarUvBasis {
-        origin,
-        u_axis,
-        v_axis,
-        ..basis
-    })
 }
 
 fn non_manifold(message: impl Into<String>) -> ModelError {

@@ -11,6 +11,112 @@ const M5_REQUEST: &str = concat!(
 const M5_DIGEST: &str = "a1301b6b465a2b3b10df4045188ba5eee399e1b25d1878f5ea57d49010a76b54";
 
 #[test]
+fn legacy_render_keeps_its_intent_bytes() {
+    let legacy = M5_REQUEST.replace(
+        r#""renders":[]"#,
+        r#""renders":[{"filename":"clay.png","mode":"clay","view":"iso","size":256}]"#,
+    );
+    let request: SessionRequest = serde_json::from_str(&legacy).unwrap();
+    let session = Session::new(MemoryStore::new());
+    assert_eq!(serde_json::to_string(&request).unwrap(), legacy);
+    assert_eq!(
+        session.intent_digest(&request).unwrap(),
+        "a7c783676efd148c47c8da43995eb6bf29ef608806fde3b01d9eec5f5370730b",
+    );
+}
+
+#[test]
+fn legacy_compile_profile_replays_and_weighting_changes_revision_identity() {
+    const PROFILE: &str = concat!(
+        r#"{"default_engine":"auto","validate_f32_export_precision":false,"smooth_angle_deg":30.0,"#,
+        r#""check_coarse_overlap":false,"embed_mating_metadata":false}"#,
+    );
+    let legacy = M5_REQUEST.replace("m5-strict", "legacy-profile").replace(
+        r#""refresh_assets":false}]"#,
+        &format!(r#""refresh_assets":false}},{{"op":"set_compile_profile","profile":{PROFILE}}}]"#),
+    );
+    let control = SessionControl::default();
+    let session = Session::new(MemoryStore::new());
+    let request: SessionRequest = serde_json::from_str(&legacy).unwrap();
+    assert_eq!(serde_json::to_string(&request).unwrap(), legacy);
+    assert_eq!(
+        session.intent_digest(&request).unwrap(),
+        "8eca4ce6d208721792dc940e2dfcb5fdf5bd934a968d1baa016d91a4372cfcef"
+    );
+    let first = session.execute(request, &control).unwrap();
+    assert!(first.committed);
+
+    let revision_id = first.head.recipe_rev.as_deref().unwrap();
+    let store = session.store.maint(false, &control).unwrap();
+    let bytes = store
+        .get_object(ObjectKind::RecipeRev, revision_id)
+        .unwrap();
+    assert!(
+        std::str::from_utf8(&bytes)
+            .unwrap()
+            .contains(&format!(r#""compile_profile":{PROFILE}"#))
+    );
+    let (stored, inputs) = read_revision_with_inputs(&store, Some(revision_id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.compile_profile.normal_weighting,
+        baozi_model::NormalWeighting::TriangleArea
+    );
+    assert_eq!(
+        object_id(
+            ObjectKind::RecipeRev,
+            &encode_revision(&stored, &inputs).unwrap()
+        ),
+        revision_id
+    );
+    drop(store);
+
+    let with_weighting = |weighting| {
+        legacy.replace(
+            PROFILE,
+            &format!(
+                r#"{},"normal_weighting":"{weighting}"}}"#,
+                &PROFILE[..PROFILE.len() - 1]
+            ),
+        )
+    };
+    let replay = session
+        .execute_json(&with_weighting("triangle_area"), &control)
+        .unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.head.recipe_rev, first.head.recipe_rev);
+    assert_eq!(replay.build_key, first.build_key);
+
+    let weighted = with_weighting("face_weighted");
+    assert_eq!(
+        session.execute_json(&weighted, &control).unwrap_err().kind,
+        SessionErrorKind::IdempotencyConflict
+    );
+    let second = session
+        .execute_json(
+            &weighted.replace("legacy-profile", "weighted-profile"),
+            &control,
+        )
+        .unwrap();
+    assert!(second.committed, "{:?}", second.gate_failures);
+    assert!(second.changed_parts.unwrap().profile_changed);
+    assert_ne!(second.head.recipe_rev, first.head.recipe_rev);
+    assert_ne!(second.build_key, first.build_key);
+
+    let restored = session
+        .execute_json(
+            &with_weighting("triangle_area").replace("legacy-profile", "restored-profile"),
+            &control,
+        )
+        .unwrap();
+    assert!(restored.committed);
+    assert!(restored.changed_parts.unwrap().profile_changed);
+    assert_eq!(restored.head.recipe_rev, first.head.recipe_rev);
+    assert_eq!(restored.build_key, first.build_key);
+}
+
+#[test]
 fn m5_request_with_an_export_and_checkout_keeps_its_intent_digest() {
     let legacy = M5_REQUEST.replace(
         r#""exports":[]"#,

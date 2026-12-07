@@ -119,6 +119,48 @@ rim = body | bevel_edges(
 root {source: rim}
 ```
 
+### Semantic and provenance selectors
+
+Face and edge selectors work after Boolean operations and compose with typed `and`, `or`, and `not` records. Use these selectors in the corresponding face or edge selector fields.
+
+| Selector | Matches |
+| --- | --- |
+| `top` | Face normals within 15 degrees of +Y. |
+| `bottom` | Face normals within 15 degrees of -Y. |
+| `sides` | Face normals within 15 degrees of the XZ plane. |
+| `from("body")` | Faces originating from the named definition. |
+| `boolean_seam` | Edges introduced by a Boolean operation. |
+| `on_seam("body", "tool")` | Boolean seams with one incident face from each named operand. |
+| `sharp` | Edges with an unsigned dihedral angle of at least 30 degrees. |
+| `vertical` | Edge directions within 15 degrees of the Y axis. |
+| `horizontal` | Edge directions within 15 degrees of the XZ plane. |
+| `top_rim` | Edges with exactly one incident boundary normal within 15 degrees of +Y. |
+| `bottom_rim` | Edges with exactly one incident boundary normal within 15 degrees of -Y. |
+
+The JSON forms of `from("body")` and `on_seam("body", "tool")` are `{"from_part":"body"}` and `{"on_seam":{"a":"body","b":"tool"}}`. They refer to definition origins. User tags are independent. A surviving face can carry several origins after nested Booleans. For distinct operands, `on_seam` requires the named origins on opposite incident faces exclusively. Pass the same name twice to select a Boolean seam whose incident faces both carry that origin. Newly created bevel strips have no origin. The two call forms are recognized inside selector slots.
+
+### Face operations and alignment
+
+`inset_faces(source, selector, distance, depth, individual, assertion)` sets selected faces back by a positive metric distance. `depth` moves the inset cap along its outward normal and defaults to zero. `extrude_faces(source, selector, distance, scale, individual, assertion)` displaces selected faces by a signed metric distance and scales the cap about its region centroid. `scale` defaults to 1. Both operations default to connected-region processing, with inset regions split at non-coplanar faces. Set `individual: true` for per-face processing. Use `non_empty` for an assertion that requires selected faces. The generated faces carry `inset_cap`, `inset_wall`, `extrude_cap`, or `extrude_wall` tags.
+
+`shell` offsets closed polygon solids, including supported non-convex shapes and multiple components. Select openings with `open_faces`. Face operations and shells reject colliding or invalid geometry.
+
+`align` translates a source shape using evaluated bounds anchors on a target shape. Specify one or more axes using `x:`, `y:`, or `z:`. Each axis accepts `source` and `target` anchors (`min`, `center`, or `max`) and an optional signed length `offset` (default zero). Unspecified axes retain their original position. The result carries the source geometry and its sockets.
+
+```bzi
+bzi 1
+body = cylinder(72mm, 80mm, 8)
+tool = box(200mm, 30mm, 200mm) | translate(0, -40mm, 0)
+cut = body | difference(tool)
+beveled = cut | bevel_edges(on_seam("body", "tool"), 1mm)
+inset = beveled | inset_faces({and: [bottom, from("tool")]}, 5mm, -2mm, false, non_empty)
+housing = shell {source: inset, thickness: 0.5mm, open_faces: top, assertion: non_empty}
+lid_raw = box(60mm, 12mm, 50mm)
+lid = lid_raw | align(housing, y: {source: min, target: max, offset: 3mm})
+root {source: housing, name: "housing"}
+root {source: lid, name: "lid"}
+```
+
 ## Check, format, build, and checkout
 
 The installed `baozi(1)` manual includes the `check` and `fmt` command guides.
@@ -132,6 +174,8 @@ baozi apply pads.bzi --init --session work --param pitch=35mm
 baozi session edit --session work --set param.pitch=40mm --set param.count=4
 baozi checkout-recipe --session work --out edited.bzi --format bzi --template
 ```
+
+Compile with `baozi build housing.bzi -o housing.glb --normal-weighting face-weighted` to use logical polygon-face-weighted smooth normals. The default is `triangle-area`. Use `baozi render housing.glb clay.png --mode clay --ssao` to inspect occlusion and `baozi render housing.glb parts.png --mode part-id --show-dimensions` to identify visible mesh occurrences and read metric dimensions. Session edits set the `normal_weighting` field of `set_compile_profile` to `face_weighted` or `triangle_area`.
 
 `baozi check` accepts one or more `.bzi` or `.json` inputs and accepts `-` once for stdin. It detects the recipe format from the content, resolves parameters, and checks references without evaluating geometry or reading external assets. `--fail-on` defaults to `error` and also accepts `warning` and `info`. Both reported and omitted diagnostics count toward the threshold. The exit status is 0 on success and 1 if any file fails. A malformed `--param` argument or a repeated parameter key is a usage error with exit status 2 and a message on stderr. `--json` returns `{passed, files}` after argument validation. Each file reports diagnostics, `dropped_diagnostics`, `max_dropped_severity`, `lowered_digest`, and expansion `stats`. Locations use 1-based lines and columns and half-open `byte_span: {start, end}` offsets in the original source. Entries without a source location use `null`. `loop_iterations` contains ordered `[name, integer]` pairs.
 

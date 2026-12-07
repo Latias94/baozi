@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::ModelError;
 use crate::budget::{overflow, product};
-use crate::material::{FaceMeta, MaterialSlotId, TagId, TagInterner};
+use crate::material::{FaceMeta, MaterialSlotId, OriginSet, TagId, TagInterner};
 use crate::math::{Vec3D, cross, dot, length, sub};
 use crate::mesh::{Corner, EdgeId, Face, FaceId, HalfEdgeId, PolyMesh, VertId};
 
@@ -13,7 +13,7 @@ use super::boundary_splits::{
     expand_corners, expanded, order_splits, push_unique, restore_marks, ring_has_splits,
 };
 use super::chamfer_uv::{Frames, planar_uv};
-use super::geometry::{Geometry, Layout, Rail, tolerance, unit};
+use super::geometry::{Geometry, Layout, Rail, Vertex, tolerance, unit};
 use super::pinches::Pinches;
 use super::seams::{self, Piece};
 use super::uv::{Sampler, UvMap, order_chamfer};
@@ -50,6 +50,7 @@ pub(super) fn build(
     order_splits(&mut arena, work)?;
     let source = geometry.source;
     charge_tag_interner(&source.tags, work.ledger, work.control)?;
+    charge_tag_interner(&source.origins, work.ledger, work.control)?;
     let mut output = Output {
         faces: work.vec(source.faces.len())?,
         owners: work.vec(source.faces.len())?,
@@ -235,9 +236,13 @@ fn common_edges(
         let end = if at(a1) <= at(b1) { a1 } else { b1 };
         let remaining = at(end) - at(start);
         if remaining <= tolerance(original_length) || remaining < 1e-4 * original_length {
-            return Err(invalid(
-                "bevel leaves insufficient clearance on an unselected edge",
-            ));
+            let vertex = if at(start) >= original_length - at(end) {
+                source_a.origin
+            } else {
+                source_a.destination
+            };
+            return Err(Vertex::new(geometry, vertex, work)?
+                .clearance_error("bevel leaves insufficient clearance"));
         }
         middle[a.0 as usize] = Some([start, end]);
         middle[b.0 as usize] = Some([end, start]);
@@ -304,6 +309,7 @@ impl Output {
             material,
             smoothing_group: self.bevel_sg,
             tags,
+            origins: OriginSet::Assigned(Vec::new()),
             ..FaceMeta::default()
         })
     }
@@ -345,8 +351,10 @@ impl Output {
         if verbatim(source, id, loops, work)? {
             work.ledger
                 .charge_buffer(original.corners.len(), size_of::<Corner>())?;
-            work.ledger
-                .charge_buffer(original.meta.tags.len(), size_of::<TagId>())?;
+            work.ledger.charge_buffer(
+                original.meta.tags.len() + original.meta.origins.len(),
+                size_of::<TagId>(),
+            )?;
             work.step(original.corners.len())?;
             return self.push(original.clone(), owner, Some(id), work);
         }
@@ -396,15 +404,7 @@ impl Output {
             for [&a, &b] in polygon::edges(&vertices) {
                 work.step(1)?;
                 if !boundary.contains(&key(a, b)) {
-                    arena.mark(
-                        a,
-                        b,
-                        Marks {
-                            construction: true,
-                            ..Marks::default()
-                        },
-                        work,
-                    )?;
+                    arena.mark(a, b, Marks::CONSTRUCTION, work)?;
                 }
             }
             self.retain_face(owner, &vertices, &arena.points, &uv, work)?;
@@ -430,7 +430,7 @@ impl Output {
         }
         let meta = uv.meta();
         work.ledger
-            .charge_buffer(meta.tags.len(), size_of::<TagId>())?;
+            .charge_buffer(meta.tags.len() + meta.origins.len(), size_of::<TagId>())?;
         self.push(
             Face {
                 corners,
@@ -621,8 +621,8 @@ impl Output {
                 corner.vertex = remap[corner.vertex.0 as usize].expect("kept vertex");
             }
         }
-        let mesh = PolyMesh::new_with_control(points, self.faces, self.tags, work.control)?;
-        let mut mesh = mesh;
+        let mut mesh = PolyMesh::new_with_control(points, self.faces, self.tags, work.control)?;
+        mesh.origins = source.origins.clone();
         for (index, (&owner, &untouched)) in self.owners.iter().zip(&self.untouched).enumerate() {
             work.step(1)?;
             tessellate(
@@ -650,8 +650,25 @@ fn tessellate(
     if let Some(before) = untouched {
         if let Some(triangles) = source.tessellated_face_with(before, &mut || work.step(1))? {
             let mut copy = work.vec(triangles.len())?;
-            copy.extend_from_slice(triangles);
-            work.step(triangles.len())?;
+            let n = source.faces[before.0 as usize].corners.len() as u32;
+            for &[a, b, c] in triangles {
+                work.step(1)?;
+                copy.push([a, b, c]);
+                for [start, end] in [[a, b], [b, c], [c, a]] {
+                    if start >= end || end == start + 1 || (start, end) == (0, n - 1) {
+                        continue;
+                    }
+                    let vertices = |mesh: &PolyMesh, face: FaceId| {
+                        [start, end].map(|i| mesh.faces[face.0 as usize].corners[i as usize].vertex)
+                    };
+                    let marks = source.edge_marks(vertices(source, before));
+                    if !marks.is_empty() {
+                        work.ledger.charge_buffer(marks.count(), MAP_ENTRY_BYTES)?;
+                        let [p, q] = vertices(mesh, id);
+                        mesh.mark_edge_categories(p, q, marks);
+                    }
+                }
+            }
             mesh.set_face_tessellation(id, copy)?;
         }
         return Ok(());

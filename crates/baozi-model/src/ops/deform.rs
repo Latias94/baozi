@@ -321,6 +321,8 @@ pub(crate) fn make_deform_with_control(
         )?;
         charge_tags(source, ledger, control)?;
         ledger.charge_buffer(source.hard_edges().len(), 64)?;
+        ledger.charge_buffer(source.boolean_seam_edges().len(), 64)?;
+        ledger.charge_buffer(source.triangulation_diagonals().len(), 64)?;
         for face in &source.faces {
             control.check()?;
             ledger.charge_buffer(face.meta.tags.len(), 4)?;
@@ -378,6 +380,7 @@ pub(crate) fn make_deform_with_control(
                 .collect(),
         )?;
         mesh.faces[i].meta.uv_basis = None;
+        mesh.faces[i].meta.uv_metric_tangents = None;
     }
     mesh.positions = positions;
     mesh.validate_surface_mesh_with_control(ledger, control)?;

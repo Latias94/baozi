@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 fn node_catalog_matches_model_metadata_in_order() {
     let nodes = registry::node_ops();
     let descriptors = metadata::node_ops();
-    assert_eq!(nodes.len(), 31);
+    assert_eq!(nodes.len(), 34);
     assert_eq!(nodes.len(), descriptors.len());
     for (operation, descriptor) in nodes.iter().zip(descriptors) {
         assert_eq!(operation.name, descriptor.name);
@@ -29,15 +29,15 @@ fn node_catalog_matches_model_metadata_in_order() {
 }
 
 #[test]
-fn operation_fields_and_examples_match_the_pre_migration_snapshots() {
+fn operation_fields_and_examples_match_the_registry_snapshots() {
     for (operations, expected) in [
         (
             registry::node_ops(),
-            "deec994f44ace30fc372d7dd850003b1b0971694b4487064bb1e9d8cb11094f0",
+            "2d2cc0892d1561f71c697a0d5eaa28fbe73fb85bc6fef0c35c2a75e85c326494",
         ),
         (
             registry::edit_ops(),
-            "4723e380ffdad3d8024c27b30018cb159bf8507fccffee78462dbce75ec3063f",
+            "7e8b3631a34f3a0915bd9a73a1985ab42fcab2e179e06a45bf18642a167f0909",
         ),
         (
             registry::tools(),
@@ -90,6 +90,16 @@ fn legacy_patch_lengths_keep_their_bits_and_reject_invalid_indices() {
 }
 
 #[test]
+fn describe_align_requires_at_least_one_non_null_axis() {
+    let description = registry::describe(Some("align")).unwrap();
+    let schema = &description["node_ops"][0]["schema"];
+    assert_eq!(schema["required"], json!(["op", "source", "target"]));
+    let choices = ["x", "y", "z"]
+        .map(|axis| json!({"required": [axis], "properties": {(axis): {"not": {"type": "null"}}}}));
+    assert_eq!(schema["anyOf"], json!(choices));
+}
+
+#[test]
 fn describe_replacement_accepts_object_or_string_and_exposes_parameter_shapes() {
     let description = registry::describe(Some("replace_recipe")).unwrap();
     let recipe = &description["edit_ops"][0]["schema"]["properties"]["recipe"];
@@ -132,6 +142,18 @@ fn describe_leaves_generic_float_overrides_without_a_fixed_unit() {
         .find(|slot| slot["properties"]["kind"]["const"] == "float")
         .unwrap();
     assert_eq!(tagged_float["properties"]["value"], *float);
+}
+
+#[test]
+fn describe_compile_profile_exposes_normal_weighting_and_its_legacy_default() {
+    let edit = registry::describe(Some("set_compile_profile")).unwrap();
+    let profile = &edit["edit_ops"][0]["schema"]["properties"]["profile"]["properties"];
+    assert_eq!(
+        profile["normal_weighting"],
+        json!({
+            "default": "triangle_area", "enum": ["triangle_area", "face_weighted"], "type": "string"
+        })
+    );
 }
 
 #[test]

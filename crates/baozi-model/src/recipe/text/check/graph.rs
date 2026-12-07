@@ -7,7 +7,7 @@ use super::TextDiagnostic;
 use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind, ModelErrorSubject};
-use crate::recipe::{AttachToParent, InstanceNode, NodeDef, Recipe};
+use crate::recipe::{ALIGN_AXES_REQUIRED, AttachToParent, InstanceNode, NodeDef, Recipe};
 use crate::rig::{invalid, validate_skeletons};
 use crate::socket::{BuiltInAnchor, Socket, SocketFrame, SocketRef};
 
@@ -215,6 +215,28 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             NodeDef::Transform { source, .. } | NodeDef::Mirror { source, .. } => {
                 self.definition(source, depth)?
             }
+            NodeDef::Align {
+                source,
+                target,
+                x,
+                y,
+                z,
+            } => {
+                let axes = [x, y, z];
+                if axes.iter().all(|axis| axis.is_none()) {
+                    return Err(invalid(ALIGN_AXES_REQUIRED));
+                }
+                if axes
+                    .into_iter()
+                    .flatten()
+                    .any(|axis| !axis.offset.is_finite())
+                {
+                    return Err(invalid("align offsets must be finite"));
+                }
+                let shape = self.source_with_bounds(source, "align source", depth)?;
+                self.source_with_bounds(target, "align target", depth)?;
+                shape
+            }
             NodeDef::ConditionExternal { source, steps } => {
                 self.ledger.charge_work(steps.len())?;
                 crate::external::validate_cleanup_steps(steps)?;
@@ -238,6 +260,8 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                 self.source_with_bounds(source, "fit_bounds", depth)?
             }
             NodeDef::Shell { source, .. }
+            | NodeDef::InsetFaces { source, .. }
+            | NodeDef::ExtrudeFaces { source, .. }
             | NodeDef::Deform { source, .. }
             | NodeDef::BevelEdges { source, .. }
             | NodeDef::Subdivide { source, .. }
@@ -354,10 +378,13 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
         depth: usize,
     ) -> Result<Shape<'recipe>, ModelError> {
         let shape = self.definition(source, depth)?;
-        if shape.kind != ShapeKind::Polygon {
+        if !shape.is_mesh() {
             return Err(invalid("modifier requires a Track A polygon solid"));
         }
-        Ok(shape)
+        Ok(Shape {
+            kind: ShapeKind::Polygon,
+            ..shape
+        })
     }
 
     fn source_with_bounds(

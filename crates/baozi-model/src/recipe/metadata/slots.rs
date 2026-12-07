@@ -55,6 +55,7 @@ impl SlotDescriptor {
             marker,
             constraint: ValueConstraint::None,
             description: None,
+            resolve_part_shape_name: false,
             template_shape: Shape::for_slot(shape, marker),
         }
     }
@@ -182,6 +183,11 @@ pub(super) const fn nullable(name: &'static str, slot: SlotDescriptor) -> FieldD
 impl FieldDescriptor {
     pub(super) const fn exactly_one(mut self, group: &'static str) -> Self {
         self.mutual_exclusion_group = Some(MutualExclusionGroup::ExactlyOne(group));
+        self
+    }
+
+    pub(super) const fn at_least_one(mut self, group: &'static str) -> Self {
+        self.mutual_exclusion_group = Some(MutualExclusionGroup::AtLeastOne(group));
         self
     }
 

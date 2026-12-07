@@ -12,9 +12,11 @@ from ._typing import (
     GltfStrictPreset,
     ImportLimits,
     ModelBudget,
+    NormalWeighting,
     ParamValue,
     PackUvsOptions,
     PipelineOptions,
+    PreviewMode,
     TemplateBudget,
     TextCheckReport,
     TextParseBudget,
@@ -198,6 +200,17 @@ class Scene:
     def diagnostics(self) -> list[Diagnostic]: ...
     def compute_bounds(self) -> Bounds | None: ...
     def quality(self, *, cancellation: CancellationToken | None = None) -> MeshQualityReport: ...
+    def preview(
+        self,
+        *,
+        mode: PreviewMode = "clay",
+        width: int = 1024,
+        height: int = 1024,
+        show_overlay: bool = True,
+        ssao: bool = False,
+        show_dimensions: bool = False,
+        cancellation: CancellationToken | None = None,
+    ) -> bytes: ...
     def audit(
         self,
         *,
@@ -533,6 +546,17 @@ class CompiledModel:
     def mating_relations(self) -> tuple[ContactMatingExemption, ...]: ...
     @property
     def cleanup_reports(self) -> list[dict[str, Any]]: ...
+    def preview(
+        self,
+        *,
+        mode: PreviewMode = "clay",
+        width: int = 1024,
+        height: int = 1024,
+        show_overlay: bool = True,
+        ssao: bool = False,
+        show_dimensions: bool = False,
+        cancellation: CancellationToken | None = None,
+    ) -> bytes: ...
     def audit(
         self,
         *,
@@ -843,6 +867,7 @@ def compile_recipe_json(
     engine: Literal["auto", "exact", "robust"] = "auto",
     validate_f32_precision: bool = False,
     smooth_angle_deg: float = 45.0,
+    normal_weighting: NormalWeighting = "triangle_area",
     check_coarse_overlap: bool = False,
     embed_mating_metadata: bool = False,
     assets: dict[str, Scene] | None = None,
@@ -895,6 +920,7 @@ def compile_recipe_text(
     engine: Literal["auto", "exact", "robust"] = "auto",
     validate_f32_precision: bool = False,
     smooth_angle_deg: float = 45.0,
+    normal_weighting: NormalWeighting = "triangle_area",
     check_coarse_overlap: bool = False,
     embed_mating_metadata: bool = False,
     assets: dict[str, Scene] | None = None,

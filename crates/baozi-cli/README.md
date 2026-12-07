@@ -230,7 +230,7 @@ threshold is reached. Use `--progress` to see stage progress on stderr.
 ## Render
 
 `render INPUT OUTPUT` writes CPU-only orthographic PNG previews for inspecting silhouette,
-orientation, and surface geometry. `--mode clay,normals,wireframe,meshlets,albedo,shaded,contact` selects any subset
+orientation, and surface geometry. `--mode clay,normals,wireframe,meshlets,albedo,shaded,contact,part-id` selects any subset
 in the order requested. The default mode is `clay`. `--layout quad` shows front, right, top, and
 isometric views at 1024×1024 by default. `--layout single` defaults to isometric at 512×512.
 `--view iso|front|back|left|right|top|bottom` selects a single view and implies `single` when
@@ -245,6 +245,17 @@ or URI-only images and missing UVs fall back to the material and vertex colors.
 maps. A `--mode contact` heatmap uses the contact audit's default thresholds and embedded mating
 declarations. Intersections are red, unknown results magenta, near gaps amber, and contacts or
 exempted mating teal. Per-output JSON includes `contacts` for this mode.
+
+`--mode part-id` assigns deterministic flat colors to visible mesh occurrences and draws a part
+legend when panel overlays have room. `--ssao` adds depth-buffer ambient occlusion to clay,
+albedo, shaded, and contact previews.
+`--show-dimensions` draws metric model dimensions and a scale ruler independently of `--no-overlay`.
+Both effects default to off.
+
+```sh
+baozi render housing.glb clay.png --mode clay --ssao
+baozi render housing.glb parts.png --mode part-id --show-dimensions
+```
 
 One unique mode writes directly to `OUTPUT`. Multiple modes write `preview-clay.png`,
 `preview-normals.png`, and so on for `OUTPUT=preview.png`. A path ending in `/`, such as `quad/`,
@@ -297,9 +308,17 @@ baozi inspect box.glb --json
 ```
 
 `sweep` carries a profile along a path, and `loft` joins ordered profile sections. Use `shell`
-to hollow a convex solid and `deform` to bend, twist, or taper it. Use `bevel_edges` on selected
+to hollow polygon solids, including supported non-convex shapes, and `deform` to bend, twist, or taper them. Use `bevel_edges` on selected
 convex or concave edges of a closed polygon solid. The segment count defaults to 1 for a flat
 chamfer. Use 2 to 64 segments for a circular-arc fillet, as in `body | bevel_edges(convex, 3mm, 4)`.
+
+Use `from("body")` (JSON `{"from_part":"body"}`) and `on_seam("body", "tool")` to select named Boolean provenance.
+Face selectors include `top`, `bottom`, `sides`, and `from`. Edge selectors include `boolean_seam`,
+`on_seam`, `sharp`, `vertical`, `horizontal`, `top_rim`, and `bottom_rim`. Follow a Boolean and
+bevel with `inset_faces` for a face setback and optional depth, or `extrude_faces` for displacement
+and optional cap scale. `lid | align(housing, y: {source: min, target: max, offset: 3mm})`
+places a lid using evaluated bounds. For the full hard-surface example and selector semantics,
+see the [BZI language reference](../../docs/bzi-language.md#face-operations-and-alignment).
 
 - Declare `float`, `int`, `uint`, `bool`, or `string` values in `params`. Reference a value with
   `{"$param":"width"}` or compute a numeric field with `{"$expr":"width / 2"}`.
@@ -316,6 +335,9 @@ chamfer. Use 2 to 64 segments for a circular-arc fillet, as in `body | bevel_edg
   `--check-overlap` for coarse sibling overlap diagnostics or `--no-f32-precision-check` to
   disable the default single-precision geometry check. The check covers every build output format,
   including USDZ, and runs again after target conditioning.
+- `--normal-weighting triangle-area|face-weighted` chooses smooth corner normal weighting.
+  The default preserves legacy build identity. Face-weighted mode combines logical polygon
+  normals by squared relative face area and has a distinct build key.
 - `--asset-root DIR` sets the root for `external_part` and `external_solid` references. It defaults
   to the recipe's parent directory. Both external assets and their nested resources must resolve
   within that root. `FsAssetIo` relies on a stable directory tree throughout the build. Keep
@@ -329,9 +351,10 @@ chamfer. Use 2 to 64 segments for a circular-arc fillet, as in `body | bevel_edg
   that still map to the delivered geometry. Add `--embed-mating-metadata` to preserve those
   declarations in GLB/glTF extras for standalone `lint` and `render`. Conversion remaps surviving
   declarations and reports `contact.mating_unmapped` for those it removes.
-- `--render PATH` encodes CPU PNG previews. Select modes with `--mode clay,normals,wireframe,meshlets,albedo,shaded,contact`
+- `--render PATH` encodes CPU PNG previews. Select modes with `--mode clay,normals,wireframe,meshlets,albedo,shaded,contact,part-id`
   (default `clay`). With `--render`, choose at most one of `--layout quad|single` and
-  `--view iso|front|side|top` and set `--size PX` to choose the resolution.
+  `--view iso|front|side|top` and set `--size PX` to choose the resolution. Use `--ssao` and
+  `--show-dimensions` for occlusion shading and metric overlays.
 - `--pose-at SEC` with optional `--clip <NAME|INDEX>` samples the final scene once for `--lint`,
   `--render`, or both. The exported asset retains its animation and is not baked.
 - `--dry-run` compiles, runs requested checks, and encodes assets and previews in memory without
@@ -399,6 +422,13 @@ the severity threshold, and `--check-contacts` (alias `--contacts`) to audit phy
 The contact options are `--contact-tolerance METERS`, `--near-gap METERS`, and
 `--warn-on-near-gap`. Use `--bake-at SEC` to bake a pose into the export. Baking requires `--out`.
 
+Set a session's persisted compiler weighting with a structured edit such as
+`baozi session edit --session work --ops-json '[{"op":"set_compile_profile","profile":{"normal_weighting":"face_weighted"}}]'`.
+This operation replaces the compile profile. Session `--render` accepts `--mode part-id`,
+`--ssao`, and `--show-dimensions` on `apply`, `session edit`, and `session build`.
+JSON render specifications use `mode: "part_id"`, `ssao`, and `show_dimensions`.
+`visual_diff.render` accepts clay, normals, or albedo with both effects disabled.
+
 Use `--asset-root DIR` to capture external assets and `--asset-lock FILE` to verify the capture
 against a lock exported by `checkout-recipe --lock-out`. Committed revisions build using the
 captured assets. `session edit`, `apply`, and `session build` support `--dry-run` to verify,
@@ -443,6 +473,16 @@ includes the fields below. A rejected verification reports its blocking conditio
 | `audit_profile_key`, `audited_recipe_rev`, `finding_set_complete`, `delta_mode` | Audit configuration identity, the audited revision, completeness, and the finding mode (`delta`, `partial`, or `full`). |
 | `new_findings`, `changed_findings`, `resolved_count`, `gate_failures` | Audit findings and every known blocking condition. Use `resolved_count` as a delta when `delta_mode` is `delta`. |
 | `artifacts`, `materialization`, `artifact_chunk` | Retained output handles, the live external delivery result when attempted, and the result of an artifact chunk read. |
+
+Evaluated `session build` and `session lint` receipts include `data.spatial_summary`. It reports
+`bounds_min_m`, `bounds_max_m`, `extents_m`, `aspect_ratio` (extents divided by the largest extent),
+`part_count` (visible mesh occurrences), and `triangle_count`. Empty geometry has null bounds,
+extents, and aspect ratio. A point-sized scene has a zero aspect-ratio vector. When contact
+auditing runs, the summary also includes `intersecting_pairs`, `near_gap_pairs`, `touching_pairs`,
+`unknown_pairs`, `floating_parts`, `floating_parts_total`, `floating_parts_truncated`, and
+`contact_incomplete`. Floating labels share the occurrence identity used by part-ID previews.
+The bounded label list is backed by the full per-body audit, and contains only bodies with no
+known contact, intersection, or unknown pair. The read-only `query summary` remains a recipe summary.
 
 | Command | Successful JSON shape |
 | --- | --- |

@@ -19,6 +19,8 @@ ContactUnknownReason = Union[
     Literal["numeric_indeterminate"], Literal["unsupported_primitive"]
 ]
 GltfStrictPreset = Union[Literal["khronos_validator"], Literal["exact"]]
+NormalWeighting = Union[Literal["triangle_area"], Literal["face_weighted"]]
+PreviewMode = Union[Literal["clay"], Literal["normals"], Literal["wireframe"], Literal["part_id"]]
 
 # Both signed and unsigned recipe integers are represented by Python int.
 ParamKind = Union[Literal["float"], Literal["int"], Literal["uint"], Literal["bool"], Literal["string"]]

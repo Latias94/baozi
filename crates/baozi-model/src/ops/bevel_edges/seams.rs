@@ -94,10 +94,7 @@ pub(super) fn partition_uvs(
                     logical: face,
                     protected: true,
                 }; 2],
-                marks: Marks {
-                    construction: true,
-                    hard: false,
-                },
+                marks: Marks::CONSTRUCTION,
                 connector: false,
                 original: false,
             },
@@ -187,10 +184,12 @@ impl Seam {
         Ok(Self {
             ends,
             hints,
-            marks: Marks {
-                construction: connector || source.is_construction_edge(edge),
-                hard: source.hard_edges().contains(&key(ends[0], ends[1])),
-            },
+            marks: source.edge_marks(ends)
+                | if connector {
+                    Marks::CONSTRUCTION
+                } else {
+                    Marks::default()
+                },
             connector,
             original: !connector,
         })
@@ -317,8 +316,7 @@ impl Boundary {
                         ));
                     }
                     hint = FaceHint::preferred(hint, Some(overlap.hint));
-                    marks.hard |= overlap.marks.hard;
-                    marks.construction |= overlap.marks.construction;
+                    marks |= overlap.marks;
                 }
             }
             work.reserve_one(edges)?;

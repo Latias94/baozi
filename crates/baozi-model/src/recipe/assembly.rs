@@ -3,6 +3,33 @@ use serde::{Deserialize, Serialize};
 use crate::recipe::is_default;
 use crate::socket::SocketRef;
 
+/// Position on one axis of a definition's evaluated bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlignAnchor {
+    /// Minimum coordinate.
+    Min,
+    /// Midpoint of the minimum and maximum coordinates.
+    Center,
+    /// Maximum coordinate.
+    Max,
+}
+
+/// Aligns two bounds anchors along one coordinate axis.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AxisAlign {
+    /// Anchor on the definition being moved.
+    pub source: AlignAnchor,
+    /// Anchor on the reference definition.
+    pub target: AlignAnchor,
+    /// Signed offset from the target anchor in meters.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub offset: f64,
+}
+
+pub(crate) const ALIGN_AXES_REQUIRED: &str = "align requires at least one of x, y, or z";
+
 /// Positions a child relative to its parent's source geometry before applying local TRS.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

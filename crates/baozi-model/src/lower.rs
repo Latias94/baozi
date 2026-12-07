@@ -26,7 +26,9 @@ mod rig;
 mod tangents;
 
 pub(crate) use assembly::bill_scene_clone;
+#[cfg(test)]
 pub(crate) use normals::smooth_corner_normals;
+pub(crate) use normals::smooth_corner_normals_weighted;
 pub(crate) use precision::polygon as delivery_polygon;
 pub use precision::validate_f32_quantization_safety;
 pub(crate) use precision::validate_quantization;
@@ -40,6 +42,7 @@ pub(crate) struct SceneLowerer<'control> {
     pending_mates: Vec<mating::PendingMating>,
     control: CsgControl<'control>,
     smooth_angle_deg: f64,
+    pub(crate) normal_weighting: crate::NormalWeighting,
     named: BTreeMap<String, NodeId>,
     rig_targets: rig::RigTargets,
     pub(crate) skeletons: Arc<crate::rig::ValidatedSkeletons>,
@@ -61,6 +64,7 @@ impl<'control> SceneLowerer<'control> {
             pending_mates: Vec::new(),
             control,
             smooth_angle_deg,
+            normal_weighting: crate::NormalWeighting::default(),
             named: BTreeMap::new(),
             rig_targets: rig::RigTargets::default(),
             skeletons: Default::default(),

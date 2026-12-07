@@ -129,6 +129,8 @@ impl RenderArgs {
             .with_budget(budget)
             .with_show_grid(!self.no_grid)
             .with_show_overlay(!self.no_overlay)
+            .with_ssao(self.ssao)
+            .with_show_dimensions(self.show_dimensions)
             .with_highlight_backfaces(!self.no_backface_highlight)
     }
 }
@@ -241,6 +243,7 @@ impl RenderMode {
             Self::Albedo => "albedo",
             Self::Shaded => "shaded",
             Self::Contact => "contact",
+            Self::PartId => "part-id",
         }
     }
 }
@@ -255,6 +258,7 @@ impl From<RenderMode> for PreviewMode {
             RenderMode::Albedo => Self::Albedo,
             RenderMode::Shaded => Self::Shaded,
             RenderMode::Contact => Self::Contact,
+            RenderMode::PartId => Self::PartId,
         }
     }
 }

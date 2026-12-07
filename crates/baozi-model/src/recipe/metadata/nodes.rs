@@ -10,6 +10,7 @@ use super::{RecordDescriptor, SlotDescriptor, ValueConstraint, VariantDescriptor
 const SOURCE: super::FieldDescriptor = req("source", DEF_REF);
 const SEGMENTS: super::FieldDescriptor = req("segments", U32);
 const ASSERTION: super::FieldDescriptor = opt("assertion", rec(R::Assertion), String("none"));
+const FACE_SELECTION: super::FieldDescriptor = req("selector", rec(R::FaceSelector));
 const POSITIVE_METERS: SlotDescriptor = METERS.number_range(Excluded(0.0), Unbounded);
 
 macro_rules! nodes {
@@ -93,13 +94,13 @@ nodes! {
     Mirror, "mirror" => &[SOURCE, req("axis", AXIS)],
     PaintMaterial, "paint_material" => &[
         SOURCE,
-        req("selector", rec(R::FaceSelector)),
+        FACE_SELECTION,
         req("material", MATERIAL_REF),
         ASSERTION,
     ],
     TagFaces, "tag_faces" => &[
         SOURCE,
-        req("selector", rec(R::FaceSelector)),
+        FACE_SELECTION,
         req("tag", STRING),
         ASSERTION,
     ],
@@ -155,5 +156,28 @@ nodes! {
         opt("kind", tokens(&["box", "capsule"]), String("box")),
         opt("margin_m", METERS.number_range(Included(0.0), Unbounded), Float(0.0)),
         opt("segments", U32.number_range(Included(8.0), Included(64.0)), Unsigned(16)),
+    ],
+    InsetFaces, "inset_faces" => &[
+        SOURCE,
+        FACE_SELECTION,
+        req("distance", METERS),
+        opt("depth", METERS, Float(0.0)),
+        opt("individual", BOOL, Bool(false)),
+        ASSERTION,
+    ],
+    ExtrudeFaces, "extrude_faces" => &[
+        SOURCE,
+        FACE_SELECTION,
+        req("distance", METERS),
+        opt("scale", F64, Float(1.0)),
+        opt("individual", BOOL, Bool(false)),
+        ASSERTION,
+    ],
+    Align, "align" => &[
+        SOURCE,
+        req("target", DEF_REF),
+        nullable("x", rec(R::AxisAlign)).at_least_one("align_axes"),
+        nullable("y", rec(R::AxisAlign)).at_least_one("align_axes"),
+        nullable("z", rec(R::AxisAlign)).at_least_one("align_axes"),
     ],
 }

@@ -1,13 +1,19 @@
 use std::mem::size_of;
 
-use baozi_core::{CancellationToken, Mat4, MeshInstanceId, NodeId, Positions, Scene, SkinId};
+use baozi_core::{
+    CancellationToken, Mat4, MeshInstanceId, MorphDelta, NodeId, Positions, Primitive, Scene,
+    SkinId, TopologyKind,
+};
 
 use crate::{
     EvalError, EvaluatedPrimitive, ScenePose, check_cancelled, checkpoint,
     pose::resize_with_cancellation,
 };
 
-use super::{InstancePose, PlacedPrimitive, PositionOutput, deform_with_precision, world_tangent};
+use super::{
+    ABSOLUTE_MORPH_ROW_BYTES, InstancePose, Morphs, PlacedPrimitive, PositionOutput,
+    deform_with_precision, world_tangent,
+};
 
 /// Double-precision world and skin transforms for camera-relative deformation.
 ///
@@ -110,6 +116,104 @@ impl<'a> WidePose<'a> {
             with_frames,
             out,
         )
+    }
+
+    /// Estimates peak construction bytes, with optional storage for an authored rest sample.
+    pub fn working_bytes(
+        scene: &Scene,
+        include_rest: bool,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<usize, EvalError> {
+        let bytes = Self::bytes(scene, cancellation)?;
+        if !include_rest {
+            return Ok(bytes);
+        }
+        const LIMIT: &str = "wide pose memory bytes";
+        let rest = crate::pose_memory::wide_inputs_bytes(scene, cancellation, LIMIT)?;
+        bytes
+            .checked_add(rest)
+            .ok_or(EvalError::LimitExceeded(LIMIT))
+    }
+
+    /// Estimates work steps and peak scratch bytes for one position-only deformation.
+    /// The scratch estimate assumes fresh output or output reused only for the same primitive.
+    /// Uses authored weights when `pose` is `None`, or weights from a sample of the same scene.
+    pub fn position_deformation_cost(
+        scene: &Scene,
+        pose: Option<&ScenePose>,
+        id: MeshInstanceId,
+        primitive: &Primitive,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<(usize, usize), EvalError> {
+        check_cancelled(cancellation)?;
+        let instance = scene.mesh_instance(id).ok_or(EvalError::InvalidData(
+            "mesh instance index is out of range",
+        ))?;
+        let mesh = scene.mesh(instance.mesh).ok_or(EvalError::InvalidData(
+            "mesh instance references an unknown mesh",
+        ))?;
+        let weights = if let Some(pose) = pose {
+            pose.check_scene_match(scene)?;
+            pose.morph_weights(id).ok_or(EvalError::InvalidData(
+                "pose is missing instance morph weights",
+            ))?
+        } else {
+            instance
+                .morph_weights
+                .as_deref()
+                .unwrap_or(&mesh.default_morph_weights)
+        };
+        let vertices = primitive.positions.len();
+        let absolute = Morphs::new(primitive, &mesh.morph_targets, weights, cancellation)?
+            .has_absolute_targets(|delta| delta.positions.is_some())?;
+        // Deformation validates weights, probes active targets and visits the applied deltas.
+        let mut steps = vertices.saturating_add(weights.len().saturating_mul(4));
+        if absolute {
+            steps = steps.saturating_add(vertices.saturating_mul(3));
+        }
+        for (index, (&weight, target)) in weights.iter().zip(&primitive.morph_deltas).enumerate() {
+            checkpoint(cancellation, index)?;
+            if weight == 0.0 {
+                continue;
+            }
+            let rows = match target.positions.as_ref() {
+                Some(MorphDelta::Dense(rows)) => rows.len(),
+                Some(MorphDelta::Sparse { indices, .. }) => indices.len(),
+                _ => 0,
+            };
+            steps = steps.saturating_add(rows);
+        }
+        let mut stride = size_of::<[f64; 3]>() + usize::from(absolute) * ABSOLUTE_MORPH_ROW_BYTES;
+        let mut face_bytes = 0;
+        if let Some(skin) = instance.skin {
+            let skin = scene
+                .skin(skin)
+                .ok_or(EvalError::InvalidData("skin index is out of range"))?;
+            steps = steps.saturating_add(skin.joints.len());
+            if let Some(rows) = &primitive.influences
+                && !rows.weights.is_empty()
+            {
+                stride += size_of::<Option<bool>>();
+                steps = steps.saturating_add(rows.weights.len());
+                let faces = primitive.face_count();
+                let corners = match primitive.topology {
+                    TopologyKind::TriangleStrip | TopologyKind::TriangleFan => {
+                        faces.saturating_mul(3)
+                    }
+                    TopologyKind::Triangles | TopologyKind::Polygons => primitive.corner_count(),
+                    _ => 0,
+                };
+                if corners != 0 {
+                    steps = steps.saturating_add(corners).saturating_add(faces);
+                    face_bytes = faces * size_of::<bool>();
+                }
+            }
+        }
+        let bytes = vertices
+            .checked_mul(stride)
+            .and_then(|bytes| bytes.checked_add(face_bytes))
+            .ok_or(EvalError::LimitExceeded("wide deformation memory bytes"))?;
+        Ok((steps, bytes))
     }
 
     pub(crate) fn bytes(

@@ -24,15 +24,27 @@ pub(super) fn run(
 ) -> WorkResult<()> {
     let total = analysis.report.body_count;
     let maximum = total.min(config.max_bodies);
-    let initial =
-        work.transaction(|work| Ok((work.vec(maximum)?, work.vec(maximum)?, work.vec(maximum)?)));
-    let (mut bodies, identities, marks) = match initial {
+    let floating = if maximum == total && total > 1 {
+        total
+    } else {
+        0
+    };
+    let initial = work.transaction(|work| {
+        Ok((
+            work.vec(maximum)?,
+            work.vec(maximum)?,
+            work.vec(maximum)?,
+            work.vec(floating)?,
+        ))
+    });
+    let (mut bodies, identities, marks, floating_indices) = match initial {
         Ok(buffers) => buffers,
         Err(Stop::Budget) => return without_geometry(scene, Some(pose), config, analysis, work),
         Err(stop) => return Err(stop),
     };
     analysis.report.bodies = identities;
     analysis.body_marks = marks;
+    analysis.report.floating_body_indices = floating_indices;
     let extraction = extract::visit_sources(scene, Some(pose), work, |source, work| {
         if bodies.len() == maximum {
             return Err(Stop::Budget);
@@ -55,7 +67,7 @@ pub(super) fn run(
         })?;
         bodies.push(body);
         analysis.report.bodies.push(identity);
-        analysis.body_marks.push(ContactClassification::Disjoint);
+        analysis.body_marks.push(Default::default());
         Ok(())
     });
     match extraction {
@@ -78,6 +90,7 @@ pub(super) fn run(
     let classified = classify_pairs(&bodies, config, analysis, &mut relations, capacity, work);
     analysis.report.diagnostics.mating_budget_exceeded = relations.budget_exceeded;
     classified?;
+    finish_floating(analysis, work)?;
     finish_details(analysis, capacity, work)?;
     analysis.report.triangle_checks = work.triangle_checks;
     Ok(())
@@ -145,17 +158,32 @@ fn classify_pairs(
                     }
                 }
             }
-            if report.classification == ContactClassification::Unknown {
-                analysis.mark_body(left, ContactClassification::Unknown);
-                analysis.mark_body(right, ContactClassification::Unknown);
-                analysis.report.incomplete = true;
-            }
             if report.classification == ContactClassification::NearGap && !report.exempted_mating {
                 analysis.report.non_exempted_near_gaps += 1;
             }
+            analysis.record_pair(&report);
             analysis.report.status_counts.record(report.classification);
             retain(&mut analysis.report.pairs, capacity, report);
         }
+    }
+    Ok(())
+}
+
+fn finish_floating(analysis: &mut ContactAnalysis, work: &mut Work<'_>) -> WorkResult<()> {
+    let report = &mut analysis.report;
+    report.floating_incomplete = report.incomplete;
+    // Every extracted body has an unresolved pair with every omitted body.
+    if !analysis.extraction_incomplete && analysis.body_marks.len() > 1 {
+        for (index, mark) in analysis.body_marks.iter().enumerate() {
+            work.step()?;
+            if !mark.has_contact_or_intersection && !mark.has_unknown {
+                report.floating_body_indices.push(index);
+            }
+        }
+    }
+    report.floating_bodies_total = report.floating_body_indices.len();
+    if report.floating_bodies_total == 0 {
+        work.release(std::mem::take(&mut report.floating_body_indices));
     }
     Ok(())
 }
@@ -256,6 +284,7 @@ pub(super) fn omitted(analysis: &mut ContactAnalysis, extracted: usize) {
     analysis.extraction_incomplete = true;
     analysis.report.incomplete = true;
     analysis.report.budget_incomplete = true;
+    analysis.report.floating_incomplete = true;
     analysis.report.status_counts.unknown += count;
     analysis.report.unexamined_pairs += count;
 }
@@ -342,7 +371,7 @@ mod tests {
                 )?;
                 bodies.push(body);
                 analysis.report.bodies.push(id);
-                analysis.body_marks.push(ContactClassification::Disjoint);
+                analysis.body_marks.push(Default::default());
                 analysis.triangles.append(&mut marks);
                 Ok(())
             })

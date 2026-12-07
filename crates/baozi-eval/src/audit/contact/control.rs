@@ -146,6 +146,14 @@ impl<'a> Work<'a> {
 }
 
 impl Stop {
+    pub(super) fn occurrence(error: EvalError) -> Self {
+        match Self::from_eval(error) {
+            Ok(stop) => stop,
+            Err(EvalError::InvalidData(message)) => Self::Invalid(message),
+            Err(_) => Self::Invalid("invalid mesh occurrence"),
+        }
+    }
+
     pub(super) fn into_eval(self) -> EvalError {
         match self {
             Self::Budget | Self::TriangleChecks => EvalError::LimitExceeded("contact audit"),

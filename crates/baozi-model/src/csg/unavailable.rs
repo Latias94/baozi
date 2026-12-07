@@ -1,7 +1,8 @@
+use crate::NormalWeighting;
 use crate::budget::ModelLedger;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::MaterialSlotId;
-use crate::math::Mat4D;
+use crate::math::{Mat4D, Vec3D};
 use crate::mesh::PolyMesh;
 use crate::socket::Aabb64;
 
@@ -79,18 +80,61 @@ impl ManifoldSolid {
         }
     }
 
+    pub(crate) fn stamp_origin(
+        &mut self,
+        _name: &str,
+        _ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<(), ModelError> {
+        control.check()?;
+        Err(unavailable())
+    }
+
+    /// Requires the optional backend to recover a polygon mesh from a solid.
+    pub fn to_poly_mesh(
+        &self,
+        _external_mat: &Mat4D,
+        _ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<PolyMesh, ModelError> {
+        control.check()?;
+        Err(unavailable())
+    }
+
+    pub(crate) fn visit_raw_triangles(
+        &self,
+        _mat: &Mat4D,
+        _ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+        _visit: impl FnMut([Vec3D; 3]),
+    ) -> Result<(), ModelError> {
+        control.check()?;
+        Err(unavailable())
+    }
+
     /// Requires the optional backend to reconstruct the solid's surface.
     pub fn reconstruct_surface(&self, _smooth_angle_deg: f64) -> Result<Surface, ModelError> {
+        Err(unavailable())
+    }
+
+    /// Requires the optional backend to reconstruct the surface with the selected weighting.
+    pub fn reconstruct_surface_with_weighting(
+        &self,
+        _smooth_angle_deg: f64,
+        _weighting: NormalWeighting,
+    ) -> Result<Surface, ModelError> {
         Err(unavailable())
     }
 
     pub(crate) fn reconstruct_surface_with_control(
         &self,
         smooth_angle_deg: f64,
+        weighting: NormalWeighting,
+        _ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Surface, ModelError> {
         control.check()?;
-        self.reconstruct_surface(smooth_angle_deg)
+        self.reconstruct_surface_with_weighting(smooth_angle_deg, weighting)
     }
 }
 

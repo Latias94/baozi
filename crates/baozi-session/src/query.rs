@@ -92,6 +92,7 @@ impl Evaluation<'_, '_> {
                                 outputs: &outputs,
                                 verify: &verify,
                                 lint: true,
+                                summarize_spatial: true,
                                 bzi_budget: None,
                             },
                         )

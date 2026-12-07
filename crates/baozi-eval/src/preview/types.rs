@@ -24,11 +24,23 @@ pub enum PreviewMode {
     Shaded,
     /// Physical contact and clearance evidence from the scene contact audit.
     Contact,
+    /// Flat colors identifying individual visible mesh occurrences, with an optional legend.
+    PartId,
 }
 
 impl PreviewMode {
-    pub(super) fn uses_wide_pose(self) -> bool {
-        matches!(self, Self::Shaded | Self::Contact)
+    pub(super) fn samples_vertex_normals(self) -> bool {
+        matches!(
+            self,
+            Self::Clay | Self::Normals | Self::Albedo | Self::Meshlets
+        )
+    }
+
+    pub(super) fn supports_ssao(self) -> bool {
+        matches!(
+            self,
+            Self::Clay | Self::Albedo | Self::Shaded | Self::Contact
+        )
     }
 }
 
@@ -205,8 +217,12 @@ pub struct PreviewConfig {
     pub mode: PreviewMode,
     /// Draws a depth-tested grid when the world ground plane is near the geometry.
     pub show_grid: bool,
-    /// Draws the view label and projected world axes when the panel has room.
+    /// Draws the view label, projected world axes and PartId legend when the panel has room.
     pub show_overlay: bool,
+    /// Draws metric scene dimensions and a scale bar when the panel has room. Off by default.
+    pub show_dimensions: bool,
+    /// Enables depth-buffer ambient occlusion in Clay, Albedo, Shaded and Contact. Off by default.
+    pub ssao: bool,
     /// Tints visible backfaces without changing which surfaces are counted.
     pub highlight_backfaces: bool,
     /// Limits checked before allocating render buffers.
@@ -214,6 +230,14 @@ pub struct PreviewConfig {
 }
 
 impl PreviewConfig {
+    pub(super) fn uses_wide_pose(&self) -> bool {
+        self.show_dimensions
+            || matches!(
+                self.mode,
+                PreviewMode::Shaded | PreviewMode::Contact | PreviewMode::PartId
+            )
+    }
+
     /// Creates a 512×512 single-view preview with the default visual options and budget.
     #[must_use]
     pub fn single(view: PreviewView) -> Self {
@@ -272,6 +296,20 @@ impl PreviewConfig {
         self
     }
 
+    /// Sets whether to draw the metric dimensions and scale bar, independently of other overlays.
+    #[must_use]
+    pub const fn with_show_dimensions(mut self, value: bool) -> Self {
+        self.show_dimensions = value;
+        self
+    }
+
+    /// Sets whether supported preview modes darken occluded surfaces using the depth buffer.
+    #[must_use]
+    pub const fn with_ssao(mut self, value: bool) -> Self {
+        self.ssao = value;
+        self
+    }
+
     /// Sets whether to tint visible backfaces.
     #[must_use]
     pub const fn with_highlight_backfaces(mut self, value: bool) -> Self {
@@ -289,6 +327,8 @@ impl Default for PreviewConfig {
             mode: PreviewMode::Clay,
             show_grid: true,
             show_overlay: true,
+            show_dimensions: false,
+            ssao: false,
             highlight_backfaces: true,
             budget: PreviewBudget::default(),
         }
