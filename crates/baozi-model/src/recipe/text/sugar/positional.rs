@@ -172,6 +172,25 @@ pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
         "align" => &[args![Field("source"), Field("target")]],
         "paint_material" => &[args![Field("source"), Field("selector"), Field("material")]],
         "tag_faces" => &[args![Field("source"), Field("selector"), Field("tag")]],
+        "auto_uv" => &[
+            args![Field("source")],
+            args![Field("source"), Field("angle_threshold_deg")],
+            args![Field("source"), Field("angle_threshold_deg"), Field("resolution")],
+            args![Field("source"), Field("angle_threshold_deg"), Field("resolution"), Field("gutter_px")],
+        ],
+        "bake_surface_maps" => &[
+            args![Field("source")],
+            args![Field("source"), Field("resolution")],
+            args![Field("source"), Field("resolution"), Field("gutter_px")],
+            args![Field("source"), Field("resolution"), Field("gutter_px"), Field("edge_wear")],
+            args![Field("source"), Field("resolution"), Field("gutter_px"), Field("edge_wear"), Field("cavity_ao")],
+            args![Field("source"), Field("resolution"), Field("gutter_px"), Field("edge_wear"), Field("cavity_ao"), Field("micro_roughness_noise")],
+        ],
+        "project_decal" => &[
+            args![Field("source"), Field("face_selector"), Field("projection"), Field("pattern")],
+            args![Field("source"), Field("face_selector"), Field("projection"), Field("pattern"), Field("resolution")],
+            args![Field("source"), Field("face_selector"), Field("projection"), Field("pattern"), Field("resolution"), Field("gutter_px")],
+        ],
         "mirror" => &[args![Field("source"), Field("axis")]],
         "place_on_top" => &[
             PositionalLayout {
@@ -213,6 +232,94 @@ pub(in crate::recipe::text) fn value_layouts(record: Record, name: &str) -> Opti
             Record::SelectorOnSeam,
             "on_seam",
             &[args![Field("a"), Field("b")]],
+        ),
+        (Record::Path, "arc_path") => (
+            record,
+            "arc",
+            &[
+                args![
+                    Field("center"),
+                    Field("radius"),
+                    Field("normal"),
+                    Field("start_dir"),
+                    Field("angle_deg"),
+                    Field("segments")
+                ],
+                args![
+                    Field("center"),
+                    Field("radius"),
+                    Field("normal"),
+                    Field("start_dir"),
+                    Field("angle_deg"),
+                    Field("segments"),
+                    Field("up_hint")
+                ],
+                args![
+                    Field("center"),
+                    Field("radius"),
+                    Field("normal"),
+                    Field("start_dir"),
+                    Field("angle_deg"),
+                    Field("segments"),
+                    Field("up_hint"),
+                    Field("twist_deg")
+                ],
+            ],
+        ),
+        (Record::Path, "cubic_bezier") => (
+            record,
+            "cubic_bezier",
+            &[
+                args![
+                    Field("p0"),
+                    Field("p1"),
+                    Field("p2"),
+                    Field("p3"),
+                    Field("segments")
+                ],
+                args![
+                    Field("p0"),
+                    Field("p1"),
+                    Field("p2"),
+                    Field("p3"),
+                    Field("segments"),
+                    Field("up_hint")
+                ],
+                args![
+                    Field("p0"),
+                    Field("p1"),
+                    Field("p2"),
+                    Field("p3"),
+                    Field("segments"),
+                    Field("up_hint"),
+                    Field("twist_deg")
+                ],
+            ],
+        ),
+        (Record::Path, "catmull_rom") => (
+            record,
+            "catmull_rom",
+            &[
+                args![Field("control_points"), Field("segments_per_span")],
+                args![
+                    Field("control_points"),
+                    Field("closed"),
+                    Field("segments_per_span")
+                ],
+                args![
+                    Field("control_points"),
+                    Field("closed"),
+                    Field("segments_per_span"),
+                    Field("up_hint")
+                ],
+                args![
+                    Field("control_points"),
+                    Field("closed"),
+                    Field("segments_per_span"),
+                    Field("up_hint"),
+                    Field("twist_deg")
+                ],
+            ],
         ),
         _ => return None,
     };

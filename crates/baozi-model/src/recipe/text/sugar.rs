@@ -28,6 +28,14 @@ pub(super) fn record_literal_tag(record: Record) -> Option<&'static str> {
     }
 }
 
+pub(super) fn curve_record_alias(record: Option<Record>, tag: &str) -> &str {
+    if record == Some(Record::Path) && tag == "arc_path" {
+        "arc"
+    } else {
+        tag
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct FlattenedRecord {
     pub(super) outer: &'static FieldDescriptor,

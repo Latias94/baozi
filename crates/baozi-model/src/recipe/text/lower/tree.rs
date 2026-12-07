@@ -405,7 +405,12 @@ impl<'a> Lowerer<'a, '_> {
         self.json_bytes.add(2)?;
         let mut object = Map::new();
         let record = rule.record_kind();
-        let op = tag.map_or("", |token| token.text(self.source));
+        let op = tag.map_or("", |token| {
+            sugar::curve_record_alias(record, token.text(self.source))
+        });
+        let tag = tag.filter(|_| {
+            !(record == Some(Record::Path) && sugar::record_literal_tag(Record::Path) == Some(op))
+        });
         let variant = if tag.is_some() {
             rule.record_descriptor()
                 .and_then(|record| record.variant(op))

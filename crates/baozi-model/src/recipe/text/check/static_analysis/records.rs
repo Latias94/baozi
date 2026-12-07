@@ -157,7 +157,11 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 }
                 Ok(())
             }
-            Form::Call(name, args) if value_layouts(kind, self.text(*name)).is_some() => {
+            Form::Call(name, args)
+                if !(kind == RecordKind::Path
+                    && self.callable_ids.contains_key(self.text(*name)))
+                    && value_layouts(kind, self.text(*name)).is_some() =>
+            {
                 let call =
                     value_layouts(kind, self.text(*name)).expect("checked positional layout");
                 self.positional(*name, args, call, None)
@@ -214,6 +218,11 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         self.tick(span)?;
         let descriptor = record(kind);
         let tag_name = tag.map(|token| self.decoded_name(token)).transpose()?;
+        let tag_name = tag_name
+            .as_deref()
+            .map(|name| super::super::super::sugar::curve_record_alias(Some(kind), name));
+        let tag =
+            tag.filter(|_| !(kind == RecordKind::Path && tag_name == record_literal_tag(kind)));
         let mut keys = Vec::new();
         for field in fields {
             self.tick(field.value.span)?;
@@ -221,15 +230,15 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             push(&mut keys, key, self.ledger)?;
         }
         if let Discriminator::External = descriptor.discriminator {
-            return self.external_record(fields, &keys, kind, tag_name.as_deref(), span, stack);
+            return self.external_record(fields, &keys, kind, tag_name, span, stack);
         }
         let variant = match descriptor.discriminator {
-            Discriminator::Internal(field) => match tag_name.as_ref() {
-                Some(name) => Some(Cow::Borrowed(name.as_ref())),
+            Discriminator::Internal(field) => match tag.and(tag_name) {
+                Some(name) => Some(Cow::Borrowed(name)),
                 None => self.field_at(fields, &keys, &[field.name])?,
             },
             Discriminator::None => {
-                if tag_name.is_some() && tag_name.as_deref() != record_literal_tag(kind) {
+                if tag_name.is_some() && tag_name != record_literal_tag(kind) {
                     self.error(
                         "bzi.invalid_record_tag",
                         span,
@@ -316,10 +325,13 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 self.error("bzi.invalid_number", field.value.span, error.message)?;
                 continue;
             }
-            if let Some(metadata) = descriptor
-                .field(variant, name)
-                .or_else(|| descriptor.field(None, name))
-            {
+            if let Some(metadata) = descriptor.field(variant, name).or_else(|| {
+                descriptor
+                    .untagged_fields
+                    .is_none()
+                    .then(|| descriptor.field(None, name))
+                    .flatten()
+            }) {
                 if metadata.slot.bare_name == BareNameRule::DefRef
                     && !accepts_inline_shape(kind, variant, name)
                     && !matches!(field.value.kind, Form::Scalar(_) | Form::Param(_))
@@ -338,6 +350,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             } else {
                 if !matches!(descriptor.discriminator, Discriminator::Internal(_))
                     || variant.is_some()
+                    || descriptor.untagged_fields.is_some()
                 {
                     self.error(
                         "bzi.unknown_field",
@@ -371,9 +384,13 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             inner.map(|flat| flat.outer.name),
             span,
         )?;
-        if let Some(variant) = variant.and_then(|tag| descriptor.variant(tag)) {
+        let local_fields = match variant {
+            Some(tag) => descriptor.variant(tag).map(|variant| variant.fields),
+            None => descriptor.untagged_fields,
+        };
+        if let Some(local_fields) = local_fields {
             self.required_fields(
-                variant.fields,
+                local_fields,
                 &seen,
                 injected,
                 inner.map(|flat| flat.outer.name),
@@ -490,7 +507,9 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     format!("missing required field `{}`", field.name),
                 )?;
             }
-            if let Some(MutualExclusionGroup::ExactlyOne(group)) = field.mutual_exclusion_group
+            if let Some(
+                group @ (MutualExclusionGroup::ExactlyOne(_) | MutualExclusionGroup::AtMostOne(_)),
+            ) = field.mutual_exclusion_group
                 && !fields[..index]
                     .iter()
                     .any(|f| f.mutual_exclusion_group == field.mutual_exclusion_group)
@@ -503,12 +522,24 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                                 || seen.get(f.name).is_some_and(|v| !self.is_null(v)))
                     })
                     .count();
-                if count != 1 {
+                if let MutualExclusionGroup::ExactlyOne(group) = group
+                    && count != 1
+                {
                     self.ledger.charge_memory(45 + group.len())?;
                     self.error(
                         "bzi.exactly_one_field",
                         span,
                         format!("exactly one non-null field is required in `{group}`"),
+                    )?;
+                }
+                if let MutualExclusionGroup::AtMostOne(group) = group
+                    && count > 1
+                {
+                    self.ledger.charge_memory(40 + group.len())?;
+                    self.error(
+                        "bzi.mutually_exclusive_fields",
+                        span,
+                        format!("at most one non-null field is allowed in `{group}`"),
                     )?;
                 }
             }

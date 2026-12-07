@@ -12,6 +12,15 @@ const SEGMENTS: super::FieldDescriptor = req("segments", U32);
 const ASSERTION: super::FieldDescriptor = opt("assertion", rec(R::Assertion), String("none"));
 const FACE_SELECTION: super::FieldDescriptor = req("selector", rec(R::FaceSelector));
 const POSITIVE_METERS: SlotDescriptor = METERS.number_range(Excluded(0.0), Unbounded);
+const GUTTER_PX: super::FieldDescriptor = opt("gutter_px", U32, Unsigned(4));
+const BAKE_RESOLUTION: super::FieldDescriptor = opt(
+    "resolution",
+    U32.number_range(
+        Included(64.0),
+        Included(crate::recipe::surface::MAX_BAKE_RESOLUTION as f64),
+    ),
+    Unsigned(256),
+);
 
 macro_rules! nodes {
     ($($kind:ident, $name:literal => $fields:expr),+ $(,)?) => {
@@ -61,7 +70,8 @@ nodes! {
     Sweep, "sweep" => &[
         req("profile", rec(R::Profile)),
         req("path", rec(R::Path)),
-        nullable("scale_end", F64),
+        nullable("scale_end", F64).at_most_one("sweep_scale"),
+        nullable("profile_scale_curve", array(&fixed(2, &F64))).at_most_one("sweep_scale"),
     ],
     Loft, "loft" => &[
         req("sections", array(&rec(R::LoftSection))),
@@ -179,5 +189,27 @@ nodes! {
         nullable("x", rec(R::AxisAlign)).at_least_one("align_axes"),
         nullable("y", rec(R::AxisAlign)).at_least_one("align_axes"),
         nullable("z", rec(R::AxisAlign)).at_least_one("align_axes"),
+    ],
+    AutoUv, "auto_uv" => &[
+        SOURCE,
+        opt("angle_threshold_deg", DEGREES.number_range(Included(0.0), Included(180.0)), Float(45.0)),
+        opt("resolution", U32, Unsigned(1024)),
+        GUTTER_PX,
+    ],
+    BakeSurfaceMaps, "bake_surface_maps" => &[
+        SOURCE,
+        BAKE_RESOLUTION,
+        GUTTER_PX,
+        nullable("edge_wear", rec(R::EdgeWear)),
+        nullable("cavity_ao", rec(R::CavityAo)),
+        nullable("micro_roughness_noise", rec(R::RoughnessNoise)),
+    ],
+    ProjectDecal, "project_decal" => &[
+        SOURCE,
+        BAKE_RESOLUTION,
+        GUTTER_PX,
+        req("face_selector", rec(R::FaceSelector)),
+        req("projection", rec(R::DecalProjection)),
+        req("pattern", rec(R::DecalPattern)),
     ],
 }

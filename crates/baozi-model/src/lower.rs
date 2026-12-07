@@ -25,7 +25,7 @@ mod precision;
 mod rig;
 mod tangents;
 
-pub(crate) use assembly::bill_scene_clone;
+pub(crate) use assembly::{bill_material_clone, bill_scene_clone};
 #[cfg(test)]
 pub(crate) use normals::smooth_corner_normals;
 pub(crate) use normals::smooth_corner_normals_weighted;

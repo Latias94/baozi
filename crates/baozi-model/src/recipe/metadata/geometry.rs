@@ -39,12 +39,51 @@ pub(super) static PROFILE: RecordDescriptor = RecordDescriptor::plain(&[
     opt("holes", array(&LENGTH_PAIRS), EmptyArray),
 ]);
 
-pub(super) static PATH: RecordDescriptor = RecordDescriptor::plain(&[
-    req("points", array(&LENGTH3)),
-    opt("closed", BOOL, Bool(false)),
-    nullable("up_hint", VEC3),
-    opt("twist_deg", DEGREES, Float(0.0)),
-]);
+const CURVE_KINDS: &[&str] = &["arc", "cubic_bezier", "catmull_rom"];
+const PATH_KIND: FieldDescriptor = FieldDescriptor {
+    required: false,
+    ..req("kind", tokens(CURVE_KINDS).literal())
+};
+const PATH_CLOSED: FieldDescriptor = opt("closed", BOOL, Bool(false));
+pub(super) static PATH: RecordDescriptor = RecordDescriptor {
+    discriminator: super::Discriminator::Internal(&PATH_KIND),
+    fields: &[
+        nullable("up_hint", VEC3),
+        opt("twist_deg", DEGREES, Float(0.0)),
+    ],
+    variants: &[
+        VariantDescriptor::new(
+            CURVE_KINDS[0],
+            &[
+                req("center", LENGTH3),
+                req("radius", METERS.number_range(Excluded(0.0), Unbounded)),
+                req("normal", VEC3),
+                req("start_dir", VEC3),
+                req("angle_deg", DEGREES),
+                req("segments", U32),
+            ],
+        ),
+        VariantDescriptor::new(
+            CURVE_KINDS[1],
+            &[
+                req("p0", LENGTH3),
+                req("p1", LENGTH3),
+                req("p2", LENGTH3),
+                req("p3", LENGTH3),
+                req("segments", U32),
+            ],
+        ),
+        VariantDescriptor::new(
+            CURVE_KINDS[2],
+            &[
+                req("control_points", array(&LENGTH3)),
+                PATH_CLOSED,
+                req("segments_per_span", U32),
+            ],
+        ),
+    ],
+    untagged_fields: Some(&[req("points", array(&LENGTH3)), PATH_CLOSED]),
+};
 
 pub(super) static LOFT_SECTION: RecordDescriptor = RecordDescriptor::plain(&[
     req("profile", rec(R::Profile)),

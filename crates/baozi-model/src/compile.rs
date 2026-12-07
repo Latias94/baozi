@@ -19,6 +19,7 @@ use crate::mesh::PolyMesh;
 use crate::recipe::{InstanceNode, Recipe, TransformDef, compute_build_key};
 use crate::rig::SkinBindDef;
 use crate::socket::{Aabb64, Socket};
+use crate::texture::baked::GeneratedTextures;
 
 mod bounds;
 mod conditioning;
@@ -29,6 +30,7 @@ mod primitive_budget;
 mod relational;
 mod sockets;
 mod support;
+mod surface;
 
 /// Weighting used to combine incident faces within a smooth corner fan.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +208,7 @@ struct Evaluator<'a, 'control> {
     dependencies: BTreeMap<String, String>,
     diagnostics: Vec<ModelDiagnostic>,
     cleanup_reports: Vec<ExternalCleanupReport>,
+    generated_textures: GeneratedTextures,
     scene: Scene,
 }
 
@@ -267,6 +270,7 @@ pub fn compile_recipe(
         dependencies: BTreeMap::new(),
         diagnostics: Vec::new(),
         cleanup_reports: Vec::new(),
+        generated_textures: GeneratedTextures::new(textures.len()),
         scene,
     };
     let roots = eval.instances(&recipe.roots, 1, None, None, None)?;
@@ -301,8 +305,10 @@ pub fn compile_recipe(
         validate_quantization(&lowerer.scene, control)?;
     }
     control.check()?;
+    let mut options_tag = options.identity_tag();
+    crate::recipe::tag_surface_build(recipe, &mut options_tag);
     let build_key = cleanup_build_key(
-        compute_build_key(&digest, &dependencies, &options.identity_tag()),
+        compute_build_key(&digest, &dependencies, &options_tag),
         &cleanup_reports,
     );
     let stats = CompileStats {

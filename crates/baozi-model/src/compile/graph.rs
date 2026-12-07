@@ -68,6 +68,9 @@ impl<'recipe> Graph<'recipe, '_, '_> {
             | NodeDef::Subdivide { source, .. }
             | NodeDef::PaintMaterial { source, .. }
             | NodeDef::TagFaces { source, .. }
+            | NodeDef::AutoUv { source, .. }
+            | NodeDef::BakeSurfaceMaps { source, .. }
+            | NodeDef::ProjectDecal { source, .. }
             | NodeDef::ArrayLinear { source, .. }
             | NodeDef::ArrayRadial { source, .. }
             | NodeDef::ConditionExternal { source, .. }

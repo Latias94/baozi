@@ -16,6 +16,7 @@ mod adjacency;
 mod edge_marks;
 mod face_surface;
 mod logical_faces;
+mod uv_atlas;
 mod validation;
 
 pub use edge_marks::EdgeMarks;
