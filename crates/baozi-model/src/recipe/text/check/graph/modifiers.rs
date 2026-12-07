@@ -76,17 +76,11 @@ impl<'recipe> Graph<'recipe, '_, '_> {
         let (DecalPattern::Text { text, .. } | DecalPattern::Badge { text, .. }) = pattern else {
             return Ok(());
         };
-        // Keep the accepted scalars in sync with the vector font in ops/decal/font.rs.
-        const SYMBOLS: &str = "-./:+%_°×";
         for scalar in text.chars() {
             self.step()?;
-            if !(scalar.is_ascii_uppercase()
-                || scalar.is_ascii_digit()
-                || scalar == ' '
-                || SYMBOLS.contains(scalar))
-            {
+            if !crate::ops::decal::supports_char(scalar) {
                 return Err(invalid(format!(
-                    "unsupported decal text character {scalar:?} (U+{:04X}). Supported characters are A–Z, 0–9, space, and {SYMBOLS}",
+                    "unsupported decal text character {scalar:?} (U+{:04X}). Supported characters are printable ASCII (U+0020–U+007E), Ω, μ, ±, °, ⌀, and ×",
                     u32::from(scalar),
                 )));
             }

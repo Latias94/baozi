@@ -1,6 +1,6 @@
 //! Deterministic Fibonacci hemisphere AO with local-space triangle intersections.
 
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 use crate::error::ModelError;
 use crate::math::{Vec3D, dot, is_finite, length, mul_scalar, orthonormal_frame, sub};
@@ -84,6 +84,7 @@ impl AmbientOcclusion {
         triangle: usize,
         point: Vec3D,
         normal: Vec3D,
+        pixel: [usize; 2],
         work: &mut Work<'_, '_>,
     ) -> Result<f32, ModelError> {
         if triangle >= self.triangles.len() {
@@ -99,12 +100,20 @@ impl AmbientOcclusion {
         let [bitangent, normal, tangent] = orthonormal_frame(normal, guide)
             .ok_or_else(|| invalid("AO sample requires a finite, nonzero geometric normal"))?;
         let offset = mul_scalar(normal, self.origin_offset);
+        let (sine, cosine) = azimuth(pixel).sin_cos();
+        let tangent_rotated: Vec3D =
+            std::array::from_fn(|axis| cosine * tangent[axis] + sine * bitangent[axis]);
+        let bitangent_rotated: Vec3D =
+            std::array::from_fn(|axis| cosine * bitangent[axis] - sine * tangent[axis]);
 
         let mut visible = 0;
         for &local in &self.directions {
             work.step(1)?;
             let direction = std::array::from_fn(|axis| {
-                dot(local, [tangent[axis], bitangent[axis], normal[axis]])
+                dot(
+                    local,
+                    [tangent_rotated[axis], bitangent_rotated[axis], normal[axis]],
+                )
             });
             let mut ray = Ray::new(point, offset, direction, self.max_distance);
             let hit = self.triangles.any(
@@ -117,6 +126,10 @@ impl AmbientOcclusion {
         }
         Ok(visible as f32 / self.directions.len() as f32)
     }
+}
+
+fn azimuth([x, y]: [usize; 2]) -> f64 {
+    TAU * (52.9829189 * (0.06711056 * x as f64 + 0.00583715 * y as f64).fract()).fract()
 }
 
 fn offset_limit(max_distance: f64) -> f64 {

@@ -23,6 +23,24 @@ use crate::recipe::{AttachToParent, MirrorAxis, NodeDef};
 impl Evaluator<'_, '_> {
     pub(super) fn eval(&mut self, name: &str) -> Result<Arc<Evaluated>, ModelError> {
         self.control.check()?;
+        if let Some(value) = self.surface_memo.get(name) {
+            return Ok(Arc::clone(value));
+        }
+        let value = self.eval_deferred(name)?;
+        if value.surface.is_none() {
+            return Ok(value);
+        }
+        let materialized = self
+            .materialize_surface(&value, name)
+            .map_err(|error| error.at_definition(name))?;
+        let materialized = Arc::new(materialized);
+        self.surface_memo
+            .insert(name.to_owned(), Arc::clone(&materialized));
+        Ok(materialized)
+    }
+
+    pub(super) fn eval_deferred(&mut self, name: &str) -> Result<Arc<Evaluated>, ModelError> {
+        self.control.check()?;
         if let Some(value) = self.memo.get(name) {
             return Ok(Arc::clone(value));
         }

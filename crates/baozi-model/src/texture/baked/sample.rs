@@ -5,15 +5,11 @@ use baozi_core::{
 
 use super::GeneratedTextures;
 use crate::error::{ModelError, ModelErrorKind};
-use crate::texture::png::StoredPixels;
 
-enum Pixels<'a> {
-    Generated(StoredPixels<'a>),
-    Decoded {
-        size: [usize; 2],
-        format: PixelFormat,
-        bytes: &'a [u8],
-    },
+struct Pixels<'a> {
+    size: [usize; 2],
+    format: PixelFormat,
+    bytes: &'a [u8],
 }
 
 pub(crate) struct ImageSample<'a> {
@@ -33,7 +29,7 @@ impl<'a> ImageSample<'a> {
     pub(crate) fn new(
         binding: TextureBinding,
         scene: &'a Scene,
-        generated: &GeneratedTextures,
+        generated: &'a GeneratedTextures,
         material_name: Option<&'a str>,
         material_slot: u32,
     ) -> Result<Self, ModelError> {
@@ -51,18 +47,22 @@ impl<'a> ImageSample<'a> {
             .get(texture.image.0 as usize)
             .ok_or_else(|| invalid("surface source image is missing"))?;
         let pixels = match &image.data {
-            ImageData::Encoded { bytes, .. } if generated.contains(binding.texture) => {
-                Pixels::Generated(
-                    StoredPixels::new(bytes)
-                        .ok_or_else(|| invalid("generated surface source PNG is invalid"))?,
-                )
+            ImageData::Encoded { .. } => {
+                let (layout, bytes) = generated.pixels(binding.texture).ok_or_else(|| {
+                    invalid("surface baking requires decoded pixels for external images")
+                })?;
+                Pixels {
+                    size: [layout.width as usize, layout.height as usize],
+                    format: layout.pixel_format(),
+                    bytes,
+                }
             }
             ImageData::Pixels {
                 width,
                 height,
                 format,
                 bytes,
-            } if image.is_valid() => Pixels::Decoded {
+            } if image.is_valid() => Pixels {
                 size: [*width as usize, *height as usize],
                 format: *format,
                 bytes,
@@ -98,14 +98,10 @@ impl<'a> ImageSample<'a> {
     }
 
     pub(crate) fn sample(&self, uv: [f64; 2]) -> Result<Option<[f32; 4]>, ModelError> {
-        let size = match &self.pixels {
-            Pixels::Generated(pixels) => pixels.dimensions(),
-            Pixels::Decoded { size, .. } => *size,
-        };
         let coordinate = |axis: usize| {
             let [a, b] = self.uv_matrix[axis];
             let uv = a * uv[0] + b * uv[1] + self.uv_offset[axis];
-            axis_samples(uv, size[axis], self.address[axis], self.filter)
+            axis_samples(uv, self.pixels.size[axis], self.address[axis], self.filter)
         };
         let (Some(u), Some(v)) = (coordinate(0), coordinate(1)) else {
             return Ok(None);
@@ -118,17 +114,13 @@ impl<'a> ImageSample<'a> {
         let Some((x, y)) = x.zip(y) else {
             return Ok([0.0; 4]);
         };
-        let (raw, is_float) = match &self.pixels {
-            Pixels::Generated(pixels) => (pixels.pixel(x, y), false),
-            Pixels::Decoded {
-                size,
-                format,
-                bytes,
-            } => (
-                decoded_pixel(*format, bytes, y * size[0] + x),
-                format.is_float(),
-            ),
-        };
+        let Pixels {
+            size,
+            format,
+            bytes,
+        } = self.pixels;
+        let raw = decoded_pixel(format, bytes, y * size[0] + x);
+        let is_float = format.is_float();
         let mut rgba = [1.0; 4];
         for (i, (lane, &channel)) in rgba
             .iter_mut()

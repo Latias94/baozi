@@ -129,17 +129,24 @@ fn freeform_string_fields_reject_unknown_bare_identifiers() {
 #[test]
 fn check_reports_unsupported_glyph_in_resolved_decal_text() {
     for source in [
-        DECALS.replace("\"12°×2\"", "\"12Ω\""),
-        DECALS.replace("text: txt", "text: \"Ω\""),
+        DECALS.replace("\"12°×2\"", "\"12Ω ±5° 10μF\""),
+        DECALS.replace("text: txt", "text: \"kHz ⌀12mm\""),
+    ] {
+        let report = check(&source);
+        assert!(report.lowered_digest.is_some(), "{report:?}");
+    }
+    for source in [
+        DECALS.replace("\"12°×2\"", "\"12λ\""),
+        DECALS.replace("text: txt", "text: \"λ\""),
     ] {
         let report = check(&source);
         assert!(report.lowered_digest.is_none(), "{report:?}");
         assert!(
             report.diagnostics.iter().any(|entry| {
-                entry.message.contains('Ω')
-                    && entry.message.contains("U+03A9")
-                    && entry.message.contains("A–Z")
-                    && entry.message.contains("0–9")
+                entry.message.contains('λ')
+                    && entry.message.contains("U+03BB")
+                    && entry.message.contains("printable ASCII")
+                    && entry.message.contains('Ω')
             }),
             "{report:?}"
         );

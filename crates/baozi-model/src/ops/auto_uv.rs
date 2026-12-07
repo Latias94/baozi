@@ -3,6 +3,7 @@
 use crate::budget::overflow;
 use crate::csg::CsgControl;
 use crate::mesh::PolyMesh;
+use crate::recipe::surface::MAX_BAKE_RESOLUTION;
 use crate::{ModelError, ModelErrorKind, ModelLedger};
 
 mod charts;
@@ -27,6 +28,7 @@ const UNASSIGNED: usize = usize::MAX;
 /// Each chart uses an orthonormal projection in mesh-local meters, and the atlas
 /// applies one uniform scale to all charts. UVs are attached to the local geometry
 /// and include `gutter_px` of padding on each side of each island at `resolution`.
+/// At supported bake resolutions, island spacing also accounts for bilinear mip 2.
 /// The angle limit in `0..=180` degrees applies to both the seed and neighboring
 /// normals. Material boundaries are always chart seams. The resolution must
 /// exceed twice the gutter width.
@@ -43,6 +45,30 @@ pub fn auto_uv(
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<Vec<usize>, ModelError> {
+    auto_uv_weighted(
+        mesh,
+        angle_threshold_deg,
+        resolution,
+        gutter_px,
+        None,
+        ledger,
+        control,
+    )
+}
+
+/// Packs with optional linear density multipliers indexed by input polygon face.
+/// Positive finite priorities are clamped to `1..=4`. Different priorities split
+/// charts, then each chart scales by its priority.
+/// Retries with uniform density if weighted packing cannot fit or preserve area.
+pub(crate) fn auto_uv_weighted(
+    mesh: &mut PolyMesh,
+    angle_threshold_deg: f64,
+    resolution: u32,
+    gutter_px: u32,
+    priorities: Option<&[f64]>,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<Vec<usize>, ModelError> {
     control.check()?;
     let atlas = Atlas::new(resolution, gutter_px)?;
     if !(0.0..=180.0).contains(&angle_threshold_deg) {
@@ -55,38 +81,53 @@ pub fn auto_uv(
         control,
         until_poll: 0,
     };
+    let priorities = varying_priorities(priorities, mesh.faces.len(), &mut work)?;
     let surface = surface::Surface::read(mesh, &mut work)?;
     if surface.triangles.is_empty() {
         return Err(invalid("auto_uv requires at least one delivered triangle"));
     }
-    let mut charts = charts::Charts::grow(mesh, &surface, angle_threshold_deg, &mut work)?;
     let mut uvs = work.filled(surface.triangles.len(), [[0.0; 2]; 3])?;
     let mut validator = validation::Validator::new(uvs.len(), &mut work)?;
     let mut packer = packing::Packer::new(atlas);
-    loop {
-        let layout = packer.pack(&charts.bounds, &mut work)?;
-        for (i, (uv, &chart)) in uvs.iter_mut().zip(&charts.islands).enumerate() {
-            work.step(1)?;
-            *uv = layout.place(chart, charts.bounds[chart], charts.projected[i]);
-        }
-        let split =
-            match validator.check(&uvs, &charts.islands, &surface, atlas, true, &mut work)? {
-                Ok(()) => break,
+    let mut pack = |priorities, work: &mut Work<'_>| -> Result<charts::Charts, ModelError> {
+        let mut charts =
+            charts::Charts::grow(mesh, &surface, angle_threshold_deg, priorities, work)?;
+        loop {
+            let layout = packer.pack(&charts.bounds, work)?;
+            for (index, (uv, &chart)) in uvs.iter_mut().zip(&charts.islands).enumerate() {
+                work.step(1)?;
+                *uv = layout.place(chart, charts.bounds[chart], charts.projected[index]);
+            }
+            let split = match validator.check(&uvs, &charts.islands, &surface, atlas, true, work)? {
+                Ok(()) => return Ok(charts),
                 Err(validation::Invalid::Degenerate(triangle)) => {
-                    charts.split(triangle, mesh, &surface, &mut work)?
+                    charts.split(triangle, mesh, &surface, work)?
                 }
-                Err(validation::Invalid::Overlap(a, b)) => {
-                    charts.split(a.max(b), mesh, &surface, &mut work)?
+                Err(validation::Invalid::Overlap(first, second)) => {
+                    charts.split(first.max(second), mesh, &surface, work)?
                 }
                 Err(validation::Invalid::Atlas) => false,
             };
-        if !split {
-            return Err(ModelError::new(
-                ModelErrorKind::PrecisionCollapse,
-                "auto_uv could not preserve triangle area, injectivity, or atlas padding at f32 precision",
-            ));
+            if !split {
+                return Err(ModelError::new(
+                    ModelErrorKind::PrecisionCollapse,
+                    "auto_uv could not preserve triangle area, injectivity, or atlas padding at f32 precision",
+                ));
+            }
         }
-    }
+    };
+    let mut charts = match pack(priorities, &mut work) {
+        Err(error)
+            if priorities.is_some()
+                && matches!(
+                    error.kind,
+                    ModelErrorKind::InvalidRecipe | ModelErrorKind::PrecisionCollapse
+                ) =>
+        {
+            pack(None, &mut work)?
+        }
+        result => result?,
+    };
     charts.compact_ids(&mut work)?;
     mesh.install_uv_atlas(
         &surface.offsets,
@@ -97,22 +138,51 @@ pub fn auto_uv(
     Ok(charts.islands)
 }
 
+fn varying_priorities<'a>(
+    priorities: Option<&'a [f64]>,
+    faces: usize,
+    work: &mut Work<'_>,
+) -> Result<Option<&'a [f64]>, ModelError> {
+    let Some(priorities) = priorities else {
+        return Ok(None);
+    };
+    if priorities.len() != faces {
+        return Err(invalid("auto_uv requires one priority per input face"));
+    }
+    let Some(&first) = priorities.first() else {
+        return Ok(None);
+    };
+    let mut varying = false;
+    for &priority in priorities {
+        work.step(1)?;
+        if !priority.is_finite() || priority <= 0.0 {
+            return Err(invalid("auto_uv priorities must be finite and positive"));
+        }
+        varying |= clamped_priority(priority) != clamped_priority(first);
+    }
+    Ok(varying.then_some(priorities))
+}
+
+fn clamped_priority(priority: f64) -> f64 {
+    priority.clamp(1.0, 4.0)
+}
+
 /// Returns compact, delivered-triangle island IDs if UV0 is a usable padded atlas.
 /// A chart may have either orientation, provided all its triangles agree. Adjacent
-/// triangles sharing a material and matching endpoint UVs form one island. The
-/// outside boundary must have at least `gutter_px` pixels of clearance. Different
-/// islands must leave room for both gutters and the requested minimum sampling clearance.
+/// triangles with matching endpoint UVs form one island. Require material seams
+/// on input imported from outside the compiler. The outside boundary must have
+/// at least `gutter_px` pixels of clearance. Different islands must leave room
+/// for both gutters and mip sampling at supported bake resolutions.
 pub(crate) fn existing_islands(
     mesh: &PolyMesh,
     resolution: u32,
     gutter_px: u32,
-    minimum_gap_px: u32,
+    require_material_seams: bool,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<Option<Vec<usize>>, ModelError> {
     control.check()?;
-    let mut atlas = Atlas::new(resolution, gutter_px)?;
-    atlas.spacing = atlas.spacing.max(minimum_gap_px);
+    let atlas = Atlas::new(resolution, gutter_px)?;
     let mut work = Work {
         ledger,
         control,
@@ -127,7 +197,7 @@ pub(crate) fn existing_islands(
         work.step(1)?;
         uvs.push(triangle.corners(mesh).map(|corner| corner.uv0));
     }
-    let Some(islands) = surface.uv_islands(&mut work)? else {
+    let Some(islands) = surface.uv_islands(require_material_seams, &mut work)? else {
         return Ok(None);
     };
     let mut validator = validation::Validator::new(uvs.len(), &mut work)?;
@@ -136,6 +206,17 @@ pub(crate) fn existing_islands(
         .is_ok();
     control.check()?;
     Ok(valid.then_some(islands))
+}
+
+/// Padding radius for atlas dilation and bilinear mip 2 sampling at bake resolutions.
+/// Mip 2 reaches one four-pixel texel away. Base texel centers add 1.5 pixels
+/// along each axis, with a possible partial block on a non-power-of-two axis.
+pub(crate) fn dilation_px(resolution: u32, gutter_px: u32) -> u32 {
+    if !(64..=MAX_BAKE_RESOLUTION).contains(&resolution) {
+        return gutter_px;
+    }
+    let mip_reach = (std::f64::consts::SQRT_2 * (5.5 + f64::from(resolution % 4))).ceil() as u32;
+    gutter_px.max(mip_reach)
 }
 
 #[derive(Clone, Copy)]
@@ -158,12 +239,17 @@ impl Atlas {
         Ok(Self {
             resolution,
             gutter,
-            spacing: 2 * gutter,
+            spacing: gutter + dilation_px(resolution, gutter),
         })
     }
 
     fn content(self) -> u32 {
         self.resolution - 2 * self.gutter
+    }
+
+    /// The trailing spacer is virtual, so box separation does not add an outer margin.
+    fn packing_side(self) -> u32 {
+        self.content() + self.spacing
     }
 }
 

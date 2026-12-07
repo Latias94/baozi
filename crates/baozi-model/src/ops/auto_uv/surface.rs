@@ -15,7 +15,8 @@ pub(super) struct Triangle {
     pub(super) local: [usize; 3],
     pub(super) normal: Vec3D,
     pub(super) vertices: [VertId; 3],
-    face: FaceId,
+    /// Input polygon that delivered this triangle.
+    pub(super) face: FaceId,
 }
 
 impl Triangle {
@@ -148,7 +149,11 @@ impl Surface {
         })
     }
 
-    pub(super) fn uv_islands(&self, work: &mut Work<'_>) -> Result<Option<Vec<usize>>, ModelError> {
+    pub(super) fn uv_islands(
+        &self,
+        require_material_seams: bool,
+        work: &mut Work<'_>,
+    ) -> Result<Option<Vec<usize>>, ModelError> {
         let mut islands = work.filled(self.triangles.len(), UNASSIGNED)?;
         let mut queue = work.vec(islands.len())?;
         let mut id = 0;
@@ -165,7 +170,7 @@ impl Surface {
                     if edge.uv_seam {
                         continue;
                     }
-                    if edge.material_seam {
+                    if require_material_seams && edge.material_seam {
                         return Ok(None);
                     }
                     if islands[edge.triangle] == UNASSIGNED {

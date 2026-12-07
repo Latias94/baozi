@@ -37,7 +37,14 @@ fn marked_edges_do_not_wear_even_when_convex() {
         let baker =
             SurfaceBaker::new(mesh, &[], Some(&wear()), None, &mut ledger, control).unwrap();
         baker
-            .sample(0, [0.9, 1.0, 0.0], [0.0, 1.0, 0.0], &mut ledger, control)
+            .sample(
+                0,
+                [0.9, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0; 2],
+                &mut ledger,
+                control,
+            )
             .unwrap()[0]
     };
     assert!((sample(&mesh) - 0.421875).abs() < 1e-6);
@@ -77,18 +84,20 @@ fn wear_build_and_traversal_obey_memory_work_and_cancellation() {
     let baker = SurfaceBaker::new(&mesh, &[], Some(&wear()), None, &mut ledger, control).unwrap();
     let one_step = || {
         let mut ledger = ModelLedger::new(&ModelBudget::default());
-        ledger.charge_work(ledger.max_work_steps() - 1).unwrap();
+        ledger
+            .charge_bake_work(ledger.max_bake_compute_units() - 1)
+            .unwrap();
         ledger
     };
     let normal = [0.0, 1.0, 0.0];
     assert_eq!(
         baker
-            .sample(0, [3.0; 3], normal, &mut one_step(), control)
+            .sample(0, [3.0; 3], normal, [0; 2], &mut one_step(), control)
             .unwrap(),
         [0.0, 1.0]
     );
     assert!(matches!(
-        baker.sample(0, [0.9, 1.0, 0.0], normal, &mut one_step(), control),
+        baker.sample(0, [0.9, 1.0, 0.0], normal, [0; 2], &mut one_step(), control),
         Err(error) if error.kind == ModelErrorKind::BudgetExceeded
     ));
 
@@ -99,7 +108,7 @@ fn wear_build_and_traversal_obey_memory_work_and_cancellation() {
         deadline: None,
     };
     assert!(matches!(
-        baker.sample(0, [0.9, 1.0, 0.0], normal, &mut ledger, cancelled),
+        baker.sample(0, [0.9, 1.0, 0.0], normal, [0; 2], &mut ledger, cancelled),
         Err(error) if error.kind == ModelErrorKind::Cancelled
     ));
 }

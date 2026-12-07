@@ -8,7 +8,7 @@ use crate::error::{ModelError, ModelErrorKind};
 use crate::ops::invalid;
 use crate::recipe::DecalPattern;
 
-use super::font;
+use super::{font, supports_char};
 
 const MAX_GLYPHS: usize = 64;
 const MAX_STROKE_SEGMENTS: usize = 512;
@@ -24,7 +24,7 @@ type Color = [f32; 4];
 /// Frozen geometry in the unit projection rectangle.
 pub(super) enum Pattern<'a> {
     Text {
-        text: TextStrokes,
+        text: Option<TextStrokes>,
         ink: Color,
         background: Option<Color>,
     },
@@ -43,7 +43,8 @@ pub(super) enum Pattern<'a> {
         background: Option<Color>,
     },
     Badge {
-        text: TextStrokes,
+        text: Option<TextStrokes>,
+        inset_uv: Point,
         border: Color,
         fill: Color,
         ink: Color,
@@ -59,6 +60,7 @@ pub(super) enum Pattern<'a> {
 impl<'a> Pattern<'a> {
     pub(super) fn new(
         pattern: &'a DecalPattern,
+        short_side_uv: Point,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Self, ModelError> {
@@ -71,9 +73,14 @@ impl<'a> Pattern<'a> {
             } => {
                 let background = background.map(validate_color).transpose()?;
                 let ink = over_background(validate_color(*color)?, background);
-                let radius_squared = stroke_radius_squared(*stroke_width)?;
-                let text =
-                    TextStrokes::new(text, TEXT_MARGIN, Some(radius_squared), ledger, control)?;
+                let text = TextStrokes::new(
+                    text,
+                    TEXT_MARGIN,
+                    short_side_uv,
+                    Some(stroke_radius(*stroke_width)?),
+                    ledger,
+                    control,
+                )?;
                 Ok(Self::Text {
                     text,
                     ink,
@@ -134,13 +141,22 @@ impl<'a> Pattern<'a> {
                 fill_color,
                 text,
                 text_color,
+                stroke_width,
             } => {
                 let fill = validate_color(*fill_color)?;
                 let border = validate_color(*border_color)?;
                 let ink = over_background(validate_color(*text_color)?, Some(fill));
-                let text = TextStrokes::new(text, BADGE_TEXT_MARGIN, None, ledger, control)?;
+                let text = TextStrokes::new(
+                    text,
+                    BADGE_TEXT_MARGIN,
+                    short_side_uv,
+                    stroke_width.map(stroke_radius).transpose()?,
+                    ledger,
+                    control,
+                )?;
                 Ok(Self::Badge {
                     text,
+                    inset_uv: short_side_uv.map(|scale| scale * BADGE_BORDER),
                     border,
                     fill,
                     ink,
@@ -166,10 +182,19 @@ impl<'a> Pattern<'a> {
                 Ok(Self::Polyline {
                     points,
                     closed: *closed,
-                    radius_squared: stroke_radius_squared(*stroke_width)?,
+                    radius_squared: stroke_radius(*stroke_width)?.powi(2),
                     ink: validate_color(*color)?,
                 })
             }
+        }
+    }
+
+    pub(super) fn cap_height_uv(&self) -> Option<f64> {
+        match self {
+            Self::Text { text, .. } | Self::Badge { text, .. } => {
+                text.as_ref().map(|text| font::HEIGHT / text.uv_to_grid[1])
+            }
+            _ => None,
         }
     }
 
@@ -178,14 +203,16 @@ impl<'a> Pattern<'a> {
         uv: Point,
         ledger: &mut ModelLedger,
     ) -> Result<Option<Color>, ModelError> {
-        ledger.charge_work(1)?;
+        ledger.charge_bake_work(1)?;
         Ok(match self {
             Self::Text {
                 text,
                 ink,
                 background,
             } => {
-                if text.hits(uv, ledger)? {
+                if let Some(text) = text
+                    && text.hits(uv, ledger)?
+                {
                     Some(*ink)
                 } else {
                     *background
@@ -234,14 +261,20 @@ impl<'a> Pattern<'a> {
             }
             Self::Badge {
                 text,
+                inset_uv,
                 border,
                 fill,
                 ink,
             } => {
-                let interior = BADGE_BORDER..=1.0 - BADGE_BORDER;
-                if !uv.iter().all(|coordinate| interior.contains(coordinate)) {
+                if !uv
+                    .into_iter()
+                    .zip(inset_uv)
+                    .all(|(point, &inset)| (inset..=1.0 - inset).contains(&point))
+                {
                     Some(*border)
-                } else if text.hits(uv, ledger)? {
+                } else if let Some(text) = text
+                    && text.hits(uv, ledger)?
+                {
                     Some(*ink)
                 } else {
                     Some(*fill)
@@ -253,7 +286,7 @@ impl<'a> Pattern<'a> {
                 radius_squared,
                 ink,
             } => {
-                ledger.charge_work(segment_count(points, *closed))?;
+                ledger.charge_bake_work(segment_count(points, *closed))?;
                 let hits = |a: [f32; 2], b: [f32; 2]| {
                     hits_segment([a.map(f64::from), b.map(f64::from)], uv, *radius_squared)
                 };
@@ -289,11 +322,11 @@ fn validate_color(color: Color) -> Result<Color, ModelError> {
     }
 }
 
-fn stroke_radius_squared(width: f32) -> Result<f64, ModelError> {
+fn stroke_radius(width: f32) -> Result<f64, ModelError> {
     if !width.is_finite() || width <= 0.0 {
         return Err(invalid("decal stroke width must be finite and positive"));
     }
-    Ok((0.5 * f64::from(width)).powi(2))
+    Ok(0.5 * f64::from(width))
 }
 
 fn over_background(foreground: Color, background: Option<Color>) -> Color {
@@ -317,18 +350,22 @@ fn over_background(foreground: Color, background: Option<Color>) -> Color {
 }
 
 pub(super) struct TextStrokes {
-    segments: Vec<Segment>,
-    radius_squared: f64,
+    glyphs: Vec<&'static [font::GridStroke]>,
+    uv_to_grid: Point,
+    center: Point,
+    descent: f64,
+    radius: f64,
 }
 
 impl TextStrokes {
     fn new(
         text: &str,
         margin: f64,
-        radius_squared: Option<f64>,
+        short_side_uv: Point,
+        radius: Option<f64>,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
-    ) -> Result<Self, ModelError> {
+    ) -> Result<Option<Self>, ModelError> {
         let mut glyph_count = 0;
         let mut segment_count = 0;
         for scalar in text.chars() {
@@ -341,56 +378,77 @@ impl TextStrokes {
                     format!("decal text exceeds the limit of {MAX_GLYPHS} glyphs"),
                 ));
             }
-            segment_count += glyph(scalar)?.len();
+            if !supports_char(scalar) {
+                return Err(invalid(format!(
+                    "unsupported decal text character {scalar:?} (U+{:04X})",
+                    u32::from(scalar),
+                )));
+            }
+            segment_count += font::glyph(scalar).len();
             check_segment_limit(segment_count)?;
         }
 
-        let mut segments = Vec::new();
         if segment_count == 0 {
-            return Ok(Self {
-                segments,
-                radius_squared: 0.0,
-            });
+            return Ok(None);
         }
         ledger.charge_work(glyph_count + segment_count)?;
-        ledger.charge_buffer(segment_count, size_of::<Segment>())?;
-        segments
-            .try_reserve_exact(segment_count)
+        ledger.charge_buffer(glyph_count, size_of::<&[font::GridStroke]>())?;
+        let mut glyphs = Vec::new();
+        glyphs
+            .try_reserve_exact(glyph_count)
             .map_err(|error| ModelError::new(ModelErrorKind::BudgetExceeded, error.to_string()))?;
+        glyphs.extend(text.chars().map(font::glyph));
 
+        let descent = f64::from(
+            glyphs
+                .iter()
+                .flat_map(|glyph| glyph.iter().flatten())
+                .fold(0_i8, |lowest, point| lowest.min(point[1])),
+        );
         let width = (glyph_count - 1) as f64 * font::ADVANCE + font::WIDTH;
-        let size = (1.0 - 2.0 * margin) / width.max(font::HEIGHT);
-        let left = (1.0 - width * size) * 0.5;
-        let bottom = (1.0 - font::HEIGHT * size) * 0.5;
-        for (index, scalar) in text.chars().enumerate() {
-            control.check()?;
-            let x = left + index as f64 * font::ADVANCE * size;
-            segments.extend(glyph(scalar)?.iter().map(|stroke| {
-                stroke.map(|[u, v]| [x + f64::from(u) * size, bottom + f64::from(v) * size])
-            }));
-        }
-        Ok(Self {
-            segments,
-            radius_squared: radius_squared.unwrap_or((BADGE_STROKE_RADIUS_GRID * size).powi(2)),
-        })
+        let height = font::HEIGHT - descent;
+        let size = (1.0 - 2.0 * margin) / (width * short_side_uv[0]).max(height * short_side_uv[1]);
+        Ok(Some(Self {
+            glyphs,
+            // Keep the reciprocal finite even for extreme projector aspect ratios.
+            uv_to_grid: short_side_uv.map(|scale| (scale * size).max(f64::MIN_POSITIVE).recip()),
+            center: [width * 0.5, (font::HEIGHT + descent) * 0.5],
+            descent,
+            radius: radius.map_or(BADGE_STROKE_RADIUS_GRID, |radius| radius / size),
+        }))
     }
 
     fn hits(&self, uv: Point, ledger: &mut ModelLedger) -> Result<bool, ModelError> {
-        ledger.charge_work(self.segments.len())?;
-        Ok(self
-            .segments
-            .iter()
-            .any(|stroke| hits_segment(*stroke, uv, self.radius_squared)))
+        let [x, y] = std::array::from_fn(|axis| {
+            (uv[axis] - 0.5) * self.uv_to_grid[axis] + self.center[axis]
+        });
+        let radius = self.radius;
+        if !(self.descent - radius..=font::HEIGHT + radius).contains(&y) {
+            return Ok(false);
+        }
+        // Glyph cells start at multiples of ADVANCE. Include neighbors whose
+        // strokes could reach this sample, even when the stroke spans cells.
+        let first = ((x - radius - font::WIDTH) / font::ADVANCE).ceil() as usize;
+        let end = ((x + radius) / font::ADVANCE).floor() + 1.0;
+        let Some(glyphs) = self
+            .glyphs
+            .get(first..(end as usize).min(self.glyphs.len()))
+        else {
+            return Ok(false);
+        };
+        let radius_squared = radius * radius;
+        for (index, glyph) in (first..).zip(glyphs) {
+            ledger.charge_bake_work(1 + glyph.len())?;
+            let point = [x - index as f64 * font::ADVANCE, y];
+            if glyph
+                .iter()
+                .any(|stroke| hits_segment(stroke.map(|p| p.map(f64::from)), point, radius_squared))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
-}
-
-fn glyph(scalar: char) -> Result<&'static [[[u8; 2]; 2]], ModelError> {
-    font::glyph(scalar).ok_or_else(|| {
-        invalid(format!(
-            "unsupported decal text scalar U+{:04X}",
-            u32::from(scalar)
-        ))
-    })
 }
 
 fn hits_segment([[ax, ay], [bx, by]]: Segment, [x, y]: Point, radius_squared: f64) -> bool {

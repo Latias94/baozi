@@ -168,7 +168,7 @@ root {source: labelled}
     assert_eq!(defs["plain_bake"]["source"], "piped_atlas");
     assert_eq!(defs["labelled"]["pattern"]["text"], "90°×2");
     let model = compile(&recipe);
-    assert_eq!(model.scene.images.len(), 3);
+    assert_eq!(model.scene.images.len(), 2);
 
     let options = format!(
         "CompileOptions {{ default_engine: Auto, validate_f32_export_precision: false, smooth_angle_deg: 45.0, check_coarse_overlap: false }};csg={}",
@@ -180,7 +180,7 @@ root {source: labelled}
         parse("bzi 1\nbody = box(1m, 1m, 1m) | auto_uv(45deg, 64, 2)\nroot {source: body}\n")
             .unwrap();
     let model = compile(&only_uv);
-    assert_eq!(
+    assert_ne!(
         model.build_key,
         compute_build_key(&model.recipe_digest, &BTreeMap::new(), &options)
     );

@@ -22,7 +22,7 @@ impl Style<'_> {
         texel: &Texel,
         triangle: &SurfaceTriangle,
         color: &mut SurfaceColor,
-        alpha_mode: AlphaMode,
+        ink_material: (AlphaMode, bool),
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<bool, ModelError> {
@@ -37,6 +37,7 @@ impl Style<'_> {
                     texel.triangle,
                     texel.position,
                     triangle.normal,
+                    texel.pixel,
                     ledger,
                     control,
                 )?;
@@ -56,7 +57,7 @@ impl Style<'_> {
                     color.orm[1] += dirt * ao.ao_roughness_boost;
                 }
                 if let Some(noise) = noise {
-                    ledger.charge_work(noise.octaves as usize)?;
+                    ledger.charge_bake_work(noise.octaves as usize)?;
                     let [u, v] = interpolate_uv(triangle.uv0, texel.weights);
                     let t = crate::texture::perlin_fbm(
                         u,
@@ -77,7 +78,11 @@ impl Style<'_> {
                 if over[3] == 0.0 {
                     return Ok(false);
                 }
-                color.base = source_over(color.base, over, alpha_mode);
+                color.base = source_over(color.base, over, ink_material.0);
+                if ink_material.1 || color.orm[2] > 0.05 {
+                    color.orm[1] += (0.45 - color.orm[1]) * over[3];
+                    color.orm[2] *= 1.0 - over[3];
+                }
             }
         }
         Ok(true)

@@ -5,6 +5,7 @@ use std::f64::consts::PI;
 use crate::error::ModelError;
 use crate::math::{Vec3D, add, cross, dot, is_finite, mul_scalar, normalize, sub};
 use crate::ops::invalid;
+use crate::ops::surface_atlas::SurfaceTriangle;
 use crate::recipe::DecalProjection;
 
 pub(super) enum Projection {
@@ -109,6 +110,77 @@ impl Projection {
                 })
             }
         }
+    }
+
+    /// One unit of the shorter projected dimension, expressed along each UV axis.
+    pub(super) fn short_side_uv(&self) -> [f64; 2] {
+        match *self {
+            Self::Planar { width, height, .. } => {
+                let short_side = width.min(height);
+                [short_side / width, short_side / height]
+            }
+            Self::Cylindrical {
+                angle,
+                height,
+                min_radius,
+                max_radius,
+                ..
+            } => {
+                let arc = angle.to_radians() * min_radius.midpoint(max_radius);
+                let aspect = if arc.is_normal() {
+                    arc / height
+                } else {
+                    // Evaluate the ratio without forming an out-of-range arc length.
+                    let factor = (1.0 + min_radius / max_radius) * (PI / 360.0);
+                    (max_radius.log2() - height.log2() + angle.log2() + factor.log2()).exp2()
+                };
+                [aspect.max(1.0).recip(), aspect.min(1.0)]
+            }
+        }
+    }
+
+    pub(super) fn v_delta(&self, edge: Vec3D) -> f64 {
+        let (vertical, height) = match *self {
+            Self::Planar { v, height, .. } => (v, height),
+            Self::Cylindrical { axis, height, .. } => (axis, height),
+        };
+        dot(edge, vertical) / height
+    }
+
+    pub(super) fn may_target(&self, triangle: &SurfaceTriangle) -> bool {
+        let Self::Planar {
+            origin,
+            u,
+            v,
+            facing,
+            width,
+            height,
+            depth,
+            front_only,
+        } = *self
+        else {
+            return true;
+        };
+        if front_only && dot(triangle.normal, facing) <= 0.0 {
+            return false;
+        }
+        // Allow for rounding during barycentric interpolation and projection.
+        let scale = triangle
+            .positions
+            .iter()
+            .flatten()
+            .chain(&origin)
+            .fold(0.0_f64, |largest, value| largest.max(value.abs()));
+        let slack = (32.0 * f64::EPSILON * scale).max(f64::MIN_POSITIVE);
+        let vertices = triangle.positions.map(|p| sub(p, origin));
+        [(u, width * 0.5), (v, height * 0.5), (facing, depth)]
+            .into_iter()
+            .all(|(axis, half_extent)| {
+                let limit = half_extent + slack;
+                let projected = vertices.map(|p| dot(p, axis));
+                !projected.iter().all(|p| p.is_finite() && *p > limit)
+                    && !projected.iter().all(|p| p.is_finite() && *p < -limit)
+            })
     }
 
     pub(super) fn uv(&self, position: Vec3D, normal: Vec3D) -> Option<[f64; 2]> {

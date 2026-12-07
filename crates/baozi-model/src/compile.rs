@@ -156,6 +156,8 @@ pub(crate) struct Evaluated {
     bounds: Option<Aabb64>,
     pub(crate) sockets: Arc<BTreeMap<String, Socket>>,
     pub(crate) reconcile_mating: bool,
+    surface: Option<Arc<surface::SurfaceStack>>,
+    packed_uv: bool,
 }
 
 impl Evaluated {
@@ -166,6 +168,8 @@ impl Evaluated {
             bounds,
             sockets: Arc::default(),
             reconcile_mating: false,
+            surface: None,
+            packed_uv: false,
         }
     }
 
@@ -215,6 +219,7 @@ struct Evaluator<'a, 'control> {
     resolver: &'a mut dyn ExternalAssetResolver,
     control: CsgControl<'control>,
     memo: BTreeMap<String, Arc<Evaluated>>,
+    surface_memo: BTreeMap<String, Arc<Evaluated>>,
     socket_memo: BTreeMap<String, BTreeMap<usize, sockets::SocketMemoEntry>>,
     materials: BTreeMap<String, MaterialSlotId>,
     dependencies: BTreeMap<String, String>,
@@ -257,7 +262,7 @@ pub fn compile_recipe(
         PbrMetallicRoughness::default(),
     ));
     let mut materials = BTreeMap::new();
-    let textures =
+    let (textures, generated_textures) =
         crate::texture::lower_textures(&recipe.textures, &mut scene, &mut ledger, control)?;
     ledger.charge_buffer(recipe.materials.len(), size_of::<Material>())?;
     for (name, def) in &recipe.materials {
@@ -277,16 +282,19 @@ pub fn compile_recipe(
         resolver,
         control,
         memo: BTreeMap::new(),
+        surface_memo: BTreeMap::new(),
         socket_memo: BTreeMap::new(),
         materials,
         dependencies: BTreeMap::new(),
         diagnostics: Vec::new(),
         cleanup_reports: Vec::new(),
-        generated_textures: GeneratedTextures::new(textures.len()),
+        generated_textures,
         scene,
     };
     let roots = eval.instances(&recipe.roots, 1, None, None, None)?;
     eval.check_overlap(&roots);
+    let baked_textures = eval.generated_textures.baked_ids(&mut eval.ledger)?;
+    eval.generated_textures.release_pixels(&mut eval.ledger);
     let Evaluator {
         ledger,
         scene,
@@ -305,6 +313,12 @@ pub fn compile_recipe(
     lowerer.animations(&recipe.animations, &recipe.motions, &mut diagnostics)?;
     lowerer.validate_skin_animation_budget()?;
     lowerer.finish_mating(options.embed_mating_metadata, &mut diagnostics)?;
+    surface::retain_live_atlases(
+        &mut lowerer.scene,
+        baked_textures,
+        &mut lowerer.ledger,
+        control,
+    )?;
     control.check()?;
     if let Some(cancel) = control.cancel {
         lowerer
@@ -320,6 +334,19 @@ pub fn compile_recipe(
     control.check()?;
     let mut options_tag = options.identity_tag();
     crate::recipe::tag_surface_build(recipe, &mut options_tag);
+    if recipe.defs.values().any(|node| {
+        matches!(
+            node,
+            crate::recipe::NodeDef::AutoUv { .. }
+                | crate::recipe::NodeDef::BakeSurfaceMaps { .. }
+                | crate::recipe::NodeDef::ProjectDecal { .. }
+        )
+    }) {
+        options_tag.push_str(";surface_stack=v1");
+    }
+    if !recipe.textures.is_empty() {
+        options_tag.push_str(";generated_png=v2");
+    }
     let build_key = cleanup_build_key(
         compute_build_key(&digest, &dependencies, &options_tag),
         &cleanup_reports,

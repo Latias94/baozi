@@ -8,12 +8,14 @@ use super::{
 };
 
 const IMAGE_BUDGET_HINT: &str = "baozi convert <in> <out> --target web --max-texture-size 2048";
+const IMAGE_GPU_BUDGET_HINT: &str = "Reduce texture dimensions or use GPU-compressed textures.";
 const KTX2_IDENTIFIER: &[u8; 12] = b"\xabKTX 20\xbb\r\n\x1a\n";
 
 /// Optional caller-supplied metadata for one image, typically from an image header probe.
 ///
 /// Supply rows in scene image order. Each row supplies the reported format, dimensions, and
 /// byte count for that image. For omitted rows the auditor reads metadata from [`ImageData`].
+/// Embedded PNG dimensions can be inferred from the IHDR chunk without decoding the image.
 /// An external URI or known KTX2 payload in the scene also sets the corresponding flag.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -24,7 +26,7 @@ pub struct ImageAuditInput {
     pub width: Option<u32>,
     /// Height in pixels, when known.
     pub height: Option<u32>,
-    /// Number of payload bytes to count toward image budgets.
+    /// Number of payload bytes to count toward the encoded image budgets.
     pub encoded_bytes: usize,
     /// Whether the image is only referenced by an external URI.
     pub is_external_uri: bool,
@@ -59,7 +61,7 @@ impl ImageAuditInput {
         self
     }
 
-    /// Sets the number of payload bytes counted toward image budgets.
+    /// Sets the number of payload bytes counted toward the encoded image budgets.
     #[must_use]
     pub fn with_encoded_bytes(mut self, encoded_bytes: usize) -> Self {
         self.encoded_bytes = encoded_bytes;
@@ -91,15 +93,21 @@ impl ImageAuditInput {
         match data {
             ImageData::Encoded {
                 bytes, media_type, ..
-            } => Self {
-                format: media_type.clone().or_else(|| {
-                    bytes
-                        .starts_with(KTX2_IDENTIFIER)
-                        .then(|| String::from("image/ktx2"))
-                }),
-                encoded_bytes: bytes.len(),
-                ..Self::default()
-            },
+            } => {
+                let mut input = Self {
+                    format: media_type.clone().or_else(|| {
+                        bytes
+                            .starts_with(KTX2_IDENTIFIER)
+                            .then(|| String::from("image/ktx2"))
+                    }),
+                    encoded_bytes: bytes.len(),
+                    ..Self::default()
+                };
+                if let Some((width, height)) = png_dimensions(bytes) {
+                    input = input.with_dimensions(width, height);
+                }
+                input
+            }
             ImageData::Pixels {
                 width,
                 height,
@@ -118,6 +126,16 @@ impl ImageAuditInput {
     }
 }
 
+fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let header = bytes
+        .strip_prefix(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR")?
+        .first_chunk::<17>()?;
+    let width = u32::from_be_bytes(header[..4].try_into().ok()?);
+    let height = u32::from_be_bytes(header[4..8].try_into().ok()?);
+    let valid = 1..=i32::MAX as u32;
+    (valid.contains(&width) && valid.contains(&height)).then_some((width, height))
+}
+
 pub(super) fn audit(
     scene: &Scene,
     config: &AuditConfig,
@@ -128,6 +146,8 @@ pub(super) fn audit(
     let usages = audit_materials(scene, report, cancellation)?;
     report.images.try_reserve_exact(scene.images.len())?;
     let inputs = image_inputs.unwrap_or_default();
+    let mut total_encoded_bytes = 0_u128;
+    let mut total_gpu_bytes = 0_u128;
     for (index, (image, mut usages)) in scene.images.iter().zip(usages).enumerate() {
         checkpoint(cancellation, index)?;
         if usages.is_empty() {
@@ -136,23 +156,32 @@ pub(super) fn audit(
             usages.sort_unstable();
         }
         let entry = image_entry(index, image, inputs.get(index), usages);
-        audit_image(&entry, config, report);
-        report.metrics.total_image_bytes = report
-            .metrics
-            .total_image_bytes
-            .saturating_add(entry.encoded_bytes);
+        let gpu_bytes = gpu_rgba_bytes(&entry);
+        audit_image(&entry, gpu_bytes, config, report);
+        total_encoded_bytes += entry.encoded_bytes as u128;
+        total_gpu_bytes += gpu_bytes.unwrap_or_default();
         report.images.push(entry);
     }
 
-    let bytes = report.metrics.total_image_bytes;
+    report.metrics.total_image_bytes = usize::try_from(total_encoded_bytes).unwrap_or(usize::MAX);
     let limit = config.total_image_byte_limit();
-    if bytes > limit {
+    if total_encoded_bytes > limit as u128 {
         report.push_finding(
             AuditSeverity::Warning,
             "image.total_byte_budget",
-            format!("Image payloads total {bytes} bytes, exceeding the {limit}-byte scene budget."),
-            Some(bytes as f64),
+            format!("Image payloads total {total_encoded_bytes} bytes, exceeding the {limit}-byte scene budget."),
+            Some(total_encoded_bytes as f64),
             Some(IMAGE_BUDGET_HINT.into()),
+        );
+    }
+    let limit = config.total_image_gpu_byte_limit();
+    if total_gpu_bytes > limit as u128 {
+        report.push_finding(
+            AuditSeverity::Warning,
+            "image.total_gpu_byte_budget",
+            format!("Images have a combined estimated RGBA8 GPU footprint of {total_gpu_bytes} bytes, exceeding the {limit}-byte scene GPU budget."),
+            Some(total_gpu_bytes as f64),
+            Some(IMAGE_GPU_BUDGET_HINT.into()),
         );
     }
     Ok(())
@@ -199,7 +228,20 @@ fn is_ktx2_format(format: Option<&str>) -> bool {
     })
 }
 
-fn audit_image(image: &ImageAuditEntry, config: &AuditConfig, report: &mut AuditReport) {
+fn gpu_rgba_bytes(image: &ImageAuditEntry) -> Option<u128> {
+    let (width, height) = image.width.zip(image.height)?;
+    if image.is_ktx2 || width == 0 || height == 0 {
+        return None;
+    }
+    Some(u128::from(width) * u128::from(height) * 4)
+}
+
+fn audit_image(
+    image: &ImageAuditEntry,
+    gpu_bytes: Option<u128>,
+    config: &AuditConfig,
+    report: &mut AuditReport,
+) {
     let index = image.index;
     if image.is_external_uri {
         report.push_finding(
@@ -263,6 +305,16 @@ fn audit_image(image: &ImageAuditEntry, config: &AuditConfig, report: &mut Audit
                 Some(IMAGE_BUDGET_HINT.into()),
             )
             .subject = Some(super::AuditSubject::Image(index));
+    }
+    let limit = config.single_image_gpu_byte_limit();
+    if let Some(bytes) = gpu_bytes.filter(|&bytes| bytes > limit as u128) {
+        report.push_finding(
+            AuditSeverity::Warning,
+            "image.single_gpu_byte_budget",
+            format!("Image {index} has an estimated RGBA8 GPU footprint of {bytes} bytes, exceeding the {limit}-byte image GPU budget."),
+            Some(bytes as f64),
+            Some(IMAGE_GPU_BUDGET_HINT.into()),
+        ).subject = Some(super::AuditSubject::Image(index));
     }
     if image.usages == ["unbound"] {
         report

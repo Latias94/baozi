@@ -274,7 +274,7 @@ fn invalid_inputs_and_stroke_limits_return_structured_errors() {
         project("painted", "top", planar(2.0, 2.0), text_label("°×")),
     );
     for (text, kind, message) in [
-        ("±".to_owned(), ModelErrorKind::InvalidRecipe, "U+00B1"),
+        ("λ".to_owned(), ModelErrorKind::InvalidRecipe, "U+03BB"),
         (" ".repeat(65), ModelErrorKind::BudgetExceeded, "glyphs"),
         ("8".repeat(35), ModelErrorKind::BudgetExceeded, "segments"),
     ] {

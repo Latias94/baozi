@@ -65,6 +65,7 @@ impl SurfaceBaker {
         triangle: usize,
         position: Vec3D,
         normal: Vec3D,
+        pixel: [usize; 2],
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<[f32; 2], ModelError> {
@@ -78,7 +79,7 @@ impl SurfaceBaker {
             None => 0.0,
         };
         let visibility = match &self.ao {
-            Some(ao) => ao.sample(triangle, position, normal, &mut work)?,
+            Some(ao) => ao.sample(triangle, position, normal, pixel, &mut work)?,
             None => 1.0,
         };
         Ok([wear, visibility])
@@ -93,7 +94,7 @@ fn in_unit_interval(value: f32) -> bool {
     (0.0..=1.0).contains(&value)
 }
 
-/// Bills geometry work before each step and buffers before their reservation.
+/// Bills bake work before each step and buffers before their reservation.
 struct Work<'a, 'c> {
     ledger: &'a mut ModelLedger,
     control: CsgControl<'c>,
@@ -115,7 +116,7 @@ impl<'a, 'c> Work<'a, 'c> {
             self.until_poll = 256;
         }
         self.until_poll = self.until_poll.saturating_sub(count);
-        self.ledger.charge_work(count)
+        self.ledger.charge_bake_work(count)
     }
 
     fn vec<T>(&mut self, capacity: usize) -> Result<Vec<T>, ModelError> {

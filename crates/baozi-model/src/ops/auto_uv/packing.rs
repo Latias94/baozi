@@ -2,8 +2,7 @@ use std::cmp::Reverse;
 
 use crate::ModelError;
 
-use super::charts::Projection;
-use super::validation::Bounds;
+use super::charts::{ChartBounds, Projection};
 use super::{Atlas, UvTriangle, Work, invalid};
 
 const SCALE_ATTEMPTS: usize = 24;
@@ -26,7 +25,12 @@ pub(super) struct Layout<'a> {
 }
 
 impl Layout<'_> {
-    pub(super) fn place(&self, chart: usize, bounds: Bounds, projection: Projection) -> UvTriangle {
+    pub(super) fn place(
+        &self,
+        chart: usize,
+        ChartBounds { bounds, density }: ChartBounds,
+        projection: Projection,
+    ) -> UvTriangle {
         let Placement { rect, rotated } = self.placements[chart];
         projection.map(|[u, v]| {
             let offsets = if rotated {
@@ -36,7 +40,8 @@ impl Layout<'_> {
             };
             let origin = [rect.x, rect.y];
             std::array::from_fn(|i| {
-                let px = f64::from(origin[i]) + self.inset + offsets[i] / self.largest * self.scale;
+                let offset = offsets[i] * density / self.largest * self.scale;
+                let px = f64::from(origin[i]) + self.inset + offset;
                 (px / self.resolution) as f32
             })
         })
@@ -57,27 +62,27 @@ impl Packer {
 
     pub(super) fn pack<'a>(
         &'a mut self,
-        bounds: &[Bounds],
+        charts: &[ChartBounds],
         work: &mut Work<'_>,
     ) -> Result<Layout<'a>, ModelError> {
         let atlas = self.atlas;
-        let across = u64::from(atlas.resolution / (2 * atlas.gutter + 1));
+        let across = u64::from(atlas.packing_side() / (atlas.spacing + 1));
         let no_layout = || {
             invalid(format!(
                 "auto_uv could not fit {} islands in {}×{} pixels with gutter_px {}",
-                bounds.len(),
+                charts.len(),
                 atlas.resolution,
                 atlas.resolution,
                 atlas.gutter,
             ))
         };
-        if bounds.len() as u64 > across * across {
+        if charts.len() as u64 > across * across {
             return Err(no_layout());
         }
         let mut largest: f64 = 0.0;
-        for bound in bounds {
+        for chart in charts {
             work.step(1)?;
-            let [w, h] = bound.extent();
+            let [w, h] = chart.weighted_extent();
             if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
                 return Err(invalid(
                     "auto_uv chart has a zero or unrepresentable extent",
@@ -111,7 +116,7 @@ impl Packer {
             if scale <= best_scale {
                 continue;
             }
-            if self.attempt(bounds, largest, scale, guard, work)? {
+            if self.attempt(charts, largest, scale, guard, work)? {
                 std::mem::swap(&mut self.best, &mut self.trial);
                 best_scale = scale;
                 if best_scale == limit {
@@ -138,21 +143,21 @@ impl Packer {
 
     fn attempt(
         &mut self,
-        bounds: &[Bounds],
+        charts: &[ChartBounds],
         largest: f64,
         scale: f64,
         guard: f64,
         work: &mut Work<'_>,
     ) -> Result<bool, ModelError> {
         let atlas = self.atlas;
-        let side = u64::from(atlas.resolution);
+        let side = u64::from(atlas.packing_side());
         let mut area_left = side * side;
         self.items.clear();
-        for (id, bounds) in bounds.iter().enumerate() {
+        for (id, chart) in charts.iter().enumerate() {
             work.step(1)?;
-            let size = bounds.extent().map(|size| {
+            let size = chart.weighted_extent().map(|size| {
                 let pixels = (size / largest * scale + 2.0 * guard).ceil() as u32;
-                pixels.clamp(1, atlas.content()) + 2 * atlas.gutter
+                pixels.clamp(1, atlas.content()) + atlas.spacing
             });
             let [width, height] = size.map(u64::from);
             let area = width * height;
@@ -180,7 +185,7 @@ impl Packer {
             work.push(&mut self.trial, Placement::default())?;
         }
         self.free.clear();
-        let side = self.atlas.resolution;
+        let side = self.atlas.packing_side();
         work.push(&mut self.free, Rect::new(0, 0, side, side))?;
         for (i, item) in self.items.iter().enumerate() {
             work.step(1)?;

@@ -1,5 +1,7 @@
 //! JSON compiler coverage for UV atlas nodes and modifier inputs.
 
+use std::collections::BTreeMap;
+
 use baozi_core::{
     AttributeDomain, LogicalMesh, Node, Primitive, Scene, TexcoordValues, TopologyKind,
 };
@@ -41,21 +43,25 @@ fn box_atlas() -> Value {
     })
 }
 
+fn corner_uv(primitive: &Primitive, corner: usize) -> [f32; 2] {
+    let uv = primitive.texcoord(0).unwrap();
+    let TexcoordValues::Vec2(uvs) = &uv.values else {
+        panic!("expected 2D UV0")
+    };
+    match uv.domain {
+        AttributeDomain::Corner => uvs[corner],
+        AttributeDomain::Vertex => uvs[primitive.vertex_index(corner)],
+        _ => panic!("expected a corner or vertex UV channel"),
+    }
+}
+
 fn assert_atlas(mesh: &LogicalMesh, resolution: u32, gutter: u32) {
     let margin = f64::from(gutter) / f64::from(resolution);
     for primitive in &mesh.primitives {
         assert_eq!(primitive.topology, TopologyKind::Triangles);
-        let uv0 = primitive.texcoord(0).unwrap();
-        let TexcoordValues::Vec2(uvs) = &uv0.values else {
-            panic!("expected 2D UV0")
-        };
-        let get = |i| match uv0.domain {
-            AttributeDomain::Corner => uvs[i],
-            AttributeDomain::Vertex => uvs[primitive.vertex_index(i)],
-            _ => panic!("expected a corner or vertex UV channel"),
-        };
         for a in (0..primitive.corner_count()).step_by(3) {
-            let [[ax, ay], [bx, by], [cx, cy]] = [a, a + 1, a + 2].map(|i| get(i).map(f64::from));
+            let [[ax, ay], [bx, by], [cx, cy]] =
+                [a, a + 1, a + 2].map(|i| corner_uv(primitive, i).map(f64::from));
             assert!(
                 [ax, ay, bx, by, cx, cy]
                     .iter()
@@ -127,6 +133,79 @@ fn surface_operations_preserve_the_original_implicit_part() {
         doc["defs"]["checked"]["source"] = json!(source);
         build(&doc, &mut NoopAssetResolver).unwrap();
     }
+}
+
+#[test]
+fn decal_reuses_an_atlas_after_repainting_one_face_of_a_chart() {
+    let mut doc = json!({
+        "schema_version": 1,
+        "materials": {"red": {"base_color": [1, 0, 0, 1]}},
+        "defs": {
+            "stock": {"op": "box", "size": [2, 2, 2]},
+            "refined": {"op": "subdivide", "source": "stock", "levels": 1,
+                "creases": [{"selector": "all", "weight": 2}]},
+            "atlas": {"op": "auto_uv", "source": "refined", "resolution": 128, "gutter_px": 4},
+            "painted": {"op": "paint_material", "source": "atlas", "material": "red",
+                "selector": {"in_box": {"min": [0, 1, 0], "max": [1, 1, 1]}},
+                "assertion": {"exact_count": 1}},
+            "decal": {"op": "project_decal", "source": "painted", "resolution": 128, "gutter_px": 4,
+                "face_selector": {"in_box": {"min": [0, 1, 0], "max": [1, 1, 1]}},
+                "projection": {"kind": "planar", "origin": [0.5, 1, 0.5], "u_axis": [1, 0, 0],
+                    "v_axis": [0, 0, -1], "width_m": 1, "height_m": 1, "max_depth_m": 0.1,
+                    "front_facing_only": true},
+                "pattern": {"kind": "caution_stripes", "color_a": [0, 1, 0, 1],
+                    "color_b": [0, 1, 0, 1], "count": 2, "angle_deg": 0}}
+        },
+        "roots": [{"source": "painted"}]
+    });
+    let painted = build(&doc, &mut NoopAssetResolver).unwrap();
+    let painted_mesh = &painted.scene.meshes[0];
+    let corner_position =
+        |primitive: &Primitive, corner| primitive.positions.get_f64(primitive.vertex_index(corner));
+    let triangle_uvs = |mesh: &LogicalMesh| {
+        let mut triangles = BTreeMap::new();
+        for primitive in &mesh.primitives {
+            for first in (0..primitive.corner_count()).step_by(3) {
+                let corners = [first, first + 1, first + 2];
+                let positions =
+                    corners.map(|corner| corner_position(primitive, corner).map(f64::to_bits));
+                triangles.insert(
+                    positions,
+                    corners.map(|corner| corner_uv(primitive, corner)),
+                );
+            }
+        }
+        triangles
+    };
+    let [first, second] = painted_mesh.primitives.as_slice() else {
+        panic!("expected two material groups after repainting")
+    };
+    let top_corner_uv = |primitive: &Primitive, point| {
+        (0..primitive.corner_count())
+            .step_by(3)
+            .map(|i| [i, i + 1, i + 2])
+            .find_map(|corners| {
+                let positions = corners.map(|corner| corner_position(primitive, corner));
+                if positions.iter().all(|position| position[1] == 1.0) {
+                    let corner = positions.iter().position(|&position| position == point)?;
+                    Some(corner_uv(primitive, corners[corner]))
+                } else {
+                    None
+                }
+            })
+            .unwrap()
+    };
+    for point in [[0.0, 1.0, 0.0], [1.0, 1.0, 0.0]] {
+        assert_eq!(top_corner_uv(first, point), top_corner_uv(second, point));
+    }
+
+    doc["roots"][0]["source"] = json!("decal");
+    let decorated = build(&doc, &mut NoopAssetResolver).unwrap();
+    assert_eq!(decorated.scene.textures.len(), 1);
+    assert_eq!(
+        triangle_uvs(&decorated.scene.meshes[0]),
+        triangle_uvs(painted_mesh)
+    );
 }
 
 #[test]

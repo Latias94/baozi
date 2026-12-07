@@ -31,7 +31,7 @@ pub struct ModelBudget {
     pub max_textures: usize,
     /// Maximum width or height of a generated texture.
     pub max_texture_dimension: u32,
-    /// Maximum cumulative pixel, filtering and encoding bytes for generated textures.
+    /// Maximum live generated texture bytes, including encoding and pixel scratch space.
     pub max_total_texture_bytes: usize,
 }
 
@@ -56,7 +56,7 @@ impl Default for ModelBudget {
     }
 }
 
-/// Cumulative resource usage in a model ledger.
+/// Resource usage in a model ledger.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ModelUsage {
     /// Recipe bytes processed.
@@ -77,8 +77,14 @@ pub struct ModelUsage {
     pub procedural_keyframes: usize,
     /// Procedurally generated textures billed.
     pub textures: usize,
-    /// Cumulative pixel, filtering and encoding bytes billed.
+    /// Live generated texture bytes (encoded payloads after compilation).
     pub texture_bytes: usize,
+    /// Peak live generated texture bytes, including transient pixel and encoding buffers.
+    pub peak_texture_bytes: usize,
+    /// Deterministic AST and geometry work steps billed.
+    pub work_steps: usize,
+    /// Deterministic rasterization, texture generation and ray-bake work units billed.
+    pub bake_compute_units: usize,
 }
 
 /// Checked cumulative accounting and active definition stack for one build.
@@ -86,7 +92,6 @@ pub struct ModelUsage {
 pub struct ModelLedger {
     budget: ModelBudget,
     usage: ModelUsage,
-    work_steps: usize,
     active: Vec<String>,
 }
 
@@ -96,7 +101,6 @@ impl ModelLedger {
         Self {
             budget: budget.clone(),
             usage: ModelUsage::default(),
-            work_steps: 0,
             active: Vec::new(),
         }
     }
@@ -106,7 +110,7 @@ impl ModelLedger {
         &self.budget
     }
 
-    /// Returns the current cumulative counters.
+    /// Returns the current resource counters.
     pub fn usage(&self) -> ModelUsage {
         self.usage
     }
@@ -118,7 +122,31 @@ impl ModelLedger {
 
     /// Bills deterministic modeling work against the cumulative step limit.
     pub fn charge_work(&mut self, steps: usize) -> Result<(), ModelError> {
-        self.work_steps = after(self.work_steps, steps, self.max_work_steps(), "work steps")?;
+        self.usage.work_steps = after(
+            self.usage.work_steps,
+            steps,
+            self.max_work_steps(),
+            "work steps",
+        )?;
+        Ok(())
+    }
+
+    /// Returns the independent bake work limit derived from the texture budget.
+    pub fn max_bake_compute_units(&self) -> usize {
+        self.budget
+            .max_total_texture_bytes
+            .saturating_mul(256)
+            .max(4_096)
+    }
+
+    /// Bills deterministic raster, texture and ray-intersection work.
+    pub fn charge_bake_work(&mut self, units: usize) -> Result<(), ModelError> {
+        self.usage.bake_compute_units = after(
+            self.usage.bake_compute_units,
+            units,
+            self.max_bake_compute_units(),
+            "bake compute units",
+        )?;
         Ok(())
     }
 
@@ -200,10 +228,8 @@ impl ModelLedger {
         Ok(())
     }
 
-    /// Bills one generated texture and all its buffers before allocation.
-    pub fn charge_texture(
-        &mut self,
-        bytes: usize,
+    pub(crate) fn check_texture_dimensions(
+        &self,
         width: u32,
         height: u32,
     ) -> Result<(), ModelError> {
@@ -213,7 +239,24 @@ impl ModelLedger {
             self.budget.max_texture_dimension as usize,
             "texture dimension",
         )?;
+        Ok(())
+    }
+
+    /// Bills one generated texture and its retained bytes.
+    pub fn charge_texture(
+        &mut self,
+        bytes: usize,
+        width: u32,
+        height: u32,
+    ) -> Result<(), ModelError> {
+        self.check_texture_dimensions(width, height)?;
         let count = after(self.usage.textures, 1, self.budget.max_textures, "textures")?;
+        self.charge_texture_scratch(bytes)?;
+        self.usage.textures = count;
+        Ok(())
+    }
+
+    pub(crate) fn charge_texture_scratch(&mut self, bytes: usize) -> Result<(), ModelError> {
         let total = after(
             self.usage.texture_bytes,
             bytes,
@@ -221,9 +264,14 @@ impl ModelLedger {
             "texture bytes",
         )?;
         self.charge_memory(bytes)?;
-        self.usage.textures = count;
         self.usage.texture_bytes = total;
+        self.usage.peak_texture_bytes = self.usage.peak_texture_bytes.max(total);
         Ok(())
+    }
+
+    pub(crate) fn release_texture_bytes(&mut self, bytes: usize) {
+        self.usage.texture_bytes -= bytes;
+        self.release_memory(bytes);
     }
 
     /// Bills Boolean operations before running the backend.

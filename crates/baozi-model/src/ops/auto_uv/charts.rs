@@ -7,14 +7,27 @@ use super::contact::{ProjectedTriangle, conflicts};
 use super::orient_robust;
 use super::surface::{Surface, Triangle};
 use super::validation::Bounds;
-use super::{UNASSIGNED, Work};
+use super::{UNASSIGNED, Work, clamped_priority};
 
 pub(super) type Projection = [[f64; 2]; 3];
+
+/// A chart's local bounds and linear multiplier in the atlas.
+#[derive(Clone, Copy)]
+pub(super) struct ChartBounds {
+    pub(super) bounds: Bounds,
+    pub(super) density: f64,
+}
+
+impl ChartBounds {
+    pub(super) fn weighted_extent(self) -> [f64; 2] {
+        self.bounds.extent().map(|extent| extent * self.density)
+    }
+}
 
 pub(super) struct Charts {
     pub(super) islands: Vec<usize>,
     pub(super) projected: Vec<Projection>,
-    pub(super) bounds: Vec<Bounds>,
+    pub(super) bounds: Vec<ChartBounds>,
     members: Vec<usize>,
 }
 
@@ -23,6 +36,7 @@ impl Charts {
         mesh: &PolyMesh,
         surface: &Surface,
         angle_deg: f64,
+        priorities: Option<&[f64]>,
         work: &mut Work<'_>,
     ) -> Result<Self, ModelError> {
         let count = surface.triangles.len();
@@ -35,14 +49,21 @@ impl Charts {
         let mut index = ChartIndex::new();
         let angle = angle_deg.to_radians();
         let mut neighbors = work.filled(count, [None; 3])?;
+        let priority = |triangle: usize| {
+            priorities.map_or(1.0, |weights| {
+                clamped_priority(weights[surface.triangles[triangle].face.0 as usize])
+            })
+        };
         for (i, sides) in surface.neighbors.iter().enumerate() {
             work.step(1)?;
+            let current_priority = priority(i);
             for (side, edge) in sides.iter().enumerate() {
                 if let Some(edge) = edge {
                     let j = edge.triangle;
                     let allowed = !edge.uv_seam
                         && !edge.boolean_seam
                         && !edge.material_seam
+                        && current_priority == priority(j)
                         && within_angle(
                             surface.triangles[i].normal,
                             surface.triangles[j].normal,
@@ -113,7 +134,13 @@ impl Charts {
                     charts.members.push(next);
                 }
             }
-            work.push(&mut charts.bounds, chart_bounds)?;
+            work.push(
+                &mut charts.bounds,
+                ChartBounds {
+                    bounds: chart_bounds,
+                    density: priority(first),
+                },
+            )?;
         }
         Ok(charts)
     }
@@ -141,9 +168,10 @@ impl Charts {
             return Ok(false);
         }
 
+        let density = self.bounds[chart].density;
         let bounds = self.reproject(mesh, surface, offender)?;
         self.islands[offender] = self.bounds.len();
-        work.push(&mut self.bounds, bounds)?;
+        work.push(&mut self.bounds, ChartBounds { bounds, density })?;
 
         let mut next_chart = chart;
         for first in 0..self.islands.len() {
@@ -175,10 +203,11 @@ impl Charts {
             {
                 bounds = self.reproject(mesh, surface, first)?;
             }
+            let chart_bounds = ChartBounds { bounds, density };
             if next_chart == chart {
-                self.bounds[chart] = bounds;
+                self.bounds[chart] = chart_bounds;
             } else {
-                work.push(&mut self.bounds, bounds)?;
+                work.push(&mut self.bounds, chart_bounds)?;
             }
             next_chart = self.bounds.len();
         }
