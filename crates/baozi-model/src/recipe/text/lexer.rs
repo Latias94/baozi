@@ -27,6 +27,7 @@ pub(crate) enum Kind {
     LessEqual,
     Greater,
     GreaterEqual,
+    Amp,
     AndAnd,
     OrOr,
     Bang,
@@ -301,10 +302,7 @@ impl Lexer<'_, '_> {
             b'<' => self.pair(b'=', Kind::LessEqual, Kind::Less),
             b'>' => self.pair(b'=', Kind::GreaterEqual, Kind::Greater),
             b'|' => self.pair(b'|', Kind::OrOr, Kind::Pipe),
-            b'&' if self.peek() == Some(b'&') => {
-                self.offset += 1;
-                Kind::AndAnd
-            }
+            b'&' => self.pair(b'&', Kind::AndAnd, Kind::Amp),
             b'$' => Kind::Mark,
             b'+' => Kind::Plus,
             b'-' => self.pair(b'>', Kind::Arrow, Kind::Minus),

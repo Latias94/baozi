@@ -121,6 +121,19 @@ impl Parser<'_, '_, '_> {
         }
 
         match word {
+            "option" if self.decl_name_before(next, &[Kind::Equal]) => {
+                if depth != 1 {
+                    return Err(self.invalid(token.span, "options belong at document scope"));
+                }
+                self.cursor = next;
+                let name = self.plain_name("expected an option name")?;
+                if name.text(self.source) != "chord_tol" {
+                    return Err(self.invalid(name.span, "unknown document option"));
+                }
+                self.expect_lines(Kind::Equal, "expected `=` after option name")?;
+                self.lines();
+                Ok(Statement::ChordTolerance(self.value(depth, Mode::NAMED)?))
+            }
             "param" if self.decl_name_before(next, &[Kind::Colon, Kind::OpenBrace]) => {
                 self.top_level_param(depth, token)?;
                 self.cursor = next;
@@ -179,7 +192,7 @@ impl Parser<'_, '_, '_> {
                     value: self.value(depth, Mode::NAMED)?,
                 })
             }
-            "root" | "place" | "animation" if suffix == Kind::OpenBrace => {
+            "root" | "place" | "node" | "animation" if suffix == Kind::OpenBrace => {
                 self.cursor = next;
                 let collection = if word == "animation" {
                     "animations"
@@ -494,6 +507,8 @@ impl Parser<'_, '_, '_> {
                         | "skeleton"
                         | "root"
                         | "place"
+                        | "node"
+                        | "option"
                         | "roots"
                         | "animation"
                         | "motion"

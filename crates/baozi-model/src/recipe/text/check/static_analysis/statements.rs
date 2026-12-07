@@ -135,6 +135,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 }
             }
             Statement::Override { name, .. } => self.legacy_name(*name)?,
+            Statement::ChordTolerance(_) => {}
             Statement::Append { collection, value } => {
                 let kind = match *collection {
                     "roots" => RecordKind::Placement,

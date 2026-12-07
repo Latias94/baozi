@@ -495,6 +495,7 @@ pub(super) fn item_span_for_statement(statement: &Statement) -> TextSpan {
         | Statement::Append { value, .. }
         | Statement::Roots(value)
         | Statement::Params(value)
+        | Statement::ChordTolerance(value)
         | Statement::Expression(value)
         | Statement::Assert {
             condition: value, ..

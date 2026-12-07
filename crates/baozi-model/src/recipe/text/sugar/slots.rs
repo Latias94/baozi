@@ -99,6 +99,18 @@ impl Rule {
         }
     }
 
+    pub(in crate::recipe::text) fn is_selector(self) -> bool {
+        matches!(
+            self.record_kind(),
+            Some(Record::FaceSelector | Record::EdgeSelector)
+        )
+    }
+
+    pub(in crate::recipe::text) fn is_mass(self) -> bool {
+        self.descriptor()
+            .is_some_and(|field| field.name == "mass_kg")
+    }
+
     pub(in crate::recipe::text) fn record_kind(self) -> Option<Record> {
         match self.shape() {
             Some(FieldShape::Record(kind)) => Some(kind),

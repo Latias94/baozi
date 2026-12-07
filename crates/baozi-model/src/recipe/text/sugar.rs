@@ -4,13 +4,15 @@ use crate::recipe::metadata::{self, BareNameRule, FieldDescriptor, FieldShape};
 
 use slots::record_field;
 
-mod alignment;
 pub(super) mod positional;
+mod selectors;
 mod slots;
 
-pub(super) use alignment::{ALIGN_AXES, align_arguments};
 pub(super) use positional::{node_layouts, value_layouts};
+pub(super) use selectors::{Selector, Terms, selector_expression};
 pub(super) use slots::{Dimension, PLAIN, Record, Rule};
+
+pub(super) const ALIGN_AXES: [&str; 3] = ["x", "y", "z"];
 
 pub(super) fn positional_node_name(name: &str) -> &str {
     match name {
@@ -24,22 +26,59 @@ pub(super) fn record_literal_tag(record: Record) -> Option<&'static str> {
         Record::Placement => Some("root"),
         Record::Profile => Some("profile"),
         Record::Path => Some("path"),
+        Record::CavityAo => Some("cavity_ao"),
+        Record::RigidBody => Some("rigid_body"),
+        Record::Transform => Some("transform"),
         _ => None,
     }
 }
 
 pub(super) fn accepts_literal_tag(record: Record, tag: &str) -> bool {
-    record_literal_tag(record) == Some(tag) || (record == Record::Placement && tag == "place")
+    record_literal_tag(record) == Some(tag)
+        || (record == Record::Placement && matches!(tag, "place" | "node"))
 }
 
-pub(super) fn joint_limit_key(record: Record, key: &str) -> Option<&'static str> {
-    match (record, key) {
-        (Record::RevoluteLimits, "lower") => Some("lower_deg"),
-        (Record::RevoluteLimits, "upper") => Some("upper_deg"),
-        (Record::PrismaticLimits, "lower") => Some("lower_m"),
-        (Record::PrismaticLimits, "upper") => Some("upper_m"),
-        _ => None,
-    }
+pub(super) fn field_alias(
+    record: Record,
+    variant: Option<&str>,
+    key: &str,
+) -> Option<&'static str> {
+    let canonical = match (record, variant, key) {
+        (Record::RevoluteLimits, _, "lower") => "lower_deg",
+        (Record::RevoluteLimits, _, "upper") => "upper_deg",
+        (Record::PrismaticLimits, _, "lower") => "lower_m",
+        (Record::PrismaticLimits, _, "upper") => "upper_m",
+        (Record::RigidBody, _, "mass") => "mass_kg",
+        (Record::Transform, _, "rotate") => "rotate_deg",
+        (Record::DecalProjection, _, "width") => "width_m",
+        (Record::DecalProjection, _, "height") => "height_m",
+        (Record::DecalProjection, _, "max_depth") => "max_depth_m",
+        (Record::Node, Some("capsule"), "h" | "height") => "cylinder_height",
+        (Record::Node, Some("cylinder" | "cone" | "sphere"), "h") => "height",
+        (Record::Node, Some("cylinder"), "r") => "radius_bottom",
+        (Record::Node, Some("cone" | "sphere" | "capsule"), "r") => "radius",
+        (_, _, "angle") => "angle_deg",
+        (_, _, "margin") => "margin_m",
+        (_, _, "max_distance") => "max_distance_m",
+        (_, _, "angle_tol") => "angle_tol_deg",
+        (_, _, "angle_threshold") => "angle_threshold_deg",
+        _ => return None,
+    };
+    record_field(metadata::record(record), variant, canonical).map(|field| field.name)
+}
+
+pub(super) fn uniform_radius(record: Record, variant: Option<&str>, key: &str) -> bool {
+    record == Record::Node && variant == Some("cylinder") && key == "r"
+}
+
+pub(super) fn inferred_segments(record: Record, variant: Option<&str>, field: &str) -> bool {
+    record == Record::Node
+        && matches!(
+            (variant, field),
+            (Some("cylinder" | "cone" | "revolve"), "segments")
+                | (Some("sphere" | "capsule"), "segments_u" | "segments_v")
+                | (Some("torus"), "major_segments" | "minor_segments")
+        )
 }
 
 pub(super) fn curve_record_alias(record: Option<Record>, tag: &str) -> &str {
@@ -71,10 +110,11 @@ impl FlattenedRecord {
             if key == self.outer.name {
                 nested = true;
             } else if descriptor.field(None, key).is_some()
-                || descriptor
-                    .variants
-                    .iter()
-                    .any(|variant| variant.field(key).is_some())
+                || field_alias(self.inner, None, key).is_some()
+                || descriptor.variants.iter().any(|variant| {
+                    variant.field(key).is_some()
+                        || field_alias(self.inner, Some(variant.name), key).is_some()
+                })
             {
                 flat = true;
             }

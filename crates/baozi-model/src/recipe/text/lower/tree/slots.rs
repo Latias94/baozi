@@ -88,8 +88,18 @@ impl Lowerer<'_, '_> {
                 }
             }
             Form::Number { token, negative } => {
-                self.check_unit(*token, rule.dimension())?;
-                units::number(token.text(self.source), *negative, self.ledger)
+                let text = token.text(self.source);
+                let mass = rule
+                    .is_mass()
+                    .then(|| units::mass_number(text, *negative, self.ledger))
+                    .flatten();
+                let number = if let Some(mass) = mass {
+                    mass
+                } else {
+                    self.check_unit(*token, rule.dimension())?;
+                    units::number(text, *negative, self.ledger)
+                };
+                number
                     .map(Json::Number)
                     .map_err(|error| TextError::at(error, span))?
             }

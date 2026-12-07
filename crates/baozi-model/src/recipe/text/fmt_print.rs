@@ -388,6 +388,7 @@ impl<'output, 'ledger> Conditions<'output, 'ledger> {
             | Statement::Append { value, .. }
             | Statement::Roots(value)
             | Statement::Params(value)
+            | Statement::ChordTolerance(value)
             | Statement::Let { value, .. }
             | Statement::Expression(value) => self.value(value),
         }
@@ -468,6 +469,7 @@ fn break_after(atom: Atom<'_>) -> bool {
             atom.kind,
             Kind::Pipe
                 | Kind::OrOr
+                | Kind::Amp
                 | Kind::AndAnd
                 | Kind::EqualEqual
                 | Kind::NotEqual

@@ -79,13 +79,12 @@ pub(super) fn integer_type(ty: &Ty) -> bool {
 impl Analyzer<'_, '_, '_, '_> {
     pub(super) fn number(&mut self, token: Token, negative: bool) -> Result<Fact, TextError> {
         let raw = self.text(token);
-        let Ok((digits, unit)) = units::split(raw) else {
-            self.error(
-                "bzi.invalid_number",
-                token.span,
-                "unknown numeric unit suffix",
-            )?;
-            return Ok(None);
+        let (digits, unit) = match units::split(raw) {
+            Ok(parts) => parts,
+            Err(error) => {
+                self.error("bzi.invalid_number", token.span, error.message)?;
+                return Ok(None);
+            }
         };
         if unit.is_none() && !digits.contains(['.', 'e', 'E']) {
             if let Ok(value) = digits.parse::<u64>() {

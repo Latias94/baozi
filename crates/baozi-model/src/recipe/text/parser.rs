@@ -127,6 +127,7 @@ pub(crate) enum Statement {
     },
     Roots(Value),
     Params(Value),
+    ChordTolerance(Value),
     Override {
         name: Token,
         value: Value,

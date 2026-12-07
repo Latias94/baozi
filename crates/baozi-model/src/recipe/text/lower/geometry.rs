@@ -4,6 +4,9 @@ use crate::recipe::text::sugar;
 
 mod material;
 mod operations;
+mod segments;
+
+pub(super) use segments::DEFAULT_CHORD_TOL;
 
 pub(super) struct Destination {
     key: String,
@@ -133,7 +136,8 @@ impl<'a> Lowerer<'a, '_> {
                 }
                 let destination = self.destination(destination, span, raw)?;
                 let id = self.begin_definition(&destination, span)?;
-                let json = self.node_call(*head, args, id, upstream)?;
+                let mut json = self.node_call(*head, args, id, upstream)?;
+                self.complete_segments(&mut json, id, span)?;
                 self.store_node(destination, json)
             }
             Form::Tagged(head, fields) => {
@@ -143,7 +147,7 @@ impl<'a> Lowerer<'a, '_> {
                 })?;
                 let destination = self.destination(destination, span, raw)?;
                 let id = self.begin_definition(&destination, span)?;
-                let json = self.record(
+                let mut json = self.record(
                     fields,
                     Rule::Record(Record::Node),
                     id,
@@ -164,6 +168,7 @@ impl<'a> Lowerer<'a, '_> {
                         crate::recipe::ALIGN_AXES_REQUIRED,
                     ));
                 }
+                self.complete_segments(&mut json, id, span)?;
                 self.store_node(destination, json)
             }
             _ if upstream.is_none() => {

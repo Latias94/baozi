@@ -1,4 +1,8 @@
+use crate::recipe::metadata::{self, Discriminator, FieldShape};
+
 use super::{PLAIN, Record, Rule, positional_node_name};
+
+mod keywords;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::recipe::text) enum PositionalArg {
@@ -91,7 +95,7 @@ macro_rules! layouts {
     ($name:expr, $($variant:literal => $layouts:expr),+ $(,)?) => {
         match $name {
             $($variant => ($variant, $layouts),)+
-            _ => return None,
+            _ => (metadata::node_op($name)?.name, &[]),
         }
     };
 }
@@ -130,6 +134,13 @@ pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
             Field("major_segments"),
             Field("minor_segments"),
         ]],
+        "extrude" => &[
+            args![Field("profile"), Field("height")],
+            args![Field("profile"), Field("height"), Field("top_chamfer")],
+            args![Field("profile"), Field("height"), Field("top_chamfer"), Field("bottom_chamfer")],
+        ],
+        "revolve" => &[args![Field("points_rz"), Field("segments")]],
+        "transform" => &[args![Field("source"), Field("transform")]],
         "external_part" => &[args![Field("logical_ref")]],
         "external_solid" => &[args![Field("logical_ref")]],
         "bevel_edges" => &[
@@ -242,8 +253,19 @@ pub(in crate::recipe::text) fn value_layouts(record: Record, name: &str) -> Opti
         ),
         (Record::SocketRef, "named") => (record, "named", &[args![Field("named")]]),
         (Record::SocketRef, "anchor") => (record, "anchor", &[args![Field("anchor")]]),
-        (Record::FaceSelector, "from") => (record, "from_part", &[args![Field("from_part")]]),
-        (Record::EdgeSelector, "on_seam") => (
+        (Record::FaceSelector, "from" | "from_part") => {
+            (record, "from_part", &[args![Field("from_part")]])
+        }
+        (Record::FaceSelector, "tag") => (record, "tag", &[args![Field("tag")]]),
+        (Record::FaceSelector, "facing") => (
+            Record::SelectorFacing,
+            "facing",
+            &[args![Field("dir"), Field("angle_tol_deg")]],
+        ),
+        (Record::EdgeSelector, "tag") => {
+            (Record::SelectorFaceTag, "face_tag", &[args![Field("tag")]])
+        }
+        (Record::EdgeSelector, "on_seam" | "boolean_seam_between") => (
             Record::SelectorOnSeam,
             "on_seam",
             &[args![Field("a"), Field("b")]],
@@ -336,11 +358,43 @@ pub(in crate::recipe::text) fn value_layouts(record: Record, name: &str) -> Opti
                 ],
             ],
         ),
-        _ => return None,
+        _ => return keyword_value_layout(record, name),
     };
     Some(NamedCall {
         record,
         variant,
         layouts,
+    })
+}
+
+fn keyword_value_layout(record: Record, name: &str) -> Option<NamedCall> {
+    let descriptor = metadata::record(record);
+    let (record, variant) = match descriptor.discriminator {
+        Discriminator::Internal(_) => (record, descriptor.variant(name)?.name),
+        Discriminator::External => {
+            let variant = descriptor.variant(name)?.name;
+            let FieldShape::Record(payload) = descriptor.field(Some(variant), variant)?.slot.shape
+            else {
+                return None;
+            };
+            (payload, variant)
+        }
+        Discriminator::None => {
+            let tag = super::record_literal_tag(record)?;
+            if name != tag
+                || !matches!(
+                    record,
+                    Record::CavityAo | Record::RigidBody | Record::Transform
+                )
+            {
+                return None;
+            }
+            (record, tag)
+        }
+    };
+    Some(NamedCall {
+        record,
+        variant,
+        layouts: &[],
     })
 }

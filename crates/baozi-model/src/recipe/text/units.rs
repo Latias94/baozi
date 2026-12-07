@@ -36,6 +36,7 @@ pub(super) fn split(token: &str) -> Result<(&str, Option<Unit>), ModelError> {
         "in" => Some(Unit::Inches),
         "deg" => Some(Unit::Degrees),
         "rad" => Some(Unit::Radians),
+        "g" | "kg" => return Err(invalid("mass unit suffix requires a mass field")),
         _ => return Err(invalid("unknown numeric unit suffix")),
     };
     Ok((mantissa_and_exponent, unit))
@@ -72,15 +73,7 @@ pub(super) fn decimal(
         _ => finite(token.parse().ok())?,
     };
     if unit.is_some() {
-        let significand = token
-            .split_once(['e', 'E'])
-            .map_or(token, |(digits, _)| digits);
-        let non_zero = significand
-            .bytes()
-            .any(|digit| matches!(digit, b'1'..=b'9'));
-        if magnitude.is_subnormal() || (non_zero && magnitude == 0.0) {
-            return Err(invalid("unit conversion underflows the normal float range"));
-        }
+        check_conversion(token, magnitude)?;
     }
     Ok(if negative { -magnitude } else { magnitude })
 }
@@ -103,6 +96,40 @@ pub(super) fn number(
     }
     Number::from_f64(decimal(digits, negative, unit, ledger)?)
         .ok_or_else(|| invalid("number must be finite"))
+}
+
+// Recipe mass fields store kilograms. Their suffixes are scoped to those
+// fields because natural expressions track length and angle dimensions only.
+pub(super) fn mass_number(
+    token: &str,
+    negative: bool,
+    ledger: &mut ModelLedger,
+) -> Option<Result<Number, ModelError>> {
+    let digits = token.trim_end_matches(|ch: char| ch.is_ascii_alphabetic());
+    let magnitude = match &token[digits.len()..] {
+        "g" => shift(digits, 3, false, ledger),
+        "kg" => finite(digits.parse().ok()),
+        _ => return None,
+    };
+    Some(magnitude.and_then(|value| {
+        check_conversion(digits, value)?;
+        let value = if negative { -value } else { value };
+        Number::from_f64(value).ok_or_else(|| invalid("mass must be finite"))
+    }))
+}
+
+fn check_conversion(token: &str, magnitude: f64) -> Result<(), ModelError> {
+    let significand = token
+        .split_once(['e', 'E'])
+        .map_or(token, |(digits, _)| digits);
+    let non_zero = significand
+        .bytes()
+        .any(|digit| matches!(digit, b'1'..=b'9'));
+    if magnitude.is_subnormal() || (non_zero && magnitude == 0.0) {
+        Err(invalid("unit conversion underflows the normal float range"))
+    } else {
+        Ok(())
+    }
 }
 
 fn shift(
