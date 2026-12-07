@@ -4,6 +4,7 @@ use crate::recipe::text::{decode, types, units};
 use std::borrow::Cow;
 
 mod binding;
+mod sketch;
 
 impl<'a> Lowerer<'a, '_> {
     pub(super) fn step(&mut self, span: TextSpan) -> Result<(), TextError> {
@@ -99,13 +100,18 @@ impl<'a> Lowerer<'a, '_> {
                 }
             }
             Form::Call(head, args) if types::is_builtin(head.text(self.source)) => {
+                let name = head.text(self.source);
                 let mut values = Vec::new();
                 for arg in args {
                     let value = self.eval(arg)?;
                     push(&mut values, value, self.ledger)?;
                 }
-                types::eval_builtin(head.text(self.source), values)
-                    .map_err(|error| typed_error(span, error))
+                if let Some(profile) = sketch::eval(name, &values, span, self.ledger, self.control)?
+                {
+                    Ok(profile)
+                } else {
+                    types::eval_builtin(name, values).map_err(|error| typed_error(span, error))
+                }
             }
             Form::Call(head, args) if self.callables.contains_key(head.text(self.source)) => {
                 self.call(*head, args, span)
@@ -120,7 +126,12 @@ impl<'a> Lowerer<'a, '_> {
                 };
                 let value = self.record_value(fields, record, span)?;
                 let value = if ty == Ty::Profile {
-                    Val::Profile(value)
+                    Val::Profile(sketch::normalize_literal(
+                        &value,
+                        span,
+                        self.ledger,
+                        self.control,
+                    )?)
                 } else {
                     Val::Path(value)
                 };
