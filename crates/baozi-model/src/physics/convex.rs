@@ -1,5 +1,6 @@
 //! Deterministic convex collision geometry with conservative containment checks.
 
+use std::cmp::Ordering::{Equal, Greater, Less};
 use std::collections::{BTreeMap, btree_map::Entry};
 
 use crate::budget::{ModelLedger, overflow, product};
@@ -17,7 +18,7 @@ mod simplify;
 
 pub use decomposition::convex_decomposition;
 
-// Coordinates are centered and scaled by the largest extent before plane tests.
+// Floating-point distances in the normalized frame are used to rank candidates.
 const TOLERANCE: f64 = 128.0 * f64::EPSILON;
 
 /// Builds a closed, outward-wound convex hull of the supplied finite positions.
@@ -33,11 +34,12 @@ pub fn convex_hull(
     if max_vertices.is_some_and(|limit| limit < 4) {
         return Err(invalid("convex_hull max_vertices must be at least 4"));
     }
-    let mut hull = Hull::build(points.iter().copied(), ledger, control)?;
+    let hull = Hull::build(points.iter().copied(), ledger, control)?;
     if let Some(limit) = max_vertices
         && hull.vertices.len() > limit as usize
     {
-        hull = simplify::outer_hull(&hull, points, limit, ledger, control)?;
+        return simplify::outer_hull(&hull, points, limit, ledger, control)?
+            .into_mesh(ledger, control);
     }
     hull.verify(points.iter().copied(), ledger, control)?;
     hull.into_mesh(ledger, control)
@@ -86,21 +88,10 @@ impl Hull {
             points.push(frame.local(vertex));
         }
         let seed = simplex(&points, ledger, control)?;
-        let interior = seed
-            .into_iter()
-            .fold([0.0; 3], |sum, i| add(sum, mul_scalar(points[i], 0.25)));
         let mut faces = Vec::new();
         reserve_facets(&mut faces, 4, ledger)?;
-        for [mut a, mut b, c, d] in [
-            [seed[0], seed[1], seed[2], seed[3]],
-            [seed[0], seed[1], seed[3], seed[2]],
-            [seed[0], seed[2], seed[3], seed[1]],
-            [seed[1], seed[2], seed[3], seed[0]],
-        ] {
-            if Plane::new([points[a], points[b], points[c]])?.distance(points[d]) > 0.0 {
-                std::mem::swap(&mut a, &mut b);
-            }
-            faces.push(Facet::new([a, b, c], &points)?);
+        for ids in tetrahedron_faces(&vertices, seed).ok_or_else(degenerate)? {
+            faces.push(Facet::new(ids, &points)?);
         }
         let mut next = vec![NONE; count];
         let mut orphans = Vec::with_capacity(count);
@@ -108,7 +99,9 @@ impl Hull {
         for i in 0..count {
             control.check()?;
             if !seed.contains(&i) {
-                assign(i, &points, &mut faces, &mut next, ledger, control)?;
+                assign(
+                    i, &points, &vertices, &mut faces, &mut next, ledger, control,
+                )?;
             }
         }
         while let Some(eye) = farthest_outside(&faces, &points, &next, ledger, control)? {
@@ -119,7 +112,7 @@ impl Hull {
                 control.check()?;
                 ledger.charge_work(1)?;
                 let face = &faces[index];
-                if face.visible(eye, &points, &vertices) {
+                if face.is_outside(eye, &vertices) {
                     horizon_edges(face.ids, &mut horizon, ledger, control)?;
                     let mut i = face.outside;
                     while i != NONE {
@@ -142,14 +135,17 @@ impl Hull {
             for (a, b) in horizon.into_values() {
                 control.check()?;
                 let facet = Facet::new([a, b, eye], &points)?;
-                if facet.plane.distance(interior) > TOLERANCE {
+                ledger.charge_work(seed.len())?;
+                if seed.iter().any(|&i| facet.is_outside(i, &vertices)) {
                     return Err(invalid("convex hull could not orient a horizon facet"));
                 }
                 faces.push(facet);
             }
             for i in orphans.drain(..) {
                 control.check()?;
-                assign(i, &points, &mut faces, &mut next, ledger, control)?;
+                assign(
+                    i, &points, &vertices, &mut faces, &mut next, ledger, control,
+                )?;
             }
         }
         Self::compact(&vertices, &faces, ledger, control)
@@ -195,20 +191,10 @@ impl Hull {
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<(), ModelError> {
-        let frame = Frame::new(&self.vertices, ledger, control)?;
-        ledger.charge_work(product(self.faces.len(), source.len())?)?;
-        for &face in &self.faces {
-            control.check()?;
-            let plane = Plane::new(face.map(|i| frame.local(self.vertices[i])))?;
-            for point in source.clone() {
-                control.check()?;
-                let distance = plane.distance(frame.local(point));
-                if !distance.is_finite() || distance > TOLERANCE {
-                    return Err(invalid(
-                        "convex hull does not conservatively enclose all source vertices",
-                    ));
-                }
-            }
+        if !encloses(&self.vertices, &self.faces, source, ledger, control)? {
+            return Err(invalid(
+                "convex hull does not conservatively enclose all source vertices",
+            ));
         }
         Ok(())
     }
@@ -243,6 +229,40 @@ impl Hull {
             .map_err(crate::physics::inertia::solid_error)?;
         Ok(mesh)
     }
+}
+
+fn encloses(
+    vertices: &[Vec3D],
+    faces: &[[usize; 3]],
+    source: impl ExactSizeIterator<Item = Vec3D> + Clone,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<bool, ModelError> {
+    ledger.charge_work(product(faces.len(), source.len())?)?;
+    for &face in faces {
+        control.check()?;
+        let triangle = face.map(|i| vertices[i]);
+        for point in source.clone() {
+            control.check()?;
+            // The predicate filters on original coordinates and falls back to exact dyadics.
+            if PolyMesh::sweep_orientation(triangle, point).is_gt() {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn tetrahedron_faces(vertices: &[Vec3D], [a, b, c, d]: [usize; 4]) -> Option<[[usize; 3]; 4]> {
+    let mut faces = [[a, b, c], [a, b, d], [a, c, d], [b, c, d]];
+    for (face, opposite) in faces.iter_mut().zip([d, c, b, a]) {
+        match PolyMesh::sweep_orientation(face.map(|i| vertices[i]), vertices[opposite]) {
+            Greater => face.swap(0, 1),
+            Equal => return None,
+            Less => (),
+        }
+    }
+    Some(faces)
 }
 
 #[derive(Clone, Copy)]
@@ -323,13 +343,8 @@ impl Facet {
         })
     }
 
-    fn visible(&self, eye: usize, local: &[Vec3D], points: &[Vec3D]) -> bool {
-        let distance = self.plane.distance(local[eye]);
-        if distance.abs() > TOLERANCE {
-            distance > 0.0
-        } else {
-            PolyMesh::sweep_orientation(self.ids.map(|i| points[i]), points[eye]).is_gt()
-        }
+    fn is_outside(&self, point: usize, vertices: &[Vec3D]) -> bool {
+        PolyMesh::sweep_orientation(self.ids.map(|i| vertices[i]), vertices[point]).is_gt()
     }
 }
 
@@ -370,18 +385,19 @@ fn farthest(
 fn assign(
     point: usize,
     points: &[Vec3D],
+    vertices: &[Vec3D],
     faces: &mut [Facet],
     next: &mut [usize],
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
     ledger.charge_work(faces.len())?;
-    let mut best = TOLERANCE;
+    let mut best = f64::NEG_INFINITY;
     let mut owner = None;
     for face in faces {
         control.check()?;
         let distance = face.plane.distance(points[point]);
-        if distance > best {
+        if distance > best && face.is_outside(point, vertices) {
             best = distance;
             owner = Some(face);
         }
@@ -482,4 +498,55 @@ fn degenerate() -> ModelError {
 
 fn invalid(message: &str) -> ModelError {
     ModelError::new(ModelErrorKind::InvalidRecipe, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::budget::ModelBudget;
+
+    #[test]
+    fn capped_hull_never_drops_a_strictly_outside_near_plane_vertex() {
+        let points = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.25, 0.25, -2.0_f64.powi(-48)],
+        ];
+        let build = |cap| {
+            convex_hull(
+                &points,
+                cap,
+                &mut ModelLedger::new(&ModelBudget::default()),
+                CsgControl::default(),
+            )
+        };
+        match build(Some(4)) {
+            Ok(hull) => {
+                assert_eq!(hull.positions.len(), 4);
+                for face in &hull.faces {
+                    let triangle =
+                        std::array::from_fn(|i| hull.positions[face.corners[i].vertex.0 as usize]);
+                    for point in points {
+                        assert!(
+                            !PolyMesh::sweep_orientation(triangle, point).is_gt(),
+                            "{point:?} lies outside {triangle:?}"
+                        );
+                    }
+                }
+            }
+            Err(error) => assert_eq!(error.kind, ModelErrorKind::InvalidRecipe),
+        }
+        let uncapped = build(None).unwrap();
+        assert!(uncapped.positions.contains(&points[4]));
+
+        let mut ledger = ModelLedger::new(&ModelBudget::default());
+        let control = CsgControl::default();
+        let original = Hull::build(points[..4].iter().copied(), &mut ledger, control).unwrap();
+        let error = original
+            .verify(points.into_iter(), &mut ledger, control)
+            .unwrap_err();
+        assert_eq!(error.kind, ModelErrorKind::InvalidRecipe);
+    }
 }

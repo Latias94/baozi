@@ -246,7 +246,7 @@ pub fn compile_recipe(
     ledger.charge_instances(recipe.roots.len())?;
     ledger.charge_buffer(recipe.roots.len(), size_of::<Placement>())?;
     let digest = {
-        let json = recipe.canonical_json_bounded(&mut ledger)?;
+        let json = recipe.canonical_json_after_graph_validation(&mut ledger, control)?;
         crate::recipe::hex_digest(&Sha256::digest(json.as_bytes()))
     };
     let skeletons = crate::rig::validate_skeletons(&recipe.skeletons, &mut ledger, control)?;

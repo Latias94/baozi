@@ -38,6 +38,13 @@ fn mesh_sources(scene: &Scene) -> impl Iterator<Item = MeshPlacements<'_>> {
         )
 }
 
+pub(crate) fn contact_owner(scene: &Scene, node: NodeId) -> NodeId {
+    scene
+        .node(node)
+        .and_then(robotics_geometry_parent)
+        .unwrap_or(node)
+}
+
 #[derive(Clone, Copy)]
 enum RoleSelection<'a> {
     Filter(GeometryRoleFilter),
@@ -92,11 +99,7 @@ impl<'a> MeshSources<'a> {
                     RoleSelection::Filter(filter) => filter,
                     RoleSelection::Contact(nodes) => {
                         if source.instance.is_some_and(|(_, instance)| {
-                            let owner = self
-                                .scene
-                                .node(instance.node)
-                                .and_then(robotics_geometry_parent)
-                                .unwrap_or(instance.node);
+                            let owner = contact_owner(self.scene, instance.node);
                             nodes.get(owner.index()) == Some(&true)
                         }) {
                             GeometryRoleFilter::CollisionOnly

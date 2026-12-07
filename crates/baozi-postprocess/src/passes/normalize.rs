@@ -24,7 +24,7 @@ pub enum NormalizeMode {
     /// Expanded placements keep their order and may shift later mesh instance IDs.
     /// Rejects scenes with animation clips or skins. Morphed meshes, hidden or protected subtrees,
     /// and placements with material lengths affected by scale or shear stay under the fitted
-    /// hierarchy.
+    /// hierarchy. Explicit collision owners remain separate from other mesh attachments.
     BakeGeometry,
 }
 
@@ -292,7 +292,9 @@ fn bake_geometry(
     unplaced: Vec<MeshId>,
     ctx: &PassContext<'_>,
 ) -> Result<(), PostProcessError> {
-    let Some(protected) = protected_nodes(scene, ctx)? else {
+    // A sole mesh instance can have all its placements baked together without mixing owners.
+    let preserve_collision_owners = scene.mesh_instances.len() > 1 || !unplaced.is_empty();
+    let Some(protected) = protected_nodes(scene, preserve_collision_owners, ctx)? else {
         return Err(PostProcessError::invalid(
             "cannot bake normalization into an animated scene",
         ));

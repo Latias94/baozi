@@ -2,6 +2,8 @@
 
 use crate::{Mat4, MetadataValue, Node, NodeId};
 
+mod inertia;
+
 /// Returns the link that owns a leaf geometry node from a URDF or MJCF import.
 /// Robotics importers retain these nodes for their local poses, names, and metadata.
 pub fn robotics_geometry_parent(node: &Node) -> Option<NodeId> {
@@ -120,28 +122,10 @@ impl RigidBodyPhysics {
             }
     }
 
-    /// Checks the symmetric tensor with Cholesky decomposition after dividing by its largest diagonal.
-    /// All three normalized pivots must be strictly greater than `1e-9`.
+    /// Checks Cholesky pivots of the symmetric tensor after ordering its axes and
+    /// normalizing by the largest diagonal. All pivots must be strictly greater than `1e-9`.
     pub fn inertia_is_positive_definite(inertia: [f64; 6]) -> bool {
-        const MIN_PIVOT: f64 = 1e-9;
-        let [ixx, iyy, izz, ..] = inertia;
-        if !inertia.into_iter().all(f64::is_finite) || ixx <= 0.0 || iyy <= 0.0 || izz <= 0.0 {
-            return false;
-        }
-        let scale = ixx.max(iyy).max(izz);
-        let [xx, yy, zz, xy, xz, yz] = inertia.map(|value| value / scale);
-        if xx <= MIN_PIVOT {
-            return false;
-        }
-        let l00 = xx.sqrt();
-        let l10 = xy / l00;
-        let l20 = xz / l00;
-        let pivot_y = yy - l10 * l10;
-        if pivot_y <= MIN_PIVOT {
-            return false;
-        }
-        let l21 = (yz - l20 * l10) / pivot_y.sqrt();
-        zz - l20 * l20 - l21 * l21 > MIN_PIVOT
+        inertia::positive_definite(inertia)
     }
 }
 
@@ -310,8 +294,8 @@ fn nonnegative_finite(value: f64) -> bool {
 }
 
 pub(crate) fn valid_rigid_body_transform(transform: Mat4) -> bool {
-    const MIN_SCALE: f64 = 1e-6;
-    const TOLERANCE: f64 = 1e-3;
+    const MIN_SCALE: f64 = 1e-12;
+    const TOLERANCE: f64 = 1e-4;
     if !transform.is_finite() || !transform.is_affine() {
         return false;
     }
@@ -320,13 +304,17 @@ pub(crate) fn valid_rigid_body_transform(transform: Mat4) -> bool {
     let columns = [x, y, z].map(|[x, y, z, _]| [f64::from(x), f64::from(y), f64::from(z)]);
     let lengths = columns.map(|column| dot(column, column).sqrt());
     let [a, b, c] = lengths;
-    let min = a.min(b).min(c);
     let max = a.max(b).max(c);
-    if min <= MIN_SCALE || max - min > TOLERANCE * max {
+    if !max.is_finite()
+        || max <= MIN_SCALE
+        || lengths
+            .into_iter()
+            .any(|length| (length / max - 1.0).abs() > TOLERANCE)
+    {
         return false;
     }
 
-    let [x, y, z] = std::array::from_fn(|index| columns[index].map(|value| value / lengths[index]));
+    let [x, y, z] = columns.map(|column| column.map(|value| value / max));
     let cross_xy = [
         x[1] * y[2] - x[2] * y[1],
         x[2] * y[0] - x[0] * y[2],
@@ -335,7 +323,7 @@ pub(crate) fn valid_rigid_body_transform(transform: Mat4) -> bool {
     dot(x, y).abs() <= TOLERANCE
         && dot(x, z).abs() <= TOLERANCE
         && dot(y, z).abs() <= TOLERANCE
-        && dot(cross_xy, z) > 0.0
+        && dot(cross_xy, z) > 0.5
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {

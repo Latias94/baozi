@@ -7,7 +7,7 @@ use super::{
 use crate::budget::{ModelLedger, overflow, product};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
-use crate::external::{extract_closed_solid_with_control, visit_external_positions};
+use crate::external::visit_external_positions;
 use crate::material::{FaceMeta, TagInterner};
 use crate::math::{
     IDENTITY, Mat4D, Vec3D, add, cross, det3, dot, is_finite, mul, mul_scalar, normalize, sub,
@@ -108,17 +108,16 @@ impl ProxySource<'_, '_> {
                 })
             }
             Shape::External(external) if self.needs_surface => {
-                let mesh = extract_closed_solid_with_control(
+                let mesh = PolyMesh::from_external_rest_pose(
                     &external.scene,
-                    None,
-                    None,
+                    &matrix,
                     self.ledger,
                     self.control,
                 )?;
                 self.polygon(
                     &mesh,
                     mesh.half_edges().len() - 2 * mesh.faces.len(),
-                    &matrix,
+                    &IDENTITY,
                 )
             }
             Shape::External(external) => visit_external_positions(

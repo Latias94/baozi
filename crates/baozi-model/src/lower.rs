@@ -44,6 +44,7 @@ pub(crate) struct SceneLowerer<'control> {
     smooth_angle_deg: f64,
     pub(crate) normal_weighting: crate::NormalWeighting,
     named: BTreeMap<String, NodeId>,
+    folded_link_parts: BTreeMap<String, NodeId>,
     joint_names: BTreeSet<String>,
     rig_targets: rig::RigTargets,
     pub(crate) skeletons: Arc<crate::rig::ValidatedSkeletons>,
@@ -67,6 +68,7 @@ impl<'control> SceneLowerer<'control> {
             smooth_angle_deg,
             normal_weighting: crate::NormalWeighting::default(),
             named: BTreeMap::new(),
+            folded_link_parts: BTreeMap::new(),
             joint_names: BTreeSet::new(),
             rig_targets: rig::RigTargets::default(),
             skeletons: Default::default(),
@@ -92,12 +94,29 @@ impl<'control> SceneLowerer<'control> {
                 format!("ambiguous animation target {name:?}; use <instance_name>/<joint_name>"),
             ));
         }
-        joint.or(placement).ok_or_else(|| {
-            ModelError::new(
-                ModelErrorKind::UnknownReference,
-                format!("unknown animation placement or joint {name:?}"),
+        if let Some(target) = joint.or(placement) {
+            return Ok(target);
+        }
+        if let Some(&owner) = self.folded_link_parts.get(name) {
+            let node = &self.scene[owner];
+            let label = node.name.clone().unwrap_or_else(|| format!("node {owner}"));
+            let kind = if node.rigid_body.is_some() {
+                "rigid_body"
+            } else {
+                "physics"
+            };
+            return Err(ModelError::new(
+                ModelErrorKind::InvalidRecipe,
+                format!(
+                    "animation target {name:?} is folded into {kind} link {label:?}. Independent sub-part animation is unsupported"
+                ),
             )
-        })
+            .at_node(name));
+        }
+        Err(ModelError::new(
+            ModelErrorKind::UnknownReference,
+            format!("unknown animation placement or joint {name:?}"),
+        ))
     }
 
     fn bill_surface(&mut self, (vertices, triangles): (usize, usize)) -> Result<(), ModelError> {

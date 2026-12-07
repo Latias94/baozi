@@ -43,6 +43,114 @@ fn checks_scale_normalized_inertia_pivots() {
 }
 
 #[test]
+fn rejects_inertia_with_a_negative_exact_determinant() {
+    let mut scene = Scene::new();
+    let node = scene.add_root_node(Node::new());
+    let mut body = body();
+    body.inertia_tensor = [
+        1.9101115194830922e-9,
+        1.0,
+        1.0,
+        4.370482256129786e-5,
+        0.0,
+        4.7823339472240255e-5,
+    ];
+    scene[node].rigid_body = Some(body);
+    assert_eq!(
+        scene.validate(),
+        Err(ValidationError::InvalidRigidBody(node))
+    );
+}
+
+#[test]
+fn inertia_pivot_decisions_are_invariant_under_signed_axis_permutations() {
+    let a = 2.0_f64.powi(-8);
+    for (inertia, valid) in [
+        (
+            [
+                1.0 + a,
+                a,
+                1.0,
+                0.0,
+                0.0,
+                2.0_f64.powi(-4) * (1.0 - 2.0_f64.powi(-25)),
+            ],
+            false,
+        ),
+        (
+            [
+                1.0 + a,
+                a,
+                1.0,
+                0.0,
+                0.0,
+                2.0_f64.powi(-4) * (1.0 - 2.0_f64.powi(-22)),
+            ],
+            true,
+        ),
+        // Equal diagonals must also choose an invariant leading minor.
+        (
+            [
+                1.0,
+                1.0,
+                1.0,
+                1.0 - 2.0_f64.powi(-30),
+                0.0,
+                2.0_f64.powi(-15),
+            ],
+            true,
+        ),
+    ] {
+        let [xx, yy, zz, xy, xz, yz] = inertia;
+        let matrix = [[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]];
+        for [i, j, k] in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            for mask in 0..8 {
+                let [x, y, z] =
+                    std::array::from_fn(|lane| if mask & (1 << lane) == 0 { 1.0 } else { -1.0 });
+                let tensor = [
+                    matrix[i][i],
+                    matrix[j][j],
+                    matrix[k][k],
+                    x * y * matrix[i][j],
+                    x * z * matrix[i][k],
+                    y * z * matrix[j][k],
+                ];
+                assert_eq!(
+                    RigidBodyPhysics::inertia_is_positive_definite(tensor),
+                    valid,
+                    "{tensor:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn resolves_strict_pivot_thresholds_even_with_tiny_off_diagonal_entries() {
+    let threshold = 1e-9_f64;
+    for off_diagonal in [0.0, 1e-200] {
+        for (last_diagonal, valid) in [
+            (threshold.next_down(), false),
+            (threshold, false),
+            (threshold.next_up(), true),
+        ] {
+            let tensor = [1.0, 1.0, last_diagonal, 0.0, off_diagonal, 0.0];
+            assert_eq!(
+                RigidBodyPhysics::inertia_is_positive_definite(tensor),
+                valid
+            );
+        }
+    }
+}
+
+#[test]
 fn validates_rigid_body_local_and_world_transforms() {
     let mut scene = Scene::new();
     let parent = scene.add_root_node(Node::new());
@@ -55,6 +163,16 @@ fn validates_rigid_body_local_and_world_transforms() {
     };
     scene[parent].transform = scaled([2.0; 3]);
     assert_eq!(scene.validate(), Ok(()));
+    for node in [parent, child] {
+        scene[node].transform = scaled([2.0_f32.powi(-21); 3]);
+        assert_eq!(scene.validate(), Ok(()));
+        scene[node].transform = scaled([1.0, 1.0005, 1.0]);
+        assert_eq!(
+            scene.validate(),
+            Err(ValidationError::InvalidRigidBodyTransform(child))
+        );
+        scene[node].transform = scaled([1.0; 3]);
+    }
 
     let shear = AuthoredTransform::Matrix(Mat4::from_cols_array_2d([
         [1.0, 0.0, 0.0, 0.0],

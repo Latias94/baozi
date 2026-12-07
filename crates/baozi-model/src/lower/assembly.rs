@@ -1,8 +1,9 @@
 use baozi_core::{
-    AuthoredTransform, CollisionRole, FrontFaceWinding, Handedness, MaterialId, MetadataValue,
-    Node, NodeId, Positions, Scene,
+    AuthoredTransform, FrontFaceWinding, Handedness, MaterialId, MetadataValue, Node, NodeId,
+    Positions, Scene,
 };
 
+use super::placement::LinkGeometryRole;
 use super::{SceneLowerer, core_matrix, scene_error};
 use crate::budget::{ModelLedger, overflow, product};
 use crate::csg::CsgControl;
@@ -75,7 +76,7 @@ impl SceneLowerer<'_> {
         node: NodeId,
         residual: &Mat4D,
         material: Option<MaterialSlotId>,
-        role: CollisionRole,
+        role: LinkGeometryRole,
     ) -> Result<(), ModelError> {
         let basis = mul(residual, &scene_space_matrix(source.space)?);
         let mut staged = prepare_external(source, &mut self.ledger, self.control)?;
@@ -90,9 +91,9 @@ impl SceneLowerer<'_> {
             &mut self.ledger,
             self.control,
             |placed, ledger| {
-                if role == CollisionRole::Visual && !placed.instance.collision_role.is_visual() {
+                let Some(role) = role.map_role(placed.instance.collision_role) else {
                     return Ok(());
-                }
+                };
                 if placed.instance.skin.is_some() {
                     return Err(ModelError::new(
                         ModelErrorKind::InvalidRecipe,

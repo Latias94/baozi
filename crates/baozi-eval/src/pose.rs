@@ -9,7 +9,7 @@ use crate::{EvalError, animation, check_cancelled, checkpoint};
 mod joint;
 
 pub use joint::evaluate_joint_pose;
-pub(crate) use joint::{evaluate_joint_pose_into, validate_joint_scene};
+pub(crate) use joint::{evaluate_joint_pose_into, prismatic_axis, validate_joint_scene};
 
 /// Reusable storage for node transforms and visibility, per-instance morph weights, and skin palettes.
 ///

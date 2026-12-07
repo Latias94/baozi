@@ -1,6 +1,6 @@
-use baozi_core::{CancellationToken, Scene, physics::robotics_geometry_parent};
+use baozi_core::{CancellationToken, GeometryRoleFilter, Scene};
 
-use crate::occurrence::{LabelBudget, Labels, MeshSources};
+use crate::occurrence::{LabelBudget, Labels, MeshSources, contact_owner};
 use crate::{EvalError, ScenePose, WidePose, check_cancelled};
 
 use super::{AuditReport, AuditSeverity};
@@ -138,7 +138,7 @@ fn analyze(
         pose.check_scene_match(scene)?;
     }
     let mut work = Work::new(memory_limit, config.max_triangle_checks, cancellation);
-    let collision_nodes = match collision_nodes(scene, &mut work) {
+    let collision_nodes = match collision_nodes(scene, pose, &mut work) {
         Ok(nodes) => nodes,
         Err(Stop::Budget) => {
             let mut analysis = ContactAnalysis::default();
@@ -202,24 +202,36 @@ fn analyze(
     Ok(analysis)
 }
 
-fn collision_nodes(scene: &Scene, work: &mut Work<'_>) -> WorkResult<Vec<bool>> {
+fn collision_nodes(
+    scene: &Scene,
+    pose: Option<&ScenePose>,
+    work: &mut Work<'_>,
+) -> WorkResult<Vec<bool>> {
     let mut nodes = Vec::new();
-    for instance in &scene.mesh_instances {
+    if scene.mesh_instances.is_empty() {
+        return Ok(nodes);
+    }
+    let sources = MeshSources::filtered(
+        scene,
+        pose,
+        GeometryRoleFilter::CollisionOnly,
+        work.cancellation,
+    );
+    for source in sources.visible() {
         work.step()?;
-        if instance.collision_role.is_collision() {
-            if nodes.is_empty() {
-                nodes = work.vec(scene.nodes.len())?;
-                nodes.resize(scene.nodes.len(), false);
-            }
-            let owner = scene
-                .node(instance.node)
-                .and_then(robotics_geometry_parent)
-                .unwrap_or(instance.node);
-            let explicit = nodes.get_mut(owner.index()).ok_or(Stop::Invalid(
-                "collision mesh instance references an unknown node",
-            ))?;
-            *explicit = true;
+        let (_, instance) = source
+            .map_err(Stop::occurrence)?
+            .instance
+            .expect("unplaced meshes have no explicit collision role");
+        if nodes.is_empty() {
+            nodes = work.vec(scene.nodes.len())?;
+            nodes.resize(scene.nodes.len(), false);
         }
+        let owner = contact_owner(scene, instance.node);
+        let explicit = nodes.get_mut(owner.index()).ok_or(Stop::Invalid(
+            "collision mesh instance references an unknown node",
+        ))?;
+        *explicit = true;
     }
     Ok(nodes)
 }
