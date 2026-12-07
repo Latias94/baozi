@@ -184,6 +184,11 @@ pub fn assert_close<const N: usize>(actual: [f64; N], expected: [f64; N]) {
     }
 }
 
+fn sidecar_name(assets: &ExportedAssets, name: &str) -> String {
+    let (_, format) = assets.primary_name.rsplit_once('.').unwrap();
+    format!("{format}_{name}")
+}
+
 pub fn assert_sidecars(assets: &ExportedAssets, units: f64, reference: &str) {
     let names: Vec<_> = assets
         .sidecars
@@ -201,6 +206,7 @@ pub fn assert_sidecars(assets: &ExportedAssets, units: f64, reference: &str) {
             "robot_slider_visual.stl",
             "robot_slider_collision.stl",
         ]
+        .map(|name| sidecar_name(assets, name))
     );
     for (filename, bytes) in &assets.sidecars {
         assert!(is_portable_sidecar(filename));
@@ -256,10 +262,11 @@ fn first_facet(bytes: &[u8]) -> [[f32; 3]; 4] {
 }
 
 pub fn assert_reflected_geometry(assets: &ExportedAssets) {
+    let filename = sidecar_name(assets, "robot_arm_visual_1.stl");
     let bytes = &assets
         .sidecars
         .iter()
-        .find(|(name, _)| name == "robot_arm_visual_1.stl")
+        .find(|(name, _)| name == &filename)
         .unwrap()
         .1;
     assert_eq!(
@@ -423,6 +430,7 @@ pub fn assert_unique_sidecars(assets: &ExportedAssets) {
             "robot_ARM__visual_2.stl",
             "robot_ARM__collision_2.stl"
         ]
+        .map(|name| sidecar_name(assets, name))
     );
     assert!(names.iter().all(|name| is_portable_sidecar(name)));
 }

@@ -70,11 +70,11 @@ anchor_bore = cylinder(3.3mm, 12mm, 16) | translate(0, 7mm, 0)
 pedestal = difference(
     pedestal_blank,
     for i in 0..6 {
-        anchor_bore |
-        translate(anchor_radius * cos(60deg * i), 0, anchor_radius * sin(60deg * i))
+        anchor_bore
+          | translate(anchor_radius * cos(60deg * i), 0, anchor_radius * sin(60deg * i))
     }
-) |
-    paint(all, cast_iron)
+)
+  | paint(all, cast_iron)
 anchor_blank = revolve {
     points_rz: [
         [0mm, -8mm],
@@ -92,8 +92,8 @@ anchor_blank = revolve {
 anchor_socket = extrude {
     profile: { outer: [for i in 0..6 { polar(2.65mm, 60deg * i) }] },
     height: 3.5mm,
-} |
-    translate(0, 4.25mm, 0)
+}
+  | translate(0, 4.25mm, 0)
 anchor_bolt = difference(anchor_blank, anchor_socket) | paint(all, steel_shaft)
 base_parts = group {
     children: [
@@ -102,12 +102,9 @@ base_parts = group {
             {
                 source: anchor_bolt,
                 translate: [
-                    anchor_radius *
-                    cos(60deg * i),
-                    12mm +
-                    seat_clearance,
-                    anchor_radius *
-                    sin(60deg * i)
+                    anchor_radius * cos(60deg * i),
+                    12mm + seat_clearance,
+                    anchor_radius * sin(60deg * i)
                 ]
             }
         },
@@ -119,11 +116,11 @@ base_proxy = collision_proxy(base_parts, convex_hull())
 yaw_flange = revolve {
     points_rz: [[0mm, 0mm], [33mm, 0mm], [35mm, 1.5mm], [35mm, 3mm], [33mm, 4mm], [0mm, 4mm]],
     segments: 32,
-} |
-    paint(all, steel_shaft)
-turret_blank = chamfered_box(82mm, 42mm, 68mm, 6mm) |
-    translate(0, 25mm + seat_clearance, 0) |
-    paint(all, servo_dark)
+}
+  | paint(all, steel_shaft)
+turret_blank = chamfered_box(82mm, 42mm, 68mm, 6mm)
+  | translate(0, 25mm + seat_clearance, 0)
+  | paint(all, servo_dark)
 turret_cover = project_decal {
     source: turret_blank,
     face_selector: all,
@@ -164,9 +161,9 @@ ear = extrude {
     height: 10mm,
     top_chamfer: 1.5mm,
     bottom_chamfer: 1.5mm,
-} |
-    rotate_x(-90deg) |
-    paint(all, servo_dark)
+}
+  | rotate_x(-90deg)
+  | paint(all, servo_dark)
 servo_endcap = revolve {
     points_rz: [
         [0mm, 0mm],
@@ -179,8 +176,8 @@ servo_endcap = revolve {
         [0mm, 4.4mm]
     ],
     segments: 32,
-} |
-    paint(all, steel_shaft)
+}
+  | paint(all, steel_shaft)
 ear_positive = group {
     children: [
         { source: ear, translate: [0mm, 0mm, 24mm] },
@@ -242,8 +239,8 @@ upper_forging = extrude {
     height: 30mm,
     top_chamfer: 2.6mm,
     bottom_chamfer: 2.6mm,
-} |
-    rotate_x(-90deg)
+}
+  | rotate_x(-90deg)
 upper_cut = inset_faces(
     upper_forging,
     { or: [{ tag: "cap_top" }, { tag: "cap_bottom" }] },
@@ -303,9 +300,9 @@ forearm_forging = extrude {
     height: 25mm,
     top_chamfer: 2.4mm,
     bottom_chamfer: 2.4mm,
-} |
-    rotate_x(-90deg) |
-    paint(all, machined_al)
+}
+  | rotate_x(-90deg)
+  | paint(all, machined_al)
 elbow_drum = revolve {
     points_rz: [
         [0mm, 0mm],
@@ -318,21 +315,19 @@ elbow_drum = revolve {
         [0mm, 5.7mm]
     ],
     segments: 40,
-} |
-    paint(all, servo_dark)
+}
+  | paint(all, servo_dark)
 elbow_face = revolve {
     points_rz: [[0mm, 0mm], [10mm, 0mm], [11mm, 0.7mm], [11mm, 1.7mm], [10mm, 2.2mm], [0mm, 2.2mm]],
     segments: 32,
-} |
-    paint(all, steel_shaft)
+}
+  | paint(all, steel_shaft)
 part forearm_core(boom: shape, drum: shape, cap: shape) -> shape {
     group {
         children: [
             { source: boom },
             for i in 0..2 {
-                let sign = 2 *
-                i -
-                1
+                let sign = 2 * i - 1
                 {
                     source: drum,
                     translate: [0mm, 0mm, sign * (12.5mm + seat_clearance)],
@@ -387,22 +382,22 @@ quill_rod = revolve {
         [0mm, 20mm]
     ],
     segments: 40,
-} |
-    paint(all, steel_shaft)
+}
+  | paint(all, steel_shaft)
 tool_flange = revolve {
     points_rz: [[0mm, 0mm], [14mm, 0mm], [17mm, 2mm], [17mm, 8mm], [15mm, 10mm], [0mm, 10mm]],
     segments: 32,
-} |
-    paint(all, steel_shaft)
+}
+  | paint(all, steel_shaft)
 gripper_actuator = chamfered_box(39mm, 12mm, 27mm, 2mm) | paint(all, servo_dark)
 finger = extrude {
     profile: { outer: [[7mm, 0mm], [17mm, 0mm], [17mm, 13mm], [14mm, 24mm], [7mm, 24mm]] },
     height: 11mm,
     top_chamfer: 0.8mm,
     bottom_chamfer: 0.8mm,
-} |
-    rotate_x(-90deg) |
-    paint(all, steel_shaft)
+}
+  | rotate_x(-90deg)
+  | paint(all, steel_shaft)
 finger_opposite = finger | rotate_y(180deg)
 let flange_y = 20mm + seat_clearance
 let gripper_y = flange_y + 16mm + seat_clearance

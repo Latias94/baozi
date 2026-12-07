@@ -10,12 +10,12 @@ use std::path::PathBuf;
 use baozi::ImportLimits;
 use baozi::formats::gltf::GltfStrictPreset;
 use baozi::session::GltfStrictPresetRecord;
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum, builder::TypedValueParser as _};
 
-pub(crate) use build::BuildArgs;
+pub(crate) use build::{AssetRenderArgs, BuildArgs, RenderModeArg, RenderViewArg};
 pub(crate) use delivery::{
-    ContactArgs, EngineTarget, ExportFormatArg, FailOn, LintArgs, NormalHandedness, RenderArgs,
-    RenderLayout, RenderMode, RenderView, SweepArgs,
+    ContactArgs, EngineTarget, ExportFormatArg, FailOn, LintArgs, NormalHandedness, RenderLayout,
+    RenderMode, RenderView, SweepArgs,
 };
 pub(crate) use recipe_tooling::{CheckArgs, FmtArgs};
 use session::{
@@ -95,8 +95,16 @@ pub(crate) enum Command {
     ///
     /// Render geometry, material appearance, or physical contacts in orthographic views.
     /// JSON reports the geometry and pixel coverage for each output.
-    Render(RenderArgs),
+    Render(AssetRenderArgs),
     /// Compile a Recipe v1 JSON or bzi 1 text file and export the scene.
+    #[command(
+        mut_arg("studio_ibl", |arg| arg.requires("render")),
+        mut_arg("orbit", |arg| arg.conflicts_with(clap::builder::Resettable::Reset).requires("render")
+            .help("Draw a single orbit view in degrees. Takes precedence over --view.")),
+        mut_arg("focus_part", |arg| arg.requires("render")),
+        mut_arg("ghost_alpha", |arg| arg.requires("render")),
+        mut_arg("clip_plane", |arg| build::clip_plane_arg(arg).requires("render"))
+    )]
     Build(BuildArgs),
     /// Check recipe syntax, parameters, and references without building geometry.
     Check(CheckArgs),
@@ -147,6 +155,9 @@ pub(crate) enum Command {
     /// Restore a specific history state as a new commit.
     Rollback(RollbackArgs),
     /// Describe session tools, edit operations, or modeling operations.
+    #[command(mut_arg("op", |arg| arg.value_parser(
+        clap::builder::StringValueParser::new().map(described_operation)
+    )))]
     Describe(DescribeArgs),
     /// Serve the session over newline-delimited MCP on stdin and stdout.
     Mcp(McpArgs),
@@ -156,7 +167,7 @@ impl Command {
     pub(crate) fn check_flags(&self) -> Result<(), &'static str> {
         match self {
             Self::Convert(args) => args.check_flags(),
-            Self::Render(args) => args.check_flags(),
+            Self::Render(args) => args.asset.check_flags(),
             Self::Build(args) => args.check_flags(),
             Self::Check(args) => args.check_flags(),
             Self::Fmt(args) => args.check_flags(),
@@ -177,7 +188,7 @@ impl Command {
             Self::ListScenes(args) | Self::ListDeps(args) => args.json,
             Self::Diff(args) => args.json,
             Self::Lint(args) => args.json,
-            Self::Render(args) => args.json,
+            Self::Render(args) => args.asset.json,
             Self::Build(args) => args.json,
             Self::Check(args) => args.json,
             Self::Fmt(args) => args.json,
@@ -193,6 +204,17 @@ impl Command {
             Self::Mcp(_) | Self::Completions { .. } | Self::Man { .. } => false,
         }
     }
+}
+
+fn described_operation(name: String) -> String {
+    // The text grammar lowers these positional shortcuts to Recipe v1 operations.
+    match name.as_str() {
+        "paint" => "paint_material",
+        "translate" | "rotate" | "rotate_x" | "rotate_y" | "rotate_z" | "scale" => "transform",
+        "union" | "difference" | "intersect" => "boolean",
+        _ => return name,
+    }
+    .into()
 }
 
 #[derive(Clone, Copy, ValueEnum)]

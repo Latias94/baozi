@@ -1,22 +1,27 @@
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 
 use baozi_core::{
     AuthoredTransform, Mat4, MaterialId, MeshInstance, MeshInstanceId, MetadataValue, Node,
     Primitive, Scene, TopologyKind, physics::robotics_geometry_parent,
 };
 
-use super::{MeshAsset, Names, RoboticsSpaceMap, Target, geom_metadata};
+#[cfg(feature = "format-mjcf")]
+use super::geom_friction;
+use super::{MeshAsset, Names, RoboticsSpaceMap, Target, base_color, geom_metadata};
 use crate::formats::stl;
 use crate::{ExportContext, ExportError};
 
 #[cfg(feature = "format-mjcf")]
 mod convexity;
+mod shells;
 
 pub(super) struct Projection<'a> {
     scene: &'a Scene,
     map: RoboticsSpaceMap,
     target: Target,
     names: Names<'a>,
+    pub(super) visual_materials: HashSet<MaterialId>,
 }
 
 #[derive(Clone, Copy)]
@@ -24,6 +29,7 @@ struct Surface<'a> {
     primitive: &'a Primitive,
     transform: Mat4,
     instance: MeshInstanceId,
+    placement_index: usize,
     contact: [i64; 2],
     can_fallback: bool,
 }
@@ -35,6 +41,7 @@ impl<'a> Projection<'a> {
             map,
             target,
             names: Names::new(scene.meshes.iter().filter_map(|mesh| mesh.name.as_deref())),
+            visual_materials: HashSet::new(),
         }
     }
 
@@ -72,7 +79,7 @@ impl<'a> Projection<'a> {
                     .instance_transforms
                     .as_deref()
                     .unwrap_or(&[AuthoredTransform::IDENTITY]);
-                for transform in transforms {
+                for (placement_index, transform) in transforms.iter().enumerate() {
                     ctx.check_cancelled()?;
                     let transform = basis * transform.to_matrix();
                     for primitive in &scene[instance.mesh].primitives {
@@ -97,11 +104,17 @@ impl<'a> Projection<'a> {
                             primitive,
                             transform,
                             instance: id,
+                            placement_index,
                             contact,
                             can_fallback: !from_mjcf,
                         };
                         let active = surface.contact != [0, 0];
                         if role.is_visual() {
+                            if !scene.animations.is_empty()
+                                && let Some(material) = primitive.material
+                            {
+                                self.visual_materials.insert(material);
+                            }
                             visuals.push(Surface {
                                 contact: if combined { contact } else { [0, 0] },
                                 ..surface
@@ -164,58 +177,141 @@ impl<'a> Projection<'a> {
         }
         let mut assets = Vec::with_capacity(surfaces.len());
         let stem = format!("{}_{link}_{}", ctx.sidecar_stem(), role.name());
-        for (index, surface) in surfaces.iter().enumerate() {
-            ctx.report_progress("encode", None)?;
-            let candidate = if surfaces.len() == 1 {
-                stem.clone()
-            } else {
-                format!("{stem}_{}", index + 1)
-            };
-            let filename = ctx.reserve_sidecar_name(&candidate, "stl");
-            let payload = stl::encode_sidecar(
-                surface.primitive,
-                surface.transform,
-                self.scene.space,
-                self.map.units,
-                ctx,
-            )?;
-            #[cfg(feature = "format-mjcf")]
-            if self.target.is_mjcf()
-                && matches!(role, GeometryRole::Collision { fallback_start, .. } if index >= fallback_start)
-                && convexity::is_nonconvex(&payload, ctx)?
-            {
-                ctx.warn_loss(
-                    "mjcf.concave_fallback",
-                    format!("MJCF collider on link {link:?} is non-convex without a convex decomposition proxy; MuJoCo will collide its convex hull and may seal cavities"),
-                )?;
-            }
-            ctx.stage_sidecar(&filename, || payload)?;
-            let mesh = &self.scene[self.scene[surface.instance].mesh];
-            let source = mesh.name.as_deref().filter(|name| !name.is_empty());
-            let name = if self.target.is_mjcf() {
-                Some(self.names.allocate(source, &candidate))
-            } else {
-                source.map(str::to_owned)
-            };
-            assets.push(MeshAsset {
-                filename,
-                name,
-                material: match role {
-                    GeometryRole::Visual => surface.primitive.material,
-                    GeometryRole::Collision {
-                        dominant_material, ..
-                    } => surface
-                        .primitive
-                        .material
-                        .filter(|&id| has_physics(self.scene, id))
-                        .or(dominant_material),
-                },
+        let mut first_index = 0;
+        for placement in surfaces
+            .chunk_by(|a, b| a.instance == b.instance && a.placement_index == b.placement_index)
+        {
+            let payloads = placement
+                .iter()
+                .map(|surface| {
+                    ctx.report_progress("encode", None)?;
+                    stl::encode_sidecar(
+                        surface.primitive,
+                        surface.transform,
+                        self.scene.space,
+                        self.map.units,
+                        ctx,
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            for shell in shells::join_fragments(payloads, ctx)? {
+                ctx.check_cancelled()?;
+                let source = shell.sources[0].primitive;
+                let surface = &placement[source];
+                let index = first_index + source;
+                // Keep generated MJCF asset names independent of the portable STL filename.
+                let candidate = if surfaces.len() == 1 {
+                    stem.clone()
+                } else {
+                    format!("{stem}_{}", index + 1)
+                };
                 #[cfg(feature = "format-mjcf")]
-                contact: surface.contact,
-                instance: surface.instance,
-            });
+                if self.target.is_mjcf()
+                    && matches!(role, GeometryRole::Collision { fallback_start, .. } if index >= fallback_start)
+                    && convexity::is_nonconvex(&shell.bytes, ctx)?
+                {
+                    ctx.warn_loss(
+                        "mjcf.concave_fallback",
+                        format!("MJCF collider on link {link:?} is non-convex without a convex decomposition proxy; MuJoCo will collide its convex hull and may seal cavities"),
+                    )?;
+                }
+                let material = self.shell_material(&shell, placement, role, link, ctx)?;
+                let prefix = self.target.sidecar_prefix();
+                let filename = ctx.reserve_sidecar_name(&format!("{prefix}_{candidate}"), "stl");
+                ctx.stage_sidecar(&filename, || shell.bytes)?;
+                let mesh = &self.scene[self.scene[surface.instance].mesh];
+                let source = mesh.name.as_deref().filter(|name| !name.is_empty());
+                let name = if self.target.is_mjcf() {
+                    Some(self.names.allocate(source, &candidate))
+                } else {
+                    source.map(str::to_owned)
+                };
+                assets.push(MeshAsset {
+                    filename,
+                    name,
+                    material,
+                    #[cfg(feature = "format-mjcf")]
+                    contact: surface.contact,
+                    instance: surface.instance,
+                });
+            }
+            first_index += placement.len();
         }
         Ok(assets)
+    }
+
+    fn shell_material(
+        &self,
+        shell: &shells::Shell,
+        placement: &[Surface<'_>],
+        role: GeometryRole,
+        link: &str,
+        ctx: &mut ExportContext<'_>,
+    ) -> Result<Option<MaterialId>, ExportError> {
+        let resolve = |source: &shells::Source| {
+            role.material(self.scene, placement[source.primitive].primitive.material)
+        };
+        if let [source] = shell.sources.as_slice() {
+            return Ok(resolve(source));
+        }
+
+        // The XML formats can attach one material to each STL shell. Weight by emitted facets.
+        let mut counts = HashMap::<_, u64>::new();
+        let mut dominant = (0, None);
+        for source in &shell.sources {
+            ctx.check_cancelled()?;
+            let id = resolve(source);
+            let count = counts.entry(id).or_default();
+            *count += u64::from(source.facets);
+            dominant = dominant.max((*count, id.map(Reverse)));
+        }
+        let material = dominant.1.map(|Reverse(id)| id);
+        let visual = matches!(role, GeometryRole::Visual);
+        #[cfg(feature = "format-mjcf")]
+        let source_sliding = geom_friction(self.scene, placement[0].instance)
+            .map(|[sliding, ..]| f64::from(sliding));
+        let settings = |id: Option<MaterialId>| {
+            let material = id.map(|id| &self.scene[id]);
+            let color = material.filter(|_| visual).and_then(base_color);
+            let mut physics = material.and_then(|m| m.physics).unwrap_or_default();
+            match self.target {
+                #[cfg(feature = "format-urdf")]
+                Target::Urdf if visual => physics = Default::default(),
+                #[cfg(feature = "format-urdf")]
+                Target::Urdf => physics.density_kg_m3 = None,
+                #[cfg(feature = "format-mjcf")]
+                Target::Mjcf => {
+                    let massless = visual && placement[0].contact == [0, 0];
+                    let sliding = physics.dynamic_friction.or(physics.static_friction);
+                    physics.dynamic_friction = if !massless || source_sliding.is_some() {
+                        sliding.or(source_sliding)
+                    } else {
+                        None
+                    };
+                    physics.static_friction = None;
+                    if massless {
+                        physics.density_kg_m3 = None;
+                        physics.restitution = None;
+                    }
+                }
+            }
+            (color, physics)
+        };
+        let dominant_settings = settings(material);
+        for id in counts.into_keys() {
+            ctx.check_cancelled()?;
+            if settings(id) != dominant_settings {
+                ctx.warn_loss(
+                    "robotics.mesh_materials",
+                    format!(
+                        "{} STL shell on link {link:?} combines facets with different color or contact settings and uses its dominant material",
+                        role.name(),
+                    ),
+                )?;
+                break;
+            }
+        }
+        Ok(material)
     }
 }
 
@@ -234,6 +330,17 @@ impl GeometryRole {
         match self {
             Self::Visual => "visual",
             Self::Collision { .. } => "collision",
+        }
+    }
+
+    fn material(self, scene: &Scene, authored: Option<MaterialId>) -> Option<MaterialId> {
+        match self {
+            Self::Visual => authored,
+            Self::Collision {
+                dominant_material, ..
+            } => authored
+                .filter(|&id| has_physics(scene, id))
+                .or(dominant_material),
         }
     }
 }

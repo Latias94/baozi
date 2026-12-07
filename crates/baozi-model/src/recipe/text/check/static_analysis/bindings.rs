@@ -149,8 +149,22 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         Ok(())
     }
 
+    fn lexical_scope(&self, name: &str) -> Option<usize> {
+        let mut nearest = None;
+        for (index, scope) in self.scopes.iter().enumerate().rev() {
+            if let Some(binding) = scope.get(name) {
+                // The lowerer resolves active loop indices before local values.
+                if binding.role == Role::Loop {
+                    return Some(index);
+                }
+                nearest.get_or_insert(index);
+            }
+        }
+        nearest
+    }
+
     fn lexical_binding(&self, name: &str) -> Option<&Binding> {
-        self.scopes.iter().rev().find_map(|scope| scope.get(name))
+        self.scopes[self.lexical_scope(name)?].get(name)
     }
 
     pub(super) fn lexical_role(&self, name: &str) -> Option<Role> {
@@ -180,16 +194,13 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
     }
 
     pub(super) fn lookup_lexical(&mut self, name: &str) -> Result<Option<(Role, Fact)>, TextError> {
-        for scope in self.scopes.iter_mut().rev() {
-            if let Some(binding) = scope.get_mut(name) {
-                binding.used = true;
-                if let Some(fact) = &binding.fact {
-                    charge_type_storage(self.ledger, &fact.ty)?;
-                }
-                let role = binding.role;
-                let fact = binding.fact.clone();
-                return Ok(Some((role, fact)));
+        if let Some(index) = self.lexical_scope(name) {
+            let binding = self.scopes[index].get_mut(name).expect("matched binding");
+            binding.used = true;
+            if let Some(fact) = &binding.fact {
+                charge_type_storage(self.ledger, &fact.ty)?;
             }
+            return Ok(Some((binding.role, binding.fact.clone())));
         }
         if let Some(ty) = self.parameters.get(name) {
             if let Some(binding) = self.declared_parameters.get_mut(name) {

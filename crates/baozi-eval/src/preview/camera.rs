@@ -214,9 +214,14 @@ pub(super) fn view_axes(view: PreviewView, right: Vec3, up: Vec3, front: Vec3) -
         PreviewView::Right => (right, up),
         PreviewView::Top => (up, -front),
         PreviewView::Bottom => (-up, front),
-        PreviewView::Iso => {
+        PreviewView::Iso | PreviewView::IsoBack => {
             let (azimuth_sin, azimuth_cos) = 35.0_f32.to_radians().sin_cos();
             let (elevation_sin, elevation_cos) = 25.0_f32.to_radians().sin_cos();
+            let front = if view == PreviewView::IsoBack {
+                -front
+            } else {
+                front
+            };
             let horizontal = front * azimuth_cos + right * azimuth_sin;
             (
                 (horizontal * elevation_cos + up * elevation_sin).normalize_or_zero(),

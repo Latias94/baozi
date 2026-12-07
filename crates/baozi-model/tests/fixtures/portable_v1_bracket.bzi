@@ -17,8 +17,8 @@ fn span_chord(span: length, angle_deg: angle) -> length {
 
 part stud(radius: length, height: length) -> shape {
     material pin_mat { base_color: [0.88, 0.78, 0.35, 1], metallic: 0.88, roughness: 0.22 }
-    cylinder(radius, height, 24) |
-    paint(all, pin_mat)
+    cylinder(radius, height, 24)
+      | paint(all, pin_mat)
 }
 
 let depth = 64mm
@@ -30,13 +30,11 @@ assert chord > 10mm, "pitch chord must remain positive"
 
 base_plate = box(width, plate_h, depth) | paint(all, steel)
 top_cap = box(width * 0.36, 12mm, depth * 0.42)
-|
-    paint(all, brass)
-|
-    translate(0, 32mm, 0)
+  | paint(all, brass)
+  | translate(0, 32mm, 0)
 pedestal = cylinder(8mm, 6mm, 24) | paint(all, accent) | translate(0, 44mm, 0)
-hub_finial = revolve { points_rz: [[0, 0], [10mm, 0], [8mm, 12mm], [0, 14mm]], segments: 24, } |
-    paint(all, accent)
+hub_finial = revolve { points_rz: [[0, 0], [10mm, 0], [8mm, 12mm], [0, 14mm]], segments: 24, }
+  | paint(all, accent)
 crown_stack = pedestal | place_on_top(hub_finial, 2mm)
 
 root { source: base_plate, name: "base_plate" }
@@ -44,22 +42,16 @@ root { source: top_cap, name: "top_cap" }
 root { source: crown_stack, name: "crown_stack" }
 
 for i in 0..bolt_count {
-    let theta = i *
-    (360deg / bolt_count) +
-    tilt
+    let theta = i * (360deg / bolt_count) + tilt
     stud_{i} = stud(4mm, 12mm)
-    |
-    translate(pitch_r * cos(theta), 16mm, pitch_r * sin(theta))
+      | translate(pitch_r * cos(theta), 16mm, pitch_r * sin(theta))
     root { source: stud_{i}, name: "stud_{i}" }
 }
 
 if has_brace {
     brace = box(width * 0.4, 6mm, 10mm)
-    |
-    paint(all, accent)
-    |
-    rotate_z(brace_angle)
-    |
-    translate(0, 68mm, 0)
+      | paint(all, accent)
+      | rotate_z(brace_angle)
+      | translate(0, 68mm, 0)
     root { source: brace, name: "brace" }
 }

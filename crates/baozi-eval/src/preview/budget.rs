@@ -444,7 +444,12 @@ fn working_bytes(
     let panel_scratch =
         super::ssao::working_bytes(config)?.max(super::overlay::working_bytes(config));
     let part_table = if config.mode == PreviewMode::PartId {
-        PartIds::bytes(admission.part_labels)?
+        let selection = if config.show_overlay {
+            super::part_id::LEGEND_SELECTION_BYTES
+        } else {
+            0
+        };
+        PartIds::bytes(admission.part_labels)?.checked_add(selection)?
     } else {
         0
     };

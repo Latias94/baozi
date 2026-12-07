@@ -101,9 +101,21 @@ impl Parser<'_, '_, '_> {
             self.expect_lines(Kind::Equal, "expected `=` after definition name")?;
             self.lines();
             let value = self.value(depth, Mode::NAMED)?;
-            return match name.text(self.source) {
-                "name" => Ok(Statement::Name(value)),
-                "roots" => Ok(Statement::Roots(value)),
+            return match (name.text(self.source), &value.kind) {
+                ("name", _) => Ok(Statement::Name(value)),
+                ("roots", _) => Ok(Statement::Roots(value)),
+                (binding, Form::Tagged(tag, _))
+                    if depth == 1
+                        && name.kind == Kind::Ident
+                        && plain_ident(binding)
+                        && tag.text(self.source) == "profile"
+                        && tag.span.start == value.span.start =>
+                {
+                    Err(self.invalid(
+                        name.span,
+                        "profiles are bound with 'let', e.g. 'let p = profile { ... }'",
+                    ))
+                }
                 _ => self.definition(name, value),
             };
         }

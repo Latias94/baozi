@@ -239,7 +239,7 @@ fn exports_articulated_bodies_and_meter_space_sidecars() {
         ];
         for (name, group) in expected_roles {
             let asset = find(xml, &format!("<mesh name=\"{name}\""));
-            assert_eq!(attr(asset, "file"), format!("{name}.stl"));
+            assert_eq!(attr(asset, "file"), format!("mjcf_{name}.stl"));
             let geom = find(xml, &format!("<geom type=\"mesh\" mesh=\"{name}\""));
             assert_eq!(attr(geom, "group"), group);
             let contact = if group == "0" { "0" } else { "1" };
@@ -312,7 +312,7 @@ fn names_and_sidecar_references_are_unique_and_portable() {
     assert_eq!(attr(joint(xml, "joint?"), "type"), "hinge");
     let name = "mesh &amp; &quot;fixture&quot; / 轴";
     let mesh = find(xml, &format!("<mesh name=\"{name}\""));
-    assert_eq!(attr(mesh, "file"), "robot_arm__visual.stl");
+    assert_eq!(attr(mesh, "file"), "mjcf_robot_arm__visual.stl");
     assert_eq!(xml.matches(&format!(" mesh=\"{name}\"")).count(), 1);
     for geom in xml
         .lines()

@@ -46,10 +46,11 @@ fn anchors_stay_between_the_same_tokens_including_at_eof() {
                   | // pipe argument\ntranslate(1,2,3)\n\
                   if true {# empty\n} // alternate\nelse # branch\n{ }\n// eof";
     let output = formatted(source);
+    // The leading pipe is indented and both comments stay in their original token gaps.
     assert_eq!(
         output,
         "\u{feff}# lead\nbzi 1\n\np = box(\n    1 # before\n    ,\n    2,\n    3\n) # trailing\n\
-         | // pipe argument\n    translate(1, 2, 3)\n\
+         \x20\x20| // pipe argument\n    translate(1, 2, 3)\n\
          if true { # empty\n} // alternate\nelse # branch\n{}\n// eof\n"
     );
 }

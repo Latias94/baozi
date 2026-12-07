@@ -302,7 +302,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         let (ty, count) = self.loop_header(repeat)?;
         let result = self.with_scope(|analysis| {
             analysis.bind(repeat.variable, Role::Loop, ty)?;
-            visit(analysis)
+            analysis.with_scope(visit)
         })?;
         Ok((result, count))
     }

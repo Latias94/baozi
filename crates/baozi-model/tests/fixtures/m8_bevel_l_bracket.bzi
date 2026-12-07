@@ -8,10 +8,10 @@ material bronze { base_color: [0.78, 0.49, 0.24, 1], metallic: 0.72, roughness: 
 let l_profile = profile {
     outer: [[0, 0], [60mm, 0], [60mm, 20mm], [20mm, 20mm], [20mm, 60mm], [0, 60mm]],
 }
-bracket = extrude { profile: l_profile, height: 40mm } |
-    bevel_edges(all, bevel_w, segs) |
-    paint(all, steel) |
-    translate(0, 20mm, 0)
+bracket = extrude { profile: l_profile, height: 40mm }
+  | bevel_edges(all, bevel_w, segs)
+  | paint(all, steel)
+  | translate(0, 20mm, 0)
 
 # The opposing concave fillets collide at bevel_w = 6mm in the 10mm slot.
 let u_profile = profile {
@@ -26,10 +26,10 @@ let u_profile = profile {
         [0, 40mm]
     ],
 }
-channel = extrude { profile: u_profile, height: 50mm } |
-    bevel_edges(concave, bevel_w, 3) |
-    paint(all, bronze) |
-    translate(75mm, 25mm, 0)
+channel = extrude { profile: u_profile, height: 50mm }
+  | bevel_edges(concave, bevel_w, 3)
+  | paint(all, bronze)
+  | translate(75mm, 25mm, 0)
 
 root { source: bracket, name: "bracket" }
 root { source: channel, name: "channel" }

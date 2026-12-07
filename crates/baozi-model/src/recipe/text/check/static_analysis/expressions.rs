@@ -78,6 +78,10 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 Some(Constant::Bool(name == "true")),
             )),
             name => {
+                let is_template = name.contains(['{', '}']);
+                if is_template {
+                    self.interpolation(token)?;
+                }
                 if let Some((role, fact)) = self.lookup(name)? {
                     if role == Role::Def
                         && !(self.in_part() && self.lexical_role(name) == Some(Role::Def))
@@ -86,8 +90,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     }
                     return Ok(fact);
                 }
-                if name.contains(['{', '}']) {
-                    self.interpolation(token)?;
+                if is_template {
                     return Ok(Symbol::of(Ty::Shape));
                 }
                 if name == "pi" {

@@ -3,31 +3,30 @@ use std::fmt::Write;
 use crate::occurrence::Label;
 
 use super::super::camera::Rect;
-use super::super::part_id::PartIds;
+use super::super::part_id::{LEGEND_ROWS, Legend};
 use super::{BACKING, GAP, GLYPH_HEIGHT, INK, MARGIN, Overlay, Text, glyph};
 
-const MAX_ROWS: usize = 10;
 const MAX_COLUMNS: usize = 26;
 const SWATCH: usize = 7;
 const PAD: usize = 4;
 const ROW_HEIGHT: usize = GLYPH_HEIGHT + 3;
 
 type LegendText = Text<MAX_COLUMNS>;
-pub(super) const WORKING_BYTES: usize = size_of::<[LegendText; MAX_ROWS + 1]>();
+pub(super) const WORKING_BYTES: usize = size_of::<[LegendText; LEGEND_ROWS + 1]>();
 
 pub(super) fn draw(
     overlay: &mut Overlay<'_>,
-    parts: &PartIds<'_>,
+    parts: &Legend<'_>,
     title: Option<Rect>,
     triad: Option<Rect>,
     hud: Option<Rect>,
 ) {
     let panel = overlay.rect;
     let available = panel.height.saturating_sub(2 * MARGIN + 2 * PAD);
-    let named = parts.legend().len();
+    let named = parts.total;
     let max_rows = ((available + ROW_HEIGHT - GLYPH_HEIGHT) / ROW_HEIGHT)
         .min(named)
-        .min(MAX_ROWS);
+        .min(LEGEND_ROWS);
     let columns = ((panel
         .width
         .saturating_sub(2 * MARGIN + 2 * PAD + GAP + SWATCH)
@@ -37,7 +36,7 @@ pub(super) fn draw(
     if columns < 8 {
         return;
     }
-    let mut names = [LegendText::new(); MAX_ROWS];
+    let mut names = [LegendText::new(); LEGEND_ROWS];
     for rows in (1..=max_rows).rev() {
         let show_more = rows > 1 && named > rows;
         let shown = rows - usize::from(show_more);
@@ -79,9 +78,9 @@ pub(super) fn draw(
     }
 }
 
-fn format_names(parts: &PartIds<'_>, names: &mut [LegendText], columns: usize) {
+fn format_names(parts: &Legend<'_>, names: &mut [LegendText], columns: usize) {
     let mut numbered = false;
-    for (index, (label, _)) in parts.legend().take(names.len()).enumerate() {
+    for (index, (label, _)) in parts.entries().take(names.len()).enumerate() {
         names[index] = LegendText::new();
         write_label(&mut names[index], label, columns);
         numbered |= names[..index]
@@ -90,7 +89,7 @@ fn format_names(parts: &PartIds<'_>, names: &mut [LegendText], columns: usize) {
     }
     if numbered {
         // A visible rank keeps shortened names and glyph-equivalent names distinct.
-        for (index, ((label, _), text)) in parts.legend().zip(names).enumerate() {
+        for (index, ((label, _), text)) in parts.entries().zip(names).enumerate() {
             *text = LegendText::new();
             write!(text, "#{} ", index + 1).expect("legend rank fits the label");
             write_label(text, label, columns);
@@ -100,14 +99,14 @@ fn format_names(parts: &PartIds<'_>, names: &mut [LegendText], columns: usize) {
 
 fn draw_rows(
     overlay: &mut Overlay<'_>,
-    parts: &PartIds<'_>,
+    parts: &Legend<'_>,
     rect: Rect,
     names: &[LegendText],
     more: LegendText,
 ) {
     overlay.fill(rect, BACKING, 0.87);
     let left = rect.x + PAD;
-    for (index, ((_, color), name)) in parts.legend().zip(names).enumerate() {
+    for (index, ((_, color), name)) in parts.entries().zip(names).enumerate() {
         let y = rect.y + PAD + index * ROW_HEIGHT;
         overlay.fill(
             Rect {
