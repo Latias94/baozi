@@ -293,6 +293,8 @@ fn isolated_bevel_keeps_relative_clearance_on_unselected_edges() {
     let err = bevel(&source, &one, 0.99995, 1).unwrap_err();
     assert_eq!(err.kind, ModelErrorKind::InvalidRecipe);
     assert!(err.message.contains("insufficient clearance"));
+    assert!(err.message.contains("at vertex ["));
+    assert!(err.message.contains("shortest adjacent edge is 1 m"));
 }
 
 #[test]

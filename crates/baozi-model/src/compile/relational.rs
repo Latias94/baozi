@@ -1,13 +1,60 @@
 use std::sync::Arc;
 
 use super::{Evaluated, Evaluator, Mount, Placement, Shape, union_bounds};
-use crate::error::ModelError;
+use crate::error::{ModelError, ModelErrorKind};
 use crate::math::{IDENTITY, invert_affine, mul, mul_scalar, sub, translate};
 use crate::mating::{MatingPatch, anchor_normal};
-use crate::recipe::{AttachToParent, TransformDef};
+use crate::recipe::{ALIGN_AXES_REQUIRED, AlignAnchor, AttachToParent, AxisAlign, TransformDef};
 use crate::socket::{BuiltInAnchor, SocketFrame, SocketRef, align_child_to_target};
 
 impl Evaluator<'_, '_> {
+    pub(super) fn align(
+        &mut self,
+        source: &str,
+        target: &str,
+        axes: [Option<AxisAlign>; 3],
+    ) -> Result<Evaluated, ModelError> {
+        if axes.iter().all(Option::is_none) {
+            return Err(ModelError::new(
+                ModelErrorKind::InvalidRecipe,
+                ALIGN_AXES_REQUIRED,
+            ));
+        }
+        if axes.iter().flatten().any(|a| !a.offset.is_finite()) {
+            return Err(ModelError::new(
+                ModelErrorKind::InvalidRecipe,
+                "align offsets must be finite",
+            ));
+        }
+        let source = self.eval(source)?;
+        let target = self.eval(target)?;
+        let source_bounds = self.align_bounds(&source, "source")?;
+        let target_bounds = self.align_bounds(&target, "target")?;
+        let mut delta = [0.0; 3];
+        for (i, axis) in axes.into_iter().enumerate() {
+            if let Some(axis) = axis {
+                let from = anchor(axis.source, source_bounds.min[i], source_bounds.max[i]);
+                let to = anchor(axis.target, target_bounds.min[i], target_bounds.max[i]);
+                delta[i] = (to - from) + axis.offset;
+            }
+        }
+        source.as_ref().clone().transformed(&translate(delta))
+    }
+
+    fn align_bounds(
+        &mut self,
+        value: &Evaluated,
+        operand: &str,
+    ) -> Result<crate::socket::Aabb64, ModelError> {
+        self.placed_bounds(value, &[], &IDENTITY, 1)?
+            .ok_or_else(|| {
+                ModelError::new(
+                    ModelErrorKind::InvalidRecipe,
+                    format!("align {operand} has empty bounds"),
+                )
+            })
+    }
+
     pub(super) fn mount(
         &mut self,
         parent: &Arc<Evaluated>,
@@ -125,6 +172,14 @@ impl Evaluator<'_, '_> {
         };
         let bounds = union_bounds(children.iter().filter_map(|child| child.bounds));
         Ok(Evaluated::new(Shape::Group(children.into()), bounds))
+    }
+}
+
+fn anchor(anchor: AlignAnchor, min: f64, max: f64) -> f64 {
+    match anchor {
+        AlignAnchor::Min => min,
+        AlignAnchor::Center => min.midpoint(max),
+        AlignAnchor::Max => max,
     }
 }
 

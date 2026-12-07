@@ -156,7 +156,7 @@ fn along_side(vertex: &Vertex<'_, '_>, side: usize, inward: Vec3D) -> Result<Vec
     let station = if denom > 0.0 {
         let station = vertex.geometry.width / denom;
         if station >= side.length {
-            return Err(invalid("bevel consumes an unselected edge"));
+            return Err(vertex.clearance_error("bevel consumes an unselected edge"));
         }
         station
     } else if denom < 0.0 {
@@ -268,7 +268,9 @@ fn separate_adjacent_rails(
             let b_start = sector.stations[next][j];
             if gap <= vertex.eps && s >= a_start - vertex.eps && t >= b_start - vertex.eps {
                 if s + margin >= vertex.sides[i].length || t + margin >= vertex.sides[next].length {
-                    return Err(invalid("adjacent bevel rails collide beyond the corner"));
+                    return Err(
+                        vertex.clearance_error("adjacent bevel rails collide beyond the corner")
+                    );
                 }
                 sector.stations[i][k - j] = a_start.max(s + margin);
                 sector.stations[next][j] = b_start.max(t + margin);
@@ -380,15 +382,7 @@ fn materialize(
 fn mark_miter(seam: &[VertId], arena: &mut Arena, work: &mut Work<'_>) -> Result<(), ModelError> {
     for p in seam.windows(2) {
         work.step(1)?;
-        arena.mark(
-            p[0],
-            p[1],
-            Marks {
-                hard: true,
-                ..Marks::default()
-            },
-            work,
-        )?;
+        arena.mark(p[0], p[1], Marks::HARD, work)?;
     }
     Ok(())
 }

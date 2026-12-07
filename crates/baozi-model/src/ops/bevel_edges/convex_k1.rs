@@ -119,7 +119,7 @@ pub(super) fn resolve(
                 work,
             )?;
         } else {
-            cap_from_chords(&points, &mut polygons, work)?;
+            cap_from_chords(vertex, &points, &mut polygons, work)?;
         }
     }
     emit(vertex, points, polygons, arena, layout, work)?;
@@ -267,7 +267,7 @@ fn cut(
             }
         }
         if clipped.len() < 3 {
-            return Err(invalid("bevel consumes a local support or chamfer face"));
+            return Err(vertex.clearance_error("bevel consumes a local support or chamfer face"));
         }
         let on_plane = |i: usize| distances.get(i).is_none_or(|&d| d == 0.0);
         for (&a, &b) in clipped.iter().zip(clipped.iter().cycle().skip(1)) {
@@ -313,6 +313,7 @@ fn boundary_loop(
 }
 
 fn cap_from_chords(
+    vertex: &Vertex<'_, '_>,
     points: &[Point],
     polygons: &mut Vec<Polygon>,
     work: &mut Work<'_>,
@@ -337,7 +338,7 @@ fn cap_from_chords(
             count += 1;
         }
         if count == 0 {
-            return Err(invalid("bevel consumes a local corner"));
+            return Err(vertex.clearance_error("bevel consumes a local corner"));
         }
         if count > 1 {
             let (a, b) = (ids[0], ids[count - 1]);
@@ -421,7 +422,7 @@ fn emit(
             }
         }
         if chain.is_empty() {
-            return Err(invalid("bevel consumes a local corner"));
+            return Err(vertex.clearance_error("bevel consumes a local corner"));
         }
         match polygon.surface {
             Surface::Support(i) => layout.paths[vertex.sides[i].half.0 as usize] = Some(chain),
@@ -480,15 +481,7 @@ fn mark_miter(
         for opposite in b.windows(2) {
             work.step(1)?;
             if edge[0] == opposite[1] && edge[1] == opposite[0] {
-                arena.mark(
-                    edge[0],
-                    edge[1],
-                    Marks {
-                        hard: true,
-                        ..Marks::default()
-                    },
-                    work,
-                )?;
+                arena.mark(edge[0], edge[1], Marks::HARD, work)?;
             }
         }
     }

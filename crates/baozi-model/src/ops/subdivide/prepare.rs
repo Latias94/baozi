@@ -3,7 +3,7 @@ use crate::budget::{overflow, product};
 use crate::csg::CsgControl;
 use crate::material::TagId;
 use crate::math::{cross, dot, sub};
-use crate::mesh::{Face, FaceId, PolyMesh};
+use crate::mesh::{EdgeMarks, Face, FaceId, PolyMesh};
 use crate::{ModelError, ModelLedger};
 
 pub(super) fn check_valence(mesh: &PolyMesh, control: CsgControl<'_>) -> Result<(), ModelError> {
@@ -31,6 +31,7 @@ pub(super) fn check_valence(mesh: &PolyMesh, control: CsgControl<'_>) -> Result<
 pub(super) fn select_creases(
     mesh: &PolyMesh,
     creases: &[super::CreaseRule],
+    implicit_origin: Option<&str>,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<Vec<f64>, ModelError> {
@@ -41,7 +42,9 @@ pub(super) fn select_creases(
         if !rule.weight.is_finite() || rule.weight < 0.0 {
             return Err(invalid("crease weight must be finite and nonnegative"));
         }
-        let edges = rule.selector.select_with_control(mesh, ledger, control)?;
+        let edges = rule
+            .selector
+            .select_with_origin(mesh, implicit_origin, ledger, control)?;
         rule.assertion.check(edges.len())?;
         for edge in edges {
             control.check()?;
@@ -95,6 +98,8 @@ pub(super) fn split_input(
             .ok_or_else(overflow)?,
     };
     counts.charge_mesh(ledger)?;
+    ledger.charge_buffer(source.boolean_seam_edges().len(), 64)?;
+    ledger.charge_buffer(source.triangulation_diagonals().len(), 64)?;
     charge_tags(source, ledger, control)?;
     ledger.charge_buffer(max_split, 256)?;
     for (i, (face, &split)) in source.faces.iter().zip(&plan).enumerate() {
@@ -109,6 +114,10 @@ pub(super) fn split_input(
         }
         let copies = if split { n - 2 } else { 1 };
         ledger.charge_buffer(product(copies, face.meta.tags.len())?, size_of::<TagId>())?;
+        ledger.charge_buffer(
+            product(copies - 1, face.meta.origins.len())?,
+            size_of::<TagId>(),
+        )?;
     }
 
     let mut faces = Vec::with_capacity(counts.faces);
@@ -132,21 +141,18 @@ pub(super) fn split_input(
         source.tags.clone(),
         control,
     )?;
+    mesh.origins = source.origins.clone();
     let mut remapped = vec![0.0; mesh.edges().len()];
     for (index, weight) in remapped.iter_mut().enumerate() {
         control.check()?;
         let [a, b] = mesh.edges()[index].vertices;
+        let mut marks = source.edge_marks([a, b]);
         if let Some(id) = source.edge_id([a, b]) {
             *weight = sharpness[id.0 as usize];
-            if source.is_construction_edge(id) {
-                mesh.mark_construction_edge(a, b);
-            }
-            if source.hard_edges().contains(&[a, b]) {
-                mesh.mark_hard_edge(a, b);
-            }
         } else {
-            mesh.mark_construction_edge(a, b);
+            marks |= EdgeMarks::CONSTRUCTION;
         }
+        mesh.mark_edge_categories(a, b, marks);
     }
     *sharpness = remapped;
     Ok(Some(mesh))

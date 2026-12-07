@@ -13,9 +13,12 @@ use crate::math::{
 use crate::socket::Aabb64;
 
 mod adjacency;
+mod edge_marks;
 mod face_surface;
+mod logical_faces;
 mod validation;
 
+pub use edge_marks::EdgeMarks;
 pub(crate) use face_surface::BoundaryNormals;
 use face_surface::FaceSurface;
 
@@ -112,10 +115,14 @@ pub struct PolyMesh {
     pub faces: Vec<Face>,
     /// Interned tag names local to the mesh.
     pub tags: TagInterner,
+    /// Interned part names used by face provenance.
+    pub origins: TagInterner,
     adjacency: Adjacency,
     face_surfaces: Vec<FaceSurface>,
     construction_edges: BTreeSet<[VertId; 2]>,
     hard_edges: BTreeSet<[VertId; 2]>,
+    boolean_seam_edges: BTreeSet<[VertId; 2]>,
+    triangulation_diagonals: BTreeSet<[VertId; 2]>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -149,10 +156,13 @@ impl PolyMesh {
             positions,
             faces,
             tags,
+            origins: TagInterner::default(),
             adjacency,
             face_surfaces,
             construction_edges: BTreeSet::new(),
             hard_edges: BTreeSet::new(),
+            boolean_seam_edges: BTreeSet::new(),
+            triangulation_diagonals: BTreeSet::new(),
         })
     }
 
@@ -161,12 +171,36 @@ impl PolyMesh {
     pub fn rebuild_adjacency(&mut self) -> Result<(), ModelError> {
         self.ensure_tessellation_boundaries()?;
         self.adjacency = Adjacency::build(self.positions.len(), &self.faces)?;
-        self.hard_edges.retain(|edge| {
-            self.adjacency
-                .edges
-                .binary_search_by_key(edge, |entry| entry.vertices)
-                .is_ok()
-        });
+        let mut delivered = BTreeSet::new();
+        if !(self.hard_edges.is_empty()
+            && self.boolean_seam_edges.is_empty()
+            && self.triangulation_diagonals.is_empty())
+        {
+            for (face, surface) in self.faces.iter().zip(&self.face_surfaces) {
+                if let FaceSurface::Tessellated { local_tris } = surface {
+                    for triangle in local_tris {
+                        let vertices = triangle.map(|i| face.corners[i as usize].vertex);
+                        delivered.extend(
+                            (0..3).map(|i| canonical_edge(vertices[i], vertices[(i + 1) % 3])),
+                        );
+                    }
+                }
+            }
+        }
+        for marks in [
+            &mut self.hard_edges,
+            &mut self.boolean_seam_edges,
+            &mut self.triangulation_diagonals,
+        ] {
+            marks.retain(|edge| {
+                delivered.contains(edge)
+                    || self
+                        .adjacency
+                        .edges
+                        .binary_search_by_key(edge, |entry| entry.vertices)
+                        .is_ok()
+            });
+        }
         self.face_surfaces
             .resize(self.faces.len(), FaceSurface::Planar);
         Ok(())
@@ -183,6 +217,7 @@ impl PolyMesh {
         &self.hard_edges
     }
 
+    #[cfg(test)]
     pub(crate) fn mark_hard_edge(&mut self, a: VertId, b: VertId) {
         self.hard_edges.insert(canonical_edge(a, b));
     }

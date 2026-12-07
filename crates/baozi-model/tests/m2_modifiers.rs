@@ -577,7 +577,7 @@ fn modifiers_respect_budget_and_cancellation() {
 }
 
 #[test]
-fn reject_nonplanar_concave_disconnected_and_rank_deficient_shell_sources() {
+fn shell_accepts_concave_and_disconnected_sources_and_rejects_nonplanar_faces() {
     use baozi_model::primitives::extrude_profile;
     use baozi_model::profile::Profile2D;
     let concave = extrude_profile(
@@ -614,22 +614,24 @@ fn reject_nonplanar_concave_disconnected_and_rank_deficient_shell_sources() {
     pair.faces.extend(other.faces);
     pair.positions.extend(other.positions);
     pair.rebuild_adjacency().unwrap();
-    for mesh in [&concave, &bent, &sliced, &pair] {
-        assert_eq!(
-            make_shell(
-                mesh,
-                0.1,
-                ShellDirection::Inward,
-                None,
-                &Default::default(),
-                &mut ledger(),
-                None
-            )
-            .unwrap_err()
-            .kind,
-            ModelErrorKind::InvalidRecipe
-        );
+    let shell = |mesh: &PolyMesh| {
+        make_shell(
+            mesh,
+            0.1,
+            ShellDirection::Inward,
+            None,
+            &Default::default(),
+            &mut ledger(),
+            None,
+        )
+    };
+    for mesh in [&concave, &sliced, &pair] {
+        assert!(volume(&shell(mesh).unwrap()) > 0.);
     }
+    assert_eq!(
+        shell(&bent).unwrap_err().kind,
+        ModelErrorKind::NonManifoldInput
+    );
 }
 
 fn pyramid(half_width: f64) -> PolyMesh {

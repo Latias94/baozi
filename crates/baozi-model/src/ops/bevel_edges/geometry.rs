@@ -53,6 +53,7 @@ pub(super) struct Vertex<'a, 'b> {
     pub degree: usize,
     pub eps: f64,
     pub hard_miter: bool,
+    shortest_adjacent_edge: f64,
 }
 
 impl<'a> Geometry<'a> {
@@ -174,24 +175,19 @@ impl<'a> Geometry<'a> {
     }
 
     pub(super) fn marks(&self, edge: EdgeId) -> Marks {
-        Marks {
-            construction: self.source.is_construction_edge(edge),
-            hard: self
-                .source
-                .hard_edges()
-                .contains(&self.source.edges()[edge.0 as usize].vertices),
-        }
+        self.source
+            .edge_marks(self.source.edges()[edge.0 as usize].vertices)
     }
 
     fn is_sharp(&self, edge: HalfEdge, twin: HalfEdge, distinct_supports: bool) -> bool {
         let [a, b] =
             [edge, twin].map(|h| self.source.faces[h.face.0 as usize].meta.smoothing_group);
-        a != b || (distinct_supports && a == 0) || self.marks(edge.edge).hard
+        a != b || (distinct_supports && a == 0) || self.marks(edge.edge).contains(Marks::HARD)
     }
 }
 
 impl<'a, 'b> Vertex<'a, 'b> {
-    fn new(
+    pub(super) fn new(
         geometry: &'a Geometry<'b>,
         id: VertId,
         work: &mut Work<'_>,
@@ -204,6 +200,7 @@ impl<'a, 'b> Vertex<'a, 'b> {
         let mut degree = 0;
         let mut scale = geometry.width;
         let mut hard_miter = false;
+        let mut shortest_adjacent_edge = f64::INFINITY;
         loop {
             work.step(1)?;
             let h = source.half_edges()[next.0 as usize];
@@ -211,11 +208,12 @@ impl<'a, 'b> Vertex<'a, 'b> {
             let face = geometry.supports.support_of[h.face.0 as usize];
             let selected = geometry.rails[h.edge.0 as usize].is_some();
             let distinct_supports = face != geometry.supports.support_of[t.face.0 as usize];
+            let delta = sub(source.positions[h.destination.0 as usize], origin);
+            let len = length(delta);
+            shortest_adjacent_edge = shortest_adjacent_edge.min(len);
             // Coplanar cross-edges can carry a crease even when they contribute no fan ray.
             hard_miter |= !selected && geometry.is_sharp(h, t, distinct_supports);
             if selected || distinct_supports {
-                let delta = sub(source.positions[h.destination.0 as usize], origin);
-                let len = length(delta);
                 scale = scale.max(len);
                 degree += usize::from(selected);
                 work.reserve_one(&mut sides)?;
@@ -243,7 +241,15 @@ impl<'a, 'b> Vertex<'a, 'b> {
             degree,
             eps: tolerance(scale),
             hard_miter,
+            shortest_adjacent_edge,
         })
+    }
+
+    pub(super) fn clearance_error(&self, message: &str) -> ModelError {
+        invalid(format!(
+            "{message} at vertex {:?}; shortest adjacent edge is {} m",
+            self.origin, self.shortest_adjacent_edge,
+        ))
     }
 
     pub(super) fn normal(&self, i: usize) -> Vec3D {

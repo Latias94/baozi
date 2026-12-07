@@ -92,6 +92,11 @@ pub(super) static COMPILE_PROFILE: RecordDescriptor = RecordDescriptor::plain(&[
     opt("smooth_angle_deg", DEGREES.literal(), Float(45.0)),
     opt("check_coarse_overlap", BOOL.literal(), Bool(false)),
     opt("embed_mating_metadata", BOOL.literal(), Bool(false)),
+    opt(
+        "normal_weighting",
+        tokens(&["triangle_area", "face_weighted"]).literal(),
+        String("triangle_area"),
+    ),
 ]);
 
 const ROOT_INDEX: VariantDescriptor = external!("index", USIZE.literal());

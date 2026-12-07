@@ -4,7 +4,7 @@ use super::{Axis, charge_mesh, charge_tags, invalid, planar_face};
 use crate::budget::{overflow, product};
 use crate::csg::CsgControl;
 use crate::math::{Vec3D, cross, dot, length, sub};
-use crate::mesh::{Corner, EdgeId, Face, FaceId, PolyMesh, VertId, canonical_edge};
+use crate::mesh::{Corner, EdgeMarks, Face, FaceId, PolyMesh, VertId, canonical_edge};
 use crate::{ModelError, ModelLedger};
 use baozi_core::CancellationToken;
 use std::collections::BTreeMap;
@@ -87,24 +87,37 @@ pub(crate) fn slice_along_axis_with_control(
         source.tags.clone(),
         control,
     )?;
+    mesh.origins = source.origins.clone();
     for (id, triangles) in tessellations {
         control.check()?;
+        ledger.charge_work(product(triangles.len(), 3)?)?;
+        for &triangle in &triangles {
+            control.check()?;
+            let vertices = triangle.map(|i| mesh.faces[id.0 as usize].corners[i].vertex);
+            for side in 0..3 {
+                let [a, b] = [vertices[side], vertices[(side + 1) % 3]];
+                let marks = source.edge_marks([a, b]);
+                if !marks.is_empty() && source.edge_id(canonical_edge(a, b)).is_none() {
+                    ledger.charge_buffer(marks.count(), 64)?;
+                    mesh.mark_edge_categories(a, b, marks);
+                }
+            }
+        }
         mesh.set_face_tessellation(
             id,
             triangles.into_iter().map(|t| t.map(|i| i as u32)).collect(),
         )?;
     }
-    for (i, edge) in source.edges().iter().enumerate() {
+    for edge in source.edges() {
         control.check()?;
-        if source.is_construction_edge(EdgeId(i as u32)) {
-            cuts.for_each_segment(edge.vertices, |a, b| mesh.mark_construction_edge(a, b))?;
+        let marks = source.edge_marks(edge.vertices);
+        if !marks.is_empty() {
+            cuts.for_each_segment(edge.vertices, |a, b| mesh.mark_edge_categories(a, b, marks))?;
         }
     }
-    for &edge in source.hard_edges() {
-        cuts.for_each_segment(edge, |a, b| mesh.mark_hard_edge(a, b))?;
-    }
     for edge in plan.diagonals {
-        cuts.for_each_segment(edge, |a, b| mesh.mark_construction_edge(a, b))?;
+        let marks = source.edge_marks(edge) | EdgeMarks::CONSTRUCTION;
+        cuts.for_each_segment(edge, |a, b| mesh.mark_edge_categories(a, b, marks))?;
     }
     mesh.validate_surface_mesh_with_control(ledger, control)?;
     Ok(mesh)
@@ -219,9 +232,8 @@ impl SlicePlan {
             control.check()?;
             let crossings = slabs.crossings(&source.positions, edge.vertices);
             plan.count_crossings(crossings)?;
-            if source.hard_edges().contains(&edge.vertices) {
-                ledger.charge_buffer(crossings.checked_add(1).ok_or_else(overflow)?, 64)?;
-            }
+            let marks = source.edge_marks(edge.vertices).count();
+            ledger.charge_buffer(crossings.checked_add(1).ok_or_else(overflow)?, marks * 64)?;
         }
         for (i, face) in source.faces.iter().enumerate() {
             control.check()?;
@@ -254,7 +266,12 @@ impl SlicePlan {
                     for (start, end) in [(a, b), (b, c), (c, a)] {
                         if start < end && end != start + 1 && (start, end) != (0, n - 1) {
                             let edge = [start, end].map(|i| face.corners[i].vertex);
-                            plan.count_crossings(slabs.crossings(&source.positions, edge))?;
+                            let crossings = slabs.crossings(&source.positions, edge);
+                            plan.count_crossings(crossings)?;
+                            ledger.charge_buffer(
+                                crossings.checked_add(1).ok_or_else(overflow)?,
+                                source.edge_marks(edge).count() * 64,
+                            )?;
                             plan.diagonals.push(edge);
                         }
                     }
@@ -296,7 +313,7 @@ impl SlicePlan {
         self.face_count = self.face_count.checked_add(pieces).ok_or_else(overflow)?;
         ledger.charge_work(product(pieces, corners)?)?;
         ledger.charge_buffer(
-            product(pieces, face.meta.tags.len())?,
+            product(pieces, face.meta.tags.len() + face.meta.origins.len())?,
             size_of::<crate::material::TagId>(),
         )
     }

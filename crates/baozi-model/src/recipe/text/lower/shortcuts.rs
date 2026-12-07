@@ -27,7 +27,26 @@ impl Lowerer<'_, '_> {
         let layout = sugar::node_layouts(name).ok_or_else(|| {
             TextError::invalid(token.span, format!("operation {name:?} requires a record"))
         })?;
-        self.positional(&mut map, token, args, id, layout, pipe_key)?;
+        if layout.variant == "align" {
+            let arguments =
+                sugar::align_arguments(token, args, pipe_key.is_some(), self.source, |name| {
+                    self.name(name)
+                })?;
+            self.positional(&mut map, token, arguments.operands, id, layout, pipe_key)?;
+            for axis in arguments.axes.into_iter().flatten() {
+                let rule = Rule::Record(layout.record).field_with_sibling(
+                    axis.axis,
+                    Some(layout.variant),
+                    |_| None,
+                );
+                self.json_bytes.field(axis.axis, true)?;
+                let child = self.map.key(id, axis.axis, self.ledger)?;
+                let value = self.value(axis.value, rule, child, Some(axis.key_span))?;
+                self.insert_fixed(&mut map, axis.axis, value)?;
+            }
+        } else {
+            self.positional(&mut map, token, args, id, layout, pipe_key)?;
+        }
         Ok(Json::Object(map))
     }
 
@@ -50,6 +69,16 @@ impl Lowerer<'_, '_> {
         };
         self.json_bytes.add(2)?;
         let mut map = Map::new();
+        if Some(call.record) != rule.record_kind() {
+            self.json_bytes.field(call.variant, false)?;
+            self.json_bytes.add(2)?;
+            let child = self.map.key(id, call.variant, self.ledger)?;
+            self.origin(child, token.span, None)?;
+            let mut payload = Map::new();
+            self.positional(&mut payload, token, args, child, call, None)?;
+            self.insert_fixed(&mut map, call.variant, Json::Object(payload))?;
+            return Ok(Json::Object(map));
+        }
         if let Some(tag) = rule.tag() {
             self.generated_field(&mut map, id, tag, call.variant, token.span)?;
         }

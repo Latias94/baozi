@@ -27,7 +27,8 @@ pub mod params;
 pub mod text;
 
 pub use animation::*;
-pub use assembly::AttachToParent;
+pub(crate) use assembly::ALIGN_AXES_REQUIRED;
+pub use assembly::{AlignAnchor, AttachToParent, AxisAlign};
 pub use conditioning::{CollisionProxyKind, ExternalCleanupStep};
 pub use params::{ParamDecl, ParamKind, ParamValue, ResolvedRecipe, TemplateBudget};
 
@@ -330,6 +331,10 @@ fn default_bevel_segments() -> u32 {
     1
 }
 
+fn default_face_scale() -> f64 {
+    1.0
+}
+
 pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
@@ -450,7 +455,7 @@ pub enum NodeDef {
         #[serde(default)]
         resample_segments: Option<u32>,
     },
-    /// Offsets a convex planar solid into a closed or open-faced wall shell.
+    /// Offsets a solid into a closed or open-faced wall shell.
     Shell {
         /// Polygon definition to offset.
         source: String,
@@ -463,6 +468,42 @@ pub enum NodeDef {
         #[serde(default)]
         open_faces: Option<FaceSelector>,
         /// Required number of open faces.
+        #[serde(default)]
+        assertion: SelectorAssertion,
+    },
+    /// Insets selected logical faces and optionally displaces the inset caps.
+    InsetFaces {
+        /// Closed solid to inset.
+        source: String,
+        /// Predicate evaluated on logical faces.
+        selector: FaceSelector,
+        /// In-plane setback in meters.
+        distance: f64,
+        /// Signed displacement of the inset caps in meters.
+        #[serde(default)]
+        depth: f64,
+        /// Insets each selected face individually.
+        #[serde(default)]
+        individual: bool,
+        /// Required number of matched faces, if specified.
+        #[serde(default)]
+        assertion: SelectorAssertion,
+    },
+    /// Extrudes selected logical faces and optionally scales the extruded caps.
+    ExtrudeFaces {
+        /// Closed solid to extrude.
+        source: String,
+        /// Predicate evaluated on logical faces.
+        selector: FaceSelector,
+        /// Signed extrusion distance in meters.
+        distance: f64,
+        /// Scale of the extruded caps, defaulting to one.
+        #[serde(default = "default_face_scale")]
+        scale: f64,
+        /// Extrudes each selected face individually.
+        #[serde(default)]
+        individual: bool,
+        /// Required number of matched faces, if specified.
         #[serde(default)]
         assertion: SelectorAssertion,
     },
@@ -513,6 +554,23 @@ pub enum NodeDef {
         source: String,
         /// Translation, rotation, and scale.
         transform: TransformDef,
+    },
+    /// Translates a definition to align its bounds with a reference definition.
+    /// At least one axis must be specified.
+    Align {
+        /// Definition to translate.
+        source: String,
+        /// Definition supplying the reference bounds.
+        target: String,
+        /// Alignment along X, if specified.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<AxisAlign>,
+        /// Alignment along Y, if specified.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<AxisAlign>,
+        /// Alignment along Z, if specified.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        z: Option<AxisAlign>,
     },
     /// Reflects a definition across a local coordinate plane.
     Mirror {

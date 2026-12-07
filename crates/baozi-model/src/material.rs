@@ -105,6 +105,25 @@ impl PlanarUvBasis {
     }
 }
 
+/// Part provenance in the owning mesh's origin namespace.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum OriginSet {
+    /// A source face which can inherit the name of its definition.
+    #[default]
+    Unassigned,
+    /// Explicit origins. An empty list denotes intentionally originless geometry.
+    Assigned(Vec<TagId>),
+}
+
+impl OriginSet {
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Unassigned => 0,
+            Self::Assigned(ids) => ids.len(),
+        }
+    }
+}
+
 /// Logical polygon material, shading and semantic data.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FaceMeta {
@@ -114,6 +133,8 @@ pub struct FaceMeta {
     pub smoothing_group: u32,
     /// Semantic tags interned in the owning mesh.
     pub tags: Vec<TagId>,
+    /// Part provenance, independent of user-authored tags.
+    pub origins: OriginSet,
     /// Optional planar texture projection in the source's coordinates.
     pub uv_basis: Option<PlanarUvBasis>,
     /// Texture density policy for planar projections.
