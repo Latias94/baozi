@@ -75,6 +75,13 @@ impl Frame {
         self.paint(index, mix(old, rgb, alpha));
     }
 
+    pub(super) fn modulate(&mut self, x: usize, y: usize, factor: f64) {
+        let start = 4 * (y * self.width + x);
+        for channel in &mut self.rgba[start..start + 3] {
+            *channel = (f64::from(*channel) * factor).round() as u8;
+        }
+    }
+
     fn paint(&mut self, index: usize, rgb: [u8; 3]) {
         self.rgba[4 * index..4 * index + 3].copy_from_slice(&rgb);
     }

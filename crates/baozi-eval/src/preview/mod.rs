@@ -16,10 +16,12 @@ mod diff;
 mod geometry;
 mod grid;
 mod overlay;
+mod part_id;
 mod raster;
 mod scene;
 mod shaded;
 mod shading;
+mod ssao;
 pub(crate) mod topology;
 mod types;
 
@@ -42,6 +44,7 @@ pub use types::{
 use budget::{Admission, image_pixels, reserve, within};
 use camera::{Basis, Camera, Viewports};
 use geometry::Geometry;
+use part_id::PartIds;
 use raster::Frame;
 use scene::{Recenter, SceneInput};
 
@@ -231,6 +234,9 @@ fn render_pose(
     };
     let mut admission = Admission::scan(&input, config, pixels)?;
     let basis = Basis::new(scene.space)?;
+    let parts = (config.mode == PreviewMode::PartId)
+        .then(|| PartIds::build(&input, admission.part_labels))
+        .transpose()?;
     let wide = config
         .mode
         .uses_wide_pose()
@@ -280,6 +286,7 @@ fn render_pose(
             mode: config.mode,
             wide: wide.as_ref(),
             contact: analysis.as_ref(),
+            parts: parts.as_ref(),
             evaluator: &evaluator,
         },
         &mut admission,
@@ -302,6 +309,8 @@ fn render_pose(
     let mut panels = Vec::new();
     reserve(&mut panels, viewports.panels.iter().flatten().count())?;
     let mut coverage = admission.coverage;
+    let units = scene.space.unit_scale_to_meters.unwrap_or(1.0);
+    let dimensions = overlay::Dimensions::new(config, &coverage, &basis, units);
     for (view, rect) in viewports.panels.into_iter().flatten() {
         check_cancelled(cancellation)?;
         let camera = Camera::new(view, rect, &basis, &center);
@@ -313,15 +322,24 @@ fn render_pose(
             &mut projected,
             cancellation,
         )?;
+        if config.ssao && config.mode.supports_ssao() {
+            ssao::draw(&mut frame, &camera, &center, units, cancellation)?;
+        }
         let panel = frame.report_panel(view, &camera, config.mode, cancellation)?;
         coverage.covered_pixel_count += panel.covered_pixels;
         coverage.backfacing_pixel_count += panel.backfacing_pixels;
         if config.show_grid && coverage.bounds_min.is_some() {
             grid::draw(&mut frame, &camera, &basis, &center, cancellation)?;
         }
-        if config.show_overlay {
-            overlay::draw(&mut frame, view, &camera);
-        }
+        overlay::draw(
+            &mut frame,
+            view,
+            &camera,
+            config.show_overlay,
+            dimensions,
+            parts.as_ref(),
+            camera.meters_per_pixel(&center, units),
+        );
         panels.push(panel);
     }
     coverage.fallback_tangent_triangles = geometry.fallback_tangent_triangles(cancellation)?;

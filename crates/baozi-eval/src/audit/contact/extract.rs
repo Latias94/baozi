@@ -1,10 +1,9 @@
 use std::cell::Cell;
 
-use baozi_core::{
-    LogicalMesh, MeshId, MeshInstance, MeshInstanceId, NodeId, Primitive, Scene, TopologyKind,
-};
+use baozi_core::{LogicalMesh, MeshInstance, MeshInstanceId, Primitive, Scene, TopologyKind};
 
 use crate::deform::{ABSOLUTE_MORPH_ROW_BYTES, Morphs};
+use crate::occurrence::{MeshPlacements, visible_sources};
 use crate::{EvalError, EvaluatedPrimitive, ScenePose, WidePose, preview::topology::convex_planar};
 
 use super::bvh::Bvh;
@@ -27,9 +26,8 @@ pub(super) struct Body {
 
 #[derive(Clone, Copy)]
 pub(super) struct Source<'a> {
-    mesh_id: MeshId,
+    source: MeshPlacements<'a>,
     mesh: &'a LogicalMesh,
-    instance: Option<(MeshInstanceId, &'a MeshInstance)>,
     placement: usize,
 }
 
@@ -39,77 +37,32 @@ pub(super) fn visit_sources(
     work: &mut Work<'_>,
     mut visit: impl FnMut(Source<'_>, &mut Work<'_>) -> WorkResult<()>,
 ) -> WorkResult<()> {
-    if scene.mesh_instances.is_empty() {
-        for (mesh_id, mesh) in scene.meshes_iter() {
+    for source in visible_sources(scene, pose, work.cancellation) {
+        let source = source.map_err(Stop::occurrence)?;
+        let mesh = scene
+            .mesh(source.mesh)
+            .ok_or(Stop::Invalid("invalid contact mesh instance"))?;
+        for placement in 0..source.count() {
             work.step()?;
             visit(
                 Source {
-                    mesh_id,
+                    source,
                     mesh,
-                    instance: None,
-                    placement: 0,
+                    placement,
                 },
                 work,
             )?;
-        }
-    } else {
-        for (id, instance) in scene.mesh_instances_iter() {
-            work.step()?;
-            let placements = instance.instance_transforms.as_ref().map_or(1, Vec::len);
-            if placements == 0 || !visible(scene, pose, instance.node, work)? {
-                continue;
-            }
-            let mesh = scene
-                .mesh(instance.mesh)
-                .ok_or(Stop::Invalid("invalid contact mesh instance"))?;
-            for placement in 0..placements {
-                work.step()?;
-                visit(
-                    Source {
-                        mesh_id: instance.mesh,
-                        mesh,
-                        instance: Some((id, instance)),
-                        placement,
-                    },
-                    work,
-                )?;
-            }
         }
     }
     Ok(())
 }
 
-fn visible(
-    scene: &Scene,
-    pose: Option<&ScenePose>,
-    owner: NodeId,
-    work: &mut Work<'_>,
-) -> WorkResult<bool> {
-    let mut next = Some(owner);
-    let mut depth = 0;
-    while let Some(id) = next {
-        work.step()?;
-        if depth == scene.nodes.len() {
-            return Err(Stop::Invalid("cyclic contact node ancestry"));
-        }
-        let node = scene
-            .node(id)
-            .ok_or(Stop::Invalid("invalid contact node ancestry"))?;
-        if !pose.map_or(node.visible, |pose| pose.local_visibility()[id.index()]) {
-            return Ok(false);
-        }
-        next = node.parent;
-        depth += 1;
-    }
-    Ok(true)
-}
-
 impl Source<'_> {
     pub(super) fn identity(self) -> ContactBody {
         ContactBody {
-            mesh: self.mesh_id,
-            instance: self.instance.map(|(id, _)| id),
-            node: self.instance.map(|(_, instance)| instance.node),
+            mesh: self.source.mesh,
+            instance: self.source.instance.map(|(id, _)| id),
+            node: self.source.instance.map(|(_, instance)| instance.node),
             placement_index: self.placement,
             deformed: false,
         }
@@ -143,7 +96,7 @@ impl Source<'_> {
             work.reserve(&mut marks, count)?;
             let start = work.bytes;
             let mut evaluated = EvaluatedPrimitive::default();
-            let positions = if let Some((instance_id, instance)) = self.instance {
+            let positions = if let Some((instance_id, instance)) = self.source.instance {
                 identity.deformed |=
                     actively_deformed(primitive, pose, instance_id, instance, work)?;
                 let weights = pose.morph_weights(instance_id).unwrap_or_default();
@@ -190,7 +143,7 @@ impl Source<'_> {
             };
             body.append(
                 &source,
-                |face| self.instance.is_some() && evaluated.is_face_reflected(face),
+                |face| self.source.instance.is_some() && evaluated.is_face_reflected(face),
                 ContactTriangleRef::new(body_index, index, 0, 0),
                 first_triangle,
                 &mut marks,

@@ -3,12 +3,14 @@ use std::mem::size_of;
 use baozi_core::{AttributeDomain, CancellationToken, Primitive, TopologyKind};
 
 use crate::deform::{ABSOLUTE_MORPH_ROW_BYTES, Morphs};
+use crate::occurrence::LabelBudget;
 use crate::{EvalError, WidePose, check_cancelled, checkpoint};
 
 use super::albedo::AlbedoTriangle;
 use super::camera::Projected;
 use super::contact::ContactPaint;
 use super::geometry::{Triangle, Vertex};
+use super::part_id::PartIds;
 use super::raster::Transparency;
 use super::scene::SceneInput;
 use super::shaded::{self, FrameMorphs, MaterialSamples, PrimitiveShaded, ShadedTriangle};
@@ -62,6 +64,7 @@ pub(super) struct Admission {
     pub(super) memory_bytes: usize,
     pub(super) coverage: CoverageReport,
     pub(super) material_samples: MaterialSamples,
+    pub(super) part_labels: LabelBudget,
 }
 
 impl Admission {
@@ -112,6 +115,24 @@ impl Admission {
                 &[]
             };
             placements = add("instances", placements, count, 1, budget.max_instances)?;
+            if config.mode == PreviewMode::PartId {
+                admission
+                    .part_labels
+                    .add(input.scene, source.placements, input.cancellation)
+                    .map_err(|error| match error {
+                        EvalError::LimitExceeded(_) => PreviewError::BudgetExceeded {
+                            resource: "memory_bytes",
+                            requested: usize::MAX,
+                            limit: budget.max_memory_bytes,
+                        },
+                        error => error.into(),
+                    })?;
+                within(
+                    "memory_bytes",
+                    PartIds::bytes(admission.part_labels),
+                    budget.max_memory_bytes,
+                )?;
+            }
             admission.coverage.is_empty_scene &= source.mesh.primitives.is_empty();
             for (index, primitive) in source.mesh.primitives.iter().enumerate() {
                 checkpoint(input.cancellation, index)?;
@@ -148,7 +169,7 @@ impl Admission {
                     } else {
                         scratch.account_evaluation(
                             primitive,
-                            triangles != 0 && config.mode != PreviewMode::Wireframe,
+                            triangles != 0 && config.mode.samples_narrow_normals(),
                         );
                     }
                 }
@@ -198,7 +219,7 @@ impl Admission {
                 }
                 within(
                     "memory_bytes",
-                    working_bytes(pixels, &admission, &scratch, config.mode, wide_bytes),
+                    working_bytes(pixels, &admission, &scratch, config, wide_bytes),
                     budget.max_memory_bytes,
                 )?;
                 count_unrendered(primitive, count, &mut admission.coverage)?;
@@ -207,7 +228,7 @@ impl Admission {
         })?;
         admission.memory_bytes = within(
             "memory_bytes",
-            working_bytes(pixels, &admission, &scratch, config.mode, wide_bytes),
+            working_bytes(pixels, &admission, &scratch, config, wide_bytes),
             budget.max_memory_bytes,
         )?;
         check_cancelled(input.cancellation)?;
@@ -346,7 +367,7 @@ fn working_bytes(
     pixels: usize,
     admission: &Admission,
     scratch: &Scratch,
-    mode: PreviewMode,
+    config: &PreviewConfig,
     wide_bytes: usize,
 ) -> Option<usize> {
     let evaluation = scratch
@@ -356,8 +377,15 @@ fn working_bytes(
         .checked_mul(BYTES_PER_PIXEL)?
         .checked_add(admission.vertices.checked_mul(size_of::<Projected>())?)?
         .checked_add(Transparency::bytes(pixels, admission.translucent)?)?;
+    let panel_scratch =
+        super::ssao::working_bytes(config)?.max(super::overlay::working_bytes(config));
+    let part_table = if config.mode == PreviewMode::PartId {
+        PartIds::bytes(admission.part_labels)?
+    } else {
+        0
+    };
     let triangle_bytes = size_of::<Triangle>()
-        + match mode {
+        + match config.mode {
             PreviewMode::Albedo => size_of::<AlbedoTriangle<'_>>(),
             PreviewMode::Shaded => size_of::<ShadedTriangle<'_>>(),
             PreviewMode::Contact => size_of::<ContactPaint>(),
@@ -368,7 +396,12 @@ fn working_bytes(
         .vertices
         .checked_mul(size_of::<Vertex>())?
         .checked_add(admission.triangles.checked_mul(triangle_bytes)?)?
-        .checked_add(evaluation.checked_add(wide_bytes)?.max(raster))
+        .checked_add(
+            evaluation
+                .checked_add(wide_bytes)?
+                .max(raster.checked_add(panel_scratch)?),
+        )?
+        .checked_add(part_table)
 }
 
 fn meshlet_bytes(vertices: usize, triangles: usize) -> usize {

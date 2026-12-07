@@ -178,6 +178,13 @@ pub struct ContactAuditReport {
     pub pairs: Vec<ContactPairReport>,
     /// Counts for all unordered pairs, independent of how many details were retained.
     pub status_counts: ContactStatusCounts,
+    /// Indices into [`Self::bodies`] proven to have neither contact nor intersection with any
+    /// other visible occurrence. Requires at least two visible bodies and excludes unresolved bodies.
+    pub floating_body_indices: Vec<usize>,
+    /// Number of proven floating bodies, independent of the pair-example limit.
+    pub floating_bodies_total: usize,
+    /// Whether physical ambiguity or a work limit left isolation classification incomplete.
+    pub floating_incomplete: bool,
     /// Physically near-gap pairs not covered by a mating exemption.
     pub non_exempted_near_gaps: u64,
     /// Pairs marked unknown because body, work, or memory limits prevented evaluation.
@@ -192,6 +199,16 @@ pub struct ContactAuditReport {
     pub budget_incomplete: bool,
     /// Reasons that mating declarations could not be applied.
     pub diagnostics: ContactDiagnostics,
+    pub(super) body_labels: Vec<String>,
+}
+
+impl ContactAuditReport {
+    /// Returns the canonical PartId label for a body in source order.
+    ///
+    /// `None` means the identity or its label could not be retained within the audit limits.
+    pub fn body_label(&self, body_index: usize) -> Option<&str> {
+        self.body_labels.get(body_index).map(String::as_str)
+    }
 }
 
 /// Contact report plus source attribution, independent of the pair report limit.
@@ -200,17 +217,27 @@ pub struct ContactAuditReport {
 pub struct ContactAnalysis {
     /// Physical results and budget diagnostics.
     pub report: ContactAuditReport,
-    pub(super) body_marks: Vec<ContactClassification>,
+    pub(super) body_marks: Vec<BodyMark>,
     pub(super) triangles: Vec<ContactTriangleMark>,
     pub(super) extraction_incomplete: bool,
 }
 
 pub(super) type ContactTriangleMark = (ContactTriangleRef, ContactClassification);
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct BodyMark {
+    visual: ContactClassification,
+    pub(super) has_contact_or_intersection: bool,
+    pub(super) has_unknown: bool,
+}
+
 impl ContactAnalysis {
     /// Returns visualization severity for a whole body, including containment and unknown work.
     pub fn body_classification(&self, body_index: usize) -> ContactClassification {
-        let mark = self.body_marks.get(body_index).copied().unwrap_or_default();
+        let mark = self
+            .body_marks
+            .get(body_index)
+            .map_or_else(Default::default, |mark| mark.visual);
         if self.extraction_incomplete {
             mark.max(ContactClassification::Unknown)
         } else {
@@ -255,7 +282,25 @@ impl ContactAnalysis {
             .checked_add(
                 self.body_marks
                     .capacity()
-                    .checked_mul(size_of::<ContactClassification>())?,
+                    .checked_mul(size_of::<BodyMark>())?,
+            )?
+            .checked_add(
+                self.report
+                    .floating_body_indices
+                    .capacity()
+                    .checked_mul(size_of::<usize>())?,
+            )?
+            .checked_add(
+                self.report
+                    .body_labels
+                    .capacity()
+                    .checked_mul(size_of::<String>())?,
+            )?
+            .checked_add(
+                self.report
+                    .body_labels
+                    .iter()
+                    .try_fold(0_usize, |bytes, label| bytes.checked_add(label.capacity()))?,
             )?
             .checked_add(
                 self.triangles
@@ -265,7 +310,28 @@ impl ContactAnalysis {
     }
 
     pub(super) fn mark_body(&mut self, body: usize, mark: ContactClassification) {
-        self.body_marks[body] = self.body_marks[body].max(mark);
+        let visual = &mut self.body_marks[body].visual;
+        *visual = (*visual).max(mark);
+    }
+
+    pub(super) fn record_pair(&mut self, pair: &ContactPairReport) {
+        use ContactClassification::{Contact, Intersecting, Unknown};
+        let indices = [pair.body_a, pair.body_b];
+        match pair.classification {
+            Contact | Intersecting => {
+                for index in indices {
+                    self.body_marks[index].has_contact_or_intersection = true;
+                }
+            }
+            Unknown => {
+                for index in indices {
+                    self.body_marks[index].has_unknown = true;
+                    self.mark_body(index, Unknown);
+                }
+                self.report.incomplete = true;
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn mark_triangle(&mut self, index: usize, mark: ContactClassification) {

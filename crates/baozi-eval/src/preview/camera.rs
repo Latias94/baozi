@@ -200,6 +200,10 @@ impl Camera {
             depth: -dot(self.toward, point),
         }
     }
+
+    pub(super) fn meters_per_pixel(&self, bounds: &Recenter, unit_scale_to_meters: f64) -> f64 {
+        bounds.radius * unit_scale_to_meters / self.scale
+    }
 }
 
 pub(super) fn view_axes(view: PreviewView, right: Vec3, up: Vec3, front: Vec3) -> (Vec3, Vec3) {

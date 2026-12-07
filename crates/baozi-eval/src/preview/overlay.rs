@@ -1,44 +1,109 @@
+use std::fmt;
+
 use super::camera::{Camera, Rect};
+use super::part_id::PartIds;
 use super::raster::Frame;
-use super::{AXIS_COLORS, PreviewView};
+use super::{AXIS_COLORS, PreviewConfig, PreviewMode, PreviewView};
+
+mod dimensions;
+mod legend;
+
+pub(super) use dimensions::Dimensions;
+
+const INK: [u8; 3] = [231, 238, 248];
+const BACKING: [u8; 3] = [12, 16, 24];
+const MARGIN: usize = 6;
+const GAP: usize = 4;
+const GLYPH_HEIGHT: usize = 7;
 
 // Five pixels per row, most significant bit at the left.
-const GLYPHS: [[u8; 7]; 26] = [
-    [14, 17, 17, 31, 17, 17, 17], // A
-    [30, 17, 17, 30, 17, 17, 30], // B
-    [14, 17, 16, 16, 16, 17, 14], // C
-    [30, 17, 17, 17, 17, 17, 30], // D
-    [31, 16, 16, 30, 16, 16, 31], // E
-    [31, 16, 16, 30, 16, 16, 16], // F
-    [14, 17, 16, 23, 17, 17, 14], // G
-    [17, 17, 17, 31, 17, 17, 17], // H
-    [14, 4, 4, 4, 4, 4, 14],      // I
-    [7, 2, 2, 2, 18, 18, 12],     // J
-    [17, 18, 20, 24, 20, 18, 17], // K
-    [16, 16, 16, 16, 16, 16, 31], // L
-    [17, 27, 21, 21, 17, 17, 17], // M
-    [17, 25, 21, 19, 17, 17, 17], // N
-    [14, 17, 17, 17, 17, 17, 14], // O
-    [30, 17, 17, 30, 16, 16, 16], // P
-    [14, 17, 17, 17, 21, 18, 13], // Q
-    [30, 17, 17, 30, 20, 18, 17], // R
-    [15, 16, 16, 14, 1, 1, 30],   // S
-    [31, 4, 4, 4, 4, 4, 4],       // T
-    [17, 17, 17, 17, 17, 17, 14], // U
-    [17, 17, 17, 17, 17, 10, 4],  // V
-    [17, 17, 17, 21, 21, 27, 17], // W
-    [17, 17, 10, 4, 10, 17, 17],  // X
-    [17, 17, 10, 4, 4, 4, 4],     // Y
-    [31, 1, 2, 4, 8, 16, 31],     // Z
-];
+fn glyph(byte: u8) -> Option<[u8; GLYPH_HEIGHT]> {
+    Some(match byte.to_ascii_uppercase() {
+        b'A' => [14, 17, 17, 31, 17, 17, 17],
+        b'B' => [30, 17, 17, 30, 17, 17, 30],
+        b'C' => [14, 17, 16, 16, 16, 17, 14],
+        b'D' => [30, 17, 17, 17, 17, 17, 30],
+        b'E' => [31, 16, 16, 30, 16, 16, 31],
+        b'F' => [31, 16, 16, 30, 16, 16, 16],
+        b'G' => [14, 17, 16, 23, 17, 17, 14],
+        b'H' => [17, 17, 17, 31, 17, 17, 17],
+        b'I' => [14, 4, 4, 4, 4, 4, 14],
+        b'J' => [7, 2, 2, 2, 18, 18, 12],
+        b'K' => [17, 18, 20, 24, 20, 18, 17],
+        b'L' => [16, 16, 16, 16, 16, 16, 31],
+        b'M' => [17, 27, 21, 21, 17, 17, 17],
+        b'N' => [17, 25, 21, 19, 17, 17, 17],
+        b'O' => [14, 17, 17, 17, 17, 17, 14],
+        b'P' => [30, 17, 17, 30, 16, 16, 16],
+        b'Q' => [14, 17, 17, 17, 21, 18, 13],
+        b'R' => [30, 17, 17, 30, 20, 18, 17],
+        b'S' => [15, 16, 16, 14, 1, 1, 30],
+        b'T' => [31, 4, 4, 4, 4, 4, 4],
+        b'U' => [17, 17, 17, 17, 17, 17, 14],
+        b'V' => [17, 17, 17, 17, 17, 10, 4],
+        b'W' => [17, 17, 17, 21, 21, 27, 17],
+        b'X' => [17, 17, 10, 4, 10, 17, 17],
+        b'Y' => [17, 17, 10, 4, 4, 4, 4],
+        b'Z' => [31, 1, 2, 4, 8, 16, 31],
+        b'0' => [14, 17, 19, 21, 25, 17, 14],
+        b'1' => [4, 12, 4, 4, 4, 4, 14],
+        b'2' => [14, 17, 1, 2, 4, 8, 31],
+        b'3' => [30, 1, 1, 14, 1, 1, 30],
+        b'4' => [2, 6, 10, 18, 31, 2, 2],
+        b'5' => [31, 16, 16, 30, 1, 1, 30],
+        b'6' => [14, 16, 16, 30, 17, 17, 14],
+        b'7' => [31, 1, 2, 4, 8, 8, 8],
+        b'8' => [14, 17, 17, 14, 17, 17, 14],
+        b'9' => [14, 17, 17, 15, 1, 1, 14],
+        b'.' => [0, 0, 0, 0, 0, 0, 4],
+        b'-' => [0, 0, 0, 14, 0, 0, 0],
+        b'_' => [0, 0, 0, 0, 0, 0, 31],
+        b':' => [0, 0, 4, 0, 4, 0, 0],
+        b'/' => [1, 1, 2, 4, 8, 16, 16],
+        b'#' => [10, 10, 31, 10, 31, 10, 10],
+        b'?' => [14, 17, 1, 2, 4, 0, 4],
+        b' ' => [0; GLYPH_HEIGHT],
+        _ => return None,
+    })
+}
 
-pub(super) fn draw(frame: &mut Frame, view: PreviewView, camera: &Camera) {
+pub(super) fn working_bytes(config: &PreviewConfig) -> usize {
+    let dimensions = if config.show_dimensions {
+        dimensions::WORKING_BYTES
+    } else {
+        0
+    };
+    let legend = if config.show_overlay && config.mode == PreviewMode::PartId {
+        legend::WORKING_BYTES
+    } else {
+        0
+    };
+    dimensions.max(legend)
+}
+
+pub(super) fn draw(
+    frame: &mut Frame,
+    view: PreviewView,
+    camera: &Camera,
+    show_overlay: bool,
+    dimensions: Option<Dimensions>,
+    parts: Option<&PartIds<'_>>,
+    meters_per_pixel: f64,
+) {
     let mut overlay = Overlay {
         frame,
         rect: camera.rect,
     };
-    overlay.label(view.label());
-    overlay.triad(camera);
+    let (title, triad) = if show_overlay {
+        (overlay.label(view.label()), overlay.triad(camera))
+    } else {
+        (None, None)
+    };
+    let hud = dimensions
+        .and_then(|dimensions| dimensions.draw(&mut overlay, title, triad, meters_per_pixel));
+    if show_overlay && let Some(parts) = parts {
+        legend::draw(&mut overlay, parts, title, triad, hud);
+    }
 }
 
 struct Overlay<'a> {
@@ -47,19 +112,19 @@ struct Overlay<'a> {
 }
 
 impl Overlay<'_> {
-    fn label(&mut self, text: &str) {
+    fn label(&mut self, text: &str) -> Option<Rect> {
         let scale = if self.rect.width.min(self.rect.height) >= 380 {
             2
         } else {
             1
         };
         let margin = 6 * scale;
-        let width = (text.len() as i64 * 6 - 1 + 10) * scale;
+        let width = (text_width(text.len()) as i64 + 10) * scale;
         let height = 15 * scale;
         if (width + margin) as usize > self.rect.width
             || (height + margin) as usize > self.rect.height
         {
-            return;
+            return None;
         }
         let left = self.rect.x as i64 + margin;
         let top = self.rect.y as i64 + margin;
@@ -72,20 +137,26 @@ impl Overlay<'_> {
                 0
             };
             for x in inset..width - inset {
-                self.pixel([left + x, top + y], [12, 16, 24], 0.87);
+                self.pixel([left + x, top + y], BACKING, 0.87);
             }
         }
         self.text(
             [left + 5 * scale, top + 4 * scale],
             text.as_bytes(),
             scale,
-            [231, 238, 248],
+            INK,
         );
+        Some(Rect {
+            x: left as usize,
+            y: top as usize,
+            width: width as usize,
+            height: height as usize,
+        })
     }
 
-    fn triad(&mut self, camera: &Camera) {
+    fn triad(&mut self, camera: &Camera) -> Option<Rect> {
         if self.rect.width < 62 || self.rect.height < 69 {
-            return;
+            return None;
         }
         let large = self.rect.width.min(self.rect.height) >= 380;
         let size = if large { 24.0 } else { 15.0 };
@@ -99,7 +170,7 @@ impl Overlay<'_> {
                 let distance = ((x * x + y * y) as f64).sqrt();
                 let alpha = (radius as f64 - distance).clamp(0.0, 1.0) as f32;
                 if alpha > 0.0 {
-                    self.pixel([center[0] + x, center[1] + y], [12, 16, 24], 0.72 * alpha);
+                    self.pixel([center[0] + x, center[1] + y], BACKING, 0.72 * alpha);
                 }
             }
         }
@@ -113,6 +184,12 @@ impl Overlay<'_> {
             let color = AXIS_COLORS[axis];
             self.axis(center, size, [x, y], toward[axis], b'X' + axis as u8, color);
         }
+        Some(Rect {
+            x: (center[0] - radius + 1) as usize,
+            y: (center[1] - radius + 1) as usize,
+            width: (2 * radius - 1) as usize,
+            height: (2 * radius - 1) as usize,
+        })
     }
 
     fn axis(
@@ -158,10 +235,8 @@ impl Overlay<'_> {
 
     fn text(&mut self, [left, top]: [i64; 2], text: &[u8], scale: i64, color: [u8; 3]) {
         for (index, &letter) in text.iter().enumerate() {
-            if !letter.is_ascii_uppercase() {
-                continue;
-            }
-            for (y, &bits) in GLYPHS[usize::from(letter - b'A')].iter().enumerate() {
+            let Some(rows) = glyph(letter) else { continue };
+            for (y, bits) in rows.into_iter().enumerate() {
                 for x in 0..5 {
                     if bits & (1 << (4 - x)) != 0 {
                         for dy in 0..scale {
@@ -178,6 +253,14 @@ impl Overlay<'_> {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    fn fill(&mut self, rect: Rect, color: [u8; 3], opacity: f32) {
+        for y in rect.y..rect.bottom() {
+            for x in rect.x..rect.right() {
+                self.pixel([x as i64, y as i64], color, opacity);
             }
         }
     }
@@ -215,3 +298,44 @@ impl Overlay<'_> {
         }
     }
 }
+
+fn text_width(characters: usize) -> usize {
+    (characters * 6).saturating_sub(1)
+}
+
+#[derive(Clone, Copy)]
+struct Text<const N: usize> {
+    buffer: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> Text<N> {
+    const fn new() -> Self {
+        Self {
+            buffer: [0; N],
+            len: 0,
+        }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        &self.buffer[..self.len]
+    }
+
+    fn width(&self) -> usize {
+        text_width(self.len)
+    }
+}
+
+impl<const N: usize> fmt::Write for Text<N> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let end = self.len + text.len();
+        let target = self.buffer.get_mut(self.len..end).ok_or(fmt::Error)?;
+        target.copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/m9_preview/overlay_unit.rs"]
+mod tests;
