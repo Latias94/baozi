@@ -4,7 +4,7 @@ use std::io::Write;
 
 use baozi_core::{
     AttributeDomain, LogicalMesh, Mat4, NormalTransform, Positions, Primitive, Scene, SceneSpace,
-    TopologyKind,
+    TopologyKind, TypedAttribute,
 };
 use earcut::Earcut;
 
@@ -86,7 +86,7 @@ impl FormatExporter for StlExporter {
             solids.push(Solid {
                 mesh,
                 name_owner,
-                transform: FacetTransform::new(placement.transform, scene.space)?,
+                transform: FacetTransform::new(placement.transform, scene.space, 1.0)?,
             });
         }
         losses.hierarchy =
@@ -278,42 +278,13 @@ impl Solid<'_> {
     ) -> Result<(), ExportError> {
         for primitive in &self.mesh.primitives {
             ctx.check_cancelled()?;
-            for_each_triangle(primitive, &self.transform, ctx, |face, mut corners| {
-                ctx.check_cancelled()?;
-                if self.transform.reverse_winding {
-                    corners.swap(1, 2);
-                }
-                let indices = corners.map(|corner| primitive.vertex_index(corner));
-                let [a, b, c] = indices
-                    .map(|index| self.transform.position(primitive.positions.get_f64(index)));
-                let [(a, rounded_a), (b, rounded_b), (c, rounded_c)] = [a?, b?, c?];
-                let vertices = [a, b, c];
-                let authored = primitive.normals.as_ref().and_then(|normals| {
-                    let normal = match normals.domain {
-                        AttributeDomain::Face => normals.values[face],
-                        AttributeDomain::Vertex | AttributeDomain::Corner => {
-                            let slots = if normals.domain == AttributeDomain::Vertex {
-                                indices
-                            } else {
-                                corners
-                            };
-                            let [a, b, c] = slots.map(|slot| normals.values[slot]);
-                            if a != b || a != c {
-                                return None;
-                            }
-                            a
-                        }
-                        _ => return None,
-                    };
-                    self.transform.normal(normal)
-                });
-                visit(Facet {
-                    vertices,
-                    normal: authored.unwrap_or_else(|| geometric_normal(vertices)),
-                    normal_lost: primitive.normals.is_some() && authored.is_none(),
-                    position_rounded: rounded_a || rounded_b || rounded_c,
-                })
-            })?;
+            for_each_facet(
+                primitive,
+                &self.transform,
+                primitive.normals.as_ref(),
+                ctx,
+                &mut visit,
+            )?;
         }
         Ok(())
     }
@@ -324,6 +295,50 @@ struct Facet {
     normal: [f32; 3],
     normal_lost: bool,
     position_rounded: bool,
+}
+
+fn for_each_facet(
+    primitive: &Primitive,
+    transform: &FacetTransform,
+    normals: Option<&TypedAttribute<[f32; 3]>>,
+    ctx: &ExportContext<'_>,
+    mut visit: impl FnMut(Facet) -> Result<(), ExportError>,
+) -> Result<(), ExportError> {
+    for_each_triangle(primitive, transform, ctx, |face, mut corners| {
+        ctx.check_cancelled()?;
+        if transform.reverse_winding {
+            corners.swap(1, 2);
+        }
+        let indices = corners.map(|corner| primitive.vertex_index(corner));
+        let [a, b, c] = indices.map(|index| transform.position(primitive.positions.get_f64(index)));
+        let [(a, rounded_a), (b, rounded_b), (c, rounded_c)] = [a?, b?, c?];
+        let vertices = [a, b, c];
+        let authored = normals.and_then(|normals| {
+            let normal = match normals.domain {
+                AttributeDomain::Face => normals.values[face],
+                AttributeDomain::Vertex | AttributeDomain::Corner => {
+                    let slots = if normals.domain == AttributeDomain::Vertex {
+                        indices
+                    } else {
+                        corners
+                    };
+                    let [a, b, c] = slots.map(|slot| normals.values[slot]);
+                    if a != b || a != c {
+                        return None;
+                    }
+                    a
+                }
+                _ => return None,
+            };
+            transform.normal(normal)
+        });
+        visit(Facet {
+            vertices,
+            normal: authored.unwrap_or_else(|| geometric_normal(vertices)),
+            normal_lost: normals.is_some() && authored.is_none(),
+            position_rounded: rounded_a || rounded_b || rounded_c,
+        })
+    })
 }
 
 fn for_each_triangle(
@@ -452,19 +467,21 @@ fn triangulate_polygon(
 
 struct FacetTransform {
     matrix: Mat4,
+    units: f64,
     normal_transform: NormalTransform,
     linear_is_identity: bool,
     reverse_winding: bool,
 }
 
 impl FacetTransform {
-    fn new(matrix: Mat4, space: SceneSpace) -> Result<Self, ExportError> {
+    fn new(matrix: Mat4, space: SceneSpace, units: f64) -> Result<Self, ExportError> {
         let normal_transform = matrix
             .normal_transform()
             .filter(|_| matrix.is_finite() && matrix.is_affine())
             .ok_or_else(|| invalid("STL placement is not a finite affine transform"))?;
         Ok(Self {
             matrix,
+            units,
             normal_transform,
             linear_is_identity: matrix.columns[..3] == Mat4::IDENTITY.columns[..3],
             reverse_winding: reverse_winding_for_ccw_cross(space, normal_transform.is_reflected()),
@@ -477,7 +494,8 @@ impl FacetTransform {
             position
         } else {
             self.matrix.transform_point3_f64(position)
-        };
+        }
+        .map(|value| value * self.units);
         if !world
             .into_iter()
             .all(|value| (-LIMIT..=LIMIT).contains(&value))
@@ -530,28 +548,59 @@ fn write_binary(
     count: u32,
     ctx: &ExportContext<'_>,
 ) -> Result<(), ExportError> {
-    let mut preamble = [0; HEADER_BYTES + 4];
-    preamble[..BINARY_HEADER.len()].copy_from_slice(BINARY_HEADER);
-    preamble[HEADER_BYTES..].copy_from_slice(&count.to_le_bytes());
-    writer.write_all(&preamble)?;
+    writer.write_all(&binary_preamble(count))?;
     let mut progress = EncodeProgress::new(ctx, u64::from(count));
     for solid in solids {
         solid.for_each_facet(ctx, |facet| {
-            let mut record = [0; FACET_BYTES];
-            let (components, _) = record.as_chunks_mut::<4>();
-            let [a, b, c] = facet.vertices;
-            for (value, bytes) in [facet.normal, a, b, c]
-                .into_iter()
-                .flatten()
-                .zip(components)
-            {
-                *bytes = value.to_le_bytes();
-            }
-            writer.write_all(&record)?;
+            write_binary_facet(writer, facet)?;
             progress.advance(1)
         })?;
     }
     Ok(())
+}
+
+fn binary_preamble(count: u32) -> [u8; HEADER_BYTES + 4] {
+    let mut preamble = [0; HEADER_BYTES + 4];
+    preamble[..BINARY_HEADER.len()].copy_from_slice(BINARY_HEADER);
+    preamble[HEADER_BYTES..].copy_from_slice(&count.to_le_bytes());
+    preamble
+}
+
+fn write_binary_facet(writer: &mut dyn Write, facet: Facet) -> std::io::Result<()> {
+    let mut record = [0; FACET_BYTES];
+    let (components, _) = record.as_chunks_mut::<4>();
+    let [a, b, c] = facet.vertices;
+    for (value, bytes) in [facet.normal, a, b, c]
+        .into_iter()
+        .flatten()
+        .zip(components)
+    {
+        *bytes = value.to_le_bytes();
+    }
+    writer.write_all(&record)
+}
+
+#[cfg(any(feature = "format-urdf", feature = "format-mjcf"))]
+/// Writes a link-local sidecar using geometric normals from the transformed STL corners.
+pub(super) fn encode_sidecar(
+    primitive: &Primitive,
+    matrix: Mat4,
+    source_space: SceneSpace,
+    units: f64,
+    ctx: &ExportContext<'_>,
+) -> Result<Vec<u8>, ExportError> {
+    let transform = FacetTransform::new(matrix, source_space, units)?;
+    let mut bytes = binary_preamble(0).to_vec();
+    let mut count = 0_u32;
+    for_each_facet(primitive, &transform, None, ctx, |facet| {
+        count = count
+            .checked_add(1)
+            .ok_or_else(|| invalid("binary STL facet count exceeds u32"))?;
+        write_binary_facet(&mut bytes, facet)?;
+        Ok(())
+    })?;
+    bytes[HEADER_BYTES..HEADER_BYTES + 4].copy_from_slice(&count.to_le_bytes());
+    Ok(bytes)
 }
 
 fn write_ascii(

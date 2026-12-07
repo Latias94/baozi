@@ -7,6 +7,7 @@ mod deform;
 mod geometry;
 mod layer;
 mod materials;
+mod physics;
 mod project;
 mod usda;
 mod usdc;
@@ -38,25 +39,43 @@ pub enum UsdEncoding {
 }
 
 /// Typed options for [`UsdExporter`].
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct UsdExportOptions {
     /// Encoding for an explicitly selected exporter and a generic name such as `scene.usd`.
     /// It must agree with a concrete `.usda`, `.usdc`, or `.usdz` suffix.
     /// The generic `.usd` suffix accepts layer encodings, not USDZ packages.
     pub encoding: UsdEncoding,
+    /// Writes authored physics and collision geometry. Enabled by default.
+    pub include_physics: bool,
+}
+
+impl Default for UsdExportOptions {
+    fn default() -> Self {
+        Self::new(UsdEncoding::Auto)
+    }
 }
 
 impl UsdExportOptions {
     /// Creates options for a specific output encoding.
     pub const fn new(encoding: UsdEncoding) -> Self {
-        Self { encoding }
+        Self {
+            encoding,
+            include_physics: true,
+        }
     }
 
     /// Changes the output encoding.
     #[must_use]
     pub const fn with_encoding(mut self, encoding: UsdEncoding) -> Self {
         self.encoding = encoding;
+        self
+    }
+
+    /// Selects whether to export authored physics and collision-only geometry.
+    #[must_use]
+    pub const fn with_physics(mut self, include_physics: bool) -> Self {
+        self.include_physics = include_physics;
         self
     }
 }
@@ -78,14 +97,13 @@ impl FormatExporter for UsdExporter {
         ctx: &mut ExportContext<'_>,
         writer: &mut dyn Write,
     ) -> Result<(), ExportError> {
-        let selected = ctx
+        let options = ctx
             .option::<UsdExportOptions>()
             .copied()
-            .unwrap_or_default()
-            .encoding;
+            .unwrap_or_default();
         let extension = ctx.name().rsplit_once('.').map_or("", |(_, suffix)| suffix);
         let inferred = extension_encoding(extension);
-        let encoding = match selected {
+        let encoding = match options.encoding {
             UsdEncoding::Auto => inferred.unwrap_or(UsdEncoding::Usda),
             selected => selected,
         };
@@ -97,7 +115,12 @@ impl FormatExporter for UsdExporter {
                 ctx.name()
             )));
         }
-        let mut stage = project::build(scene, encoding == UsdEncoding::Usdz, ctx)?;
+        let mut stage = project::build(
+            scene,
+            encoding == UsdEncoding::Usdz,
+            options.include_physics,
+            ctx,
+        )?;
         stage.layer.sanitize_labels(ctx)?;
         match encoding {
             UsdEncoding::Auto | UsdEncoding::Usda => usda::write(&stage.layer, ctx, writer),

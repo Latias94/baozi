@@ -19,3 +19,10 @@ them in the archive. `UsdExportOptions` selects a `UsdEncoding` when the exporte
 is explicitly selected and the output name has a generic suffix. Use the `usd`
 format ID with a `.usd` name for USDA or USDC. Explicit encodings must agree with
 concrete `.usda`, `.usdc`, and `.usdz` suffixes.
+
+All three encodings write authored rigid bodies, mass properties, collision
+roles, physics materials, and fixed, revolute, continuous, and prismatic joints
+as UsdPhysics schemas. Collision-only geometry uses the `guide` purpose. Use
+`UsdExportOptions::default().with_physics(false)` to omit physics and
+collision-only geometry. Scenes without authored physics data retain their
+visual-only output.

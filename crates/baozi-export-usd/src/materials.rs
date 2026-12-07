@@ -4,8 +4,10 @@ use baozi_core::{LogicalMesh, Scene, UvOrigin};
 use baozi_export::{ExportContext, ExportError};
 
 use super::{
+    UsdExportOptions,
     geometry::{self, UvWidth},
     layer::Layer,
+    physics,
     project::numbered_name,
 };
 
@@ -45,6 +47,9 @@ pub(super) fn write<'scene>(
     let mut material_paths = Vec::with_capacity(scene.materials.len());
     let mut images = Images::new(package);
     let flip_v = scene.space.uv_origin == Some(UvOrigin::TopLeft);
+    let include_physics = ctx
+        .option::<UsdExportOptions>()
+        .is_none_or(|options| options.include_physics);
     for (index, material) in scene.materials.iter().enumerate() {
         ctx.check_cancelled()?;
         let converted = if flip_v && !material.bindings.is_empty() {
@@ -68,6 +73,9 @@ pub(super) fn write<'scene>(
             "Material",
         );
         layer.prims[prim].display_name(material.name.as_deref());
+        if include_physics && let Some(physical) = material.physics {
+            physics::material(&mut layer.prims[prim], physical, scene.space)?;
+        }
         material_paths.push(layer.path(prim));
         let location = format!("OpenUSD material {index}");
         let mut preview = Preview::read(material, &location, ctx)?;

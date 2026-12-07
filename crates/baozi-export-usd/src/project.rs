@@ -1,8 +1,10 @@
 use baozi_core::SharedBytes;
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use baozi_core::{
-    AuthoredTransform, Axis, Mat4, MeshInstance, MeshInstanceId, Scene, SceneSpace, UvOrigin,
+    AuthoredTransform, Axis, Mat4, MeshInstance, MeshInstanceId, NodeId, Scene, SceneSpace,
+    UvOrigin,
 };
 use baozi_postprocess::{ConvertSpace, PassContext, PostProcessErrorKind, PostProcessPass as _};
 
@@ -13,7 +15,7 @@ use super::{
     deform::Skeletons,
     geometry, identifier,
     layer::{Field, Layer, Prim, Value},
-    materials, matrix_values, visuals,
+    materials, matrix_values, physics, visuals,
 };
 
 pub(super) struct Stage {
@@ -24,9 +26,11 @@ pub(super) struct Stage {
 pub(super) fn build(
     scene: &Scene,
     package: bool,
+    include_physics: bool,
     ctx: &mut ExportContext<'_>,
 ) -> Result<Stage, ExportError> {
-    let uses = warn_source_losses(scene, ctx)?;
+    let write_physics = include_physics && physics::has_data(scene, ctx)?;
+    let uses = warn_source_losses(scene, write_physics, ctx)?;
     let adapted = adapt(scene, ctx)?;
     let scene = adapted.as_ref();
     if scene.vrm.as_deref().is_some_and(|vrm| !vrm.is_empty()) {
@@ -81,6 +85,9 @@ pub(super) fn build(
             Value::Double(scene.space.unit_scale_to_meters.unwrap_or(1.0)),
         ),
     ];
+    if write_physics {
+        physics::scene(&mut layer, root, scene.space)?;
+    }
     let motion = Motion::new(scene, &mut layer, ctx)?;
     let meshes = scene.meshes.iter().zip(uses).flat_map(|(mesh, usage)| {
         [
@@ -91,6 +98,15 @@ pub(super) fn build(
         .flatten()
     });
     let materials = materials::write(&mut layer, root, scene, meshes, package, ctx)?;
+    let mut physics_materials = HashSet::new();
+    if write_physics {
+        for (material, path) in scene.materials.iter().zip(&materials.material_paths) {
+            ctx.check_cancelled()?;
+            if material.physics.is_some() {
+                physics_materials.insert(path.as_str());
+            }
+        }
+    }
     let mut project = Projection {
         scene,
         root,
@@ -98,6 +114,8 @@ pub(super) fn build(
         motion,
         skeletons: Skeletons::default(),
         material_paths: &materials.material_paths,
+        write_physics,
+        physics_materials,
     };
     project.write(ctx)?;
     Ok(Stage {
@@ -113,11 +131,14 @@ struct Projection<'a> {
     motion: Motion<'a>,
     skeletons: Skeletons,
     material_paths: &'a [String],
+    write_physics: bool,
+    physics_materials: HashSet<&'a str>,
 }
 
 impl Projection<'_> {
     fn write(&mut self, ctx: &mut ExportContext<'_>) -> Result<(), ExportError> {
         let scene = self.scene;
+        let mut joints = Vec::new();
         let mut nodes = scene
             .roots
             .iter()
@@ -144,8 +165,20 @@ impl Projection<'_> {
                 xform.attribute("visibility", "token", Value::Token("invisible".into()));
             }
             self.motion.node(id, node.transform, xform, ctx)?;
+            if self.write_physics {
+                if let Some(body) = node.rigid_body {
+                    physics::rigid_body(xform, body)?;
+                }
+                if node.joint.is_some() {
+                    joints.push((id, parent, prim));
+                }
+            }
             for &instance in &node.mesh_instances {
+                ctx.check_cancelled()?;
                 let value = &scene[instance];
+                if !self.write_physics && !value.collision_role.is_visual() {
+                    continue;
+                }
                 if !value.metadata.is_empty() {
                     ctx.warn_loss(
                         "usd.instance_metadata",
@@ -179,7 +212,34 @@ impl Projection<'_> {
             }
             nodes.extend(node.children.iter().rev().map(|&child| (child, prim)));
         }
+        self.joints(joints, ctx)?;
         self.skeletons.warn_unplaced(scene.skins.len(), ctx)
+    }
+
+    fn joints(
+        &mut self,
+        joints: Vec<(NodeId, usize, usize)>,
+        ctx: &ExportContext<'_>,
+    ) -> Result<(), ExportError> {
+        if joints.is_empty() {
+            return Ok(());
+        }
+        let scope = self.layer.add_prim(Some(self.root), "Joints", "Scope");
+        for (id, parent, child) in joints {
+            ctx.check_cancelled()?;
+            let node = &self.scene[id];
+            let joint = node.joint.as_ref().expect("collected an authored joint");
+            physics::joint(
+                &mut self.layer,
+                scope,
+                numbered_name("Joint", id.index(), Some(&joint.name)),
+                [parent, child],
+                node.transform,
+                joint,
+                self.scene.space,
+            )?;
+        }
+        Ok(())
     }
 
     fn mesh(
@@ -223,6 +283,14 @@ impl Projection<'_> {
         {
             self.layer.prims[prim].schema = "Xform";
             return Ok(());
+        }
+        if self.write_physics && value.collision_role.is_collision() {
+            physics::collider(
+                &mut self.layer.prims[prim..],
+                value.collision_role,
+                &self.physics_materials,
+                ctx,
+            )?;
         }
         self.skeletons.bind(
             &mut self.layer,
@@ -268,6 +336,7 @@ pub(super) fn xform_order<const COUNT: usize>(prim: &mut Prim, order: [&str; COU
 struct MeshUse {
     rigid: bool,
     deforming: bool,
+    excluded_collision: bool,
 }
 
 fn is_deforming(scene: &Scene, instance: &MeshInstance) -> bool {
@@ -276,12 +345,17 @@ fn is_deforming(scene: &Scene, instance: &MeshInstance) -> bool {
 
 fn warn_source_losses(
     scene: &Scene,
+    write_physics: bool,
     ctx: &mut ExportContext<'_>,
 ) -> Result<Vec<MeshUse>, ExportError> {
     let mut meshes = vec![MeshUse::default(); scene.meshes.len()];
     for instance in &scene.mesh_instances {
         ctx.check_cancelled()?;
         let usage = &mut meshes[instance.mesh.index()];
+        if !write_physics && !instance.collision_role.is_visual() {
+            usage.excluded_collision = true;
+            continue;
+        }
         if is_deforming(scene, instance) {
             usage.deforming = true;
         } else {
@@ -303,7 +377,7 @@ fn warn_source_losses(
         (
             meshes
                 .iter()
-                .position(|usage| !usage.rigid && !usage.deforming),
+                .position(|usage| !usage.rigid && !usage.deforming && !usage.excluded_collision),
             "usd.unplaced_mesh",
             "mesh",
         ),
