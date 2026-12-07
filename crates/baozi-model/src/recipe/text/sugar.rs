@@ -28,6 +28,20 @@ pub(super) fn record_literal_tag(record: Record) -> Option<&'static str> {
     }
 }
 
+pub(super) fn accepts_literal_tag(record: Record, tag: &str) -> bool {
+    record_literal_tag(record) == Some(tag) || (record == Record::Placement && tag == "place")
+}
+
+pub(super) fn joint_limit_key(record: Record, key: &str) -> Option<&'static str> {
+    match (record, key) {
+        (Record::RevoluteLimits, "lower") => Some("lower_deg"),
+        (Record::RevoluteLimits, "upper") => Some("upper_deg"),
+        (Record::PrismaticLimits, "lower") => Some("lower_m"),
+        (Record::PrismaticLimits, "upper") => Some("upper_m"),
+        _ => None,
+    }
+}
+
 pub(super) fn curve_record_alias(record: Option<Record>, tag: &str) -> &str {
     if record == Some(Record::Path) && tag == "arc_path" {
         "arc"

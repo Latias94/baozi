@@ -7,7 +7,9 @@ use super::TextDiagnostic;
 use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind, ModelErrorSubject};
-use crate::recipe::{ALIGN_AXES_REQUIRED, AttachToParent, InstanceNode, NodeDef, Recipe};
+use crate::recipe::{
+    ALIGN_AXES_REQUIRED, AttachToParent, CollisionProxyKind, InstanceNode, NodeDef, Recipe,
+};
 use crate::rig::{invalid, validate_skeletons};
 use crate::socket::{BuiltInAnchor, Socket, SocketFrame, SocketRef};
 
@@ -346,9 +348,14 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                     ..Shape::POLYGON
                 }
             }
-            NodeDef::CollisionProxy { source, .. } => {
+            NodeDef::CollisionProxy { source, kind, .. } => {
+                kind.validate()?;
                 self.source_with_bounds(source, "collision_proxy", depth)?;
-                Shape::POLYGON
+                if matches!(kind, CollisionProxyKind::ConvexDecomposition { .. }) {
+                    Shape::assembly(Children::None, true)
+                } else {
+                    Shape::POLYGON
+                }
             }
             NodeDef::ExternalSolid { material, .. } => {
                 if let Some(material) = material {
@@ -489,6 +496,19 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             targets::validate_name(name)?;
         }
         let shape = self.definition(&instance.source, depth)?;
+        if let Some(collision) = &instance.collision {
+            self.source_with_bounds(collision, "collision", depth)?;
+        }
+        if let Some(joint) = &instance.joint {
+            if group.is_none() && path.parent.is_none() {
+                return Err(invalid("joint requires a parent link placement"));
+            }
+            joint.lower()?;
+        }
+        if let Some(body) = instance.rigid_body {
+            body.validate()?;
+            crate::recipe::validate_rigid_body_scale(instance.transform.scale)?;
+        }
         if let Some(material) = &instance.material {
             require(&self.recipe.materials, "material", material)?;
         }

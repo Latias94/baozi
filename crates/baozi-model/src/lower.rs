@@ -1,6 +1,6 @@
 //! Deterministic Scene lowering and export precision validation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use baozi_core::{
@@ -44,6 +44,7 @@ pub(crate) struct SceneLowerer<'control> {
     smooth_angle_deg: f64,
     pub(crate) normal_weighting: crate::NormalWeighting,
     named: BTreeMap<String, NodeId>,
+    joint_names: BTreeSet<String>,
     rig_targets: rig::RigTargets,
     pub(crate) skeletons: Arc<crate::rig::ValidatedSkeletons>,
 }
@@ -66,6 +67,7 @@ impl<'control> SceneLowerer<'control> {
             smooth_angle_deg,
             normal_weighting: crate::NormalWeighting::default(),
             named: BTreeMap::new(),
+            joint_names: BTreeSet::new(),
             rig_targets: rig::RigTargets::default(),
             skeletons: Default::default(),
         }

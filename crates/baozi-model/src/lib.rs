@@ -27,6 +27,7 @@ pub mod mating;
 pub mod mesh;
 pub mod ops;
 pub mod path;
+pub mod physics;
 pub mod primitives;
 pub mod profile;
 pub mod recipe;

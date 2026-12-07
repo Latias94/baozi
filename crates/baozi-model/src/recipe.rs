@@ -19,6 +19,7 @@ mod node;
 pub mod params;
 /// Declarative sweep paths.
 pub mod path;
+mod physics;
 pub(crate) mod surface;
 /// Parsing and formatting for the `.bzi 1` recipe language.
 pub mod text;
@@ -30,10 +31,14 @@ pub use conditioning::{CollisionProxyKind, ExternalCleanupStep};
 pub use node::NodeDef;
 pub use params::{ParamDecl, ParamKind, ParamValue, ResolvedRecipe, TemplateBudget};
 pub use path::PathSpec;
+pub use physics::{
+    JointAuthoringDef, JointLimitsDef, KinematicJointKind, RigidBodyDef, RigidBodyKind,
+};
 pub use surface::{CavityAoSpec, DecalPattern, DecalProjection, EdgeWearSpec, RoughnessNoiseSpec};
 
 pub use canonical::compute_build_key;
 pub(crate) use canonical::tag_surface_build;
+pub(crate) use physics::{validate_collision_references, validate_rigid_body_scale};
 
 /// The supported recipe schema version.
 pub use crate::RECIPE_SCHEMA_VERSION as SCHEMA_VERSION;
@@ -298,6 +303,15 @@ pub struct InstanceNode {
     /// Optional skeletal binding for a single mesh placement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<SkinBindDef>,
+    /// Optional rigid-body parameters for this link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rigid_body: Option<RigidBodyDef>,
+    /// Optional joint connecting this link directly to its parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joint: Option<JointAuthoringDef>,
+    /// Optional definition providing collision-only geometry in this link's frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collision: Option<String>,
 }
 
 impl InstanceNode {
@@ -312,6 +326,9 @@ impl InstanceNode {
             children: Vec::new(),
             attach: None,
             skin: None,
+            rigid_body: None,
+            joint: None,
+            collision: None,
         }
     }
 }

@@ -154,6 +154,7 @@ impl Evaluator<'_, '_> {
         margin_m: f64,
         segments: u32,
     ) -> Result<Evaluated, ModelError> {
+        kind.validate()?;
         if !margin_m.is_finite() || margin_m < 0.0 {
             return Err(invalid(
                 "collision_proxy margin_m must be finite and nonnegative",
@@ -161,6 +162,13 @@ impl Evaluator<'_, '_> {
         }
         if !(8..=MAX_PROXY_SEGMENTS).contains(&segments) {
             return Err(invalid("collision_proxy segments must be within 8..=64"));
+        }
+        if matches!(
+            kind,
+            CollisionProxyKind::ConvexHull { .. } | CollisionProxyKind::ConvexDecomposition { .. }
+        ) {
+            let source = self.eval(source)?;
+            return self.convex_proxy(&source, kind, margin_m);
         }
         let (_, bounds) = self.required_source_bounds(source, "collision_proxy")?;
         let min = bounds.min.map(|value| value - margin_m);
@@ -177,6 +185,7 @@ impl Evaluator<'_, '_> {
                 polygon(make_box_between(min, max)?)
             }
             CollisionProxyKind::Capsule => self.capsule_proxy(Aabb64 { min, max }, segments)?,
+            _ => unreachable!("convex proxies handled above"),
         };
         self.control.check()?;
         Ok(proxy)

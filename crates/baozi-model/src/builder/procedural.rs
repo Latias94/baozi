@@ -2,8 +2,8 @@ use super::{RecipeBuilder, insert_named, normalize_numbers, normalize_transform}
 use crate::error::ModelError;
 use crate::ops::subdivide::{CreaseRule, SubdivisionScheme};
 use crate::recipe::{
-    AttachToParent, AxisAlign, CollisionProxyKind, ExternalCleanupStep, InstanceNode, MotionDef,
-    NodeDef, OscillationChannel, Recipe,
+    AttachToParent, AxisAlign, CollisionProxyKind, ExternalCleanupStep, InstanceNode,
+    JointAuthoringDef, MotionDef, NodeDef, OscillationChannel, Recipe, RigidBodyDef, TransformDef,
 };
 use crate::rig::{SkeletonDef, SkinBindDef, WeightStrategy};
 use crate::selector::{FaceSelector, SelectorAssertion};
@@ -245,6 +245,54 @@ impl RecipeBuilder {
 }
 
 impl InstanceNode {
+    /// Names the placement so an animation track can target it.
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Sets the transform relative to the placement's parent.
+    pub fn transformed(mut self, transform: TransformDef) -> Self {
+        self.transform = transform;
+        self
+    }
+
+    /// Grounds the transformed placement on its parent's `Y = 0` plane.
+    pub fn grounded(mut self) -> Self {
+        self.ground = true;
+        self
+    }
+
+    /// Overrides the placement's material with a named recipe material.
+    pub fn with_material(mut self, material: impl Into<String>) -> Self {
+        self.material = Some(material.into());
+        self
+    }
+
+    /// Appends a child placement relative to this placement's frame.
+    pub fn with_child(mut self, child: Self) -> Self {
+        self.children.push(child);
+        self
+    }
+
+    /// Assigns a rigid body to this placement.
+    pub fn with_rigid_body(mut self, body: RigidBodyDef) -> Self {
+        self.rigid_body = Some(body);
+        self
+    }
+
+    /// Connects this placement to its parent link by a joint.
+    pub fn with_joint(mut self, joint: JointAuthoringDef) -> Self {
+        self.joint = Some(joint);
+        self
+    }
+
+    /// Assigns collision-only geometry from a named definition.
+    pub fn with_collision(mut self, source: impl Into<String>) -> Self {
+        self.collision = Some(source.into());
+        self
+    }
+
     /// Attaches this placement to its parent's source geometry.
     pub fn attached(mut self, attach: AttachToParent) -> Self {
         self.attach = Some(attach);

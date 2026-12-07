@@ -14,9 +14,10 @@ use baozi_model::recipe::metadata::{
     parameter_override, record, record_kinds,
 };
 use baozi_model::recipe::{
-    AnimationTrackDef, AttachToParent, AxisAlign, CavityAoSpec, DecalPattern, DecalProjection,
-    EdgeWearSpec, InstanceNode, MotionDef, NodeDef, OscillationChannel, ParamDecl, PathSpec,
-    RoughnessNoiseSpec, TrackValues, TransformDef,
+    AnimationTrackDef, AttachToParent, AxisAlign, CavityAoSpec, CollisionProxyKind, DecalPattern,
+    DecalProjection, EdgeWearSpec, InstanceNode, JointAuthoringDef, JointLimitsDef, MotionDef,
+    NodeDef, OscillationChannel, ParamDecl, PathSpec, RigidBodyDef, RoughnessNoiseSpec,
+    TrackValues, TransformDef,
 };
 use baozi_model::rig::{JointDef, SkeletonDef, SkinBindDef, WeightStop, WeightStrategy};
 use baozi_model::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
@@ -375,11 +376,21 @@ fn node_ops_are_a_bijection_and_decode_minimal_and_maximal_json() {
 #[test]
 fn record_descriptors_match_the_wire_fields() {
     let kinds: BTreeSet<_> = record_kinds().iter().collect();
-    assert_eq!(kinds.len(), 48);
+    assert_eq!(kinds.len(), 55);
     for &kind in record_kinds() {
         match kind {
             R::Node => (), // Covered with the operation identity assertions.
             R::Placement => check_wire(kind, roundtrip::<InstanceNode>),
+            R::RigidBody => check_wire(kind, roundtrip::<RigidBodyDef>),
+            R::KinematicJoint => check_wire(kind, roundtrip::<JointAuthoringDef>),
+            R::RevoluteLimits | R::PrismaticLimits => check_wire(kind, roundtrip::<JointLimitsDef>),
+            R::CollisionProxyKind => check_wire(kind, roundtrip::<CollisionProxyKind>),
+            R::ConvexHull => check_wire(kind, |value| {
+                payload::<CollisionProxyKind>("convex_hull", value)
+            }),
+            R::ConvexDecomposition => check_wire(kind, |value| {
+                payload::<CollisionProxyKind>("convex_decomposition", value)
+            }),
             R::Transform => check_wire(kind, roundtrip::<TransformDef>),
             R::AxisAlign => check_wire(kind, roundtrip::<AxisAlign>),
             R::Profile => check_wire(kind, roundtrip::<Profile2D>),
@@ -454,6 +465,7 @@ fn concrete_paths_distinguish_references_tokens_and_numeric_leaves() {
         (R::Placement, None, "name", TextLiteral),
         (R::Placement, None, "material", MaterialRef),
         (R::Placement, None, "source", DefRef),
+        (R::Placement, None, "collision", DefRef),
         (R::FaceSelector, None, "tag", TextLiteral),
         (R::FaceSelector, None, "material", ValueExpr),
         (R::SocketDef, None, "name", TextLiteral),

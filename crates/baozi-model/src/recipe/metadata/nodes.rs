@@ -163,7 +163,7 @@ nodes! {
     ],
     CollisionProxy, "collision_proxy" => &[
         SOURCE,
-        opt("kind", tokens(&["box", "capsule"]), String("box")),
+        opt("kind", rec(R::CollisionProxyKind), String("box")),
         opt("margin_m", METERS.number_range(Included(0.0), Unbounded), Float(0.0)),
         opt("segments", U32.number_range(Included(8.0), Included(64.0)), Unsigned(16)),
     ],
