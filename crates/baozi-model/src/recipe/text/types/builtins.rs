@@ -3,6 +3,144 @@ use super::{Dim, Ty, TypeError, Typed, Val, math};
 
 const FLOAT: Ty = Ty::Number(Dim::FLOAT);
 const ANGLE: Ty = Ty::Number(Dim::ANGLE);
+const LENGTH: Ty = Ty::Number(Dim::LENGTH);
+
+enum SketchSignature {
+    Fixed(usize, &'static [SketchArg]),
+    Translate,
+    Boolean,
+}
+
+enum SketchArg {
+    Length,
+    Angle,
+    Float,
+    Count,
+    String,
+    Profile,
+    Vector,
+    Radii,
+    Points,
+}
+
+impl SketchSignature {
+    fn named(name: &str) -> Option<Self> {
+        use SketchArg::*;
+
+        Some(match name {
+            "rect" => Self::Fixed(2, &[Length, Length]),
+            "rounded_rect" => Self::Fixed(3, &[Length, Length, Radii, Count]),
+            "circle" => Self::Fixed(1, &[Length, Count]),
+            "slot" | "annulus" => Self::Fixed(2, &[Length, Length, Count]),
+            "regular_polygon" => Self::Fixed(2, &[Count, Length]),
+            "trapezoid" => Self::Fixed(3, &[Length, Length, Length]),
+            "polygon_rounded" => Self::Fixed(1, &[Points, Count]),
+            "translate_2d" => Self::Translate,
+            "rotate_2d" => Self::Fixed(2, &[Profile, Angle]),
+            "scale_2d" => Self::Fixed(2, &[Profile, Float, Float]),
+            "pattern_linear_2d" => Self::Fixed(3, &[Profile, Count, Vector]),
+            "pattern_polar_2d" => Self::Fixed(2, &[Profile, Count, Angle]),
+            "union_2d" | "difference_2d" | "intersect_2d" => Self::Boolean,
+            "offset_2d" => Self::Fixed(2, &[Profile, Length, String]),
+            "fillet_corners_2d" => Self::Fixed(2, &[Profile, Length, Count]),
+            _ => return None,
+        })
+    }
+
+    fn signature(self, name: &str, args: &[Ty]) -> Result<Ty, TypeError> {
+        use SketchArg::*;
+
+        let expected = match self {
+            Self::Fixed(min, expected) if (min..=expected.len()).contains(&args.len()) => expected,
+            Self::Translate if args.len() == 2 => &[Profile, Vector],
+            Self::Translate if args.len() == 3 => &[Profile, Length, Length],
+            Self::Boolean => {
+                match args {
+                    [Ty::Array(element, count)] if count.is_none_or(|n| n >= 2) => {
+                        require(&Ty::Profile, element)?;
+                    }
+                    [_, _, ..] => {
+                        for ty in args {
+                            require(&Ty::Profile, ty)?;
+                        }
+                    }
+                    _ => {
+                        return Err(sketch_arity(
+                            name,
+                            "at least two profiles or a list of profiles",
+                        ));
+                    }
+                }
+                return Ok(Ty::Profile);
+            }
+            Self::Fixed(min, expected) => {
+                let expected = if min == expected.len() {
+                    format!("{min} arguments")
+                } else {
+                    format!("{min} to {} arguments", expected.len())
+                };
+                return Err(sketch_arity(name, &expected));
+            }
+            Self::Translate => {
+                return Err(sketch_arity(
+                    name,
+                    "a profile and an XY vector or two lengths",
+                ));
+            }
+        };
+        for (argument, expected) in args.iter().zip(expected) {
+            expected.require(argument)?;
+        }
+        Ok(Ty::Profile)
+    }
+}
+
+impl SketchArg {
+    fn require(&self, actual: &Ty) -> Result<(), TypeError> {
+        match self {
+            Self::Length => require(&LENGTH, actual),
+            Self::Angle => require(&ANGLE, actual),
+            Self::Float => require(&FLOAT, actual),
+            Self::Count if actual.is_integer() => Ok(()),
+            Self::Count => Err(TypeError::mismatch(&Ty::Int, actual)),
+            Self::String => require(&Ty::String, actual),
+            Self::Profile => require(&Ty::Profile, actual),
+            Self::Vector => lengths(actual, &[2], "a two-element length array"),
+            Self::Radii if matches!(actual, Ty::Array(..)) => {
+                lengths(actual, &[4], "four corner radii")
+            }
+            Self::Radii => require(&LENGTH, actual),
+            Self::Points => match actual {
+                Ty::Array(point, count) if count.is_none_or(|n| n >= 3) => lengths(
+                    point,
+                    &[2, 3],
+                    "a point with two coordinates and an optional radius",
+                ),
+                _ => Err(TypeError::new(
+                    "bzi.type_mismatch",
+                    "expected a list of at least three points",
+                )),
+            },
+        }
+    }
+}
+
+fn lengths(actual: &Ty, sizes: &[usize], description: &str) -> Result<(), TypeError> {
+    if let Ty::Array(element, len) = actual
+        && len.is_none_or(|len| sizes.contains(&len))
+    {
+        require(&LENGTH, element)
+    } else {
+        Err(TypeError::new(
+            "bzi.type_mismatch",
+            format!("expected {description}, found {actual}"),
+        ))
+    }
+}
+
+fn sketch_arity(name: &str, expected: &str) -> TypeError {
+    TypeError::new("bzi.invalid_arity", format!("`{name}` expects {expected}"))
+}
 
 #[derive(Clone, Copy)]
 enum Builtin {
@@ -155,11 +293,15 @@ impl Builtin {
 }
 
 pub(in crate::recipe::text) fn is_builtin(name: &str) -> bool {
-    Builtin::named(name).is_some()
+    Builtin::named(name).is_some() || SketchSignature::named(name).is_some()
 }
 
 pub(in crate::recipe::text) fn type_builtin(name: &str, args: &[Ty]) -> Result<Ty, TypeError> {
-    builtin(name)?.signature(name, args.iter())
+    if let Some(sketch) = SketchSignature::named(name) {
+        sketch.signature(name, args)
+    } else {
+        builtin(name)?.signature(name, args.iter())
+    }
 }
 
 pub(in crate::recipe::text) fn eval_builtin(

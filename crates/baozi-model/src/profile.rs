@@ -2,13 +2,19 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::budget::ModelBudget;
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 
+mod boolean;
+mod normalize;
+mod sketch;
 mod triangulation;
+
+pub use boolean::OffsetJoin;
+pub use sketch::ProfileSet2D;
 
 pub(crate) use triangulation::{
     TriangulationScratch, triangulate_loops, triangulate_loops_with_control,
@@ -20,13 +26,12 @@ const MAX_TRIANGULATION_POINTS: usize = 1_000_000;
 const POLL_INTERVAL: usize = 256;
 
 /// A counterclockwise outer boundary and clockwise interior holes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// Deserialization canonicalizes loop winding and duplicate endpoints.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Profile2D {
     /// Unclosed outer loop in sketch coordinates.
     pub outer: Vec<[f64; 2]>,
     /// Unclosed interior loops in sketch coordinates.
-    #[serde(default)]
     pub holes: Vec<Vec<[f64; 2]>>,
 }
 
@@ -146,27 +151,11 @@ impl Profile2D {
         let half_angle = corner.wedge_angle / 2.0;
         let setback = radius / half_angle.tan();
         corner.check_setback(setback)?;
-        let [start, end] = corner.endpoints(setback);
-        let bisector = unit([
-            corner.before[0] + corner.after[0],
-            corner.before[1] + corner.after[1],
-        ])
-        .ok_or_else(|| invalid_bevel("fillet has no finite angle bisector"))?;
-        let center = add_scaled(corner.point, bisector, radius / half_angle.sin());
-        let from_center = delta(start, center);
-        let to_end = delta(end, center);
-        let start_angle = from_center[1].atan2(from_center[0]);
-        let sweep = cross2(from_center, to_end).atan2(dot2(from_center, to_end));
         let count = (segments as usize)
             .checked_add(1)
             .ok_or_else(point_overflow)?;
         let mut arc = point_buffer(count)?;
-        arc.push(start);
-        for step in 1..segments {
-            let angle = start_angle + sweep * (f64::from(step) / f64::from(segments));
-            arc.push(add_scaled(center, [angle.cos(), angle.sin()], radius));
-        }
-        arc.push(end);
+        corner.append_arc(&mut arc, radius, setback, segments)?;
         self.replace_corner(index, arc)
     }
 
@@ -225,7 +214,7 @@ impl Profile2D {
         })
     }
 
-    fn point_count(&self) -> Result<usize, ModelError> {
+    pub(crate) fn point_count(&self) -> Result<usize, ModelError> {
         self.holes.iter().try_fold(self.outer.len(), |total, hole| {
             total.checked_add(hole.len()).ok_or_else(point_overflow)
         })
@@ -297,6 +286,37 @@ impl BevelCorner {
             add_scaled(self.point, self.before, setback),
             add_scaled(self.point, self.after, setback),
         ]
+    }
+
+    fn append_arc(
+        &self,
+        points: &mut Vec<Point>,
+        radius: f64,
+        setback: f64,
+        segments: u32,
+    ) -> Result<(), ModelError> {
+        let [start, end] = self.endpoints(setback);
+        let bisector = unit([
+            self.before[0] + self.after[0],
+            self.before[1] + self.after[1],
+        ])
+        .ok_or_else(|| invalid_bevel("fillet has no finite angle bisector"))?;
+        let center = add_scaled(
+            self.point,
+            bisector,
+            radius / (self.wedge_angle / 2.0).sin(),
+        );
+        let from_center = delta(start, center);
+        let to_end = delta(end, center);
+        let start_angle = from_center[1].atan2(from_center[0]);
+        let sweep = cross2(from_center, to_end).atan2(dot2(from_center, to_end));
+        points.push(start);
+        for step in 1..segments {
+            let angle = start_angle + sweep * (f64::from(step) / f64::from(segments));
+            points.push(add_scaled(center, [angle.cos(), angle.sin()], radius));
+        }
+        points.push(end);
+        Ok(())
     }
 }
 
@@ -420,31 +440,36 @@ fn validate_loop(points: &[Point], outer: bool, control: CsgControl<'_>) -> Resu
             "each loop requires at least three finite points",
         ));
     }
-    let area = twice_signed_area(points, || control.check())?;
-    if !positive(if outer { area } else { -area }) {
-        return Err(invalid_profile(
-            "outer loop must be counterclockwise and holes clockwise, with nonzero area",
-        ));
-    }
     for (index, (a, b)) in edges(points).enumerate() {
         control.check()?;
         let c = points[(index + 2) % points.len()];
         if a == b || (turn(a, b, c) == 0.0 && dot2(delta(a, b), delta(c, b)) > 0.0) {
-            return Err(invalid_profile(
-                "loop contains a zero-length or overlapping adjacent edge",
-            ));
+            return Err(invalid_profile(format!(
+                "loop contains a zero-length or overlapping adjacent edge at vertex {} {b:?} \
+                 between {a:?} and {c:?}",
+                (index + 1) % points.len()
+            )));
         }
         let end = points.len() - usize::from(index == 0);
         for other in index + 2..end {
             if other.is_multiple_of(POLL_INTERVAL) {
                 control.check()?;
             }
-            if intersects(a, b, points[other], points[(other + 1) % points.len()]) {
-                return Err(invalid_profile(
-                    "loop contains intersecting nonadjacent edges",
-                ));
+            let start = points[other];
+            let end = points[(other + 1) % points.len()];
+            if intersects(a, b, start, end) {
+                return Err(invalid_profile(format!(
+                    "loop contains intersecting nonadjacent edges {index} ({a:?} to {b:?}) \
+                     and {other} ({start:?} to {end:?})"
+                )));
             }
         }
+    }
+    let area = twice_signed_area(points, || control.check())?;
+    if !positive(if outer { area } else { -area }) {
+        return Err(invalid_profile(
+            "outer loop must be counterclockwise and holes clockwise, with nonzero area",
+        ));
     }
     Ok(())
 }
