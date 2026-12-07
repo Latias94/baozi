@@ -328,8 +328,8 @@ fn srgb_color_and_orm_roles_keep_distinct_channels_and_share_the_image() {
         assert_eq!(primitive.tangents.is_some(), bound);
         if let Some(tangents) = &primitive.tangents {
             tangent_streams += 1;
-            assert_eq!(tangents.domain, AttributeDomain::Vertex);
-            assert_eq!(tangents.values.len(), primitive.positions.len());
+            assert_eq!(tangents.domain, AttributeDomain::Corner);
+            assert_eq!(tangents.values.len(), primitive.corner_count());
         }
     }
     assert!(tangent_streams > 0);
@@ -368,11 +368,10 @@ fn mirrored_directional_normal_map_preserves_the_reflected_tangent_frame() {
     let panel_normals = &panel.normals.as_ref().unwrap().values;
     let mirror_normals = &mirror.normals.as_ref().unwrap().values;
     let reflect = |[x, y, z]: [f64; 3]| [-x, y, z];
-    for (corner, &normal) in panel_normals.iter().enumerate() {
-        let vertex = panel.vertex_index(corner);
-        let position = panel.positions.get_f64(vertex);
+    for (corner, (&tangent, &normal)) in panel_tangents.iter().zip(panel_normals).enumerate() {
+        let position = panel.positions.get_f64(panel.vertex_index(corner));
         let normal = normal.map(f64::from);
-        let [x, y, z, sign] = panel_tangents[vertex].map(f64::from);
+        let [x, y, z, sign] = tangent.map(f64::from);
         let tangent = [x, y, z];
         assert!((length(tangent) - 1.0).abs() < 1e-6);
         assert!(dot(normal, tangent).abs() < 1e-6);
@@ -383,7 +382,7 @@ fn mirrored_directional_normal_map_preserves_the_reflected_tangent_frame() {
                     && mirror_normals[candidate].map(f64::from) == reflect(normal)
             })
             .unwrap();
-        let [mx, my, mz, msign] = mirror_tangents[mirror.vertex_index(matching)].map(f64::from);
+        let [mx, my, mz, msign] = mirror_tangents[matching].map(f64::from);
         let mirror_tangent = [mx, my, mz];
         assert_eq!(mirror_tangent, reflect(tangent));
         assert_eq!(msign, -sign);

@@ -12,14 +12,15 @@ use super::{MeshSurface, Triangle, Vertex, collapse, same_winding, triangle_norm
 
 const MAX_REPAIRS: usize = 64;
 
-pub(super) fn heal(
-    source: PolyMesh,
+pub(super) fn heal_if_needed(
+    source: &PolyMesh,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
-) -> Result<PolyMesh, ModelError> {
-    let Some(failure) = first_collapsing_face(&source, ledger, control)? else {
-        return Ok(source);
+) -> Result<Option<PolyMesh>, ModelError> {
+    let Some(failure) = first_collapsing_face(source, ledger, control)? else {
+        return Ok(None);
     };
+    let source = source.clone();
     let failure = || {
         collapse(format!(
             "face {}: triangle area or winding would change under f32 quantization",
@@ -51,7 +52,7 @@ pub(super) fn heal(
                     return Err(failure());
                 }
                 check_delivery(&healed, ledger, control)?;
-                return Ok(healed);
+                return Ok(Some(healed));
             }
         }
     }

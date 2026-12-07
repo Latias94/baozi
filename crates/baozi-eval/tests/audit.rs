@@ -319,6 +319,14 @@ fn normal_maps_on_base_and_variant_materials_require_vertex_tangents_and_the_bou
             TangentBasis::SignInW,
         ));
         assert!(!audit(&scene).has_warnings());
+
+        let corner_count = scene.meshes[0].primitives[0].corner_count();
+        scene.meshes[0].primitives[0].tangents = Some(TangentAttribute::new(
+            AttributeDomain::Corner,
+            vec![[1.0, 0.0, 0.0, 1.0]; corner_count],
+            TangentBasis::SignInW,
+        ));
+        assert!(!audit(&scene).has_warnings());
     }
 }
 

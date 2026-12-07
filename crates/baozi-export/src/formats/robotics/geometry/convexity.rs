@@ -19,7 +19,7 @@ pub(super) fn is_nonconvex(bytes: &[u8], ctx: &ExportContext<'_>) -> Result<bool
     let mut volume = 0.0;
     let mut turns = [false; 2];
     // Binary STL has an 84-byte preamble and 50-byte facets, with positions after the normal.
-    for record in bytes[84..].chunks_exact(50) {
+    for record in bytes[84..].as_chunks::<50>().0 {
         ctx.check_cancelled()?;
         let positions = record[12..48].as_chunks::<4>().0;
         let points = std::array::from_fn(|i| {

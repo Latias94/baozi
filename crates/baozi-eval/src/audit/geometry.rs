@@ -159,10 +159,12 @@ fn audit_texture_attributes(
         }
     }
     if has_normal_map
-        && primitive
-            .tangents
-            .as_ref()
-            .is_none_or(|tangents| tangents.domain != AttributeDomain::Vertex)
+        && primitive.tangents.as_ref().is_none_or(|tangents| {
+            !matches!(
+                tangents.domain,
+                AttributeDomain::Vertex | AttributeDomain::Corner
+            )
+        })
     {
         report.push_finding(
             AuditSeverity::Warning,

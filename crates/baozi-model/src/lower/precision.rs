@@ -17,12 +17,12 @@ pub(crate) mod polygon;
 mod repair;
 mod volume;
 
-pub(crate) fn quantize_and_heal_f32(
-    mesh: PolyMesh,
+pub(crate) fn quantize_and_heal_f32_if_needed(
+    mesh: &PolyMesh,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
-) -> Result<PolyMesh, ModelError> {
-    repair::heal(mesh, ledger, control)
+) -> Result<Option<PolyMesh>, ModelError> {
+    repair::heal_if_needed(mesh, ledger, control)
 }
 
 /// Checks that `f32` delivery preserves welding, triangle area and winding, and the

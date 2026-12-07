@@ -297,6 +297,7 @@ pub fn compile_recipe(
     } = eval;
     let mut lowerer = SceneLowerer::new(scene, ledger, control, options.smooth_angle_deg);
     lowerer.normal_weighting = options.normal_weighting;
+    lowerer.validate_f32_export_precision = options.validate_f32_export_precision;
     lowerer.skeletons = Arc::new(skeletons);
     for (index, root) in roots.iter().enumerate() {
         lowerer.root(root, index)?;

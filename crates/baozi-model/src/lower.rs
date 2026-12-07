@@ -31,7 +31,7 @@ pub(crate) use assembly::{bill_material_clone, bill_scene_clone};
 pub(crate) use normals::smooth_corner_normals;
 pub(crate) use normals::smooth_corner_normals_weighted;
 pub(crate) use precision::polygon as delivery_polygon;
-pub(crate) use precision::quantize_and_heal_f32;
+pub(crate) use precision::quantize_and_heal_f32_if_needed;
 pub use precision::validate_f32_quantization_safety;
 pub(crate) use precision::validate_quantization;
 
@@ -45,6 +45,7 @@ pub(crate) struct SceneLowerer<'control> {
     control: CsgControl<'control>,
     smooth_angle_deg: f64,
     pub(crate) normal_weighting: crate::NormalWeighting,
+    pub(crate) validate_f32_export_precision: bool,
     named: BTreeMap<String, NodeId>,
     folded_link_parts: BTreeMap<String, NodeId>,
     meshes_by_source: instances::MeshCache,
@@ -70,6 +71,7 @@ impl<'control> SceneLowerer<'control> {
             control,
             smooth_angle_deg,
             normal_weighting: crate::NormalWeighting::default(),
+            validate_f32_export_precision: false,
             named: BTreeMap::new(),
             folded_link_parts: BTreeMap::new(),
             meshes_by_source: Default::default(),
@@ -138,9 +140,10 @@ impl<'control> SceneLowerer<'control> {
             mesh.name.clone_from(&self.scene[node].name);
         }
         for primitive in &mut mesh.primitives {
-            tangents::prepare_generated(
+            tangents::prepare(
                 primitive,
                 &self.scene.materials,
+                None,
                 &mut self.ledger,
                 self.control,
             )?;

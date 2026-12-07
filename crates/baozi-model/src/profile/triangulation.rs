@@ -95,7 +95,7 @@ impl TriangulationScratch {
             return Err(invalid("projected polygon must have positive finite area"));
         }
         self.simple_ring.clear();
-        let simplified = if holes.is_empty() {
+        let simplified = if holes.is_empty() && authored.is_some() {
             self.retain_corners(points, authored, &mut poll)?;
             self.simple_ring.len() < points.len()
         } else {

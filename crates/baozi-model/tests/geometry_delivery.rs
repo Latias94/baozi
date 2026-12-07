@@ -112,12 +112,12 @@ root {source: housing, name: chassis}
     compile(source, false).unwrap();
     let error = compile(source, true).unwrap_err().to_string();
     assert!(error.contains("precision collapse"), "{error}");
-    assert!(error.contains("node: housing"), "{error}");
-    assert!(error.starts_with("4:"), "{error}");
+    assert!(error.contains("node: chassis"), "{error}");
+    assert!(error.starts_with("5:"), "{error}");
 }
 
 #[test]
-fn procedural_normal_maps_have_handed_vertex_tangents() {
+fn procedural_normal_maps_have_handed_corner_tangents() {
     for generator in [
         r#"{kind: "diamond_knurl", cells_u: 4, cells_v: 4, depth_bp: 500}"#,
         r#"{kind: "perlin_fbm", scale: 4, octaves: 2, persistence_bp: 500, seed: 1}"#,
@@ -139,12 +139,14 @@ root {{source: body, material: grip}}
                     .is_some()
             );
             let tangents = primitive.tangents.as_ref().unwrap();
-            assert_eq!(tangents.domain, AttributeDomain::Vertex);
-            assert_eq!(tangents.values.len(), primitive.positions.len());
-            for corner in 0..primitive.corner_count() {
-                let [x, y, z, sign] = tangents.values[primitive.vertex_index(corner)];
+            assert_eq!(tangents.domain, AttributeDomain::Corner);
+            assert_eq!(tangents.values.len(), primitive.corner_count());
+            let normals = primitive.normals.as_ref().unwrap();
+            assert_eq!(normals.values.len(), primitive.corner_count());
+            for (&[x, y, z, sign], &normal_raw) in tangents.values.iter().zip(normals.values.iter())
+            {
                 let tangent = [x, y, z].map(f64::from);
-                let normal = primitive.normals.as_ref().unwrap().values[corner].map(f64::from);
+                let normal = normal_raw.map(f64::from);
                 assert!((dot(tangent, tangent) - 1.0).abs() < 1e-6);
                 assert!(dot(tangent, normal).abs() < 1e-6);
                 assert_eq!(sign.abs(), 1.0);

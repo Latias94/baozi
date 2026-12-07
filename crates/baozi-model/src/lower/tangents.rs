@@ -11,10 +11,6 @@ use crate::error::{ModelError, ModelErrorKind};
 use crate::external::triangulate_external_primitive;
 use crate::math::{Vec3D, add, canonical_float, cross, dot, is_finite, mul_scalar, normalize, sub};
 
-mod vertex;
-
-pub(super) use vertex::prepare_generated;
-
 const UNASSIGNED: usize = usize::MAX;
 
 #[derive(Clone, Copy)]

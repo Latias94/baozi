@@ -131,9 +131,6 @@ impl Evaluator<'_, '_> {
                     self.control,
                 )?;
                 let value = match replacement {
-                    Some(mesh) if self.options.validate_f32_export_precision => polygon(
-                        crate::lower::quantize_and_heal_f32(mesh, &mut self.ledger, self.control)?,
-                    ),
                     Some(mesh) => polygon(mesh),
                     None => polygon_arc(mesh),
                 };

@@ -152,7 +152,10 @@ impl<'a> Writer<'a> {
             self.string(key)?;
             self.token(b":")?;
             self.raw(b" ")?;
-            self.value(value, depth + 1)?;
+            match (key.as_str(), value) {
+                ("text" | "logical_ref", Value::String(text)) => self.quoted(text)?,
+                _ => self.value(value, depth + 1)?,
+            }
         }
         self.token(b"}")
     }

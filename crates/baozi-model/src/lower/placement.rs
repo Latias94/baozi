@@ -324,8 +324,14 @@ impl SceneLowerer<'_> {
         let mut mesh = match &placement.value.shape {
             Shape::Polygon(mesh, counts) => {
                 self.bill_surface(*counts)?;
+                let healed = if self.validate_f32_export_precision {
+                    super::quantize_and_heal_f32_if_needed(mesh, &mut self.ledger, self.control)
+                        .map_err(|error| error.at_node(context.path))?
+                } else {
+                    None
+                };
                 geometry::polygon_mesh(
-                    mesh,
+                    healed.as_ref().unwrap_or(mesh),
                     geometry::PolygonPlacement {
                         residual: &residual,
                         world: &geometry_exact,
