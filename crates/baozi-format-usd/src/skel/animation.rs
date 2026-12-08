@@ -1,6 +1,6 @@
 use baozi_core::{
-    AnimationChannel, AnimationInterpolation, AnimationTarget, AnimationValues, AuthoredTransform,
-    LogicalMesh, MeshInstanceId, NodeId,
+    AnimationChannel, AnimationInterpolation, AnimationTarget, AnimationValues,
+    AuthoredTransform64, LogicalMesh, MeshInstanceId, NodeId,
 };
 use baozi_import::{ByteReservation, DecodeBudget, ImportContext, ImportError};
 use glam::{DAffine3, DMat4};
@@ -172,10 +172,10 @@ impl<'a, 'data> Animation<'a, 'data> {
                     track.default_at(column)
                 }
             };
-            AuthoredTransform::Trs {
-                translation: vec3(tuple(initial(&self.translation))?)?,
-                rotation: quaternion(initial(&self.rotation))?.into(),
-                scale: vec3(tuple(initial(&self.scale))?)?,
+            AuthoredTransform64::Trs {
+                translation: tuple(initial(&self.translation))?,
+                rotation: orientation(initial(&self.rotation), false)?.to_array(),
+                scale: tuple(initial(&self.scale))?,
             }
         };
         Ok(Some(Pose {
@@ -450,7 +450,7 @@ struct Samples<const N: usize> {
 }
 
 pub(super) struct Pose<'track, 'a, 'data> {
-    pub(super) transform: AuthoredTransform,
+    pub(super) transform: AuthoredTransform64,
     animation: &'track Animation<'a, 'data>,
     column: usize,
 }
@@ -503,7 +503,7 @@ impl Pose<'_, '_, '_> {
     }
 }
 
-fn rest_trs(rest: DAffine3) -> Option<AuthoredTransform> {
+fn rest_trs(rest: DAffine3) -> Option<AuthoredTransform64> {
     let matrix = DMat4::from(rest);
     let det = matrix.determinant();
     if det == 0.0
@@ -541,11 +541,12 @@ fn rest_trs(rest: DAffine3) -> Option<AuthoredTransform> {
             return None;
         }
     }
-    Some(AuthoredTransform::Trs {
-        translation: vec3(translation.to_array()).ok()?,
-        rotation: rotation.to_array().map(|value| value as f32).into(),
-        scale: vec3(scale.to_array()).ok()?,
-    })
+    let transform = AuthoredTransform64::Trs {
+        translation: translation.to_array(),
+        rotation: rotation.to_array(),
+        scale: scale.to_array(),
+    };
+    transform.to_f32().is_valid().then_some(transform)
 }
 
 fn vector(value: Row<'_, '_>) -> Result<[f32; 3], ImportError> {

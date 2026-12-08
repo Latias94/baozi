@@ -60,7 +60,7 @@ fn renames_rewrite_nested_origins_and_geometry_edges_without_touching_tags() {
     assert_eq!(defs["inset"]["source"], "housing");
     assert_eq!(defs["aligned"]["source"], "cover");
     assert_eq!(defs["aligned"]["target"], "housing");
-    assert_eq!(renamed.roots[0].source, "housing");
+    assert_eq!(renamed.roots[0].source.as_deref(), Some("housing"));
 }
 
 #[test]
@@ -142,7 +142,10 @@ fn renamed_canonical_recipe_checks_the_escaped_output_size() {
     budget.model.max_recipe_bytes = limit;
     let edited = apply_ops(Some(&baseline), std::slice::from_ref(&op), &budget, None).unwrap();
     assert_eq!(edited.recipe_canonical_json.len(), limit);
-    assert_eq!(edited.recipe.roots[0].source, name);
+    assert_eq!(
+        edited.recipe.roots[0].source.as_deref(),
+        Some(name.as_str())
+    );
 
     budget.model.max_recipe_bytes -= 1;
     let error = apply_ops(Some(&baseline), &[op], &budget, None).unwrap_err();

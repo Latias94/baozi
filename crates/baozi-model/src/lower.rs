@@ -3,9 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use baozi_core::{
-    AuthoredTransform, Mat4, MeshId, Node, NodeId, Quat, Scene, ValidationError, Vec3,
-};
+use baozi_core::{AuthoredTransform64, MeshId, Node, NodeId, Scene, ValidationError};
 
 use crate::budget::{ModelLedger, overflow};
 use crate::csg::CsgControl;
@@ -158,28 +156,24 @@ pub(crate) fn scene_error(err: ValidationError) -> ModelError {
     ModelError::new(ModelErrorKind::SceneValidation, err.to_string())
 }
 
-fn core_trs(def: TransformDef) -> Result<AuthoredTransform, ModelError> {
+fn core_trs(def: TransformDef) -> Result<AuthoredTransform64, ModelError> {
     if def == TransformDef::default() {
-        return Ok(AuthoredTransform::IDENTITY);
+        return Ok(AuthoredTransform64::IDENTITY);
     }
-    let [translation, scaling] = [def.translate, def.scale].map(narrow);
     let [(sx, cx), (sy, cy), (sz, cz)] = def
         .rotate_deg
         .map(|angle| (angle.to_radians() * 0.5).sin_cos());
-    let transform = AuthoredTransform::Trs {
-        translation: Vec3::from_array(translation),
-        rotation: Quat::from_array(
-            [
-                sx * cy * cz - cx * sy * sz,
-                cx * sy * cz + sx * cy * sz,
-                cx * cy * sz - sx * sy * cz,
-                cx * cy * cz + sx * sy * sz,
-            ]
-            .map(|value| value as f32),
-        ),
-        scale: Vec3::from_array(scaling),
+    let transform = AuthoredTransform64::Trs {
+        translation: def.translate,
+        rotation: [
+            sx * cy * cz - cx * sy * sz,
+            cx * sy * cz + sx * cy * sz,
+            cx * cy * sz - sx * sy * cz,
+            cx * cy * cz + sx * sy * sz,
+        ],
+        scale: def.scale,
     };
-    if !transform.is_valid() {
+    if !transform.is_valid() || !transform.to_f32().is_valid() {
         return Err(ModelError::singular_transform(
             "scene node TRS is not representable in core",
         ));
@@ -187,16 +181,22 @@ fn core_trs(def: TransformDef) -> Result<AuthoredTransform, ModelError> {
     Ok(transform)
 }
 
-fn core_matrix(mat: &Mat4D) -> Result<AuthoredTransform, ModelError> {
-    let transform = AuthoredTransform::Matrix(Mat4::from_cols_array_2d(std::array::from_fn(|j| {
-        std::array::from_fn(|i| mat[i][j] as f32)
-    })));
-    if !transform.is_valid() {
+fn core_matrix(mat: &Mat4D) -> Result<AuthoredTransform64, ModelError> {
+    let transform = AuthoredTransform64::Matrix(transpose(mat));
+    if !transform.is_valid() || !transform.to_f32().is_valid() {
         return Err(ModelError::singular_transform(
             "scene node matrix is not representable in core",
         ));
     }
     Ok(transform)
+}
+
+pub(crate) fn transpose(matrix: &Mat4D) -> Mat4D {
+    std::array::from_fn(|row| std::array::from_fn(|column| matrix[column][row]))
+}
+
+fn node_matrix(node: &Node) -> Mat4D {
+    transpose(&node.local_transform_f64().to_matrix_f64())
 }
 
 fn narrow(value: Vec3D) -> [f32; 3] {

@@ -72,6 +72,11 @@ fn adjacent_placement_records_expand_in_order_and_keep_dotted_names() {
             .map(|root| root.name.as_deref())
             .collect();
         assert_eq!(names, [Some("left"), Some("middle"), Some("right")]);
-        assert!(recipe.roots.iter().all(|root| root.source == "lug12.a"));
+        assert!(
+            recipe
+                .roots
+                .iter()
+                .all(|root| root.source.as_deref() == Some("lug12.a"))
+        );
     }
 }

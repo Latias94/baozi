@@ -124,6 +124,54 @@ fn bzi_checkout_round_trips_expanded_and_template_recipes_with_typed_overrides()
 }
 
 #[test]
+fn pivot_root_can_be_edited_and_checked_out_after_definition_rename() {
+    let session = Session::new(MemoryStore::new());
+    let source = r#"bzi 1
+panel = box(20mm, 40mm, 60mm)
+node {name: front_frame, translate: [0, 72mm, 148mm], rotate: [-15deg, 0, 0],
+    children: [node {source: panel, name: face}]}
+"#;
+    let mut request = json!({"tool":"edit", "request_id":"install-pivot", "expected_head":"force_latest",
+        "ops":[{"op":"replace_recipe", "recipe":source}]});
+    let initial = commit(&session, &request.to_string());
+    let template = checkout(&session, &initial, true);
+    assert_eq!(parse(&template, &initial).recipe().roots[0].source, None);
+
+    request["request_id"] = json!("update-pivot");
+    request["ops"] = json!([
+        {"op":"rename_def", "from":"panel", "to":"trim", "rewrite_refs":true},
+        {"op":"upsert_root", "target":"append", "root":{"name":"new_frame"}},
+        {"op":"upsert_root", "target":{"name":"new_frame"},
+         "root":{"name":"new_frame", "transform":{"translate":[0,0.027,0]}}}
+    ]);
+    let edited = commit(&session, &request.to_string());
+    let expanded = checkout(&session, &edited, false);
+    let recipe = parse(&expanded, &edited);
+    let roots = &recipe.recipe().roots;
+    assert!(roots.iter().all(|root| root.source.is_none()));
+    assert_eq!(roots[0].children[0].source.as_deref(), Some("trim"));
+    assert_eq!(roots[1].transform.translate, [0.0, 0.027, 0.0]);
+
+    request["request_id"] = json!("remove-referenced-trim");
+    request["ops"] = json!([{"op":"remove_def", "name":"trim"}]);
+    assert!(run(&session, request.clone()).rejected());
+
+    request["request_id"] = json!("remove-pivot");
+    request["ops"] = json!([
+        {"op":"remove_root", "target":{"name":"front_frame"}},
+        {"op":"remove_def", "name":"trim"}
+    ]);
+    let cleaned = commit(&session, &request.to_string());
+    assert_eq!(
+        parse(&checkout(&session, &cleaned, false), &cleaned)
+            .recipe()
+            .roots
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn bzi_checkout_accepts_the_m5_252_level_selector() {
     let session = Session::new(MemoryStore::new());
     let selector = format!(r#"{}"all"{}"#, r#"{"not":"#.repeat(252), "}".repeat(252));

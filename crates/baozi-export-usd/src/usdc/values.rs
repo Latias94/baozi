@@ -21,8 +21,10 @@ const STRING: u8 = 10;
 pub(super) const TOKEN: u8 = 11;
 const ASSET: u8 = 12;
 const MATRIX4D: u8 = 15;
+const QUATD: u8 = 16;
 const QUATF: u8 = 17;
 const VEC2F: u8 = 20;
+const VEC3D: u8 = 23;
 const VEC3F: u8 = 24;
 const VEC3H: u8 = 25;
 const VEC4F: u8 = 28;
@@ -129,8 +131,10 @@ impl<'a> Body<'a> {
             Value::Double(_) => self.scalar(DOUBLE, 8, value),
             Value::Vec2(_) => self.scalar(VEC2F, 8, value),
             Value::Vec3(_) => self.scalar(VEC3F, 12, value),
+            Value::Vec3d(_) => self.scalar(VEC3D, 24, value),
             Value::Vec4(_) => self.scalar(VEC4F, 16, value),
             Value::Quat(_) => self.scalar(QUATF, 16, value),
+            Value::Quatd(_) => self.scalar(QUATD, 32, value),
             Value::Matrix(_) => self.scalar(MATRIX4D, 128, value),
             Value::Ints(values) => self.array(INT, values.len(), 4, value),
             Value::Floats(values) => self.array(FLOAT, values.len(), 4, value),
@@ -161,8 +165,10 @@ impl<'a> Body<'a> {
             "asset" => ASSET,
             "matrix4d" | "frame4d" => MATRIX4D,
             "quatf" => QUATF,
+            "quatd" => QUATD,
             "float2" | "texCoord2f" => VEC2F,
             "float3" | "point3f" | "vector3f" | "normal3f" | "color3f" | "texCoord3f" => VEC3F,
+            "double3" => VEC3D,
             "half3" | "point3h" | "vector3h" | "normal3h" | "color3h" | "texCoord3h" => VEC3H,
             "float4" | "color4f" => VEC4F,
             _ => return Err(invalid("unsupported USDC declared attribute type")),
@@ -328,8 +334,10 @@ fn numeric(value: &Value, output: &mut Output<'_, '_>) -> Result<(), ExportError
         Value::Double(number) => output.bytes(&number.to_le_bytes()),
         Value::Vec2(tuple) => output.words(tuple.iter().map(|lane| lane.to_le_bytes())),
         Value::Vec3(tuple) => output.words(tuple.iter().map(|lane| lane.to_le_bytes())),
+        Value::Vec3d(tuple) => output.words(tuple.iter().map(|lane| lane.to_le_bytes())),
         Value::Vec4(tuple) => output.words(tuple.iter().map(|lane| lane.to_le_bytes())),
         Value::Quat(tuple) => output.words(quaternion(*tuple).map(f32::to_le_bytes)),
+        Value::Quatd([w, x, y, z]) => output.words([x, y, z, w].map(|lane| lane.to_le_bytes())),
         Value::Matrix(tuple) => output.words(tuple.iter().map(|lane| lane.to_le_bytes())),
         Value::Ints(values) => {
             output.word(values.len() as u64)?;

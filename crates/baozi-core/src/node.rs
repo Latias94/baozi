@@ -40,6 +40,17 @@ pub struct Node {
     pub children: Vec<NodeId>,
     /// Transform from this node's local coordinates to its parent's, or to scene space for a root.
     pub transform: AuthoredTransform,
+    /// Double-precision local transform, when available. Use [`Self::set_transform_f64`] to
+    /// update both representations, or clear this field when replacing `transform` directly.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub transform_f64: Option<AuthoredTransform64>,
+    /// Identifies a placement authored without a geometry source. Robotics exporters can
+    /// fold its frame into its children when the node has no physics or mesh bindings.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_false"))]
+    pub transform_pivot: bool,
     /// Mesh instances owned by this node. Each instance points back to this node.
     pub mesh_instances: Vec<MeshInstanceId>,
     /// Cameras placed by this node. A camera ID may appear once here and on other nodes.
@@ -75,6 +86,8 @@ impl Default for Node {
             parent: None,
             children: Vec::new(),
             transform: AuthoredTransform::default(),
+            transform_f64: None,
+            transform_pivot: false,
             mesh_instances: Vec::new(),
             cameras: Vec::new(),
             lights: Vec::new(),
@@ -97,6 +110,22 @@ impl Node {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Sets the authored double-precision transform and its single-precision projection.
+    pub fn set_transform_f64(&mut self, exact: AuthoredTransform64) {
+        self.transform = exact.to_f32();
+        self.transform_f64 = Some(exact);
+    }
+
+    /// Returns the exact local transform, or widens the single-precision authoring.
+    pub fn local_transform_f64(&self) -> AuthoredTransform64 {
+        self.transform_f64.unwrap_or_else(|| self.transform.into())
+    }
+}
+
+#[cfg(feature = "serde")]
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// A local transform with its original representation preserved for animation and export.
@@ -155,4 +184,173 @@ impl Default for AuthoredTransform {
     fn default() -> Self {
         Self::IDENTITY
     }
+}
+
+/// A double-precision local transform with its authored representation preserved.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum AuthoredTransform64 {
+    /// Separate translation, quaternion rotation, and scale, composed as `T * R * S`.
+    Trs {
+        /// Offset along the parent frame's axes, in scene length units.
+        translation: [f64; 3],
+        /// Finite, nonzero quaternion in XYZW order. Matrix conversion uses its unit rotation.
+        rotation: [f64; 4],
+        /// Dimensionless scale along each local axis, applied before rotation.
+        scale: [f64; 3],
+    },
+    /// A column-major affine matrix with bottom row `[0, 0, 0, 1]`.
+    Matrix([[f64; 4]; 4]),
+}
+
+pub(crate) const IDENTITY_F64: [[f64; 4]; 4] = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
+
+impl AuthoredTransform64 {
+    /// Identity TRS with zero translation, identity rotation, and unit scale.
+    pub const IDENTITY: Self = Self::Trs {
+        translation: [0.0; 3],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0; 3],
+    };
+
+    /// Checks for finite TRS components and a nonzero quaternion, or a finite affine matrix.
+    /// Finite singular transforms, including zero scale, are valid.
+    pub fn is_valid(self) -> bool {
+        match self {
+            Self::Trs {
+                translation,
+                rotation,
+                scale,
+            } => {
+                translation
+                    .into_iter()
+                    .chain(rotation)
+                    .chain(scale)
+                    .all(f64::is_finite)
+                    && rotation.into_iter().any(|value| value != 0.0)
+            }
+            Self::Matrix(columns) => {
+                columns.into_iter().flatten().all(f64::is_finite)
+                    && columns.map(|column| column[3]) == IDENTITY_F64[3]
+            }
+        }
+    }
+
+    /// Returns the authored matrix or composes the TRS into a column-major affine matrix.
+    pub fn to_matrix_f64(self) -> [[f64; 4]; 4] {
+        let (translation, rotation, scale) = match self {
+            Self::Trs {
+                translation,
+                rotation,
+                scale,
+            } => (translation, rotation, scale),
+            Self::Matrix(columns) => return columns,
+        };
+        let [x, y, z, w] = scaled_rotation(rotation).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+        let factor = 2.0 / (x * x + y * y + z * z + w * w);
+        let [sx, sy, sz] = scale;
+        let [tx, ty, tz] = translation;
+        [
+            [
+                (1.0 - factor * (y * y + z * z)) * sx,
+                factor * (x * y + z * w) * sx,
+                factor * (x * z - y * w) * sx,
+                0.0,
+            ],
+            [
+                factor * (x * y - z * w) * sy,
+                (1.0 - factor * (x * x + z * z)) * sy,
+                factor * (y * z + x * w) * sy,
+                0.0,
+            ],
+            [
+                factor * (x * z + y * w) * sz,
+                factor * (y * z - x * w) * sz,
+                (1.0 - factor * (x * x + y * y)) * sz,
+                0.0,
+            ],
+            [tx, ty, tz, 1.0],
+        ]
+    }
+
+    /// Composes a child transform under this parent and returns their affine matrix.
+    pub fn compose(self, child: Self) -> Self {
+        Self::Matrix(crate::scene::compose_affine_f64(
+            self.to_matrix_f64(),
+            child.to_matrix_f64(),
+        ))
+    }
+
+    /// Narrows the authored components for single-precision consumers.
+    /// Validation can reject components outside the finite `f32` range.
+    pub fn to_f32(self) -> AuthoredTransform {
+        match self {
+            Self::Trs {
+                translation,
+                rotation,
+                scale,
+            } => {
+                let mut narrow_rotation = Quat::from_array(rotation.map(|v| v as f32));
+                if !narrow_rotation.is_admissible_rotation()
+                    && let Some(unit) = unit_rotation(rotation)
+                {
+                    narrow_rotation = Quat::from_array(unit.map(|v| v as f32));
+                }
+                AuthoredTransform::Trs {
+                    translation: Vec3::from_array(translation.map(|v| v as f32)),
+                    rotation: narrow_rotation,
+                    scale: Vec3::from_array(scale.map(|v| v as f32)),
+                }
+            }
+            Self::Matrix(columns) => AuthoredTransform::Matrix(Mat4::from_cols_array_2d(
+                columns.map(|column| column.map(|v| v as f32)),
+            )),
+        }
+    }
+}
+
+impl From<AuthoredTransform> for AuthoredTransform64 {
+    fn from(transform: AuthoredTransform) -> Self {
+        match transform {
+            AuthoredTransform::Trs {
+                translation,
+                rotation,
+                scale,
+            } => Self::Trs {
+                translation: translation.to_array().map(f64::from),
+                rotation: rotation.to_array().map(f64::from),
+                scale: scale.to_array().map(f64::from),
+            },
+            AuthoredTransform::Matrix(matrix) => {
+                Self::Matrix(matrix.columns.map(|c| c.map(f64::from)))
+            }
+        }
+    }
+}
+
+fn unit_rotation(rotation: [f64; 4]) -> Option<[f64; 4]> {
+    let scaled = scaled_rotation(rotation)?;
+    let length = scaled
+        .into_iter()
+        .map(|lane| lane * lane)
+        .sum::<f64>()
+        .sqrt();
+    Some(scaled.map(|lane| lane / length))
+}
+
+fn scaled_rotation(rotation: [f64; 4]) -> Option<[f64; 4]> {
+    if !rotation.into_iter().all(f64::is_finite) {
+        return None;
+    }
+    let peak = rotation.into_iter().map(f64::abs).fold(0.0, f64::max);
+    if peak == 0.0 {
+        return None;
+    }
+    Some(rotation.map(|lane| lane / peak))
 }

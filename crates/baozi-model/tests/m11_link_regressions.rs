@@ -40,10 +40,8 @@ fn named(scene: &Scene, name: &str) -> NodeId {
 }
 
 fn world_frame(scene: &Scene, node: NodeId) -> Mat4D {
-    let local = core_affine_to_row_major(scene[node].transform.to_matrix());
-    scene[node]
-        .parent
-        .map_or(local, |parent| mul(&world_frame(scene, parent), &local))
+    let columns = scene.compute_world_transforms_f64()[node.index()];
+    std::array::from_fn(|row| std::array::from_fn(|column| columns[column][row]))
 }
 
 fn instance_bounds(scene: &Scene, instance: MeshInstanceId, frame: &Mat4D) -> Aabb64 {
@@ -242,7 +240,7 @@ fn mounted_joint_keeps_the_bottom_mating_center_at_the_pivot() {
 }
 
 #[test]
-fn ancestor_uniform_scale_preserves_metric_link_mass_and_inertia() {
+fn local_uniform_scale_preserves_metric_link_mass_and_inertia() {
     let mut document = json!({
         "schema_version": 1,
         "defs": {
@@ -260,22 +258,22 @@ fn ancestor_uniform_scale_preserves_metric_link_mass_and_inertia() {
     document["roots"] = json!([{
         "source": "unit", "transform": {"scale": [2, 2, 2]}, "children": [child]
     }]);
-    let inherited = compile(&document, &mut NoopAssetResolver).unwrap();
-    for scene in [&direct, &inherited] {
-        let node = named(scene, "body");
-        let body = scene[node].rigid_body.unwrap();
-        near([body.mass_kg], [8.0]);
-        near(body.center_of_mass, [0.5, 1.0, -1.0]);
-        near(
-            body.inertia_tensor,
-            [16.0 / 3.0, 16.0 / 3.0, 16.0 / 3.0, 0.0, 0.0, 0.0],
-        );
-        let world = world_frame(scene, node);
-        assert_eq!(world, IDENTITY);
-        let bounds = instance_bounds(scene, scene[node].mesh_instances[0], &world);
-        near(bounds.min, [-0.5, 0.0, -2.0]);
-        near(bounds.max, [1.5, 2.0, 0.0]);
-    }
+    let error = compile(&document, &mut NoopAssetResolver).unwrap_err();
+    assert_eq!(error.kind, ModelErrorKind::InvalidRecipe);
+    assert!(error.message.contains("unit scale"), "{error}");
+    let node = named(&direct, "body");
+    let body = direct[node].rigid_body.unwrap();
+    near([body.mass_kg], [8.0]);
+    near(body.center_of_mass, [0.5, 1.0, -1.0]);
+    near(
+        body.inertia_tensor,
+        [16.0 / 3.0, 16.0 / 3.0, 16.0 / 3.0, 0.0, 0.0, 0.0],
+    );
+    let world = world_frame(&direct, node);
+    assert_eq!(world, IDENTITY);
+    let bounds = instance_bounds(&direct, direct[node].mesh_instances[0], &world);
+    near(bounds.min, [-0.5, 0.0, -2.0]);
+    near(bounds.max, [1.5, 2.0, 0.0]);
 }
 
 #[test]
@@ -289,10 +287,10 @@ fn metric_inertia_follows_the_delivered_axes_under_a_rotated_parent() {
             },
             "roots": [{
                 "source": "box",
-                "transform": {"translate": [16_777_217, 0, 0], "rotate_deg": [37.123456, 0, 0], "scale": [2, 2, 2]},
+                "transform": {"translate": [16_777_217, 0, 0], "rotate_deg": [37.123456, 0, 0]},
                 "children": [{
                     "source": "shifted", "name": "body", "rigid_body": {"kind": "dynamic", "density_kg_m3": 1},
-                    "transform": {"rotate_deg": [-15.4321, 0, 0]}
+                    "transform": {"rotate_deg": [-15.4321, 0, 0], "scale": [2, 2, 2]}
                 }]
             }]
         }),
@@ -330,7 +328,7 @@ fn metric_inertia_follows_the_delivered_axes_under_a_rotated_parent() {
 }
 
 #[test]
-fn joint_only_trs_recovers_a_rounded_parent_origin() {
+fn joint_only_trs_preserves_a_small_offset_under_a_distant_parent() {
     let scene = compile(
         &json!({
             "schema_version": 1,
@@ -381,7 +379,7 @@ fn nested_mount_inherits_the_folded_group_frame() {
             },
             "roots": [{
                 "source": "shifted", "name": "body", "rigid_body": {"kind": "dynamic", "density_kg_m3": 1},
-                "transform": {"translate": [16_777_217, 0, 0], "scale": [2, 2, 2]}
+                "transform": {"translate": [16_777_217, 0, 0]}
             }]
         }),
         &mut NoopAssetResolver,
@@ -391,21 +389,21 @@ fn nested_mount_inherits_the_folded_group_frame() {
     let tip = named(&scene, "tip");
     assert_eq!(scene.nodes.len(), 2);
     assert_eq!(scene[tip].parent, Some(body));
-    near([scene[body].rigid_body.unwrap().mass_kg], [16.0]);
+    near([scene[body].rigid_body.unwrap().mass_kg], [2.0]);
     let rest = world_frame(&scene, tip);
-    near(transform_point(&rest, [0.0; 3]), [16_777_221.0, 9.0, 0.0]);
+    near(transform_point(&rest, [0.0; 3]), [16_777_219.0, 4.5, 0.0]);
     let physics = scene[tip].rigid_body.unwrap();
-    near([physics.mass_kg], [8.0]);
-    near(physics.center_of_mass, [0.0, 1.0, 0.0]);
+    near([physics.mass_kg], [1.0]);
+    near(physics.center_of_mass, [0.0, 0.5, 0.0]);
     let pose = mul(&rest, &rotate_deg([0.0, 0.0, 90.0]));
     for &instance in &scene[tip].mesh_instances {
         near(
             center(instance_bounds(&scene, instance, &rest)),
-            [16_777_221.0, 10.0, 0.0],
+            [16_777_219.0, 5.0, 0.0],
         );
         near(
             center(instance_bounds(&scene, instance, &pose)),
-            [16_777_220.0, 9.0, 0.0],
+            [16_777_218.5, 4.5, 0.0],
         );
     }
 }

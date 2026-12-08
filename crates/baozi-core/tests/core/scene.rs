@@ -17,6 +17,34 @@ fn world_origins(scene: &Scene) -> Vec<[f32; 3]> {
 }
 
 #[test]
+fn exact_locals_validate_and_compose_with_legacy_parents() {
+    let mut scene = Scene::new();
+    let mut parent = Node::new();
+    parent.transform = translation([0.0, 2.0, 0.0]);
+    let parent = scene.add_root_node(parent);
+    let mut node = Node::new();
+    let exact = AuthoredTransform64::Trs {
+        translation: [0.027, 0.0, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0; 3],
+    };
+    node.set_transform_f64(exact);
+    let id = scene.add_child_node(parent, node).unwrap();
+    scene.validate().unwrap();
+    assert_eq!(scene[id].local_transform_f64(), exact);
+    assert_eq!(scene[id].transform, translation([0.027, 0.0, 0.0]));
+    assert_eq!(
+        scene.compute_world_transforms_f64()[id.index()][3],
+        [0.027, 2.0, 0.0, 1.0]
+    );
+
+    let mut matrix = exact.to_matrix_f64();
+    matrix[0][3] = f64::EPSILON;
+    scene[id].transform_f64 = Some(AuthoredTransform64::Matrix(matrix));
+    assert!(matches!(scene.validate(), Err(ValidationError::InvalidTransform(node)) if node == id));
+}
+
+#[test]
 fn world_transforms_follow_branches_from_multiple_roots_in_arena_order() {
     let scene = Scene {
         roots: vec![NodeId(3), NodeId(2)],

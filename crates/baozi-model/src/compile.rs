@@ -193,6 +193,7 @@ pub(crate) struct Placement {
     pub(crate) name: Option<String>,
     pub(crate) material: Option<MaterialSlotId>,
     pub(crate) children: Vec<Placement>,
+    pub(crate) pivot: bool,
     pub(crate) mount: Option<Box<Mount>>,
     pub(crate) legacy_mate: Option<Box<MatingPatch>>,
     pub(crate) skin: Option<Arc<SkinBindDef>>,
@@ -304,6 +305,8 @@ pub fn compile_recipe(
         cleanup_reports,
         ..
     } = eval;
+    // Generated images precede the imported scenes appended during lowering.
+    let generated_images = scene.images.len();
     let mut lowerer = SceneLowerer::new(scene, ledger, control, options.smooth_angle_deg);
     lowerer.normal_weighting = options.normal_weighting;
     lowerer.validate_f32_export_precision = options.validate_f32_export_precision;
@@ -314,12 +317,15 @@ pub fn compile_recipe(
     lowerer.animations(&recipe.animations, &recipe.motions, &mut diagnostics)?;
     lowerer.validate_skin_animation_budget()?;
     lowerer.finish_mating(options.embed_mating_metadata, &mut diagnostics)?;
+    let image_count = lowerer.scene.images.len();
     surface::retain_live_atlases(
         &mut lowerer.scene,
         baked_textures,
         &mut lowerer.ledger,
         control,
     )?;
+    let discarded_atlases = image_count - lowerer.scene.images.len();
+    lowerer.prune_appearance(generated_images - discarded_atlases)?;
     control.check()?;
     if let Some(cancel) = control.cancel {
         lowerer
@@ -394,6 +400,7 @@ struct PlacementPath<'a> {
     group: Option<&'a str>,
     parent: Option<&'a Self>,
     index: usize,
+    has_source: bool,
 }
 
 impl PlacementPath<'_> {
@@ -405,11 +412,7 @@ impl PlacementPath<'_> {
             .map(|entry| entry.index)
             .collect();
         indices.reverse();
-        error.at_placement(
-            instance.name.as_deref().unwrap_or(&instance.source),
-            self.group,
-            &indices,
-        )
+        error.at_placement(instance.label(), self.group, &indices)
     }
 }
 
@@ -431,6 +434,7 @@ impl Evaluator<'_, '_> {
                 group,
                 parent: path,
                 index,
+                has_source: instance.source.is_some(),
             };
             placements.push(
                 self.instance(instance, depth, parent, &path)
@@ -447,7 +451,12 @@ impl Evaluator<'_, '_> {
         parent: Option<&Arc<Evaluated>>,
         path: &PlacementPath<'_>,
     ) -> Result<Placement, ModelError> {
-        let value = self.eval(&instance.source)?;
+        let value = if let Some(source) = &instance.source {
+            self.eval(source)?
+        } else {
+            self.ledger.charge_buffer(1, size_of::<Evaluated>())?;
+            Arc::new(Evaluated::new(Shape::Group(Arc::from([])), None))
+        };
         let mut authored = instance.transform;
         let link = self.link(instance)?;
         let mut mat = matrix(authored);
@@ -523,6 +532,7 @@ impl Evaluator<'_, '_> {
             name: instance.name.clone(),
             material,
             children,
+            pivot: instance.source.is_none(),
             mount,
             legacy_mate: None,
             skin,
@@ -596,6 +606,7 @@ impl Placement {
             name: None,
             material: None,
             children: Vec::new(),
+            pivot: false,
             mount: None,
             legacy_mate: None,
             skin: None,

@@ -9,7 +9,6 @@ use glam::{DMat3, DMat4, DQuat, DVec3};
 
 use super::{
     layer::{Layer, Prim, PropertyValue, Value},
-    matrix_values,
     project::numbered_name,
 };
 
@@ -278,7 +277,7 @@ fn joint_rest_frame(
         std::iter::successors(Some(id), |&id| scene[id].parent).take_while(|&id| Some(id) != body)
     {
         ctx.check_cancelled()?;
-        let local = DMat4::from_cols_array(&matrix_values(scene[id].transform.to_matrix()));
+        let local = DMat4::from_cols_array_2d(&scene[id].local_transform_f64().to_matrix_f64());
         rest = local * rest;
     }
     let [x_axis, y_axis, z_axis] =

@@ -10,7 +10,7 @@ use crate::{
     Build, MeshTransform,
     build::{GeometryPlacement, reserve_map},
     copy_text, invalid,
-    numbers::{floats, scalar},
+    numbers::{floats, floats64, scalar},
     orientation, push,
     xml::Element,
 };
@@ -174,8 +174,12 @@ impl<'a> Assets<'a> {
                 .parse("refpos", floats)?
                 .map_or(Vec3::ZERO, Vec3::from),
             ref_rotation: attributes
-                .parse("refquat", |value| floats(value).and_then(orientation::quat))?
-                .unwrap_or(Quat::IDENTITY),
+                .parse("refquat", |value| {
+                    floats64(value).and_then(orientation::quat)
+                })?
+                .map_or(Quat::IDENTITY, |rotation| {
+                    Quat::from_array(rotation.map(|lane| lane as f32))
+                }),
         };
         build.mesh(
             node,

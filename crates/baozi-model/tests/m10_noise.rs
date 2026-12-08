@@ -80,6 +80,13 @@ texture grip = normal_map {
     width: 13, height: 17,
     height_source: { kind: "diamond_knurl", cells_u: 1, cells_v: 256, depth_bp: 1000 }
 }
+material grain_finish {base_color_texture: {texture: grain}, normal_texture: {texture: relief}}
+material cell_finish {base_color_texture: {texture: cells}, normal_texture: {texture: pits}}
+material grip_finish {normal_texture: {texture: grip}}
+panel = box(1, 1, 1)
+root {source: panel, material: grain_finish}
+root {source: panel, material: cell_finish}
+root {source: panel, material: grip_finish}
 "#;
     let budget = ModelBudget::default();
     let limits = TextParseBudget::default();

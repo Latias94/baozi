@@ -434,7 +434,7 @@ fn face_tag_binding_splits_shared_vertices_before_csr_and_bills_extra_copies() {
             assertion: Default::default(),
         },
     );
-    recipe.roots[0].source = "paint".into();
+    recipe.roots[0].source = Some("paint".into());
     let model = compile(&recipe);
     assert_eq!(model.scene.meshes[0].primitives.len(), 2);
     for (primitive, (vertices, unique)) in model.scene.meshes[0]
@@ -462,7 +462,7 @@ fn overlapping_face_rules_must_agree_on_a_joint() {
             assertion: Default::default(),
         },
     );
-    recipe.roots[0].source = "tagged".into();
+    recipe.roots[0].source = Some("tagged".into());
     let conflict = error(&recipe);
     assert_eq!(conflict.kind, ModelErrorKind::InvalidRecipe);
     assert!(conflict.message.contains("cap_top") && conflict.message.contains("marked"));

@@ -3,13 +3,12 @@ use std::sync::Arc;
 
 use baozi_core::{CollisionRole, MeshInstanceId, Node, NodeId};
 
-use super::{SceneLowerer, core_matrix, core_trs, geometry, scene_error};
+use super::{SceneLowerer, core_matrix, core_trs, geometry, node_matrix, scene_error};
 use crate::budget::overflow;
 use crate::compile::{Placement, Shape};
 use crate::error::{ModelError, ModelErrorKind};
-use crate::external::core_affine_to_row_major;
 use crate::material::MaterialSlotId;
-use crate::math::{IDENTITY, Mat4D, invert_affine, mul, trs};
+use crate::math::{IDENTITY, Mat4D, det3, dot, invert_affine, mul};
 use crate::socket::Socket;
 
 mod link;
@@ -18,12 +17,32 @@ mod link;
 struct Context<'a> {
     parent: Option<NodeId>,
     exact: Mat4D,
-    actual: Mat4D,
+    exact_node_frame: Mat4D,
     pending: Mat4D,
     inherited_material: Option<MaterialSlotId>,
     reconcile_mating: bool,
+    scaled_ancestor: bool,
     path: &'a str,
     depth: usize,
+}
+
+fn placement_scale(placement: &Placement) -> bool {
+    placement.authored.map_or_else(
+        || has_scale(&placement.mat),
+        |authored| authored.scale != [1.0; 3],
+    )
+}
+
+fn has_scale(matrix: &Mat4D) -> bool {
+    let columns: [[f64; 3]; 3] =
+        std::array::from_fn(|i| [matrix[0][i], matrix[1][i], matrix[2][i]]);
+    det3(matrix) <= 0.0
+        || columns.iter().enumerate().any(|(i, &a)| {
+            columns[..=i].iter().enumerate().any(|(j, &b)| {
+                let expected = if i == j { 1.0 } else { 0.0 };
+                (dot(a, b) - expected).abs() > 64.0 * f64::EPSILON
+            })
+        })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,10 +80,11 @@ impl SceneLowerer<'_> {
             &Context {
                 parent: None,
                 exact: IDENTITY,
-                actual: IDENTITY,
+                exact_node_frame: IDENTITY,
                 pending: IDENTITY,
                 inherited_material: None,
                 reconcile_mating: false,
+                scaled_ancestor: false,
                 path: &path,
                 depth: 1,
             },
@@ -92,18 +112,14 @@ impl SceneLowerer<'_> {
         content.inherited_material = material;
         content.path = &path;
         content.depth += 1;
+        content.scaled_ancestor |= placement_scale(placement);
         let content_node = content.parent.expect("placement has a scene node");
-        let exact_to_local = if placement.link.is_some() {
-            content.pending
-        } else {
-            mul(&invert_affine(&content.actual)?, &content.exact)
-        };
         let geometry_exact = mul(&content.exact, &placement.value.mat);
         self.publish_sockets(placement, &path, &geometry_exact)?;
         let mut anonymous_index = 0;
-        if let Some(link) = &placement.link {
+        let mass = if let Some(link) = &placement.link {
             self.emit_link(placement, link, &content, &mut anonymous_index)
-                .map_err(|error| error.at_node(&path))?;
+                .map_err(|error| error.at_node(&path))?
         } else {
             self.emit_shape(placement, &content, &geometry_exact, material, None)?;
             if let Shape::Group(children) = &placement.value.shape {
@@ -111,18 +127,20 @@ impl SceneLowerer<'_> {
                     exact: geometry_exact,
                     pending: mul(&content.pending, &placement.value.mat),
                     reconcile_mating: content.reconcile_mating || placement.value.reconcile_mating,
+                    scaled_ancestor: content.scaled_ancestor || has_scale(&placement.value.mat),
                     ..content
                 };
                 self.children(children, &source, &mut anonymous_index, None)?;
             }
-        }
+            None
+        };
         let mut nodes = PlacedNodes {
             node: content_node,
             target,
             geometry: start..self.scene.nodes.len(),
             subtree: start..self.scene.nodes.len(),
-            residual: exact_to_local,
-            fitted_world: content.reconcile_mating.then_some(content.actual),
+            residual: content.pending,
+            fitted_world: content.reconcile_mating.then_some(content.exact_node_frame),
         };
         self.children(
             &placement.children,
@@ -130,6 +148,10 @@ impl SceneLowerer<'_> {
             &mut anonymous_index,
             Some(&nodes),
         )?;
+        if let Some(body) = placement.link.as_ref().and_then(|link| link.rigid_body) {
+            self.finish_link(body, placement.pivot, &content, mass)
+                .map_err(|error| error.at_node(&path))?;
+        }
         nodes.subtree.end = self.scene.nodes.len();
         Ok(nodes)
     }
@@ -158,10 +180,11 @@ impl SceneLowerer<'_> {
         }
         let mut node = Node::new();
         node.name.clone_from(&placement.name);
+        node.transform_pivot = placement.pivot;
         if let Some(authored) = placement.authored {
-            node.transform = core_trs(authored)?;
+            node.set_transform_f64(core_trs(authored)?);
             if context.pending != IDENTITY {
-                let authored = trs(authored.translate, authored.rotate_deg, authored.scale);
+                let authored = node_matrix(&node);
                 context.pending = mul(
                     &invert_affine(&authored)?,
                     &mul(&context.pending, &authored),
@@ -170,10 +193,7 @@ impl SceneLowerer<'_> {
         } else {
             context.pending = mul(&context.pending, &placement.mat);
         }
-        context.actual = mul(
-            &context.actual,
-            &core_affine_to_row_major(node.transform.to_matrix()),
-        );
+        context.exact_node_frame = mul(&context.exact_node_frame, &node_matrix(&node));
         let id = self.add_node(context.parent, node)?;
         context.parent = Some(id);
         self.register_placement(placement, id)?;
@@ -200,11 +220,8 @@ impl SceneLowerer<'_> {
 
     fn frame_node(&mut self, context: &mut Context<'_>, matrix: &Mat4D) -> Result<(), ModelError> {
         let mut node = Node::new();
-        node.transform = core_matrix(matrix)?;
-        context.actual = mul(
-            &context.actual,
-            &core_affine_to_row_major(node.transform.to_matrix()),
-        );
+        node.set_transform_f64(core_matrix(matrix)?);
+        context.exact_node_frame = mul(&context.exact_node_frame, matrix);
         context.parent = Some(self.add_node(context.parent, node)?);
         Ok(())
     }
@@ -279,14 +296,18 @@ impl SceneLowerer<'_> {
         link_role: Option<LinkGeometryRole>,
     ) -> Result<Option<MeshInstanceId>, ModelError> {
         let node = context.parent.expect("placement has a scene node");
-        let actual = &context.actual;
+        let actual = &context.exact_node_frame;
         let mut geometry_actual = if link_role.is_some() {
             IDENTITY
         } else {
             *actual
         };
         let mut geometry_exact = *geometry_exact;
-        let mut residual = mul(&invert_affine(&geometry_actual)?, &geometry_exact);
+        let mut residual = if link_role.is_some() {
+            geometry_exact
+        } else {
+            mul(&context.pending, &placement.value.mat)
+        };
         // Pending transforms still have to be baked into the mesh. In
         // particular, implicit array offsets have no corresponding node TRS.
         let key = if placement.skin.is_none() && link_role.is_none() && context.pending == IDENTITY

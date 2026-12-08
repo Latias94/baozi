@@ -108,8 +108,8 @@ fn joint_local(
     meters_per_unit: f64,
     cancellation: Option<&CancellationToken>,
 ) -> Result<[[f64; 4]; 4], EvalError> {
-    let rest = node.transform.to_matrix();
-    let mut columns = rest.columns.map(|col| col.map(f64::from));
+    let rest = node.local_transform_f64().to_matrix_f64();
+    let mut columns = rest;
     match joint.kind {
         KinematicJointKind::Revolute | KinematicJointKind::Continuous => {
             let [x, y, z] = unit(joint.axis);
@@ -133,7 +133,7 @@ fn joint_local(
                 ],
             ];
             for (column, direction) in columns.iter_mut().zip(rotation) {
-                let [x, y, z] = rest.transform_vector3_f64(direction);
+                let [x, y, z] = transform_vector(&rest, direction);
                 *column = [x, y, z, 0.0];
             }
         }
@@ -162,17 +162,17 @@ pub(crate) fn prismatic_axis(
     meters_per_unit: f64,
     cancellation: Option<&CancellationToken>,
 ) -> Result<([f64; 3], f64), EvalError> {
-    let local_direction = node.transform.to_matrix().transform_vector3_f64(unit(axis));
+    let local_direction = transform_vector(&node.local_transform_f64().to_matrix_f64(), unit(axis));
     let mut world_direction = local_direction;
     let mut parent = node.parent;
     let mut depth = 0;
     while let Some(id) = parent {
         checkpoint(cancellation, depth)?;
         let ancestor = &scene[id];
-        world_direction = ancestor
-            .transform
-            .to_matrix()
-            .transform_vector3_f64(world_direction);
+        world_direction = transform_vector(
+            &ancestor.local_transform_f64().to_matrix_f64(),
+            world_direction,
+        );
         parent = ancestor.parent;
         depth += 1;
     }
@@ -191,6 +191,10 @@ pub(crate) fn prismatic_axis(
 fn unit(axis: [f64; 3]) -> [f64; 3] {
     let norm = length(axis);
     axis.map(|component| component / norm)
+}
+
+fn transform_vector(columns: &[[f64; 4]; 4], [x, y, z]: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| columns[0][i] * x + columns[1][i] * y + columns[2][i] * z)
 }
 
 fn length([x, y, z]: [f64; 3]) -> f64 {

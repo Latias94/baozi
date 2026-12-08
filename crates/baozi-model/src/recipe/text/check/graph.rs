@@ -493,7 +493,11 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
         if let Some(name) = &instance.name {
             targets::validate_name(name)?;
         }
-        let shape = self.definition(&instance.source, depth)?;
+        instance.validate_pivot()?;
+        let shape = match instance.source.as_deref() {
+            Some(source) => self.definition(source, depth)?,
+            None => Shape::assembly(Children::None, AssemblyContents::default()),
+        };
         if let Some(collision) = &instance.collision {
             self.source_with_bounds(collision, "collision", depth)?;
         }
@@ -516,18 +520,14 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             }
             self.validate_skin(skin)?;
         }
-        if let Some(attach) = &instance.attach {
-            let parent = path.parent.filter(|_| !instance.ground).ok_or_else(|| {
-                ModelError::new(
-                    ModelErrorKind::InvalidRecipe,
-                    "`attach` requires a parent placement and cannot be combined with `ground`",
-                )
-            })?;
+        if let (Some(attach), Some(source)) = (&instance.attach, instance.source.as_deref()) {
             // A mount resolves against the sources, before either explicit child tree is added.
-            let parent_source = &parent.instance.source;
+            let parent_source = path.parent.filter(|_| !instance.ground)
+                .and_then(|parent| parent.instance.source.as_deref())
+                .ok_or_else(|| invalid("`attach` requires a parent placement with a source and cannot be combined with `ground`"))?;
             match attach {
                 AttachToParent::OnTop { .. } => {
-                    self.require_stack(parent_source, &instance.source)?;
+                    self.require_stack(parent_source, source)?;
                 }
                 AttachToParent::Socket {
                     parent_socket,
@@ -535,7 +535,7 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                     ..
                 } => {
                     self.require_socket(parent_source, parent_socket)?;
-                    self.require_socket(&instance.source, child_socket)?;
+                    self.require_socket(source, child_socket)?;
                 }
             }
         }
@@ -664,9 +664,11 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
     ) -> Result<SocketMatch, ModelError> {
         let mut found = SocketMatch::Missing;
         for placement in placements {
-            let source = self.find_socket(&placement.source, name, depth)?;
+            if let Some(source) = placement.source.as_deref() {
+                found = found.merge(self.find_socket(source, name, depth)?);
+            }
             let explicit = self.placement_sockets(&placement.children, name, depth + 1)?;
-            found = found.merge(source.merge(explicit));
+            found = found.merge(explicit);
             if found == SocketMatch::Ambiguous {
                 break;
             }
@@ -693,11 +695,7 @@ impl PlacementPath<'_, '_> {
         }
         let path = || std::iter::successors(Some(self), |entry| entry.parent);
         let len = path().count();
-        let name = self
-            .instance
-            .name
-            .as_deref()
-            .unwrap_or(&self.instance.source);
+        let name = self.instance.label();
         let allocation = ledger
             .charge_buffer(len, size_of::<usize>())
             .and_then(|()| ledger.charge_memory(size_of::<ModelErrorSubject>()))

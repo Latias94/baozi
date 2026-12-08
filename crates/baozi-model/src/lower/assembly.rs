@@ -1,6 +1,7 @@
 use baozi_core::{
-    AuthoredTransform, FrontFaceWinding, Handedness, MaterialId, MetadataValue, Node, NodeId,
-    Positions, Scene,
+    AnimationTarget, AuthoredTransform, FrontFaceWinding, GltfAnimationPointer, GltfPointerHost,
+    Handedness, ImageData, ImageId, MaterialId, MetadataValue, Node, NodeId, Positions, SamplerId,
+    Scene, TextureId,
 };
 
 use super::placement::LinkGeometryRole;
@@ -20,6 +21,137 @@ mod accounting;
 pub(crate) use accounting::{bill_material_clone, bill_scene_clone};
 
 impl SceneLowerer<'_> {
+    pub(crate) fn prune_appearance(&mut self, generated_images: usize) -> Result<(), ModelError> {
+        let scene = &mut self.scene;
+        let ledger = &mut self.ledger;
+        let control = self.control;
+        // Recipes with only the fallback material do not need a heap remap.
+        let mut inline_material = [None];
+        let mut material_remap = Vec::new();
+        let materials = if scene.materials.len() > 1 {
+            material_remap = remap_buffer(scene.materials.len(), ledger)?;
+            material_remap.as_mut_slice()
+        } else {
+            ledger.charge_work(scene.materials.len())?;
+            &mut inline_material[..scene.materials.len()]
+        };
+        let mut textures = remap_buffer(scene.textures.len(), ledger)?;
+        let mut images = remap_buffer(scene.images.len(), ledger)?;
+        let mut samplers = remap_buffer(scene.samplers.len(), ledger)?;
+
+        for primitive in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
+            control.check()?;
+            ledger.charge_work(1 + primitive.material_variants.len())?;
+            for id in primitive
+                .material
+                .into_iter()
+                .chain(primitive.material_variants.iter().map(|&(_, id)| id))
+            {
+                materials[id.index()] = Some(0);
+            }
+        }
+        for channel in scene.animations.iter().flat_map(|clip| &clip.channels) {
+            control.check()?;
+            ledger.charge_work(1)?;
+            if let Some((_, id)) = material_pointer(&channel.target) {
+                materials[id.index()] = Some(0);
+            }
+        }
+        if let Some(vrm) = &scene.vrm {
+            for id in vrm.referenced_materials() {
+                control.check()?;
+                ledger.charge_work(1)?;
+                materials[id.index()] = Some(0);
+            }
+            for id in vrm.referenced_images() {
+                images[id.index()] = Some(0);
+            }
+        }
+
+        compact(&mut scene.materials, materials, |_, _| {});
+        for material in &scene.materials {
+            control.check()?;
+            ledger.charge_work(material.bindings.len())?;
+            for binding in &material.bindings {
+                textures[binding.texture.index()] = Some(0);
+            }
+        }
+        compact(&mut scene.textures, &mut textures, |_, _| {});
+        for texture in &scene.textures {
+            control.check()?;
+            images[texture.image.index()] = Some(0);
+            if let Some(id) = texture.sampler {
+                samplers[id.index()] = Some(0);
+            }
+        }
+        compact(&mut scene.images, &mut images, |index, image| {
+            if index < generated_images
+                && let ImageData::Encoded { bytes, .. } = &image.data
+            {
+                ledger.release_texture_bytes(bytes.len());
+            }
+        });
+        compact(&mut scene.samplers, &mut samplers, |_, _| {});
+
+        let material_id =
+            |id: MaterialId| MaterialId(materials[id.index()].expect("live material"));
+        let image_id = |id: ImageId| ImageId(images[id.index()].expect("live image"));
+        for primitive in scene
+            .meshes
+            .iter_mut()
+            .flat_map(|mesh| &mut mesh.primitives)
+        {
+            control.check()?;
+            primitive.material = primitive.material.map(material_id);
+            for (_, id) in &mut primitive.material_variants {
+                *id = material_id(*id);
+            }
+        }
+        for channel in scene
+            .animations
+            .iter_mut()
+            .flat_map(|clip| &mut clip.channels)
+        {
+            control.check()?;
+            if let Some((pointer, old)) = material_pointer(&channel.target) {
+                let mapped = material_id(old);
+                if mapped != old {
+                    let pointer = pointer
+                        .with_host(GltfPointerHost::Material(mapped))
+                        .expect("material pointer");
+                    let path = pointer.to_string();
+                    ledger.charge_memory(path.len())?;
+                    channel.target = AnimationTarget::Pointer(path);
+                }
+            }
+        }
+        if let Some(vrm) = &mut scene.vrm {
+            vrm.remap_references(Some, |id| Some(material_id(id)), |id| Some(image_id(id)))
+                .map_err(scene_error)?;
+        }
+        for material in &mut scene.materials {
+            control.check()?;
+            for binding in &mut material.bindings {
+                binding.texture =
+                    TextureId(textures[binding.texture.index()].expect("live texture"));
+            }
+        }
+        for texture in &mut scene.textures {
+            control.check()?;
+            texture.image = image_id(texture.image);
+            texture.sampler = texture
+                .sampler
+                .map(|id| SamplerId(samplers[id.index()].expect("live sampler")));
+        }
+        ledger.release_memory(
+            [material_remap, textures, images, samplers]
+                .into_iter()
+                .map(|map| map.len() * size_of::<Option<u32>>())
+                .sum(),
+        );
+        Ok(())
+    }
+
     pub(super) fn external(
         &mut self,
         source: &Scene,
@@ -31,7 +163,7 @@ impl SceneLowerer<'_> {
         let mat = mul(residual, &scene_space_matrix(source.space)?);
         let mut placement = Node::new();
         placement.name = source.name.take();
-        placement.transform = core_matrix(&mat)?;
+        placement.set_transform_f64(core_matrix(&mat)?);
         let authored_metadata = std::mem::take(&mut source.metadata);
         if !authored_metadata.is_empty() {
             placement.metadata.insert(
@@ -106,7 +238,7 @@ impl SceneLowerer<'_> {
                 let mut transforms = Vec::with_capacity(placed.placements().len());
                 for local in placed.placements() {
                     self.control.check()?;
-                    transforms.push(core_matrix(&mul(&basis, &local))?);
+                    transforms.push(core_matrix(&mul(&basis, &local))?.to_f32());
                 }
                 instance.collision_role = role;
                 instance.instance_transforms = Some(transforms);
@@ -156,6 +288,42 @@ impl SceneLowerer<'_> {
         }
         Ok(())
     }
+}
+
+fn remap_buffer(count: usize, ledger: &mut ModelLedger) -> Result<Vec<Option<u32>>, ModelError> {
+    ledger.charge_work(count)?;
+    ledger.charge_buffer(count, size_of::<Option<u32>>())?;
+    let mut map = Vec::new();
+    map.try_reserve_exact(count).map_err(|_| overflow())?;
+    map.resize(count, None);
+    Ok(map)
+}
+
+fn compact<T>(arena: &mut Vec<T>, map: &mut [Option<u32>], mut each: impl FnMut(usize, &T)) {
+    let mut next = 0;
+    let mut slots = map.iter_mut().enumerate();
+    arena.retain(|item| {
+        let (index, slot) = slots.next().expect("arena remap slot");
+        if slot.is_some() {
+            *slot = Some(next);
+            next += 1;
+            true
+        } else {
+            each(index, item);
+            false
+        }
+    });
+}
+
+fn material_pointer(target: &AnimationTarget) -> Option<(GltfAnimationPointer, MaterialId)> {
+    let AnimationTarget::Pointer(path) = target else {
+        return None;
+    };
+    let pointer = GltfAnimationPointer::parse(path)?;
+    let GltfPointerHost::Material(id) = pointer.host() else {
+        return None;
+    };
+    Some((pointer, id))
 }
 
 fn prepare_external(

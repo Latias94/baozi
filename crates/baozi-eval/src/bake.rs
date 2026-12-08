@@ -416,7 +416,12 @@ impl<'a> StaticScene<'a> {
             self.options.check()?;
             let mut node = scene.nodes.get(index).cloned().unwrap_or_default();
             if let Some(&local) = pose.locals().get(index) {
-                node.transform = local;
+                if let Some(exact) = pose.exact_local(index, &node) {
+                    node.set_transform_f64(exact);
+                } else {
+                    node.transform = local;
+                    node.transform_f64 = None;
+                }
                 node.visible = pose.local_visibility()[index];
             }
             node.mesh_instances = instances;

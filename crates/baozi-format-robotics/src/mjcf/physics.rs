@@ -1,10 +1,11 @@
 use std::f64::consts::PI;
 
-use baozi_core::{Quat, RigidBodyKind, RigidBodyPhysics};
+use baozi_core::{RigidBodyKind, RigidBodyPhysics};
 use baozi_import::{ImportContext, ImportError};
 
 use crate::{
     numbers::{floats64, scalar64},
+    orientation,
     physics::{rigid_body, rotation_columns},
     xml::Element,
 };
@@ -36,8 +37,9 @@ pub(super) fn inertial(
     };
     let rotation = read_rotation(attributes.element, compiler)
         .ok()?
-        .unwrap_or(Quat::IDENTITY);
-    let rotation = (frame.rotation() * rotation).normalize()?;
+        .unwrap_or(orientation::IDENTITY);
+    let rotation =
+        orientation::normalize_rotation(orientation::multiply(frame.rotation(), rotation))?;
     rigid_body(
         mass,
         frame.transform_point(center),

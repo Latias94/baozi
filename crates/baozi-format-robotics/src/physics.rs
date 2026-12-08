@@ -46,24 +46,12 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 #[cfg(feature = "mjcf")]
-pub(crate) fn rotation_columns(rotation: baozi_core::Quat) -> [[f64; 3]; 3] {
-    let [x, y, z, w] = rotation.to_array().map(f64::from);
-    let s = 2.0 / (x * x + y * y + z * z + w * w);
-    [
-        [
-            1.0 - s * (y * y + z * z),
-            s * (x * y + z * w),
-            s * (x * z - y * w),
-        ],
-        [
-            s * (x * y - z * w),
-            1.0 - s * (x * x + z * z),
-            s * (y * z + x * w),
-        ],
-        [
-            s * (x * z + y * w),
-            s * (y * z - x * w),
-            1.0 - s * (x * x + y * y),
-        ],
-    ]
+pub(crate) fn rotation_columns(rotation: crate::orientation::Rotation) -> [[f64; 3]; 3] {
+    let [x, y, z, _] = baozi_core::AuthoredTransform64::Trs {
+        translation: [0.0; 3],
+        rotation,
+        scale: [1.0; 3],
+    }
+    .to_matrix_f64();
+    [x, y, z].map(|[x, y, z, _]| [x, y, z])
 }

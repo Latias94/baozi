@@ -1,29 +1,57 @@
-use baozi_core::Quat;
-#[cfg(any(feature = "mjcf", test))]
-use baozi_core::Vec3;
 use baozi_import::ImportError;
 
 use crate::invalid;
 
+pub(crate) type Rotation = [f64; 4];
+pub(crate) const IDENTITY: Rotation = [0.0, 0.0, 0.0, 1.0];
+
+pub(crate) fn multiply([x, y, z, w]: Rotation, [a, b, c, d]: Rotation) -> Rotation {
+    [
+        w * a + x * d + y * c - z * b,
+        w * b + y * d + z * a - x * c,
+        w * c + z * d + x * b - y * a,
+        w * d - x * a - y * b - z * c,
+    ]
+}
+
+pub(crate) fn normalize_rotation(rotation: Rotation) -> Option<Rotation> {
+    if !rotation.into_iter().all(f64::is_finite) {
+        return None;
+    }
+    let peak = rotation.into_iter().map(f64::abs).fold(0.0, f64::max);
+    if peak == 0.0 {
+        return None;
+    }
+    let scaled = rotation.map(|lane| lane / peak);
+    let length = scaled
+        .into_iter()
+        .map(|lane| lane * lane)
+        .sum::<f64>()
+        .sqrt();
+    Some(scaled.map(|lane| lane / length))
+}
+
 #[cfg(any(feature = "urdf", test))]
-pub(crate) fn urdf(rpy: [f32; 3]) -> Result<Quat, ImportError> {
+pub(crate) fn urdf(rpy: [f64; 3]) -> Result<Rotation, ImportError> {
     // Fixed-axis roll, pitch, yaw compose as Rz * Ry * Rx.
     euler(rpy, "XYZ", false)
 }
 
 #[cfg(any(feature = "mjcf", test))]
-pub(crate) fn quat([w, x, y, z]: [f32; 4]) -> Result<Quat, ImportError> {
-    Quat::from_xyzw(x, y, z, w)
-        .normalize()
-        .ok_or_else(|| invalid("quaternion must be finite and nonzero"))
+pub(crate) fn quat([w, x, y, z]: [f64; 4]) -> Result<Rotation, ImportError> {
+    normalize_rotation([x, y, z, w]).ok_or_else(|| invalid("quaternion must be finite and nonzero"))
 }
 
-pub(crate) fn euler(angles: [f32; 3], sequence: &str, degrees: bool) -> Result<Quat, ImportError> {
+pub(crate) fn euler(
+    angles: [f64; 3],
+    sequence: &str,
+    degrees: bool,
+) -> Result<Rotation, ImportError> {
     let axes: [u8; 3] = sequence
         .as_bytes()
         .try_into()
         .map_err(|_| invalid("Euler sequence must contain exactly three axes"))?;
-    let mut result = Quat::IDENTITY;
+    let mut result = IDENTITY;
     for (axis, angle) in axes.into_iter().zip(angles) {
         let index = match axis.to_ascii_lowercase() {
             b'x' => 0,
@@ -32,32 +60,33 @@ pub(crate) fn euler(angles: [f32; 3], sequence: &str, degrees: bool) -> Result<Q
             _ => return Err(invalid("Euler axes must be x, y, z, X, Y, or Z")),
         };
         let (sin, cos) = half_angle(angle, degrees)?.sin_cos();
-        let mut rotation = [0.0, 0.0, 0.0, cos as f32];
-        rotation[index] = sin as f32;
-        let rotation = Quat::from_array(rotation);
+        let mut rotation = [0.0, 0.0, 0.0, cos];
+        rotation[index] = sin;
         result = if axis.is_ascii_lowercase() {
-            result * rotation
+            multiply(result, rotation)
         } else {
-            rotation * result
+            multiply(rotation, result)
         };
     }
-    result
-        .normalize()
+    normalize_rotation(result)
         .ok_or_else(|| invalid("Euler sequence does not produce a finite rotation"))
 }
 
 #[cfg(any(feature = "mjcf", test))]
-pub(crate) fn axisangle([x, y, z, angle]: [f32; 4], degrees: bool) -> Result<Quat, ImportError> {
-    let axis = normalize([x, y, z].map(f64::from))
+pub(crate) fn axisangle(
+    [x, y, z, angle]: [f64; 4],
+    degrees: bool,
+) -> Result<Rotation, ImportError> {
+    let axis = normalize([x, y, z])
         .ok_or_else(|| invalid("axis-angle direction must be finite and nonzero"))?;
     let (sin, cos) = half_angle(angle, degrees)?.sin_cos();
     Ok(rotation(axis.map(|component| component * sin), cos))
 }
 
 #[cfg(any(feature = "mjcf", test))]
-pub(crate) fn xyaxes([xx, xy, xz, yx, yy, yz]: [f32; 6]) -> Result<Quat, ImportError> {
-    let x = [xx, xy, xz].map(f64::from);
-    let y = [yx, yy, yz].map(f64::from);
+pub(crate) fn xyaxes([xx, xy, xz, yx, yy, yz]: [f64; 6]) -> Result<Rotation, ImportError> {
+    let x = [xx, xy, xz];
+    let y = [yx, yy, yz];
     // Cross before normalizing so collinear inputs stay collinear and small
     // differences between nearly parallel axes survive.
     let z = normalize(cross(x, y))
@@ -68,33 +97,33 @@ pub(crate) fn xyaxes([xx, xy, xz, yx, yy, yz]: [f32; 6]) -> Result<Quat, ImportE
 }
 
 #[cfg(any(feature = "mjcf", test))]
-pub(crate) fn zaxis(axis: [f32; 3]) -> Result<Quat, ImportError> {
-    let direction = normalize(axis.map(f64::from))
-        .ok_or_else(|| invalid("z axis must be finite and nonzero"))?;
+pub(crate) fn zaxis(axis: [f64; 3]) -> Result<Rotation, ImportError> {
+    let direction = normalize(axis).ok_or_else(|| invalid("z axis must be finite and nonzero"))?;
     Ok(align_z(direction))
 }
 
 #[cfg(any(feature = "mjcf", test))]
-pub(crate) fn fromto([x0, y0, z0, x1, y1, z1]: [f32; 6]) -> Result<(Vec3, f32, Quat), ImportError> {
-    let start = [x0, y0, z0].map(f64::from);
-    let end = [x1, y1, z1].map(f64::from);
+pub(crate) fn fromto(
+    [x0, y0, z0, x1, y1, z1]: [f64; 6],
+) -> Result<([f64; 3], f64, Rotation), ImportError> {
+    let start = [x0, y0, z0];
+    let end = [x1, y1, z1];
     let delta = std::array::from_fn(|i| end[i] - start[i]);
     let distance = length(delta);
-    if distance == 0.0 || !distance.is_finite() || distance > f64::from(f32::MAX) {
+    if distance as f32 == 0.0 || !distance.is_finite() || distance > f64::from(f32::MAX) {
         return Err(invalid(
             "fromto endpoints must have a finite, nonzero f32 distance",
         ));
     }
-    let center = Vec3::from_array(std::array::from_fn(|i| ((start[i] + end[i]) * 0.5) as f32));
+    let center = std::array::from_fn(|i| start[i].midpoint(end[i]));
     let direction = delta.map(|component| component / distance);
-    Ok((center, distance as f32, align_z(direction)))
+    Ok((center, distance, align_z(direction)))
 }
 
-fn half_angle(angle: f32, degrees: bool) -> Result<f64, ImportError> {
+fn half_angle(angle: f64, degrees: bool) -> Result<f64, ImportError> {
     if !angle.is_finite() {
         return Err(invalid("rotation angle must be finite"));
     }
-    let angle = f64::from(angle);
     // Reduce degrees before converting to radians so large angles keep their phase.
     let radians = if degrees {
         (angle % 720.0).to_radians()
@@ -105,8 +134,8 @@ fn half_angle(angle: f32, degrees: bool) -> Result<f64, ImportError> {
 }
 
 #[cfg(any(feature = "mjcf", test))]
-fn length(value: [f64; 3]) -> f64 {
-    value.into_iter().map(|v| v * v).sum::<f64>().sqrt()
+fn length([x, y, z]: [f64; 3]) -> f64 {
+    x.hypot(y).hypot(z)
 }
 
 #[cfg(any(feature = "mjcf", test))]
@@ -121,12 +150,12 @@ fn cross([ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3]) -> [f64; 3] {
 }
 
 #[cfg(any(feature = "mjcf", test))]
-fn rotation([x, y, z]: [f64; 3], w: f64) -> Quat {
-    Quat::from_xyzw(x as f32, y as f32, z as f32, w as f32)
+fn rotation([x, y, z]: [f64; 3], w: f64) -> Rotation {
+    [x, y, z, w]
 }
 
 #[cfg(any(feature = "mjcf", test))]
-fn align_z([x, y, z]: [f64; 3]) -> Quat {
+fn align_z([x, y, z]: [f64; 3]) -> Rotation {
     if z >= 0.0 {
         let cos = (0.5 * (1.0 + z)).sqrt();
         let scale = 0.5 / cos;
@@ -135,7 +164,7 @@ fn align_z([x, y, z]: [f64; 3]) -> Quat {
 
     let radial = x.hypot(y);
     if radial == 0.0 {
-        return Quat::from_xyzw(1.0, 0.0, 0.0, 0.0);
+        return [1.0, 0.0, 0.0, 0.0];
     }
     // Near -Z, recover the half-angle cosine from the transverse component.
     let sin = (0.5 * (1.0 - z)).sqrt();
@@ -144,7 +173,7 @@ fn align_z([x, y, z]: [f64; 3]) -> Quat {
 }
 
 #[cfg(any(feature = "mjcf", test))]
-fn from_basis(basis: [[f64; 3]; 3]) -> Quat {
+fn from_basis(basis: [[f64; 3]; 3]) -> Rotation {
     let [x, y, z] = basis;
     let diagonal = [x[0], y[1], z[2]];
     let trace = diagonal.into_iter().sum::<f64>();
@@ -175,22 +204,25 @@ fn from_basis(basis: [[f64; 3]; 3]) -> Quat {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f32::consts::FRAC_PI_2;
+    use std::f64::consts::FRAC_PI_2;
 
-    const X: [f32; 3] = [1.0, 0.0, 0.0];
-    const Y: [f32; 3] = [0.0, 1.0, 0.0];
-    const Z: [f32; 3] = [0.0, 0.0, 1.0];
+    const F32_MAX: f64 = f32::MAX as f64;
 
-    fn rotate(q: Quat, [x, y, z]: [f32; 3]) -> [f32; 3] {
-        let p = q * Quat::from_xyzw(x, y, z, 0.0) * q.conjugate();
-        [p.x, p.y, p.z]
+    const X: [f64; 3] = [1.0, 0.0, 0.0];
+    const Y: [f64; 3] = [0.0, 1.0, 0.0];
+    const Z: [f64; 3] = [0.0, 0.0, 1.0];
+
+    fn rotate([a, b, c, d]: Rotation, [x, y, z]: [f64; 3]) -> [f64; 3] {
+        let [x, y, z, _] = multiply(multiply([a, b, c, d], [x, y, z, 0.0]), [-a, -b, -c, d]);
+        [x, y, z]
     }
 
-    fn assert_rotation(q: Quat, input: [f32; 3], expected: [f32; 3]) {
-        assert!((q.length() - 1.0).abs() < 1e-6);
+    fn assert_rotation(q: Rotation, input: [f64; 3], expected: [f64; 3]) {
+        let norm = q.into_iter().map(|lane| lane * lane).sum::<f64>().sqrt();
+        assert!((norm - 1.0).abs() < 1e-12);
         let actual = rotate(q, input);
         assert!(
-            (Vec3::from(actual) - Vec3::from(expected)).length() < 1e-6,
+            length(std::array::from_fn(|i| actual[i] - expected[i])) < 1e-12,
             "{actual:?} != {expected:?}"
         );
     }
@@ -218,27 +250,27 @@ mod tests {
 
     #[test]
     fn quaternion_and_axisangle_accept_extreme_finite_scales() {
-        let tiny = f32::from_bits(1);
-        assert_rotation(quat([f32::MAX, f32::MAX, 0.0, 0.0]).unwrap(), Y, Z);
+        let tiny = f64::from(f32::from_bits(1));
+        assert_rotation(quat([F32_MAX, F32_MAX, 0.0, 0.0]).unwrap(), Y, Z);
         assert_rotation(quat([0.0, 0.0, 0.0, tiny]).unwrap(), X, [-1.0, 0.0, 0.0]);
         assert_rotation(axisangle([0.0, tiny, 0.0, 90.0], true).unwrap(), Z, X);
         assert_rotation(
-            axisangle([f32::MAX, 0.0, 0.0, FRAC_PI_2], false).unwrap(),
+            axisangle([F32_MAX, 0.0, 0.0, FRAC_PI_2], false).unwrap(),
             Y,
             Z,
         );
-        assert_rotation(axisangle([0.0, 0.0, 1.0, f32::MAX], true).unwrap(), X, X);
+        assert_rotation(axisangle([0.0, 0.0, 1.0, F32_MAX], true).unwrap(), X, X);
     }
 
     #[test]
     fn xyaxes_orthogonalizes_y_and_forms_a_right_handed_basis() {
-        let tiny = f32::from_bits(1);
-        let q = xyaxes([0.0, f32::MAX, 0.0, -tiny, tiny, 0.0]).unwrap();
+        let tiny = f64::from(f32::from_bits(1));
+        let q = xyaxes([0.0, F32_MAX, 0.0, -tiny, tiny, 0.0]).unwrap();
         assert_rotation(q, X, Y);
         assert_rotation(q, Y, [-1.0, 0.0, 0.0]);
         assert_rotation(q, Z, Z);
 
-        let q = xyaxes([f32::MAX, 0.0, 0.0, f32::MAX, 0.0, tiny]).unwrap();
+        let q = xyaxes([F32_MAX, 0.0, 0.0, F32_MAX, 0.0, tiny]).unwrap();
         assert_rotation(q, X, X);
         assert_rotation(q, Y, Z);
         assert_rotation(q, Z, [0.0, -1.0, 0.0]);
@@ -248,9 +280,9 @@ mod tests {
 
     #[test]
     fn zaxis_handles_parallel_and_nearly_opposite_directions() {
-        assert_rotation(zaxis([0.0, 0.0, f32::MAX]).unwrap(), Z, Z);
+        assert_rotation(zaxis([0.0, 0.0, F32_MAX]).unwrap(), Z, Z);
         assert_rotation(
-            zaxis([0.0, 0.0, -f32::from_bits(1)]).unwrap(),
+            zaxis([0.0, 0.0, -f64::from(f32::from_bits(1))]).unwrap(),
             Z,
             [0.0, 0.0, -1.0],
         );
@@ -262,12 +294,12 @@ mod tests {
 
     #[test]
     fn fromto_computes_full_length_and_center_in_wide_precision() {
-        let (center, distance, q) = fromto([f32::MAX, 0.0, 0.0, f32::MAX, 3.0, 4.0]).unwrap();
-        assert_eq!(center, Vec3::new(f32::MAX, 1.5, 2.0));
+        let (center, distance, q) = fromto([F32_MAX, 0.0, 0.0, F32_MAX, 3.0, 4.0]).unwrap();
+        assert_eq!(center, [F32_MAX, 1.5, 2.0]);
         assert_eq!(distance, 5.0);
         assert_rotation(q, Z, [0.0, 0.6, 0.8]);
 
-        let tiny = f32::from_bits(1);
+        let tiny = f64::from(f32::from_bits(1));
         let (_, distance, q) = fromto([0.0, 0.0, tiny, 0.0, 0.0, 0.0]).unwrap();
         assert_eq!(distance, tiny);
         assert_rotation(q, Z, [0.0, 0.0, -1.0]);
@@ -275,18 +307,18 @@ mod tests {
 
     #[test]
     fn rejects_invalid_or_degenerate_orientations() {
-        assert!(urdf([f32::NAN, 0.0, 0.0]).is_err());
+        assert!(urdf([f64::NAN, 0.0, 0.0]).is_err());
         assert!(quat([0.0; 4]).is_err());
-        assert!(quat([f32::INFINITY, 0.0, 0.0, 0.0]).is_err());
+        assert!(quat([f64::INFINITY, 0.0, 0.0, 0.0]).is_err());
         assert!(euler([0.0; 3], "xy", false).is_err());
         assert!(euler([0.0; 3], "xyQ", false).is_err());
         assert!(axisangle([0.0, 0.0, 0.0, 90.0], true).is_err());
-        assert!(axisangle([1.0, 0.0, 0.0, f32::INFINITY], true).is_err());
+        assert!(axisangle([1.0, 0.0, 0.0, f64::INFINITY], true).is_err());
         assert!(xyaxes([1.0, 3.0, 7.0, 3.0, 9.0, 21.0]).is_err());
         assert!(zaxis([0.0; 3]).is_err());
-        assert!(zaxis([f32::NAN, 0.0, 0.0]).is_err());
+        assert!(zaxis([f64::NAN, 0.0, 0.0]).is_err());
         assert!(fromto([0.0; 6]).is_err());
-        assert!(fromto([f32::NAN, 0.0, 0.0, 1.0, 0.0, 0.0]).is_err());
-        assert!(fromto([-f32::MAX, 0.0, 0.0, f32::MAX, 0.0, 0.0]).is_err());
+        assert!(fromto([f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0]).is_err());
+        assert!(fromto([-F32_MAX, 0.0, 0.0, F32_MAX, 0.0, 0.0]).is_err());
     }
 }

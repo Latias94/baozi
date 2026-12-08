@@ -238,7 +238,10 @@ impl Rig {
         let rest = rig
             .joints
             .iter()
-            .map(|&id| matrix_values(scene[id].transform.to_matrix()))
+            .map(|&id| {
+                DMat4::from_cols_array_2d(&scene[id].local_transform_f64().to_matrix_f64())
+                    .to_cols_array()
+            })
             .collect();
         skeleton_prim.uniform("restTransforms", "matrix4d[]", Value::Matrices(rest));
         // Animation can name a subset of joints by path. Missing TRS tracks fall back to rest values.

@@ -71,7 +71,9 @@ impl<'a> Targets<'a> {
                     }
                 }
             }
-            self.shape(&node.source, depth)?;
+            if let Some(source) = node.source.as_deref() {
+                self.shape(source, depth)?;
+            }
             self.placements(&node.children, depth + 1)?;
         }
         Ok(())

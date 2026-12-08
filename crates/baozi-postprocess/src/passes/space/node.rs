@@ -1,11 +1,54 @@
 use baozi_core::{
-    AuthoredTransform, Axis, Camera, CameraProjection, Light, LightKind, LocalAxes, Mat4,
+    AuthoredTransform, AuthoredTransform64, Axis, Camera, CameraProjection, Light, LightKind,
+    LocalAxes, Mat4,
 };
 
 use super::{Basis, SpaceMap, signed_axis};
 use crate::{PassContext, PostProcessError};
 
 impl SpaceMap {
+    pub(super) fn transform_f64(
+        &self,
+        transform: AuthoredTransform64,
+    ) -> Result<AuthoredTransform64, PostProcessError> {
+        let converted = match transform {
+            AuthoredTransform64::Trs {
+                translation,
+                rotation: [x, y, z, w],
+                scale,
+            } => {
+                let [x, y, z] = self.basis.direction64([x, y, z]);
+                let sign = if self.basis.reflected { -1.0 } else { 1.0 };
+                AuthoredTransform64::Trs {
+                    translation: self.point(translation),
+                    rotation: [sign * x, sign * y, sign * z, w],
+                    scale: self.basis.lanes.map(|lane| scale[lane]),
+                }
+            }
+            AuthoredTransform64::Matrix(columns) => {
+                AuthoredTransform64::Matrix(std::array::from_fn(|lane| {
+                    if lane == 3 {
+                        let [x, y, z, w] = columns[3];
+                        let [x, y, z] = self.point([x, y, z]);
+                        [x, y, z, w]
+                    } else {
+                        let [x, y, z, w] = columns[self.basis.lanes[lane]];
+                        let sign = f64::from(self.basis.signs[lane]);
+                        let [x, y, z] = self.basis.direction64([x, y, z]).map(|v| v * sign);
+                        [x, y, z, w * sign / self.units]
+                    }
+                }))
+            }
+            _ => return Err(PostProcessError::invalid("unsupported local transform")),
+        };
+        if !converted.is_valid() || !converted.to_f32().is_valid() {
+            return Err(PostProcessError::invalid(
+                "invalid converted double-precision local transform",
+            ));
+        }
+        Ok(converted)
+    }
+
     pub(super) fn transform(
         &self,
         transform: AuthoredTransform,

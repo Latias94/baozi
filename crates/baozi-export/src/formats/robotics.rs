@@ -2,15 +2,17 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Write as _};
 
 use baozi_core::{
-    AnimationTarget, AuthoredTransform, GltfAnimationPointer, GltfPointerHost, Handedness,
+    AnimationTarget, AuthoredTransform64, GltfAnimationPointer, GltfPointerHost, Handedness,
     JointLimits, KinematicJoint, KinematicJointKind, Mat4, Material, MaterialId, MeshInstance,
     MeshInstanceId, MetadataMap, MetadataValue, Node, NodeId, RigidBodyPhysics, Scene, SceneSpace,
-    Vec3, physics::robotics_geometry_parent,
 };
 
 use crate::{ExportContext, ExportError};
 
 mod geometry;
+mod tree;
+
+pub(super) use tree::project;
 
 pub(super) const CARDINAL_EPSILON: f64 = 1e-12;
 
@@ -122,27 +124,30 @@ impl RoboticsSpaceMap {
     }
 
     /// Conjugation by the coordinate basis maps the quaternion's vector part as an axial vector.
-    fn pose(self, transform: AuthoredTransform, name: &str) -> Result<Pose, ExportError> {
+    fn pose(
+        self,
+        transform: AuthoredTransform64,
+        exact: bool,
+        name: &str,
+    ) -> Result<Pose, ExportError> {
         let invalid = || {
             ExportError::invalid_data(format!(
                 "robotics link {name:?} requires a rigid transform (translation and proper rotation)"
             ))
         };
         let (translation, [w, x, y, z]) = match transform {
-            AuthoredTransform::Trs {
+            AuthoredTransform64::Trs {
                 translation,
-                rotation,
+                rotation: [x, y, z, w],
                 scale,
             } => {
-                if scale != Vec3::ONE {
+                if scale != [1.0; 3] {
                     return Err(invalid());
                 }
-                let [x, y, z, w] = rotation.to_array().map(f64::from);
-                (translation.to_array().map(f64::from), [w, x, y, z])
+                (translation, [w, x, y, z])
             }
-            AuthoredTransform::Matrix(matrix) => {
-                let [x, y, z, [tx, ty, tz, _]] = matrix.to_cols_array_2d();
-                let columns = [x, y, z].map(|[x, y, z, _]| [x, y, z].map(f64::from));
+            AuthoredTransform64::Matrix([x, y, z, [tx, ty, tz, _]]) => {
+                let columns = [x, y, z].map(|[x, y, z, _]| [x, y, z]);
                 let orthonormal = columns.iter().enumerate().all(|(row, a)| {
                     columns.iter().enumerate().all(|(column, b)| {
                         let dot = a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
@@ -150,15 +155,24 @@ impl RoboticsSpaceMap {
                         (dot - expected).abs() <= 1e-6
                     })
                 });
-                if !orthonormal || matrix.determinant3x3_f64() <= 0.0 {
+                let [a, b, c] = columns;
+                let cross = [
+                    a[1] * b[2] - a[2] * b[1],
+                    a[2] * b[0] - a[0] * b[2],
+                    a[0] * b[1] - a[1] * b[0],
+                ];
+                if !orthonormal || cross.into_iter().zip(c).map(|(a, b)| a * b).sum::<f64>() <= 0.0
+                {
                     return Err(invalid());
                 }
-                ([tx, ty, tz].map(f64::from), rotation_quaternion(columns))
+                ([tx, ty, tz], rotation_quaternion(columns))
             }
             _ => return Err(invalid()),
         };
         let [x, y, z] = self.axial([x, y, z]);
         let quat = [w, x, y, z];
+        let peak = quat.into_iter().map(f64::abs).fold(0.0, f64::max);
+        let quat = quat.map(|lane| lane / peak);
         let length = quat
             .into_iter()
             .map(|value| value * value)
@@ -172,8 +186,14 @@ impl RoboticsSpaceMap {
         {
             rotation = rotation.map(|value| -value);
         }
+        let translation = self.point(translation)?;
+        let translation = if exact {
+            translation
+        } else {
+            translation.map(snap_zero)
+        };
         Ok(Pose {
-            translation: self.point(translation)?.map(snap_zero),
+            translation,
             rotation,
         })
     }
@@ -461,53 +481,6 @@ pub(super) struct Link<'a> {
     pub(super) collisions: Vec<MeshAsset>,
 }
 
-/// Projects the validated tree in authored depth-first order, then stages its link-local meshes.
-pub(super) fn project<'a>(
-    scene: &'a Scene,
-    target: Target,
-    ctx: &mut ExportContext<'_>,
-) -> Result<Vec<Link<'a>>, ExportError> {
-    ctx.check_cancelled()?;
-    let map = RoboticsSpaceMap::new(scene.space)?;
-    let mut link_names = Names::new(scene.nodes.iter().filter_map(|node| node.name.as_deref()));
-    let mut joint_names = Names::new(scene.nodes.iter().filter_map(source_joint_name));
-    let mut geometry = geometry::Projection::new(scene, map, target);
-    let mut links = Vec::with_capacity(scene.nodes.len());
-    let mut pending: Vec<_> = scene.roots.iter().rev().map(|&root| (root, None)).collect();
-    while let Some((id, parent)) = pending.pop() {
-        ctx.check_cancelled()?;
-        let node = &scene[id];
-        let name = link_names.allocate(node.name.as_deref(), "link");
-        warn_joint_loss(node, &name, ctx)?;
-        let pose = map.pose(node.transform, &name)?;
-        let inertial = map.inertial(node)?;
-        let joint = parent
-            .map(|_| Joint::new(node, &name, &mut joint_names, map))
-            .transpose()?;
-        let (visuals, collisions) = geometry.stage_link(node, &name, ctx)?;
-        let index = links.len();
-        links.push(Link {
-            source: id,
-            name,
-            parent,
-            pose,
-            inertial,
-            joint,
-            visuals,
-            collisions,
-        });
-        pending.extend(
-            node.children
-                .iter()
-                .rev()
-                .filter(|&&child| robotics_geometry_parent(&scene[child]).is_none())
-                .map(|&child| (child, Some(index))),
-        );
-    }
-    warn_animation_loss(scene, &links, &geometry.visual_materials, ctx)?;
-    Ok(links)
-}
-
 struct Names<'a> {
     source: HashSet<&'a str>,
     used: HashSet<String>,
@@ -554,7 +527,11 @@ fn warn_animation_loss(
     let mut instances = HashSet::new();
     for link in links {
         ctx.check_cancelled()?;
-        nodes.insert(link.source);
+        let mut source = Some(link.source);
+        while let Some(id) = source.filter(|&id| nodes.insert(id)) {
+            ctx.check_cancelled()?;
+            source = scene[id].parent;
+        }
         for mesh in link.visuals.iter().chain(&link.collisions) {
             ctx.check_cancelled()?;
             instances.insert(mesh.instance);
@@ -665,7 +642,7 @@ impl<T: fmt::Display + PartialEq + Default, const N: usize> fmt::Display for Num
 
 #[cfg(test)]
 mod tests {
-    use baozi_core::Quat;
+    use baozi_core::{AuthoredTransform, Quat, Vec3};
 
     use super::*;
     use crate::Exporter;

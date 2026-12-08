@@ -1,6 +1,6 @@
 use std::{collections::HashMap, hash::Hash, mem::size_of};
 
-use baozi_core::{AuthoredTransform, LogicalMesh, MeshInstanceId, NodeId, Scene, Skin, SkinId};
+use baozi_core::{LogicalMesh, MeshInstanceId, NodeId, Scene, Skin, SkinId};
 use baozi_import::util::alloc::{try_reserve_exact, try_reserve_map};
 use baozi_import::{ByteReservation, DecodeBudget, ImportContext, ImportError, ImportLimits};
 use glam::{DAffine3, DMat4, DVec4};
@@ -344,7 +344,7 @@ impl Rig {
                 .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path));
             let rest = rest.map(|rest| affine(rest.at(i))).transpose()?;
             let rest_transform = rest
-                .map(|rest| to_scene_matrix(DMat4::from(rest)).map(AuthoredTransform::Matrix))
+                .map(|rest| crate::xform::to_scene_transform(DMat4::from(rest)))
                 .transpose()?;
             let pose = animation
                 .as_ref()

@@ -130,16 +130,24 @@ impl<'recipe> Graph<'recipe, '_, '_> {
                 group,
                 parent,
                 index,
+                has_source: placement.source.is_some(),
             };
-            if placement.attach.is_some() && (parent.is_none() || placement.ground) {
+            placement
+                .validate_pivot()
+                .map_err(|error| path.attribute(placement, error))?;
+            if placement.attach.is_some()
+                && (parent.is_none_or(|parent| !parent.has_source) || placement.ground)
+            {
                 let error = ModelError::new(
                     crate::ModelErrorKind::InvalidRecipe,
-                    "`attach` requires a parent placement and cannot be combined with `ground`",
+                    "`attach` requires a parent placement with a source and cannot be combined with `ground`",
                 );
                 return Err(path.attribute(placement, error));
             }
-            self.visit(&placement.source)
-                .map_err(|error| path.attribute(placement, error))?;
+            if let Some(source) = &placement.source {
+                self.visit(source)
+                    .map_err(|error| path.attribute(placement, error))?;
+            }
             if let Some(collision) = &placement.collision {
                 self.visit(collision)
                     .map_err(|error| path.attribute(placement, error))?;
