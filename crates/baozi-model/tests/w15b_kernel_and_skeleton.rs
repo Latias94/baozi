@@ -461,3 +461,59 @@ fn stacking_translates_along_up_or_centers_with_an_explicit_choice() {
         }
     }
 }
+
+#[test]
+fn bzi_text_checks_and_compiles_group_skinning_and_group_decals() {
+    use baozi_model::recipe::text::{NullResolver, check_recipe_bzi, parse_recipe_bzi};
+    let source = r#"bzi 1
+material paint { base_color: [0.2, 0.4, 0.8, 1.0] }
+skeleton hair {
+    joints: [
+        { name: root },
+        { name: tip, parent: root, transform: { translate: [0, 0, 60mm] } }
+    ]
+}
+strand = box(10mm, 10mm, 60mm) | transform(translate = [0, 0, 30mm])
+twin = group { children: [
+    { source: strand, translate: [-15mm, 0, 0] },
+    { source: strand, translate: [15mm, 0, 0] }
+] }
+decaled = twin | project_decal(
+    all,
+    planar { origin: [0, -5mm, 30mm], u_axis: [1, 0, 0], v_axis: [0, 0, 1], width_m: 40mm, height_m: 40mm, max_depth_m: 4mm, front_facing_only: false },
+    text { text: "OK" },
+    64, 2,
+    mode = mesh_card
+)
+node { name: hair_group, source: twin, material: paint, skin: { skeleton: hair, weights: { kind: bone_proximity, falloff: 2.0, max_influences: 2 } } }
+node { name: decaled_group, source: decaled, translate: [80mm, 0, 0] }
+"#;
+    let report = check_recipe_bzi(
+        source,
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        CsgControl::default(),
+        &NullResolver,
+    );
+    assert!(report.passed(), "{report:?}");
+    let parsed = parse_recipe_bzi(
+        source,
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    let compiled = parsed
+        .compile(
+            source,
+            &baozi_model::ModelBudget::default(),
+            &CompileOptions::default(),
+            &mut NoopAssetResolver,
+            CsgControl::default(),
+        )
+        .unwrap();
+    assert_eq!(compiled.scene.skins.len(), 1);
+    assert!(compiled.scene.meshes.len() >= 3);
+}

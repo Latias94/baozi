@@ -335,7 +335,7 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                     self.validate_frame(frame, depth)?;
                 }
                 self.validate_decal_text(pattern)?;
-                self.mesh_modifier(source, depth, ShapeKind::Polygon)?
+                self.face_group_modifier(source, depth)?
             }
             NodeDef::PaintMaterial {
                 source, material, ..
@@ -529,8 +529,13 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             require(&self.recipe.materials, "material", material)?;
         }
         if let Some(skin) = &instance.skin {
-            if !shape.is_mesh() {
-                return Err(invalid("skin binding requires a single compiled mesh"));
+            let group_skin = instance.source.is_some()
+                && shape.kind == ShapeKind::Assembly
+                && !shape.contents.contains_external;
+            if !shape.is_mesh() && !group_skin {
+                return Err(invalid(
+                    "skin binding requires compiled mesh geometry or a group of meshes",
+                ));
             }
             self.validate_skin(skin)?;
         }
