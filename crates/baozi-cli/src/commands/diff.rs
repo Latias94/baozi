@@ -9,7 +9,7 @@ use baozi::scene::{AnimationClip, AnimationValues, Material, Primitive};
 use baozi::{CancellationToken, Scene};
 use serde_json::{Value, json};
 
-use super::{Outcome, importer, read, with_import_progress};
+use super::{Outcome, recipe_input};
 use crate::cli::DiffArgs;
 use crate::output::OutputContext;
 
@@ -42,17 +42,30 @@ pub(super) fn run(
     cancellation: &CancellationToken,
     out: &mut OutputContext,
 ) -> Result<Outcome, Box<dyn Error>> {
-    let importer = importer(
-        args.import.strict,
-        args.import.gltf_strict_preset,
-        (&args.import.limits).into(),
-        None,
-        cancellation,
-    );
     let progress = args.progress && !out.quiet();
-    let importer = with_import_progress(importer, progress);
-    let left = read(&importer, &args.left, None, true, out)?;
-    let right = read(&importer, &args.right, None, true, out)?;
+    let parameters = (|| {
+        let common = recipe_input::param_pairs(&args.params)?;
+        Ok::<_, String>([
+            recipe_input::merged_pairs(&common, &args.left_params)?,
+            recipe_input::merged_pairs(&common, &args.right_params)?,
+        ])
+    })();
+    let [left_params, right_params] = match parameters {
+        Ok(pairs) => pairs,
+        Err(error) => {
+            out.error(error);
+            return Ok(Outcome::UsageError);
+        }
+    };
+    let options = recipe_input::SceneInputOptions {
+        quality: Default::default(),
+        import: &args.import,
+        scene: None,
+        human: true,
+        progress,
+    };
+    let left = recipe_input::load_scene(&args.left, &left_params, &options, cancellation, out)?;
+    let right = recipe_input::load_scene(&args.right, &right_params, &options, cancellation, out)?;
     if progress {
         OutputContext::progress("diff", "compare", None);
     }

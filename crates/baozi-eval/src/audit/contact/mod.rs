@@ -475,13 +475,19 @@ pub(super) fn findings(
             message.push_str(": ");
             message.push_str(&example);
         }
-        report.push_finding(
-            AuditSeverity::Error,
-            "contact.intersecting",
-            message,
-            None,
-            None,
-        );
+        report
+            .push_finding(
+                AuditSeverity::Error,
+                "contact.intersecting",
+                message,
+                None,
+                None,
+            )
+            .witness_m = contact
+            .pairs
+            .iter()
+            .filter(|pair| pair.classification == ContactClassification::Intersecting)
+            .find_map(|pair| pair.witness_a.or(pair.witness_b));
     }
     if let Some(cavity) = &contact.collider_proxy_seals_cavity {
         let [a, b] = cavity.links.map(|id| {
@@ -499,7 +505,7 @@ pub(super) fn findings(
             format!("Collision proxy geometry intersects between {a} and {b} near world ({x:.6}, {y:.6}, {z:.6}) m even though their structural surfaces have clearance."),
             None,
             Some(cavity.hint.to_string()),
-        );
+        ).witness_m = Some(cavity.witness_m);
     }
     let budget_incomplete = contact.budget_incomplete || contact.unexamined_pairs != 0;
     if counts.unknown != 0 || budget_incomplete {

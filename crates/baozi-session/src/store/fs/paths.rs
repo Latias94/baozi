@@ -222,13 +222,13 @@ pub(super) fn next_sequence() -> u64 {
     NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
 }
 
-pub(super) struct TempFile {
+pub(crate) struct TempFile {
     pub(super) path: PathBuf,
     pending: bool,
 }
 
 impl TempFile {
-    pub(super) fn unique(directory: &Path, stem: &str) -> Result<(Self, File), SessionError> {
+    pub(crate) fn unique(directory: &Path, stem: &str) -> Result<(Self, File), SessionError> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -258,7 +258,7 @@ impl TempFile {
         }
     }
 
-    pub(super) fn write(
+    pub(crate) fn write(
         &self,
         file: &mut File,
         bytes: &[u8],
@@ -272,11 +272,11 @@ impl TempFile {
         control.check()
     }
 
-    pub(super) fn sync(&self, file: &File) -> Result<(), SessionError> {
+    pub(crate) fn sync(&self, file: &File) -> Result<(), SessionError> {
         file.sync_all().map_err(|error| io_error(&self.path, error))
     }
 
-    pub(super) fn rename(mut self, destination: &Path) -> Result<(), SessionError> {
+    pub(crate) fn rename(mut self, destination: &Path) -> Result<(), SessionError> {
         fs::rename(&self.path, destination).map_err(|error| io_error(destination, error))?;
         self.pending = false;
         Ok(())

@@ -1,8 +1,9 @@
 use baozi_eval::preview::{
-    PreviewError, PreviewMode, VisualDiffConfig, VisualDiffMode, VisualDiffVerdict,
-    compare_pose_visuals_with_textures, compare_scene_visuals_with_textures,
-    preflight_visual_comparison, render_contact_preview_with_analysis_and_inspection,
-    render_pose_preview_with_inspection, render_scene_preview_with_inspection,
+    PreviewConfig, PreviewError, PreviewInspection, PreviewMode, PreviewOutput, VisualDiffConfig,
+    VisualDiffMode, VisualDiffVerdict, compare_pose_visuals_with_textures,
+    compare_scene_visuals_with_textures, preflight_visual_comparison,
+    render_contact_preview_with_analysis_and_inspection, render_pose_preview_with_inspection,
+    render_preview_with_analysis_and_inspection, render_scene_preview_with_inspection,
     visual_comparison_texture_budget,
 };
 
@@ -27,8 +28,19 @@ impl Evaluation<'_, '_> {
         render: &RenderSpec,
         strict: bool,
     ) -> Result<Vec<u8>, SessionError> {
-        let mut config = render.preview_config().map_err(preview_error)?;
+        let config = render.preview_config().map_err(preview_error)?;
         let inspection = render.preview_inspection();
+        let output = self.render_preview(prepared, config, &inspection, strict)?;
+        self.host.encode_png(&output.image)
+    }
+
+    pub(crate) fn render_preview(
+        &self,
+        prepared: &mut PreparedScene,
+        mut config: PreviewConfig,
+        inspection: &PreviewInspection,
+        strict: bool,
+    ) -> Result<PreviewOutput, SessionError> {
         let scene = &prepared.build.scene;
         let cancel = Some(&self.control.cancellation);
         let pose = prepared.pose.as_ref();
@@ -38,12 +50,7 @@ impl Evaluation<'_, '_> {
                 .as_ref()
                 .expect("computed for contact preview");
             render_contact_preview_with_analysis_and_inspection(
-                scene,
-                pose,
-                &config,
-                analysis,
-                &inspection,
-                cancel,
+                scene, pose, &config, analysis, inspection, cancel,
             )
         } else {
             let max_bytes = self
@@ -62,27 +69,37 @@ impl Evaluation<'_, '_> {
                 .budget
                 .max_memory_bytes
                 .saturating_sub(textures.decoded_bytes);
-            match pose {
-                Some(pose) => render_pose_preview_with_inspection(
+            let analysis = prepared.contacts.as_ref().filter(|_| config.show_vlm_hud);
+            match (analysis, pose) {
+                (Some(analysis), pose) => render_preview_with_analysis_and_inspection(
                     scene,
                     pose,
                     &config,
                     &textures.textures,
-                    &inspection,
+                    analysis,
+                    inspection,
                     cancel,
                 ),
-                None => render_scene_preview_with_inspection(
+                (None, Some(pose)) => render_pose_preview_with_inspection(
+                    scene,
+                    pose,
+                    &config,
+                    &textures.textures,
+                    inspection,
+                    cancel,
+                ),
+                (None, None) => render_scene_preview_with_inspection(
                     scene,
                     &config,
                     &textures.textures,
-                    &inspection,
+                    inspection,
                     cancel,
                 ),
             }
         }
         .map_err(preview_error)?;
         self.control.check()?;
-        self.host.encode_png(&output.image)
+        Ok(output)
     }
 
     pub(super) fn visual_diff(

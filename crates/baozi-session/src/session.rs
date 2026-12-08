@@ -1,3 +1,5 @@
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+use std::path::Path;
 use std::sync::Arc;
 
 use baozi_model::ModelError;
@@ -8,10 +10,10 @@ use crate::error::invalid;
 use crate::history;
 use crate::materialize::{self, DeliveryScope, protection::InputProtection};
 use crate::{
-    DefaultSessionHost, EditOp, EditRequest, ExpectedHead, GcReport, ImportPolicyRecord,
-    MaterializationReport, MaterializeSpec, RecipeRevision, RecoveryReport, RevisionTarget,
-    SessionBudget, SessionControl, SessionError, SessionErrorKind, SessionHead, SessionHost,
-    SessionReceipt, SessionRequest, Store,
+    DefaultSessionHost, DiskRecipeBinding, EditOp, EditRequest, ExpectedHead, GcReport,
+    ImportPolicyRecord, MaterializationReport, MaterializeSpec, RecipeRevision, RecoveryReport,
+    RevisionTarget, SessionBudget, SessionControl, SessionError, SessionErrorKind, SessionHead,
+    SessionHost, SessionReceipt, SessionRequest, Store,
 };
 
 mod transaction;
@@ -24,6 +26,7 @@ pub struct BaselineEditPlan<'a> {
     import_policy: Option<ImportPolicyRecord>,
     legacy_replay_policy: Option<ImportPolicyRecord>,
     format_recipe_error: Option<&'a RecipeErrorFormatter<'a>>,
+    disk_recipe: Option<Option<DiskRecipeBinding>>,
 }
 
 impl<'a> BaselineEditPlan<'a> {
@@ -34,6 +37,7 @@ impl<'a> BaselineEditPlan<'a> {
             import_policy,
             legacy_replay_policy: None,
             format_recipe_error: None,
+            disk_recipe: None,
         }
     }
 
@@ -53,6 +57,13 @@ impl<'a> BaselineEditPlan<'a> {
         format: &'a dyn Fn(&ModelError) -> String,
     ) -> Self {
         self.format_recipe_error = Some(format);
+        self
+    }
+
+    /// Publishes a disk binding atomically with the new head. Pass `None` to detach.
+    #[must_use]
+    pub fn with_disk_recipe(mut self, binding: Option<DiskRecipeBinding>) -> Self {
+        self.disk_recipe = Some(binding);
         self
     }
 }
@@ -97,6 +108,16 @@ impl Session {
     /// Returns the synchronized public head of the session.
     pub fn head(&self, control: &SessionControl) -> Result<SessionHead, SessionError> {
         self.store.head(control)
+    }
+
+    /// Reads the head and its disk binding from the same store observation.
+    pub fn disk_recipe_state(
+        &self,
+        control: &SessionControl,
+    ) -> Result<(SessionHead, Option<DiskRecipeBinding>), SessionError> {
+        let maint = self.store.maint(false, control)?;
+        let head = maint.commit(false, control)?.read_head()?;
+        Ok((head.public, head.disk_recipe))
     }
 
     /// Reads one checked raw byte slice of a retained artifact in the current store generation.
@@ -232,6 +253,25 @@ impl Session {
             Some(&resolve_plan),
             control,
             dry_run,
+            None,
+        )
+    }
+
+    /// Executes a `write_module` edit through the bound native workspace.
+    /// The host must authorize the canonical entry directory before calling this method.
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub fn execute_module_edit(
+        &self,
+        request: EditRequest,
+        authorized_entry: &Path,
+        control: &SessionControl,
+    ) -> Result<SessionReceipt, SessionError> {
+        self.mutate(
+            SessionRequest::Edit(request),
+            None,
+            control,
+            false,
+            Some(authorized_entry),
         )
     }
 
@@ -301,7 +341,7 @@ impl Session {
         dry_run: bool,
     ) -> Result<SessionReceipt, SessionError> {
         if request.mutation().is_some() {
-            return self.mutate(request, None, control, dry_run);
+            return self.mutate(request, None, control, dry_run, None);
         }
         if !dry_run && matches!(&request, SessionRequest::Build(build) if build.persist_outputs()) {
             self.authorize_write(control)?;

@@ -26,6 +26,9 @@ fn main() -> ExitCode {
             .error(ErrorKind::ArgumentConflict, conflict)
             .exit();
     }
+    if let Err(error) = cli.command.check_params() {
+        Cli::command().error(ErrorKind::InvalidValue, error).exit();
+    }
 
     let command = match cli.command {
         Command::Mcp(args) => return mcp::run(args),

@@ -100,6 +100,8 @@ pub(crate) struct HeadManifest {
     pub(crate) public: SessionHead,
     pub(crate) checkpoints: BTreeMap<String, CheckpointRecord>,
     pub(crate) receipt_index_object: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) disk_recipe: Option<crate::DiskRecipeBinding>,
 }
 
 impl HeadManifest {
@@ -113,6 +115,7 @@ impl HeadManifest {
             },
             checkpoints: BTreeMap::new(),
             receipt_index_object: None,
+            disk_recipe: None,
         }
     }
 

@@ -144,6 +144,7 @@ name = "baozi-cli"
 version = "0.2.0"
 dependencies = [
  "baozi",
+ "base64",
  "clap",
  "clap_complete",
  "clap_mangen",

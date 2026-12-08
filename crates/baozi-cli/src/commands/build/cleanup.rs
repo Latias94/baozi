@@ -65,6 +65,7 @@ pub(super) fn findings(
                     message,
                     metric: None,
                     hint: None,
+                    suggested_render_args: None,
                 });
             }
         }

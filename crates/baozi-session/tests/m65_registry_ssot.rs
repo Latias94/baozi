@@ -65,11 +65,11 @@ fn operations_match_the_registry_snapshots() {
             ),
             (
                 "edit_ops",
-                "30060ffb4b85d19c950460b1f9cbbbb8437b527f7059da6d2fcf91fbdc05fb43"
+                "7c27f6c7d4f0e3b9f101f873857082658373a9791f1cc4131bd69370ef61a1c3"
             ),
             (
                 "tools",
-                "944703f6062c041b33ae8cee116c8e381acbd9eb1d8a4bad1762eeb7f568c73c"
+                "4b6d9ca593638bf2b2eaedca116d7dbee582c58a5b19c73bda123b5c1f30ab30"
             ),
         ]
     );

@@ -19,7 +19,7 @@ pub(crate) use delivery::{
     ContactArgs, EngineTarget, ExportFormatArg, FailOn, LintArgs, NormalHandedness, RenderLayout,
     RenderMode, RenderView, SweepArgs,
 };
-pub(crate) use recipe_tooling::{CheckArgs, FmtArgs};
+pub(crate) use recipe_tooling::{CheckArgs, FmtArgs, param_pairs};
 use session::{McpArgs, SessionArgs};
 
 pub(crate) mod asset_render {
@@ -164,13 +164,31 @@ pub(crate) enum Command {
 }
 
 impl Command {
+    pub(crate) fn check_params(&self) -> Result<(), String> {
+        let entries = match self {
+            Self::Render(args) => &args.asset.params,
+            Self::Inspect(args) => &args.params,
+            Self::Lint(args) => &args.params,
+            _ => return Ok(()),
+        };
+        param_pairs(entries).map(|_| ())
+    }
+
     pub(crate) fn check_flags(&self) -> Result<(), &'static str> {
         match self {
             Self::Convert(args) => args.check_flags(),
-            Self::Render(args) => args.asset.check_flags(),
+            Self::Render(args) => {
+                args.asset.check_flags()?;
+                recipe_flags(&args.asset.input, args.asset.scene, &args.asset.params)
+            }
+            Self::Inspect(args) => recipe_flags(&args.input, args.scene, &args.params),
+            Self::Diff(args) => args.check_recipe_flags(),
             Self::Build(args) => args.check_flags(),
             Self::Fmt(args) => args.check_flags(),
-            Self::Lint(args) => args.contacts.check_flags(args.sweep.kinematic_sweep),
+            Self::Lint(args) => {
+                recipe_flags(&args.input, args.scene, &args.params)?;
+                args.contacts.check_flags(args.sweep.kinematic_sweep)
+            }
             Self::Session(args) => args.command.check_flags(),
             Self::Mcp(args) if args.init && args.read_only => {
                 Err("--init conflicts with --read-only")
@@ -194,6 +212,25 @@ impl Command {
             Self::Mcp(_) | Self::Completions { .. } | Self::Man { .. } => false,
         }
     }
+}
+
+pub(crate) fn is_recipe(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("bzi") || ext.eq_ignore_ascii_case("json"))
+}
+
+fn recipe_flags(
+    path: &std::path::Path,
+    scene: Option<usize>,
+    params: &[String],
+) -> Result<(), &'static str> {
+    if is_recipe(path) && scene.is_some() {
+        return Err("--scene requires a glTF, GLB, or VRM input");
+    }
+    if !is_recipe(path) && !params.is_empty() {
+        return Err("--param requires a .bzi or .json recipe input");
+    }
+    Ok(())
 }
 
 #[derive(Args)]
@@ -356,6 +393,9 @@ impl From<&LimitsArgs> for ImportLimits {
 ])))]
 pub(crate) struct InspectArgs {
     pub(crate) input: PathBuf,
+    /// Override a declared recipe parameter.
+    #[arg(short = 'P', long = "param", value_name = "KEY=VALUE")]
+    pub(crate) params: Vec<String>,
     /// Write JSON to stdout.
     #[arg(long)]
     pub(crate) json: bool,
@@ -368,9 +408,9 @@ pub(crate) struct InspectArgs {
     /// Include audited features and their arena IDs.
     #[arg(long)]
     pub(crate) features: bool,
-    /// Include surface defects, watertightness, area, and signed volume.
-    #[arg(long)]
-    pub(crate) quality: bool,
+    /// Include surface quality; optionally choose draft or production recipe compilation.
+    #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "production")]
+    pub(crate) quality: Option<BuildQuality>,
     /// List visible occurrence paths for --focus-part.
     #[arg(long)]
     pub(crate) parts: bool,
@@ -392,6 +432,15 @@ pub(crate) struct InspectArgs {
 pub(crate) struct DiffArgs {
     pub(crate) left: PathBuf,
     pub(crate) right: PathBuf,
+    /// Override a declared parameter on each recipe input.
+    #[arg(short = 'P', long = "param", value_name = "KEY=VALUE")]
+    pub(crate) params: Vec<String>,
+    /// Override a parameter on the left recipe, taking precedence over --param.
+    #[arg(long = "left-param", value_name = "KEY=VALUE")]
+    pub(crate) left_params: Vec<String>,
+    /// Override a parameter on the right recipe, taking precedence over --param.
+    #[arg(long = "right-param", value_name = "KEY=VALUE")]
+    pub(crate) right_params: Vec<String>,
     /// Compare evaluated world-space positions at this time in seconds.
     #[arg(long, value_parser = finite_seconds, allow_negative_numbers = true)]
     pub(crate) pose_at: Option<f64>,
@@ -433,6 +482,23 @@ pub(crate) struct DiffArgs {
     pub(crate) overwrite: bool,
     #[command(flatten)]
     pub(crate) import: ImportArgs,
+}
+
+impl DiffArgs {
+    fn check_recipe_flags(&self) -> Result<(), &'static str> {
+        let left = is_recipe(&self.left);
+        let right = is_recipe(&self.right);
+        if !left && !self.left_params.is_empty() {
+            return Err("--left-param requires a left recipe input");
+        }
+        if !right && !self.right_params.is_empty() {
+            return Err("--right-param requires a right recipe input");
+        }
+        if !left && !right && !self.params.is_empty() {
+            return Err("--param requires a recipe input");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Default, ValueEnum)]

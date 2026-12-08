@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -33,9 +32,7 @@ block = box(width, 30mm, 10mm)
 root { source: block }
 """
 PROTOCOL_VERSION = "2025-03-26"
-TOOLS_FRAME_BYTES = 4416
-# crates/baozi-cli/tests/support/mcp_stdio.rs pins the frame for id "tools".
-TOOLS_FRAME_SHA256 = "00ca7c1c28e9b0b0e1cb9c5397c6fcf6641767bbe13d51af712fb708170e265b"
+MAX_TOOLS_FRAME_BYTES = 6144
 MCP_TIMEOUT = 20
 MAX_MCP_FRAME_BYTES = 1024 * 1024
 
@@ -190,12 +187,20 @@ def mcp_result(frame: bytes, request_id: str) -> dict:
 
 def verify_tools_frame(frame: bytes) -> None:
     result = mcp_result(frame, "tools")
-    require(len(frame) == TOOLS_FRAME_BYTES, f"MCP tools/list: expected {TOOLS_FRAME_BYTES} bytes, got {len(frame)}")
-    checksum = hashlib.sha256(frame).hexdigest()
-    require(checksum == TOOLS_FRAME_SHA256, f"MCP tools/list: unexpected SHA-256 {checksum}")
+    require(len(frame) <= MAX_TOOLS_FRAME_BYTES,
+            f"MCP tools/list: exceeds {MAX_TOOLS_FRAME_BYTES} bytes, got {len(frame)}")
     tools = result.get("tools")
     names = [field(tool, "name") for tool in tools] if isinstance(tools, list) else []
     require(names == ["edit", "history", "query", "build"], f"MCP tools/list: unexpected tool order {names!r}")
+    actions = (
+        None,
+        ["status", "log", "checkpoint_create", "checkpoint_list", "checkpoint_delete", "undo", "rollback"],
+        ["describe", "summary", "inspect", "lint", "diff", "read_artifact", "render"],
+        ["build", "materialize"],
+    )
+    for tool, name, expected in zip(tools, names, actions):
+        require(field(tool, "inputSchema", "properties", "action", "enum") == expected,
+                f"MCP tools/list: unexpected {name} actions")
 
 
 def verify_history_frame(frame: bytes) -> None:

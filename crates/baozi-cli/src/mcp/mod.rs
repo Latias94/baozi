@@ -1,5 +1,6 @@
 //! Synchronous MCP stdio server pinned to a single Baozi session.
 
+mod disk;
 mod dispatch;
 mod protocol;
 mod roots;
@@ -26,8 +27,12 @@ pub(crate) fn run(args: McpArgs) -> ExitCode {
         .max_message_bytes
         .unwrap_or_else(|| SessionBudget::default().max_request_bytes);
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
-        let roots =
-            roots::AuthorizedRoots::new(args.asset_root.as_deref(), args.export_root.as_deref())?;
+        let entry = args.recipe.as_deref().map(disk::entry).transpose()?;
+        let roots = roots::AuthorizedRoots::new(
+            args.asset_root.as_deref(),
+            args.export_root.as_deref(),
+            entry.as_deref(),
+        )?;
         let control = SessionControl {
             read_only: args.read_only,
             asset_root: roots.asset_root(),
@@ -37,6 +42,9 @@ pub(crate) fn run(args: McpArgs) -> ExitCode {
         };
         let store = open_store(&args.session, args.init, args.read_only, &control)?;
         let session = Session::new(store).with_host(CliHost::default());
+        if let Some(entry) = entry.as_deref() {
+            disk::refresh(&session, &control, &roots, Some(entry))?;
+        }
         transport::serve(&session, &control, &roots, &active, limit)?;
         Ok(())
     })();

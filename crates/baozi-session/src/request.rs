@@ -7,9 +7,11 @@ use crate::store::valid_id;
 use crate::{AssetIngest, DeliverySpec, EditOp, ImportPolicyRecord, MaterializeSpec, SessionError};
 
 mod outputs;
+mod render_query;
 mod verify;
 
 pub use outputs::*;
+pub use render_query::*;
 pub use verify::*;
 
 /// One of the four synchronous session tools.
@@ -322,6 +324,8 @@ pub enum QueryKind {
         #[serde(default = "crate::artifact::default_chunk_limit")]
         max_bytes: usize,
     },
+    /// Render a diagnostic preview of a revision without creating a commit.
+    Render(RenderQuery),
 }
 
 /// Query request body.

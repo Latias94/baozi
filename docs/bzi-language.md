@@ -4,7 +4,7 @@ BZI is the UTF-8 source format for Recipe v1. Start a `.bzi` file with `bzi 1`, 
 
 ## Parameters and expressions
 
-`param name: type = default` declares a top-level scalar parameter. An optional `[min..max]` gives inclusive bounds. `override name = value` sets one explicit value per parameter. The compiler collects these declarations and overrides before evaluating any geometry or control flow. Caller values from `--param` or session edits take precedence over source overrides.
+`param name: type = default` declares a top-level scalar parameter. An optional `[min..max]` or `[min..=max]` gives inclusive bounds. `override name = value` sets one explicit value per parameter. The compiler collects these declarations and overrides before evaluating any geometry or control flow. Caller values from `-P KEY=VALUE` (`--param`) or session edits take precedence over source overrides.
 
 | Type | Values |
 | --- | --- |
@@ -85,6 +85,8 @@ node { source: bracket }
 ## Modules
 
 Import filesystem modules with `use "./foo.bzi" as foo`, then call `foo.mount(...)` or read `foo.pitch`. A module starts with `bzi 1` and may export `let`, `fn`, `part`, `assembly`, `material`, and `texture` declarations. Imports are file-local and resolve relative to the importing file. The CLI confines them to the entry file's directory, including resolved symlink targets, and rejects import cycles. Stdin can use embedded modules. Applying a file with local imports saves an expanded recipe in the session.
+
+`baozi inspect main.bzi --deps --json` lists recursive local module dependencies and kitbash asset references. `session apply main.bzi` binds the entry file and records the parameter overrides and a SHA-256 manifest of its local source tree. Launch a writable MCP server with `baozi mcp --session work --init --recipe main.bzi --asset-root .` to import and synchronize the same tree. Before tool calls, changed module contents are verified and absorbed in an `external_sync` commit. An undo restores the earlier revision and retains the last observed disk fingerprint across restarts. A subsequent disk change triggers another sync. The MCP `write_module` edit operation validates a replacement's effect on the whole recipe before publishing the module and its revision. Read-only MCP servers use committed snapshots. [Disk synchronization](../crates/baozi-cli/README.md#disk-recipe-synchronization)
 
 A module can declare `option up_axis = +Y` or `option up_axis = +Z` to require that axis. The entry document sets the axis for the whole import graph, including transitive imports. A conflicting declaration raises `bzi.module_up_axis_mismatch` at the imported value's file, line, and column. Modules that omit the option inherit the entry's axis. `std/fasteners` and `std/profiles` work in both orientations.
 
@@ -444,12 +446,15 @@ node { assembly: slide(travel = 30mm), prefix: "right_", translate: [0, 25mm, 0]
 The installed command guides are `baozi-check(1)` and `baozi-fmt(1)`.
 
 ```sh
-baozi check pads.bzi --param pitch=35mm --fail-on warning --json
+baozi check pads.bzi -P pitch=35mm --fail-on warning --sweep-params --json
 baozi fmt --check pads.bzi
 baozi fmt pads.bzi
 baozi build pads.bzi --dry-run
-baozi build pads.bzi pads.glb --param heading=45deg
-baozi session apply pads.bzi --init --session work --param pitch=35mm
+baozi build pads.bzi pads.glb -P heading=45deg
+baozi inspect pads.bzi --parts --tree --quality draft --json
+baozi lint pads.bzi -P pitch=40mm --kinematic-sweep --fail-on warning --json
+baozi diff pads.bzi pads.bzi --left-param pitch=30mm --right-param pitch=40mm --json
+baozi session apply pads.bzi --init --session work -P pitch=35mm
 baozi session edit --session work --set param.pitch=40mm --set param.count=4
 baozi session checkout --session work -o edited.bzi --format bzi --template
 baozi session rollback --session work --to 1
@@ -457,9 +462,13 @@ baozi render housing.bzi preview.png --section-plane x=10mm -f
 baozi describe radial_dial
 ```
 
+`inspect`, `lint`, `render`, and `diff` accept `.bzi` and Recipe v1 `.json` directly. All accept `-P KEY=VALUE` (`--param`) for recipe compilation. `diff` also accepts per-side `--left-param` and `--right-param`, which override the shared parameter values. `inspect --scenes` lists the single default recipe scene at index `0`. `inspect --quality draft|production` and `lint --quality draft|production` select surface-bake quality.
+
 Compile with `baozi build housing.bzi -o housing.glb --normal-weighting face-weighted` to use logical polygon-face-weighted smooth normals. The default is `triangle-area`. Pass `--quality draft` to `baozi build` to clamp surface bake/texture resolution to 256px and AO to 4 rays while keeping exact geometry, contacts, and kinematic sweeps. Use `baozi build housing.bzi --render preview.png --quality draft` or `baozi render housing.bzi preview.png` to write a preview. Add `--layout ortho-quad --vlm-hud` for a `FRONT`/`RIGHT`/`TOP`/`ISO` sheet with calibrated metric rulers, dimensions in scene `X × Y × Z` order, and projected collision markers. `--section-plane x=10mm` adds a hatched cut and keeps the positive side. Prefix the axis with `-` to keep the negative side, for example `--section-plane=-z=2cm`. The offset accepts `m`, `cm`, `mm`, or a bare value in meters. `--section-plane` and `--clip-plane` are mutually exclusive. `render` replaces existing previews by default and accepts `-f` or `--overwrite` to request this explicitly.
 
 `baozi build RECIPE --dry-run` compiles the recipe in memory. Add `--out` or `--render` to validate those outputs without writing files. Recipe compilation in `baozi build` and `baozi render` defaults to 512 MiB. Use `--max-compile-memory-mb` and `--max-work-steps` to adjust the compile budgets. `--max-memory-mb` controls preview memory and defaults to 128 MiB.
+
+When a section plane lies strictly beyond the world AABB along its selected axis, `render`, `build --render`, and MCP `query` with `action: "render"` report `render.section_plane_outside_bounds`. The diagnostic provides the coordinate and axis bounds in millimeters. CLI JSON lint and build findings include `suggested_render_args` for witness-driven previews. Append these flags to a render command for the same recipe and parameter configuration. MCP render returns bounds in millimeters, layout, camera, pixel coverage, and a native PNG image without a new commit. [Native preview results](../crates/baozi-cli/README.md#native-preview-results)
 
 Use `--focus-part` with a node or mesh name, a subtree path such as `base_link/link1/link2`, or an exact occurrence label. The preview frames all matching visible geometry. `baozi inspect ASSET --parts` lists exact labels in text. With `--json`, read the `occurrences` array. Use a numbered label such as `base_link/pin#2` to focus a single placement in a batch.
 
@@ -468,6 +477,10 @@ Use `--fail-on warning` on `baozi build` to run lint and block publishing at the
 `baozi session rollback --session work --to SEQ_OR_ID` restores a history commit's revision and records a new commit. Use `baozi describe TOPIC` with `material`, `texture`, `node`, `mating`, or `radial_dial` to look up fields and examples. Add `--json` for the full schema. Session lint, edit, apply, and build accept `--kinematic-sweep`, `--sweep-samples`, and `--exempt-direct-joint-neighbors`. Session edits set the `normal_weighting` field of `set_compile_profile` to `face_weighted` or `triangle_area`.
 
 `baozi check` accepts one or more `.bzi` or `.json` inputs and accepts `-` once for stdin. It detects the recipe format from the content, resolves parameters, and checks references without evaluating geometry or reading external assets. `--fail-on` defaults to `error` and also accepts `warning` and `info`. Both reported and omitted diagnostics count toward the threshold. The exit status is 0 on success and 1 if any file fails. A malformed `--param` argument or a repeated parameter key is a usage error with exit status 2 and a message on stderr. `--json` returns `{passed, files}` after argument validation. Each file reports diagnostics, `dropped_diagnostics`, `max_dropped_severity`, `lowered_digest`, and expansion `stats`. Locations use 1-based lines and columns and half-open `byte_span: {start, end}` offsets in the original source. Entries without a source location use `null`. `loop_iterations` contains ordered `[name, integer]` pairs.
+
+`check --sweep-params` checks each parameter with explicit minimum and maximum bounds at `min`, `default`, and `max`, one parameter at a time. Other parameters retain their source defaults, source overrides, or caller-supplied values. Every case in the JSON `param_sweep` array contains the parameter name, case, value, pass status, and diagnostics. Assertions are evaluated for each case, including boundary-only failures. A case reaching `--fail-on` causes status `1`. Using `--sweep-params` with a 3D asset returns `2`.
+
+The CLI uses exit status `0` for success, `1` for build/lint/check or another operation failure, `2` for usage errors, `3` for diff differences or inconclusive visual comparisons, and `130` for interruption.
 
 `baozi fmt` formats BZI syntax without evaluating it. By default it atomically replaces changed files in place, preserving file permission bits. It rejects a read-only target and checks for concurrent saves immediately before replacement. Writers can still change the file between that check and the rename. `--check` returns 1 if formatting would change any input. `--stdout` writes the formatted source of one input. To read `-`, select `--stdout` or `--check`. Use `--json` with `--check` or in-place formatting for `{passed, files}` with a per-file `changed` flag. The formatter keeps comment anchors and the exact bytes of legacy `$(...)` regions.
 

@@ -184,15 +184,17 @@ fn record(
         }
         label
     };
-    report.push_finding(
-        AuditSeverity::Warning,
-        "physics.overlapping_mass_solids",
-        format!(
-            "Rigid link {link_name} (node {link}) has overlapping mass solids {} and {}",
-            solid(a, pair.witness_a),
-            solid(b, pair.witness_b),
-        ),
-        None,
-        None,
-    );
+    report
+        .push_finding(
+            AuditSeverity::Warning,
+            "physics.overlapping_mass_solids",
+            format!(
+                "Rigid link {link_name} (node {link}) has overlapping mass solids {} and {}",
+                solid(a, pair.witness_a),
+                solid(b, pair.witness_b),
+            ),
+            None,
+            None,
+        )
+        .witness_m = pair.witness_a.or(pair.witness_b);
 }

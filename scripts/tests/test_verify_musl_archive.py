@@ -1,5 +1,4 @@
 from contextlib import redirect_stderr, redirect_stdout
-import hashlib
 from io import BytesIO, StringIO
 import json
 import os
@@ -269,9 +268,17 @@ class CliChecksTests(unittest.TestCase):
 
 
 def tools_frame(names=("edit", "history", "query", "build")):
-    result = {"tools": [{"name": name} for name in names]}
-    body = json.dumps({"jsonrpc": "2.0", "id": "tools", "result": result}).encode()
-    return body.ljust(4415, b" ") + b"\n"
+    actions = {
+        "edit": None,
+        "history": ["status", "log", "checkpoint_create", "checkpoint_list", "checkpoint_delete", "undo", "rollback"],
+        "query": ["describe", "summary", "inspect", "lint", "diff", "read_artifact", "render"],
+        "build": ["build", "materialize"],
+    }
+    tools = []
+    for name in names:
+        properties = {} if actions[name] is None else {"action": {"enum": actions[name]}}
+        tools.append({"name": name, "inputSchema": {"type": "object", "properties": properties}})
+    return json.dumps({"jsonrpc": "2.0", "id": "tools", "result": {"tools": tools}}).encode() + b"\n"
 
 
 def history_frame(sequence=2, is_error=False):
@@ -300,26 +307,20 @@ class McpTests(unittest.TestCase):
             with self.subTest(override=override), self.assertRaisesRegex(ValueError, error):
                 verifier.verify_initialize_frame(initialize_frame(**override))
 
-    def test_framing_length_digest_and_order(self):
-        self.assertEqual(
-            verifier.TOOLS_FRAME_SHA256, "00ca7c1c28e9b0b0e1cb9c5397c6fcf6641767bbe13d51af712fb708170e265b",
-        )
+    def test_framing_budget_and_tool_structure(self):
         frame = tools_frame()
+        verifier.verify_tools_frame(frame)
+        verifier.verify_tools_frame(frame[:-1].ljust(6143, b" ") + b"\n")
         with self.assertRaisesRegex(ValueError, "LF-terminated"):
             verifier.verify_tools_frame(frame[:-1])
-        with self.assertRaisesRegex(ValueError, "expected 4416 bytes"):
-            verifier.verify_tools_frame(frame[:-2] + b"\n")
-        with self.assertRaisesRegex(ValueError, "unexpected SHA-256"):
-            verifier.verify_tools_frame(frame)
-
-        with patch.object(verifier, "TOOLS_FRAME_SHA256", hashlib.sha256(frame).hexdigest()):
-            verifier.verify_tools_frame(frame)
-            with self.assertRaisesRegex(ValueError, "unexpected SHA-256"):
-                verifier.verify_tools_frame(frame[:-2] + b"\t\n")
-        wrong_order = tools_frame(("history", "edit", "query", "build"))
-        with patch.object(verifier, "TOOLS_FRAME_SHA256", hashlib.sha256(wrong_order).hexdigest()):
-            with self.assertRaisesRegex(ValueError, "unexpected tool order"):
-                verifier.verify_tools_frame(wrong_order)
+        with self.assertRaisesRegex(ValueError, "exceeds 6144 bytes"):
+            verifier.verify_tools_frame(frame[:-1].ljust(6144, b" ") + b"\n")
+        with self.assertRaisesRegex(ValueError, "unexpected tool order"):
+            verifier.verify_tools_frame(tools_frame(("history", "edit", "query", "build")))
+        with self.assertRaisesRegex(ValueError, "unexpected query actions"):
+            verifier.verify_tools_frame(frame.replace(b', "render"', b''))
+        with self.assertRaisesRegex(ValueError, "unexpected build actions"):
+            verifier.verify_tools_frame(frame.replace(b'"materialize"', b'"extra"'))
 
     def test_history_requires_rpc_envelope_and_head_two(self):
         verifier.verify_history_frame(history_frame())
@@ -368,10 +369,9 @@ class McpTests(unittest.TestCase):
             sys.exit(int(sys.argv[1]))
             """)
         command = [sys.executable, "-B", "-c", server]
-        with patch.object(verifier, "TOOLS_FRAME_SHA256", hashlib.sha256(frame).hexdigest()):
-            verifier.run_mcp([*command, "0"], timeout=5)
-            with self.assertRaisesRegex(ValueError, "exit code 0 after stdin closed, got 3"):
-                verifier.run_mcp([*command, "3"], timeout=5)
+        verifier.run_mcp([*command, "0"], timeout=5)
+        with self.assertRaisesRegex(ValueError, "exit code 0 after stdin closed, got 3"):
+            verifier.run_mcp([*command, "3"], timeout=5)
 
     def test_exchange_times_out_and_reaps_a_stalled_child(self):
         command = [sys.executable, "-B", "-c", "import time; time.sleep(60)"]

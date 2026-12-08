@@ -32,6 +32,7 @@ doc = false
 
 [dependencies]
 baozi = { workspace = true, features = ["fs", "all-formats", "draco", "postprocess", "export", "eval", "serde", "image-codec", "model-csg", "parallel", "session"] }
+base64.workspace = true
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
 clap_complete = "4"
 clap_mangen = "0.3"

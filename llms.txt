@@ -9,6 +9,17 @@ support in the installed binary. Use `baozi describe formats --json` for format 
 `baozi check INPUT --json` accepts recipes or 3D assets. Use separate invocations for each input
 kind. Use `baozi inspect INPUT --scenes` for scene indices, `--deps` for external references, or
 `--parts` for exact occurrence paths to pass to `--focus-part`.
+For recipes, `inspect --scenes` lists the default scene at index `0`, and `inspect --deps`
+lists transitive local BZI modules and kitbash references. `inspect`, `lint`, `render`, and `diff`
+compile `.bzi` or `.json` inputs in memory. `-P KEY=VALUE` is an alias for `--param` on those
+recipe commands, `build`, `check`, and `session apply`. `inspect` and `lint` accept
+`--quality draft|production`. Use `check --sweep-params --json` to check each bounded parameter
+at its minimum, default, and maximum while retaining other overrides. Read `param_sweep` for
+per-case assertions and diagnostics. The sweep flag requires recipe inputs.
+Use `baozi diff gripper.bzi gripper.bzi --left-param open=0mm --right-param open=30mm --json`
+to compare configurations. Per-side overrides take precedence over shared `-P` values.
+Exit status is `0` for success, `1` for build/lint/check or other operation failure, `2` for invalid
+usage, `3` for a diff mismatch or inconclusive visual comparison, and `130` for interruption.
 
 Start with `baozi lint INPUT --target ENGINE --json` for delivery findings, then use
 `baozi render INPUT quad/ --layout quad --mode clay,normals --json` for CPU geometry previews.
@@ -17,6 +28,11 @@ Multi-mode renders to `quad/` or an existing directory write one `<mode>.png` pe
 also applies to `session apply` and `session build` with `--render`. Dry runs create no output directories.
 `albedo` previews material and vertex colors, available base-color or diffuse textures, and alpha cutouts.
 Use `--mode shaded` for PBR or `--mode contact` for a physical contact heatmap.
+Copy `suggested_render_args` from a JSON lint or build finding into the render command for
+witness-driven inspection. Use `--layout ortho-quad --vlm-hud` for metric views and
+`--section-plane +z=12.5mm` for a hatched cut. `render`, `build --render`, and MCP render
+queries report `render.section_plane_outside_bounds` when the cut lies outside the evaluated
+world bounds. The diagnostic provides the coordinate and axis bounds in millimeters.
 `lint` and `build` accept `--check-contacts` with `--contact-tolerance METERS`,
 `--near-gap METERS`, and `--warn-on-near-gap`. The distance thresholds also work with
 `build --render PATH --mode contact`. Use `build --embed-mating-metadata` to preserve mating
@@ -95,10 +111,28 @@ Send `initialize` with `protocolVersion`, `clientInfo`, and `capabilities`. The 
 `2024-11-05` or `2025-03-26` and proposes `2025-03-26` for other offers. Send
 `notifications/initialized` after accepting the negotiated version and before requesting tools.
 With `2025-03-26`, batches support up to 32 items and have a response byte limit. Use individual
-messages with `2024-11-05`. The tools are `edit`, `history`, `query`, and `build`. Use `query`
+messages with `2024-11-05`. The tools are `edit`, `history`, `query`, and `build`, in that order.
+The `tools/list` response has a 6,144-byte budget. Invalid tool arguments include a usage hint. Use `query`
 with `{"action":"describe"}` for the registry in the receipt's `data`. Native reads and writes
 require `--asset-root` and `--export-root`, respectively, and the server pins those directories
 at startup.
+
+Use `baozi mcp --session work.session --init --recipe main.bzi --asset-root . --export-root .`
+to bind a disk recipe tree. `session apply` also persists the binding for a BZI entry. Writable
+MCP servers synchronize authorized entries and all confined local modules before tool calls.
+A changed SHA-256 source manifest produces a verified `external_sync` commit. Undo retains
+the disk marker and restores the earlier recipe until another disk change. Use one `write_module`
+edit with `path` and `content` for verified atomic replacement of an imported module.
+Read-only servers render committed snapshots. [Disk synchronization](crates/baozi-cli/README.md#disk-recipe-synchronization)
+
+Call `query` with `{"action":"render","mode":"shaded","layout":"ortho-quad","vlm_hud":true}`
+to obtain `data.bounds` in millimeters, camera, coverage, section diagnostics, and a native PNG
+without a new commit. Options include `revision`, `view`, `size`, `section_plane`, `focus_part`,
+`ghost_alpha`, `ssao`, `no_grid`, and `no_overlay`. Render queries, build renders and visual diffs,
+and edit renders append MCP `image` content (`mimeType: "image/png"`, base64 `data`) after the
+JSON text receipt. At most four images and 4 MiB of raw PNG data are attached per call.
+`inline_images.truncated` indicates omitted images. Retrieve retained images with `query`
+`read_artifact`. [Native preview results](crates/baozi-cli/README.md#native-preview-results)
 
 - [SKILL.md](SKILL.md): Agent workflow for recipe sessions, builds, linting, rendering, dry-run conversion, and delivery verification
 - [crates/baozi-cli/README.md](crates/baozi-cli/README.md): Complete `baozi` CLI reference, JSON report schemas, install channels, completions, and man pages

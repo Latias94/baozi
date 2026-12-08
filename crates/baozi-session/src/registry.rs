@@ -95,5 +95,9 @@ pub fn describe(op: Option<&str>) -> Result<Value, SessionError> {
 
 /// Parses a named tool's original JSON arguments into the unified request type.
 pub fn parse_tool(name: &str, arguments: &RawValue) -> Result<SessionRequest, SessionError> {
-    decode_tool(name, arguments.get())
+    let request = decode_tool(name, arguments.get())?;
+    if let SessionRequest::Query(crate::QueryKind::Render(render)) = &request {
+        render.preview_options()?;
+    }
+    Ok(request)
 }

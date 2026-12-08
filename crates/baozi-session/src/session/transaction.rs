@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use crate::audit::Evaluation;
 use crate::build::{MaterializeFiles, RunOptions, deliver, preflight};
@@ -15,10 +16,10 @@ use crate::request::validate_render_outputs;
 use crate::revision::{BziBudget, bzi_control};
 use crate::store::{Maintenance, ObjectKind, object_id};
 use crate::{
-    ChangedParts, CheckpointRecord, CommitAction, CommitRecord, EditRequest,
-    GltfStrictPresetRecord, HistoryRequest, ImportPolicyRecord, MaterializeSpec, RecipeRevision,
-    SessionControl, SessionError, SessionErrorKind, SessionHead, SessionReceipt, SessionRequest,
-    UndoTarget,
+    ChangedParts, CheckpointRecord, CommitAction, CommitRecord, DiskRecipeBinding, EditOp,
+    EditRequest, GltfStrictPresetRecord, HistoryRequest, ImportPolicyRecord, MaterializeSpec,
+    RecipeRevision, SessionControl, SessionError, SessionErrorKind, SessionHead, SessionReceipt,
+    SessionRequest, UndoTarget,
 };
 
 use super::{BaselineEditPlan, RecipeErrorFormatter, Session};
@@ -26,10 +27,12 @@ use super::{BaselineEditPlan, RecipeErrorFormatter, Session};
 type EditResolver<'a, 'plan> =
     dyn Fn(Option<&RecipeRevision>) -> Result<BaselineEditPlan<'plan>, SessionError> + 'a;
 
-type EditAnnotations<'a> = (
-    Option<ImportPolicyRecord>,
-    Option<&'a RecipeErrorFormatter<'a>>,
-);
+#[derive(Default)]
+struct EditAnnotations<'a> {
+    legacy_replay_policy: Option<ImportPolicyRecord>,
+    format_recipe_error: Option<&'a RecipeErrorFormatter<'a>>,
+    disk_recipe: Option<Option<DiskRecipeBinding>>,
+}
 
 struct Candidate {
     action: CommitAction,
@@ -54,6 +57,7 @@ impl Session {
         resolver: Option<&EditResolver<'_, '_>>,
         control: &SessionControl,
         dry_run: bool,
+        authorized_entry: Option<&Path>,
     ) -> Result<SessionReceipt, SessionError> {
         if !dry_run {
             self.authorize_write(control)?;
@@ -83,17 +87,63 @@ impl Session {
             return self.replay_resolved(&maint, &baseline, &index, request, resolve);
         }
         check_expected(expected, &baseline.public)?;
-        let (digest, format_recipe_error) = if let Some(digest) = digest {
-            (digest, None)
+        let (digest, mut annotations) = if let Some(digest) = digest {
+            (digest, EditAnnotations::default())
         } else {
             let revision = read_revision(&maint, baseline.public.recipe_rev.as_deref())?;
-            let (_, format_recipe_error) = resolve_edit_plan(
+            let annotations = resolve_edit_plan(
                 &mut request,
                 revision.as_ref(),
                 resolver.expect("edit resolver"),
             )?;
-            (self.intent_digest(&request)?, format_recipe_error)
+            (self.intent_digest(&request)?, annotations)
         };
+        let mut module_control = None;
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        let mut module_write = None;
+        if let Some(entry) = authorized_entry {
+            let SessionRequest::Edit(edit) = &mut request else {
+                return Err(invalid("write_module requires an edit request"));
+            };
+            let [EditOp::WriteModule { path, content }] = edit.ops.as_slice() else {
+                return Err(invalid("write_module must be the only edit operation"));
+            };
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            {
+                let binding = baseline
+                    .disk_recipe
+                    .as_ref()
+                    .filter(|binding| binding.entry == entry)
+                    .ok_or_else(|| {
+                        invalid("write_module requires a bound and authorized disk recipe")
+                    })?;
+                let prepared = crate::disk_recipe::ModuleWrite::prepare(
+                    binding,
+                    path,
+                    content,
+                    &self.budget,
+                    control,
+                )?;
+                edit.ops = vec![prepared.replacement];
+                if edit.asset_ingest.is_none() && control.asset_root.is_some() {
+                    edit.asset_ingest = Some(crate::AssetIngest {
+                        asset_root: control.asset_root.clone(),
+                        ..Default::default()
+                    });
+                }
+                let mut local = control.clone();
+                local.input_paths.extend(prepared.inputs);
+                module_control = Some(local);
+                annotations.disk_recipe = Some(Some(prepared.binding));
+                module_write = Some(prepared.write);
+            }
+            #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
+            {
+                let _ = (entry, path, content, &mut annotations, &mut module_control);
+                return Err(invalid("write_module requires native filesystem support"));
+            }
+        }
+        let control = module_control.as_ref().unwrap_or(control);
         let (request_id, _) = request.mutation().expect("mutation request");
         let commit_seq = baseline.public.commit_seq.checked_add(1).ok_or_else(|| {
             SessionError::new(
@@ -118,7 +168,7 @@ impl Session {
                 edit,
                 previous.as_ref(),
                 &mut receipt,
-                format_recipe_error,
+                annotations.format_recipe_error,
             ),
             SessionRequest::History(action) => evaluation
                 .history_edit(action, previous.as_ref(), &mut receipt)
@@ -160,6 +210,9 @@ impl Session {
             public: baseline.public.clone(),
             checkpoints: candidate.checkpoints,
             receipt_index_object: None,
+            disk_recipe: annotations
+                .disk_recipe
+                .unwrap_or_else(|| baseline.disk_recipe.clone()),
         };
         next.public.commit_seq = commit_seq;
         next.public.recipe_rev.clone_from(&record.recipe_rev);
@@ -194,7 +247,13 @@ impl Session {
             index.bind(&next.public);
             next.receipt_index_object = Some(maint.put_json(ObjectKind::ReceiptIndex, &index)?);
             control.check()?;
-            receipt.durability_warning = guard.write_head(&next)?;
+            let publish_head = || guard.write_head(&next);
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            let publish_head = || match module_write {
+                Some(write) => write.publish(control, publish_head),
+                None => publish_head(),
+            };
+            receipt.durability_warning = publish_head()?;
         }
         if let Some(Delivery {
             spec,
@@ -256,14 +315,15 @@ impl Session {
         };
         check_expected(expected, &baseline).map_err(|_| intent_conflict())?;
         let revision = read_revision(store, baseline.recipe_rev.as_deref())?;
-        let (legacy_replay_policy, _) = resolve_edit_plan(&mut request, revision.as_ref(), resolve)
-            .map_err(|error| match error.kind {
+        let annotations = resolve_edit_plan(&mut request, revision.as_ref(), resolve).map_err(
+            |error| match error.kind {
                 SessionErrorKind::InvalidRequest
                 | SessionErrorKind::InvalidRecipe
                 | SessionErrorKind::TemplateDetached
                 | SessionErrorKind::NotFound => intent_conflict(),
                 _ => error,
-            })?;
+            },
+        )?;
         let digest = self.intent_digest(&request);
         if digest
             .as_ref()
@@ -271,7 +331,7 @@ impl Session {
         {
             return replay;
         }
-        if let Some(policy) = legacy_replay_policy {
+        if let Some(policy) = annotations.legacy_replay_policy {
             let SessionRequest::Edit(edit) = &mut request else {
                 unreachable!("only edits have a legacy import policy");
             };
@@ -469,7 +529,11 @@ fn resolve_edit_plan<'a>(
     let plan = resolve(revision)?;
     edit.ops = plan.ops;
     edit.import_policy = plan.import_policy;
-    Ok((plan.legacy_replay_policy, plan.format_recipe_error))
+    Ok(EditAnnotations {
+        legacy_replay_policy: plan.legacy_replay_policy,
+        format_recipe_error: plan.format_recipe_error,
+        disk_recipe: plan.disk_recipe,
+    })
 }
 
 fn prior_head(

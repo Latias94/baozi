@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use baozi::{CancellationToken, ImportReport};
+use baozi::CancellationToken;
 use tempfile::NamedTempFile;
 
 use crate::commands::paths::{FileIdentity, FileKey, path_key};
@@ -19,21 +19,9 @@ pub(super) struct Destination<'a> {
 impl<'a> Destination<'a> {
     pub(super) fn new(
         requested: &'a Path,
-        sources: [(&Path, &ImportReport); 2],
+        inputs: Vec<PathBuf>,
         overwrite: bool,
     ) -> io::Result<Self> {
-        let mut inputs = Vec::new();
-        for (path, report) in sources {
-            // `read_file` roots asset paths at the parent of the supplied filename.
-            let root = path.parent().unwrap_or_else(|| Path::new("."));
-            inputs.push(path.to_owned());
-            inputs.extend(
-                report
-                    .observed_assets
-                    .iter()
-                    .map(|asset| root.join(asset.path.as_str())),
-            );
-        }
         let mut initial_input_keys = HashSet::new();
         for input in &inputs {
             initial_input_keys.extend(FileIdentity::read(input)?.keys());

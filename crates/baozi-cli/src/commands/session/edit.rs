@@ -13,10 +13,10 @@ use baozi::model::recipe::text::{
 use baozi::model::recipe::{NodeDef, ParamKind, ParamValue};
 use baozi::model::{ModelError, ModelErrorKind, ModelLedger, Recipe};
 use baozi::session::{
-    AssetIngest, BaselineEditPlan, ClipSelector, ContactConfig, EditOp, EditRequest,
-    FindingSeverity, ImportPolicyRecord, KinematicSweepSpec, PoseRequest, RecipeRevision,
-    SessionBudget, SessionControl, SessionError, SessionErrorKind, SessionRequest, VerifySpec,
-    apply_patch_def_field, registry,
+    AssetIngest, BaselineEditPlan, ClipSelector, ContactConfig, DiskRecipeBinding,
+    DiskRecipeSnapshot, EditOp, EditRequest, FindingSeverity, ImportPolicyRecord,
+    KinematicSweepSpec, PoseRequest, RecipeRevision, SessionBudget, SessionControl, SessionError,
+    SessionErrorKind, SessionRequest, VerifySpec, apply_patch_def_field, registry,
 };
 use serde_json::{Value, value::RawValue};
 
@@ -70,7 +70,8 @@ pub(super) fn apply(
             &cli.control.cancellation,
         )?;
         let pairs = recipe_input::param_pairs(&args.params).map_err(invalid)?;
-        let (recipe, overrides) = match format {
+        let entry = fs::canonicalize(&args.recipe)?;
+        let (op, binding) = match format {
             RecipeFormat::Json => {
                 let recipe = serde_json::from_slice::<Box<RawValue>>(recipe_source_payload(&bytes))
                     .map_err(invalid_recipe)?;
@@ -81,64 +82,40 @@ pub(super) fn apply(
                         recipe_input::declarations(recipe.get()).map_err(invalid_recipe)?;
                     recipe_input::overrides(&declared, &pairs).map_err(invalid)?
                 };
-                (recipe, overrides)
+                (
+                    EditOp::ReplaceRecipe {
+                        recipe,
+                        params: overrides,
+                        refresh_assets: args.refresh_assets,
+                    },
+                    None,
+                )
             }
             RecipeFormat::BziText => {
-                let modules = recipe_input::BziModules::for_input(&args.recipe)?;
-                let (source, mut parsed) = recipe_input::parse_bzi(
-                    &bytes,
-                    &pairs,
-                    &budget.model,
-                    &budget.templates,
-                    &cli.control.cancellation,
-                    &modules,
+                let source = std::str::from_utf8(&bytes).map_err(invalid_recipe)?;
+                let snapshot =
+                    DiskRecipeSnapshot::from_source(&entry, source, &pairs, budget, &cli.control)?;
+                cli.control
+                    .input_paths
+                    .extend(snapshot.input_paths().map(Path::to_owned));
+                let EditOp::ReplaceRecipe { recipe, params, .. } = snapshot.replacement else {
+                    unreachable!("disk snapshot is a recipe replacement")
+                };
+                let binding =
+                    recipe_input::has_extension(&args.recipe, "bzi").then_some(snapshot.binding);
+                (
+                    EditOp::ReplaceRecipe {
+                        recipe,
+                        params,
+                        refresh_assets: args.refresh_assets,
+                    },
+                    binding,
                 )
-                .map_err(|error| bzi_error(error, Some(&args.recipe)))?;
-                let inputs = modules.into_inputs();
-                if inputs.is_empty() {
-                    let overrides = pairs
-                        .iter()
-                        .map(|(name, _)| {
-                            (
-                                name.clone(),
-                                parsed
-                                    .param_overrides
-                                    .remove(name)
-                                    .expect("parsed CLI override"),
-                            )
-                        })
-                        .collect();
-                    (
-                        serde_json::value::to_raw_value(source).map_err(invalid_recipe)?,
-                        overrides,
-                    )
-                } else {
-                    // Store a self-contained graph so the revision does not need local module files.
-                    cli.control.input_paths.extend(inputs);
-                    let expanded = parsed
-                        .recipe()
-                        .to_canonical_json_bounded(&budget.model)
-                        .map_err(|error| {
-                            bzi_error(parsed.annotate_error(error), Some(&args.recipe))
-                        })?;
-                    (
-                        RawValue::from_string(expanded).map_err(invalid_recipe)?,
-                        BTreeMap::new(),
-                    )
-                }
             }
         };
-        let mut request = EditRequest::new(
-            request_id,
-            expected_head,
-            vec![EditOp::ReplaceRecipe {
-                recipe,
-                params: overrides,
-                refresh_assets: args.refresh_assets,
-            }],
-        );
+        let mut request = EditRequest::new(request_id, expected_head, vec![op]);
         cli.control.input_paths.push(args.recipe.clone());
-        let recipe_dir = fs::canonicalize(&args.recipe)?.parent().map(Path::to_owned);
+        let recipe_dir = entry.parent().map(Path::to_owned);
         request.asset_ingest = asset_source(cli, asset_root, asset_lock, recipe_dir)?;
         request.verify = verification(&verify)?;
         request.outputs.delivery = delivery::target(target);
@@ -152,6 +129,7 @@ pub(super) fn apply(
                 preset: gltf_strict_preset,
             },
             &[],
+            Some(binding),
         )
         .map(|mut reply| {
             if format == RecipeFormat::BziText
@@ -229,6 +207,7 @@ pub(super) fn edit(
                 preset: gltf_strict_preset,
             },
             &args.set,
+            None,
         )
     })
 }
@@ -240,6 +219,7 @@ fn finish(
     message: Option<String>,
     import: ImportFlags,
     assignments: &[String],
+    binding: Option<Option<DiskRecipeBinding>>,
 ) -> CliResult {
     request.message = message;
     let plan = delivery::output_plan(cli, outputs, None)?;
@@ -247,7 +227,7 @@ fn finish(
     request.outputs.exports = plan.exports;
     request.materialize = plan.materialize;
     let resolves_policy = import.strict || import.preset.is_some();
-    if !resolves_policy && assignments.is_empty() {
+    if !resolves_policy && assignments.is_empty() && binding.is_none() {
         return Reply::receipt(cli.execute(SessionRequest::Edit(request))?);
     }
     let requested_ops = std::mem::take(&mut request.ops);
@@ -265,6 +245,9 @@ fn finish(
                 set_ops(revision, assignments, cli.session.budget(), &cli.control)?
             };
             let mut plan = BaselineEditPlan::new(ops, policy);
+            if let Some(binding) = &binding {
+                plan = plan.with_disk_recipe(binding.clone());
+            }
             if import.strict && import.preset.is_none() {
                 plan = plan.with_legacy_replay_policy(ImportPolicyRecord {
                     strict: true,

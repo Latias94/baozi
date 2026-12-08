@@ -13,9 +13,9 @@ use baozi::eval::ContactAuditConfig;
 use baozi::eval::audit::ContactAnalysis;
 use baozi::eval::preview::{
     CoverageReport, PanelReport, PreviewBudget, PreviewConfig, PreviewError, PreviewInspection,
-    PreviewLayout, PreviewMode, PreviewReport, PreviewView, render_configured_contact_preview,
-    render_pose_preview_with_inspection, render_preview_with_analysis_and_inspection,
-    render_scene_preview_with_inspection,
+    PreviewLayout, PreviewMode, PreviewReport, PreviewView, SectionPlaneWarning,
+    render_configured_contact_preview, render_pose_preview_with_inspection,
+    render_preview_with_analysis_and_inspection, render_scene_preview_with_inspection,
 };
 use baozi::image_codec::encode_rgba8_png;
 use baozi::model::DiagnosticSeverity;
@@ -47,7 +47,7 @@ pub(super) fn run(
     let args = args.asset;
     let progress = args.progress && !output.quiet();
     let limits = (&args.import.limits).into();
-    let (scene, format, contacts, inputs) = if recipe_input::has_extension(&args.input, "bzi") {
+    let (scene, format, contacts, inputs) = if crate::cli::is_recipe(&args.input) {
         if args.scene.is_some() {
             return Err("--scene requires a glTF, GLB, or VRM input".into());
         }
@@ -68,7 +68,7 @@ pub(super) fn run(
             Resolver::new(root, path.clone(), strict, cancellation)?.with_limits(limits);
         let (compiled, _) = recipe_input::compile_file(
             &path,
-            &[],
+            &recipe_input::param_pairs(&args.params)?,
             &compile_options,
             &mut resolver,
             cancellation,
@@ -100,7 +100,7 @@ pub(super) fn run(
         });
         (
             compiled.scene,
-            "bzi",
+            recipe_input::format(&args.input).id,
             contacts,
             resolver.into_resolved_inputs(),
         )
@@ -158,6 +158,7 @@ pub(super) fn run(
         planned.push((mode, mode_name, path, destination));
     }
     let mut outputs = Vec::new();
+    let mut diagnostics = Vec::new();
     for (mode, mode_name, path, destination) in planned {
         let config = config.with_mode(mode.into());
         if progress {
@@ -176,6 +177,16 @@ pub(super) fn run(
         if cancellation.is_cancelled() {
             return Err(PreviewError::Cancelled.into());
         }
+        if diagnostics.is_empty()
+            && let Some(warning) = section_plane.and_then(|plane| {
+                plane.outside_bounds(
+                    &report.coverage,
+                    scene.space.unit_scale_to_meters.unwrap_or(1.0),
+                )
+            })
+        {
+            diagnostics.push(section_diagnostic(warning, args.json, output)?);
+        }
         write_png(&destination, &bytes)?;
         if args.json {
             outputs.push(output_json(mode_name, &path, bytes.len(), &report));
@@ -192,9 +203,27 @@ pub(super) fn run(
             format,
             pose_at: args.pose_at,
             outputs,
+            diagnostics,
         })?;
     }
     Ok(())
+}
+
+pub(super) fn section_diagnostic(
+    warning: SectionPlaneWarning,
+    json_output: bool,
+    output: &mut OutputContext,
+) -> io::Result<Value> {
+    if !json_output {
+        output.diagnostic(
+            "render",
+            Severity::Warning,
+            format_args!("warning[{}]: {warning}", warning.code),
+        )?;
+    }
+    let mut diagnostic = serde_json::to_value(warning)?;
+    diagnostic["message"] = json!(warning.to_string());
+    Ok(diagnostic)
 }
 
 impl AssetRenderArgs {
@@ -636,6 +665,8 @@ struct RenderReport<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pose_at: Option<f64>,
     outputs: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    diagnostics: Vec<Value>,
 }
 
 pub(super) fn output_json(mode: &str, path: &Path, bytes: usize, report: &PreviewReport) -> Value {

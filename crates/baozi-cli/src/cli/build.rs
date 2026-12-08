@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use baozi::eval::preview::{PreviewClipPlane, SectionPlane};
 use baozi::model::ModelBudget;
 use baozi::model::csg::CsgEngineKind;
-use baozi::scene::Axis;
 use baozi::session::RenderClipPlane;
 use clap::builder::{ArgPredicate, EnumValueParser, TypedValueParser as _};
 use clap::{Arg, ArgAction, ArgMatches, Args, FromArgMatches, ValueEnum};
@@ -67,7 +66,7 @@ pub(crate) struct BuildArgs {
     #[arg(short, long, value_name = "OUTPUT", conflicts_with = "output")]
     out: Option<PathBuf>,
     /// Override a declared recipe parameter. Repeat once per key.
-    #[arg(long = "param", value_name = "KEY=VALUE")]
+    #[arg(short = 'P', long = "param", value_name = "KEY=VALUE")]
     pub(crate) params: Vec<String>,
     #[command(flatten)]
     pub(crate) uv: super::delivery::UvPackArgs,
@@ -482,31 +481,7 @@ fn asset_render_selectors(command: clap::Command) -> clap::Command {
 }
 
 fn parse_section_plane(raw: &str) -> Result<SectionPlane, String> {
-    const EXPECTED: &str =
-        "expected [+-]x=offset, [+-]y=offset, or [+-]z=offset with a finite offset in m, cm, or mm";
-    let (axis, offset) = raw.split_once('=').ok_or(EXPECTED)?;
-    let axis = axis.trim();
-    let keep_positive = !axis.starts_with('-');
-    let axis = match axis.strip_prefix(['+', '-']).unwrap_or(axis) {
-        "x" => Axis::PosX,
-        "y" => Axis::PosY,
-        "z" => Axis::PosZ,
-        _ => return Err(EXPECTED.into()),
-    };
-    let offset = offset.trim();
-    let (coord, divisor) = [("mm", 1000.0), ("cm", 100.0), ("m", 1.0)]
-        .into_iter()
-        .find_map(|(unit, divisor)| offset.strip_suffix(unit).map(|value| (value, divisor)))
-        .unwrap_or((offset, 1.0));
-    let coord = coord.trim().parse::<f64>().map_err(|_| EXPECTED)? / divisor;
-    if !coord.is_finite() {
-        return Err(EXPECTED.into());
-    }
-    Ok(SectionPlane {
-        axis,
-        coord,
-        keep_positive,
-    })
+    raw.parse().map_err(str::to_owned)
 }
 
 pub(super) fn clip_plane_arg(arg: clap::Arg) -> clap::Arg {

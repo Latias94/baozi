@@ -14,6 +14,8 @@ use crate::{SessionArtifactRef, SessionControl, SessionError, SessionErrorKind, 
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 mod fs;
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+pub(crate) use fs::paths as disk_paths;
 mod memory;
 mod pins;
 #[cfg(test)]
@@ -288,6 +290,10 @@ pub(crate) struct Maintenance<'a> {
 }
 
 impl Maintenance<'_> {
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
     pub(crate) fn check_cancelled(&self) -> Result<(), SessionError> {
         self.control.check()
     }

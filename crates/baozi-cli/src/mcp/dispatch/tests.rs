@@ -141,6 +141,11 @@ fn compact_schema_matches_required_fields_for_every_tool_action() {
         ("query", json!({"action":"lint"}), &["action"]),
         (
             "query",
+            json!({"action":"render", "layout":"single", "view":"iso", "section_plane":"+z=2mm"}),
+            &["action"],
+        ),
+        (
+            "query",
             json!({"action":"diff", "against":"genesis"}),
             &["action", "against"],
         ),
@@ -186,5 +191,25 @@ fn compact_schema_matches_required_fields_for_every_tool_action() {
             accepted(&null, false);
         }
     }
-    assert!(serde_json::to_vec(tools).unwrap().len() < 5500);
+    let id = RawValue::from_string(r#""tools""#.into()).unwrap();
+    let response = super::super::protocol::Response::new(Some(id), Body::result(catalog));
+    assert!(serde_json::to_vec(&response).unwrap().len() < 6_144);
+}
+
+#[test]
+fn inline_images_share_one_raw_byte_budget() {
+    let mut images = InlineImages::default();
+    let mut png = vec![0; InlineImages::BYTE_LIMIT / 2 + 1];
+    png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    images.push(&png);
+    images.push(&png);
+    assert_eq!(images.content.len(), 1);
+    assert_eq!(images.omitted, 1);
+    png.truncate(InlineImages::BYTE_LIMIT - images.bytes);
+    images.push(&png);
+    assert_eq!(images.content.len(), 2);
+    assert_eq!(images.bytes, InlineImages::BYTE_LIMIT);
+    images.push(&png[..8]);
+    assert_eq!(images.content.len(), 2);
+    assert_eq!(images.omitted, 2);
 }

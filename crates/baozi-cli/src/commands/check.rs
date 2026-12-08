@@ -18,6 +18,15 @@ use super::{Outcome, recipe_input};
 
 mod asset;
 mod json_graph;
+mod param_sweep;
+
+struct CheckOptions<'a> {
+    budget: ModelBudget,
+    limits: TextParseBudget,
+    threshold: Level,
+    cancellation: &'a CancellationToken,
+    json: bool,
+}
 
 pub(super) fn run(
     args: CheckArgs,
@@ -52,13 +61,49 @@ fn run_recipes(
         FailOn::Error => Level::Error,
     };
     let budget = ModelBudget::default();
-    let limits = TextParseBudget::for_model(&budget);
+    let options = CheckOptions {
+        limits: TextParseBudget::for_model(&budget),
+        budget,
+        threshold,
+        cancellation,
+        json: args.json,
+    };
+    let limits = &options.limits;
     let mut passed = true;
     let mut files = Vec::new();
+    let mut cases = Vec::new();
     for file in &args.inputs {
-        let report = check_file(file, &pairs, &budget, &limits, cancellation)
-            .unwrap_or_else(|error| failure("check.input_error", error, limits.max_diagnostics));
-        let file_passed = !reaches_threshold(&report, threshold);
+        let loaded = read_file(file, &options.budget, limits, cancellation);
+        let (report, sweep_passed) = match loaded {
+            Ok((format, bytes)) => {
+                let mut report = check_source(file, format, &bytes, &pairs, &options)
+                    .unwrap_or_else(|error| {
+                        failure("check.input_error", error, limits.max_diagnostics)
+                    });
+                let sweep_passed = if args.sweep_params && !cancellation.is_cancelled() {
+                    match param_sweep::run(
+                        file, format, &bytes, &pairs, &options, output, &mut cases,
+                    ) {
+                        Ok(passed) => passed,
+                        Err(error) => {
+                            if report.passed() {
+                                report =
+                                    failure("check.param_sweep", error, limits.max_diagnostics);
+                            }
+                            false
+                        }
+                    }
+                } else {
+                    true
+                };
+                (report, sweep_passed)
+            }
+            Err(error) => (
+                failure("check.input_error", error, limits.max_diagnostics),
+                false,
+            ),
+        };
+        let file_passed = !reaches_threshold(&report, threshold) && sweep_passed;
         passed &= file_passed;
         if args.json {
             files.push(file_json(file, file_passed, &report));
@@ -70,7 +115,11 @@ fn run_recipes(
         }
     }
     if args.json {
-        output.json(&json!({"passed": passed, "files": files}))?;
+        let mut report = json!({"passed": passed, "files": files});
+        if args.sweep_params {
+            report["param_sweep"] = json!(cases);
+        }
+        output.json(&report)?;
     }
     Ok(if passed {
         Outcome::Success
@@ -79,14 +128,13 @@ fn run_recipes(
     })
 }
 
-fn check_file(
+fn read_file(
     file: &Path,
-    pairs: &[(String, String)],
     budget: &ModelBudget,
     limits: &TextParseBudget,
     cancellation: &CancellationToken,
-) -> Result<TextCheckReport, Box<dyn Error>> {
-    let (format, bytes) = if recipe_input::is_stdin(file) {
+) -> Result<(RecipeFormat, Vec<u8>), Box<dyn Error>> {
+    Ok(if recipe_input::is_stdin(file) {
         let bytes = recipe_input::read_stdin(budget.max_recipe_bytes, cancellation)?;
         (detect_recipe_format(&bytes), bytes)
     } else {
@@ -96,12 +144,23 @@ fn check_file(
             limits.max_source_bytes,
             cancellation,
         )?
-    };
-    let control = recipe_input::control(cancellation);
+    })
+}
+
+fn check_source(
+    file: &Path,
+    format: RecipeFormat,
+    bytes: &[u8],
+    pairs: &[(String, String)],
+    options: &CheckOptions<'_>,
+) -> Result<TextCheckReport, Box<dyn Error>> {
+    let control = recipe_input::control(options.cancellation);
+    let budget = &options.budget;
+    let limits = &options.limits;
     let templates = Default::default();
     Ok(match format {
         RecipeFormat::BziText => check_recipe_bzi_with_cli_params(
-            std::str::from_utf8(&bytes)?,
+            std::str::from_utf8(bytes)?,
             pairs,
             budget,
             limits,
@@ -110,7 +169,7 @@ fn check_file(
             &recipe_input::BziModules::for_input(file)?,
         ),
         RecipeFormat::Json => json_graph::check(
-            recipe_source_payload(&bytes),
+            recipe_source_payload(bytes),
             pairs,
             budget,
             &templates,

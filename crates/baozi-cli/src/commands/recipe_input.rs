@@ -7,7 +7,6 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 
-use baozi::CancellationToken;
 use baozi::model::csg::CsgControl;
 use baozi::model::recipe::text::{
     FsModuleResolver, NullResolver, ParsedBziRecipe, RecipeFormat, SourceResolver, TextError,
@@ -19,11 +18,83 @@ use baozi::model::{
     CompileOptions, CompiledModel, ModelBudget, ModelError, ModelErrorKind, Recipe,
 };
 use baozi::session::{SessionError, SessionErrorKind};
+use baozi::{CancellationToken, Scene, Severity, import::FormatInfo};
 use serde::Deserialize;
+use serde_json::Value;
 
 use super::build::assets::Resolver;
 use super::build::quality::apply_draft_quality;
-use crate::cli::{BuildQuality, cli_model_budget};
+pub(super) use crate::cli::param_pairs;
+use crate::cli::{BuildQuality, ImportArgs, cli_model_budget, is_recipe};
+use crate::output::{OutputContext, diagnostic_json, diagnostics_json};
+
+mod scene_input;
+pub(super) use scene_input::{SceneInput, SceneInputOptions, load_scene};
+
+pub(super) fn format(path: &Path) -> FormatInfo {
+    if has_extension(path, "bzi") {
+        FormatInfo::new("bzi", "Baozi BZI", &["bzi"])
+    } else {
+        FormatInfo::new("recipe-json", "Baozi Recipe JSON", &["json"])
+    }
+}
+
+pub(super) fn dependency_references(
+    path: &Path,
+    params: &[(String, String)],
+    cancellation: &CancellationToken,
+) -> Result<(Vec<PathBuf>, BTreeSet<String>), Box<dyn Error>> {
+    let budget = cli_model_budget();
+    let templates = TemplateBudget::default();
+    let (format, bytes) = read(
+        path,
+        budget.max_recipe_bytes,
+        budget.max_recipe_bytes,
+        cancellation,
+    )?;
+    let modules = BziModules::for_input(path)?;
+    let recipe = match format {
+        RecipeFormat::Json => {
+            Recipe::from_json_with_cli_params(
+                recipe_source_payload(&bytes),
+                params,
+                &budget,
+                &templates,
+            )?
+            .recipe
+        }
+        RecipeFormat::BziText => {
+            parse_bzi(&bytes, params, &budget, &templates, cancellation, &modules)?
+                .1
+                .resolved
+                .recipe
+        }
+    };
+    let refs = recipe
+        .defs
+        .values()
+        .filter_map(|def| match def {
+            NodeDef::ExternalPart { logical_ref } | NodeDef::ExternalSolid { logical_ref, .. } => {
+                Some(logical_ref.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    let root = path.parent().ok_or("recipe has no parent directory")?;
+    let modules = modules
+        .into_inputs()
+        .into_iter()
+        .map(|module| {
+            module
+                .strip_prefix(root)
+                .expect("module under canonical root")
+                .to_owned()
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    Ok((modules, refs))
+}
 
 pub(super) struct FileCompileOptions {
     pub(super) model: CompileOptions,
@@ -323,21 +394,13 @@ pub(super) fn parse_bzi<'a>(
     Ok((source, parsed))
 }
 
-pub(super) fn param_pairs(entries: &[String]) -> Result<Vec<(String, String)>, String> {
-    let mut seen = BTreeSet::new();
-    entries
-        .iter()
-        .map(|entry| {
-            let (key, value) = entry
-                .split_once('=')
-                .filter(|(key, _)| !key.is_empty())
-                .ok_or_else(|| format!("expected --param KEY=VALUE, got {entry:?}"))?;
-            if !seen.insert(key) {
-                return Err(format!("duplicate --param key {key:?}"));
-            }
-            Ok((key.to_owned(), value.to_owned()))
-        })
-        .collect()
+pub(super) fn merged_pairs(
+    common: &[(String, String)],
+    specific: &[String],
+) -> Result<Vec<(String, String)>, String> {
+    let mut pairs: BTreeMap<_, _> = common.iter().cloned().collect();
+    pairs.extend(param_pairs(specific)?);
+    Ok(pairs.into_iter().collect())
 }
 
 pub(super) fn declarations(source: &str) -> serde_json::Result<BTreeMap<String, ParamDecl>> {

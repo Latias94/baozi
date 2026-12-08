@@ -49,7 +49,7 @@ pub(super) fn run_with_contacts(
 ) -> Result<Outcome, Box<dyn Error>> {
     let progress = args.progress && !output.quiet();
     let (scene, format, import_diagnostics, model_diagnostics) =
-        if let Some(format) = recipe_format(&args) {
+        if crate::cli::is_recipe(&args.input) {
             if args.scene.is_some() {
                 return Err("--scene requires a glTF, GLB, or VRM input".into());
             }
@@ -66,8 +66,11 @@ pub(super) fn run_with_contacts(
                 .with_limits((&args.import.limits).into());
             let (compiled, _) = recipe_input::compile_file(
                 &path,
-                &[],
-                &recipe_input::FileCompileOptions::default(),
+                &recipe_input::param_pairs(&args.params)?,
+                &recipe_input::FileCompileOptions {
+                    quality: args.quality,
+                    ..Default::default()
+                },
                 &mut resolver,
                 cancellation,
                 &mut Default::default(),
@@ -81,7 +84,7 @@ pub(super) fn run_with_contacts(
             }
             (
                 compiled.scene,
-                format,
+                recipe_input::format(&args.input).id,
                 resolver.diagnostics,
                 compiled.diagnostics,
             )
@@ -153,6 +156,7 @@ pub(super) fn run_with_contacts(
             message: diagnostic.message,
             metric: None,
             hint: None,
+            suggested_render_args: None,
         })
         .collect();
     let import_count = findings.len();
@@ -255,21 +259,6 @@ pub(super) fn run_with_contacts(
     })
 }
 
-fn recipe_format(args: &LintArgs) -> Option<&'static str> {
-    if recipe_input::has_extension(&args.input, "bzi") {
-        Some("bzi")
-    } else if recipe_input::has_extension(&args.input, "json")
-        && args
-            .input
-            .file_stem()
-            .is_some_and(|stem| recipe_input::has_extension(stem.as_ref(), "recipe"))
-    {
-        Some("recipe-json")
-    } else {
-        None
-    }
-}
-
 pub(super) fn audit_findings(
     findings: Vec<AuditFinding>,
     contacts: Option<&ContactAuditReport>,
@@ -349,22 +338,29 @@ pub(super) struct Finding {
     pub(super) message: String,
     pub(super) metric: Option<f64>,
     pub(super) hint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) suggested_render_args: Option<Vec<String>>,
 }
 
 impl From<AuditFinding> for Finding {
     fn from(finding: AuditFinding) -> Self {
+        let suggested_render_args = finding
+            .witness_m
+            .and_then(|point| witness_render_args(finding.code, point));
         Self {
             severity: finding.severity,
             code: finding.code.into(),
             message: finding.message,
             metric: finding.metric,
             hint: finding.hint,
+            suggested_render_args,
         }
     }
 }
 
 impl From<ModelDiagnostic> for Finding {
     fn from(diagnostic: ModelDiagnostic) -> Self {
+        let suggested_render_args = model_render_args(&diagnostic.code);
         Self {
             severity: match diagnostic.severity {
                 DiagnosticSeverity::Info => AuditSeverity::Info,
@@ -374,8 +370,38 @@ impl From<ModelDiagnostic> for Finding {
             message: diagnostic.message,
             metric: None,
             hint: None,
+            suggested_render_args,
         }
     }
+}
+
+pub(super) fn model_render_args(code: &str) -> Option<Vec<String>> {
+    (code == "geometry.disconnected_solid_islands").then(|| {
+        // Island centers describe definition-local geometry, which may have multiple placements.
+        ["--mode", "shaded", "--layout", "ortho-quad", "--vlm-hud"]
+            .map(str::to_owned)
+            .to_vec()
+    })
+}
+
+fn witness_render_args(code: &str, point: [f64; 3]) -> Option<Vec<String>> {
+    if !point.into_iter().all(f64::is_finite) {
+        return None;
+    }
+    if code == "contact.intersecting" {
+        return Some(
+            ["--mode", "contact", "--vlm-hud"]
+                .map(str::to_owned)
+                .to_vec(),
+        );
+    }
+    Some(vec![
+        "--mode".into(),
+        "shaded".into(),
+        "--section-plane".into(),
+        format!("+z={}mm", point[2] * 1000.0),
+        "--vlm-hud".into(),
+    ])
 }
 
 fn severity_json<S: Serializer>(value: &AuditSeverity, serializer: S) -> Result<S::Ok, S::Error> {
@@ -472,6 +498,7 @@ fn simulate_export(
                             message,
                             metric: None,
                             hint: None,
+                            suggested_render_args: None,
                         });
                         ExportDiagnostic {
                             code: diagnostic.code,
@@ -494,6 +521,7 @@ fn simulate_export(
                     message: format!("{code}: {message}"),
                     metric: None,
                     hint: None,
+                    suggested_render_args: None,
                 });
                 (
                     0,

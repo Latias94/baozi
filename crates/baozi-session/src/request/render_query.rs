@@ -1,0 +1,97 @@
+use baozi_eval::preview::{
+    PreviewConfig, PreviewInspection, PreviewLayout, PreviewView, SectionPlane,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{RenderMode, RenderView, RevisionTarget, SessionError, error::invalid};
+
+/// Panel arrangement for a session preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RenderQueryLayout {
+    /// Isometric and three orthographic panels.
+    Quad,
+    /// Four orthographic panels.
+    #[serde(alias = "ortho_quad")]
+    OrthoQuad,
+    /// One selected view, isometric by default.
+    Single,
+}
+
+/// Read-only rendering options for a committed session revision.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RenderQuery {
+    /// Revision to render. Defaults to the current head.
+    pub revision: RevisionTarget,
+    /// Surface rendering mode.
+    pub mode: RenderMode,
+    /// Panel arrangement. Defaults to single when `view` is supplied, quad otherwise.
+    pub layout: Option<RenderQueryLayout>,
+    /// View for the single layout. Accepts named and orbit views.
+    pub view: Option<RenderView>,
+    /// Square PNG edge in pixels, from 2 to 2048.
+    pub size: Option<u32>,
+    /// Draw metric rulers and scene dimensions.
+    pub vlm_hud: bool,
+    /// Capped section plane in CLI syntax, for example `+z=12.5mm`.
+    pub section_plane: Option<String>,
+    /// Visible occurrence to frame with other parts as context.
+    pub focus_part: Option<String>,
+    /// Context opacity in `[0, 1]`, defaulting to `0.18`.
+    pub ghost_alpha: Option<f64>,
+    /// Enable depth-buffer ambient occlusion.
+    pub ssao: bool,
+    /// Hide the ground grid.
+    pub no_grid: bool,
+    /// Hide view overlays and labels.
+    pub no_overlay: bool,
+}
+
+impl RenderQuery {
+    pub(crate) fn preview_options(
+        &self,
+    ) -> Result<(PreviewConfig, PreviewInspection), SessionError> {
+        use RenderQueryLayout::{OrthoQuad, Quad, Single};
+        let mut config = match (self.layout, self.view) {
+            (Some(Quad | OrthoQuad), Some(_)) => {
+                return Err(invalid("view requires layout single"));
+            }
+            (Some(Single) | None, Some(view)) => {
+                PreviewConfig::single(view.try_into().map_err(invalid)?)
+            }
+            (Some(Single), None) => PreviewConfig::single(PreviewView::Iso),
+            (Some(OrthoQuad), None) => {
+                PreviewConfig::default().with_layout(PreviewLayout::OrthoQuad)
+            }
+            _ => PreviewConfig::default().with_layout(PreviewLayout::Quad),
+        };
+        if let Some(size) = self.size {
+            if !(2..=2048).contains(&size) {
+                return Err(invalid("size must be in [2, 2048]"));
+            }
+            config.width = size;
+            config.height = size;
+        }
+        config.mode = self.mode.into();
+        config.show_vlm_hud = self.vlm_hud;
+        config.ssao = self.ssao;
+        config.show_grid &= !self.no_grid;
+        config.show_overlay &= !self.no_overlay;
+        let mut inspection = PreviewInspection::default();
+        inspection.focus_part.clone_from(&self.focus_part);
+        if let Some(alpha) = self.ghost_alpha {
+            if !(0.0..=1.0).contains(&alpha) {
+                return Err(invalid("ghost_alpha must be in [0, 1]"));
+            }
+            inspection.ghost_alpha = alpha as f32;
+        }
+        inspection.section_plane = self
+            .section_plane
+            .as_deref()
+            .map(str::parse::<SectionPlane>)
+            .transpose()
+            .map_err(invalid)?;
+        Ok((config, inspection))
+    }
+}
