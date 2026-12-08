@@ -1,11 +1,11 @@
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, PI};
 
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationClipId, AnimationInterpolation, AnimationTarget,
-    AnimationValues, AuthoredTransform, AuthoredTransform64, CollisionRole, JointLimits,
-    JointMimic, KinematicJoint, KinematicJointKind, LogicalMesh, Mat4, Material, MetadataValue,
-    Node, NodeId, PhysicsMaterial, Primitive, Quat, RigidBodyKind, RigidBodyPhysics, Scene,
-    SceneSpace, TopologyKind, Vec3,
+    AnimationValues, AuthoredTransform, AuthoredTransform64, CollisionRole, JointActuator,
+    JointActuatorMode, JointLimits, JointMimic, KinematicJoint, KinematicJointKind, LogicalMesh,
+    Mat4, Material, MetadataValue, Node, NodeId, PhysicsMaterial, Primitive, Quat, RigidBodyKind,
+    RigidBodyPhysics, Scene, SceneSpace, TopologyKind, Vec3,
 };
 use baozi_eval::{
     ContactAuditConfig, KinematicSweepConfig, SceneEvaluator, ScenePose, analyze_scene_contacts,
@@ -1028,6 +1028,42 @@ fn authored_effort_creates_a_drive_without_spring_coefficients() {
             scalar(&text, &format!("drive:{drive}:physics:maxForce")),
             expected
         );
+    }
+}
+
+#[test]
+fn usda_preserves_the_angular_drive_conversion_for_passive_and_active_gains() {
+    let mut scene = articulated();
+    scene.space.unit_scale_to_meters = Some(1.0);
+    let mut actuator = JointActuator::new(JointActuatorMode::Position);
+    actuator.kp = Some(50.0);
+    actuator.kd = Some(5.0);
+    actuator.gear = Some(-2.0);
+    actuator.effort = Some(12.0);
+    for (drive, expected) in [(None, [2.0, 0.5]), (Some(actuator), [50.0, 5.0])] {
+        scene[NodeId(1)].joint.as_mut().unwrap().actuator = drive;
+        let text = usda(&exporter(), &scene);
+        for (axis, expected) in ["stiffness", "damping"].into_iter().zip(expected) {
+            let name = format!("drive:angular:physics:{axis}");
+            assert!(text.contains(&format!("float {name} =")));
+            let expected = expected * (PI / 180.0);
+            assert!((scalar(&text, &name) - expected).abs() / expected < 1e-12);
+        }
+    }
+}
+
+#[test]
+fn reports_omitted_rolling_or_torsional_friction() {
+    for (rolling, torsional) in [(Some(0.1), None), (None, Some(0.2))] {
+        let mut scene = articulated();
+        let material = scene.materials[0].physics.as_mut().unwrap();
+        material.rolling_friction = rolling;
+        material.torsional_friction = torsional;
+        let (text, message) = export_with_loss(&scene, "usd.contact_friction");
+        assert_eq!(scalar(&text, "physics:staticFriction"), 0.75);
+        assert!(message.contains("Grip") && message.contains("friction"));
+        assert_eq!(message.contains("rolling"), rolling.is_some());
+        assert_eq!(message.contains("torsional"), torsional.is_some());
     }
 }
 

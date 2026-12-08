@@ -394,6 +394,7 @@ fn polar_pattern_accepts_partial_spans_and_variadic_cutters() {
 #[test]
 fn sketch_results_fit_sweep_and_loft_profile_slots() {
     let source = r#"bzi 1
+option up_axis = +Y
 fn section(width: length) -> profile { rounded_rect(width, 10mm, 2mm) }
 rail = sweep {profile: section(20mm), path: path {points: [[0, 0, 0], [0, 30mm, 0]]}}
 post = loft {sections: [

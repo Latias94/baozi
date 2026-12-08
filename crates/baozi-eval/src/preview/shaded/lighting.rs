@@ -3,6 +3,7 @@ use std::f32::consts::PI;
 use baozi_core::{ColorInterpretation, Vec3};
 
 use super::super::camera::{Basis, Camera};
+use super::super::{PreviewConfig, ShadingStyle};
 
 pub(super) struct Brdf {
     pub(super) base: [f32; 3],
@@ -25,6 +26,9 @@ impl Brdf {
 
 pub(in crate::preview) struct Studio {
     pub(in crate::preview) view: Vec3,
+    view_right: Vec3,
+    view_up: Vec3,
+    style: ShadingStyle,
     lights: [(Vec3, [f32; 3]); 3],
     up: Vec3,
     backface_tint: Option<[f32; 3]>,
@@ -32,17 +36,15 @@ pub(in crate::preview) struct Studio {
 }
 
 impl Studio {
-    pub(in crate::preview) fn new(
-        basis: &Basis,
-        camera: &Camera,
-        highlight: bool,
-        studio_ibl: bool,
-    ) -> Self {
+    pub(in crate::preview) fn new(basis: &Basis, camera: &Camera, config: &PreviewConfig) -> Self {
         let right = basis.right;
         let up = basis.up;
         let front = basis.front;
         Self {
             view: camera.toward,
+            view_right: camera.right,
+            view_up: camera.up,
+            style: config.shading_style,
             lights: [
                 (
                     (-0.5 * right + 0.78 * up + 0.55 * front).normalize_or_zero(),
@@ -58,14 +60,23 @@ impl Studio {
                 ),
             ],
             up,
-            backface_tint: highlight.then(|| {
+            backface_tint: config.highlight_backfaces.then(|| {
                 ColorInterpretation::srgb_to_linear_rgb([210.0 / 255.0, 65.0 / 255.0, 95.0 / 255.0])
             }),
-            environment: studio_ibl.then(|| Environment::new(basis, camera.toward)),
+            environment: (config.studio_ibl && config.shading_style == ShadingStyle::Pbr)
+                .then(|| Environment::new(basis, camera.toward)),
         }
     }
 
     pub(super) fn shade(&self, normal: Vec3, brdf: &Brdf, occlusion: f32) -> [f32; 3] {
+        match self.style {
+            ShadingStyle::Pbr => self.pbr(normal, brdf, occlusion),
+            ShadingStyle::Toon => self.toon(normal, brdf.base, occlusion),
+            ShadingStyle::Matcap => self.matcap(normal, occlusion),
+        }
+    }
+
+    fn pbr(&self, normal: Vec3, brdf: &Brdf, occlusion: f32) -> [f32; 3] {
         if let Some(environment) = &self.environment {
             return environment.shade(normal, brdf, occlusion);
         }
@@ -97,6 +108,44 @@ impl Studio {
             }
         }
         rgb
+    }
+
+    fn toon(&self, normal: Vec3, base: [f32; 3], occlusion: f32) -> [f32; 3] {
+        let key = normal.dot(self.lights[0].0);
+        let band = if key >= 0.62 {
+            [1.0, 0.96, 0.89]
+        } else if key >= 0.14 {
+            [0.62, 0.52, 0.45]
+        } else {
+            [0.34, 0.23, 0.17]
+        };
+        // Keep the rim within the silhouette and fade it toward the shadow side.
+        let facing = normal.dot(self.view);
+        let grazing = smoothstep(((0.28 - facing) / 0.18).clamp(0.0, 1.0));
+        let rim = 0.20 * grazing * smoothstep((key + 0.35).clamp(0.0, 1.0));
+        let rim_color = [0.82, 0.92, 1.0];
+        std::array::from_fn(|i| (base[i] * band[i] + rim * rim_color[i]) * occlusion)
+    }
+
+    fn matcap(&self, normal: Vec3, occlusion: f32) -> [f32; 3] {
+        // Evaluate the same upper-left key and lower-right fill in each panel's view frame.
+        let normal = Vec3::new(
+            normal.dot(self.view_right),
+            normal.dot(self.view_up),
+            normal.dot(self.view),
+        );
+        let key = normal.dot(Vec3::new(-0.36, 0.48, 0.8)).clamp(0.0, 1.0);
+        let fill = normal.dot(Vec3::new(0.72, -0.54, 0.44)).clamp(0.0, 1.0);
+        let facing = normal.z.clamp(0.0, 1.0);
+        let clay = 0.10 + 0.16 * facing + 0.26 * key + 0.07 * fill;
+        let glaze = 0.36 * key.powi(24);
+        let bounce = 0.15 * fill.powi(6);
+        [
+            1.07 * clay + glaze + 0.50 * bounce,
+            0.99 * clay + 0.97 * glaze + 0.78 * bounce,
+            0.90 * clay + 0.91 * glaze + bounce,
+        ]
+        .map(|channel| channel * occlusion)
     }
 
     pub(super) fn reflectance(&self, normal: Vec3, dielectric: f32) -> f32 {

@@ -1,7 +1,10 @@
 use std::f32::consts::FRAC_1_SQRT_2;
 use std::mem::size_of;
 
-use baozi_core::{Aabb, AuthoredTransform, MeshInstanceId, NodeId, SkinId, TopologyKind};
+use baozi_core::{
+    Aabb, AuthoredTransform, GeometryRoleFlags, MeshInstanceId, MetadataMap, MetadataValue, NodeId,
+    SkinId, TopologyKind,
+};
 use baozi_format_gltf::{GltfImporter, GltfOptions, GltfStrictTolerances};
 use baozi_import::{
     DiagnosticSubject, FormatRegistry, ImportError, ImportErrorKind, ImportLimits, ImportMode,
@@ -310,6 +313,68 @@ fn custom_only_instances_default_to_identity_on_all_primitive_modes() {
     assert!(
         error.to_string().contains("declared buffer length"),
         "{error}"
+    );
+}
+
+#[test]
+fn baozi_extras_restore_roles_on_gpu_instances_and_can_be_ignored() {
+    let mut doc = document(json!({"TRANSLATION": 1}));
+    append(
+        &mut doc,
+        "accessors",
+        json!({"count": 2, "type": "VEC3", "componentType": 5126}),
+    );
+    let primitive = doc["meshes"][0]["primitives"][0].clone();
+    doc["meshes"][0]["primitives"] = json!([primitive.clone(), primitive]);
+    doc["nodes"][0]["extras"] = json!({
+        "baozi": {"v": 1, "roles": ["visual", "collider", "manufacturable"]},
+        "label": "instances"
+    });
+    append(&mut doc, "nodes", json!({"mesh": 0}));
+    append(
+        &mut doc,
+        "nodes",
+        json!({"name": "tcp", "extras": {"baozi": {"v": 1, "site": true}}}),
+    );
+
+    let importer = importer();
+    let scene = read(&importer, &doc).unwrap().scene;
+    assert_eq!(scene.meshes[0].primitives.len(), 2);
+    assert_eq!(scene.mesh_instances[0].mesh, scene.mesh_instances[1].mesh);
+    assert_eq!(
+        scene.mesh_instances[0].instance_transforms.as_deref(),
+        Some([AuthoredTransform::IDENTITY; 2].as_slice())
+    );
+    assert_eq!(
+        scene.mesh_instances[0].collision_role,
+        GeometryRoleFlags::VISUAL | GeometryRoleFlags::COLLIDER | GeometryRoleFlags::MANUFACTURABLE
+    );
+    assert_eq!(
+        scene.mesh_instances[1].collision_role,
+        GeometryRoleFlags::SOLID_DEFAULT
+    );
+    assert!(scene.nodes[2].is_site);
+    assert!(scene.nodes[2].metadata.is_empty());
+    assert_eq!(
+        scene.nodes[0].metadata["extras"],
+        MetadataValue::Map(MetadataMap::from([(
+            "label".into(),
+            MetadataValue::String("instances".into()),
+        )]))
+    );
+
+    let importer = importer.with_option(GltfOptions::default().with_ignore_baozi_extras(true));
+    let ignored = read(&importer, &doc).unwrap().scene;
+    assert_eq!(
+        ignored.mesh_instances[0].collision_role,
+        GeometryRoleFlags::default()
+    );
+    assert!(!ignored.nodes[2].is_site);
+    assert!(ignored.nodes[2].metadata.is_empty());
+    assert_eq!(ignored.nodes[0].metadata, scene.nodes[0].metadata);
+    assert_eq!(
+        ignored.mesh_instances[0].instance_transforms,
+        scene.mesh_instances[0].instance_transforms
     );
 }
 

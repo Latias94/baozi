@@ -17,6 +17,11 @@ pub(super) static RIGID_BODY: RecordDescriptor = RecordDescriptor::plain(&[
     opt("disable_collision_with", array(&STRING), EmptyArray),
 ]);
 
+const ANGULAR_QPOS0: super::FieldDescriptor = nullable(
+    "qpos0",
+    DEGREES.with_description("Joint coordinate at the authored rest pose"),
+);
+
 pub(super) static KINEMATIC_JOINT: RecordDescriptor = tagged!(
     "kind", &[
         req("name", STRING),
@@ -27,10 +32,14 @@ pub(super) static KINEMATIC_JOINT: RecordDescriptor = tagged!(
         nullable("armature", NONNEGATIVE.with_description("Reflected inertia in kg·m² for angular joints or mass in kg for prismatic joints")),
         nullable("actuator", rec(R::JointActuator)),
     ],
-    "fixed" => &[nullable("limits", NULL), nullable("mimic", NULL)],
-    "revolute" => &[nullable("limits", rec(R::RevoluteLimits)), nullable("mimic", rec(R::RevoluteMimic))],
-    "continuous" => &[nullable("limits", NULL), nullable("mimic", rec(R::RevoluteMimic))],
-    "prismatic" => &[nullable("limits", rec(R::PrismaticLimits)), nullable("mimic", rec(R::PrismaticMimic))],
+    "fixed" => &[nullable("limits", NULL), nullable("mimic", NULL), nullable("qpos0", NULL)],
+    "revolute" => &[nullable("limits", rec(R::RevoluteLimits)), nullable("mimic", rec(R::RevoluteMimic)), ANGULAR_QPOS0],
+    "continuous" => &[nullable("limits", NULL), nullable("mimic", rec(R::RevoluteMimic)), ANGULAR_QPOS0],
+    "prismatic" => &[
+        nullable("limits", rec(R::PrismaticLimits)),
+        nullable("mimic", rec(R::PrismaticMimic)),
+        nullable("qpos0", METERS.with_description("Joint coordinate at the authored rest pose")),
+    ],
 );
 
 pub(super) static JOINT_ACTUATOR: RecordDescriptor = RecordDescriptor::plain(&[
@@ -41,23 +50,24 @@ pub(super) static JOINT_ACTUATOR: RecordDescriptor = RecordDescriptor::plain(&[
     nullable(
         "kp",
         NONNEGATIVE.with_description(
-            "Proportional gain in Nm/rad for angular joints or N/m for prismatic joints",
+            "Joint-output proportional gain in Nm/rad for angular joints or N/m for prismatic joints",
         ),
     ),
     nullable(
         "kd",
         NONNEGATIVE.with_description(
-            "Damping gain in Nms/rad for angular joints or Ns/m for prismatic joints",
+            "Joint-output damping gain in Nms/rad for angular joints or Ns/m for prismatic joints",
         ),
     ),
     nullable(
         "gear",
-        F64.with_description("Finite, nonzero signed transmission ratio"),
+        F64.with_description("Finite, nonzero signed ratio of actuator motion to joint motion"),
     ),
     nullable(
         "effort",
-        NONNEGATIVE
-            .with_description("Effort limit in Nm for angular joints or N for prismatic joints"),
+        NONNEGATIVE.with_description(
+            "Joint-output effort limit in Nm for angular joints or N for prismatic joints",
+        ),
     ),
 ]);
 

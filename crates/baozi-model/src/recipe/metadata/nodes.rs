@@ -138,6 +138,7 @@ nodes! {
         req("target", DEF_REF),
         req("child", DEF_REF),
         opt("gap", METERS, Float(0.0)),
+        nullable("center_xy", BOOL),
         nullable("target_name", STRING),
         nullable("child_name", STRING),
     ],

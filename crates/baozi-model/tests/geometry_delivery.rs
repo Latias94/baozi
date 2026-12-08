@@ -51,6 +51,7 @@ fn closed_euler_characteristic(scene: &Scene) -> isize {
 #[test]
 fn resampled_star_to_heptagon_has_watertight_caps() {
     let source = r#"bzi 1
+option up_axis = +Y
 body = loft {resample_segments: SAMPLES, sections: [
     {profile: {outer: [[23mm, 0mm], [8.6602540378mm, 5mm], [11.5mm, 19.918584287mm], [0mm, 10mm], [-11.5mm, 19.918584287mm], [-8.6602540378mm, 5mm], [-23mm, 0mm], [-8.6602540378mm, -5mm], [-11.5mm, -19.918584287mm], [0mm, -10mm], [11.5mm, -19.918584287mm], [8.6602540378mm, -5mm]]}},
     {profile: {outer: [[16mm, 0mm], [9.9758368297mm, 12.5093037195mm], [-3.5603349433mm, 15.5988465949mm], [-14.4155018864mm, 6.9421398259mm], [-14.4155018864mm, -6.9421398259mm], [-3.5603349433mm, -15.5988465949mm], [9.9758368297mm, -12.5093037195mm]]}, transform: {translate: [6mm, 22mm, -4mm], rotate_deg: [9deg, 41deg, -8deg]}}
@@ -67,6 +68,7 @@ root {source: body}
 #[test]
 fn resampled_translated_triangle_has_watertight_caps() {
     let source = r#"bzi 1
+option up_axis = +Y
 let triangle: profile = profile {outer: [[-11mm, 1mm], [19mm, -9mm], [2mm, 21mm]]}
 body = loft {resample_segments: SAMPLES, sections: [
     {profile: triangle},

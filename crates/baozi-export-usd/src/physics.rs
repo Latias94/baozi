@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::f64::consts::PI;
 
 use baozi_core::{
     Axis, CollisionRole, JointActuatorMode, KinematicJoint, KinematicJointKind, MetadataValue,
@@ -82,7 +83,23 @@ pub(super) fn material(
     prim: &mut Prim,
     material: PhysicsMaterial,
     space: SceneSpace,
+    ctx: &mut ExportContext<'_>,
 ) -> Result<(), ExportError> {
+    let omitted_friction = match (
+        material.rolling_friction.is_some(),
+        material.torsional_friction.is_some(),
+    ) {
+        (true, true) => Some("rolling and torsional friction"),
+        (true, false) => Some("rolling friction"),
+        (false, true) => Some("torsional friction"),
+        (false, false) => None,
+    };
+    if let Some(friction) = omitted_friction {
+        ctx.warn_loss(
+            "usd.contact_friction",
+            format!("OpenUSD omits {friction} on material {:?}", prim.name),
+        )?;
+    }
     let units = meters_per_unit(space);
     prim.apply_schema("PhysicsMaterialAPI");
     for (name, value) in [
@@ -206,7 +223,7 @@ pub(super) fn joints(
     ctx: &mut ExportContext<'_>,
 ) -> Result<(), ExportError> {
     let mut scopes = BTreeMap::new();
-    let mut exported_names = HashSet::new();
+    let mut exported_joints = HashMap::new();
     for placement in joints {
         ctx.check_cancelled()?;
         if placement.bodies[0] != placement.bodies[1] {
@@ -214,7 +231,7 @@ pub(super) fn joints(
                 .joint
                 .as_ref()
                 .expect("collected an authored joint");
-            exported_names.insert(joint.name.as_str());
+            exported_joints.insert(joint.name.as_str(), joint);
         }
     }
     for placement in joints {
@@ -244,7 +261,7 @@ pub(super) fn joints(
         let scope = *scopes
             .entry(root)
             .or_insert_with(|| layer.add_prim(Some(root), "Joints", "Scope"));
-        write_joint(layer, scope, scene, placement, joint, &exported_names, ctx)?;
+        write_joint(layer, scope, scene, placement, joint, &exported_joints, ctx)?;
     }
     Ok(())
 }
@@ -261,7 +278,7 @@ fn write_joint(
     scene: &Scene,
     placement: &JointPlacement,
     joint: &KinematicJoint,
-    exported_names: &HashSet<&str>,
+    exported_joints: &HashMap<&str, &KinematicJoint>,
     ctx: &mut ExportContext<'_>,
 ) -> Result<(), ExportError> {
     let (schema, drive_kind) = match joint.kind {
@@ -290,7 +307,14 @@ fn write_joint(
         prim.custom_attribute("baozi:jointArmature", "double", Value::Double(armature));
     }
     if let Some(mimic) = &joint.mimic {
-        if exported_names.contains(mimic.joint.as_str()) {
+        if let Some(leader) = exported_joints.get(mimic.joint.as_str()) {
+            let offset = mimic.displacement_offset(leader, joint);
+            if !offset.is_finite() {
+                return Err(ExportError::invalid_data(format!(
+                    "OpenUSD mimic offset for joint {:?} exceeds the finite range",
+                    joint.name
+                )));
+            }
             prim.custom_attribute(
                 "baozi:mimicJoint",
                 "string",
@@ -301,7 +325,7 @@ fn write_joint(
                 "double",
                 Value::Double(mimic.multiplier),
             );
-            prim.custom_attribute("baozi:mimicOffset", "double", Value::Double(mimic.offset));
+            prim.custom_attribute("baozi:mimicOffset", "double", Value::Double(offset));
         } else {
             ctx.warn_loss(
                 "usd.mimic_leader",
@@ -464,12 +488,7 @@ fn drive(
     prim.custom_attribute("baozi:passiveJointDrive", "bool", Value::Bool(true));
     for (name, value) in [("damping", joint.damping), ("stiffness", joint.stiffness)] {
         if let Some(value) = value {
-            let value = if angular {
-                value.to_radians() / units / units
-            } else {
-                value
-            };
-            float(prim, &format!("drive:{kind}:physics:{name}"), value)?;
+            drive_gain(prim, kind, name, value, units)?;
         }
     }
     if let Some(max_force) = max_force {
@@ -535,30 +554,33 @@ fn actuator_drive(
     };
     let angular = kind == "angular";
     let units = meters_per_unit(space);
-    let gain = |value: f64| {
-        if angular {
-            value.to_radians() / units / units
-        } else {
-            value
-        }
-    };
     prim.apply_schema(&format!("PhysicsDriveAPI:{kind}"));
-    float(
-        prim,
-        &format!("drive:{kind}:physics:stiffness"),
-        gain(stiffness),
-    )?;
-    float(
-        prim,
-        &format!("drive:{kind}:physics:damping"),
-        gain(damping),
-    )?;
+    drive_gain(prim, kind, "stiffness", stiffness, units)?;
+    drive_gain(prim, kind, "damping", damping, units)?;
     if let Some(effort) = actuator.effort.or(joint.limits.and_then(|l| l.effort)) {
         float(
             prim,
             &format!("drive:{kind}:physics:maxForce"),
             effort / if angular { units * units } else { units },
         )?;
+    }
+    Ok(())
+}
+
+fn drive_gain(
+    prim: &mut Prim,
+    kind: &str,
+    coefficient: &str,
+    gain: f64,
+    units: f64,
+) -> Result<(), ExportError> {
+    let name = format!("drive:{kind}:physics:{coefficient}");
+    if kind == "angular" {
+        let gain = gain * (PI / 180.0) / units / units;
+        narrow(&name, gain)?;
+        prim.attribute(name, "float", Value::FloatWithPreciseLiteral(gain));
+    } else {
+        float(prim, &name, gain)?;
     }
     Ok(())
 }

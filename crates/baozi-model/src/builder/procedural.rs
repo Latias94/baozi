@@ -201,6 +201,7 @@ impl RecipeBuilder {
                 target: target.into(),
                 child: child.into(),
                 gap,
+                center_xy: None,
                 target_name,
                 child_name,
             },

@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use baozi_core::{GeometryRoleFlags, MeshInstanceId, Node, NodeId, SceneSpace};
 
+use super::rig::{RigScope, SkinBinding};
 use super::{SceneLowerer, core_matrix, core_trs, geometry, node_matrix, scene_error};
 use crate::budget::overflow;
 use crate::compile::{Placement, Shape};
@@ -29,6 +30,7 @@ struct Context<'a> {
     has_collision_proxy: bool,
     reconcile_mating: bool,
     scaled_ancestor: bool,
+    skin: Option<&'a SkinBinding>,
     path: &'a str,
     depth: usize,
 }
@@ -137,24 +139,28 @@ impl SceneLowerer<'_> {
         Ok(())
     }
 
-    pub(crate) fn root(&mut self, root: &Placement, index: usize) -> Result<(), ModelError> {
-        let path = format!("@{index}");
-        self.placement(
-            root,
-            &Context {
-                parent: None,
-                exact: IDENTITY,
-                exact_node_frame: IDENTITY,
-                pending: IDENTITY,
-                inherited_material: None,
-                explicit_material: false,
-                has_collision_proxy: false,
-                reconcile_mating: false,
-                scaled_ancestor: false,
-                path: &path,
-                depth: 1,
-            },
-        )?;
+    pub(crate) fn roots(&mut self, roots: &[Placement]) -> Result<(), ModelError> {
+        self.plan_sibling_rigs(None, roots.iter())?;
+        for (index, root) in roots.iter().enumerate() {
+            let path = format!("@{index}");
+            self.placement(
+                root,
+                &Context {
+                    parent: None,
+                    exact: IDENTITY,
+                    exact_node_frame: IDENTITY,
+                    pending: IDENTITY,
+                    inherited_material: None,
+                    explicit_material: false,
+                    has_collision_proxy: false,
+                    reconcile_mating: false,
+                    scaled_ancestor: false,
+                    skin: None,
+                    path: &path,
+                    depth: 1,
+                },
+            )?;
+        }
         Ok(())
     }
 
@@ -178,6 +184,11 @@ impl SceneLowerer<'_> {
         if let Some(link) = &placement.link
             && !link.is_site
         {
+            if content.skin.is_some() && placement.skin.is_none() {
+                return Err(
+                    crate::rig::invalid("a group skin cannot cross a rigid link").at_node(&path),
+                );
+            }
             content.has_collision_proxy = link.collision.is_some();
         }
         if !content.explicit_material
@@ -196,21 +207,52 @@ impl SceneLowerer<'_> {
         let content_node = content.parent.expect("placement has a scene node");
         let geometry_exact = mul(&content.exact, &placement.value.mat);
         self.publish_sockets(placement, &path, &geometry_exact)?;
+        let skin = if let Some(bind) = &placement.skin {
+            let scope = if placement.link.is_some() {
+                RigScope::Link(content_node)
+            } else if placement.mount.is_some() {
+                RigScope::Siblings(self.scene[target].parent)
+            } else {
+                RigScope::Siblings(context.parent)
+            };
+            Some(self.bind_skin(
+                scope,
+                content_node,
+                placement.name.as_deref(),
+                bind,
+                &content.exact_node_frame,
+                &context.exact_node_frame,
+            )?)
+        } else {
+            None
+        };
+        let shape_context = Context {
+            skin: skin.as_ref().or(content.skin),
+            ..content
+        };
+        let source_children: &[Placement] = match &placement.value.shape {
+            Shape::Group(children) if placement.link.is_none() => children,
+            _ => &[],
+        };
+        self.plan_sibling_rigs(
+            Some(content_node),
+            source_children.iter().chain(&placement.children),
+        )?;
         let mut anonymous_index = 0;
         let mass = if let Some(link) = &placement.link {
-            self.emit_link(placement, link, &content, &mut anonymous_index)
+            self.emit_link(placement, link, &shape_context, &mut anonymous_index)
                 .map_err(|error| error.at_node(&path))?
         } else {
-            self.emit_shape(placement, &content, &geometry_exact, None)?;
-            if let Shape::Group(children) = &placement.value.shape {
+            self.emit_shape(placement, &shape_context, &geometry_exact, None)?;
+            if !source_children.is_empty() {
                 let source = Context {
                     exact: geometry_exact,
                     pending: mul(&content.pending, &placement.value.mat),
                     reconcile_mating: content.reconcile_mating || placement.value.reconcile_mating,
                     scaled_ancestor: content.scaled_ancestor || has_scale(&placement.value.mat),
-                    ..content
+                    ..shape_context
                 };
-                self.children(children, &source, &mut anonymous_index, None)?;
+                self.children(source_children, &source, &mut anonymous_index, None)?;
             }
             None
         };
@@ -379,7 +421,8 @@ impl SceneLowerer<'_> {
         link_role: Option<LinkGeometryRole>,
     ) -> Result<Option<MeshInstanceId>, ModelError> {
         let material = context.inherited_material;
-        let inherited = !context.explicit_material && material.is_some();
+        let inherited = (!context.explicit_material || placement.baked_placement_material)
+            && material.is_some();
         let material = if let Shape::Polygon(mesh, _) = &placement.value.shape {
             self.material_for_unpainted(
                 material,
@@ -414,9 +457,40 @@ impl SceneLowerer<'_> {
         } else {
             mul(&context.pending, &placement.value.mat)
         };
+        let folded_skin = if link_role.is_some_and(|role| role != LinkGeometryRole::Collision)
+            && placement.link.is_none()
+            && let Some(bind) = &placement.skin
+        {
+            Some(self.bind_skin(
+                RigScope::Link(node),
+                node,
+                placement.name.as_deref(),
+                bind,
+                actual,
+                actual,
+            )?)
+        } else {
+            None
+        };
+        let skin = folded_skin.as_ref().or(context.skin).filter(|_| {
+            link_role != Some(LinkGeometryRole::Collision)
+                && !matches!(placement.value.shape, Shape::External(_))
+        });
+        let unbaked_residual = residual;
+        let node_to_bind = if let Some(skin) = skin
+            && link_role.is_none()
+            && !matches!(placement.value.shape, Shape::Group(_))
+        {
+            let node_to_bind = self.node_to_bind(node, skin)?;
+            residual = mul(&node_to_bind, &residual);
+            geometry_actual = skin.world;
+            node_to_bind
+        } else {
+            IDENTITY
+        };
         if link_role != Some(LinkGeometryRole::Collision) && !placement.value.decal_cards.is_empty()
         {
-            if placement.skin.is_some() {
+            if skin.is_some() {
                 return Err(ModelError::new(
                     ModelErrorKind::InvalidRecipe,
                     "mesh_card decals require an unskinned placement",
@@ -443,7 +517,7 @@ impl SceneLowerer<'_> {
         // particular, implicit array offsets have no corresponding node TRS.
         // A potentially painted solid needs its surviving faces before choosing
         // whether to apply an inherited slot or keep the surface materials.
-        let key = if placement.skin.is_none()
+        let key = if skin.is_none()
             && link_role.is_none()
             && context.pending == IDENTITY
             && !needs_surface_material
@@ -467,18 +541,6 @@ impl SceneLowerer<'_> {
             self.scene[instance].collision_role = solid_role;
             return Ok(Some(instance));
         }
-        let skin = if let Some(bind) = &placement.skin {
-            let skeletons = Arc::clone(&self.skeletons);
-            let skeleton = skeletons.get(&bind.skeleton).ok_or_else(|| {
-                ModelError::new(
-                    ModelErrorKind::UnknownReference,
-                    format!("unknown skeleton {:?}", bind.skeleton),
-                )
-            })?;
-            Some(self.skin(node, placement.name.as_deref(), bind, skeleton, actual)?)
-        } else {
-            None
-        };
         let mut mesh = match &placement.value.shape {
             Shape::Polygon(mesh, counts) => {
                 self.bill_surface(*counts)?;
@@ -488,22 +550,44 @@ impl SceneLowerer<'_> {
                 } else {
                     None
                 };
+                let bind_to_node;
+                let (normal_space, mesh_to_normal_space) =
+                    if self.normal_weighting == crate::NormalWeighting::FaceWeighted {
+                        (&geometry_exact, Some(&geometry_actual))
+                    } else if node_to_bind != IDENTITY {
+                        bind_to_node = invert_affine(&node_to_bind)?;
+                        (&unbaked_residual, Some(&bind_to_node))
+                    } else {
+                        (&residual, None)
+                    };
                 geometry::polygon_mesh(
                     healed.as_ref().unwrap_or(mesh),
                     geometry::PolygonPlacement {
                         residual: &residual,
                         world: &geometry_exact,
-                        actual: &geometry_actual,
+                        normal_space,
+                        mesh_to_normal_space,
                     },
                     material,
                     (self.smooth_angle_deg, self.normal_weighting),
                     self.control,
-                    skin.as_ref().map(|(_, weights)| weights),
+                    skin.map(|skin| &skin.weights),
                     &mut self.ledger,
                 )?
             }
             Shape::Solid(solid) => {
                 self.bill_surface(solid.geometry_counts())?;
+                let offset = if skin.is_some() && link_role.is_none() {
+                    // Reconstruct using the world metric without losing local detail to its origin.
+                    for (world, actual) in geometry_exact[..3].iter_mut().zip(&mut geometry_actual)
+                    {
+                        world[3] = 0.0;
+                        actual[3] = 0.0;
+                    }
+                    std::array::from_fn(|axis| residual[axis][3])
+                } else {
+                    [0.0; 3]
+                };
                 let mut surface = solid
                     .transform(&geometry_exact)?
                     .reconstruct_surface_with_control(
@@ -531,9 +615,9 @@ impl SceneLowerer<'_> {
                     needs_surface_material,
                     surface.triangles.iter().map(|triangle| triangle.material),
                 )?;
-                geometry::rebase_surface(&mut surface, &geometry_actual, self.control)?;
-                let skin_geometry = skin.as_ref().map(|(_, weights)| geometry::SkinGeometry {
-                    weights,
+                geometry::rebase_surface(&mut surface, &geometry_actual, offset, self.control)?;
+                let skin_geometry = skin.map(|skin| geometry::SkinGeometry {
+                    weights: &skin.weights,
                     provenance: Some(solid.provenance()),
                     ledger: &mut self.ledger,
                 });
@@ -566,8 +650,9 @@ impl SceneLowerer<'_> {
         if link_role.is_some() || skin.is_some() {
             mesh.name.clone_from(&placement.name);
         }
-        let mesh_node = if skin.is_some() && link_role.is_none() {
-            self.add_node(Some(node), Node::new())?
+        let mesh_node = if let Some(skin) = skin.filter(|_| link_role.is_none()) {
+            // Keep the mesh host in bind space even when the original leaf has a different TRS.
+            self.add_node(Some(skin.wrapper), Node::new())?
         } else {
             node
         };
@@ -576,7 +661,7 @@ impl SceneLowerer<'_> {
             self.meshes_by_source
                 .insert(key, self.scene[instance].mesh, &mut self.ledger)?;
         }
-        self.scene[instance].skin = skin.map(|(id, _)| id);
+        self.scene[instance].skin = skin.map(|skin| skin.id);
         self.scene[instance].collision_role = solid_role;
         Ok(Some(instance))
     }

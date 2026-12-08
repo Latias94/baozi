@@ -2,6 +2,7 @@
 
 pub(crate) mod attribute_remap;
 mod bake_uv_transforms;
+mod batch_materials;
 mod bone_weights;
 mod bounds;
 mod cache_opt;
@@ -37,6 +38,7 @@ mod vertex_fetch;
 pub(crate) mod vertex_map;
 
 pub use bake_uv_transforms::BakeTextureTransforms;
+pub use batch_materials::BatchMaterials;
 pub use bone_weights::LimitBoneWeights;
 pub use bounds::{GenerateBounds, GenerateBoundsStats, GenerateReferencedBounds};
 pub use cache_opt::OptimizeVertexCache;

@@ -1,12 +1,14 @@
+use std::collections::BTreeSet;
+
 use baozi_core::{
-    Axis, CancellationToken, ClearcoatFactors, LogicalMesh, Material, PbrMetallicRoughness, Scene,
-    ShadingModel,
+    AttributeDomain, Axis, CancellationToken, ClearcoatFactors, LogicalMesh, Material,
+    PbrMetallicRoughness, Scene, ShadingModel, TypedAttribute,
 };
 use baozi_eval::EvalError;
 use baozi_eval::preview::{
-    PreviewError, PreviewLayout, PreviewMode, PreviewView, VisualDiffConfig, VisualOrthoFrustum,
-    capture_scene_comparison, compare_scene_visuals, preflight_visual_comparison,
-    render_scene_preview,
+    PreviewError, PreviewLayout, PreviewMode, PreviewView, ShadingStyle, VisualDiffConfig,
+    VisualOrthoFrustum, capture_scene_comparison, compare_scene_visuals,
+    preflight_visual_comparison, render_scene_preview,
 };
 
 use crate::{bare, cuboid, pixel, quad};
@@ -129,6 +131,69 @@ fn studio_card() -> Scene {
     )));
     scene.add_mesh(LogicalMesh::new(vec![card]));
     scene
+}
+
+#[test]
+fn shaded_styles_distinguish_cel_bands_from_a_smooth_matcap() {
+    let mut scene = studio_card();
+    let toward_key = [-0.85, 0.16, 0.52];
+    let away_from_key = [0.85, -0.16, 0.52];
+    scene.meshes[0].primitives[0].normals = Some(TypedAttribute::new(
+        AttributeDomain::Vertex,
+        vec![toward_key, away_from_key, away_from_key, toward_key],
+    ));
+    let config = bare(PreviewView::Front).with_mode(PreviewMode::Shaded);
+    assert_eq!(config.shading_style, ShadingStyle::Pbr);
+    let render =
+        |style| render_scene_preview(&scene, &config.with_shading_style(style), None).unwrap();
+    let pbr = render(ShadingStyle::Pbr);
+    let toon = render(ShadingStyle::Toon);
+    let matcap = render(ShadingStyle::Matcap);
+    assert_eq!(toon.report, pbr.report);
+    assert_eq!(matcap.report, pbr.report);
+    // These columns are inside the card and their normals stay outside the rim band.
+    let toon_bands: BTreeSet<_> = (26..134).map(|x| pixel(&toon.image, x, 64)).collect();
+    assert_eq!(toon_bands.len(), 3, "{toon_bands:?}");
+    let shadow = pixel(&toon.image, 132, 64);
+    assert!(shadow[0] > shadow[1] && shadow[1] > shadow[2]);
+    assert!(pixel(&toon.image, 26, 64)[0] > shadow[0]);
+    let ceramic_tones: BTreeSet<_> = (26..134).map(|x| pixel(&matcap.image, x, 64)).collect();
+    assert!(ceramic_tones.len() > 16, "{ceramic_tones:?}");
+}
+
+#[test]
+fn matcap_lighting_follows_the_camera_frame() {
+    let mut scene = studio_card();
+    let config = bare(PreviewView::Front)
+        .with_mode(PreviewMode::Shaded)
+        .with_shading_style(ShadingStyle::Matcap);
+    let card = &mut scene.meshes[0].primitives[0];
+    card.normals = Some(TypedAttribute::new(
+        AttributeDomain::Vertex,
+        vec![[-0.36, 0.48, 0.8]; 4],
+    ));
+    let front = render_scene_preview(&scene, &config, None).unwrap();
+
+    // Turn the card and camera together from +Z to +X.
+    let card = &mut scene.meshes[0].primitives[0];
+    card.positions = vec![
+        [0.0_f64, -1.0, 1.0],
+        [0.0, -1.0, -1.0],
+        [0.0, 1.0, -1.0],
+        [0.0, 1.0, 1.0],
+    ]
+    .into();
+    card.normals = Some(TypedAttribute::new(
+        AttributeDomain::Vertex,
+        vec![[0.8, 0.48, 0.36]; 4],
+    ));
+    let right = render_scene_preview(
+        &scene,
+        &config.with_layout(PreviewLayout::Single(PreviewView::Right)),
+        None,
+    )
+    .unwrap();
+    assert_eq!(front.image, right.image);
 }
 
 fn card_pixel(scene: &Scene, azimuth: f64, elevation: f64, studio_ibl: bool) -> [u8; 4] {

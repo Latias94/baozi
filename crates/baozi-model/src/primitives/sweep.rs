@@ -13,12 +13,13 @@ use crate::profile::Profile2D;
 use crate::recipe::PathSpec;
 
 use super::{invalid_primitive, sections::SectionMesh};
+use scale_curve::ScaleStations;
 
 mod scale_curve;
 
 enum SweepScale<'a> {
     End(Option<f64>),
-    Stations(&'a [f64]),
+    Stations(&'a ScaleStations),
 }
 
 struct Frame {
@@ -26,6 +27,13 @@ struct Frame {
     normal: Vec3D,
     bend: Vec3D,
     miter: f64,
+    miter_room: f64,
+    distance: f64,
+}
+
+struct Ring {
+    point: Vec3D,
+    axes: [Vec3D; 2],
     distance: f64,
 }
 
@@ -37,6 +45,20 @@ impl Frame {
             v_axis: cross(self.tangent, self.normal),
             texels_per_meter: 1.0,
         }
+    }
+
+    fn axes(&self, radius: f64) -> [Vec3D; 2] {
+        let stretch = if radius == 0.0 {
+            self.miter
+        } else {
+            self.miter.min(self.miter_room / radius)
+        };
+        [self.normal, cross(self.tangent, self.normal)].map(|axis| {
+            add(
+                axis,
+                mul_scalar(self.bend, (stretch - 1.0) * dot(axis, self.bend)),
+            )
+        })
     }
 }
 
@@ -58,7 +80,11 @@ fn transport(from: &Frame, chord: Vec3D, next_t: Vec3D) -> Result<Vec3D, ModelEr
     perpendicular(next_t, n)
 }
 
-fn frames(path: &Path3D, control: CsgControl<'_>) -> Result<(Vec<Frame>, f64), ModelError> {
+fn frames(
+    path: &Path3D,
+    smooth: bool,
+    control: CsgControl<'_>,
+) -> Result<(Vec<Frame>, f64), ModelError> {
     let r = path.points.len();
     let q = r - usize::from(!path.closed);
     let mut chords = Vec::with_capacity(q);
@@ -78,14 +104,23 @@ fn frames(path: &Path3D, control: CsgControl<'_>) -> Result<(Vec<Frame>, f64), M
         let incoming = chords[incoming_index].0;
         let outgoing = chords[i.min(q - 1)].0;
         let cosine = dot(incoming, outgoing).clamp(-1.0, 1.0);
-        if cosine < -0.5 - 8.0 * f64::EPSILON {
+        if !smooth && cosine < -0.5 - 8.0 * f64::EPSILON {
             return Err(invalid_primitive(
                 "sweep joint exceeds the 120-degree miter limit",
             ));
         }
-        let tangent = normalize(add(incoming, outgoing)).unwrap();
+        let tangent = normalize(add(incoming, outgoing))
+            .ok_or_else(|| invalid_primitive("sweep reverses direction at a station"))?;
         let miter = (2.0 / (1.0 + cosine)).sqrt().min(2.0);
         let bend = normalize(sub(outgoing, incoming)).unwrap_or([0.0; 3]);
+        // Leave a positive interval between rings even if an acute section's
+        // ideal miter would span most of the shorter adjacent chord.
+        let miter_room = if smooth && cosine < 1.0 {
+            let chord = chords[incoming_index].1.min(chords[i.min(q - 1)].1);
+            0.49 * chord / dot(bend, outgoing).abs().max(dot(bend, incoming).abs())
+        } else {
+            f64::INFINITY
+        };
         let normal = if let Some(prev) = frames.last() {
             transport(prev, incoming, tangent)?
         } else {
@@ -107,6 +142,7 @@ fn frames(path: &Path3D, control: CsgControl<'_>) -> Result<(Vec<Frame>, f64), M
             normal,
             bend,
             miter,
+            miter_room,
             distance,
         });
         if let Some((_, len)) = chords.get(i) {
@@ -150,6 +186,79 @@ fn frames(path: &Path3D, control: CsgControl<'_>) -> Result<(Vec<Frame>, f64), M
     Ok((frames, distance))
 }
 
+fn rings(
+    path: &Path3D,
+    frames: &[Frame],
+    total: f64,
+    scale: SweepScale<'_>,
+    radius: f64,
+    control: CsgControl<'_>,
+) -> Result<Vec<Ring>, ModelError> {
+    let (sampled, inserted) = match scale {
+        SweepScale::Stations(scales) => (scales.sampled.as_slice(), scales.inserted.as_slice()),
+        SweepScale::End(_) => (&[][..], &[][..]),
+    };
+    let mut sampled_rings = Vec::with_capacity(frames.len());
+    for (i, frame) in frames.iter().enumerate() {
+        control.check()?;
+        let scale = match scale {
+            SweepScale::Stations(_) => sampled[i],
+            SweepScale::End(end) => {
+                let t = frame.distance / total;
+                1.0 - t + t * end.unwrap_or(1.0)
+            }
+        };
+        sampled_rings.push((frame.axes(radius * scale), scale));
+    }
+    let mut rings = Vec::with_capacity(frames.len() + inserted.len());
+    let mut knots = inserted.iter().peekable();
+    for (i, frame) in frames.iter().enumerate() {
+        control.check()?;
+        let (axes, scale) = sampled_rings[i];
+        let point = path.points[i];
+        let scaled = axes.map(|axis| mul_scalar(axis, scale));
+        rings.push(Ring {
+            point,
+            axes: scaled,
+            distance: frame.distance,
+        });
+        if knots.peek().is_none_or(|knot| knot.span != i) {
+            continue;
+        }
+        let next = (i + 1) % frames.len();
+        let chord = sub(path.points[next], point);
+        let (direction, distance) = segment(point, path.points[next])?;
+        let (end_axes, end_scale) = sampled_rings[next];
+        while let Some(knot) = knots.next_if(|knot| knot.span == i) {
+            control.check()?;
+            let t = knot.fraction;
+            let axes = std::array::from_fn(|axis| {
+                let offset = mul_scalar(
+                    add(
+                        mul_scalar(axes[axis], 1.0 - t),
+                        mul_scalar(end_axes[axis], t),
+                    ),
+                    knot.scale,
+                );
+                // Vary the profile across the chord at the authored scale, while
+                // smoothly blending the endpoints' axial setbacks through the span.
+                let axial = (1.0 - t) * dot(scaled[axis], direction)
+                    + t * end_scale * dot(end_axes[axis], direction);
+                add(
+                    offset,
+                    mul_scalar(direction, axial - dot(offset, direction)),
+                )
+            });
+            rings.push(Ring {
+                point: add(point, mul_scalar(chord, t)),
+                axes,
+                distance: frame.distance + t * distance,
+            });
+        }
+    }
+    Ok(rings)
+}
+
 /// Sweeps a metric profile along a rotation-minimizing frame. Open paths can taper
 /// to a positive final scale. Closed paths weld both seams and accept whole turns.
 /// Sweep joints may turn at most 120 degrees.
@@ -165,6 +274,7 @@ pub fn make_sweep(
         profile,
         path,
         SweepScale::End(scale_end),
+        false,
         material,
         ledger,
         CsgControl {
@@ -191,14 +301,19 @@ impl PolyMesh {
             ));
         }
         let uniform_stations = matches!(path, PathSpec::Arc { .. });
+        let smooth = matches!(
+            path,
+            PathSpec::Arc { .. } | PathSpec::CatmullRom { .. } | PathSpec::CubicBezier { .. }
+        ) || matches!(path, PathSpec::Polyline3d { bend_radius_m, .. } if *bend_radius_m > 0.0);
         let path = path.sample(ledger, control)?;
         if let Some(curve) = profile_scale_curve {
-            let (path, scales) =
+            let scales =
                 scale_curve::insert_knots(&path, curve, uniform_stations, ledger, control)?;
             Self::sweep_stations(
                 profile,
                 &path,
                 SweepScale::Stations(&scales),
+                smooth,
                 material,
                 ledger,
                 control,
@@ -208,6 +323,7 @@ impl PolyMesh {
                 profile,
                 &path,
                 SweepScale::End(scale_end),
+                smooth,
                 material,
                 ledger,
                 control,
@@ -219,6 +335,7 @@ impl PolyMesh {
         profile: &Profile2D,
         path: &Path3D,
         scales: SweepScale<'_>,
+        smooth: bool,
         material: MaterialSlotId,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
@@ -239,28 +356,26 @@ impl PolyMesh {
             }
             m = m.checked_add(hole.len()).ok_or_else(overflow)?;
         }
-        let r = path.points.len();
+        let r = path.points.len()
+            + match &scales {
+                SweepScale::Stations(stations) => stations.inserted.len(),
+                SweepScale::End(_) => 0,
+            };
         ledger.charge_work(product(m, m)?)?;
         let mut mesh = SectionMesh::new(m, profile.holes.len(), r, path.closed, material, ledger)?;
         let tri = profile.triangulate_with_control(control)?;
-        let (frames, total) = frames(path, control)?;
-        for (i, frame) in frames.iter().enumerate() {
-            let basis = frame.basis(path.points[i]);
-            let scale = match scales {
-                SweepScale::End(scale_end) => {
-                    let t = frame.distance / total;
-                    (1.0 - t) + t * scale_end.unwrap_or(1.0)
-                }
-                SweepScale::Stations(scales) => scales[i],
-            };
+        let (frames, total) = frames(path, smooth, control)?;
+        let radius = tri
+            .positions
+            .iter()
+            .map(|&[x, y]| x.hypot(y))
+            .fold(0.0, f64::max);
+        let rings = rings(path, &frames, total, scales, radius, control)?;
+        for ring in &rings {
             for &[x, y] in &tri.positions {
                 control.check()?;
-                let offset = add(
-                    mul_scalar(basis.u_axis, x * scale),
-                    mul_scalar(basis.v_axis, y * scale),
-                );
-                let miter = mul_scalar(frame.bend, (frame.miter - 1.0) * dot(offset, frame.bend));
-                mesh.push(add(path.points[i], add(offset, miter)));
+                let [u, v] = ring.axes;
+                mesh.push(add(ring.point, add(mul_scalar(u, x), mul_scalar(v, y))));
             }
         }
         let mut base = 0;
@@ -277,17 +392,17 @@ impl PolyMesh {
                     let next = (i + 1) % r;
                     let a = i * m + base;
                     let b = next * m + base;
-                    let axis = sub(path.points[next], path.points[i]);
+                    let axis = sub(rings[next].point, rings[i].point);
                     if dot(sub(mesh.point(b + j), mesh.point(a + j)), axis) <= 0.0 {
                         return Err(invalid_primitive(
                             "miter setbacks consume the sweep segment",
                         ));
                     }
-                    let v = frames[i].distance;
+                    let v = rings[i].distance;
                     let next_v = if next == 0 {
                         total
                     } else {
-                        frames[next].distance
+                        rings[next].distance
                     };
                     mesh.quad(
                         [a + j, a + k, b + k, b + j],
@@ -301,11 +416,14 @@ impl PolyMesh {
             base += ring.len();
         }
         if !path.closed {
-            for (i, tag) in [(0, "sweep_cap_start"), (r - 1, "sweep_cap_end")] {
+            for (i, sample, tag) in [
+                (0, 0, "sweep_cap_start"),
+                (r - 1, frames.len() - 1, "sweep_cap_end"),
+            ] {
                 mesh.cap(
                     i * m,
                     &tri.triangles,
-                    frames[i].basis(path.points[i]),
+                    frames[sample].basis(path.points[sample]),
                     i == 0,
                     tag,
                     control,

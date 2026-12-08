@@ -452,6 +452,7 @@ fn rotated_grounding_of_nested_socket_and_stack_assemblies() {
                     target,
                     child,
                     gap: 0.2,
+                    center_xy: None,
                 }
             };
             builder = builder.define(&next, node);

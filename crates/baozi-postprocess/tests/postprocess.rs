@@ -3,6 +3,8 @@ use baozi_postprocess::*;
 
 #[path = "postprocess/appearance_optimization.rs"]
 mod appearance_optimization;
+#[path = "postprocess/batch_materials.rs"]
+mod batch_materials;
 #[path = "postprocess/cleanup.rs"]
 mod cleanup;
 #[path = "postprocess/join_and_cache.rs"]

@@ -69,7 +69,7 @@ pub(in crate::formats) fn project<'a>(
         } else {
             link_names.allocate(node.name.as_deref(), "link")
         };
-        warn_joint_loss(node, &name, ctx)?;
+        warn_joint_loss(node, &name, target, ctx)?;
         let rebase_urdf_root = !target.is_mjcf() && parent.is_none() && inherited.is_some();
         let (pose, residual) = if rebase_urdf_root && links.is_empty() && !physical {
             // The first concrete link supplies URDF's root. Its geometry and

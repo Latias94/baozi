@@ -3,10 +3,20 @@
 use crate::ModelError;
 use crate::budget::{ModelLedger, overflow, product};
 use crate::csg::CsgControl;
-use crate::math::{Vec3D, add, mul_scalar, sub};
-use crate::path::{MIN_SEGMENT_LENGTH, Path3D, segment, station_buffer};
+use crate::path::{Path3D, segment, station_buffer};
 
 use super::invalid_primitive;
+
+pub(super) struct ScaleStations {
+    pub(super) sampled: Vec<f64>,
+    pub(super) inserted: Vec<ScaleKnot>,
+}
+
+pub(super) struct ScaleKnot {
+    pub(super) span: usize,
+    pub(super) fraction: f64,
+    pub(super) scale: f64,
+}
 
 pub(super) fn insert_knots(
     path: &Path3D,
@@ -14,17 +24,16 @@ pub(super) fn insert_knots(
     uniform_stations: bool,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
-) -> Result<(Path3D, Vec<f64>), ModelError> {
+) -> Result<ScaleStations, ModelError> {
     validate_curve(curve, path.closed, ledger, control)?;
-    let (mut stations, coincidence) = normalized_stations(path, uniform_stations, ledger, control)?;
-    // Snapping, counting and constructing the union each traverse the two sequences.
+    let (stations, coincidence) = normalized_stations(path, uniform_stations, ledger, control)?;
+    let curve = snap_knots(&stations, curve, coincidence, ledger, control)?;
     let scan = stations
         .len()
         .checked_add(curve.len())
         .ok_or_else(overflow)?;
-    ledger.charge_work(product(scan, 3)?)?;
-    snap_stations(&mut stations, curve, coincidence, control)?;
-    let inserted = count_insertions(&stations, curve, control)?;
+    ledger.charge_work(product(scan, 2)?)?;
+    let inserted = count_insertions(&stations, &curve, control)?;
     let rings = path
         .points
         .len()
@@ -32,11 +41,12 @@ pub(super) fn insert_knots(
         .ok_or_else(overflow)?;
     let segments = rings - usize::from(!path.closed);
     ledger.check_segments(u32::try_from(segments).map_err(|_| overflow())?)?;
-    ledger.charge_buffer(rings, size_of::<Vec3D>() + size_of::<f64>())?;
+    ledger.charge_buffer(path.points.len(), size_of::<f64>())?;
+    ledger.charge_buffer(inserted, size_of::<ScaleKnot>())?;
 
     control.check()?;
-    let mut points = station_buffer(rings)?;
-    let mut scales = station_buffer(rings)?;
+    let mut sampled = station_buffer(path.points.len())?;
+    let mut inserted = station_buffer(inserted)?;
     let mut right = 0;
     for (i, span) in stations.windows(2).enumerate() {
         control.check()?;
@@ -45,35 +55,25 @@ pub(super) fn insert_knots(
             control.check()?;
             right += 1;
         }
-        let point = path.points[i];
-        points.push(point);
-        scales.push(scale_at(curve, right, start));
-        let next = path.points[(i + 1) % path.points.len()];
+        sampled.push(scale_at(&curve, right, start));
         while let Some(&[t, scale]) = curve.get(right)
             && t < end
         {
             control.check()?;
-            let fraction = (t - start) / (end - start);
-            points.push(add(point, mul_scalar(sub(next, point), fraction)));
-            scales.push(scale);
+            inserted.push(ScaleKnot {
+                span: i,
+                fraction: (t - start) / (end - start),
+                scale,
+            });
             right += 1;
         }
     }
     // At t=1 a closed path returns to its first ring. Include the end ring only on an open path.
     if !path.closed {
-        points.push(path.points[path.points.len() - 1]);
-        scales.push(curve[curve.len() - 1][1]);
+        sampled.push(curve[curve.len() - 1][1]);
     }
-    debug_assert_eq!(points.len(), rings);
-    Ok((
-        Path3D {
-            points,
-            closed: path.closed,
-            up_hint: path.up_hint,
-            twist_deg: path.twist_deg,
-        },
-        scales,
-    ))
+    debug_assert_eq!(sampled.len() + inserted.len(), rings);
+    Ok(ScaleStations { sampled, inserted })
 }
 
 fn validate_curve(
@@ -128,21 +128,10 @@ fn normalized_stations(
     let segments = rings - usize::from(!path.closed);
     ledger.check_segments(u32::try_from(segments).map_err(|_| overflow())?)?;
     let count = segments.checked_add(1).ok_or_else(overflow)?;
-    ledger.charge_work(if uniform {
-        count
-    } else {
-        segments.checked_add(count).ok_or_else(overflow)?
-    })?;
+    ledger.charge_work(segments.checked_add(count).ok_or_else(overflow)?)?;
     ledger.charge_buffer(count, size_of::<f64>())?;
     control.check()?;
     let mut stations = station_buffer(count)?;
-    if uniform {
-        for i in 0..=segments {
-            control.check()?;
-            stations.push(i as f64 / segments as f64);
-        }
-        return Ok((stations, 0.0));
-    }
     let mut total = 0.0;
     let mut lost = 0.0;
     stations.push(total);
@@ -157,44 +146,57 @@ fn normalized_stations(
     if !total.is_finite() {
         return Err(invalid_primitive("path length must be finite"));
     }
-    for t in &mut stations {
+    for (i, t) in stations.iter_mut().enumerate() {
         control.check()?;
-        *t /= total;
+        *t = if uniform {
+            i as f64 / segments as f64
+        } else {
+            *t / total
+        };
     }
-    // Positive chord lengths with compensated accumulation need only a few ulps
-    // of tolerance. Keep a physical minimum for coincidences beyond rounding.
-    Ok((
-        stations,
-        (8.0 * f64::EPSILON).max(MIN_SEGMENT_LENGTH / total),
-    ))
+    // Snap at a part per million of path length, allowing for rounding and a
+    // metric floor on small parts. Bound the floor to a fraction of each span.
+    Ok((stations, 1e-6_f64.max(1e-8 / total)))
 }
 
-fn snap_stations(
-    stations: &mut [f64],
+fn snap_knots(
+    stations: &[f64],
     curve: &[[f64; 2]],
     tolerance: f64,
+    ledger: &mut ModelLedger,
     control: CsgControl<'_>,
-) -> Result<(), ModelError> {
-    let mut knot = 0;
-    for i in 1..stations.len() - 1 {
+) -> Result<Vec<[f64; 2]>, ModelError> {
+    ledger.charge_buffer(curve.len(), size_of::<[f64; 2]>())?;
+    ledger.charge_work(
+        curve
+            .len()
+            .checked_add(stations.len())
+            .ok_or_else(overflow)?,
+    )?;
+    let mut output: Vec<[f64; 2]> = station_buffer(curve.len())?;
+    let mut span = 0;
+    let mut previous_snapped = false;
+    for &[t, scale] in curve {
         control.check()?;
-        let station = stations[i];
-        while curve
-            .get(knot)
-            .is_some_and(|&[t, _]| t < station - tolerance || t <= stations[i - 1])
-        {
+        while span + 2 < stations.len() && t > stations[span + 1] {
             control.check()?;
-            knot += 1;
+            span += 1;
         }
-        if let Some(&[t, _]) = curve.get(knot)
-            && (t - station).abs() <= tolerance
-            && t < stations[i + 1]
+        let [left, right] = [stations[span], stations[span + 1]];
+        let nearest = if t - left <= right - t { left } else { right };
+        let limit = tolerance.min(0.25 * (right - left));
+        let snapped = (t - nearest).abs() <= limit;
+        let t = if snapped { nearest } else { t };
+        if let Some(last) = output.last_mut()
+            && (t == last[0] || (!snapped && !previous_snapped && t - last[0] <= limit))
         {
-            stations[i] = t;
-            knot += 1;
+            last[1] = scale;
+        } else {
+            output.push([t, scale]);
         }
+        previous_snapped = snapped;
     }
-    Ok(())
+    Ok(output)
 }
 
 fn count_insertions(

@@ -94,7 +94,7 @@ impl<'control> SceneLowerer<'control> {
     }
 
     fn animation_target(&self, name: &str) -> Result<NodeId, ModelError> {
-        let joint = self.rig_targets.resolve(name)?;
+        let joint = self.rig_targets.resolve(name, &self.scene)?;
         let placement = self.named.get(name).copied();
         if joint.is_some() && placement.is_some() {
             return Err(ModelError::new(

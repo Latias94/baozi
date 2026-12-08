@@ -105,12 +105,18 @@ fn new_physics_fields_default_when_reading_old_scene_payloads() {
         .add_child_node(leader, joint("follower", None))
         .unwrap();
     let serialized = serde_json::to_string(&scene).unwrap();
-    for key in ["virtual_inertia", "mimic", "collision_filter_pairs"] {
+    for key in [
+        "virtual_inertia",
+        "mimic",
+        "qpos0",
+        "collision_filter_pairs",
+    ] {
         assert!(!serialized.contains(key));
     }
     assert_eq!(serde_json::from_str::<Scene>(&serialized).unwrap(), scene);
 
     scene[base].rigid_body.as_mut().unwrap().virtual_inertia = true;
+    scene[leader].joint.as_mut().unwrap().qpos0 = Some(0.25);
     scene[follower].joint.as_mut().unwrap().mimic =
         joint("follower", Some("leader")).joint.unwrap().mimic;
     scene.collision_filter_pairs.push([leader, follower]);

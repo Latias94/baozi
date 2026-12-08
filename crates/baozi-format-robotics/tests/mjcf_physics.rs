@@ -5,8 +5,8 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use baozi_core::{
-    AuthoredTransform, KinematicJointKind, Mat4, MetadataMap, MetadataValue, NodeId, Quat,
-    RigidBodyKind, Scene, Vec3,
+    AuthoredTransform, JointActuatorMode, KinematicJointKind, Mat4, MetadataMap, MetadataValue,
+    NodeId, Quat, RigidBodyKind, Scene, Vec3,
 };
 use baozi_format_robotics::{MjcfGeometryMode, MjcfImporter, MjcfOptions};
 use baozi_import::{AssetPath, ImportErrorKind, ImportMode, Importer, MemoryAssetIo};
@@ -144,7 +144,9 @@ fn rebases_joint_limits_from_mjcf_references_in_si_units() {
         ("sliding", 0.5, [-1.5, 2.5], [-1.0, 3.0]),
     ] {
         let body = &scene[node(&scene, name)];
-        let limits = body.joint.as_ref().unwrap().limits.unwrap();
+        let joint = body.joint.as_ref().unwrap();
+        assert_eq!(joint.qpos0, Some(reference));
+        let limits = joint.limits.unwrap();
         assert_close([limits.lower, limits.upper], expected_bounds);
         assert_eq!(
             body.metadata["mjcf.joint.ref"],
@@ -163,6 +165,53 @@ fn rebases_joint_limits_from_mjcf_references_in_si_units() {
         worlds[node(&scene, "slider_geom")].transform_point3(Vec3::ZERO),
         [2.0, 3.0, 0.0],
     );
+}
+
+#[test]
+fn recovers_joint_output_gains_limits_and_absolute_mimic_offset() {
+    let xml = br#"
+      <mujoco><compiler angle="radian"/><worldbody>
+        <body name="follower"><joint name="coupled" ref="-0.25"/></body>
+        <body name="leader"><joint name="drive" range="0.25 1.75" ref="0.75"/></body>
+        <body name="position"><joint name="servo" range="0.25 1.75" ref="0.75"/></body>
+        <body name="motor"><joint name="spin"/></body>
+      </worldbody><equality>
+        <joint joint1="coupled" joint2="drive" polycoef="-0.0625 -0.5 0 0 0"/>
+      </equality><actuator>
+        <velocity joint="drive" gear="-2" kv="1.25" forcerange="-4 4" ctrlrange="-6 6"/>
+        <position joint="servo" gear="-2" kp="12.5" kv="1.25" forcerange="-4 4" ctrlrange="-3.5 -0.5"/>
+        <motor joint="spin" gear="-4" forcerange="-3 3" ctrlrange="-2 2"/>
+      </actuator></mujoco>"#;
+    let scene = importer()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("actuators.mjcf", xml)
+        .unwrap()
+        .scene;
+    let joint = |name| scene[node(&scene, name)].joint.as_ref().unwrap();
+    let leader = joint("leader");
+    let follower = joint("follower");
+    let velocity = leader.actuator.unwrap();
+    assert_eq!(velocity.mode, JointActuatorMode::Velocity);
+    assert_eq!(velocity.gear, Some(-2.0));
+    assert_eq!(velocity.kd, Some(5.0));
+    assert_eq!(velocity.effort, Some(8.0));
+    let limits = leader.limits.unwrap();
+    assert_eq!([limits.lower, limits.upper], [-0.5, 1.0]);
+    assert_eq!(limits.velocity, Some(3.0));
+    let position = joint("position").actuator.unwrap();
+    assert_eq!(position.mode, JointActuatorMode::Position);
+    assert_eq!(position.gear, Some(-2.0));
+    assert_eq!(position.kp, Some(50.0));
+    assert_eq!(position.kd, Some(5.0));
+    assert_eq!(position.effort, Some(8.0));
+    let motor = joint("motor").actuator.unwrap();
+    assert_eq!(motor.mode, JointActuatorMode::Torque);
+    assert_eq!(motor.effort, Some(8.0));
+    let mimic = follower.mimic.as_ref().unwrap();
+    assert_eq!(mimic.joint, "drive");
+    assert_eq!(mimic.multiplier, -0.5);
+    assert_eq!(mimic.offset, 0.0625);
+    assert_eq!(mimic.displacement_offset(leader, follower), -0.0625);
 }
 
 #[test]

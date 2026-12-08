@@ -295,7 +295,7 @@ fn face_frame_reports_disconnected_region_centers_and_allows_opt_in() {
         "{error}"
     );
     assert!(
-        error.message.contains("set allow_multi_region: true"),
+        error.message.contains("set allow_multi_region = true"),
         "{error}"
     );
     doc["defs"]["finish"]["operation"]["frame"]["allow_multi_region"] = json!(true);

@@ -194,6 +194,8 @@ pub(crate) struct Placement {
     pub(crate) authored: Option<TransformDef>,
     pub(crate) name: Option<String>,
     pub(crate) material: Option<MaterialSlotId>,
+    // An atlas can bake the placement material into this leaf while its children still inherit it.
+    pub(crate) baked_placement_material: bool,
     pub(crate) children: Vec<Placement>,
     pub(crate) pivot: bool,
     pub(crate) mount: Option<Box<Mount>>,
@@ -314,9 +316,7 @@ pub fn compile_recipe(
     lowerer.normal_weighting = options.normal_weighting;
     lowerer.validate_f32_export_precision = options.validate_f32_export_precision;
     lowerer.skeletons = Arc::new(skeletons);
-    for (index, root) in roots.iter().enumerate() {
-        lowerer.root(root, index)?;
-    }
+    lowerer.roots(&roots)?;
     lowerer.validate_joint_bodies()?;
     lowerer.finish_collision_filters()?;
     lowerer.animations(&recipe.animations, &recipe.motions, &mut diagnostics)?;
@@ -475,19 +475,24 @@ impl Evaluator<'_, '_> {
                 )
             })?;
             self.ledger.charge_buffer(1, size_of::<Mount>())?;
-            Some(Box::new(self.mount(parent, &value, attach)?))
+            Some(Box::new(self.mount(parent, &value, attach, true)?))
         } else {
             None
         };
         let skin = match &instance.skin {
-            Some(skin) if matches!(value.shape, Shape::Polygon(..) | Shape::Solid(_)) => {
+            Some(skin)
+                if matches!(
+                    value.shape,
+                    Shape::Polygon(..) | Shape::Solid(_) | Shape::Group(_)
+                ) =>
+            {
                 self.ledger.charge_buffer(1, size_of::<SkinBindDef>())?;
                 Some(Arc::new(skin.clone()))
             }
             Some(_) => {
                 return Err(ModelError::new(
                     ModelErrorKind::InvalidRecipe,
-                    "skin binding requires a single compiled mesh, not a Group or ExternalPart",
+                    "skin binding requires compiled mesh geometry or a group of meshes",
                 ));
             }
             None => None,
@@ -538,6 +543,7 @@ impl Evaluator<'_, '_> {
             authored: Some(authored),
             name: instance.name.clone(),
             material,
+            baked_placement_material: false,
             children,
             pivot: instance.source.is_none(),
             mount,
@@ -619,6 +625,7 @@ impl Placement {
             authored: None,
             name: None,
             material: None,
+            baked_placement_material: false,
             children: Vec::new(),
             pivot: false,
             mount: None,

@@ -63,6 +63,31 @@ fn scene_in_meters() -> Scene {
     scene
 }
 
+#[test]
+fn decal_overlays_are_omitted_from_robotics_sidecars() {
+    let mut scene = scene_in_meters();
+    attach(
+        &mut scene,
+        vec![fragment(&[(0.0, &TETRAHEDRON)], None)],
+        CollisionRole::SOLID_DEFAULT,
+    );
+    for filename in OUTPUTS {
+        let exporter = Exporter::default();
+        let (expected, _) = exporter.export_to_memory(filename, &scene).unwrap();
+        let mut scene = scene.clone();
+        attach(
+            &mut scene,
+            vec![fragment(&[(0.0, &TETRAHEDRON[..1])], None)],
+            CollisionRole::DECAL_OVERLAY,
+        );
+        let (actual, report) = exporter.export_to_memory(filename, &scene).unwrap();
+        assert_eq!(actual, expected);
+        assert!(report.has_losses());
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "robotics.decal_overlay_omitted");
+    }
+}
+
 fn assert_tetrahedron(bytes: &[u8]) {
     assert_eq!(u32::from_le_bytes(bytes[80..84].try_into().unwrap()), 4);
     assert_eq!(bytes.len(), 84 + 4 * 50);

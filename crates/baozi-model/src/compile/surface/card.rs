@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use baozi_core::{AlphaMode, Material, PbrMetallicRoughness, TextureBinding, TextureRole};
 
-use super::{Decal, Evaluated, Evaluator, ResolvedProjection, buffer, invalid, surface_name};
+use super::{
+    Decal, Evaluated, Evaluator, ResolvedProjection, Shape, buffer, invalid, surface_name,
+};
 use crate::budget::{ModelLedger, overflow};
 use crate::csg::CsgControl;
 use crate::error::{DiagnosticSeverity, ModelDiagnostic, ModelError};
@@ -42,11 +44,7 @@ impl Evaluator<'_, '_> {
         projector: &ResolvedProjection,
     ) -> Result<Evaluated, ModelError> {
         let NodeDef::ProjectDecal {
-            source,
-            resolution,
-            face_selector,
-            pattern,
-            ..
+            source, resolution, ..
         } = op
         else {
             unreachable!("mesh card dispatch");
@@ -57,8 +55,35 @@ impl Evaluator<'_, '_> {
             )));
         }
         let input = self.eval(source)?;
-        let (mesh, _) = self.modifier_input(source, None)?;
-        let mut value = input.as_ref().clone();
+        if matches!(input.shape, Shape::Group(_)) {
+            self.project_group(&input, name, false, |eval, leaf, _| {
+                eval.project_card(leaf, op, name, lift, projector)
+            })
+        } else {
+            self.project_card(&input, op, name, lift, projector)
+        }
+    }
+
+    fn project_card(
+        &mut self,
+        input: &Evaluated,
+        op: &NodeDef,
+        name: &str,
+        lift: f64,
+        projector: &ResolvedProjection,
+    ) -> Result<Evaluated, ModelError> {
+        let NodeDef::ProjectDecal {
+            source,
+            resolution,
+            face_selector,
+            pattern,
+            ..
+        } = op
+        else {
+            unreachable!("mesh card dispatch");
+        };
+        let (mesh, _) = self.modifier_geometry(input, None)?;
+        let mut value = input.clone();
         let decal = Decal::new(
             &projector.projection,
             pattern,

@@ -388,8 +388,8 @@ pub(super) fn protected_nodes(
     Ok(Some(protected))
 }
 
-struct BakeTransform {
-    world: Mat4,
+pub(super) struct BakeTransform {
+    translation: [f64; 3],
     linear: [[f64; 3]; 3],
     normal: NormalTransform,
 }
@@ -399,27 +399,51 @@ impl BakeTransform {
         if !world.is_affine() || !world.is_finite() {
             return None;
         }
-        let [a, b, c, _] = world.columns.map(|[x, y, z, _]| [x, y, z].map(f64::from));
+        let [a, b, c, translation] = world.columns.map(|[x, y, z, _]| [x, y, z].map(f64::from));
         let normal = world.normal_transform()?;
         if !allow_singular && normal.is_singular() {
             return None;
         }
         Some(Self {
-            world,
+            translation,
             linear: [a, b, c],
             normal,
         })
     }
 
-    fn primitive(
+    pub(super) fn from_matrix_f64(columns: [[f64; 4]; 4]) -> Option<Self> {
+        if columns.map(|column| column[3]) != [0.0, 0.0, 0.0, 1.0]
+            || !columns.into_iter().flatten().all(f64::is_finite)
+        {
+            return None;
+        }
+        let [a, b, c, translation] = columns.map(|[x, y, z, _]| [x, y, z]);
+        let mut matrix = Mat4::IDENTITY;
+        for (column, [x, y, z]) in matrix.columns.iter_mut().zip([a, b, c]) {
+            column[..3].copy_from_slice(&[x as f32, y as f32, z as f32]);
+        }
+        let normal = matrix.normal_transform()?;
+        if normal.is_singular() {
+            return None;
+        }
+        Some(Self {
+            translation,
+            linear: [a, b, c],
+            normal,
+        })
+    }
+
+    pub(super) fn primitive(
         &self,
         primitive: &mut Primitive,
         ctx: &PassContext<'_>,
     ) -> Result<(), PostProcessError> {
         let refresh_bounds = primitive.bounds.is_some();
         let mut extrema: Option<([f64; 3], [f64; 3])> = None;
-        map_positions(&mut primitive.positions, ctx, |point| {
-            let point = self.world.transform_point3_f64(point);
+        let [a, b, c] = self.linear;
+        map_positions(&mut primitive.positions, ctx, |[x, y, z]| {
+            let point =
+                std::array::from_fn(|i| a[i] * x + b[i] * y + c[i] * z + self.translation[i]);
             if refresh_bounds && point.into_iter().all(f64::is_finite) {
                 let (min, max) = extrema.get_or_insert((point, point));
                 for lane in 0..3 {

@@ -245,6 +245,7 @@ impl<'a> JointSource<'a> {
             None => names.generate(ctx)?,
         };
         let mut joint = KinematicJoint::new(name, kind, axis);
+        joint.qpos0 = self.reference;
         joint.limits = limits;
         joint.damping = self.attributes.attr("damping").and_then(nonnegative);
         joint.friction = self.attributes.attr("frictionloss").and_then(nonnegative);

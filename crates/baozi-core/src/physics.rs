@@ -210,16 +210,26 @@ impl JointLimits {
     }
 }
 
-/// A joint coordinate driven by another joint's displacement from its rest pose.
+/// An affine coupling between two joint coordinates.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct JointMimic {
     /// Name of the leader joint being mimicked.
     pub joint: String,
-    /// Linear scale factor applied to the leader joint coordinate in radians or meters.
+    /// Linear scale factor applied to the leader's coordinate in radians or meters.
     pub multiplier: f64,
-    /// Constant offset in radians for revolute joints or meters for prismatic joints.
+    /// Follower coordinate when the leader's coordinate is zero, in radians or meters.
     pub offset: f64,
+}
+
+impl JointMimic {
+    /// Returns the follower's displacement from its rest pose when the leader is at rest.
+    pub fn displacement_offset(&self, leader: &KinematicJoint, follower: &KinematicJoint) -> f64 {
+        self.offset
+            + self
+                .multiplier
+                .mul_add(leader.qpos0.unwrap_or(0.0), -follower.qpos0.unwrap_or(0.0))
+    }
 }
 
 /// Determines the command accepted by a joint actuator.
@@ -247,25 +257,25 @@ pub enum JointActuatorMode {
 pub struct JointActuator {
     /// Determines the commanded quantity.
     pub mode: JointActuatorMode,
-    /// Finite nonnegative proportional gain.
+    /// Finite nonnegative joint-output proportional gain in Nm/rad or N/m.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub kp: Option<f64>,
-    /// Finite nonnegative velocity feedback or damping gain.
+    /// Finite nonnegative joint-output velocity feedback gain in Nms/rad or Ns/m.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub kd: Option<f64>,
-    /// Finite nonzero signed transmission ratio.
+    /// Finite nonzero signed ratio of actuator motion to joint motion.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub gear: Option<f64>,
-    /// Finite nonnegative maximum actuator effort in newtons or newton-meters.
+    /// Finite nonnegative maximum effort at the joint output, in newtons or newton-meters.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
@@ -305,6 +315,14 @@ pub struct KinematicJoint {
     pub kind: KinematicJointKind,
     /// Axis in the child link's local frame. Movable joints require a unit vector.
     pub axis: [f64; 3],
+    /// Coordinate corresponding to the authored rest pose, in radians or meters.
+    /// Joint motion and position bounds are measured as displacements from this pose.
+    /// An absent reference uses coordinate zero.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub qpos0: Option<f64>,
     /// Optional motion and actuator bounds for revolute and prismatic joints.
     pub limits: Option<JointLimits>,
     /// Finite nonnegative damping coefficient.
@@ -340,6 +358,7 @@ impl KinematicJoint {
             name: name.into(),
             kind,
             axis,
+            qpos0: None,
             limits: None,
             damping: None,
             friction: None,
@@ -357,6 +376,9 @@ impl KinematicJoint {
             && self.axis.into_iter().all(f64::is_finite)
             && (self.kind == KinematicJointKind::Fixed
                 || (self.axis[0].hypot(self.axis[1]).hypot(self.axis[2]) - 1.0).abs() <= 1e-3)
+            && self.qpos0.is_none_or(|reference| {
+                self.kind != KinematicJointKind::Fixed && reference.is_finite()
+            })
             && self.limits.as_ref().is_none_or(|limits| {
                 matches!(
                     self.kind,

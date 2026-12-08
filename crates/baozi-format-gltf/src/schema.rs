@@ -202,10 +202,18 @@ impl Document {
         extras: Option<&RawValue>,
         extensions: Option<&Extensions>,
     ) -> Result<MetadataMap, ImportError> {
+        let extras = extras.map(parse_metadata_value).transpose()?;
+        Ok(self.metadata_with_extras(extras, extensions))
+    }
+
+    pub(crate) fn metadata_with_extras(
+        &self,
+        extras: Option<MetadataValue>,
+        extensions: Option<&Extensions>,
+    ) -> MetadataMap {
         let mut metadata = MetadataMap::new();
-        if let Some(raw) = extras {
-            let parsed = serde_json::from_str(raw.get()).map_err(json_error)?;
-            metadata.insert("extras".into(), metadata_value(parsed));
+        if let Some(extras) = extras {
+            metadata.insert("extras".into(), extras);
         }
         // Registered payloads enter the scene only through their handler's return value.
         for (name, raw) in extensions.into_iter().flatten() {
@@ -213,7 +221,7 @@ impl Document {
                 metadata.insert(name.clone(), MetadataValue::String(raw.get().to_owned()));
             }
         }
-        Ok(metadata)
+        metadata
     }
 }
 
@@ -255,6 +263,12 @@ pub(crate) fn metadata_value(value: serde_json::Value) -> MetadataValue {
                 .collect(),
         ),
     }
+}
+
+pub(crate) fn parse_metadata_value(raw: &RawValue) -> Result<MetadataValue, ImportError> {
+    serde_json::from_str(raw.get())
+        .map(metadata_value)
+        .map_err(json_error)
 }
 
 pub(crate) fn json_error(error: serde_json::Error) -> ImportError {

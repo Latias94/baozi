@@ -39,12 +39,7 @@ pub(super) struct DrawPanel<'a> {
 
 impl DrawPanel<'_> {
     fn studio(&self) -> Studio {
-        Studio::new(
-            self.basis,
-            self.camera,
-            self.config.highlight_backfaces,
-            self.config.studio_ibl,
-        )
+        Studio::new(self.basis, self.camera, self.config)
     }
 }
 

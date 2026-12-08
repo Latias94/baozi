@@ -104,6 +104,7 @@ impl Evaluator<'_, '_> {
         let value = self.eval(source)?;
         let mut source_solid = self.place_solid(&value.shape, &value.mat, None)?;
         source_solid.stamp_origin(source, &mut self.ledger, self.control)?;
+        self.inherit_tool_material(&source_solid, &mut tool)?;
         let solid = source_solid.boolean(
             &tool,
             extrusion.boolean,
@@ -235,7 +236,7 @@ fn require_single_region(
         centers.push(face_centroid(mesh, &region, normal, ledger, control)?);
     }
     Err(invalid(format!(
-        "{operation} matched {} disconnected regions (centers: {centers:.6?}); narrow the selector or set allow_multi_region: true",
+        "{operation} matched {} disconnected regions (centers: {centers:.6?}); narrow the selector or set allow_multi_region = true",
         centers.len()
     )))
 }

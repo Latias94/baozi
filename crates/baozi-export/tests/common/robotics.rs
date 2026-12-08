@@ -588,7 +588,7 @@ pub fn assert_animation_loss(filename: &str) {
     }
 }
 
-pub fn assert_mjcf_joint_reference_loss(filename: &str) {
+pub fn assert_mjcf_joint_reference(filename: &str) {
     let mut scene = Scene::new();
     scene.space = SceneSpace::BLENDER;
     let root = scene.add_root_node(named_node("base"));
@@ -619,6 +619,14 @@ pub fn assert_mjcf_joint_reference_loss(filename: &str) {
     scene[moving]
         .metadata
         .insert("mjcf.joint.ref".into(), MetadataValue::Float(0.5));
+    if filename.ends_with(".mjcf") {
+        let (xml, report) = strict.export_to_bytes(filename, &scene).unwrap();
+        let pivot = find(std::str::from_utf8(&xml).unwrap(), "<joint name=\"pivot\"");
+        assert_eq!(attr(pivot, "ref"), "0.5");
+        assert_eq!(values(pivot, "range"), [-0.5, 1.5]);
+        assert!(report.is_lossless());
+        return;
+    }
     let error = strict.export_to_bytes(filename, &scene).unwrap_err();
     assert_eq!(error.code(), "mjcf.joint_ref");
     let message = error.to_string();

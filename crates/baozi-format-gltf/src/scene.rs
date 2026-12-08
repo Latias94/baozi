@@ -1,13 +1,14 @@
 mod animation;
 mod attachment;
+mod baozi_extras;
 mod instancing;
 
 use std::collections::HashMap;
 use std::mem::size_of;
 
 use baozi_core::{
-    AuthoredTransform, CameraId, LightId, Mat4, MeshId, MeshInstance, MeshInstanceId,
-    MetadataValue, Node, NodeId, Quat, Scene, Skin, SkinId, Vec3,
+    AuthoredTransform, CameraId, GeometryRoleFlags, LightId, Mat4, MeshId, MeshInstance,
+    MeshInstanceId, MetadataValue, Node, NodeId, Quat, Scene, Skin, SkinId, Vec3,
 };
 use baozi_import::util::alloc::try_reserve;
 use baozi_import::{
@@ -17,13 +18,13 @@ use baozi_import::{
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use crate::GltfSceneSelection;
 use crate::accessor::{AccessorData, Component, Shape};
 use crate::budget::{DecodeBudget, decoded_array};
 use crate::integer;
 use crate::mesh::read_mesh;
 use crate::resources::{DecodeContext, Resources};
 use crate::schema::{Document, Extensions, NODE_VISIBILITY, id, item, metadata_value};
+use crate::{GltfOptions, GltfSceneSelection};
 
 pub(crate) use animation::{RawAnimation, read_animations};
 use attachment::Attachments;
@@ -162,6 +163,14 @@ pub(crate) fn read_scene(
     let mut skins = HashMap::new();
     let budget = resources.budget();
     let variant_count = scene.material_variants.len();
+    let ignore_baozi_extras = ctx
+        .option::<GltfOptions>()
+        .is_some_and(|options| options.ignore_baozi_extras);
+    let default_roles = if ignore_baozi_extras {
+        GeometryRoleFlags::default()
+    } else {
+        GeometryRoleFlags::SOLID_DEFAULT
+    };
     for (index, raw) in doc.nodes.iter().enumerate() {
         ctx.check_cancelled()?;
         let subject = DiagnosticSubject::Node { node: index };
@@ -182,7 +191,11 @@ pub(crate) fn read_scene(
             .collect();
         node.transform = transform(raw, index, &mut ctx.for_subject(subject))?;
         node.source_index = crate::provenance::index(index)?;
-        node.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+        let (extras, baozi) = baozi_extras::read(raw.extras.as_deref(), ignore_baozi_extras)?;
+        node.metadata = doc.metadata_with_extras(extras, raw.extensions.as_ref());
+        node.is_site = baozi.site
+            && raw.mesh.is_none()
+            && node.name.as_deref().is_some_and(|name| !name.is_empty());
         if let Some(visibility) = visibility {
             node.visible = visibility.visible.unwrap_or(true);
             if let Some(raw) = visibility.extras {
@@ -239,6 +252,7 @@ pub(crate) fn read_scene(
                 mesh_instance.skin = skin;
                 mesh_instance.morph_weights = morph_weights;
                 mesh_instance.instance_transforms = instance_transforms;
+                mesh_instance.collision_role = baozi.roles().unwrap_or(default_roles);
                 scene.mesh_instances.push(mesh_instance);
                 node.mesh_instances.push(instance);
             }

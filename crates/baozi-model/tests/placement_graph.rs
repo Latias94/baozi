@@ -213,6 +213,7 @@ fn grounding_and_stacking_use_the_rotated_spheres_vertex_extents() {
                 target: "rotated".into(),
                 child: "box".into(),
                 gap: 0.25,
+                center_xy: None,
             },
         )
         .root(InstanceNode::new("sphere").transformed(rotation).grounded())

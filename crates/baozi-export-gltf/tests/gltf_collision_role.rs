@@ -2,10 +2,10 @@ mod common;
 
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
-    AttributeDomain, CollisionRole, Image, ImageData, InfluenceRows, LogicalMesh, Mat4, Material,
-    MaterialId, MaterialVariant, Node, PbrMetallicRoughness, Positions, Primitive, Sampler, Scene,
-    SceneSpace, Skin, TexcoordChannel, TexcoordValues, Texture, TextureBinding, TextureRole,
-    TopologyKind,
+    AttributeDomain, AuthoredTransform, CollisionRole, GeometryRoleFlags, Image, ImageData,
+    InfluenceRows, LogicalMesh, Mat4, Material, MaterialId, MaterialVariant, MetadataMap,
+    MetadataValue, Node, PbrMetallicRoughness, Positions, Primitive, Sampler, Scene, SceneSpace,
+    Skin, TexcoordChannel, TexcoordValues, Texture, TextureBinding, TextureRole, TopologyKind,
 };
 use baozi_export::{ExportMode, ExportOptions};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -50,7 +50,7 @@ fn exports_visible_cube_without_collision_proxies() {
     cube.name = Some("cube".into());
     let cube = scene.add_mesh(cube);
     let cube_instance = scene.add_mesh_instance(node, cube).unwrap();
-    let reference = scene.clone();
+    let mut reference = scene.clone();
 
     let mut polygon = Primitive::new(
         TopologyKind::Polygons,
@@ -72,8 +72,15 @@ fn exports_visible_cube_without_collision_proxies() {
 
     let exporter = common::exporter();
     let options = ExportOptions::new().with_mode(ExportMode::Strict);
-    for role in [CollisionRole::Visual, CollisionRole::VisualAndCollision] {
+    for (role, extras) in [
+        (
+            CollisionRole::Visual,
+            Some(json!({"v": 1, "roles": ["visual", "mass", "manufacturable"]})),
+        ),
+        (CollisionRole::VisualAndCollision, None),
+    ] {
         scene[cube_instance].collision_role = role;
+        reference[cube_instance].collision_role = role;
         for format in ["cube.gltf", "cube.glb"] {
             let (bytes, report) = exporter
                 .export_to_bytes_with(format, &scene, &options)
@@ -87,10 +94,66 @@ fn exports_visible_cube_without_collision_proxies() {
             assert_eq!(document["meshes"].as_array().unwrap().len(), 1);
             assert_eq!(document["meshes"][0]["name"], "cube");
             assert_eq!(document["nodes"][0]["children"], json!([1]));
+            assert_eq!(document.pointer("/nodes/0/extras/baozi"), extras.as_ref());
             assert_eq!(document["nodes"][1]["name"], "proxy frame");
             assert!(document["nodes"][1].get("mesh").is_none());
         }
     }
+}
+
+#[test]
+fn writes_roles_on_mesh_placements_and_site_on_its_own_node() {
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::GLTF;
+    let owner = scene.add_root_node(Node::new());
+    let mut site = Node::new();
+    site.name = Some("tcp".into());
+    site.is_site = true;
+    site.metadata.insert(
+        "extras".into(),
+        MetadataValue::Map(MetadataMap::from([(
+            "label".into(),
+            MetadataValue::String("tool".into()),
+        )])),
+    );
+    scene.add_child_node(owner, site).unwrap();
+
+    let mesh = scene.add_mesh(LogicalMesh::new(
+        [[0.0; 3], [1.0; 3]]
+            .into_iter()
+            .map(|position| Primitive::new(TopologyKind::Points, Positions::F32(vec![position])))
+            .collect(),
+    ));
+    let solid = scene.add_mesh_instance(owner, mesh).unwrap();
+    scene[solid].collision_role = GeometryRoleFlags::SOLID_DEFAULT;
+    let instanced = scene.add_mesh_instance(owner, mesh).unwrap();
+    scene[instanced].collision_role = GeometryRoleFlags::VISUAL | GeometryRoleFlags::COLLIDER;
+    scene[instanced].instance_transforms = Some(vec![AuthoredTransform::IDENTITY; 2]);
+
+    let (bytes, report) = common::exporter()
+        .export_to_bytes_with(
+            "roles.glb",
+            &scene,
+            &ExportOptions::new().with_mode(ExportMode::Strict),
+        )
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
+    let doc = document("roles.glb", &bytes);
+    assert_eq!(doc["nodes"][0]["children"], json!([1, 2]));
+    assert!(doc.pointer("/nodes/0/extras/baozi").is_none());
+    assert_eq!(
+        doc["nodes"][1]["extras"],
+        json!({"label": "tool", "baozi": {"v": 1, "site": true}})
+    );
+    assert_eq!(doc["nodes"][0]["mesh"], doc["nodes"][2]["mesh"]);
+    assert_eq!(doc["meshes"][0]["primitives"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        doc["nodes"][2]["extras"]["baozi"],
+        json!({"v": 1, "roles": ["visual", "collider"]})
+    );
+    let attributes = &doc["nodes"][2]["extensions"]["EXT_mesh_gpu_instancing"]["attributes"];
+    let translation = attributes["TRANSLATION"].as_u64().unwrap() as usize;
+    assert_eq!(doc["accessors"][translation]["count"], 2);
 }
 
 fn textured_material(scene: &mut Scene, name: &str) -> MaterialId {
@@ -215,16 +278,16 @@ fn textured_scene(with_proxy: bool, role: CollisionRole) -> Scene {
 
 #[test]
 fn exports_identical_visual_bytes_with_collision_only_resources() {
-    let reference = textured_scene(false, CollisionRole::Visual);
     let exporter = common::exporter();
     let options = ExportOptions::new().with_mode(ExportMode::Strict);
-    for name in ["skinned.gltf", "skinned.glb"] {
-        let (expected, report) = exporter
-            .export_to_bytes_with(name, &reference, &options)
-            .unwrap();
-        assert!(report.diagnostics.is_empty());
-        for role in [CollisionRole::Visual, CollisionRole::VisualAndCollision] {
-            let scene = textured_scene(true, role);
+    for role in [CollisionRole::Visual, CollisionRole::VisualAndCollision] {
+        let reference = textured_scene(false, role);
+        let scene = textured_scene(true, role);
+        for name in ["skinned.gltf", "skinned.glb"] {
+            let (expected, report) = exporter
+                .export_to_bytes_with(name, &reference, &options)
+                .unwrap();
+            assert!(report.diagnostics.is_empty());
             let (bytes, report) = exporter
                 .export_to_bytes_with(name, &scene, &options)
                 .unwrap();

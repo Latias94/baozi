@@ -1,0 +1,482 @@
+use baozi_core::*;
+use baozi_postprocess::{
+    BatchMaterials, OptimizeMeshes, PassContext, Pipeline, PostProcessFlags as Flags,
+    PostProcessPass, PostProcessProgress,
+};
+
+use super::animate_visibility;
+
+fn translated(x: f32) -> Node {
+    let mut node = Node::new();
+    node.transform = AuthoredTransform::Trs {
+        translation: Vec3::new(x, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    };
+    node
+}
+
+fn triangle(material: MaterialId) -> Primitive {
+    let mut draw = Primitive::new(
+        TopologyKind::Triangles,
+        vec![[0.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+    );
+    draw.material = Some(material);
+    draw
+}
+
+fn attach(scene: &mut Scene, node: NodeId, draws: Vec<Primitive>) -> MeshInstanceId {
+    let mesh = scene.add_mesh(LogicalMesh::new(draws));
+    scene.add_mesh_instance(node, mesh).unwrap()
+}
+
+fn batch(scene: &mut Scene) {
+    Pipeline::new()
+        .with(BatchMaterials::default())
+        .run(scene)
+        .unwrap();
+}
+
+fn animate_translation(scene: &mut Scene, node: NodeId) {
+    scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![AnimationChannel::new(
+            AnimationTarget::NodeTranslation(node),
+            AnimationInterpolation::Linear,
+            vec![0.0, 1.0],
+            AnimationValues::Vec3(vec![[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]]),
+        )],
+    ));
+}
+
+#[test]
+fn bakes_sibling_affines_and_keeps_reflected_attributes_aligned() {
+    let mut scene = Scene::new();
+    let material = scene.add_material(Material::default());
+    let parent = scene.add_root_node(translated(10.0));
+    let left = scene.add_child_node(parent, translated(2.0)).unwrap();
+    let mut right = Node::new();
+    right.transform = AuthoredTransform::Trs {
+        translation: Vec3::new(8.0, 0.0, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::new(-2.0, 3.0, 1.0),
+    };
+    let right = scene.add_child_node(parent, right).unwrap();
+    let mut draw = triangle(material);
+    draw.normals = Some(TypedAttribute {
+        domain: AttributeDomain::Vertex,
+        values: vec![[1.0, 0.0, 1.0]; 3],
+    });
+    draw.tangents = Some(TangentAttribute {
+        domain: AttributeDomain::Vertex,
+        basis: TangentBasis::MikkTSpace(0),
+        values: vec![[1.0, 0.0, 0.0, 1.0]; 3],
+    });
+    draw.bitangents = Some(TypedAttribute {
+        domain: AttributeDomain::Vertex,
+        values: vec![[0.0, 1.0, 0.0]; 3],
+    });
+    draw.texcoords.push(TexcoordChannel::new(
+        AttributeDomain::Corner,
+        TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
+    ));
+    let leader = attach(&mut scene, left, vec![draw.clone()]);
+    draw.indices = Some(vec![0, 1, 2]);
+    let absorbed = attach(&mut scene, right, vec![draw]);
+    scene[absorbed].instance_transforms = Some(vec![AuthoredTransform::Trs {
+        translation: Vec3::new(0.0, 1.0, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::ONE,
+    }]);
+    let leader_mesh = scene[leader].mesh;
+    let absorbed_mesh = scene[absorbed].mesh;
+    scene[leader_mesh].source_index = Some(0);
+    scene[absorbed_mesh].source_index = Some(1);
+    let bounds = scene.compute_bounds_f64();
+    let mut context = PassContext::new().with_arena_remap(&scene);
+
+    BatchMaterials::default()
+        .run(&mut scene, &mut context)
+        .unwrap();
+
+    assert_eq!(scene[parent].children, [left, right]);
+    assert_eq!(scene[parent].mesh_instances, [leader]);
+    assert!(scene[left].mesh_instances.is_empty());
+    assert!(scene[right].mesh_instances.is_empty());
+    assert!(scene[leader].instance_transforms.is_none());
+    assert_eq!(scene.compute_bounds_f64(), bounds);
+    assert_eq!(scene.meshes.len(), 1);
+    assert_eq!(scene.meshes[0].source_index, None);
+    let remap = context.arena_remap().unwrap();
+    assert_eq!(remap.mesh(leader_mesh), Some(Some(MeshId(0))));
+    assert_eq!(remap.mesh(absorbed_mesh), Some(Some(MeshId(0))));
+    assert_eq!(remap.node(left), None);
+
+    let [output] = scene.meshes[0].primitives.as_slice() else {
+        panic!("expected one draw")
+    };
+    assert_eq!(output.face_count(), 2);
+    assert_eq!(output.indices.as_deref(), Some(&[0, 1, 2, 3, 5, 4][..]));
+    let points = [
+        [2.0, 0.0, 0.0],
+        [3.0, 0.0, 0.0],
+        [2.0, 1.0, 0.0],
+        [8.0, 3.0, 0.0],
+        [6.0, 3.0, 0.0],
+        [8.0, 6.0, 0.0],
+    ];
+    assert_eq!(output.positions.as_f32(), Some(points.as_slice()));
+    assert_eq!(
+        output.bounds,
+        Some(Aabb::new([2.0, 0.0, 0.0].into(), [8.0, 6.0, 0.0].into()))
+    );
+    let normal = output.normals.as_ref().unwrap().values[3];
+    let inv_length = 5.0_f32.sqrt().recip();
+    assert!((normal[0] + inv_length).abs() < 1e-6);
+    assert!((normal[2] - 2.0 * inv_length).abs() < 1e-6);
+    assert_eq!(
+        output.tangents.as_ref().unwrap().values[3],
+        [-1.0, 0.0, 0.0, -1.0]
+    );
+    assert_eq!(
+        output.bitangents.as_ref().unwrap().values[3],
+        [0.0, 1.0, 0.0]
+    );
+    assert_eq!(
+        output.texcoords[0].values,
+        TexcoordValues::Vec2(vec![
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [0.0, 0.0],
+            [0.0, 1.0],
+            [1.0, 0.0],
+        ]),
+    );
+    scene.validate().unwrap();
+}
+
+#[test]
+fn retains_placements_when_baking_would_collapse_a_triangle() {
+    let mut scene = Scene::new();
+    let material = scene.add_material(Material::default());
+    let offset = 16_777_216.0;
+    let parent = scene.add_root_node(translated(-offset));
+    for x in [0.0, offset] {
+        let child = scene.add_child_node(parent, translated(x)).unwrap();
+        attach(&mut scene, child, vec![triangle(material)]);
+    }
+    let original = scene.clone();
+
+    batch(&mut scene);
+
+    assert_eq!(scene, original);
+    assert_eq!(scene.compute_bounds_f64().unwrap().1[0], 1.0);
+}
+
+#[test]
+fn collects_nonadjacent_materials_without_mixing_roles_or_unrelated_meshes() {
+    let mut scene = Scene::new();
+    let red = scene.add_material(Material::default());
+    let blue = scene.add_material(Material::default());
+    let green = scene.add_material(Material::default());
+    let isolated = scene.add_material(Material::default());
+    let parent = scene.add_root_node(Node::new());
+    let a = scene.add_child_node(parent, translated(0.0)).unwrap();
+    let b = scene.add_child_node(parent, translated(2.0)).unwrap();
+    let c = scene.add_child_node(parent, translated(4.0)).unwrap();
+    let d = scene.add_child_node(parent, translated(6.0)).unwrap();
+    attach(&mut scene, a, vec![triangle(red), triangle(blue)]);
+    let overlay = attach(&mut scene, b, vec![triangle(red)]);
+    scene[overlay].collision_role = GeometryRoleFlags::DECAL_OVERLAY;
+    attach(&mut scene, c, vec![triangle(isolated)]);
+    attach(&mut scene, d, vec![triangle(green), triangle(red)]);
+
+    batch(&mut scene);
+
+    assert_eq!(scene.mesh_instances.len(), 3);
+    assert_eq!(
+        scene[overlay].collision_role,
+        GeometryRoleFlags::DECAL_OVERLAY
+    );
+    assert_eq!(scene[overlay].node, b);
+    let isolated_mesh = scene[scene[c].mesh_instances[0]].mesh;
+    assert_eq!(scene[isolated_mesh].primitives, [triangle(isolated)]);
+    let joined = scene[scene[parent].mesh_instances[0]].mesh;
+    let draws = &scene[joined].primitives;
+    assert_eq!(
+        draws
+            .iter()
+            .map(|p| (p.material.unwrap(), p.face_count()))
+            .collect::<Vec<_>>(),
+        [(red, 2), (blue, 1), (green, 1)]
+    );
+    assert_eq!(draws[2].positions.get_f64(0), [6.0, 0.0, 0.0]);
+}
+
+#[test]
+fn keeps_physics_frames_distinct_from_animated_and_visibility_scopes() {
+    let mut scene = Scene::new();
+    let material = scene.add_material(Material::default());
+    let parent = scene.add_root_node(Node::new());
+    let body = scene.add_child_node(parent, translated(1.0)).unwrap();
+    scene[body].rigid_body = Some(RigidBodyPhysics::new(
+        RigidBodyKind::Static,
+        0.0,
+        [0.0; 3],
+        [0.0; 6],
+    ));
+    let joint = scene.add_child_node(body, translated(2.0)).unwrap();
+    scene[joint].joint = Some(KinematicJoint::new(
+        "hinge",
+        KinematicJointKind::Revolute,
+        [0.0, 0.0, 1.0],
+    ));
+    let site = scene.add_child_node(parent, translated(3.0)).unwrap();
+    scene[site].name = Some("tool center".into());
+    scene[site].is_site = true;
+    let below_site = scene.add_child_node(site, translated(0.25)).unwrap();
+    let pivot = scene.add_child_node(parent, translated(4.0)).unwrap();
+    scene[pivot].transform_pivot = true;
+    let animated = scene.add_child_node(parent, translated(5.0)).unwrap();
+    let first = scene.add_child_node(animated, translated(6.0)).unwrap();
+    let second = scene.add_child_node(animated, translated(7.0)).unwrap();
+    animate_translation(&mut scene, animated);
+    let visibility = scene.add_child_node(parent, translated(8.0)).unwrap();
+    animate_visibility(&mut scene, visibility);
+    let filtered = scene.add_child_node(parent, translated(9.0)).unwrap();
+    scene.collision_filter_pairs.push([body, filtered]);
+    let ordinary = scene.add_child_node(parent, translated(10.0)).unwrap();
+    let other_parent = scene.add_root_node(Node::new());
+    let other = scene
+        .add_child_node(other_parent, translated(11.0))
+        .unwrap();
+    for node in [
+        body, joint, below_site, pivot, animated, first, second, visibility, filtered, ordinary,
+        other,
+    ] {
+        attach(&mut scene, node, vec![triangle(material)]);
+    }
+    let original = scene.clone();
+
+    batch(&mut scene);
+
+    assert_eq!(scene, original);
+}
+
+fn weighted(material: MaterialId, x: f32, joint: u32) -> Primitive {
+    let mut draw = triangle(material);
+    if let Positions::F32(rows) = &mut draw.positions {
+        for row in rows {
+            row[0] += x;
+        }
+    }
+    draw.influences = Some(InfluenceRows::new(
+        vec![0, 1, 2, 3],
+        vec![joint; 3],
+        vec![1.0; 3],
+    ));
+    draw
+}
+
+#[test]
+fn coalesces_only_the_same_skin_in_bind_space_and_rebases_morph_references() {
+    let mut scene = Scene::new();
+    let material = scene.add_material(Material::default());
+    let joint = scene.add_root_node(translated(3.0));
+    let end = scene.add_child_node(joint, translated(20.0)).unwrap();
+    animate_translation(&mut scene, end);
+    let palette = Skin::new(vec![joint, end], vec![Mat4::IDENTITY; 2]);
+    let skin = scene.add_skin(palette.clone());
+    let other_skin = scene.add_skin(palette);
+    let a = scene.add_root_node(translated(10.0));
+    let b = scene.add_root_node(translated(50.0));
+    let c = scene.add_root_node(translated(90.0));
+    let d = scene.add_root_node(translated(100.0));
+    let e = scene.add_root_node(translated(120.0));
+    let first = attach(&mut scene, a, vec![weighted(material, 0.0, 0)]);
+    let second = attach(&mut scene, b, vec![weighted(material, 5.0, 1)]);
+    let distinct = attach(&mut scene, c, vec![weighted(material, 8.0, 1)]);
+    let mut unweighted = weighted(material, 10.0, 0);
+    unweighted.influences.as_mut().unwrap().weights[0] = 0.0;
+    let unweighted = attach(&mut scene, d, vec![unweighted]);
+    for (instance, skin) in [
+        (first, skin),
+        (second, skin),
+        (distinct, other_skin),
+        (unweighted, skin),
+    ] {
+        scene[instance].skin = Some(skin);
+    }
+    let mut morph = triangle(material);
+    morph.morph_deltas.push(
+        MorphTargetDeltas::default()
+            .with_positions(Some(MorphDelta::Dense(vec![[1.0, 0.0, 0.0]; 3]))),
+    );
+    let morph_instance = attach(&mut scene, e, vec![morph]);
+    let morph_mesh = scene[morph_instance].mesh;
+    scene[morph_mesh]
+        .morph_targets
+        .push(MorphTargetInfo::default());
+    scene[morph_mesh].default_morph_weights.push(0.0);
+    let clip = scene.add_animation(AnimationClip::new(
+        1.0,
+        vec![AnimationChannel::new(
+            AnimationTarget::SparseMorphWeight {
+                instance: morph_instance,
+                target_index: 0,
+            },
+            AnimationInterpolation::Linear,
+            vec![0.0, 1.0],
+            AnimationValues::Scalar(vec![0.0, 1.0]),
+        )],
+    ));
+    let skins = scene.skins.clone();
+    let end_node = scene[end].clone();
+    let mut worlds = Vec::new();
+    scene[skin]
+        .compute_palette(&scene.compute_world_transforms(), None, &mut worlds)
+        .unwrap();
+
+    batch(&mut scene);
+
+    assert_eq!(scene.skins, skins);
+    assert_eq!(scene[end], end_node);
+    assert_eq!(
+        scene[AnimationClipId(0)].channels[0].target,
+        AnimationTarget::NodeTranslation(end)
+    );
+    assert_eq!(scene.mesh_instances.len(), 4);
+    assert_eq!(scene[MeshInstanceId(1)].skin, Some(other_skin));
+    assert_eq!(scene[MeshInstanceId(2)].node, d);
+    assert_eq!(
+        scene[clip].channels[0].target,
+        AnimationTarget::SparseMorphWeight {
+            instance: MeshInstanceId(3),
+            target_index: 0
+        }
+    );
+    assert_eq!(scene[e].mesh_instances, [MeshInstanceId(3)]);
+    let draw = &scene[scene[first].mesh].primitives[0];
+    assert_eq!(draw.face_count(), 2);
+    assert_eq!(draw.positions.get_f64(3), [5.0, 0.0, 0.0]);
+    let rows = draw.influences.as_ref().unwrap();
+    assert_eq!(rows.offsets, [0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(rows.joints, [0, 0, 0, 1, 1, 1]);
+    assert_eq!(rows.weights, [1.0; 6]);
+    assert_eq!(
+        draw.bounds,
+        Some(Aabb::new(Vec3::ZERO, Vec3::new(6.0, 1.0, 0.0)))
+    );
+    assert_eq!(
+        worlds[rows.joints[3] as usize].transform_point3_f64(draw.positions.get_f64(3)),
+        [28.0, 0.0, 0.0]
+    );
+}
+
+#[test]
+fn batches_shared_mesh_occurrences_without_rewriting_other_owners() {
+    let mut scene = Scene::new();
+    let material = scene.add_material(Material::default());
+    let parent = scene.add_root_node(Node::new());
+    let left = scene.add_child_node(parent, translated(2.0)).unwrap();
+    let right = scene.add_child_node(parent, translated(5.0)).unwrap();
+    let standalone = scene.add_root_node(translated(12.0));
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![triangle(material)]));
+    for node in [left, right, standalone] {
+        scene.add_mesh_instance(node, mesh).unwrap();
+    }
+    let bounds = scene.compute_bounds_f64();
+    let source = scene[mesh].clone();
+    let mut context = PassContext::new().with_arena_remap(&scene);
+    BatchMaterials::default()
+        .run(&mut scene, &mut context)
+        .unwrap();
+    scene.validate().unwrap();
+
+    assert_eq!(scene.compute_bounds_f64(), bounds);
+    assert_eq!(scene.meshes.len(), 2);
+    let [placement] = scene[parent].mesh_instances.as_slice() else {
+        panic!("expected one batched placement");
+    };
+    assert_eq!(scene[scene[*placement].mesh].primitives[0].face_count(), 2);
+    let original = scene[scene[standalone].mesh_instances[0]].mesh;
+    assert_eq!(scene[original], source);
+    assert_eq!(
+        context.arena_remap().unwrap().mesh(mesh),
+        Some(Some(original))
+    );
+}
+
+#[test]
+fn order_sensitive_draws_keep_their_position_between_opaque_batches() {
+    let mut scene = Scene::new();
+    let a = scene.add_material(Material::default());
+    let b = scene.add_material(Material::default());
+    let mut blended = Material::default();
+    blended.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
+    let blend = scene.add_material(blended);
+    let mesh = scene.add_mesh(LogicalMesh::new(
+        [a, b, a, blend, a, b, a].map(triangle).into(),
+    ));
+
+    batch(&mut scene);
+
+    assert_eq!(
+        scene[mesh]
+            .primitives
+            .iter()
+            .map(|p| (p.material.unwrap(), p.face_count()))
+            .collect::<Vec<_>>(),
+        [(a, 2), (b, 1), (blend, 1), (a, 2), (b, 1)]
+    );
+}
+
+#[test]
+fn gltf_target_enables_batching_through_the_existing_optimization_flag() {
+    let mut original = Scene {
+        space: SceneSpace::GLTF,
+        ..Scene::new()
+    };
+    let material = original.add_material(Material::default());
+    let parent = original.add_root_node(Node::new());
+    for x in [1.0, 3.0] {
+        let child = original.add_child_node(parent, translated(x)).unwrap();
+        attach(&mut original, child, vec![triangle(material)]);
+    }
+    let optimization = Flags::OPTIMIZE_GRAPH | Flags::OPTIMIZE_MESHES;
+    for (pipeline, expected) in [
+        (
+            Pipeline::from_flags(optimization).with_target_space(SceneSpace::GLTF),
+            1,
+        ),
+        (Pipeline::from_flags(optimization), 2),
+        (
+            Pipeline::from_flags(Flags::OPTIMIZE_GRAPH).with_target_space(SceneSpace::GLTF),
+            2,
+        ),
+        (Pipeline::new().with(OptimizeMeshes::default()), 2),
+    ] {
+        let mut scene = original.clone();
+        let passes = std::sync::Mutex::new(Vec::new());
+        let progress =
+            |event: PostProcessProgress<'_>| passes.lock().unwrap().push(event.pass.to_owned());
+        pipeline
+            .run_with(&mut scene, &mut PassContext::new().with_progress(&progress))
+            .unwrap();
+        assert_eq!(scene.mesh_instances.len(), expected);
+        assert_eq!(scene.compute_bounds_f64(), original.compute_bounds_f64());
+        let passes = passes.into_inner().unwrap();
+        let batch = passes.iter().position(|pass| pass == "batch_materials");
+        if expected == 1 {
+            let graph = passes
+                .iter()
+                .position(|pass| pass == "optimize_graph")
+                .unwrap();
+            assert_eq!(batch, Some(graph - 1));
+            assert_eq!(passes[graph + 1], "optimize_meshes");
+        } else {
+            assert_eq!(batch, None);
+        }
+    }
+}

@@ -1,4 +1,4 @@
-use baozi_core::{Aabb, Scene};
+use baozi_core::{Aabb, Primitive, Scene};
 
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
@@ -86,31 +86,7 @@ fn generate(
     let mut stats = GenerateBoundsStats::default();
     for primitive in super::ordered::primitives(&mut scene.meshes) {
         context.check_cancelled()?;
-        let count = if referenced_only {
-            validate_topology(primitive, Some(context))?;
-            primitive.corner_count()
-        } else {
-            primitive.positions.len()
-        };
-        let mut min = [f64::INFINITY; 3];
-        let mut max = [f64::NEG_INFINITY; 3];
-        for row in 0..count {
-            checkpoint(Some(context), row)?;
-            let vertex = if referenced_only {
-                checked_vertex(primitive, row)?
-            } else {
-                row
-            };
-            let position = primitive.positions.get_f64(vertex);
-            if !position.into_iter().all(f64::is_finite) {
-                return Err(PostProcessError::invalid("non-finite position in bounds"));
-            }
-            for lane in 0..3 {
-                min[lane] = min[lane].min(position[lane]);
-                max[lane] = max[lane].max(position[lane]);
-            }
-        }
-        let bounds = Aabb::try_from_f64_extrema(min, max);
+        let (bounds, count) = primitive_bounds(primitive, referenced_only, context)?;
         if count != 0 && bounds.is_none() {
             context.warn(
                 GenerateBounds.name(),
@@ -126,4 +102,36 @@ fn generate(
     }
     context.check_cancelled()?;
     Ok(stats)
+}
+
+pub(super) fn primitive_bounds(
+    primitive: &Primitive,
+    referenced_only: bool,
+    context: &PassContext<'_>,
+) -> Result<(Option<Aabb>, usize), PostProcessError> {
+    let count = if referenced_only {
+        validate_topology(primitive, Some(context))?;
+        primitive.corner_count()
+    } else {
+        primitive.positions.len()
+    };
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for row in 0..count {
+        checkpoint(Some(context), row)?;
+        let vertex = if referenced_only {
+            checked_vertex(primitive, row)?
+        } else {
+            row
+        };
+        let position = primitive.positions.get_f64(vertex);
+        if !position.into_iter().all(f64::is_finite) {
+            return Err(PostProcessError::invalid("non-finite position in bounds"));
+        }
+        for lane in 0..3 {
+            min[lane] = min[lane].min(position[lane]);
+            max[lane] = max[lane].max(position[lane]);
+        }
+    }
+    Ok((Aabb::try_from_f64_extrema(min, max), count))
 }

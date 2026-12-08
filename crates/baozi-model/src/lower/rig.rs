@@ -1,25 +1,62 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::ptr;
+use std::sync::Arc;
 
-use baozi_core::{AnimationTarget, Mat4, Node, NodeId, Skin, SkinId};
+use baozi_core::{AnimationTarget, Mat4, Node, NodeId, Scene, Skin, SkinId};
 
-use super::{SceneLowerer, core_trs};
+use super::{SceneLowerer, core_trs, node_matrix};
 use crate::budget::{ModelLedger, overflow, product};
-use crate::error::ModelError;
+use crate::compile::Placement;
+use crate::error::{ModelError, ModelErrorKind};
 use crate::external::core_affine_to_row_major;
 use crate::math::{IDENTITY, Mat4D, det3, invert_affine, mul, transform_point};
-use crate::rig::{PreparedWeights, SkinBindDef, ValidatedSkeleton, invalid};
+use crate::rig::{PreparedWeights, SkinBindDef, ValidatedSkeleton, WeightStrategy, invalid};
 
 #[derive(Default)]
 pub(super) struct RigTargets {
-    qualified: BTreeMap<String, NodeId>,
+    qualified: BTreeMap<String, RigKey>,
     bare: BTreeMap<String, Option<NodeId>>,
     skins: Vec<SkinId>,
+    // Validated definitions stay alive for the entire lowering pass.
+    shared: BTreeSet<RigKey>,
+    rigs: BTreeMap<RigKey, SharedRig>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum RigScope {
+    Siblings(Option<NodeId>),
+    Link(NodeId),
+}
+
+type RigKey = (RigScope, *const ValidatedSkeleton);
+
+struct SharedRig {
+    id: SkinId,
+    wrapper: NodeId,
+    world: Mat4D,
+    bind_ancestor: Option<NodeId>,
+    binds: Vec<Mat4D>,
+    indices: BTreeMap<String, u32>,
+}
+
+pub(super) struct SkinBinding {
+    pub(super) id: SkinId,
+    pub(super) wrapper: NodeId,
+    pub(super) world: Mat4D,
+    pub(super) weights: PreparedWeights,
+    bind_ancestor: Option<NodeId>,
 }
 
 impl RigTargets {
-    pub(super) fn resolve(&self, name: &str) -> Result<Option<NodeId>, ModelError> {
-        if let Some(&node) = self.qualified.get(name) {
-            return Ok(Some(node));
+    pub(super) fn resolve(&self, name: &str, scene: &Scene) -> Result<Option<NodeId>, ModelError> {
+        if let Some((placement, joint)) = name.split_once('/')
+            && let Some(key) = self.qualified.get(placement)
+        {
+            let rig = &self.rigs[key];
+            return Ok(rig
+                .indices
+                .get(joint)
+                .map(|&index| scene[rig.id].joints[index as usize]));
         }
         match self.bare.get(name) {
             Some(Some(node)) => Ok(Some(*node)),
@@ -31,9 +68,8 @@ impl RigTargets {
         }
     }
 
-    fn insert(
+    fn insert_joint(
         &mut self,
-        instance: Option<&str>,
         joint: &str,
         node: NodeId,
         ledger: &mut ModelLedger,
@@ -44,34 +80,195 @@ impl RigTargets {
             .entry(joint.to_owned())
             .and_modify(|target| *target = None)
             .or_insert(Some(node));
-        if let Some(instance) = instance {
-            ledger.charge_memory(
-                instance
-                    .len()
-                    .checked_add(joint.len() + 1)
-                    .ok_or_else(overflow)?,
-            )?;
-            ledger.charge_buffer(1, size_of::<(String, NodeId)>() + 24)?;
-            let name = format!("{instance}/{joint}");
-            if self.qualified.contains_key(&name) {
-                return Err(invalid(format!("duplicate joint target {name:?}")));
-            }
-            self.qualified.insert(name, node);
-        }
         Ok(())
+    }
+
+    fn insert_alias(
+        &mut self,
+        instance: &str,
+        key: RigKey,
+        ledger: &mut ModelLedger,
+    ) -> Result<(), ModelError> {
+        ledger.charge_memory(instance.len())?;
+        ledger.charge_buffer(1, size_of::<(String, RigKey)>() + 24)?;
+        match self.qualified.entry(instance.to_owned()) {
+            Entry::Vacant(entry) => {
+                entry.insert(key);
+                Ok(())
+            }
+            Entry::Occupied(entry) if *entry.get() == key => Ok(()),
+            Entry::Occupied(entry) => Err(invalid(format!(
+                "duplicate rig target placement {:?}",
+                entry.key()
+            ))),
+        }
     }
 }
 
 impl SceneLowerer<'_> {
-    pub(super) fn skin(
+    pub(super) fn plan_sibling_rigs<'a>(
         &mut self,
+        parent: Option<NodeId>,
+        placements: impl Iterator<Item = &'a Placement>,
+    ) -> Result<(), ModelError> {
+        if self.skeletons.is_empty() {
+            return Ok(());
+        }
+        let mut seen = BTreeSet::new();
+        let entry_size = size_of::<*const ValidatedSkeleton>() + 24;
+        for placement in placements {
+            self.control.check()?;
+            self.ledger.charge_work(1)?;
+            if placement.mount.is_some() || placement.link.is_some() {
+                continue;
+            }
+            let Some(skeleton) = placement
+                .skin
+                .as_ref()
+                .and_then(|bind| self.skeletons.get(&bind.skeleton))
+                .map(ptr::from_ref)
+            else {
+                continue;
+            };
+            if seen.contains(&skeleton) {
+                let key = (RigScope::Siblings(parent), skeleton);
+                if !self.rig_targets.shared.contains(&key) {
+                    self.ledger.charge_buffer(1, size_of::<RigKey>() + 24)?;
+                    self.rig_targets.shared.insert(key);
+                }
+            } else {
+                self.ledger.charge_memory(entry_size)?;
+                seen.insert(skeleton);
+            }
+        }
+        let bytes = product(seen.len(), entry_size)?;
+        drop(seen);
+        self.ledger.release_memory(bytes);
+        Ok(())
+    }
+
+    pub(super) fn bind_skin(
+        &mut self,
+        scope: RigScope,
         wrapper: NodeId,
         instance_name: Option<&str>,
         bind: &SkinBindDef,
-        skeleton: &ValidatedSkeleton,
         wrapper_actual: &Mat4D,
-    ) -> Result<(SkinId, PreparedWeights), ModelError> {
-        invert_affine(wrapper_actual)?;
+        scope_actual: &Mat4D,
+    ) -> Result<SkinBinding, ModelError> {
+        let skeletons = Arc::clone(&self.skeletons);
+        let skeleton = skeletons.get(&bind.skeleton).ok_or_else(|| {
+            ModelError::new(
+                ModelErrorKind::UnknownReference,
+                format!("unknown skeleton {:?}", bind.skeleton),
+            )
+        })?;
+        let key = (scope, ptr::from_ref(skeleton));
+        let id = match self.rig_targets.rigs.get(&key) {
+            Some(rig) => rig.id,
+            None => {
+                // Anchor siblings in their parent frame and singleton rigs in their placement frame.
+                let (wrapper, world, bind_ancestor) = if let RigScope::Siblings(parent) = scope
+                    && self.rig_targets.shared.remove(&key)
+                {
+                    self.ledger.release_memory(size_of::<RigKey>() + 24);
+                    let wrapper = match parent {
+                        Some(parent) => parent,
+                        None => self.add_node(None, Node::new())?,
+                    };
+                    (wrapper, *scope_actual, parent)
+                } else {
+                    (wrapper, *wrapper_actual, Some(wrapper))
+                };
+                self.ledger
+                    .charge_buffer(1, size_of::<(RigKey, SharedRig)>() + 24)?;
+                let rig = self.add_rig(
+                    wrapper,
+                    instance_name.unwrap_or(&bind.skeleton),
+                    skeleton,
+                    world,
+                    bind_ancestor,
+                )?;
+                let id = rig.id;
+                self.rig_targets.rigs.insert(key, rig);
+                id
+            }
+        };
+        if let Some(name) = instance_name {
+            self.rig_targets.insert_alias(name, key, &mut self.ledger)?;
+        }
+        let rig = &self.rig_targets.rigs[&key];
+        let count = rig.indices.len();
+        let index_bytes = product(count, size_of::<(&str, u32)>() + 24)?;
+        self.ledger.charge_memory(index_bytes)?;
+        self.ledger.charge_work(count)?;
+        let indices = rig
+            .indices
+            .iter()
+            .map(|(name, &index)| (name.as_str(), index))
+            .collect();
+        if matches!(bind.weights, WeightStrategy::BoneProximity { .. }) {
+            self.ledger.charge_work(count)?;
+        }
+        let weights = PreparedWeights::new(
+            &bind.weights,
+            &indices,
+            &mut self.ledger,
+            self.control,
+            || {
+                skeleton
+                    .joints
+                    .iter()
+                    .zip(&rig.binds)
+                    .map(|(joint, bind)| {
+                        let end = transform_point(bind, [0.0; 3]);
+                        let start = joint
+                            .parent
+                            .map_or(end, |parent| transform_point(&rig.binds[parent], [0.0; 3]));
+                        [start, end]
+                    })
+                    .collect()
+            },
+        );
+        drop(indices);
+        self.ledger.release_memory(index_bytes);
+        Ok(SkinBinding {
+            id,
+            wrapper: rig.wrapper,
+            world: rig.world,
+            weights: weights?,
+            bind_ancestor: rig.bind_ancestor,
+        })
+    }
+
+    pub(super) fn node_to_bind(
+        &mut self,
+        node: NodeId,
+        skin: &SkinBinding,
+    ) -> Result<Mat4D, ModelError> {
+        // Work in the local chain so small offsets survive distant world origins.
+        let mut local = IDENTITY;
+        let mut current = Some(node);
+        while current != skin.bind_ancestor {
+            self.control.check()?;
+            self.ledger.charge_work(1)?;
+            let id = current.ok_or_else(|| invalid("skin bind frame is outside its placement"))?;
+            let node = &self.scene[id];
+            local = mul(&node_matrix(node), &local);
+            current = node.parent;
+        }
+        Ok(local)
+    }
+
+    fn add_rig(
+        &mut self,
+        wrapper: NodeId,
+        name: &str,
+        skeleton: &ValidatedSkeleton,
+        wrapper_actual: Mat4D,
+        bind_ancestor: Option<NodeId>,
+    ) -> Result<SharedRig, ModelError> {
+        invert_affine(&wrapper_actual)?;
         let wrapper_world = self.rig_wrapper_world(wrapper)?;
         invert_affine(&core_affine_to_row_major(wrapper_world))?;
 
@@ -83,7 +280,7 @@ impl SceneLowerer<'_> {
             size_of::<NodeId>()
                 + size_of::<Mat4D>()
                 + 2 * size_of::<Mat4>()
-                + size_of::<(&str, u32)>()
+                + size_of::<(String, u32)>()
                 + 24,
         )?;
         self.ledger.charge_work(count)?;
@@ -108,7 +305,7 @@ impl SceneLowerer<'_> {
         for (index, joint) in skeleton.joints.iter().enumerate() {
             self.control.check()?;
             let mut node = Node::new();
-            self.ledger.charge_memory(joint.name.len())?;
+            self.ledger.charge_buffer(2, joint.name.len())?;
             node.name = Some(joint.name.clone());
             node.set_transform_f64(
                 core_trs(joint.transform).map_err(|error| error.at_node(&joint.name))?,
@@ -157,46 +354,32 @@ impl SceneLowerer<'_> {
                 skeleton_root = Some(id);
             }
             self.rig_targets
-                .insert(instance_name, &joint.name, id, &mut self.ledger)?;
+                .insert_joint(&joint.name, id, &mut self.ledger)?;
             nodes.push(id);
             binds.push(bind);
             inverse_binds.push(narrowed);
             worlds.push(world);
             indices.insert(
-                joint.name.as_str(),
+                joint.name.clone(),
                 u32::try_from(index).map_err(|_| overflow())?,
             );
         }
 
-        let weights = PreparedWeights::new(
-            &bind.weights,
-            &indices,
-            &mut self.ledger,
-            self.control,
-            || {
-                skeleton
-                    .joints
-                    .iter()
-                    .zip(&binds)
-                    .map(|(joint, bind)| {
-                        let end = transform_point(bind, [0.0; 3]);
-                        let start = joint
-                            .parent
-                            .map_or(end, |parent| transform_point(&binds[parent], [0.0; 3]));
-                        [start, end]
-                    })
-                    .collect()
-            },
-        )?;
         let mut skin = Skin::new(nodes, inverse_binds);
-        let name = instance_name.unwrap_or(&bind.skeleton);
         self.ledger.charge_memory(name.len())?;
         skin.name = Some(name.to_owned());
         skin.skeleton = skeleton_root;
         let id = SkinId::try_from(self.scene.skins.len()).map_err(|_| overflow())?;
         self.scene.skins.push(skin);
         self.rig_targets.skins.push(id);
-        Ok((id, weights))
+        Ok(SharedRig {
+            id,
+            wrapper,
+            world: wrapper_actual,
+            bind_ancestor,
+            binds,
+            indices,
+        })
     }
 
     fn rig_wrapper_world(&mut self, wrapper: NodeId) -> Result<Mat4, ModelError> {
@@ -204,6 +387,7 @@ impl SceneLowerer<'_> {
         let mut current = Some(wrapper);
         while let Some(id) = current {
             self.control.check()?;
+            self.ledger.charge_work(1)?;
             self.ledger.charge_buffer(1, size_of::<Mat4>())?;
             let node = &self.scene[id];
             locals.push(node.transform.to_matrix());

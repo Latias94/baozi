@@ -13,6 +13,9 @@ use crate::extensions::GltfImportExtension;
 pub struct GltfOptions {
     /// Selects which glTF scene to import.
     pub scene_selection: GltfSceneSelection,
+    /// Discards node `extras.baozi` and uses the generic imported mesh role when true.
+    /// Defaults to false, which reads v1 roles and sites and treats unmarked meshes as solids.
+    pub ignore_baozi_extras: bool,
     /// Controls how a primitive's tangents are handled when it has no `NORMAL` attribute.
     pub tangents_without_normals: GltfTangentsWithoutNormals,
     /// Explicit numeric validation settings for Strict mode.
@@ -56,6 +59,13 @@ impl GltfOptions {
         self
     }
 
+    /// Sets whether to ignore Baozi's v1 node extras.
+    #[must_use]
+    pub fn with_ignore_baozi_extras(mut self, ignore: bool) -> Self {
+        self.ignore_baozi_extras = ignore;
+        self
+    }
+
     /// Sets the import policy for tangent attributes without normals.
     #[must_use]
     pub fn with_tangents_without_normals(mut self, policy: GltfTangentsWithoutNormals) -> Self {
@@ -89,6 +99,7 @@ impl fmt::Debug for GltfOptions {
         formatter
             .debug_struct("GltfOptions")
             .field("scene_selection", &self.scene_selection)
+            .field("ignore_baozi_extras", &self.ignore_baozi_extras)
             .field("tangents_without_normals", &self.tangents_without_normals)
             .field("strict_tolerances", &self.strict_tolerances)
             .field("has_draco_decoder", &self.has_draco_decoder())

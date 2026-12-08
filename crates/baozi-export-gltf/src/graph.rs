@@ -1,3 +1,5 @@
+mod baozi_extras;
+
 use baozi_core::{
     AuthoredTransform, Camera, CameraProjection, Light, LightKind, LocalAxes, Mat4, MeshInstance,
     MetadataMap, MetadataValue, Quat, Scene,
@@ -47,6 +49,7 @@ impl Graph {
                 &node.metadata,
                 "node",
             )?;
+            baozi_extras::write_node(&mut output, node.is_site);
             builder.attach_xmp(&mut output, &node.metadata, &format!("node {}", id.index()))?;
             transform(builder, &mut output, node.transform)?;
             let mut visibility = Map::new();
@@ -258,6 +261,7 @@ impl Graph {
             };
             let node = &mut graph.nodes[host];
             node.insert("mesh".into(), json!(mesh));
+            baozi_extras::write_roles(node, instance.collision_role);
             if let Some(skin) = instance.skin {
                 let index = builder.resources.skins[skin.index()].expect("retained instance skin");
                 node.insert("skin".into(), json!(index));

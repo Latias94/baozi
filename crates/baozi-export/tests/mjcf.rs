@@ -1,9 +1,9 @@
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use baozi_core::{
-    AuthoredTransform, CollisionRole, JointLimits, KinematicJoint, KinematicJointKind, LogicalMesh,
-    MetadataValue, Node, NodeId, Primitive, Quat, RigidBodyKind, RigidBodyPhysics, Scene,
-    SceneSpace, TopologyKind, Vec3,
+    AuthoredTransform, CollisionRole, JointActuator, JointActuatorMode, JointLimits, JointMimic,
+    KinematicJoint, KinematicJointKind, LogicalMesh, MetadataValue, Node, NodeId, Primitive, Quat,
+    RigidBodyKind, RigidBodyPhysics, Scene, SceneSpace, TopologyKind, Vec3,
 };
 use baozi_export::{ExportErrorKind, ExportMode, Exporter};
 
@@ -468,14 +468,120 @@ fn reports_unrepresented_actuator_effort_and_velocity() {
         for scene in [bounded, continuous] {
             let error = strict.export_to_bytes("robot.mjcf", &scene).unwrap_err();
             assert_eq!(error.code(), "mjcf.joint_actuator_limits");
-            assert!(error.to_string().contains("drive"), "{error}");
+            let message = error.to_string();
+            assert!(
+                message.contains("drive") && message.contains(key),
+                "{error}"
+            );
+            assert_eq!(message.contains("effort"), key == "effort");
+            assert_eq!(message.contains("velocity"), key == "velocity");
         }
     }
 }
 
 #[test]
-fn reports_nonzero_mjcf_joint_reference() {
-    common::assert_mjcf_joint_reference_loss("robot.mjcf");
+fn reports_only_the_limit_not_emitted_by_the_actuator() {
+    let (mut scene, drive) = moving_body(KinematicJointKind::Revolute);
+    let joint = scene[drive].joint.as_mut().unwrap();
+    let mut limits = JointLimits::new(-1.0, 1.0);
+    limits.effort = Some(10.0);
+    limits.velocity = Some(0.0);
+    joint.limits = Some(limits);
+    joint.actuator = Some(JointActuator::new(JointActuatorMode::Velocity));
+
+    let (assets, report) = Exporter::default()
+        .export_to_memory("robot.mjcf", &scene)
+        .unwrap();
+    let actuator = find(text(&assets), "<velocity ");
+    assert_eq!(values(actuator, "forcerange"), [-10.0, 10.0]);
+    assert!(!actuator.contains("ctrlrange"));
+    assert_eq!(report.diagnostics.len(), 1);
+    let loss = &report.diagnostics[0];
+    assert_eq!(loss.code, "mjcf.joint_actuator_limits");
+    assert!(loss.message.contains("velocity") && !loss.message.contains("effort"));
+}
+
+#[test]
+fn keeps_legacy_mjcf_joint_references() {
+    common::assert_mjcf_joint_reference("robot.mjcf");
+}
+
+#[test]
+fn negative_gearing_uses_absolute_position_controls_and_rest_relative_mimic() {
+    let (mut scene, drive) = moving_body(KinematicJointKind::Prismatic);
+    scene.space.unit_scale_to_meters = Some(0.25);
+    let leader = scene[drive].joint.as_mut().unwrap();
+    leader.qpos0 = Some(0.75);
+    leader.limits = Some(JointLimits::new(-2.0, 4.0));
+    let mut actuator = JointActuator::new(JointActuatorMode::Position);
+    actuator.kp = Some(50.0);
+    actuator.kd = Some(5.0);
+    actuator.gear = Some(-2.0);
+    actuator.effort = Some(8.0);
+    leader.actuator = Some(actuator);
+
+    let mut follower = common::named_node("follower_body");
+    follower.rigid_body = scene[drive].rigid_body;
+    let mut follower_joint =
+        KinematicJoint::new("follower", KinematicJointKind::Prismatic, [1.0, 0.0, 0.0]);
+    follower_joint.qpos0 = Some(-0.25);
+    follower_joint.mimic = Some(JointMimic {
+        joint: "drive".into(),
+        multiplier: -0.5,
+        offset: 0.0625,
+    });
+    follower.joint = Some(follower_joint);
+    scene.add_child_node(drive, follower).unwrap();
+
+    let (assets, report) = Exporter::default()
+        .with_mode(ExportMode::Strict)
+        .export_to_memory("robot.mjcf", &scene)
+        .unwrap();
+    assert!(report.is_lossless());
+    let xml = text(&assets);
+    assert_eq!(attr(joint(xml, "drive"), "ref"), "0.75");
+    assert_eq!(values(joint(xml, "drive"), "range"), [0.25, 1.75]);
+    assert_eq!(attr(joint(xml, "follower"), "ref"), "-0.25");
+    let actuator = find(xml, "<position ");
+    assert_eq!(attr(actuator, "kp"), "12.5");
+    assert_eq!(attr(actuator, "kv"), "1.25");
+    assert_eq!(attr(actuator, "gear"), "-2");
+    assert_eq!(values(actuator, "forcerange"), [-4.0, 4.0]);
+    assert_eq!(values(actuator, "ctrlrange"), [-3.5, -0.5]);
+    let constraint = find(xml, "<joint joint1=\"follower\"");
+    assert_eq!(
+        values(constraint, "polycoef"),
+        [-0.0625, -0.5, 0.0, 0.0, 0.0]
+    );
+}
+
+#[test]
+fn negative_gearing_keeps_velocity_and_motor_controls_ordered() {
+    for (mode, element, control) in [
+        (JointActuatorMode::Velocity, "<velocity ", [-6.0, 6.0]),
+        (JointActuatorMode::Torque, "<motor ", [-4.0, 4.0]),
+    ] {
+        let (mut scene, drive) = moving_body(KinematicJointKind::Revolute);
+        let joint = scene[drive].joint.as_mut().unwrap();
+        let mut actuator = JointActuator::new(mode);
+        actuator.gear = Some(-2.0);
+        actuator.effort = Some(8.0);
+        joint.actuator = Some(actuator);
+        if mode == JointActuatorMode::Velocity {
+            let mut limits = JointLimits::new(-1.0, 1.0);
+            limits.velocity = Some(3.0);
+            joint.limits = Some(limits);
+        }
+
+        let (assets, report) = Exporter::default()
+            .with_mode(ExportMode::Strict)
+            .export_to_memory("robot.mjcf", &scene)
+            .unwrap();
+        let actuator = find(text(&assets), element);
+        assert!(report.is_lossless());
+        assert_eq!(values(actuator, "forcerange"), [-4.0, 4.0]);
+        assert_eq!(values(actuator, "ctrlrange"), control);
+    }
 }
 
 fn geom_node(name: &str, [contype, conaffinity]: [i64; 2]) -> Node {

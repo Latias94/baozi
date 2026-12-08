@@ -33,18 +33,20 @@ const MAP_ROLES: [TextureRole; 4] = [
 ];
 
 pub(super) fn texture_bindings(material: &Material) -> [Option<&TextureBinding>; 5] {
-    let [mr, normal, emissive, occlusion] = if material.shading_model == ShadingModel::Unlit {
-        [None; 4]
-    } else {
-        MAP_ROLES.map(|role| material.binding(role))
-    };
-    [
-        albedo_texture_binding(material),
-        mr,
-        normal,
-        emissive,
-        occlusion,
-    ]
+    let base = albedo_texture_binding(material);
+    if material.shading_model == ShadingModel::Unlit {
+        let emissive = material
+            .binding(TextureRole::Emissive)
+            .filter(|_| uses_emission(material));
+        return [base, None, None, emissive, None];
+    }
+    let [mr, normal, emissive, occlusion] = MAP_ROLES.map(|role| material.binding(role));
+    [base, mr, normal, emissive, occlusion]
+}
+
+fn uses_emission(material: &Material) -> bool {
+    // glTF unlit retains emissive inputs for the source material's lit fallback.
+    material.shading_model != ShadingModel::Unlit || material.source_index.is_none()
 }
 
 pub(super) struct PrimitiveShaded<'a> {
@@ -101,8 +103,9 @@ impl<'a> PrimitiveShaded<'a> {
                 ShadingModel::Unlit | ShadingModel::PbrMetallicRoughness
             ) || (!surface_material.unlit && uses_unsupported_factors(material))
                 || material.bindings.iter().any(|binding| {
-                    if material.shading_model == ShadingModel::Unlit
-                        && !matches!(binding.role, TextureRole::BaseColor | TextureRole::Diffuse)
+                    if surface_material.unlit
+                        && !(matches!(binding.role, TextureRole::BaseColor | TextureRole::Diffuse)
+                            || (binding.role == TextureRole::Emissive && uses_emission(material)))
                     {
                         return false;
                     }
@@ -229,12 +232,15 @@ impl SurfaceMaterial {
             .filter(|eta| eta.is_finite() && *eta >= 0.0)
             .map_or(1.5, f64::from);
         let reflectance = ((eta - 1.0) / (eta + 1.0)).powi(2) as f32;
-        let base_emission = material.map_or([0.0; 3], |material| {
-            let strength = nonnegative(material.emissive_strength);
+        let base_emission =
             material
-                .emissive
-                .map(|factor| nonnegative(factor) * strength)
-        });
+                .filter(|material| uses_emission(material))
+                .map_or([0.0; 3], |material| {
+                    let strength = nonnegative(material.emissive_strength);
+                    material
+                        .emissive
+                        .map(|factor| nonnegative(factor) * strength)
+                });
         Self {
             alpha: material.map_or(AlphaMode::Opaque, |material| sample.alpha_mode(material)),
             unlit: material.is_some_and(|material| material.shading_model == ShadingModel::Unlit),
@@ -319,15 +325,15 @@ impl ShadedTriangle<'_> {
             _ => 1.0,
         };
         let base = [red, green, blue];
+        let mut sample = |map: &Option<TriangleTexture<'_>>| {
+            let color = map.as_ref().and_then(|map| map.sample(weights));
+            *sampled |= color.is_some();
+            color
+        };
+        let [mr, normal, emissive, ao] = self.maps.each_ref();
         let (rgb, reflected_fraction) = if material.unlit {
             (base, 1.0)
         } else {
-            let mut sample = |map: &Option<TriangleTexture<'_>>| {
-                let color = map.as_ref().and_then(|map| map.sample(weights));
-                *sampled |= color.is_some();
-                color
-            };
-            let [mr, normal, emissive, ao] = self.maps.each_ref();
             let [metal, rough, ..] = sample(mr).unwrap_or([1.0; 4]);
             let mapped = self
                 .normal_map
@@ -336,9 +342,6 @@ impl ShadedTriangle<'_> {
             let occlusion = sample(ao).map_or(1.0, |sample| {
                 1.0 + material.occlusion_strength * (sample[0] - 1.0)
             });
-            let emissive = sample(emissive)
-                .map(|color| color.map(|lane| f64::from(lane) * material.emissive_map_strength))
-                .unwrap_or([1.0; 4]);
             let brdf = Brdf {
                 base,
                 metallic: material.metallic * metal,
@@ -347,10 +350,6 @@ impl ShadedTriangle<'_> {
                 coat: material.coat,
             };
             let lit = studio.shade(normal, &brdf, occlusion);
-            let color = std::array::from_fn(|i| {
-                (f64::from(lit[i]) + material.emissive[i] * emissive[i]).min(f64::from(f32::MAX))
-                    as f32
-            });
             // Approximate transmission with the composited background and a view Fresnel term.
             let dielectric_transmission = material.transmission * (1.0 - brdf.metallic);
             let reflected_fraction = if dielectric_transmission > 0.0 {
@@ -359,8 +358,14 @@ impl ShadedTriangle<'_> {
             } else {
                 1.0
             };
-            (color, reflected_fraction)
+            (lit, reflected_fraction)
         };
+        let emissive = sample(emissive)
+            .map(|color| color.map(|lane| f64::from(lane) * material.emissive_map_strength))
+            .unwrap_or([1.0; 4]);
+        let rgb = std::array::from_fn(|i| {
+            (f64::from(rgb[i]) + material.emissive[i] * emissive[i]).min(f64::from(f32::MAX)) as f32
+        });
         let opacity = opacity * reflected_fraction;
         (opacity > 0.0).then(|| MaterialFragment {
             rgb: studio.tint(rgb, backface && !ghost && !self.base.double_sided),

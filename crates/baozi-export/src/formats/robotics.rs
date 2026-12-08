@@ -320,6 +320,8 @@ pub(super) struct Joint<'a> {
     pub(super) name: String,
     pub(super) kind: KinematicJointKind,
     pub(super) axis: [f64; 3],
+    #[cfg(feature = "format-mjcf")]
+    pub(super) qpos0: Option<f64>,
     pub(super) limits: Option<JointLimits>,
     pub(super) effort: Option<f64>,
     pub(super) velocity: Option<f64>,
@@ -378,6 +380,8 @@ impl<'a> Joint<'a> {
             name,
             kind,
             axis,
+            #[cfg(feature = "format-mjcf")]
+            qpos0: joint_reference(node),
             limits,
             effort,
             velocity,
@@ -414,6 +418,13 @@ fn metadata_float(metadata: &MetadataMap, key: &str) -> Option<f64> {
         Some(MetadataValue::Float(value)) if value.is_finite() => Some(*value),
         _ => None,
     }
+}
+
+fn joint_reference(node: &Node) -> Option<f64> {
+    node.joint
+        .as_ref()?
+        .qpos0
+        .or_else(|| metadata_float(&node.metadata, "mjcf.joint.ref"))
 }
 
 pub(super) fn geom_metadata<'a>(
@@ -469,6 +480,7 @@ pub(super) fn geom_friction(
 fn warn_joint_loss(
     node: &Node,
     link: &str,
+    target: Target,
     ctx: &mut ExportContext<'_>,
 ) -> Result<(), ExportError> {
     let metadata = &node.metadata;
@@ -512,9 +524,10 @@ fn warn_joint_loss(
             )?;
         }
     }
-    if let Some(joint) = &node.joint
+    if !target.is_mjcf()
+        && let Some(joint) = &node.joint
         && joint.kind != KinematicJointKind::Fixed
-        && let Some(reference) = metadata_float(metadata, "mjcf.joint.ref")
+        && let Some(reference) = joint_reference(node)
         && reference != 0.0
     {
         ctx.warn_loss(
@@ -719,39 +732,4 @@ impl<T: fmt::Display + PartialEq + Default, const N: usize> fmt::Display for Num
 }
 
 #[cfg(test)]
-mod tests {
-    use baozi_core::{AuthoredTransform, Quat, Vec3};
-
-    use super::*;
-    use crate::Exporter;
-
-    #[test]
-    fn link_frames_omit_roundoff_on_cardinal_poses() {
-        let mut scene = Scene::new();
-        scene.space = SceneSpace::BLENDER;
-        let parent = scene.add_root_node(Node::new());
-        let mut child = Node::new();
-        child.name = Some("jaw".into());
-        child.transform = AuthoredTransform::Trs {
-            translation: Vec3::new(-1.22e-16, 0.0, 0.03125),
-            rotation: Quat::from_xyzw(0.0, 1.0, 0.0, -6.12e-17),
-            scale: Vec3::ONE,
-        };
-        scene.add_child_node(parent, child).unwrap();
-        let formats = Exporter::default();
-        let cases = [
-            #[cfg(feature = "format-urdf")]
-            (
-                "jaw.urdf",
-                "xyz=\"0 0 0.03125\" rpy=\"3.141592653589793 0 3.141592653589793\"",
-            ),
-            #[cfg(feature = "format-mjcf")]
-            ("jaw.mjcf", "pos=\"0 0 0.03125\" quat=\"0 0 1 0\""),
-        ];
-        for (filename, expected) in cases {
-            let (xml, _) = formats.export_to_bytes(filename, &scene).unwrap();
-            let xml = String::from_utf8(xml).unwrap();
-            assert!(xml.contains(expected), "{xml}");
-        }
-    }
-}
+mod tests;

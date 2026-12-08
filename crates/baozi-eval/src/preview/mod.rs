@@ -42,7 +42,7 @@ pub use inspection::{PreviewClipPlane, PreviewInspection, SectionPlane, SectionP
 pub use types::{
     CoverageReport, PanelReport, PreviewBudget, PreviewConfig, PreviewError, PreviewImage,
     PreviewLayout, PreviewMode, PreviewOutput, PreviewReport, PreviewTexture, PreviewTextures,
-    PreviewView,
+    PreviewView, ShadingStyle,
 };
 
 use budget::{Admission, image_pixels, reserve, within};
