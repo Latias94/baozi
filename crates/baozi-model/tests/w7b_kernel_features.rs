@@ -466,7 +466,7 @@ fn mesh_card_has_dedicated_high_density_alpha_and_preserves_the_rigid_body() {
         "decal PNG is {} bytes",
         bytes.len()
     );
-    assert_eq!((image.width, image.height, image.channels), (512, 213, 4));
+    assert_eq!((image.width, image.height, image.channels), (512, 256, 4));
     let ink_rows = (0..image.height)
         .filter(|&y| (0..image.width).any(|x| image.pixel(x, y)[3] == 255))
         .count();
