@@ -1,4 +1,5 @@
 bzi 1
+option up_axis = +Y
 name = "Involute Spur Gear"
 
 param tooth_count: uint = 24 [18..32]

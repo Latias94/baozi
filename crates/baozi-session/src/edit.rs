@@ -7,6 +7,7 @@ use baozi_model::material::MaterialDef;
 use baozi_model::recipe::text::{ParsedBziRecipe, TextError};
 use baozi_model::recipe::{
     AnimationTrackDef, InstanceNode, MotionDef, NodeDef, ParamValue, TemplateBudget, TransformDef,
+    UpAxis,
 };
 use baozi_model::rig::SkeletonDef;
 use baozi_model::texture::TextureDef;
@@ -452,8 +453,13 @@ pub(crate) fn apply_ops_with_control(
                     }
                     Some(b'"') => {
                         let source = decode_bzi_source(recipe, budget.model.max_recipe_bytes)?;
-                        let parsed =
-                            bzi_budget.expand(&source, params, &budget.templates, control)?;
+                        let parsed = bzi_budget.expand(
+                            &source,
+                            params,
+                            UpAxis::PosZ,
+                            &budget.templates,
+                            control,
+                        )?;
                         candidate.install_bzi(parsed);
                         candidate.template_bzi_source = Some(source);
                     }
@@ -470,8 +476,13 @@ pub(crate) fn apply_ops_with_control(
                 let mut overrides = candidate.param_overrides.clone();
                 overrides.insert(name.clone(), value.clone());
                 if let Some(source) = &candidate.template_bzi_source {
-                    let parsed =
-                        bzi_budget.expand(source, &overrides, &budget.templates, control)?;
+                    let parsed = bzi_budget.expand(
+                        source,
+                        &overrides,
+                        candidate.recipe.up_axis,
+                        &budget.templates,
+                        control,
+                    )?;
                     candidate.track_bzi_asset_activations(parsed.recipe());
                     candidate.install_bzi(parsed);
                 } else {

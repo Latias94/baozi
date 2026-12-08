@@ -1,4 +1,5 @@
 bzi 1
+option up_axis = +Y
 name = "M4 Fasteners and Rubber Foot"
 
 material black_oxide { base_color: [0.08, 0.09, 0.105, 1], metallic: 0.85, roughness: 0.36 }

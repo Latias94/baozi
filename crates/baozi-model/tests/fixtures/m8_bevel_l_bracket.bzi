@@ -1,4 +1,5 @@
 bzi 1
+option up_axis = +Y
 param bevel_w: length = 3mm [1mm..8mm]
 param segs: uint = 4 [1..8]
 

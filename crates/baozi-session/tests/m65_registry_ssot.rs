@@ -61,11 +61,11 @@ fn operations_match_the_registry_snapshots() {
         [
             (
                 "node_ops",
-                "37370d2bc115baf2e326d844184145e957064790640b58cc7b040dc3872d71e0"
+                "101734e5be8ab31d517341469e69549b0cc2af9532c44a1aa644bc80e5a3c24e"
             ),
             (
                 "edit_ops",
-                "0972fd5ec08cf98dd62829fba4111f3e77051609a0b7e05f94b2743cf8fc5f9f"
+                "30060ffb4b85d19c950460b1f9cbbbb8437b527f7059da6d2fcf91fbdc05fb43"
             ),
             (
                 "tools",
@@ -169,15 +169,64 @@ fn describe_replacement_accepts_object_or_string_and_exposes_parameter_shapes() 
 }
 
 #[test]
-fn describe_placement_exposes_optional_virtual_inertia() {
+fn describe_placement_exposes_site_inertia_and_actuator_fields() {
     let description = registry::describe(Some("upsert_root")).unwrap();
-    let rigid_body = &description["edit_ops"][0]["schema"]["$defs"]["placement"]["properties"]["rigid_body"]
-        ["anyOf"][0];
+    let placement = &description["edit_ops"][0]["schema"]["$defs"]["placement"]["properties"];
+    let rigid_body = &placement["rigid_body"]["anyOf"][0];
     assert_eq!(
         rigid_body["properties"]["virtual_inertia"],
         json!({ "type": "boolean", "default": false })
     );
     assert_eq!(rigid_body["required"], json!(["kind"]));
+    assert_eq!(placement["site"]["type"], "boolean");
+    assert_eq!(placement["site"]["default"], false);
+
+    let revolute = &placement["joint"]["anyOf"][0]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|joint| joint["properties"]["kind"]["const"] == "revolute")
+        .unwrap()["properties"];
+    let armature = &revolute["armature"]["anyOf"][0];
+    assert_eq!(armature["minimum"], 0.0);
+    assert!(armature["description"].as_str().unwrap().contains("kg·m²"));
+    let actuator = &revolute["actuator"]["anyOf"][0];
+    assert_eq!(actuator["required"], json!(["mode"]));
+    let fields = &actuator["properties"];
+    assert_eq!(
+        fields["mode"]["enum"],
+        json!(["passive", "position", "velocity", "torque"])
+    );
+    for (field, unit) in [
+        ("kp", "Nm/rad"),
+        ("kd", "Nms/rad"),
+        ("effort", "Nm"),
+        ("gear", "nonzero"),
+    ] {
+        let slot = &fields[field]["anyOf"][0];
+        assert_eq!(slot["type"], "number");
+        assert!(slot["description"].as_str().unwrap().contains(unit));
+    }
+}
+
+#[test]
+fn describe_exposes_contact_friction_and_geometry_options() {
+    let edit = registry::describe(Some("upsert_material")).unwrap();
+    let material = &edit["edit_ops"][0]["schema"]["$defs"]["material"]["properties"];
+    for name in ["torsional_friction", "rolling_friction"] {
+        let slot = &material[name]["anyOf"][0];
+        assert_eq!(slot["type"], "number");
+        assert_eq!(slot["minimum"], 0.0);
+    }
+    for (op, flag) in [
+        ("cylinder", "circumscribed"),
+        ("face_feature", "allow_multi_region"),
+    ] {
+        let node = registry::describe(Some(op)).unwrap();
+        let slot = &node["node_ops"][0]["schema"]["properties"][flag];
+        assert_eq!(slot["type"], "boolean");
+        assert_eq!(slot["default"], false);
+    }
 }
 
 #[test]

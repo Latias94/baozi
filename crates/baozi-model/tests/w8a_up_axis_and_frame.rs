@@ -148,10 +148,14 @@ root { source: body, name: "body" }
 
 #[test]
 fn up_axis_default_and_diagnostics() {
-    let legacy = "bzi 1\nbody = box(1m, 2m, 3m)\nroot { source: body }\n";
+    let implicit = "bzi 1\nbody = box(1m, 2m, 3m)\nroot { source: body }\n";
     let y_up = "bzi 1\noption up_axis = +Y\nbody = box(1m, 2m, 3m)\nroot { source: body }\n";
     let recipe = |source| roundtrip(source).recipe().to_canonical_json().unwrap();
-    assert_eq!(recipe(legacy), recipe(y_up));
+    assert_eq!(
+        roundtrip(implicit).recipe().up_axis,
+        baozi_model::recipe::UpAxis::PosZ
+    );
+    assert_ne!(recipe(implicit), recipe(y_up));
     assert_eq!(build(y_up).scene.space, SceneSpace::GLTF);
     let z_up = roundtrip("bzi 1\noption up_axis = +Z\n");
     assert_eq!(z_up.recipe().up_axis, baozi_model::recipe::UpAxis::PosZ);

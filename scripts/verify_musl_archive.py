@@ -27,6 +27,7 @@ from package_cli import LICENSE_BUNDLE, check_members, wrapper_name
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-unknown-linux-musl"
 FIXTURE = b"""bzi 1
+option up_axis = +Y
 param width: length = 120mm
 block = box(width, 30mm, 10mm)
 root { source: block }

@@ -15,14 +15,8 @@ use super::record_splices::{Element, SpliceTask};
 use super::*;
 
 pub(super) enum RecordTask<'a> {
-    Value(&'a Value, RecordKind),
-    Fields(
-        &'a [Field],
-        RecordKind,
-        Option<Token>,
-        Option<&'a str>,
-        TextSpan,
-    ),
+    Value(&'a Value, Rule),
+    Fields(&'a [Field], Rule, Option<Token>, Option<&'a str>, TextSpan),
     Slot(&'a Value, SlotDescriptor, ValueDimension),
     Splice(SpliceTask<'a>),
     Unknown(&'a Value),
@@ -60,7 +54,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         value: &'ast Value,
         kind: RecordKind,
     ) -> Result<(), TextError> {
-        self.record_walk(RecordTask::Value(value, kind))
+        self.record_walk(RecordTask::Value(value, Rule::Record(kind)))
     }
 
     pub(super) fn record_fields(
@@ -71,7 +65,13 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         injected: Option<&'ast str>,
         span: TextSpan,
     ) -> Result<(), TextError> {
-        self.record_walk(RecordTask::Fields(fields, kind, tag, injected, span))
+        self.record_walk(RecordTask::Fields(
+            fields,
+            Rule::Record(kind),
+            tag,
+            injected,
+            span,
+        ))
     }
 
     pub(super) fn record_walk(&mut self, initial: RecordTask<'ast>) -> Result<(), TextError> {
@@ -84,11 +84,11 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             while let Some((depth, task)) = stack.pop() {
                 self.depth = depth;
                 match task {
-                    RecordTask::Value(value, kind) => {
-                        self.record_value_inner(value, kind, &mut stack)?
+                    RecordTask::Value(value, rule) => {
+                        self.record_value_inner(value, rule, &mut stack)?
                     }
-                    RecordTask::Fields(fields, kind, tag, injected, span) => {
-                        self.check_fields(fields, kind, tag, injected, span, &mut stack)?;
+                    RecordTask::Fields(fields, rule, tag, injected, span) => {
+                        self.check_fields(fields, rule, tag, injected, span, &mut stack)?;
                     }
                     RecordTask::Slot(value, slot, dim) => {
                         self.nested(value.span, |a| a.slot_inner(value, slot, dim, &mut stack))?;
@@ -207,24 +207,25 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
     fn record_value_inner(
         &mut self,
         value: &'ast Value,
-        kind: RecordKind,
+        rule: Rule,
         stack: &mut RecordStack<'ast>,
     ) -> Result<(), TextError> {
         self.tick(value.span)?;
-        if Rule::Record(kind).is_selector()
+        let kind = rule.record_kind().expect("Recipe record rule");
+        if rule.is_selector()
             && let Some(selector) = selector_expression(value, self.source)
         {
             return match selector {
-                Selector::Not(value) => self.queue(stack, RecordTask::Value(value, kind)),
+                Selector::Not(value) => self.queue(stack, RecordTask::Value(value, rule)),
                 Selector::Many(_, terms) => {
-                    terms.visit_reverse(|value| self.queue(stack, RecordTask::Value(value, kind)))
+                    terms.visit_reverse(|value| self.queue(stack, RecordTask::Value(value, rule)))
                 }
             };
         }
         match &value.kind {
-            Form::Record(fields) => self.check_fields(fields, kind, None, None, value.span, stack),
+            Form::Record(fields) => self.check_fields(fields, rule, None, None, value.span, stack),
             Form::Tagged(token, fields) => {
-                self.check_fields(fields, kind, Some(*token), None, value.span, stack)
+                self.check_fields(fields, rule, Some(*token), None, value.span, stack)
             }
             Form::If(branch) if kind == RecordKind::Placement => {
                 self.condition(&branch.condition)?;
@@ -288,13 +289,14 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
     fn check_fields(
         &mut self,
         fields: &'ast [Field],
-        kind: RecordKind,
+        rule: Rule,
         tag: Option<Token>,
         injected: Option<&'ast str>,
         span: TextSpan,
         stack: &mut RecordStack<'ast>,
     ) -> Result<(), TextError> {
         self.tick(span)?;
+        let kind = rule.record_kind().expect("Recipe record rule");
         let descriptor = record(kind);
         let tag_name = tag.map(|token| self.decoded_name(token)).transpose()?;
         let tag_name = tag_name
@@ -440,7 +442,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     &keys,
                     &field.value,
                     metadata,
-                    (kind, variant),
+                    (rule, variant),
                     stack,
                 )?;
             } else if let Some(metadata) =
@@ -451,7 +453,10 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     &keys,
                     &field.value,
                     metadata,
-                    (inner.expect("inner field").inner, inner_variant),
+                    (
+                        Rule::Record(inner.expect("inner field").inner),
+                        inner_variant,
+                    ),
                     stack,
                 )?;
             } else {
@@ -571,7 +576,10 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             if let Some(field) = descriptor.field(Some(tag), tag)
                 && let FieldShape::Record(inner) = field.slot.shape
             {
-                return self.queue(stack, RecordTask::Fields(fields, inner, None, None, span));
+                return self.queue(
+                    stack,
+                    RecordTask::Fields(fields, Rule::Record(inner), None, None, span),
+                );
             }
             self.error(
                 "bzi.invalid_record_tag",
@@ -601,7 +609,14 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                         Some("Tag faces before selecting them inside a part."),
                     )?;
                 }
-                self.queue_field(fields, keys, &field.value, metadata, (kind, None), stack)?;
+                self.queue_field(
+                    fields,
+                    keys,
+                    &field.value,
+                    metadata,
+                    (Rule::Record(kind), None),
+                    stack,
+                )?;
             } else {
                 self.error(
                     "bzi.unknown_variant",
@@ -677,32 +692,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         Ok(())
     }
 
-    fn queue_field(
-        &mut self,
-        fields: &[Field],
-        keys: &[Cow<'ast, str>],
-        value: &'ast Value,
-        field: &'static FieldDescriptor,
-        (kind, variant): (RecordKind, Option<&str>),
-        stack: &mut RecordStack<'ast>,
-    ) -> Result<(), TextError> {
-        if !field.nullable || !self.is_null(value) {
-            let sibling = match field.dimension_dispatch {
-                Some(rule) => self.field_at(fields, keys, rule.sibling_path)?,
-                None => None,
-            };
-            let rule = Rule::from_field(field, sibling.as_deref()).in_record(kind, variant);
-            let slot = rule.slot().expect("field slot");
-            if let Some(dim) = rule.physical_dim() {
-                self.physical_slot(value, slot, dim)?;
-            } else {
-                self.queue(stack, RecordTask::Slot(value, slot, slot.dimension))?;
-            }
-        }
-        Ok(())
-    }
-
-    fn field_at(
+    pub(super) fn field_at(
         &mut self,
         mut fields: &[Field],
         keys: &[Cow<'ast, str>],

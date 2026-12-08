@@ -1,19 +1,51 @@
 use super::*;
-use crate::recipe::UpAxis;
 use crate::recipe::text::sugar::signed_axis;
 
 impl Lowerer<'_, '_> {
     pub(super) fn lower_up_axis(
         &mut self,
         statements: &[Item<Statement>],
+        default: UpAxis,
         document: &mut Map<String, Json>,
     ) -> Result<(), TextError> {
+        let entry = self.modules.entry_statements(statements);
+        let (axis, span) = self
+            .authored_up_axis(entry)?
+            .unwrap_or((default, TextSpan::new(0, 0)));
+        for (file, statements) in self.modules.units(statements) {
+            if file != 0
+                && let Some((module_axis, span)) = self.authored_up_axis(statements)?
+                && module_axis != axis
+            {
+                return Err(TextError::coded(
+                    "bzi.module_up_axis_mismatch",
+                    span,
+                    format!(
+                        "module up_axis {} does not match the entry up_axis {}",
+                        axis_label(module_axis),
+                        axis_label(axis),
+                    ),
+                ));
+            }
+        }
+        let spelling = match axis {
+            UpAxis::PosY => "pos_y",
+            UpAxis::PosZ => "pos_z",
+        };
+        Ok(self.generated_field(document, 0, "up_axis", spelling, span)?)
+    }
+
+    fn authored_up_axis(
+        &self,
+        statements: &[Item<Statement>],
+    ) -> Result<Option<(UpAxis, TextSpan)>, TextError> {
+        let mut authored = None;
         for statement in statements {
             self.control.check()?;
             let Item::Entry(Statement::UpAxis(value)) = statement else {
                 continue;
             };
-            if document.contains_key("up_axis") {
+            if authored.is_some() {
                 return Err(TextError::coded(
                     "bzi.duplicate_option",
                     value.span,
@@ -21,10 +53,10 @@ impl Lowerer<'_, '_> {
                 ));
             }
             let axis = signed_axis(value, self.source);
-            let spelling = if axis == Some(UpAxis::PosY.direction()) {
-                "pos_y"
+            let axis = if axis == Some(UpAxis::PosY.direction()) {
+                UpAxis::PosY
             } else if axis == Some(UpAxis::PosZ.direction()) {
-                "pos_z"
+                UpAxis::PosZ
             } else {
                 return Err(TextError::coded(
                     "bzi.invalid_option",
@@ -32,8 +64,15 @@ impl Lowerer<'_, '_> {
                     "up_axis must be +Y or +Z",
                 ));
             };
-            self.generated_field(document, 0, "up_axis", spelling, value.span)?;
+            authored = Some((axis, value.span));
         }
-        Ok(())
+        Ok(authored)
+    }
+}
+
+fn axis_label(axis: UpAxis) -> &'static str {
+    match axis {
+        UpAxis::PosY => "+Y",
+        UpAxis::PosZ => "+Z",
     }
 }

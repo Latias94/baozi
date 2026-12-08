@@ -36,7 +36,7 @@ fn slider(upper_m: f64) -> Value {
             "offset_box":{"op":"transform", "source":"box", "transform":{"translate":[0.15,0,0]}},
             "proxy":{"op":"group", "children":[{"source":"box"}, {"source":"offset_box"}]}
         },
-        "roots":[{"source":"box", "name":"base", "children":[{
+        "roots":[{"source":"box", "name":"base", "rigid_body":{"kind":"static"}, "children":[{
             "source":"box", "name":"carriage", "transform":{"translate":[2,0.2,0]},
             "rigid_body":{"kind":"dynamic", "mass_kg":1}, "collision":"proxy",
             "joint":{"kind":"prismatic", "name":"travel", "axis":[-1,0,0],
@@ -54,6 +54,7 @@ fn robotics_exports_use_the_authored_link_origin() {
     let mut input = slider(0.25);
     let mut link = input["roots"][0]["children"][0].take();
     link["transform"]["translate"] = json!([0, 0, 0]);
+    link["joint"] = json!({"kind":"fixed", "name":"mount"});
     input["roots"][0]["children"][0] = json!({
         "name": "grouping_pivot", "transform": {"translate": [0, 0.027, 0]},
         "children": [link]
@@ -236,7 +237,7 @@ fn robotics_exports_disambiguate_flat_sidecar_artifacts() {
     let session = install(slider(0.25), RoboticsHost);
     let receipt = run(
         &session,
-        json!({"tool":"build", "exports":[
+        json!({"tool":"build", "lint":{"strict":false}, "exports":[
             {"filename":"arm.urdf"}, {"filename":"arm.mjcf", "format":"mjcf"}
         ]}),
     );

@@ -144,13 +144,23 @@ impl Lowerer<'_, '_> {
                         == crate::recipe::metadata::ValueDimension::AreaSquareMeters)
                         .then_some(Dim::AREA)
                 });
-                let (_, unit) = units::split(text).map_err(|error| TextError::at(error, span))?;
+                let (digits, unit) =
+                    units::split(text).map_err(|error| TextError::at(error, span))?;
                 if let (Some(dim), Some(unit)) = (dim, unit) {
-                    if dim == Dim::AREA && rule.physical_dim().is_none() {
-                        units::check_dim(unit, dim).map_err(|error| TextError::at(error, span))?;
+                    if matches!(rule, Rule::Physical(..))
+                        && unit.dim() == dim
+                        && let Some(number) = units::si_radian_literal(digits, *negative, unit)
+                            .map_err(|error| TextError::at(error, span))?
+                    {
+                        Json::Number(number)
+                    } else {
+                        if dim == Dim::AREA && rule.physical_dim().is_none() {
+                            units::check_dim(unit, dim)
+                                .map_err(|error| TextError::at(error, span))?;
+                        }
+                        let evaluated = self.eval(value)?;
+                        self.typed_json(evaluated, rule, span)?
                     }
-                    let evaluated = self.eval(value)?;
-                    self.typed_json(evaluated, rule, span)?
                 } else {
                     if let Some(unit) = unit {
                         units::check(unit, rule.dimension())
@@ -275,11 +285,11 @@ impl Lowerer<'_, '_> {
                     let Val::Number(number) = value.value else {
                         unreachable!("physical quantity");
                     };
-                    let radians = crate::recipe::text::math::RAD_TO_DEG;
+                    use crate::recipe::text::math::{DEG_TO_RAD, RAD_TO_DEG};
                     let canonical = match (rule, dim.ang) {
-                        (Rule::Physical(..), 1) => number / radians,
-                        (Rule::Physical(..), -1) => number * radians,
-                        (Rule::Physical(..), power) => number / radians.powi(i32::from(power)),
+                        (Rule::Physical(..), 1) => number * DEG_TO_RAD,
+                        (Rule::Physical(..), -1) => number * RAD_TO_DEG,
+                        (Rule::Physical(..), power) => number * DEG_TO_RAD.powi(i32::from(power)),
                         _ => number,
                     };
                     return serde_json::Number::from_f64(canonical)

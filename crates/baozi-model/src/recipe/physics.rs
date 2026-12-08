@@ -94,10 +94,10 @@ pub struct JointActuatorDef {
     /// The quantity commanded by the actuator.
     #[serde(with = "actuator_mode")]
     pub mode: JointActuatorMode,
-    /// Finite nonnegative proportional gain.
+    /// Finite nonnegative proportional gain in Nm/rad or N/m.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kp: Option<f64>,
-    /// Finite nonnegative velocity feedback or damping gain.
+    /// Finite nonnegative velocity feedback or damping gain in Nms/rad or Ns/m.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kd: Option<f64>,
     /// Finite nonzero signed transmission ratio.
@@ -144,7 +144,7 @@ pub struct JointAuthoringDef {
     /// Optional bounds in the authored units appropriate for the joint kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<JointLimitsDef>,
-    /// Optional finite nonnegative damping coefficient.
+    /// Optional finite nonnegative damping in Nms/rad or Ns/m.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damping: Option<f64>,
     /// Optional finite nonnegative joint friction.
@@ -153,7 +153,7 @@ pub struct JointAuthoringDef {
     /// Optional finite nonnegative spring stiffness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stiffness: Option<f64>,
-    /// Optional finite nonnegative reflected joint inertia.
+    /// Optional finite nonnegative reflected inertia in kg·m² or mass in kg.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub armature: Option<f64>,
     /// Optional actuator settings.

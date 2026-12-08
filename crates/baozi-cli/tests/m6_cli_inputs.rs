@@ -106,7 +106,7 @@ fn detects_bom_prefixed_json_and_text_without_changing_the_legacy_build_key() {
     fs::write(dir.join("legacy.bzi"), format!("\u{feff}\r\n  {json}")).unwrap();
     fs::write(
         dir.join("text.json"),
-        "\u{feff}# box\nbzi 1\nbody = box(1m, 1m, 1m)\nroot {source: body}\n",
+        "\u{feff}# box\nbzi 1\noption up_axis = +Y\nbody = box(1m, 1m, 1m)\nroot {source: body}\n",
     )
     .unwrap();
     let build = ["build", "--out", "body.glb", "--dry-run", "--json"];
@@ -431,7 +431,7 @@ fn unplaced_cleanup_definitions_version_standalone_delivery_keys() {
     fs::write(dir.join("part.json"), recipe.to_string()).unwrap();
     fs::write(
         dir.join("part.bzi"),
-        "bzi 1\nraw = external_part(\"unused.ply\")\nclean = condition_external {source: raw, steps: [weld_vertices {}]}\nbody = box(1,1,1)\nroot {source: body}\n",
+        "bzi 1\noption up_axis = +Y\nraw = external_part(\"unused.ply\")\nclean = condition_external {source: raw, steps: [weld_vertices {}]}\nbody = box(1,1,1)\nroot {source: body}\n",
     )
     .unwrap();
     let budget = ModelBudget::default();

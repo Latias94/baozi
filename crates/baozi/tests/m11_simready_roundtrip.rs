@@ -29,6 +29,7 @@ use baozi_model::recipe::text::{TextParseBudget, parse_recipe_bzi};
 use baozi_model::{CompileOptions, ModelBudget, compile_recipe};
 
 const ARM: &str = r#"bzi 1
+option up_axis = +Y
 material steel {
     density_kg_m3: 7800, static_friction: 0.6, dynamic_friction: 0.4, restitution: 0.1
 }
@@ -189,7 +190,17 @@ fn recipe_round_trips_typed_links_through_urdf_and_mjcf() {
         ),
     ] {
         let (assets, report) = Exporter::default().export_to_memory(name, &scene).unwrap();
-        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        if name.ends_with(".urdf") {
+            assert_eq!(report.diagnostics.len(), 2, "{:?}", report.diagnostics);
+            assert!(
+                report
+                    .diagnostics
+                    .iter()
+                    .all(|diagnostic| { diagnostic.code == "urdf.joint_actuator_limits" })
+            );
+        } else {
+            assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        }
         let imported = load_bundle(assets, importer);
         assert_eq!(imported.space, SceneSpace::BLENDER);
         let base = named(&imported, "base");
@@ -235,6 +246,8 @@ fn imported_mjcf_joint_pivot_and_reference_survive_pose_evaluation() {
         .scene;
     scene.validate().unwrap();
     let arm = named(&scene, "arm");
+    let base = named(&scene, "base");
+    assert_eq!(scene[base].rigid_body.unwrap().kind, RigidBodyKind::Static);
     let limits = scene[arm].joint.as_ref().unwrap().limits.unwrap();
     assert_close([limits.lower, limits.upper], [-PI / 3.0, PI / 2.0], 1e-12);
     let body = scene[arm].rigid_body.unwrap();

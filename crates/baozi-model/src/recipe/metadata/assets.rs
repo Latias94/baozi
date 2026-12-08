@@ -85,6 +85,14 @@ pub(super) static MATERIAL: RecordDescriptor = RecordDescriptor::plain(&[
     nullable("density_kg_m3", POSITIVE),
     nullable("static_friction", NONNEGATIVE),
     nullable("dynamic_friction", NONNEGATIVE),
+    nullable(
+        "torsional_friction",
+        NONNEGATIVE.with_description("Resistance to twisting about the contact normal"),
+    ),
+    nullable(
+        "rolling_friction",
+        NONNEGATIVE.with_description("Resistance to rolling about the contact tangent axes"),
+    ),
     nullable("restitution", RESTITUTION),
 ]);
 

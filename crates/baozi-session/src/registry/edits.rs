@@ -103,9 +103,10 @@ pub(crate) fn entries() -> Vec<Operation> {
         ),
         make(
             "upsert_material",
-            "Insert or replace a named material with typed texture bindings",
+            "Insert or replace a named material with render and contact properties",
             vec![name(), req("material", record(RecordKind::Material))],
-            json!({"name": "steel", "material": {"metallic": 1, "roughness": 0.25}}),
+            json!({"name": "steel", "material": {"metallic": 1, "roughness": 0.25,
+                "torsional_friction": 0.02, "rolling_friction": 0.001}}),
         ),
         remove(
             "remove_material",

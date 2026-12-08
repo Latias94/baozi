@@ -45,7 +45,7 @@ nodes! {
         req("radius_top", METERS),
         req("height", METERS),
         SEGMENTS,
-        opt("circumscribed", BOOL, Bool(false)),
+        opt("circumscribed", BOOL.with_description("Use the authored radii as polygon apothems"), Bool(false)),
     ],
     Cone, "cone" => &[req("radius", METERS), req("height", METERS), SEGMENTS],
     Sphere, "sphere" => &[req("radius", METERS), req("segments_u", U32), req("segments_v", U32)],
@@ -191,7 +191,8 @@ nodes! {
     FaceFeature, "face_feature" => &[
         SOURCE,
         FACE_SELECTION,
-        nullable("up", VEC3.with_description("Local +Y hint. Defaults to global +Y, or -Z near a parallel normal")),
+        ALLOW_MULTI_REGION,
+        nullable("up", VEC3.with_description("Local +Y hint. Defaults to the recipe's up axis with a fallback near parallel normals")),
         opt("origin", tokens(&["center", "bounds_min"]), String("center")),
         req("operation", rec(R::FaceFeatureOp)),
         ASSERTION,
@@ -234,6 +235,11 @@ const FEATURE_PROFILE: super::FieldDescriptor = req("profile", rec(R::Profile));
 const FEATURE_OFFSET: super::FieldDescriptor =
     opt("offset", LENGTH2, super::DefaultHint::Vector(&[0.0; 2]));
 const FRAME: super::FieldDescriptor = req("frame", FRAME_SPEC);
+const ALLOW_MULTI_REGION: super::FieldDescriptor = opt(
+    "allow_multi_region",
+    BOOL.with_description("Allow a workplane across disconnected coplanar regions"),
+    Bool(false),
+);
 const MAX_ANGLE: super::FieldDescriptor = nullable(
     "max_angle_deg",
     DEGREES.number_range(Included(0.0), Included(180.0)),
@@ -265,7 +271,7 @@ static BZI_FACE_FEATURE_OP: RecordDescriptor = tagged!(
 static BZI_FRAME_SPEC: RecordDescriptor = tagged!(
     "kind", &[],
     "explicit" => &[req("origin", LENGTH3), req("normal", VEC3), req("up", VEC3)],
-    "face" => &[SOURCE, FACE_SELECTION, nullable("up", VEC3)],
+    "face" => &[SOURCE, FACE_SELECTION, nullable("up", VEC3), ALLOW_MULTI_REGION],
     "socket" => &[SOURCE, req("socket", STRING)],
     "transform" => &[nullable("translate_local", LENGTH3), nullable("rotate_z_deg", DEGREES), req("base", FRAME_SPEC)],
 );

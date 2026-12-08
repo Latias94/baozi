@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 mod mcp_stdio;
 
 const ARM: &str = r#"bzi 1
+option up_axis = +Y
 param travel: length = 250mm
 material steel {density_kg_m3: 7800, static_friction: 0.6, dynamic_friction: 0.4, restitution: 0.1}
 block = box(1m, 1m, 1m)
@@ -245,7 +246,7 @@ fn locked_mcp_frame_still_exposes_sweep_and_exports_through_generic_tools() {
     assert_eq!(verified["data"]["kinematic_sweep"]["passed"], true);
     let built = server.call(
         "build",
-        json!({"lint":{"kinematic_sweep":{}}, "exports":[
+        json!({"lint":{"kinematic_sweep":{},"strict":false}, "exports":[
             {"filename":"arm.urdf"}, {"filename":"arm.mjcf"}
         ]}),
         false,

@@ -279,6 +279,12 @@ pub struct MaterialDef {
     /// Finite nonnegative dynamic friction coefficient.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dynamic_friction: Option<f64>,
+    /// Finite nonnegative resistance to twisting about the contact normal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub torsional_friction: Option<f64>,
+    /// Finite nonnegative resistance to rolling about the contact tangent axes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rolling_friction: Option<f64>,
     /// Coefficient of restitution in `[0, 1]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restitution: Option<f64>,
@@ -309,6 +315,8 @@ impl Default for MaterialDef {
             density_kg_m3: None,
             static_friction: None,
             dynamic_friction: None,
+            torsional_friction: None,
+            rolling_friction: None,
             restitution: None,
         }
     }
@@ -368,6 +376,8 @@ impl MaterialDef {
         physics.density_kg_m3 = self.density_kg_m3;
         physics.static_friction = self.static_friction;
         physics.dynamic_friction = self.dynamic_friction;
+        physics.torsional_friction = self.torsional_friction;
+        physics.rolling_friction = self.rolling_friction;
         physics.restitution = self.restitution;
         physics
     }

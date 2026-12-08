@@ -27,6 +27,7 @@ knob_timebase = union(turned, pointer) | auto_uv(55deg, 1024, 2)
 "#;
 
     const HOUSING: &str = r#"bzi 1
+option up_axis = +Y
 stock = box(300mm, 20mm, 120mm)
 let vent = slot(36mm, 5mm)
 vent_a = extrude(translate_2d(vent, [-96mm, -34mm]), 25mm)

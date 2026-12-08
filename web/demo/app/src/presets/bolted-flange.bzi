@@ -1,4 +1,5 @@
 bzi 1
+option up_axis = +Y
 name = "Bolted Flange"
 
 param bolt_count: uint = 6 [4..12]

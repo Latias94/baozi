@@ -275,6 +275,27 @@ pub(super) fn number(
         .ok_or_else(|| invalid("number must be finite"))
 }
 
+// A literal written in the destination unit can avoid both degree conversions.
+pub(super) fn si_radian_literal(
+    digits: &str,
+    negative: bool,
+    unit: Unit,
+) -> Result<Option<Number>, ModelError> {
+    if !matches!(
+        unit,
+        Unit::RadiansPerSecond | Unit::NewtonMetersPerRadian | Unit::NewtonMeterSecondsPerRadian
+    ) {
+        return Ok(None);
+    }
+    let magnitude = finite(digits.parse().ok())?;
+    check_conversion(digits, magnitude)?;
+    Ok(Number::from_f64(if negative {
+        -magnitude
+    } else {
+        magnitude
+    }))
+}
+
 fn check_conversion(token: &str, magnitude: f64) -> Result<(), ModelError> {
     let significand = token
         .split_once(['e', 'E'])

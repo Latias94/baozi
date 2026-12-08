@@ -155,6 +155,7 @@ fn rollback_to_restores_the_requested_commit() {
 }
 
 const DECALS: &str = r#"bzi 1
+option up_axis = +Y
 body = box(120mm, 25mm, 80mm)
 atlas = body | auto_uv(55deg, 1024, 2)
 label = atlas | project_decal(top,

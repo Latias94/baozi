@@ -410,42 +410,10 @@ fn mating_only_exempts_physical_contacts_and_round_trips_through_glb() {
 }
 
 #[test]
-fn target_conversion_transforms_mating_frames_and_drops_unmapped_nodes() {
+fn target_conversion_preserves_recipe_collider_owners_and_transforms_mating_frames() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    let mut model = mating_boxes(0.001, false);
-    recipe(dir, &model);
-    let dropped = report(
-        &build(
-            dir,
-            "dropped.obj",
-            &[
-                "--target",
-                "unreal",
-                "--lint",
-                "--check-contacts",
-                "--dry-run",
-            ],
-        ),
-        0,
-    );
-    let audited = &dropped["lint"];
-    assert!(
-        audited["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|finding| {
-                finding["code"] == "contact.mating_unmapped" && finding["severity"] == "warning"
-            })
-    );
-    assert_eq!(audited["contacts"]["pairs"][0]["exempted_mating"], false);
-
-    model["animations"] = json!([{
-        "clip": "hold", "target": "pin", "timestamps": [0, 1],
-        "values": {"translation": [[0, 0, 0], [0, 0, 0]]}
-    }]);
-    recipe(dir, &model);
+    recipe(dir, &mating_boxes(0.001, false));
     let preserved = report(
         &build(
             dir,
@@ -467,6 +435,13 @@ fn target_conversion_transforms_mating_frames_and_drops_unmapped_nodes() {
     );
     let audited = &preserved["lint"];
     assert_eq!(audited["metrics"]["unit_scale_to_meters"], 0.01);
+    assert!(
+        audited["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|finding| finding["code"] != "contact.mating_unmapped")
+    );
     let pair = &audited["contacts"]["pairs"][0];
     assert_eq!(pair["classification"], "near_gap");
     assert_eq!(pair["exempted_mating"], true);

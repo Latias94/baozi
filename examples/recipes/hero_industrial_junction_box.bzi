@@ -1,4 +1,5 @@
 bzi 1
+option up_axis = +Y
 name = "IP67 Industrial Junction Box"
 
 param box_width: length = 160mm [130mm..210mm]

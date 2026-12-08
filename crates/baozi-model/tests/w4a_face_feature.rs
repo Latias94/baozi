@@ -55,6 +55,7 @@ fn close(actual: f64, expected: f64, tolerance: f64) {
 #[test]
 fn tilted_bezel_features_follow_the_face_frame_and_preserve_tags() {
     let definitions = r#"bzi 1
+option up_axis = +Y
 material recess {}
 material metal { metallic: 1 }
 blank = box(120mm, 74mm, 26mm) | tag_faces(facing([0, 0, 1], 5deg), "front_bezel")
@@ -194,7 +195,7 @@ fn workplane_requires_matches_and_explains_selector_near_misses() {
 fn bounds_min_uses_local_coordinates_and_top_face_has_a_stable_default_up() {
     let fixture = |up| {
         format!(
-            "bzi 1\nbody = box(40mm, 10mm, 30mm)\n\
+            "bzi 1\noption up_axis = +Y\nbody = box(40mm, 10mm, 30mm)\n\
              let section = profile {{ outer: [[-2mm, -3mm], [2mm, -3mm], [0, 3mm]] }}\n\
              result = body | face_feature(top, boss_extrude(section, 2mm, offset = [9mm, 10mm]),\
                  origin = bounds_min{up})\nroot {{ source: result }}\n"

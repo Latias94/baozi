@@ -1,4 +1,5 @@
 bzi 1
+option up_axis = +Y
 param width: length = 120mm [80mm..200mm]
 param bolt_count: uint = 4 [2..8]
 param tilt: angle = 30deg [0deg..60deg]

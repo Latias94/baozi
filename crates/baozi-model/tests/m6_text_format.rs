@@ -385,7 +385,7 @@ fn token_budget_counts_negative_override_and_record_punctuation() {
     let overrides = BTreeMap::from([("f".to_owned(), ParamValue::Float(-0.0))]);
     let budget = ModelBudget::default();
     let mut limits = TextParseBudget::for_model(&budget);
-    limits.max_tokens = 21;
+    limits.max_tokens = 26;
     let source = format_template_bzi(template, &overrides, &budget, &limits).unwrap();
     assert_eq!(parse(&source, &budget, &limits).param_overrides, overrides);
     limits.max_tokens -= 1;

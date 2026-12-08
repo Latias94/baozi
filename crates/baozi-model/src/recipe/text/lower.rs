@@ -5,7 +5,7 @@ use serde_json::{Map, Value as Json};
 
 use crate::budget::{ModelLedger, overflow, product};
 use crate::error::{ModelError, ModelErrorKind};
-use crate::recipe::{ParamValue, TemplateBudget};
+use crate::recipe::{ParamValue, TemplateBudget, UpAxis};
 
 use super::check::{Diagnostics, analyze, boundary_type};
 use super::lexer::{Kind, Token};
@@ -48,6 +48,24 @@ pub(super) struct Options<'a> {
     pub(super) template_limits: &'a TemplateBudget,
     pub(super) control: CsgControl<'a>,
     pub(super) external: Overrides<'a>,
+    pub(super) default_up_axis: UpAxis,
+}
+
+impl<'a> Options<'a> {
+    pub(super) fn new(
+        limits: &'a TextParseBudget,
+        template_limits: &'a TemplateBudget,
+        control: CsgControl<'a>,
+        external: Overrides<'a>,
+    ) -> Self {
+        Self {
+            limits,
+            template_limits,
+            control,
+            external,
+            default_up_axis: UpAxis::PosZ,
+        }
+    }
 }
 
 pub(super) fn lower<'a>(
@@ -110,7 +128,7 @@ pub(super) fn lower<'a>(
     )?;
     let mut document = Map::new();
     lowerer.insert_fixed(&mut document, "schema_version", version)?;
-    lowerer.lower_up_axis(statements, &mut document)?;
+    lowerer.lower_up_axis(statements, options.default_up_axis, &mut document)?;
     let overrides = match lowerer.hoist(
         statements,
         &mut document,
