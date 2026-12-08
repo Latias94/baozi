@@ -229,7 +229,7 @@ fn anchor(anchor: AlignAnchor, min: f64, max: f64) -> f64 {
 
 impl MatingPatch {
     fn socket(frame: SocketFrame, reference: &SocketRef, gap: f64, up_axis: UpAxis) -> Self {
-        let [tangent, preferred, forward] = frame.axes();
+        let [tangent, _up, forward] = frame.axes();
         Self {
             point: frame.origin(),
             normal: match reference {
@@ -238,10 +238,11 @@ impl MatingPatch {
                     Some(mul_scalar(up_axis.direction(), -1.0))
                 }
                 SocketRef::Anchor(anchor) => anchor_normal(*anchor),
-                // A named gap follows its socket axis even when the origin is off the mesh.
-                SocketRef::Named(_) => (gap != 0.0).then_some(forward),
+                SocketRef::Named(_) => None,
             },
-            preferred,
+            // Off-surface sockets (such as the center of a hollow bore) fall back
+            // to their authored `forward` axis instead of latching onto a distant wall.
+            preferred: forward,
             tangent,
             gap,
         }

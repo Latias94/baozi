@@ -61,6 +61,12 @@ pub(crate) fn anchor_normal(anchor: BuiltInAnchor) -> Option<Vec3D> {
     })
 }
 
+/// Maximum distance (in meters) from a socket origin for a mesh triangle to count
+/// as a contacting support face. Beyond this threshold (for example, a socket placed
+/// at the center of a hollow bore), `SupportNormal` falls back to the socket's
+/// preferred axis instead of latching onto a distant wall.
+const SURFACE_SNAP_TOLERANCE_M: f64 = 1e-5;
+
 pub(crate) struct SupportNormal {
     point: Vec3D,
     preferred: Vec3D,
@@ -104,6 +110,7 @@ impl SupportNormal {
                 .fold(f64::INFINITY, f64::min)
         };
         if distance.is_finite()
+            && distance <= SURFACE_SNAP_TOLERANCE_M
             && self.best.is_none_or(|(best, direction)| {
                 let tolerance = best.max(distance) * 1e-12;
                 distance < best - tolerance
