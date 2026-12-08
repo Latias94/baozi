@@ -355,6 +355,7 @@ pub(super) fn protected_nodes(
         if !node.visible
             || node.rigid_body.is_some()
             || node.joint.is_some()
+            || node.transform_pivot
             || is_pinned(&node.metadata)
         {
             pending.try_reserve(1)?;

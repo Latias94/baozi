@@ -4,13 +4,13 @@
 
 use std::{collections::BTreeMap, mem::size_of};
 
-use baozi_core::{AuthoredTransform, MetadataValue, Node, Scene, Vec3};
+use baozi_core::{AuthoredTransform64, MetadataValue, Node, Scene};
 use baozi_import::{
     AssetDependency, DecodeBudget, FormatImporter, FormatInfo, ImportContext, ImportError,
     ImportOption, MatchConfidence, ProbeInput,
 };
 
-use crate::{Build, copy_text, invalid, numbers::floats, orientation, xml};
+use crate::{Build, copy_text, invalid, numbers::floats64, orientation, xml};
 
 mod geometry;
 mod kinematics;
@@ -164,8 +164,8 @@ fn metadata(
 
 #[derive(Default)]
 struct Origin {
-    xyz: [f32; 3],
-    rpy: [f32; 3],
+    xyz: [f64; 3],
+    rpy: [f64; 3],
 }
 
 impl Origin {
@@ -173,25 +173,34 @@ impl Origin {
         let Some(origin) = element.child("origin") else {
             return Ok(Self::default());
         };
-        Ok(Self {
+        let origin = Self {
             xyz: origin
                 .attr("xyz")
-                .map(floats)
+                .map(floats64)
                 .transpose()?
                 .unwrap_or_default(),
             rpy: origin
                 .attr("rpy")
-                .map(floats)
+                .map(floats64)
                 .transpose()?
                 .unwrap_or_default(),
-        })
+        };
+        if !origin
+            .xyz
+            .into_iter()
+            .chain(origin.rpy)
+            .all(|value| (value as f32).is_finite())
+        {
+            return Err(invalid("URDF origin exceeds the finite scene range"));
+        }
+        Ok(origin)
     }
 
-    fn transform(&self) -> Result<AuthoredTransform, ImportError> {
-        Ok(AuthoredTransform::Trs {
-            translation: self.xyz.into(),
+    fn transform(&self) -> Result<AuthoredTransform64, ImportError> {
+        Ok(AuthoredTransform64::Trs {
+            translation: self.xyz,
             rotation: orientation::urdf(self.rpy)?,
-            scale: Vec3::ONE,
+            scale: [1.0; 3],
         })
     }
 }

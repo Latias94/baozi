@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use baozi_core::{
-    CollisionRole, LogicalMesh, Material, MaterialId, Node, PbrMetallicRoughness, PhysicsMaterial,
-    Primitive, Scene, SceneSpace, TopologyKind,
+    AuthoredTransform64, CollisionRole, LogicalMesh, Material, MaterialId, Node,
+    PbrMetallicRoughness, PhysicsMaterial, Primitive, Scene, SceneSpace, TopologyKind,
 };
 use baozi_export::{ExportMode, ExportedAssets, Exporter};
 
@@ -95,6 +95,48 @@ fn assert_shells(assets: &ExportedAssets, count: usize) -> &str {
         assert_tetrahedron(bytes);
     }
     xml
+}
+
+#[test]
+fn a_scaled_visual_root_pivot_moves_geometry_without_creating_an_empty_link() {
+    let mut scene = scene_in_meters();
+    let mut pivot = Node::new();
+    pivot.name = Some("grouping_frame".into());
+    pivot.transform_pivot = true;
+    pivot.set_transform_f64(AuthoredTransform64::Trs {
+        translation: [0.027, 0.0, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [2.0, 1.0, 1.0],
+    });
+    let pivot = scene.add_root_node(pivot);
+    let mut child = Node::new();
+    child.name = Some("shape".into());
+    let child = scene.add_child_node(pivot, child).unwrap();
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![fragment(
+        &[(0.0, &TETRAHEDRON)],
+        None,
+    )]));
+    scene.add_mesh_instance(child, mesh).unwrap();
+
+    for &path in OUTPUTS {
+        let (assets, _) = Exporter::default().export_to_memory(path, &scene).unwrap();
+        let xml = assert_shells(&assets, 2);
+        assert!(!xml.contains("grouping_frame"), "{xml}");
+        let urdf = path.ends_with(".urdf");
+        let tag = if urdf { "<link " } else { "<body " };
+        assert_eq!(xml.matches(tag).count(), 1, "{xml}");
+        if !urdf {
+            assert!(xml.contains("pos=\"0.027 0 0\""), "{xml}");
+        }
+        let bytes = &assets.sidecars[0].1;
+        let mut xs = bytes[84..].as_chunks::<50>().0.iter().flat_map(|facet| {
+            [12, 24, 36]
+                .map(|offset| f32::from_le_bytes(facet[offset..offset + 4].try_into().unwrap()))
+        });
+        let first = xs.next().unwrap();
+        let (min, max) = xs.fold((first, first), |(min, max), x| (min.min(x), max.max(x)));
+        assert_eq!((min, max), if urdf { (0.027, 2.027) } else { (0.0, 2.0) });
+    }
 }
 
 #[cfg(all(

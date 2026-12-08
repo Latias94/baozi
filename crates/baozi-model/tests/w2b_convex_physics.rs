@@ -287,9 +287,14 @@ fn external_proxies_remap_asset_local_material_ids() {
         &mut resolver,
         None,
     );
+    assert!(
+        scene
+            .materials
+            .iter()
+            .all(|material| material.name.as_deref() != Some("recipe_contact"))
+    );
     for (name, _) in KINDS {
         for id in proxy_materials(&scene, name) {
-            assert!(id.index() > 1);
             assert_eq!(scene[id].name.as_deref(), Some("external_contact"));
             assert_eq!(scene[id].physics, Some(contact_physics()));
         }

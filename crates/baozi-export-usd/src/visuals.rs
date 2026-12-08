@@ -1,4 +1,5 @@
-use baozi_core::{Camera, CameraProjection, Light, LightKind, LocalAxes, Mat4, SceneSpace};
+use baozi_core::{Camera, CameraProjection, Light, LightKind, LocalAxes, SceneSpace};
+use glam::DMat4;
 
 use baozi_export::{ExportContext, ExportError};
 
@@ -178,14 +179,14 @@ pub(super) fn light(
     Ok(())
 }
 
-fn optics_frame(axes: LocalAxes) -> Mat4 {
+fn optics_frame(axes: LocalAxes) -> DMat4 {
     let column = |axis: baozi_core::Axis, sign| {
         let [x, y, z] = axis
             .components()
-            .map(|component| f32::from(component) * sign);
+            .map(|component| f64::from(component) * sign);
         [x, y, z, 0.0]
     };
-    Mat4::from_cols_array_2d([
+    DMat4::from_cols_array_2d(&[
         column(axes.right, 1.0),
         column(axes.up, 1.0),
         column(axes.forward, -1.0),

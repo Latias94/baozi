@@ -2,9 +2,10 @@ use std::f64::consts::FRAC_PI_2;
 
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationClipId, AnimationInterpolation, AnimationTarget,
-    AnimationValues, AuthoredTransform, CollisionRole, JointLimits, KinematicJoint,
-    KinematicJointKind, LogicalMesh, Mat4, Material, MetadataValue, Node, NodeId, PhysicsMaterial,
-    Primitive, Quat, RigidBodyKind, RigidBodyPhysics, Scene, SceneSpace, TopologyKind, Vec3,
+    AnimationValues, AuthoredTransform, AuthoredTransform64, CollisionRole, JointLimits,
+    KinematicJoint, KinematicJointKind, LogicalMesh, Mat4, Material, MetadataValue, Node, NodeId,
+    PhysicsMaterial, Primitive, Quat, RigidBodyKind, RigidBodyPhysics, Scene, SceneSpace,
+    TopologyKind, Vec3,
 };
 use baozi_eval::{
     ContactAuditConfig, KinematicSweepConfig, SceneEvaluator, ScenePose, analyze_scene_contacts,
@@ -680,6 +681,72 @@ fn sweep_scene() -> Scene {
         scene.add_mesh_instance(node, mesh).unwrap();
     }
     scene
+}
+
+#[test]
+fn exact_prismatic_origin_survives_usd_roundtrip_and_flush_contact() {
+    let mut scene = sweep_scene();
+    let base = scene.roots[0];
+    let slide = NodeId(2);
+    scene[slide].set_transform_f64(AuthoredTransform64::Trs {
+        translation: [0.027, 0.0, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0; 3],
+    });
+    scene[slide].joint.as_mut().unwrap().limits = Some(JointLimits::new(0.0, 0.01));
+    let mut moving = tetrahedron();
+    moving.positions = vec![
+        [0.0_f32; 3],
+        [0.027, 0.0, 0.0],
+        [0.0, 0.03125, 0.0],
+        [0.0, 0.0, 0.03125],
+    ]
+    .into();
+    let mut stationary = moving.clone();
+    stationary.positions = vec![
+        [0.027_f32, 0.0, 0.0],
+        [0.0; 3],
+        [0.027, 0.03125, 0.0],
+        [0.027, 0.0, 0.03125],
+    ]
+    .into();
+    for triangle in stationary.indices.as_mut().unwrap().as_chunks_mut::<3>().0 {
+        triangle.swap(1, 2);
+    }
+    scene.meshes[0].primitives[0] = moving;
+    let base_mesh = scene.add_mesh(LogicalMesh::new(vec![stationary]));
+    let base_instance = scene[base].mesh_instances[0];
+    scene[base_instance].mesh = base_mesh;
+
+    for ext in ENCODINGS {
+        let (assets, _) = exporter()
+            .export_to_memory(&format!("flush.{ext}"), &scene)
+            .unwrap();
+        if ext == "usda" {
+            let layer = std::str::from_utf8(&assets.primary).unwrap();
+            assert!(layer.contains("(0.027, 0, 0, 1)"), "{layer}");
+        }
+        let restored = read_physics(assets);
+        let (moving, node) = restored
+            .nodes_iter()
+            .find(|(_, node)| node.joint.is_some())
+            .unwrap();
+        assert_eq!(
+            node.local_transform_f64().to_matrix_f64()[3],
+            [0.027, 0.0, 0.0, 1.0]
+        );
+        assert_eq!(
+            restored.compute_world_transforms_f64()[moving.index()][3],
+            [0.027, 0.0, 0.0, 1.0]
+        );
+        let contacts =
+            analyze_scene_contacts(&restored, &ContactAuditConfig::default(), None).unwrap();
+        assert_eq!(contacts.report.status_counts.intersecting, 0);
+        assert_eq!(contacts.report.status_counts.contact, 1);
+        let sweep =
+            analyze_kinematic_sweep(&restored, &KinematicSweepConfig::default(), None).unwrap();
+        assert!(sweep.passed, "{sweep:?}");
+    }
 }
 
 #[test]

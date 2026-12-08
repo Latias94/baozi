@@ -1,11 +1,19 @@
 use baozi_core::{
-    AuthoredTransform, LogicalMesh, Node, Positions, Primitive, Quat, Scene, TopologyKind, Vec3,
+    AuthoredTransform, AuthoredTransform64, JointLimits, KinematicJoint, KinematicJointKind,
+    LogicalMesh, Node, NodeId, Positions, Primitive, Quat, Scene, TopologyKind, Vec3,
 };
 use baozi_eval::ContactClassification::{self, Contact, Disjoint, Intersecting, NearGap, Unknown};
-use baozi_eval::audit::{AuditConfig, audit_scene};
-use baozi_eval::{ContactAuditConfig, ContactUnknownReason, analyze_scene_contacts};
+use baozi_eval::audit::{AuditConfig, analyze_kinematic_sweep, audit_scene};
+use baozi_eval::{
+    ContactAuditConfig, ContactUnknownReason, KinematicSweepConfig, analyze_scene_contacts,
+};
 
-fn add_box(scene: &mut Scene, [x0, y0, z0]: [f64; 3], [x1, y1, z1]: [f64; 3], narrow: bool) {
+fn add_box(
+    scene: &mut Scene,
+    [x0, y0, z0]: [f64; 3],
+    [x1, y1, z1]: [f64; 3],
+    narrow: bool,
+) -> NodeId {
     let corners = [
         [x0, y0, z0],
         [x1, y0, z0],
@@ -33,6 +41,7 @@ fn add_box(scene: &mut Scene, [x0, y0, z0]: [f64; 3], [x1, y1, z1]: [f64; 3], na
     let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
     let node = scene.add_root_node(Node::new());
     scene.add_mesh_instance(node, mesh).unwrap();
+    node
 }
 
 fn crossed_boxes(offset: f64, [left_f32, right_f32]: [bool; 2]) -> Scene {
@@ -96,6 +105,47 @@ fn an_overlap_at_the_f32_allowance_cap_is_intersecting() {
         };
     }
     assert_pair(&scene, Intersecting, Some(0.0));
+}
+
+#[test]
+fn f32_end_face_meets_an_exact_slider_origin_at_both_scales() {
+    for face in [0.027, 1_024.000_080] {
+        let mut scene = Scene::new();
+        let base = add_box(
+            &mut scene,
+            [face - 0.0625, -0.0625, -0.015625],
+            [face, 0.0625, 0.015625],
+            true,
+        );
+        let slider = add_box(
+            &mut scene,
+            [0.0, -0.015625, -0.0625],
+            [0.0625, 0.015625, 0.0625],
+            false,
+        );
+        assert_eq!(scene.roots.pop(), Some(slider));
+        scene[base].children.push(slider);
+        scene[slider].parent = Some(base);
+        let mut joint =
+            KinematicJoint::new("slide", KinematicJointKind::Prismatic, [1.0, 0.0, 0.0]);
+        joint.limits = Some(JointLimits::new(0.0, 0.01));
+        scene[slider].joint = Some(joint);
+
+        let pose = |translation| AuthoredTransform64::Trs {
+            translation: [translation, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+        };
+        assert!(f64::from(face as f32) > face);
+        scene[slider].set_transform_f64(pose(face));
+        assert_pair(&scene, Contact, Some(0.0));
+        let sweep =
+            analyze_kinematic_sweep(&scene, &KinematicSweepConfig::default(), None).unwrap();
+        assert!(sweep.passed, "{sweep:?}");
+
+        scene[slider].set_transform_f64(pose(face - 0.001));
+        assert_pair(&scene, Intersecting, Some(0.0));
+    }
 }
 
 #[test]

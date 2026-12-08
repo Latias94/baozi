@@ -1,5 +1,5 @@
 use baozi_core::{
-    AuthoredTransform, JointLimits, KinematicJoint, KinematicJointKind, NodeId, Scene,
+    AuthoredTransform64, JointLimits, KinematicJoint, KinematicJointKind, NodeId, Scene,
 };
 use baozi_import::{DecodeBudget, ImportContext, ImportError};
 use glam::{DMat4, DVec3};
@@ -273,13 +273,20 @@ fn bind(
     if parent_world.determinant() == 0.0 {
         return Ok(false);
     }
-    let Ok(local) = xform::to_scene_matrix(parent_world.inverse() * world) else {
+    let Ok(local) = xform::to_scene_transform(parent_world.inverse() * world) else {
         return Ok(false);
     };
     let parent = match parent.or(*world_anchor) {
         Some(parent) => parent,
         None => {
-            let anchor = add_node(scene, None, None, AuthoredTransform::IDENTITY, budget, ctx)?;
+            let anchor = add_node(
+                scene,
+                None,
+                None,
+                AuthoredTransform64::IDENTITY,
+                budget,
+                ctx,
+            )?;
             *world_anchor = Some(anchor);
             anchor
         }
@@ -291,7 +298,7 @@ fn bind(
         scene.roots.retain(|&id| id != child);
     }
     scene[child].parent = Some(parent);
-    scene[child].transform = AuthoredTransform::Matrix(local);
+    scene[child].set_transform_f64(local);
     Ok(true)
 }
 
@@ -308,8 +315,8 @@ fn static_world(
         if Some(id) == rejected || timeline.has_motion(id) {
             return Ok(None);
         }
-        let local = scene[id].transform.to_matrix().to_cols_array_2d();
-        world = DMat4::from_cols_array_2d(&local.map(|column| column.map(f64::from))) * world;
+        let local = scene[id].local_transform_f64().to_matrix_f64();
+        world = DMat4::from_cols_array_2d(&local) * world;
         node = scene[id].parent;
     }
     Ok(Some(world))

@@ -2,7 +2,7 @@ use std::{borrow::Cow, collections::HashMap};
 
 use baozi_core::{
     AnimationChannel, AnimationExtrapolation, AnimationInterpolation, AnimationTarget,
-    AnimationValues, AuthoredTransform, MeshInstanceId, NodeId, Quat, Scene,
+    AnimationValues, AuthoredTransform, AuthoredTransform64, MeshInstanceId, NodeId, Quat, Scene,
 };
 
 use baozi_export::{ExportContext, ExportError};
@@ -10,7 +10,6 @@ use glam::DMat4;
 
 use super::{
     layer::{Field, Layer, Prim, Value},
-    matrix_values,
     project::{matrix, xform_order},
 };
 
@@ -117,12 +116,12 @@ impl Motion<'_> {
     pub(super) fn node(
         &self,
         id: NodeId,
-        transform: AuthoredTransform,
+        transform: AuthoredTransform64,
         prim: &mut Prim,
         ctx: &ExportContext<'_>,
     ) -> Result<(), ExportError> {
         let Some(tracks) = self.node_tracks(id) else {
-            matrix(prim, transform.to_matrix());
+            matrix(prim, DMat4::from_cols_array_2d(&transform.to_matrix_f64()));
             return Ok(());
         };
         tracks.write(transform, prim, TRS_XFORM_OPS, ctx)?;
@@ -150,7 +149,7 @@ impl Motion<'_> {
         let mut static_transform = DMat4::IDENTITY;
         for ancestor in ancestors.into_iter().rev() {
             ctx.check_cancelled()?;
-            let transform = scene[ancestor].transform;
+            let transform = scene[ancestor].local_transform_f64();
             if joint_local && ancestor == id {
                 // Keep the link's local ops distinct so a reader rebuilding the
                 // constraint tree can reuse their curves without rebaking motion.
@@ -164,7 +163,9 @@ impl Motion<'_> {
                     prim.attribute(
                         name,
                         "matrix4d",
-                        Value::Matrix(matrix_values(transform.to_matrix())),
+                        Value::Matrix(
+                            DMat4::from_cols_array_2d(&transform.to_matrix_f64()).to_cols_array(),
+                        ),
                     );
                     order.push(name.into());
                 }
@@ -176,7 +177,7 @@ impl Motion<'_> {
                 tracks.write(transform, prim, ops.each_ref().map(String::as_str), ctx)?;
                 order.extend(ops);
             } else {
-                static_transform *= DMat4::from_cols_array(&matrix_values(transform.to_matrix()));
+                static_transform *= DMat4::from_cols_array_2d(&transform.to_matrix_f64());
             }
         }
         append_static_transform(prim, &mut order, static_transform);
@@ -302,18 +303,31 @@ impl Trs {
 impl NodeMotion<'_> {
     fn write(
         &self,
-        transform: AuthoredTransform,
+        transform: AuthoredTransform64,
         prim: &mut Prim,
         order: [&str; 3],
         ctx: &ExportContext<'_>,
     ) -> Result<(), ExportError> {
-        let rest = Trs::from_transform(transform)?;
-        let types = ["float3", "quatf", "float3"];
+        let AuthoredTransform64::Trs {
+            translation,
+            rotation,
+            scale,
+        } = transform
+        else {
+            return Err(ExportError::invalid_data(
+                "OpenUSD animation targets require an authored TRS",
+            ));
+        };
+        let [x, y, z, w] = rotation;
+        let peak = rotation.into_iter().map(f64::abs).fold(0.0, f64::max);
+        let rotation = glam::DQuat::from_xyzw(x / peak, y / peak, z / peak, w / peak).normalize();
+        let [x, y, z, w] = rotation.to_array();
+        let types = ["double3", "quatd", "double3"];
         for (slot, (name, type_name)) in order.into_iter().zip(types).enumerate() {
             let default = match slot {
-                0 => Value::Vec3(rest.translation),
-                1 => Value::Quat(rest.rotation),
-                _ => Value::Vec3(rest.scale),
+                0 => Value::Vec3d(translation),
+                1 => Value::Quatd([w, x, y, z]),
+                _ => Value::Vec3d(scale),
             };
             let mut samples = Vec::new();
             if let Some(curve) = self.curve(slot) {
@@ -321,9 +335,9 @@ impl NodeMotion<'_> {
                 for &time in &curve.0.timestamps {
                     ctx.check_cancelled()?;
                     let value = if slot == 1 {
-                        Value::Quat(curve.rotation(time))
+                        Value::Quatd(curve.rotation(time).map(f64::from))
                     } else {
-                        Value::Vec3(curve.vector(time))
+                        Value::Vec3d(curve.vector(time).map(f64::from))
                     };
                     samples.push((time, value));
                 }

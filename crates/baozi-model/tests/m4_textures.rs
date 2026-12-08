@@ -28,6 +28,36 @@ fn compile(input: Value, budget: &ModelBudget) -> Result<CompiledModel, baozi_mo
     )
 }
 
+fn compile_textures(
+    mut input: Value,
+    budget: &ModelBudget,
+) -> Result<CompiledModel, baozi_model::ModelError> {
+    let bindings = input["textures"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(name, texture)| {
+            let field = match texture["kind"].as_str().unwrap() {
+                "normal_map" => "normal_texture",
+                "metallic_roughness" => "metallic_roughness_texture",
+                _ => "base_color_texture",
+            };
+            (
+                format!("texture_test_{name}"),
+                json!({field: {"texture": name}}),
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut roots = Vec::new();
+    for (material, definition) in bindings {
+        roots.push(json!({"source":"texture_test_panel", "material": material}));
+        input["materials"][material] = definition;
+    }
+    input["defs"]["texture_test_panel"] = json!({"op":"box", "size":[1,1,1]});
+    input["roots"] = json!(roots);
+    compile(input, budget)
+}
+
 fn encoded<'a>(model: &'a CompiledModel, name: &str) -> &'a [u8] {
     let image = model
         .scene
@@ -51,7 +81,7 @@ fn encoded<'a>(model: &'a CompiledModel, name: &str) -> &'a [u8] {
 #[test]
 fn png_round_trips_filtered_rgb_and_rgba_across_deflate_blocks() {
     for (width, height) in [(1, 1), (64, 255), (64, 256)] {
-        let model = compile(
+        let model = compile_textures(
             json!({
                 "schema_version": 1,
                 "textures": {
@@ -87,7 +117,7 @@ fn png_round_trips_filtered_rgb_and_rgba_across_deflate_blocks() {
 
 #[test]
 fn a_1024_procedural_texture_stays_under_256_kib() {
-    let model = compile(
+    let model = compile_textures(
         json!({
             "schema_version": 1,
             "textures": {"checker": {
@@ -109,7 +139,7 @@ fn a_1024_procedural_texture_stays_under_256_kib() {
 
 #[test]
 fn independent_decoder_rejects_truncated_and_corrupt_pngs() {
-    let model = compile(
+    let model = compile_textures(
         json!({
             "schema_version": 1,
             "textures": {"pixel": {"kind": "metallic_roughness", "width": 1, "height": 1,
@@ -151,7 +181,7 @@ fn texture_budget_limits_peak_and_reports_retained_png_bytes() {
         ),
         (64, 1024, 32 * 1024 * 1024)
     );
-    let model = compile(recipe.clone(), &budget).unwrap();
+    let model = compile_textures(recipe.clone(), &budget).unwrap();
     let usage = model.stats.usage;
     let retained = encoded(&model, "one").len() + encoded(&model, "two").len();
     assert_eq!(usage.textures, 2);
@@ -163,7 +193,13 @@ fn texture_budget_limits_peak_and_reports_retained_png_bytes() {
         max_total_texture_bytes: usage.peak_texture_bytes,
         ..budget.clone()
     };
-    assert_eq!(compile(recipe.clone(), &exact).unwrap().stats.usage, usage);
+    assert_eq!(
+        compile_textures(recipe.clone(), &exact)
+            .unwrap()
+            .stats
+            .usage,
+        usage
+    );
     for denied_budget in [
         ModelBudget {
             max_textures: 1,
@@ -183,7 +219,9 @@ fn texture_budget_limits_peak_and_reports_retained_png_bytes() {
         },
     ] {
         assert_eq!(
-            compile(recipe.clone(), &denied_budget).unwrap_err().kind,
+            compile_textures(recipe.clone(), &denied_budget)
+                .unwrap_err()
+                .kind,
             ModelErrorKind::BudgetExceeded
         );
     }
@@ -480,7 +518,7 @@ fn alpha_blend_and_invalid_material_factors_report_the_recipe_contract() {
 #[test]
 fn checker_samples_pixel_centers_and_brush_seed_is_stable_across_builds() {
     let model = |seed: u64| {
-        compile(
+        compile_textures(
             json!({
                 "schema_version": 1,
                 "textures": {
@@ -529,7 +567,7 @@ fn checker_samples_pixel_centers_and_brush_seed_is_stable_across_builds() {
 fn stripes_grid_gradient_and_brick_sample_at_pixel_centers() {
     let black = [0, 0, 0, 255];
     let white = [255; 4];
-    let model = compile(
+    let model = compile_textures(
         json!({
             "schema_version": 1,
             "textures": {

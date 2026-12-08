@@ -27,7 +27,11 @@ pub(super) fn validate(
     let placement_error =
         |mut error: SessionError, placement: &InstanceNode, group, indices: &[usize]| {
             if let Some(format) = format_recipe_error {
-                let name = placement.name.as_deref().unwrap_or(&placement.source);
+                let name = placement
+                    .name
+                    .as_deref()
+                    .or(placement.source.as_deref())
+                    .unwrap_or("pivot");
                 let model_error = ModelError::new(ModelErrorKind::InvalidRecipe, error.message)
                     .at_placement(name, group, indices);
                 error.message = format(&model_error);
@@ -66,7 +70,7 @@ pub(super) fn validate(
         match node {
             NodeDef::Group { children } => {
                 visit_placements(children, |placement, parent, indices| {
-                    dependencies.push(&placement.source);
+                    dependencies.extend(placement.source.as_deref());
                     dependencies.extend(placement.collision.as_deref());
                     check_placement(recipe, &joints, placement, parent, &mut socket_refs).map_err(
                         |error| placement_error(error, placement, Some(name.as_str()), indices),
@@ -265,9 +269,8 @@ fn visit_def_references(
     ) -> Result<(), SessionError> {
         for node in nodes {
             control.check().map_err(invalid_model)?;
-            visit(&mut node.source)?;
-            if let Some(collision) = &mut node.collision {
-                visit(collision)?;
+            for source in node.source.iter_mut().chain(&mut node.collision) {
+                visit(source)?;
             }
             placements(&mut node.children, control, visit)?;
         }
@@ -455,8 +458,12 @@ fn check_placement<'a>(
     parent: Option<&'a InstanceNode>,
     socket_refs: &mut Vec<(&'a str, &'a SocketRef)>,
 ) -> Result<(), SessionError> {
-    let name = placement.name.as_deref().unwrap_or(&placement.source);
-    for source in std::iter::once(&placement.source).chain(&placement.collision) {
+    let name = placement
+        .name
+        .as_deref()
+        .or(placement.source.as_deref())
+        .unwrap_or("pivot");
+    for source in placement.source.iter().chain(&placement.collision) {
         require(recipe.defs.contains_key(source), || {
             format!("placement {name:?} references unknown definition {source:?}")
         })?;
@@ -468,21 +475,26 @@ fn check_placement<'a>(
         check_skin(joints, name, skin)?;
     }
     if let Some(attach) = &placement.attach {
-        let parent = parent.filter(|_| !placement.ground).ok_or_else(|| {
+        let source = placement.source.as_deref().ok_or_else(|| {
             invalid(format!(
-                "attachment on {name:?} requires a parent and cannot be grounded"
+                "attachment on {name:?} requires a placement source"
             ))
         })?;
+        let parent = parent
+            .filter(|_| !placement.ground)
+            .and_then(|parent| parent.source.as_deref())
+            .ok_or_else(|| {
+                invalid(format!(
+                    "attachment on {name:?} requires a parent with a source and cannot be grounded"
+                ))
+            })?;
         if let AttachToParent::Socket {
             parent_socket,
             child_socket,
             ..
         } = attach
         {
-            socket_refs.extend([
-                (parent.source.as_str(), parent_socket),
-                (placement.source.as_str(), child_socket),
-            ]);
+            socket_refs.extend([(parent, parent_socket), (source, child_socket)]);
         }
     }
     Ok(())

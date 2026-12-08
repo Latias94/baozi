@@ -3,7 +3,8 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use baozi_core::{
-    AuthoredTransform, Axis, Mat4, MeshInstance, MeshInstanceId, Scene, SceneSpace, UvOrigin,
+    AuthoredTransform, AuthoredTransform64, Axis, MeshInstance, MeshInstanceId, Scene, SceneSpace,
+    UvOrigin,
 };
 use baozi_postprocess::{ConvertSpace, PassContext, PostProcessErrorKind, PostProcessPass as _};
 
@@ -14,7 +15,7 @@ use super::{
     deform::Skeletons,
     geometry, identifier,
     layer::{Field, Layer, Prim, Value},
-    materials, matrix_values, physics, visuals,
+    materials, physics, visuals,
 };
 
 pub(super) struct Stage {
@@ -170,7 +171,8 @@ impl Projection<'_> {
                 self.motion
                     .world_node(scene, id, node.joint.is_some(), xform, ctx)?;
             } else {
-                self.motion.node(id, node.transform, xform, ctx)?;
+                self.motion
+                    .node(id, node.local_transform_f64(), xform, ctx)?;
             }
             let body = if let Some(body) = rigid_body {
                 physics::rigid_body(xform, body)?;
@@ -254,7 +256,11 @@ impl Projection<'_> {
         let prim = self.layer.add_prim(Some(parent), name, "Mesh");
         self.layer.prims[prim].display_name(mesh.name.as_deref());
         if let Some((_, transform)) = placement {
-            matrix(&mut self.layer.prims[prim], transform.to_matrix());
+            let columns = AuthoredTransform64::from(transform).to_matrix_f64();
+            matrix(
+                &mut self.layer.prims[prim],
+                glam::DMat4::from_cols_array_2d(&columns),
+            );
         }
         let geometry = geometry::write(
             &mut self.layer,
@@ -340,12 +346,12 @@ pub(super) fn numbered_name(prefix: &str, ordinal: usize, name: Option<&str>) ->
     }
 }
 
-pub(super) fn matrix(prim: &mut Prim, transform: Mat4) {
-    if transform != Mat4::IDENTITY {
+pub(super) fn matrix(prim: &mut Prim, transform: glam::DMat4) {
+    if transform != glam::DMat4::IDENTITY {
         prim.attribute(
             "xformOp:transform",
             "matrix4d",
-            Value::Matrix(matrix_values(transform)),
+            Value::Matrix(transform.to_cols_array()),
         );
         xform_order(prim, ["xformOp:transform"]);
     }

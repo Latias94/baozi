@@ -117,7 +117,7 @@ fn builtins_and_geometry_shortcuts_cannot_be_shadowed() {
 fn bare_document_slot_ignores_top_level_let_of_same_name() {
     let source = "bzi 1\nparam enabled: bool = true\nbase = box(1,1,1)\nother = box(2,2,2)\nlet base = other\nroot {source: base}\n";
     let parsed = parse(source, true);
-    assert_eq!(parsed.recipe().roots[0].source, "base");
+    assert_eq!(parsed.recipe().roots[0].source.as_deref(), Some("base"));
 }
 
 #[test]
@@ -153,8 +153,8 @@ roots = [
         let parsed = parse(source, enabled);
         let roots = &parsed.recipe().roots;
         assert_eq!(roots.len(), 2);
-        assert_eq!(roots[0].source, root);
-        assert_eq!(roots[1].children[0].source, child);
+        assert_eq!(roots[0].source.as_deref(), Some(root));
+        assert_eq!(roots[1].children[0].source.as_deref(), Some(child));
     }
 }
 

@@ -1,11 +1,11 @@
 use std::ops::{Deref, Index, IndexMut};
 
 use crate::{
-    AnimationClip, AnimationClipId, AuthoredTransform, Camera, CameraId, CancellationToken, Image,
-    ImageId, Light, LightId, LogicalMesh, Mat4, Material, MaterialId, MaterialVariant,
-    MaterialVariantId, MeshId, MeshInstance, MeshInstanceId, MetadataMap, Node, NodeId, Sampler,
-    SamplerId, SceneSpace, Skin, SkinId, Texture, TextureId, ValidationError, validate::check_id,
-    vrm::VrmData,
+    AnimationClip, AnimationClipId, AuthoredTransform, AuthoredTransform64, Camera, CameraId,
+    CancellationToken, Image, ImageId, Light, LightId, LogicalMesh, Mat4, Material, MaterialId,
+    MaterialVariant, MaterialVariantId, MeshId, MeshInstance, MeshInstanceId, MetadataMap, Node,
+    NodeId, Sampler, SamplerId, SceneSpace, Skin, SkinId, Texture, TextureId, ValidationError,
+    node::IDENTITY_F64, validate::check_id, vrm::VrmData,
 };
 
 mod append;
@@ -16,6 +16,17 @@ mod queries;
 pub use append::SceneAppendMap;
 pub use fit::{NormalizeAnchor, SceneFitError};
 pub use queries::ResolvedTexture;
+
+pub(crate) fn compose_affine_f64(left: [[f64; 4]; 4], right: [[f64; 4]; 4]) -> [[f64; 4]; 4] {
+    right.map(|column| {
+        std::array::from_fn(|row| {
+            left[0][row] * column[0]
+                + left[1][row] * column[1]
+                + left[2][row] * column[2]
+                + left[3][row] * column[3]
+        })
+    })
+}
 
 /// An editable 3D scene with typed IDs into its entity arenas.
 ///
@@ -437,6 +448,26 @@ impl Scene {
         self.compute_world_transforms_with(&[])
     }
 
+    /// Computes double-precision world matrices in node arena order using
+    /// [`Node::local_transform_f64`] and the same traversal as [`Self::compute_world_transforms`].
+    pub fn compute_world_transforms_f64(&self) -> Vec<[[f64; 4]; 4]> {
+        let mut worlds = vec![IDENTITY_F64; self.nodes.len()];
+        self.walk_world_nodes(
+            &mut WorldTransformScratch::default(),
+            false,
+            None,
+            |id, parent, node| {
+                let local = node.local_transform_f64().to_matrix_f64();
+                worlds[id.index()] = parent.map_or(local, |parent| {
+                    compose_affine_f64(worlds[parent.index()], local)
+                });
+                Ok(())
+            },
+        )
+        .expect("could not reserve world transform buffers");
+        worlds
+    }
+
     /// Computes world transforms with local overrides in node arena order.
     /// Nodes without an override use their authored local transform.
     pub fn compute_world_transforms_with(&self, locals: &[AuthoredTransform]) -> WorldTransforms {
@@ -583,6 +614,34 @@ impl Scene {
                     node: Some(instance.node),
                     instance: Some(id),
                     transform: local.map_or(world, |local| world * local.to_matrix()),
+                })
+        })
+    }
+
+    /// Iterates over the double-precision world matrices for one mesh instance.
+    /// Pass the node matrices from [`Self::compute_world_transforms_f64`]. The placement order
+    /// and rules for empty lists or invalid references match [`Self::instance_placements`].
+    pub fn instance_transforms_f64<'a>(
+        &'a self,
+        id: MeshInstanceId,
+        worlds: &'a [[[f64; 4]; 4]],
+    ) -> impl Iterator<Item = [[f64; 4]; 4]> + 'a {
+        let source = self.mesh_instance(id).and_then(|instance| {
+            self.mesh(instance.mesh)?;
+            self.node(instance.node)?;
+            Some((instance, *worlds.get(instance.node.index())?))
+        });
+        source.into_iter().flat_map(|(instance, world)| {
+            let transforms = instance.instance_transforms.as_deref();
+            transforms
+                .into_iter()
+                .flatten()
+                .map(Some)
+                .chain(transforms.is_none().then_some(None))
+                .map(move |local| {
+                    local.map_or(world, |&local| {
+                        compose_affine_f64(world, AuthoredTransform64::from(local).to_matrix_f64())
+                    })
                 })
         })
     }

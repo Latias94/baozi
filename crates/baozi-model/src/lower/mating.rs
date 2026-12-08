@@ -3,8 +3,8 @@ use std::ops::Range;
 
 use baozi_core::{MetadataValue, NodeId, Scene};
 
-use super::SceneLowerer;
 use super::placement::PlacedNodes;
+use super::{SceneLowerer, node_matrix};
 use crate::budget::{ModelLedger, overflow};
 use crate::csg::CsgControl;
 use crate::error::{DiagnosticSeverity, ModelDiagnostic, ModelError, ModelErrorKind};
@@ -267,10 +267,7 @@ impl FrameWalk<'_, '_> {
             let Some(parent) = self.scene[node].parent else {
                 return Ok(());
             };
-            reference_to_node = mul(
-                &core_affine_to_row_major(self.scene[node].transform.to_matrix()),
-                &reference_to_node,
-            );
+            reference_to_node = mul(&node_matrix(&self.scene[node]), &reference_to_node);
             node = parent;
         }
     }
@@ -283,10 +280,7 @@ impl FrameWalk<'_, '_> {
             if let Some(reference) = self.reference_frames.get(&node) {
                 return Ok(mul(reference, &relative));
             }
-            relative = mul(
-                &core_affine_to_row_major(self.scene[node].transform.to_matrix()),
-                &relative,
-            );
+            relative = mul(&node_matrix(&self.scene[node]), &relative);
             node = self.scene[node].parent.ok_or_else(|| {
                 ModelError::singular_transform("mating bodies have no common scene ancestor")
             })?;

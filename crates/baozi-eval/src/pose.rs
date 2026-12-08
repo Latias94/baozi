@@ -1,7 +1,7 @@
 use baozi_core::{
-    AnimationClipId, AnimationPointerValue, AuthoredTransform, CancellationToken,
-    GltfAnimationPointer, Mat4, MeshInstanceId, Scene, SkinId, ValidationError,
-    WorldTransformScratch, WorldTransforms,
+    AnimationClipId, AnimationPointerValue, AuthoredTransform, AuthoredTransform64,
+    CancellationToken, GltfAnimationPointer, Mat4, MeshInstanceId, Node, Scene, SkinId,
+    ValidationError, WorldTransformScratch, WorldTransforms,
 };
 
 use crate::{EvalError, animation, check_cancelled, checkpoint};
@@ -67,11 +67,60 @@ impl ScenePose {
         &self.locals
     }
 
-    pub(crate) fn wide_joint_local(&self, index: usize) -> Option<[[f64; 4]; 4]> {
-        self.joint_locals
+    pub(crate) fn exact_local(&self, index: usize, node: &Node) -> Option<AuthoredTransform64> {
+        if let Ok(row) = self
+            .joint_locals
             .binary_search_by_key(&index, |&(index, _)| index)
-            .ok()
-            .map(|entry| self.joint_locals[entry].1)
+        {
+            return Some(AuthoredTransform64::Matrix(self.joint_locals[row].1));
+        }
+        let exact = node.transform_f64?;
+        let local = self.locals[index];
+        if local == node.transform {
+            return Some(exact);
+        }
+        // A sampled TRS can change some lanes and retain the exact authored rest in others.
+        let AuthoredTransform64::Trs {
+            translation,
+            rotation,
+            scale,
+        } = exact
+        else {
+            return None;
+        };
+        let AuthoredTransform::Trs {
+            translation: rest_t,
+            rotation: rest_r,
+            scale: rest_s,
+        } = node.transform
+        else {
+            return None;
+        };
+        let AuthoredTransform::Trs {
+            translation: t,
+            rotation: r,
+            scale: s,
+        } = local
+        else {
+            return None;
+        };
+        Some(AuthoredTransform64::Trs {
+            translation: if t == rest_t {
+                translation
+            } else {
+                t.to_array().map(f64::from)
+            },
+            rotation: if r == rest_r {
+                rotation
+            } else {
+                r.to_array().map(f64::from)
+            },
+            scale: if s == rest_s {
+                scale
+            } else {
+                s.to_array().map(f64::from)
+            },
+        })
     }
 
     pub(crate) fn has_joint_motion(&self) -> bool {

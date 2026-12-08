@@ -130,7 +130,9 @@ impl<'a> SocketLookup<'a> {
     ) -> Result<u8, SessionError> {
         let mut count = 0;
         for node in nodes {
-            count += self.count(&node.source, name, true, depth)?;
+            if let Some(source) = node.source.as_deref() {
+                count += self.count(source, name, true, depth)?;
+            }
             count += self.placements(&node.children, name, depth + 1)?;
             if count >= 2 {
                 return Ok(2);

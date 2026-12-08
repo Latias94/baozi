@@ -53,7 +53,18 @@ pub(super) fn pair(
     report.error_bound_m = bounds.map_or(0.0, Bounds::error_bound);
     let flush_epsilon = if a.has_f32_positions || b.has_f32_positions {
         let max_abs_coord = bounds.map_or(1.0, Bounds::max_abs_coord).max(1.0);
-        (8.0 * f64::from(f32::EPSILON) * max_abs_coord).clamp(2e-6, 1e-5)
+        let vertex_roundoff = f64::from(f32::EPSILON) * max_abs_coord;
+        let base_allowance = (8.0 * vertex_roundoff).clamp(2e-6, 1e-5);
+        let quantized_surface = [a, b]
+            .into_iter()
+            .zip(identities)
+            .any(|(body, identity)| body.has_f32_positions && !identity.deformed);
+        if quantized_surface {
+            base_allowance.max(4.0 * vertex_roundoff)
+        } else {
+            // Wide interpolation can move by less than a base vertex's ULP.
+            base_allowance
+        }
     } else {
         (8.0 * report.error_bound_m).clamp(1e-8, 1e-6)
     };

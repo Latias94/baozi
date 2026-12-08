@@ -176,7 +176,9 @@ impl Scene {
             if let Some(parent) = node.parent {
                 check_id("node", parent.0, self.nodes.len())?;
             }
-            if !node.transform.is_valid() {
+            if !node.transform.is_valid()
+                || node.transform_f64.is_some_and(|exact| !exact.is_valid())
+            {
                 return Err(ValidationError::InvalidTransform(id));
             }
             if let Some(body) = &node.rigid_body {

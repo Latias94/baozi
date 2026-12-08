@@ -3,7 +3,8 @@ use baozi_core::{FrontFaceWinding, Handedness};
 use super::{Evaluated, Evaluator, Placement, Shape};
 use crate::budget::overflow;
 use crate::error::ModelError;
-use crate::external::{core_affine_to_row_major, scene_space_matrix};
+use crate::external::scene_space_matrix;
+use crate::lower::transpose;
 use crate::math::{IDENTITY, Mat4D, Vec3D, det3, mul, transform_point};
 use crate::mating::{SupportNormal, active_instance, mating_visibility, visit_triangles};
 use crate::mesh::FaceId;
@@ -61,7 +62,7 @@ impl Evaluator<'_, '_> {
                 self.ledger
                     .charge_buffer(scene.nodes.len(), 3 * size_of::<Mat4D>())?;
                 self.ledger.charge_work(scene.nodes.len())?;
-                let world = scene.compute_world_transforms();
+                let world = scene.compute_world_transforms_f64();
                 let basis = mul(&mat, &scene_space_matrix(scene.space)?);
                 let reverse = (scene.space.handedness == Some(Handedness::LeftHanded))
                     ^ (scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise));
@@ -71,11 +72,11 @@ impl Evaluator<'_, '_> {
                     if !active_instance(instance, &visible) {
                         continue;
                     }
-                    for placement in scene.instance_placements(id, &world) {
+                    for placement in scene.instance_transforms_f64(id, &world) {
                         self.control.check()?;
-                        let local = core_affine_to_row_major(placement.transform);
+                        let local = transpose(&placement);
                         let transform = mul(&basis, &local);
-                        for primitive in &scene[placement.mesh].primitives {
+                        for primitive in &scene[instance.mesh].primitives {
                             visit_triangles(
                                 primitive,
                                 &transform,

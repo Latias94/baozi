@@ -68,7 +68,7 @@ pub(super) fn add_geometry(
             };
             let mut node = Node::new();
             node.name = Some(copy_text(element.attr("name").unwrap_or(kind), build.ctx)?);
-            node.transform = Origin::read(element)?.transform()?;
+            node.set_transform_f64(Origin::read(element)?.transform()?);
             metadata(
                 &mut node,
                 "urdf.geometry.kind",

@@ -208,7 +208,7 @@ fn read_joint(
     build: &mut Build<'_, '_>,
 ) -> Result<(), ImportError> {
     let origin = Origin::read(joint.element)?;
-    node.transform = origin.transform()?;
+    node.set_transform_f64(origin.transform()?);
     let budget = &build.budget;
     for (key, value) in [
         ("urdf.joint.name", joint.name),
@@ -226,13 +226,13 @@ fn read_joint(
     metadata(
         node,
         "urdf.joint.origin.xyz",
-        MetadataValue::Vec3(origin.xyz),
+        MetadataValue::Vec3(origin.xyz.map(|value| value as f32)),
         budget,
     )?;
     metadata(
         node,
         "urdf.joint.origin.rpy",
-        MetadataValue::Vec3(origin.rpy),
+        MetadataValue::Vec3(origin.rpy.map(|value| value as f32)),
         budget,
     )?;
 
@@ -371,13 +371,13 @@ fn read_inertial(
     metadata(
         node,
         "urdf.link.inertial.origin.xyz",
-        MetadataValue::Vec3(origin.xyz),
+        MetadataValue::Vec3(origin.xyz.map(|value| value as f32)),
         budget,
     )?;
     metadata(
         node,
         "urdf.link.inertial.origin.rpy",
-        MetadataValue::Vec3(origin.rpy),
+        MetadataValue::Vec3(origin.rpy.map(|value| value as f32)),
         budget,
     )?;
     let mut tensor = [0.0; 6];
@@ -401,19 +401,11 @@ fn read_inertial(
         )?;
         tensor[index] = scalar64(value)?;
     }
-    let element = element.child("origin");
-    let coordinates = |attribute| {
-        element
-            .and_then(|element| element.attr(attribute))
-            .map(floats64::<3>)
-            .transpose()
-            .map(Option::unwrap_or_default)
-    };
     node.rigid_body = rigid_body(
         scalar64(mass_value)?,
-        coordinates("xyz")?,
+        origin.xyz,
         tensor,
-        rpy_columns(coordinates("rpy")?),
+        rpy_columns(origin.rpy),
     );
     Ok(())
 }

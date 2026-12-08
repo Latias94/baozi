@@ -110,8 +110,9 @@ impl SceneLowerer<'_> {
             let mut node = Node::new();
             self.ledger.charge_memory(joint.name.len())?;
             node.name = Some(joint.name.clone());
-            node.transform =
-                core_trs(joint.transform).map_err(|error| error.at_node(&joint.name))?;
+            node.set_transform_f64(
+                core_trs(joint.transform).map_err(|error| error.at_node(&joint.name))?,
+            );
             let local = node.transform.to_matrix();
             let local_wide = core_affine_to_row_major(local);
             let (parent, bind, world) = match joint.parent {

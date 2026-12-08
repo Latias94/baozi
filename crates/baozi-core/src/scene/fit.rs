@@ -63,6 +63,26 @@ impl Scene {
                 )
                 .ok()?;
             }
+        } else if self.nodes.iter().any(|node| node.transform_f64.is_some()) {
+            let worlds = self.compute_world_transforms_f64();
+            for (id, instance) in self.mesh_instances_iter() {
+                for columns in self.instance_transforms_f64(id, &worlds) {
+                    extend_bounds(
+                        &mut extrema,
+                        &self[instance.mesh],
+                        |[x, y, z]| {
+                            std::array::from_fn(|i| {
+                                columns[0][i] * x
+                                    + columns[1][i] * y
+                                    + columns[2][i] * z
+                                    + columns[3][i]
+                            })
+                        },
+                        None,
+                    )
+                    .ok()?;
+                }
+            }
         } else {
             let worlds = self.compute_world_transforms();
             for placement in self.placements(&worlds) {

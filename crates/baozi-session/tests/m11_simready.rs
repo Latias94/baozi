@@ -46,6 +46,41 @@ fn slider(upper_m: f64) -> Value {
 }
 
 #[test]
+fn robotics_exports_use_the_authored_link_origin() {
+    use baozi_model::csg::CsgControl;
+    use baozi_model::external::NoopAssetResolver;
+    use baozi_model::{CompileOptions, ModelBudget, Recipe, compile_recipe};
+
+    let mut input = slider(0.25);
+    let mut link = input["roots"][0]["children"][0].take();
+    link["transform"]["translate"] = json!([0, 0, 0]);
+    input["roots"][0]["children"][0] = json!({
+        "name": "grouping_pivot", "transform": {"translate": [0, 0.027, 0]},
+        "children": [link]
+    });
+    let recipe: Recipe = serde_json::from_value(input).unwrap();
+    let scene = compile_recipe(
+        &recipe,
+        &ModelBudget::default(),
+        &CompileOptions::default(),
+        &mut NoopAssetResolver,
+        CsgControl::default(),
+    )
+    .unwrap()
+    .scene;
+    for (path, origin) in [
+        ("robot.urdf", "xyz=\"0 0 0.027\""),
+        ("robot.mjcf", "pos=\"0 0 0.027\""),
+    ] {
+        let (assets, _) = Exporter::default().export_to_memory(path, &scene).unwrap();
+        let xml = std::str::from_utf8(&assets.primary).unwrap();
+        assert!(xml.contains(origin), "{xml}");
+        assert!(xml.contains("name=\"carriage\""), "{xml}");
+        assert!(!xml.contains("grouping_pivot"), "{xml}");
+    }
+}
+
+#[test]
 fn collision_refs_are_rewritten_and_protect_definitions_from_removal() {
     let mut recipe = slider(0.25);
     recipe["defs"]["group"] =

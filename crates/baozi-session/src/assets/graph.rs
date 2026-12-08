@@ -57,7 +57,10 @@ pub(crate) fn placed_definitions<'a, T>(
                 if let Some(collision) = &placement.collision {
                     push(&mut pending, Visit::Definition(collision), ledger)?;
                 }
-                placement.source.as_str()
+                let Some(source) = placement.source.as_deref() else {
+                    continue;
+                };
+                source
             }
             Visit::Definition(name) => name,
             Visit::Selected(selected) => {

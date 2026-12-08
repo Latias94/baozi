@@ -12,7 +12,7 @@ use crate::{
     Build,
     build::GeometryPlacement,
     copy_text, invalid,
-    numbers::{floats, scalar},
+    numbers::{floats, floats64, scalar},
     orientation, push,
     xml::Element,
 };
@@ -77,7 +77,7 @@ impl Scope<'_> {
     ) -> Result<Node, ImportError> {
         let mut node = Node::new();
         node.name = name(element, ctx)?;
-        node.transform = self.frame.compose(pose, element)?.authored();
+        node.set_transform_f64(self.frame.compose(pose, element)?.authored());
         Ok(node)
     }
 }
@@ -186,7 +186,7 @@ impl<'a> World<'a, '_, '_, '_> {
                 }
             }
         }
-        body.transform = pose.authored();
+        body.set_transform_f64(pose.authored());
         if !data.items.is_empty() {
             metadata(
                 &mut body.metadata,
@@ -554,7 +554,9 @@ fn light(
         return Err(at(element, "invalid MJCF light parameters"));
     }
     let pos = attributes.parse("pos", coordinates)?.unwrap_or([0.0; 3]);
-    let dir = attributes.parse("dir", floats)?.unwrap_or([0.0, 0.0, -1.0]);
+    let dir = attributes
+        .parse("dir", floats64)?
+        .unwrap_or([0.0, 0.0, -1.0]);
     let rotation = orientation::zaxis(dir.map(|component| -component))
         .map_err(|error| error.with_location(location(element)))?;
     let mut placement = scope.node(element, RigidPose::new(pos, rotation), build.ctx)?;

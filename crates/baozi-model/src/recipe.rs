@@ -280,28 +280,30 @@ impl Default for TransformDef {
     }
 }
 
-/// One placed use of a definition, optionally with its own named children.
+/// A placed definition or a transform-only frame, optionally with children.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstanceNode {
-    /// Name of the reusable definition being placed.
-    pub source: String,
+    /// Name of the reusable definition being placed, or `None` for a pivot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// Optional placement name, used by animation tracks.
     #[serde(default)]
     pub name: Option<String>,
     /// Transform relative to the parent placement or scene root.
     #[serde(default)]
     pub transform: TransformDef,
-    /// Places the bottom of the transformed bounds on the parent's `Y = 0` plane.
+    /// Places the bottom of the transformed bounds, including children, on the parent's `Y = 0` plane.
     #[serde(default)]
     pub ground: bool,
-    /// Optional material applied to this placement.
+    /// Optional material applied to this placement. Requires a source definition.
     #[serde(default)]
     pub material: Option<String>,
     /// Ordered placements relative to this placement's frame.
     #[serde(default)]
     pub children: Vec<InstanceNode>,
     /// Optional mount frame computed from this placement and its parent's source geometry.
+    /// Both placements must have a source definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attach: Option<AttachToParent>,
     /// Optional skeletal binding for a single mesh placement.
@@ -322,7 +324,15 @@ impl InstanceNode {
     /// Places a named definition with the identity transform and no overrides.
     pub fn new(source: impl Into<String>) -> Self {
         Self {
-            source: source.into(),
+            source: Some(source.into()),
+            ..Self::pivot()
+        }
+    }
+
+    /// Creates a transform-only placement with the identity transform and no children.
+    pub fn pivot() -> Self {
+        Self {
+            source: None,
             name: None,
             transform: TransformDef::default(),
             ground: false,
@@ -334,6 +344,32 @@ impl InstanceNode {
             joint: None,
             collision: None,
         }
+    }
+
+    pub(crate) fn label(&self) -> &str {
+        self.name
+            .as_deref()
+            .or(self.source.as_deref())
+            .unwrap_or("pivot")
+    }
+
+    pub(crate) fn validate_pivot(&self) -> Result<(), ModelError> {
+        if self.source.is_some() {
+            return Ok(());
+        }
+        let field = if self.attach.is_some() {
+            "attach"
+        } else if self.skin.is_some() {
+            "skin"
+        } else if self.material.is_some() {
+            "material"
+        } else {
+            return Ok(());
+        };
+        Err(ModelError::new(
+            crate::ModelErrorKind::InvalidRecipe,
+            format!("`{field}` requires a placement source"),
+        ))
     }
 }
 

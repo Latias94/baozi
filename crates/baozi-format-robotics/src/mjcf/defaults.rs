@@ -1,13 +1,13 @@
 use std::{collections::HashMap, iter};
 
-use baozi_core::{AuthoredTransform, Quat, Vec3};
+use baozi_core::AuthoredTransform64;
 use baozi_import::{ImportContext, ImportError};
 
 use crate::{
     build::reserve_map,
     invalid,
-    numbers::{floats, floats64},
-    orientation,
+    numbers::floats64,
+    orientation::{self, Rotation},
     physics::rotation_columns,
     push,
     xml::Element,
@@ -200,7 +200,9 @@ impl Pose {
                 && let Some(value) = layer.attr("fromto")
             {
                 let (center, length, rotation) =
-                    fromto(value).map_err(|error| error.with_location(location(layer)))?;
+                    coordinates(value)
+                        .and_then(orientation::fromto)
+                        .map_err(|error| error.with_location(location(layer)))?;
                 return Ok(Self {
                     rigid: RigidPose::new(center, rotation),
                     segment_length: Some(length),
@@ -222,7 +224,7 @@ impl Pose {
         Ok(Self {
             rigid: RigidPose::new(
                 translation.unwrap_or([0.0; 3]),
-                rotation.unwrap_or(Quat::IDENTITY),
+                rotation.unwrap_or(orientation::IDENTITY),
             ),
             segment_length: None,
         })
@@ -232,13 +234,13 @@ impl Pose {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct RigidPose {
     pub(super) translation: [f64; 3],
-    rotation: Quat,
+    rotation: Rotation,
 }
 
 impl RigidPose {
-    pub(super) const IDENTITY: Self = Self::new([0.0; 3], Quat::IDENTITY);
+    pub(super) const IDENTITY: Self = Self::new([0.0; 3], orientation::IDENTITY);
 
-    pub(super) const fn new(translation: [f64; 3], rotation: Quat) -> Self {
+    pub(super) const fn new(translation: [f64; 3], rotation: Rotation) -> Self {
         Self {
             translation,
             rotation,
@@ -246,7 +248,7 @@ impl RigidPose {
     }
 
     pub(super) const fn translated(translation: [f64; 3]) -> Self {
-        Self::new(translation, Quat::IDENTITY)
+        Self::new(translation, orientation::IDENTITY)
     }
 
     pub(super) fn compose(self, local: Self, element: &Element) -> Result<Self, ImportError> {
@@ -260,14 +262,14 @@ impl RigidPose {
                 "composed MJCF frame position exceeds the finite range",
             ));
         }
-        let rotation = (self.rotation * local.rotation)
-            .normalize()
-            .ok_or_else(|| at(element, "composed MJCF frame orientation is invalid"))?;
+        let rotation =
+            orientation::normalize_rotation(orientation::multiply(self.rotation, local.rotation))
+                .ok_or_else(|| at(element, "composed MJCF frame orientation is invalid"))?;
         Ok(Self::new(translation, rotation))
     }
 
     pub(super) fn transform_vector(self, vector: [f64; 3]) -> [f64; 3] {
-        if self.rotation == Quat::IDENTITY {
+        if self.rotation == orientation::IDENTITY {
             return vector;
         }
         let [x, y, z] = vector;
@@ -280,15 +282,15 @@ impl RigidPose {
         std::array::from_fn(|i| rotated[i] + self.translation[i])
     }
 
-    pub(super) fn authored(self) -> AuthoredTransform {
-        AuthoredTransform::Trs {
-            translation: Vec3::from(self.translation.map(|value| value as f32)),
+    pub(super) fn authored(self) -> AuthoredTransform64 {
+        AuthoredTransform64::Trs {
+            translation: self.translation,
             rotation: self.rotation,
-            scale: Vec3::ONE,
+            scale: [1.0; 3],
         }
     }
 
-    pub(super) fn rotation(self) -> Quat {
+    pub(super) fn rotation(self) -> Rotation {
         self.rotation
     }
 }
@@ -306,28 +308,10 @@ pub(super) fn coordinates<const N: usize>(text: &str) -> Result<[f64; N], Import
     }
 }
 
-fn fromto(value: &str) -> Result<([f64; 3], f64, Quat), ImportError> {
-    let [x0, y0, z0, x1, y1, z1] = coordinates(value)?;
-    let start = [x0, y0, z0];
-    let end = [x1, y1, z1];
-    let [x, y, z] = std::array::from_fn(|i| end[i] - start[i]);
-    let length = x.hypot(y).hypot(z);
-    if length as f32 == 0.0 || length > f64::from(f32::MAX) {
-        return Err(invalid(
-            "fromto endpoints must have a finite, nonzero f32 distance",
-        ));
-    }
-    // The orientation only needs a unit direction. Keep both endpoints in f64.
-    let [dx, dy, dz] = [x, y, z].map(|component| (component / length) as f32);
-    let (_, _, rotation) = orientation::fromto([0.0, 0.0, 0.0, dx, dy, dz])?;
-    let center = std::array::from_fn(|i| (start[i] + end[i]) * 0.5);
-    Ok((center, length, rotation))
-}
-
 pub(super) fn read_rotation(
     layer: &Element,
     compiler: Compiler<'_>,
-) -> Result<Option<Quat>, ImportError> {
+) -> Result<Option<Rotation>, ImportError> {
     let mut authored = ["quat", "euler", "axisangle", "xyaxes", "zaxis"]
         .into_iter()
         .filter_map(|name| layer.attr(name).map(|value| (name, value)));
@@ -341,14 +325,14 @@ pub(super) fn read_rotation(
         ));
     }
     let rotation = match name {
-        "quat" => floats(value).and_then(orientation::quat),
-        "euler" => floats(value)
+        "quat" => floats64(value).and_then(orientation::quat),
+        "euler" => floats64(value)
             .and_then(|angles| orientation::euler(angles, compiler.eulerseq, compiler.degrees)),
         "axisangle" => {
-            floats(value).and_then(|rotation| orientation::axisangle(rotation, compiler.degrees))
+            floats64(value).and_then(|rotation| orientation::axisangle(rotation, compiler.degrees))
         }
-        "xyaxes" => floats(value).and_then(orientation::xyaxes),
-        _ => floats(value).and_then(orientation::zaxis),
+        "xyaxes" => floats64(value).and_then(orientation::xyaxes),
+        _ => floats64(value).and_then(orientation::zaxis),
     };
     rotation
         .map(Some)

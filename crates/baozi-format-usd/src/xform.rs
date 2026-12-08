@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::mem::size_of;
 
 use baozi_core::{
-    AnimationChannel, AnimationInterpolation, AnimationTarget, AnimationValues, AuthoredTransform,
-    EulerOrder, Mat4, NodeId, Quat, Vec3,
+    AnimationChannel, AnimationInterpolation, AnimationTarget, AnimationValues,
+    AuthoredTransform64, EulerOrder, Mat4, NodeId, Vec3,
 };
 use baozi_import::util::alloc::try_reserve_map;
 use baozi_import::{DecodeBudget, ImportContext, ImportError};
@@ -20,7 +20,7 @@ pub(crate) struct Transform {
 }
 
 pub(crate) struct Step {
-    pub(crate) value: AuthoredTransform,
+    pub(crate) value: AuthoredTransform64,
     pub(crate) motion: Option<Motion>,
 }
 
@@ -196,14 +196,11 @@ impl Op {
         ctx: &ImportContext<'_>,
     ) -> Result<Step, ImportError> {
         let mut times = budget.array(entries.len(), "OpenUSD frame times")?;
-        let mut translation = Vec3::ZERO;
-        let mut rotation = Quat::IDENTITY;
-        let mut scale = Vec3::ONE;
+        let mut translation = [0.0; 3];
+        let mut rotation = DQuat::IDENTITY;
+        let mut scale = [1.0; 3];
         let values = if matches!(self, Self::Orient) {
-            rotation = orientation(base, invert)?
-                .to_array()
-                .map(|value| value as f32)
-                .into();
+            rotation = orientation(base, invert)?;
             let mut values = budget.array(entries.len(), "OpenUSD rotation samples")?;
             for (time, value) in entries {
                 checkpoint(times.len(), ctx)?;
@@ -217,7 +214,7 @@ impl Op {
             MotionValues::Orient(values)
         } else {
             let mut values = budget.array(entries.len(), "OpenUSD transform samples")?;
-            let default = vec3(self.vector(base, invert)?)?;
+            let default = self.vector(base, invert)?;
             for (time, value) in entries {
                 checkpoint(times.len(), ctx)?;
                 times.push(scalar(time)?);
@@ -232,12 +229,13 @@ impl Op {
                     scale = default;
                     MotionValues::Scale(values)
                 }
-                Self::Euler(_, order) => {
-                    rotation = order.to_quat(default.to_array());
+                Self::Euler(axes, order) => {
+                    let [a, b, c] = axes.map(|axis| axis_quat(axis, default[axis]));
+                    rotation = a * b * c;
                     MotionValues::Euler(order, values)
                 }
-                Self::AxisRotate(_) => {
-                    rotation = EulerOrder::Xyz.to_quat(default.to_array());
+                Self::AxisRotate(axis) => {
+                    rotation = axis_quat(axis, default[axis]);
                     MotionValues::Euler(EulerOrder::Xyz, values)
                 }
                 _ => return Err(invalid("unsupported animated transform operation")),
@@ -248,12 +246,16 @@ impl Op {
                 "transform time samples must be strictly increasing",
             ));
         }
+        let value = AuthoredTransform64::Trs {
+            translation,
+            rotation: rotation.to_array(),
+            scale,
+        };
+        if !value.is_valid() || !value.to_f32().is_valid() {
+            return Err(invalid("animated transform is not a finite Scene TRS"));
+        }
         Ok(Step {
-            value: AuthoredTransform::Trs {
-                translation,
-                rotation,
-                scale,
-            },
+            value,
             motion: Some(Motion { times, values }),
         })
     }
@@ -397,7 +399,7 @@ pub(crate) fn active_ops<'a, 'data>(
 }
 
 fn static_step(matrix: DMat4) -> Result<Step, ImportError> {
-    let value = AuthoredTransform::Matrix(to_scene_matrix(matrix)?);
+    let value = to_scene_transform(matrix)?;
     Ok(Step {
         value,
         motion: None,
@@ -405,12 +407,12 @@ fn static_step(matrix: DMat4) -> Result<Step, ImportError> {
 }
 
 pub(crate) fn to_scene_matrix(value: DMat4) -> Result<Mat4, ImportError> {
-    let result = Mat4::from_cols_array_2d(
-        value
-            .to_cols_array_2d()
-            .map(|column| column.map(|x| x as f32)),
-    );
-    if result.is_finite() && result.is_affine() {
+    Ok(to_scene_transform(value)?.to_f32().to_matrix())
+}
+
+pub(crate) fn to_scene_transform(value: DMat4) -> Result<AuthoredTransform64, ImportError> {
+    let result = AuthoredTransform64::Matrix(value.to_cols_array_2d());
+    if result.is_valid() && result.to_f32().is_valid() {
         Ok(result)
     } else {
         Err(invalid("transform is not a finite affine Scene matrix"))

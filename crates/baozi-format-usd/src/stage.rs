@@ -1,5 +1,5 @@
 use baozi_core::{
-    AuthoredTransform, Axis, MeshId, MeshInstanceId, Node, NodeId, Scene, SceneSpace, UvOrigin,
+    AuthoredTransform64, Axis, MeshId, MeshInstanceId, Node, NodeId, Scene, SceneSpace, UvOrigin,
 };
 use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportLimits};
 
@@ -369,7 +369,7 @@ impl Projection<'_> {
                     &mut self.scene,
                     parent,
                     Some(name),
-                    AuthoredTransform::IDENTITY,
+                    AuthoredTransform64::IDENTITY,
                     self.budget,
                     ctx,
                 )?;
@@ -633,7 +633,7 @@ pub(crate) fn add_node(
     scene: &mut Scene,
     parent: Option<NodeId>,
     name: Option<&str>,
-    transform: AuthoredTransform,
+    transform: AuthoredTransform64,
     budget: &DecodeBudget,
     ctx: &ImportContext<'_>,
 ) -> Result<NodeId, ImportError> {
@@ -643,7 +643,7 @@ pub(crate) fn add_node(
     let mut node = Node::new();
     node.parent = parent;
     node.name = name.map(|name| copy_text(name, ctx)).transpose()?;
-    node.transform = transform;
+    node.set_transform_f64(transform);
     push(&mut scene.nodes, node, budget)?;
     if let Some(parent) = parent {
         push(&mut scene[parent].children, id, budget)?;

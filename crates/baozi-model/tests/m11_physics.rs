@@ -447,13 +447,11 @@ fn single_solid_material_densities_and_rigid_scale_are_checked() {
     scene.validate().unwrap();
     let body = scene[scene.roots[0]].rigid_body.unwrap();
     relative(body.mass_kg, 480.0, 1e-9);
-    // Positions retain the exact authored rotation. The delivered f32 frame has
-    // slightly different axes, so express the analytic box tensor in that frame.
+    // Express the analytic box tensor in the exact delivered link frame.
     let [_, up, forward, _] = scene[scene.roots[0]]
-        .transform
-        .to_matrix()
-        .columns
-        .map(|[x, y, z, _]| [x, y, z].map(f64::from));
+        .local_transform_f64()
+        .to_matrix_f64()
+        .map(|[x, y, z, _]| [x, y, z]);
     let y = normalize(up).unwrap();
     let x = normalize(cross(y, normalize(forward).unwrap())).unwrap();
     let z = cross(x, y);

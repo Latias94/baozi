@@ -334,8 +334,7 @@ pub(super) fn mesh_leaves(
                 return Ok(None);
             }
             for step in transform.steps {
-                let columns = step.value.to_matrix().to_cols_array_2d();
-                matrix *= DMat4::from_cols_array_2d(&columns.map(|column| column.map(f64::from)));
+                matrix *= DMat4::from_cols_array_2d(&step.value.to_matrix_f64());
             }
         }
         if is_geometry(&prim.type_name) {

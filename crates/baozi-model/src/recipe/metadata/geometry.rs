@@ -11,7 +11,7 @@ use super::{
 };
 
 pub(super) static PLACEMENT: RecordDescriptor = RecordDescriptor::plain(&[
-    req("source", DEF_REF),
+    nullable("source", DEF_REF),
     nullable("name", STRING),
     opt("transform", rec(R::Transform), EmptyObject),
     opt("ground", BOOL, Bool(false)),

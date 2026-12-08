@@ -448,11 +448,23 @@ fn part_and_solid_preserve_texture_sampling_when_rebasing_uvs() {
 fn each_part_placement_bills_owned_payloads_and_shares_image_bytes() {
     let make_scene = |image_size, metadata_size, keys: usize| {
         let mut scene = tetrahedron();
-        scene.add_image(Image::new(ImageData::Encoded {
+        let image = scene.add_image(Image::new(ImageData::Encoded {
             bytes: vec![255; image_size].into(),
             media_type: Some("image/png".into()),
             uri: None,
         }));
+        let texture = scene.add_texture(Texture::new(image));
+        let mut material = Material::default();
+        material
+            .bindings
+            .push(TextureBinding::new(TextureRole::BaseColor, texture));
+        let material = scene.add_material(material);
+        let primitive = &mut scene.meshes[0].primitives[0];
+        primitive.material = Some(material);
+        primitive.texcoords.push(TexcoordChannel::new(
+            AttributeDomain::Vertex,
+            TexcoordValues::Vec2(vec![[0.0; 2]; primitive.positions.len()]),
+        ));
         scene.nodes[0].metadata.insert(
             "payload".into(),
             MetadataValue::Array(vec![MetadataValue::Bytes(vec![0; metadata_size])]),

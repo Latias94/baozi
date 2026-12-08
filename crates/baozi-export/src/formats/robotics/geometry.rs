@@ -2,8 +2,8 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use baozi_core::{
-    AuthoredTransform, Mat4, MaterialId, MeshInstance, MeshInstanceId, MetadataValue, Node,
-    Primitive, Scene, TopologyKind, physics::robotics_geometry_parent,
+    AuthoredTransform, AuthoredTransform64, Mat4, MaterialId, MeshInstance, MeshInstanceId,
+    MetadataValue, Node, Primitive, Scene, TopologyKind, physics::robotics_geometry_parent,
 };
 
 #[cfg(feature = "format-mjcf")]
@@ -48,6 +48,7 @@ impl<'a> Projection<'a> {
     pub(super) fn stage_link(
         &mut self,
         node: &Node,
+        residual: Option<AuthoredTransform64>,
         link: &str,
         ctx: &mut ExportContext<'_>,
     ) -> Result<(Vec<MeshAsset>, Vec<MeshAsset>), ExportError> {
@@ -60,9 +61,10 @@ impl<'a> Projection<'a> {
                 .iter()
                 .map(|&child| &scene[child])
                 .filter(|child| robotics_geometry_parent(child).is_some())
-                .map(|child| (child, child.transform.to_matrix())),
+                .map(|child| (child, child.local_transform_f64().to_f32().to_matrix())),
         );
-        let basis = self.map.basis();
+        let basis = self.map.basis()
+            * residual.map_or(Mat4::IDENTITY, |matrix| matrix.to_f32().to_matrix());
         for (node, local) in geometry {
             ctx.check_cancelled()?;
             let basis = basis * local;
