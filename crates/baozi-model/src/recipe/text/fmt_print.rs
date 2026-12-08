@@ -504,7 +504,7 @@ fn spacing(left: Atom<'_>, right: Atom<'_>, parameter: bool, empty: bool) -> &'s
         | (OpenParen | OpenBracket | Mark | Bang | Range, _) => "",
         (Dot, _) | (CloseParen | CloseBracket | CloseBrace, Dot) => "",
         (_, Range) if !left.text.ends_with('.') => "",
-        (Minus, _) if left.unary => "",
+        (Plus | Minus, _) if left.unary => "",
         (Ident, OpenParen) if !matches!(left.text, "if" | "assert" | "in") => "",
         (_, OpenBracket)
             if !parameter && operand(left) && !matches!(left.text, "roots" | "assert" | "in") =>

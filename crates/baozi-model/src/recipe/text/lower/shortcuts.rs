@@ -1,6 +1,6 @@
 use super::*;
 use crate::recipe::text::sugar;
-use crate::recipe::text::sugar::positional::{NamedCall, PositionalArg};
+use crate::recipe::text::sugar::positional::{NamedCall, PositionalArg, positional_group};
 
 impl Lowerer<'_, '_> {
     pub(super) fn node_call(
@@ -12,6 +12,13 @@ impl Lowerer<'_, '_> {
     ) -> Result<Json, TextError> {
         let name = token.text(self.source);
         let op = sugar::positional_node_name(name);
+        let layout = sugar::node_layouts(name).ok_or_else(|| {
+            TextError::coded(
+                "bzi.unknown_call",
+                token.span,
+                format!("unknown callable or geometry operation {name:?}"),
+            )
+        })?;
         let pipe_key = if source.is_some() {
             self.require_pipe_source(op, token.span)?;
             sugar::pipe_input(op).map(|field| field.name)
@@ -24,11 +31,147 @@ impl Lowerer<'_, '_> {
         if let Some((key, source)) = pipe_key.zip(source) {
             self.generated_field(&mut map, id, key, source, token.span)?;
         }
-        let layout = sugar::node_layouts(name).ok_or_else(|| {
-            TextError::invalid(token.span, format!("operation {name:?} requires a record"))
-        })?;
+        if positional_group(name, args) {
+            self.group_arguments(&mut map, id, args, token.span)?;
+            return Ok(Json::Object(map));
+        }
         self.call_fields(&mut map, token, args, id, layout, pipe_key)?;
         Ok(Json::Object(map))
+    }
+
+    fn group_arguments(
+        &mut self,
+        map: &mut Map<String, Json>,
+        id: usize,
+        args: &[Value],
+        span: TextSpan,
+    ) -> Result<(), TextError> {
+        let rule =
+            Rule::Record(Record::Node).field_with_sibling("children", Some("group"), |_| None);
+        let children_id = self.map.key(id, "children", self.ledger)?;
+        let mut children = Vec::new();
+        for arg in args {
+            let value = self.eval(arg)?;
+            if args.len() == 1 && matches!(value.value, Val::Array(_)) {
+                let array = self.typed_json(value, rule, arg.span)?;
+                return self.generated_argument(map, id, "children", array, arg.span);
+            }
+            let child = self.typed_json(value, rule.element(), arg.span)?;
+            let child_id = self.map.index(children_id, children.len(), self.ledger)?;
+            self.origin(child_id, arg.span, None)?;
+            push(&mut children, child, self.ledger)?;
+        }
+        self.generated_argument(map, id, "children", Json::Array(children), span)
+    }
+
+    pub(super) fn socket_gap_group(
+        &mut self,
+        fields: &[Field],
+        id: usize,
+        span: TextSpan,
+        upstream: Option<&str>,
+    ) -> Result<Option<Json>, TextError> {
+        let mut keys = Vec::new();
+        for field in fields {
+            let key = self.key(field, &field.value)?;
+            push(&mut keys, key, self.ledger)?;
+        }
+        let has_gap = keys.iter().any(|(key, _)| key == "gap");
+        let result = if has_gap {
+            Some(self.socket_gap_placements(fields, &keys, id, span, upstream)?)
+        } else {
+            None
+        };
+        self.ledger.release_memory(
+            keys.capacity() * size_of::<(String, TextSpan)>()
+                + keys.iter().map(|(key, _)| key.len()).sum::<usize>(),
+        );
+        Ok(result)
+    }
+
+    fn socket_gap_placements(
+        &mut self,
+        fields: &[Field],
+        keys: &[(String, TextSpan)],
+        id: usize,
+        span: TextSpan,
+        upstream: Option<&str>,
+    ) -> Result<Json, TextError> {
+        // Recipe v1 expresses a gapped socket mount as a nested placement.
+        self.ledger.charge_nodes(2)?;
+        self.ledger.charge_instances(2)?;
+        let mut group = Map::new();
+        let mut target = Map::new();
+        let mut child = Map::new();
+        let mut attach = Map::new();
+        self.json_bytes.add(5 * 2 + 2)?; // Two arrays and four records.
+        self.generated_field(&mut group, id, "op", "group", span)?;
+        let children = self.map.key(id, "children", self.ledger)?;
+        let target_id = self.map.index(children, 0, self.ledger)?;
+        let nested = self.map.key(target_id, "children", self.ledger)?;
+        let child_id = self.map.index(nested, 0, self.ledger)?;
+        let attach_id = self.map.key(child_id, "attach", self.ledger)?;
+        self.origin(target_id, span, None)?;
+        self.origin(child_id, span, None)?;
+        self.generated_field(&mut attach, attach_id, "kind", "socket", span)?;
+        if let Some(upstream) = upstream {
+            self.generated_field(&mut target, target_id, "source", upstream, span)?;
+        }
+        let rule = Rule::Record(Record::Node);
+        for (field, (key, key_span)) in fields.iter().zip(keys) {
+            let (record, parent, name) = match key.as_str() {
+                "target" => (&mut target, target_id, "source"),
+                "target_name" => (&mut target, target_id, "name"),
+                "child" => (&mut child, child_id, "source"),
+                "child_name" => (&mut child, child_id, "name"),
+                "target_socket" => (&mut attach, attach_id, "parent_socket"),
+                "child_socket" => (&mut attach, attach_id, "child_socket"),
+                "gap" => (&mut attach, attach_id, "gap"),
+                _ => {
+                    return Err(TextError::invalid(
+                        *key_span,
+                        format!("unknown attach_socket field {key:?}"),
+                    ));
+                }
+            };
+            self.ensure_unique(record, name, *key_span)?;
+            let rule = sugar::socket_gap_field(Record::Node, Some("attach_socket"), key)
+                .map_or_else(
+                    || rule.field_with_sibling(key, Some("attach_socket"), |_| None),
+                    |gap| Rule::from_field(gap, None),
+                );
+            self.argument_at(record, parent, name, &field.value, rule, Some(*key_span))?;
+        }
+        for (record, key, authored) in [
+            (&target, "source", "target"),
+            (&child, "source", "child"),
+            (&attach, "parent_socket", "target_socket"),
+            (&attach, "child_socket", "child_socket"),
+        ] {
+            if record.get(key).is_none_or(Json::is_null) {
+                return Err(TextError::coded(
+                    "bzi.missing_field",
+                    span,
+                    format!("missing required field `{authored}`"),
+                ));
+            }
+        }
+        self.json_bytes.field("attach", !child.is_empty())?;
+        self.insert_fixed(&mut child, "attach", Json::Object(attach))?;
+        self.json_bytes.field("children", !target.is_empty())?;
+        self.ledger.charge_buffer(2, size_of::<Json>())?;
+        self.insert_fixed(
+            &mut target,
+            "children",
+            Json::Array(vec![Json::Object(child)]),
+        )?;
+        self.json_bytes.field("children", true)?;
+        self.insert_fixed(
+            &mut group,
+            "children",
+            Json::Array(vec![Json::Object(target)]),
+        )?;
+        Ok(Json::Object(group))
     }
 
     pub(super) fn value_call(

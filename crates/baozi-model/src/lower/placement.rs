@@ -6,6 +6,7 @@ use baozi_core::{CollisionRole, MeshInstanceId, Node, NodeId, SceneSpace};
 use super::{SceneLowerer, core_matrix, core_trs, geometry, node_matrix, scene_error};
 use crate::budget::overflow;
 use crate::compile::{Placement, Shape};
+use crate::csg::ManifoldSolid;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::external::{
     convert_external_material_uvs, convert_external_primitive_uvs, scene_space_matrix,
@@ -25,10 +26,21 @@ struct Context<'a> {
     exact_node_frame: Mat4D,
     pending: Mat4D,
     inherited_material: Option<MaterialSlotId>,
+    explicit_material: bool,
     reconcile_mating: bool,
     scaled_ancestor: bool,
     path: &'a str,
     depth: usize,
+}
+
+impl Context<'_> {
+    fn with_material(mut self, placement: &Placement) -> Self {
+        self.inherited_material = placement.material.or(self.inherited_material);
+        // Generated geometry belongs to the same authored placement.
+        self.explicit_material = placement.material.is_some()
+            || (placement.authored.is_none() && self.explicit_material);
+        self
+    }
 }
 
 fn placement_scale(placement: &Placement) -> bool {
@@ -180,6 +192,7 @@ impl SceneLowerer<'_> {
                 exact_node_frame: IDENTITY,
                 pending: IDENTITY,
                 inherited_material: None,
+                explicit_material: false,
                 reconcile_mating: false,
                 scaled_ancestor: false,
                 path: &path,
@@ -205,8 +218,17 @@ impl SceneLowerer<'_> {
                 error
             }
         })?;
-        let material = context.inherited_material.or(placement.material);
-        content.inherited_material = material;
+        content = content.with_material(placement);
+        if !content.explicit_material
+            && content.inherited_material.is_some()
+            && let Some(link) = &placement.link
+            && (link.rigid_body.is_some() || link.joint.is_some())
+            && self
+                .link_uses_authored_material(placement, link, context.depth)
+                .map_err(|error| error.at_node(&path))?
+        {
+            content.inherited_material = None;
+        }
         content.path = &path;
         content.depth += 1;
         content.scaled_ancestor |= placement_scale(placement);
@@ -218,7 +240,7 @@ impl SceneLowerer<'_> {
             self.emit_link(placement, link, &content, &mut anonymous_index)
                 .map_err(|error| error.at_node(&path))?
         } else {
-            self.emit_shape(placement, &content, &geometry_exact, material, None)?;
+            self.emit_shape(placement, &content, &geometry_exact, None)?;
             if let Shape::Group(children) = &placement.value.shape {
                 let source = Context {
                     exact: geometry_exact,
@@ -393,9 +415,23 @@ impl SceneLowerer<'_> {
         placement: &Placement,
         context: &Context<'_>,
         geometry_exact: &Mat4D,
-        material: Option<MaterialSlotId>,
         link_role: Option<LinkGeometryRole>,
     ) -> Result<Option<MeshInstanceId>, ModelError> {
+        let material = context.inherited_material;
+        let inherited = !context.explicit_material && material.is_some();
+        let material = if let Shape::Polygon(mesh, _) = &placement.value.shape {
+            self.material_for_unpainted(
+                material,
+                inherited,
+                mesh.faces.iter().map(|face| face.meta.material),
+            )?
+        } else {
+            material
+        };
+        let needs_surface_material = match &placement.value.shape {
+            Shape::Solid(solid) if inherited => self.solid_may_have_paint(solid)?,
+            _ => false,
+        };
         let node = context.parent.expect("placement has a scene node");
         let actual = &context.exact_node_frame;
         let mut geometry_actual = if link_role.is_some() {
@@ -436,7 +472,12 @@ impl SceneLowerer<'_> {
         }
         // Pending transforms still have to be baked into the mesh. In
         // particular, implicit array offsets have no corresponding node TRS.
-        let key = if placement.skin.is_none() && link_role.is_none() && context.pending == IDENTITY
+        // A potentially painted solid needs its surviving faces before choosing
+        // whether to apply an inherited slot or keep the surface materials.
+        let key = if placement.skin.is_none()
+            && link_role.is_none()
+            && context.pending == IDENTITY
+            && !needs_surface_material
         {
             self.meshes_by_source.prepare(
                 &placement.value,
@@ -515,6 +556,11 @@ impl SceneLowerer<'_> {
                         Ok(None)
                     };
                 }
+                let material = self.material_for_unpainted(
+                    material,
+                    needs_surface_material,
+                    surface.triangles.iter().map(|triangle| triangle.material),
+                )?;
                 geometry::rebase_surface(&mut surface, &geometry_actual, self.control)?;
                 let skin_geometry = skin.as_ref().map(|(_, weights)| geometry::SkinGeometry {
                     weights,
@@ -561,6 +607,57 @@ impl SceneLowerer<'_> {
                 .expect("generated link geometry is retained");
         }
         Ok(Some(instance))
+    }
+
+    fn material_for_unpainted(
+        &mut self,
+        material: Option<MaterialSlotId>,
+        inherited: bool,
+        slots: impl ExactSizeIterator<Item = MaterialSlotId>,
+    ) -> Result<Option<MaterialSlotId>, ModelError> {
+        if inherited && self.has_painted_slots(slots)? {
+            return Ok(None);
+        }
+        Ok(material)
+    }
+
+    fn has_painted_slots(
+        &mut self,
+        slots: impl ExactSizeIterator<Item = MaterialSlotId>,
+    ) -> Result<bool, ModelError> {
+        self.ledger.charge_work(slots.len())?;
+        for (index, slot) in slots.enumerate() {
+            if index.is_multiple_of(256) {
+                self.control.check()?;
+            }
+            if slot != MaterialSlotId::default() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn solid_may_have_paint(&mut self, solid: &ManifoldSolid) -> Result<bool, ModelError> {
+        if solid.is_empty() {
+            return Ok(false);
+        }
+        self.ledger.charge_work(solid.provenance().runs.len())?;
+        for run in solid.provenance().runs.values() {
+            self.control.check()?;
+            let painted = match run.material_override {
+                Some(slot) => slot != MaterialSlotId::default(),
+                None => self.has_painted_slots(
+                    run.leaf
+                        .triangles
+                        .iter()
+                        .map(|triangle| triangle.meta.material),
+                )?,
+            };
+            if painted {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 

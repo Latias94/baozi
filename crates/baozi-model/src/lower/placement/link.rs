@@ -10,7 +10,7 @@ use super::{
     placement_path, placement_scale,
 };
 use crate::budget::{ModelLedger, overflow};
-use crate::compile::{Link, Placement, Shape};
+use crate::compile::{Evaluated, Link, Placement, Shape};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::external::extract_link_solid;
@@ -23,6 +23,81 @@ use crate::physics::inertia::{self, MassProperties};
 use crate::recipe::{RigidBodyDef, validate_rigid_body_scale};
 
 impl SceneLowerer<'_> {
+    pub(super) fn link_uses_authored_material(
+        &mut self,
+        placement: &Placement,
+        link: &Link,
+        depth: usize,
+    ) -> Result<bool, ModelError> {
+        if !matches!(placement.value.shape, Shape::Group(_))
+            && placement.children.is_empty()
+            && link.collision.is_none()
+        {
+            // Single meshes resolve the fallback against their delivered faces.
+            return Ok(false);
+        }
+        if self.shape_uses_authored_material(&placement.value, depth)?
+            || self.link_parts_use_authored_material(&placement.children, depth + 1)?
+        {
+            return Ok(true);
+        }
+        match &link.collision {
+            Some(collision) => self.shape_uses_authored_material(collision, depth),
+            None => Ok(false),
+        }
+    }
+
+    fn link_parts_use_authored_material(
+        &mut self,
+        parts: &[Placement],
+        depth: usize,
+    ) -> Result<bool, ModelError> {
+        for part in parts {
+            self.control.check()?;
+            self.ledger.charge_work(1)?;
+            if part.link.is_none()
+                && (part.material.is_some()
+                    || self.shape_uses_authored_material(&part.value, depth)?
+                    || self.link_parts_use_authored_material(&part.children, depth + 1)?)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn shape_uses_authored_material(
+        &mut self,
+        value: &Evaluated,
+        depth: usize,
+    ) -> Result<bool, ModelError> {
+        self.control.check()?;
+        self.ledger.check_depth(depth)?;
+        match &value.shape {
+            Shape::Polygon(mesh, _) => {
+                self.has_painted_slots(mesh.faces.iter().map(|face| face.meta.material))
+            }
+            Shape::Group(parts) => self.link_parts_use_authored_material(parts, depth + 1),
+            Shape::Solid(solid) if self.solid_may_have_paint(solid)? => {
+                // Boolean provenance includes faces that the operation removed.
+                let before = self.ledger.usage().memory_bytes;
+                let surface = solid.reconstruct_surface_with_control(
+                    self.smooth_angle_deg,
+                    self.normal_weighting,
+                    &mut self.ledger,
+                    self.control,
+                )?;
+                let painted = self
+                    .has_painted_slots(surface.triangles.iter().map(|triangle| triangle.material));
+                drop(surface);
+                self.ledger
+                    .release_memory(self.ledger.usage().memory_bytes - before);
+                painted
+            }
+            Shape::Solid(_) | Shape::External(_) => Ok(false),
+        }
+    }
+
     pub(super) fn link_node<'a>(
         &mut self,
         placement: &Placement,
@@ -250,7 +325,7 @@ impl SceneLowerer<'_> {
                 mass,
             )?;
         } else {
-            let instance = self.emit_shape(placement, &context, &local, material, Some(role))?;
+            let instance = self.emit_shape(placement, &context, &local, Some(role))?;
             if let Some(mass) = mass {
                 self.link_mass_part(mass, &placement.value.shape, &local, instance, material)?;
             }
@@ -306,9 +381,8 @@ impl SceneLowerer<'_> {
                 path: &path,
                 pending,
                 exact: mul(&context.exact, &part.mat),
-                inherited_material: context.inherited_material.or(part.material),
                 scaled_ancestor: context.scaled_ancestor || placement_scale(part),
-                ..child
+                ..child.with_material(part)
             };
             if role != LinkGeometryRole::Collision {
                 if let Some(name) = &part.name
@@ -339,18 +413,21 @@ impl SceneLowerer<'_> {
         material: Option<MaterialSlotId>,
     ) -> Result<(), ModelError> {
         let metric = mul(&mass.metric_from_local, local);
+        let delivered = instance.map(|id| &self.scene[self.scene[id].mesh]);
+        if let Some(mesh) = delivered {
+            mass.read_densities(
+                mesh.primitives.iter().map(|primitive| {
+                    self.scene
+                        .material(primitive.material?)?
+                        .physics?
+                        .density_kg_m3
+                }),
+                &mut self.ledger,
+                self.control,
+            )?;
+        }
         let result = match shape {
             Shape::Polygon(mesh, _) => {
-                mass.read_densities(
-                    mesh.faces.iter().map(|face| {
-                        material_density(
-                            &self.scene.materials,
-                            material.unwrap_or(face.meta.material),
-                        )
-                    }),
-                    &mut self.ledger,
-                    self.control,
-                )?;
                 inertia::from_poly_mesh(mesh, &metric, &mut self.ledger, self.control)?
             }
             Shape::External(external) => {
@@ -369,20 +446,7 @@ impl SceneLowerer<'_> {
                 inertia::from_poly_mesh(&mesh, &metric, &mut self.ledger, self.control)?
             }
             _ => {
-                let Some(id) = instance else { return Ok(()) };
-                let mesh = &self.scene[self.scene[id].mesh];
-                mass.read_densities(
-                    mesh.primitives.iter().map(|primitive| {
-                        let slot = primitive
-                            .material
-                            .map_or(crate::external::DEFAULT_MATERIAL_SLOT, |id| {
-                                MaterialSlotId(id.0)
-                            });
-                        material_density(&self.scene.materials, slot)
-                    }),
-                    &mut self.ledger,
-                    self.control,
-                )?;
+                let Some(mesh) = delivered else { return Ok(()) };
                 inertia::from_mesh(
                     mesh,
                     &mass.metric_from_local,

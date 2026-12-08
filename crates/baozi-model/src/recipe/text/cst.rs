@@ -185,7 +185,7 @@ impl Roles<'_, '_, '_> {
         self.step()?;
         match &value.kind {
             Form::Scalar(token) | Form::Param(token) => self.name(*token),
-            Form::Number { negative: true, .. } => self.minus(value),
+            Form::Number { negative: true, .. } => self.unary_sign(value, Kind::Minus),
             Form::Tagged(name, fields) => {
                 self.name(*name)?;
                 self.fields(fields)
@@ -198,8 +198,8 @@ impl Roles<'_, '_, '_> {
             Form::Pipe(values) => self.values(values),
             Form::Array(items) => self.items(items, Self::value),
             Form::Unary(kind, child) => {
-                if *kind == Kind::Minus {
-                    self.minus(value)?;
+                if matches!(kind, Kind::Plus | Kind::Minus) {
+                    self.unary_sign(value, *kind)?;
                 }
                 self.value(child)
             }
@@ -241,14 +241,14 @@ impl Roles<'_, '_, '_> {
         Ok(())
     }
 
-    fn minus(&mut self, value: &Value) -> Result<(), TextError> {
+    fn unary_sign(&mut self, value: &Value, sign: Kind) -> Result<(), TextError> {
         for index in self.doc.token_range(value.span) {
             self.step()?;
-            if self.doc.lossless[index].kind == CstKind::Syntax(Kind::Minus) {
+            if self.doc.lossless[index].kind == CstKind::Syntax(sign) {
                 return self.mark(index..index + 1, true);
             }
         }
-        unreachable!("a negative number or unary minus has a minus token");
+        unreachable!("a signed expression has a sign token");
     }
 
     fn mark(&mut self, tokens: Range<usize>, unary: bool) -> Result<(), TextError> {

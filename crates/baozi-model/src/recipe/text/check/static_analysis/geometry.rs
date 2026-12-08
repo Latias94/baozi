@@ -1,6 +1,6 @@
 use crate::recipe::metadata::{FieldShape, RecordKind, node_op};
 use crate::recipe::text::sugar::positional::{
-    NamedCall, profile_pipe_field, unsupported_profile_pipe,
+    NamedCall, positional_group, profile_pipe_field, unsupported_profile_pipe,
 };
 use crate::recipe::text::sugar::{
     BooleanOperand, BooleanShortcut, Rule, TransformForm, TransformShortcut, boolean_shortcut,
@@ -13,18 +13,22 @@ use super::expressions::named_argument;
 use super::*;
 
 impl<'ast> Analyzer<'ast, '_, '_, '_> {
-    pub(super) fn pipeline(
+    pub(super) fn definition_pipeline(
         &mut self,
+        name: Token,
         stages: &'ast [Value],
-        span: TextSpan,
-    ) -> Result<Fact, TextError> {
-        let fact = self.pipe_expression(stages)?;
-        self.require(
-            &Ty::Shape,
-            &fact,
-            stages.last().map_or(span, |stage| stage.span),
-        )?;
-        Ok(fact)
+    ) -> Result<(), TextError> {
+        if let Some(value) = self.pipe_expression(stages)?
+            && value.ty != Ty::Shape
+        {
+            let error = TextError::non_shape_definition(
+                stages.last().map_or(name.span, |stage| stage.span),
+                self.text(name),
+                &value.ty,
+            );
+            self.out.error(error, self.ledger)?;
+        }
+        Ok(())
     }
 
     pub(super) fn pipe_expression(&mut self, stages: &'ast [Value]) -> Result<Fact, TextError> {
@@ -225,12 +229,16 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             } else {
                 None
             };
-            self.call_fields(token, args, layout, pipe)?;
+            if positional_group(name, args) {
+                self.group_arguments(args)?;
+            } else {
+                self.call_fields(token, args, layout, pipe)?;
+            }
         } else {
             let message = if node_op(name).is_some() {
-                "this operation requires a record"
+                format!("operation {name:?} requires a record")
             } else {
-                "unknown callable or geometry operation"
+                format!("unknown callable or geometry operation {name:?}")
             };
             self.error("bzi.unknown_call", token.span, message)?;
             for arg in args {
@@ -239,6 +247,22 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             return Ok(None);
         }
         Ok(Symbol::of(Ty::Shape))
+    }
+
+    fn group_arguments(&mut self, args: &'ast [Value]) -> Result<(), TextError> {
+        for arg in args {
+            let fact = self.expression(arg)?;
+            if args.len() == 1
+                && fact.as_ref().is_some_and(|value| {
+                    value.ty == Ty::EmptyArray
+                        || matches!(&value.ty, Ty::Array(element, _) if **element == Ty::Shape)
+                })
+            {
+                continue;
+            }
+            self.require(&Ty::Shape, &fact, arg.span)?;
+        }
+        Ok(())
     }
 
     fn callable(

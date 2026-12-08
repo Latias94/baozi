@@ -17,7 +17,7 @@ let dimensions: [[length; 11]; 9] = [
 
 fn metric(m: float) -> [length; 11] {
     let missing: uint = 9
-    let candidates = [for i, row in dimensions { if row[0] == m * 1mm { i } }, missing]
+    let candidates = [for i, row in dimensions { if approx_eq(row[0], m * 1mm, 0.01mm) { i } }, missing]
     assert candidates[0] != missing, "expected M2, M2.5, M3, M4, M5, M6, M8, M10, or M12"
     dimensions[candidates[0]]
 }

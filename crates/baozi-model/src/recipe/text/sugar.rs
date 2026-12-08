@@ -344,6 +344,18 @@ pub(super) fn socket_pipe(op: &str) -> Option<SocketPipe> {
     })
 }
 
+pub(super) fn socket_gap_field(
+    record: Record,
+    variant: Option<&str>,
+    key: &str,
+) -> Option<&'static FieldDescriptor> {
+    if (record, variant, key) == (Record::Node, Some("attach_socket"), "gap") {
+        bzi_record(Record::Attach).field(Some("socket"), key)
+    } else {
+        None
+    }
+}
+
 pub(super) fn pipe_input(op: &str) -> Option<&'static FieldDescriptor> {
     if let Some(socket) = socket_pipe(op) {
         return Some(socket.target);

@@ -1,4 +1,5 @@
 use crate::recipe::metadata::{Discriminator, FieldShape};
+use crate::recipe::text::parser::{Form, Value};
 
 use super::{PLAIN, Record, Rule, bzi_node_op, bzi_record, positional_node_name};
 
@@ -114,6 +115,13 @@ pub(in crate::recipe::text) fn unsupported_profile_pipe(name: &str) -> &'static 
     } else {
         "this stage cannot receive a piped profile"
     }
+}
+
+pub(in crate::recipe::text) fn positional_group(name: &str, args: &[Value]) -> bool {
+    name == "group"
+        && args
+            .first()
+            .is_some_and(|value| !matches!(value.kind, Form::NamedArg(..)))
 }
 
 pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
@@ -316,6 +324,11 @@ pub(in crate::recipe::text) fn value_layouts(record: Record, name: &str) -> Opti
             (record, "from_part", &[args![Field("from_part")]])
         }
         (Record::FaceSelector, "tag") => (record, "tag", &[args![Field("tag")]]),
+        (Record::FaceSelector, "in_box") => (
+            Record::SelectorBox,
+            "in_box",
+            &[args![Field("min"), Field("max")]],
+        ),
         (Record::FaceSelector, "facing") => (
             Record::SelectorFacing,
             "facing",

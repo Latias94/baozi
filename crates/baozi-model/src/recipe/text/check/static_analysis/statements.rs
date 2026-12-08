@@ -91,7 +91,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                         "pure functions cannot define geometry",
                     )?;
                 }
-                self.with_definition(name.span, |a| a.pipeline(stages, name.span))?;
+                self.with_definition(name.span, |a| a.definition_pipeline(*name, stages))?;
                 self.bind(*name, Role::Def, Symbol::of(Ty::Shape))?;
             }
             Statement::Named {
