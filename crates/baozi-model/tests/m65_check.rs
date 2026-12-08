@@ -5,7 +5,7 @@ use baozi_model::csg::CsgControl;
 use baozi_model::recipe::TemplateBudget;
 use baozi_model::recipe::text::{
     LoopIterValue, NullResolver, SourceResolver, TextCheckReport, TextDiagnosticSeverity,
-    TextParseBudget, check_recipe_bzi, check_recipe_bzi_with_cli_params,
+    TextParseBudget, check_recipe_bzi, check_recipe_bzi_with_cli_params, parse_recipe_bzi,
     parse_recipe_bzi_with_control,
 };
 use baozi_model::{ModelBudget, ModelError, ModelErrorKind};
@@ -121,6 +121,66 @@ override width = float(0.02)
 }
 
 #[test]
+fn multiline_operators_check_and_evaluate_like_inline_operators() {
+    let source = r#"bzi 1
+param layer: int = 1
+fn eligible(x: int) -> bool {
+    x == 0
+        || x == 2
+        && x > 1
+}
+fn offset(x: int) -> int {
+    let y = +x
+    -y
+}
+part block() -> shape {
+    box(10mm, 10mm, 10mm)
+        | translate(2mm, 0, 0)
+}
+material mat { base_color: [0.2, 0.3, 0.4, 1] }
+let in_crown = (layer == 0 && layer <= 6)
+    # Keep the two cases visually separate.
+    || (layer == 1 && layer <= 7)
+assert in_crown && eligible(0) && eligible(2) && !eligible(3)
+assert offset(3) == -3
+let config = { enabled: in_crown
+    && !eligible(layer) }
+if config.enabled
+    && layer == 1 {
+    a = block()
+        | paint(all, mat)
+    b = box(20mm, 10mm, 10mm)
+    node { source: a }
+    node { source: b }
+}
+"#;
+    let report = check(source);
+    assert!(report.passed(), "{:#?}", report.diagnostics);
+    let inline = source
+        .replace("\n    # Keep the two cases visually separate.", "")
+        .replace("\n        |", " |")
+        .replace("\n        &&", " &&")
+        .replace("\n    ||", " ||")
+        .replace("\n    &&", " &&");
+    let parse = |source| {
+        parse_recipe_bzi(
+            source,
+            &ModelBudget::default(),
+            &TextParseBudget::default(),
+            &TemplateBudget::default(),
+        )
+        .unwrap()
+    };
+    let parsed = parse(source);
+    let digest = parsed.recipe().digest().unwrap();
+    assert_eq!(digest, parse(&inline).recipe().digest().unwrap());
+    assert_eq!(report.lowered_digest, Some(digest));
+    assert_eq!(parsed.recipe().roots.len(), 2);
+    assert!(parsed.recipe().defs.contains_key("a"));
+    assert!(parsed.recipe().defs.contains_key("b"));
+}
+
+#[test]
 fn retention_does_not_hide_errors_and_recovery_reaches_later_statements() {
     let source = "bzi 1\nparam count: uint =\nassert ;\nlet later: bool = 1m\n";
     let report = check(source);
@@ -198,6 +258,40 @@ fn lints_are_positioned_and_pure_definition_libraries_are_exempt() {
             .iter()
             .any(|d| d.code == "bzi.unused_def")
     );
+}
+
+#[test]
+fn unquoted_name_shadow_requires_a_scalar_binding() {
+    let geometry = r#"bzi 1
+receiver = box(10mm, 10mm, 10mm)
+node { name: receiver, source: receiver }
+let cutter = box(10mm, 10mm, 10mm)
+node { name: cutter, source: cutter }
+let outline = rect(10mm, 10mm)
+plate = outline | extrude(2mm)
+node { name: outline, source: plate }
+"#;
+    let report = check(geometry);
+    assert!(report.lowered_digest.is_some(), "{:#?}", report.diagnostics);
+    assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
+
+    let source = format!(
+        "{geometry}let i = 1\nnode {{ name: i, source: receiver }}\n\
+         param count: int = 1\nnode {{ name: count, source: receiver }}\n\
+         for index in 0..1 {{ node {{ name: index, source: receiver }} }}"
+    );
+    let report = check(&source);
+    assert!(report.lowered_digest.is_some(), "{:#?}", report.diagnostics);
+    let names: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "bzi.unquoted_name_shadow")
+        .map(|d| {
+            let span = d.span.unwrap();
+            &source[span.start..span.end]
+        })
+        .collect();
+    assert_eq!(names, ["i", "count", "index"]);
 }
 
 #[test]

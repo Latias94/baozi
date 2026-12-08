@@ -1,3 +1,4 @@
+use super::value::{binding_power, continues_across_newline};
 use super::*;
 
 #[derive(Clone, Copy, Default)]
@@ -60,11 +61,18 @@ impl Look {
                 | Kind::Semicolon
                 | Kind::Equal
                 | Kind::Eof => index,
-                Kind::Newline if tokens[significant].kind != Kind::OpenBrace => index,
+                Kind::Newline => {
+                    let next = tokens[significant].kind;
+                    if next == Kind::OpenBrace || continues_across_newline(next) {
+                        look[significant].header_end
+                    } else {
+                        index
+                    }
+                }
                 Kind::OpenParen | Kind::OpenBracket => look[index]
                     .group_end
                     .map_or(index, |end| look[end + 1].header_end),
-                kind if super::value::binding_power(kind).is_some() => {
+                kind if binding_power(kind).is_some() => {
                     look[look[index + 1].significant].header_end
                 }
                 _ => look[index + 1].header_end,

@@ -210,6 +210,48 @@ fn oversized_extrusion_chamfers_report_the_cap_and_inset_distance() {
 }
 
 #[test]
+fn compile_errors_display_the_authored_owner_and_keep_the_source_location() {
+    let extrusion = "extrude {profile: rect(2mm, 10mm), height: 20mm, top_chamfer: 2mm}";
+    for (source, generated_prefix, owner, line) in [
+        (
+            format!("bzi 1\nnode {{ source: {extrusion} }}"),
+            "__bzi.__d",
+            None,
+            2,
+        ),
+        (
+            format!(
+                "bzi 1\npart chamfered() -> shape {{\n    {extrusion}\n}}\ntorso_bodice = chamfered()\nnode {{ source: torso_bodice }}"
+            ),
+            "torso_bodice.__s",
+            Some("torso_bodice"),
+            3,
+        ),
+        (
+            format!(
+                "bzi 1\nmain_receiver = {extrusion}\n    | translate(0, 0, 1mm)\nnode {{ source: main_receiver }}"
+            ),
+            "main_receiver.__pipe_",
+            Some("main_receiver"),
+            2,
+        ),
+    ] {
+        let error = compile(&source, &ModelBudget::default(), CsgControl::default()).unwrap_err();
+        assert_eq!(error.error.kind, ModelErrorKind::InvalidBevel, "{error}");
+        let raw_node = error.error.node.as_deref().unwrap();
+        assert!(raw_node.starts_with(generated_prefix), "{raw_node}");
+        assert_eq!(error.position.unwrap().line, line, "{error}");
+        let display = error.to_string();
+        assert!(!display.contains(raw_node), "{display}");
+        if let Some(owner) = owner {
+            assert!(display.ends_with(&format!(" (node: {owner})")), "{display}");
+        } else {
+            assert!(!display.contains("(node:"), "{display}");
+        }
+    }
+}
+
+#[test]
 fn extrusion_preserves_profile_budget_and_cancellation_errors() {
     let source = extrusion_source("top_chamfer", "2mm");
     let control = CsgControl::default();

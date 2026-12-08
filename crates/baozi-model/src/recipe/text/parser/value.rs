@@ -125,6 +125,10 @@ pub(super) fn binding_power(kind: Kind) -> Option<u8> {
     })
 }
 
+pub(super) fn continues_across_newline(kind: Kind) -> bool {
+    matches!(kind, Kind::OrOr | Kind::AndAnd | Kind::Pipe)
+}
+
 const COMPARE: u8 = 4;
 const PREFIX: u8 = 7;
 
@@ -296,6 +300,12 @@ impl Parser<'_, '_, '_> {
                     Form::Param(self.name()?)
                 }
             }
+            kind if binding_power(kind).is_some() => {
+                return Err(self.invalid(
+                    start.span,
+                    "expected a BZI value (wrap multiline binary expressions in parentheses or move the operator to the end of the previous line)",
+                ));
+            }
             _ => return Err(self.invalid(start.span, "expected a BZI value")),
         };
         *output = Some(Parsed::new(kind, self.span_from(start)));
@@ -350,7 +360,7 @@ impl Parser<'_, '_, '_> {
             let candidate = self.at(next);
             if next != self.cursor
                 && !matches!(request.mode, Mode::Delimited)
-                && candidate.kind != Kind::Pipe
+                && !continues_across_newline(candidate.kind)
             {
                 return Ok(Some(left));
             }

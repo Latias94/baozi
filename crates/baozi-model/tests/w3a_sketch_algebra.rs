@@ -190,6 +190,16 @@ fn bzi_primitives_build_valid_extrusions() {
 }
 
 #[test]
+fn invalid_circle_segments_suggest_valid_counts() {
+    let error = parse(&extrusion_source("circle(4mm, 6)")).unwrap_err();
+    assert_eq!(error.error.kind, ModelErrorKind::InvalidProfile);
+    assert_eq!(
+        error.error.message,
+        "circle segments must be a positive multiple of four (for example: 8, 12, 16, 24, 32)"
+    );
+}
+
+#[test]
 fn rounded_polygon_preserves_corner_radii_when_normalizing_winding() {
     let source =
         extrusion_source("polygon_rounded([[0,0],[0,30mm],[40mm,30mm,8mm],[40mm,0,5mm]], 4)");

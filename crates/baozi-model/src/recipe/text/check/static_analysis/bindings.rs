@@ -203,6 +203,25 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         }
     }
 
+    pub(super) fn has_scalar_binding(&self, name: &str) -> bool {
+        match self.lexical_binding(name) {
+            Some(binding) => matches!(
+                binding.fact.as_ref().map(|fact| &fact.ty),
+                Some(
+                    Ty::String
+                        | Ty::Bool
+                        | Ty::Int
+                        | Ty::Uint
+                        | Ty::Number(_)
+                        | Ty::ZeroLiteral
+                        | Ty::ZeroFloatLiteral
+                        | Ty::PosIntLiteral
+                )
+            ),
+            None => self.file == 0 && self.parameters.contains_key(name),
+        }
+    }
+
     pub(super) fn is_value_path(&self, token: Token) -> bool {
         let name = self.text(token);
         token.kind == Kind::Ident
