@@ -33,7 +33,7 @@ fn operation_fields_and_examples_match_the_registry_snapshots() {
     for (operations, expected) in [
         (
             registry::node_ops(),
-            "abd3d696689825b3db11753a0eaf06d779c622ea2a3b97451a7725ce13a1383a",
+            "a359192ba88384bb0bd55ef6df6c83cdea343983d535a88d36da0e2b7dd12a3f",
         ),
         (
             registry::edit_ops(),

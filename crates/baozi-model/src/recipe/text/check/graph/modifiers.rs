@@ -116,9 +116,62 @@ impl<'recipe> Graph<'recipe, '_, '_> {
             });
         }
         if shape.contents.contains_external {
-            return Err(invalid(GROUP_EXTERNAL_SOLID_REQUIRED));
+            if let Some(logical_ref) = self.first_external_ref(source, depth) {
+                return Err(invalid(format!(
+                    "cannot paint or tag faces of external group member {logical_ref:?}. Import a closed mesh with external_solid(...)"
+                )));
+            }
+            return Err(invalid(
+                "cannot paint or tag faces of external group member. Import a closed mesh with external_solid(...)",
+            ));
         }
         Ok(shape)
+    }
+
+    fn first_external_ref(&mut self, name: &'recipe str, depth: usize) -> Option<&'recipe str> {
+        self.ledger.check_depth(depth).ok()?;
+        let def = self.recipe.defs.get(name)?;
+        match def {
+            NodeDef::ExternalPart { logical_ref, .. } => Some(logical_ref.as_str()),
+            NodeDef::Group { children } => self.first_external_in_placements(children, depth + 1),
+            NodeDef::ArrayLinear { source, count, .. }
+            | NodeDef::ArrayRadial { source, count, .. } => {
+                (*count > 0).then(|| self.first_external_ref(source, depth + 1))?
+            }
+            NodeDef::Transform { source, .. }
+            | NodeDef::Align { source, .. }
+            | NodeDef::Mirror { source, .. }
+            | NodeDef::DefineSockets { source, .. }
+            | NodeDef::FitBounds { source, .. }
+            | NodeDef::PaintMaterial { source, .. }
+            | NodeDef::TagFaces { source, .. } => self.first_external_ref(source, depth + 1),
+            NodeDef::PlaceOnTop { target, child, .. }
+            | NodeDef::AttachSocket { target, child, .. } => self
+                .first_external_ref(target, depth + 1)
+                .or_else(|| self.first_external_ref(child, depth + 1)),
+            _ => None,
+        }
+    }
+
+    fn first_external_in_placements(
+        &mut self,
+        placements: &'recipe [InstanceNode],
+        depth: usize,
+    ) -> Option<&'recipe str> {
+        self.ledger.check_depth(depth).ok()?;
+        for placement in placements {
+            if let Some(source) = placement.source.as_deref()
+                && let Some(logical_ref) = self.first_external_ref(source, depth + 1)
+            {
+                return Some(logical_ref);
+            }
+            if let Some(logical_ref) =
+                self.first_external_in_placements(&placement.children, depth + 1)
+            {
+                return Some(logical_ref);
+            }
+        }
+        None
     }
 
     pub(super) fn validate_decal_text(&mut self, pattern: &DecalPattern) -> Result<(), ModelError> {

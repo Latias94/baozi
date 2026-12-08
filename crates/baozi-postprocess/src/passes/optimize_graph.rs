@@ -1,6 +1,6 @@
 use baozi_core::{
-    AnimationTarget, AuthoredTransform, AuthoredTransform64, GltfPointerHost, Mat4, MeshInstanceId,
-    Node, NodeId, Scene, ValidationError,
+    AnimationTarget, AuthoredTransform, GltfPointerHost, Mat4, MeshInstanceId, Node, NodeId, Scene,
+    ValidationError,
 };
 
 use super::scene_references::{
@@ -17,8 +17,6 @@ use crate::{PassContext, PostProcessError, PostProcessPass, context::ArenaEdit};
 /// Nodes with `baozi:pin = true` keep their authored local transforms and ancestor paths.
 /// Rigid bodies, joints, and explicit collision owners also keep their local transforms and
 /// parent paths.
-/// Non-identity double-precision frames keep their parent paths because an instance transform
-/// or a folded single-precision matrix cannot carry their full authored placement.
 /// Authored hidden nodes, their direct children, and visibility animation targets survive.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -118,9 +116,6 @@ fn protected_nodes(
             || node.rigid_body.is_some()
             || node.joint.is_some()
             || node.transform_pivot
-            || node.transform_f64.is_some_and(|transform| {
-                transform.to_matrix_f64() != AuthoredTransform64::IDENTITY.to_matrix_f64()
-            })
             || is_pinned(&node.metadata)
         {
             protect_path(Some(NodeId(index as u32)))?;
