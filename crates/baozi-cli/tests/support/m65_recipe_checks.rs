@@ -77,13 +77,27 @@ fn check_detects_json_checkout_content_in_a_bzi_file() {
     fs::write(dir.join("parts.bzi"), PARTS).unwrap();
     run(
         dir,
-        &["apply", "parts.bzi", "--init", "--session", "work"],
+        &[
+            "session",
+            "apply",
+            "parts.bzi",
+            "--init",
+            "--session",
+            "work",
+        ],
         None,
         0,
     );
     run(
         dir,
-        &["checkout-recipe", "--session", "work", "--out", "model.bzi"],
+        &[
+            "session",
+            "checkout",
+            "--session",
+            "work",
+            "--out",
+            "model.bzi",
+        ],
         None,
         0,
     );
@@ -197,7 +211,14 @@ fn bzi_cli_parameters_reject_bad_decimals_and_accept_scientific_notation() {
     fs::write(dir.join("parts.bzi"), PARTS).unwrap();
     run(
         dir,
-        &["apply", "parts.bzi", "--init", "--session", "work"],
+        &[
+            "session",
+            "apply",
+            "parts.bzi",
+            "--init",
+            "--session",
+            "work",
+        ],
         None,
         0,
     );
@@ -228,6 +249,7 @@ fn bzi_cli_parameters_reject_bad_decimals_and_accept_scientific_notation() {
         report(
             dir,
             &[
+                "session",
                 "apply",
                 "parts.bzi",
                 "--session",

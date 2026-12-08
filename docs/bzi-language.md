@@ -378,36 +378,36 @@ Run `baozi build arm.bzi --out arm.urdf --dry-run --lint --kinematic-sweep` to c
 
 ## Check, format, build, and checkout
 
-The installed `baozi(1)` manual includes the `check` and `fmt` command guides.
+The installed command guides are `baozi-check(1)` and `baozi-fmt(1)`.
 
 ```sh
 baozi check pads.bzi --param pitch=35mm --fail-on warning --json
 baozi fmt --check pads.bzi
 baozi fmt pads.bzi
 baozi build pads.bzi --dry-run
-baozi build pads.bzi --param heading=45deg --out pads.glb
-baozi apply pads.bzi --init --session work --param pitch=35mm
+baozi build pads.bzi pads.glb --param heading=45deg
+baozi session apply pads.bzi --init --session work --param pitch=35mm
 baozi session edit --session work --set param.pitch=40mm --set param.count=4
-baozi checkout-recipe --session work --out edited.bzi --format bzi --template
-baozi rollback --session work --to 1
-baozi render housing.bzi preview.png --section-plane x=10mm --overwrite
-baozi describe radial_dial --json
+baozi session checkout --session work -o edited.bzi --format bzi --template
+baozi session rollback --session work --to 1
+baozi render housing.bzi preview.png --section-plane x=10mm -f
+baozi describe radial_dial
 ```
 
-Compile with `baozi build housing.bzi -o housing.glb --normal-weighting face-weighted` to use logical polygon-face-weighted smooth normals. The default is `triangle-area`. Pass `--quality draft` to `baozi build` to clamp surface bake/texture resolution to 256px and AO to 4 rays while keeping exact geometry, contacts, and kinematic sweeps. Use `baozi build housing.bzi --render preview.png --quality draft` or `baozi render housing.bzi preview.png` to write a preview. Add `--layout ortho-quad --vlm-hud` for a `FRONT`/`RIGHT`/`TOP`/`ISO` sheet with calibrated metric rulers, dimensions in scene `X × Y × Z` order, and projected collision markers. `--section-plane x=10mm` adds a hatched cut and keeps the positive side. Prefix the axis with `-` to keep the negative side, for example `--section-plane=-z=2cm`. The offset accepts `m`, `cm`, `mm`, or a bare value in meters. `--section-plane` and `--clip-plane` are mutually exclusive. `render --overwrite` allows replacement of an existing output.
+Compile with `baozi build housing.bzi -o housing.glb --normal-weighting face-weighted` to use logical polygon-face-weighted smooth normals. The default is `triangle-area`. Pass `--quality draft` to `baozi build` to clamp surface bake/texture resolution to 256px and AO to 4 rays while keeping exact geometry, contacts, and kinematic sweeps. Use `baozi build housing.bzi --render preview.png --quality draft` or `baozi render housing.bzi preview.png` to write a preview. Add `--layout ortho-quad --vlm-hud` for a `FRONT`/`RIGHT`/`TOP`/`ISO` sheet with calibrated metric rulers, dimensions in scene `X × Y × Z` order, and projected collision markers. `--section-plane x=10mm` adds a hatched cut and keeps the positive side. Prefix the axis with `-` to keep the negative side, for example `--section-plane=-z=2cm`. The offset accepts `m`, `cm`, `mm`, or a bare value in meters. `--section-plane` and `--clip-plane` are mutually exclusive. `render` replaces existing previews by default and accepts `-f` or `--overwrite` to request this explicitly.
 
 `baozi build RECIPE --dry-run` compiles the recipe in memory. Add `--out` or `--render` to validate those outputs without writing files. Recipe compilation in `baozi build` and `baozi render` defaults to 512 MiB. Use `--max-compile-memory-mb` and `--max-work-steps` to adjust the compile budgets. `--max-memory-mb` controls preview memory and defaults to 128 MiB.
 
-Use `--focus-part` with a node or mesh name, a subtree path such as `base_link/link1/link2`, or an exact occurrence label. The preview frames all matching visible geometry. `baozi inspect ASSET --json` lists exact labels under `occurrences`. Use a numbered label such as `base_link/pin#2` to focus a single placement in a batch.
+Use `--focus-part` with a node or mesh name, a subtree path such as `base_link/link1/link2`, or an exact occurrence label. The preview frames all matching visible geometry. `baozi inspect ASSET --parts` lists exact labels in text. With `--json`, read the `occurrences` array. Use a numbered label such as `base_link/pin#2` to focus a single placement in a batch.
 
-Use `--lint --fail-on warning` on `baozi build` to block publishing when lint reports a warning or error. `baozi lint --fail-on warning` applies the same threshold to an input asset. `baozi build --strict` rejects export format losses and recoverable asset import problems.
+Use `--fail-on warning` on `baozi build` to run lint and block publishing at the warning threshold. `--check-contacts` and `--kinematic-sweep` also enable build lint. `baozi lint --fail-on warning` applies the same threshold to an input asset. `baozi build --strict` rejects export format losses and recoverable asset import problems.
 
-`baozi rollback --session work --to SEQ_OR_ID` restores a history commit's revision and records a new commit. Use `baozi describe material --json`, `baozi describe texture --json`, `baozi describe node --json`, `baozi describe mating --json`, or `baozi describe radial_dial --json` to look up the corresponding fields and examples. Session lint, edit, apply, and build accept `--kinematic-sweep`, `--sweep-samples`, and `--exempt-direct-joint-neighbors`. Session edits set the `normal_weighting` field of `set_compile_profile` to `face_weighted` or `triangle_area`.
+`baozi session rollback --session work --to SEQ_OR_ID` restores a history commit's revision and records a new commit. Use `baozi describe TOPIC` with `material`, `texture`, `node`, `mating`, or `radial_dial` to look up fields and examples. Add `--json` for the full schema. Session lint, edit, apply, and build accept `--kinematic-sweep`, `--sweep-samples`, and `--exempt-direct-joint-neighbors`. Session edits set the `normal_weighting` field of `set_compile_profile` to `face_weighted` or `triangle_area`.
 
 `baozi check` accepts one or more `.bzi` or `.json` inputs and accepts `-` once for stdin. It detects the recipe format from the content, resolves parameters, and checks references without evaluating geometry or reading external assets. `--fail-on` defaults to `error` and also accepts `warning` and `info`. Both reported and omitted diagnostics count toward the threshold. The exit status is 0 on success and 1 if any file fails. A malformed `--param` argument or a repeated parameter key is a usage error with exit status 2 and a message on stderr. `--json` returns `{passed, files}` after argument validation. Each file reports diagnostics, `dropped_diagnostics`, `max_dropped_severity`, `lowered_digest`, and expansion `stats`. Locations use 1-based lines and columns and half-open `byte_span: {start, end}` offsets in the original source. Entries without a source location use `null`. `loop_iterations` contains ordered `[name, integer]` pairs.
 
 `baozi fmt` formats BZI syntax without evaluating it. By default it atomically replaces changed files in place, preserving file permission bits. It rejects a read-only target and checks for concurrent saves immediately before replacement. Writers can still change the file between that check and the rename. `--check` returns 1 if formatting would change any input. `--stdout` writes the formatted source of one input. To read `-`, select `--stdout` or `--check`. Use `--json` with `--check` or in-place formatting for `{passed, files}` with a per-file `changed` flag. The formatter keeps comment anchors and the exact bytes of legacy `$(...)` regions.
 
-`apply` saves the authored BZI source. `session edit --set` resolves physical units against the declaration and supports unsigned values such as `8` and `'uint(8)'`. A later `defs.NAME.FIELD` assignment in the same batch addresses the graph after earlier parameter assignments. Structural edits detach the parameter template.
+`session apply` saves the authored BZI source. `session edit --set` resolves physical units against the declaration and supports unsigned values such as `8` and `'uint(8)'`. A later `defs.NAME.FIELD` assignment in the same batch addresses the graph after earlier parameter assignments. Structural edits detach the parameter template.
 
-The checkout command above preserves the authored template and writes explicit overrides. `baozi build --session work --checkout-recipe edited.bzi --template` also lets the suffix choose the encoding. Reapplying a checked-out BZI file reconstructs the same expanded recipe. When a float cannot be written exactly in the original or base units, checkout uses `float(...)` in base meters or degrees. JSON template checkout retains the BZI source as `template_bzi`. MCP `edit` accepts the BZI source as the `recipe` string of a `replace_recipe` operation. MCP `build` accepts `checkout_recipe` with `template: true` and `format: "bzi"`.
+`session checkout --format bzi --template` preserves the authored template and writes explicit overrides. Use `--dry-run` to check the output paths before writing. Reapplying a checked-out BZI file reconstructs the same expanded recipe. When a float cannot be written exactly in the original or base units, checkout uses `float(...)` in base meters or degrees. JSON template checkout retains the BZI source as `template_bzi`. MCP `edit` accepts the BZI source as the `recipe` string of a `replace_recipe` operation. MCP `build` accepts `checkout_recipe` with `template: true` and `format: "bzi"`.

@@ -14,23 +14,18 @@ mod legacy_contact;
 pub(crate) use host::CliHost;
 
 use std::error::Error;
-use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use baozi::CancellationToken;
-use baozi::model::recipe::text::{BuiltinModuleResolver, ModuleResolver};
 use baozi::session::{
     FsStore, HistoryRequest, QueryKind, Session, SessionControl, SessionError, SessionErrorKind,
-    SessionHead, SessionReceipt, SessionRequest, Store, VerifySpec, registry,
+    SessionHead, SessionReceipt, SessionRequest, Store, VerifySpec,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::cli::session::{
-    CheckoutArgs, CheckoutFormatArg, DescribeArgs, SessionCommand, SessionLintArgs, SessionPath,
-};
-use crate::cli::{BuildArgs, Command};
+use crate::cli::session::{SessionCommand, SessionLintArgs, SessionPath};
 use crate::output::OutputContext;
 use crate::session_support::{error_report, open_store, receipt_failed};
 
@@ -89,57 +84,15 @@ enum OpenMode {
 }
 
 pub(super) fn run(
-    command: Command,
+    command: SessionCommand,
     cancellation: &CancellationToken,
     output: &mut OutputContext,
 ) -> Result<Outcome, Box<dyn Error>> {
-    let mut invocation = Invocation {
+    Invocation {
         cancellation,
         output,
-    };
-    match command {
-        Command::Session(args) => invocation.run_session(args.command),
-        Command::Apply(args) => edit::apply(&mut invocation, args),
-        Command::CheckoutRecipe(args) => delivery::checkout(&mut invocation, args, false),
-        Command::Checkpoint(args) => history::checkpoint(&mut invocation, args),
-        Command::Undo(args) => history::undo(&mut invocation, args),
-        Command::Rollback(args) => history::rollback(&mut invocation, args),
-        Command::Describe(args) => invocation.describe(args),
-        _ => unreachable!("only session commands are dispatched here"),
     }
-}
-
-pub(super) fn checkout_from_build(
-    args: BuildArgs,
-    cancellation: &CancellationToken,
-    output: &mut OutputContext,
-) -> Result<Outcome, Box<dyn Error>> {
-    let out = args.checkout_recipe.expect("parsed checkout path");
-    let format = if super::recipe_input::has_extension(&out, "bzi") {
-        CheckoutFormatArg::Bzi
-    } else {
-        CheckoutFormatArg::Json
-    };
-    let checkout = CheckoutArgs {
-        path: SessionPath {
-            session: args.session.expect("checkout requires a session"),
-            json: args.json,
-        },
-        at: None,
-        out,
-        lock_out: None,
-        template: args.template,
-        format,
-        overwrite: args.overwrite,
-    };
-    delivery::checkout(
-        &mut Invocation {
-            cancellation,
-            output,
-        },
-        checkout,
-        args.dry_run,
-    )
+    .run_session(command)
 }
 
 struct Invocation<'a> {
@@ -198,7 +151,12 @@ impl Invocation<'_> {
                     limit: usize::from(args.limit),
                 }))?)
             }),
+            SessionCommand::Apply(args) => edit::apply(self, *args),
             SessionCommand::Edit(args) => edit::edit(self, *args),
+            SessionCommand::Checkout(args) => delivery::checkout(self, args),
+            SessionCommand::Checkpoint(args) => history::checkpoint(self, args),
+            SessionCommand::Undo(args) => history::undo(self, args),
+            SessionCommand::Rollback(args) => history::rollback(self, args),
             SessionCommand::Inspect(args) => scene::inspect(self, args),
             SessionCommand::Lint(args) => {
                 let path = SessionPath {
@@ -222,76 +180,6 @@ impl Invocation<'_> {
                 self.existing(path, |cli| Reply::value(cli.session.gc(&cli.control)?))
             }
         }
-    }
-
-    fn describe(&mut self, args: DescribeArgs) -> Result<Outcome, Box<dyn Error>> {
-        const FASTENERS: (&str, &str) = ("std/fasteners", "iso");
-        const PROFILES: (&str, &str) = ("std/profiles", "prof");
-        match args.op.as_deref() {
-            Some("std") => return self.describe_modules(&[FASTENERS, PROFILES], &args),
-            Some("std/fasteners") => return self.describe_modules(&[FASTENERS], &args),
-            Some("std/profiles") => return self.describe_modules(&[PROFILES], &args),
-            _ => {}
-        }
-        let result = (|| {
-            let operation = args.op.as_deref().map(|op| match op {
-                "set_material" => "upsert_material",
-                "set_texture" => "upsert_texture",
-                "add_root" | "add_mating" => "upsert_root",
-                _ => op,
-            });
-            let mut description = registry::describe(operation)?;
-            if let Some(category) = args.category {
-                let key = category.key();
-                let operations = description[key].take();
-                if args.op.is_some() && operations.as_array().is_some_and(Vec::is_empty) {
-                    return Err(SessionError::new(
-                        SessionErrorKind::NotFound,
-                        format!("operation not found in {key}"),
-                    ));
-                }
-                description = json!({ key: operations });
-            }
-            Reply::value(description)
-        })();
-        self.write(result, None, args.json)
-    }
-
-    fn describe_modules(
-        &mut self,
-        topics: &[(&str, &str)],
-        args: &DescribeArgs,
-    ) -> Result<Outcome, Box<dyn Error>> {
-        if args.category.is_some() {
-            return self.write(
-                Err(invalid("--category applies to registry topics")),
-                None,
-                args.json,
-            );
-        }
-        let modules = topics
-            .iter()
-            .map(|&(name, alias)| StandardModule::load(name, alias))
-            .collect::<Result<Vec<_>, _>>();
-        let modules = match modules {
-            Ok(modules) => modules,
-            Err(error) => return self.write(Err(error), None, args.json),
-        };
-        if args.json {
-            self.output.json(&json!({ "modules": modules }))?;
-        } else if !self.output.quiet() {
-            for (index, module) in modules.iter().enumerate() {
-                if index != 0 {
-                    writeln!(self.output.stdout())?;
-                }
-                self.output.heading(module.name, "")?;
-                writeln!(self.output.stdout(), "  {}", module.import)?;
-                for export in &module.exports {
-                    writeln!(self.output.stdout(), "  {export}")?;
-                }
-            }
-        }
-        Ok(Outcome::Success)
     }
 
     fn existing(
@@ -386,39 +274,6 @@ impl Invocation<'_> {
                 Ok(Outcome::Failed)
             }
         }
-    }
-}
-
-#[derive(Serialize)]
-struct StandardModule<'a> {
-    name: &'a str,
-    import: String,
-    exports: Vec<String>,
-}
-
-impl<'a> StandardModule<'a> {
-    fn load(name: &'a str, alias: &str) -> Result<Self, SessionError> {
-        let source = BuiltinModuleResolver.load(name).map_err(invalid)?;
-        // Embedded modules put each top-level export's signature on one line.
-        let exports = source
-            .lines()
-            .filter_map(|line| {
-                let delimiter = if line.starts_with("fn ") || line.starts_with("part ") {
-                    " {"
-                } else if line.starts_with("let ") {
-                    " ="
-                } else {
-                    return None;
-                };
-                line.split_once(delimiter)
-                    .map(|(signature, _)| signature.to_owned())
-            })
-            .collect();
-        Ok(Self {
-            name,
-            import: format!("use \"{name}\" as {alias}"),
-            exports,
-        })
     }
 }
 

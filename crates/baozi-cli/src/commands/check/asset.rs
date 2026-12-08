@@ -6,14 +6,14 @@ use std::path::Path;
 use baozi::{CancellationToken, ImportReport, Importer};
 use serde_json::json;
 
-use super::{
+use crate::cli::CheckArgs;
+use crate::commands::{
     Outcome, check_scene_selection, importer, read, with_import_progress, write_import_diagnostics,
 };
-use crate::cli::ValidateArgs;
 use crate::output::{OutputContext, diagnostics_json};
 
 pub(super) fn run(
-    args: ValidateArgs,
+    args: &CheckArgs,
     cancellation: &CancellationToken,
     output: &mut OutputContext,
 ) -> Result<Outcome, Box<dyn Error>> {
@@ -26,7 +26,7 @@ pub(super) fn run(
     );
     let importer = with_import_progress(importer, args.progress && !output.quiet());
     let [input] = args.inputs.as_slice() else {
-        return run_batch(&args, &importer, cancellation, output);
+        return run_batch(args, &importer, cancellation, output);
     };
     let report = read(&importer, input, args.scene, !args.json, output)?;
     validate_scene(&report, input, cancellation)?;
@@ -44,7 +44,7 @@ pub(super) fn run(
 }
 
 fn run_batch(
-    args: &ValidateArgs,
+    args: &CheckArgs,
     importer: &Importer,
     cancellation: &CancellationToken,
     output: &mut OutputContext,

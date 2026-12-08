@@ -132,15 +132,15 @@ pub(super) fn run(
     cancellation: &CancellationToken,
     output: &mut OutputContext,
 ) -> Result<Outcome, Box<dyn Error>> {
-    if args.session.is_some() {
-        return super::session::checkout_from_build(args, cancellation, output);
-    }
     let mut report = BuildReport::new(&args);
     let context = PassContext::default().with_cancellation(cancellation.clone());
     let mut result = build(&args, cancellation, context, output, &mut report);
     if let Err(error) = &result {
         let mut signed_message = None;
         let location = error.downcast_ref::<TextError>().and_then(|error| {
+            if error.module_id().is_some() {
+                return None;
+            }
             let position = error.position?;
             let mut location = json!({
                 "path": report.recipe,
@@ -192,14 +192,14 @@ fn build(
 ) -> Result<Outcome, Box<dyn Error>> {
     let asset = args.out().map(output_format).transpose()?;
     let extension = asset.as_ref().map(|(_, _, extension)| extension.as_str());
-    let recipe_path = fs::canonicalize(args.recipe())
-        .map_err(|error| format!("open recipe {}: {error}", args.recipe().display()))?;
+    let recipe_path = fs::canonicalize(&args.recipe)
+        .map_err(|error| format!("open recipe {}: {error}", args.recipe.display()))?;
     if let Some(path) = args.out()
         && FileIdentity::read(&recipe_path)?.aliases(&FileIdentity::read_output(path)?)
     {
         return Err(format!(
             "refusing to overwrite input recipe {}",
-            args.recipe().display()
+            args.recipe.display()
         )
         .into());
     }
@@ -335,9 +335,8 @@ fn build(
     let sample = args
         .pose_at
         .map(|seconds| {
-            pose::sample(scene, seconds, args.clip.as_deref(), cancellation).map_err(|error| {
-                format!("sample {} at {seconds}s: {error}", args.recipe().display())
-            })
+            pose::sample(scene, seconds, args.clip.as_deref(), cancellation)
+                .map_err(|error| format!("sample {} at {seconds}s: {error}", args.recipe.display()))
         })
         .transpose()?;
     let pose = sample.as_ref().map(|sample| &sample.pose);
@@ -350,7 +349,7 @@ fn build(
     }
     let mut contact_analysis = None;
     let mut lint_passed = true;
-    if args.lint {
+    if args.run_lint() {
         if let Some(message) = dropped_mating {
             output.diagnostic(
                 "lint",
@@ -681,7 +680,7 @@ fn plan_previews(
 impl BuildReport {
     fn new(args: &BuildArgs) -> Self {
         Self {
-            recipe: args.recipe().display().to_string(),
+            recipe: args.recipe.display().to_string(),
             resolved_params: BTreeMap::new(),
             recipe_digest: None,
             build_key: None,

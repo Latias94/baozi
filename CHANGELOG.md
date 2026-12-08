@@ -20,7 +20,7 @@ server, CPU VLM preview renderer, robotics URDF/MJCF exporters, and static `musl
 - **Headless Procedural Modeling Kernel & `.bzi 1` Language (`baozi-model`, `baozi-cli`):**
   - Added the deterministic, bounded `baozi-model` crate supporting both JSON Recipe v1 and the
     declarative `.bzi 1` text language (`baozi check`, `baozi fmt`, `baozi build`, `--param`,
-    `--checkout-recipe`, `docs/bzi-language.md`), with optional Manifold CSG (`model-csg`).
+    `baozi session checkout`, `docs/bzi-language.md`), with optional Manifold CSG (`model-csg`).
   - Added parametric primitives, `extrude`, `revolve`, `loft`, `shell`, `deform`, crease-aware
     `subdivide`, analytical 3D curves (`Arc`, `CubicBezier`, `CatmullRom`), scale-varying `sweep`,
     general topology-safe 3D `bevel_edges`, planar polygon recovery (`recover_polygon`),
@@ -50,9 +50,8 @@ server, CPU VLM preview renderer, robotics URDF/MJCF exporters, and static `musl
     emitting portable binary STL sidecars and full typed round-trip through `UrdfImporter` and
     `MjcfImporter` (with `include_collision_geometry` support in Python `baozi3d`).
 - **Transactional Sessions, VLM Visual QA & Compact MCP Server (`baozi-session`, `baozi-eval`, `baozi-cli`):**
-  - Added the content-addressed transactional session store (`baozi-session`) powering `baozi apply`,
-    `baozi session {init,edit,status,log,inspect,lint,diff,build,materialize,gc,recover}`,
-    `checkpoint`, `undo`, `rollback`, `checkout-recipe`, and `baozi describe`.
+  - Added the content-addressed transactional session store (`baozi-session`) powering
+    `baozi session {init,status,log,apply,edit,checkout,checkpoint,undo,rollback,inspect,lint,diff,build,materialize,recover,gc}`.
   - Added `baozi lint` with engine target profiles (`unity`, `unreal`, `godot`, `bevy`, `web`),
     physical contact analysis (`--check-contacts`), and mating metadata (`--embed-mating-metadata`).
   - Added `baozi render` pure-Rust CPU preview renderer supporting `clay`, `normals`, `wireframe`,
@@ -69,6 +68,10 @@ server, CPU VLM preview renderer, robotics URDF/MJCF exporters, and static `musl
 
 ### Changed
 
+- **CLI commands (`baozi-cli`).** Use `baozi check` with recipes or 3D assets and
+  `baozi inspect --scenes`, `--deps`, or `--parts` for discovery. `baozi describe` shows a text
+  operation index, with `describe formats` for format capabilities and `--json` for structured output.
+  `baozi build RECIPE OUT` accepts a positional output, and contact, sweep, or threshold flags enable lint.
 - **glTF Strict Mode (`baozi-format-gltf`, `baozi-cli`):** Switched `ImportMode::Strict` glTF
   numeric validation to the `khronos-validator` preset by default in `0.2.0` (`--gltf-strict-preset exact`
   retains the `0.1.x` numeric rules).

@@ -4,20 +4,20 @@
 
 ## Agent & CLI Entry Points
 
-`build`, `lint`, `render`, `--target`, and `--normal-handedness` are on the unreleased `0.2.0`
-development train. Contact audits, mating metadata, shaded and contact previews, and the shared
-pose and clip flags require an M4 checkout or a release containing M4. Check `baozi --version` and
-`baozi <command> --help` to confirm support in the installed binary.
-`v0.1.1` provides `inspect`, `validate`, `diff`, `convert`, `list-scenes`, and `list-deps`.
+These examples use the `0.2.0` CLI. Check `baozi --version` and `baozi <command> --help` to confirm
+support in the installed binary. Use `baozi describe formats --json` for format capabilities.
+`baozi check INPUT --json` accepts recipes or 3D assets. Use separate invocations for each input
+kind. Use `baozi inspect INPUT --scenes` for scene indices, `--deps` for external references, or
+`--parts` for exact occurrence paths to pass to `--focus-part`.
 
 Start with `baozi lint INPUT --target ENGINE --json` for delivery findings, then use
 `baozi render INPUT quad/ --layout quad --mode clay,normals --json` for CPU geometry previews.
 Both `render` and `build --render` support `--mode clay,normals,wireframe,meshlets,albedo,shaded,contact`.
 Multi-mode renders to `quad/` or an existing directory write one `<mode>.png` per mode. This
-also applies to `apply` and `session build` with `--render`. Dry runs create no output directories.
+also applies to `session apply` and `session build` with `--render`. Dry runs create no output directories.
 `albedo` previews material and vertex colors, available base-color or diffuse textures, and alpha cutouts.
 Use `--mode shaded` for PBR or `--mode contact` for a physical contact heatmap.
-`lint` and `build --lint` accept `--check-contacts` with `--contact-tolerance METERS`,
+`lint` and `build` accept `--check-contacts` with `--contact-tolerance METERS`,
 `--near-gap METERS`, and `--warn-on-near-gap`. The distance thresholds also work with
 `build --render PATH --mode contact`. Use `build --embed-mating-metadata` to preserve mating
 declarations for standalone GLB/glTF audits. Conversion reports `contact.mating_unmapped`
@@ -28,7 +28,7 @@ uses the same syntax with `--bake-frame`.
 `baozi convert IN OUT --target ENGINE` selects Unity, Unreal, Godot, Bevy, or web defaults.
 Use `--normal-handedness directx` to flip normal-map green or `opengl` to keep OpenGL `+Y`.
 Strict glTF import uses `khronos-validator` by default in 0.2.0. Use `--strict --gltf-strict-preset exact`
-for the 0.1.x numeric rules. In `apply` and `session edit`, a preset can also use an inherited
+for the 0.1.x numeric rules. In `session apply` and `session edit`, a preset can also use an inherited
 strict import policy. [glTF strict tolerances](docs/formats/gltf.md#strict-numeric-tolerances)
 
 For procedural geometry, save this Recipe v1 JSON as `box.recipe.json`.
@@ -42,52 +42,52 @@ For procedural geometry, save this Recipe v1 JSON as `box.recipe.json`.
 }
 ```
 
-Run `baozi build box.recipe.json --out box.glb --param width=1.8 --dry-run --json` and check `planned_files`.
+Run `baozi build box.recipe.json box.glb --param width=1.8 --dry-run --json` and check `planned_files`.
 Rerun without `--dry-run` to publish the asset and check `written_files`.
 Recipe v1 supports `sweep`, `loft`, `shell`, `deform`, `bevel_edges`, and crease-aware `subdivide`,
 as well as nested attachments, skeletal skinning, procedural PBR textures, and spin, oscillate,
 and orbit motions. Repeat `--param KEY=VALUE`
 for distinct declared parameters and inspect `resolved_params` in the build report.
-`build` and `apply` accept `bzi 1` text after optional comments or a BOM. Use `baozi check model.bzi --json` for syntax, types, and references without geometry or asset reads. Use `baozi fmt --check model.bzi` to verify formatting or `baozi fmt model.bzi` to format in place. See [BZI 1 language](docs/bzi-language.md). Use `name = op {field: value}`
+`build` and `session apply` accept `bzi 1` text after optional comments or a BOM. Use `baozi check model.bzi --json` for syntax, types, and references without geometry or asset reads. Use `baozi fmt --check model.bzi` to verify formatting or `baozi fmt model.bzi` to format in place. See [BZI 1 language](docs/bzi-language.md). Use `name = op {field: value}`
 for definitions, `root {source: name}` for placements, and `|` for pipes. Declare `length` and `angle` parameters and pass values such as `80mm` and `45deg`. Use `fn` for typed calculations and `part`, `if`, and `for` for parametric geometry. Use `external_part("scan.glb") | condition_external {steps: [remove_degenerates {}]}
 | fit_bounds {target_extent_m: 1.5m}` to clean and ground a scan. `collision_proxy {source: statue,
 kind: box, margin_m: 5mm}` generates an enclosing proxy. Place it as a root for a collider-only build.
-`--param KEY=VALUE` replaces the corresponding `override KEY = VALUE` in text. `build --lint --fail-on
-warning` includes cleanup findings in the gate.
+`--param KEY=VALUE` replaces the corresponding `override KEY = VALUE` in text. `build --fail-on warning`
+runs lint and includes cleanup findings in the gate.
 Both `build` and `convert` accept `--pack-uvs` to append an unbound atlas from UV0.
 Use `--uv-destination replace:0` for untextured procedural UV0 and `--uv-padding`,
 `--uv-resolution`, and `--uv-scope` to control the layout.
 
-For iterative edits, use an M5 build and run `baozi describe --category edit_ops --json`.
-Start with `baozi apply box.recipe.json --session work.session --init --json`, then use
+For iterative edits, run `baozi describe --category edit_ops --json` to find edit operations.
+Start with `baozi session apply box.recipe.json --session work.session --init --json`, then use
 `baozi session edit --session work.session --set param.width=1.8 --json`. Use `session inspect`
 and `session lint` to check a revision, then `session build --out box.glb --lint --no-strict` to deliver it.
-`apply`, `session edit`, `session lint`, and `session build --lint` verify strictly by default.
+`session apply`, `session edit`, `session lint`, and `session build --lint` verify strictly by default.
 Use `--no-strict` to allow reported export losses such as glTF position conversion. Explicit
-`--strict` on `apply` or `session edit` also selects strict import. `session build` supports
+`--strict` on `session apply` or `session edit` also selects strict import. `session build` supports
 `--pose-at SEC` and `--clip NAME|INDEX` for lint and
 previews, and `--lint` supports `--fail-on LEVEL` and `--check-contacts`. Use `--bake-at SEC`
-with `--out` to bake the export. Use `--dry-run` on `apply`, `session edit`, or `session build`
+with `--out` to bake the export. Use `--dry-run` on `session apply`, `session edit`, `session build`, or `session checkout`
 to preflight output paths and report `data.planned_artifacts` without creating files.
 
-Use `checkpoint NAME` before a series of edits, `undo` to restore the preceding content state,
-and `rollback --checkpoint NAME` to restore the saved state. Use `checkout-recipe --out box.bzi --format bzi --template` or `build --checkout-recipe box.bzi --template` to preserve authored BZI source with current overrides. MCP `replace_recipe` accepts a BZI source string.
+Use `session checkpoint NAME` before a series of edits, `session undo` to restore the preceding content state,
+and `session rollback --checkpoint NAME` to restore the saved state. Use `session checkout -o box.bzi --format bzi --template` to preserve authored BZI source with current overrides. MCP `replace_recipe` accepts a BZI source string.
 Pass `--session work.session` on each of these commands.
-`checkpoint NAME --overwrite` updates an existing checkpoint. `--message` on `apply`,
-`session edit`, `undo`, or `rollback` is part of the idempotent request. A commit records it
+`session checkpoint NAME --overwrite` updates an existing checkpoint. `--message` on `session apply`,
+`session edit`, `session undo`, or `session rollback` is part of the idempotent request. A commit records it
 in `data.message` and commit history.
 
-A `SessionReceipt` always includes `head` and `committed`. This is the receipt shape for `apply`,
+A `SessionReceipt` always includes `head` and `committed`. This is the receipt shape for `session apply`,
 `session init`, `session edit`, `session status`, `session log`, `session inspect`, `session lint`,
-`session diff`, `session build`, `session materialize`, `checkout-recipe`, `checkpoint`, `undo`, and
-`rollback`. Check `replayed` for an idempotent retry, `gate_failures` for verification failures,
+`session diff`, `session build`, `session materialize`, `session checkout`, `session checkpoint`,
+`session undo`, and `session rollback`. Check `replayed` for an idempotent retry, `gate_failures` for verification failures,
 and `materialization` for the outcome of external delivery. These other commands have their own
 successful response shapes.
 
 - `session gc --json` returns `GcReport` with `removed_objects`, `removed_pins`, and `removed_temps`.
 - `session recover --json` returns `RecoveryReport` with `head`, `recreated`, `swept` (a `GcReport`
   or `null`), and `durability_warning`. The CLI adds `committed` equal to `recreated`.
-- `describe [OP] --json` returns `tools`, `edit_ops`, and `node_ops` arrays, each with entries
+- `describe [TOPIC] --json` returns `tools`, `edit_ops`, and `node_ops` arrays for registry topics, with entries
   containing `name`, `description`, `schema`, `fields`, and `example`. `--category` selects one key.
 
 `baozi mcp --session work.session` serves the same store over JSON-RPC on stdin and stdout.

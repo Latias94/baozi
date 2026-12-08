@@ -9,10 +9,10 @@ use baozi::eval::preview::PreviewBudget;
 use baozi::eval::quality::{MeshQualityReport, analyze_scene_quality_with_cancellation};
 use baozi::eval::{EvalError, visible_occurrence_labels};
 use baozi::scene::SceneFeatureReport;
-use baozi::{CancellationToken, ImportReport};
+use baozi::{CancellationToken, ImportReport, Scene};
 use serde_json::{Value, json};
 
-use super::{importer, read, summary_counts, with_import_progress};
+use super::{discovery, importer, read, summary_counts, with_import_progress};
 use crate::cli::InspectArgs;
 use crate::output::{OutputContext, diagnostics_json};
 use tree::{SceneTree, TreeNode};
@@ -22,6 +22,12 @@ pub(super) fn run(
     cancellation: &CancellationToken,
     output: &mut OutputContext,
 ) -> Result<(), Box<dyn Error>> {
+    if args.scenes {
+        return discovery::list_scenes(&args, cancellation, output);
+    }
+    if args.deps {
+        return discovery::list_dependencies(&args, cancellation, output);
+    }
     let importer = importer(
         args.import.strict,
         args.import.gltf_strict_preset,
@@ -58,6 +64,9 @@ pub(super) fn run(
             tree.as_ref(),
             output,
         )?;
+        if args.parts {
+            write_parts(&report.scene, cancellation, output)?;
+        }
     }
     check_cancelled(cancellation)?;
     Ok(())
@@ -69,6 +78,41 @@ fn check_cancelled(cancellation: &CancellationToken) -> io::Result<()> {
             io::ErrorKind::Interrupted,
             "inspect cancelled",
         ));
+    }
+    Ok(())
+}
+
+fn occurrences(
+    scene: &Scene,
+    cancellation: &CancellationToken,
+) -> Result<Option<Vec<String>>, EvalError> {
+    match visible_occurrence_labels(
+        scene,
+        PreviewBudget::default().max_memory_bytes,
+        Some(cancellation),
+    ) {
+        Ok(labels) => Ok(Some(labels)),
+        Err(EvalError::LimitExceeded(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn write_parts(
+    scene: &Scene,
+    cancellation: &CancellationToken,
+    out: &mut OutputContext,
+) -> Result<(), Box<dyn Error>> {
+    let labels = occurrences(scene, cancellation)?;
+    out.heading("Parts:", "")?;
+    let out = out.stdout();
+    match labels {
+        None => writeln!(out, "  (truncated)")?,
+        Some(labels) if labels.is_empty() => writeln!(out, "  (none)")?,
+        Some(labels) => {
+            for label in labels {
+                writeln!(out, "  {label}")?;
+            }
+        }
     }
     Ok(())
 }
@@ -99,15 +143,7 @@ fn write_json(
     }
 
     let scene = &report.scene;
-    let occurrences = match visible_occurrence_labels(
-        scene,
-        PreviewBudget::default().max_memory_bytes,
-        Some(cancellation),
-    ) {
-        Ok(labels) => Some(labels),
-        Err(EvalError::LimitExceeded(_)) => None,
-        Err(error) => return Err(error.into()),
-    };
+    let occurrences = occurrences(scene, cancellation)?;
     let bounds = scene
         .compute_bounds()
         .map(|bounds| json!({"min": bounds.min.to_array(), "max": bounds.max.to_array()}));

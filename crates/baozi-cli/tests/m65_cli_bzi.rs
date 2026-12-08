@@ -296,6 +296,7 @@ fn session_set_uses_dimensions_and_patches_generated_definitions_in_the_same_bat
     report(
         dir,
         &[
+            "session",
             "apply",
             "parts.bzi",
             "--init",
@@ -344,10 +345,11 @@ fn session_set_uses_dimensions_and_patches_generated_definitions_in_the_same_bat
     report(
         dir,
         &[
-            "build",
+            "session",
+            "checkout",
             "--session",
             "work",
-            "--checkout-recipe",
+            "--out",
             "expanded.json",
             "--json",
         ],
@@ -538,6 +540,7 @@ fn flange_check_format_apply_edit_build_and_replay() {
     report(
         dir,
         &[
+            "session",
             "apply",
             "flange.bzi",
             "--init",
@@ -571,11 +574,14 @@ fn flange_check_format_apply_edit_build_and_replay() {
     report(
         dir,
         &[
-            "build",
+            "session",
+            "checkout",
             "--session",
             "work",
-            "--checkout-recipe",
+            "--out",
             "out.bzi",
+            "--format",
+            "bzi",
             "--template",
             "--json",
         ],
@@ -612,6 +618,7 @@ fn flange_check_format_apply_edit_build_and_replay() {
     report(
         dir,
         &[
+            "session",
             "apply",
             "out.bzi",
             "--init",

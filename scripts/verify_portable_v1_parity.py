@@ -141,7 +141,7 @@ def native_driver(binary: str, workspace: Path) -> dict:
         return run_command([binary, *args], cwd=workspace, allow_check_failure=allow_check_failure).stdout
 
     def session(*args, commit=None):
-        return checked_receipt(json.loads(cli(*args, "--session", store, "--json")), commit=commit)
+        return checked_receipt(json.loads(cli("session", *args, "--session", store, "--json")), commit=commit)
 
     check = json.loads(cli("check", fixture, "--json", allow_check_failure=True))["files"][0]
     # The CLI check DTO does not list parameters. Exercise the parser with each declared name
@@ -165,8 +165,8 @@ def native_driver(binary: str, workspace: Path) -> dict:
     build = driver_requests()["build"]
     for variant in VARIANTS:
         if variant == "overrides":
-            session("session", "edit", "--set", "param.bolt_count=6", "--set", "param.width=150mm", commit=2)
-        inspection = session("session", "inspect")
+            session("edit", "--set", "param.bolt_count=6", "--set", "param.width=150mm", commit=2)
+        inspection = session("inspect")
         lint = json.loads(cli("session", "lint", "--check-contacts", "--near-gap", "0.03",
                               "--session", store, "--json", allow_check_failure=True))
         folder = workspace / variant

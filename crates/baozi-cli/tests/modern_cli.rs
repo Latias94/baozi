@@ -45,8 +45,8 @@ fn progress_stays_on_stderr_and_quiet_keeps_identical_json() {
     }
     for args in [
         &["inspect", "first.obj", "--json"][..],
-        &["validate", "first.obj", "--json"],
-        &["validate", "first.obj", "second.obj", "--json"],
+        &["check", "first.obj", "--json"],
+        &["check", "first.obj", "second.obj", "--json"],
         &["diff", "first.obj", "second.obj", "--json"],
     ] {
         let baseline = run(dir.path(), args);
@@ -58,7 +58,7 @@ fn progress_stays_on_stderr_and_quiet_keeps_identical_json() {
         assert_eq!(progress.stdout, baseline.stdout);
         let stderr = String::from_utf8(progress.stderr).unwrap();
         assert!(stderr.contains("progress: import probe 0%"), "{stderr}");
-        if args[0] == "validate" && args.len() == 4 {
+        if args[0] == "check" && args.len() == 4 {
             let first = stderr.find("[1/2] first.obj\n").unwrap();
             let second = stderr.find("[2/2] second.obj\n").unwrap();
             assert!(first < second);
@@ -221,7 +221,7 @@ fn validates_json_with_the_same_diagnostics_as_inspect() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("partial.obj"), PARTIAL_OBJ).unwrap();
     let inspected = report(&run(dir.path(), &["inspect", "partial.obj", "--json"]));
-    let validated = report(&run(dir.path(), &["validate", "partial.obj", "--json"]));
+    let validated = report(&run(dir.path(), &["check", "partial.obj", "--json"]));
     assert_eq!(
         validated,
         json!({
@@ -235,7 +235,7 @@ fn validates_json_with_the_same_diagnostics_as_inspect() {
         validated["diagnostics"][0]["code"],
         "obj.partial_texcoord_channel"
     );
-    let plain = run(dir.path(), &["validate", "partial.obj"]);
+    let plain = run(dir.path(), &["check", "partial.obj"]);
     assert!(plain.status.success(), "{plain:?}");
     assert_eq!(plain.stdout, b"Valid asset partial.obj\n");
     assert!(
@@ -244,8 +244,8 @@ fn validates_json_with_the_same_diagnostics_as_inspect() {
             .starts_with(b"import: warning[obj.partial_texcoord_channel]:")
     );
     for args in [
-        &["validate", "partial.obj", "--json", "--strict"][..],
-        &["validate", "missing.obj", "--json"],
+        &["check", "partial.obj", "--json", "--strict"][..],
+        &["check", "missing.obj", "--json"],
     ] {
         let failed = run(dir.path(), args);
         failure(&failed, 1, "error: import ");
@@ -258,7 +258,7 @@ fn validates_multiple_inputs_in_order_and_reports_every_failure() {
     for name in ["first.obj", "second.obj"] {
         fs::write(dir.path().join(name), TRIANGLE_OBJ).unwrap();
     }
-    let passing = ["validate", "first.obj", "second.obj"];
+    let passing = ["check", "first.obj", "second.obj"];
     let expected_stdout = b"Valid asset first.obj\nValid asset second.obj\n";
     let text = run(dir.path(), &passing);
     assert!(text.status.success() && text.stderr.is_empty(), "{text:?}");
@@ -274,7 +274,7 @@ fn validates_multiple_inputs_in_order_and_reports_every_failure() {
     );
 
     let mixed = [
-        "validate",
+        "check",
         "first.obj",
         "missing.obj",
         "second.obj",
@@ -322,7 +322,7 @@ fn validates_multiple_inputs_in_order_and_reports_every_failure() {
                 .starts_with(&format!("import {path}:"))
         );
     }
-    failure(&run(dir.path(), &["validate"]), 2, "<INPUT>");
+    failure(&run(dir.path(), &["check"]), 2, "<INPUT>");
 }
 
 #[test]
@@ -337,7 +337,7 @@ fn batch_json_keeps_diagnostics_when_a_file_fails_after_import() {
     let output = run(
         dir.path(),
         &[
-            "validate",
+            "check",
             "--scene",
             "0",
             "partial.obj",
@@ -578,7 +578,7 @@ fn quiet_suppresses_text_but_keeps_json_and_errors() {
     fs::write(dir.path().join("partial.obj"), PARTIAL_OBJ).unwrap();
     for args in [
         &["-q", "inspect", "partial.obj"][..],
-        &["validate", "partial.obj", "--quiet"],
+        &["check", "partial.obj", "--quiet"],
         &[
             "convert",
             "partial.obj",
@@ -595,17 +595,14 @@ fn quiet_suppresses_text_but_keeps_json_and_errors() {
         );
     }
     assert!(dir.path().join("quiet.glb").is_file());
-    let quiet_json = run(
-        dir.path(),
-        &["--quiet", "validate", "partial.obj", "--json"],
-    );
+    let quiet_json = run(dir.path(), &["--quiet", "check", "partial.obj", "--json"]);
     assert_eq!(
         report(&quiet_json)["diagnostics"][0]["code"],
         "obj.partial_texcoord_channel"
     );
     let failed = command(
         dir.path(),
-        &["--color", "always", "validate", "--quiet", "absent.obj"],
+        &["--color", "always", "check", "--quiet", "absent.obj"],
     )
     .env("CLICOLOR_FORCE", "1")
     .output()
@@ -633,7 +630,7 @@ fn color_never_inserts_ansi_on_pipes_or_in_json() {
 
     let json = command(
         dir.path(),
-        &["--color", "always", "validate", "partial.obj", "--json"],
+        &["--color", "always", "check", "partial.obj", "--json"],
     )
     .env_remove("NO_COLOR")
     .env("CLICOLOR_FORCE", "1")
@@ -660,20 +657,20 @@ fn selects_source_scene_and_rejects_it_for_other_importers() {
     assert_eq!(
         report(&run(
             dir.path(),
-            &["validate", "multi.gltf", "--scene", "1", "--json"]
+            &["check", "multi.gltf", "--scene", "1", "--json"]
         ))["valid"],
         true
     );
     let bad_index = run(
         dir.path(),
-        &["validate", "multi.gltf", "--scene", "2", "--json"],
+        &["check", "multi.gltf", "--scene", "2", "--json"],
     );
     failure(&bad_index, 1, "error: import multi.gltf");
 
     fs::write(dir.path().join("partial.obj"), PARTIAL_OBJ).unwrap();
     for prefix in [
         &["inspect", "partial.obj"][..],
-        &["validate", "partial.obj"],
+        &["check", "partial.obj"],
         &["convert", "partial.obj", "out.glb"],
     ] {
         let args = [prefix, &["--scene", "0", "--json"]].concat();

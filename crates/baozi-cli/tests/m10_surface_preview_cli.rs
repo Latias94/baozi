@@ -119,7 +119,17 @@ fn declarative_sweep_surface_maps_and_decal_render_through_asset_and_session_del
     assert_eq!(panel["coverage"]["fallback_texture_triangles"], 0);
     assert_ne!(png(dir, "plain.png"), png(dir, "inspected.png"));
 
-    let applied = run(dir, &["apply", "rail.bzi", "--session", "work", "--init"]);
+    let applied = run(
+        dir,
+        &[
+            "session",
+            "apply",
+            "rail.bzi",
+            "--session",
+            "work",
+            "--init",
+        ],
+    );
     assert_eq!(applied["committed"], true);
     let mut args = vec![
         "session",

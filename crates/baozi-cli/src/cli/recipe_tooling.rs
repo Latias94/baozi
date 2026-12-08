@@ -2,27 +2,65 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 
-use super::FailOn;
+use super::{FailOn, ImportArgs};
 
 #[derive(Args)]
 pub(crate) struct CheckArgs {
-    /// Recipe files (.bzi or .json). Use - once to read stdin.
-    #[arg(value_name = "FILE", required = true)]
-    pub(crate) files: Vec<PathBuf>,
-    /// Override a declared parameter. Malformed items or repeated keys return status 2.
+    /// Recipe files (.bzi or .json) or 3D assets. Use - once to read a recipe from stdin.
+    #[arg(value_name = "INPUT", required = true)]
+    pub(crate) inputs: Vec<PathBuf>,
+    /// Override a declared recipe parameter. Malformed items or repeated keys return status 2.
     #[arg(long = "param", value_name = "KEY=VALUE")]
     pub(crate) params: Vec<String>,
-    /// Return status 1 at this severity or higher.
-    #[arg(long, value_enum, default_value_t = FailOn::Error)]
-    pub(crate) fail_on: FailOn,
+    /// Return status 1 at this recipe diagnostic severity or higher [default: error].
+    #[arg(long, value_enum)]
+    pub(crate) fail_on: Option<FailOn>,
     /// Write one structured check report to stdout.
     #[arg(long)]
     pub(crate) json: bool,
+    /// Report asset import and batch progress to stderr.
+    #[arg(long)]
+    pub(crate) progress: bool,
+    /// Select the zero-based source scene in a glTF, GLB, or VRM asset.
+    #[arg(long, value_name = "INDEX")]
+    pub(crate) scene: Option<usize>,
+    #[command(flatten)]
+    pub(crate) import: ImportArgs,
 }
 
 impl CheckArgs {
-    pub(crate) fn check_flags(&self) -> Result<(), &'static str> {
-        check_stdin(&self.files)
+    pub(crate) fn checks_recipes(&self) -> Result<bool, &'static str> {
+        let mut recipes = self.inputs.iter().map(|path| {
+            path == Path::new("-")
+                || path.extension().is_some_and(|extension| {
+                    extension.eq_ignore_ascii_case("bzi") || extension.eq_ignore_ascii_case("json")
+                })
+        });
+        let recipe = recipes.next().expect("check requires an input");
+        if recipes.any(|other| other != recipe) {
+            return Err("cannot mix recipe and 3D asset inputs in one check");
+        }
+        if recipe {
+            check_stdin(&self.inputs)?;
+            if self.import.strict
+                || self.import.gltf_strict_preset.is_some()
+                || self.scene.is_some()
+                || self.progress
+                || self.import.limits.has_overrides()
+            {
+                return Err(
+                    "--strict, --gltf-strict-preset, --scene, --progress, and import limit flags require 3D asset inputs",
+                );
+            }
+        } else {
+            if !self.params.is_empty() || self.fail_on.is_some() {
+                return Err("--param and --fail-on require recipe inputs");
+            }
+            if self.import.gltf_strict_preset.is_some() && !self.import.strict {
+                return Err("--gltf-strict-preset requires --strict");
+            }
+        }
+        Ok(recipe)
     }
 }
 

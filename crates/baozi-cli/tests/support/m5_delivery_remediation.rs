@@ -25,6 +25,7 @@ fn later_delivery_protects_captured_native_models_and_sidecars() {
     let applied = session(
         dir,
         &[
+            "session",
             "apply",
             "asset.bzi",
             "--init",
@@ -58,7 +59,13 @@ fn later_delivery_protects_captured_native_models_and_sidecars() {
     write_recipe(dir, "candidate.bzi", &recipe);
     session(
         dir,
-        &["apply", "candidate.bzi", "--asset-root", "candidate"],
+        &[
+            "session",
+            "apply",
+            "candidate.bzi",
+            "--asset-root",
+            "candidate",
+        ],
         0,
     );
 
@@ -114,6 +121,7 @@ fn dry_run_checks_existing_and_prospective_session_paths() {
     let protected = session(
         dir,
         &[
+            "session",
             "apply",
             "box.bzi",
             "--init",
@@ -130,6 +138,7 @@ fn dry_run_checks_existing_and_prospective_session_paths() {
         &run(
             dir,
             &[
+                "session",
                 "apply",
                 "box.bzi",
                 "--init",
@@ -177,7 +186,7 @@ fn inspect_contacts_reports_audit_gates_and_keeps_the_definition() {
         {"source": "block", "name": "b", "transform": {"translate": [0.8, 0.2, 0.1]}},
     ]);
     write_recipe(dir, "overlap.bzi", &recipe);
-    session(dir, &["apply", "overlap.bzi", "--init"], 0);
+    session(dir, &["session", "apply", "overlap.bzi", "--init"], 0);
 
     let inspected = session(
         dir,
@@ -224,7 +233,7 @@ fn build_samples_previews_and_audits_and_accepts_bake_clip() {
         {"clip": "slide", "target": "mover", "timestamps": [0, 1], "values": {"translation": [[3, 0, 0], [5, 0, 0]]}},
     ]);
     write_recipe(dir, "moving.bzi", &recipe);
-    session(dir, &["apply", "moving.bzi", "--init"], 0);
+    session(dir, &["session", "apply", "moving.bzi", "--init"], 0);
 
     let render = [
         "session", "build", "--view", "front", "--size", "64", "--render",

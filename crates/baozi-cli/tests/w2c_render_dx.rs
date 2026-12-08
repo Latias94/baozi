@@ -126,7 +126,7 @@ fn render_and_build_share_named_views_and_mode_aliases() {
 }
 
 #[test]
-fn build_inspection_flags_require_render_and_conflict_with_session() {
+fn build_inspection_flags_require_render_and_are_unavailable_for_checkout() {
     let temp = tempfile::tempdir().unwrap();
     for option in [
         &["--studio-ibl"][..],
@@ -141,15 +141,16 @@ fn build_inspection_flags_require_render_and_conflict_with_session() {
         assert!(String::from_utf8_lossy(&error.stderr).contains("--render"));
 
         let mut checkout = vec![
-            "build",
+            "session",
+            "checkout",
             "--session",
             "work",
-            "--checkout-recipe",
+            "--out",
             "output.bzi",
         ];
         checkout.extend(option);
         let error = cli(temp.path(), &checkout, 2);
-        assert!(String::from_utf8_lossy(&error.stderr).contains("cannot be used with"));
+        assert!(String::from_utf8_lossy(&error.stderr).contains("unexpected argument"));
     }
 }
 

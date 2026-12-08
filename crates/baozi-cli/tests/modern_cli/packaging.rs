@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn formats_uses_the_runtime_registries_and_sorted_cli_values() {
     let dir = tempfile::tempdir().unwrap();
-    let formatted = report(&run(dir.path(), &["formats", "--json"]));
+    let formatted = report(&run(dir.path(), &["describe", "formats", "--json"]));
     let import_records = Importer::default()
         .registry()
         .formats()
@@ -24,7 +24,7 @@ fn formats_uses_the_runtime_registries_and_sorted_cli_values() {
             "targets": ["bevy", "godot", "unity", "unreal", "web"],
         })
     );
-    let human = run(dir.path(), &["formats"]);
+    let human = run(dir.path(), &["describe", "formats"]);
     assert!(human.status.success(), "{human:?}");
     let text = std::str::from_utf8(&human.stdout).unwrap();
     for heading in [
@@ -68,16 +68,8 @@ fn generators_cover_all_shells_and_manual_pages() {
         let script = std::str::from_utf8(&output.stdout).unwrap();
         assert!(script.contains(signature), "{shell}: missing {signature}");
         for subcommand in [
-            "build",
-            "check",
-            "fmt",
-            "list-scenes",
-            "formats",
-            "lint",
-            "render",
-            "apply",
-            "session",
-            "mcp",
+            "build", "check", "fmt", "convert", "inspect", "lint", "render", "diff", "apply",
+            "session", "mcp", "describe",
         ] {
             assert!(script.contains(subcommand), "{shell}: missing {subcommand}");
         }
@@ -93,24 +85,20 @@ fn generators_cover_all_shells_and_manual_pages() {
         );
     }
     let pages = [
-        "baozi-apply.1",
         "baozi-build.1",
-        "baozi-checkout-recipe.1",
-        "baozi-checkpoint.1",
-        "baozi-completions.1",
+        "baozi-check.1",
         "baozi-convert.1",
         "baozi-describe.1",
         "baozi-diff.1",
-        "baozi-formats.1",
+        "baozi-fmt.1",
         "baozi-inspect.1",
         "baozi-lint.1",
-        "baozi-list-deps.1",
-        "baozi-list-scenes.1",
-        "baozi-man.1",
         "baozi-mcp.1",
         "baozi-render.1",
-        "baozi-rollback.1",
+        "baozi-session-apply.1",
         "baozi-session-build.1",
+        "baozi-session-checkout.1",
+        "baozi-session-checkpoint.1",
         "baozi-session-diff.1",
         "baozi-session-edit.1",
         "baozi-session-gc.1",
@@ -120,10 +108,10 @@ fn generators_cover_all_shells_and_manual_pages() {
         "baozi-session-log.1",
         "baozi-session-materialize.1",
         "baozi-session-recover.1",
+        "baozi-session-rollback.1",
         "baozi-session-status.1",
+        "baozi-session-undo.1",
         "baozi-session.1",
-        "baozi-undo.1",
-        "baozi-validate.1",
         "baozi.1",
     ];
     let folder = dir.path().join("share/man1");
@@ -156,6 +144,9 @@ fn generators_cover_all_shells_and_manual_pages() {
             ],
             "baozi-diff.1" => &["--pose-at", "--clip", "name:"],
             "baozi-convert.1" => &["--bake-frame", "--bake-clip", "name:"],
+            "baozi-check.1" => &["--param", "--fail-on", "--json", "--strict"],
+            "baozi-fmt.1" => &["--check", "--stdout", "--json"],
+            "baozi-inspect.1" => &["--scenes", "--deps", "--parts"],
             "baozi-session-build.1" => &[
                 "--lint",
                 "--pose-at",
@@ -180,30 +171,14 @@ fn generators_cover_all_shells_and_manual_pages() {
                 "--strict",
                 "--no-strict",
             ],
-            "baozi-apply.1" | "baozi-session-lint.1" => &["--strict", "--no-strict"],
+            "baozi-session-apply.1" | "baozi-session-lint.1" => &["--strict", "--no-strict"],
+            "baozi-session-checkout.1" => &["--out", "--format", "--dry-run"],
             "baozi-mcp.1" => &["--session", "--read-only", "--max-message-bytes"],
             _ => &[],
         };
         let unescaped = generated.replace("\\-", "-");
         for flag in flags {
             assert!(unescaped.contains(flag), "{page}: missing {flag}");
-        }
-        if page == "baozi.1" {
-            for (heading, flags) in [
-                ("BAOZI CHECK", ["--param", "--fail-on", "--json"]),
-                ("BAOZI FMT", ["--check", "--stdout", "--json"]),
-            ] {
-                let section = unescaped
-                    .split_once(&format!(r#".SH "{heading}""#))
-                    .unwrap_or_else(|| panic!("missing {heading}"))
-                    .1
-                    .split("\n.SH ")
-                    .next()
-                    .unwrap();
-                for flag in flags {
-                    assert!(section.contains(flag), "{heading}: missing {flag}");
-                }
-            }
         }
         let option_section = |flag: &str| {
             let heading = format!("\\fB{flag}\\fR");

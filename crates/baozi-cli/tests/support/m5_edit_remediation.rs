@@ -19,7 +19,7 @@ fn set_replays_on_the_original_baseline_after_template_detachment() {
     recipe["params"] = json!({"width": {"type": "float", "default": 1}});
     recipe["defs"]["block"]["size"][0] = json!({"$param": "width"});
     write_recipe(dir, "template.bzi", &recipe);
-    let initial = session(dir, &["apply", "template.bzi", "--init"], 0);
+    let initial = session(dir, &["session", "apply", "template.bzi", "--init"], 0);
     let force = [
         "session",
         "edit",
@@ -179,7 +179,7 @@ fn set_previews_parameter_changes_and_patches_a_new_array_element() {
     });
     recipe["roots"] = json!([{"source": "group.with.dots"}]);
     write_recipe(dir, "group.bzi", &recipe);
-    session(dir, &["apply", "group.bzi", "--init"], 0);
+    session(dir, &["session", "apply", "group.bzi", "--init"], 0);
     let edit = [
         "session",
         "edit",
@@ -298,6 +298,7 @@ fn gltf_preset_edits_use_the_transaction_baseline_and_keep_format_requirements()
     );
 
     let apply = [
+        "session",
         "apply",
         "box.bzi",
         "--strict",
@@ -319,6 +320,7 @@ fn gltf_preset_edits_use_the_transaction_baseline_and_keep_format_requirements()
     let khronos = session(
         &dir,
         &[
+            "session",
             "apply",
             "box.bzi",
             "--gltf-strict-preset",

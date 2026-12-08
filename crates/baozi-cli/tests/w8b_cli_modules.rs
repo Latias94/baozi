@@ -121,6 +121,7 @@ part block(width: length) -> shape { box(width, 10mm, 20mm) }
     let apply = run(
         dir,
         &[
+            "session",
             "apply",
             input,
             "--init",
@@ -175,10 +176,11 @@ part block(width: length) -> shape { box(width, 10mm, 20mm) }
     run(
         dir,
         &[
-            "build",
+            "session",
+            "checkout",
             "--session",
             "work",
-            "--checkout-recipe",
+            "--out",
             "expanded.json",
         ],
         None,
@@ -315,7 +317,14 @@ node { source: stock, name: base, rigid_body: { kind: static }, children: [
     assert_eq!(check["passed"], true);
     let apply = run(
         dir,
-        &["apply", "wrist.bzi", "--init", "--session", "wrist"],
+        &[
+            "session",
+            "apply",
+            "wrist.bzi",
+            "--init",
+            "--session",
+            "wrist",
+        ],
         None,
         0,
     );

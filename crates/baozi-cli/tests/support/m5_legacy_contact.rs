@@ -110,6 +110,7 @@ fn mating_budget_exhaustion_preserves_legacy_lint_exit_but_blocks_session_lint()
     let store = store.to_str().unwrap();
     let asset = asset.to_str().unwrap();
     setup(&[
+        "session",
         "apply",
         recipe.to_str().unwrap(),
         "--init",

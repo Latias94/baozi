@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use baozi::ImportLimits;
 use baozi::formats::gltf::GltfStrictPreset;
 use baozi::session::GltfStrictPresetRecord;
-use clap::{Args, Parser, Subcommand, ValueEnum, builder::TypedValueParser as _};
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum, builder::TypedValueParser as _};
 
 pub(crate) use build::{
     AssetRenderArgs, BuildArgs, BuildQuality, RenderModeArg, RenderViewArg, cli_model_budget,
@@ -20,10 +20,7 @@ pub(crate) use delivery::{
     RenderMode, RenderView, SweepArgs,
 };
 pub(crate) use recipe_tooling::{CheckArgs, FmtArgs};
-use session::{
-    ApplyArgs, CheckoutArgs, CheckpointArgs, DescribeArgs, McpArgs, RollbackArgs, SessionArgs,
-    UndoArgs,
-};
+use session::{McpArgs, SessionArgs};
 
 pub(crate) mod asset_render {
     use clap::ValueEnum;
@@ -52,10 +49,12 @@ pub(crate) mod asset_render {
 #[command(
     name = "baozi",
     version,
-    about = "Inspect, audit, render, and convert 3D assets",
-    long_about = "Inspect, compare, audit, preview, and convert 3D assets on disk. Use \
-        `baozi formats` to see the formats this build can read and write.",
-    after_help = "EXAMPLES:\n  baozi lint model.glb --target web --json\n  baozi render model.glb preview.png --mode clay,normals\n  baozi convert model.obj model.glb --target bevy\n\n\
+    disable_help_subcommand = true,
+    about = "Build, check, and work with 3D assets and procedural recipes",
+    long_about = "Build and preview procedural models, check and convert 3D assets, and edit \
+        recipes in persistent sessions. Use `baozi describe formats` to see the formats this \
+        build can read and write.",
+    after_help = "EXAMPLES:\n  baozi describe formats\n  baozi build model.bzi out.glb\n  baozi check model.bzi\n  baozi inspect model.glb --parts\n  baozi render model.bzi preview.png --mode shaded --vlm-hud\n\n\
         EXIT STATUS:\n  0  Success (or matching scenes)\n  1  Lint threshold reached or operation failed\n  2  Invalid command-line usage\n  3  Scenes differ\n  130  Interrupted"
 )]
 pub(crate) struct Cli {
@@ -81,46 +80,6 @@ pub(crate) enum ColorChoice {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    /// Print an asset's scene summary and diagnostics.
-    ///
-    /// Report bounds, geometry and resource counts, and the imported scene's
-    /// coordinate conventions. JSON includes import diagnostics and visible occurrence labels.
-    #[command(after_help = "Use `baozi list-scenes INPUT` to find indices for --scene.")]
-    Inspect(InspectArgs),
-    /// Import one or more assets and check their scene structure.
-    ///
-    /// Use --strict to reject recoverable import problems. With --json, a single
-    /// input produces a report on success. Multiple inputs produce one batch
-    /// report with per-file results, even when some files fail.
-    Validate(ValidateArgs),
-    /// List source scenes without importing geometry.
-    ///
-    /// Indices are zero-based. Formats without a scene catalog usually report
-    /// one unnamed scene at index zero.
-    ListScenes(ListingArgs),
-    /// List external assets referenced by the source.
-    ///
-    /// Report authored references, resolved paths, and whether each dependency
-    /// is required without loading the full scene.
-    ListDeps(ListingArgs),
-    /// Compare two imported scenes. Returns status 3 when they differ.
-    ///
-    /// Compare scene summaries and mesh connectivity, and optionally evaluate
-    /// both scenes at a given time. Numeric comparisons use an absolute tolerance.
-    /// Add --visual for a comparison in shared metric space. An inconclusive visual
-    /// comparison also returns status 3.
-    #[command(after_help = "Use --pose-at with --clip to sample a clip other than the first.")]
-    Diff(DiffArgs),
-    /// Audit an asset's geometry, physical bounds, textures, and export losses.
-    ///
-    /// Findings include stable diagnostic codes and suggested fixes when available.
-    /// The report is written even when findings meet the --fail-on threshold.
-    Lint(LintArgs),
-    /// Render diagnostic PNGs from an asset or a bzi 1 recipe on the CPU.
-    ///
-    /// Render geometry, material appearance, or physical contacts in orthographic views.
-    /// JSON reports the geometry and pixel coverage for each output.
-    Render(AssetRenderArgs),
     /// Compile a Recipe v1 JSON or bzi 1 text file for preview or asset export.
     ///
     /// Recipes use +Y up by default. Set `option up_axis = +Z` in bzi 1 for Z-up.
@@ -133,7 +92,12 @@ pub(crate) enum Command {
         mut_arg("clip_plane", |arg| build::clip_plane_arg(arg).requires("render"))
     )]
     Build(BuildArgs),
-    /// Check recipe syntax, parameters, and references without building geometry.
+    /// Check recipes or validate imported 3D assets.
+    ///
+    /// Check syntax, units, parameters, and references in .bzi and .json recipes or stdin (-).
+    /// For asset files, import each input and validate its scene structure. Check recipes
+    /// and assets in separate invocations. Use --strict to reject recoverable import problems.
+    #[command(mut_arg("gltf_strict_preset", |arg| arg.requires(clap::builder::Resettable::Reset)))]
     Check(CheckArgs),
     /// Format bzi 1 source without evaluating it.
     Fmt(FmtArgs),
@@ -142,52 +106,61 @@ pub(crate) enum Command {
     /// Conversions are lenient by default. Use --strict for import and
     /// --loss-policy strict to reject export losses independently.
     #[command(
-        after_help = "Use `baozi formats` to list the output formats, presets, and engine targets."
+        after_help = "Use `baozi describe formats` to list the output formats, presets, and engine targets."
     )]
     Convert(ConvertArgs),
-    /// Show supported input and output formats, presets, spaces, and engine targets.
+    /// Summarize an asset or list its scenes, dependencies, or focusable parts.
     ///
-    /// Lists the formats registered by this build, with their IDs and file
-    /// extensions.
-    Formats {
-        /// Write the sorted capability lists as JSON to stdout.
-        #[arg(long)]
-        json: bool,
-    },
+    /// Report bounds, geometry and resource counts, and coordinate conventions. JSON includes
+    /// import diagnostics and visible occurrence labels. Use --scenes or --deps to discover
+    /// source metadata without importing geometry.
+    #[command(after_help = "Use `baozi inspect INPUT --scenes` to find indices for --scene.")]
+    Inspect(InspectArgs),
+    /// Audit geometry, physical contacts, kinematic sweeps, textures, and export losses.
+    ///
+    /// Findings include stable diagnostic codes and suggested fixes when available.
+    /// The report is written even when findings meet the --fail-on threshold.
+    Lint(LintArgs),
+    /// Render diagnostic PNGs from an asset or a bzi 1 recipe on the CPU.
+    ///
+    /// Render geometry, material appearance, or physical contacts in orthographic views.
+    /// JSON reports the geometry and pixel coverage for each output.
+    Render(AssetRenderArgs),
+    /// Compare two imported scenes. Returns status 3 when they differ.
+    ///
+    /// Compare scene summaries and mesh connectivity, and optionally evaluate
+    /// both scenes at a given time. Numeric comparisons use an absolute tolerance.
+    /// Add --visual for a comparison in shared metric space. An inconclusive visual
+    /// comparison also returns status 3.
+    #[command(after_help = "Use --pose-at with --clip to sample a clip other than the first.")]
+    Diff(DiffArgs),
+    /// Edit recipes and manage history in a persistent transactional session.
+    #[command(
+        after_help = "Use `baozi session apply RECIPE --session DIR --init` to start from a recipe."
+    )]
+    Session(SessionArgs),
+    /// Serve a session over newline-delimited MCP on stdin and stdout.
+    Mcp(McpArgs),
+    /// Look up modeling and edit operations, standard BZI modules, and supported formats.
+    #[command(mut_arg("topic", |arg| arg.value_parser(
+        clap::builder::StringValueParser::new().map(described_operation)
+    )))]
+    Describe(DescribeArgs),
     /// Generate a shell completion script for baozi.
-    #[command(after_help = "Redirect stdout to the completion file used by your shell.")]
+    #[command(
+        hide = true,
+        after_help = "Redirect stdout to the completion file used by your shell."
+    )]
     Completions { shell: CompletionShell },
     /// Generate section 1 manual pages.
     ///
     /// Print baozi(1) to stdout, or use --out-dir to write the manual set.
-    /// The check and fmt command guides are included in baozi(1).
+    #[command(hide = true)]
     Man {
         /// Write the manual set to this directory, creating it if needed.
         #[arg(long, value_name = "DIR")]
         out_dir: Option<PathBuf>,
     },
-    /// Initialize, inspect, edit, and maintain a persistent recipe session.
-    #[command(
-        after_help = "Related commands: apply, checkout-recipe, checkpoint, undo, rollback, describe, mcp."
-    )]
-    Session(SessionArgs),
-    /// Import a Recipe v1 file as a verified session commit.
-    Apply(ApplyArgs),
-    /// Export a recipe revision for use outside the session.
-    CheckoutRecipe(CheckoutArgs),
-    /// Create, list, or delete named history checkpoints.
-    Checkpoint(CheckpointArgs),
-    /// Restore the next state on the session's undo chain as a new commit.
-    Undo(UndoArgs),
-    /// Restore a specific history state as a new commit.
-    Rollback(RollbackArgs),
-    /// Describe session tools, modeling operations, or standard BZI modules.
-    #[command(mut_arg("op", |arg| arg.value_parser(
-        clap::builder::StringValueParser::new().map(described_operation)
-    )))]
-    Describe(DescribeArgs),
-    /// Serve the session over newline-delimited MCP on stdin and stdout.
-    Mcp(McpArgs),
 }
 
 impl Command {
@@ -196,10 +169,8 @@ impl Command {
             Self::Convert(args) => args.check_flags(),
             Self::Render(args) => args.asset.check_flags(),
             Self::Build(args) => args.check_flags(),
-            Self::Check(args) => args.check_flags(),
             Self::Fmt(args) => args.check_flags(),
             Self::Lint(args) => args.contacts.check_flags(args.sweep.kinematic_sweep),
-            Self::Apply(args) => args.edit.check_flags(),
             Self::Session(args) => args.command.check_flags(),
             Self::Mcp(args) if args.init && args.read_only => {
                 Err("--init conflicts with --read-only")
@@ -211,8 +182,6 @@ impl Command {
     pub(crate) fn is_json(&self) -> bool {
         match self {
             Self::Inspect(args) => args.json,
-            Self::Validate(args) => args.json,
-            Self::ListScenes(args) | Self::ListDeps(args) => args.json,
             Self::Diff(args) => args.json,
             Self::Lint(args) => args.json,
             Self::Render(args) => args.asset.json,
@@ -220,15 +189,40 @@ impl Command {
             Self::Check(args) => args.json,
             Self::Fmt(args) => args.json,
             Self::Convert(args) => args.json,
-            Self::Formats { json } => *json,
             Self::Session(args) => args.command.is_json(),
-            Self::Apply(args) => args.edit.path.json,
-            Self::CheckoutRecipe(args) => args.path.json,
-            Self::Checkpoint(args) => args.path.json,
-            Self::Undo(args) => args.path.json,
-            Self::Rollback(args) => args.undo.path.json,
             Self::Describe(args) => args.json,
             Self::Mcp(_) | Self::Completions { .. } | Self::Man { .. } => false,
+        }
+    }
+}
+
+#[derive(Args)]
+pub(crate) struct DescribeArgs {
+    /// Operation or topic, such as extrude, formats, std, std/fasteners, or std/profiles.
+    #[arg(value_name = "TOPIC")]
+    pub(crate) topic: Option<String>,
+    /// Limit results to a registry category.
+    #[arg(long, value_enum)]
+    pub(crate) category: Option<RegistryCategory>,
+    /// Write the full description as JSON.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+#[value(rename_all = "snake_case")]
+pub(crate) enum RegistryCategory {
+    Tools,
+    EditOps,
+    NodeOps,
+}
+
+impl RegistryCategory {
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Self::Tools => "tools",
+            Self::EditOps => "edit_ops",
+            Self::NodeOps => "node_ops",
         }
     }
 }
@@ -238,11 +232,19 @@ fn described_operation(name: String) -> String {
         "paint" => "paint_material",
         "translate" | "rotate" | "rotate_x" | "rotate_y" | "rotate_z" | "scale" => "transform",
         "union" | "difference" | "intersect" => "boolean",
-        "material" => "set_material",
-        "texture" => "set_texture",
-        "mating" => "add_mating",
-        "node" | "placement" | "root" | "joint" | "rigid_body" => "add_root",
-        "mimic" | "virtual_inertia" | "disable_collision_with" => "upsert_root",
+        "material" | "set_material" => "upsert_material",
+        "texture" | "set_texture" => "upsert_texture",
+        "mating"
+        | "add_mating"
+        | "add_root"
+        | "node"
+        | "placement"
+        | "root"
+        | "joint"
+        | "rigid_body"
+        | "mimic"
+        | "virtual_inertia"
+        | "disable_collision_with" => "upsert_root",
         "cut_on" | "boss_on" | "face_frame" => "face_feature",
         "polyline_3d" => "sweep",
         "decal" | "radial_dial" | "badge" | "mesh_card" => "project_decal",
@@ -251,6 +253,7 @@ fn described_operation(name: String) -> String {
         "profiles" => "std/profiles",
         "bake" => "bake_surface_maps",
         "uv" => "auto_uv",
+        "in_box" => "tag_faces",
         _ => return name,
     }
     .into()
@@ -302,6 +305,7 @@ pub(crate) struct ImportArgs {
 }
 
 #[derive(Args, Default)]
+#[group(id = "import_limits")]
 pub(crate) struct LimitsArgs {
     /// Maximum bytes in one input, embedded resource, or encoded texture source.
     #[arg(long, value_name = "BYTES")]
@@ -318,6 +322,16 @@ pub(crate) struct LimitsArgs {
     /// Maximum number of meshes in the imported or baked scene.
     #[arg(long, value_name = "COUNT")]
     max_meshes: Option<usize>,
+}
+
+impl LimitsArgs {
+    fn has_overrides(&self) -> bool {
+        self.max_file_bytes.is_some()
+            || self.max_total_bytes.is_some()
+            || self.max_vertices.is_some()
+            || self.max_indices.is_some()
+            || self.max_meshes.is_some()
+    }
 }
 
 impl From<&LimitsArgs> for ImportLimits {
@@ -337,6 +351,9 @@ impl From<&LimitsArgs> for ImportLimits {
 }
 
 #[derive(Args)]
+#[command(group(ArgGroup::new("discovery").args(["scenes", "deps"]).conflicts_with_all([
+    "tree", "features", "quality", "parts", "scene", "progress", "gltf_strict_preset", "import_limits"
+])))]
 pub(crate) struct InspectArgs {
     pub(crate) input: PathBuf,
     /// Write JSON to stdout.
@@ -354,39 +371,20 @@ pub(crate) struct InspectArgs {
     /// Include surface defects, watertightness, area, and signed volume.
     #[arg(long)]
     pub(crate) quality: bool,
+    /// List visible occurrence paths for --focus-part.
+    #[arg(long)]
+    pub(crate) parts: bool,
+    /// List zero-based source scene indices and names without importing geometry.
+    #[arg(long)]
+    pub(crate) scenes: bool,
+    /// List external dependencies without importing geometry.
+    #[arg(long)]
+    pub(crate) deps: bool,
     /// Select the zero-based source scene in a glTF, GLB, or VRM asset.
     #[arg(long, value_name = "INDEX")]
     pub(crate) scene: Option<usize>,
     #[command(flatten)]
     pub(crate) import: ImportArgs,
-}
-
-#[derive(Args)]
-pub(crate) struct ValidateArgs {
-    #[arg(value_name = "INPUT", required = true)]
-    pub(crate) inputs: Vec<PathBuf>,
-    /// Write a validation report to stdout as JSON.
-    #[arg(long)]
-    pub(crate) json: bool,
-    /// Report stage and batch progress to stderr.
-    #[arg(long)]
-    pub(crate) progress: bool,
-    /// Select the zero-based source scene in a glTF, GLB, or VRM asset.
-    #[arg(long, value_name = "INDEX")]
-    pub(crate) scene: Option<usize>,
-    #[command(flatten)]
-    pub(crate) import: ImportArgs,
-}
-
-#[derive(Args)]
-pub(crate) struct ListingArgs {
-    pub(crate) input: PathBuf,
-    /// Write JSON to stdout.
-    #[arg(long)]
-    pub(crate) json: bool,
-    /// Import using Baozi's strict mode.
-    #[arg(long)]
-    pub(crate) strict: bool,
 }
 
 #[derive(Args)]

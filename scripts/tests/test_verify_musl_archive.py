@@ -197,10 +197,10 @@ class ArchiveTests(unittest.TestCase):
 class CliChecksTests(unittest.TestCase):
     commands = (
         ("--version",),
-        ("formats", "--json"),
+        ("describe", "formats", "--json"),
         ("check", "/work/part.bzi", "--json"),
         ("fmt", "--check", "/work/part.bzi"),
-        ("apply", "/work/part.bzi", "--init", "--session", "/work/sess", "--json"),
+        ("session", "apply", "/work/part.bzi", "--init", "--session", "/work/sess", "--json"),
         ("session", "inspect", "--session", "/work/sess", "--json"),
         ("session", "edit", "--session", "/work/sess", "--set", "param.width=140mm", "--json"),
         ("session", "inspect", "--session", "/work/sess", "--json"),

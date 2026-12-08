@@ -7,17 +7,23 @@ use baozi::{AssetPath, CancellationToken, DependencyKind};
 use serde_json::json;
 
 use super::importer;
-use crate::cli::ListingArgs;
+use crate::cli::InspectArgs;
 use crate::output::OutputContext;
 
 pub(super) fn list_scenes(
-    args: ListingArgs,
+    args: &InspectArgs,
     cancellation: &CancellationToken,
     out: &mut OutputContext,
 ) -> Result<(), Box<dyn Error>> {
-    let scenes = importer(args.strict, None, Default::default(), None, cancellation)
-        .list_scenes_file(&args.input)
-        .map_err(|error| format!("list scenes {}: {error}", args.input.display()))?;
+    let scenes = importer(
+        args.import.strict,
+        None,
+        Default::default(),
+        None,
+        cancellation,
+    )
+    .list_scenes_file(&args.input)
+    .map_err(|error| format!("list scenes {}: {error}", args.input.display()))?;
     if args.json {
         out.json_array(scenes.iter().map(|scene| {
             json!({
@@ -38,13 +44,19 @@ pub(super) fn list_scenes(
 }
 
 pub(super) fn list_dependencies(
-    args: ListingArgs,
+    args: &InspectArgs,
     cancellation: &CancellationToken,
     out: &mut OutputContext,
 ) -> Result<(), Box<dyn Error>> {
-    let deps = importer(args.strict, None, Default::default(), None, cancellation)
-        .list_dependencies_file(&args.input)
-        .map_err(|error| format!("list dependencies {}: {error}", args.input.display()))?;
+    let deps = importer(
+        args.import.strict,
+        None,
+        Default::default(),
+        None,
+        cancellation,
+    )
+    .list_dependencies_file(&args.input)
+    .map_err(|error| format!("list dependencies {}: {error}", args.input.display()))?;
     if args.json {
         out.json_array(deps.iter().map(|dep| {
             json!({

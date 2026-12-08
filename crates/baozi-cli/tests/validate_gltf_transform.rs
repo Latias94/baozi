@@ -11,7 +11,7 @@ fn validate_strict_rejects_shear_but_lenient_reports_a_warning() {
     .unwrap();
     let validate = || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_baozi"));
-        command.current_dir(dir.path()).arg("validate").arg(&path);
+        command.current_dir(dir.path()).arg("check").arg(&path);
         command
     };
     let strict = validate().arg("--strict").output().unwrap();

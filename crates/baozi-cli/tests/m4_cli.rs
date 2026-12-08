@@ -77,14 +77,7 @@ fn build_audits_the_sampled_pose_and_does_not_publish_on_failure() {
         &build(
             dir,
             "rejected.glb",
-            &[
-                "--lint",
-                "--check-contacts",
-                "--pose-at",
-                "0.5",
-                "--clip",
-                "spin",
-            ],
+            &["--check-contacts", "--pose-at", "0.5", "--clip", "spin"],
         ),
         1,
     );
@@ -131,7 +124,6 @@ fn build_audits_the_sampled_pose_and_does_not_publish_on_failure() {
         &["--lint", "--mode", "contact"],
         &["--lint", "--clip", "spin"],
         &["--pose-at", "0.5"],
-        &["--check-contacts"],
         &["--lint", "--warn-on-near-gap"],
         &["--lint", "--contact-tolerance", "0.001"],
         &["--lint", "--near-gap", "0.002"],

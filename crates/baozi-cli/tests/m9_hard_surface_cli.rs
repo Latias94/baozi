@@ -127,7 +127,14 @@ fn hard_surface_graph_builds_renders_and_reports_spatial_summary() {
 
     let applied = run(
         dir,
-        &["apply", "housing.bzi", "--session", "work", "--init"],
+        &[
+            "session",
+            "apply",
+            "housing.bzi",
+            "--session",
+            "work",
+            "--init",
+        ],
     );
     assert_eq!(applied["committed"], true);
     let built = run(
