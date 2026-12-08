@@ -76,6 +76,18 @@ fn operations_match_the_registry_snapshots() {
 }
 
 #[test]
+fn describe_decal_aliases_match_project_decal() {
+    let project_decal = registry::describe(Some("project_decal")).unwrap();
+    for alias in ["decal_pattern", "mesh_card", "decal_card"] {
+        assert_eq!(
+            registry::describe(Some(alias)).unwrap(),
+            project_decal,
+            "{alias}"
+        );
+    }
+}
+
+#[test]
 fn describe_sweep_exposes_legacy_and_tagged_paths_with_exclusive_scales() {
     let description = registry::describe(Some("sweep")).unwrap();
     let schema = &description["node_ops"][0]["schema"];

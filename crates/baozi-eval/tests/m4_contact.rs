@@ -12,6 +12,7 @@ use baozi_eval::{
 mod m4_contact {
     mod mating;
     mod mating_regions;
+    mod occupancy;
     mod pose;
     mod preview;
     mod report;
@@ -457,7 +458,11 @@ fn protruding_through_the_open_top_leaves_occupancy_unknown() {
 
 #[test]
 fn mutually_crossing_shells_cannot_certify_a_cavity() {
-    let crossing = vec![cuboid([0.0; 3], [2.0; 3]), cuboid([1.0; 3], [3.0; 3])];
+    let mut cavity = cuboid([1.0; 3], [3.0; 3]);
+    for face in cavity.indices.as_mut().unwrap().as_chunks_mut::<3>().0 {
+        face.swap(1, 2);
+    }
+    let crossing = vec![cuboid([0.0; 3], [2.0; 3]), cavity];
     let embedded = vec![cuboid([1.25; 3], [1.75; 3])];
     for [a, b] in [[crossing.clone(), embedded.clone()], [embedded, crossing]] {
         let report = analyze(&instanced_pair(a, b));

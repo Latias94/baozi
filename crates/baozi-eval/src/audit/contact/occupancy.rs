@@ -7,25 +7,61 @@ use super::report::ContactUnknownReason::{self, DegenerateGeometry, NumericIndet
 use super::shells::Component;
 use super::tri_tri::{self, line_hit, opposite, project, side_of_edges};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OccupancyMode {
+    FlatSurface,
+    Separated,
+    PositiveUnion,
+}
+
+#[derive(Clone, Copy)]
+enum ShellSelection {
+    All,
+    Except(usize),
+    Only(usize),
+}
+
+impl ShellSelection {
+    fn includes(self, component: usize) -> bool {
+        match self {
+            Self::All => true,
+            Self::Except(index) => component != index,
+            Self::Only(index) => component == index,
+        }
+    }
+
+    fn bounds(self, body: &Body) -> Option<Bounds> {
+        match self {
+            Self::Only(index) => Some(body.components[index].bounds),
+            Self::All | Self::Except(_) => body.bounds,
+        }
+    }
+}
+
 pub(super) fn material_side(
     body: &Body,
     component: usize,
     work: &mut Work<'_>,
 ) -> WorkResult<Result<f64, ContactUnknownReason>> {
-    if let Err(reason) = verify_occupancy(body, work)? {
-        return Ok(Err(reason));
-    }
     let shell = &body.components[component];
+    match verify_occupancy(body, work)? {
+        Ok(OccupancyMode::Separated) => {}
+        Ok(OccupancyMode::PositiveUnion) => return Ok(Ok(shell.winding)),
+        Ok(OccupancyMode::FlatSurface) => return Ok(Err(DegenerateGeometry)),
+        Err(reason) => return Ok(Err(reason)),
+    }
     let point = body.triangles[shell.triangles.start].points[0];
-    Ok(parity(body, point, Some(component), work)?
-        .map(|nested| {
-            if nested {
-                -shell.winding
-            } else {
-                shell.winding
-            }
-        })
-        .map_err(|_| NumericIndeterminate))
+    Ok(
+        parity(body, point, ShellSelection::Except(component), work)?
+            .map(|nested| {
+                if nested {
+                    -shell.winding
+                } else {
+                    shell.winding
+                }
+            })
+            .map_err(|_| NumericIndeterminate),
+    )
 }
 
 pub(super) fn probe(
@@ -42,19 +78,18 @@ pub(super) fn probe(
     if !target_bounds.overlaps(shell.bounds) {
         return Ok(Ok(None));
     }
-    if !target.closed {
-        if touching {
-            return Ok(Err(DegenerateGeometry));
-        }
-        return Ok(verify_occupancy(target, work)?.map(|()| None));
+    if !target.closed && touching {
+        return Ok(Err(DegenerateGeometry));
     }
-    if let Err(reason) = verify_occupancy(target, work)? {
-        return Ok(Err(reason));
-    }
+    let mode = match verify_occupancy(target, work)? {
+        Ok(OccupancyMode::FlatSurface) => return Ok(Ok(None)),
+        Ok(mode) => mode,
+        Err(reason) => return Ok(Err(reason)),
+    };
     if !touching {
         // Disjoint surfaces can enclose a whole component. Test that containment strictly.
         let point = source.triangles[shell.triangles.start].points[0];
-        return test_point(target, point, 0.0, work);
+        return test_point(target, mode, point, 0.0, work);
     }
     let mut uncertain = None;
     for triangle in &source.triangles[shell.triangles.clone()] {
@@ -84,7 +119,7 @@ pub(super) fn probe(
             {
                 continue;
             }
-            match test_point(target, point, flush_epsilon, work)? {
+            match test_point(target, mode, point, flush_epsilon, work)? {
                 Ok(Some(witness)) => return Ok(Ok(Some(witness))),
                 Err(reason) => uncertain = Some(reason),
                 Ok(None) => {}
@@ -97,14 +132,19 @@ pub(super) fn probe(
 fn verify_occupancy(
     body: &Body,
     work: &mut Work<'_>,
-) -> WorkResult<Result<(), ContactUnknownReason>> {
+) -> WorkResult<Result<OccupancyMode, ContactUnknownReason>> {
     if let Some(result) = body.occupancy.get() {
         return Ok(result);
     }
     let result = if body.closed {
-        separated_shells(body, work)?
+        match separated_shells(body, work)? {
+            Ok(true) => Ok(OccupancyMode::Separated),
+            Ok(false) if body.all_shells_outward => Ok(OccupancyMode::PositiveUnion),
+            Ok(false) => Err(DegenerateGeometry),
+            Err(_) => Err(NumericIndeterminate),
+        }
     } else {
-        flat_surface(body, work)?
+        flat_surface(body, work)?.map(|()| OccupancyMode::FlatSurface)
     };
     body.occupancy.set(Some(result));
     Ok(result)
@@ -130,17 +170,15 @@ fn flat_surface(body: &Body, work: &mut Work<'_>) -> WorkResult<Result<(), Conta
     Ok(Ok(()))
 }
 
-fn separated_shells(
-    body: &Body,
-    work: &mut Work<'_>,
-) -> WorkResult<Result<(), ContactUnknownReason>> {
+fn separated_shells(body: &Body, work: &mut Work<'_>) -> WorkResult<Result<bool, Indeterminate>> {
     if body.components.len() < 2 {
-        return Ok(Ok(()));
+        return Ok(Ok(true));
     }
     for (index, triangle) in body.triangles.iter().enumerate() {
         work.step()?;
-        let mut problem = None;
-        body.tree
+        let mut separated = Ok(true);
+        let clear = body
+            .tree
             .visit_segment(triangle.bounds, work, |other, work| {
                 work.step()?;
                 let other_triangle = &body.triangles[other];
@@ -151,22 +189,20 @@ fn separated_shells(
                     return Ok(true);
                 }
                 work.check_triangle()?;
-                problem = match tri_tri::intersect(triangle, other_triangle, 0.0) {
-                    Ok(None) => return Ok(true),
-                    Ok(Some(_)) => Some(DegenerateGeometry),
-                    Err(_) => Some(NumericIndeterminate),
-                };
-                Ok(false)
+                separated =
+                    tri_tri::intersect(triangle, other_triangle, 0.0).map(|hit| hit.is_none());
+                Ok(matches!(separated, Ok(true)))
             })?;
-        if let Some(reason) = problem {
-            return Ok(Err(reason));
+        if !clear {
+            return Ok(separated);
         }
     }
-    Ok(Ok(()))
+    Ok(Ok(true))
 }
 
 fn test_point(
     target: &Body,
+    mode: OccupancyMode,
     point: Point,
     surface_epsilon: f64,
     work: &mut Work<'_>,
@@ -177,13 +213,45 @@ fn test_point(
     {
         return Ok(Ok(None));
     }
+    if mode == OccupancyMode::Separated {
+        return test_shells(target, ShellSelection::All, point, surface_epsilon, work);
+    }
+    let mut uncertain = None;
+    for (index, shell) in target.components.iter().enumerate() {
+        work.step()?;
+        if !shell.bounds.contains_point(point) {
+            continue;
+        }
+        // Another shell can enclose this point even when it lies on an internal face.
+        match test_shells(
+            target,
+            ShellSelection::Only(index),
+            point,
+            surface_epsilon,
+            work,
+        )? {
+            Ok(Some(witness)) => return Ok(Ok(Some(witness))),
+            Ok(None) => {}
+            Err(reason) => uncertain = Some(reason),
+        }
+    }
+    Ok(uncertain.map_or(Ok(None), Err))
+}
+
+fn test_shells(
+    target: &Body,
+    shells: ShellSelection,
+    point: Point,
+    surface_epsilon: f64,
+    work: &mut Work<'_>,
+) -> WorkResult<Result<Option<Witness>, ContactUnknownReason>> {
     if surface_epsilon > 0.0 {
         let bounds = Bounds::of([point]);
         let mut uncertain = false;
         let clear = target.tree.visit_segment(bounds, work, |index, work| {
             work.step()?;
             let triangle = &target.triangles[index];
-            if !triangle.bounds.contains_point(point) {
+            if !shells.includes(triangle.component) || !triangle.bounds.contains_point(point) {
                 return Ok(true);
             }
             work.check_triangle()?;
@@ -202,7 +270,7 @@ fn test_point(
             return Ok(Err(NumericIndeterminate));
         }
     }
-    let inside = match parity(target, point, None, work)? {
+    let inside = match parity(target, point, shells, work)? {
         Ok(false) => return Ok(Ok(None)),
         Ok(true) => true,
         Err(_) if surface_epsilon > 0.0 => false,
@@ -214,10 +282,13 @@ fn test_point(
         surface_epsilon
     };
     Ok(
-        match target
-            .tree
-            .nearest_point(&target.triangles, point, horizon, work)?
-        {
+        match target.tree.nearest_point(
+            &target.triangles,
+            point,
+            horizon,
+            |triangle| shells.includes(triangle.component),
+            work,
+        )? {
             Ok(Some(witness)) if witness.distance < surface_epsilon => Ok(None),
             Ok(Some(witness)) if inside && witness.distance > 0.0 => Ok(Some(witness)),
             _ => Err(NumericIndeterminate),
@@ -228,10 +299,13 @@ fn test_point(
 fn parity(
     body: &Body,
     point: Point,
-    excluded_component: Option<usize>,
+    shells: ShellSelection,
     work: &mut Work<'_>,
 ) -> WorkResult<Result<bool, Indeterminate>> {
-    let Some(bounds) = body.bounds.filter(|bounds| bounds.contains_point(point)) else {
+    let Some(bounds) = shells
+        .bounds(body)
+        .filter(|bounds| bounds.contains_point(point))
+    else {
         return Ok(Ok(false));
     };
     let span = max_abs(sub(bounds.max, bounds.min));
@@ -254,9 +328,7 @@ fn parity(
             let clear_ray = body.tree.visit_segment(ray_bounds, work, |index, work| {
                 work.step()?;
                 let triangle = &body.triangles[index];
-                if excluded_component == Some(triangle.component)
-                    || !ray_bounds.overlaps(triangle.bounds)
-                {
+                if !shells.includes(triangle.component) || !ray_bounds.overlaps(triangle.bounds) {
                     return Ok(true);
                 }
                 work.check_triangle()?;
