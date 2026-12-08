@@ -224,7 +224,13 @@ impl Invocation<'_> {
 
     fn describe(&mut self, args: DescribeArgs) -> Result<Outcome, Box<dyn Error>> {
         let result = (|| {
-            let mut description = registry::describe(args.op.as_deref())?;
+            let operation = args.op.as_deref().map(|op| match op {
+                "set_material" => "upsert_material",
+                "set_texture" => "upsert_texture",
+                "add_root" | "add_mating" => "upsert_root",
+                _ => op,
+            });
+            let mut description = registry::describe(operation)?;
             if let Some(category) = args.category {
                 let key = category.key();
                 let operations = description[key].take();

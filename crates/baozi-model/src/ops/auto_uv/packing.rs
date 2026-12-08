@@ -21,6 +21,7 @@ pub(super) struct Layout<'a> {
     largest: f64,
     scale: f64,
     inset: f64,
+    guard: f64,
     resolution: f64,
 }
 
@@ -28,19 +29,31 @@ impl Layout<'_> {
     pub(super) fn place(
         &self,
         chart: usize,
-        ChartBounds { bounds, density }: ChartBounds,
+        chart_bounds: ChartBounds,
         projection: Projection,
     ) -> UvTriangle {
+        let ChartBounds {
+            bounds,
+            density,
+            protect_extent,
+        } = chart_bounds;
         let Placement { rect, rotated } = self.placements[chart];
+        let extent = bounds.extent();
+        let pixels = pixel_extent(chart_bounds, self.largest, self.scale, self.guard);
         projection.map(|[u, v]| {
             let offsets = if rotated {
-                [v - bounds.min[1], bounds.max[0] - u]
+                [bounds.max[0] - u, v - bounds.min[1]]
             } else {
                 [u - bounds.min[0], v - bounds.min[1]]
             };
             let origin = [rect.x, rect.y];
             std::array::from_fn(|i| {
-                let offset = offsets[i] * density / self.largest * self.scale;
+                let axis = if rotated { 1 - i } else { i };
+                let offset = if protect_extent {
+                    (offsets[axis] / extent[axis]) * pixels[axis]
+                } else {
+                    offsets[axis] * density / self.largest * self.scale
+                };
                 let px = f64::from(origin[i]) + self.inset + offset;
                 (px / self.resolution) as f32
             })
@@ -137,6 +150,7 @@ impl Packer {
             largest,
             scale: best_scale,
             inset: f64::from(atlas.gutter) + guard,
+            guard,
             resolution: side,
         })
     }
@@ -155,8 +169,8 @@ impl Packer {
         self.items.clear();
         for (id, chart) in charts.iter().enumerate() {
             work.step(1)?;
-            let size = chart.weighted_extent().map(|size| {
-                let pixels = (size / largest * scale + 2.0 * guard).ceil() as u32;
+            let size = pixel_extent(*chart, largest, scale, guard).map(|size| {
+                let pixels = (size + 2.0 * guard).ceil() as u32;
                 pixels.clamp(1, atlas.content()) + atlas.spacing
             });
             let [width, height] = size.map(u64::from);
@@ -199,6 +213,17 @@ impl Packer {
         }
         Ok(true)
     }
+}
+
+fn pixel_extent(chart: ChartBounds, largest: f64, scale: f64, guard: f64) -> [f64; 2] {
+    let minimum = if chart.protect_extent {
+        2.0 * guard
+    } else {
+        0.0
+    };
+    chart
+        .weighted_extent()
+        .map(|extent| (extent / largest * scale).max(minimum))
 }
 
 #[derive(Clone, Copy)]

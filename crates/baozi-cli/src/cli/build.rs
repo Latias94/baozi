@@ -316,6 +316,7 @@ pub(crate) struct AssetRenderArgs {
     pub(crate) view: Option<RenderViewArg>,
     pub(crate) layout: Option<RenderLayout>,
     pub(crate) vlm_hud: bool,
+    pub(crate) quality: BuildQuality,
 }
 
 impl FromArgMatches for AssetRenderArgs {
@@ -340,6 +341,9 @@ impl FromArgMatches for AssetRenderArgs {
             .map(parsed_enum);
         let out = matches.remove_one::<PathBuf>("out");
         let vlm_hud = matches.get_flag("vlm_hud");
+        let quality = *matches
+            .get_one::<BuildQuality>("quality")
+            .expect("default quality");
         let mut asset = RenderArgs::from_arg_matches_mut(matches)?;
         if let Some(out) = out {
             asset.output = out;
@@ -350,6 +354,7 @@ impl FromArgMatches for AssetRenderArgs {
             view,
             layout,
             vlm_hud,
+            quality,
         })
     }
 
@@ -369,6 +374,9 @@ impl FromArgMatches for AssetRenderArgs {
         }
         if matches.get_flag("vlm_hud") {
             self.vlm_hud = true;
+        }
+        if let Some(&quality) = matches.get_one::<BuildQuality>("quality") {
+            self.quality = quality;
         }
         Ok(())
     }
@@ -404,6 +412,19 @@ fn asset_render_selectors(command: clap::Command) -> clap::Command {
                 .long("vlm-hud")
                 .action(ArgAction::SetTrue)
                 .help("Draw metric rulers, model dimensions, and contact callouts"),
+        )
+        .arg(
+            Arg::new("overwrite")
+                .long("overwrite")
+                .action(ArgAction::SetTrue)
+                .help("Allow replacing an existing PNG (enabled by default)"),
+        )
+        .arg(
+            Arg::new("quality")
+                .long("quality")
+                .value_parser(EnumValueParser::<BuildQuality>::new())
+                .default_value("production")
+                .help("Surface bake and procedural texture quality for .bzi recipes"),
         )
         .mut_arg("input", |arg| arg.help("Input asset or .bzi recipe"))
         .mut_arg("output", |arg| {

@@ -24,8 +24,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{
-    build::assets::Resolver, contact, importer, mating, paths::same_file_path, pose, read,
-    recipe_input, with_import_progress, write_import_diagnostics,
+    build::{assets::Resolver, quality},
+    contact, importer, mating,
+    paths::same_file_path,
+    pose, read, recipe_input, with_import_progress, write_import_diagnostics,
 };
 use crate::cli::asset_render::RenderLayout;
 use crate::cli::{AssetRenderArgs, RenderMode, RenderModeArg, RenderViewArg};
@@ -38,6 +40,7 @@ pub(super) fn run(
 ) -> Result<(), Box<dyn Error>> {
     let config = args.preview_config()?;
     let modes = unique_modes(&args.modes);
+    let quality = args.quality;
     let args = args.asset;
     let progress = args.progress && !output.quiet();
     let limits = (&args.import.limits).into();
@@ -60,13 +63,14 @@ pub(super) fn run(
             .then(|| args.import.gltf_strict_preset.unwrap_or_default());
         let mut resolver =
             Resolver::new(root, path.clone(), strict, cancellation)?.with_limits(limits);
-        let (compiled, _) = recipe_input::compile_file(
+        let (compiled, _) = quality::compile_file(
             &path,
             &[],
             &CompileOptions::default(),
             &mut resolver,
             cancellation,
             &mut Default::default(),
+            quality,
         )?;
         if !args.json {
             write_import_diagnostics(&resolver.diagnostics, output)?;

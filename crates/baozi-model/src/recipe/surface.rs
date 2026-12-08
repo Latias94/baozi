@@ -14,7 +14,7 @@ pub(super) const fn default_bake_resolution() -> u32 {
     256
 }
 
-pub(super) const fn default_gutter() -> u32 {
+pub(crate) const fn default_gutter() -> u32 {
     4
 }
 

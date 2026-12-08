@@ -16,9 +16,18 @@ pub(super) type Projection = [[f64; 2]; 3];
 pub(super) struct ChartBounds {
     pub(super) bounds: Bounds,
     pub(super) density: f64,
+    pub(super) protect_extent: bool,
 }
 
 impl ChartBounds {
+    fn new(bounds: Bounds, density: f64) -> Self {
+        Self {
+            bounds,
+            density,
+            protect_extent: false,
+        }
+    }
+
     pub(super) fn weighted_extent(self) -> [f64; 2] {
         self.bounds.extent().map(|extent| extent * self.density)
     }
@@ -136,10 +145,7 @@ impl Charts {
             }
             work.push(
                 &mut charts.bounds,
-                ChartBounds {
-                    bounds: chart_bounds,
-                    density: priority(first),
-                },
+                ChartBounds::new(chart_bounds, priority(first)),
             )?;
         }
         Ok(charts)
@@ -171,7 +177,7 @@ impl Charts {
         let density = self.bounds[chart].density;
         let bounds = self.reproject(mesh, surface, offender)?;
         self.islands[offender] = self.bounds.len();
-        work.push(&mut self.bounds, ChartBounds { bounds, density })?;
+        work.push(&mut self.bounds, ChartBounds::new(bounds, density))?;
 
         let mut next_chart = chart;
         for first in 0..self.islands.len() {
@@ -203,7 +209,7 @@ impl Charts {
             {
                 bounds = self.reproject(mesh, surface, first)?;
             }
-            let chart_bounds = ChartBounds { bounds, density };
+            let chart_bounds = ChartBounds::new(bounds, density);
             if next_chart == chart {
                 self.bounds[chart] = chart_bounds;
             } else {
@@ -211,6 +217,49 @@ impl Charts {
             }
             next_chart = self.bounds.len();
         }
+        Ok(true)
+    }
+
+    pub(super) fn preserve_area(
+        &mut self,
+        index: usize,
+        mesh: &PolyMesh,
+        surface: &Surface,
+        work: &mut Work<'_>,
+    ) -> Result<bool, ModelError> {
+        if self.split(index, mesh, surface, work)? {
+            return Ok(true);
+        }
+        let chart = &mut self.bounds[self.islands[index]];
+        if chart.protect_extent {
+            return Ok(false);
+        }
+        // Put the longest side directly on an atlas axis. The two endpoints
+        // then round to the same ordinate, so even a needle has stable winding
+        // once the packer reserves room for its altitude.
+        let points = surface.triangles[index].points(mesh);
+        let lengths =
+            std::array::from_fn::<_, 3, _>(|i| length(sub(points[(i + 1) % 3], points[i])));
+        let side = (0..3)
+            .max_by(|&a, &b| lengths[a].total_cmp(&lengths[b]))
+            .expect("three sides");
+        let [a, b, c] = std::array::from_fn(|i| points[(side + i) % 3]);
+        let edge = sub(b, a);
+        let offset = sub(c, a);
+        let width = lengths[side];
+        let height = length(cross(edge, offset)) / width;
+        let mut projection = [
+            [0.0, 0.0],
+            [width, 0.0],
+            [dot(offset, edge) / width, height],
+        ];
+        projection.rotate_right(side);
+        if !positive(projection) {
+            return Err(projection_error());
+        }
+        self.projected[index] = projection;
+        chart.bounds = Bounds::of(projection);
+        chart.protect_extent = true;
         Ok(true)
     }
 

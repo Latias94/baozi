@@ -1,13 +1,94 @@
 use earcut::Earcut;
 
-use crate::budget::overflow;
+use crate::budget::{ModelLedger, overflow};
 use crate::csg::CsgControl;
 use crate::error::ModelError;
+use crate::math::Vec3D;
+use crate::mesh::{PolyMesh, VertId};
+use crate::socket::Aabb64;
 
-use super::{checkpoint, reserve};
+use super::{checkpoint, reserve, rounded, same_winding, stable, triangle_normal};
 
 // Earcut 0.4 uses 31 bits to encode each source vertex index.
 pub(crate) const MAX_POLYGON_CORNERS: usize = i32::MAX as usize + 1;
+
+pub(super) fn stabilizes_fan(
+    vertex: VertId,
+    candidate: Vec3D,
+    fan: impl Iterator<Item = [VertId; 3]>,
+    positions: &[Vec3D],
+    control: CsgControl<'_>,
+) -> Result<bool, ModelError> {
+    let mut improved = false;
+    for ids in fan {
+        control.check()?;
+        let before = ids.map(|id| positions[id.0 as usize]);
+        let after = ids.map(|id| {
+            if id == vertex {
+                candidate
+            } else {
+                positions[id.0 as usize]
+            }
+        });
+        if !same_winding(triangle_normal(before), triangle_normal(after)) {
+            return Ok(false);
+        }
+        let [was_stable, is_stable] = [before, after].map(stable);
+        if was_stable && !is_stable {
+            return Ok(false);
+        }
+        improved |= !was_stable && is_stable;
+    }
+    Ok(improved)
+}
+
+pub(super) fn rounded_fan_is_clear(
+    fan: impl Iterator<Item = [VertId; 3]>,
+    surface: impl Iterator<Item = [VertId; 3]> + Clone,
+    positions: &[Vec3D],
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<bool, ModelError> {
+    let points = |ids: [VertId; 3]| ids.map(|id| rounded(positions[id.0 as usize]));
+    for ids in fan {
+        let triangle = points(ids);
+        if triangle_normal(triangle).is_none() {
+            continue;
+        }
+        let bounds = triangle_bounds(triangle);
+        for (index, other) in surface.clone().enumerate() {
+            checkpoint(control, index)?;
+            ledger.charge_work(1)?;
+            if other == ids {
+                continue;
+            }
+            let candidate = points(other);
+            let aabb = triangle_bounds(candidate);
+            if (0..3).any(|i| bounds.max[i] < aabb.min[i] || aabb.max[i] < bounds.min[i])
+                || triangle_normal(candidate).is_none()
+            {
+                continue;
+            }
+            let mask = |from: [VertId; 3], against: [VertId; 3]| {
+                (0..3).fold(0, |mask, i| {
+                    mask | (u8::from(against.contains(&from[i])) << i)
+                })
+            };
+            let shared = [mask(ids, other), mask(other, ids)];
+            if PolyMesh::simplex_collision(&triangle, &candidate, Some(shared)) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn triangle_bounds([a, b, c]: [Vec3D; 3]) -> Aabb64 {
+    let mut bounds = Aabb64::from_point(a);
+    bounds.expand(b);
+    bounds.expand(c);
+    bounds
+}
 
 // Match baozi_postprocess::Triangulate::polygons, including the quad diagonal.
 // The exporter triangulates local f64 points before writing f32 positions.
