@@ -266,9 +266,9 @@ fn chord_tolerance_derives_axis_aligned_subdivisions() {
     let (_, coarse_recipe) = check_roundtrip(&coarse);
     let (_, default_recipe) = check_roundtrip(&default);
     for (recipe, cylinder, sphere) in [
-        (fine_recipe, 64, 64),
-        (coarse_recipe, 24, 32),
-        (default_recipe, 32, 48),
+        (fine_recipe, 96, 96),
+        (coarse_recipe, 24, 48),
+        (default_recipe, 48, 48),
     ] {
         let defs = &recipe["defs"];
         assert_eq!(defs["c"]["segments"], json!(cylinder));
@@ -287,9 +287,9 @@ fn chord_tolerance_derives_axis_aligned_subdivisions() {
     };
     let capped = parse(&fine, &budget).unwrap();
     let prims = serde_json::to_value(&capped.recipe().defs).unwrap();
-    assert_eq!(prims["c"]["segments"], json!(36));
-    assert_eq!(prims["s"]["segments_u"], json!(36));
-    assert_eq!(prims["s"]["segments_v"], json!(18));
+    assert_eq!(prims["c"]["segments"], json!(24));
+    assert_eq!(prims["s"]["segments_u"], json!(24));
+    assert_eq!(prims["s"]["segments_v"], json!(12));
     compile(&fine);
 }
 
@@ -313,12 +313,12 @@ fn chord_tolerance_rejects_invalid_values_and_impossible_budgets() {
         );
     }
     let budget = ModelBudget {
-        max_segments: 15,
+        max_segments: 11,
         ..budget
     };
     let error = parse("bzi 1\nc = cylinder(10mm, 30mm)", &budget).unwrap_err();
     assert_eq!(error.error.kind, ModelErrorKind::BudgetExceeded);
-    assert!(parse("bzi 1\nc = cylinder(10mm, 30mm, 12)", &budget).is_ok());
+    assert!(parse("bzi 1\nc = cylinder(10mm, 30mm, 8)", &budget).is_ok());
 }
 
 #[test]

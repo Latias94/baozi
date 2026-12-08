@@ -272,7 +272,7 @@ i = body | rotate(quat(0, 0, 1e-300, 1e-300))
 
 #[test]
 fn ladder_covers_every_step_and_respects_a_non_aligned_cap() {
-    let ladder = [12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 320, 384];
+    let ladder = [12, 24, 24, 48, 48, 96, 96, 192, 192, 384, 384, 384];
     let required = [11, 15, 23, 31, 47, 63, 95, 127, 191, 255, 270, 350];
     let mut source = String::from("bzi 1\noption chord_tol = 0.01mm\n");
     for (i, required) in required.into_iter().enumerate() {
@@ -296,7 +296,7 @@ fn ladder_covers_every_step_and_respects_a_non_aligned_cap() {
         &TemplateBudget::default(),
     )
     .unwrap();
-    assert_eq!(template(&parsed)["defs"]["c11"]["segments"], 268);
+    assert_eq!(template(&parsed)["defs"]["c11"]["segments"], 192);
 }
 
 #[test]
