@@ -41,7 +41,8 @@ part shcs_bolt(m: float, shank_len: length) -> shape {
 
 part hex_nut(m: float) -> shape {
     let d = metric(m)
-    difference_2d(regular_polygon(6, d[6] / sqrt(3)), circle(d[0] / 2)) | extrude(d[7])
+    # The washer bore also clears the bolt's nominal unthreaded shank.
+    difference_2d(regular_polygon(6, d[6] / sqrt(3)), circle(d[8] / 2)) | extrude(d[7])
 }
 
 part washer(m: float) -> shape {
@@ -54,7 +55,7 @@ part counterbore_cutter(m: float, through_depth: length, head_extra: length) -> 
     assert through_depth > 0mm && head_extra >= 0mm, "through_depth must be positive and head_extra nonnegative"
     let d = metric(m)
     let r = d[1] / 2
-    let head_r = d[2] / 2
+    let head_r = d[2] / 2 + 0.3mm
     let h = d[3] + head_extra
     revolve([[0, -through_depth], [r, -through_depth], [r, 0], [head_r, 0], [head_r, h], [0, h]])
 }

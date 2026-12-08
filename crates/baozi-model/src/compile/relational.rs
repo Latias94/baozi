@@ -159,12 +159,15 @@ impl Evaluator<'_, '_> {
             let [_, y, z] = target.axes();
             target = SocketFrame::new(origin, y, z)?;
         }
-        let patch = MatingPatch::socket(
-            target,
-            &SocketRef::Anchor(BuiltInAnchor::TopCenter),
-            gap,
-            self.recipe.up_axis,
-        );
+        let patch = MatingPatch {
+            on_top: true,
+            ..MatingPatch::socket(
+                target,
+                &SocketRef::Anchor(BuiltInAnchor::TopCenter),
+                gap,
+                self.recipe.up_axis,
+            )
+        };
         Ok((target, pivot, patch))
     }
 
@@ -271,6 +274,7 @@ impl MatingPatch {
             preferred: forward,
             tangent,
             gap,
+            on_top: false,
         }
     }
 }

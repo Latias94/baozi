@@ -154,6 +154,7 @@ pub(crate) struct ExternalShape {
 
 #[derive(Clone)]
 pub(crate) struct Evaluated {
+    pub(crate) definition: Option<Arc<str>>,
     pub(crate) shape: Shape,
     pub(crate) mat: Mat4D,
     bounds: Option<Aabb64>,
@@ -167,6 +168,7 @@ pub(crate) struct Evaluated {
 impl Evaluated {
     fn new(shape: Shape, bounds: Option<Aabb64>) -> Self {
         Self {
+            definition: None,
             shape,
             mat: IDENTITY,
             bounds,
@@ -227,13 +229,14 @@ struct Evaluator<'a, 'control> {
     options: &'a CompileOptions,
     assets: crate::texture::external::BuildAssets<'a>,
     control: CsgControl<'control>,
-    memo: BTreeMap<String, Arc<Evaluated>>,
+    memo: BTreeMap<Arc<str>, Arc<Evaluated>>,
     surface_memo: BTreeMap<String, Arc<Evaluated>>,
     socket_memo: BTreeMap<String, BTreeMap<usize, sockets::SocketMemoEntry>>,
     materials: BTreeMap<String, MaterialSlotId>,
     diagnostics: Vec<ModelDiagnostic>,
     cleanup_reports: Vec<ExternalCleanupReport>,
     generated_textures: GeneratedTextures,
+    generated_materials: Vec<usize>,
     scene: Scene,
 }
 
@@ -302,10 +305,12 @@ pub fn compile_recipe(
         diagnostics: Vec::new(),
         cleanup_reports: Vec::new(),
         generated_textures,
+        generated_materials: Vec::new(),
         scene,
     };
     let roots = eval.instances(&recipe.roots, 1, None, None, None)?;
     eval.check_overlap(&roots);
+    eval.suppress_cutter_island_warnings()?;
     let baked_textures = eval.generated_textures.baked_ids(&mut eval.ledger)?;
     eval.generated_textures.release_pixels(&mut eval.ledger);
     let Evaluator {
@@ -314,6 +319,7 @@ pub fn compile_recipe(
         assets,
         mut diagnostics,
         cleanup_reports,
+        generated_materials,
         ..
     } = eval;
     let dependencies = assets.finish(&mut ledger);
@@ -330,6 +336,12 @@ pub fn compile_recipe(
     lowerer.validate_skin_animation_budget()?;
     lowerer.finish_mating(options.embed_mating_metadata, &mut diagnostics)?;
     lowerer.finish_decal_cards()?;
+    surface::disambiguate_material_names(
+        &mut lowerer.scene,
+        generated_materials,
+        &mut lowerer.ledger,
+        control,
+    )?;
     let image_count = lowerer.scene.images.len();
     surface::retain_live_atlases(
         &mut lowerer.scene,

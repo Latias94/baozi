@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use super::{PlacementPath, unknown};
 use crate::budget::ModelLedger;
-use crate::csg::CsgControl;
+use crate::csg::{BooleanOp, CsgControl};
 use crate::error::ModelError;
 use crate::recipe::{InstanceNode, NodeDef, Recipe};
 
@@ -12,17 +12,21 @@ pub(crate) fn validate(
     control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
     control.check()?;
-    ledger.charge_buffer(recipe.defs.len(), 4 * size_of::<&str>())?;
-    let mut graph = Graph {
-        recipe,
-        ledger,
-        control,
-        visited: BTreeSet::new(),
-    };
+    let mut graph = Graph::new(recipe, ledger, control, true)?;
     for name in recipe.defs.keys() {
         graph.visit(name)?;
     }
     graph.placements(&recipe.roots, None, None)
+}
+
+pub(super) fn positive_uses<'recipe>(
+    recipe: &'recipe Recipe,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<BTreeSet<&'recipe str>, ModelError> {
+    let mut graph = Graph::new(recipe, ledger, control, false)?;
+    graph.placements(&recipe.roots, None, None)?;
+    Ok(graph.visited)
 }
 
 struct Graph<'recipe, 'ledger, 'control> {
@@ -30,9 +34,26 @@ struct Graph<'recipe, 'ledger, 'control> {
     ledger: &'ledger mut ModelLedger,
     control: CsgControl<'control>,
     visited: BTreeSet<&'recipe str>,
+    follow_cutters: bool,
 }
 
-impl<'recipe> Graph<'recipe, '_, '_> {
+impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
+    fn new(
+        recipe: &'recipe Recipe,
+        ledger: &'ledger mut ModelLedger,
+        control: CsgControl<'control>,
+        follow_cutters: bool,
+    ) -> Result<Self, ModelError> {
+        ledger.charge_buffer(recipe.defs.len(), 4 * size_of::<&str>())?;
+        Ok(Self {
+            recipe,
+            ledger,
+            control,
+            visited: BTreeSet::new(),
+            follow_cutters,
+        })
+    }
+
     fn visit(&mut self, name: &'recipe str) -> Result<(), ModelError> {
         self.control.check()?;
         if self.visited.contains(name) {
@@ -83,6 +104,11 @@ impl<'recipe> Graph<'recipe, '_, '_> {
                 kind.validate()?;
                 self.visit(source)
             }
+            NodeDef::Boolean {
+                op: BooleanOp::Difference,
+                left,
+                ..
+            } if !self.follow_cutters => self.visit(left),
             NodeDef::Boolean { left, right, .. }
             | NodeDef::Align {
                 source: left,

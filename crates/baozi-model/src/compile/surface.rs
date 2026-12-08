@@ -25,6 +25,7 @@ mod projection;
 
 use layers::Layers;
 pub(super) use live::retain_live_atlases;
+pub(super) use materials::disambiguate_material_names;
 use materials::{Palette, Rebind, rebind};
 use projection::ResolvedProjection;
 
@@ -162,6 +163,7 @@ impl Evaluator<'_, '_> {
         let decal_cards = input.rebase_decal_cards(&mut self.ledger, self.control)?;
         self.with_surface_origins(
             Evaluated {
+                definition: input.definition.clone(),
                 sockets,
                 packed_uv: input.packed_uv,
                 decal_cards,
@@ -317,6 +319,7 @@ impl Evaluator<'_, '_> {
             self.control.check()?;
             active[triangle.face] |= active_islands[island];
         }
+        let has_decals = layers.has_decals();
         let palette = Palette::new(
             &self.scene,
             &self.generated_textures,
@@ -325,7 +328,7 @@ impl Evaluator<'_, '_> {
                 bake: layers.bake,
                 reproject,
                 implicit_rewrap: reproject && !explicit_uv,
-                decal: layers.has_decals(),
+                decal: has_decals,
                 active_faces: (!reproject).then_some(active.as_slice()),
             },
             &mut self.ledger,
@@ -415,6 +418,7 @@ impl Evaluator<'_, '_> {
             }
             None => None,
         };
+        let first_material = self.scene.materials.len();
         rebind(
             mesh,
             &mut self.scene,
@@ -423,10 +427,18 @@ impl Evaluator<'_, '_> {
                 orm,
                 painted: &painted,
                 needs_orm: &needs_orm,
+                name_suffix: if has_decals { ".decal" } else { ".baked" },
             },
             &mut self.ledger,
             self.control,
         )?;
+        let new_materials = first_material..self.scene.materials.len();
+        self.ledger
+            .charge_buffer(new_materials.len(), size_of::<usize>())?;
+        self.generated_materials
+            .try_reserve_exact(new_materials.len())
+            .map_err(|_| crate::budget::overflow())?;
+        self.generated_materials.extend(new_materials);
         value.packed_uv = true;
         Ok(value)
     }

@@ -98,6 +98,40 @@ assert density_type == 2kg/m3 && damping_type * 1m * 1s == 1kg
 }
 
 #[test]
+fn formatter_keeps_quantity_types_tight_and_idempotent() {
+    let source = r#"bzi 1
+let rho: qty < kg/m^3 > = 2kg/m3
+fn f(x:qty<kg*m^2>, a:qty<rad/s^2>) -> qty < N*m > { x * a / 1rad }
+let angular_impulse: qty< (N*m*s)/rad > = 1Nm * 1s / 1rad
+let stiffness: qty < N/m > = 1N / 1m
+let torque_per_angle: qty < (N*m)/rad > = 1Nm / 1rad
+fn torque_from_inertia_and_angular_acceleration_with_an_explicit_dimension(
+    x: qty<kg*m^2>, a: qty<rad/s^2>) -> qty<
+    N*m> { f(x, a) }
+let qty = 2
+assert qty<3 && qty>1
+"#;
+    let format = |text| format_source_bzi(text, &Default::default(), &Default::default()).unwrap();
+    let output = format(source);
+    for expected in [
+        "let rho: qty<kg / m^3> = 2kg/m3",
+        "fn f(x: qty<kg * m^2>, a: qty<rad / s^2>) -> qty<N * m>",
+        "let angular_impulse: qty<(N * m * s) / rad>",
+        "let stiffness: qty<N / m>",
+        "let torque_per_angle: qty<(N * m) / rad>",
+        "assert qty < 3 && qty > 1",
+    ] {
+        assert!(output.contains(expected), "missing {expected:?}\n{output}");
+    }
+    assert!(!output.contains("qty<\n"), "{output}");
+    assert_eq!(format(&output), output);
+    assert_eq!(
+        template(&parse(&output).unwrap()),
+        template(&parse(source).unwrap())
+    );
+}
+
+#[test]
 fn bindings_fix_zero_to_float_and_keep_geometry_out_of_scene_roots() {
     let invalid = "bzi 1\nlet z = 0; let a = z + 5mm; let b = z + 3kg;";
     let report = check(invalid, &NullResolver);

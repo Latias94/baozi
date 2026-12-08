@@ -268,6 +268,54 @@ fn decal_layers_keep_baked_base_color_and_packed_orm() {
 }
 
 #[test]
+fn decal_and_bake_variants_have_unique_names_alongside_authored_materials() {
+    let mut input = recipe(
+        stock_box(),
+        project("painted", "top", planar(2.0, 2.0), solid_red_decal(1.0)),
+    );
+    input["defs"]["decal"]["resolution"] = json!(64);
+    input["defs"]["second_decal"] = input["defs"]["decal"].clone();
+    input["defs"]["bake"] =
+        json!({"op": "bake_surface_maps", "source": "painted", "resolution": 64});
+    input["materials"]["paint.decal"] = json!({});
+    input["materials"]["paint.baked"] = json!({});
+    input["roots"] = json!([
+        {"source": "painted", "name": "base"},
+        {"source": "decal", "name": "first"},
+        {"source": "second_decal", "name": "second"},
+        {"source": "bake", "name": "baked"},
+        {"source": "stock", "material": "paint.decal"},
+        {"source": "stock", "material": "paint.baked"}
+    ]);
+    let model = compile(&input).unwrap();
+    let scene = &model.scene;
+    let names = ["base", "first", "second", "baked"].map(|node| {
+        SurfacePoint::locate(scene, node, [0.0, 0.5, 0.0])
+            .material()
+            .name
+            .as_deref()
+    });
+    assert_eq!(
+        names,
+        [
+            Some("paint"),
+            Some("paint.decal_1"),
+            Some("paint.decal_2"),
+            Some("paint.baked_1")
+        ]
+    );
+    let names: Vec<_> = scene
+        .materials
+        .iter()
+        .filter_map(|mat| mat.name.as_deref())
+        .collect();
+    assert!(names.contains(&"paint.decal"));
+    assert!(names.contains(&"paint.baked"));
+    let unique: std::collections::BTreeSet<_> = names.iter().copied().collect();
+    assert_eq!(names.len(), unique.len(), "{names:?}");
+}
+
+#[test]
 fn invalid_inputs_and_stroke_limits_return_structured_errors() {
     let input = recipe(
         stock_box(),

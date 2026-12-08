@@ -6,7 +6,7 @@ use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
 
 use super::lexer::{Kind, Token};
-use super::parser::{Conditional, Field, Form, Item, Key, Statement, Value};
+use super::parser::{Conditional, Field, Form, Item, Key, Statement, TypeExpr, Value};
 use super::{TextError, TextPosition, TextSpan, push};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +99,14 @@ impl CstDocument {
 
 pub(super) struct LayoutRole {
     pub(super) tokens: Range<usize>,
-    pub(super) unary: bool,
+    pub(super) kind: LayoutRoleKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LayoutRoleKind {
+    InterpolatedName,
+    UnarySign,
+    QuantityAngle,
 }
 
 struct Roles<'doc, 'ledger, 'control> {
@@ -133,7 +140,7 @@ impl Roles<'_, '_, '_> {
                     }
                     self.items(&repeat.body, entry)?;
                 }
-                Item::Let { value, .. } => self.value(value)?,
+                Item::Let { ty, value, .. } => self.binding(ty.as_ref(), value)?,
                 Item::Assert { condition, message } => {
                     self.assertion(condition, message.as_ref())?
                 }
@@ -166,21 +173,32 @@ impl Roles<'_, '_, '_> {
             Statement::Assert { condition, message } => self.assertion(condition, message.as_ref()),
             Statement::Callable(callable) => {
                 for parameter in &callable.parameters {
+                    self.type_angles(parameter.ty.span)?;
                     if let Some(default) = &parameter.default {
                         self.value(default)?;
                     }
                 }
+                if let Some(result) = &callable.result {
+                    self.type_angles(result.span)?;
+                }
                 self.items(&callable.body, Self::statement)
             }
+            Statement::Let { ty, value, .. } => self.binding(ty.as_ref(), value),
             Statement::Name(value)
             | Statement::Roots(value)
             | Statement::Params(value)
             | Statement::UpAxis(value)
             | Statement::ChordTolerance(value)
             | Statement::Append { value, .. }
-            | Statement::Let { value, .. }
             | Statement::Expression(value) => self.value(value),
         }
+    }
+
+    fn binding(&mut self, ty: Option<&TypeExpr>, value: &Value) -> Result<(), TextError> {
+        if let Some(ty) = ty {
+            self.type_angles(ty.span)?;
+        }
+        self.value(value)
     }
 
     fn assertion(&mut self, condition: &Value, message: Option<&Value>) -> Result<(), TextError> {
@@ -220,7 +238,8 @@ impl Roles<'_, '_, '_> {
                 self.value(child)
             }
             Form::Access(base, _) => self.value(base),
-            Form::Number { .. } | Form::Expr(_) | Form::ParamType(_) => Ok(()),
+            Form::ParamType(_) => self.type_angles(value.span),
+            Form::Number { .. } | Form::Expr(_) => Ok(()),
         }
     }
 
@@ -243,7 +262,23 @@ impl Roles<'_, '_, '_> {
 
     fn name(&mut self, token: Token) -> Result<(), TextError> {
         if token.kind == Kind::Ident && token.text(self.source).contains('{') {
-            self.mark(self.doc.token_range(token.span), false)?;
+            self.mark(
+                self.doc.token_range(token.span),
+                LayoutRoleKind::InterpolatedName,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn type_angles(&mut self, span: TextSpan) -> Result<(), TextError> {
+        for index in self.doc.token_range(span) {
+            self.step()?;
+            if matches!(
+                self.doc.lossless[index].kind,
+                CstKind::Syntax(Kind::Less | Kind::Greater)
+            ) {
+                self.mark(index..index + 1, LayoutRoleKind::QuantityAngle)?;
+            }
         }
         Ok(())
     }
@@ -252,19 +287,19 @@ impl Roles<'_, '_, '_> {
         for index in self.doc.token_range(value.span) {
             self.step()?;
             if self.doc.lossless[index].kind == CstKind::Syntax(sign) {
-                return self.mark(index..index + 1, true);
+                return self.mark(index..index + 1, LayoutRoleKind::UnarySign);
             }
         }
         unreachable!("a signed expression has a sign token");
     }
 
-    fn mark(&mut self, tokens: Range<usize>, unary: bool) -> Result<(), TextError> {
+    fn mark(&mut self, tokens: Range<usize>, kind: LayoutRoleKind) -> Result<(), TextError> {
         debug_assert!(
             self.marks
                 .last()
                 .is_none_or(|last| last.tokens.end <= tokens.start)
         );
-        push(&mut self.marks, LayoutRole { tokens, unary }, self.ledger)?;
+        push(&mut self.marks, LayoutRole { tokens, kind }, self.ledger)?;
         Ok(())
     }
 }

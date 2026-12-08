@@ -47,6 +47,7 @@ pub(crate) struct MatingPatch {
     pub(crate) preferred: Vec3D,
     pub(crate) tangent: Vec3D,
     pub(crate) gap: f64,
+    pub(crate) on_top: bool,
 }
 
 pub(crate) fn anchor_normal(anchor: BuiltInAnchor) -> Option<Vec3D> {

@@ -303,7 +303,7 @@ impl SceneLowerer<'_> {
             if pivot {
                 for &child in &self.scene[node].children {
                     mass.collect_parts(
-                        &self.scene,
+                        (&self.scene, &self.mass_definitions),
                         child,
                         &IDENTITY,
                         context.depth,
@@ -373,7 +373,7 @@ impl SceneLowerer<'_> {
             if let Some(mass) = mass {
                 self.link_mass_part(
                     mass,
-                    &placement.value.shape,
+                    &placement.value,
                     &local,
                     instance,
                     material,
@@ -382,6 +382,29 @@ impl SceneLowerer<'_> {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn emit_shape(
+        &mut self,
+        placement: &Placement,
+        context: &Context<'_>,
+        geometry_exact: &Mat4D,
+        link_role: Option<LinkGeometryRole>,
+    ) -> Result<Option<MeshInstanceId>, ModelError> {
+        let first = self.scene.mesh_instances.len();
+        let instance = self.emit_geometry(placement, context, geometry_exact, link_role)?;
+        if context.track_mass_sources
+            && let Some(definition) = &placement.value.definition
+        {
+            let indices = first..self.scene.mesh_instances.len();
+            self.ledger
+                .charge_buffer(indices.len(), size_of::<(usize, Arc<str>)>() + 32)?;
+            for index in indices {
+                self.control.check()?;
+                self.mass_definitions.insert(index, Arc::clone(definition));
+            }
+        }
+        Ok(instance)
     }
 
     fn link_parts(
@@ -416,10 +439,16 @@ impl SceneLowerer<'_> {
                     || part.skin.is_some() && matches!(part.value.shape, Shape::Group(_)))
             {
                 let first = NodeId::try_from(self.scene.nodes.len()).map_err(|_| overflow())?;
-                self.placement(part, &child)?;
+                self.placement(
+                    part,
+                    &Context {
+                        track_mass_sources: child.track_mass_sources || mass.is_some(),
+                        ..child
+                    },
+                )?;
                 if let Some(mass) = mass {
                     mass.collect_parts(
-                        &self.scene,
+                        (&self.scene, &self.mass_definitions),
                         first,
                         &IDENTITY,
                         child.depth,
@@ -482,7 +511,7 @@ impl SceneLowerer<'_> {
     fn link_mass_part(
         &mut self,
         mass: &mut LinkMass<'_>,
-        shape: &Shape,
+        value: &Evaluated,
         local: &Mat4D,
         instance: Option<MeshInstanceId>,
         material: Option<MaterialSlotId>,
@@ -508,9 +537,15 @@ impl SceneLowerer<'_> {
         } else {
             None
         };
-        let result = match shape {
+        let definition = value.definition.as_deref();
+        let attribute = |error: ModelError| match definition {
+            Some(name) => error.at_definition(name),
+            None => error,
+        };
+        let result = match &value.shape {
             Shape::Polygon(mesh, _) => {
-                inertia::from_poly_mesh(mesh, &metric, &mut self.ledger, self.control)?
+                inertia::from_poly_mesh(mesh, &metric, &mut self.ledger, self.control)
+                    .map_err(attribute)?
             }
             Shape::External(external) => {
                 let mut structural = None;
@@ -540,7 +575,15 @@ impl SceneLowerer<'_> {
                     &mut self.ledger,
                     self.control,
                 )
-                .map_err(inertia::solid_error)?;
+                .map_err(|mut error| {
+                    if error.kind == ModelErrorKind::NonManifoldInput
+                        && definition.is_some()
+                        && let Some(node) = error.node.take()
+                    {
+                        error.message.push_str(&format!(" (external node: {node})"));
+                    }
+                    attribute(inertia::solid_error(error))
+                })?;
                 density = mass.part_density(
                     mesh.faces.iter().map(|face| {
                         if let Some(slot) = material
@@ -555,7 +598,8 @@ impl SceneLowerer<'_> {
                     &mut self.ledger,
                     self.control,
                 )?;
-                inertia::from_poly_mesh(&mesh, &metric, &mut self.ledger, self.control)?
+                inertia::from_poly_mesh(&mesh, &metric, &mut self.ledger, self.control)
+                    .map_err(attribute)?
             }
             _ => {
                 let Some(mesh) = delivered else { return Ok(()) };
@@ -564,7 +608,8 @@ impl SceneLowerer<'_> {
                     &mass.metric_from_local,
                     &mut self.ledger,
                     self.control,
-                )?
+                )
+                .map_err(attribute)?
             }
         };
         mass.push(result, density, &mut self.ledger)

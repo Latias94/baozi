@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use baozi_core::{Material, MaterialId, NodeId, RigidBodyPhysics, Scene};
 
 use super::{invalid, node_matrix, relative_frame};
@@ -71,7 +74,7 @@ impl<'a> LinkMass<'a> {
 
     pub(in crate::lower::placement) fn collect_parts(
         &mut self,
-        scene: &Scene,
+        (scene, definitions): (&Scene, &BTreeMap<usize, Arc<str>>),
         id: NodeId,
         parent: &Mat4D,
         depth: usize,
@@ -87,8 +90,8 @@ impl<'a> LinkMass<'a> {
         }
         let frame = mul(parent, &node_matrix(node));
         let metric = mul(&self.metric_from_local, &frame);
-        for &id in &node.mesh_instances {
-            let instance = &scene[id];
+        for &instance_id in &node.mesh_instances {
+            let instance = &scene[instance_id];
             let mesh = &scene[instance.mesh];
             if !instance.collision_role.is_structural_mass() || mesh.primitives.is_empty() {
                 continue;
@@ -115,12 +118,23 @@ impl<'a> LinkMass<'a> {
                 let local = crate::lower::transpose(
                     &baozi_core::AuthoredTransform64::from(local).to_matrix_f64(),
                 );
-                let properties = inertia::from_mesh(mesh, &mul(&metric, &local), ledger, control)?;
+                let properties = inertia::from_mesh(mesh, &mul(&metric, &local), ledger, control)
+                    .map_err(|error| match definitions.get(&instance_id.index()) {
+                    Some(name) => error.at_definition(name.as_ref()),
+                    None => error,
+                })?;
                 self.push(properties, density, ledger)?;
             }
         }
         for &child in &node.children {
-            self.collect_parts(scene, child, &frame, depth + 1, ledger, control)?;
+            self.collect_parts(
+                (scene, definitions),
+                child,
+                &frame,
+                depth + 1,
+                ledger,
+                control,
+            )?;
         }
         Ok(())
     }

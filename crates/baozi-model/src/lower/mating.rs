@@ -18,6 +18,8 @@ use crate::mating::{
     instance_transforms, mating_visibility, visit_triangles,
 };
 
+mod overlap;
+
 pub(super) struct PendingMating {
     patch: MatingPatch,
     reference: NodeId,
@@ -167,8 +169,9 @@ impl PendingMating {
         } else {
             self.patch.gap
         };
-        let mut footprint = [[0.0; 2]; 2];
-        if let Some(target_uv) = walk.footprint(&target, point, normal, [u, v], 0.0)?
+        let overlap = if self.patch.on_top {
+            walk.planar_overlap([&target, &child], point, normal, [u, v], gap_in_reference)?
+        } else if let Some(target_uv) = walk.footprint(&target, point, normal, [u, v], 0.0)?
             && let Some(child_uv) = walk.footprint(
                 &child,
                 point,
@@ -176,12 +179,16 @@ impl PendingMating {
                 [u, v],
                 -gap_in_reference,
             )?
-            && let Some(overlap) = intersect_rectangles(target_uv, child_uv)
         {
-            footprint = overlap;
-        } else if self.fitted_world.is_some() {
-            return Ok(None);
-        }
+            intersect_rectangles(target_uv, child_uv)
+        } else {
+            None
+        };
+        let footprint = match overlap {
+            Some(bounds) => bounds,
+            None if self.fitted_world.is_some() => return Ok(None),
+            None => [[0.0; 2]; 2],
+        };
         let [target_label, child_label] = self.label_nodes.map(|id| node_label(scene, id));
         let label = format!("{target_label} -> {child_label}");
         walk.ledger.charge_memory(label.len())?;
@@ -374,19 +381,9 @@ impl Footprint {
         height: f64,
         ledger: &mut ModelLedger,
     ) -> Result<(), ModelError> {
-        let first = sub(triangle[1], triangle[0]);
-        let second = sub(triangle[2], triangle[0]);
-        let Some(normal) = normalize(cross(first, second)) else {
+        let Some(normal) = planar_normal(triangle, outward, height) else {
             return Ok(());
         };
-        let tolerance = 2e-6 * length(first).max(length(second)).max(height.abs());
-        if dot(normal, outward) < 1.0 - 2e-6
-            || triangle
-                .iter()
-                .any(|&point| (dot(point, outward) - height).abs() > tolerance)
-        {
-            return Ok(());
-        }
         let supports_origin =
             contains_projected(triangle, mul_scalar(outward, height), normal, 2e-6);
         let id = self.triangles.len();
@@ -472,6 +469,18 @@ impl Footprint {
         }
         Ok(Some(inside))
     }
+}
+
+fn planar_normal(triangle: [Vec3D; 3], outward: Vec3D, height: f64) -> Option<Vec3D> {
+    let first = sub(triangle[1], triangle[0]);
+    let second = sub(triangle[2], triangle[0]);
+    let normal = normalize(cross(first, second))?;
+    let tolerance = 2e-6 * length(first).max(length(second)).max(height.abs());
+    (dot(normal, outward) >= 1.0 - 2e-6
+        && triangle
+            .iter()
+            .all(|&point| (dot(point, outward) - height).abs() <= tolerance))
+    .then_some(normal)
 }
 
 fn patch_root(triangles: &mut [PatchTriangle], mut id: usize) -> usize {

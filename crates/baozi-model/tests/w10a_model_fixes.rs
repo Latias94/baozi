@@ -1,10 +1,11 @@
-use baozi_core::Scene;
+use baozi_core::{LogicalMesh, Node, Primitive, Scene, TopologyKind};
 use baozi_model::csg::CsgControl;
-use baozi_model::external::NoopAssetResolver;
+use baozi_model::external::{MemoryAssetResolver, NoopAssetResolver};
 use baozi_model::recipe::TemplateBudget;
 use baozi_model::recipe::text::{
     NullResolver, ParsedBziRecipe, SourceResolver, TextCheckReport, TextDiagnosticSeverity,
-    TextError, TextParseBudget, check_recipe_bzi, format_source_bzi, parse_recipe_bzi,
+    TextError, TextParseBudget, TextPosition, check_recipe_bzi, format_source_bzi,
+    parse_recipe_bzi, parse_recipe_bzi_with_control,
 };
 use baozi_model::{CompileOptions, CompiledModel, ModelBudget, ModelError};
 
@@ -249,6 +250,55 @@ node { source: keyed }
     );
 }
 
+#[test]
+#[cfg(feature = "csg")]
+fn standard_fasteners_clear_the_coaxial_nut_washer_and_counterbore() {
+    for m in [2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0] {
+        let source = format!(
+            r#"bzi 1
+option up_axis = +Y
+use "std/fasteners" as iso
+let d = iso.metric({m:.1})
+assert d[0] < d[8] && d[8] < d[6]
+let top = d[3] + 1mm
+bolt = iso.shcs_bolt({m:.1}, 16mm)
+nut = iso.hex_nut({m:.1}) | translate(0, -11mm, 0)
+washer = iso.washer({m:.1}) | translate(0, -4.5mm, 0)
+cutter = iso.counterbore_cutter({m:.1}, 4mm, 2mm)
+plate = box(40mm, top + 3mm, 40mm) | translate(0, (top - 3mm) / 2, 0) | difference(cutter)
+probe = bolt | scale([1.005, 1, 1.005])
+node {{ source: bolt }}
+node {{ source: nut }}
+node {{ source: washer }}
+node {{ source: plate }}
+node {{ source: intersect(probe, nut), name: nut_overlap }}
+node {{ source: intersect(probe, washer), name: washer_overlap }}
+node {{ source: intersect(probe, plate), name: plate_overlap }}
+"#
+        );
+        let model = compile(&source);
+        // Even a radially enlarged bolt must have no solid intersection.
+        assert_eq!(model.scene.roots.len(), 7, "M{m}");
+        for &node in &model.scene.roots[..4] {
+            assert!(!model.scene[node].mesh_instances.is_empty(), "M{m}");
+        }
+        for &node in &model.scene.roots[4..6] {
+            let node = &model.scene[node];
+            assert!(node.mesh_instances.is_empty(), "M{m} {:?}", node.name);
+        }
+        // The head can seat against the shoulder at Y=0 with zero shared volume.
+        let scene = &model.scene;
+        for &id in &scene[scene.roots[6]].mesh_instances {
+            for primitive in &scene[scene[id].mesh].primitives {
+                for i in 0..primitive.positions.len() {
+                    let y = primitive.positions.get_f64(i)[1];
+                    assert!(y.abs() < 1e-12, "M{m} plate overlap at Y={y} m");
+                }
+            }
+        }
+    }
+}
+
 struct Submodule(&'static str);
 
 impl SourceResolver for Submodule {
@@ -300,6 +350,70 @@ fn module_diagnostics_keep_module_coordinates_out_of_entry_spans() {
     let item = &report.diagnostics[0];
     assert_eq!(item.location.unwrap().line, 2);
     assert!(item.span.is_some());
+}
+
+#[test]
+fn open_solid_in_an_imported_assembly_reports_the_definition_span() {
+    let source = "bzi 1\nuse \"./sub.bzi\" as sub\nnode { assembly: sub.broken() }\n";
+    for module in [
+        r#"bzi 1
+
+assembly broken() {
+    sheet = external_part("sheet")
+    node { name: link, source: sheet, rigid_body: { kind: dynamic, mass: 1kg } }
+}
+"#,
+        r#"bzi 1
+
+assembly broken() {
+    sheet = external_part("sheet")
+    node { name: link, rigid_body: { kind: dynamic, mass: 1kg }, children: [
+        node { name: open_panel, source: sheet }
+    ] }
+}
+"#,
+    ] {
+        let mut external = Scene::new();
+        let node = external.add_root_node(Node::new());
+        let mesh = external.add_mesh(LogicalMesh::new(vec![Primitive::new(
+            TopologyKind::Triangles,
+            vec![[0.0_f64; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
+        )]));
+        external.add_mesh_instance(node, mesh).unwrap();
+        let mut assets = MemoryAssetResolver::new();
+        assets.insert("sheet", external);
+        let parsed = parse_recipe_bzi_with_control(
+            source,
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            CsgControl::default(),
+            &Submodule(module),
+        )
+        .unwrap();
+        let error = parsed
+            .compile(
+                source,
+                &Default::default(),
+                &Default::default(),
+                &mut assets,
+                CsgControl::default(),
+            )
+            .unwrap_err();
+        assert!(
+            error.error.message.contains("expected a closed solid"),
+            "{error}"
+        );
+        assert_eq!(error.module_id(), Some("sub.bzi"), "{error}");
+        assert_eq!(
+            error.position,
+            Some(TextPosition {
+                line: 4,
+                column: 13
+            }),
+            "{error}"
+        );
+    }
 }
 
 #[test]

@@ -13,6 +13,8 @@ use crate::math::{
 use crate::mesh::{FaceId, VolumeSum};
 use crate::recipe::NodeDef;
 
+const DISCONNECTED_ISLANDS: &str = "geometry.disconnected_solid_islands";
+
 impl Evaluator<'_, '_> {
     pub(super) fn evaluate_boolean(
         &mut self,
@@ -55,6 +57,39 @@ impl Evaluator<'_, '_> {
         }
         let bounds = solid.bounds();
         Ok(Evaluated::new(Shape::Solid(Arc::new(solid)), bounds))
+    }
+
+    pub(super) fn suppress_cutter_island_warnings(&mut self) -> Result<(), ModelError> {
+        let recipe = self.recipe;
+        let is_union_warning = |diagnostic: &ModelDiagnostic| {
+            diagnostic.code == DISCONNECTED_ISLANDS
+                && diagnostic.node.as_deref().is_some_and(|name| {
+                    matches!(
+                        recipe.defs.get(name),
+                        Some(NodeDef::Boolean {
+                            op: BooleanOp::Union,
+                            ..
+                        })
+                    )
+                })
+        };
+        if !self.diagnostics.iter().any(is_union_warning) {
+            return Ok(());
+        }
+        // Reachability from the roots accounts for uses that arrived after a memoized cut.
+        let before = self.ledger.usage().memory_bytes;
+        let positive = super::graph::positive_uses(recipe, &mut self.ledger, self.control)?;
+        self.diagnostics.retain(|diagnostic| {
+            !is_union_warning(diagnostic)
+                || diagnostic
+                    .node
+                    .as_deref()
+                    .is_some_and(|name| positive.contains(name))
+        });
+        drop(positive);
+        self.ledger
+            .release_memory(self.ledger.usage().memory_bytes - before);
+        Ok(())
     }
 
     fn is_union_fold_step(&self, name: &str) -> bool {
@@ -189,7 +224,7 @@ impl Evaluator<'_, '_> {
         if centers.len() >= 2 {
             self.geometry_warning(
                 name,
-                "geometry.disconnected_solid_islands",
+                DISCONNECTED_ISLANDS,
                 format!(
                     "boolean result has {} disconnected solid islands (centers: {centers:.6?})",
                     centers.len()

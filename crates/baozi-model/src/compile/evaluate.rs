@@ -51,8 +51,11 @@ impl Evaluator<'_, '_> {
             .map_err(|error| error.at_definition(name))?;
         let result = with_recipe_up_axis(self.recipe.up_axis, || self.eval_node(name));
         self.ledger.exit_node();
-        let value = Arc::new(result.map_err(|err| err.at_definition(name))?);
-        self.memo.insert(name.to_owned(), Arc::clone(&value));
+        let mut value = result.map_err(|err| err.at_definition(name))?;
+        let definition: Arc<str> = Arc::from(name);
+        value.definition = Some(Arc::clone(&definition));
+        let value = Arc::new(value);
+        self.memo.insert(definition, Arc::clone(&value));
         Ok(value)
     }
 
