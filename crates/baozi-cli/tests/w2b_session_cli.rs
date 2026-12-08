@@ -47,7 +47,11 @@ fn install(dir: &Path) -> Value {
     fs::write(dir.join("slider.bzi"), SLIDER).unwrap();
     let receipt = cli(
         dir,
-        &[&["apply", "slider.bzi", "--init"][..], EXEMPT_NEIGHBORS].concat(),
+        &[
+            &["session", "apply", "slider.bzi", "--init"][..],
+            EXEMPT_NEIGHBORS,
+        ]
+        .concat(),
         0,
     );
     assert_eq!(receipt["committed"], true);
@@ -107,7 +111,7 @@ fn session_commands_gate_failed_sweeps_and_accept_neighbor_exemptions() {
         "--ops-json",
         r#"[{"op":"set_name","name":"updated"}]"#,
     ];
-    for command in [&edit[..], &["apply", "slider.bzi"][..]] {
+    for command in [&edit[..], &["session", "apply", "slider.bzi"][..]] {
         let rejected = cli(dir, &[command, &["--kinematic-sweep"]].concat(), 1);
         assert_sweep_rejected(&rejected);
         assert_eq!(rejected["committed"], false);
@@ -119,11 +123,19 @@ fn session_commands_gate_failed_sweeps_and_accept_neighbor_exemptions() {
 }
 
 #[test]
-fn build_checkout_of_articulated_revision_omits_geometry_and_sweep() {
+fn session_checkout_of_articulated_revision_omits_geometry_and_sweep() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let installed = install(dir);
-    let args = ["build", "--checkout-recipe", "out.bzi", "--template"];
+    let args = [
+        "session",
+        "checkout",
+        "--out",
+        "out.bzi",
+        "--format",
+        "bzi",
+        "--template",
+    ];
     let path = dir.join("out.bzi");
     let preview = cli(dir, &[&args[..], &["--dry-run"]].concat(), 0);
     assert_eq!(preview["dry_run"], true);
@@ -160,7 +172,18 @@ fn build_checkout_of_articulated_revision_omits_geometry_and_sweep() {
     assert_eq!(replaced["materialization"]["files"][0]["status"], "written");
     assert_eq!(fs::read_to_string(&path).unwrap(), SLIDER);
 
-    let protected = cli(dir, &["build", "--checkout-recipe", "work/out.bzi"], 1);
+    let protected = cli(
+        dir,
+        &[
+            "session",
+            "checkout",
+            "--out",
+            "work/out.bzi",
+            "--format",
+            "bzi",
+        ],
+        1,
+    );
     assert_eq!(protected["code"], "path_excluded");
     assert!(!dir.join("work/out.bzi").exists());
 }

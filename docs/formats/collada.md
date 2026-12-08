@@ -1,12 +1,12 @@
 # COLLADA 1.4 and 1.5
 
 Enable `baozi/format-collada` or register `baozi_format_collada::ColladaImporter` directly.
-It reads `.dae` documents with versions 1.4.0, 1.4.1, and 1.5.0. `list-scenes` reports the visual
-scene catalog and its default. `list-deps` reports image references before decoding geometry.
+It reads `.dae` documents with versions 1.4.0, 1.4.1, and 1.5.0. `inspect --scenes` reports the visual
+scene catalog and its default. `inspect --deps` reports image references before decoding geometry.
 
 ```sh
-baozi list-scenes robot.dae
-baozi list-deps robot.dae --json
+baozi inspect robot.dae --scenes
+baozi inspect robot.dae --deps --json
 baozi convert robot.dae robot.glb --strict --loss-policy lenient
 ```
 

@@ -72,7 +72,7 @@ MJCF samples.
 | Surface | Package | Highlights | Docs |
 | --- | --- | --- | --- |
 | Rust library | `baozi` (+ 22 modular crates) | Owned `Scene` IR, SimReady physics, 12 importers, 8 exporters, `.bzi 1` modeling (`baozi-model`), sessions (`baozi-session`), post-process, eval, image codec, Draco | [Facade README](crates/baozi/README.md) |
-| Native CLI | `baozi-cli` (`baozi`) | `build`, `check`, `fmt`, `lint` (`--check-contacts`, `--kinematic-sweep`), CPU `render`, `session`, `mcp`, `inspect`, `validate`, `diff`, `convert`, `completions`, `man`, `binstall`, Nix | [CLI README](crates/baozi-cli/README.md), [BZI language](docs/bzi-language.md), [Hero recipes](examples/recipes/README.md) |
+| Native CLI | `baozi-cli` (`baozi`) | `build`, `check`, `fmt`, `convert`, `inspect`, `lint`, CPU `render`, `diff`, `session`, `mcp`, `describe` | [CLI README](crates/baozi-cli/README.md), [BZI language](docs/bzi-language.md), [Hero recipes](examples/recipes/README.md) |
 | TypeScript / WASM | `@baozi3d/wasm` | Bundler, browser, and Node ESM entries; `loadBytes`, `loadBundle`, browser `loadFileList`; owned typed arrays | [WASM README](bindings/baozi-wasm/README.md) |
 | Python | `baozi3d` | CPython 3.9+ `abi3` wheels, NumPy views, `scene.space`, `scene.quality()`, GIL release, `ExportBytesResult`, PEP 561 stubs | [Python README](bindings/baozi-python/README.md) |
 | Game engine | `baozi-bevy` | Standalone Bevy 0.20 scene/asset loader with per-format features, `draco`, `parallel`, and zero-conflict `GltfPlugin` coexistence | [Bevy README](integrations/baozi-bevy/README.md) |
@@ -135,14 +135,16 @@ Install from source (or via `nix run .#baozi` / `nix profile install` using [`fl
 ```sh
 cargo install --locked --path crates/baozi-cli
 
-baozi formats                                              # List importers, exporters, presets, spaces
-baozi inspect asset.fbx --tree --features --quality        # Readable conventions, scene tree & mesh audit
-baozi validate a.glb b.fbx --strict --json                 # Batch strict validation with JSON summary
+baozi describe formats                                   # List importers, exporters, presets, and spaces
+baozi check model.bzi                                    # Check a recipe before compiling it
+baozi build model.bzi model.glb                           # Compile a recipe to GLB
+baozi inspect model.glb --parts                           # List focusable occurrence paths
+baozi check a.glb b.fbx --strict --json                   # Validate assets and write a batch report
 baozi diff before.glb after.glb --pose-at 0.5              # Topology + sampled world-space pose diff
 baozi convert asset.fbx web.glb --preset web --dry-run     # Preview conversion & losses without writing
 baozi convert asset.fbx web.glb --preset web --threads 0 --ground --normalize-extent 2 --json
 baozi completions zsh > _baozi                             # Shell completions (bash/zsh/fish/ps/elvish)
-baozi man --out-dir ./man                                  # Generate roff man pages for all commands
+baozi man --out-dir ./man                                 # Generate section 1 manuals
 ```
 
 ### Python (`baozi3d`) and TypeScript (`@baozi3d/wasm`)

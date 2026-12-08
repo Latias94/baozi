@@ -183,7 +183,11 @@ fn block() -> Value {
 
 fn apply_box(dir: &Path) -> Value {
     fs::write(dir.join("box.bzi"), block().to_string()).unwrap();
-    cli(dir, &["apply", "box.bzi", "--init", "--session", "work"], 0)
+    cli(
+        dir,
+        &["session", "apply", "box.bzi", "--init", "--session", "work"],
+        0,
+    )
 }
 
 #[test]
@@ -228,7 +232,11 @@ fn cli_and_mcp_share_head_receipts_history_and_registry() {
     assert_eq!(checkpoint["head"]["commit_seq"], 3);
     let listed = server.call("history", json!({"action": "checkpoint_list"}), false);
     assert_eq!(
-        cli(dir, &["checkpoint", "--session", "work", "--list"], 0),
+        cli(
+            dir,
+            &["session", "checkpoint", "--session", "work", "--list"],
+            0
+        ),
         listed
     );
 

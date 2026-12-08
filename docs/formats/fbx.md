@@ -5,8 +5,8 @@ The importer reads ASCII and binary files, including zlib-compressed binary prop
 32-bit and 64-bit record offsets. Mesh positions retain their source precision in `Positions::F64`.
 
 ```sh
-baozi list-scenes character.fbx
-baozi list-deps character.fbx --json
+baozi inspect character.fbx --scenes
+baozi inspect character.fbx --deps --json
 baozi convert character.fbx character.glb --compress meshopt
 ```
 
@@ -39,8 +39,8 @@ factors. Unsupported authored shader lobes follow the import mode's loss policy.
 [Shader profile tests](../../crates/baozi-format-fbx/tests/materials/profiles.rs)
 
 Images may come from embedded Video content or from a relative path read through `AssetIo`.
-Absolute authored paths produce unresolved dependencies. Use `list-deps` to prefetch relative
-images without decoding geometry. `list-scenes` reports the animation stacks when present.
+Absolute authored paths produce unresolved dependencies. Use `inspect --deps` to prefetch relative
+images without decoding geometry. `inspect --scenes` reports the animation stacks when present.
 
 Skin clusters support Normalize, TotalOne, and pure Additive without an associate model when
 per-vertex weights fit the linear remainder model. Blend shapes retain sparse offsets. Monotonic

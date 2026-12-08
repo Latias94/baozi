@@ -74,8 +74,8 @@ application metadata in the scene model.
 
 The `baozi` CLI exposes compression, glTF scene selection, resource placement, and import limits
 alongside its geometry processing presets. `inspect --features` reports feature use by scene
-entity, and `inspect --quality` reports topology and surface measurements. `list-scenes` and
-`list-deps` report the source structure before a full geometry import. `convert --preset gpu`
+entity, and `inspect --quality` reports topology and surface measurements. `inspect --scenes` and
+`inspect --deps` report the source structure before a full geometry import. `convert --preset gpu`
 conditions geometry in the target format's default space. `--loss-policy` controls export
 independently of the `--strict` import flag. [CLI usage](../../crates/baozi-cli/README.md)
 

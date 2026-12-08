@@ -84,9 +84,8 @@ pub(super) fn build(
 pub(super) fn checkout(
     invocation: &mut Invocation<'_>,
     args: CheckoutArgs,
-    dry_run: bool,
 ) -> std::result::Result<Outcome, Box<dyn std::error::Error>> {
-    invocation.with_store(args.path, OpenMode::Existing, dry_run, |cli| {
+    invocation.with_store(args.path, OpenMode::Existing, args.dry_run, |cli| {
         let paths = std::iter::once(args.out)
             .chain(args.lock_out)
             .collect::<Vec<_>>();

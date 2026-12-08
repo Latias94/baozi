@@ -33,8 +33,18 @@ pub(crate) enum SessionCommand {
     Status(SessionPath),
     /// Page through physical commits, newest first.
     Log(LogArgs),
+    /// Import a Recipe v1 file as a verified session commit.
+    Apply(Box<ApplyArgs>),
     /// Apply an atomic edit batch and verify the resulting scene.
     Edit(Box<EditArgs>),
+    /// Export a recipe revision for use outside the session.
+    Checkout(CheckoutArgs),
+    /// Create, list, or delete named history checkpoints.
+    Checkpoint(CheckpointArgs),
+    /// Restore the next state on the session's undo chain as a new commit.
+    Undo(UndoArgs),
+    /// Restore a specific history state as a new commit.
+    Rollback(RollbackArgs),
     /// Inspect committed recipe definitions and optional scene details.
     Inspect(SessionInspectArgs),
     /// Audit a committed recipe using its captured assets.
@@ -60,6 +70,7 @@ pub(crate) enum SessionCommand {
 impl SessionCommand {
     pub(super) fn check_flags(&self) -> Result<(), &'static str> {
         match self {
+            Self::Apply(args) => args.edit.check_flags(),
             Self::Edit(args) => args.edit.check_flags(),
             Self::Inspect(args) => args.contacts.check_flags(args.show_contacts),
             Self::Lint(args) => args.verify.check_flags(false),
@@ -81,7 +92,12 @@ impl SessionCommand {
             Self::Init { json, .. } => *json,
             Self::Status(path) | Self::Recover { path, .. } | Self::Gc(path) => path.json,
             Self::Log(args) => args.path.json,
+            Self::Apply(args) => args.edit.path.json,
             Self::Edit(args) => args.edit.path.json,
+            Self::Checkout(args) => args.path.json,
+            Self::Checkpoint(args) => args.path.json,
+            Self::Undo(args) => args.path.json,
+            Self::Rollback(args) => args.undo.path.json,
             Self::Inspect(args) => args.path.json,
             Self::Lint(args) => args.path.json,
             Self::Diff(args) => args.path.json,
@@ -227,7 +243,7 @@ pub(crate) struct CheckoutArgs {
     #[arg(long, value_name = "REV")]
     pub(crate) at: Option<String>,
     /// Write the recipe to this path.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short, long, value_name = "PATH")]
     pub(crate) out: PathBuf,
     /// Also write the revision's asset lock.
     #[arg(long, value_name = "PATH")]
@@ -241,6 +257,9 @@ pub(crate) struct CheckoutArgs {
     /// Permit replacement of differing output files.
     #[arg(long)]
     pub(crate) overwrite: bool,
+    /// Prepare and check the output paths without writing files.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -307,37 +326,6 @@ pub(crate) struct RollbackArgs {
     /// Restore the empty session state.
     #[arg(long)]
     pub(crate) genesis: bool,
-}
-
-#[derive(Args)]
-pub(crate) struct DescribeArgs {
-    /// Operation or topic, such as material, placement, std, fasteners, or profiles.
-    #[arg(value_name = "OP")]
-    pub(crate) op: Option<String>,
-    /// Limit results to a registry category.
-    #[arg(long, value_enum)]
-    pub(crate) category: Option<RegistryCategory>,
-    /// Write the description as JSON.
-    #[arg(long)]
-    pub(crate) json: bool,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-#[value(rename_all = "snake_case")]
-pub(crate) enum RegistryCategory {
-    Tools,
-    EditOps,
-    NodeOps,
-}
-
-impl RegistryCategory {
-    pub(crate) const fn key(self) -> &'static str {
-        match self {
-            Self::Tools => "tools",
-            Self::EditOps => "edit_ops",
-            Self::NodeOps => "node_ops",
-        }
-    }
 }
 
 #[derive(Args)]

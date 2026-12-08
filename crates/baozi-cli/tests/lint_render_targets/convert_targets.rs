@@ -72,7 +72,7 @@ fn convert_target_presets_pack_orm_for_godot_and_bevy() {
         assert_eq!(texture_pixel(&output, TextureRole::Normal), OPENGL_NORMAL);
         assert!(output.meshes[0].primitives[0].tangents.is_some());
         assert!(output.meshes[0].primitives[0].normals.is_some());
-        let strict = report(dir, &["validate", &name, "--strict", "--json"], 0);
+        let strict = report(dir, &["check", &name, "--strict", "--json"], 0);
         assert_eq!(strict["valid"], true);
     }
 }

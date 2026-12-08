@@ -306,26 +306,28 @@ fn hud_and_quality_flags_respect_build_and_render_arguments() {
         ),
         (
             &[
-                "build",
+                "session",
+                "checkout",
                 "--session",
                 "work",
-                "--checkout-recipe",
+                "--out",
                 "out.bzi",
                 "--quality",
                 "draft",
             ][..],
-            "cannot be used with",
+            "unexpected argument",
         ),
         (
             &[
-                "build",
+                "session",
+                "checkout",
                 "--session",
                 "work",
-                "--checkout-recipe",
+                "--out",
                 "out.bzi",
                 "--vlm-hud",
             ][..],
-            "cannot be used with",
+            "unexpected argument",
         ),
         (
             &[

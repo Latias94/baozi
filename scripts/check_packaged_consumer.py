@@ -70,12 +70,12 @@ def check_cli_session(cli_run: list[str], cli: Path, recipe: Path) -> None:
     operations = report("describe", "box", "--category", "node_ops").get("node_ops", [])
     if [op.get("name") for op in operations] != ["box"]:
         raise SystemExit(f"Packaged CLI did not describe the box operation: {operations}")
-    applied = report("apply", str(recipe), "--init", "--session", str(session))
+    applied = report("session", "apply", str(recipe), "--init", "--session", str(session))
     status = report("session", "status", "--session", str(session))
     head = applied.get("head", {})
     if not applied.get("committed") or head.get("commit_seq") != 1 or head != status.get("head"):
         raise SystemExit(f"Packaged CLI did not publish the expected session head: {applied}")
-    undone = report("undo", "--session", str(session))
+    undone = report("session", "undo", "--session", str(session))
     if not undone.get("committed") or undone.get("head", {}).get("commit_seq") != 2 or undone["head"]["recipe_rev"] is not None:
         raise SystemExit(f"Packaged CLI did not undo the initial session revision: {undone}")
 

@@ -88,6 +88,9 @@ fn an_empty_audit_is_explicit_and_the_flag_is_inspect_only() {
     let text = run(directory.path(), &["inspect", "empty.gltf", "--features"]);
     assert!(text.status.success(), "{text:?}");
     assert!(text.stdout.ends_with(b"Features:\n  (none)\n"), "{text:?}");
+    let parts = run(directory.path(), &["inspect", "empty.gltf", "--parts"]);
+    assert!(parts.status.success(), "{parts:?}");
+    assert!(parts.stdout.ends_with(b"Parts:\n  (none)\n"), "{parts:?}");
     let json = run(
         directory.path(),
         &["inspect", "empty.gltf", "--features", "--json"],
@@ -96,8 +99,11 @@ fn an_empty_audit_is_explicit_and_the_flag_is_inspect_only() {
     let report: Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(report.get("features"), Some(&json!({})));
 
-    for command in ["list-scenes", "list-deps"] {
-        let result = run(directory.path(), &[command, "empty.gltf", "--features"]);
+    for mode in ["--scenes", "--deps"] {
+        let result = run(
+            directory.path(),
+            &["inspect", "empty.gltf", mode, "--features"],
+        );
         assert_eq!(result.status.code(), Some(2), "{result:?}");
         assert!(result.stdout.is_empty(), "{result:?}");
     }

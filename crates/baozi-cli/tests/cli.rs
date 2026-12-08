@@ -195,7 +195,7 @@ fn import_modes_report_diagnostics_with_source_locations() {
         })
     );
 
-    let validated = run(dir.path(), &["validate", input]);
+    let validated = run(dir.path(), &["check", input]);
     assert!(validated.status.success(), "{validated:?}");
     assert!(String::from_utf8_lossy(&validated.stdout).contains("Valid"));
     let stderr = String::from_utf8_lossy(&validated.stderr);
@@ -207,7 +207,7 @@ fn import_modes_report_diagnostics_with_source_locations() {
 
     for args in [
         &["inspect", input, "--json", "--strict"][..],
-        &["validate", input, "--strict"],
+        &["check", input, "--strict"],
         &["convert", input, "rejected.glb", "--strict"],
     ] {
         let output = run(dir.path(), args);
@@ -219,7 +219,7 @@ fn import_modes_report_diagnostics_with_source_locations() {
     let missing = "missing material.obj";
     let with_mtllib = format!("# Materials\n  mtllib missing.mtl\n{OBJ}");
     fs::write(dir.path().join(missing), with_mtllib).unwrap();
-    let result = run(dir.path(), &["validate", missing, "--strict"]);
+    let result = run(dir.path(), &["check", missing, "--strict"]);
     let stderr = failed(&result, "import");
     assert!(stderr.contains("missing material.obj:2:3"), "{stderr}");
 }
@@ -535,7 +535,7 @@ fn discovery_lists_scenes_and_sidecars_without_opening_geometry() {
     )
     .unwrap();
 
-    let scenes = run(dir.path(), &["list-scenes", "multi.gltf", "--json"]);
+    let scenes = run(dir.path(), &["inspect", "multi.gltf", "--scenes", "--json"]);
     assert!(scenes.status.success(), "{scenes:?}");
     assert_eq!(
         serde_json::from_slice::<Value>(&scenes.stdout).unwrap(),
@@ -544,7 +544,7 @@ fn discovery_lists_scenes_and_sidecars_without_opening_geometry() {
             {"index": 1, "name": "Second", "is_default": true}
         ])
     );
-    let deps = run(dir.path(), &["list-deps", "multi.gltf", "--json"]);
+    let deps = run(dir.path(), &["inspect", "multi.gltf", "--deps", "--json"]);
     assert!(deps.status.success(), "{deps:?}");
     let deps: Value = serde_json::from_slice(&deps.stdout).unwrap();
     let deps = deps.as_array().unwrap();

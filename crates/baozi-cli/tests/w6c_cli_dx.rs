@@ -88,7 +88,17 @@ fn session_build_uses_the_orthographic_quad_layout() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     fs::write(dir.join("model.bzi"), BOX).unwrap();
-    run(dir, &["apply", "model.bzi", "--init", "--session", "work"]);
+    run(
+        dir,
+        &[
+            "session",
+            "apply",
+            "model.bzi",
+            "--init",
+            "--session",
+            "work",
+        ],
+    );
     let receipt = json(&run(
         dir,
         &[
@@ -135,11 +145,11 @@ fn rollback_to_restores_the_requested_commit() {
         ))
     };
     fs::write(dir.join("model.bzi"), BOX).unwrap();
-    let first = session(&["apply", "model.bzi", "--init"]);
+    let first = session(&["session", "apply", "model.bzi", "--init"]);
     fs::write(dir.join("model.bzi"), BOX.replace("120mm", "180mm")).unwrap();
-    let second = session(&["apply", "model.bzi"]);
+    let second = session(&["session", "apply", "model.bzi"]);
     assert_ne!(first["head"]["recipe_rev"], second["head"]["recipe_rev"]);
-    let restored = session(&["rollback", "--to", "1"]);
+    let restored = session(&["session", "rollback", "--to", "1"]);
     assert_eq!(restored["head"]["recipe_rev"], first["head"]["recipe_rev"]);
     assert_eq!(restored["head"]["commit_seq"], 3);
 }

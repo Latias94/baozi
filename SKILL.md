@@ -9,11 +9,11 @@ Read `baozi` reports from stdout with `--json` and check the process status. Pro
 
 ## Install or Locate `baozi`
 
-Check which formats and engine targets are available. `build`, `lint`, `render`, `--target`, and `--normal-handedness` are on the unreleased `0.2.0` development train. The M4 features in this guide require a checkout containing M4 or a release that includes it. These include contact audits, mating metadata, shaded and contact previews, and the shared pose and clip flags. Use each command's `--help` to check the installed binary before using these features. `v0.1.1` includes `inspect`, `validate`, `diff`, `convert`, `list-scenes`, and `list-deps`.
+These examples use the `0.2.0` CLI. Run `baozi --version` and each command's `--help` to check the installed binary. Read the available formats and engine targets with `baozi describe formats --json`.
 
 ```sh
 baozi --version
-baozi formats --json
+baozi describe formats --json
 baozi session --help
 baozi build --help
 baozi check --help
@@ -25,8 +25,8 @@ baozi render --help
 Install the CLI using one of these channels.
 
 - Download a platform archive and verify it against `SHA256SUMS`. [GitHub Releases](https://github.com/Latias94/baozi/releases)
-- Run `cargo binstall baozi-cli`, or `cargo install --locked baozi-cli` with Rust 1.95 or later for a published version. To use the M4 development features, install from the M4 source checkout with `cargo install --locked --path crates/baozi-cli`.
-- Run `nix run --no-write-lock-file github:Latias94/baozi#baozi -- formats` through Nix.
+- Run `cargo binstall baozi-cli`, or `cargo install --locked baozi-cli` with Rust 1.95 or later for a published version. Install from the current source checkout with `cargo install --locked --path crates/baozi-cli`.
+- Run `nix run --no-write-lock-file github:Latias94/baozi#baozi -- describe formats` through Nix.
 - For scripting, install the Python binding with `pip install baozi3d` or the TypeScript binding with `npm install @baozi3d/wasm`.
 
 ## Build procedural geometry
@@ -43,7 +43,7 @@ Save this Recipe v1 JSON as `box.recipe.json`. Each definition uses a snake_case
 ```
 
 ```sh
-baozi build box.recipe.json --out box.glb --param width=1.8 --lint --fail-on warning --dry-run --json
+baozi build box.recipe.json box.glb --param width=1.8 --fail-on warning --dry-run --json
 ```
 
 Check `diagnostics`, the lint findings, and `planned_files`. A dry run returns an empty `written_files` list. Once the plan meets the delivery requirements, rerun without `--dry-run`, check each planned path in `written_files`, and inspect `box.glb` with `baozi inspect box.glb --json`.
@@ -52,7 +52,7 @@ Use `sweep` for a profile along a path, `loft` for a solid between sections, `sh
 
 Select faces with `top`, `bottom`, `sides`, or `from("body")` (JSON `{"from_part":"body"}`), and edges with `boolean_seam`, `on_seam("body", "tool")`, `sharp`, `vertical`, `horizontal`, `top_rim`, or `bottom_rim`. Use definition names for origins and `non_empty` assertions to verify selections. Place a part with `lid | align(housing, y: {source: min, target: max, offset: 3mm})`. For logical polygon-face-weighted normals, compile with `--normal-weighting face-weighted`. The default is `triangle-area`. [Hard-surface operations](docs/bzi-language.md#face-operations-and-alignment)
 
-Run `baozi check model.bzi --json` for static diagnostics and `baozi fmt --check model.bzi` for formatting verification. `baozi fmt model.bzi` formats in place. Recipe v1 JSON also works with `check`, `build`, and `apply`. Use `length` and `angle` for physical BZI parameters. Save this example beside `scan.glb`, or select its directory with `--asset-root`. [BZI language reference](docs/bzi-language.md)
+Run `baozi check model.bzi --json` for static diagnostics and `baozi fmt --check model.bzi` for formatting verification. `baozi fmt model.bzi` formats in place. Recipe v1 JSON also works with `check`, `build`, and `session apply`. Use `length` and `angle` for physical BZI parameters. Save this example beside `scan.glb`, or select its directory with `--asset-root`. [BZI language reference](docs/bzi-language.md)
 
 ```text
 bzi 1
@@ -73,33 +73,33 @@ Recipe v1 also supports crease-aware `subdivide`, nested `children` with `on_top
 
 For declarative sweep curves, `profile_scale_curve`, and the `auto_uv` → `bake_surface_maps` → `project_decal` workflow, see the language reference. Start from the standard recipes for M4 fasteners, a spur gear, or a textured rangefinder. [BZI language reference](docs/bzi-language.md#profiles-paths-and-geometry) · [Standard recipes](examples/recipes/)
 
-On an M4 build, audit an animated assembly before publishing it with `baozi build machine.recipe.json -o machine.glb --lint --check-contacts --pose-at 0.5 --clip spin --json`. This checks one sample, not the whole motion. Add `--embed-mating-metadata` to carry mating declarations into GLB/glTF for later standalone audits.
+Audit an animated assembly at a single pose before publishing it with `baozi build machine.recipe.json -o machine.glb --check-contacts --pose-at 0.5 --clip spin --json`. Add `--embed-mating-metadata` to carry mating declarations into GLB/glTF for later standalone audits.
 
 For engine targets, PNG previews, and external asset resolution, see the build reference. [Baozi CLI README](crates/baozi-cli/README.md#build-from-a-recipe)
 
-## Edit recipes in an M5 session
+## Edit recipes in a session
 
 Use `baozi describe --category edit_ops --json` to discover valid edits. Start with either Recipe v1 syntax above.
 
 ```sh
-baozi apply box.recipe.json --session work.session --init --json
-baozi checkpoint initial --session work.session --json
+baozi session apply box.recipe.json --session work.session --init --json
+baozi session checkpoint initial --session work.session --json
 baozi session edit --session work.session --set param.width=1.8 --json
 baozi session inspect --session work.session --part body --json
 baozi session lint --session work.session --target web --check-contacts --json
 baozi session build --session work.session --out box.glb --lint --no-strict --json
-baozi checkout-recipe --session work.session --out box.bzi --format bzi --template --json
+baozi session checkout --session work.session -o box.bzi --format bzi --template --json
 ```
 
-Pass structured batches as JSON arrays with `--ops-file edits.json`, or pipe the array to `--ops-file -`. For a structural edit such as `--set defs.body./size/0=250mm`, check `changed_parts.template_changed` before trying another parameter edit. Use `checkpoint initial --overwrite` to move the saved checkpoint to the current state. Use `undo` to restore the previous content state or `rollback --checkpoint initial` to restore the saved state. Both restorations append a commit. To guard a mutation, pass `--expected-head` with the `store_instance_id:commit_seq:recipe_rev` from the latest receipt. Use `none` for an empty state.
+Pass structured batches as JSON arrays with `--ops-file edits.json`, or pipe the array to `--ops-file -`. For a structural edit such as `--set defs.body./size/0=250mm`, check `changed_parts.template_changed` before trying another parameter edit. Use `session checkpoint initial --overwrite` to move the saved checkpoint to the current state. Use `session undo` to restore the previous content state or `session rollback --checkpoint initial` to restore the saved state. Both restorations append a commit. To guard a mutation, pass `--expected-head` with the `store_instance_id:commit_seq:recipe_rev` from the latest receipt. Use `none` for an empty state.
 
-`apply`, `session edit`, `session lint`, and `session build --lint` verify strictly by default. Use `--no-strict` to allow reported export losses such as glTF position conversion. Explicit `--strict` on `apply` or `session edit` also selects strict asset import. Use `session build --pose-at SEC` with optional `--clip NAME|INDEX` to sample previews and lint. Use `--lint --fail-on LEVEL --check-contacts` to configure the gate. Export baking with `--bake-at SEC` requires `--out`.
+`session apply`, `session edit`, `session lint`, and `session build --lint` verify strictly by default. Use `--no-strict` to allow reported export losses such as glTF position conversion. Explicit `--strict` on `session apply` or `session edit` also selects strict asset import. Use `session build --pose-at SEC` with optional `--clip NAME|INDEX` to sample previews and lint. Use `--lint --fail-on LEVEL --check-contacts` to configure the gate. Export baking with `--bake-at SEC` requires `--out`.
 
 Set `normal_weighting` in a session with `{"op":"set_compile_profile","profile":{"normal_weighting":"face_weighted"}}`. This replaces the compile profile. Inspect `data.spatial_summary` on evaluated `session build` and `session lint` receipts for metric bounds, extents, aspect ratio, visible occurrence and triangle counts. With contact auditing, check pair counts, `floating_parts_total`, the bounded `floating_parts` list, `floating_parts_truncated`, and `contact_incomplete` before accepting placement.
 
-`checkout-recipe` defaults to JSON. Use `--format bzi --template` to preserve BZI comments and declarations and write explicit overrides. `baozi build --session work.session --checkout-recipe box.bzi --template` infers BZI from the suffix. Edit typed BZI parameters with `--set param.height=150cm` or `--set param.angle=45deg`. Strict glTF import defaults to `khronos-validator`. Use `--strict --gltf-strict-preset exact` for the 0.1.x numeric rules. `apply` and `session edit` can also select a preset when the session already imports strictly. [Strict numeric tolerances](docs/formats/gltf.md#strict-numeric-tolerances)
+`session checkout` defaults to JSON. Use `--format bzi --template` to preserve BZI comments and declarations and write explicit overrides. Edit typed BZI parameters with `--set param.height=150cm` or `--set param.angle=45deg`. Strict glTF import defaults to `khronos-validator`. Use `--strict --gltf-strict-preset exact` for the 0.1.x numeric rules. `session apply` and `session edit` can also select a preset when the session already imports strictly. [Strict numeric tolerances](docs/formats/gltf.md#strict-numeric-tolerances)
 
-Use `--dry-run` on `apply`, `session edit`, or `session build` to preflight real output paths and return `data.planned_artifacts` without creating files. An edit's `--message MSG` is recorded in `data.message` and commit history. Reuse the original `--request-id`, message, and precondition to replay the same mutation.
+Use `--dry-run` on `session apply`, `session edit`, `session build`, or `session checkout` to preflight real output paths and return `data.planned_artifacts` without creating files. An edit's `--message MSG` is recorded in `data.message` and commit history. Reuse the original `--request-id`, message, and precondition to replay the same mutation.
 
 In a `SessionReceipt`, check `head` and `committed` for the original outcome and `replayed` for an idempotent retry. Read `gate_failures` when verification rejects an operation. If `committed` is true and `materialization.status` is `failed`, retry delivery with `session materialize` using an artifact ID from the receipt. `session gc`, `session recover`, and `describe` return command-specific reports. [Session JSON reports](crates/baozi-cli/README.md#session-json-reports)
 
@@ -131,7 +131,7 @@ Use `--mode clay --ssao` for occlusion shading and `--mode part-id --show-dimens
 
 Use `--studio-ibl --mode shaded` for studio lighting and `--orbit AZ,EL` for a custom view in degrees. Use the case-sensitive occurrence path with `--focus-part NAME`, set context opacity with `--ghost-alpha`, and section the scene with `--clip-plane NX,NY,NZ,OFFSET` in world meters. These flags also work with session `--render` outputs. [Preview options](crates/baozi-cli/README.md#render)
 
-With multiple modes, a trailing `/` or an existing directory writes one `<mode>.png` per mode. Use `--render quad/ --mode shaded,normals` on `build`, `apply`, or `session build` to select the same naming. Dry runs plan these paths without creating the directory.
+With multiple modes, a trailing `/` or an existing directory writes one `<mode>.png` per mode. Use `--render quad/ --mode shaded,normals` on `build`, `session apply`, or `session build` to select the same naming. Dry runs plan these paths without creating the directory.
 
 Use `--pose-at SEC --clip <NAME|INDEX>` on `lint`, `render`, `build`, or `diff` to sample a pose. Bare decimal indices are zero-based. Use `--clip name:0` for a clip literally named `0`. `convert --bake-frame` uses the same syntax with `--bake-clip`.
 
@@ -149,7 +149,7 @@ Conversion remaps embedded mating declarations when conditioning preserves their
 baozi convert input.glb out.glb --target web --ground --normalize-extent 1.0 --json
 baozi lint out.glb --target web --json
 baozi render out.glb conditioned.png --layout quad --mode clay,normals --json
-baozi validate out.glb --strict --json
+baozi check out.glb --strict --json
 ```
 
 Check that the output findings and PNGs show the intended corrections. For the grounding and scale example, look for `metrics.min_up_meters` near zero and `metrics.max_extent_meters` near 1.0.
@@ -167,10 +167,11 @@ Targets default to the `quality` pipeline, triangulation, normals, MikkTSpace ta
 
 ## Additional checks
 
-- `baozi list-scenes input.glb --json` lists source scenes. Use `--scene INDEX` on `lint`, `render`, `inspect`, `validate`, or `convert` to select a glTF, GLB, or VRM scene.
-- `baozi list-deps input.gltf --json` lists authored external dependencies without importing geometry.
+- `baozi inspect input.glb --scenes --json` lists source scenes. Use `--scene INDEX` on `lint`, `render`, `inspect`, `check`, or `convert` to select a glTF, GLB, or VRM scene.
+- `baozi inspect input.gltf --deps --json` lists authored external dependencies without importing geometry.
+- `baozi inspect input.glb --parts` lists occurrence paths for `--focus-part`. With `--json`, read `occurrences`.
 - `baozi inspect input.glb --quality --features --tree --json` expands topology metrics, coordinate conventions, and scene attachments.
-- `baozi validate a.glb b.fbx c.obj --strict --json` writes one batch report with each file's result and exits `1` if any file fails.
+- `baozi check a.glb b.fbx c.obj --strict --json` writes one batch report with each file's result and exits `1` if any file fails.
 - `baozi diff before.glb after.glb --pose-at 0.5 --clip 0 --tolerance 0.001 --json` compares scene structure and sampled poses.
 
 ### Verify visual fidelity after conversion
@@ -197,7 +198,7 @@ Find flag defaults, JSON fields, and encoder details in the CLI reference. [Baoz
 | Bake an animated pose at `t = 0.5s` to static GLB/STL | `baozi convert anim.glb pose.glb --bake-frame 0.5 --bake-clip 0 --json` |
 | Prepare OBJ for Unity | `baozi convert in.glb out.obj --target unity --json` |
 | Audit OpenUSD Preview Surface losses | `baozi lint in.glb --for-export usdz --json` |
-| Enforce strict DoS limits on untrusted inputs | `baozi validate untrusted.glb --strict --max-file-bytes 52428800 --max-vertices 500000 --json` |
+| Enforce strict DoS limits on untrusted inputs | `baozi check untrusted.glb --strict --max-file-bytes 52428800 --max-vertices 500000 --json` |
 
 ## Important Constraints and Caveats
 

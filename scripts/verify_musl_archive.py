@@ -141,21 +141,21 @@ def run_cli_checks(run, work: Path, version: str) -> None:
 
     reported = run("--version").strip()
     require(reported == f"baozi {version}".encode(), f"expected baozi {version}, got {reported!r}")
-    formats = receipt("formats")
+    formats = receipt("describe", "formats")
     for key in ("importers", "exporters"):
         entries = formats.get(key)
         require(isinstance(entries, list) and entries and all(
             isinstance(field(entry, "id"), str) and field(entry, "id").strip() for entry in entries
-        ), f"formats: expected non-empty {key}")
-    require(any(entry["id"] == "gltf" for entry in formats["exporters"]), "formats: missing gltf exporter")
+        ), f"describe formats: expected non-empty {key}")
+    require(any(entry["id"] == "gltf" for entry in formats["exporters"]), "describe formats: missing gltf exporter")
 
     (work / "part.bzi").write_bytes(FIXTURE)
     part = "/work/part.bzi"
     session = ("--session", "/work/sess")
     require(receipt("check", part).get("passed") is True, "check: expected passed == true")
     run("fmt", "--check", part)
-    apply = receipt("apply", part, "--init", *session)
-    require(apply.get("committed") is True, "apply: expected committed == true")
+    apply = receipt("session", "apply", part, "--init", *session)
+    require(apply.get("committed") is True, "session apply: expected committed == true")
 
     def inspect_digest() -> str:
         inspected = receipt("session", "inspect", *session)

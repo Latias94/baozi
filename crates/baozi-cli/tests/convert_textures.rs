@@ -274,7 +274,7 @@ fn web_preset_defaults_to_meshopt_and_resized_web_textures_in_strict_glb() {
         &image_bytes(image_for(TextureRole::Normal), "image/webp")[8..16],
         b"WEBPVP8L"
     );
-    let validation = run(dir.path(), &["validate", "web.glb", "--strict"]);
+    let validation = run(dir.path(), &["check", "web.glb", "--strict"]);
     assert!(validation.status.success(), "{validation:?}");
 }
 

@@ -382,7 +382,7 @@ fn dry_run_can_compile_lint_or_render_without_an_asset_output() {
     for flags in [&[][..], &["--lint"]] {
         let output = run(dir, &[&["build", "model.bzi"][..], flags].concat());
         assert_exit(&output, 2);
-        assert!(String::from_utf8_lossy(&output.stderr).contains("--out"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("<OUT>"));
     }
 }
 
@@ -511,7 +511,6 @@ fn rejects_conflicting_build_flags() {
     write_box_recipe(dir, "recipe.json", [1.0; 3]);
 
     for (flags, names) in [
-        (&["--fail-on", "warning"][..], ["--fail-on", "--lint"]),
         (&["--mode", "normals"][..], ["--mode", "--render"]),
         (
             &[

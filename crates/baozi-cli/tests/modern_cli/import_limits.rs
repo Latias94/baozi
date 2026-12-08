@@ -18,7 +18,7 @@ fn resource_limits_apply_to_all_imports_and_each_side_of_diff() {
     ] {
         for prefix in [
             &["inspect", "partial.obj"][..],
-            &["validate", "partial.obj"],
+            &["check", "partial.obj"],
             &["diff", "small.gltf", "partial.obj"],
             &["diff", "partial.obj", "small.gltf"],
             &["convert", "partial.obj", "out.glb"],

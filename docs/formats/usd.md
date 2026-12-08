@@ -7,7 +7,7 @@ in the archive supplies the stage.
 
 ```sh
 baozi inspect asset.usdz --strict
-baozi list-deps asset.usda --json
+baozi inspect asset.usda --deps --json
 baozi convert asset.usdc scene.glb --strict --loss-policy lenient
 ```
 
@@ -54,7 +54,7 @@ Supported batches with TRS placements can round-trip through glTF's
 `UsdPreviewSurface` supports metallic-roughness and specular workflows. `UsdUVTexture`,
 `UsdPrimvarReader_float2`, and `UsdTransform2d` resolve supported texture channels, UV sets,
 address modes, and transforms. Image bytes use the namespace of the layer that declares the
-asset. `list-deps` reports paths declared by the root layer of a standalone file. USDZ members
+asset. `inspect --deps` reports paths declared by the root layer of a standalone file. USDZ members
 remain in the package namespace.
 
 MaterialX Standard Surface and USD Preview Surface terminals support image, texture coordinate,

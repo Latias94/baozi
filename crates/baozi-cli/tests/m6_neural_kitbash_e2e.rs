@@ -133,6 +133,7 @@ fn read_report(output: &Output, status: i32) -> Value {
 fn apply_build_checkout_and_collider_roundtrip() {
     let kit = Kitbash::new();
     let apply = [
+        "session",
         "apply",
         "kitbash.bzi",
         "--init",
@@ -235,7 +236,8 @@ fn apply_build_checkout_and_collider_roundtrip() {
     for (name, template) in [("expanded", false), ("template", true)] {
         let path = format!("output/{name}.bzi");
         let mut checkout = vec![
-            "checkout-recipe",
+            "session",
+            "checkout",
             "--session",
             "work",
             "--out",
@@ -252,6 +254,7 @@ fn apply_build_checkout_and_collider_roundtrip() {
         assert!(text.starts_with("bzi 1\n"));
         kit.json(
             &[
+                "session",
                 "apply",
                 &path,
                 "--init",
@@ -505,6 +508,7 @@ if with_spare {
     .unwrap();
     kit.json(
         &[
+            "session",
             "apply",
             "dynamic.bzi",
             "--init",

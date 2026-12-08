@@ -12,6 +12,7 @@ fn apply_dry_run(dir: &Path, root: &str, code: i32) -> Value {
         &run(
             dir,
             &[
+                "session",
                 "apply",
                 "box.bzi",
                 "--init",
@@ -38,6 +39,7 @@ fn dry_run_works_with_a_symlink_in_tmpdir() {
     let output = super::command(
         dir,
         &[
+            "session",
             "apply",
             "box.bzi",
             "--init",
@@ -188,6 +190,7 @@ fn dry_run_preflights_store_destinations_and_protected_inputs() {
     let uncreated = session(
         dir,
         &[
+            "session",
             "apply",
             "box.bzi",
             "--init",
@@ -253,7 +256,7 @@ fn dry_run_replays_artifact_metadata_at_the_observed_tip() {
         "publish",
     ];
     let published = apply_box(dir, &flags);
-    let latest = session(dir, &["checkpoint", "latest"], 0);
+    let latest = session(dir, &["session", "checkpoint", "latest"], 0);
     fs::remove_file(dir.join("model.glb")).unwrap();
 
     let preview = apply_box(dir, &[flags.as_slice(), &["--dry-run"]].concat());
@@ -280,7 +283,7 @@ fn checkpoint_overwrite_replays_and_participates_in_idempotency() {
     let temporary = tempfile::tempdir().unwrap();
     let dir = temporary.path();
     apply_box(dir, &[]);
-    session(dir, &["checkpoint", "mark", "--note", "old"], 0);
+    session(dir, &["session", "checkpoint", "mark", "--note", "old"], 0);
     let edited = session(
         dir,
         &["session", "edit", "--set", "defs.block./size/0=2m"],
@@ -288,6 +291,7 @@ fn checkpoint_overwrite_replays_and_participates_in_idempotency() {
     );
     let baseline = expected(&edited["head"]);
     let args = [
+        "session",
         "checkpoint",
         "mark",
         "--note",
@@ -301,7 +305,7 @@ fn checkpoint_overwrite_replays_and_participates_in_idempotency() {
     let replacement = session(dir, &overwrite, 0);
     assert_eq!(replacement["committed"], true);
     assert_eq!(replacement["head"]["commit_seq"], 4);
-    let listed = session(dir, &["checkpoint", "--list"], 0);
+    let listed = session(dir, &["session", "checkpoint", "--list"], 0);
     let record = &listed["data"]["checkpoints"]["mark"];
     assert_eq!(record["note"], "updated");
     assert_eq!(record["commit_seq"], edited["head"]["commit_seq"]);
@@ -319,6 +323,7 @@ fn history_messages_survive_reopen_and_idempotent_replay() {
     let dir = temporary.path();
     apply_box(dir, &[]);
     let undo = [
+        "session",
         "undo",
         "--request-id",
         "undo-msg",
@@ -327,6 +332,7 @@ fn history_messages_survive_reopen_and_idempotent_replay() {
     ];
     let undone = session(dir, &undo, 0);
     let rollback = [
+        "session",
         "rollback",
         "--commit",
         "1",
@@ -349,7 +355,7 @@ fn history_messages_survive_reopen_and_idempotent_replay() {
     assert_eq!(replay["data"]["message"], "Restore body");
 
     let mut changed = undo;
-    changed[4] = "Different message";
+    *changed.last_mut().unwrap() = "Different message";
     let conflict = session(dir, &changed, 1);
     assert_eq!(conflict["code"], "idempotency_conflict");
     assert_eq!(conflict["head"], restored["head"]);

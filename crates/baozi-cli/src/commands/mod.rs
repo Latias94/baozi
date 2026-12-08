@@ -4,6 +4,7 @@ mod build;
 mod check;
 mod contact;
 mod convert;
+mod describe;
 mod diff;
 mod discovery;
 mod fmt;
@@ -20,7 +21,6 @@ mod session;
 mod sweep;
 
 pub(crate) use session::CliHost;
-mod validate;
 
 use std::error::Error;
 use std::path::Path;
@@ -48,9 +48,6 @@ pub(crate) fn run(
 ) -> Result<Outcome, Box<dyn Error>> {
     match command {
         Command::Inspect(args) => inspect::run(args, cancellation, output)?,
-        Command::Validate(args) => return validate::run(args, cancellation, output),
-        Command::ListScenes(args) => discovery::list_scenes(args, cancellation, output)?,
-        Command::ListDeps(args) => discovery::list_dependencies(args, cancellation, output)?,
         Command::Diff(args) => return diff::run(args, cancellation, output),
         Command::Lint(args) => return lint::run(args, cancellation, output),
         Command::Render(args) => render::run(args, cancellation, output)?,
@@ -58,16 +55,10 @@ pub(crate) fn run(
         Command::Check(args) => return check::run(args, cancellation, output),
         Command::Fmt(args) => return fmt::run(args, cancellation, output),
         Command::Convert(args) => args.run(cancellation, output)?,
-        Command::Formats { json } => formats::run(json, output)?,
         Command::Completions { shell } => packaging::completions(shell, output)?,
         Command::Man { out_dir } => packaging::man(out_dir.as_deref(), output)?,
-        session_command @ (Command::Session(_)
-        | Command::Apply(_)
-        | Command::CheckoutRecipe(_)
-        | Command::Checkpoint(_)
-        | Command::Undo(_)
-        | Command::Rollback(_)
-        | Command::Describe(_)) => return session::run(session_command, cancellation, output),
+        Command::Session(args) => return session::run(args.command, cancellation, output),
+        Command::Describe(args) => return describe::run(args, output),
         Command::Mcp(_) => unreachable!("MCP owns its stdio transport"),
     }
     Ok(Outcome::Success)

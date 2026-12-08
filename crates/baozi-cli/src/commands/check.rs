@@ -16,10 +16,26 @@ use crate::output::OutputContext;
 
 use super::{Outcome, recipe_input};
 
+mod asset;
 mod json_graph;
 
 pub(super) fn run(
     args: CheckArgs,
+    cancellation: &CancellationToken,
+    output: &mut OutputContext,
+) -> Result<Outcome, Box<dyn Error>> {
+    match args.checks_recipes() {
+        Ok(true) => run_recipes(&args, cancellation, output),
+        Ok(false) => asset::run(&args, cancellation, output),
+        Err(error) => {
+            output.error(error);
+            Ok(Outcome::UsageError)
+        }
+    }
+}
+
+fn run_recipes(
+    args: &CheckArgs,
     cancellation: &CancellationToken,
     output: &mut OutputContext,
 ) -> Result<Outcome, Box<dyn Error>> {
@@ -30,7 +46,7 @@ pub(super) fn run(
             return Ok(Outcome::UsageError);
         }
     };
-    let threshold = match args.fail_on {
+    let threshold = match args.fail_on.unwrap_or(FailOn::Error) {
         FailOn::Info => Level::Info,
         FailOn::Warning => Level::Warning,
         FailOn::Error => Level::Error,
@@ -39,7 +55,7 @@ pub(super) fn run(
     let limits = TextParseBudget::for_model(&budget);
     let mut passed = true;
     let mut files = Vec::new();
-    for file in &args.files {
+    for file in &args.inputs {
         let report = check_file(file, &pairs, &budget, &limits, cancellation)
             .unwrap_or_else(|error| failure("check.input_error", error, limits.max_diagnostics));
         let file_passed = !reaches_threshold(&report, threshold);
@@ -73,16 +89,13 @@ fn check_file(
     let (format, bytes) = if recipe_input::is_stdin(file) {
         let bytes = recipe_input::read_stdin(budget.max_recipe_bytes, cancellation)?;
         (detect_recipe_format(&bytes), bytes)
-    } else if recipe_input::has_extension(file, "json") || recipe_input::has_extension(file, "bzi")
-    {
+    } else {
         recipe_input::read(
             file,
             budget.max_recipe_bytes,
             limits.max_source_bytes,
             cancellation,
         )?
-    } else {
-        return Err("check requires a .bzi or .json recipe file".into());
     };
     let control = recipe_input::control(cancellation);
     let templates = Default::default();

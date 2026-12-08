@@ -64,7 +64,7 @@ fn strict_presets_reach_importers_and_change_strict_build_keys() {
     )
     .unwrap();
 
-    let validate = ["validate", "scan.gltf", "--scene", "0", "--json"];
+    let validate = ["check", "scan.gltf", "--scene", "0", "--json"];
     let build = [
         "build",
         "part.bzi",
@@ -134,6 +134,7 @@ fn detects_bom_prefixed_json_and_text_without_changing_the_legacy_build_key() {
         compute_build_key(&compiled.build_key, &Default::default(), delivery)
     );
     let apply = [
+        "session",
         "apply",
         "--init",
         "--session",
@@ -157,6 +158,7 @@ fn bounds_recipe_reads_and_reports_original_bzi_locations() {
     huge.set_len((max + 1) as u64).unwrap();
     let build = ["build", "--out", "body.glb", "--dry-run", "--json"];
     let apply = [
+        "session",
         "apply",
         "--init",
         "--session",
@@ -224,7 +226,15 @@ fn bzi_cli_params_apply_before_evaluation_in_build_and_apply() {
     assert_eq!(built["resolved_params"], json!({"d": 2.0, "n": 3}));
     let applied = report(&run(
         &dir,
-        &["apply", "part.bzi", "--init", "--session", "work", "--json"],
+        &[
+            "session",
+            "apply",
+            "part.bzi",
+            "--init",
+            "--session",
+            "work",
+            "--json",
+        ],
         &["--param", "d=2"],
         0,
     ));
@@ -232,7 +242,8 @@ fn bzi_cli_params_apply_before_evaluation_in_build_and_apply() {
     run(
         &dir,
         &[
-            "checkout-recipe",
+            "session",
+            "checkout",
             "--session",
             "work",
             "--out",
@@ -267,7 +278,15 @@ fn first_bzi_apply_reports_compile_locations_and_loop_iterations() {
         })
     );
 
-    let apply = ["apply", "bad.bzi", "--init", "--session", "work", "--json"];
+    let apply = [
+        "session",
+        "apply",
+        "bad.bzi",
+        "--init",
+        "--session",
+        "work",
+        "--json",
+    ];
     let applied = report(&run(&dir, &apply, &[], 1));
     let failure = &applied["gate_failures"][0];
     assert_eq!(failure["code"], "invalid_recipe");
@@ -290,7 +309,15 @@ fn first_bzi_apply_locates_conditioning_compile_error() {
         "bzi 1\npart = box(1,1,1)\nclean = condition_external {source: part, steps: [weld_vertices {}]}\nroot {source: clean}\n",
     )
     .unwrap();
-    let apply = ["apply", "bad.bzi", "--init", "--session", "work", "--json"];
+    let apply = [
+        "session",
+        "apply",
+        "bad.bzi",
+        "--init",
+        "--session",
+        "work",
+        "--json",
+    ];
     let applied = report(&run(&dir, &apply, &[], 1));
     let failure = &applied["gate_failures"][0];
     assert_eq!(failure["code"], "compile_failed");
@@ -362,7 +389,7 @@ fn m5_strict_cli_intents_replay_on_a_locked_baseline() {
         assert!(original.committed, "{:?}", original.gate_failures);
 
         let args = if apply {
-            vec!["apply", "recipe.json"]
+            vec!["session", "apply", "recipe.json"]
         } else {
             vec!["session", "edit", "--set", "defs.box.size=[2,1,1]"]
         };

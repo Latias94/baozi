@@ -27,7 +27,7 @@ URDF, and MJCF assets.
   The Nix package includes Bash, Zsh, and Fish completions and the section 1 manuals.
 
   ```sh
-  nix run --no-write-lock-file .#baozi -- formats
+  nix run --no-write-lock-file .#baozi -- describe formats
   nix profile install --no-write-lock-file .#baozi
   ```
 
@@ -36,16 +36,19 @@ URDF, and MJCF assets.
 ## Quick start
 
 ```sh
-baozi formats --json
+baozi describe formats --json
+baozi check model.bzi
+baozi build model.bzi model.glb
 baozi lint model.glb --target bevy --json
 baozi render model.glb preview.png --layout quad --mode clay,normals --json
 baozi convert model.glb conditioned.glb --target bevy --ground --normalize-extent 1.0 --dry-run --json
 baozi inspect "assets/Part A.obj" --tree
 baozi inspect part.3mf --quality --json
-baozi validate "assets/Part A.obj" --strict --json
-baozi validate part-a.obj part-b.glb --json
-baozi list-scenes scenes.gltf --json
-baozi list-deps scenes.gltf
+baozi inspect model.glb --parts
+baozi check "assets/Part A.obj" --strict --json
+baozi check part-a.obj part-b.glb --json
+baozi inspect scenes.gltf --scenes --json
+baozi inspect scenes.gltf --deps
 baozi diff original.glb conditioned.glb --pose-at 0.5 --tolerance 0.001
 baozi convert model.gltf model.glb --scene 1 --optimize --compress meshopt --threads 2 --dry-run
 ```
@@ -62,7 +65,7 @@ baozi convert model.gltf model.glb --scene 1 --optimize --compress meshopt --thr
 
 ## Import options
 
-`inspect`, `validate`, `diff`, `lint`, `render`, and `convert` accept `--strict` to enable stricter
+For asset inputs, `inspect`, `check`, `diff`, `lint`, `render`, and `convert` accept `--strict` to enable stricter
 importer checks and let you override these limits. `diff` applies the limits independently to each input.
 Strict glTF imports default to `khronos-validator`. Use `--strict --gltf-strict-preset exact`
 for the 0.1.x numeric rules. The same flags apply to imports from `build` recipes.
@@ -75,8 +78,8 @@ for the 0.1.x numeric rules. The same flags apply to imports from `build` recipe
 | `--max-indices COUNT` | Explicit indices in the imported scene. |
 | `--max-meshes COUNT` | Meshes in the imported scene. |
 
-`inspect`, `validate`, `lint`, `render`, and `convert` accept `--scene INDEX` for glTF, GLB, and VRM inputs only.
-The source scene index is zero-based. Use `baozi list-scenes INPUT` to find it.
+`inspect`, `check`, `lint`, `render`, and `convert` accept `--scene INDEX` for glTF, GLB, and VRM inputs only.
+Use `baozi inspect INPUT --scenes` to find the zero-based index.
 
 Native builds include the pure-Rust decoder for the supported Draco 2.2 mesh profile in
 `KHR_draco_mesh_compression`. To exercise decoding, inspect the Khronos Box fixture from the
@@ -92,10 +95,7 @@ baozi inspect tools/consumers/assets/fixtures/upstream/Models/Box/glTF-Draco/Box
 maximum, and dimensions), and counts. Add `--tree` to see roots and children in scene order,
 including mesh, skin, camera, light, and instancing details. Nodes hidden by an ancestor are marked
 `[hidden]` even if they are locally visible. The tree preview stops at 60 levels.
-
-`validate INPUT [INPUT ...]` imports and checks each scene with `Scene::validate()`. Multiple
-inputs are checked in argument order even if a file fails. Text mode prints successes to stdout
-and failures to stderr. The batch exits with `1` if any file fails.
+Add `--parts` to list visible occurrence paths for `render --focus-part`.
 
 `inspect INPUT --json` writes one object on success.
 
@@ -107,6 +107,8 @@ and failures to stderr. The batch exits with `1` if any file fails.
 | `bounds` | `min` and `max` XYZ arrays, or `null` when bounds are unavailable. Bounds use authored positions in their base-pose placements, before skinning or morph evaluation. |
 | `counts` | `nodes`, `meshes`, `primitives`, `vertices`, `triangles`, `materials`, `images`, `skins`, `animations`, and `variants`. Mesh geometry is counted once per stored primitive. The triangle count includes strips and fans and counts a polygon with *n* corners as *n* − 2 triangles. Points and lines contribute zero triangles. |
 | `diagnostics` | An array of import diagnostics with `severity` (`info`, `warning`, or `error`), `code`, `message`, and `location`. |
+| `occurrences` | Visible occurrence paths accepted by `--focus-part`. |
+| `occurrences_truncated` | Present and `true` if the occurrence list exceeds the preview memory budget. |
 | `features` | Present with `--features`. A map from snake_case feature names to scene entities with a `kind` and, for arena entries, a numeric `id`. |
 | `quality` | Present with `--quality`. Surface counts, watertightness, boundary and non-manifold defects, degenerate and duplicate triangles, surface area, and signed volume. |
 | `tree` | Present with `--tree`. Nested nodes with `id`, `name`, `visible`, `effective_visible`, `mesh_instances`, `cameras`, `lights`, and `children`. Camera and light references are arena IDs. Mesh instance objects include the mesh ID, geometry counts, and optional skin and instance count. |
@@ -120,7 +122,19 @@ cubic scene units. Use the volume for closed, consistently oriented surfaces. In
 reverses its sign. A watertight surface can still have inconsistent winding, which the
 `inconsistent_winding_edges` count reports separately.
 
-`validate INPUT --json` writes a success object with `valid` (`true`), `path` (input path),
+### Check recipes and assets
+
+`check INPUT [INPUT ...]` runs static syntax, parameter, and reference checks on `.bzi`, `.json`,
+or `-` (stdin). Recipe checks accept `--param` and `--fail-on` and report `passed` and `files`
+with `--json`. [Recipe diagnostics](../../docs/bzi-language.md#check-format-build-and-checkout)
+
+For 3D asset inputs, `check` imports each file and validates the scene structure. Multiple inputs
+are checked in argument order even if a file fails. Text mode prints successes to stdout and
+failures to stderr. The batch exits with `1` if any file fails. Use separate invocations for
+recipes and assets. `--strict`, `--gltf-strict-preset`, `--scene`, `--progress`, and import limits
+apply to asset inputs only. Mixing inputs or supplying a flag from the other mode returns `2`.
+
+`check INPUT --json` on a single asset writes a success object with `valid` (`true`), `path` (input path),
 `format` (importer ID), and `diagnostics` (import diagnostics in the same shape as `inspect`).
 With two or more inputs, `--json` writes one object with `valid`, `total`, `passed`, `failed`,
 and an ordered `files` array. Each file has `path`, `valid`, `format` (or `null` when unknown),
@@ -129,11 +143,11 @@ report without writing to stderr.
 
 ## Discover and compare
 
-`list-scenes INPUT` lists source scene indices, names, and the default marker. `list-deps INPUT`
-lists authored external references, resolved paths when available, their purpose, and whether
-they are required. Discovery skips geometry decoding. Both commands accept `--strict` and
-`--json`. JSON lists use the fields `index`, `name`, and `is_default` for scenes and `reference`,
-`resolved`, `kind`, and `required` for dependencies.
+`inspect INPUT --scenes` lists source scene indices, names, and the default marker.
+`inspect INPUT --deps` lists authored external references, resolved paths when available, their
+purpose, and whether they are required. Both modes skip geometry decoding and accept `--strict`
+and `--json`. Use one discovery flag per invocation. JSON lists use `index`, `name`, and
+`is_default` for scenes and `reference`, `resolved`, `kind`, and `required` for dependencies.
 
 `diff LEFT RIGHT` compares scene counts, space, bounds, oriented face connectivity, materials,
 and animations in scene order. `--strict` applies strict import checks to both inputs.
@@ -259,8 +273,8 @@ baozi render housing.glb parts.png --mode part-id --show-dimensions
 
 Use `--studio-ibl` for world-space studio lighting in shaded mode. `--orbit AZ,EL` selects a single
 view using degrees, with azimuth in `[-180, 180]` and elevation in `[-90, 90]`. Use `--focus-part NAME`
-with the case-sensitive occurrence path. `baozi inspect --tree --json` shows the original names in
-the hierarchy. Join nested names with `/` and use the `#N` suffix for repeated occurrences. The
+with a case-sensitive occurrence path from `baozi inspect INPUT --parts`. Join nested names with
+`/` and use the `#N` suffix for repeated occurrences. The
 surrounding parts use `--ghost-alpha ALPHA` in surface modes, from `0` through `1`, defaulting to `0.18`.
 `--clip-plane NX,NY,NZ,OFFSET` keeps the side where `dot(point_m, unit_normal) <= OFFSET` in world meters.
 
@@ -272,7 +286,7 @@ baozi render camera.glb camera.png --mode shaded --studio-ibl --orbit 35,20 --cl
 One unique mode writes directly to `OUTPUT`. Multiple modes write `preview-clay.png`,
 `preview-normals.png`, and so on for `OUTPUT=preview.png`. A path ending in `/`, such as `quad/`,
 or an existing directory receives `clay.png`, `normals.png`, and so on. Missing parent directories
-are created during publication. The same naming applies to `--render` on `build`, `apply`, and
+are created during publication. The same naming applies to `--render` on `build`, `session apply`, and
 `session build`. For animated inputs use `--pose-at SEC` and optional `--clip <NAME|INDEX>`.
 
 `--max-triangles`, `--max-vertices`, and `--max-instances` cap geometry expanded across placements.
@@ -289,16 +303,21 @@ drawn triangles and instances, backfacing pixels, and unrendered point and line 
 counts submitted triangles with a binding that lacked a usable image or UVs for the selected mode.
 Each count is across all views, with each triangle counted at most once.
 
-## Formats
+## Describe operations, modules, and formats
 
-`formats` lists registered input and output formats, conversion presets, coordinate spaces, and
-engine targets. `formats --json` writes `importers`, `exporters`, `presets`, `spaces`, and `targets`.
+Use `baozi describe` to browse the text index or `baozi describe extrude` to see the fields and
+an example. Add `--json` for the full schema. Use `--category tools|edit_ops|node_ops` to limit
+the operation list. `baozi describe std` lists the built-in BZI modules and their exports.
+
+`describe formats` lists registered input and output formats, conversion presets, coordinate spaces,
+and engine targets. `describe formats --json` writes `importers`, `exporters`, `presets`, `spaces`, and `targets`.
 Format entries have `id`, `name`, and `extensions` and are sorted by `id`. Extension, preset, space,
 and target lists are sorted alphabetically.
 
 ## Build from a recipe
 
-`build RECIPE --out OUTPUT` detects Recipe v1 JSON and `bzi 1` text. Save this example as `box.recipe.json`.
+`build RECIPE [OUT]` detects Recipe v1 JSON and `bzi 1` text. Pass the asset output as `OUT` or
+`-o, --out OUTPUT`. You can omit it with `--render` or `--dry-run`. Save this example as `box.recipe.json`.
 `defs` maps names to operations with snake_case `op` tags. `roots` places those definitions
 in the scene by `source`. By default the box is one meter per side, and `ground` places its base at `Y = 0`.
 
@@ -312,9 +331,9 @@ in the scene by `source`. By default the box is one meter per side, and `ground`
 ```
 
 ```sh
-baozi build box.recipe.json -o box.glb --param width=1.8 --target bevy --lint --fail-on warning \
+baozi build box.recipe.json box.glb --param width=1.8 --target bevy --fail-on warning \
   --render preview.png --mode clay,normals --dry-run --json
-baozi build box.recipe.json -o box.glb --param width=1.8 --target bevy --lint --fail-on warning \
+baozi build box.recipe.json -o box.glb --param width=1.8 --target bevy --fail-on warning \
   --render preview.png --mode clay,normals --json
 baozi inspect box.glb --json
 ```
@@ -354,11 +373,11 @@ see the [BZI language reference](../../docs/bzi-language.md#face-operations-and-
   to the recipe's parent directory. Both external assets and their nested resources must resolve
   within that root. `FsAssetIo` relies on a stable directory tree throughout the build. Keep
   directories and symlinks in the asset tree in place until the build finishes.
-- `--lint` audits the final scene. Use `--fail-on error|warning|info` with `--lint` to stop before
-  publication when findings reach the threshold, including `condition_external` cleanup diagnostics.
-  The default threshold is `error`. Use
-  `--check-contacts` with `--lint` to enable contact auditing and optionally `--warn-on-near-gap`.
-  `--contact-tolerance` and `--near-gap` require contact auditing or `--render` with contact mode.
+- `--lint` audits the final scene. `--fail-on`, `--check-contacts`, and `--kinematic-sweep` also
+  enable linting. The default threshold is `error`. Use `--fail-on error|warning|info` to set the
+  severity that stops publication, including for `condition_external` cleanup diagnostics.
+  Contact auditing accepts `--warn-on-near-gap`. The `--contact-tolerance` and `--near-gap` flags
+  work with contact auditing, kinematic sweeps, or contact previews.
   Both lint and contact previews use the compiled mating declarations
   that still map to the delivered geometry. Add `--embed-mating-metadata` to preserve those
   declarations in GLB/glTF extras for standalone `lint` and `render`. Conversion remaps surviving
@@ -370,7 +389,7 @@ see the [BZI language reference](../../docs/bzi-language.md#face-operations-and-
 - `--pose-at SEC` with optional `--clip <NAME|INDEX>` samples the final scene once for `--lint`,
   `--render`, or both. The exported asset retains its animation and is not baked.
 - `--dry-run` compiles, runs requested checks, and encodes assets and previews in memory without
-  writing files. `--overwrite` allows replacing existing regular output files. Output symlinks,
+  writing files. `-f` or `--overwrite` allows replacing existing regular output files. Output symlinks,
   input paths, and collisions between planned outputs are rejected even with `--overwrite`.
 
 Single-file outputs (`.glb`, `.stl`, `.ply`, `.3mf`, `.usdz`) stage the asset in the output
@@ -398,33 +417,33 @@ When sampled, `pose_at` is the requested time and `clip` identifies any resolved
 
 ## Recipe sessions
 
-Use a session for incremental Recipe v1 work and revision history. `apply` detects Recipe v1 JSON
+Use a session for incremental Recipe v1 work and revision history. `session apply` detects Recipe v1 JSON
 and `bzi 1` text in `.bzi` and `.json` files. Both support `--param KEY=VALUE` overrides. Run
-`session init DIR` for an empty store, or let `apply --init` create it as needed.
+`session init DIR` for an empty store, or let `session apply --init` create it as needed.
 
 ```sh
 baozi describe --category edit_ops --json
-baozi apply box.recipe.json --session work.session --init --json
-baozi checkpoint draft --session work.session --note "Before resizing" --json
+baozi session apply box.recipe.json --session work.session --init --json
+baozi session checkpoint draft --session work.session --note "Before resizing" --json
 baozi session edit --session work.session --set defs.body./size/0=250mm --json
 baozi session inspect --session work.session --part body --json
 baozi session lint --session work.session --check-contacts --target web --json
 baozi session build --session work.session --out box.glb --render box.png --lint --no-strict --json
-baozi checkout-recipe --session work.session --out box.bzi --lock-out box.lock.json --json
+baozi session checkout --session work.session -o box.bzi --format bzi --lock-out box.lock.json --json
 ```
 
 Use `--ops-file FILE`, `--ops-file -` for stdin, or `--ops-json JSON` for typed edit batches.
 `--set defs.NAME.FIELD=VALUE` also accepts JSON pointers such as `defs.body./size/0=250mm`.
 Length fields accept `mm`, `cm`, `m`, and `in`. Assignments apply in order. Append a JSON value to
 an array with `--set 'defs.NAME./ARRAY/+=VALUE'`. Use `--set param.NAME=VALUE` to update an attached
-template parameter. Structural edits detach the template. `checkout-recipe` defaults to expanded
+template parameter. Structural edits detach the template. `session checkout` defaults to expanded
 JSON. Add `--format bzi` for text and `--template` to retain parameter declarations and overrides.
 Checking out a detached template reports `template_detached`.
 
-`apply`, `session edit`, `session lint`, and `session build --lint` use strict verification by
+`session apply`, `session edit`, `session lint`, and `session build --lint` use strict verification by
 default. Strict verification rejects reported export losses, including conversion of double-precision
 positions to glTF `f32` positions. Use `--no-strict` to allow those losses while keeping the audit,
-or `--strict` to request strict verification explicitly. With `apply` and `session edit`, explicit
+or `--strict` to request strict verification explicitly. With `session apply` and `session edit`, explicit
 `--strict` also selects the strict import policy for native assets. Use `--gltf-strict-preset`
 with `--strict` or with an inherited strict import policy.
 
@@ -436,7 +455,7 @@ The contact options are `--contact-tolerance METERS`, `--near-gap METERS`, and
 
 Set a session's persisted compiler weighting with a structured edit such as
 `baozi session edit --session work --ops-json '[{"op":"set_compile_profile","profile":{"normal_weighting":"face_weighted"}}]'`.
-This operation replaces the compile profile. On `apply`, `session edit`, and `session build`, use
+This operation replaces the compile profile. On `session apply`, `session edit`, and `session build`, use
 `--render PATH` with `--mode part-id`, `--ssao`, `--show-dimensions`, or the inspection flags above.
 JSON render specifications use `mode: "part_id"`, `ssao`, `show_dimensions`, `studio_ibl`, `focus_part`,
 `ghost_alpha`, and `clip_plane: {"normal":[1,0,0],"offset_m":0.04}`. Use
@@ -444,8 +463,8 @@ JSON render specifications use `mode: "part_id"`, `ssao`, `show_dimensions`, `st
 For `visual_diff.render`, select clay, normals, or albedo with a named view or the default layout.
 
 Use `--asset-root DIR` to capture external assets and `--asset-lock FILE` to verify the capture
-against a lock exported by `checkout-recipe --lock-out`. Committed revisions build using the
-captured assets. `session edit`, `apply`, and `session build` support `--dry-run` to verify,
+against a lock exported by `session checkout --lock-out`. Committed revisions build using the
+captured assets. `session apply`, `session edit`, `session build`, and `session checkout` support `--dry-run` to verify,
 encode, and preflight the requested output paths without creating files, publishing a commit,
 or retaining artifacts. A dry-run receipt adds `dry_run: true` and lists each planned output's
 `filename`, `role`, `byte_len`, and `sha256` in `data.planned_artifacts`.
@@ -459,13 +478,13 @@ comparison. Differences and inconclusive renders return `3`.
 Mutations accept `--expected-head INSTANCE:SEQ:REV`, where `REV` is the recipe revision ID or
 `none`. `INSTANCE:0` also selects an empty genesis. `--force-latest` uses the current head as
 the baseline. Reuse a `--request-id` with the original request and precondition to replay its
-receipt. `apply`, `session edit`, `undo`, and `rollback` record `--message MSG` in
+receipt. `session apply`, `session edit`, `session undo`, and `session rollback` record `--message MSG` in
 `data.message` and commit history when they commit. The message is part of the idempotent request.
 
-Use `checkpoint NAME --overwrite` to replace a saved checkpoint with the current state.
-`checkpoint --list` lists checkpoints and `checkpoint --delete NAME` removes one. `undo`
-walks backward through content states, and `rollback --checkpoint NAME`, `--commit SEQ|ID`,
-or `--genesis` restores a specific state. Each restoration advances `commit_seq`.
+Use `session checkpoint NAME --overwrite` to replace a saved checkpoint with the current state.
+`session checkpoint --list` lists checkpoints and `session checkpoint --delete NAME` removes one.
+`session undo` walks backward through content states. `session rollback` restores a specific state
+using `--checkpoint NAME`, `--commit SEQ|ID` (also `--to`), or `--genesis`. Each restoration advances `commit_seq`.
 
 Use `session materialize --artifact ID --out PATH` to retry a file, or `--at REV --all-to DIR`
 to deliver all artifacts retained by a commit. `session recover` validates the store and
@@ -502,7 +521,7 @@ known contact, intersection, or unknown pair. The read-only `query summary` rema
 | --- | --- |
 | `session gc --json` | `GcReport` with `removed_objects`, `removed_pins`, and `removed_temps`. |
 | `session recover --json` | `RecoveryReport` with `head`, `recreated`, `swept` (a `GcReport` or `null`), and `durability_warning` (text or `null`). The CLI adds `committed` with the value of `recreated`. |
-| `describe [OP] --json` | Registry object with `tools`, `edit_ops`, and `node_ops` arrays. Each entry has `name`, `description`, `schema`, `fields`, and `example`. An exact `OP` filters the entries. `--category` returns only the selected array under its category key. |
+| `describe [TOPIC] --json` | For operation lookups, a registry object with `tools`, `edit_ops`, and `node_ops` arrays. Each entry has `name`, `description`, `schema`, `fields`, and `example`. `--category` returns only the selected array under its category key. |
 
 Registry `fields` entries contain `path`, `dimension`, `required`, `nullable`, and `values`.
 An operation error can return `ok: false` with `error_kind`, `code`, `message`, `committed`,
@@ -666,7 +685,7 @@ stderr. Lint findings and render coverage warnings are part of their reports. Su
 `inspect --json` calls include import diagnostics in the JSON. If import fails, `inspect --json`
 reports the error on stderr and leaves stdout empty.
 
-Successful `validate`, `build`, `convert`, `lint`, and `render` with `--json` write one object to stdout.
+Successful `check`, `build`, `convert`, `lint`, and `render` with `--json` write one object to stdout.
 Use `--progress` for stage updates on stderr. Single-file validation
 and conversion failures report plain text on stderr, leave stdout empty, and exit with status
 `1`. Batch validation with `--json` writes the batch report to stdout even when files fail.

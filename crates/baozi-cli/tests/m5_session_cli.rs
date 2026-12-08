@@ -71,7 +71,7 @@ fn apply_imports_recipe_v1_in_both_file_extensions() {
     for name in ["model.json", "model.bzi"] {
         let dir = tempfile::tempdir().unwrap();
         write_recipe(dir.path(), name, &block());
-        let receipt = session(dir.path(), &["apply", name, "--init"], 0);
+        let receipt = session(dir.path(), &["session", "apply", name, "--init"], 0);
         assert_eq!(receipt["head"]["commit_seq"], 1);
         assert_eq!(receipt["committed"], true);
         assert_eq!(
@@ -89,7 +89,7 @@ fn apply_box(dir: &Path, flags: &[&str]) -> Value {
     write_recipe(dir, "box.bzi", &block());
     session(
         dir,
-        &[&["apply", "box.bzi", "--init"][..], flags].concat(),
+        &[&["session", "apply", "box.bzi", "--init"][..], flags].concat(),
         0,
     )
 }
@@ -115,13 +115,21 @@ fn verifies_native_asset_lock_and_replays_without_the_source_assets() {
     write_recipe(dir, "asset.bzi", &assets::external_recipe());
     session(
         dir,
-        &["apply", "asset.bzi", "--init", "--asset-root", "source"],
+        &[
+            "session",
+            "apply",
+            "asset.bzi",
+            "--init",
+            "--asset-root",
+            "source",
+        ],
         0,
     );
     session(
         dir,
         &[
-            "checkout-recipe",
+            "session",
+            "checkout",
             "--out",
             "checked-out.bzi",
             "--lock-out",
@@ -140,6 +148,7 @@ fn verifies_native_asset_lock_and_replays_without_the_source_assets() {
     changed[3] = 128; // Change the sign bit of a vertex coordinate without changing its geometry.
     fs::write(root.join("mesh.bin"), changed).unwrap();
     let apply = [
+        "session",
         "apply",
         "asset.bzi",
         "--asset-root",
@@ -180,14 +189,22 @@ fn patches_typed_fields_and_checks_out_an_attached_template() {
     write_recipe(dir, "template.bzi", &recipe);
     session(
         dir,
-        &["apply", "template.bzi", "--init", "--param", "width=1.5"],
+        &[
+            "session",
+            "apply",
+            "template.bzi",
+            "--init",
+            "--param",
+            "width=1.5",
+        ],
         0,
     );
     let before = session(dir, &["session", "edit", "--set", "param.width=2.5"], 0);
     session(
         dir,
         &[
-            "checkout-recipe",
+            "session",
+            "checkout",
             "--out",
             "template-export.json",
             "--template",
@@ -229,7 +246,13 @@ fn patches_typed_fields_and_checks_out_an_attached_template() {
     assert!((size[2].as_f64().unwrap() - 0.635).abs() < f64::EPSILON);
     let detached = session(
         dir,
-        &["checkout-recipe", "--out", "detached.json", "--template"],
+        &[
+            "session",
+            "checkout",
+            "--out",
+            "detached.json",
+            "--template",
+        ],
         1,
     );
     assert_eq!(detached["error_kind"], "template_detached");
@@ -289,11 +312,17 @@ fn history_is_monotonic_with_checkpoint_undo_rollback_and_aba() {
     );
     let checkpoint = session(
         dir,
-        &["checkpoint", "middle", "--note", "Keep the wide block"],
+        &[
+            "session",
+            "checkpoint",
+            "middle",
+            "--note",
+            "Keep the wide block",
+        ],
         0,
     );
     assert_eq!(checkpoint["head"]["commit_seq"], 3);
-    let listed = session(dir, &["checkpoint", "--list"], 0);
+    let listed = session(dir, &["session", "checkpoint", "--list"], 0);
     assert_eq!(
         listed["data"]["checkpoints"]["middle"]["note"],
         "Keep the wide block"
@@ -304,14 +333,18 @@ fn history_is_monotonic_with_checkpoint_undo_rollback_and_aba() {
         0,
     );
     for (sequence, target) in [(5, &b), (6, &a), (7, &genesis)] {
-        let undone = session(dir, &["undo"], 0);
+        let undone = session(dir, &["session", "undo"], 0);
         assert_eq!(undone["head"]["commit_seq"], sequence);
         assert_eq!(undone["head"]["recipe_rev"], target["head"]["recipe_rev"]);
     }
-    let rollback = session(dir, &["rollback", "--checkpoint", "middle"], 0);
+    let rollback = session(dir, &["session", "rollback", "--checkpoint", "middle"], 0);
     assert_eq!(rollback["head"]["commit_seq"], 8);
     assert_eq!(rollback["head"]["recipe_rev"], b["head"]["recipe_rev"]);
-    let stale = session(dir, &["undo", "--expected-head", &expected(&b["head"])], 1);
+    let stale = session(
+        dir,
+        &["session", "undo", "--expected-head", &expected(&b["head"])],
+        1,
+    );
     assert_eq!(stale["code"], "head_conflict");
     assert_eq!(stale["head"], rollback["head"]);
 
@@ -319,12 +352,12 @@ fn history_is_monotonic_with_checkpoint_undo_rollback_and_aba() {
     assert_eq!(page["data"]["next_before"], 7);
     let next = session(dir, &["session", "log", "--limit", "1", "--cursor", "7"], 0);
     assert_eq!(next["data"]["commits"][0]["commit_seq"], 6);
-    let restored = session(dir, &["rollback", "--commit", "1"], 0);
+    let restored = session(dir, &["session", "rollback", "--commit", "1"], 0);
     assert_eq!(restored["head"]["recipe_rev"], a["head"]["recipe_rev"]);
-    let deleted = session(dir, &["checkpoint", "--delete", "middle"], 0);
+    let deleted = session(dir, &["session", "checkpoint", "--delete", "middle"], 0);
     assert_eq!(deleted["head"]["commit_seq"], 10);
     assert_eq!(
-        session(dir, &["checkpoint", "--list"], 0)["data"]["checkpoints"],
+        session(dir, &["session", "checkpoint", "--list"], 0)["data"]["checkpoints"],
         json!({})
     );
 }
@@ -346,7 +379,7 @@ fn idempotency_replays_before_cas_and_generation_rotation_breaks_old_preconditio
         &baseline,
     ];
     let second = session(dir, &edit, 0);
-    let third = session(dir, &["undo"], 0);
+    let third = session(dir, &["session", "undo"], 0);
     let replay = session(dir, &edit, 0);
     assert_eq!(replay["replayed"], true);
     assert_eq!(replay["head"], second["head"]);
@@ -561,8 +594,14 @@ fn invalid_flags_exit_two_and_domain_errors_still_emit_one_object() {
     let initialized = init(dir);
     let head = expected(&initialized["head"]);
     for args in [
-        vec!["undo", "--expected-head", &head, "--force-latest"],
-        vec!["undo", "--expected-head", "not-a-head"],
+        vec![
+            "session",
+            "undo",
+            "--expected-head",
+            &head,
+            "--force-latest",
+        ],
+        vec!["session", "undo", "--expected-head", "not-a-head"],
         vec![
             "session",
             "edit",
@@ -573,7 +612,7 @@ fn invalid_flags_exit_two_and_domain_errors_still_emit_one_object() {
         ],
         vec!["session", "edit", "--ops-json", "[]", "--mode", "clay"],
         vec!["session", "materialize", "--artifact", "missing"],
-        vec!["rollback", "--checkpoint", "tag", "--genesis"],
+        vec!["session", "rollback", "--checkpoint", "tag", "--genesis"],
     ] {
         let output = run(
             dir,

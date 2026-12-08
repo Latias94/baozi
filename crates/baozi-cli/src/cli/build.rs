@@ -57,33 +57,20 @@ impl CompileBudgetArgs {
 #[derive(Args)]
 pub(crate) struct BuildArgs {
     /// Input Recipe v1 JSON or bzi 1 text file.
-    #[arg(value_name = "RECIPE", required_unless_present = "session")]
-    recipe: Option<PathBuf>,
-    /// Session to read for --checkout-recipe.
-    #[arg(long, value_name = "DIR", requires = "checkout_recipe", conflicts_with_all = [
-        "recipe", "out", "params", "asset_root", "engine", "quality", "no_f32_precision_check", "check_overlap",
-        "target", "normal_handedness", "strict", "lint", "check_contacts", "contact_tolerance", "near_gap",
-        "embed_mating_metadata", "fail_on", "render", "modes", "layout", "view", "size", "pose_at", "pack_uvs",
-        "normal_weighting", "ssao", "show_dimensions", "vlm_hud", "kinematic_sweep", "studio_ibl", "orbit",
-        "focus_part", "ghost_alpha", "clip_plane", "section_plane", "no_grid", "no_overlay", "no_backface_highlight",
-        "max_triangles", "max_vertices", "max_instances", "max_memory_mb", "max_compile_memory_mb", "max_work_steps"
-    ])]
-    pub(crate) session: Option<PathBuf>,
-    /// Write a recipe revision from the session. The .bzi or .json suffix selects the format.
-    #[arg(long, value_name = "FILE", requires = "session")]
-    pub(crate) checkout_recipe: Option<PathBuf>,
-    /// Export the attached template and parameter overrides.
-    #[arg(long, requires = "checkout_recipe")]
-    pub(crate) template: bool,
+    #[arg(value_name = "RECIPE")]
+    pub(crate) recipe: PathBuf,
+    /// Output asset (.glb, .gltf, .obj, .stl, .ply, .3mf, .usdz, .usda, .usdc, .urdf, or .mjcf).
+    /// Optional with --render or --dry-run.
+    #[arg(value_name = "OUT", required_unless_present_any = ["out", "dry_run", "render"])]
+    output: Option<PathBuf>,
+    /// Asset output path, as an alternative to the positional output.
+    #[arg(short, long, value_name = "OUTPUT", conflicts_with = "output")]
+    out: Option<PathBuf>,
     /// Override a declared recipe parameter. Repeat once per key.
     #[arg(long = "param", value_name = "KEY=VALUE")]
     pub(crate) params: Vec<String>,
     #[command(flatten)]
     pub(crate) uv: super::delivery::UvPackArgs,
-    /// Output asset (.glb, .gltf, .obj, .stl, .ply, .3mf, .usdz, .usda, .usdc, .urdf, or .mjcf).
-    /// Optional with --render or --dry-run.
-    #[arg(short, long, value_name = "OUTPUT", required_unless_present_any = ["session", "dry_run", "render"])]
-    out: Option<PathBuf>,
     /// Root for kitbash assets and sidecars [default: recipe's canonical parent].
     ///
     /// FsAssetIo requires a stable directory tree during the build.
@@ -119,6 +106,7 @@ pub(crate) struct BuildArgs {
     #[arg(long, value_enum, requires = "strict")]
     pub(crate) gltf_strict_preset: Option<GltfStrictPresetArg>,
     /// Audit the final scene before publishing.
+    /// Also enabled by --check-contacts, --kinematic-sweep, or --fail-on.
     #[arg(long)]
     pub(crate) lint: bool,
     #[command(flatten)]
@@ -128,7 +116,7 @@ pub(crate) struct BuildArgs {
     /// Embed mating declarations in GLB/glTF extras for later contact audits.
     #[arg(long)]
     pub(crate) embed_mating_metadata: bool,
-    /// Fail the build on lint findings at this severity or higher [default: error with --lint].
+    /// Fail the build on lint findings at this severity or higher [default when linting: error].
     #[arg(long, value_enum)]
     pub(crate) fail_on: Option<FailOn>,
     /// PNG path for one mode. With multiple modes, use a prefix or a directory such as quad/.
@@ -192,7 +180,7 @@ pub(crate) struct BuildArgs {
     #[arg(long)]
     pub(crate) dry_run: bool,
     /// Replace existing output files. Input files are always protected.
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub(crate) overwrite: bool,
     /// Write one build report to stdout as JSON.
     #[arg(long)]
@@ -201,32 +189,12 @@ pub(crate) struct BuildArgs {
 
 impl BuildArgs {
     pub(crate) fn check_flags(&self) -> Result<(), &'static str> {
-        if self.session.is_some() {
-            let output = self
-                .checkout_recipe
-                .as_deref()
-                .expect("parsed checkout path");
-            if !output.extension().is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("bzi") || ext.eq_ignore_ascii_case("json")
-            }) {
-                return Err("--checkout-recipe requires a .bzi or .json output filename");
-            }
-        }
-        if !self.lint && self.fail_on.is_some() {
-            return Err("--fail-on requires --lint.");
-        }
-        if !self.lint && self.contacts.check_contacts {
-            return Err("--check-contacts requires --lint.");
-        }
-        if !self.lint && self.sweep.kinematic_sweep {
-            return Err("--kinematic-sweep requires --lint.");
-        }
         self.contacts
             .check_flags(self.contact_preview() || self.sweep.kinematic_sweep)?;
         self.inspection
             .check_layout(self.layout.map(RenderLayout::legacy), self.view.is_some())?;
-        if self.pose_at.is_some() && self.render.is_none() && !self.lint {
-            return Err("--pose-at requires --render or --lint.");
+        if self.pose_at.is_some() && self.render.is_none() && !self.run_lint() {
+            return Err("--pose-at requires --render or a lint flag.");
         }
         if self.clip.is_some() && self.pose_at.is_none() {
             return Err("--clip requires --pose-at.");
@@ -240,12 +208,15 @@ impl BuildArgs {
         Ok(())
     }
 
-    pub(crate) fn recipe(&self) -> &Path {
-        self.recipe.as_deref().expect("parsed recipe input")
+    pub(crate) fn run_lint(&self) -> bool {
+        self.lint
+            || self.contacts.check_contacts
+            || self.sweep.kinematic_sweep
+            || self.fail_on.is_some()
     }
 
     pub(crate) fn out(&self) -> Option<&Path> {
-        self.out.as_deref()
+        self.output.as_deref().or(self.out.as_deref())
     }
 
     pub(crate) fn is_gltf_output(&self) -> bool {
@@ -479,6 +450,7 @@ fn asset_render_selectors(command: clap::Command) -> clap::Command {
         )
         .arg(
             Arg::new("overwrite")
+                .short('f')
                 .long("overwrite")
                 .action(ArgAction::SetTrue)
                 .help("Allow replacing an existing PNG (enabled by default)"),
