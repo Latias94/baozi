@@ -3,12 +3,14 @@ use std::collections::BTreeMap;
 use baozi_model::csg::CsgControl;
 use baozi_model::recipe::text::{
     ParsedBziRecipe, TextError, TextParseBudget, format_recipe_bzi_with_ledger,
-    patch_bzi_template_with_ledger, replay_recipe_bzi_with_ledger,
+    parse_recipe_bzi_with_params_and_ledger, patch_bzi_template_with_ledger,
+    replay_recipe_bzi_with_ledger,
 };
 use baozi_model::recipe::{ParamKind, ParamValue, ResolvedRecipe, TemplateBudget, UpAxis};
 use baozi_model::{ModelBudget, ModelLedger, Recipe};
 
-use crate::{RecipeRevision, SessionControl, SessionError, SessionErrorKind};
+use crate::edit::WorkspaceSource;
+use crate::{DiskRecipeDiagnostic, RecipeRevision, SessionControl, SessionError, SessionErrorKind};
 
 use super::{digest_recipe_json, invalid_model, params::same_values};
 
@@ -49,17 +51,39 @@ impl BziBudget {
         default_up_axis: UpAxis,
         templates: &TemplateBudget,
         control: CsgControl<'_>,
+        workspace: Option<&WorkspaceSource<'_>>,
     ) -> Result<ParsedBziRecipe, SessionError> {
-        let (parsed, stats) = replay_recipe_bzi_with_ledger(
-            source,
-            overrides,
-            default_up_axis,
-            &mut self.ledger,
-            &self.limits,
-            templates,
-            control,
-        )
-        .map_err(invalid_text)?;
+        let (parsed, stats) = if let Some(workspace) = workspace {
+            workspace.loaded_import.set(false);
+            parse_recipe_bzi_with_params_and_ledger(
+                source,
+                overrides,
+                &mut self.ledger,
+                &self.limits,
+                templates,
+                control,
+                workspace,
+            )
+        } else {
+            replay_recipe_bzi_with_ledger(
+                source,
+                overrides,
+                default_up_axis,
+                &mut self.ledger,
+                &self.limits,
+                templates,
+                control,
+            )
+        }
+        .map_err(|error| {
+            let mut failure = invalid_text(error.clone());
+            if failure.kind == SessionErrorKind::InvalidRecipe {
+                let file = workspace.map_or("<recipe>", |workspace| workspace.file);
+                failure.bzi_diagnostic =
+                    Some(Box::new(DiskRecipeDiagnostic::from_text_error(file, error)));
+            }
+            failure
+        })?;
         for (name, value) in &parsed.param_overrides {
             let kind = parsed.resolved.resolved_params[name].kind();
             let compatible = value.kind() == kind
@@ -133,7 +157,14 @@ impl BziBudget {
             control,
         )
         .map_err(invalid_text)?;
-        let parsed = self.expand(&text, &BTreeMap::new(), UpAxis::PosZ, templates, control)?;
+        let parsed = self.expand(
+            &text,
+            &BTreeMap::new(),
+            UpAxis::PosZ,
+            templates,
+            control,
+            None,
+        )?;
         let canonical = parsed
             .recipe()
             .canonical_json_with_ledger(&mut self.ledger)

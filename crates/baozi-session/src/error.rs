@@ -96,6 +96,8 @@ pub struct SessionError {
     /// Original commit ID for a request whose receipt has expired.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub original_commit_id: Option<String>,
+    #[serde(skip)]
+    pub(crate) bzi_diagnostic: Option<Box<crate::DiskRecipeDiagnostic>>,
 }
 
 impl SessionError {
@@ -106,6 +108,7 @@ impl SessionError {
             message: message.to_string(),
             original_commit_seq: None,
             original_commit_id: None,
+            bzi_diagnostic: None,
         }
     }
 

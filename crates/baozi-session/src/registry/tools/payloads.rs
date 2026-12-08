@@ -107,6 +107,7 @@ fn render() -> Value {
         json!({
             "filename": text(),
             "mode": string_enum(&["clay", "normals", "wireframe", "meshlets", "albedo", "shaded", "contact", "part_id"]),
+            "shading": nullable(string_enum(crate::RenderShading::NAMES)),
             "view": nullable(view),
             "size": nullable(count()),
             "show_grid": nullable(flag()),
@@ -131,7 +132,9 @@ pub(super) fn render_query() -> Value {
     json!({
         "revision": revision(),
         "mode": fields["mode"],
-        "shading": nullable(string_enum(crate::RenderShading::NAMES)),
+        "shading": fields["shading"],
+        "pose_at": nullable(json!({"type":"number", "x-baozi-unit":"s"})),
+        "clip": nullable(text()),
         "layout": nullable(string_enum(&["quad", "ortho-quad", "ortho_quad", "single"])),
         "view": fields["view"],
         "size": nullable(json!({"type":"integer", "minimum":2, "maximum":2048})),

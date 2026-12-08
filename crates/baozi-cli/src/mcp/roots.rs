@@ -135,7 +135,7 @@ impl AuthorizedRoots {
         self.export.as_ref().map(PinnedRoot::grant)
     }
 
-    pub(super) fn disk_root(&self, entry: &Path) -> Result<Option<PathBuf>, SessionError> {
+    pub(super) fn allows_disk_recipe(&self, entry: &Path) -> Result<bool, SessionError> {
         if entry
             .components()
             .any(|component| matches!(component, std::path::Component::ParentDir))
@@ -150,11 +150,10 @@ impl AuthorizedRoots {
             root.recheck()?;
             if let Some(asset) = &self.asset {
                 asset.recheck()?;
-                return Ok(Some(asset.grant()));
             }
-            return Ok(Some(root.grant()));
+            return Ok(true);
         }
-        Ok(None)
+        Ok(false)
     }
 
     pub(super) fn check(&self, request: &SessionRequest) -> Result<(), SessionError> {

@@ -34,7 +34,7 @@ mod slots;
 pub(crate) mod tests;
 
 pub use patch::apply_patch_def_field;
-pub(crate) use recipe_source::decode_bzi_source;
+pub(crate) use recipe_source::{WorkspaceSource, decode_bzi_source};
 use slots::MaterialSlots;
 
 /// Selects a root in the ordered list before the operation runs.
@@ -106,9 +106,9 @@ operations! {
         #[serde(default)]
         refresh_assets: bool,
     },
-    /// Replace a bound local module through an authorized native host.
+    /// Write the entry or a local module through an authorized native host.
     WriteModule {
-        /// Relative path of an existing imported `.bzi` module.
+        /// Relative `.bzi` path inside the entry directory.
         path: String,
         /// Complete replacement BZI source.
         content: String,
@@ -417,6 +417,7 @@ pub(crate) fn apply_ops(
         format_recipe_error,
         &mut BziBudget::new(&budget.model),
         CsgControl::default(),
+        None,
     )
 }
 
@@ -427,6 +428,7 @@ pub(crate) fn apply_ops_with_control(
     format_recipe_error: Option<&RecipeErrorFormatter<'_>>,
     bzi_budget: &mut BziBudget,
     control: CsgControl<'_>,
+    workspace: Option<&WorkspaceSource<'_>>,
 ) -> Result<EditCandidate, SessionError> {
     control.check().map_err(invalid_model)?;
     let mut candidate = EditCandidate {
@@ -466,9 +468,18 @@ pub(crate) fn apply_ops_with_control(
                             UpAxis::PosZ,
                             &budget.templates,
                             control,
+                            workspace,
                         )?;
                         candidate.install_bzi(parsed);
-                        candidate.template_bzi_source = Some(source);
+                        if workspace.is_some_and(|workspace| workspace.loaded_import.get()) {
+                            // Keep revisions rebuildable without the workspace files.
+                            candidate.template_bzi_source = None;
+                            candidate.bzi_expansion = None;
+                            candidate.param_overrides.clear();
+                            candidate.resolved_params.clear();
+                        } else {
+                            candidate.template_bzi_source = Some(source);
+                        }
                     }
                     _ => {
                         return Err(invalid_edit(
@@ -489,6 +500,7 @@ pub(crate) fn apply_ops_with_control(
                         candidate.recipe.up_axis,
                         &budget.templates,
                         control,
+                        None,
                     )?;
                     candidate.track_bzi_asset_activations(parsed.recipe());
                     candidate.install_bzi(parsed);

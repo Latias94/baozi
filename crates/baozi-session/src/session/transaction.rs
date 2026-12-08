@@ -5,13 +5,14 @@ use crate::audit::Evaluation;
 use crate::build::{MaterializeFiles, RunOptions, deliver, preflight};
 use crate::diagnostics::AuditSnapshot;
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-use crate::disk_recipe::{ModulePreparation, ModuleWrite};
+use crate::disk_recipe::{Capture, ModulePreparation, ModuleWrite, entry_name, workspace};
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+use crate::edit::WorkspaceSource;
 use crate::edit::{apply_ops_with_control, locate_bzi_error};
 use crate::error::{corrupt, invalid};
 use crate::history::{
-    HeadManifest, ReceiptIndex, check_expected, check_request_id, encode_revision, find_revision,
-    head_conflict, load_commit, previous_content, reachable_commit, read_commit_revision,
-    read_revision,
+    HeadManifest, ReceiptIndex, check_expected, check_request_id, encode_revision, head_conflict,
+    load_commit, previous_content, read_commit_revision, read_revision,
 };
 use crate::materialize::{DeliveryScope, ObservedTargets, protection::InputProtection};
 use crate::request::validate_render_outputs;
@@ -25,6 +26,8 @@ use crate::{
 };
 
 use super::{BaselineEditPlan, RecipeErrorFormatter, Session};
+
+mod history_edit;
 
 type EditResolver<'a, 'plan> =
     dyn Fn(Option<&RecipeRevision>) -> Result<BaselineEditPlan<'plan>, SessionError> + 'a;
@@ -103,19 +106,22 @@ impl Session {
         };
         let mut receipt = SessionReceipt::new(baseline.public.clone());
         receipt.baseline_head = Some(baseline.public.clone());
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
         let mut module_control = None;
         #[cfg(all(feature = "fs", not(target_family = "wasm")))]
         let mut module_write = None;
-        if let Some(entry) = authorized_entry {
-            let SessionRequest::Edit(edit) = &mut request else {
-                return Err(invalid("write_module requires an edit request"));
-            };
-            let [EditOp::WriteModule { path, content }] = edit.ops.as_slice() else {
-                return Err(invalid("write_module must be the only edit operation"));
-            };
+        let mut file_only = false;
+        if let SessionRequest::Edit(edit) = &mut request {
+            if edit.ops.is_empty() || edit.ops.len() > self.budget.max_edit_ops {
+                return Err(invalid(
+                    "edit batch must contain operations within the session budget",
+                ));
+            }
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            if let (Some(entry), [EditOp::WriteModule { path, content }]) =
+                (authorized_entry, edit.ops.as_slice())
             {
-                let prepared = match ModuleWrite::prepare(
+                let (revision, write) = match ModuleWrite::prepare(
                     entry,
                     baseline.disk_recipe.as_ref(),
                     path,
@@ -123,31 +129,35 @@ impl Session {
                     &self.budget,
                     control,
                 )? {
-                    ModulePreparation::Ready(prepared) => prepared,
+                    ModulePreparation::Ready { revision, write } => (revision, write),
                     ModulePreparation::Invalid(diagnostic) => {
                         diagnostic.reject(&mut receipt);
                         return Ok(receipt);
                     }
                 };
-                edit.ops = vec![prepared.replacement];
-                if edit.asset_ingest.is_none() && control.asset_root.is_some() {
-                    edit.asset_ingest = Some(crate::AssetIngest {
-                        asset_root: control.asset_root.clone(),
-                        ..Default::default()
-                    });
-                }
                 let mut local = control.clone();
-                local.input_paths.extend(prepared.inputs);
+                if let Some(revision) = revision {
+                    edit.ops = vec![revision.replacement];
+                    local.input_paths.extend(revision.inputs);
+                    annotations.disk_recipe = Some(Some(revision.binding));
+                    use_workspace_asset_root(edit, control);
+                } else {
+                    edit.ops.clear();
+                    local.input_paths.push(write.path().to_owned());
+                    file_only = !edit.outputs.has_artifacts()
+                        && edit.materialize.is_none()
+                        && edit.verify == Default::default()
+                        && edit.outputs.delivery == Default::default()
+                        && edit.import_policy.is_none()
+                        && edit.asset_ingest.is_none();
+                }
                 module_control = Some(local);
-                annotations.disk_recipe = Some(Some(prepared.binding));
-                module_write = Some(prepared.write);
-            }
-            #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
-            {
-                let _ = (entry, path, content, &mut annotations, &mut module_control);
-                return Err(invalid("write_module requires native filesystem support"));
+                module_write = Some(write);
             }
         }
+        #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
+        let _ = (&mut annotations, &mut file_only);
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
         let control = module_control.as_ref().unwrap_or(control);
         let (request_id, _) = request.mutation().expect("mutation request");
         let commit_seq = baseline.public.commit_seq.checked_add(1).ok_or_else(|| {
@@ -166,12 +176,26 @@ impl Session {
         };
         let previous = baseline.commit(&maint)?;
         let candidate = match &request {
+            SessionRequest::Edit(_) if file_only => {
+                let previous = previous.as_ref();
+                receipt.build_key = previous.and_then(|commit| commit.build_key.clone());
+                Ok(Some(Candidate {
+                    action: CommitAction::Edit,
+                    recipe_rev: baseline.public.recipe_rev.clone(),
+                    input_protection: previous.and_then(|commit| commit.input_protection.clone()),
+                    undo_target: previous.and_then(|commit| commit.undo_target.clone()),
+                    audit: previous.and_then(|commit| commit.audit.clone()),
+                    checkpoints: baseline.checkpoints.clone(),
+                    delivery: None,
+                }))
+            }
             SessionRequest::Edit(edit) => self.edit(
                 &evaluation,
                 edit,
                 previous.as_ref(),
                 &mut receipt,
                 annotations.format_recipe_error,
+                authorized_entry,
             ),
             SessionRequest::History(action) => evaluation
                 .history_edit(action, previous.as_ref(), &mut receipt)
@@ -220,6 +244,12 @@ impl Session {
                 .disk_recipe
                 .unwrap_or_else(|| baseline.disk_recipe.clone()),
         };
+        if matches!(record.action, CommitAction::Undo | CommitAction::Rollback)
+            && let Some(binding) = &mut next.disk_recipe
+            && authorized_entry == Some(binding.entry.as_path())
+        {
+            binding.fingerprint.clear();
+        }
         next.public.commit_seq = commit_seq;
         next.public.recipe_rev.clone_from(&record.recipe_rev);
         {
@@ -357,12 +387,8 @@ impl Session {
         previous: Option<&CommitRecord>,
         receipt: &mut SessionReceipt,
         format_recipe_error: Option<&RecipeErrorFormatter<'_>>,
+        authorized_entry: Option<&Path>,
     ) -> Result<Option<Candidate>, SessionError> {
-        if request.ops.is_empty() || request.ops.len() > self.budget.max_edit_ops {
-            return Err(invalid(
-                "edit batch must contain operations within the session budget",
-            ));
-        }
         request.verify.validate()?;
         let prior = read_commit_revision(eval.store, previous)?;
         let prior_revision = prior.as_ref().map(|(revision, _)| revision);
@@ -384,6 +410,31 @@ impl Session {
                 .unwrap_or_default(),
         };
         let mut bzi_budget = BziBudget::new(&self.budget.model);
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        let workspace_entry =
+            authorized_entry.filter(|_| request.ops.iter().any(EditOp::has_bzi_payload));
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        let resolver = workspace_entry.map(workspace).transpose()?;
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        let capture = resolver
+            .as_ref()
+            .map(|resolver| Capture::new(resolver, &self.budget, eval.control));
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        let file = workspace_entry.map(entry_name);
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        let source = file
+            .as_deref()
+            .zip(capture.as_ref())
+            .map(|(file, capture)| WorkspaceSource {
+                file,
+                loaded_import: Default::default(),
+                resolver: capture,
+            });
+        #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
+        let source = {
+            let _ = authorized_entry;
+            None
+        };
         let mut candidate = apply_ops_with_control(
             prior_revision,
             &request.ops,
@@ -391,6 +442,7 @@ impl Session {
             format_recipe_error,
             &mut bzi_budget,
             bzi_control(eval.control),
+            source.as_ref(),
         )?;
         if request.asset_ingest.is_none() {
             candidate.check_bzi_asset_capture(prior_revision)?;
@@ -412,6 +464,12 @@ impl Session {
             inputs.merge(prior_inputs.clone());
         }
         inputs.add_paths(&eval.control.input_paths, eval.control)?;
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        if let Some(capture) = capture {
+            let mut paths = capture.verified_inputs()?;
+            paths.extend(workspace_entry.map(Path::to_owned));
+            inputs.add_paths(&paths, eval.control)?;
+        }
         let mut recipe = std::mem::take(&mut candidate.recipe);
         let bzi_expansion = candidate.bzi_expansion.take().map(|mut parsed| {
             parsed.resolved.recipe = std::mem::take(&mut recipe);
@@ -528,6 +586,16 @@ impl Session {
     }
 }
 
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+fn use_workspace_asset_root(edit: &mut EditRequest, control: &SessionControl) {
+    if edit.asset_ingest.is_none() && control.asset_root.is_some() {
+        edit.asset_ingest = Some(crate::AssetIngest {
+            asset_root: control.asset_root.clone(),
+            ..Default::default()
+        });
+    }
+}
+
 fn resolve_edit_plan<'a>(
     request: &mut SessionRequest,
     revision: Option<&RecipeRevision>,
@@ -576,148 +644,6 @@ fn intent_conflict() -> SessionError {
         SessionErrorKind::IdempotencyConflict,
         "request_id already identifies a different intent",
     )
-}
-
-impl Evaluation<'_, '_> {
-    fn history_edit(
-        &self,
-        request: &HistoryRequest,
-        previous: Option<&CommitRecord>,
-        receipt: &mut SessionReceipt,
-    ) -> Result<Candidate, SessionError> {
-        let mut checkpoints = self.head.checkpoints.clone();
-        let (action, restore, undo_target) = match request {
-            HistoryRequest::CheckpointCreate {
-                name,
-                note,
-                overwrite,
-                ..
-            } => {
-                if name.is_empty()
-                    || name.len() > 256
-                    || name.contains('\0')
-                    || note.as_ref().is_some_and(|note| note.len() > 4096)
-                {
-                    return Err(invalid("invalid checkpoint name or note size"));
-                }
-                let exists = checkpoints.contains_key(name);
-                if exists && !overwrite {
-                    return Err(invalid(format!("checkpoint {name:?} already exists")));
-                }
-                if !exists && checkpoints.len() >= self.budget.max_checkpoints {
-                    return Err(SessionError::new(
-                        SessionErrorKind::BudgetExceeded,
-                        "checkpoint budget exceeded",
-                    ));
-                }
-                let target = self
-                    .head
-                    .public
-                    .head_commit
-                    .clone()
-                    .map_or(UndoTarget::Genesis, UndoTarget::Commit);
-                checkpoints.insert(
-                    name.clone(),
-                    CheckpointRecord {
-                        store_instance_id: self.head.public.store_instance_id.clone(),
-                        target,
-                        commit_seq: self.head.public.commit_seq,
-                        note: note.clone(),
-                    },
-                );
-                (
-                    CommitAction::CheckpointCreate,
-                    previous.cloned(),
-                    previous.and_then(|commit| commit.undo_target.clone()),
-                )
-            }
-            HistoryRequest::CheckpointDelete { name, .. } => {
-                checkpoints.remove(name).ok_or_else(|| {
-                    SessionError::new(
-                        SessionErrorKind::NotFound,
-                        format!("unknown checkpoint {name:?}"),
-                    )
-                })?;
-                (
-                    CommitAction::CheckpointDelete,
-                    previous.cloned(),
-                    previous.and_then(|commit| commit.undo_target.clone()),
-                )
-            }
-            HistoryRequest::Undo { .. } => {
-                let target = previous
-                    .and_then(|commit| commit.undo_target.as_ref())
-                    .ok_or_else(|| {
-                        SessionError::new(
-                            SessionErrorKind::NotFound,
-                            "there is no earlier logical undo state",
-                        )
-                    })?;
-                let restore = match target {
-                    UndoTarget::Genesis => None,
-                    UndoTarget::Commit(id) => Some(reachable_commit(self.store, self.head, id)?),
-                };
-                let undo_target = restore
-                    .as_ref()
-                    .and_then(|commit| commit.undo_target.clone());
-                (CommitAction::Undo, restore, undo_target)
-            }
-            HistoryRequest::Redo { .. } => {
-                let undo_target = previous_content(self.store, self.head)?;
-                let undone = match &undo_target {
-                    UndoTarget::Genesis => None,
-                    UndoTarget::Commit(id) => Some(reachable_commit(self.store, self.head, id)?),
-                };
-                let (id, seq) = undone
-                    .filter(|commit| commit.action == CommitAction::Undo)
-                    .and_then(|commit| commit.parent_commit.map(|id| (id, commit.commit_seq - 1)))
-                    .ok_or_else(|| {
-                        SessionError::new(SessionErrorKind::NotFound, "there is no undo to redo")
-                    })?;
-                let restore = load_commit(self.store, self.head, &id, seq)?;
-                (CommitAction::Rollback, Some(restore), Some(undo_target))
-            }
-            HistoryRequest::Rollback { target, .. } => {
-                let selected = find_revision(self.store, self.head, target)?;
-                let undo_target = previous_content(self.store, self.head)?;
-                (CommitAction::Rollback, selected.record, Some(undo_target))
-            }
-            _ => return Err(invalid("read-only history action cannot publish a commit")),
-        };
-        let recipe_rev = restore
-            .as_ref()
-            .and_then(|commit| commit.recipe_rev.clone());
-        if action == CommitAction::Undo || action == CommitAction::Rollback {
-            let before: Option<RecipeRevision> =
-                read_revision(self.store, self.head.public.recipe_rev.as_deref())?;
-            let after: Option<RecipeRevision> = read_revision(self.store, recipe_rev.as_deref())?;
-            receipt.changed_parts = Some(ChangedParts::between(
-                before.as_ref(),
-                after.as_ref(),
-                &self.budget.model,
-            )?);
-        }
-        receipt.build_key = restore.as_ref().and_then(|commit| commit.build_key.clone());
-        let (input_protection, audit) = restore
-            .map(|commit| (commit.input_protection, commit.audit))
-            .unwrap_or_default();
-        if let Some(audit) = &audit {
-            audit.list_in(
-                receipt,
-                previous.and_then(|commit| commit.audit.as_ref()),
-                self.head.public.recipe_rev.as_deref(),
-            );
-        }
-        Ok(Candidate {
-            action,
-            recipe_rev,
-            input_protection,
-            undo_target,
-            audit,
-            checkpoints,
-            delivery: None,
-        })
-    }
 }
 
 #[cfg(test)]

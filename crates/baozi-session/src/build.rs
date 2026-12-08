@@ -491,9 +491,13 @@ impl Evaluation<'_, '_> {
         error: SessionError,
     ) -> Result<SessionReceipt, SessionError> {
         if verification_error(&error) {
-            receipt
-                .gate_failures
-                .push(GateFailure::new(error.code(), &error.message));
+            if let Some(diagnostic) = error.bzi_diagnostic {
+                diagnostic.reject(receipt);
+            } else {
+                receipt
+                    .gate_failures
+                    .push(GateFailure::new(error.code(), &error.message));
+            }
             receipt.delta_mode = crate::DeltaMode::Partial;
             Ok(receipt.clone())
         } else {

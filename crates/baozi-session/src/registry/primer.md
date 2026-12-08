@@ -23,6 +23,7 @@ Records use `key: value` and calls use `key = value` for named arguments.
   Group type expressions that mix `/` with `*` or another `/`, as in `qty<kg / (m * m^2)>`.
 - `%` is dimensionless remainder. `0..n` excludes `n` and `0..=n` includes it.
   Interpolate `"part_{i}"` and use `{{` and `}}` for literal braces.
+- Write assertions as statements using `assert <cond>, "msg"`.
 
 ## Geometry and reuse
 
@@ -32,6 +33,7 @@ Records use `key: value` and calls use `key = value` for named arguments.
   the up axis, centered at zero. Use `rect`, `circle`, or a custom profile such as
   `profile { outer: [[-4mm, -2mm], [4mm, -2mm], [4mm, 2mm], [-4mm, 2mm]] }`. Add optional
   `holes: [[[x, y], ...], ...]` for inner rings. With `revolve`, coordinates are radius and axial position.
+- Profile built-ins take positional arguments. In `circle(r, segments)`, `segments` is a positive multiple of 4.
 - Construct paths in `let` with `catmull_rom(points, closed, segments_per_span)`,
   `cubic_bezier(p0, p1, p2, p3, segments)`, or `arc_path(center, radius, normal, start_dir, angle, segments)`.
   Use `sweep { profile: circle(2mm), path: guide, profile_scale_curve: [[0, 1], [1, 0.6]] }` for
@@ -39,8 +41,8 @@ Records use `key: value` and calls use `key = value` for named arguments.
   Hollow with `shell`, smooth with `subdivide { source: body, levels: 1 }`, and twist, taper,
   or bend with `deform`. For edge fillets (`fillet_edges` in some CAD tools), use
   `bevel_edges(body, convex, 1mm, 4)` with multiple segments. One segment chamfers.
-- `face_frame(body, top)` gives a face workplane. `socket_frame(body, "outlet")` reads a named
-  socket. Use `body | cut_on(f, circle(3mm), depth = 4mm)` into the frame and
+- `face_frame(body, top)` gives a face workplane. Workplanes from `socket_frame(body, "outlet")`
+  extrude along the socket's `forward` axis. Use `body | cut_on(f, circle(3mm), depth = 4mm)` into the frame and
   `body | boss_on(f, circle(5mm), height = 2mm)` out of it. Combine solids with `union`,
   `difference(base, cutter)`, or `intersect`. With `base | place_on_top(cap, gap = 1mm, center_xy = false)`,
   the result is a `group` containing both `base` and the shifted `cap`. Place the group once.
@@ -72,10 +74,11 @@ mutate an outer `let`. For example, use
   `image { path: "./label.png" }`, or `svg { path: "./logo.svg" }`. `sketch.profile` coordinates
   are local physical lengths with `(0, 0)` at the decal center. `gradient.start/end` and
   `polyline.points` use `[0, 1]` UV coordinates. `u` increases from `0` to `1` along `u_axis`.
-  `v` runs from `0` (bottom, `-v_axis`) to `1` (top, `+v_axis`). `mode = atlas` writes into the
-  material texture. `mode = mesh_card` adds separate visual geometry.
+  `v` runs from `0` (bottom, `-v_axis`) to `1` (top, `+v_axis`). `mode = atlas` (alias
+  `texture_bake`) writes into the material texture. `mode = mesh_card` adds geometry to unskinned placements only.
 - Declare a `skeleton` with a joint hierarchy. Use `skin: { skeleton: rig, weights: { kind: bone_proximity } }`
-  on a mesh or a `group` placement. Meshes in the group share one skeleton instance. Use typed
+  on a mesh or a `group` placement. Joint transforms use the skinned node's local frame.
+  Meshes in the group share one skeleton instance. Use typed
   `time` values (`s` or `ms`) in `motion` start and duration fields or `animation` timestamps.
 - Add `rigid_body` to link placements and `joint` to a child link. Set `actuator.mode` in the
   joint to `position`, `velocity`, `torque`, or `passive`. A revolute position drive uses

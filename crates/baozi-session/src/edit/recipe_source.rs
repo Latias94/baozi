@@ -1,7 +1,31 @@
+use std::cell::Cell;
+
+use baozi_model::ModelError;
+use baozi_model::recipe::text::SourceResolver;
 use serde_json::value::RawValue;
 
 use crate::error::invalid;
 use crate::{SessionError, SessionErrorKind};
+
+pub(crate) struct WorkspaceSource<'a> {
+    pub(crate) file: &'a str,
+    pub(crate) loaded_import: Cell<bool>,
+    pub(crate) resolver: &'a dyn SourceResolver,
+}
+
+impl SourceResolver for WorkspaceSource<'_> {
+    fn entry_id(&self) -> Option<&str> {
+        self.resolver.entry_id()
+    }
+
+    fn resolve(&self, logical_ref: &str) -> Result<Option<String>, ModelError> {
+        let source = self.resolver.resolve(logical_ref)?;
+        if source.is_some() {
+            self.loaded_import.set(true);
+        }
+        Ok(source)
+    }
+}
 
 pub(crate) fn decode_bzi_source(raw: &RawValue, limit: usize) -> Result<String, SessionError> {
     // RawValue validates JSON syntax but defers decoding escapes, including

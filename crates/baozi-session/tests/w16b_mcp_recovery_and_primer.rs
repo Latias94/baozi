@@ -50,7 +50,7 @@ fn describe_primer_uses_the_same_text_without_a_recipe() {
     assert_eq!(receipt.head.commit_seq, 0);
     assert_eq!(receipt.data, registry::describe(Some("primer")).unwrap());
     let primer = receipt.data["primer"].as_str().unwrap();
-    assert!(!primer.trim().is_empty() && primer.len() <= 8_000);
+    assert!(!primer.trim().is_empty() && primer.len() < 7_200);
 }
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]

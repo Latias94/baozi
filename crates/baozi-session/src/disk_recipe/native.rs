@@ -9,22 +9,20 @@ use baozi_model::recipe::text::{
     parse_recipe_bzi_with_raw_params_with_control,
 };
 use baozi_model::{ModelError, ModelErrorKind};
-use serde::Serialize;
-use serde_json::{
-    json,
-    value::{RawValue, to_raw_value},
-};
+use serde_json::value::{RawValue, to_raw_value};
 use sha2::{Digest, Sha256};
 
 use super::DiskRecipeBinding;
 use crate::revision::bzi_control;
-use crate::store::{disk_paths::TempFile, hex};
+use crate::store::hex;
 use crate::{
-    EditOp, GateFailure, SessionBudget, SessionControl, SessionError, SessionErrorKind,
-    SessionHead, SessionReceipt, error::invalid,
+    DiskRecipeDiagnostic, EditOp, SessionBudget, SessionControl, SessionError, SessionErrorKind,
+    error::invalid,
 };
 
 mod import_scan;
+mod write;
+pub(crate) use write::{ModulePreparation, ModuleWrite};
 
 /// A disk observation relative to the last verified session binding.
 pub enum DiskRecipeObservation {
@@ -41,40 +39,18 @@ pub enum DiskRecipeObservation {
     },
 }
 
-/// A located failure in an observed disk recipe.
-#[derive(Debug, Serialize)]
-pub struct DiskRecipeDiagnostic {
-    /// File relative to the entry directory, or an embedded module ID.
-    pub file: String,
-    /// One-based source line, when known.
-    pub line: Option<usize>,
-    /// One-based source column, when known.
-    pub column: Option<usize>,
-    /// Stable code reported by the text compiler or assigned by the disk observer.
-    pub code: &'static str,
-    /// Parse failure reported by the text compiler.
-    pub message: String,
-}
-
 impl DiskRecipeDiagnostic {
-    fn from_text_error(
-        entry: &Path,
+    fn from_disk_error(
+        file: &str,
         error: TextError,
         control: &SessionControl,
     ) -> Result<Self, SessionError> {
         control.check()?;
-        if bzi_error_kind(&error) != SessionErrorKind::InvalidRecipe {
-            return Err(bzi_error(entry, error));
+        let kind = bzi_error_kind(&error);
+        if kind != SessionErrorKind::InvalidRecipe {
+            return Err(SessionError::new(kind, format!("{file}:{error}")));
         }
-        Ok(Self {
-            file: error
-                .module_id()
-                .map_or_else(|| entry_name(entry), str::to_owned),
-            line: error.position.map(|position| position.line),
-            column: error.position.map(|position| position.column),
-            code: error.code().unwrap_or("bzi.syntax_error"),
-            message: error.error.message,
-        })
+        Ok(Self::from_text_error(file, error))
     }
 
     fn invalid_utf8(entry: &Path, error: std::str::Utf8Error) -> Self {
@@ -85,22 +61,6 @@ impl DiskRecipeDiagnostic {
             code: "bzi.invalid_utf8",
             message: error.to_string(),
         }
-    }
-
-    /// Reports rejected disk input against the unchanged session head.
-    pub fn into_receipt(self, head: SessionHead, fingerprint: &str) -> SessionReceipt {
-        let mut receipt = SessionReceipt::new(head);
-        self.reject(&mut receipt);
-        receipt.data["disk_fingerprint"] = json!(fingerprint);
-        receipt
-    }
-
-    pub(crate) fn reject(self, receipt: &mut SessionReceipt) {
-        receipt.gate_failures.push(GateFailure::new(
-            self.code,
-            format!("{}: {}", self.file, self.message),
-        ));
-        receipt.data = json!({"diagnostics": [self]});
     }
 }
 
@@ -178,7 +138,9 @@ impl DiskRecipeSnapshot {
                         },
                     );
                 }
-                Err(error) => DiskRecipeDiagnostic::from_text_error(entry, error, control)?,
+                Err(error) => {
+                    DiskRecipeDiagnostic::from_disk_error(&entry_name(entry), error, control)?
+                }
             },
             Err(error) => DiskRecipeDiagnostic::invalid_utf8(entry, error),
         };
@@ -193,7 +155,7 @@ impl DiskRecipeSnapshot {
     }
 }
 
-fn entry_name(entry: &Path) -> String {
+pub(crate) fn entry_name(entry: &Path) -> String {
     entry
         .file_name()
         .expect("canonical entry filename")
@@ -201,16 +163,16 @@ fn entry_name(entry: &Path) -> String {
         .into_owned()
 }
 
-struct Capture<'a> {
+pub(crate) struct Capture<'a> {
     files: &'a FsModuleResolver,
     sources: RefCell<Sources>,
-    overlay: Option<(&'a Path, &'a str)>,
+    overlay: Option<(&'a str, &'a Path, &'a str)>,
     limit: usize,
     control: &'a SessionControl,
 }
 
 impl<'a> Capture<'a> {
-    fn new(
+    pub(crate) fn new(
         files: &'a FsModuleResolver,
         budget: &SessionBudget,
         control: &'a SessionControl,
@@ -222,6 +184,12 @@ impl<'a> Capture<'a> {
             limit: budget.model.max_recipe_bytes,
             control,
         }
+    }
+
+    pub(crate) fn verified_inputs(self) -> Result<Vec<PathBuf>, SessionError> {
+        let sources = self.sources.into_inner();
+        sources.check_current(self.files, self.control)?;
+        Ok(sources.files.into_keys().collect())
     }
 
     fn parse(
@@ -278,7 +246,7 @@ impl<'a> Capture<'a> {
             .files
             .insert(entry.to_owned(), source.as_bytes().to_vec());
         if self.overlay.is_none() {
-            sources.check_current(self.files, None, self.control)?;
+            sources.check_current(self.files, self.control)?;
         }
         let fingerprint = sources.fingerprint(self.files.root_dir(), self.control)?;
         Ok(DiskRecipeSnapshot {
@@ -340,7 +308,6 @@ impl Sources {
     fn check_current(
         &self,
         resolver: &FsModuleResolver,
-        original: Option<(&Path, &[u8])>,
         control: &SessionControl,
     ) -> Result<(), SessionError> {
         for (id, path) in &self.imports {
@@ -349,10 +316,7 @@ impl Sources {
             }
         }
         for (path, source) in &self.files {
-            let expected = original
-                .filter(|(target, _)| path == target)
-                .map_or(source.as_slice(), |(_, bytes)| bytes);
-            if read_bytes(path, expected.len(), control)? != expected {
+            if read_bytes(path, source.len(), control)? != *source {
                 return Err(disk_changed());
             }
         }
@@ -367,14 +331,17 @@ impl SourceResolver for Capture<'_> {
 
     fn resolve(&self, id: &str) -> Result<Option<String>, ModelError> {
         let error = |message: String| ModelError::new(ModelErrorKind::InvalidRecipe, message);
-        let path = confined_path(self.files, id).map_err(error)?;
+        let path = match self.overlay {
+            Some((edited, target, _)) if id == edited => target.to_owned(),
+            _ => confined_path(self.files, id).map_err(error)?,
+        };
         let mut sources = self.sources.borrow_mut();
         sources.imports.insert(id.into(), path.clone());
         let bytes = match sources.files.entry(path) {
             std::collections::btree_map::Entry::Occupied(file) => file.into_mut(),
             std::collections::btree_map::Entry::Vacant(file) => {
                 let bytes = match self.overlay {
-                    Some((target, text)) if file.key() == target => text.as_bytes().to_vec(),
+                    Some((_, target, text)) if file.key() == target => text.as_bytes().to_vec(),
                     _ => read_bytes(file.key(), self.limit, self.control)
                         .map_err(|err| error(err.message))?,
                 };
@@ -387,7 +354,7 @@ impl SourceResolver for Capture<'_> {
     }
 }
 
-fn workspace(entry: &Path) -> Result<FsModuleResolver, SessionError> {
+pub(crate) fn workspace(entry: &Path) -> Result<FsModuleResolver, SessionError> {
     check_canonical(entry)?;
     let files = FsModuleResolver::for_entry(entry)?;
     if Some(files.root_dir()) != entry.parent() {
@@ -476,138 +443,4 @@ fn disk_changed() -> SessionError {
         SessionErrorKind::HeadConflict,
         "disk recipe changed during module write, retry against the refreshed head",
     )
-}
-
-pub(crate) struct ModuleWrite {
-    path: PathBuf,
-    sources: Sources,
-    resolver: FsModuleResolver,
-    original: Vec<u8>,
-}
-
-pub(crate) struct ModuleEdit {
-    pub(crate) binding: DiskRecipeBinding,
-    pub(crate) replacement: EditOp,
-    pub(crate) inputs: Vec<PathBuf>,
-    pub(crate) write: ModuleWrite,
-}
-
-pub(crate) enum ModulePreparation {
-    Ready(Box<ModuleEdit>),
-    Invalid(DiskRecipeDiagnostic),
-}
-
-impl ModuleWrite {
-    pub(crate) fn prepare(
-        entry: &Path,
-        binding: Option<&DiskRecipeBinding>,
-        path: &str,
-        content: &str,
-        budget: &SessionBudget,
-        control: &SessionControl,
-    ) -> Result<ModulePreparation, SessionError> {
-        if binding.is_some_and(|binding| binding.entry != entry) {
-            return Err(invalid(
-                "write_module requires the authorized entry to match its disk binding",
-            ));
-        }
-        let params = binding.map_or(&[][..], |binding| binding.params.as_slice());
-        let id = path.strip_prefix("./").unwrap_or(path);
-        if !Path::new(id)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("bzi"))
-        {
-            return Err(invalid("write_module requires a relative .bzi module path"));
-        }
-        let resolver = workspace(entry)?;
-        let path = confined_path(&resolver, id)
-            .map_err(|message| SessionError::new(SessionErrorKind::PathExcluded, message))?;
-        let imported = || invalid("write_module requires an imported module of the recipe entry");
-        if path == entry {
-            return Err(imported());
-        }
-        let mut capture = Capture::new(&resolver, budget, control);
-        capture.overlay = Some((&path, content));
-        let original = read_bytes(&path, capture.limit, control)?;
-        let entry_bytes = read_bytes(entry, capture.limit, control)?;
-        let source = match std::str::from_utf8(&entry_bytes) {
-            Ok(source) => source,
-            Err(error) => {
-                return Ok(ModulePreparation::Invalid(
-                    DiskRecipeDiagnostic::invalid_utf8(entry, error),
-                ));
-            }
-        };
-        let parsed = match capture.parse(source, params, budget) {
-            Ok(parsed) => parsed,
-            Err(error) => {
-                return Ok(ModulePreparation::Invalid(
-                    DiskRecipeDiagnostic::from_text_error(entry, error, control)?,
-                ));
-            }
-        };
-        let snapshot = capture.snapshot(entry, source, params, budget, parsed)?;
-        if !snapshot.sources.files.contains_key(&path) {
-            return Err(imported());
-        }
-        // A valid external edit must be absorbed before replacing a module. A broken
-        // original is repairable because the overlay has already supplied the candidate.
-        if matches!(
-            DiskRecipeSnapshot::observe(entry, binding, budget, control)?,
-            DiskRecipeObservation::Changed(_)
-        ) {
-            return Err(disk_changed());
-        }
-        let inputs = snapshot.input_paths().map(Path::to_owned).collect();
-        Ok(ModulePreparation::Ready(Box::new(ModuleEdit {
-            binding: snapshot.binding,
-            replacement: snapshot.replacement,
-            inputs,
-            write: Self {
-                path,
-                sources: snapshot.sources,
-                resolver,
-                original,
-            },
-        })))
-    }
-
-    pub(crate) fn publish(
-        self,
-        control: &SessionControl,
-        publish_head: impl FnOnce() -> Result<Option<String>, SessionError>,
-    ) -> Result<Option<String>, SessionError> {
-        let dir = self.path.parent().expect("module parent");
-        let replacement = &self.sources.files[&self.path];
-        let stage = |source: &[u8]| -> Result<TempFile, SessionError> {
-            let (temp, mut file) = TempFile::unique(dir, "baozi-module")?;
-            file.set_permissions(fs::metadata(&self.path)?.permissions())?;
-            temp.write(&mut file, source, control)?;
-            temp.sync(&file)?;
-            Ok(temp)
-        };
-        let next = stage(replacement)?;
-        let backup = stage(&self.original)?;
-        self.sources
-            .check_current(&self.resolver, Some((&self.path, &self.original)), control)?;
-        control.check()?;
-        next.rename(&self.path)?;
-        match publish_head() {
-            Ok(warning) => Ok(warning),
-            Err(error) => {
-                // Avoid undoing a distinct disk edit that arrived after publication.
-                if read_bytes(&self.path, replacement.len(), &SessionControl::default())
-                    .is_ok_and(|current| current == *replacement)
-                {
-                    backup.rename(&self.path).map_err(|restore| {
-                        SessionError::new(
-                            restore.kind,
-                            format!("{error}; restoring the module failed: {restore}"),
-                        )
-                    })?;
-                }
-                Err(error)
-            }
-        }
-    }
 }

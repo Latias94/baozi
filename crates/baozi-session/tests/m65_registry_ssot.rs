@@ -38,14 +38,7 @@ fn operations_match_the_registry_snapshots() {
     .map(|(category, operations)| {
         let snapshot: Vec<_> = operations
             .iter()
-            .map(|op| {
-                if category == "tools" {
-                    json!([op.name, op.fields, op.example])
-                } else {
-                    // Include nested Recipe descriptors in the operation snapshots.
-                    json!([op.name, op.fields, op.example, op.schema])
-                }
-            })
+            .map(|op| json!([op.name, op.fields, op.example, op.schema]))
             .collect();
         let bytes = serde_json::to_vec(&snapshot).unwrap();
         let mut hex = String::new();
@@ -69,7 +62,7 @@ fn operations_match_the_registry_snapshots() {
             ),
             (
                 "tools",
-                "ac01a3b474c889800b579896ef74594c3e1d2e92e2766a4896cd6c134076b808"
+                "aee289e4669eb55affd35279fc0658f952b412da5f3d31996bbc1a5e13370a87"
             ),
         ]
     );

@@ -5,6 +5,45 @@ use baozi::model::recipe::{ParamDecl, TemplateBudget};
 
 use super::*;
 
+pub(super) fn has_static_errors(report: &TextCheckReport) -> bool {
+    // The checker uses one report for source analysis and evaluation of parameter values.
+    report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.severity == Level::Error
+            && diagnostic.loop_iterations.is_empty()
+            && (diagnostic.code.starts_with("bzi.module_")
+                || diagnostic.code.starts_with("bzi.unknown_")
+                || matches!(
+                    diagnostic.code,
+                    "check.input_error"
+                        | "json.cycle_detected"
+                        | "json.unknown_reference"
+                        | "bzi.syntax_error"
+                        | "bzi.unsupported_schema_version"
+                        | "bzi.type_mismatch"
+                        | "bzi.dimension_mismatch"
+                        | "bzi.call_arity"
+                        | "bzi.invalid_arity"
+                        | "bzi.named_argument"
+                        | "bzi.missing_field"
+                        | "bzi.missing_return"
+                        | "bzi.duplicate_field"
+                        | "bzi.duplicate_binding"
+                        | "bzi.duplicate_name"
+                        | "bzi.duplicate_option"
+                        | "bzi.invalid_option"
+                        | "bzi.reserved_callable"
+                        | "bzi.reserved_keyword"
+                        | "bzi.definition_cycle"
+                        | "bzi.recursive_call"
+                        | "bzi.skinned_mesh_card"
+                        | "bzi.invalid_scope"
+                        | "bzi.pipe_source"
+                        | "bzi.pipe_stage"
+                        | "bzi.boolean_operand"
+                ))
+    })
+}
+
 pub(super) fn run(
     file: &Path,
     format: RecipeFormat,

@@ -31,7 +31,7 @@ pub(crate) fn entries() -> Vec<Operation> {
         ),
         make(
             "write_module",
-            "Replace an imported .bzi file, verify the bound entry, and commit once. Use as the only edit operation",
+            "Write the bound entry or a local .bzi module atomically. Unused modules are syntax-checked and other writes verify the full recipe. Use as the only edit operation",
             vec![req("path", text()), req("content", text())],
             json!({"path": "./part.bzi", "content": "bzi 1\npart block() -> shape { box(10mm, 10mm, 20mm) }\n"}),
         ),

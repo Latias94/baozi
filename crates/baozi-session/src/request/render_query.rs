@@ -3,7 +3,9 @@ use baozi_eval::preview::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{RenderMode, RenderView, RevisionTarget, SessionError, error::invalid};
+use crate::{
+    ClipSelector, PoseRequest, RenderMode, RenderView, RevisionTarget, SessionError, error::invalid,
+};
 
 /// Panel arrangement for a session preview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +57,10 @@ pub struct RenderQuery {
     pub mode: Option<RenderMode>,
     /// Lighting style for shaded previews. Defaults to PBR.
     pub shading: Option<RenderShading>,
+    /// Animation sample time in seconds. Defaults to the authored pose.
+    pub pose_at: Option<f64>,
+    /// Clip name or zero-based index when sampling. Use `name:` for a numeric name.
+    pub clip: Option<String>,
     /// Panel arrangement. Defaults to single when `view` is supplied, quad otherwise.
     pub layout: Option<RenderQueryLayout>,
     /// View for the single layout. Accepts named and orbit views.
@@ -78,6 +84,34 @@ pub struct RenderQuery {
 }
 
 impl RenderQuery {
+    pub(crate) fn pose_request(&self) -> Result<PoseRequest, SessionError> {
+        use baozi_eval::ClipSelector as EvalClip;
+
+        let Some(time_seconds) = self.pose_at else {
+            return if self.clip.is_none() {
+                Ok(PoseRequest::default())
+            } else {
+                Err(invalid("clip requires pose_at"))
+            };
+        };
+        if !time_seconds.is_finite() {
+            return Err(invalid("pose_at must be finite"));
+        }
+        let clip = self
+            .clip
+            .as_deref()
+            .map(EvalClip::parse_cli_arg)
+            .transpose()
+            .map_err(invalid)?
+            .unwrap_or_default();
+        let clip = match clip {
+            EvalClip::DefaultFirst => ClipSelector::DefaultFirst,
+            EvalClip::Index(index) => ClipSelector::Index(index),
+            EvalClip::Name(name) => ClipSelector::Name(name),
+        };
+        Ok(PoseRequest::AtTime { time_seconds, clip })
+    }
+
     pub(crate) fn mode(&self) -> RenderMode {
         self.mode.unwrap_or(if self.shading.is_some() {
             RenderMode::Shaded

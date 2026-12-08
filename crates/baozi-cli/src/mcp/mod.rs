@@ -42,8 +42,8 @@ pub(crate) fn run(args: McpArgs) -> ExitCode {
         };
         let store = open_store(&args.session, args.init, args.read_only, &control)?;
         let session = Session::new(store).with_host(CliHost::default());
-        if entry.is_some() {
-            disk::refresh(&session, &control, &roots)?;
+        if let Some(entry) = &entry {
+            disk::refresh(entry, &session, &control, &roots)?;
         }
         transport::serve(&session, &control, &roots, &active, limit)?;
         Ok(())

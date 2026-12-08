@@ -91,7 +91,7 @@ pub fn describe(op: Option<&str>) -> Result<Value, SessionError> {
         if tools.is_empty() && edits.is_empty() && nodes.is_empty() {
             return Err(SessionError::new(
                 SessionErrorKind::NotFound,
-                format!("unknown operation {topic:?}"),
+                format!("unknown topic or operation {topic:?}"),
             ));
         }
     }
@@ -108,6 +108,7 @@ pub fn parse_tool(name: &str, arguments: &RawValue) -> Result<SessionRequest, Se
     let request = decode_tool(name, arguments.get())?;
     if let SessionRequest::Query(crate::QueryKind::Render(render)) = &request {
         render.preview_options()?;
+        render.pose_request()?;
     }
     Ok(request)
 }
