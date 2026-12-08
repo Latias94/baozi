@@ -74,6 +74,31 @@ fn link<'a>(xml: &'a str, name: &str) -> &'a str {
         .0
 }
 
+#[test]
+fn explicit_proxy_keeps_rigid_descendants_visual_only_until_a_link_boundary() {
+    for attachment in [false, true] {
+        let scene = common::rigid_visual_descendants(attachment);
+        let (assets, _) = Exporter::default()
+            .export_to_memory("robot.urdf", &scene)
+            .unwrap();
+        let xml = text(&assets);
+        for name in ["armor", "cap"] {
+            let visual = link(xml, name);
+            assert_eq!(visual.matches("<visual").count(), 1, "{visual}");
+            assert!(!visual.contains("<collision"), "{visual}");
+            assert!(
+                !assets
+                    .sidecars
+                    .iter()
+                    .any(|(key, _)| { key.contains(&format!("_{name}_collision")) })
+            );
+        }
+        for name in ["base", "neighbor", "mount"] {
+            assert_eq!(link(xml, name).matches("<collision").count(), 1);
+        }
+    }
+}
+
 fn joint<'a>(xml: &'a str, name: &str) -> &'a str {
     let start = xml.find(&format!("<joint name=\"{name}\"")).unwrap();
     xml[start..].split_once("</joint>").unwrap().0

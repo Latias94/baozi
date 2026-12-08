@@ -459,12 +459,14 @@ impl SceneEvaluator {
         token: Option<&CancellationToken>,
     ) -> Result<(), EvalError> {
         pose.reset_inputs(scene, token)?;
-        self.finish(scene, pose, token)
+        self.finish(scene, pose, token, false)
     }
 
     /// Samples one clip at a finite time in seconds and fills the supplied pose.
     ///
     /// Each pose channel applies its own extrapolation rule, including glTF node visibility.
+    /// Mimic joints follow the displacement of their leader in the sampled pose. Angular motion
+    /// is measured as the principal rotation about the leader's axis from its authored rest.
     /// Other supported glTF pointers are evaluated independently through
     /// [`Self::evaluate_pointers_at`]. Unsupported pose targets, opaque pointers, or invalid pose
     /// values return an error. On error the pose may be partially updated.
@@ -506,7 +508,7 @@ impl SceneEvaluator {
             token,
         )?;
         check_cancelled(token)?;
-        self.finish(scene, pose, token)?;
+        self.finish(scene, pose, token, true)?;
         check_cancelled(token)?;
         pose.clip_sample = Some((clip_id, time_seconds));
         Ok(())
@@ -561,11 +563,15 @@ impl SceneEvaluator {
         scene: &Scene,
         pose: &mut ScenePose,
         token: Option<&CancellationToken>,
+        sampled: bool,
     ) -> Result<(), EvalError> {
         check_cancelled(token)?;
         #[cfg(feature = "vrm")]
         if let Some(constraints) = &self.constraints {
             constraints.apply(scene, &mut pose.locals, &mut pose.constraint_worlds, token)?;
+        }
+        if sampled {
+            joint::apply_animated_mimic(scene, pose, token)?;
         }
         pose.update_worlds(scene, token)
     }

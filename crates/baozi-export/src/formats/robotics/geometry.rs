@@ -25,6 +25,12 @@ pub(super) struct Projection<'a> {
     pub(super) visual_materials: HashSet<MaterialId>,
 }
 
+pub(super) struct LinkGeometry {
+    pub(super) visuals: Vec<MeshAsset>,
+    pub(super) collisions: Vec<MeshAsset>,
+    pub(super) has_explicit_collision: bool,
+}
+
 #[derive(Clone, Copy)]
 struct Surface<'a> {
     primitive: &'a Primitive,
@@ -51,11 +57,12 @@ impl<'a> Projection<'a> {
         node: &Node,
         residual: Option<AuthoredTransform64>,
         link: &str,
+        owner_has_explicit_collision: bool,
         ctx: &mut ExportContext<'_>,
-    ) -> Result<(Vec<MeshAsset>, Vec<MeshAsset>), ExportError> {
+    ) -> Result<LinkGeometry, ExportError> {
         let mut visuals = Vec::new();
         let mut collisions = Vec::new();
-        let mut has_active_collision = false;
+        let mut has_explicit_collision = false;
         let scene = self.scene;
         let geometry = std::iter::once((node, Mat4::IDENTITY)).chain(
             node.children
@@ -136,14 +143,14 @@ impl<'a> Projection<'a> {
                         if !combined && (active || collision_only) {
                             collisions.push(surface);
                         }
-                        has_active_collision |= active;
+                        has_explicit_collision |= active;
                     }
                 }
             }
         }
         #[cfg(feature = "format-mjcf")]
         let fallback_start = collisions.len();
-        if !has_active_collision {
+        if !has_explicit_collision && !owner_has_explicit_collision {
             collisions.extend(visuals.iter().filter(|surface| surface.can_fallback).map(
                 |surface| Surface {
                     contact: [1, 1],
@@ -152,9 +159,9 @@ impl<'a> Projection<'a> {
             ));
         }
         let dominant_material = dominant_physics_material(scene, &visuals);
-        Ok((
-            self.stage_surfaces(&visuals, link, GeometryRole::Visual, ctx)?,
-            self.stage_surfaces(
+        Ok(LinkGeometry {
+            visuals: self.stage_surfaces(&visuals, link, GeometryRole::Visual, ctx)?,
+            collisions: self.stage_surfaces(
                 &collisions,
                 link,
                 GeometryRole::Collision {
@@ -164,7 +171,8 @@ impl<'a> Projection<'a> {
                 },
                 ctx,
             )?,
-        ))
+            has_explicit_collision,
+        })
     }
 
     fn stage_surfaces(

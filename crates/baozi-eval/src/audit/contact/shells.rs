@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use super::control::{Stop, Work, WorkResult, sort};
-use super::math::{Bounds, Point, norm, sub};
+use super::math::{Bounds, norm, sub};
 use super::predicates::{ExactVolume, orient3d};
 use super::tri_tri::Triangle;
 
@@ -14,7 +14,7 @@ pub(super) struct Component {
 
 #[derive(Clone, Copy)]
 struct Corner {
-    position: Point,
+    vertex_key: [u64; 3],
     slot: usize,
 }
 
@@ -33,8 +33,22 @@ pub(super) fn certify(
         return Ok(Vec::new());
     }
     let scratch_base = work.bytes;
-    let (mut components, storage) = topology(triangles, work)?;
-    work.bytes = scratch_base + storage;
+    let mut topology = topology(triangles, false, work)?;
+    work.bytes = scratch_base + topology.storage();
+    if topology.ambiguous_weld && topology.components.iter().any(|shell| !shell.closed) {
+        // Touching indexed shells can have distinct vertices at the same point.
+        // Recover them if the authored topology independently closes every shell.
+        let indexed = self::topology(triangles, true, work)?;
+        if indexed.components.iter().all(|shell| shell.closed) {
+            topology = indexed;
+        }
+    }
+    for (triangle, component) in triangles.iter_mut().zip(topology.memberships) {
+        work.step()?;
+        triangle.component = component;
+    }
+    let mut components = topology.components;
+    work.bytes = scratch_base + components.capacity() * size_of::<Component>();
     sort(
         triangles,
         |triangle| (triangle.component, triangle.attribution),
@@ -53,24 +67,39 @@ pub(super) fn certify(
     Ok(components)
 }
 
-fn topology(
-    triangles: &mut [Triangle],
-    work: &mut Work<'_>,
-) -> WorkResult<(Vec<Component>, usize)> {
+struct Topology {
+    components: Vec<Component>,
+    memberships: Vec<usize>,
+    ambiguous_weld: bool,
+}
+
+impl Topology {
+    fn storage(&self) -> usize {
+        self.components.capacity() * size_of::<Component>()
+            + self.memberships.capacity() * size_of::<usize>()
+    }
+}
+
+fn topology(triangles: &[Triangle], indexed: bool, work: &mut Work<'_>) -> WorkResult<Topology> {
     let slots = triangles.len().checked_mul(3).ok_or(Stop::Budget)?;
     let mut corners = work.vec(slots)?;
     for (index, triangle) in triangles.iter().enumerate() {
         work.step()?;
         for (local, position) in triangle.points.into_iter().enumerate() {
+            let vertex_key = if indexed {
+                [triangle.source_vertices[local] as u64, 0, 0]
+            } else {
+                position.map(|value| if value == 0.0 { 0 } else { value.to_bits() })
+            };
             corners.push(Corner {
-                position: position.map(|value| if value == 0.0 { 0.0 } else { value }),
+                vertex_key,
                 slot: 3 * index + local,
             });
         }
     }
     sort(
         &mut corners,
-        |corner| (corner.position.map(f64::to_bits), corner.slot),
+        |corner| (corner.vertex_key, corner.slot),
         work,
     )?;
     let mut welded = filled(slots, 0, work)?;
@@ -78,8 +107,8 @@ fn topology(
     let mut last = None;
     for corner in &corners {
         work.step()?;
-        if last != Some(corner.position) {
-            last = Some(corner.position);
+        if last != Some(corner.vertex_key) {
+            last = Some(corner.vertex_key);
             vertex += 1;
         }
         welded[corner.slot] = vertex - 1;
@@ -98,6 +127,7 @@ fn topology(
     }
     let edge_key = |edge: &Edge| (edge.first.min(edge.second), edge.first.max(edge.second));
     sort(&mut edges, |edge| (edge_key(edge), edge.slot), work)?;
+    let mut ambiguous_weld = false;
     let mut start = 0;
     while start < edges.len() {
         work.step()?;
@@ -108,6 +138,7 @@ fn topology(
             end += 1;
         }
         let group = &edges[start..end];
+        ambiguous_weld |= group.len() > 2;
         let face = group[0].slot / 3;
         for edge in &group[1..] {
             work.step()?;
@@ -130,7 +161,7 @@ fn topology(
     while start < corners.len() {
         work.step()?;
         let mut end = start + 1;
-        while end < corners.len() && corners[start].position == corners[end].position {
+        while end < corners.len() && corners[start].vertex_key == corners[end].vertex_key {
             work.step()?;
             end += 1;
         }
@@ -142,6 +173,7 @@ fn topology(
             single &= umbrellas.root(corner.slot) == root;
         }
         if !single {
+            ambiguous_weld = true;
             for corner in group {
                 work.step()?;
                 bad_faces[corner.slot / 3] = true;
@@ -156,7 +188,7 @@ fn topology(
     }
     let mut components: Vec<Component> = work.vec(count)?;
     let mut indices = filled(triangles.len(), usize::MAX, work)?;
-    for (index, triangle) in triangles.iter_mut().enumerate() {
+    for (index, triangle) in triangles.iter().enumerate() {
         work.step()?;
         let root = shells.root(index);
         if indices[root] == usize::MAX {
@@ -168,14 +200,17 @@ fn topology(
                 winding: 0.0,
             });
         }
-        triangle.component = indices[root];
-        let component = &mut components[triangle.component];
+        indices[index] = indices[root];
+        let component = &mut components[indices[index]];
         component.bounds = component.bounds.union(triangle.bounds);
         component.triangles.end += 1;
         component.closed &= !bad_faces[index];
     }
-    let storage = components.capacity() * size_of::<Component>();
-    Ok((components, storage))
+    Ok(Topology {
+        components,
+        memberships: indices,
+        ambiguous_weld,
+    })
 }
 
 fn next(slot: usize) -> usize {

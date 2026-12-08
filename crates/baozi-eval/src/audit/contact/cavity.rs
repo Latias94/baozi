@@ -151,7 +151,9 @@ impl Candidates {
                     links: candidate.links,
                     witness_m: candidate.witness_m,
                     pose_index: None,
-                    hint: Cow::Borrowed("Use convex_decomposition to preserve the clearance."),
+                    hint: Cow::Borrowed(
+                        "Use convex_decomposition, or increase convex_decomposition resolution and reduce margin_m to preserve the clearance.",
+                    ),
                 }));
             }
         }

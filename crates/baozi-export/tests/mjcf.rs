@@ -32,6 +32,32 @@ fn exports_multiple_world_bodies_by_extension() {
 }
 
 #[test]
+fn explicit_proxy_keeps_rigid_descendants_massless_until_a_link_boundary() {
+    for attachment in [false, true] {
+        let scene = common::rigid_visual_descendants(attachment);
+        let (assets, _) = Exporter::default()
+            .export_to_memory("robot.mjcf", &scene)
+            .unwrap();
+        let xml = text(&assets);
+        for name in ["armor", "cap"] {
+            let mesh = format!("<geom type=\"mesh\" mesh=\"robot_{name}_visual\"");
+            let visual = find(xml, &mesh);
+            assert!(visual.contains("group=\"0\" contype=\"0\" conaffinity=\"0\""));
+            assert!(visual.contains("mass=\"0\"") && !visual.contains("density="));
+            assert!(!xml.contains(&format!("robot_{name}_collision")));
+        }
+        for name in ["base", "neighbor", "mount"] {
+            let mesh = format!("<geom type=\"mesh\" mesh=\"robot_{name}_collision\"");
+            let collider = find(xml, &mesh);
+            assert!(collider.contains("group=\"3\" contype=\"1\" conaffinity=\"1\""));
+            if name != "base" {
+                assert!(collider.contains("density=\"1200\""));
+            }
+        }
+    }
+}
+
+#[test]
 fn concave_collision_fallback_is_a_loss_and_convex_proxies_avoid_it() {
     let mut scene = Scene::new();
     scene.space = SceneSpace::BLENDER;

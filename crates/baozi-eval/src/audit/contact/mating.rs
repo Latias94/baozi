@@ -318,6 +318,7 @@ impl Relations {
         Ok(Active {
             relations: self,
             proof_radius,
+            classification,
         })
     }
 
@@ -383,7 +384,7 @@ impl Relations {
                 self.candidates.push(Candidate {
                     relation: entry.relation,
                     flip: !forward,
-                    proof_radius: frame.proof_radius(contact_tolerance, distance),
+                    proof_radius: frame.proof_radius(classification, contact_tolerance, distance),
                 });
             }
         }
@@ -394,6 +395,7 @@ impl Relations {
 pub(super) struct Active<'a> {
     relations: &'a mut Relations,
     pub(super) proof_radius: f64,
+    classification: ContactClassification,
 }
 
 impl Active<'_> {
@@ -437,13 +439,15 @@ impl Active<'_> {
         [a, b]: [&Triangle; 2],
         work: &mut Work<'_>,
     ) -> WorkResult<()> {
+        let near_gap = self.classification == ContactClassification::NearGap;
         self.retain(work, |frame, candidate| {
             let limit = candidate.proof_radius;
             if zone.lower > limit {
                 return true;
             }
             let (target, child) = if candidate.flip { (b, a) } else { (a, b) };
-            frame.covers_region(target.points, child.points, limit)
+            let footprint_limit = near_gap.then_some(zone.upper.min(limit));
+            frame.covers_region(target.points, child.points, limit, footprint_limit)
                 && zone.witnesses(limit).all(|witness| {
                     let pair = if candidate.flip {
                         witness.flip()

@@ -145,6 +145,14 @@ impl JointCouplings {
                 return Err(EvalError::NonFinite("joint value"));
             }
         }
+        self.propagate(scene, cancellation)
+    }
+
+    fn propagate(
+        &mut self,
+        scene: &Scene,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<(), EvalError> {
         for (index, &(follower, leader)) in self.order.iter().enumerate() {
             checkpoint(cancellation, index)?;
             let joint = scene.nodes[follower]
@@ -164,6 +172,121 @@ impl JointCouplings {
             self.values[follower] = value;
         }
         Ok(())
+    }
+}
+
+pub(super) fn apply_animated_mimic(
+    scene: &Scene,
+    pose: &mut ScenePose,
+    cancellation: Option<&CancellationToken>,
+) -> Result<(), EvalError> {
+    for (index, node) in scene.nodes.iter().enumerate() {
+        checkpoint(cancellation, index)?;
+        if node
+            .joint
+            .as_ref()
+            .is_some_and(|joint| joint.mimic.is_some())
+        {
+            return apply_couplings_to_sample(scene, pose, cancellation);
+        }
+    }
+    Ok(())
+}
+
+fn apply_couplings_to_sample(
+    scene: &Scene,
+    pose: &mut ScenePose,
+    cancellation: Option<&CancellationToken>,
+) -> Result<(), EvalError> {
+    validate_joint_scene(scene, cancellation)?;
+    let mut couplings = JointCouplings::new(scene, cancellation)?;
+    let units = scene.space.unit_scale_to_meters.unwrap_or(1.0);
+    // Sample independent leaders once. The shared solver fills all followers
+    // in dependency order, including leaders that are themselves followers.
+    couplings.values.fill(f64::NAN);
+    for (index, &(_, leader)) in couplings.order.iter().enumerate() {
+        checkpoint(cancellation, index)?;
+        let node = &scene.nodes[leader];
+        let joint = node.joint.as_ref().expect("mapped leader joint");
+        if joint.mimic.is_none() && couplings.values[leader].is_nan() {
+            couplings.values[leader] =
+                sampled_displacement(scene, pose, leader, node, joint, units, cancellation)?;
+        }
+    }
+    couplings.propagate(scene, cancellation)?;
+    pose.joint_locals.try_reserve_exact(couplings.order.len())?;
+    for (index, node) in scene.nodes.iter().enumerate() {
+        checkpoint(cancellation, index)?;
+        if let Some(joint) = node.joint.as_ref().filter(|joint| joint.mimic.is_some()) {
+            let value = couplings.values[index];
+            pose.locals[index] = node.transform;
+            if value != 0.0 {
+                let local = joint_local(scene, node, joint, value, units, cancellation)?;
+                apply_joint_local(pose, index, local)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn sampled_displacement(
+    scene: &Scene,
+    pose: &ScenePose,
+    index: usize,
+    node: &Node,
+    joint: &KinematicJoint,
+    units: f64,
+    cancellation: Option<&CancellationToken>,
+) -> Result<f64, EvalError> {
+    let local = pose.locals[index];
+    if local == node.transform {
+        return Ok(0.0);
+    }
+    match joint.kind {
+        KinematicJointKind::Prismatic => {
+            let sampled = pose
+                .exact_local(index, node)
+                .unwrap_or_else(|| local.into());
+            let rest = node.local_transform_f64().to_matrix_f64()[3];
+            let translation = sampled.to_matrix_f64()[3];
+            let (axis, meters_per_axis_unit) =
+                prismatic_axis(scene, node, joint.axis, units, cancellation)?;
+            let delta: [f64; 3] = std::array::from_fn(|i| translation[i] - rest[i]);
+            let distance = delta
+                .into_iter()
+                .zip(unit(axis))
+                .map(|(a, b)| a * b)
+                .sum::<f64>();
+            Ok(distance / length(axis) * meters_per_axis_unit)
+        }
+        KinematicJointKind::Revolute | KinematicJointKind::Continuous => {
+            let (
+                AuthoredTransform::Trs { rotation: rest, .. },
+                AuthoredTransform::Trs {
+                    rotation: sample, ..
+                },
+            ) = (node.transform, local)
+            else {
+                return Ok(0.0);
+            };
+            if rest == sample {
+                return Ok(0.0);
+            }
+            let inverse = rest
+                .inverse()
+                .ok_or(EvalError::InvalidData("invalid joint rest rotation"))?;
+            let [x, y, z, w] = (inverse * sample).to_array().map(f64::from);
+            let signed = [x, y, z]
+                .into_iter()
+                .zip(unit(joint.axis))
+                .map(|(a, b)| a * b)
+                .sum::<f64>();
+            // Quaternion samples encode orientation modulo a full turn. Take
+            // the principal twist about the joint axis in its authored frame.
+            let signed = if w < 0.0 { -signed } else { signed };
+            Ok(2.0 * signed.atan2(w.abs()))
+        }
+        _ => Ok(0.0),
     }
 }
 
@@ -215,12 +338,7 @@ pub(crate) fn evaluate_joint_pose_into(
                 if q != 0.0 {
                     let columns =
                         joint_local(scene, node, joint, q, meters_per_unit, cancellation)?;
-                    let local = Mat4::from_cols_array_2d(columns.map(|col| col.map(|v| v as f32)));
-                    if !local.is_finite() {
-                        return Err(EvalError::NonFinite("joint local transform"));
-                    }
-                    pose.locals[index] = AuthoredTransform::Matrix(local);
-                    pose.joint_locals.push((index, columns));
+                    apply_joint_local(pose, index, columns)?;
                 }
             }
         }
@@ -230,6 +348,20 @@ pub(crate) fn evaluate_joint_pose_into(
         }
     }
     pose.update_worlds(scene, cancellation)
+}
+
+fn apply_joint_local(
+    pose: &mut ScenePose,
+    index: usize,
+    columns: [[f64; 4]; 4],
+) -> Result<(), EvalError> {
+    let local = Mat4::from_cols_array_2d(columns.map(|col| col.map(|v| v as f32)));
+    if !local.is_finite() {
+        return Err(EvalError::NonFinite("joint local transform"));
+    }
+    pose.locals[index] = AuthoredTransform::Matrix(local);
+    pose.joint_locals.push((index, columns));
+    Ok(())
 }
 
 fn joint_local(

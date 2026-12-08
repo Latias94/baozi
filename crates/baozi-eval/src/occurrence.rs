@@ -100,7 +100,8 @@ impl<'a> MeshSources<'a> {
                     RoleSelection::Contact(nodes) => {
                         if source.instance.is_some_and(|(_, instance)| {
                             let owner = contact_owner(self.scene, instance.node);
-                            nodes.get(owner.index()) == Some(&true)
+                            // Imported robotics attachments carry the source collision roles.
+                            owner != instance.node || nodes.get(owner.index()) == Some(&true)
                         }) {
                             GeometryRoleFilter::CollisionOnly
                         } else {

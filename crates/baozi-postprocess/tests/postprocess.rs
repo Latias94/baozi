@@ -124,6 +124,95 @@ fn coordinate_presets_share_the_core_space_declarations() {
 }
 
 #[test]
+fn convert_space_rebases_the_mating_frame_and_scales_only_local_lengths() {
+    use MetadataValue::{Array, Float, Int, Map, Uint, Vec2, Vec3};
+
+    let coords = |xs: &[f64]| Array(xs.iter().copied().map(Float).collect());
+    let key = "baozi_mating_relations_v1";
+    let record = MetadataMap::from([
+        ("reference_node".into(), Uint(3)),
+        (
+            "plane_point_local".into(),
+            Array(vec![Int(0), Uint(0), Float(0.005)]),
+        ),
+        ("plane_normal_local".into(), Vec3([0.0, 0.0, 1.0])),
+        ("u_axis_local".into(), Vec3([1.0, 0.0, 0.0])),
+        ("v_axis_local".into(), Vec3([0.0, 1.0, 0.0])),
+        ("footprint_min_uv".into(), Vec2([-0.25, -0.5])),
+        ("footprint_max_uv".into(), coords(&[0.125, 1.0])),
+        ("expected_gap_meters".into(), Float(0.00025)),
+        ("band_tolerance_meters".into(), Float(0.0002)),
+    ]);
+    for (pass, normal, u, v, point, units) in [
+        (
+            ConvertSpace::gltf(),
+            [0., 1., 0.],
+            [1., 0., 0.],
+            [0., 0., -1.],
+            [0., 0.005, 0.],
+            1.,
+        ),
+        (
+            ConvertSpace::unreal(),
+            [0., 0., 1.],
+            [0., -1., 0.],
+            [-1., 0., 0.],
+            [0., 0., 0.5],
+            100.,
+        ),
+    ] {
+        let mut scene = Scene::new();
+        scene.space = SceneSpace::BLENDER;
+        let records = Array(vec![Map(record.clone())]);
+        scene.metadata.insert(key.into(), records.clone());
+        scene.metadata.insert(
+            "extras".into(),
+            Map(MetadataMap::from([(key.into(), records)])),
+        );
+        pass.run(&mut scene, &mut PassContext::default()).unwrap();
+        let Map(extras) = &scene.metadata["extras"] else {
+            panic!("missing extras")
+        };
+        for value in [&scene.metadata[key], &extras[key]] {
+            let Array(records) = value else {
+                panic!("missing relations")
+            };
+            let Map(converted) = &records[0] else {
+                panic!("missing relation")
+            };
+            for (field, expected) in [
+                ("plane_point_local", coords(&point)),
+                ("plane_normal_local", coords(&normal)),
+                ("u_axis_local", coords(&u)),
+                ("v_axis_local", coords(&v)),
+            ] {
+                assert_eq!(converted[field], expected, "{field}");
+            }
+            if units != 1.0 {
+                assert_eq!(
+                    converted["footprint_min_uv"],
+                    coords(&[-0.25 * units, -0.5 * units])
+                );
+                assert_eq!(
+                    converted["footprint_max_uv"],
+                    coords(&[0.125 * units, units])
+                );
+            } else {
+                assert_eq!(converted["footprint_min_uv"], record["footprint_min_uv"]);
+                assert_eq!(converted["footprint_max_uv"], record["footprint_max_uv"]);
+            }
+            for field in [
+                "reference_node",
+                "expected_gap_meters",
+                "band_tolerance_meters",
+            ] {
+                assert_eq!(converted[field], record[field]);
+            }
+        }
+    }
+}
+
+#[test]
 fn triangulation_keeps_corner_and_face_values() {
     let uvs = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
     for positions in [

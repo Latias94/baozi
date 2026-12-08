@@ -170,6 +170,43 @@ fn f64_retains_micrometer_intersection_detection() {
 }
 
 #[test]
+fn a_static_root_batch_does_not_turn_flush_roundoff_into_penetration() {
+    for (narrow, gap, expected) in [
+        (true, 0.0, Contact),
+        (false, 0.0, Contact),
+        (true, -1e-5, Intersecting),
+        (false, -1e-5, Intersecting),
+    ] {
+        let mut scene = Scene::new();
+        let deck = add_box(&mut scene, [-0.5, -1.0, -1.0], [0.5, 1.0, 1.0], narrow);
+        let post = add_box(
+            &mut scene,
+            [-1.2, -1.0, -0.5],
+            [-1.06 + 0.16 - gap, 0.5, 0.5],
+            narrow,
+        );
+        let other = add_box(&mut scene, [-0.8, 0.75, 0.75], [-0.7, 0.875, 0.875], narrow);
+        let post_mesh = scene[scene[post].mesh_instances[0]].mesh;
+        let other_mesh = scene[scene[other].mesh_instances[0]].mesh;
+        let distant = scene[other_mesh].primitives[0].clone();
+        scene[post_mesh].primitives.push(distant);
+        scene.mesh_instances.pop();
+        scene.nodes.pop();
+        scene.meshes.pop();
+        scene.roots.pop();
+
+        // The batch's second component crosses the mating plane, but is
+        // separated from the deck in Y and Z.
+        scene[deck].set_transform_f64(AuthoredTransform64::Trs {
+            translation: [if narrow { f64::from(-0.4_f32) } else { -0.4 }, -0.5, -0.5],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0; 3],
+        });
+        assert_pair(&scene, expected, Some(0.0));
+    }
+}
+
+#[test]
 fn exact_gap_thresholds_are_inclusive() {
     let near_gap = 5e-3_f64;
     let contact = 1e-4_f64;

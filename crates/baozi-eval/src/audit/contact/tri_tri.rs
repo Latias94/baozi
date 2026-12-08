@@ -4,6 +4,7 @@ use super::predicates::{Indeterminate, orient2d, orient3d};
 #[derive(Clone, Copy)]
 pub(super) struct Triangle {
     pub(super) points: [Point; 3],
+    pub(super) source_vertices: [usize; 3],
     pub(super) bounds: Bounds,
     pub(super) normal: Point,
     pub(super) attribution: usize,
@@ -13,6 +14,7 @@ pub(super) struct Triangle {
 impl Triangle {
     pub(super) fn new(
         points: [Point; 3],
+        source_vertices: [usize; 3],
         attribution: usize,
     ) -> Result<Option<Self>, Indeterminate> {
         let [origin, left, right] = points;
@@ -23,6 +25,7 @@ impl Triangle {
         ];
         Ok(normalize(normal).map(|normal| Self {
             points,
+            source_vertices,
             bounds: Bounds::of(points),
             normal,
             attribution,
@@ -149,21 +152,25 @@ pub(super) fn intersect(
     let mut coplanar_area = false;
     if a_side_b == [0.0; 3] && b_side_a == [0.0; 3] {
         let axis = a.axis();
-        if let Some(deep_a) = coplanar_overlap(a, b, axis, flush_epsilon)?
-            && let Some(deep_b) = coplanar_overlap(b, a, axis, flush_epsilon)?
-        {
+        if coplanar_overlap(a, b, axis)? && coplanar_overlap(b, a, axis)? {
             coplanar_area = true;
-            if deep_a && deep_b {
-                hit.kind = Kind::CoplanarArea {
-                    aligned: !opposite(a.normal[axis], b.normal[axis]),
-                };
-            }
         }
     }
     edge_hits(a.points, a_side_b, b, &mut hit)?;
     edge_hits(b.points, b_side_a, a, &mut hit)?;
-    if hit.len == 0 && coplanar_area {
-        return Err(Indeterminate);
+    if coplanar_area {
+        if hit.len == 0 {
+            return Err(Indeterminate);
+        }
+        let axis = a.axis();
+        if flush_epsilon == 0.0
+            || (overlap_has_width(a, axis, &hit, flush_epsilon)?
+                && overlap_has_width(b, axis, &hit, flush_epsilon)?)
+        {
+            hit.kind = Kind::CoplanarArea {
+                aligned: !opposite(a.normal[axis], b.normal[axis]),
+            };
+        }
     }
     if hit.kind == Kind::Crossing
         && flush_epsilon > 0.0
@@ -179,16 +186,10 @@ fn separated(sides: [f64; 3]) -> bool {
     sides.into_iter().all(|value| value > 0.0) || sides.into_iter().all(|value| value < 0.0)
 }
 
-fn coplanar_overlap(
-    lhs: &Triangle,
-    rhs: &Triangle,
-    axis: usize,
-    epsilon: f64,
-) -> Result<Option<bool>, Indeterminate> {
+fn coplanar_overlap(lhs: &Triangle, rhs: &Triangle, axis: usize) -> Result<bool, Indeterminate> {
     let [left, right] =
         [lhs, rhs].map(|triangle| triangle.points.map(|point| project(point, axis)));
     let orientation = lhs.normal[axis];
-    let mut deep = true;
     for index in 0..3 {
         let next = (index + 1) % 3;
         let mut inside = 0.0_f64;
@@ -197,14 +198,36 @@ fn coplanar_overlap(
             inside = inside.max(side * orientation.signum());
         }
         if inside == 0.0 {
-            return Ok(None);
-        }
-        if deep && epsilon > 0.0 {
-            let edge_length = norm(sub(lhs.points[next], lhs.points[index]));
-            deep = inside >= epsilon * orientation.abs() * edge_length;
+            return Ok(false);
         }
     }
-    Ok(Some(deep))
+    Ok(true)
+}
+
+fn overlap_has_width(
+    triangle: &Triangle,
+    axis: usize,
+    hit: &SurfaceHit,
+    epsilon: f64,
+) -> Result<bool, Indeterminate> {
+    // The input triangles can each extend far past the other while their actual
+    // overlap is a thin strip, for example on rounded coplanar side walls.
+    let points = triangle.points.map(|point| project(point, axis));
+    for index in 0..3 {
+        let next = (index + 1) % 3;
+        let mut min = f64::INFINITY;
+        let mut max = f64::NEG_INFINITY;
+        for &point in &hit.points[..hit.len] {
+            let side = orient2d(points[index], points[next], project(point, axis))?;
+            min = min.min(side);
+            max = max.max(side);
+        }
+        let edge_length = norm(sub(triangle.points[next], triangle.points[index]));
+        if max - min < epsilon * triangle.normal[axis].abs() * edge_length {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn edge_hits(

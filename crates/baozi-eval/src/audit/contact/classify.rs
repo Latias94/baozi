@@ -235,7 +235,7 @@ impl Query<'_> {
         let closed_pair = a.closed && b.closed;
         // Side walls can cross deeply in their own planes even when translating
         // one body by the flush allowance separates the whole pair along an axis.
-        let mut shallow_overlap = closed_pair
+        let shallow_body_overlap = closed_pair
             && a.bounds
                 .zip(b.bounds)
                 .is_some_and(|(a, b)| a.separation_depth(b) < self.flush_epsilon);
@@ -262,6 +262,14 @@ impl Query<'_> {
                 }
                 self.components[0][a.component].touched = true;
                 self.components[1][b.component].touched = true;
+                let components = [
+                    &self.bodies[0].components[a.component],
+                    &self.bodies[1].components[b.component],
+                ];
+                let mut shallow_overlap = shallow_body_overlap
+                    || closed_pair
+                        && components[0].bounds.separation_depth(components[1].bounds)
+                            < self.flush_epsilon;
                 if hit.kind == Kind::Crossing
                     && closed_pair
                     && !shallow_overlap
@@ -329,10 +337,10 @@ impl Query<'_> {
         let Some(axis) = normalize(cross(a.normal, b.normal)) else {
             return Ok(false);
         };
-        let extent = |body: &Body, work: &mut Work<'_>| -> WorkResult<[f64; 2]> {
+        let extent = |body: &Body, component: usize, work: &mut Work<'_>| -> WorkResult<[f64; 2]> {
             let mut min = f64::INFINITY;
             let mut max = f64::NEG_INFINITY;
-            for triangle in &body.triangles {
+            for triangle in &body.triangles[body.components[component].triangles.clone()] {
                 work.step()?;
                 for point in triangle.points {
                     let projection = dot(sub(point, origin), axis);
@@ -345,8 +353,8 @@ impl Query<'_> {
             }
             Ok([min, max])
         };
-        let [a_min, a_max] = extent(self.bodies[0], work)?;
-        let [b_min, b_max] = extent(self.bodies[1], work)?;
+        let [a_min, a_max] = extent(self.bodies[0], a.component, work)?;
+        let [b_min, b_max] = extent(self.bodies[1], b.component, work)?;
         let depth = (a_max - b_min).min(b_max - a_min);
         Ok(depth + 2.0 * self.report.error_bound_m < self.flush_epsilon)
     }

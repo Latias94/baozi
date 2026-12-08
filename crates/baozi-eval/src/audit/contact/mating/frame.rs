@@ -145,10 +145,23 @@ impl LocalFrame {
 }
 
 impl WorldFrame {
-    pub(super) fn proof_radius(&self, contact_tolerance: f64, distance: f64) -> f64 {
+    pub(super) fn proof_radius(
+        &self,
+        classification: ContactClassification,
+        contact_tolerance: f64,
+        distance: f64,
+    ) -> f64 {
         // Cap the band padding by the gap so a wide declaration band cannot
         // draw distant surfaces into proof of a tight mating.
-        (self.gap.max(distance) + self.band.min(self.gap) + contact_tolerance).min(f64::MAX)
+        let radius = self.gap.max(distance) + self.band.min(self.gap) + contact_tolerance;
+        let allowed = if classification == ContactClassification::NearGap {
+            // Positive-gap proof ends at the far edge of the declared band.
+            // Back faces beyond that edge do not belong to the interface.
+            (self.gap + self.band).max(distance)
+        } else {
+            f64::MAX
+        };
+        radius.min(allowed).min(f64::MAX)
     }
 
     pub(super) fn eligible(&self, classification: ContactClassification, distance: f64) -> bool {
@@ -179,7 +192,13 @@ impl WorldFrame {
             && (distance - self.gap).abs() <= self.band
     }
 
-    pub(super) fn covers_region(&self, target: [Point; 3], child: [Point; 3], limit: f64) -> bool {
+    pub(super) fn covers_region(
+        &self,
+        target: [Point; 3],
+        child: [Point; 3],
+        limit: f64,
+        footprint_limit: Option<f64>,
+    ) -> bool {
         let axes = [self.duals[0], self.duals[1], self.normal];
         let triangles = [target, child];
         let projected = triangles.map(|triangle| {
@@ -188,7 +207,21 @@ impl WorldFrame {
                 axes.map(|axis| dot(relative, axis))
             })
         });
-        let reach = axes.map(|axis| (limit * norm(axis).next_up()).next_up());
+        let [target, child] = projected.map(Bounds::of);
+        let mut reach = axes.map(|axis| (limit * norm(axis).next_up()).next_up());
+        if let Some(closest) = footprint_limit {
+            // Bound the footprint of closest approaches. Across an intentional
+            // air gap, most of this distance can be along the mating normal.
+            // Individual feature witnesses are still checked across the full band.
+            let height_gap = (target.min[2] - child.max[2]).max(child.min[2] - target.max[2]);
+            let error =
+                Bounds::of(triangles.into_iter().flatten().chain([self.point])).error_bound();
+            let height = ((height_gap - error) / norm(self.normal).next_up()).clamp(0.0, closest);
+            let lateral = (closest - height).sqrt() * (closest + height).sqrt() + error;
+            for (reach, dual) in reach.iter_mut().zip(self.duals) {
+                *reach = (lateral * norm(dual).next_up()).next_up();
+            }
+        }
         if limit < 0.0
             || !projected
                 .into_iter()
@@ -202,7 +235,6 @@ impl WorldFrame {
 
         // An affine projection takes its extrema at the vertices. Any nearby point
         // must also be within the opposing projection expanded by limit * |axis|.
-        let [target, child] = projected.map(Bounds::of);
         let nearby = |own: Bounds, other: Bounds| Bounds {
             min: std::array::from_fn(|axis| {
                 own.min[axis].max((other.min[axis] - reach[axis]).next_down())

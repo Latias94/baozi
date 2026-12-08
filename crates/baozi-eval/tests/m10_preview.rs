@@ -13,6 +13,7 @@ mod m10_preview {
     mod contact;
     mod focus;
     mod ghost_blending;
+    mod mimic;
 }
 
 fn bare(view: PreviewView) -> PreviewConfig {

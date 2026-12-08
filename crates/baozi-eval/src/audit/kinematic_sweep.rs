@@ -14,6 +14,7 @@ const DIAGNOSTIC_LABEL_BYTES: usize = 128;
 const DIAGNOSTIC_JOINT_NAME_BYTES: usize = 48;
 const INTERSECTION_MESSAGE_BYTES: usize = 512;
 
+mod diagnostics;
 mod halton;
 mod pose_label;
 
@@ -144,6 +145,7 @@ pub struct KinematicSweepReport {
 /// The joint pair count, pose count, and storage are admitted before any pose is evaluated.
 /// Retained intersections share the memory budget with the pose and current contact audit.
 /// Contact limits apply at each sample, and missing intersection details leave the report incomplete.
+/// A rest-only sweep exposes a warning via [`KinematicSweepReport::no_joints_warning`].
 /// Use the report to assess the sampled poses. Motion between samples is outside its coverage.
 ///
 /// # Errors

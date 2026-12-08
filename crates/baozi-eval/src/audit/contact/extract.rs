@@ -131,8 +131,13 @@ impl Source<'_> {
             has_f32_positions: false,
             occupancy: Cell::new(None),
         };
+        let mut vertex_offset = 0_usize;
         for (index, primitive) in self.mesh.primitives.iter().enumerate() {
             work.step()?;
+            let first_vertex = vertex_offset;
+            vertex_offset = vertex_offset
+                .checked_add(primitive.positions.len())
+                .ok_or(Stop::Budget)?;
             body.has_f32_positions |= matches!(primitive.positions, Positions::F32(_));
             let count = triangle_count(primitive, work)?;
             work.reserve(&mut body.triangles, count)?;
@@ -183,6 +188,7 @@ impl Source<'_> {
                 primitive,
                 positions,
                 units,
+                first_vertex,
             };
             body.append(
                 &source,
@@ -230,8 +236,16 @@ impl Body {
             if reflected(face) {
                 corners.swap(1, 2);
             }
+            let [Some(a), Some(b), Some(c)] =
+                corners.map(|corner| primitive.try_vertex_index(corner))
+            else {
+                self.unbounded = true;
+                self.problem = Some(ContactUnknownReason::NumericIndeterminate);
+                return Ok(());
+            };
+            let vertices = [a, b, c];
             let [Some(first), Some(second), Some(third)] =
-                corners.map(|corner| source.corner(corner))
+                vertices.map(|vertex| source.point(vertex))
             else {
                 self.unbounded = true;
                 self.problem = Some(ContactUnknownReason::NumericIndeterminate);
@@ -239,7 +253,8 @@ impl Body {
             };
             let points = [first, second, third];
             self.include(Bounds::of(points));
-            match Triangle::new(points, first_triangle + marks.len()) {
+            let source_vertices = vertices.map(|vertex| source.first_vertex + vertex);
+            match Triangle::new(points, source_vertices, first_triangle + marks.len()) {
                 Ok(Some(triangle)) => {
                     let key = ContactTriangleRef {
                         source_face: face,
@@ -346,6 +361,7 @@ struct PrimitiveSource<'a> {
     primitive: &'a Primitive,
     positions: Option<&'a [Point]>,
     units: f64,
+    first_vertex: usize,
 }
 
 impl PrimitiveSource<'_> {
