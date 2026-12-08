@@ -1,5 +1,6 @@
 //! Clips a conformal visual sheet and rasterizes its projector-space texture.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::{Decal, projection::Projection};
@@ -7,11 +8,12 @@ use crate::budget::{ModelLedger, product};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::MaterialSlotId;
-use crate::math::{Mat4D, Vec3D, add, dot, is_finite, mul_scalar, sub};
+use crate::math::{Mat4D, Vec3D, add, canonical_float, dot, is_finite, mul_scalar, sub};
 use crate::mesh::PolyMesh;
-use crate::ops::auto_uv::orient_robust;
+use crate::ops::auto_uv::{orient_robust, sort_chunks};
 use crate::ops::invalid;
 use crate::ops::surface_atlas::{PixelTriangle, buffer, surface_triangles};
+use crate::recipe::surface::MAX_BAKE_RESOLUTION;
 use crate::texture::baked::{BakedPixels, rgba_srgb};
 
 pub(crate) const CARD_ALPHA_CUTOFF: f32 = 0.5;
@@ -32,6 +34,12 @@ pub(crate) struct CardTriangle {
     pub(crate) positions: [Vec3D; 3],
     pub(crate) uv: [[f64; 2]; 3],
     pub(crate) normal: Vec3D,
+}
+
+pub(crate) struct CardRaster {
+    pub(crate) pixels: BakedPixels,
+    pub(crate) content: [u32; 2],
+    canvas: [u32; 2],
 }
 
 impl Decal<'_> {
@@ -125,6 +133,7 @@ impl Decal<'_> {
                 });
             }
         }
+        split_pinched_fans(&mut clipped, facing, ledger, control)?;
         Ok(clipped)
     }
 
@@ -133,27 +142,51 @@ impl Decal<'_> {
         resolution: u32,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
-    ) -> Result<(BakedPixels, [u32; 2]), ModelError> {
+    ) -> Result<CardRaster, ModelError> {
         let Projection::Planar { width, height, .. } = self.projection else {
             return Err(invalid("mesh_card decals require a planar projection"));
         };
+        ledger.check_texture_dimensions(resolution, resolution)?;
+        let limit = MAX_BAKE_RESOLUTION.min(ledger.budget().max_texture_dimension);
+        let mut density = resolution.next_power_of_two();
+        if density > limit {
+            density /= 2;
+        }
         let longest = width.max(height);
-        let size = [width, height]
-            .map(|dim| (f64::from(resolution) * (dim / longest)).round().max(1.0) as u32);
-        let mut pixels = BakedPixels::rectangular(size[0], size[1], [0; 4], ledger, control)?;
+        let content = [width, height]
+            .map(|dim| (f64::from(density) * (dim / longest)).round().max(1.0) as u32);
+        let canvas = content.map(u32::next_power_of_two);
+        let mut pixels = BakedPixels::rectangular(canvas[0], canvas[1], [0; 4], ledger, control)?;
         let result = (|| {
-            for (y, row) in pixels.data.chunks_exact_mut(size[0] as usize).enumerate() {
+            let [width, height] = content.map(|axis| axis as usize);
+            let stride = canvas[0] as usize;
+            for (y, row) in pixels
+                .data
+                .chunks_exact_mut(stride)
+                .take(height)
+                .enumerate()
+            {
                 control.check()?;
-                let v = 1.0 - (y as f64 + 0.5) / f64::from(size[1]);
-                for (x, pixel) in row.iter_mut().enumerate() {
+                let v = 1.0 - (y as f64 + 0.5) / f64::from(content[1]);
+                for (x, pixel) in row[..width].iter_mut().enumerate() {
                     if x.is_multiple_of(128) {
                         control.check()?;
                     }
-                    let u = (x as f64 + 0.5) / f64::from(size[0]);
+                    let u = (x as f64 + 0.5) / f64::from(content[0]);
                     if let Some(color) = self.pattern.sample([u, v], ledger)? {
                         *pixel = rgba_srgb(color);
                     }
                 }
+                // Repeat the terminal texel for bilinear sampling at the UV
+                // boundary. All remaining padding stays transparent.
+                if width < stride {
+                    row[width] = row[width - 1];
+                }
+            }
+            if height < canvas[1] as usize {
+                pixels
+                    .data
+                    .copy_within((height - 1) * stride..height * stride, height * stride);
             }
             Ok(())
         })();
@@ -161,7 +194,11 @@ impl Decal<'_> {
             pixels.discard(ledger);
             return Err(error);
         }
-        Ok((pixels, size))
+        Ok(CardRaster {
+            pixels,
+            content,
+            canvas,
+        })
     }
 
     pub(crate) fn card_glyph_height(&self, height: u32) -> Option<f64> {
@@ -231,30 +268,204 @@ fn clip_plane(input: &[Vertex], output: &mut Vec<Vertex>, axis: usize, bound: f6
     }
 }
 
-pub(crate) fn hits_ink(
-    triangles: &[CardTriangle],
-    pixels: &BakedPixels,
-    size: [u32; 2],
+#[derive(Clone, Copy)]
+struct EdgeUse {
+    vertices: [usize; 2],
+    corners: [usize; 2],
+}
+
+fn split_pinched_fans(
+    triangles: &mut [CardTriangle],
+    facing: Vec3D,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
-) -> Result<bool, ModelError> {
-    let size = size.map(|axis| axis as usize);
-    for triangle in triangles {
+) -> Result<(), ModelError> {
+    let count = product(triangles.len(), 3)?;
+    let search = 1 + count.checked_ilog2().unwrap_or(0) as usize;
+    ledger.charge_work(product(count, search + 4)?)?;
+    ledger.charge_buffer(count, size_of::<([u64; 3], usize)>() + 32)?;
+    let mut vertex_ids = BTreeMap::new();
+    let mut vertices = buffer(count, ledger)?;
+    let mut edges = buffer(count, ledger)?;
+    let mut parents = buffer(count, ledger)?;
+    for (face, triangle) in triangles.iter().enumerate() {
         control.check()?;
-        let Some(projected) = PixelTriangle::from_uv(triangle.uv, size) else {
-            continue;
-        };
-        let [[lo_x, hi_x], [lo_y, hi_y]] = projected.bounds(size, false);
-        ledger.charge_bake_work(product(hi_x - lo_x, hi_y - lo_y)?)?;
-        for y in lo_y..hi_y {
-            control.check()?;
-            for x in lo_x..hi_x {
-                let alpha = f32::from(pixels.data[y * size[0] + x][3]) / 255.0;
-                if alpha >= CARD_ALPHA_CUTOFF && projected.intersects_cell(x, y) {
-                    return Ok(true);
-                }
+        let start = 3 * face;
+        let ids = triangle.positions.map(|position| {
+            let next = vertex_ids.len();
+            *vertex_ids.entry(position_key(position)).or_insert(next)
+        });
+        vertices.extend(ids);
+        parents.extend(start..start + 3);
+        for side in 0..3 {
+            let end = (side + 1) % 3;
+            let mut edge = EdgeUse {
+                vertices: [ids[side], ids[end]],
+                corners: [start + side, start + end],
+            };
+            if edge.vertices[0] > edge.vertices[1] {
+                edge.vertices.swap(0, 1);
+                edge.corners.swap(0, 1);
+            }
+            edges.push(edge);
+        }
+    }
+    sort_chunks(
+        &mut edges,
+        &mut Vec::new(),
+        |a, b| a.vertices.cmp(&b.vertices),
+        ledger,
+        control,
+    )?;
+    for pair in edges.windows(2) {
+        control.check()?;
+        if pair[0].vertices == pair[1].vertices {
+            for (a, b) in pair[0].corners.into_iter().zip(pair[1].corners) {
+                let a = fan_root(&mut parents, a);
+                let b = fan_root(&mut parents, b);
+                parents[a.max(b)] = a.min(b);
             }
         }
     }
-    Ok(false)
+
+    let mut seen = buffer(vertex_ids.len(), ledger)?;
+    seen.resize(vertex_ids.len(), false);
+    let mut detached = Vec::new();
+    for (corner, vertex) in vertices.into_iter().enumerate() {
+        control.check()?;
+        if fan_root(&mut parents, corner) == corner && std::mem::replace(&mut seen[vertex], true) {
+            if detached.is_empty() {
+                detached = buffer(count, ledger)?;
+            }
+            detached.push(corner);
+        }
+    }
+    if detached.is_empty() {
+        return Ok(());
+    }
+
+    // Export and audit can weld coincident coordinates again. Move each
+    // detached fan just far enough along the projector depth to remain split
+    // after f32 conversion. Its projected footprint and UVs stay in place.
+    ledger.charge_work(product(count, search)?)?;
+    ledger.charge_buffer(count, size_of::<[u64; 3]>() + 32)?;
+    let mut used = BTreeSet::new();
+    for triangle in triangles.iter() {
+        control.check()?;
+        used.extend(triangle.positions.map(export_key));
+    }
+    let mut moved = buffer(count, ledger)?;
+    moved.resize(count, None);
+    let axis = (0..3)
+        .max_by(|&a, &b| facing[a].abs().total_cmp(&facing[b].abs()))
+        .expect("three projector axes");
+    for corner in detached {
+        let point = triangles[corner / 3].positions[corner % 3];
+        let coordinate = point[axis].abs();
+        let sample = coordinate as f32;
+        let quantum = if sample < f32::MAX {
+            f64::from(sample.next_up() - sample)
+        } else {
+            coordinate.next_up() - coordinate
+        };
+        let step = mul_scalar(facing, 2.0 * quantum / facing[axis].abs());
+        for count in 1.. {
+            control.check()?;
+            ledger.charge_work(search)?;
+            let candidate = add(point, mul_scalar(step, f64::from(count)));
+            if !is_finite(candidate) {
+                return Err(invalid(
+                    "mesh_card pinch separation exceeds finite precision",
+                ));
+            }
+            if used.insert(export_key(candidate)) {
+                moved[corner] = Some(candidate);
+                break;
+            }
+        }
+    }
+    for (face, triangle) in triangles.iter_mut().enumerate() {
+        control.check()?;
+        for corner in 0..3 {
+            if let Some(position) = moved[parents[3 * face + corner]] {
+                triangle.positions[corner] = position;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn fan_root(parents: &mut [usize], corner: usize) -> usize {
+    let mut root = corner;
+    while parents[root] != root {
+        root = parents[root];
+    }
+    let mut child = corner;
+    while parents[child] != root {
+        let next = parents[child];
+        parents[child] = root;
+        child = next;
+    }
+    root
+}
+
+fn position_key(position: Vec3D) -> [u64; 3] {
+    position.map(|v| canonical_float(v).to_bits())
+}
+
+fn export_key(position: Vec3D) -> [u64; 3] {
+    position_key(position.map(|v| {
+        let narrowed = f64::from(v as f32);
+        if narrowed.is_finite() { narrowed } else { v }
+    }))
+}
+
+impl CardRaster {
+    pub(crate) fn hits_ink(
+        &self,
+        triangles: &[CardTriangle],
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<bool, ModelError> {
+        let size = self.content.map(|axis| axis as usize);
+        let stride = self.canvas[0] as usize;
+        for triangle in triangles {
+            control.check()?;
+            let Some(projected) = PixelTriangle::from_uv(triangle.uv, size) else {
+                continue;
+            };
+            let [[lo_x, hi_x], [lo_y, hi_y]] = projected.bounds(size, false);
+            ledger.charge_bake_work(product(hi_x - lo_x, hi_y - lo_y)?)?;
+            for y in lo_y..hi_y {
+                control.check()?;
+                for x in lo_x..hi_x {
+                    let alpha = f32::from(self.pixels.data[y * stride + x][3]) / 255.0;
+                    if alpha >= CARD_ALPHA_CUTOFF && projected.intersects_cell(x, y) {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn scale_uvs(
+        &self,
+        triangles: &mut [CardTriangle],
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<(), ModelError> {
+        // Clipping UVs and image rows both start at the top left.
+        let [u, v] =
+            std::array::from_fn(|i| f64::from(self.content[i]) / f64::from(self.canvas[i]));
+        ledger.charge_work(triangles.len())?;
+        for triangle in triangles {
+            control.check()?;
+            for uv in &mut triangle.uv {
+                uv[0] *= u;
+                uv[1] *= v;
+            }
+        }
+        Ok(())
+    }
 }

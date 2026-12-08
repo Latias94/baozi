@@ -78,7 +78,7 @@ fn repertoire_includes_all_printable_ascii_and_engineering_symbols() {
         assert_eq!(contains_ink, scalar != ' ', "{scalar:?}");
     }
     for scalar in '\0'..='\u{1f}' {
-        assert!(!supports_char(scalar), "{scalar:?}");
+        assert_eq!(supports_char(scalar), scalar == '\n', "{scalar:?}");
     }
     for scalar in ['\u{7f}', 'é', '🚀'] {
         assert!(!supports_char(scalar), "{scalar:?}");
