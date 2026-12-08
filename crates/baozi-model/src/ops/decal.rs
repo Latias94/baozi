@@ -1,5 +1,6 @@
 //! Local-space projection and normalized pattern sampling for surface decals.
 
+pub(crate) mod card;
 mod font;
 mod pattern;
 mod projection;

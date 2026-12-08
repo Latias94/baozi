@@ -2,6 +2,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::math::Vec3D;
 
+/// Where a projected decal's appearance is stored.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecalMode {
+    /// Paints the source mesh's base color atlas.
+    #[default]
+    Atlas,
+    /// Creates conformal visual geometry with its own transparent texture.
+    MeshCard,
+}
+
 pub(crate) const fn default_chart_angle() -> f64 {
     45.0
 }

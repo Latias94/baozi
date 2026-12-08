@@ -86,7 +86,13 @@ fn full_box_matches_analytical_faces_normals_volume_and_uvs() {
                 } else {
                     "bevel"
                 };
-                assert_eq!(face.meta.tags, [out.tags.get(label).unwrap()]);
+                assert_eq!(
+                    face.meta.tags,
+                    [
+                        out.tags.get(label).unwrap(),
+                        out.tags.get("bevel_face").unwrap()
+                    ]
+                );
                 assert_eq!(face.meta.smoothing_group, 0);
                 let basis = face.meta.uv_basis.unwrap();
                 assert!(near(cross(basis.u_axis, basis.v_axis), n));

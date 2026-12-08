@@ -11,9 +11,9 @@ use crate::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
 use crate::socket::{Socket, SocketRef};
 
 use super::{
-    AxisAlign, CavityAoSpec, CollisionProxyKind, DecalPattern, DecalProjection, EdgeWearSpec,
-    ExternalCleanupStep, InstanceNode, MirrorAxis, PathSpec, RoughnessNoiseSpec, TransformDef,
-    conditioning, default_true, is_default, surface,
+    AxisAlign, CavityAoSpec, CollisionProxyKind, DecalMode, DecalPattern, DecalProjection,
+    EdgeWearSpec, ExternalCleanupStep, InstanceNode, MirrorAxis, PathSpec, RoughnessNoiseSpec,
+    TransformDef, conditioning, default_true, is_default, surface,
 };
 
 fn default_bevel_segments() -> u32 {
@@ -195,6 +195,15 @@ pub enum NodeDef {
         /// Optional bottom cap bevel inset in meters.
         #[serde(default)]
         bottom_chamfer: Option<f64>,
+        /// Optional top cap fillet radius in meters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        top_fillet_m: Option<f64>,
+        /// Optional bottom cap fillet radius in meters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bottom_fillet_m: Option<f64>,
+        /// Number of steps per rounded cap in `2..=32`. Defaults to four.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fillet_segments: Option<u32>,
     },
     /// A closed curve revolved around Y.
     Revolve {
@@ -383,11 +392,11 @@ pub enum NodeDef {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         micro_roughness_noise: Option<RoughnessNoiseSpec>,
     },
-    /// Projects a vector pattern into a mesh's base color in local metric space.
+    /// Projects a vector pattern onto a mesh in local metric space.
     ProjectDecal {
         /// Polygon or Boolean solid definition receiving the projection.
         source: String,
-        /// Square texture size in pixels. Defaults to 256.
+        /// Atlas side length or mesh card's longest edge, in pixels. Defaults to 256.
         #[serde(default = "surface::default_bake_resolution")]
         resolution: u32,
         /// Padding in pixels. Inherits the source stack's gutter, or defaults to 4.
@@ -402,6 +411,12 @@ pub enum NodeDef {
         projection: DecalProjection,
         /// Pattern evaluated at projected coordinates.
         pattern: DecalPattern,
+        /// Whether to paint the mesh's atlas or create a conformal visual mesh.
+        #[serde(default, skip_serializing_if = "is_default")]
+        mode: DecalMode,
+        /// Outward mesh-card offset in meters. Defaults to 0.00005 m.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lift_m: Option<f64>,
     },
     /// Applies a local transform to a definition.
     Transform {
@@ -445,6 +460,13 @@ pub enum NodeDef {
         /// Required number of matched faces, if specified.
         #[serde(default)]
         assertion: SelectorAssertion,
+    },
+    /// Replaces the provenance of all faces in a solid or group with one name.
+    AsOrigin {
+        /// Definition whose faces receive the provenance name.
+        source: String,
+        /// Nonempty name used by face provenance and Boolean seam selectors.
+        origin: String,
     },
     /// Adds a semantic tag to selected logical faces.
     TagFaces {

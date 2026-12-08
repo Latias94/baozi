@@ -143,6 +143,28 @@ impl PathSpec {
                 up_hint,
                 twist_deg,
             ),
+            Self::Polyline3d {
+                ref points,
+                bend_radius_m,
+                segments_per_bend,
+                closed,
+                up_hint,
+                twist_deg,
+            } => {
+                let stations = crate::recipe::path::rounded_polyline_points(
+                    points,
+                    bend_radius_m,
+                    segments_per_bend,
+                    closed,
+                    ledger,
+                    control,
+                )?;
+                (
+                    Path3D::from_stations(stations, closed, ledger, control)?,
+                    up_hint,
+                    twist_deg,
+                )
+            }
             Self::Polyline(ref path) => return Ok(Cow::Borrowed(path)),
         };
         path.up_hint = up_hint;

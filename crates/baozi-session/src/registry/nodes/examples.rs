@@ -29,8 +29,8 @@ pub(super) fn documentation(name: &str) -> (&'static str, Value) {
             json!({"major_radius": 1, "minor_radius": 0.2, "major_segments": 24, "minor_segments": 12}),
         ),
         "extrude" => (
-            "Extrude a sketch along Y",
-            json!({"profile": sketch, "height": 1}),
+            "Extrude a sketch along Y with optional chamfered or rounded cap edges",
+            json!({"profile": sketch, "height": 1, "top_fillet_m": 0.05, "fillet_segments": 4}),
         ),
         "revolve" => (
             "Revolve a radius-height loop around Y",
@@ -38,8 +38,8 @@ pub(super) fn documentation(name: &str) -> (&'static str, Value) {
         ),
         "sweep" => (
             "Sweep a sketch along a polyline or declarative curve with optional profile scaling",
-            json!({"profile": sketch, "path": {"kind":"arc", "center":[0,0,0], "radius":2,
-                "normal":[0,1,0], "start_dir":[1,0,0], "angle_deg":90, "segments":16},
+            json!({"profile": sketch, "path": {"kind":"polyline_3d", "points":[[0,0,0],[0,0,2],[2,0,2]],
+                "bend_radius_m":0.75, "segments_per_bend":8},
                 "profile_scale_curve": [[0,1],[0.5,0.7],[1,1]]}),
         ),
         "loft" => (
@@ -99,6 +99,10 @@ pub(super) fn documentation(name: &str) -> (&'static str, Value) {
         "tag_faces" => (
             "Tag selected logical faces",
             json!({"source": "body", "selector": {"not": {"material": 1}}, "tag": "cap"}),
+        ),
+        "as_origin" => (
+            "Give a solid or group one provenance name for face and Boolean seam selectors",
+            json!({"source": "boss", "origin": "boss_fl"}),
         ),
         "array_linear" => (
             "Repeat a definition along a vector",
@@ -168,8 +172,8 @@ pub(super) fn documentation(name: &str) -> (&'static str, Value) {
             }}),
         ),
         "project_decal" => (
-            "Project a vector decal onto selected faces using a planar or cylindrical projector",
-            json!({"source":"body", "resolution":256, "face_selector":"all",
+            "Project a vector decal into the atlas or onto a planar conformal mesh card",
+            json!({"source":"body", "resolution":512, "face_selector":"all", "mode":"mesh_card",
                 "projection":{"kind":"planar", "origin":[0,0,0], "u_axis":[1,0,0], "v_axis":[0,1,0],
                     "width_m":0.1, "height_m":0.05, "max_depth_m":0.01, "front_facing_only":true},
                 "pattern":{"kind":"text", "text":"M10", "color":[1,1,1,1], "stroke_width":0.04}

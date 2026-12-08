@@ -9,6 +9,8 @@ use crate::compile::{Placement, Shape};
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::MaterialSlotId;
 use crate::math::{IDENTITY, Mat4D, det3, dot, invert_affine, mul};
+use crate::ops::decal::card::DecalCard;
+use crate::ops::surface_atlas::buffer;
 use crate::socket::Socket;
 
 mod link;
@@ -72,7 +74,76 @@ pub(super) struct PlacedNodes {
     pub(super) fitted_world: Option<Mat4D>,
 }
 
+pub(super) struct PendingDecalCard {
+    card: Arc<DecalCard>,
+    mat: Mat4D,
+    node: NodeId,
+}
+
 impl SceneLowerer<'_> {
+    pub(crate) fn finish_decal_cards(&mut self) -> Result<(), ModelError> {
+        if self.decal_cards.is_empty() {
+            return Ok(());
+        }
+        let count = self.scene.nodes.len();
+        self.ledger.charge_work(count)?;
+        self.ledger
+            .charge_work(crate::budget::product(self.scene.mesh_instances.len(), 2)?)?;
+        self.ledger.charge_work(self.decal_cards.len())?;
+        let mut links = buffer(count, &mut self.ledger)?;
+        links.resize(count, None);
+        let mut owners = buffer(count, &mut self.ledger)?;
+        owners.resize(count, NodeId::new(0));
+        let mut order = buffer(count, &mut self.ledger)?;
+        order.extend_from_slice(&self.scene.roots);
+        let mut next = 0;
+        while let Some(&id) = order.get(next) {
+            self.control.check()?;
+            next += 1;
+            let node = &self.scene[id];
+            let owner = baozi_core::physics::robotics_geometry_parent(node).unwrap_or(id);
+            links[id.index()] = if node.rigid_body.is_some() || node.joint.is_some() {
+                Some(id)
+            } else {
+                node.parent.and_then(|parent| links[parent.index()])
+            };
+            owners[id.index()] = links[id.index()].unwrap_or(owner);
+            order.extend_from_slice(&node.children);
+        }
+        let mut has_collision = buffer(count, &mut self.ledger)?;
+        has_collision.resize(count, false);
+        for instance in &self.scene.mesh_instances {
+            self.control.check()?;
+            has_collision[owners[instance.node.index()].index()] |=
+                instance.collision_role.is_collision();
+        }
+        let mut promote = buffer(count, &mut self.ledger)?;
+        promote.resize(count, false);
+        for card in &self.decal_cards {
+            self.control.check()?;
+            let owner = owners[card.node.index()].index();
+            promote[owner] = !has_collision[owner];
+        }
+        // Contact analysis falls back to visual geometry for owners with no collider.
+        // Make that same physical geometry explicit before attaching visual cards.
+        for instance in &mut self.scene.mesh_instances {
+            self.control.check()?;
+            if promote[owners[instance.node.index()].index()]
+                && instance.collision_role == CollisionRole::Visual
+            {
+                instance.collision_role = CollisionRole::VisualAndCollision;
+            }
+        }
+        for card in std::mem::take(&mut self.decal_cards) {
+            self.control.check()?;
+            let triangles = card.card.triangles.len();
+            self.bill_surface((crate::budget::product(triangles, 3)?, triangles))?;
+            let mesh = geometry::decal_mesh(&card.card, &card.mat, &mut self.ledger, self.control)?;
+            self.add_mesh(card.node, mesh)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn root(&mut self, root: &Placement, index: usize) -> Result<(), ModelError> {
         let path = format!("@{index}");
         self.placement(
@@ -308,6 +379,31 @@ impl SceneLowerer<'_> {
         } else {
             mul(&context.pending, &placement.value.mat)
         };
+        if link_role != Some(LinkGeometryRole::Collision) && !placement.value.decal_cards.is_empty()
+        {
+            if placement.skin.is_some() {
+                return Err(ModelError::new(
+                    ModelErrorKind::InvalidRecipe,
+                    "mesh_card decals require an unskinned placement",
+                ));
+            }
+            for card in placement.value.decal_cards.iter() {
+                self.control.check()?;
+                if self.decal_cards.len() == self.decal_cards.capacity() {
+                    let grow = self.decal_cards.len().max(4);
+                    self.ledger
+                        .charge_buffer(grow, size_of::<PendingDecalCard>())?;
+                    self.decal_cards
+                        .try_reserve_exact(grow)
+                        .map_err(|_| overflow())?;
+                }
+                self.decal_cards.push(PendingDecalCard {
+                    card: Arc::clone(&card.card),
+                    mat: mul(&residual, &card.to_local),
+                    node,
+                });
+            }
+        }
         // Pending transforms still have to be baked into the mesh. In
         // particular, implicit array offsets have no corresponding node TRS.
         let key = if placement.skin.is_none() && link_role.is_none() && context.pending == IDENTITY

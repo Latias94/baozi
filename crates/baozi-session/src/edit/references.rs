@@ -146,6 +146,7 @@ macro_rules! def_edges {
             | NodeDef::Subdivide { source, .. }
             | NodeDef::PaintMaterial { source, .. }
             | NodeDef::TagFaces { source, .. }
+            | NodeDef::AsOrigin { source, .. }
             | NodeDef::AutoUv { source, .. }
             | NodeDef::BakeSurfaceMaps { source, .. }
             | NodeDef::ProjectDecal { source, .. }

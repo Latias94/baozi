@@ -86,6 +86,9 @@ mod csg_recipes {
                         height,
                         top_chamfer: None,
                         bottom_chamfer: None,
+                        top_fillet_m: None,
+                        bottom_fillet_m: None,
+                        fillet_segments: None,
                     },
                     None,
                 )

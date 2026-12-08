@@ -15,6 +15,7 @@ use crate::math::{
     Mat4D, Vec3D, det3, dot, invert_affine, is_finite, normalize, transform_point, transform_vec,
 };
 use crate::mesh::{FaceId, PolyMesh};
+use crate::ops::decal::card::DecalCard;
 use crate::rig::{PreparedWeights, WeightRow};
 
 pub(super) struct SkinGeometry<'a> {
@@ -204,6 +205,59 @@ pub(super) fn surface_mesh(
     skin: Option<SkinGeometry<'_>>,
 ) -> Result<LogicalMesh, ModelError> {
     lower_surface(surface, material, control, skin, None)
+}
+
+pub(super) fn decal_mesh(
+    card: &DecalCard,
+    mat: &Mat4D,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<LogicalMesh, ModelError> {
+    let inverse = invert_affine(mat)?;
+    let mirrored = det3(mat) < 0.0;
+    let vertices = crate::budget::product(card.triangles.len(), 3)?;
+    let mut positions = crate::ops::surface_atlas::buffer(vertices, ledger)?;
+    let mut triangles = crate::ops::surface_atlas::buffer(card.triangles.len(), ledger)?;
+    for triangle in &card.triangles {
+        control.check()?;
+        let base = u32::try_from(positions.len()).map_err(|_| overflow())?;
+        for p in triangle.positions {
+            positions.push(checked_polygon_point(transform_point(mat, p))?);
+        }
+        let columns: [Vec3D; 3] =
+            std::array::from_fn(|i| std::array::from_fn(|row| inverse[row][i]));
+        let normal = narrow(
+            normalize(columns.map(|c| dot(c, triangle.normal)))
+                .ok_or_else(|| ModelError::singular_transform("invalid mesh-card normal"))?,
+        );
+        let mut vertices = [base, base + 1, base + 2];
+        let mut uv0 = triangle.uv.map(|uv| uv.map(|coord| coord as f32));
+        if mirrored {
+            vertices.swap(1, 2);
+            uv0.swap(1, 2);
+        }
+        triangles.push(SurfaceTriangle {
+            vertices,
+            uv0,
+            normals: [normal; 3],
+            material: card.material,
+            run_original_id: 0,
+            face_id: FaceId(0),
+        });
+    }
+    let mut mesh = surface_mesh(
+        Surface {
+            positions,
+            triangles,
+            boolean_seam_edge_count: 0,
+        },
+        None,
+        control,
+        None,
+    )?;
+    ledger.charge_memory(card.name.len())?;
+    mesh.name = Some(card.name.clone());
+    Ok(mesh)
 }
 
 fn lower_surface(

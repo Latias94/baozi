@@ -11,6 +11,22 @@ use crate::socket::SocketRef;
 use crate::texture::TextureDef;
 
 impl RecipeBuilder {
+    /// Assigns one face provenance name to a definition or group.
+    pub fn as_origin(
+        self,
+        name: impl Into<String>,
+        source: impl Into<String>,
+        origin: impl Into<String>,
+    ) -> Self {
+        self.define(
+            name,
+            NodeDef::AsOrigin {
+                source: source.into(),
+                origin: origin.into(),
+            },
+        )
+    }
+
     /// Defines an inset with setback and signed cap depth in meters.
     #[allow(
         clippy::too_many_arguments,

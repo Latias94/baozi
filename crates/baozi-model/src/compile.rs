@@ -157,6 +157,7 @@ pub(crate) struct Evaluated {
     bounds: Option<Aabb64>,
     pub(crate) sockets: Arc<BTreeMap<String, Socket>>,
     pub(crate) reconcile_mating: bool,
+    pub(crate) decal_cards: Arc<[crate::ops::decal::card::PlacedDecalCard]>,
     surface: Option<Arc<surface::SurfaceStack>>,
     packed_uv: bool,
 }
@@ -169,6 +170,7 @@ impl Evaluated {
             bounds,
             sockets: Arc::default(),
             reconcile_mating: false,
+            decal_cards: Arc::default(),
             surface: None,
             packed_uv: false,
         }
@@ -317,6 +319,7 @@ pub fn compile_recipe(
     lowerer.animations(&recipe.animations, &recipe.motions, &mut diagnostics)?;
     lowerer.validate_skin_animation_budget()?;
     lowerer.finish_mating(options.embed_mating_metadata, &mut diagnostics)?;
+    lowerer.finish_decal_cards()?;
     let image_count = lowerer.scene.images.len();
     surface::retain_live_atlases(
         &mut lowerer.scene,

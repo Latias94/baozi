@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 fn node_catalog_matches_model_metadata_in_order() {
     let nodes = registry::node_ops();
     let descriptors = metadata::node_ops();
-    assert_eq!(nodes.len(), 38);
+    assert_eq!(nodes.len(), 39);
     assert_eq!(nodes.len(), descriptors.len());
     for (operation, descriptor) in nodes.iter().zip(descriptors) {
         assert_eq!(operation.name, descriptor.name);
@@ -33,7 +33,7 @@ fn operation_fields_and_examples_match_the_registry_snapshots() {
     for (operations, expected) in [
         (
             registry::node_ops(),
-            "a359192ba88384bb0bd55ef6df6c83cdea343983d535a88d36da0e2b7dd12a3f",
+            "2e3a889e6cc49b21cd67682bd1e2e788f0b90a95c85f50a254c93b54f6ee8fc8",
         ),
         (
             registry::edit_ops(),
@@ -67,13 +67,13 @@ fn describe_sweep_exposes_legacy_and_tagged_paths_with_exclusive_scales() {
     assert!(paths[0]["properties"].get("kind").is_none());
     for (path, kind) in paths[1..]
         .iter()
-        .zip(["arc", "cubic_bezier", "catmull_rom"])
+        .zip(["arc", "cubic_bezier", "catmull_rom", "polyline_3d"])
     {
         assert_eq!(path["properties"]["kind"]["const"], kind);
         assert_eq!(path["required"][0], "kind");
         assert_eq!(path["additionalProperties"], false);
     }
-    assert_eq!(paths.len(), 4);
+    assert_eq!(paths.len(), 5);
     let scales = &schema["allOf"][0]["not"]["allOf"];
     assert_eq!(scales[0]["required"], json!(["scale_end"]));
     assert_eq!(scales[1]["required"], json!(["profile_scale_curve"]));

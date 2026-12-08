@@ -323,6 +323,9 @@ fn chamfered_crate_preserves_five_recesses_and_materials_through_glb() {
                 height: 1.5,
                 top_chamfer: None,
                 bottom_chamfer: None,
+                top_fillet_m: None,
+                bottom_fillet_m: None,
+                fillet_segments: None,
             },
         )
         .define(

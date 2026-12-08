@@ -36,7 +36,9 @@ pub use path::PathSpec;
 pub use physics::{
     JointAuthoringDef, JointLimitsDef, KinematicJointKind, RigidBodyDef, RigidBodyKind,
 };
-pub use surface::{CavityAoSpec, DecalPattern, DecalProjection, EdgeWearSpec, RoughnessNoiseSpec};
+pub use surface::{
+    CavityAoSpec, DecalMode, DecalPattern, DecalProjection, EdgeWearSpec, RoughnessNoiseSpec,
+};
 
 pub use canonical::compute_build_key;
 pub(crate) use canonical::tag_surface_build;

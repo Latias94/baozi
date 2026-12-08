@@ -76,6 +76,7 @@ impl<'a> SocketLookup<'a> {
             | NodeDef::AutoUv { source, .. }
             | NodeDef::BakeSurfaceMaps { source, .. }
             | NodeDef::ProjectDecal { source, .. }
+            | NodeDef::AsOrigin { source, .. }
             | NodeDef::TagFaces { source, .. } => {
                 if local {
                     self.count(source, name, true, depth + 1)?

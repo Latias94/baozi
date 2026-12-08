@@ -372,6 +372,7 @@ fn face_label(selector: &FaceSelector) -> String {
         FaceSelector::InBox { .. } => "in_box",
         FaceSelector::Tag(name) => return format!("tag({})", quoted(name)),
         FaceSelector::Material(slot) => return format!("material({})", slot.0),
+        FaceSelector::Unpainted => "unpainted",
         FaceSelector::AreaGt(_) => "area_gt",
         FaceSelector::And(_) => "and",
         FaceSelector::Or(_) => "or",

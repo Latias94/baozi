@@ -50,6 +50,8 @@ pub enum FaceSelector {
     Tag(String),
     /// Matches faces assigned to the given material slot.
     Material(MaterialSlotId),
+    /// Matches faces assigned to the default material slot (zero).
+    Unpainted,
     /// Matches faces whose area in square meters strictly exceeds the threshold.
     AreaGt(f64),
     /// Matches faces satisfying every nested predicate.
@@ -181,6 +183,7 @@ impl FaceSelector {
             }
             Self::Tag(tag) => has_tag(target.mesh, target.face, tag, work),
             Self::Material(material) => Ok(target.face.meta.material == *material),
+            Self::Unpainted => Ok(target.face.meta.material == MaterialSlotId(0)),
             Self::AreaGt(area) => {
                 let measured = target.measure(work)?.area;
                 if !measured.is_finite() || measured <= 0.0 {
