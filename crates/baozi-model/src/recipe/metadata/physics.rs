@@ -1,6 +1,6 @@
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
-use super::DefaultHint::{Bool, Vector};
+use super::DefaultHint::{Bool, EmptyArray, Float, Vector};
 use super::RecordKind as R;
 use super::slots::*;
 use super::{RecordDescriptor, SlotDescriptor, VariantDescriptor};
@@ -14,6 +14,7 @@ pub(super) static RIGID_BODY: RecordDescriptor = RecordDescriptor::plain(&[
     nullable("mass_kg", POSITIVE),
     nullable("density_kg_m3", POSITIVE),
     opt("virtual_inertia", BOOL, Bool(false)),
+    opt("disable_collision_with", array(&STRING), EmptyArray),
 ]);
 
 pub(super) static KINEMATIC_JOINT: RecordDescriptor = tagged!(
@@ -24,11 +25,28 @@ pub(super) static KINEMATIC_JOINT: RecordDescriptor = tagged!(
         nullable("friction", NONNEGATIVE),
         nullable("stiffness", NONNEGATIVE),
     ],
-    "fixed" => &[nullable("limits", NULL)],
-    "revolute" => &[nullable("limits", rec(R::RevoluteLimits))],
-    "continuous" => &[nullable("limits", NULL)],
-    "prismatic" => &[nullable("limits", rec(R::PrismaticLimits))],
+    "fixed" => &[nullable("limits", NULL), nullable("mimic", NULL)],
+    "revolute" => &[nullable("limits", rec(R::RevoluteLimits)), nullable("mimic", rec(R::RevoluteMimic))],
+    "continuous" => &[nullable("limits", NULL), nullable("mimic", rec(R::RevoluteMimic))],
+    "prismatic" => &[nullable("limits", rec(R::PrismaticLimits)), nullable("mimic", rec(R::PrismaticMimic))],
 );
+
+const MIMIC_JOINT: super::FieldDescriptor = req("joint", STRING);
+const MIMIC_MULTIPLIER: super::FieldDescriptor = opt("multiplier", F64, Float(1.0));
+
+pub(super) static REVOLUTE_MIMIC: RecordDescriptor = RecordDescriptor::plain(&[
+    MIMIC_JOINT,
+    MIMIC_MULTIPLIER,
+    opt("offset_deg", DEGREES, Float(0.0)).at_most_one("offset"),
+    opt("offset", DEGREES, Float(0.0)).at_most_one("offset"),
+]);
+
+pub(super) static PRISMATIC_MIMIC: RecordDescriptor = RecordDescriptor::plain(&[
+    MIMIC_JOINT,
+    MIMIC_MULTIPLIER,
+    opt("offset_m", METERS, Float(0.0)).at_most_one("offset"),
+    opt("offset", METERS, Float(0.0)).at_most_one("offset"),
+]);
 
 pub(super) static REVOLUTE_LIMITS: RecordDescriptor = RecordDescriptor::plain(&[
     req("lower_deg", DEGREES),

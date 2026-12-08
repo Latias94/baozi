@@ -43,7 +43,6 @@ impl Evaluator<'_, '_> {
 
     pub(super) fn eval_deferred(&mut self, name: &str) -> Result<Arc<Evaluated>, ModelError> {
         self.control.check()?;
-        self.scene.space = self.recipe.up_axis.scene_space();
         if let Some(value) = self.memo.get(name) {
             return Ok(Arc::clone(value));
         }
@@ -198,6 +197,7 @@ impl Evaluator<'_, '_> {
                         parent_socket: target_socket.clone(),
                         child_socket: child_socket.clone(),
                         gap: 0.0,
+                        twist_deg: 0.0,
                     },
                     [target_name.as_deref(), child_name.as_deref()],
                 )

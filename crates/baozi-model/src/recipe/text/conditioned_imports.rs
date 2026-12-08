@@ -26,10 +26,8 @@ pub fn compile_recipe_with_conditioned_imports(
     resolver: &mut dyn ExternalAssetResolver,
     control: CsgControl<'_>,
 ) -> Result<CompiledModel, ModelError> {
-    let mut model = compile(recipe, budget, options, resolver, control)
-        .map_err(|error| refine_mesh_error(recipe, error, budget, control))?;
-    model.scene.space = recipe.up_axis.scene_space();
-    Ok(model)
+    compile(recipe, budget, options, resolver, control)
+        .map_err(|error| refine_mesh_error(recipe, error, budget, control))
 }
 
 fn compile(

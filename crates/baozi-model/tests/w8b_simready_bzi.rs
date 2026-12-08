@@ -102,30 +102,30 @@ fn from_json(input: &Value) -> Recipe {
 
 #[test]
 fn recipe_json_mimic_converts_offsets_and_checks_forward_references() {
-    for (kind, authored, offset) in [
-        ("prismatic", 0.005, 0.005),
-        ("revolute", 15.0, 15.0_f64.to_radians()),
+    for (kind, alias, authored, offset) in [
+        ("prismatic", "offset_m", 0.005, 0.005),
+        ("revolute", "offset_deg", 15.0, 15.0_f64.to_radians()),
     ] {
-        let recipe = from_json(&gripper(
-            kind,
-            json!({
-                "joint": "left_jaw_joint", "multiplier": -1.0, "offset": authored
-            }),
-        ));
-        let canonical = recipe
-            .to_canonical_json_bounded(&ModelBudget::default())
-            .unwrap();
-        let canonical: Value = serde_json::from_str(&canonical).unwrap();
-        assert_eq!(
-            canonical["roots"][0]["children"][0]["joint"]["mimic"]["offset"],
-            authored
-        );
-        let scene = compile(&from_json(&canonical)).unwrap();
-        let follower = &scene[scene[scene.roots[0]].children[0]];
-        let mimic = follower.joint.as_ref().unwrap().mimic.as_ref().unwrap();
-        assert_eq!(mimic.joint, "left_jaw_joint");
-        assert_eq!(mimic.multiplier, -1.0);
-        assert_eq!(mimic.offset, offset);
+        for field in ["offset", alias] {
+            let recipe = from_json(&gripper(
+                kind,
+                json!({ "joint": "left_jaw_joint", "multiplier": -1.0, (field): authored }),
+            ));
+            let canonical = recipe
+                .to_canonical_json_bounded(&ModelBudget::default())
+                .unwrap();
+            let canonical: Value = serde_json::from_str(&canonical).unwrap();
+            assert_eq!(
+                canonical["roots"][0]["children"][0]["joint"]["mimic"]["offset"],
+                authored
+            );
+            let scene = compile(&from_json(&canonical)).unwrap();
+            let follower = &scene[scene[scene.roots[0]].children[0]];
+            let mimic = follower.joint.as_ref().unwrap().mimic.as_ref().unwrap();
+            assert_eq!(mimic.joint, "left_jaw_joint");
+            assert_eq!(mimic.multiplier, -1.0);
+            assert_eq!(mimic.offset, offset);
+        }
     }
     let recipe = from_json(&gripper("prismatic", json!({ "joint": "left_jaw_joint" })));
     let scene = compile(&recipe).unwrap();
@@ -152,14 +152,80 @@ fn recipe_json_mimic_rejects_missing_leaders_and_cycles() {
 }
 
 #[test]
+fn bzi_mimic_preserves_units_through_canonical_formatting() {
+    for (kind, units, offset) in [
+        ("prismatic", "0mm", 0.0),
+        ("prismatic", "5mm", 0.005),
+        ("revolute", "15deg", 15.0_f64.to_radians()),
+        ("continuous", "15deg", 15.0_f64.to_radians()),
+    ] {
+        let source = format!(
+            r#"bzi 1
+node {{ name: base, children: [
+    node {{ name: follower, joint: {{ name: coupled, kind: {kind}, mimic: {{ joint: "drive", offset: {units} }} }} }},
+    node {{ name: leader, joint: {{ name: drive, kind: {kind} }} }}
+] }}
+"#,
+        );
+        let recipe = parse(&source);
+        let authored = recipe.roots[0].children[0]
+            .joint
+            .as_ref()
+            .unwrap()
+            .mimic
+            .as_ref()
+            .unwrap();
+        let formatted =
+            format_recipe_bzi(&recipe, &Default::default(), &Default::default()).unwrap();
+        assert_eq!(
+            parse(&formatted).digest().unwrap(),
+            recipe.digest().unwrap()
+        );
+        let scene = compile(&recipe).unwrap();
+        let follower = &scene[scene[scene.roots[0]].children[0]];
+        let mimic = follower.joint.as_ref().unwrap().mimic.as_ref().unwrap();
+        assert_eq!(mimic.joint, "drive");
+        assert_eq!(mimic.multiplier, 1.0);
+        assert_eq!(mimic.offset, offset);
+        assert_eq!(authored.joint, mimic.joint);
+    }
+}
+
+#[test]
+fn collision_filters_resolve_later_roots_and_deduplicate_reciprocal_names() {
+    let source = r#"bzi 1
+stock = box(10mm, 10mm, 10mm)
+node { source: stock, name: collar,
+    rigid_body: { kind: dynamic, mass: 1kg, disable_collision_with: ["housing", "housing"] } }
+node { source: stock, name: housing,
+    rigid_body: { kind: static, disable_collision_with: ["collar"] } }
+"#;
+    let recipe = parse(source);
+    let formatted = format_recipe_bzi(&recipe, &Default::default(), &Default::default()).unwrap();
+    let scene = compile(&parse(&formatted)).unwrap();
+    assert_eq!(
+        scene.collision_filter_pairs,
+        [[scene.roots[0], scene.roots[1]]]
+    );
+
+    for (name, message) in [("missing", "unknown placement"), ("collar", "itself")] {
+        let invalid = source.replace("\"housing\"", &format!("\"{name}\""));
+        let error = compile(&parse(&invalid)).unwrap_err();
+        assert_eq!(error.kind, ModelErrorKind::InvalidRecipe);
+        assert!(error.message.contains("disable_collision_with"), "{error}");
+        assert!(error.message.contains(message), "{error}");
+    }
+}
+
+#[test]
 fn six_socket_mounted_joints_keep_socket_axes_and_f64_offsets() {
     let mut child = String::new();
     for i in (1..=6).rev() {
         let source = if i == 4 { "tilted" } else { "straight" };
-        let roll = if i == 5 { "rotate: [0, 0, 45deg]," } else { "" };
+        let twist = if i == 5 { ", twist: 45deg" } else { "" };
         child = format!(
-            r#"node {{ source: {source}, name: link_{i}, {roll}
-            attach: socket(named(outlet), named(inlet)),
+            r#"node {{ source: {source}, name: link_{i},
+            attach: {{ kind: socket, parent_socket: named(outlet), child_socket: named(inlet){twist} }},
             rigid_body: {{ kind: dynamic, mass_kg: 1 }},
             joint: {{ kind: revolute, name: j{i}, axis: [1, 0, 0] }}, children: [{child}] }}"#
         );
@@ -178,7 +244,13 @@ tilted = stock | define_sockets {{ sockets: [
 node {{ source: straight, name: base, rigid_body: {{ kind: static }}, children: [{child}] }}
 "#
     );
-    let scene = compile(&parse(&source)).unwrap();
+    let recipe = parse(&source);
+    let formatted = format_recipe_bzi(&recipe, &Default::default(), &Default::default()).unwrap();
+    assert_eq!(
+        parse(&formatted).digest().unwrap(),
+        recipe.digest().unwrap()
+    );
+    let scene = compile(&recipe).unwrap();
     let transforms = scene.compute_world_transforms_f64();
     let s = FRAC_1_SQRT_2;
     let positions = [

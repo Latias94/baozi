@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::builder::normalize_numbers;
+use crate::error::ModelError;
 use crate::recipe::is_default;
 use crate::socket::SocketRef;
 
@@ -36,7 +38,7 @@ pub(crate) const ALIGN_AXES_REQUIRED: &str = "align requires at least one of x, 
 pub enum AttachToParent {
     /// Aligns the child's bottom center to the parent's top center.
     OnTop {
-        /// Signed separation in meters along the parent's positive Y axis.
+        /// Signed separation in meters along the parent's positive up axis.
         #[serde(default, skip_serializing_if = "is_default")]
         gap: f64,
     },
@@ -49,13 +51,17 @@ pub enum AttachToParent {
         /// Signed separation in meters along the geometric mating normal.
         #[serde(default, skip_serializing_if = "is_default")]
         gap: f64,
+        /// Signed right-handed rotation about the parent socket's forward axis, in degrees.
+        #[serde(default, skip_serializing_if = "is_default")]
+        twist_deg: f64,
     },
 }
 
 impl AttachToParent {
-    pub(crate) fn gap_mut(&mut self) -> &mut f64 {
+    pub(crate) fn normalize(&mut self) -> Result<(), ModelError> {
         match self {
-            Self::OnTop { gap } | Self::Socket { gap, .. } => gap,
+            Self::OnTop { gap } => normalize_numbers([gap]),
+            Self::Socket { gap, twist_deg, .. } => normalize_numbers([gap, twist_deg]),
         }
     }
 }

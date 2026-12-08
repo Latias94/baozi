@@ -3,9 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use baozi_core::{
-    KinematicJoint, Material, PbrMetallicRoughness, Scene, SceneSpace, TextureBinding,
-};
+use baozi_core::{KinematicJoint, Material, PbrMetallicRoughness, Scene, TextureBinding};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -260,7 +258,7 @@ pub fn compile_recipe(
     };
     let skeletons = crate::rig::validate_skeletons(&recipe.skeletons, &mut ledger, control)?;
     let mut scene = Scene::new();
-    scene.space = SceneSpace::GLTF;
+    scene.space = recipe.up_axis.scene_space();
     scene.name.clone_from(&recipe.name);
     scene.materials.push(Material::pbr_metallic_roughness(
         PbrMetallicRoughness::default(),
@@ -316,6 +314,7 @@ pub fn compile_recipe(
     for (index, root) in roots.iter().enumerate() {
         lowerer.root(root, index)?;
     }
+    lowerer.finish_collision_filters()?;
     lowerer.animations(&recipe.animations, &recipe.motions, &mut diagnostics)?;
     lowerer.validate_skin_animation_budget()?;
     lowerer.finish_mating(options.embed_mating_metadata, &mut diagnostics)?;
@@ -516,7 +515,8 @@ impl Evaluator<'_, '_> {
                         "cannot ground a placement without bounds",
                     )
                 })?;
-            authored.translate[1] -= bounds.min[1];
+            let up = self.recipe.up_axis.index();
+            authored.translate[up] -= bounds.min[up];
             mat = matrix(authored);
         }
         if let Some(mount) = &mount {
@@ -545,7 +545,7 @@ impl Evaluator<'_, '_> {
     }
 
     fn link(&mut self, instance: &InstanceNode) -> Result<Option<Arc<Link>>, ModelError> {
-        let rigid_body = instance.rigid_body;
+        let rigid_body = instance.rigid_body.as_ref();
         let joint = instance.joint.as_ref();
         let collision = instance.collision.as_deref();
         if rigid_body.is_none() && joint.is_none() && collision.is_none() {
@@ -554,13 +554,19 @@ impl Evaluator<'_, '_> {
         if let Some(body) = rigid_body {
             body.validate()?;
             crate::recipe::validate_rigid_body_scale(instance.transform.scale)?;
+            self.ledger
+                .charge_buffer(body.disable_collision_with.len(), size_of::<String>())?;
+            for name in &body.disable_collision_with {
+                self.control.check()?;
+                self.ledger.charge_memory(name.len())?;
+            }
         }
         self.ledger.charge_buffer(1, size_of::<Link>())?;
         if let Some(joint) = joint {
             self.ledger.charge_memory(joint.name.len())?;
         }
         Ok(Some(Arc::new(Link {
-            rigid_body,
+            rigid_body: rigid_body.cloned(),
             joint: joint.map(|joint| joint.lower()).transpose()?,
             collision: collision.map(|source| self.eval(source)).transpose()?,
         })))

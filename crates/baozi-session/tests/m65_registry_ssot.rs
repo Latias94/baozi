@@ -29,32 +29,50 @@ fn node_catalog_matches_model_metadata_in_order() {
 }
 
 #[test]
-fn operation_fields_and_examples_match_the_registry_snapshots() {
-    for (operations, expected) in [
-        (
-            registry::node_ops(),
-            "2e3a889e6cc49b21cd67682bd1e2e788f0b90a95c85f50a254c93b54f6ee8fc8",
-        ),
-        (
-            registry::edit_ops(),
-            "7e8b3631a34f3a0915bd9a73a1985ab42fcab2e179e06a45bf18642a167f0909",
-        ),
-        (
-            registry::tools(),
-            "944703f6062c041b33ae8cee116c8e381acbd9eb1d8a4bad1762eeb7f568c73c",
-        ),
-    ] {
+fn operations_match_the_registry_snapshots() {
+    let actual = [
+        ("node_ops", registry::node_ops()),
+        ("edit_ops", registry::edit_ops()),
+        ("tools", registry::tools()),
+    ]
+    .map(|(category, operations)| {
         let snapshot: Vec<_> = operations
             .iter()
-            .map(|op| json!([op.name, op.fields, op.example]))
+            .map(|op| {
+                if category == "tools" {
+                    json!([op.name, op.fields, op.example])
+                } else {
+                    // Include nested Recipe descriptors in the operation snapshots.
+                    json!([op.name, op.fields, op.example, op.schema])
+                }
+            })
             .collect();
         let bytes = serde_json::to_vec(&snapshot).unwrap();
         let mut hex = String::new();
         for byte in Sha256::digest(bytes) {
             write!(hex, "{byte:02x}").unwrap();
         }
-        assert_eq!(hex, expected);
-    }
+        (category, hex)
+    });
+    assert_eq!(
+        actual
+            .each_ref()
+            .map(|(category, hash)| (*category, hash.as_str())),
+        [
+            (
+                "node_ops",
+                "37370d2bc115baf2e326d844184145e957064790640b58cc7b040dc3872d71e0"
+            ),
+            (
+                "edit_ops",
+                "0972fd5ec08cf98dd62829fba4111f3e77051609a0b7e05f94b2743cf8fc5f9f"
+            ),
+            (
+                "tools",
+                "944703f6062c041b33ae8cee116c8e381acbd9eb1d8a4bad1762eeb7f568c73c"
+            ),
+        ]
+    );
 }
 
 #[test]

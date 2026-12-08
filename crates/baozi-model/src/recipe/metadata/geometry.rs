@@ -229,7 +229,11 @@ const GAP: FieldDescriptor = opt("gap", METERS, Float(0.0));
 pub(super) static ATTACH: RecordDescriptor = tagged!(
     "kind", &[GAP],
     "on_top" => &[],
-    "socket" => &[req("parent_socket", rec(R::SocketRef)), req("child_socket", rec(R::SocketRef))],
+    "socket" => &[
+        req("parent_socket", rec(R::SocketRef)),
+        req("child_socket", rec(R::SocketRef)),
+        opt("twist_deg", DEGREES, Float(0.0)),
+    ],
 );
 
 // The wire value is f64. A nonzero value must narrow to a finite, nonzero f32.

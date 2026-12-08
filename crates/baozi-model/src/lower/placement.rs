@@ -245,7 +245,11 @@ impl SceneLowerer<'_> {
             &mut anonymous_index,
             Some(&nodes),
         )?;
-        if let Some(body) = placement.link.as_ref().and_then(|link| link.rigid_body) {
+        if let Some(body) = placement
+            .link
+            .as_ref()
+            .and_then(|link| link.rigid_body.as_ref())
+        {
             self.finish_link(body, placement.pivot, &content, mass)
                 .map_err(|error| error.at_node(&path))?;
         }

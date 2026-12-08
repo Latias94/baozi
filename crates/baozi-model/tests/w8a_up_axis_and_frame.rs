@@ -189,7 +189,6 @@ fn up_axis_default_and_diagnostics() {
 }
 
 #[test]
-#[ignore = "compile.rs initializes raw empty recipes in glTF scene space"]
 fn native_empty_recipe_reports_z_up_space() {
     let recipe = Recipe {
         up_axis: baozi_model::recipe::UpAxis::PosZ,
@@ -207,7 +206,6 @@ fn native_empty_recipe_reports_z_up_space() {
 }
 
 #[test]
-#[ignore = "compile.rs grounds placements on the Y axis"]
 fn z_up_ground_seats_below_the_placed_geometry() {
     let model = build(
         r#"bzi 1
@@ -240,6 +238,9 @@ root { source: capsule, name: "capsule" }
 root { source: turned, name: "turned" }
 root { source: ring, name: "ring" }
 root { source: stack }
+node { source: plate, children: [
+    node { source: shaft, name: "nested", attach: { kind: on_top, gap: 2mm } }
+] }
 "#,
     );
     for (name, radius, min_z, max_z) in [
@@ -258,6 +259,7 @@ root { source: stack }
         near(max[2], max_z);
     }
     near(bounds(&points(&model.scene, "stacked"))[0][2], 0.005);
+    near(bounds(&points(&model.scene, "nested"))[0][2], 0.006);
 }
 
 #[test]

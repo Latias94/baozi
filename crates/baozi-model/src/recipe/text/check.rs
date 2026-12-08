@@ -188,7 +188,7 @@ fn check(
         let program = modules::Program::link(
             source,
             document,
-            modules::ROOT_ID,
+            resolver.entry_id(),
             &mut modules::LegacyResolver(resolver),
             &mut ledger,
             options,

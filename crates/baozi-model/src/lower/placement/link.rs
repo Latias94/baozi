@@ -125,15 +125,16 @@ impl SceneLowerer<'_> {
         Ok((context, id))
     }
 
-    pub(super) fn emit_link(
+    pub(super) fn emit_link<'a>(
         &mut self,
         placement: &Placement,
-        link: &Link,
+        link: &'a Link,
         context: &Context<'_>,
         anonymous: &mut usize,
-    ) -> Result<Option<LinkMass>, ModelError> {
+    ) -> Result<Option<LinkMass<'a>>, ModelError> {
         let mut mass = link
             .rigid_body
+            .as_ref()
             .filter(|body| {
                 !body.virtual_inertia
                     && (body.kind == RigidBodyKind::Dynamic
@@ -168,10 +169,10 @@ impl SceneLowerer<'_> {
 
     pub(super) fn finish_link(
         &mut self,
-        body: RigidBodyDef,
+        body: &RigidBodyDef,
         pivot: bool,
         context: &Context<'_>,
-        mass: Option<LinkMass>,
+        mass: Option<LinkMass<'_>>,
     ) -> Result<(), ModelError> {
         let node = context.parent.expect("link node");
         let physics = if body.virtual_inertia {
@@ -208,6 +209,18 @@ impl SceneLowerer<'_> {
             return Err(invalid("link has invalid mass, center of mass or inertia"));
         }
         self.scene[node].rigid_body = Some(physics);
+        self.ledger.charge_buffer(
+            body.disable_collision_with.len(),
+            size_of::<(NodeId, String)>(),
+        )?;
+        self.pending_collision_filters
+            .try_reserve(body.disable_collision_with.len())
+            .map_err(|_| overflow())?;
+        for name in &body.disable_collision_with {
+            self.control.check()?;
+            self.ledger.charge_memory(name.len())?;
+            self.pending_collision_filters.push((node, name.clone()));
+        }
         Ok(())
     }
 
@@ -217,7 +230,7 @@ impl SceneLowerer<'_> {
         context: Context<'_>,
         role: LinkGeometryRole,
         anonymous: &mut usize,
-        mass: &mut Option<LinkMass>,
+        mass: &mut Option<LinkMass<'_>>,
     ) -> Result<(), ModelError> {
         self.control.check()?;
         self.ledger.check_depth(context.depth)?;
@@ -251,7 +264,7 @@ impl SceneLowerer<'_> {
         context: Context<'_>,
         role: LinkGeometryRole,
         anonymous: &mut usize,
-        mass: &mut Option<LinkMass>,
+        mass: &mut Option<LinkMass<'_>>,
     ) -> Result<(), ModelError> {
         for (index, part) in parts.iter().enumerate() {
             self.control.check()?;
@@ -319,7 +332,7 @@ impl SceneLowerer<'_> {
 
     fn link_mass_part(
         &mut self,
-        mass: &mut LinkMass,
+        mass: &mut LinkMass<'_>,
         shape: &Shape,
         local: &Mat4D,
         instance: Option<MeshInstanceId>,
@@ -427,15 +440,15 @@ fn unit_at_roundoff(value: f64) -> f64 {
     }
 }
 
-pub(super) struct LinkMass {
-    body: RigidBodyDef,
+pub(super) struct LinkMass<'a> {
+    body: &'a RigidBodyDef,
     density: Option<f64>,
     parts: Vec<MassProperties>,
     metric_from_local: Mat4D,
 }
 
-impl LinkMass {
-    fn new(body: RigidBodyDef, world: &Mat4D) -> Result<Self, ModelError> {
+impl<'a> LinkMass<'a> {
+    fn new(body: &'a RigidBodyDef, world: &Mat4D) -> Result<Self, ModelError> {
         // Use orthonormal metric axes for the physical mass integral.
         let [up, forward] = [1, 2].map(|axis| std::array::from_fn(|row| world[row][axis]));
         let [x, y, z] = orthonormal_frame(up, forward)

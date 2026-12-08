@@ -9,11 +9,11 @@ use baozi::scene::RigidBodyPhysics;
 use serde_json::{Value, json};
 
 const ASSEMBLY: &str = r#"bzi 1
-use "./sub.bzi" as sub
+use "./main.bzi" as parts
 use "std/fasteners" as iso
 use "std/profiles" as prof
 param width: length = 24mm
-link = sub.link(width)
+link = parts.link(width)
 tab = prof.mounting_tab(20mm, 10mm, 2mm) | extrude(2mm)
 bolt = iso.shcs_bolt(4, 12mm)
 node { source: link, name: link }
@@ -60,9 +60,9 @@ fn file_modules_work_across_recipe_commands() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     fs::create_dir_all(dir.join("project/parts")).unwrap();
-    fs::write(dir.join("project/main.bzi"), ASSEMBLY).unwrap();
+    fs::write(dir.join("project/arm.bzi"), ASSEMBLY).unwrap();
     fs::write(
-        dir.join("project/sub.bzi"),
+        dir.join("project/main.bzi"),
         r#"bzi 1
 use "./parts/link.bzi" as parts
 part link(width: length) -> shape { parts.block(width) }
@@ -76,7 +76,7 @@ part block(width: length) -> shape { box(width, 10mm, 20mm) }
 "#,
     )
     .unwrap();
-    let input = "project/main.bzi";
+    let input = "project/arm.bzi";
 
     let check = run(dir, &["check", input, "--param", "width=30mm"], None, 0);
     assert_eq!(check["files"][0]["passed"], true);
@@ -134,7 +134,21 @@ part block(width: length) -> shape { box(width, 10mm, 20mm) }
     );
     assert_eq!(apply["committed"], true);
 
-    fs::remove_file(dir.join("project/sub.bzi")).unwrap();
+    fs::write(
+        dir.join("project/main.bzi"),
+        "bzi 1\nuse \"./arm.bzi\" as arm\n",
+    )
+    .unwrap();
+    let cycle = run(dir, &["check", input], None, 1);
+    let diagnostic = &cycle["files"][0]["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "bzi.module_cycle");
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("arm.bzi -> main.bzi -> arm.bzi")
+    );
+    fs::remove_file(dir.join("project/main.bzi")).unwrap();
     let inspect = run(dir, &["session", "inspect", "--session", "work"], None, 0);
     assert_eq!(
         inspect["data"]["revision"]["recipe_digest"],
@@ -338,25 +352,46 @@ node { source: stock, name: base, rigid_body: { kind: static }, children: [
 }
 
 #[test]
-fn recipe_json_mimic_exports_and_sweeps_one_independent_joint() {
+fn bzi_mimic_formats_exports_and_sweeps_only_leader_joints() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    let recipe = json!({
-        "schema_version": 1,
-        "defs": { "stock": { "op": "box", "size": [0.01, 0.01, 0.02] } },
-        "roots": [{ "name": "base", "source": "stock", "rigid_body": { "kind": "static" }, "children": [
-            { "name": "right_jaw", "source": "stock", "transform": { "translate": [0.04, 0, 0] },
-                "rigid_body": { "kind": "dynamic", "mass_kg": 1 },
-                "joint": { "name": "right_jaw_joint", "kind": "prismatic", "axis": [1, 0, 0],
-                    "mimic": { "joint": "left_jaw_joint", "multiplier": -1.0, "offset": 0.0 } } },
-            { "name": "left_jaw", "source": "stock", "transform": { "translate": [-0.04, 0, 0] },
-                "rigid_body": { "kind": "dynamic", "mass_kg": 1 },
-                "joint": { "name": "left_jaw_joint", "kind": "prismatic", "axis": [1, 0, 0],
-                    "limits": { "lower_m": 0, "upper_m": 0.01 } } }
-        ] }]
-    });
-    let input = "gripper.recipe.json";
-    fs::write(dir.join(input), serde_json::to_vec(&recipe).unwrap()).unwrap();
+    let input = "gripper.bzi";
+    fs::write(
+        dir.join(input),
+        r#"bzi 1
+option up_axis = +Z
+stock = box(10mm, 10mm, 20mm)
+node { source: stock, name: base, rigid_body: { kind: static }, children: [
+    node { source: stock, name: right_jaw, translate: [60mm, 0, 0],
+        rigid_body: { kind: dynamic, mass: 1kg },
+        joint: { name: "right_jaw_joint", kind: prismatic, axis: [1, 0, 0],
+            limits: { lower: 0mm, upper: 20mm },
+            mimic: { joint: "left_jaw_joint", multiplier: -1.0, offset: 0mm } } },
+    node { source: stock, name: left_jaw, translate: [-60mm, 0, 0],
+        rigid_body: { kind: dynamic, mass: 1kg },
+        joint: { name: "left_jaw_joint", kind: prismatic, axis: [1, 0, 0],
+            limits: { lower: 0mm, upper: 20mm } } },
+    node { source: stock, name: dial_follower, translate: [0, 60mm, 0],
+        rigid_body: { kind: dynamic, mass: 1kg },
+        joint: { name: "j2", kind: revolute, axis: [0, 0, 1],
+            limits: { lower: -90deg, upper: 90deg },
+            mimic: { joint: "j1", multiplier: 1.0, offset: 15deg } } },
+    node { source: stock, name: dial_driver, translate: [0, -60mm, 0],
+        rigid_body: { kind: dynamic, mass: 1kg },
+        joint: { name: "j1", kind: revolute, axis: [0, 0, 1],
+            limits: { lower: -60deg, upper: 60deg } } }
+] }
+"#,
+    )
+    .unwrap();
+    let before = run(dir, &["check", input], None, 0);
+    run(dir, &["fmt", input], None, 0);
+    run(dir, &["fmt", "--check", input], None, 0);
+    let after = run(dir, &["check", input], None, 0);
+    assert_eq!(
+        before["files"][0]["lowered_digest"],
+        after["files"][0]["lowered_digest"]
+    );
     let lint = run(
         dir,
         &["lint", input, "--kinematic-sweep", "--sweep-samples", "3"],
@@ -365,22 +400,87 @@ fn recipe_json_mimic_exports_and_sweeps_one_independent_joint() {
     );
     assert_eq!(lint["kinematic_sweep"]["passed"], true);
     assert_eq!(lint["kinematic_sweep"]["incomplete"], false);
-    assert_eq!(
-        lint["kinematic_sweep"]["movable_joints"],
-        json!(["left_jaw_joint"])
-    );
+    let leaders = &lint["kinematic_sweep"]["movable_joints"];
+    assert_eq!(leaders.as_array().unwrap().len(), 2);
+    for name in ["left_jaw_joint", "j1"] {
+        assert!(leaders.as_array().unwrap().contains(&json!(name)));
+    }
 
     for format in ["urdf", "mjcf", "usdz"] {
         let output = format!("{format}/gripper.{format}");
         run(dir, &["build", input, "--out", &output], None, 0);
-        let scene = baozi::load_file(dir.join(output)).unwrap().scene;
+        let scene = baozi::load_file(dir.join(&output)).unwrap().scene;
         scene.validate().unwrap();
-        let mimic = scene
-            .nodes
-            .iter()
-            .find_map(|node| node.joint.as_ref()?.mimic.as_ref())
-            .unwrap();
-        assert_eq!(mimic.joint, "left_jaw_joint", "{format}");
-        assert_eq!((mimic.multiplier, mimic.offset), (-1.0, 0.0), "{format}");
+        for (name, leader, multiplier, offset, axis) in [
+            (
+                "right_jaw_joint",
+                "left_jaw_joint",
+                -1.0,
+                0.0,
+                [1.0, 0.0, 0.0],
+            ),
+            ("j2", "j1", 1.0, 15.0_f64.to_radians(), [0.0, 0.0, 1.0]),
+        ] {
+            let joint = scene
+                .nodes
+                .iter()
+                .filter_map(|node| node.joint.as_ref())
+                .find(|joint| joint.name == name)
+                .unwrap();
+            let mimic = joint.mimic.as_ref().unwrap();
+            assert_eq!(joint.axis, axis, "{format}");
+            assert_eq!(mimic.joint, leader, "{format}");
+            assert_eq!(mimic.multiplier, multiplier, "{format}");
+            assert!((mimic.offset - offset).abs() < 1e-12, "{format}: {mimic:?}");
+        }
+        let lint = run(
+            dir,
+            &["lint", &output, "--kinematic-sweep", "--sweep-samples", "3"],
+            None,
+            0,
+        );
+        let sweep = &lint["kinematic_sweep"];
+        assert_eq!(sweep["passed"], true, "{format}: {sweep}");
+        assert_eq!(sweep["incomplete"], false, "{format}: {sweep}");
+        assert_eq!(sweep["movable_joints"], *leaders, "{format}");
+    }
+}
+
+#[test]
+fn bzi_collision_filters_exempt_an_overlapping_collar_proxy() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let source = r#"bzi 1
+stock = box(20mm, 20mm, 20mm)
+proxy = box(20mm, 20mm, 20mm)
+collar = stock | translate(60mm, 0, 0)
+node { source: stock, name: housing, rigid_body: { kind: static }, children: [
+    node { source: collar, name: collar, collision: proxy, translate: [4mm, 0, 0],
+        rigid_body: { kind: dynamic, mass: 1kg, disable_collision_with: ["housing"] },
+        joint: { name: slide, kind: prismatic, axis: [1, 0, 0], limits: { lower: 0mm, upper: 4mm } } }
+] }
+"#;
+    let args = [
+        "lint",
+        "collar.bzi",
+        "--check-contacts",
+        "--kinematic-sweep",
+    ];
+    for (source, expected_exit, count) in [
+        (source.to_owned(), 0, 0),
+        (
+            source.replace(", disable_collision_with: [\"housing\"]", ""),
+            1,
+            1,
+        ),
+    ] {
+        fs::write(dir.join("collar.bzi"), source).unwrap();
+        let report = run(dir, &args, None, expected_exit);
+        assert_eq!(report["contacts"]["status_counts"]["intersecting"], count);
+        assert_eq!(report["contacts"]["filtered_pairs"], 1 - count);
+        let sweep = &report["kinematic_sweep"];
+        assert_eq!(sweep["passed"], count == 0);
+        assert_eq!(sweep["incomplete"], false);
+        assert_eq!(sweep["movable_joints"], json!(["slide"]));
     }
 }

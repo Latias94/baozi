@@ -193,7 +193,7 @@ fn validate_formatted(
         ledger,
         options,
         true,
-        modules::ROOT_ID,
+        Some(modules::ROOT_ID),
         &mut modules::LegacyResolver(&NullResolver),
     )
     .map_err(|error| error.with_source(source))?;

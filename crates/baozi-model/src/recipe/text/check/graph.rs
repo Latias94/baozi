@@ -519,7 +519,7 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             }
             joint.lower()?;
         }
-        if let Some(body) = instance.rigid_body {
+        if let Some(body) = &instance.rigid_body {
             body.validate()?;
             crate::recipe::validate_rigid_body_scale(instance.transform.scale)?;
         }

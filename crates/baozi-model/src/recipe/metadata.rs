@@ -365,6 +365,10 @@ records! {
     RevoluteLimits => physics::REVOLUTE_LIMITS,
     /// Prismatic bounds authored in meters.
     PrismaticLimits => physics::PRISMATIC_LIMITS,
+    /// Coupling with an angular offset in degrees.
+    RevoluteMimic => physics::REVOLUTE_MIMIC,
+    /// Coupling with a linear offset in meters.
+    PrismaticMimic => physics::PRISMATIC_MIMIC,
     /// Collision proxy representation.
     CollisionProxyKind => physics::COLLISION_PROXY_KIND,
     /// Convex hull vertex limit.

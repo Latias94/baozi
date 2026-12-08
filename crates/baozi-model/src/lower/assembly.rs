@@ -21,6 +21,49 @@ mod accounting;
 pub(crate) use accounting::{bill_material_clone, bill_scene_clone};
 
 impl SceneLowerer<'_> {
+    pub(crate) fn finish_collision_filters(&mut self) -> Result<(), ModelError> {
+        let pending = std::mem::take(&mut self.pending_collision_filters);
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let count = pending.len();
+        let pairs = &mut self.scene.collision_filter_pairs;
+        self.ledger.charge_buffer(count, size_of::<[NodeId; 2]>())?;
+        pairs.try_reserve(count).map_err(|_| overflow())?;
+        for (node, name) in pending {
+            self.control.check()?;
+            let message = match self.named.get(&name) {
+                Some(&other) if other != node => {
+                    pairs.push([node, other]);
+                    self.ledger.release_memory(name.len());
+                    continue;
+                }
+                Some(_) => {
+                    format!("rigid_body.disable_collision_with cannot reference itself ({name:?})")
+                }
+                None => format!(
+                    "rigid_body.disable_collision_with references unknown placement {name:?}"
+                ),
+            };
+            let source = self.scene[node]
+                .name
+                .as_deref()
+                .unwrap_or("unnamed placement");
+            return Err(ModelError::new(ModelErrorKind::InvalidRecipe, message).at_node(source));
+        }
+        self.ledger
+            .release_memory(count * size_of::<(NodeId, String)>());
+        for pair in pairs.iter_mut() {
+            self.control.check()?;
+            pair.sort_unstable();
+        }
+        self.ledger
+            .charge_work(product(pairs.len(), 1 + pairs.len().ilog2() as usize)?)?;
+        pairs.sort_unstable();
+        pairs.dedup();
+        Ok(())
+    }
+
     pub(crate) fn prune_appearance(&mut self, generated_images: usize) -> Result<(), ModelError> {
         if self.scene.meshes.is_empty() && self.scene.nodes.is_empty() {
             return Ok(());

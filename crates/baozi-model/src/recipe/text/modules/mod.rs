@@ -54,7 +54,7 @@ pub fn parse_recipe_bzi_with_modules_at(
         &mut ModelLedger::new(budget),
         options,
         false,
-        entry_id,
+        Some(entry_id),
         resolver,
     )
     .map(|(recipe, _)| recipe)
@@ -281,12 +281,12 @@ impl<'a> Program<'a> {
     pub(super) fn link(
         source: &'a str,
         mut document: CstDocument,
-        entry_id: &str,
+        entry_id: Option<&str>,
         resolver: &mut dyn ModuleResolver,
         ledger: &mut ModelLedger,
         options: lower::Options<'_>,
     ) -> Result<Self, TextError> {
-        if !is_canonical_file_id(entry_id) {
+        if entry_id.is_some_and(|id| !is_canonical_file_id(id)) {
             return Err(TextError::coded(
                 "bzi.module_path",
                 TextSpan::new(0, 0),
@@ -321,7 +321,7 @@ impl<'a> Program<'a> {
             token_count: document.token_count,
         };
         let id = ModuleId {
-            path: entry_id.to_owned(),
+            path: entry_id.unwrap_or_default().to_owned(),
             embedded: false,
         };
         let entry = loader.register(id, 0..source.len())?;

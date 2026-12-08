@@ -10,16 +10,19 @@ BZI is the UTF-8 source format for Recipe v1. Start a `.bzi` file with `bzi 1`, 
 | --- | --- |
 | `length` | Length in meters internally. Literals include `10mm`, `2cm`, `1m`, `1in`, and `12in`. |
 | `angle` | Angle in degrees internally. Literals include `45deg` and `1rad`. |
+| `mass`, `time` | `250g`, `0.5kg`, `1s`, `500ms`. |
+| `density`, `force`, `torque` | `2700kg/m3`, `2.7g/cm3`, `4N`, `2Nm`. |
+| `speed`, `angular_speed` | `0.2m/s`, `35mm/s`, `1rad/s`, `90deg/s`. |
 | `float` | Finite dimensionless binary64 value. |
 | `int`, `uint` | Signed and unsigned 64-bit integers. |
 | `bool`, `string` | `true` or `false`, and quoted UTF-8 text. |
 | `[T; N]`, `[T]` | Fixed-length arrays and variable-length arrays. |
-| `profile`, `path` | Typed sketch and sweep path values. |
+| `profile`, `path`, `frame` | Typed sketch, sweep path, and coordinate frame values. |
 | `shape`, `material` | Geometry and material references. |
 
-A fixed-length array can be passed as a variable-length array. To pass a variable-length array to a fixed-length parameter, construct a fixed-length array by indexing its elements. `[]` takes its element type from context. Use scalar types on document parameters and the full value types in local bindings and callable signatures. Pure `fn` signatures and bodies exclude `shape` values, including arrays of shapes.
+A fixed-length array can be passed as a variable-length array. To pass a variable-length array to a fixed-length parameter, construct a fixed-length array by indexing its elements. `[]` takes its element type from context. Document `param` declarations accept `length`, `angle`, `float`, `int`, `uint`, `bool`, and `string`. Local bindings and callable signatures also accept the other value types. Pure `fn` signatures and bodies exclude `shape` values, including arrays of shapes.
 
-Natural expressions track length and angle exponents `Dim { len, ang }`. Addition, subtraction, and comparisons require equal dimensions. Multiplication adds exponents and division subtracts them. `sqrt` halves an even length exponent and requires an angle exponent of zero. `hypot` and `atan2` take two values of the same angle-free dimension. `hypot` preserves that dimension and `atan2` returns an `angle`. Signatures and geometry fields require the declared dimension. Bare `0` can take a physical dimension from context, while `0.0` is a `float`. An unannotated `let` binds otherwise unconstrained integer literals as `int`. Write `10mm` for a length even when its numeric value is a whole number.
+Expressions track four dimensional exponents `Dim { len, mass, time, ang }` in meters, kilograms, seconds, and degrees. Addition, subtraction, and comparisons require equal dimensions. Multiplication adds exponents and division subtracts them. `sqrt` halves even length, mass, and time exponents and requires zero angle exponent. `hypot` and `atan2` take two values of the same angle-free dimension. `hypot` preserves that dimension and `atan2` returns an `angle`. Use `arc_length(10mm, 90deg)` to compute the length of a circular arc. Signatures and geometry fields require the declared dimension. A bare zero, `0` or `0.0`, can take a physical dimension from context. An unannotated `let` binds otherwise unconstrained integer literals as `int`. Write `10mm` for a length even when its numeric value is a whole number.
 
 Arithmetic checks integer overflow, finite results, division by zero, and function domains. Integer promotion to floating point requires an exact conversion. `&&` and `||` short-circuit. Write separate comparisons for range checks. Built-in trigonometry uses deterministic degree reduction, so `sin(30deg)` equals `0.5` and `cos(90deg)` equals `0` exactly. `tan(90deg)` raises a domain error. `asin` and `acos` require inputs from −1 through 1. `atan2(0, 0)` returns `0deg`. `floor`, `ceil`, and `round` return `int` for dimensionless floats and preserve length or angle when applied to physical values, rounding in meters or degrees. Use `round(width / 1mm) * 1mm` for millimeter rounding. `clamp` requires ordered bounds and `approx_eq` requires a nonnegative tolerance.
 
@@ -55,7 +58,24 @@ if with_cap {
 }
 ```
 
-`for i in start..end` uses a half-open range. The bounds must resolve to the same integer type. Inside arrays and Boolean operand lists, `for` and `if` blocks can splice zero or more items. A value-producing `if` has two compatible branches and returns one value. Static checks analyze both branches and the bodies of empty loops. Only active paths evaluate assertions and construct geometry definitions.
+`for i in start..end` uses a half-open range with bounds of the same integer type. Use `for item in list` to iterate values or `for i, item in list` to also bind a zero-based `uint` index. Inside arrays and Boolean operand lists, `for` and `if` blocks can splice zero or more items. A value-producing `if` has two compatible branches. Static checks analyze both branches and the bodies of empty loops. Only active paths evaluate assertions and construct geometry definitions.
+
+Anonymous records are immutable. Write `let dims = { width: 20mm, height: 10mm }` and read `dims.width`. A callable can use an inline record type such as `{ width: length, height: length }`. Use `body | when(with_cap, translate(0, 10mm, 0))` to conditionally run a pipe stage on a `shape` or `profile`. The operation is type-checked either way and evaluated only when the condition is true.
+
+## Modules
+
+Import filesystem modules with `use "./foo.bzi" as foo`, then call `foo.mount(...)` or read `foo.pitch`. A module starts with `bzi 1` and may export `let`, `fn`, `part`, `material`, and `texture` declarations. Imports are file-local and resolve relative to the importing file. The CLI confines them to the entry file's directory, including resolved symlink targets, and rejects import cycles. Stdin can use embedded modules. Applying a file with local imports saves an expanded recipe in the session.
+
+```bzi
+bzi 1
+use "std/fasteners" as iso
+use "std/profiles" as prof
+let clearance = iso.bolt_clearance(4)
+tab = prof.mounting_tab(20mm, 10mm, clearance / 2) | extrude(2mm)
+root { source: tab }
+```
+
+`std/fasteners` also provides `shcs_head_d(m)`, `shcs_head_h(m)`, `shcs_bolt(m, shank_len)`, `hex_nut(m)`, `washer(m)`, and `counterbore_cutter(m, through_depth, head_extra)`. Pass a nominal metric size such as `4` for M4. `std/profiles` also provides `iso9409_flange(pcd, bolt_r, count, outer_r, pilot_r)` and `keyed_bore(bore_r, key_w, key_h)`.
 
 ## Profiles, 2D sketch algebra, paths, and geometry
 
@@ -64,8 +84,21 @@ A `profile` defines an outer ring and optional holes. In `.bzi` sources, the com
 Built-in 2D sketch functions can be composed inside `let` bindings and `profile` slots without manual trigonometry:
 - Primitives: `rect(w, h)`, `rounded_rect(w, h, r)` (scalar radius or 4-corner `[r_tl, r_tr, r_br, r_bl]`), `circle(r)`, `slot(length, width)`, `regular_polygon(sides, r)`, `annulus(r_outer, r_inner)`, `trapezoid(w_bottom, w_top, h)`, and `polygon_rounded([[x, y], [x, y, r], ...])` (per-vertex tangent circular fillets).
 - Transforms & 2D patterns: `translate_2d(p, dx, dy)`, `rotate_2d(p, angle)`, `scale_2d(p, sx, sy)`, `pattern_linear_2d(p, count, [dx, dy])`, `pattern_polar_2d(p, count, angle_span)`.
-- 2D Booleans, offsets & fillets: `union_2d(a, b, ...)`, `difference_2d(base, cutters...)`, `intersect_2d(a, b, ...)`, `offset_2d(p, delta, join)`, `fillet_corners_2d(p, r)`.
-- `extrude` supports `top_chamfer` and `bottom_chamfer` on **both hole-free and holed profiles** (insetting the outer perimeter and countersinking every hole opening cleanly).
+- 2D Booleans, offsets, and fillets use `union_2d(a, b, ...)`, `difference_2d(base, cutter)`, `difference_2d(base, [cutter_a, cutter_b])`, `intersect_2d(a, b, ...)`, `offset_2d(p, delta, join)`, and `fillet_corners_2d(p, r)`.
+- `extrude` accepts `top_chamfer` or `top_fillet` and `bottom_chamfer` or `bottom_fillet` on both solid and holed profiles. Set `fillet_segments` from 2 to 32 (default 4). Each fillet rounds the outer edge and the openings of holes at that end.
+
+Pipe a profile into sketch operations, then into solid geometry. Each point of a revolved profile is a `[radius, axial_position]` pair. Revolve requires a single ring without holes and nonnegative radii.
+
+```bzi
+bzi 1
+let drill = circle(2mm) | translate_2d(6mm, 0)
+plate = rect(30mm, 20mm) | difference_2d([drill])
+    | extrude(6mm, top_fillet = 1mm, bottom_fillet = 0.5mm, fillet_segments = 4)
+let meridian = rect(4mm, 12mm) | translate_2d(6mm, 0)
+ring = meridian | revolve(32)
+root { source: plate }
+root { source: ring, translate: [30mm, 0, 0] }
+```
 
 A `path` takes 3D points, optionally with `closed`, a unitless `up_hint` vector, and `twist_deg`. Use typed constructors in functions and pass the results to geometry operations.
 
@@ -90,6 +123,16 @@ The compiler samples the curve at build time. These constructors also accept `up
 and preserve the priority of authored callables. In Recipe v1 JSON, the curve records use `kind` values
 `"arc"`, `"cubic_bezier"`, and `"catmull_rom"`.
 
+Use `polyline_3d` to round corners with metric circular bends. A zero `bend_radius` preserves sharp corners. A closed path connects the last point to the first. `sweep` carries the profile along the resulting path using rotation-minimizing frames, with optional `up_hint` and total `twist` distributed by path length.
+
+```bzi
+bzi 1
+let guide = polyline_3d([[0, 0, 0], [30mm, 0, 0], [30mm, 20mm, 5mm]],
+    bend_radius = 3mm, segments_per_bend = 8, closed = false, up_hint = +Z, twist = 0deg)
+pipe = sweep { profile: annulus(2mm, 1mm), path: guide }
+root { source: pipe }
+```
+
 Set `profile_scale_curve: [[0, 1], [0.5, 1.5], [1, 1]]` on `sweep` to scale the section along
 normalized arc length. Each knot inserts a station, even between the original path points. Coordinates
 in the first column must strictly increase within `[0, 1]`, and scales must be positive. Closed paths
@@ -97,22 +140,22 @@ require equal scales at both ends. Choose either `profile_scale_curve` or `scale
 
 A definition is `name = operation` and a placement is `node {source: name}` (or legacy `root {source: name}` / `place {source: name}`). Use `|` to pass geometry to the next operation. Parenthesized calls accept positional arguments, `key = value` keyword arguments (e.g., `cylinder(r = 6mm, h = 20mm)`, `extrude(p, 10mm, top_chamfer = 1mm)`), or brace records. Mass literals `g` and `kg` (e.g., `250g`, `0.5kg`) and unit-clean field aliases (`mass`, `angle`, `rotate`, `margin`, `max_distance`, `width`, `height`, `max_depth`, `lower`, `upper`, `angle_tol`) are accepted alongside canonical suffixed names.
 
-Curved primitives (`cylinder`, `cone`, `sphere`, `capsule`, `torus`, `revolve`) may omit `segments` (and `segments_u`/`segments_v`). The compiler derives deterministic `4k` axis-aligned segment counts from `option chord_tol = 0.05mm` (configurable at the top of a `.bzi` file).
+Set `option up_axis = +Z` after `bzi 1` for a right-handed Z-up scene in meters. `option up_axis = +Y` is the default. Z-up recipes use the same axis and meter basis as URDF and MJCF, so exports preserve the authored axes 1:1. `ground: true` seats the placement's minimum on the selected up axis at zero.
 
-| Geometry | Coordinates |
-| --- | --- |
-| Scene | Right-handed, with `+Y` up. |
-| `box`, `sphere` | Centered at the origin. |
-| `cylinder`, `cone`, `capsule` | Centered at the origin with the height axis along `Y`. |
-| `torus` | Centered at the origin with the ring in the `XZ` plane. |
-| `extrude(profile, h)` | Maps profile `(x, y)` to model `(X, Z)` and spans `Y` from `-h/2` to `+h/2`. |
-| `project_decal` with `planar` | `origin` is the decal center. `+u` runs left to right and `+v` runs up. |
+Curved primitives (`cylinder`, `cone`, `sphere`, `capsule`, `torus`, `revolve`) infer omitted subdivisions from `option chord_tol = 0.05mm` at the top of the file. Full circles use the smallest adequate step on the harmonic ladder `[12, 16, 24, 32, 48, 64, 96, 128, 192, 256]` within the segment budget. Larger required counts can use increments of 64 up to that budget. Partial turns, latitude subdivisions, and budget-limited cases use their own aligned counts. Explicit counts take precedence.
 
-Each transform applies scale, fixed-axis X/Y/Z rotation, then translation. Separate pipe stages execute in the authored order. `translate` accepts three lengths or a three-element length vector. `rotate` takes three angles or an angle vector. `rotate_x`, `rotate_y`, and `rotate_z` each take one angle. `scale` accepts a scalar, three scalars, or a scalar vector.
+| Geometry | `+Y` up | `+Z` up |
+| --- | --- | --- |
+| `box`, `sphere` | Centered at the origin. | Centered at the origin. |
+| `cylinder`, `cone`, `capsule`, `revolve` | Axis along `Y`. | Axis along `Z`. |
+| `torus` | Ring in the `XZ` plane. | Ring in the `XY` plane. |
+| `extrude(profile, h)` | Profile `(x, y)` maps to `(X, Z)`, with `Y` from `-h/2` to `+h/2`. | Profile `(x, y)` maps to `(X, Y)`, with `Z` from `-h/2` to `+h/2`. |
+
+Each transform applies scale, fixed-axis X/Y/Z rotation, then translation. Separate pipe stages execute in the authored order. `translate` accepts three lengths or a three-element length vector. `rotate` takes three angles or an angle vector. `rotate_x`, `rotate_y`, and `rotate_z` each take one angle. `scale` accepts a scalar, three scalars, or a scalar vector. Use `rpy(rx, ry, rz)` for fixed-axis X, then Y, then Z, `axis_angle([x, y, z], angle)` for rotation about a nonzero unitless direction, or `quat(x, y, z, w)` for a nonzero unitless quaternion in scalar-last order. The latter two normalize their inputs. For example, `body | rotate(axis_angle([0, 0, 1], 45deg))` and `node { source: body, rotate: rpy(0deg, 0deg, 45deg) }` apply the same rotation.
 
 `union` and `intersect` require at least one shape and return their input for a single operand. `difference` requires a single base shape as its first argument and returns that shape when the cutter list is empty. Solid-only `array_linear` / `linear_pattern`, `array_radial` / `polar_pattern`, and `group` definitions can be passed directly as Boolean operands (for example `body | difference(slot | array_linear(6, [0, 0, 8mm]))`). All three fold left and apply the selected `engine:` at each Boolean step. Only the cutters of `difference` accept splices or an array of shapes. `union` and `intersect` accept these at any argument. Array operands flatten by one level. A public definition that aliases an existing shape lowers to an identity transform.
 
-`target | place_on_top(child, gap)` places the child above the target using their bounds. The gap is optional and defaults to zero. `target | attach_socket {target_socket: ..., child: ..., child_socket: ...}` aligns the two socket frames. Use `anchor(top_center)` for a built-in anchor or `named(pin)` for a socket from `define_sockets`.
+`target | place_on_top(child, gap)` places the child above the target using their bounds. For a nested placement, `attach: { kind: on_top, gap: 2mm }` does the same along the recipe's up axis. `target | attach_socket { target_socket: ..., child: ..., child_socket: ... }` aligns two socket frames. On a child `node`, use `attach: { kind: socket, parent_socket: named(outlet), child_socket: named(inlet), twist: 45deg }`. The twist is a right-handed rotation about the parent socket's forward axis before the child's local transform. `twist_deg` is the canonical field and defaults to zero. An optional signed `gap` moves along the geometric mating normal and defaults to zero. Use `anchor(top_center)` for a built-in bounds anchor or `named(pin)` for a socket from `define_sockets`.
 
 ```bzi
 bzi 1
@@ -157,23 +200,44 @@ Face and edge selectors work after Boolean operations and compose using infix bo
 
 | Selector | Matches |
 | --- | --- |
-| `top` | Face normals within 15 degrees of +Y. |
-| `bottom` | Face normals within 15 degrees of -Y. |
-| `sides` | Face normals within 15 degrees of the XZ plane. |
+| `top` | Face normals within 15 degrees of the positive up axis. |
+| `bottom` | Face normals within 15 degrees of the negative up axis. |
+| `sides` | Face normals within 15 degrees of the horizontal plane. |
+| `unpainted` | Faces without an assigned material slot. |
+| `tag("shell_inner")`, `tag("shell_rim")` | The interior skin and opening rims generated by `shell`. |
+| `tag("bevel_face")` | Faces generated by `bevel_edges` and rounded extrusion edges. |
 | `from("body")` | Faces originating from the named definition. |
 | `boolean_seam` | Edges introduced by a Boolean operation. |
 | `on_seam("body", "tool")` | Boolean seams with one incident face from each named operand. |
 | `sharp` | Edges with an unsigned dihedral angle of at least 30 degrees. |
-| `vertical` | Edge directions within 15 degrees of the Y axis. |
-| `horizontal` | Edge directions within 15 degrees of the XZ plane. |
-| `top_rim` | Edges with exactly one incident boundary normal within 15 degrees of +Y. |
-| `bottom_rim` | Edges with exactly one incident boundary normal within 15 degrees of -Y. |
+| `vertical` | Edge directions within 15 degrees of the up axis. |
+| `horizontal` | Edge directions within 15 degrees of the horizontal plane. |
+| `top_rim` | Edges with exactly one incident boundary normal within 15 degrees of the positive up axis. |
+| `bottom_rim` | Edges with exactly one incident boundary normal within 15 degrees of the negative up axis. |
 
-The JSON forms of `from("body")` and `on_seam("body", "tool")` are `{"from_part":"body"}` and `{"on_seam":{"a":"body","b":"tool"}}`. They refer to definition origins. User tags are independent. A surviving face can carry several origins after nested Booleans. For distinct operands, `on_seam` requires the named origins on opposite incident faces exclusively. Pass the same name twice to select a Boolean seam whose incident faces both carry that origin. Newly created bevel strips have no origin. The two call forms are recognized inside selector slots.
+The JSON forms of `from("body")` and `on_seam("body", "tool")` are `{"from_part":"body"}` and `{"on_seam":{"a":"body","b":"tool"}}`. A surviving face can carry several origins after nested Booleans. Label a placed operand with `block | translate(30mm, 0, 0) | as_origin("boss_fl")`, then select its seam with `on_seam("body", "boss_fl")`. For distinct operands, `on_seam` requires the named origins on opposite incident faces exclusively. Pass the same name twice to select seams whose incident faces both carry that origin. Newly created bevel strips have no origin.
+
+Use `tag_faces(body, top, "bezel", non_empty)` or `body | tag_faces(top, "bezel", { exact_count: 1 })` to set a tag and assert the number of matches. The assertion is optional. `paint` and `tag_faces` also traverse `Shape::Group` values such as a `group`, `array_linear`, or `array_radial`. Selectors use the group coordinate space and assertions count matches across all its children. For example, `pins | paint(unpainted & !tag("shell_inner"), steel, non_empty)` colors the selected faces in an array of pins.
 
 ### Face operations, local workplanes, and alignment
 
-`face_feature` derives a right-handed local workplane `(origin, x, y, z)` directly on selected planar face(s) (including tilted bezels) where `+z` is the outward face normal and `+y` aligns with `up` (defaulting to `[0, 1, 0]`). Its `operation` runs `cut_extrude { profile, depth, offset }` or `boss_extrude { profile, height, offset, top_chamfer }` directly in that face's millimeter plane without manual trigonometry, and can stamp a `tag` onto the generated feature faces for downstream `paint` or `bevel_edges`.
+A `frame` is a typed right-handed workplane. Use `frame(origin, normal, up)` with a length vector and two independent unitless directions, for example `frame([0, 0, 3mm], +Z, +Y)`. Local `+Z` is the normal and local `+Y` follows `up` projected into the plane. `face_frame(shape, selector)` places the frame at the area centroid of selected coplanar faces. Pass a third argument or `up = +Y` to control its orientation. The default follows the recipe's up axis when it can be projected. `socket_frame(shape, "outlet")` reads an existing named socket's origin and orientation. `translate_frame(f, [x, y, z])` and `translate_frame(f, x, y, z)` move along the frame's local axes. `rotate_frame(f, angle)` rotates around its local `+Z`. All of these accept pipe input where the first argument is a frame.
+
+`cut_on(shape, f, profile, depth)` cuts into the frame plane along `-Z`. `boss_on(shape, f, profile, height)` adds material in `+Z`. Both take an optional signed `offset` along local `+Z` and a `tag` for the feature faces. `boss_on` also accepts `top_fillet`, `top_chamfer`, or `fillet_segments` as applicable. Use `define_sockets({ name: f })` to publish a frame as a named socket. In the legacy `face_feature` record, select planar faces with `selector` and set `operation` to `cut_extrude { profile, depth, offset }` or `boss_extrude { profile, height, offset, top_chamfer }`. Those records use a two-length in-plane `offset`.
+
+```bzi
+bzi 1
+option up_axis = +Z
+panel = box(60mm, 38mm, 6mm) | tag_faces(top, "bezel", non_empty) | rotate_x(15deg)
+let f = face_frame(panel, tag("bezel"), up = +Y)
+pocket = panel | cut_on(f, rect(12mm, 8mm), depth = 2mm, tag = "pocket")
+post = pocket | boss_on(f | translate_frame(18mm, 0, 0), circle(4mm), height = 3mm,
+    top_fillet = 0.5mm, tag = "boss")
+label = post | project_decal { on: f, at: [0, -12mm], width: 24mm, height: 8mm,
+    mode: mesh_card, lift: 0.05mm, pattern: text { text: "24V ±5%" } }
+finished = label | define_sockets({ out: f | translate_frame(0, 0, 3mm) | rotate_frame(45deg) })
+root { source: finished, name: "panel" }
+```
 
 `inset_faces(source, selector, distance, depth, individual, assertion)` sets selected faces back by a positive metric distance. `depth` moves the inset cap along its outward normal and defaults to zero. `extrude_faces(source, selector, distance, scale, individual, assertion)` displaces selected faces by a signed metric distance and scales the cap about its region centroid. `scale` defaults to 1. Both operations default to connected-region processing, with inset regions split at non-coplanar faces. Set `individual: true` for per-face processing. Use `non_empty` for an assertion that requires selected faces. The generated faces carry `inset_cap`, `inset_wall`, `extrude_cap`, or `extrude_wall` tags.
 
@@ -209,8 +273,7 @@ DEFLATE-compressed PNGs are emitted to the scene, and dielectric silkscreen ink 
 ORM channels cleanly. `bake_surface_maps` uses jittered hemisphere AO sampling, writes sRGB base
 color and linear ORM textures, and bills pixel/ray work to its dedicated bake compute ledger.
 
-`project_decal` selects faces with `face_selector` and composites into the base-color texture.
-Use `planar { ... }` for a badge or `cylindrical { ... }` for markings around a dial. Patterns include
+`project_decal` can use `on: f` with `at: [x, y]` in local frame coordinates, or an explicit `projection` such as `planar { ... }` for a badge or `cylindrical { ... }` for markings around a dial. A planar `origin` is the decal center, with `+u` to the right and `+v` up. `mode: atlas` (the default) composites into the base-color texture on faces selected by `face_selector`. `mode: mesh_card` adds a separate textured mesh lifted along the projection normal by `lift` (default `0.05mm`). Patterns include
 `text`, `badge` (with optional `stroke_width`), `caution_stripes`, `radial_dial`, and `polyline`. The
 built-in vector font covers all printable ASCII (`U+0020–U+007E`, including lowercase) plus `Ω`, `μ`,
 `±`, `°`, `⌀`, and `×`, preserving physical glyph aspect ratio on non-square rectangles. Both
@@ -235,17 +298,22 @@ Density is positive, friction coefficients are nonnegative, and restitution is i
 Set `rigid_body` on a placement with `kind: dynamic`, `kinematic`, or `static`. For a dynamic
 link, supply `mass_kg` or a uniform density on the body or its material. Baozi computes the
 center of mass and inertia from the closed solid in the link's local frame.
+Use `node { name: wrist, translate: [0, 0, 40mm], children: [...] }` for a transform-only pivot. Omit `source` on the pivot. `rigid_body: { kind: dynamic, virtual_inertia: true }` supplies a `0.0001kg` body with positive micro-inertia for a pivot without solid geometry of its own.
 
 Set `joint` on a child placement to connect it to its parent link. Give it a unique name and
 choose `fixed`, `revolute`, `continuous`, or `prismatic`. The movable joint's `axis` is in the
 child link's local frame. Write revolute limits with angle units such as `-60deg` and prismatic
-limits with length units such as `120mm`. The compiled scene uses radians and meters.
+limits with length units such as `120mm`. Optional `effort` and `velocity` use `Nm` and `rad/s` for revolute limits or `N` and `m/s` for prismatic limits. The compiled scene uses radians and meters.
+
+Set `mimic: { joint: "left_jaw_joint", multiplier: -1.0, offset: 0mm }` on a prismatic joint or `mimic: { joint: "j1", offset: 15deg }` on a revolute or continuous joint. The named leader may be declared later. The follower coordinate is `multiplier * leader + offset`. The multiplier defaults to `1.0` and the offset to zero. JSON accepts `offset_m` for a linear offset and `offset_deg` for an angular offset alongside the legacy field spelling `offset`. URDF, MJCF, and USDZ round-trip the coupling through Baozi.
 
 Use `collision` to reference a collision proxy definition. `convex_hull` encloses the source
 in one convex hull and accepts an optional vertex cap. `convex_decomposition` produces up to
 the requested number of hulls and takes a positive concavity threshold and a split resolution.
 Collision checks prefer the proxy when one is assigned to the link and otherwise use its visual
-geometry. GLB contains the visible meshes. URDF and MJCF write mesh data as sibling STL files.
+geometry. Add `disable_collision_with: ["housing"]` to the body's `rigid_body` record to exempt the pair from contact and sweep intersection checks. List placement names, which may be declared later. Each pair is symmetric and duplicates collapse to one pair. Unknown names and self-references fail the build.
+
+GLB contains the visible meshes. URDF and MJCF write mesh data as sibling STL files. Collision pair filters export as MJCF `<exclude>` and USD `PhysicsFilteredPairsAPI`. URDF reports them as a format loss. USDZ exports articulated rigid links as flat bodies under an Xform with `PhysicsArticulationRootAPI`.
 
 ```bzi
 bzi 1
@@ -270,9 +338,7 @@ place {
 }
 ```
 
-Run `baozi build arm.bzi --out arm.urdf --dry-run --lint --kinematic-sweep` to check for
-intersections at the rest pose and sampled joint positions. Coverage is discrete. Use
-`baozi lint arm.urdf --kinematic-sweep` to check the exported asset and its companion meshes.
+Run `baozi build arm.bzi --out arm.urdf --dry-run --lint --kinematic-sweep` to check for intersections at rest and at sampled joint positions. Mimic followers move with their leaders. With three or more independent joints, including six-axis arms, the default sweep samples each axis's limits and midpoint and covers combinations with a deterministic Halton sequence within the pose budget. Coverage is discrete. Use `baozi lint arm.urdf --kinematic-sweep` to check the exported asset and its companion meshes.
 
 ## Check, format, build, and checkout
 
@@ -286,9 +352,14 @@ baozi build pads.bzi --param heading=45deg --out pads.glb
 baozi apply pads.bzi --init --session work --param pitch=35mm
 baozi session edit --session work --set param.pitch=40mm --set param.count=4
 baozi checkout-recipe --session work --out edited.bzi --format bzi --template
+baozi rollback --session work --to 1
+baozi render housing.bzi preview.png --section-plane x=10mm --overwrite
+baozi describe radial_dial --json
 ```
 
-Compile with `baozi build housing.bzi -o housing.glb --normal-weighting face-weighted` to use logical polygon-face-weighted smooth normals. The default is `triangle-area`. During rapid geometry iteration, pass `--quality draft` to `baozi build` to clamp surface bake/texture resolution to 256px and AO to 4 rays while keeping exact geometry, contacts, and kinematic sweeps. Use `baozi build housing.bzi --render preview.png --quality draft` or `baozi render housing.bzi preview.png` to write a preview directly from the recipe. Add `--layout ortho-quad --vlm-hud` for a `FRONT`/`RIGHT`/`TOP`/`ISO` 4-panel sheet with calibrated metric rulers, dimensions, and projected red collision witness markers. `baozi build --render` supports the full `baozi render` option set (`--studio-ibl`, `--orbit`, `--focus-part`, `--ghost-alpha`, `--clip-plane`, hyphen/underscore mode & view aliases), and `baozi session lint/edit/apply/build` support `--kinematic-sweep`, `--sweep-samples`, and `--exempt-direct-joint-neighbors`. Session edits set the `normal_weighting` field of `set_compile_profile` to `face_weighted` or `triangle_area`.
+Compile with `baozi build housing.bzi -o housing.glb --normal-weighting face-weighted` to use logical polygon-face-weighted smooth normals. The default is `triangle-area`. Pass `--quality draft` to `baozi build` to clamp surface bake/texture resolution to 256px and AO to 4 rays while keeping exact geometry, contacts, and kinematic sweeps. Use `baozi build housing.bzi --render preview.png --quality draft` or `baozi render housing.bzi preview.png` to write a preview. Add `--layout ortho-quad --vlm-hud` for a `FRONT`/`RIGHT`/`TOP`/`ISO` sheet with calibrated metric rulers, dimensions, and projected collision markers. `--section-plane x=10mm` adds a hatched cut and keeps the positive side. Prefix the axis with `-` to keep the negative side, for example `--section-plane=-z=2cm`. The offset accepts `m`, `cm`, `mm`, or a bare value in meters. `--section-plane` and `--clip-plane` are mutually exclusive. `render --overwrite` allows replacement of an existing output.
+
+`baozi rollback --session work --to SEQ_OR_ID` restores a history commit's revision and records a new commit. Use `baozi describe material --json`, `baozi describe texture --json`, `baozi describe node --json`, `baozi describe mating --json`, or `baozi describe radial_dial --json` to look up the corresponding fields and examples. Session lint, edit, apply, and build accept `--kinematic-sweep`, `--sweep-samples`, and `--exempt-direct-joint-neighbors`. Session edits set the `normal_weighting` field of `set_compile_profile` to `face_weighted` or `triangle_area`.
 
 `baozi check` accepts one or more `.bzi` or `.json` inputs and accepts `-` once for stdin. It detects the recipe format from the content, resolves parameters, and checks references without evaluating geometry or reading external assets. `--fail-on` defaults to `error` and also accepts `warning` and `info`. Both reported and omitted diagnostics count toward the threshold. The exit status is 0 on success and 1 if any file fails. A malformed `--param` argument or a repeated parameter key is a usage error with exit status 2 and a message on stderr. `--json` returns `{passed, files}` after argument validation. Each file reports diagnostics, `dropped_diagnostics`, `max_dropped_severity`, `lowered_digest`, and expansion `stats`. Locations use 1-based lines and columns and half-open `byte_span: {start, end}` offsets in the original source. Entries without a source location use `null`. `loop_iterations` contains ordered `[name, integer]` pairs.
 

@@ -1,6 +1,6 @@
 use std::fs::{self, File};
-use std::io::Read;
-use std::path::PathBuf;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
 
 use super::{SourceResolver, builtin};
 
@@ -42,6 +42,7 @@ impl ModuleResolver for BuiltinModuleResolver {
 #[derive(Debug, Clone)]
 pub struct FsModuleResolver {
     root_dir: PathBuf,
+    entry_id: Option<String>,
 }
 
 impl FsModuleResolver {
@@ -49,7 +50,30 @@ impl FsModuleResolver {
     pub fn new(root_dir: impl Into<PathBuf>) -> Self {
         Self {
             root_dir: root_dir.into(),
+            entry_id: Some(super::ROOT_ID.into()),
         }
+    }
+
+    /// Uses the canonical entry file's directory as the sandbox root and its filename
+    /// as the entry ID for [`SourceResolver`]. Filenames outside the module path syntax
+    /// have an anonymous entry, since no import can name them.
+    pub fn for_entry(entry: &Path) -> io::Result<Self> {
+        let entry = fs::canonicalize(entry)?;
+        let root_dir = entry
+            .parent()
+            .ok_or_else(|| io::Error::other("recipe has no parent directory"))?
+            .to_owned();
+        let entry_id = entry
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|id| super::is_canonical_file_id(id))
+            .map(str::to_owned);
+        Ok(Self { root_dir, entry_id })
+    }
+
+    /// Returns the directory under which the resolver loads file modules.
+    pub fn root_dir(&self) -> &Path {
+        &self.root_dir
     }
 
     fn read(&self, id: &str, max_bytes: usize) -> Result<String, String> {
@@ -90,6 +114,10 @@ impl ModuleResolver for FsModuleResolver {
 }
 
 impl SourceResolver for FsModuleResolver {
+    fn entry_id(&self) -> Option<&str> {
+        self.entry_id.as_deref()
+    }
+
     fn resolve(&self, logical_ref: &str) -> Result<Option<String>, crate::error::ModelError> {
         self.read(
             logical_ref,

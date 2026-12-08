@@ -16,8 +16,8 @@ use baozi_model::recipe::metadata::{
 use baozi_model::recipe::{
     AnimationTrackDef, AttachToParent, AxisAlign, CavityAoSpec, CollisionProxyKind, DecalPattern,
     DecalProjection, EdgeWearSpec, FaceFeatureOp, InstanceNode, JointAuthoringDef, JointLimitsDef,
-    MotionDef, NodeDef, OscillationChannel, ParamDecl, PathSpec, RigidBodyDef, RoughnessNoiseSpec,
-    TrackValues, TransformDef,
+    JointMimicDef, MotionDef, NodeDef, OscillationChannel, ParamDecl, PathSpec, RigidBodyDef,
+    RoughnessNoiseSpec, TrackValues, TransformDef,
 };
 use baozi_model::rig::{JointDef, SkeletonDef, SkinBindDef, WeightStop, WeightStrategy};
 use baozi_model::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
@@ -376,7 +376,7 @@ fn node_ops_are_a_bijection_and_decode_minimal_and_maximal_json() {
 #[test]
 fn record_descriptors_match_the_wire_fields() {
     let kinds: BTreeSet<_> = record_kinds().iter().collect();
-    assert_eq!(kinds.len(), 56);
+    assert_eq!(kinds.len(), 58);
     for &kind in record_kinds() {
         match kind {
             R::Node => (), // Covered with the operation identity assertions.
@@ -385,6 +385,7 @@ fn record_descriptors_match_the_wire_fields() {
             R::RigidBody => check_wire(kind, roundtrip::<RigidBodyDef>),
             R::KinematicJoint => check_wire(kind, roundtrip::<JointAuthoringDef>),
             R::RevoluteLimits | R::PrismaticLimits => check_wire(kind, roundtrip::<JointLimitsDef>),
+            R::RevoluteMimic | R::PrismaticMimic => check_wire(kind, roundtrip::<JointMimicDef>),
             R::CollisionProxyKind => check_wire(kind, roundtrip::<CollisionProxyKind>),
             R::ConvexHull => check_wire(kind, |value| {
                 payload::<CollisionProxyKind>("convex_hull", value)

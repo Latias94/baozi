@@ -490,12 +490,12 @@ fn normalize_placements(placements: &mut [InstanceNode]) -> Result<(), ModelErro
     for placement in placements {
         normalize_transform(&mut placement.transform)?;
         if let Some(attach) = &mut placement.attach {
-            normalize_numbers([attach.gap_mut()])?;
+            attach.normalize()?;
         }
         if let Some(skin) = &mut placement.skin {
             procedural::normalize_skin(skin)?;
         }
-        if let Some(body) = placement.rigid_body {
+        if let Some(body) = &placement.rigid_body {
             body.validate()?;
         }
         if let Some(joint) = &mut placement.joint {

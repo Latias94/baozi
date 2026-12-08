@@ -67,6 +67,12 @@ pub const MAX_TOTAL_LOOP_ITERATIONS: usize = 4_096;
 
 /// Synchronous module source provider for the legacy control and check entry points.
 pub trait SourceResolver {
+    /// Canonical root-relative ID of the entry source, or `None` for an anonymous entry.
+    /// Defaults to `main.bzi` for existing resolvers.
+    fn entry_id(&self) -> Option<&str> {
+        Some(modules::ROOT_ID)
+    }
+
     /// Returns the UTF-8 source for a logical module, or `None` when unavailable.
     fn resolve(&self, logical_ref: &str) -> Result<Option<String>, ModelError>;
 }
@@ -319,7 +325,7 @@ pub fn parse_recipe_bzi_with_params_and_ledger(
         ledger,
         options,
         false,
-        modules::ROOT_ID,
+        resolver.entry_id(),
         &mut modules::LegacyResolver(resolver),
     )
     .map_err(|error| error.with_source(source))
@@ -386,7 +392,7 @@ pub(super) fn parse_with_ledger(
         ledger,
         options,
         source_already_charged,
-        modules::ROOT_ID,
+        NullResolver.entry_id(),
         &mut modules::LegacyResolver(&NullResolver),
     )
     .map(|(parsed, _)| parsed)
@@ -413,7 +419,7 @@ fn parse_inner(
         ledger,
         options,
         false,
-        modules::ROOT_ID,
+        resolver.entry_id(),
         &mut modules::LegacyResolver(resolver),
     )
     .map(|(parsed, _)| parsed)
@@ -425,7 +431,7 @@ fn parse_inner_with_stats(
     ledger: &mut ModelLedger,
     options: lower::Options<'_>,
     source_already_charged: bool,
-    entry_id: &str,
+    entry_id: Option<&str>,
     resolver: &mut dyn ModuleResolver,
 ) -> Result<(ParsedBziRecipe, TextCheckStats), TextError> {
     let lower::Options {

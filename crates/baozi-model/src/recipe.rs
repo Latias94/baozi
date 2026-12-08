@@ -34,7 +34,8 @@ pub use node::{FaceFeatureOp, FaceFrameOrigin, NodeDef};
 pub use params::{ParamDecl, ParamKind, ParamValue, ResolvedRecipe, TemplateBudget};
 pub use path::PathSpec;
 pub use physics::{
-    JointAuthoringDef, JointLimitsDef, KinematicJointKind, RigidBodyDef, RigidBodyKind,
+    JointAuthoringDef, JointLimitsDef, JointMimicDef, KinematicJointKind, RigidBodyDef,
+    RigidBodyKind,
 };
 pub use surface::{
     CavityAoSpec, DecalMode, DecalPattern, DecalProjection, EdgeWearSpec, FrameSpec,

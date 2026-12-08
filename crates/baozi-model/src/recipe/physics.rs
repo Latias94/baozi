@@ -11,7 +11,7 @@ use crate::math::normalize;
 pub use baozi_core::{KinematicJointKind, RigidBodyKind};
 
 /// Rigid-body mode and optional mass properties authored for a link.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RigidBodyDef {
     /// Determines how the link moves in a simulator.
@@ -26,10 +26,13 @@ pub struct RigidBodyDef {
     /// Uses fixed positive micro-inertia in place of integrating link geometry.
     #[serde(default, skip_serializing_if = "is_default")]
     pub virtual_inertia: bool,
+    /// Names of placements with which this body does not collide.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disable_collision_with: Vec<String>,
 }
 
 impl RigidBodyDef {
-    pub(crate) fn validate(self) -> Result<(), ModelError> {
+    pub(crate) fn validate(&self) -> Result<(), ModelError> {
         if self
             .mass_kg
             .into_iter()
@@ -55,7 +58,12 @@ pub struct JointMimicDef {
     #[serde(default = "default_one")]
     pub multiplier: f64,
     /// Constant offset in degrees for angular joints or meters for prismatic joints.
-    #[serde(default, skip_serializing_if = "is_default")]
+    #[serde(
+        default,
+        skip_serializing_if = "is_default",
+        alias = "offset_deg",
+        alias = "offset_m"
+    )]
     pub offset: f64,
 }
 

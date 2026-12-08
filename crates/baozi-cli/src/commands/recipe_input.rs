@@ -237,24 +237,16 @@ fn check_cancelled(cancellation: &CancellationToken) -> Result<(), SessionError>
 }
 
 pub(super) struct BziModules {
-    filesystem: Option<(PathBuf, FsModuleResolver)>,
+    filesystem: Option<FsModuleResolver>,
     inputs: RefCell<Vec<PathBuf>>,
 }
 
 impl BziModules {
     pub(super) fn for_input(path: &Path) -> io::Result<Self> {
-        let filesystem = if is_stdin(path) {
-            None
-        } else {
-            let root = fs::canonicalize(path)?
-                .parent()
-                .ok_or_else(|| io::Error::other("recipe has no parent directory"))?
-                .to_owned();
-            let resolver = FsModuleResolver::new(root.clone());
-            Some((root, resolver))
-        };
         Ok(Self {
-            filesystem,
+            filesystem: (!is_stdin(path))
+                .then(|| FsModuleResolver::for_entry(path))
+                .transpose()?,
             inputs: RefCell::default(),
         })
     }
@@ -265,13 +257,23 @@ impl BziModules {
 }
 
 impl SourceResolver for BziModules {
+    fn entry_id(&self) -> Option<&str> {
+        let resolver: &dyn SourceResolver = match &self.filesystem {
+            Some(resolver) => resolver,
+            None => &NullResolver,
+        };
+        resolver.entry_id()
+    }
+
     fn resolve(&self, logical_ref: &str) -> Result<Option<String>, ModelError> {
-        let Some((root, resolver)) = &self.filesystem else {
+        let Some(resolver) = &self.filesystem else {
             return NullResolver.resolve(logical_ref);
         };
         let source = resolver.resolve(logical_ref)?;
         if source.is_some() {
-            self.inputs.borrow_mut().push(root.join(logical_ref));
+            self.inputs
+                .borrow_mut()
+                .push(resolver.root_dir().join(logical_ref));
         }
         Ok(source)
     }

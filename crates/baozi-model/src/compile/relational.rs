@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::{Evaluated, Evaluator, Mount, Placement, Shape, union_bounds};
 use crate::error::{ModelError, ModelErrorKind};
-use crate::math::{IDENTITY, invert_affine, mul, mul_scalar, sub, translate};
+use crate::math::{IDENTITY, Mat4D, invert_affine, mul, mul_scalar, rotate_deg, sub, translate};
 use crate::mating::{MatingPatch, anchor_normal};
 use crate::recipe::{
     ALIGN_AXES_REQUIRED, AlignAnchor, AttachToParent, AxisAlign, TransformDef, UpAxis,
@@ -90,26 +90,35 @@ impl Evaluator<'_, '_> {
         child: &Arc<Evaluated>,
         attach: &AttachToParent,
     ) -> Result<Mount, ModelError> {
-        let (target, pivot, patch) = match attach {
-            AttachToParent::OnTop { gap } => self.stack_frames(parent, child, *gap)?,
+        let (frame, pivot, patch) = match attach {
+            AttachToParent::OnTop { gap } => {
+                let (target, pivot, patch) = self.stack_frames(parent, child, *gap)?;
+                (target.matrix(), pivot, patch)
+            }
             AttachToParent::Socket {
                 parent_socket,
                 child_socket,
                 gap,
+                twist_deg,
             } => {
                 let target = self.resolve_socket(parent, parent_socket)?;
                 let pivot = self.resolve_socket(child, child_socket)?;
                 let patch = MatingPatch::socket(target, parent_socket, *gap, self.recipe.up_axis);
-                (target, pivot, patch)
+                let mut frame = target.matrix();
+                if *twist_deg != 0.0 {
+                    // Local +Z is the mating socket's forward axis.
+                    frame = mul(&frame, &rotate_deg([0.0, 0.0, *twist_deg]));
+                }
+                (frame, pivot, patch)
             }
         };
-        self.build_mount(parent, target, pivot, patch)
+        self.build_mount(parent, &frame, pivot, patch)
     }
 
     fn build_mount(
         &mut self,
         parent: &Evaluated,
-        target: SocketFrame,
+        target_frame: &Mat4D,
         pivot: SocketFrame,
         mut patch: MatingPatch,
     ) -> Result<Mount, ModelError> {
@@ -123,7 +132,7 @@ impl Evaluator<'_, '_> {
             patch.normal = Some(normal);
             translate(mul_scalar(normal, patch.gap))
         };
-        let frame = mul(&shift, &target.matrix());
+        let frame = mul(&shift, target_frame);
         let child_offset = invert_affine(&pivot.matrix())?;
         invert_affine(&frame)?;
         Ok(Mount {
@@ -172,6 +181,7 @@ impl Evaluator<'_, '_> {
                     parent_socket,
                     child_socket,
                     gap,
+                    ..
                 } => {
                     let target = self.resolve_socket(&target, parent_socket)?;
                     let child = self.resolve_socket(&child, child_socket)?;
