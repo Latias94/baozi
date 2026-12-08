@@ -100,18 +100,7 @@ impl<'a> Lowerer<'a, '_> {
                 }
             }
             Form::Call(head, args) if types::is_builtin(head.text(self.source)) => {
-                let name = head.text(self.source);
-                let mut values = Vec::new();
-                for arg in args {
-                    let value = self.eval(arg)?;
-                    push(&mut values, value, self.ledger)?;
-                }
-                if let Some(profile) = sketch::eval(name, &values, span, self.ledger, self.control)?
-                {
-                    Ok(profile)
-                } else {
-                    types::eval_builtin(name, values).map_err(|error| typed_error(span, error))
-                }
+                self.eval_builtin_call(*head, args, None, span)
             }
             Form::Call(head, args) if self.callables.contains_key(head.text(self.source)) => {
                 self.call(*head, args, span)
@@ -137,7 +126,8 @@ impl<'a> Lowerer<'a, '_> {
                 };
                 Ok(Typed { ty, value })
             }
-            Form::Call(_, _) | Form::Tagged(_, _) | Form::Pipe(_) => {
+            Form::Pipe(stages) => self.pipe_expression(stages, span),
+            Form::Call(_, _) | Form::Tagged(_, _) => {
                 let name = self.geometry(expr, None, None)?;
                 Ok(Typed {
                     ty: Ty::Shape,
@@ -153,6 +143,68 @@ impl<'a> Lowerer<'a, '_> {
                 Err(TextError::invalid(span, "expected a typed expression"))
             }
         }
+    }
+
+    pub(super) fn eval_builtin_call(
+        &mut self,
+        head: Token,
+        args: &[Value],
+        profile: Option<Json>,
+        span: TextSpan,
+    ) -> Result<Typed, TextError> {
+        let name = head.text(self.source);
+        let args = types::builtin_arguments(name, args, profile.is_some(), self.source, head.span)?;
+        let mut values = Vec::new();
+        if let Some(profile) = profile {
+            push(
+                &mut values,
+                Typed {
+                    ty: Ty::Profile,
+                    value: Val::Profile(profile),
+                },
+                self.ledger,
+            )?;
+        }
+        for arg in args {
+            let value = self.eval(arg)?;
+            push(&mut values, value, self.ledger)?;
+        }
+        if let Some(profile) = sketch::eval(name, &values, span, self.ledger, self.control)? {
+            Ok(profile)
+        } else {
+            types::eval_builtin(name, values).map_err(|error| typed_error(span, error))
+        }
+    }
+
+    pub(super) fn eval_node_call(
+        &mut self,
+        token: Token,
+        args: &[Value],
+        id: usize,
+        source: Option<&str>,
+    ) -> Result<Json, TextError> {
+        let mut value = self.node_call(token, args, id, source)?;
+        let node = value.as_object_mut().expect("node call lowers to a record");
+        if node["op"] == "array_radial" && !node.contains_key("angle_deg") {
+            self.generated_argument(node, id, "angle_deg", Json::from(360.0), token.span)?;
+        }
+        Ok(value)
+    }
+
+    pub(super) fn generated_argument(
+        &mut self,
+        node: &mut Map<String, Json>,
+        id: usize,
+        key: &str,
+        value: Json,
+        span: TextSpan,
+    ) -> Result<(), TextError> {
+        self.ensure_unique(node, key, span)?;
+        self.json_bytes.field(key, !node.is_empty())?;
+        self.json_bytes.value(&value)?;
+        let child = self.map.key(id, key, self.ledger)?;
+        self.origin(child, span, None)?;
+        Ok(self.insert_fixed(node, key, value)?)
     }
 
     pub(super) fn active_branch<'v, T>(

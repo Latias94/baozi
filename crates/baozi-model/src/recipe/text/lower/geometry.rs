@@ -1,6 +1,8 @@
 use super::*;
 use crate::recipe::metadata::{self, MutualExclusionGroup};
 use crate::recipe::text::sugar;
+use crate::recipe::text::sugar::positional::{profile_pipe_field, unsupported_profile_pipe};
+use crate::recipe::text::types;
 
 mod material;
 mod operations;
@@ -63,22 +65,21 @@ impl<'a> Lowerer<'a, '_> {
         stages: &[Value],
         local: bool,
     ) -> Result<String, TextError> {
-        let mut upstream = None;
-        for (index, stage) in stages.iter().enumerate() {
+        let result = self.lower_pipeline(stages, span, |this, index, stage| {
             let last = index + 1 == stages.len();
-            let dest = if last {
+            Ok(if last {
                 Some(Destination {
-                    key: self.copy_string(key)?,
+                    key: this.copy_string(key)?,
                     key_span: Some(span),
                     hidden: local,
                 })
             } else if matches!(&stage.kind, Form::Call(..) | Form::Tagged(..)) {
-                let limit = local.then_some(self.limits.max_def_name_bytes);
+                let limit = local.then_some(this.limits.max_def_name_bytes);
                 let name = write_name(
                     format_args!("{key}.__pipe_{index}"),
                     span,
                     limit,
-                    self.ledger,
+                    this.ledger,
                 )?;
                 Some(Destination {
                     key: name,
@@ -87,10 +88,98 @@ impl<'a> Lowerer<'a, '_> {
                 })
             } else {
                 None
-            };
-            upstream = Some(self.geometry(stage, upstream.as_deref(), dest)?);
+            })
+        })?;
+        shape_name(result, stages.last().map_or(span, |stage| stage.span))
+    }
+
+    pub(super) fn pipe_expression(
+        &mut self,
+        stages: &[Value],
+        span: TextSpan,
+    ) -> Result<Typed, TextError> {
+        self.lower_pipeline(stages, span, |_, _, _| Ok(None))
+    }
+
+    fn lower_pipeline(
+        &mut self,
+        stages: &[Value],
+        span: TextSpan,
+        mut destination: impl FnMut(&mut Self, usize, &Value) -> Result<Option<Destination>, TextError>,
+    ) -> Result<Typed, TextError> {
+        let mut input = None;
+        for (index, stage) in stages.iter().enumerate() {
+            let value = self.lower_stage(stage, input, |this| destination(this, index, stage))?;
+            input = Some((value, stage.span));
         }
-        upstream.ok_or_else(|| TextError::invalid(span, "empty shape definition"))
+        input
+            .map(|(value, _)| value)
+            .ok_or_else(|| TextError::invalid(span, "empty pipeline"))
+    }
+
+    fn lower_stage(
+        &mut self,
+        stage: &Value,
+        input: Option<(Typed, TextSpan)>,
+        destination: impl FnOnce(&mut Self) -> Result<Option<Destination>, TextError>,
+    ) -> Result<Typed, TextError> {
+        let name = match input {
+            Some((
+                Typed {
+                    value: Val::Profile(profile),
+                    ..
+                },
+                input_span,
+            )) => {
+                self.step(stage.span)?;
+                if let Form::Call(head, args) = &stage.kind
+                    && types::is_profile_operation(head.text(self.source))
+                {
+                    return self.eval_builtin_call(*head, args, Some(profile), stage.span);
+                }
+                let dest = destination(self)?;
+                self.profile_node(stage, profile, input_span, dest)?
+            }
+            Some((value, span)) => {
+                let Val::Shape(source) = value.value else {
+                    return Err(TextError::coded(
+                        "bzi.type_mismatch",
+                        span,
+                        format!(
+                            "left side of `|` must be a shape or profile, found {}",
+                            value.ty,
+                        ),
+                    ));
+                };
+                let dest = destination(self)?;
+                self.geometry(stage, Some(&source), dest)?
+            }
+            None => {
+                let is_node = match &stage.kind {
+                    Form::Call(head, _) => {
+                        let name = head.text(self.source);
+                        !types::is_builtin(name) && !self.callables.contains_key(name)
+                    }
+                    Form::Tagged(head, _) => !matches!(head.text(self.source), "profile" | "path"),
+                    _ => false,
+                };
+                if is_node {
+                    let dest = destination(self)?;
+                    self.geometry(stage, None, dest)?
+                } else {
+                    let value = self.eval(stage)?;
+                    let Val::Shape(name) = value.value else {
+                        return Ok(value);
+                    };
+                    let dest = destination(self)?;
+                    self.alias(name, dest, stage.span)?
+                }
+            }
+        };
+        Ok(Typed {
+            ty: Ty::Shape,
+            value: Val::Shape(name),
+        })
     }
 
     pub(super) fn geometry(
@@ -101,19 +190,6 @@ impl<'a> Lowerer<'a, '_> {
     ) -> Result<String, TextError> {
         let span = expr.span;
         self.control.check()?;
-        if let Form::Pipe(stages) = &expr.kind {
-            let mut destination = destination;
-            let mut source = upstream.map(|name| self.copy_string(name)).transpose()?;
-            for (index, stage) in stages.iter().enumerate() {
-                let dest = if index + 1 == stages.len() {
-                    destination.take()
-                } else {
-                    None
-                };
-                source = Some(self.geometry(stage, source.as_deref(), dest)?);
-            }
-            return source.ok_or_else(|| TextError::invalid(span, "empty geometry pipe"));
-        }
         match &expr.kind {
             Form::Call(head, args) => {
                 let raw = head.text(self.source);
@@ -136,7 +212,7 @@ impl<'a> Lowerer<'a, '_> {
                 }
                 let destination = self.destination(destination, span, raw)?;
                 let id = self.begin_definition(&destination, span)?;
-                let mut json = self.node_call(*head, args, id, upstream)?;
+                let mut json = self.eval_node_call(*head, args, id, upstream)?;
                 self.complete_segments(&mut json, id, span)?;
                 self.store_node(destination, json)
             }
@@ -178,6 +254,73 @@ impl<'a> Lowerer<'a, '_> {
             }
             _ => Err(TextError::invalid(span, "expected an operation after `|`")),
         }
+    }
+
+    fn profile_node(
+        &mut self,
+        stage: &Value,
+        profile: Json,
+        input_span: TextSpan,
+        destination: Option<Destination>,
+    ) -> Result<String, TextError> {
+        let head = match &stage.kind {
+            Form::Call(head, _) | Form::Tagged(head, _) => *head,
+            _ => {
+                return Err(TextError::invalid(
+                    stage.span,
+                    "expected an operation after `|`",
+                ));
+            }
+        };
+        let name = head.text(self.source);
+        let field = profile_pipe_field(name).ok_or_else(|| {
+            TextError::coded("bzi.pipe_stage", head.span, unsupported_profile_pipe(name))
+        })?;
+        let profile = profile_pipe_argument(profile, name, input_span, self.ledger, self.control)?;
+        let destination = self.destination(destination, stage.span, name)?;
+        let id = self.begin_definition(&destination, stage.span)?;
+        let mut json = match &stage.kind {
+            Form::Call(_, args) => {
+                let call = sugar::node_layouts(name).expect("profile transition layout");
+                let bound = call.bind(
+                    head,
+                    args,
+                    Some(field),
+                    self.source,
+                    self.ledger,
+                    self.control,
+                )?;
+                let mut node = self.node_head(name, id, head.span)?;
+                for (arg, slot) in bound.positionals.iter().zip(bound.slots) {
+                    self.argument(
+                        &mut node,
+                        id,
+                        slot.key(),
+                        arg,
+                        slot.rule(call.record, Some(call.variant)),
+                    )?;
+                }
+                for keyword in &bound.keywords {
+                    self.argument(
+                        &mut node,
+                        id,
+                        keyword.field.name,
+                        keyword.value,
+                        Rule::from_field(keyword.field, None),
+                    )?;
+                }
+                bound.release(self.ledger);
+                Json::Object(node)
+            }
+            Form::Tagged(_, fields) => {
+                self.record(fields, Rule::Record(Record::Node), id, Some(head), None)?
+            }
+            _ => unreachable!("validated profile transition"),
+        };
+        let node = json.as_object_mut().expect("geometry lowers to a record");
+        self.generated_argument(node, id, field, profile, input_span)?;
+        self.complete_segments(&mut json, id, stage.span)?;
+        self.store_node(destination, json)
     }
 
     fn alias(
@@ -307,6 +450,69 @@ impl<'a> Lowerer<'a, '_> {
         }
         Ok(material_slots)
     }
+}
+
+fn profile_pipe_argument(
+    profile: Json,
+    op: &str,
+    span: TextSpan,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<Json, TextError> {
+    let Json::Object(mut rings) = profile else {
+        return Err(TextError::at(
+            ModelError::new(
+                ModelErrorKind::InvalidProfile,
+                format!("{op} requires a single connected profile"),
+            ),
+            span,
+        ));
+    };
+    if op == "extrude" {
+        return Ok(Json::Object(rings));
+    }
+    if rings
+        .get("holes")
+        .and_then(Json::as_array)
+        .is_some_and(|holes| !holes.is_empty())
+    {
+        return Err(TextError::at(
+            ModelError::new(
+                ModelErrorKind::InvalidProfile,
+                "revolve requires a profile without holes",
+            ),
+            span,
+        ));
+    }
+    // Match the profile vertex tolerance in metres when snapping radii to the axis.
+    const AXIS_EPSILON: f64 = 1e-12;
+    let mut outer = rings
+        .remove("outer")
+        .expect("normalized profile outer ring");
+    let points = outer
+        .as_array_mut()
+        .expect("profile outer ring is an array");
+    ledger.charge_work(points.len())?;
+    for point in points.iter_mut() {
+        control.check()?;
+        let radius = point[0].as_f64().expect("normalized profile X coordinate");
+        if radius < -AXIS_EPSILON {
+            return Err(TextError::at(
+                ModelError::new(
+                    ModelErrorKind::InvalidProfile,
+                    format!(
+                        "revolve profile has negative X ({radius} m), beyond the {AXIS_EPSILON:e} m tolerance of the axis X = 0. Keep the profile on the X >= 0 side"
+                    ),
+                ),
+                span,
+            ));
+        }
+        if radius.abs() <= AXIS_EPSILON {
+            point[0] = Json::from(0.0);
+        }
+    }
+    points.dedup();
+    Ok(outer)
 }
 
 pub(super) fn shape_name(value: Typed, span: TextSpan) -> Result<String, TextError> {
