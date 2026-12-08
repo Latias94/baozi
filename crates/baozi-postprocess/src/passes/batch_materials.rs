@@ -224,7 +224,7 @@ fn placement_groups(
                     && !scene[*parent].is_site
                     && frames.contact[parent.index()].can_receive(roles)
             });
-            let static_root = node.parent.is_none() && can_move && !roles.is_collision();
+            let static_root = node.parent.is_none() && can_move && roles.is_visual();
             let scope = if static_root {
                 PlacementScope::StaticRoot
             } else {

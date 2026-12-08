@@ -245,12 +245,11 @@ fn builds_a_bevy_csg_assembly_with_lint_and_two_previews() {
     let inspected = read_report(&inspect);
     assert_eq!(inspected["format"], "gltf");
     assert_eq!(inspected["diagnostics"], json!([]));
-    assert!(
-        inspected["counts"]["meshes"].as_u64().unwrap() >= 2,
-        "{inspected}"
-    );
-    assert!(
-        inspected["counts"]["triangles"].as_u64().unwrap() > 24,
+    assert_eq!(inspected["counts"]["meshes"], 1, "{inspected}");
+    assert_eq!(inspected["counts"]["triangles"], 36, "{inspected}");
+    assert_eq!(
+        inspected["bounds"],
+        json!({"min": [-1.0, 0.0, -1.0], "max": [3.5, 2.0, 1.0]}),
         "{inspected}"
     );
 }

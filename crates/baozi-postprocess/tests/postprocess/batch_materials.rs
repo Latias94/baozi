@@ -176,6 +176,10 @@ fn batches_static_roots_at_identity_without_disturbing_other_attachments() {
             // Keep the visual placements movable while their owner also carries a collider.
             scene[keep].collision_role = GeometryRoleFlags::VISUAL;
             scene[absorbed].collision_role = GeometryRoleFlags::VISUAL;
+        } else if x > 0.0 {
+            // Standard BZI top-level nodes carry SOLID_DEFAULT (VISUAL | COLLIDER | STRUCTURAL_MASS).
+            scene[keep].collision_role = GeometryRoleFlags::SOLID_DEFAULT;
+            scene[absorbed].collision_role = GeometryRoleFlags::SOLID_DEFAULT;
         }
         scene[absorbed].instance_transforms = Some(vec![translated(1.0).transform]);
         let original = scene.clone();
