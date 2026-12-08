@@ -62,9 +62,18 @@ fn blender_principled_factors_survive_glb_with_diagnosed_map_losses() {
         &[
             UNIT_SCALE,
             POSITION_PRECISION,
-            ("gltf.texture_role", "material 0 Metallic binding"),
-            ("gltf.texture_role", "material 0 Roughness binding"),
-            ("gltf.texture_role", "material 0 Opacity binding"),
+            (
+                "gltf.texture_role",
+                "material 0 (Principled) Metallic binding",
+            ),
+            (
+                "gltf.texture_role",
+                "material 0 (Principled) Roughness binding",
+            ),
+            (
+                "gltf.texture_role",
+                "material 0 (Principled) Opacity binding",
+            ),
         ],
     );
     let material = drawn_material(&copy, "Principled");
@@ -84,11 +93,20 @@ fn max_shader_profiles_preserve_factors_and_diagnose_unpacked_maps_in_glb() {
         &[
             UNIT_SCALE,
             POSITION_PRECISION,
-            ("gltf.texture_role", "material 0 Glossiness binding"),
-            ("gltf.texture_role", "material 0 Opacity binding"),
-            ("gltf.texture_role", "material 1 Roughness binding"),
-            ("gltf.texture_role", "material 2 Specular binding"),
-            ("gltf.texture_role", "material 2 Glossiness binding"),
+            (
+                "gltf.texture_role",
+                "material 0 (Physical) Glossiness binding",
+            ),
+            ("gltf.texture_role", "material 0 (Physical) Opacity binding"),
+            ("gltf.texture_role", "material 1 (Metal) Roughness binding"),
+            (
+                "gltf.texture_role",
+                "material 2 (Specular) Specular binding",
+            ),
+            (
+                "gltf.texture_role",
+                "material 2 (Specular) Glossiness binding",
+            ),
         ],
     );
     assert_eq!(copy.materials.len(), 5);
@@ -249,8 +267,14 @@ fn stingray_map_replacement_factors_and_color_maps_survive_glb() {
         &[
             UNIT_SCALE,
             POSITION_PRECISION,
-            ("gltf.texture_role", "material 0 Metallic binding"),
-            ("gltf.texture_role", "material 0 Roughness binding"),
+            (
+                "gltf.texture_role",
+                "material 0 (Stingray) Metallic binding",
+            ),
+            (
+                "gltf.texture_role",
+                "material 0 (Stingray) Roughness binding",
+            ),
         ],
     );
     let stingray = drawn_material(&copy, "Stingray");
