@@ -4,10 +4,11 @@ use crate::error::{ModelError, ModelErrorKind};
 use crate::material::MaterialSlotId;
 use crate::mesh::PolyMesh;
 use crate::primitives::*;
-use crate::recipe::NodeDef;
+use crate::recipe::{NodeDef, UpAxis};
 
 pub(super) fn build(
     op: &NodeDef,
+    up_axis: UpAxis,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<Option<PolyMesh>, ModelError> {
@@ -112,6 +113,7 @@ pub(super) fn build(
             sections,
             *closed,
             *resample_segments,
+            up_axis,
             MaterialSlotId(0),
             ledger,
             control,

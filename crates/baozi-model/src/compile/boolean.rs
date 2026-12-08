@@ -5,11 +5,13 @@ use super::{Evaluated, Evaluator, Placement, Shape, union_bounds};
 use crate::budget::{ModelLedger, product};
 use crate::csg::{BooleanOp, CsgControl, CsgEngineKind, ManifoldSolid};
 use crate::error::{DiagnosticSeverity, ModelDiagnostic, ModelError};
+use crate::material::MaterialSlotId;
 use crate::math::{
     IDENTITY, Mat4D, Vec3D, add, cross, det3, dot, invert_affine, mul, mul_scalar, position_key,
     sub,
 };
-use crate::mesh::VolumeSum;
+use crate::mesh::{FaceId, VolumeSum};
+use crate::recipe::NodeDef;
 
 impl Evaluator<'_, '_> {
     pub(super) fn evaluate_boolean(
@@ -44,10 +46,132 @@ impl Evaluator<'_, '_> {
         }
         let mut target = self.boolean_operand(left, engine)?;
         target.stamp_origin(left_name, &mut self.ledger, self.control)?;
+        if op == BooleanOp::Difference {
+            self.inherit_tool_material(&target, &mut cutter)?;
+        }
         let solid = target.boolean(&cutter, op, engine, &mut self.ledger, self.control)?;
-        self.diagnose_boolean(name, &target, &solid, op)?;
+        if op != BooleanOp::Union || !self.is_union_fold_step(name) {
+            self.diagnose_boolean(name, &target, &solid, op)?;
+        }
         let bounds = solid.bounds();
         Ok(Evaluated::new(Shape::Solid(Arc::new(solid)), bounds))
+    }
+
+    fn is_union_fold_step(&self, name: &str) -> bool {
+        // The text front end names left-fold steps using one definition site and
+        // a consecutive step index. The last step can use the authored destination.
+        let Some((prefix, step)) = name.rsplit_once("_bool_") else {
+            return false;
+        };
+        let Some((owner, _)) = prefix.split_once('.') else {
+            return false;
+        };
+        let Some(site) = prefix
+            .rsplit('.')
+            .next()
+            .and_then(|site| site.strip_prefix("__d"))
+        else {
+            return false;
+        };
+        if site.parse::<usize>().is_err() {
+            return false;
+        }
+        let Some(next) = step
+            .parse::<usize>()
+            .ok()
+            .and_then(|step| step.checked_add(1))
+        else {
+            return false;
+        };
+        let continues = |key: &str| matches!(self.recipe.defs.get(key), Some(NodeDef::Boolean { op: BooleanOp::Union, left, .. }) if left == name);
+        continues(owner) || continues(&format!("{prefix}_bool_{next}"))
+    }
+
+    pub(super) fn inherit_tool_material(
+        &mut self,
+        target: &ManifoldSolid,
+        tool: &mut ManifoldSolid,
+    ) -> Result<(), ModelError> {
+        if target.is_empty() || tool.is_empty() {
+            return Ok(());
+        }
+        let tool_slots = self.solid_slots(tool)?;
+        if !tool_slots.contains_key(&MaterialSlotId(0)) {
+            return Ok(());
+        }
+        let target_slots = self.solid_slots(target)?;
+        let mut painted = target_slots.keys().copied().filter(|slot| slot.0 != 0);
+        let Some(mut material) = painted.next() else {
+            return Ok(());
+        };
+        if painted.next().is_some() || target_slots.contains_key(&MaterialSlotId(0)) {
+            // Use surviving area, as the Boolean's provenance may retain deleted faces.
+            let surface = target.to_poly_mesh(&IDENTITY, &mut self.ledger, self.control)?;
+            let mut areas = BTreeMap::<MaterialSlotId, VolumeSum>::new();
+            for (i, face) in surface.faces.iter().enumerate() {
+                self.control.check()?;
+                if face.meta.material.0 != 0 {
+                    self.ledger.charge_work(face.corners.len())?;
+                    let area = surface.face_area(FaceId(i as u32))?;
+                    areas.entry(face.meta.material).or_default().add(area);
+                }
+            }
+            let Some(best) = areas.into_iter().max_by(|(a, area_a), (b, area_b)| {
+                area_a.total.total_cmp(&area_b.total).then_with(|| b.cmp(a))
+            }) else {
+                return Ok(());
+            };
+            material = best.0;
+        }
+        if tool_slots.len() == 1 {
+            tool.apply_material_override(material);
+        } else {
+            let mut surface = tool.to_poly_mesh(&IDENTITY, &mut self.ledger, self.control)?;
+            self.ledger.charge_work(surface.faces.len())?;
+            for face in &mut surface.faces {
+                self.control.check()?;
+                if face.meta.material.0 == 0 {
+                    face.meta.material = material;
+                }
+            }
+            *tool = ManifoldSolid::from_mesh(
+                &surface,
+                &IDENTITY,
+                None,
+                &mut self.ledger,
+                self.control,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn solid_slots(
+        &mut self,
+        solid: &ManifoldSolid,
+    ) -> Result<BTreeMap<MaterialSlotId, ()>, ModelError> {
+        let mut slots = BTreeMap::new();
+        for run in solid.provenance().runs.values() {
+            self.control.check()?;
+            let mut record = |slot| -> Result<(), ModelError> {
+                self.ledger
+                    .charge_work(1 + slots.len().max(1).ilog2() as usize)?;
+                if let std::collections::btree_map::Entry::Vacant(entry) = slots.entry(slot) {
+                    self.ledger
+                        .charge_memory(size_of::<MaterialSlotId>() + 32)?;
+                    entry.insert(());
+                }
+                Ok(())
+            };
+            if let Some(slot) = run.material_override {
+                record(slot)?;
+            } else {
+                for triangle in &run.leaf.triangles {
+                    self.control.check()?;
+                    record(triangle.meta.material)?;
+                }
+            }
+        }
+        Ok(slots)
     }
 
     pub(super) fn diagnose_boolean(
@@ -85,7 +209,7 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    fn geometry_warning(&mut self, name: &str, code: &str, message: String) {
+    pub(super) fn geometry_warning(&mut self, name: &str, code: &str, message: String) {
         self.diagnostics.push(ModelDiagnostic {
             code: code.into(),
             severity: DiagnosticSeverity::Warning,
@@ -169,11 +293,14 @@ impl GroupCut<'_> {
             return Ok((Shape::Solid(Arc::new(target)), None));
         }
         target.stamp_origin(self.source, &mut eval.ledger, eval.control)?;
-        let cutter = eval.place_solid(
+        let mut cutter = eval.place_solid(
             &Shape::Solid(Arc::new(self.cutter.clone())),
             &invert_affine(source_world)?,
             None,
         )?;
+        if self.op == BooleanOp::Difference {
+            eval.inherit_tool_material(&target, &mut cutter)?;
+        }
         let cut = target.boolean(
             &cutter,
             self.op,

@@ -103,6 +103,9 @@ impl<'a> Body<'a> {
             Value::Bool(flag) => Ok(Rep::inline(BOOL, u32::from(*flag))),
             Value::Int(number) => Ok(Rep::inline(INT, *number as u32)),
             Value::Float(number) => Ok(Rep::inline(FLOAT, number.to_bits())),
+            Value::FloatWithPreciseLiteral(number) => {
+                Ok(Rep::inline(FLOAT, (*number as f32).to_bits()))
+            }
             Value::String(text) => Ok(Rep::inline(STRING, tables.string(text, ctx)?)),
             Value::Token(text) => Ok(Rep::inline(TOKEN, tables.token(text, ctx)?)),
             Value::Asset(path) => Ok(Rep::inline(ASSET, tables.token(path, ctx)?)),

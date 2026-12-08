@@ -12,11 +12,12 @@ use crate::math::{
 };
 use crate::mesh::PolyMesh;
 use crate::profile::{Profile2D, TriangulationScratch, triangulate_loops};
-use crate::recipe::TransformDef;
+use crate::recipe::{TransformDef, UpAxis};
 
 use super::{invalid_primitive, sections::SectionMesh};
 
-/// An XZ sketch placed by a scale, fixed-axis XYZ rotation, and translation.
+/// A sketch on the plane perpendicular to the recipe's up axis, placed by a
+/// scale, fixed-axis XYZ rotation, and translation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LoftSection {
@@ -39,24 +40,45 @@ struct Ring {
     seam: Option<usize>,
 }
 
-// Split the longest remaining subedge, with input order breaking ties. Original
-// vertices are copied exactly; extra samples divide each edge into equal pieces.
 fn samples(
     points: &[[f64; 2]],
     n: usize,
-    scale: Vec3D,
+    scale: [f64; 2],
     control: CsgControl<'_>,
     authored: &mut Vec<bool>,
 ) -> Result<Vec<[f64; 2]>, ModelError> {
     if points.len() == n {
         return Ok(points.to_vec());
     }
-    authored.resize(n, true);
     let lengths: Vec<_> = points
         .iter()
         .zip(points.iter().cycle().skip(1))
-        .map(|(a, b)| ((b[0] - a[0]) * scale[0]).hypot((b[1] - a[1]) * scale[2]))
+        .map(|(a, b)| ((b[0] - a[0]) * scale[0]).hypot((b[1] - a[1]) * scale[1]))
         .collect();
+    let mut result = Vec::with_capacity(n);
+    let interpolate = |edge: usize, t: f64| {
+        let a = points[edge];
+        let b = points[(edge + 1) % points.len()];
+        std::array::from_fn(|axis| a[axis] + (b[axis] - a[axis]) * t)
+    };
+    if points.len() > n {
+        let perimeter: f64 = lengths.iter().sum();
+        let mut edge = 0;
+        let mut start = 0.0;
+        for j in 0..n {
+            control.check()?;
+            let station = perimeter * (j as f64 / n as f64);
+            while edge + 1 < points.len() && station >= start + lengths[edge] {
+                start += lengths[edge];
+                edge += 1;
+            }
+            result.push(interpolate(edge, (station - start) / lengths[edge]));
+        }
+        return Ok(result);
+    }
+
+    // When increasing the count, keep authored corners and split the longest remaining subedge.
+    authored.resize(n, true);
     let mut counts = vec![1; points.len()];
     for _ in points.len()..n {
         control.check()?;
@@ -68,18 +90,12 @@ fn samples(
         }
         counts[longest] += 1;
     }
-    let mut result = Vec::with_capacity(n);
     for (i, count) in counts.into_iter().enumerate() {
         control.check()?;
-        let a = points[i];
-        let b = points[(i + 1) % points.len()];
-        result.push(a);
+        result.push(points[i]);
         for k in 1..count {
-            let t = k as f64 / count as f64;
             authored[result.len()] = false;
-            result.push(std::array::from_fn(|axis| {
-                a[axis] + (b[axis] - a[axis]) * t
-            }));
+            result.push(interpolate(i, k as f64 / count as f64));
         }
     }
     Ok(result)
@@ -89,6 +105,7 @@ impl Ring {
     fn new(
         s: &LoftSection,
         n: usize,
+        up_axis: UpAxis,
         ledger: &ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Self, ModelError> {
@@ -102,18 +119,29 @@ impl Ring {
             ));
         }
         let mut authored = Vec::with_capacity(n);
-        let sketch = samples(&s.profile.outer, n, t.scale, control, &mut authored)?;
+        let v_index = if up_axis == UpAxis::PosZ { 1 } else { 2 };
+        let mut v_axis = [0.0; 3];
+        v_axis[v_index] = 1.0;
+        let sketch = samples(
+            &s.profile.outer,
+            n,
+            [t.scale[0], t.scale[v_index]],
+            control,
+            &mut authored,
+        )?;
         let basis = PlanarUvBasis {
             origin: t.translate,
             u_axis: normalize(transform_vec(&mat, [1.0, 0.0, 0.0])).unwrap(),
-            v_axis: normalize(transform_vec(&mat, [0.0, 0.0, 1.0])).unwrap(),
+            v_axis: normalize(transform_vec(&mat, v_axis)).unwrap(),
             texels_per_meter: 1.0,
         };
         let mut points = Vec::with_capacity(n);
         let mut projected = Vec::with_capacity(n);
-        for &[x, z] in &sketch {
+        for &[x, v] in &sketch {
             control.check()?;
-            let p = transform_point(&mat, [x, 0.0, z]);
+            let mut local = [x, 0.0, 0.0];
+            local[v_index] = v;
+            let p = transform_point(&mat, local);
             points.push(p);
             let d = sub(p, points[0]);
             projected.push([dot(d, basis.u_axis), dot(d, basis.v_axis)]);
@@ -168,8 +196,9 @@ impl Ring {
     }
 }
 
-/// Connects placed profile sections with welded quads. Resampling retains every original
-/// corner. Without two explicit seams a link uses minimum squared world-space distance.
+/// Connects XZ profile sections with welded quads. Upsampling retains the original corners.
+/// Downsampling samples at equal intervals along the placed perimeter. Without two explicit
+/// seams a link uses minimum squared world-space distance.
 /// Side UVs measure distance around each section and along each matched vertex rail.
 pub fn make_loft(
     sections: &[LoftSection],
@@ -183,6 +212,7 @@ pub fn make_loft(
         sections,
         closed,
         resample_segments,
+        UpAxis::PosY,
         material,
         ledger,
         CsgControl {
@@ -197,6 +227,7 @@ impl PolyMesh {
         sections: &[LoftSection],
         closed: bool,
         resample_segments: Option<u32>,
+        up_axis: UpAxis,
         material: MaterialSlotId,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
@@ -216,23 +247,24 @@ impl PolyMesh {
                 return Err(invalid_primitive("loft sections cannot contain holes"));
             }
             let m = s.profile.outer.len();
-            if n < 3 || m > n || (resample_segments.is_none() && m != n) {
+            if n < 3 || (resample_segments.is_none() && m != n) {
                 return Err(invalid_primitive(
-                    "loft sampling must retain all corners and produce equal ring sizes",
+                    "loft sections require at least three samples and equal ring sizes without resampling",
                 ));
             }
+            ledger.charge_work(product(m, m)?)?;
             if s.seam_index.is_some_and(|i| i >= n) {
                 return Err(invalid_primitive("loft seam index out of range"));
             }
         }
         let square_work = product(r, product(n, n)?)?;
-        // Original and realized profile validation, sample allocation, and shift comparisons.
-        ledger.charge_work(product(4, square_work)?)?;
+        // Realized profile validation, sample allocation, and shift comparisons.
+        ledger.charge_work(product(3, square_work)?)?;
         let mut mesh = SectionMesh::new(n, 0, r, closed, material, ledger)?;
         let mut rings = Vec::with_capacity(r);
         for s in sections {
             control.check()?;
-            rings.push(Ring::new(s, n, ledger, control)?);
+            rings.push(Ring::new(s, n, up_axis, ledger, control)?);
         }
         let links = r - usize::from(!closed);
         let mut offsets = vec![0; r];

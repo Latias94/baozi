@@ -271,21 +271,32 @@ fn imported_mjcf_joint_pivot_and_reference_survive_pose_evaluation() {
             );
         }
     }
-    for target in ["pivot.urdf", "pivot.mjcf"] {
-        let (_, report) = Exporter::default()
-            .export_to_memory(target, &scene)
-            .unwrap();
-        assert!(report.has_losses());
-        assert!(report.diagnostics.iter().any(|diagnostic| {
-            diagnostic.message.contains("ref") && diagnostic.message.contains("pivot")
-        }));
-        assert!(
-            Exporter::default()
-                .with_mode(ExportMode::Strict)
-                .export_to_memory(target, &scene)
-                .is_err()
-        );
-    }
+    let strict = Exporter::default().with_mode(ExportMode::Strict);
+    let (_, report) = Exporter::default()
+        .export_to_memory("pivot.urdf", &scene)
+        .unwrap();
+    assert!(report.has_losses());
+    assert!(report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.message.contains("ref") && diagnostic.message.contains("pivot")
+    }));
+    assert!(strict.export_to_memory("pivot.urdf", &scene).is_err());
+
+    let (mjcf, _) = Exporter::default()
+        .export_to_memory("pivot.mjcf", &scene)
+        .unwrap();
+    let xml = std::str::from_utf8(&mjcf.primary).unwrap();
+    let pivot = xml
+        .lines()
+        .find(|line| line.contains("<joint name=\"pivot\""))
+        .unwrap();
+    let reference = pivot
+        .split_once("ref=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    assert_close([reference.parse().unwrap()], [PI / 6.0], 1e-12);
 }
 
 #[cfg(not(target_family = "wasm"))]

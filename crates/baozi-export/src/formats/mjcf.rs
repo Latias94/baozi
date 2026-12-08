@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write;
 
-use baozi_core::{JointActuatorMode, KinematicJointKind, Scene};
+use baozi_core::{JointActuator, JointActuatorMode, KinematicJointKind, Scene};
 
 use super::robotics::{self, Joint, Link, MeshAsset, Numbers, Target, XmlAttr};
 use crate::{ExportContext, ExportError, ExportFormatInfo, FormatExporter};
@@ -109,6 +109,19 @@ fn validate_joint_endpoints(scene: &Scene, ctx: &ExportContext<'_>) -> Result<()
     Ok(())
 }
 
+fn active_actuator(joint: &Joint<'_>) -> Option<JointActuator> {
+    let authored = joint.authored?;
+    authored
+        .actuator
+        .filter(|actuator| authored.mimic.is_none() && actuator.mode != JointActuatorMode::Passive)
+}
+
+fn position_range(joint: &Joint<'_>) -> Option<[f64; 2]> {
+    let limits = joint.limits?;
+    let reference = joint.qpos0.unwrap_or(0.0);
+    Some([limits.lower + reference, limits.upper + reference])
+}
+
 fn write_actuators(
     links: &[Link<'_>],
     ctx: &mut ExportContext<'_>,
@@ -117,17 +130,13 @@ fn write_actuators(
     let mut open = false;
     for joint in links.iter().filter_map(|link| link.joint.as_ref()) {
         ctx.check_cancelled()?;
-        let Some(authored) = joint.authored.filter(|j| j.mimic.is_none()) else {
-            continue;
-        };
-        let Some(actuator) = authored.actuator else {
+        let Some(actuator) = active_actuator(joint) else {
             continue;
         };
         let kind = match actuator.mode {
             JointActuatorMode::Position => "position",
             JointActuatorMode::Velocity => "velocity",
             JointActuatorMode::Torque => "motor",
-            JointActuatorMode::Passive => continue,
             _ => return Err(ExportError::invalid_data("unsupported MJCF actuator mode")),
         };
         let effort = actuator.effort.or(joint.effort);
@@ -146,39 +155,57 @@ fn write_actuators(
             open = true;
         }
         write!(writer, "    <{kind} joint=\"{}\"", XmlAttr(&joint.name))?;
-        let kp = (kind == "position").then_some(actuator.kp).flatten();
-        let kv = match actuator.mode {
-            JointActuatorMode::Position => actuator.kd,
-            JointActuatorMode::Velocity => actuator.kd.or(actuator.kp),
-            _ => None,
+        let gear = actuator.gear.unwrap_or(1.0);
+        let gear_magnitude = gear.abs();
+        // The transmission scales the measured motion and the output effort.
+        // Preserve the default joint gain when both sides of the servo are geared.
+        let default_gain = (gear_magnitude != 1.0).then_some(1.0);
+        let (kp, kv) = match actuator.mode {
+            JointActuatorMode::Position => (actuator.kp.or(default_gain), actuator.kd),
+            JointActuatorMode::Velocity => (None, actuator.kd.or(actuator.kp).or(default_gain)),
+            _ => (None, None),
         };
-        for (attribute, value) in [("kp", kp), ("kv", kv), ("gear", actuator.gear)] {
-            if let Some(value) = value {
+        for (attribute, gain) in [("kp", kp), ("kv", kv)] {
+            if let Some(gain) = gain {
+                let value = gain / gear_magnitude / gear_magnitude;
+                if !value.is_finite() || (value == 0.0 && gain > 0.0) {
+                    return Err(ExportError::invalid_data(format!(
+                        "MJCF actuator {attribute} for joint {:?} exceeds the representable range",
+                        joint.name
+                    )));
+                }
                 write!(writer, " {attribute}=\"{value}\"")?;
             }
         }
-        if let Some(effort) = effort {
-            write!(writer, " forcerange=\"{}\"", Numbers([-effort, effort]))?;
+        if let Some(gear) = actuator.gear {
+            write!(writer, " gear=\"{gear}\"")?;
         }
-        let gear = actuator.gear.unwrap_or(1.0);
+        let force = effort.map(|effort| {
+            let bound = effort / gear_magnitude;
+            [-bound, bound]
+        });
         let control = match actuator.mode {
-            JointActuatorMode::Position => joint.limits.map(|l| [l.lower * gear, l.upper * gear]),
+            JointActuatorMode::Position => {
+                position_range(joint).map(|range| range.map(|q| q * gear))
+            }
             JointActuatorMode::Velocity => joint
                 .velocity
                 .filter(|&v| v > 0.0)
-                .map(|v| [-v * gear, v * gear]),
-            JointActuatorMode::Torque => effort.map(|f| [-f, f]),
+                .map(|v| [-v * gear_magnitude, v * gear_magnitude]),
+            JointActuatorMode::Torque => force,
             _ => None,
         };
-        if let Some(mut range) = control {
-            range.sort_by(f64::total_cmp);
-            if !range.iter().all(|v| v.is_finite()) || range[0] >= range[1] {
-                return Err(ExportError::invalid_data(format!(
-                    "MJCF actuator control range for joint {:?} must have finite increasing bounds",
-                    joint.name
-                )));
+        for (attribute, range) in [("forcerange", force), ("ctrlrange", control)] {
+            if let Some(mut range) = range {
+                range.sort_by(f64::total_cmp);
+                if !range.iter().all(|v| v.is_finite()) || range[0] >= range[1] {
+                    return Err(ExportError::invalid_data(format!(
+                        "MJCF actuator {attribute} for joint {:?} must have finite increasing bounds",
+                        joint.name
+                    )));
+                }
+                write!(writer, " {attribute}=\"{}\"", Numbers(range))?;
             }
-            write!(writer, " ctrlrange=\"{}\"", Numbers(range))?;
         }
         writeln!(writer, "/>")?;
     }
@@ -197,7 +224,10 @@ fn write_couplings(
     let mut open = false;
     for follower in links.iter().filter_map(|link| link.joint.as_ref()) {
         ctx.check_cancelled()?;
-        let Some(mimic) = follower.authored.and_then(|joint| joint.mimic.as_ref()) else {
+        let Some(authored) = follower.authored else {
+            continue;
+        };
+        let Some(mimic) = &authored.mimic else {
             continue;
         };
         let Some(leader) = names.get(mimic.joint.as_str()).filter(|leader| {
@@ -212,6 +242,15 @@ fn write_couplings(
             )?;
             continue;
         };
+        // Legacy scenes stored displacement offsets and kept their refs only in metadata.
+        // The typed references identify which coordinates the core coupling uses.
+        let offset = mimic.displacement_offset(leader.authored.expect("named joint"), authored);
+        if !offset.is_finite() {
+            return Err(ExportError::invalid_data(format!(
+                "MJCF joint equality offset for {:?} exceeds the finite range",
+                follower.name
+            )));
+        }
         if !open {
             writeln!(writer, "  <equality>")?;
             open = true;
@@ -221,7 +260,7 @@ fn write_couplings(
             "    <joint joint1=\"{}\" joint2=\"{}\" polycoef=\"{} {} 0 0 0\"/>",
             XmlAttr(&follower.name),
             XmlAttr(&leader.name),
-            mimic.offset,
+            offset,
             mimic.multiplier
         )?;
     }
@@ -288,10 +327,9 @@ fn validate_links(links: &[Link<'_>], ctx: &mut ExportContext<'_>) -> Result<(),
         if let Some(joint) = &link.joint
             && joint.kind != KinematicJointKind::Fixed
         {
-            if joint
-                .limits
-                .is_some_and(|limits| limits.lower >= limits.upper)
-            {
+            if position_range(joint).is_some_and(|[lower, upper]| {
+                !lower.is_finite() || !upper.is_finite() || lower >= upper
+            }) {
                 return Err(ExportError::invalid_data(format!(
                     "MJCF joint {:?} requires a lower limit strictly below its upper limit",
                     joint.name
@@ -303,20 +341,25 @@ fn validate_links(links: &[Link<'_>], ctx: &mut ExportContext<'_>) -> Result<(),
                     link.name
                 )));
             }
-            let active = joint
-                .authored
-                .filter(|j| j.mimic.is_none())
-                .and_then(|j| j.actuator)
-                .filter(|a| a.mode != JointActuatorMode::Passive);
-            if joint.effort.is_some_and(|effort| {
-                active.is_none_or(|a| a.effort.is_some_and(|value| value != effort))
-            }) || joint.velocity.is_some()
-                && !active.is_some_and(|a| a.mode == JointActuatorMode::Velocity)
-            {
+            let active = active_actuator(joint)
+                .filter(|actuator| actuator.effort.or(joint.effort) != Some(0.0));
+            let effort_lost = joint.effort.is_some_and(|effort| {
+                active.is_none_or(|actuator| actuator.effort.is_some_and(|value| value != effort))
+            });
+            let velocity_lost = joint.velocity.is_some_and(|velocity| {
+                velocity == 0.0 || active.is_none_or(|a| a.mode != JointActuatorMode::Velocity)
+            });
+            let lost_limits = match (effort_lost, velocity_lost) {
+                (true, true) => Some("effort and velocity limits"),
+                (true, false) => Some("effort limit"),
+                (false, true) => Some("velocity limit"),
+                (false, false) => None,
+            };
+            if let Some(limits) = lost_limits {
                 ctx.warn_loss(
                     "mjcf.joint_actuator_limits",
                     format!(
-                        "MJCF requires a compatible actuator to express effort or velocity limits for joint {:?}",
+                        "MJCF omits the joint {limits} for {:?} with its current actuator settings",
                         joint.name
                     ),
                 )?;
@@ -509,12 +552,11 @@ fn write_joint(
         XmlAttr(&joint.name),
         Numbers(joint.axis)
     )?;
-    if let Some(limits) = joint.limits {
-        write!(
-            writer,
-            " limited=\"true\" range=\"{}\"",
-            Numbers([limits.lower, limits.upper])
-        )?;
+    if let Some(reference) = joint.qpos0 {
+        write!(writer, " ref=\"{reference}\"")?;
+    }
+    if let Some(range) = position_range(joint) {
+        write!(writer, " limited=\"true\" range=\"{}\"", Numbers(range))?;
     } else {
         write!(writer, " limited=\"false\"")?;
     }

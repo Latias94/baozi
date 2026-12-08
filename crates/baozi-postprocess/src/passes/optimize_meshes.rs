@@ -79,13 +79,13 @@ impl PostProcessPass for OptimizeMeshes {
     }
 }
 
-struct MergeRules<'a> {
-    max_vertices: usize,
-    sortable: &'a [bool],
+pub(super) struct MergeRules<'a> {
+    pub(super) max_vertices: usize,
+    pub(super) sortable: &'a [bool],
 }
 
 impl MergeRules<'_> {
-    fn ordered_draw(&self, draw: &Primitive) -> bool {
+    pub(super) fn ordered_draw(&self, draw: &Primitive) -> bool {
         draw.material.is_some_and(|id| self.sortable[id.index()])
             || draw
                 .material_variants
@@ -98,28 +98,36 @@ impl MergeRules<'_> {
             && b.topology == TopologyKind::Triangles
             && a.corner_count() != 0
             && b.corner_count() != 0
-            && a.material == b.material
-            && a.material_variants == b.material_variants
             && !self.ordered_draw(a)
-            && a.positions
+            && matching_draws(a, b)
+            && self.fits(a, b)
+    }
+
+    pub(super) fn fits(&self, a: &Primitive, b: &Primitive) -> bool {
+        let skin = match (&a.influences, &b.influences) {
+            (Some(a), Some(b)) => a
+                .joints
                 .len()
-                .checked_add(b.positions.len())
-                .is_some_and(|count| count <= self.max_vertices && u32::try_from(count - 1).is_ok())
-            && same_layout(a, b)
-            && same_metadata(&a.metadata, &b.metadata)
+                .checked_add(b.joints.len())
+                .is_some_and(|count| u32::try_from(count).is_ok()),
+            _ => true,
+        };
+        skin && a
+            .positions
+            .len()
+            .checked_add(b.positions.len())
+            .is_some_and(|count| count <= self.max_vertices && u32::try_from(count - 1).is_ok())
     }
 }
 
+pub(super) fn matching_draws(a: &Primitive, b: &Primitive) -> bool {
+    a.material == b.material
+        && a.material_variants == b.material_variants
+        && same_layout(a, b)
+        && same_metadata(&a.metadata, &b.metadata)
+}
+
 fn same_layout(a: &Primitive, b: &Primitive) -> bool {
-    let skin = match (&a.influences, &b.influences) {
-        (Some(a), Some(b)) => a
-            .joints
-            .len()
-            .checked_add(b.joints.len())
-            .is_some_and(|count| u32::try_from(count).is_ok()),
-        (None, None) => true,
-        _ => false,
-    };
     discriminant(&a.positions) == discriminant(&b.positions)
         && a.normals.as_ref().map(|v| v.domain) == b.normals.as_ref().map(|v| v.domain)
         && a.bitangents.as_ref().map(|v| v.domain) == b.bitangents.as_ref().map(|v| v.domain)
@@ -140,7 +148,7 @@ fn same_layout(a: &Primitive, b: &Primitive) -> bool {
                 && a.lanes == b.lanes
                 && discriminant(&a.data) == discriminant(&b.data)
         })
-        && skin
+        && a.influences.is_some() == b.influences.is_some()
         && same_items(&a.morph_deltas, &b.morph_deltas, |a, b| {
             a.positions.is_some() == b.positions.is_some()
                 && a.normals.is_some() == b.normals.is_some()
@@ -152,7 +160,7 @@ fn same_items<T>(a: &[T], b: &[T], same: impl Fn(&T, &T) -> bool) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
 }
 
-fn same_metadata(a: &MetadataMap, b: &MetadataMap) -> bool {
+pub(super) fn same_metadata(a: &MetadataMap, b: &MetadataMap) -> bool {
     a.len() == b.len()
         && a.iter()
             .zip(b)
@@ -229,7 +237,7 @@ fn apply_draw_merges(merges: Vec<DrawMerge>) -> impl FnMut(&mut Primitive) -> bo
     }
 }
 
-fn append_draw(
+pub(super) fn append_draw(
     a: &mut Primitive,
     b: &Primitive,
     context: &PassContext<'_>,
@@ -549,7 +557,7 @@ fn merge_placements(
     Ok(())
 }
 
-fn smoothing_groups(mesh: &LogicalMesh) -> impl Iterator<Item = u32> + '_ {
+pub(super) fn smoothing_groups(mesh: &LogicalMesh) -> impl Iterator<Item = u32> + '_ {
     mesh.primitives
         .iter()
         .filter_map(|p| p.smoothing_groups.as_deref())
@@ -558,7 +566,7 @@ fn smoothing_groups(mesh: &LogicalMesh) -> impl Iterator<Item = u32> + '_ {
         .filter(|&group| group != 0)
 }
 
-fn collect_groups(
+pub(super) fn collect_groups(
     mesh: &LogicalMesh,
     groups: &mut HashSet<u32>,
     context: &PassContext<'_>,
@@ -573,7 +581,7 @@ fn collect_groups(
     Ok(())
 }
 
-fn assign_ids<Id: From<u32>>(ids: &mut [Option<Id>]) -> Result<(), PostProcessError> {
+pub(super) fn assign_ids<Id: From<u32>>(ids: &mut [Option<Id>]) -> Result<(), PostProcessError> {
     for (index, id) in ids.iter_mut().flatten().enumerate() {
         *id = Id::from(
             u32::try_from(index)
@@ -583,7 +591,7 @@ fn assign_ids<Id: From<u32>>(ids: &mut [Option<Id>]) -> Result<(), PostProcessEr
     Ok(())
 }
 
-fn compact_arenas(
+pub(super) fn compact_arenas(
     scene: &mut Scene,
     mesh_ids: &[Option<MeshId>],
     instance_ids: &[Option<MeshInstanceId>],

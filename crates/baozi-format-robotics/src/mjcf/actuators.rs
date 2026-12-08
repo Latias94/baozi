@@ -60,13 +60,43 @@ pub(super) fn read<'a>(
             continue;
         };
         let mut actuator = JointActuator::new(mode);
-        actuator.kp = attributes.parse("kp", gain)?;
-        actuator.kd = attributes.parse("kv", gain)?;
         actuator.gear = attributes.parse("gear", gear)?;
-        actuator.effort = range(attributes, "forcerange", "forcelimited")?;
+        let gear = actuator.gear.unwrap_or(1.0).abs();
+        if gear == 0.0 {
+            return Err(at(element, "invalid MJCF joint actuator"));
+        }
+        let mut kp = attributes.parse("kp", gain)?;
+        let mut kd = attributes.parse("kv", gain)?;
+        // MuJoCo's implicit servo gain is in transmission coordinates.
+        if gear != 1.0 {
+            match mode {
+                JointActuatorMode::Position => kp = kp.or(Some(1.0)),
+                JointActuatorMode::Velocity if kp.is_none() => kd = kd.or(Some(1.0)),
+                _ => (),
+            }
+        }
+        let joint_gain = |gain| gain * gear * gear;
+        actuator.kp = kp.map(joint_gain);
+        actuator.kd = kd.map(joint_gain);
+
+        let mut force = range(attributes, "forcerange", "forcelimited")?;
+        let control = match mode {
+            JointActuatorMode::Velocity => range(attributes, "ctrlrange", "ctrllimited")?,
+            // The core can represent a symmetric motor control range as an effort bound.
+            // Continue to accept asymmetric motor controls without projecting them.
+            JointActuatorMode::Torque => {
+                range(attributes, "ctrlrange", "ctrllimited").ok().flatten()
+            }
+            _ => None,
+        };
+        if mode == JointActuatorMode::Torque
+            && let Some(control) = control
+        {
+            force = Some(force.map_or(control, |force| force.min(control)));
+        }
+        actuator.effort = force.map(|force| force * gear);
         let velocity = if mode == JointActuatorMode::Velocity {
-            range(attributes, "ctrlrange", "ctrllimited")?
-                .map(|limit| limit / actuator.gear.unwrap_or(1.0).abs())
+            control.map(|limit| limit / gear)
         } else {
             None
         };

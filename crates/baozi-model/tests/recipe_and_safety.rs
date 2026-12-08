@@ -344,6 +344,7 @@ fn placement_sockets_ground_and_animated_hinge() {
                 target: "base_socket".into(),
                 child: "lid_socket".into(),
                 gap: 0.,
+                center_xy: None,
             },
         )
         .define(

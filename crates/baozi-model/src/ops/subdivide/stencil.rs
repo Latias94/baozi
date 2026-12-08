@@ -1,7 +1,7 @@
 use super::{SubdivisionScheme, invalid};
 use crate::ModelError;
 use crate::csg::CsgControl;
-use crate::math::{Vec3D, add, mul_scalar, sub};
+use crate::math::{Vec3D, add, cross, dot, mul_scalar, normalize, sub};
 use crate::mesh::{EdgeId, Face, FaceId, PolyMesh, VertId};
 
 pub(super) fn face_point(
@@ -168,12 +168,33 @@ pub(super) fn quad_triangles(mesh: &PolyMesh, face: FaceId) -> Result<[[u32; 3];
         mesh.positions[mesh.faces[face.0 as usize].corners[i].vertex.0 as usize]
     });
     let normal = mesh.face_normal(face)?;
-    super::super::quad_triangles(points, normal).ok_or_else(|| {
-        invalid(format!(
-            "subdivision face {} has no consistently wound quad diagonal",
-            face.0
-        ))
-    })
+    super::super::quad_triangles(points, normal)
+        .or_else(|| folded_quad(points))
+        .ok_or_else(|| {
+            invalid(format!(
+                "subdivision face {} has no consistently wound quad diagonal",
+                face.0
+            ))
+        })
+}
+
+fn folded_quad(points: [Vec3D; 4]) -> Option<[[u32; 3]; 2]> {
+    // Thin warped quads can have unequal triangle areas. Their average normal
+    // may point away from the smaller triangle even along a valid diagonal.
+    // Both candidates follow the face boundary and reverse the shared edge.
+    [[[0, 1, 2], [0, 2, 3]], [[0, 1, 3], [1, 2, 3]]]
+        .into_iter()
+        .filter_map(|triangles| {
+            let normals = triangles.map(|triangle| {
+                let [a, b, c] = triangle.map(|i| points[i as usize]);
+                normalize(cross(sub(b, a), sub(c, a)))
+            });
+            let (a, b) = normals[0].zip(normals[1])?;
+            let alignment = dot(a, b);
+            (alignment > -1.0 + 32.0 * f64::EPSILON).then_some((alignment, triangles))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, triangles)| triangles)
 }
 
 fn midpoint(a: Vec3D, b: Vec3D) -> Vec3D {

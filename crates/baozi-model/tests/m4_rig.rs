@@ -7,8 +7,9 @@ use baozi_core::{
 };
 use baozi_model::csg::CsgControl;
 use baozi_model::external::NoopAssetResolver;
+use baozi_model::math::{cross, dot, sub};
 use baozi_model::recipe::{
-    AnimationTrackDef, NodeDef, TrackInterpolation, TrackValues, TransformDef,
+    AnimationTrackDef, InstanceNode, NodeDef, TrackInterpolation, TrackValues, TransformDef,
 };
 use baozi_model::rig::{JointDef, SkinBindDef, WeightStop, WeightStrategy};
 use baozi_model::selector::FaceSelector;
@@ -216,7 +217,7 @@ fn forest_has_parent_first_palette_and_deforms_live_vertices_around_the_bind_piv
 }
 
 #[test]
-fn reused_and_unnamed_skeleton_occurrences_resolve_joint_targets_unambiguously() {
+fn reused_skeletons_share_joints_and_bind_space_within_the_same_parent_scope() {
     let mut recipe = two_joints(json!({"kind": "rigid", "joint": "tip"}));
     recipe.animations.push(translation("tip", vec![0.0, 1.0]));
     let model = compile(&recipe);
@@ -226,18 +227,87 @@ fn reused_and_unnamed_skeleton_occurrences_resolve_joint_targets_unambiguously()
     assert_eq!(target_node(&model.scene, 0), model.scene.skins[0].joints[1]);
 
     recipe.roots[0].name = Some("left".into());
+    recipe.roots[0].transform.translate = [2.0, 0.0, 0.0];
     let mut right = recipe.roots[0].clone();
     right.name = Some("right".into());
     right.transform.translate = [5.0, 0.0, 0.0];
+    right.transform.scale = [-2.0, 0.5, 1.0];
     recipe.roots.push(right);
+    let model = compile(&recipe);
+    let scene = &model.scene;
+    assert_eq!(scene.skins.len(), 1);
+    let skin = &scene.skins[0];
+    assert_eq!(skin.joints.len(), 2);
+    assert_eq!(target_node(scene, 0), skin.joints[1]);
+    assert_eq!(scene.animations[0].channels.len(), 1);
+    assert_eq!(scene.mesh_instances.len(), 2);
+    let skin_id = scene.mesh_instances[0].skin.unwrap();
+    let rest = scene.compute_world_transforms();
+    let mut palette = Vec::new();
+    skin.compute_palette(&rest, None, &mut palette).unwrap();
+    for (instance, (x, scale)) in scene
+        .mesh_instances
+        .iter()
+        .zip([(2.0, [1.0; 3]), (5.0, [2.0, 0.5, 1.0])])
+    {
+        assert_eq!(instance.skin, Some(skin_id));
+        assert!(instance.instance_transforms.is_none());
+        let primitive = &scene[instance.mesh].primitives[0];
+        assert_eq!(primitive.face_count(), 12);
+        let triangles = primitive.indices.as_ref().unwrap().as_chunks::<3>().0;
+        let normals = primitive
+            .normals
+            .as_ref()
+            .unwrap()
+            .values
+            .as_chunks::<3>()
+            .0;
+        for (triangle, normals) in triangles.iter().zip(normals) {
+            let [a, b, c] = triangle.map(|index| primitive.positions.get_f64(index as usize));
+            let face_normal = cross(sub(b, a), sub(c, a));
+            assert!(dot(face_normal, sub(a, [x, 0.0, 0.0])) > 0.0);
+            assert!(
+                normals
+                    .iter()
+                    .all(|n| dot(face_normal, n.map(f64::from)) > 0.0)
+            );
+        }
+        for (vertex, (joints, weights)) in rows(primitive).enumerate() {
+            assert_eq!(joints, [1]);
+            assert_eq!(weights, [1.0]);
+            let bind = primitive.positions.get_f64(vertex);
+            let world = palette[1].transform_point3_f64(bind);
+            near_point(world, rest[instance.node].transform_point3_f64(bind));
+            near_point(
+                [(world[0] - x).abs(), world[1].abs(), world[2].abs()],
+                scale,
+            );
+        }
+    }
+
+    recipe.animations[0].target = "left/tip".into();
+    let model = compile(&recipe);
+    assert_eq!(target_node(&model.scene, 0), model.scene.skins[0].joints[1]);
+    recipe.animations[0].target = "right/tip".into();
+    let model = compile(&recipe);
+    assert_eq!(target_node(&model.scene, 0), model.scene.skins[0].joints[1]);
+    recipe
+        .animations
+        .push(translation("left/tip", vec![0.0, 1.0]));
+    let conflict = error(&recipe);
+    assert_eq!(conflict.kind, ModelErrorKind::InvalidRecipe);
+    assert!(conflict.message.contains("conflicting animation channels"));
+
+    let mut other_parent = InstanceNode::pivot();
+    other_parent.children.push(recipe.roots.pop().unwrap());
+    recipe.roots.push(other_parent);
+    recipe.animations[0].target = "tip".into();
     let ambiguous = error(&recipe);
     assert_eq!(ambiguous.kind, ModelErrorKind::InvalidRecipe);
     assert!(ambiguous.message.contains("ambiguous"));
 
     recipe.animations[0].target = "left/tip".into();
-    recipe
-        .animations
-        .push(translation("right/tip", vec![0.0, 1.0]));
+    recipe.animations[1].target = "right/tip".into();
     let model = compile(&recipe);
     let scene = &model.scene;
     assert_eq!(scene.skins.len(), 2);

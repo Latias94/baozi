@@ -8,7 +8,7 @@ use baozi_core::{
 };
 use baozi_eval::preview::{
     PreviewConfig, PreviewError, PreviewLayout, PreviewMode, PreviewOutput, PreviewTexture,
-    PreviewTextures, PreviewView, render_pose_preview_with_textures,
+    PreviewTextures, PreviewView, ShadingStyle, render_pose_preview_with_textures,
     render_scene_preview_with_textures,
 };
 use baozi_eval::{SceneEvaluator, ScenePose};
@@ -187,13 +187,21 @@ fn image_discovery_is_mode_scoped_ordered_and_uses_sampled_visibility() {
 fn shaded_unlit_masks_before_depth_and_reports_unavailable_textures() {
     let mut scene = Scene::new();
     let color = image(&mut scene, "mask");
+    let emission = image(&mut scene, "fallback_emission");
     let mut front = unlit([0.5, 1.0, 0.0, 1.0]);
     front.alpha_mode = AlphaMode::Mask { cutoff: 0.5 };
+    front.source_index = Some(0);
     front.emissive = [1.0; 3];
     bind(&mut scene, &mut front, TextureRole::BaseColor, color);
+    bind(&mut scene, &mut front, TextureRole::Emissive, emission);
     let front = surface(&mut scene, front, quad(1.0));
     let back = surface(&mut scene, unlit([0.0, 0.0, 1.0, 1.0]), quad(0.0));
     scene.add_mesh(LogicalMesh::new(vec![front, back]));
+    assert_eq!(
+        PreviewTextures::required_image_ids_for_mode(&scene, None, PreviewMode::Shaded, None)
+            .unwrap(),
+        [color].into_iter().collect()
+    );
     let mut textures = PreviewTextures::default();
     decoded(&mut textures, color, [255, 128, 255, 0]);
     let masked = shaded(&scene, &textures);
@@ -219,6 +227,40 @@ fn shaded_unlit_masks_before_depth_and_reports_unavailable_textures() {
     scene.materials[0].bindings[0].uv_set = 9;
     let bad_uv = shaded(&scene, &textures);
     assert_eq!(bad_uv, fallback);
+}
+
+#[test]
+fn shaded_authored_unlit_preserves_base_emission_and_blending_in_pbr_and_toon() {
+    let mut scene = Scene::new();
+    let emission = image(&mut scene, "emission");
+    let mut front = unlit([0.5, 0.0, 0.0, 0.5]);
+    front.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
+    front.emissive = [0.25, 0.25, 0.0];
+    front.emissive_strength = 3.0;
+    bind(&mut scene, &mut front, TextureRole::Emissive, emission);
+    front.bindings[0].strength = 0.5;
+    let front = surface(&mut scene, front, quad(1.0));
+    let back = surface(&mut scene, unlit([0.0, 0.0, 1.0, 1.0]), quad(0.0));
+    scene.add_mesh(LogicalMesh::new(vec![front, back]));
+    assert_eq!(
+        PreviewTextures::required_image_ids_for_mode(&scene, None, PreviewMode::Shaded, None)
+            .unwrap(),
+        [emission].into_iter().collect()
+    );
+    let mut textures = PreviewTextures::default();
+    decoded(&mut textures, emission, [0, 255, 0, 255]);
+
+    let pbr = shaded(&scene, &textures);
+    // Over the blue backing, the linear result is [0.25, 0.1875, 0.5].
+    assert_eq!(pixel(&pbr, 48, 48), [137, 120, 188, 255]);
+    let toon = render_scene_preview_with_textures(
+        &scene,
+        &config(PreviewMode::Shaded).with_shading_style(ShadingStyle::Toon),
+        &textures,
+        None,
+    )
+    .unwrap();
+    assert_eq!(toon, pbr);
 }
 
 #[test]

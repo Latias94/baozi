@@ -56,7 +56,7 @@ fn read_couplings(model: &Element, build: &mut Build<'_, '_>) -> Result<(), Impo
         build.ctx.check_cancelled()?;
         if let Some(joint) = &node.joint {
             reserve_map(&mut joints, build.ctx)?;
-            joints.insert(joint.name.as_str(), id);
+            joints.insert(joint.name.as_str(), (id, joint.qpos0.unwrap_or(0.0)));
         }
     }
     let mut couplings = Vec::new();
@@ -84,8 +84,8 @@ fn read_couplings(model: &Element, build: &mut Build<'_, '_>) -> Result<(), Impo
             .copied();
         let leader = element
             .attr("joint2")
-            .filter(|name| joints.contains_key(name));
-        let (Some(follower), Some(leader), [0.0, 0.0, 0.0]) =
+            .and_then(|name| joints.get(name).map(|&(_, qpos0)| (name, qpos0)));
+        let (Some((follower, follower_qpos0)), Some((leader, leader_qpos0)), [0.0, 0.0, 0.0]) =
             (follower, leader, [quadratic, cubic, quartic])
         else {
             build.ctx.recover(
@@ -95,6 +95,14 @@ fn read_couplings(model: &Element, build: &mut Build<'_, '_>) -> Result<(), Impo
             )?;
             continue;
         };
+        // MuJoCo's polynomial is in displacements from the joints' references.
+        let offset = offset - multiplier.mul_add(leader_qpos0, -follower_qpos0);
+        if !offset.is_finite() {
+            return Err(at(
+                element,
+                "MJCF joint equality offset exceeds the finite range",
+            ));
+        }
         let mimic = JointMimic {
             joint: copy_text(leader, build.ctx)?,
             multiplier,

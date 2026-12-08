@@ -89,10 +89,11 @@ impl Evaluator<'_, '_> {
         parent: &Arc<Evaluated>,
         child: &Arc<Evaluated>,
         attach: &AttachToParent,
+        center: bool,
     ) -> Result<Mount, ModelError> {
         let (frame, pivot, patch) = match attach {
             AttachToParent::OnTop { gap } => {
-                let (target, pivot, patch) = self.stack_frames(parent, child, *gap)?;
+                let (target, pivot, patch) = self.stack_frames(parent, child, *gap, center)?;
                 (target.matrix(), pivot, patch)
             }
             AttachToParent::Socket {
@@ -147,9 +148,17 @@ impl Evaluator<'_, '_> {
         target: &Evaluated,
         child: &Evaluated,
         gap: f64,
+        center: bool,
     ) -> Result<(SocketFrame, SocketFrame, MatingPatch), ModelError> {
-        let target = self.anchor_frame(target, BuiltInAnchor::TopCenter)?;
+        let mut target = self.anchor_frame(target, BuiltInAnchor::TopCenter)?;
         let pivot = self.anchor_frame(child, BuiltInAnchor::BottomCenter)?;
+        if !center {
+            let mut origin = pivot.origin();
+            let up = self.recipe.up_axis.index();
+            origin[up] = target.origin()[up];
+            let [_, y, z] = target.axes();
+            target = SocketFrame::new(origin, y, z)?;
+        }
         let patch = MatingPatch::socket(
             target,
             &SocketRef::Anchor(BuiltInAnchor::TopCenter),
@@ -165,14 +174,20 @@ impl Evaluator<'_, '_> {
         child: Arc<Evaluated>,
         attach: &AttachToParent,
         names: [Option<&str>; 2],
+        center: Option<bool>,
+        name: &str,
     ) -> Result<Evaluated, ModelError> {
         self.ledger.charge_instances(2)?;
         self.ledger.charge_buffer(2, size_of::<Placement>())?;
         let mut target_placement = Placement::implicit(target.clone(), IDENTITY);
+        let centered = center.unwrap_or(true);
+        let mat;
         let children = if names == [None; 2] {
-            let (mat, patch) = match attach {
+            let patch;
+            (mat, patch) = match attach {
                 AttachToParent::OnTop { gap } => {
-                    let (top, bottom, patch) = self.stack_frames(&target, &child, *gap)?;
+                    let (top, bottom, patch) =
+                        self.stack_frames(&target, &child, *gap, centered)?;
                     let mut offset = sub(top.origin(), bottom.origin());
                     offset[self.recipe.up_axis.index()] += gap;
                     (translate(offset), patch)
@@ -193,17 +208,17 @@ impl Evaluator<'_, '_> {
             };
             invert_affine(&mat)?;
             self.ledger.charge_buffer(1, size_of::<MatingPatch>())?;
-            let mut child = Placement::implicit(child, mat);
+            let mut child = Placement::implicit(child.clone(), mat);
             child.legacy_mate = Some(Box::new(patch));
             let children = vec![target_placement, child];
             self.check_overlap(&children);
             children
         } else {
             self.ledger.charge_buffer(1, size_of::<Mount>())?;
-            let mount = self.mount(&target, &child, attach)?;
-            let mat = mul(&mount.frame, &mount.child_offset);
+            let mount = self.mount(&target, &child, attach, centered)?;
+            mat = mul(&mount.frame, &mount.child_offset);
             invert_affine(&mat)?;
-            let mut child = Placement::implicit(child, mat);
+            let mut child = Placement::implicit(child.clone(), mat);
             child.authored = Some(TransformDef::default());
             child.name = names[1].map(str::to_owned);
             child.mount = Some(Box::new(mount));
@@ -214,6 +229,17 @@ impl Evaluator<'_, '_> {
             target_placement.children.push(child);
             vec![target_placement]
         };
+        if center.is_none()
+            && (0..3).any(|i| {
+                i != self.recipe.up_axis.index() && child.mat[i][3] != 0.0 && mat[i][3] != 0.0
+            })
+        {
+            self.geometry_warning(
+                name,
+                "geometry.place_on_top_centered_offset",
+                "place_on_top centered a horizontally translated child. Set center_xy = false to preserve its offset or center_xy = true to center it explicitly".into(),
+            );
+        }
         let bounds = union_bounds(children.iter().filter_map(|child| child.bounds));
         Ok(Evaluated::new(Shape::Group(children.into()), bounds))
     }

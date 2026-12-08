@@ -17,6 +17,7 @@ use crate::recipe::{DecalMode, NodeDef};
 
 mod card;
 mod compose;
+mod group;
 mod layers;
 mod live;
 mod materials;
@@ -27,6 +28,7 @@ pub(super) use live::retain_live_atlases;
 use materials::{Palette, Rebind, rebind};
 use projection::ResolvedProjection;
 
+#[derive(Clone)]
 pub(super) struct SurfaceStack {
     previous: Option<Arc<Self>>,
     name: String,
@@ -127,56 +129,71 @@ impl Evaluator<'_, '_> {
         }
 
         let input = self.eval_deferred(source)?;
-        let mut value = if input.surface.is_some() {
-            input.as_ref().clone()
-        } else {
-            let (mesh, sockets) = self.modifier_input(source, None)?;
-            let decal_cards = input.rebase_decal_cards(&mut self.ledger, self.control)?;
-            self.with_surface_origins(
-                Evaluated {
-                    sockets,
-                    packed_uv: input.packed_uv,
-                    decal_cards,
-                    ..polygon_arc(mesh)
-                },
-                source,
-            )?
-        };
-        let previous = value.surface.take();
-        let resolution = previous
-            .as_ref()
-            .map_or(resolution, |stack| stack.resolution.max(resolution));
-        let authored_resolution = previous
-            .as_ref()
-            .map_or(authored_resolution, |stack| {
-                stack.authored_resolution.max(authored_resolution)
-            })
-            .max(resolution);
-        let inherited_gutter = previous.as_ref().map(|stack| stack.gutter_px);
-        let gutter_px = inherited_gutter
-            .max(gutter_px)
-            .unwrap_or_else(default_gutter);
-        let has_layers = angle.is_none() || previous.as_ref().is_some_and(|stack| stack.has_layers);
-        let sample_packed = previous
-            .as_ref()
-            .map_or(angle.is_some(), |stack| stack.sample_packed);
-        let angle = angle.or_else(|| previous.as_ref().and_then(|stack| stack.angle));
-        let len = previous.as_ref().map_or(1, |stack| stack.len + 1);
-        self.ledger.charge_memory(size_of::<SurfaceStack>())?;
-        self.ledger.charge_memory(name.len())?;
-        value.surface = Some(Arc::new(SurfaceStack {
-            previous,
+        let stage = SurfaceStack {
+            previous: None,
             name: name.to_owned(),
             projector,
             resolution,
             authored_resolution,
-            gutter_px,
+            gutter_px: gutter_px.unwrap_or_else(default_gutter),
             angle,
-            has_layers,
-            sample_packed,
-            len,
-        }));
+            has_layers: angle.is_none(),
+            sample_packed: angle.is_some(),
+            len: 1,
+        };
+        if stage.projector.is_some() && matches!(input.shape, Shape::Group(_)) {
+            return self.project_atlas_group(&input, source, &stage);
+        }
+        let mut value = if input.surface.is_some() {
+            input.as_ref().clone()
+        } else {
+            self.surface_geometry(&input, source)?
+        };
+        self.add_surface_stage(&mut value, stage, gutter_px)?;
         Ok(value)
+    }
+
+    fn surface_geometry(
+        &mut self,
+        input: &Evaluated,
+        source: &str,
+    ) -> Result<Evaluated, ModelError> {
+        let (mesh, sockets) = self.modifier_geometry(input, None)?;
+        let decal_cards = input.rebase_decal_cards(&mut self.ledger, self.control)?;
+        self.with_surface_origins(
+            Evaluated {
+                sockets,
+                packed_uv: input.packed_uv,
+                decal_cards,
+                ..polygon_arc(mesh)
+            },
+            source,
+        )
+    }
+
+    fn add_surface_stage(
+        &mut self,
+        value: &mut Evaluated,
+        mut stage: SurfaceStack,
+        gutter_px: Option<u32>,
+    ) -> Result<(), ModelError> {
+        if let Some(previous) = value.surface.take() {
+            stage.resolution = stage.resolution.max(previous.resolution);
+            stage.authored_resolution = stage.authored_resolution.max(previous.authored_resolution);
+            stage.gutter_px = Some(previous.gutter_px)
+                .max(gutter_px)
+                .expect("inherited gutter");
+            stage.has_layers |= previous.has_layers;
+            stage.sample_packed = previous.sample_packed;
+            stage.angle = stage.angle.or(previous.angle);
+            stage.len += previous.len;
+            stage.previous = Some(previous);
+        }
+        stage.authored_resolution = stage.authored_resolution.max(stage.resolution);
+        self.ledger.charge_memory(size_of::<SurfaceStack>())?;
+        self.ledger.charge_memory(stage.name.len())?;
+        value.surface = Some(Arc::new(stage));
+        Ok(())
     }
 
     pub(super) fn materialize_surface(

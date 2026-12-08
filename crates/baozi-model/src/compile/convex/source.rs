@@ -21,6 +21,98 @@ pub(super) enum SourceMaterial {
     External(usize, MaterialSlotId),
 }
 
+pub(super) struct ProxyLeaf<'a> {
+    pub(super) value: &'a Evaluated,
+    pub(super) parent: Mat4D,
+    pub(super) material: Option<MaterialSlotId>,
+    pub(super) depth: usize,
+    pub(super) weight: usize,
+}
+
+impl<'a> ProxyLeaf<'a> {
+    pub(super) fn collect(
+        value: &'a Evaluated,
+        cap: u32,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Vec<Self>, ModelError> {
+        let mut collector = LeafCollector {
+            parts: Vec::new(),
+            cap: cap as usize,
+            ledger,
+            control,
+        };
+        collector.value(value, IDENTITY, None, 1)?;
+        if collector.parts.is_empty() {
+            return Err(invalid("convex decomposition requires a source solid"));
+        }
+        Ok(collector.parts)
+    }
+}
+
+struct LeafCollector<'a, 'ledger, 'control> {
+    parts: Vec<ProxyLeaf<'a>>,
+    cap: usize,
+    ledger: &'ledger mut ModelLedger,
+    control: CsgControl<'control>,
+}
+
+impl<'a> LeafCollector<'a, '_, '_> {
+    fn value(
+        &mut self,
+        value: &'a Evaluated,
+        parent: Mat4D,
+        material: Option<MaterialSlotId>,
+        depth: usize,
+    ) -> Result<(), ModelError> {
+        self.control.check()?;
+        self.ledger.check_depth(depth)?;
+        self.ledger.charge_work(1)?;
+        let weight = match &value.shape {
+            Shape::Group(children) => {
+                return self.placements(children, &mul(&parent, &value.mat), material, depth + 1);
+            }
+            Shape::Solid(solid) => solid.geometry_counts().1,
+            Shape::Polygon(_, (_, triangles)) => *triangles,
+            Shape::External(_) => 1,
+        };
+        if weight == 0 {
+            return Ok(());
+        }
+        if self.parts.len() == self.cap {
+            return Err(invalid(
+                "convex decomposition max_hulls must allow at least one hull per solid child",
+            ));
+        }
+        reserve(&mut self.parts, 1, self.ledger)?;
+        self.parts.push(ProxyLeaf {
+            value,
+            parent,
+            material,
+            depth,
+            weight,
+        });
+        Ok(())
+    }
+
+    fn placements(
+        &mut self,
+        placements: &'a [Placement],
+        parent: &Mat4D,
+        material: Option<MaterialSlotId>,
+        depth: usize,
+    ) -> Result<(), ModelError> {
+        self.ledger.charge_instances(placements.len())?;
+        for child in placements {
+            let matrix = mul(parent, &child.mat);
+            let material = material.or(child.material);
+            self.value(&child.value, matrix, material, depth)?;
+            self.placements(&child.children, &matrix, material, depth + 1)?;
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct ProxySource<'source, 'ledger, 'control> {
     pub(super) positions: Vec<Vec3D>,
     pub(super) faces: Vec<Face>,
@@ -33,7 +125,25 @@ pub(super) struct ProxySource<'source, 'ledger, 'control> {
     pub(super) control: CsgControl<'control>,
 }
 
-impl<'source> ProxySource<'source, '_, '_> {
+impl<'source, 'ledger, 'control> ProxySource<'source, 'ledger, 'control> {
+    pub(super) fn new(
+        needs_surface: bool,
+        ledger: &'ledger mut ModelLedger,
+        control: CsgControl<'control>,
+    ) -> Self {
+        Self {
+            positions: Vec::new(),
+            faces: Vec::new(),
+            face_materials: Vec::new(),
+            votes: BTreeMap::new(),
+            assets: Vec::new(),
+            asset_indices: BTreeMap::new(),
+            needs_surface,
+            ledger,
+            control,
+        }
+    }
+
     pub(super) fn value(
         &mut self,
         value: &'source Evaluated,

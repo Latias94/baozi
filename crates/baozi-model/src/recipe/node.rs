@@ -589,7 +589,7 @@ pub enum NodeDef {
         /// Children relative to the group.
         children: Vec<InstanceNode>,
     },
-    /// Centers a child's bottom bounds over a target's top bounds.
+    /// Stacks a child's bottom bounds on a target's top bounds.
     PlaceOnTop {
         /// Definition supplying the support bounds.
         target: String,
@@ -598,6 +598,9 @@ pub enum NodeDef {
         /// Additional vertical separation in meters.
         #[serde(default)]
         gap: f64,
+        /// Whether to align horizontal centers. `None` centers and diagnoses a displaced child.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        center_xy: Option<bool>,
         /// Optional animation target name for the support placement.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_name: Option<String>,

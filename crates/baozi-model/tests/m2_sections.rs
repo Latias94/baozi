@@ -263,19 +263,11 @@ fn loft_resamples_preserving_corners_and_accepts_reverse_progression() {
     }
     assert!(mesh.tags.get("loft_cap_end").is_some());
     assert!(mesh.signed_volume() > 0.0);
-    for n in [None, Some(7)] {
-        assert!(
-            make_loft(
-                &[square.clone(), eight.clone()],
-                false,
-                n,
-                MAT,
-                &mut ledger(),
-                None
-            )
-            .is_err()
-        );
-    }
+    let sections = [square, eight];
+    assert!(make_loft(&sections, false, None, MAT, &mut ledger(), None).is_err());
+    let downsampled = make_loft(&sections, false, Some(7), MAT, &mut ledger(), None).unwrap();
+    assert_eq!(downsampled.positions.len(), 14);
+    assert!(downsampled.signed_volume() > 0.0);
 }
 
 #[test]

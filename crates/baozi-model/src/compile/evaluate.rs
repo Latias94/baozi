@@ -62,7 +62,9 @@ impl Evaluator<'_, '_> {
             .defs
             .get(name)
             .ok_or_else(|| unknown("definition", name))?;
-        if let Some(mut mesh) = primitive_budget::build(op, &mut self.ledger, self.control)? {
+        if let Some(mut mesh) =
+            primitive_budget::build(op, recipe.up_axis, &mut self.ledger, self.control)?
+        {
             if recipe.up_axis == UpAxis::PosZ {
                 let basis = match op {
                     NodeDef::Extrude { .. } => Some(SWAP_YZ),
@@ -168,6 +170,7 @@ impl Evaluator<'_, '_> {
                 target,
                 child,
                 gap,
+                center_xy,
                 target_name,
                 child_name,
             } => {
@@ -178,6 +181,8 @@ impl Evaluator<'_, '_> {
                     child,
                     &AttachToParent::OnTop { gap: *gap },
                     [target_name.as_deref(), child_name.as_deref()],
+                    *center_xy,
+                    name,
                 )
             }
             NodeDef::AttachSocket {
@@ -200,6 +205,8 @@ impl Evaluator<'_, '_> {
                         twist_deg: 0.0,
                     },
                     [target_name.as_deref(), child_name.as_deref()],
+                    Some(true),
+                    name,
                 )
             }
             NodeDef::ExternalPart { logical_ref } => {

@@ -39,6 +39,8 @@ pub(super) enum Value {
     Bool(bool),
     Int(i32),
     Float(f32),
+    // Retain the unrounded USDA literal for a schema attribute of type float.
+    FloatWithPreciseLiteral(f64),
     Double(f64),
     String(String),
     Token(String),

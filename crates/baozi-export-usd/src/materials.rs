@@ -74,7 +74,7 @@ pub(super) fn write<'scene>(
         );
         layer.prims[prim].display_name(material.name.as_deref());
         if include_physics && let Some(physical) = material.physics {
-            physics::material(&mut layer.prims[prim], physical, scene.space)?;
+            physics::material(&mut layer.prims[prim], physical, scene.space, ctx)?;
         }
         material_paths.push(layer.path(prim));
         let location = format!("OpenUSD material {index}");

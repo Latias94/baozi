@@ -241,7 +241,7 @@ impl Evaluator<'_, '_> {
         self.modifier_geometry(&source, deform)
     }
 
-    fn modifier_geometry(
+    pub(super) fn modifier_geometry(
         &mut self,
         source: &Evaluated,
         deform: Option<DeformKind>,
@@ -399,6 +399,7 @@ impl Evaluator<'_, '_> {
                 authored: placement.authored,
                 name: placement.name.clone(),
                 material: placement.material,
+                baked_placement_material: placement.baked_placement_material,
                 mount: placement.mount.clone(),
                 legacy_mate: placement.legacy_mate.clone(),
                 skin: placement.skin.clone(),

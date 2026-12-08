@@ -3,6 +3,7 @@ use crate::math::{transform_point, transform_vec};
 use crate::recipe::{DecalProjection, NodeDef};
 use crate::selector::FaceSelector;
 
+#[derive(Clone)]
 pub(super) struct ResolvedProjection {
     pub(super) projection: DecalProjection,
     pub(super) facing: Option<FaceSelector>,

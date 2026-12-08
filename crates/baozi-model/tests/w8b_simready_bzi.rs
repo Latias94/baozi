@@ -135,6 +135,21 @@ fn recipe_json_mimic_converts_offsets_and_checks_forward_references() {
 }
 
 #[test]
+fn recipe_lowers_joint_references_in_the_joint_kind_units() {
+    for (kind, value, expected) in [
+        ("revolute", 30.0, 30_f64.to_radians()),
+        ("continuous", -15.0, (-15_f64).to_radians()),
+        ("prismatic", 0.02, 0.02),
+    ] {
+        let mut input = gripper(kind, json!({ "joint": "left_jaw_joint" }));
+        input["roots"][0]["children"][0]["joint"]["qpos0"] = json!(value);
+        let scene = compile(&from_json(&input)).unwrap();
+        let follower = &scene[scene[scene.roots[0]].children[0]];
+        assert_eq!(follower.joint.as_ref().unwrap().qpos0, Some(expected));
+    }
+}
+
+#[test]
 fn recipe_json_mimic_rejects_missing_leaders_and_cycles() {
     let missing = gripper("prismatic", json!({ "joint": "missing_joint" }));
     let error = compile(&from_json(&missing)).unwrap_err();
@@ -152,7 +167,7 @@ fn recipe_json_mimic_rejects_missing_leaders_and_cycles() {
 }
 
 #[test]
-fn bzi_mimic_preserves_units_through_canonical_formatting() {
+fn bzi_joint_reference_and_mimic_preserve_units_through_canonical_formatting() {
     for (kind, units, offset) in [
         ("prismatic", "0mm", 0.0),
         ("prismatic", "5mm", 0.005),
@@ -162,7 +177,7 @@ fn bzi_mimic_preserves_units_through_canonical_formatting() {
         let source = format!(
             r#"bzi 1
 node {{ name: base, rigid_body: {{ kind: static, virtual_inertia: true }}, children: [
-    node {{ name: follower, rigid_body: {{ kind: dynamic, virtual_inertia: true }}, joint: {{ name: coupled, kind: {kind}, mimic: {{ joint: "drive", offset: {units} }} }} }},
+    node {{ name: follower, rigid_body: {{ kind: dynamic, virtual_inertia: true }}, joint: {{ name: coupled, kind: {kind}, qpos0: {units}, mimic: {{ joint: "drive", offset: {units} }} }} }},
     node {{ name: leader, rigid_body: {{ kind: dynamic, virtual_inertia: true }}, joint: {{ name: drive, kind: {kind} }} }}
 ] }}
 "#,
@@ -183,7 +198,9 @@ node {{ name: base, rigid_body: {{ kind: static, virtual_inertia: true }}, child
         );
         let scene = compile(&recipe).unwrap();
         let follower = &scene[scene[scene.roots[0]].children[0]];
-        let mimic = follower.joint.as_ref().unwrap().mimic.as_ref().unwrap();
+        let follower = follower.joint.as_ref().unwrap();
+        assert_eq!(follower.qpos0, Some(offset));
+        let mimic = follower.mimic.as_ref().unwrap();
         assert_eq!(mimic.joint, "drive");
         assert_eq!(mimic.multiplier, 1.0);
         assert_eq!(mimic.offset, offset);

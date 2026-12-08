@@ -20,7 +20,7 @@ use crate::socket::Aabb64;
 mod source;
 mod surface_material;
 
-use source::{ProxySource, SourceMaterial, search_cost};
+use source::{ProxyLeaf, ProxySource, SourceMaterial, search_cost};
 
 impl Evaluator<'_, '_> {
     pub(super) fn convex_proxy(
@@ -30,35 +30,10 @@ impl Evaluator<'_, '_> {
         kind: CollisionProxyKind,
         margin: f64,
     ) -> Result<Evaluated, ModelError> {
-        let decomposition = matches!(kind, CollisionProxyKind::ConvexDecomposition { .. });
-        let union = if decomposition
-            && crate::has_csg_backend()
-            && matches!(source.shape, Shape::Group(_))
-        {
-            // Touching or overlapping parts need a closed exterior for decomposition.
-            // Preserve the original triangles separately for material attribution.
-            match self.boolean_operand(source, self.options.default_engine) {
-                Ok(solid) => Some(solid.to_poly_mesh(&IDENTITY, &mut self.ledger, self.control)?),
-                Err(error) if error.kind == ModelErrorKind::NonManifoldInput => None,
-                Err(error) => return Err(error),
-            }
-        } else {
-            None
-        };
-        let mut input = ProxySource {
-            positions: Vec::new(),
-            faces: Vec::new(),
-            face_materials: Vec::new(),
-            votes: BTreeMap::new(),
-            assets: Vec::new(),
-            asset_indices: BTreeMap::new(),
-            needs_surface: decomposition,
-            ledger: &mut self.ledger,
-            control: self.control,
-        };
-        input.value(source, &IDENTITY, None, 1)?;
         match kind {
             CollisionProxyKind::ConvexHull { max_vertices } => {
+                let mut input = ProxySource::new(false, &mut self.ledger, self.control);
+                input.value(source, &IDENTITY, None, 1)?;
                 if input.heterogeneous_friction(&self.scene)? {
                     self.diagnostics.push(ModelDiagnostic {
                         code: "physics.heterogeneous_friction_hull".into(),
@@ -89,54 +64,100 @@ impl Evaluator<'_, '_> {
                 max_concavity,
                 resolution,
             } => {
-                let source = PolyMesh::new_with_control(
-                    std::mem::take(&mut input.positions),
-                    std::mem::take(&mut input.faces),
-                    TagInterner::default(),
-                    input.control,
-                )?;
-                let hulls = convex_decomposition(
-                    union.as_ref().unwrap_or(&source),
-                    max_hulls,
-                    max_concavity,
-                    resolution,
-                    input.ledger,
-                    input.control,
-                )?;
-                input.ledger.charge_instances(hulls.len())?;
-                input
-                    .ledger
-                    .charge_buffer(hulls.len(), size_of::<Placement>() + size_of::<Evaluated>())?;
-                let mut slots = BTreeMap::new();
-                let mut placements = Vec::with_capacity(hulls.len());
-                for hull in hulls {
-                    let key = surface_material::dominant(
-                        &source,
-                        &input.face_materials,
-                        &hull,
-                        input.ledger,
-                        input.control,
+                let leaves = ProxyLeaf::collect(source, max_hulls, &mut self.ledger, self.control)?;
+                let caps = allocate_hulls(&leaves, max_hulls);
+                let mut placements = Vec::new();
+                for (leaf, cap) in leaves.into_iter().zip(caps) {
+                    let mut input = ProxySource::new(true, &mut self.ledger, self.control);
+                    input.value(leaf.value, &leaf.parent, leaf.material, leaf.depth)?;
+                    decompose(
+                        input,
+                        &mut self.scene,
+                        &mut placements,
+                        [cap, resolution],
+                        max_concavity,
+                        margin,
                     )?;
-                    let material = match slots.entry(key) {
-                        Entry::Occupied(entry) => *entry.get(),
-                        Entry::Vacant(entry) => {
-                            input.ledger.charge_memory(
-                                size_of::<(Option<SourceMaterial>, MaterialSlotId)>() + 32,
-                            )?;
-                            *entry.insert(match key {
-                                Some(key) => input.resolve_material(&mut self.scene, key)?,
-                                None => input.preferred_material(&mut self.scene)?,
-                            })
-                        }
-                    };
-                    let hull = deliver(hull, material, margin, input.ledger, input.control)?;
-                    placements.push(Placement::implicit(Arc::new(polygon(hull)), IDENTITY));
                 }
                 Ok(group(placements))
             }
             _ => unreachable!("only convex proxy kinds reach this evaluator"),
         }
     }
+}
+
+fn allocate_hulls(leaves: &[ProxyLeaf<'_>], cap: u32) -> Vec<u32> {
+    // Each child needs at least one hull. Divide the remainder by triangle count,
+    // which approximates the amount of geometry each decomposition has to resolve.
+    let extra = u128::from(cap) - leaves.len() as u128;
+    let total: u128 = leaves.iter().map(|leaf| leaf.weight as u128).sum();
+    let mut caps = Vec::with_capacity(leaves.len());
+    let mut remainders = Vec::with_capacity(leaves.len());
+    for (index, leaf) in leaves.iter().enumerate() {
+        let weighted = extra * leaf.weight as u128;
+        caps.push(1 + (weighted / total) as u32);
+        remainders.push((std::cmp::Reverse(weighted % total), index));
+    }
+    let remaining = cap - caps.iter().sum::<u32>();
+    remainders.sort_unstable();
+    for (_, index) in remainders.into_iter().take(remaining as usize) {
+        caps[index] += 1;
+    }
+    caps
+}
+
+fn decompose(
+    mut input: ProxySource<'_, '_, '_>,
+    scene: &mut baozi_core::Scene,
+    placements: &mut Vec<Placement>,
+    [cap, resolution]: [u32; 2],
+    max_concavity: f64,
+    margin: f64,
+) -> Result<(), ModelError> {
+    let source = PolyMesh::new_with_control(
+        std::mem::take(&mut input.positions),
+        std::mem::take(&mut input.faces),
+        TagInterner::default(),
+        input.control,
+    )?;
+    let hulls = convex_decomposition(
+        &source,
+        cap,
+        max_concavity,
+        resolution,
+        input.ledger,
+        input.control,
+    )?;
+    input.ledger.charge_instances(hulls.len())?;
+    input
+        .ledger
+        .charge_buffer(hulls.len(), size_of::<Evaluated>())?;
+    reserve(placements, hulls.len(), input.ledger)?;
+    let mut slots = BTreeMap::new();
+    for hull in hulls {
+        let key = surface_material::dominant(
+            &source,
+            &input.face_materials,
+            &hull,
+            input.ledger,
+            input.control,
+        )?;
+        let material = match slots.entry(key) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                input
+                    .ledger
+                    .charge_memory(size_of::<(Option<SourceMaterial>, MaterialSlotId)>() + 32)?;
+                *entry.insert(match key {
+                    Some(key) => input.resolve_material(scene, key)?,
+                    None => input.preferred_material(scene)?,
+                })
+            }
+        };
+        let hull = deliver(hull, material, margin, input.ledger, input.control)?;
+        placements.push(Placement::implicit(Arc::new(polygon(hull)), IDENTITY));
+    }
+    Ok(())
 }
 
 fn reserve<T>(

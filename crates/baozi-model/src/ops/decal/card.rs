@@ -285,7 +285,6 @@ fn split_pinched_fans(
     ledger.charge_work(product(count, search + 4)?)?;
     ledger.charge_buffer(count, size_of::<([u64; 3], usize)>() + 32)?;
     let mut vertex_ids = BTreeMap::new();
-    let mut vertices = buffer(count, ledger)?;
     let mut edges = buffer(count, ledger)?;
     let mut parents = buffer(count, ledger)?;
     for (face, triangle) in triangles.iter().enumerate() {
@@ -295,7 +294,6 @@ fn split_pinched_fans(
             let next = vertex_ids.len();
             *vertex_ids.entry(position_key(position)).or_insert(next)
         });
-        vertices.extend(ids);
         parents.extend(start..start + 3);
         for side in 0..3 {
             let end = (side + 1) % 3;
@@ -317,6 +315,7 @@ fn split_pinched_fans(
         ledger,
         control,
     )?;
+    // An edge shared by two faces connects the corner fans at both endpoints.
     for pair in edges.windows(2) {
         control.check()?;
         if pair[0].vertices == pair[1].vertices {
@@ -328,12 +327,17 @@ fn split_pinched_fans(
         }
     }
 
-    let mut seen = buffer(vertex_ids.len(), ledger)?;
-    seen.resize(vertex_ids.len(), false);
+    ledger.charge_buffer(count, size_of::<[u64; 3]>() + 32)?;
+    ledger.charge_work(product(count, search)?)?;
+    let mut seen = BTreeSet::new();
     let mut detached = Vec::new();
-    for (corner, vertex) in vertices.into_iter().enumerate() {
+    for corner in 0..count {
         control.check()?;
-        if fan_root(&mut parents, corner) == corner && std::mem::replace(&mut seen[vertex], true) {
+        // Distinct clipped vertices can also meet for the first time after
+        // narrowing, for example near a hole tangent to a clipping plane.
+        if fan_root(&mut parents, corner) == corner
+            && !seen.insert(export_key(triangles[corner / 3].positions[corner % 3]))
+        {
             if detached.is_empty() {
                 detached = buffer(count, ledger)?;
             }
@@ -347,13 +351,6 @@ fn split_pinched_fans(
     // Export and audit can weld coincident coordinates again. Move each
     // detached fan just far enough along the projector depth to remain split
     // after f32 conversion. Its projected footprint and UVs stay in place.
-    ledger.charge_work(product(count, search)?)?;
-    ledger.charge_buffer(count, size_of::<[u64; 3]>() + 32)?;
-    let mut used = BTreeSet::new();
-    for triangle in triangles.iter() {
-        control.check()?;
-        used.extend(triangle.positions.map(export_key));
-    }
     let mut moved = buffer(count, ledger)?;
     moved.resize(count, None);
     let axis = (0..3)
@@ -378,7 +375,7 @@ fn split_pinched_fans(
                     "mesh_card pinch separation exceeds finite precision",
                 ));
             }
-            if used.insert(export_key(candidate)) {
+            if seen.insert(export_key(candidate)) {
                 moved[corner] = Some(candidate);
                 break;
             }

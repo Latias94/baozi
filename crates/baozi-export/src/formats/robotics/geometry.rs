@@ -2,8 +2,9 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use baozi_core::{
-    AuthoredTransform, AuthoredTransform64, Mat4, MaterialId, MeshInstance, MeshInstanceId,
-    MetadataValue, Node, Primitive, Scene, TopologyKind, physics::robotics_geometry_parent,
+    AuthoredTransform, AuthoredTransform64, GeometryRoleFlags, Mat4, MaterialId, MeshInstance,
+    MeshInstanceId, MetadataValue, Node, Primitive, Scene, TopologyKind,
+    physics::robotics_geometry_parent,
 };
 
 #[cfg(feature = "format-mjcf")]
@@ -72,6 +73,15 @@ impl<'a> Projection<'a> {
                 ctx.check_cancelled()?;
                 let instance = &scene[id];
                 let role = instance.collision_role;
+                if role == GeometryRoleFlags::DECAL_OVERLAY {
+                    ctx.warn_loss(
+                        "robotics.decal_overlay_omitted",
+                        format!(
+                            "Robotics STL sidecars omit visual-only decal overlays on link {link:?}"
+                        ),
+                    )?;
+                    continue;
+                }
                 let (contact, from_mjcf) = contact_masks(scene, instance);
                 // A visible MJCF geom carries its own contact masks and can supply mass.
                 let combined =

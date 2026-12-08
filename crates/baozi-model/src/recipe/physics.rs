@@ -48,7 +48,7 @@ impl RigidBodyDef {
     }
 }
 
-/// A joint coordinate driven by another joint's displacement.
+/// An affine coupling between two joint coordinates.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JointMimicDef {
@@ -57,7 +57,7 @@ pub struct JointMimicDef {
     /// Scale applied to the leader coordinate. Defaults to one.
     #[serde(default = "default_one")]
     pub multiplier: f64,
-    /// Constant offset in degrees for angular joints or meters for prismatic joints.
+    /// Follower coordinate at leader coordinate zero, in degrees or meters.
     #[serde(
         default,
         skip_serializing_if = "is_default",
@@ -94,16 +94,16 @@ pub struct JointActuatorDef {
     /// The quantity commanded by the actuator.
     #[serde(with = "actuator_mode")]
     pub mode: JointActuatorMode,
-    /// Finite nonnegative proportional gain in Nm/rad or N/m.
+    /// Finite nonnegative joint-output proportional gain in Nm/rad or N/m.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kp: Option<f64>,
-    /// Finite nonnegative velocity feedback or damping gain in Nms/rad or Ns/m.
+    /// Finite nonnegative joint-output velocity feedback gain in Nms/rad or Ns/m.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kd: Option<f64>,
-    /// Finite nonzero signed transmission ratio.
+    /// Finite nonzero signed ratio of actuator motion to joint motion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gear: Option<f64>,
-    /// Finite nonnegative effort limit, in newtons or newton-meters.
+    /// Finite nonnegative effort limit at the joint output, in newtons or newton-meters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<f64>,
 }
@@ -141,7 +141,10 @@ pub struct JointAuthoringDef {
     /// Motion axis in the link frame, normalized during lowering. Defaults to local +Z.
     #[serde(default = "default_axis")]
     pub axis: [f64; 3],
-    /// Optional bounds in the authored units appropriate for the joint kind.
+    /// Optional joint coordinate at the authored rest pose, in degrees or meters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qpos0: Option<f64>,
+    /// Optional displacement bounds from the rest pose, in degrees or meters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<JointLimitsDef>,
     /// Optional finite nonnegative damping in Nms/rad or Ns/m.
@@ -170,6 +173,10 @@ impl JointAuthoringDef {
             .or_else(|| (self.kind == KinematicJointKind::Fixed).then_some(self.axis))
             .ok_or_else(|| invalid("joint axis must be a finite, nonzero direction"))?;
         let mut joint = KinematicJoint::new(&self.name, self.kind, axis);
+        joint.qpos0 = self.qpos0.map(|reference| match self.kind {
+            KinematicJointKind::Revolute | KinematicJointKind::Continuous => reference.to_radians(),
+            _ => reference,
+        });
         joint.limits = self
             .limits
             .map(|limits| limits.lower(self.kind))
@@ -190,7 +197,7 @@ impl JointAuthoringDef {
             .transpose()?;
         if !joint.is_valid() {
             return Err(invalid(
-                "joint requires a name, finite axis, ordered bounds, nonnegative dynamics and valid actuator settings",
+                "joint requires a name, finite axis, valid reference, ordered bounds, nonnegative dynamics and valid actuator settings",
             ));
         }
         Ok(joint)
@@ -200,6 +207,7 @@ impl JointAuthoringDef {
         normalize_numbers(
             self.axis
                 .iter_mut()
+                .chain(&mut self.qpos0)
                 .chain(&mut self.damping)
                 .chain(&mut self.friction)
                 .chain(&mut self.stiffness)

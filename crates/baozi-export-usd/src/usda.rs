@@ -204,7 +204,7 @@ fn value(
         Value::Bool(value) => write!(writer, "{value}")?,
         Value::Int(value) => write!(writer, "{value}")?,
         Value::Float(value) => write!(writer, "{value}")?,
-        Value::Double(value) => write!(writer, "{value}")?,
+        Value::Double(value) | Value::FloatWithPreciseLiteral(value) => write!(writer, "{value}")?,
         Value::String(value) | Value::Token(value) => string(writer, value)?,
         Value::Asset(value) => write!(writer, "@{value}@")?,
         Value::Vec2(value) => tuple(writer, value)?,

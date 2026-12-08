@@ -152,7 +152,12 @@ impl JointCouplings {
                 .as_ref()
                 .expect("mapped follower joint");
             let mimic = joint.mimic.as_ref().expect("mapped mimic dependency");
-            let value = mimic.multiplier * self.values[leader] + mimic.offset;
+            let leader_joint = scene.nodes[leader]
+                .joint
+                .as_ref()
+                .expect("mapped leader joint");
+            let offset = mimic.displacement_offset(leader_joint, joint);
+            let value = mimic.multiplier * self.values[leader] + offset;
             if !value.is_finite() {
                 return Err(EvalError::NonFinite("mimic joint value"));
             }

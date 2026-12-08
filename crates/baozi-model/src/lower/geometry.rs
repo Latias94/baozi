@@ -27,7 +27,8 @@ pub(super) struct SkinGeometry<'a> {
 pub(super) struct PolygonPlacement<'a> {
     pub(super) residual: &'a Mat4D,
     pub(super) world: &'a Mat4D,
-    pub(super) actual: &'a Mat4D,
+    pub(super) normal_space: &'a Mat4D,
+    pub(super) mesh_to_normal_space: Option<&'a Mat4D>,
 }
 
 pub(super) fn polygon_mesh(
@@ -41,11 +42,7 @@ pub(super) fn polygon_mesh(
 ) -> Result<LogicalMesh, ModelError> {
     invert_affine(placement.residual)?;
     let weighted = weighting == NormalWeighting::FaceWeighted;
-    let normal_space = if weighted {
-        placement.world
-    } else {
-        placement.residual
-    };
+    let normal_space = placement.normal_space;
     let logical_ids = if weighted {
         Some(mesh.logical_face_ids(ledger, control)?)
     } else {
@@ -65,7 +62,7 @@ pub(super) fn polygon_mesh(
             control.check()?;
         }
         // Face area and crease angles depend only on the linear part of placement.
-        let placed = if weighted {
+        let placed = if placement.mesh_to_normal_space.is_some() {
             transform_vec(normal_space, point)
         } else {
             transform_point(normal_space, point)
@@ -120,14 +117,18 @@ pub(super) fn polygon_mesh(
     for (triangle, normals) in triangles.iter_mut().zip(normals) {
         triangle.normals = normals;
     }
-    if weighted {
+    if let Some(mesh_to_normal_space) = placement.mesh_to_normal_space {
+        if !weighted {
+            ledger.charge_work(mesh.positions.len())?;
+            ledger.charge_work(triangles.len())?;
+        }
         for (index, (placed, &point)) in positions.iter_mut().zip(&mesh.positions).enumerate() {
             if index.is_multiple_of(256) {
                 control.check()?;
             }
             *placed = checked_polygon_point(transform_point(placement.residual, point))?;
         }
-        rebase_surface_triangles(&mut triangles, placement.actual, control)?;
+        rebase_surface_triangles(&mut triangles, mesh_to_normal_space, control)?;
     }
     lower_surface(
         Surface {
@@ -159,9 +160,13 @@ fn checked_polygon_point(point: Vec3D) -> Result<Vec3D, ModelError> {
 pub(super) fn rebase_surface(
     surface: &mut Surface,
     actual: &Mat4D,
+    offset: Vec3D,
     control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
-    let inverse = invert_affine(actual)?;
+    let mut inverse = invert_affine(actual)?;
+    for (row, value) in inverse.iter_mut().zip(offset) {
+        row[3] += value;
+    }
     for (index, point) in surface.positions.iter_mut().enumerate() {
         if index.is_multiple_of(256) {
             control.check()?;
@@ -445,7 +450,8 @@ mod tests {
         PolygonPlacement {
             residual: &IDENTITY,
             world: &IDENTITY,
-            actual: &IDENTITY,
+            normal_space: &IDENTITY,
+            mesh_to_normal_space: None,
         }
     }
 

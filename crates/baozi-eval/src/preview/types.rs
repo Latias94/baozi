@@ -21,7 +21,7 @@ pub enum PreviewMode {
     Meshlets,
     /// Base color factors and optional pre-decoded base-color/diffuse textures with light directional shading.
     Albedo,
-    /// Metallic-roughness materials under studio lighting, with optional decoded textures.
+    /// Materials under the selected lighting style, with optional decoded textures.
     Shaded,
     /// Physical contact and clearance evidence from the scene contact audit.
     Contact,
@@ -45,6 +45,19 @@ impl PreviewMode {
             Self::Clay | Self::Albedo | Self::Shaded | Self::Contact | Self::EdgeHighlight
         )
     }
+}
+
+/// Lighting style used by [`PreviewMode::Shaded`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ShadingStyle {
+    /// Metallic-roughness lighting with the preview's studio lights or environment.
+    #[default]
+    Pbr,
+    /// Three bands of cel shading with warm shadows and a grazing rim light.
+    Toon,
+    /// A neutral ceramic studio finish in camera space that replaces lit base color.
+    Matcap,
 }
 
 /// A validated, tightly packed RGBA8 texture with the top row first.
@@ -264,6 +277,8 @@ pub struct PreviewConfig {
     pub layout: PreviewLayout,
     /// Surface coloring used in every panel.
     pub mode: PreviewMode,
+    /// Lighting style for lit surfaces in [`PreviewMode::Shaded`]. Defaults to [`ShadingStyle::Pbr`].
+    pub shading_style: ShadingStyle,
     /// Draws a depth-tested grid when the world ground plane is near the geometry.
     pub show_grid: bool,
     /// Draws the view label, projected world axes and PartId legend when the panel has room.
@@ -276,7 +291,7 @@ pub struct PreviewConfig {
     pub ssao: bool,
     /// Tints visible backfaces without changing which surfaces are counted.
     pub highlight_backfaces: bool,
-    /// Uses procedural studio environment lighting in [`PreviewMode::Shaded`]. Off by default.
+    /// Uses procedural studio environment lighting with [`ShadingStyle::Pbr`]. Off by default.
     pub studio_ibl: bool,
     /// Limits checked before allocating render buffers.
     pub budget: PreviewBudget,
@@ -332,6 +347,13 @@ impl PreviewConfig {
         self
     }
 
+    /// Sets the lighting style for lit surfaces in [`PreviewMode::Shaded`].
+    #[must_use]
+    pub const fn with_shading_style(mut self, value: ShadingStyle) -> Self {
+        self.shading_style = value;
+        self
+    }
+
     /// Sets the resource limits.
     #[must_use]
     pub const fn with_budget(mut self, value: PreviewBudget) -> Self {
@@ -381,7 +403,7 @@ impl PreviewConfig {
         self
     }
 
-    /// Sets whether Shaded previews use the scene-aligned studio environment.
+    /// Sets whether [`ShadingStyle::Pbr`] uses the scene-aligned studio environment.
     #[must_use]
     pub const fn with_studio_ibl(mut self, value: bool) -> Self {
         self.studio_ibl = value;
@@ -396,6 +418,7 @@ impl Default for PreviewConfig {
             height: 1024,
             layout: PreviewLayout::Quad,
             mode: PreviewMode::Clay,
+            shading_style: ShadingStyle::default(),
             show_grid: true,
             show_overlay: true,
             show_dimensions: false,

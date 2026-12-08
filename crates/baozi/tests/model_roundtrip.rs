@@ -436,6 +436,7 @@ fn chamfered_crate_preserves_five_recesses_and_materials_through_glb() {
 fn cylinder_cut_across_wrap_keeps_uv_branches_through_glb() {
     let recipe = RecipeBuilder::new()
         .material("curved_side", MaterialDef::default())
+        .material("cut_wall", MaterialDef::default())
         .define(
             "cylinder",
             NodeDef::Cylinder {
@@ -451,7 +452,11 @@ fn cylinder_cut_across_wrap_keeps_uv_branches_through_glb() {
             paint("cylinder", "curved_side", FaceSelector::Tag("side".into())),
         )
         .box_part("cutter", [0.85, 1.4, 0.34])
-        .define("seam_cutter", placed("cutter", [1.15, 0.0, 0.0]))
+        .define(
+            "painted_cutter",
+            paint("cutter", "cut_wall", FaceSelector::All),
+        )
+        .define("seam_cutter", placed("painted_cutter", [1.15, 0.0, 0.0]))
         .define("result", difference("marked_cylinder", "seam_cutter"))
         .root(InstanceNode::new("result"))
         .build()
