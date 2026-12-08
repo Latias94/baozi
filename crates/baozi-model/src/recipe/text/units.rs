@@ -6,6 +6,7 @@ use crate::budget::ModelLedger;
 use crate::error::{ModelError, ModelErrorKind};
 
 use super::sugar::Dimension;
+use super::types::{Dim, Ty};
 
 #[derive(Clone, Copy)]
 pub(super) enum Unit {
@@ -15,20 +16,80 @@ pub(super) enum Unit {
     Inches,
     Degrees,
     Radians,
+    Grams,
+    Kilograms,
+    Seconds,
+    Milliseconds,
+    Newtons,
+    NewtonMeters,
+    KilogramsPerCubicMeter,
+    GramsPerCubicCentimeter,
+    MetersPerSecond,
+    MillimetersPerSecond,
+    RadiansPerSecond,
+    DegreesPerSecond,
 }
 
 impl Unit {
-    pub(super) fn dimension(self) -> Dimension {
+    pub(super) fn dim(self) -> Dim {
         match self {
-            Self::Degrees | Self::Radians => Dimension::Angle,
-            _ => Dimension::Length,
+            Self::Millimeters | Self::Centimeters | Self::Meters | Self::Inches => Dim::LENGTH,
+            Self::Degrees | Self::Radians => Dim::ANGLE,
+            Self::Grams | Self::Kilograms => Dim::MASS,
+            Self::Seconds | Self::Milliseconds => Dim::TIME,
+            Self::Newtons => Dim::FORCE,
+            Self::NewtonMeters => Dim::TORQUE,
+            Self::KilogramsPerCubicMeter | Self::GramsPerCubicCentimeter => Dim::DENSITY,
+            Self::MetersPerSecond | Self::MillimetersPerSecond => Dim::SPEED,
+            Self::RadiansPerSecond | Self::DegreesPerSecond => Dim::ANGULAR_SPEED,
+        }
+    }
+
+    pub(super) fn dimension(self) -> Dimension {
+        match self.dim() {
+            Dim::ANGLE => Dimension::Angle,
+            Dim::LENGTH => Dimension::Length,
+            _ => Dimension::Other,
         }
     }
 }
 
+const COMPOUND: [(&str, Unit); 8] = [
+    ("kg/m3", Unit::KilogramsPerCubicMeter),
+    ("g/cm3", Unit::GramsPerCubicCentimeter),
+    ("kg_m3", Unit::KilogramsPerCubicMeter),
+    ("g_cm3", Unit::GramsPerCubicCentimeter),
+    ("m/s", Unit::MetersPerSecond),
+    ("mm/s", Unit::MillimetersPerSecond),
+    ("rad/s", Unit::RadiansPerSecond),
+    ("deg/s", Unit::DegreesPerSecond),
+];
+
+pub(super) fn compound_prefix(rest: &str) -> Option<usize> {
+    COMPOUND.iter().find_map(|&(suffix, _)| {
+        let tail = rest.strip_prefix(suffix)?;
+        (!tail
+            .bytes()
+            .next()
+            .is_some_and(super::lexer::ident_continue))
+        .then_some(suffix.len())
+    })
+}
+
 pub(super) fn split(token: &str) -> Result<(&str, Option<Unit>), ModelError> {
-    let mantissa_and_exponent = token.trim_end_matches(|ch: char| ch.is_ascii_alphabetic());
-    let unit = match &token[mantissa_and_exponent.len()..] {
+    let mantissa = token
+        .bytes()
+        .take_while(|&byte| byte.is_ascii_digit() || byte == b'.')
+        .count();
+    let mut end = mantissa;
+    if let Some(exponent) = token[mantissa..].strip_prefix(['e', 'E']) {
+        let unsigned = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        let digits = unsigned.bytes().take_while(u8::is_ascii_digit).count();
+        if digits != 0 {
+            end += 1 + exponent.len() - unsigned.len() + digits;
+        }
+    }
+    let unit = match token[end..].trim_start() {
         "" => None,
         "mm" => Some(Unit::Millimeters),
         "cm" => Some(Unit::Centimeters),
@@ -36,21 +97,41 @@ pub(super) fn split(token: &str) -> Result<(&str, Option<Unit>), ModelError> {
         "in" => Some(Unit::Inches),
         "deg" => Some(Unit::Degrees),
         "rad" => Some(Unit::Radians),
-        "g" | "kg" => return Err(invalid("mass unit suffix requires a mass field")),
-        _ => return Err(invalid("unknown numeric unit suffix")),
+        "g" => Some(Unit::Grams),
+        "kg" => Some(Unit::Kilograms),
+        "s" => Some(Unit::Seconds),
+        "ms" => Some(Unit::Milliseconds),
+        "N" => Some(Unit::Newtons),
+        "Nm" => Some(Unit::NewtonMeters),
+        suffix => Some(
+            COMPOUND
+                .iter()
+                .find_map(|&(key, unit)| (key == suffix).then_some(unit))
+                .ok_or_else(|| invalid("unknown numeric unit suffix"))?,
+        ),
     };
-    Ok((mantissa_and_exponent, unit))
+    Ok((&token[..end], unit))
 }
 
 pub(super) fn check(unit: Unit, expected: Dimension) -> Result<(), ModelError> {
-    if unit.dimension() == expected {
+    if expected != Dimension::Other && unit.dimension() == expected {
         Ok(())
+    } else if unit.dim() == Dim::MASS {
+        Err(invalid("mass unit suffix requires a mass field"))
     } else {
         Err(invalid(match expected {
             Dimension::Length => "field requires a length suffix",
             Dimension::Angle => "field requires an angle suffix",
             Dimension::Other => "field does not accept a physical unit suffix",
         }))
+    }
+}
+
+pub(super) fn literal_type(digits: &str, unit: Option<Unit>) -> Ty {
+    match unit {
+        Some(unit) => Ty::Number(unit.dim()),
+        None if !super::parameters::nonzero_significand(digits) => Ty::ZeroFloatLiteral,
+        None => Ty::Number(Dim::FLOAT),
     }
 }
 
@@ -61,10 +142,13 @@ pub(super) fn decimal(
     ledger: &mut ModelLedger,
 ) -> Result<f64, ModelError> {
     let magnitude = match unit {
-        Some(Unit::Millimeters) => shift(token, 3, false, ledger)?,
+        Some(Unit::Millimeters | Unit::Grams | Unit::Milliseconds | Unit::MillimetersPerSecond) => {
+            shift(token, 3, false, ledger)?
+        }
         Some(Unit::Centimeters) => shift(token, 2, false, ledger)?,
         Some(Unit::Inches) => shift(token, 4, true, ledger)?,
-        Some(Unit::Radians) => finite(
+        Some(Unit::GramsPerCubicCentimeter) => shift(token, -3, false, ledger)?,
+        Some(Unit::Radians | Unit::RadiansPerSecond) => finite(
             token
                 .parse::<f64>()
                 .ok()
@@ -96,26 +180,6 @@ pub(super) fn number(
     }
     Number::from_f64(decimal(digits, negative, unit, ledger)?)
         .ok_or_else(|| invalid("number must be finite"))
-}
-
-// Recipe mass fields store kilograms. Their suffixes are scoped to those
-// fields because natural expressions track length and angle dimensions only.
-pub(super) fn mass_number(
-    token: &str,
-    negative: bool,
-    ledger: &mut ModelLedger,
-) -> Option<Result<Number, ModelError>> {
-    let digits = token.trim_end_matches(|ch: char| ch.is_ascii_alphabetic());
-    let magnitude = match &token[digits.len()..] {
-        "g" => shift(digits, 3, false, ledger),
-        "kg" => finite(digits.parse().ok()),
-        _ => return None,
-    };
-    Some(magnitude.and_then(|value| {
-        check_conversion(digits, value)?;
-        let value = if negative { -value } else { value };
-        Number::from_f64(value).ok_or_else(|| invalid("mass must be finite"))
-    }))
 }
 
 fn check_conversion(token: &str, magnitude: f64) -> Result<(), ModelError> {

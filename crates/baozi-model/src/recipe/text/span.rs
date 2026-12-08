@@ -85,7 +85,7 @@ pub struct ExpressionTokenSpan {
 /// Source context for a value in the lowered recipe or embedded overrides.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TextOrigin {
-    /// Original source bytes that supplied the value.
+    /// Source bytes that supplied the value. Use [`TextSourceMap::module_span`] for module offsets.
     pub span: TextSpan,
     /// Original source bytes for the key, when a key was authored.
     pub key_span: Option<TextSpan>,
@@ -109,6 +109,7 @@ impl TextOrigin {
 #[derive(Debug, Default)]
 pub struct TextSourceMap {
     nodes: Vec<SourceNode>,
+    pub(super) modules: Vec<super::modules::ModuleSite>,
 }
 
 #[derive(Debug, Default)]
@@ -120,6 +121,13 @@ struct SourceNode {
 }
 
 impl TextSourceMap {
+    /// Returns the module ID and module-local span for an imported source origin.
+    /// Entry document spans are already local and return `None`.
+    pub fn module_span(&self, span: TextSpan) -> Option<(&str, TextSpan)> {
+        let (id, span, _) = super::modules::ModuleSite::at(&self.modules, span)?.location(span)?;
+        Some((id, span))
+    }
+
     /// Finds the exact source origin of a lowered recipe path.
     /// Embedded overrides are indexed under `overrides` and their decoded name.
     pub fn get(&self, path: &[PathSegment]) -> Option<&TextOrigin> {
@@ -271,7 +279,7 @@ impl TextSourceMap {
             }
         });
         let iteration_context = self.iteration_context(&path);
-        TextError {
+        let error = TextError {
             error: Box::new(error),
             span,
             path,
@@ -283,7 +291,15 @@ impl TextSourceMap {
                     ..DiagnosticDetails::default()
                 })
             }),
+        };
+        if let Some(span) = span
+            && let Some((module, local, position)) =
+                super::modules::ModuleSite::at(&self.modules, span)
+                    .and_then(|site| site.location(span))
+        {
+            return error.in_module(module, local, position);
         }
+        error
     }
 }
 
@@ -307,9 +323,20 @@ pub struct TextError {
 pub(super) struct DiagnosticDetails {
     pub(super) iteration_context: Vec<(String, LoopIterValue)>,
     pub(super) code: Option<&'static str>,
+    pub(super) module: Option<String>,
 }
 
 impl TextError {
+    /// Returns the stable diagnostic code when the text compiler assigned one.
+    pub fn code(&self) -> Option<&'static str> {
+        self.details.as_ref()?.code
+    }
+
+    /// Returns the imported module ID when this diagnostic spans that module's source.
+    pub fn module_id(&self) -> Option<&str> {
+        self.details.as_ref()?.module.as_deref()
+    }
+
     /// Returns active loop names and their signed or unsigned values, outermost first.
     pub fn iteration_context(&self) -> &[(String, LoopIterValue)] {
         self.details
@@ -352,6 +379,18 @@ impl TextError {
         }
         self
     }
+
+    pub(super) fn in_module(
+        mut self,
+        id: &str,
+        span: TextSpan,
+        position: Option<TextPosition>,
+    ) -> Self {
+        self.span = Some(span);
+        self.position = position;
+        self.details.get_or_insert_with(Default::default).module = Some(id.to_owned());
+        self
+    }
 }
 
 impl From<ModelError> for TextError {
@@ -369,6 +408,9 @@ impl From<ModelError> for TextError {
 
 impl fmt::Display for TextError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(module) = self.module_id() {
+            write!(formatter, "{module}:")?;
+        }
         if let Some(position) = self.position {
             write!(formatter, "{}:{}: ", position.line, position.column)?;
         }

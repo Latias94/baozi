@@ -6,8 +6,7 @@ use crate::recipe::text::{
     ExpressionTokenSpan, MAX_LOOP_ITERATIONS, MAX_TOTAL_LOOP_ITERATIONS, units,
 };
 
-#[derive(Clone)]
-pub(super) struct LoopRange {
+struct LoopRange {
     next: i128,
     end: i128,
     unsigned: bool,
@@ -30,18 +29,32 @@ impl Iterator for LoopRange {
     }
 }
 
+pub(super) struct Iterations {
+    range: LoopRange,
+    items: Option<(Box<Ty>, std::vec::IntoIter<Val>)>,
+}
+
+pub(super) struct Iteration<'a> {
+    index: Option<&'a str>,
+    item_binding: Option<usize>,
+    pub(super) label: &'a str,
+    pub(super) value: LoopIterValue,
+}
+
 impl<'a> Lowerer<'a, '_> {
     pub(super) fn expand<'v, T>(
         &mut self,
         repeat: &'v Repeat<T>,
         mut expand: impl FnMut(&mut Self, &'v [Item<T>]) -> Result<(), TextError>,
     ) -> Result<(), TextError> {
-        for value in self.loop_range(repeat)? {
-            self.push_iteration(repeat.variable, value)?;
+        let mut iterations = self.iterations(repeat)?;
+        let mark = self.bindings.len();
+        while self.next_iteration(repeat, &mut iterations)? {
             let result = self
                 .with_scope(|this| expand(this, &repeat.body))
                 .map_err(|error| self.locate_loop(error));
             self.pop_iteration();
+            self.bindings.truncate(mark);
             result?;
         }
         Ok(())
@@ -51,20 +64,80 @@ impl<'a> Lowerer<'a, '_> {
         self.scope[self.loop_base..]
             .iter()
             .rev()
-            .find_map(|(variable, value)| (*variable == name).then_some(*value))
+            .find_map(|frame| (frame.index == Some(name)).then_some(frame.value))
     }
 
-    pub(super) fn loop_range<T>(&mut self, repeat: &Repeat<T>) -> Result<LoopRange, TextError> {
-        let name = repeat.variable.text(self.source);
+    pub(super) fn is_collection_item(&self, name: &str) -> bool {
+        let Some(index) = self.bindings[self.binding_base..]
+            .iter()
+            .rposition(|(key, _)| key == name)
+        else {
+            return false;
+        };
+        let binding = self.binding_base + index;
+        self.scope[self.loop_base..]
+            .iter()
+            .any(|frame| frame.item_binding == Some(binding))
+    }
+
+    pub(super) fn iterations<T>(&mut self, repeat: &Repeat<T>) -> Result<Iterations, TextError> {
+        self.check_loop_binding(repeat.variable)?;
         let span = repeat.variable.span;
-        if self.parameters.contains_key(name) || self.loop_value(name).is_some() {
+        let (range, items) = match &repeat.input {
+            RepeatInput::Range { start, end } => (self.loop_range(start, end, span)?, None),
+            RepeatInput::Collection { index, values } => {
+                if let Some(index) = index {
+                    self.check_loop_binding(*index)?;
+                }
+                let input = self.eval(values)?;
+                let (count, items) = match (input.ty, input.value) {
+                    (Ty::Array(element, _), Val::Array(values)) => {
+                        (values.len(), Some((element, values.into_iter())))
+                    }
+                    (Ty::EmptyArray, Val::Array(_)) => (0, None),
+                    _ => {
+                        return Err(TextError::coded(
+                            "bzi.type_mismatch",
+                            values.span,
+                            "collection loop requires an array",
+                        ));
+                    }
+                };
+                (
+                    LoopRange {
+                        next: 0,
+                        end: count as i128,
+                        unsigned: true,
+                    },
+                    items,
+                )
+            }
+        };
+        self.charge_iterations((range.end - range.next).max(0), span)?;
+        Ok(Iterations { range, items })
+    }
+
+    fn check_loop_binding(&self, token: Token) -> Result<(), TextError> {
+        let name = token.text(self.source);
+        if (self.modules.file_at(token.span) == 0 && self.parameters.contains_key(name))
+            || self.loop_value(name).is_some()
+        {
             return Err(TextError::invalid(
-                span,
+                token.span,
                 format!("loop variable {name:?} shadows an existing name"),
             ));
         }
-        let start = self.eval(&repeat.start)?;
-        let end = self.eval(&repeat.end)?;
+        Ok(())
+    }
+
+    fn loop_range(
+        &mut self,
+        start: &Value,
+        end: &Value,
+        span: TextSpan,
+    ) -> Result<LoopRange, TextError> {
+        let start = self.eval(start)?;
+        let end = self.eval(end)?;
         let ty = start
             .ty
             .unify(&end.ty)
@@ -88,7 +161,14 @@ impl<'a> Lowerer<'a, '_> {
                 ));
             }
         };
-        let count = (last - first).max(0);
+        Ok(LoopRange {
+            next: first,
+            end: last,
+            unsigned,
+        })
+    }
+
+    fn charge_iterations(&mut self, count: i128, span: TextSpan) -> Result<(), TextError> {
         let single = self.limits.max_loop_iterations.min(MAX_LOOP_ITERATIONS);
         let total = self
             .limits
@@ -115,27 +195,51 @@ impl<'a> Lowerer<'a, '_> {
         let count = usize::try_from(count).map_err(|_| overflow())?;
         self.ledger.charge_work(count)?;
         self.stats.loop_iterations += count;
-        Ok(LoopRange {
-            next: first,
-            end: last,
-            unsigned,
-        })
+        Ok(())
     }
 
-    pub(super) fn push_iteration(
+    pub(super) fn next_iteration<T>(
         &mut self,
-        token: Token,
-        value: LoopIterValue,
-    ) -> Result<(), TextError> {
+        repeat: &Repeat<T>,
+        iterations: &mut Iterations,
+    ) -> Result<bool, TextError> {
+        let Some(value) = iterations.range.next() else {
+            return Ok(false);
+        };
         self.control.check()?;
+        let token = repeat.variable;
+        let variable = token.text(self.source);
+        let index = match &repeat.input {
+            RepeatInput::Range { .. } => Some(variable),
+            RepeatInput::Collection { index, .. } => index.map(|token| token.text(self.source)),
+        };
+        let item_binding = if let Some((ty, items)) = &mut iterations.items {
+            let value = items.next().expect("one item per iteration");
+            super::eval::charge_type(ty, self.ledger)?;
+            let item = Typed {
+                ty: (**ty).clone(),
+                value,
+            };
+            let key = self.copy_string(variable)?;
+            let binding = self.bindings.len();
+            push(&mut self.bindings, (key, item), self.ledger)?;
+            Some(binding)
+        } else {
+            None
+        };
         let loop_site = self.site_ordinal(syntax::SiteKind::Loop, token.span)?;
         push(
             &mut self.scope,
-            (token.text(self.source), value),
+            Iteration {
+                index,
+                item_binding,
+                label: index.unwrap_or(variable),
+                value,
+            },
             self.ledger,
         )?;
         push(&mut self.loop_sites, loop_site, self.ledger)?;
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn pop_iteration(&mut self) {
@@ -156,12 +260,12 @@ impl<'a> Lowerer<'a, '_> {
                 .iteration_context = self
                 .scope
                 .iter()
-                .map(|&(name, value)| (name.to_owned(), value))
+                .map(|frame| (frame.label.to_owned(), frame.value))
                 .collect();
             error.loop_iterations = self
                 .scope
                 .iter()
-                .map(|&(_, value)| value.legacy())
+                .map(|frame| frame.value.legacy())
                 .collect();
         }
         error

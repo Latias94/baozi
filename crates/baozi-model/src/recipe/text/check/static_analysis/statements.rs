@@ -63,6 +63,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             )?;
         }
         match statement {
+            Statement::Use { .. } => {}
             Statement::Name(value) => {
                 let field = record(RecordKind::Recipe)
                     .field(None, "name")
@@ -162,8 +163,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
     }
 
     fn callable_body(&mut self, callable: &'ast Callable) -> Result<(), TextError> {
-        let name = self.name(callable.name);
-        let Some(&id) = self.callable_ids.get(name) else {
+        let Some(id) = self.callable_id(callable.name) else {
             return Ok(());
         };
         if !std::ptr::eq(self.signatures[id].declaration, callable) {
@@ -300,21 +300,61 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         repeat: &'ast Repeat<T>,
         visit: impl FnOnce(&mut Self) -> Result<R, TextError>,
     ) -> Result<(R, Option<usize>), TextError> {
-        let (ty, count) = self.loop_header(repeat)?;
-        let result = self.with_scope(|analysis| {
-            analysis.bind(repeat.variable, Role::Loop, ty)?;
-            analysis.with_scope(visit)
-        })?;
+        let count = self.open_loop(repeat)?;
+        let result = self.with_scope(visit);
+        self.close_scope(result.is_ok())?;
+        let result = result?;
         Ok((result, count))
     }
 
-    pub(super) fn loop_header<T>(
+    pub(super) fn open_loop<T>(
         &mut self,
         repeat: &'ast Repeat<T>,
+    ) -> Result<Option<usize>, TextError> {
+        match &repeat.input {
+            RepeatInput::Range { start, end } => {
+                let (ty, count) = self.range_header(start, end)?;
+                self.open_scope()?;
+                self.bind(repeat.variable, Role::Loop, ty)?;
+                Ok(count)
+            }
+            RepeatInput::Collection { index, values } => {
+                let (item, count) = match self.expression(values)? {
+                    Some(Symbol {
+                        ty: Ty::Array(element, len),
+                        ..
+                    }) => (Symbol::of(*element), len),
+                    Some(Symbol {
+                        ty: Ty::EmptyArray, ..
+                    }) => (None, Some(0)),
+                    Some(symbol) => {
+                        self.error(
+                            "bzi.type_mismatch",
+                            values.span,
+                            format!("collection loop requires an array, found {}", symbol.ty),
+                        )?;
+                        (None, None)
+                    }
+                    None => (None, None),
+                };
+                self.open_scope()?;
+                if let Some(index) = index {
+                    self.bind(*index, Role::Loop, Symbol::of(Ty::Uint))?;
+                }
+                self.bind(repeat.variable, Role::LoopItem, item)?;
+                Ok(count)
+            }
+        }
+    }
+
+    fn range_header(
+        &mut self,
+        start: &'ast Value,
+        end: &'ast Value,
     ) -> Result<(Fact, Option<usize>), TextError> {
-        let start = self.expression(&repeat.start)?;
-        let end = self.expression(&repeat.end)?;
-        let span = TextSpan::new(repeat.start.span.start, repeat.end.span.end);
+        let span = TextSpan::new(start.span.start, end.span.end);
+        let start = self.expression(start)?;
+        let end = self.expression(end)?;
         let mut count = None;
         let int_ty = if let (Some(start), Some(end)) = (start, end) {
             match (

@@ -11,16 +11,17 @@ use super::*;
 
 impl<'ast> Analyzer<'ast, '_, '_, '_> {
     pub(super) fn apply_rule(&mut self, value: &'ast Value, rule: Rule) -> Result<(), TextError> {
-        if self.mass_literal(value, rule)? {
-            return Ok(());
-        }
         if let Some(slot) = rule.slot() {
             if !self.is_null(value)
                 || !rule
                     .descriptor()
                     .is_some_and(|descriptor| descriptor.nullable)
             {
-                self.slot(value, slot, slot.dimension)?;
+                if let Some(dim) = rule.physical_dim() {
+                    self.physical_slot(value, slot, dim)?;
+                } else {
+                    self.slot(value, slot, slot.dimension)?;
+                }
             }
         } else {
             self.expression(value)?;
@@ -28,20 +29,23 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         Ok(())
     }
 
-    pub(super) fn mass_literal(&mut self, value: &Value, rule: Rule) -> Result<bool, TextError> {
-        if rule.is_mass()
-            && let Form::Number { token, negative } = value.kind
-            && let Some(number) = units::mass_number(self.text(token), negative, self.ledger)
-        {
-            if let Err(error) = number {
-                if error.kind != crate::error::ModelErrorKind::InvalidRecipe {
-                    return Err(TextError::at(error, value.span));
-                }
-                self.error("bzi.invalid_number", value.span, error.message)?;
-            }
-            return Ok(true);
+    pub(super) fn physical_slot(
+        &mut self,
+        value: &'ast Value,
+        slot: SlotDescriptor,
+        dim: Dim,
+    ) -> Result<(), TextError> {
+        if matches!(value.kind, Form::Param(_) | Form::Expr(_)) {
+            return self.marker(value, slot);
         }
-        Ok(false)
+        let fact = self.expression(value)?;
+        let float = Ty::Number(Dim::FLOAT);
+        let expected = if fact.as_ref().is_some_and(|value| float.accepts(&value.ty)) {
+            float
+        } else {
+            Ty::Number(dim)
+        };
+        self.require(&expected, &fact, value.span)
     }
 
     pub(super) fn slot(
@@ -96,17 +100,21 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             _ => {}
         }
         if let Form::Scalar(token) = value.kind {
+            let path = self.is_value_path(token);
             match slot.bare_name {
                 BareNameRule::TextLiteral
                 | BareNameRule::SkeletonRef
                 | BareNameRule::TextureRef
-                    if token.kind == Kind::Ident && self.has_string_binding(self.text(token)) => {}
+                    if path
+                        || token.kind == Kind::Ident
+                            && self.has_string_binding(self.text(token)) => {}
                 BareNameRule::TextLiteral | BareNameRule::EnumToken
                     if matches!(token.kind, Kind::Ident | Kind::String) =>
                 {
                     self.text_slot(token, slot)?;
                     return Ok(());
                 }
+                BareNameRule::DefRef | BareNameRule::MaterialRef if path => {}
                 BareNameRule::DefRef | BareNameRule::MaterialRef
                     if matches!(token.kind, Kind::Ident | Kind::String) =>
                 {
@@ -172,6 +180,18 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         }
         let actual = self.expression(value)?;
         if let Some(expected) = expected {
+            if matches!(value.kind, Form::Number { .. })
+                && actual
+                    .as_ref()
+                    .is_some_and(|actual| actual.ty == Ty::Number(Dim::MASS))
+                && expected != Ty::Number(Dim::MASS)
+            {
+                return self.error(
+                    "bzi.dimension_mismatch",
+                    value.span,
+                    "mass unit suffix requires a mass field",
+                );
+            }
             self.require(&expected, &actual, value.span)?;
         } else if actual.is_some() {
             self.error(
@@ -330,13 +350,23 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             (Ty::Material, Role::Material)
         };
         if token.kind == Kind::Ident
-            && self.in_part()
             && let Some(lexical) = self.lexical_role(name)
             && lexical != Role::Parameter
+            && (self.in_part() || lexical == Role::LoopItem)
             && let Some((_, fact)) = self.lookup(name)?
         {
             self.require(&ty, &fact, token.span)?;
             return Ok(());
+        }
+        if self.file != 0 && !name.contains(['{', '}']) {
+            if let Some((_, fact)) = self.lookup(name)? {
+                return self.require(&ty, &fact, token.span);
+            }
+            return self.error(
+                "bzi.unknown_binding",
+                token.span,
+                format!("unknown module binding `{name}`"),
+            );
         }
         self.mark_global(name, role);
         if role == Role::Def {

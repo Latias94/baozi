@@ -2,6 +2,8 @@
 
 use crate::recipe::metadata::{self, BareNameRule, FieldDescriptor, FieldShape};
 
+use super::TextError;
+use super::parser::{Form, Value};
 use slots::record_field;
 
 pub(super) mod positional;
@@ -13,6 +15,28 @@ pub(super) use selectors::{Selector, Terms, selector_expression};
 pub(super) use slots::{Dimension, PLAIN, Record, Rule};
 
 pub(super) const ALIGN_AXES: [&str; 3] = ["x", "y", "z"];
+
+pub(super) fn conditional_stage<'a>(
+    stage: &'a Value,
+    source: &str,
+) -> Result<Option<(&'a Value, &'a Value)>, TextError> {
+    if let Form::Call(head, args) = &stage.kind
+        && head.text(source) == "when"
+    {
+        if let [condition, operation] = args.as_slice()
+            && !matches!(condition.kind, Form::NamedArg(..))
+            && matches!(operation.kind, Form::Call(..) | Form::Tagged(..))
+        {
+            return Ok(Some((condition, operation)));
+        }
+        return Err(TextError::coded(
+            "bzi.pipe_stage",
+            stage.span,
+            "`when` expects a boolean condition and a pipe operation",
+        ));
+    }
+    Ok(None)
+}
 
 pub(super) fn positional_node_name(name: &str) -> &str {
     match name {
@@ -51,6 +75,7 @@ pub(super) fn field_alias(
         (Record::PrismaticLimits, _, "lower") => "lower_m",
         (Record::PrismaticLimits, _, "upper") => "upper_m",
         (Record::RigidBody, _, "mass") => "mass_kg",
+        (Record::RigidBody | Record::Material, _, "density") => "density_kg_m3",
         (Record::Transform, _, "rotate") => "rotate_deg",
         (Record::DecalProjection, _, "width") => "width_m",
         (Record::DecalProjection, _, "height") => "height_m",

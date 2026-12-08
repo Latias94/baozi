@@ -93,7 +93,7 @@ impl Analyzer<'_, '_, '_, '_> {
                         return Ok(Symbol::constant(Ty::Int, Some(Constant::Signed(value))));
                     }
                 } else if let Ok(value) = i64::try_from(value) {
-                    let ty = if digits == "0" {
+                    let ty = if value == 0 {
                         Ty::ZeroLiteral
                     } else {
                         Ty::PosIntLiteral
@@ -110,16 +110,11 @@ impl Analyzer<'_, '_, '_, '_> {
             )?;
             return Ok(None);
         }
-        let dim = match &raw[digits.len()..] {
-            "" => Dim::FLOAT,
-            "deg" | "rad" => Dim::ANGLE,
-            _ => Dim::LENGTH,
-        };
         let value = match units::decimal(digits, negative, unit, self.ledger) {
             Ok(value) => Some(Constant::Number(value)),
             Err(error) if error.kind == crate::error::ModelErrorKind::InvalidRecipe => None,
             Err(error) => return Err(TextError::at(error, token.span)),
         };
-        Ok(Symbol::constant(Ty::Number(dim), value))
+        Ok(Symbol::constant(units::literal_type(digits, unit), value))
     }
 }

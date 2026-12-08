@@ -348,11 +348,12 @@ impl<'a> Lowerer<'a, '_> {
                             format!("callable name {name:?} is reserved"),
                         ));
                     }
-                    if self.callables.contains_key(name) {
+                    let key = (self.modules.file_at(callable.name.span), name);
+                    if self.callables.contains_key(&key) {
                         return Err(duplicate(name, callable.name.span));
                     }
-                    charge_map_entry::<&str, &Callable>(self.ledger)?;
-                    self.callables.insert(name, callable);
+                    charge_map_entry::<(usize, &str), &Callable>(self.ledger)?;
+                    self.callables.insert(key, callable);
                 }
                 Item::Entry(Statement::Define { name, .. }) => {
                     let raw = name.text(self.source);
@@ -368,7 +369,9 @@ impl<'a> Lowerer<'a, '_> {
                     collection: "materials",
                     name,
                     ..
-                }) if !name.text(self.source).contains(['{', '}']) => {
+                }) if self.modules.file_at(name.span) == 0
+                    && !name.text(self.source).contains(['{', '}']) =>
+                {
                     let key = self.name(*name)?;
                     if !self.authored_materials.contains_key(&key) {
                         charge_map_entry::<String, TextSpan>(self.ledger)?;

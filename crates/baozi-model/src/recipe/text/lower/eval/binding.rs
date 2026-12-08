@@ -18,11 +18,18 @@ impl<'a> Lowerer<'a, '_> {
                 },
             }));
         }
-        if let Some(value) = scope_binding(&self.bindings[self.binding_base..], &self.globals, name)
-        {
+        let file = self.modules.file_at(span);
+        if let Some(value) = scope_binding(
+            &self.bindings[self.binding_base..],
+            self.globals.get(&file),
+            name,
+        ) {
             charge_type(&value.ty, self.ledger)?;
             charge_value(&value.value, self.ledger)?;
             return Ok(Some(value.clone()));
+        }
+        if file != 0 {
+            return Ok(None);
         }
         let Some(param) = self.selected.get(name) else {
             return Ok(None);
@@ -43,12 +50,35 @@ impl<'a> Lowerer<'a, '_> {
         Ok(Some(Typed { ty, value }))
     }
 
-    pub(in crate::recipe::text::lower) fn has_string_binding(&self, name: &str) -> bool {
+    pub(in crate::recipe::text::lower) fn has_string_binding(
+        &self,
+        name: &str,
+        span: TextSpan,
+    ) -> bool {
+        let file = self.modules.file_at(span);
         self.loop_value(name).is_none()
-            && scope_binding(&self.bindings[self.binding_base..], &self.globals, name).map_or_else(
-                || self.param_types.get(name) == Some(&Ty::String),
+            && scope_binding(
+                &self.bindings[self.binding_base..],
+                self.globals.get(&file),
+                name,
+            )
+            .map_or_else(
+                || file == 0 && self.param_types.get(name) == Some(&Ty::String),
                 |value| value.ty == Ty::String,
             )
+    }
+
+    pub(in crate::recipe::text::lower) fn is_value_path(&self, name: &str, span: TextSpan) -> bool {
+        self.modules.qualified(span, name).is_some()
+            || name.split_once('.').is_some_and(|(base, _)| {
+                let file = self.modules.file_at(span);
+                scope_binding(
+                    &self.bindings[self.binding_base..],
+                    self.globals.get(&file),
+                    base,
+                )
+                .is_some_and(|value| matches!(value.ty, Ty::Record(_)))
+            })
     }
 
     pub(in crate::recipe::text::lower) fn selector_shape_name(
@@ -78,14 +108,20 @@ impl<'a> Lowerer<'a, '_> {
         span: TextSpan,
     ) -> Result<Typed, TextError> {
         let name = head.text(self.source);
-        let callable = self.callables.get(name).copied().ok_or_else(|| {
+        let callable = self.callable(head).ok_or_else(|| {
             TextError::coded(
                 "bzi.unknown_callable",
                 head.span,
                 format!("unknown callable {name:?}"),
             )
         })?;
-        if self.calls.iter().any(|frame| frame.name == name) {
+        let file = self.modules.file_at(callable.name.span);
+        let local_name = callable.name.text(self.source);
+        if self
+            .calls
+            .iter()
+            .any(|frame| frame.file == file && frame.name == local_name)
+        {
             return Err(TextError::coded(
                 "bzi.recursive_call",
                 head.span,
@@ -141,7 +177,8 @@ impl<'a> Lowerer<'a, '_> {
             push(&mut bound, (key, value), self.ledger)?;
         }
         let frame = CallFrame {
-            name,
+            name: local_name,
+            file,
             site: self.site_ordinal(syntax::SiteKind::Call, span)?,
             span,
             is_part: callable.is_part,
@@ -238,8 +275,8 @@ fn local_binding<'a>(bindings: &'a [(String, Typed)], name: &str) -> Option<&'a 
 
 fn scope_binding<'a>(
     bindings: &'a [(String, Typed)],
-    globals: &'a BTreeMap<String, Typed>,
+    globals: Option<&'a BTreeMap<String, Typed>>,
     name: &str,
 ) -> Option<&'a Typed> {
-    local_binding(bindings, name).or_else(|| globals.get(name))
+    local_binding(bindings, name).or_else(|| globals?.get(name))
 }

@@ -339,20 +339,34 @@ impl Parser<'_, '_, '_> {
     fn continue_value(
         &mut self,
         request: Request,
-        left: Parsed,
+        mut left: Parsed,
         work: &mut Vec<Work>,
     ) -> Result<Option<Parsed>, TextError> {
         if left.splice {
             return Ok(Some(left));
         }
-        let next = self.significant(self.cursor);
-        let candidate = self.at(next);
-        if next != self.cursor
-            && !matches!(request.mode, Mode::Delimited)
-            && candidate.kind != Kind::Pipe
-        {
-            return Ok(Some(left));
-        }
+        let (next, candidate) = loop {
+            let next = self.significant(self.cursor);
+            let candidate = self.at(next);
+            if next != self.cursor
+                && !matches!(request.mode, Mode::Delimited)
+                && candidate.kind != Kind::Pipe
+            {
+                return Ok(Some(left));
+            }
+            if candidate.kind != Kind::Dot {
+                break (next, candidate);
+            }
+            self.reject_marker(left.marker)?;
+            self.cursor = next + 1;
+            let field = self.expect(Kind::Ident, "expected a field after `.`")?;
+            let height = left.height + field.text(self.source).split('.').count();
+            self.depth(request.depth + height)?;
+            let span = TextSpan::new(left.value.span.start, field.span.end);
+            let base = self.boxed(left.value)?;
+            left = Parsed::new(Form::Access(base, field), span);
+            left.height = height;
+        };
         if candidate.kind == Kind::OpenBracket && !matches!(request.mode, Mode::ParamDefault) {
             self.cursor = next + 1;
             self.lines();
@@ -587,12 +601,11 @@ impl Parser<'_, '_, '_> {
     }
 
     fn value_repeat(&mut self, depth: usize) -> Result<Repeat<Value>, TextError> {
-        let (variable, start, end) = self.loop_header(depth)?;
+        let (variable, input) = self.loop_header(depth)?;
         let body = self.splice_items(depth + 1, true)?;
         Ok(Repeat {
             variable,
-            start,
-            end,
+            input,
             body,
         })
     }

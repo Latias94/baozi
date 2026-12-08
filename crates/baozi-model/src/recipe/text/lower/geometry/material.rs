@@ -9,11 +9,9 @@ impl Lowerer<'_, '_> {
         value: &Value,
     ) -> Result<(), TextError> {
         self.check_new_name(token)?;
-        let part = self
-            .calls
-            .last()
-            .expect("private material inside a part")
-            .name;
+        let frame = self.calls.last().expect("private material inside a part");
+        let file = frame.file;
+        let part = frame.name;
         let material = self.name(token)?;
         if material.contains("__") {
             return Err(TextError::invalid(
@@ -50,10 +48,17 @@ impl Lowerer<'_, '_> {
         let mut selected = None;
         for length in [8, 16, 32, 64] {
             let hash = &hash[..length];
-            let key = self.counted_name(
-                format_args!("~__mat__{part}__{material}__{hash}"),
-                token.span,
-            )?;
+            let key = if file == 0 {
+                self.counted_name(
+                    format_args!("~__mat__{part}__{material}__{hash}"),
+                    token.span,
+                )?
+            } else {
+                self.counted_name(
+                    format_args!("~__mat__m{file}__{part}__{material}__{hash}"),
+                    token.span,
+                )?
+            };
             if let Some(existing) = self.private_content.get(&key) {
                 if *existing == content {
                     selected = Some(key);

@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
 use crate::recipe::text::lexer::{Kind, Token};
+use crate::recipe::text::modules::{Export, Namespaces, Program};
 use crate::recipe::text::parser::{
-    Callable, Field, Form, Item, Key, Repeat, Statement, TypeExpr, TypeForm, Value,
+    Callable, Field, Form, Item, Key, Repeat, RepeatInput, Statement, TypeExpr, TypeForm, Value,
 };
 use crate::recipe::text::types::{
     Dim, Ty, TypeError, is_builtin, type_binary, type_builtin, type_unary,
@@ -29,6 +30,7 @@ mod statements;
 #[cfg(test)]
 mod tests;
 
+pub(in crate::recipe::text) use bindings::item_span as statement_span;
 use bindings::{Binding, Role, Signature};
 use constants::Constant;
 
@@ -57,6 +59,8 @@ impl Symbol {
 
 struct Analyzer<'ast, 'run, 'report, 'diagnostic> {
     source: &'ast str,
+    modules: &'ast Namespaces,
+    file: usize,
     parameters: &'run BTreeMap<String, Ty>,
     limits: &'run TextParseBudget,
     ledger: &'run mut ModelLedger,
@@ -66,7 +70,8 @@ struct Analyzer<'ast, 'run, 'report, 'diagnostic> {
     globals: BTreeMap<(&'ast str, Role), Binding>,
     declared_parameters: BTreeMap<&'ast str, Binding>,
     signatures: Vec<Signature<'ast>>,
-    callable_ids: BTreeMap<&'ast str, usize>,
+    callable_ids: BTreeMap<(usize, &'ast str), usize>,
+    exports: BTreeMap<usize, BTreeMap<&'ast str, Binding>>,
     caller: Option<usize>,
     has_roots: bool,
     depth: usize,
@@ -75,8 +80,7 @@ struct Analyzer<'ast, 'run, 'report, 'diagnostic> {
 }
 
 pub(in crate::recipe::text) fn analyze(
-    source: &str,
-    statements: &[Item<Statement>],
+    program: &Program<'_>,
     parameters: &BTreeMap<String, Ty>,
     limits: &TextParseBudget,
     ledger: &mut ModelLedger,
@@ -84,7 +88,9 @@ pub(in crate::recipe::text) fn analyze(
     out: &mut Diagnostics<'_>,
 ) -> Result<(), TextError> {
     let mut analysis = Analyzer {
-        source,
+        source: &program.source,
+        modules: &program.modules,
+        file: 0,
         parameters,
         limits,
         ledger,
@@ -95,6 +101,7 @@ pub(in crate::recipe::text) fn analyze(
         declared_parameters: BTreeMap::new(),
         signatures: Vec::new(),
         callable_ids: BTreeMap::new(),
+        exports: BTreeMap::new(),
         caller: None,
         has_roots: false,
         depth: 0,
@@ -102,8 +109,21 @@ pub(in crate::recipe::text) fn analyze(
         definitions: definitions::Definitions::default(),
     };
     analysis.tick(TextSpan::new(0, 0))?;
+    let statements = &program.document.statements;
     analysis.collect(statements)?;
-    analysis.with_scope(|analysis| analysis.statements(statements))?;
+    for (file, unit) in program.modules.units(statements) {
+        analysis.file = file;
+        analysis.open_scope()?;
+        analysis.statements(unit)?;
+        if file == 0 {
+            analysis.close_scope(true)?;
+        } else {
+            charge_map_entry::<usize, BTreeMap<&str, Binding>>(analysis.ledger)?;
+            analysis
+                .exports
+                .insert(file, analysis.scopes.pop().expect("module scope"));
+        }
+    }
     analysis.cycles()?;
     analysis.definition_cycles()?;
     analysis.finish()
@@ -112,9 +132,6 @@ pub(in crate::recipe::text) fn analyze(
 pub(in crate::recipe::text) fn boundary_type(source: &str, ty: &TypeExpr) -> Result<Ty, TextError> {
     match &ty.kind {
         TypeForm::Named(token) => match token.text(source) {
-            "length" => Ok(Ty::Number(Dim::LENGTH)),
-            "angle" => Ok(Ty::Number(Dim::ANGLE)),
-            "float" => Ok(Ty::Number(Dim::FLOAT)),
             "int" => Ok(Ty::Int),
             "uint" => Ok(Ty::Uint),
             "bool" => Ok(Ty::Bool),
@@ -123,12 +140,31 @@ pub(in crate::recipe::text) fn boundary_type(source: &str, ty: &TypeExpr) -> Res
             "material" => Ok(Ty::Material),
             "profile" => Ok(Ty::Profile),
             "path" => Ok(Ty::Path),
-            _ => Err(TextError::invalid(ty.span, "unknown boundary type")),
+            name => Dim::named(name)
+                .map(Ty::Number)
+                .ok_or_else(|| TextError::invalid(ty.span, "unknown boundary type")),
         },
         TypeForm::Array(element, length) => Ok(Ty::Array(
             Box::new(boundary_type(source, element)?),
             *length,
         )),
+        TypeForm::Record(fields) => {
+            let mut types = BTreeMap::new();
+            for (name, field) in fields {
+                let key = name.text(source);
+                if types
+                    .insert(key.to_owned(), boundary_type(source, field)?)
+                    .is_some()
+                {
+                    return Err(TextError::coded(
+                        "bzi.duplicate_field",
+                        name.span,
+                        format!("duplicate record field `{key}`"),
+                    ));
+                }
+            }
+            Ok(Ty::Record(types))
+        }
     }
 }
 
@@ -205,23 +241,14 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         }
     }
 
-    fn charge_ty(&mut self, mut ty: &Ty) -> Result<(), TextError> {
-        while let Ty::Array(element, _) = ty {
-            self.ledger.charge_memory(size_of::<Ty>())?;
-            ty = element;
-        }
-        Ok(())
+    fn charge_ty(&mut self, ty: &Ty) -> Result<(), TextError> {
+        Ok(ty.charge_storage(self.ledger)?)
     }
 
     fn annotation(&mut self, expr: &TypeExpr) -> Result<Option<Ty>, TextError> {
-        let mut nested = expr;
-        while let TypeForm::Array(element, _) = &nested.kind {
-            self.tick(nested.span)?;
-            self.ledger.charge_memory(size_of::<Ty>())?;
-            nested = element;
-        }
         match boundary_type(self.source, expr) {
             Ok(ty) => {
+                self.charge_ty(&ty)?;
                 if self.in_fn() && ty.contains_shape() {
                     self.error(
                         "bzi.impure_fn",
@@ -233,9 +260,13 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             }
             Err(error) => {
                 self.out.emit(
-                    "bzi.unknown_type",
+                    error
+                        .details
+                        .as_ref()
+                        .and_then(|details| details.code)
+                        .unwrap_or("bzi.unknown_type"),
                     Severity::Error,
-                    expr.span,
+                    error.span.unwrap_or(expr.span),
                     error.error.message,
                     None,
                     self.ledger,
@@ -249,16 +280,8 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         if let Some(actual) = fact
             && !expected.accepts(&actual.ty)
         {
-            let code = if dimension_differs(expected, &actual.ty) {
-                "bzi.dimension_mismatch"
-            } else {
-                "bzi.type_mismatch"
-            };
-            self.error(
-                code,
-                span,
-                "expression does not match the expected type or dimension",
-            )?;
+            let error = TypeError::mismatch(expected, &actual.ty);
+            self.error(error.code, span, error.message)?;
         } else if let Some(actual) = fact
             && actual.inexact_integer
             && promotes_integer(expected, &actual.ty)
@@ -323,7 +346,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
     }
 
     fn markers_forbidden(&self) -> bool {
-        self.natural_depth != 0 || self.caller.is_some()
+        self.natural_depth != 0 || self.caller.is_some() || self.file != 0
     }
 
     fn marker_error(&mut self, span: TextSpan) -> Result<(), TextError> {
@@ -334,17 +357,6 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             "legacy template markers only belong in standalone compatible Recipe slots",
             Some("Drop `$` and write a natural expression instead."),
         )
-    }
-}
-
-fn dimension_differs(expected: &Ty, actual: &Ty) -> bool {
-    match (expected, actual) {
-        (Ty::Array(expected, _), Ty::Array(actual, _)) => dimension_differs(expected, actual),
-        (Ty::Number(expected), Ty::Number(actual)) => expected != actual,
-        (Ty::Number(dim), actual) | (actual, Ty::Number(dim)) => {
-            *dim != Dim::FLOAT && matches!(actual, Ty::Int | Ty::Uint | Ty::PosIntLiteral)
-        }
-        _ => false,
     }
 }
 

@@ -1,0 +1,60 @@
+bzi 1
+
+# Nominal diameter, ISO 273 medium clearance, ISO 4762 head diameter and height,
+# hex socket width and minimum depth, DIN 934 nut width and thickness,
+# ISO 7089 washer inner diameter, outer diameter, and thickness.
+let dimensions: [[length; 11]; 9] = [
+    [2mm,   2.4mm, 3.8mm, 2mm,   1.5mm, 1mm,   4mm,   1.6mm, 2.2mm,  5mm,  0.3mm],
+    [2.5mm, 2.9mm, 4.5mm, 2.5mm, 2mm,   1.1mm, 5mm,   2mm,   2.7mm,  6mm,  0.5mm],
+    [3mm,   3.4mm, 5.5mm, 3mm,   2.5mm, 1.3mm, 5.5mm, 2.4mm, 3.2mm,  7mm,  0.5mm],
+    [4mm,   4.5mm, 7mm,   4mm,   3mm,   2mm,   7mm,   3.2mm, 4.3mm,  9mm,  0.8mm],
+    [5mm,   5.5mm, 8.5mm, 5mm,   4mm,   2.5mm, 8mm,   4mm,   5.3mm,  10mm, 1mm],
+    [6mm,   6.6mm, 10mm,  6mm,   5mm,   3mm,   10mm,  5mm,   6.4mm,  12mm, 1.6mm],
+    [8mm,   9mm,   13mm,  8mm,   6mm,   4mm,   13mm,  6.5mm, 8.4mm,  16mm, 1.6mm],
+    [10mm,  11mm,  16mm,  10mm,  8mm,   5mm,   17mm,  8mm,   10.5mm, 20mm, 2mm],
+    [12mm,  13.5mm,18mm,  12mm,  10mm,  6mm,   19mm,  10mm,  13mm,   24mm, 2.5mm],
+]
+
+fn metric(m: float) -> [length; 11] {
+    let missing: uint = 9
+    let candidates = [for i, row in dimensions { if row[0] == m * 1mm { i } }, missing]
+    assert candidates[0] != missing, "expected M2, M2.5, M3, M4, M5, M6, M8, M10, or M12"
+    dimensions[candidates[0]]
+}
+
+fn bolt_clearance(m: float) -> length { metric(m)[1] }
+fn shcs_head_d(m: float) -> length { metric(m)[2] }
+fn shcs_head_h(m: float) -> length { metric(m)[3] }
+
+# The underside of the head is at Y=0, with a nominal unthreaded shank below it.
+part shcs_bolt(m: float, shank_len: length) -> shape {
+    assert shank_len > 0mm, "shank_len must be positive"
+    let d = metric(m)
+    let r = d[0] / 2
+    let head_r = d[2] / 2
+    let h = d[3]
+    let socket_depth = d[5]
+    body = revolve([[0, -shank_len], [r, -shank_len], [r, 0], [head_r, 0], [head_r, h], [0, h]])
+    socket = regular_polygon(6, d[4] / sqrt(3)) | extrude(2 * socket_depth) | translate(0, h, 0)
+    body | difference(socket)
+}
+
+part hex_nut(m: float) -> shape {
+    let d = metric(m)
+    difference_2d(regular_polygon(6, d[6] / sqrt(3)), circle(d[0] / 2)) | extrude(d[7])
+}
+
+part washer(m: float) -> shape {
+    let d = metric(m)
+    annulus(d[9] / 2, d[8] / 2) | extrude(d[10])
+}
+
+# The shoulder is at Y=0. A through hole runs below it and the head pocket above it.
+part counterbore_cutter(m: float, through_depth: length, head_extra: length) -> shape {
+    assert through_depth > 0mm && head_extra >= 0mm, "through_depth must be positive and head_extra nonnegative"
+    let d = metric(m)
+    let r = d[1] / 2
+    let head_r = d[2] / 2
+    let h = d[3] + head_extra
+    revolve([[0, -through_depth], [r, -through_depth], [r, 0], [head_r, 0], [head_r, h], [0, h]])
+}

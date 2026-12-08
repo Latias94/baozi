@@ -1,4 +1,5 @@
 use super::*;
+use crate::recipe::text::modules::Export;
 use crate::recipe::text::parser::TypeExpr;
 use crate::recipe::text::{decode, types, units};
 use std::borrow::Cow;
@@ -74,6 +75,10 @@ impl<'a> Lowerer<'a, '_> {
                     value,
                 })
             }
+            Form::Access(base, fields) => {
+                let value = self.eval(base)?;
+                self.record_access(value, fields.text(self.source), fields.span)
+            }
             Form::Array(items) => self.array(items, span),
             Form::If(branch) => {
                 if branch.no.is_empty() {
@@ -102,7 +107,7 @@ impl<'a> Lowerer<'a, '_> {
             Form::Call(head, args) if types::is_builtin(head.text(self.source)) => {
                 self.eval_builtin_call(*head, args, None, span)
             }
-            Form::Call(head, args) if self.callables.contains_key(head.text(self.source)) => {
+            Form::Call(head, args) if self.callable(*head).is_some() => {
                 self.call(*head, args, span)
             }
             Form::Tagged(token, fields)
@@ -139,9 +144,8 @@ impl<'a> Lowerer<'a, '_> {
                 span,
                 "legacy `$` markers are not allowed in natural expressions; drop `$` and use the parameter name",
             )),
-            Form::Record(_) | Form::NamedArg(_, _) => {
-                Err(TextError::invalid(span, "expected a typed expression"))
-            }
+            Form::Record(fields) => self.immutable_record(fields),
+            Form::NamedArg(_, _) => Err(TextError::invalid(span, "expected a typed expression")),
         }
     }
 
@@ -154,6 +158,16 @@ impl<'a> Lowerer<'a, '_> {
     ) -> Result<Typed, TextError> {
         let name = head.text(self.source);
         let args = types::builtin_arguments(name, args, profile.is_some(), self.source, head.span)?;
+        self.eval_builtin_arguments(name, args, profile, span)
+    }
+
+    pub(super) fn eval_builtin_arguments<'v>(
+        &mut self,
+        name: &str,
+        args: impl Iterator<Item = &'v Value>,
+        profile: Option<Json>,
+        span: TextSpan,
+    ) -> Result<Typed, TextError> {
         let mut values = Vec::new();
         if let Some(profile) = profile {
             push(
@@ -264,6 +278,36 @@ impl<'a> Lowerer<'a, '_> {
             });
         }
         let name = token.text(self.source);
+        if let Some((file, path)) = self.modules.qualified(token.span, name) {
+            let (name, fields) = path
+                .split_once('.')
+                .map_or((path, None), |(name, fields)| (name, Some(fields)));
+            let value = if self.modules.export(file, name) == Some(Export::Constant) {
+                let value = self
+                    .globals
+                    .get(&file)
+                    .and_then(|globals| globals.get(name))
+                    .ok_or_else(|| {
+                        TextError::coded(
+                            "bzi.unknown_binding",
+                            token.span,
+                            format!("module constant `{name}` is not initialized"),
+                        )
+                    })?;
+                charge_type(&value.ty, self.ledger)?;
+                charge_value(&value.value, self.ledger)?;
+                value.clone()
+            } else if let Some(value) = self.module_asset_value(file, name, token.span)? {
+                value
+            } else {
+                return Err(self.modules.missing_export(file, name, token.span));
+            };
+            return if let Some(fields) = fields {
+                self.record_access(value, fields, token.span)
+            } else {
+                Ok(value)
+            };
+        }
         if matches!(name, "true" | "false") {
             return Ok(Typed {
                 ty: Ty::Bool,
@@ -284,13 +328,23 @@ impl<'a> Lowerer<'a, '_> {
                 value: Val::Number(super::super::math::PI),
             });
         }
-        let ty = if self.defs.contains_key(name.as_ref())
-            || self.authored_defs.contains_key(name.as_ref())
+        let file = self.modules.file_at(token.span);
+        if let Some(value) = self.module_asset_value(file, &name, token.span)? {
+            return Ok(value);
+        }
+        let ty = if file == 0
+            && (self.defs.contains_key(name.as_ref())
+                || self.authored_defs.contains_key(name.as_ref()))
         {
             Ty::Shape
-        } else if self.authored_materials.contains_key(name.as_ref()) {
+        } else if file == 0 && self.authored_materials.contains_key(name.as_ref()) {
             Ty::Material
         } else {
+            if let Some((base, fields)) = name.split_once('.')
+                && let Some(value) = self.binding(base, token.span)?
+            {
+                return self.record_access(value, fields, token.span);
+            }
             return Err(TextError::coded(
                 "bzi.unknown_binding",
                 token.span,
@@ -307,6 +361,66 @@ impl<'a> Lowerer<'a, '_> {
             Val::Material(name)
         };
         Ok(Typed { ty, value })
+    }
+
+    fn module_asset_value(
+        &mut self,
+        file: usize,
+        name: &str,
+        span: TextSpan,
+    ) -> Result<Option<Typed>, TextError> {
+        let value = match self.modules.export(file, name) {
+            Some(Export::Material) => Typed {
+                ty: Ty::Material,
+                value: Val::Material(self.module_asset_name(file, name, span)?),
+            },
+            Some(Export::Texture) => Typed {
+                ty: Ty::String,
+                value: Val::String(self.module_asset_name(file, name, span)?),
+            },
+            _ => return Ok(None),
+        };
+        Ok(Some(value))
+    }
+
+    fn immutable_record(&mut self, fields: &[Field]) -> Result<Typed, TextError> {
+        let mut field_types = BTreeMap::new();
+        let mut field_values = BTreeMap::new();
+        for field in fields {
+            let span = field.value.span;
+            let name = types::record_key(field.key, self.source, span)?;
+            if field_types.contains_key(name) {
+                return Err(TextError::coded(
+                    "bzi.duplicate_field",
+                    span,
+                    format!("duplicate record field `{name}`"),
+                ));
+            }
+            let value = self.eval(&field.value)?;
+            charge_map_entry::<String, Ty>(self.ledger)?;
+            charge_map_entry::<String, Val>(self.ledger)?;
+            field_types.insert(self.copy_string(name)?, value.ty);
+            field_values.insert(self.copy_string(name)?, value.value);
+        }
+        Ok(Typed {
+            ty: Ty::Record(field_types),
+            value: Val::Record(field_values),
+        })
+    }
+
+    fn record_access(
+        &mut self,
+        mut value: Typed,
+        fields: &str,
+        span: TextSpan,
+    ) -> Result<Typed, TextError> {
+        for field in fields.split('.') {
+            self.step(span)?;
+            value = value
+                .field(field)
+                .map_err(|error| typed_error(span, error))?;
+        }
+        Ok(value)
     }
 
     fn eval_number(&mut self, token: Token, negative: bool) -> Result<Typed, TextError> {
@@ -350,13 +464,10 @@ impl<'a> Lowerer<'a, '_> {
                 }
             });
         }
-        let dimension = unit.map_or(Dim::FLOAT, |unit| {
-            super::parameters::dimension_type(unit.dimension())
-        });
         let number = units::decimal(digits, negative, unit, self.ledger)
             .map_err(|error| TextError::at(error, token.span))?;
         Ok(Typed {
-            ty: Ty::Number(dimension),
+            ty: units::literal_type(digits, unit),
             value: Val::Number(number),
         })
     }
@@ -462,8 +573,18 @@ impl<'a> Lowerer<'a, '_> {
             .map_err(|error| typed_error(expr.span, error))?;
         let key = self.copy_string(name_text)?;
         if self.local_depth == 0 && self.calls.is_empty() {
+            let file = self.modules.file_at(name.span);
+            if !self.globals.contains_key(&file) {
+                charge_map_entry::<usize, BTreeMap<String, Typed>>(self.ledger)?;
+            }
             charge_map_entry::<String, Typed>(self.ledger)?;
-            if self.globals.insert(key, value).is_some() {
+            if self
+                .globals
+                .entry(file)
+                .or_default()
+                .insert(key, value)
+                .is_some()
+            {
                 return Err(duplicate(name_text, name.span));
             }
         } else {
@@ -512,11 +633,7 @@ impl<'a> Lowerer<'a, '_> {
 }
 
 pub(super) fn charge_type(ty: &Ty, ledger: &mut ModelLedger) -> Result<(), ModelError> {
-    if let Ty::Array(element, _) = ty {
-        ledger.charge_memory(size_of::<Ty>())?;
-        charge_type(element, ledger)?;
-    }
-    Ok(())
+    ty.charge_storage(ledger)
 }
 
 pub(super) fn charge_value(value: &Val, ledger: &mut ModelLedger) -> Result<(), ModelError> {
@@ -528,6 +645,14 @@ pub(super) fn charge_value(value: &Val, ledger: &mut ModelLedger) -> Result<(), 
             }
             Ok(())
         }
+        Val::Record(fields) => {
+            for (name, field) in fields {
+                charge_map_entry::<String, Val>(ledger)?;
+                ledger.charge_memory(name.len())?;
+                charge_value(field, ledger)?;
+            }
+            Ok(())
+        }
         Val::String(name) | Val::Shape(name) | Val::Material(name) => {
             ledger.charge_memory(name.len())
         }
@@ -536,7 +661,7 @@ pub(super) fn charge_value(value: &Val, ledger: &mut ModelLedger) -> Result<(), 
     }
 }
 
-fn boolean(value: &Typed, span: TextSpan) -> Result<bool, TextError> {
+pub(super) fn boolean(value: &Typed, span: TextSpan) -> Result<bool, TextError> {
     match value.value {
         Val::Bool(flag) => Ok(flag),
         _ => Err(TextError::coded(

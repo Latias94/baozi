@@ -1,4 +1,4 @@
-use crate::recipe::text::parser::{Form, Value};
+use crate::recipe::text::parser::{Field, Form, Value};
 use crate::recipe::text::{TextError, TextSpan};
 
 use super::arithmetic::{common_number, require};
@@ -144,63 +144,83 @@ pub(in crate::recipe::text) fn builtin_arguments<'a>(
         .take_while(|arg| !matches!(arg.kind, Form::NamedArg(..)))
         .count();
     let (positional, named) = args.split_at(arity);
-    let mut slots = [None; 3];
-    if let Some(first) = named.first() {
+    let slots = if let Some(first) = named.first() {
         let supplied = arity + usize::from(piped);
-        match SketchSignature::named(name) {
-            Some(SketchSignature::Transform(min, parameters)) => {
-                let mut names = ["profile"; 3];
-                for (slot, (parameter, _)) in names[1..].iter_mut().zip(parameters) {
-                    *slot = parameter;
-                }
-                slots = bind_sketch_keywords(
-                    named,
-                    supplied,
-                    piped,
-                    &names[..1 + parameters.len()],
-                    min + 1,
-                    source,
-                    span,
-                )?;
+        let named = named.iter().map(|arg| keyword_argument(arg, source));
+        bind_named(name, named, supplied, piped, span, first.span)?
+    } else {
+        [None; 3]
+    };
+    Ok(positional.iter().chain(slots.into_iter().flatten()))
+}
+
+pub(in crate::recipe::text) fn profile_record_arguments<'a>(
+    name: &str,
+    fields: &'a [Field],
+    source: &str,
+    span: TextSpan,
+) -> Result<impl Iterator<Item = &'a Value> + use<'a>, TextError> {
+    let fields = fields.iter().map(|field| {
+        let key = super::record_key(field.key, source, field.value.span)?;
+        Ok((key, &field.value, field.value.span))
+    });
+    Ok(bind_named(name, fields, 1, true, span, span)?
+        .into_iter()
+        .flatten())
+}
+
+fn bind_named<'a, 's>(
+    name: &str,
+    mut named: impl ExactSizeIterator<Item = Result<(&'s str, &'a Value, TextSpan), TextError>>,
+    supplied: usize,
+    piped: bool,
+    span: TextSpan,
+    first_span: TextSpan,
+) -> Result<[Option<&'a Value>; 3], TextError> {
+    match SketchSignature::named(name) {
+        Some(SketchSignature::Transform(min, parameters)) => {
+            let mut names = ["profile"; 3];
+            for (slot, (parameter, _)) in names[1..].iter_mut().zip(parameters) {
+                *slot = parameter;
             }
-            Some(SketchSignature::Translate) => {
-                slots = bind_sketch_keywords(
-                    named,
-                    supplied,
-                    piped,
-                    &["profile", "dx", "dy"],
-                    3,
-                    source,
-                    span,
-                )?;
-            }
-            Some(SketchSignature::Boolean(keywords)) if piped => {
-                let (key, value, span) = keyword_argument(first, source)?;
+            bind_sketch_keywords(
+                named,
+                supplied,
+                piped,
+                &names[..1 + parameters.len()],
+                min + 1,
+                span,
+            )
+        }
+        Some(SketchSignature::Translate) => {
+            bind_sketch_keywords(named, supplied, piped, &["profile", "dx", "dy"], 3, span)
+        }
+        Some(SketchSignature::Boolean(keywords)) if piped => {
+            let count = named.len();
+            if let Some(argument) = named.next() {
+                let (key, value, span) = argument?;
                 if key == "profile" {
                     return Err(duplicate_profile(span));
                 }
-                if !keywords.contains(&key) || named.len() != 1 {
-                    return Err(TextError::coded(
-                        "bzi.named_argument",
-                        span,
-                        format!(
-                            "`{name}` accepts one keyword operand (`{}`) or a `profiles` list",
-                            keywords[0],
-                        ),
-                    ));
+                if keywords.contains(&key) && count == 1 {
+                    return Ok([Some(value), None, None]);
                 }
-                slots[0] = Some(value);
             }
-            _ => {
-                return Err(TextError::coded(
-                    "bzi.named_argument",
-                    first.span,
-                    "built-ins use positional arguments",
-                ));
-            }
+            Err(TextError::coded(
+                "bzi.named_argument",
+                first_span,
+                format!(
+                    "`{name}` accepts one keyword operand (`{}`) or a `profiles` list",
+                    keywords[0]
+                ),
+            ))
         }
+        _ => Err(TextError::coded(
+            "bzi.named_argument",
+            first_span,
+            "built-ins use positional arguments",
+        )),
     }
-    Ok(positional.iter().chain(slots.into_iter().flatten()))
 }
 
 fn keyword_argument<'a, 's>(
@@ -217,19 +237,18 @@ fn keyword_argument<'a, 's>(
     Ok((key.text(source), value, key.span))
 }
 
-fn bind_sketch_keywords<'a>(
-    arguments: &'a [Value],
+fn bind_sketch_keywords<'a, 's>(
+    arguments: impl Iterator<Item = Result<(&'s str, &'a Value, TextSpan), TextError>>,
     supplied: usize,
     piped: bool,
     names: &[&str],
     required: usize,
-    source: &str,
     span: TextSpan,
 ) -> Result<[Option<&'a Value>; 3], TextError> {
     let mut slots = [None; 3];
     let mut end = required;
     for argument in arguments {
-        let (key, value, span) = keyword_argument(argument, source)?;
+        let (key, value, span) = argument?;
         let key = match (key, names.last()) {
             ("angle" | "angle_deg", Some(&"angle_span")) => "angle_span",
             _ => key,
@@ -330,6 +349,7 @@ enum Builtin {
     Atan2,
     Hypot,
     Sqrt,
+    ArcLength,
     Lerp,
     ApproxEq,
     Abs,
@@ -352,6 +372,7 @@ impl Builtin {
             "atan2" => Self::Atan2,
             "hypot" => Self::Hypot,
             "sqrt" => Self::Sqrt,
+            "arc_length" => Self::ArcLength,
             "lerp" => Self::Lerp,
             "approx_eq" => Self::ApproxEq,
             "abs" => Self::Abs,
@@ -367,7 +388,7 @@ impl Builtin {
 
     fn arity(self) -> usize {
         match self {
-            Self::Atan2 | Self::Hypot | Self::Min | Self::Max => 2,
+            Self::Atan2 | Self::Hypot | Self::ArcLength | Self::Min | Self::Max => 2,
             Self::Lerp | Self::ApproxEq | Self::Clamp => 3,
             _ => 1,
         }
@@ -397,15 +418,11 @@ impl Builtin {
                 require(&FLOAT, a)?;
                 Ok(ANGLE)
             }
-            (Self::Sqrt, Some(a), None, None) => {
-                let Dim { len, ang } = a.numeric_dim()?;
-                if ang != 0 || len % 2 != 0 {
-                    return Err(TypeError::new(
-                        "bzi.dimension_mismatch",
-                        "sqrt requires an even length exponent and no angle dimension",
-                    ));
-                }
-                Ok(Ty::Number(Dim { len: len / 2, ang }))
+            (Self::Sqrt, Some(a), None, None) => Ok(Ty::Number(a.numeric_dim()?.sqrt()?)),
+            (Self::ArcLength, Some(radius), Some(angle), None) => {
+                require(&LENGTH, radius)?;
+                require(&ANGLE, angle)?;
+                Ok(LENGTH)
             }
             (Self::Hypot | Self::Atan2, Some(a), Some(b), None) => {
                 let dim = common_number(a, b)?.numeric_dim()?;
@@ -434,7 +451,7 @@ impl Builtin {
                 Ok(a.collapse())
             }
             (Self::Floor | Self::Ceil | Self::Round, Some(a), None, None) => match a {
-                Ty::Number(Dim::FLOAT) => Ok(Ty::Int),
+                Ty::Number(Dim::FLOAT) | Ty::ZeroFloatLiteral => Ok(Ty::Int),
                 Ty::Number(Dim::LENGTH | Dim::ANGLE) => Ok(a.clone()),
                 _ if a.is_integer() => Ok(a.collapse()),
                 _ => Err(TypeError::new(
@@ -452,7 +469,7 @@ impl Builtin {
         let Val::Number(number) = value.value else {
             return Ok(value.value);
         };
-        if value.ty == FLOAT {
+        if FLOAT.accepts(&value.ty) {
             Ok(Val::Int(match self {
                 Self::Floor => math::floor_i64(number)?,
                 Self::Ceil => math::ceil_i64(number)?,
@@ -471,12 +488,16 @@ impl Builtin {
 }
 
 pub(in crate::recipe::text) fn is_builtin(name: &str) -> bool {
-    Builtin::named(name).is_some() || SketchSignature::named(name).is_some()
+    Builtin::named(name).is_some()
+        || SketchSignature::named(name).is_some()
+        || super::rotations::Rotation::named(name).is_some()
 }
 
 pub(in crate::recipe::text) fn type_builtin(name: &str, args: &[Ty]) -> Result<Ty, TypeError> {
     if let Some(sketch) = SketchSignature::named(name) {
         sketch.signature(name, args)
+    } else if let Some(rotation) = super::rotations::Rotation::named(name) {
+        rotation.signature(name, args.iter())
     } else {
         builtin(name)?.signature(name, args.iter())
     }
@@ -488,6 +509,9 @@ pub(in crate::recipe::text) fn eval_builtin(
 ) -> Result<Typed, TypeError> {
     use Builtin as B;
 
+    if let Some(rotation) = super::rotations::Rotation::named(name) {
+        return rotation.eval(name, args);
+    }
     let builtin = builtin(name)?;
     let ty = builtin.signature(name, args.iter().map(|arg| &arg.ty))?;
     let mut args = args.into_iter();
@@ -498,6 +522,9 @@ pub(in crate::recipe::text) fn eval_builtin(
         (B::Asin, Some(a), None, None) => Val::Number(math::asin_deg(a.value.number()?)?),
         (B::Acos, Some(a), None, None) => Val::Number(math::acos_deg(a.value.number()?)?),
         (B::Sqrt, Some(a), None, None) => Val::Number(math::sqrt(a.value.number()?)?),
+        (B::ArcLength, Some(radius), Some(angle), None) => Val::Number(math::finite(
+            radius.value.number()? * angle.value.number()?.to_radians(),
+        )?),
         (B::Hypot, Some(a), Some(b), None) => {
             Val::Number(math::hypot(a.value.number()?, b.value.number()?)?)
         }

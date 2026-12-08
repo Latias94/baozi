@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-use super::{TextError, TextParseBudget, check_limit, parse_inner};
+use super::{
+    NullResolver, TextError, TextParseBudget, check_limit, lower, modules, parse_inner_with_stats,
+};
 use crate::budget::{ModelBudget, ModelLedger, overflow};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
@@ -180,14 +182,19 @@ fn validate_formatted(
     template_limits: &TemplateBudget,
     control: CsgControl<'_>,
 ) -> Result<(), TextError> {
-    parse_inner(
-        source,
-        Overrides::Typed(&BTreeMap::new()),
-        ledger,
+    let options = lower::Options {
         limits,
         template_limits,
         control,
+        external: Overrides::Typed(&BTreeMap::new()),
+    };
+    parse_inner_with_stats(
+        source,
+        ledger,
+        options,
         true,
+        modules::ROOT_ID,
+        &mut modules::LegacyResolver(&NullResolver),
     )
     .map_err(|error| error.with_source(source))?;
     Ok(())

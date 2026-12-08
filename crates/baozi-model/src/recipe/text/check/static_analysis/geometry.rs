@@ -4,9 +4,9 @@ use crate::recipe::text::sugar::positional::{
 };
 use crate::recipe::text::sugar::{
     BooleanOperand, BooleanShortcut, Rule, TransformForm, TransformShortcut, boolean_shortcut,
-    node_layouts, pipe_input, transform_shortcut,
+    conditional_stage, node_layouts, pipe_input, transform_shortcut,
 };
-use crate::recipe::text::types::is_profile_operation;
+use crate::recipe::text::types::{is_profile_operation, profile_record_arguments};
 
 use super::bindings::charge_type_storage;
 use super::expressions::named_argument;
@@ -38,35 +38,60 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 return Ok(None);
             };
             self.tick(stage.span)?;
-            fact = match input.ty {
-                Ty::Profile => self.profile_stage(stage)?,
-                Ty::Shape => match &stage.kind {
-                    Form::Call(token, args) => self.call(*token, args, true)?,
-                    Form::Tagged(token, fields) => self.tagged(*token, fields, true, stage.span)?,
-                    _ => {
-                        self.error(
-                            "bzi.pipe_stage",
-                            stage.span,
-                            "expected an operation after `|`",
-                        )?;
-                        return Ok(None);
-                    }
-                },
-                _ => {
-                    self.error(
-                        "bzi.type_mismatch",
-                        input_span,
-                        format!(
-                            "left side of `|` must be a shape or profile, found {}",
-                            input.ty
-                        ),
-                    )?;
-                    return Ok(None);
-                }
-            };
+            if !matches!(input.ty, Ty::Shape | Ty::Profile) {
+                self.error(
+                    "bzi.type_mismatch",
+                    input_span,
+                    format!(
+                        "left side of `|` must be a shape or profile, found {}",
+                        input.ty
+                    ),
+                )?;
+                return Ok(None);
+            }
+            fact = self.pipe_stage(stage, &input.ty)?;
             input_span = stage.span;
         }
         Ok(fact)
+    }
+
+    fn pipe_stage(&mut self, stage: &'ast Value, input: &Ty) -> Result<Fact, TextError> {
+        match conditional_stage(stage, self.source) {
+            Ok(Some((condition, operation))) => {
+                let active = self.condition(condition)?;
+                let result = self.nested(operation.span, |analysis| {
+                    analysis.pipe_stage(operation, input)
+                })?;
+                return match active {
+                    Some(true) => Ok(result),
+                    Some(false) => Ok(Symbol::of(input.clone())),
+                    None => {
+                        self.require(input, &result, operation.span)?;
+                        Ok(result)
+                    }
+                };
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.out.error(error, self.ledger)?;
+                return Ok(None);
+            }
+        }
+        if *input == Ty::Profile {
+            return self.profile_stage(stage);
+        }
+        match &stage.kind {
+            Form::Call(token, args) => self.call(*token, args, true),
+            Form::Tagged(token, fields) => self.tagged(*token, fields, true, stage.span),
+            _ => {
+                self.error(
+                    "bzi.pipe_stage",
+                    stage.span,
+                    "expected an operation after `|`",
+                )?;
+                Ok(None)
+            }
+        }
     }
 
     fn profile_stage(&mut self, stage: &'ast Value) -> Result<Fact, TextError> {
@@ -82,10 +107,22 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             }
         };
         let name = self.text(token);
-        if let Form::Call(_, args) = &stage.kind
-            && is_profile_operation(name)
-        {
-            return self.natural(|analysis| analysis.builtin(token, args, true));
+        if is_profile_operation(name) {
+            return match &stage.kind {
+                Form::Call(_, args) => self.natural(|analysis| analysis.builtin(token, args, true)),
+                Form::Tagged(_, fields) => {
+                    match profile_record_arguments(name, fields, self.source, token.span) {
+                        Ok(bound) => {
+                            self.natural(|analysis| analysis.builtin_types(token, bound, true))
+                        }
+                        Err(error) => {
+                            self.out.error(error, self.ledger)?;
+                            Ok(None)
+                        }
+                    }
+                }
+                _ => unreachable!("validated pipe stage"),
+            };
         }
         if let Some(key) = profile_pipe_field(name) {
             match &stage.kind {
@@ -117,8 +154,15 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         piped: bool,
     ) -> Result<Fact, TextError> {
         let name = self.text(token);
-        if let Some(&id) = self.callable_ids.get(name) {
+        if let Some(id) = self.callable_id(token) {
             return self.callable(token, args, id, piped);
+        }
+        if let Some((file, member)) = self.modules.qualified(token.span, name) {
+            self.out.error(
+                self.modules.missing_export(file, member, token.span),
+                self.ledger,
+            )?;
+            return Ok(None);
         }
         if is_builtin(name) {
             if piped {

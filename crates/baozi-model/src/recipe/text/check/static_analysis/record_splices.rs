@@ -128,9 +128,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     return self.queue_splice(stack, SpliceTask::Scoped(&branch.yes, element));
                 }
                 Item::For(repeat) => {
-                    let (ty, iterations) = self.loop_header(repeat)?;
-                    self.open_scope()?;
-                    self.bind(repeat.variable, Role::Loop, ty)?;
+                    let iterations = self.open_loop(repeat)?;
                     self.queue_splice(stack, SpliceTask::Continue(rest, element, previous))?;
                     self.queue_splice(stack, SpliceTask::Multiply(iterations))?;
                     self.queue_splice(stack, SpliceTask::CloseScope)?;

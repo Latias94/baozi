@@ -9,7 +9,10 @@ use crate::recipe::{ParamValue, TemplateBudget};
 
 use super::check::{Diagnostics, analyze, boundary_type};
 use super::lexer::{Kind, Token};
-use super::parser::{Callable, Conditional, Field, Form, Item, Key, Repeat, Statement, Value};
+use super::modules::{Namespaces, Program};
+use super::parser::{
+    Callable, Conditional, Field, Form, Item, Key, Repeat, RepeatInput, Statement, Value,
+};
 use super::sugar::{Dimension, PLAIN, Record, Rule};
 use super::types::{Dim, Ty, Typed, Val};
 use super::{
@@ -43,13 +46,13 @@ pub(super) struct Options<'a> {
 }
 
 pub(super) fn lower<'a>(
-    source: &'a str,
-    tokens: &'a [Token],
-    statements: &'a [Item<Statement>],
+    program: &'a Program<'_>,
     ledger: &mut ModelLedger,
     options: Options<'a>,
     mut diagnostics: Option<&mut Diagnostics<'_>>,
 ) -> Result<Option<Lowered>, TextError> {
+    let source = &program.source;
+    let statements = &program.document.statements;
     let mut json_bytes = LoweredJsonBytes::new(options.limits.lowered_json_limit(ledger.budget()));
     let version = Json::from(1);
     json_bytes.add(2)?;
@@ -57,7 +60,8 @@ pub(super) fn lower<'a>(
     json_bytes.value(&version)?;
     let mut lowerer = Lowerer {
         source,
-        tokens,
+        tokens: &program.document.tokens,
+        modules: &program.modules,
         ledger,
         limits: options.limits,
         template_limits: options.template_limits,
@@ -93,7 +97,11 @@ pub(super) fn lower<'a>(
     lowerer.site_ordinals =
         syntax::build_site_ordinals(statements, lowerer.ledger, lowerer.control)?;
     lowerer.map = TextSourceMap::new(lowerer.ledger)?;
-    lowerer.origin(0, TextSpan::new(0, source.len()), None)?;
+    lowerer.origin(
+        0,
+        TextSpan::new(0, program.modules.entry_len(source.len())),
+        None,
+    )?;
     let mut document = Map::new();
     lowerer.insert_fixed(&mut document, "schema_version", version)?;
     let overrides = match lowerer.hoist(
@@ -120,11 +128,11 @@ pub(super) fn lower<'a>(
         Err(error) => return Err(error),
     };
     if let Some(diagnostics) = diagnostics {
-        if !lowerer.analyze(statements, diagnostics)? {
+        if !lowerer.analyze(program, diagnostics)? {
             return Ok(None);
         }
     } else if syntax::contains_natural(statements, source) {
-        lowerer.analyze(statements, &mut Diagnostics::fail_fast(source))?;
+        lowerer.analyze(program, &mut Diagnostics::fail_fast(source))?;
     }
     lowerer.statements(statements, &mut document)?;
     let material_slots = lowerer.finish_graph(&mut document)?;
@@ -141,18 +149,19 @@ pub(super) fn lower<'a>(
 struct Lowerer<'a, 'ledger> {
     source: &'a str,
     tokens: &'a [Token],
+    modules: &'a Namespaces,
     ledger: &'ledger mut ModelLedger,
     limits: &'a TextParseBudget,
     template_limits: &'a TemplateBudget,
     control: CsgControl<'a>,
     json_bytes: LoweredJsonBytes,
     map: TextSourceMap,
-    scope: Vec<(&'a str, LoopIterValue)>,
+    scope: Vec<expand::Iteration<'a>>,
     loop_sites: Vec<usize>,
     parameters: BTreeMap<String, Dimension>,
     param_types: BTreeMap<String, Ty>,
     selected: BTreeMap<String, ParamValue>,
-    callables: BTreeMap<&'a str, &'a Callable>,
+    callables: BTreeMap<(usize, &'a str), &'a Callable>,
     authored_defs: BTreeMap<String, TextSpan>,
     authored_materials: BTreeMap<String, TextSpan>,
     defs: Map<String, Json>,
@@ -160,7 +169,7 @@ struct Lowerer<'a, 'ledger> {
     private_materials: Map<String, Json>,
     private_content: BTreeMap<String, String>,
     bindings: Vec<(String, Typed)>,
-    globals: BTreeMap<String, Typed>,
+    globals: BTreeMap<usize, BTreeMap<String, Typed>>,
     binding_base: usize,
     loop_base: usize,
     calls: Vec<CallFrame<'a>>,
@@ -175,6 +184,7 @@ struct Lowerer<'a, 'ledger> {
 
 struct CallFrame<'a> {
     name: &'a str,
+    file: usize,
     site: usize,
     span: TextSpan,
     is_part: bool,
@@ -194,12 +204,11 @@ impl<'a> Lowerer<'a, '_> {
     }
     fn analyze(
         &mut self,
-        statements: &[Item<Statement>],
+        program: &Program<'_>,
         diagnostics: &mut Diagnostics<'_>,
     ) -> Result<bool, TextError> {
         analyze(
-            self.source,
-            statements,
+            program,
             &self.param_types,
             self.limits,
             self.ledger,
@@ -263,7 +272,7 @@ impl<'a> Lowerer<'a, '_> {
                 value,
             } => {
                 if *collection != "params" {
-                    let key = self.name(*name)?;
+                    let key = self.asset_declaration(*name)?;
                     self.named(
                         root,
                         collection,
@@ -307,12 +316,46 @@ impl<'a> Lowerer<'a, '_> {
             Statement::Expression(value) => {
                 self.eval(value)?;
             }
-            Statement::Params(_)
+            Statement::Use { .. }
+            | Statement::Params(_)
             | Statement::ChordTolerance(_)
             | Statement::Override { .. }
             | Statement::Callable(_) => {}
         }
         Ok(())
+    }
+
+    fn callable(&self, token: Token) -> Option<&'a Callable> {
+        self.callables
+            .get(&self.modules.symbol(token.span, token.text(self.source)))
+            .copied()
+    }
+
+    fn asset_declaration(&mut self, token: Token) -> Result<String, TextError> {
+        let file = self.modules.file_at(token.span);
+        let name = self.name(token)?;
+        if file == 0 {
+            Ok(name)
+        } else {
+            self.module_asset_name(file, &name, token.span)
+        }
+    }
+
+    fn module_asset_name(
+        &mut self,
+        file: usize,
+        name: &str,
+        span: TextSpan,
+    ) -> Result<String, TextError> {
+        let name = format!("~__module_{file}.{name}");
+        check_limit(
+            name.len(),
+            self.limits.max_def_name_bytes,
+            "module asset name bytes",
+        )
+        .map_err(|error| TextError::at(error, span))?;
+        self.ledger.charge_memory(name.len())?;
+        Ok(name)
     }
 
     fn named(
@@ -411,14 +454,22 @@ impl<'a> Lowerer<'a, '_> {
             TextOrigin {
                 span,
                 key_span,
-                loop_iterations: self.scope.iter().map(|(_, value)| value.legacy()).collect(),
+                loop_iterations: self
+                    .scope
+                    .iter()
+                    .map(|frame| frame.value.legacy())
+                    .collect(),
                 expression_tokens: Vec::new(),
             },
         );
         let mut context = Vec::new();
-        for &(name, value) in &self.scope {
-            self.ledger.charge_memory(name.len())?;
-            push(&mut context, (name.to_owned(), value), self.ledger)?;
+        for frame in &self.scope {
+            self.ledger.charge_memory(frame.label.len())?;
+            push(
+                &mut context,
+                (frame.label.to_owned(), frame.value),
+                self.ledger,
+            )?;
         }
         self.map.set_iteration_context(id, context);
         Ok(())

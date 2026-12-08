@@ -1,52 +1,42 @@
 //! Natural expression types and value conversions for `bzi 1`.
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt, mem::size_of};
 
+use crate::budget::ModelLedger;
+use crate::error::ModelError;
 use crate::recipe::metadata::ValueDimension;
 
 use super::math::{self, MathError};
+use super::{
+    TextError,
+    lexer::{Kind, plain_ident},
+    parser::Key,
+};
 
 mod arithmetic;
 mod builtins;
+mod dimensions;
+mod rotations;
 
 pub(super) use arithmetic::{eval_binary, eval_unary, type_binary, type_unary};
 pub(super) use builtins::{
-    builtin_arguments, eval_builtin, is_builtin, is_profile_operation, type_builtin,
+    builtin_arguments, eval_builtin, is_builtin, is_profile_operation, profile_record_arguments,
+    type_builtin,
 };
+pub(super) use dimensions::Dim;
 
 pub(super) fn is_reserved_callable(name: &str) -> bool {
-    is_builtin(name)
+    name == "when"
+        || is_builtin(name)
         || super::sugar::boolean_shortcut(name).is_some()
         || super::sugar::transform_shortcut(name).is_some()
         || super::sugar::socket_pipe(name).is_some()
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct Dim {
-    pub(super) len: i8,
-    pub(super) ang: i8,
-}
-
-impl Dim {
-    pub(super) const FLOAT: Self = Self { len: 0, ang: 0 };
-    pub(super) const LENGTH: Self = Self { len: 1, ang: 0 };
-    pub(super) const ANGLE: Self = Self { len: 0, ang: 1 };
-}
-
-impl From<ValueDimension> for Dim {
-    fn from(dimension: ValueDimension) -> Self {
-        match dimension {
-            ValueDimension::LengthMeters => Self::LENGTH,
-            ValueDimension::AngleDegrees => Self::ANGLE,
-            ValueDimension::AreaSquareMeters => Self { len: 2, ang: 0 },
-            _ => Self::FLOAT,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Ty {
     ZeroLiteral,
+    ZeroFloatLiteral,
     // The common type of bare zero and positive literals also uses this marker.
     PosIntLiteral,
     Int,
@@ -55,6 +45,7 @@ pub(super) enum Ty {
     String,
     EmptyArray,
     Array(Box<Ty>, Option<usize>),
+    Record(BTreeMap<String, Ty>),
     Number(Dim),
     Profile,
     Path,
@@ -65,10 +56,21 @@ pub(super) enum Ty {
 impl Ty {
     pub(super) fn unify(&self, other: &Self) -> Result<Self, TypeError> {
         match (self, other) {
+            (Self::ZeroFloatLiteral, integer) | (integer, Self::ZeroFloatLiteral)
+                if integer.is_integer() =>
+            {
+                Ok(Self::Number(Dim::FLOAT))
+            }
             (Self::Array(a, a_len), Self::Array(b, b_len)) => {
                 let len = if a_len == b_len { *a_len } else { None };
                 Ok(Self::Array(Box::new(a.unify(b)?), len))
             }
+            (Self::Record(a), Self::Record(b)) if a.keys().eq(b.keys()) => a
+                .iter()
+                .zip(b.values())
+                .map(|((name, a), b)| Ok((name.clone(), a.unify(b)?)))
+                .collect::<Result<_, _>>()
+                .map(Self::Record),
             _ if self.accepts(other) => Ok(self.clone()),
             _ if other.accepts(self) => Ok(other.clone()),
             _ => Err(TypeError::mismatch(self, other)),
@@ -86,10 +88,19 @@ impl Ty {
                 Self::Number(Dim::FLOAT),
                 Self::Int | Self::Uint | Self::ZeroLiteral | Self::PosIntLiteral,
             ) => true,
-            (Self::Number(Dim::LENGTH | Dim::ANGLE), Self::ZeroLiteral) => true,
+            (Self::Number(_), Self::ZeroLiteral | Self::ZeroFloatLiteral) => true,
             (Self::Array(_, None | Some(0)), Self::EmptyArray) => true,
             (Self::Array(expected, expected_len), Self::Array(actual, actual_len)) => {
                 (expected_len.is_none() || expected_len == actual_len) && expected.accepts(actual)
+            }
+            (Self::Record(expected), Self::Record(actual)) => {
+                expected.len() == actual.len()
+                    && expected
+                        .iter()
+                        .zip(actual)
+                        .all(|((name, expected), (key, actual))| {
+                            name == key && expected.accepts(actual)
+                        })
             }
             _ => false,
         }
@@ -98,7 +109,14 @@ impl Ty {
     pub(super) fn collapse(&self) -> Self {
         match self {
             Self::ZeroLiteral | Self::PosIntLiteral => Self::Int,
+            Self::ZeroFloatLiteral => Self::Number(Dim::FLOAT),
             Self::Array(element, len) => Self::Array(Box::new(element.collapse()), *len),
+            Self::Record(fields) => Self::Record(
+                fields
+                    .iter()
+                    .map(|(name, ty)| (name.clone(), ty.collapse()))
+                    .collect(),
+            ),
             _ => self.clone(),
         }
     }
@@ -107,6 +125,7 @@ impl Ty {
         match self {
             Self::Shape => true,
             Self::Array(element, _) => element.contains_shape(),
+            Self::Record(fields) => fields.values().any(Self::contains_shape),
             _ => false,
         }
     }
@@ -130,9 +149,40 @@ impl Ty {
     fn dim(&self) -> Option<Dim> {
         match self {
             Self::Number(dim) => Some(*dim),
+            Self::ZeroFloatLiteral => Some(Dim::FLOAT),
             _ if self.is_integer() => Some(Dim::FLOAT),
             _ => None,
         }
+    }
+
+    pub(super) fn field(self, name: &str) -> Result<Self, TypeError> {
+        let Self::Record(mut fields) = self else {
+            return Err(TypeError::new(
+                "bzi.type_mismatch",
+                format!("cannot access field `{name}` on {self}"),
+            ));
+        };
+        fields.remove(name).ok_or_else(|| {
+            TypeError::new("bzi.unknown_field", format!("record has no field `{name}`"))
+        })
+    }
+
+    pub(super) fn charge_storage(&self, ledger: &mut ModelLedger) -> Result<(), ModelError> {
+        match self {
+            Self::Array(element, _) => {
+                ledger.charge_memory(size_of::<Ty>())?;
+                element.charge_storage(ledger)?;
+            }
+            Self::Record(fields) => {
+                for (name, field) in fields {
+                    super::charge_map_entry::<String, Ty>(ledger)?;
+                    ledger.charge_memory(name.len())?;
+                    field.charge_storage(ledger)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }
 
@@ -140,6 +190,7 @@ impl fmt::Display for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self {
             Self::ZeroLiteral => "integer zero literal",
+            Self::ZeroFloatLiteral => "float zero literal",
             Self::PosIntLiteral => "positive integer literal",
             Self::Int => "int",
             Self::Uint => "uint",
@@ -148,10 +199,17 @@ impl fmt::Display for Ty {
             Self::EmptyArray => "[]",
             Self::Array(element, Some(len)) => return write!(f, "[{element}; {len}]"),
             Self::Array(element, None) => return write!(f, "[{element}]"),
-            Self::Number(Dim::FLOAT) => "float",
-            Self::Number(Dim::LENGTH) => "length",
-            Self::Number(Dim::ANGLE) => "angle",
-            Self::Number(Dim { len, ang }) => return write!(f, "m^{len} deg^{ang}"),
+            Self::Record(fields) => {
+                f.write_str("{")?;
+                for (index, (name, ty)) in fields.iter().enumerate() {
+                    if index != 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{name}: {ty}")?;
+                }
+                return f.write_str("}");
+            }
+            Self::Number(dim) => return dim.fmt(f),
             Self::Profile => "profile",
             Self::Path => "path",
             Self::Shape => "shape",
@@ -169,6 +227,7 @@ pub(super) enum Val {
     Bool(bool),
     String(String),
     Array(Vec<Val>),
+    Record(BTreeMap<String, Val>),
     Profile(serde_json::Value),
     Path(serde_json::Value),
     Shape(String),
@@ -196,6 +255,11 @@ impl Val {
                 }
             }
             (Ty::EmptyArray, Ty::Array(..), Self::Array(values)) if values.is_empty() => {}
+            (Ty::Record(actual), Ty::Record(target), Self::Record(values)) => {
+                for (name, value) in values {
+                    value.coerce(&actual[name], &target[name])?;
+                }
+            }
             (Ty::ZeroLiteral | Ty::PosIntLiteral, Ty::Int | Ty::PosIntLiteral, Self::Int(_)) => {}
             (Ty::ZeroLiteral | Ty::PosIntLiteral, Ty::Uint, value) => {
                 let Self::Int(integer) = value else {
@@ -218,6 +282,15 @@ pub(super) struct Typed {
 }
 
 impl Typed {
+    pub(super) fn field(self, name: &str) -> Result<Self, TypeError> {
+        let ty = self.ty.field(name)?;
+        let Val::Record(mut fields) = self.value else {
+            return Err(TypeError::invalid_value());
+        };
+        let value = fields.remove(name).ok_or_else(TypeError::invalid_value)?;
+        Ok(Self { ty, value })
+    }
+
     pub(super) fn coerce(mut self, target: &Ty) -> Result<Self, TypeError> {
         if self.ty == *target {
             return Ok(self);
@@ -245,9 +318,30 @@ impl TypeError {
         }
     }
 
-    fn mismatch(expected: &Ty, actual: &Ty) -> Self {
+    pub(super) fn mismatch(expected: &Ty, actual: &Ty) -> Self {
         let code = match (expected.dim(), actual.dim()) {
+            (Some(Dim::LENGTH), Some(Dim::LENGTH_TIMES_ANGLE)) => {
+                return Self::new(
+                    "bzi.dimension_mismatch",
+                    "length × angle is not a length; use arc_length(r, angle) or divide the product by 1rad",
+                );
+            }
             (Some(a), Some(b)) if a != b => "bzi.dimension_mismatch",
+            _ if let (Ty::Array(expected, a), Ty::Array(actual, b)) = (expected, actual)
+                && (a.is_none() || a == b)
+                && !expected.accepts(actual) =>
+            {
+                return Self::mismatch(expected, actual);
+            }
+            _ if let (Ty::Record(expected), Ty::Record(actual)) = (expected, actual)
+                && expected.keys().eq(actual.keys())
+                && let Some((expected, actual)) = expected
+                    .values()
+                    .zip(actual.values())
+                    .find(|(expected, actual)| !expected.accepts(actual)) =>
+            {
+                return Self::mismatch(expected, actual);
+            }
             _ => "bzi.type_mismatch",
         };
         Self::new(code, format!("expected {expected}, found {actual}"))
@@ -256,6 +350,20 @@ impl TypeError {
     fn invalid_value() -> Self {
         Self::new("bzi.type_mismatch", "value does not match its static type")
     }
+}
+
+pub(super) fn record_key(key: Key, source: &str, span: super::TextSpan) -> Result<&str, TextError> {
+    if let Key::Token(token) = key
+        && token.kind == Kind::Ident
+        && plain_ident(token.text(source))
+    {
+        return Ok(token.text(source));
+    }
+    Err(TextError::coded(
+        "bzi.record_field",
+        span,
+        "record field names must be plain identifiers",
+    ))
 }
 
 impl From<MathError> for TypeError {

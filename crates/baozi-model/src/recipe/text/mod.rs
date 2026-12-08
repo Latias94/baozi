@@ -27,6 +27,7 @@ mod format;
 mod lexer;
 mod lower;
 pub(crate) mod math;
+mod modules;
 mod override_patch;
 mod parameters;
 mod parser;
@@ -42,6 +43,10 @@ pub use check::{
 pub use conditioned_imports::compile_recipe_with_conditioned_imports;
 pub use fmt_print::{format_source_bzi, format_source_bzi_with_control};
 pub use format::{format_recipe_bzi, format_recipe_bzi_with_ledger, format_template_bzi};
+pub use modules::{
+    BuiltinModuleResolver, FsModuleResolver, ModuleResolver, parse_recipe_bzi_with_modules,
+    parse_recipe_bzi_with_modules_at,
+};
 pub use override_patch::{
     patch_bzi_overrides, patch_bzi_overrides_with_control, patch_bzi_overrides_with_ledger,
 };
@@ -59,13 +64,13 @@ pub const MAX_LOOP_ITERATIONS: usize = 256;
 /// Maximum total expanded iterations, including nested loops and empty bodies.
 pub const MAX_TOTAL_LOOP_ITERATIONS: usize = 4_096;
 
-/// Synchronous source provider for future BZI module imports.
+/// Synchronous module source provider for the legacy control and check entry points.
 pub trait SourceResolver {
     /// Returns the UTF-8 source for a logical module, or `None` when unavailable.
     fn resolve(&self, logical_ref: &str) -> Result<Option<String>, ModelError>;
 }
 
-/// Default module source provider. BZI 1 does not perform module resolution.
+/// Module source provider for parsers that only need the embedded standard library.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NullResolver;
 
@@ -279,7 +284,7 @@ pub fn parse_recipe_bzi_with_params_with_control(
     limits: &TextParseBudget,
     template_limits: &TemplateBudget,
     control: CsgControl<'_>,
-    _resolver: &dyn SourceResolver,
+    resolver: &dyn SourceResolver,
 ) -> Result<ParsedBziRecipe, TextError> {
     parse_inner(
         source,
@@ -288,9 +293,8 @@ pub fn parse_recipe_bzi_with_params_with_control(
         limits,
         template_limits,
         control,
-        false,
+        resolver,
     )
-    .map_err(|error| error.with_source(source))
 }
 
 /// Parses BZI using typed overrides, cooperative cancellation, and a shared ledger.
@@ -301,16 +305,21 @@ pub fn parse_recipe_bzi_with_params_and_ledger(
     limits: &TextParseBudget,
     template_limits: &TemplateBudget,
     control: CsgControl<'_>,
-    _resolver: &dyn SourceResolver,
+    resolver: &dyn SourceResolver,
 ) -> Result<(ParsedBziRecipe, TextCheckStats), TextError> {
-    parse_inner_with_stats(
-        source,
-        Overrides::Typed(external_overrides),
-        ledger,
+    let options = lower::Options {
         limits,
         template_limits,
         control,
+        external: Overrides::Typed(external_overrides),
+    };
+    parse_inner_with_stats(
+        source,
+        ledger,
+        options,
         false,
+        modules::ROOT_ID,
+        &mut modules::LegacyResolver(resolver),
     )
     .map_err(|error| error.with_source(source))
 }
@@ -344,7 +353,7 @@ pub fn parse_recipe_bzi_with_raw_params_with_control(
     limits: &TextParseBudget,
     template_limits: &TemplateBudget,
     control: CsgControl<'_>,
-    _resolver: &dyn SourceResolver,
+    resolver: &dyn SourceResolver,
 ) -> Result<ParsedBziRecipe, TextError> {
     parse_inner(
         source,
@@ -353,9 +362,8 @@ pub fn parse_recipe_bzi_with_raw_params_with_control(
         limits,
         template_limits,
         control,
-        false,
+        resolver,
     )
-    .map_err(|error| error.with_source(source))
 }
 
 pub(super) fn parse_with_ledger(
@@ -366,15 +374,21 @@ pub(super) fn parse_with_ledger(
     template_limits: &TemplateBudget,
     source_already_charged: bool,
 ) -> Result<ParsedBziRecipe, TextError> {
-    parse_inner(
-        source,
-        external,
-        ledger,
+    let options = lower::Options {
         limits,
         template_limits,
-        CsgControl::default(),
+        control: CsgControl::default(),
+        external,
+    };
+    parse_inner_with_stats(
+        source,
+        ledger,
+        options,
         source_already_charged,
+        modules::ROOT_ID,
+        &mut modules::LegacyResolver(&NullResolver),
     )
+    .map(|(parsed, _)| parsed)
     .map_err(|error| error.with_source(source))
 }
 
@@ -385,56 +399,51 @@ fn parse_inner(
     limits: &TextParseBudget,
     template_limits: &TemplateBudget,
     control: CsgControl<'_>,
-    source_already_charged: bool,
+    resolver: &dyn SourceResolver,
 ) -> Result<ParsedBziRecipe, TextError> {
-    parse_inner_with_stats(
-        source,
-        external,
-        ledger,
-        limits,
-        template_limits,
-        control,
-        source_already_charged,
-    )
-    .map(|(parsed, _)| parsed)
-}
-
-fn parse_inner_with_stats(
-    source: &str,
-    external: Overrides<'_>,
-    ledger: &mut ModelLedger,
-    limits: &TextParseBudget,
-    template_limits: &TemplateBudget,
-    control: CsgControl<'_>,
-    source_already_charged: bool,
-) -> Result<(ParsedBziRecipe, TextCheckStats), TextError> {
-    charge_source(source, ledger, limits, control, source_already_charged)?;
-    let before_syntax = ledger.usage().memory_bytes;
-    let document = parser::parse_document(source, ledger, limits, control, false)?;
-    let syntax_bytes = ledger.usage().memory_bytes - before_syntax;
     let options = lower::Options {
         limits,
         template_limits,
         control,
         external,
     };
-    let lowered = lower::lower(
+    parse_inner_with_stats(
         source,
-        &document.tokens,
-        &document.statements,
         ledger,
         options,
-        None,
+        false,
+        modules::ROOT_ID,
+        &mut modules::LegacyResolver(resolver),
     )
-    .map_err(|mut error| {
-        error.position = error
-            .span
-            .and_then(|span| document.position(source, span.start));
-        error
-    })?
-    .expect("fail-fast lowering either succeeds or returns an error");
-    drop(document);
-    ledger.release_memory(syntax_bytes);
+    .map(|(parsed, _)| parsed)
+    .map_err(|error| error.with_source(source))
+}
+
+fn parse_inner_with_stats(
+    source: &str,
+    ledger: &mut ModelLedger,
+    options: lower::Options<'_>,
+    source_already_charged: bool,
+    entry_id: &str,
+    resolver: &mut dyn ModuleResolver,
+) -> Result<(ParsedBziRecipe, TextCheckStats), TextError> {
+    let lower::Options {
+        limits,
+        template_limits,
+        control,
+        ..
+    } = options;
+    charge_source(source, ledger, limits, control, source_already_charged)?;
+    let before_syntax = ledger.usage().memory_bytes;
+    let document = parser::parse_document(source, ledger, limits, control, false)?;
+    let program = modules::Program::link(source, document, entry_id, resolver, ledger, options)?;
+    let syntax_bytes = ledger.usage().memory_bytes - before_syntax;
+    let mut lowered = lower::lower(&program, ledger, options, None)
+        .map_err(|error| program.modules.locate_error(&program.source, error))?
+        .expect("fail-fast lowering either succeeds or returns an error");
+    let (sites, retained) = program.into_sites(ledger)?;
+    lowered.source_map.modules = sites;
+    ledger.release_memory(syntax_bytes - retained);
     let mut stats = lowered.stats;
     let parsed = finish(
         lowered,
