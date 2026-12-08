@@ -98,8 +98,9 @@ impl SiteBuilder<'_, '_> {
                                     stack,
                                     Work::StatementItems(&repeat.body, in_callable),
                                 )?;
-                                self.enqueue(stack, Work::Value(&repeat.end))?;
-                                self.enqueue(stack, Work::Value(&repeat.start))?;
+                                for value in repeat.input.expressions().rev() {
+                                    self.enqueue(stack, Work::Value(value))?;
+                                }
                                 self.enqueue(
                                     stack,
                                     Work::Record(SiteKind::Loop, repeat.variable.span),
@@ -129,8 +130,9 @@ impl SiteBuilder<'_, '_> {
                             Item::Entry(value) => self.enqueue(stack, Work::Value(value))?,
                             Item::For(repeat) => {
                                 self.enqueue(stack, Work::ValueItems(&repeat.body))?;
-                                self.enqueue(stack, Work::Value(&repeat.end))?;
-                                self.enqueue(stack, Work::Value(&repeat.start))?;
+                                for value in repeat.input.expressions().rev() {
+                                    self.enqueue(stack, Work::Value(value))?;
+                                }
                                 self.enqueue(
                                     stack,
                                     Work::Record(SiteKind::Loop, repeat.variable.span),
@@ -176,7 +178,7 @@ impl SiteBuilder<'_, '_> {
                             self.enqueue(stack, Work::Value(stage))?;
                         }
                     }
-                    Form::Unary(_, inner) | Form::NamedArg(_, inner) => {
+                    Form::Unary(_, inner) | Form::NamedArg(_, inner) | Form::Access(inner, _) => {
                         self.enqueue(stack, Work::Value(inner))?;
                     }
                     Form::Binary(_, left, right) | Form::Index(left, right) => {
@@ -202,6 +204,7 @@ impl SiteBuilder<'_, '_> {
         stack: &mut Vec<Work<'a>>,
     ) -> Result<(), TextError> {
         match statement {
+            Statement::Use { .. } => {}
             Statement::Callable(callable) => {
                 self.enqueue(stack, Work::PopScope)?;
                 self.enqueue(stack, Work::StatementItems(&callable.body, true))?;
@@ -262,6 +265,7 @@ pub(super) fn contains_natural(statements: &[Item<Statement>], source: &str) -> 
         | Statement::Append { value, .. }
         | Statement::Roots(value)
         | Statement::Params(value) => natural_value(value, source),
+        Statement::Use { .. } => true,
         Statement::Override { .. } | Statement::ChordTolerance(_) => false,
     })
 }
@@ -271,19 +275,17 @@ fn items<T>(values: &[Item<T>], source: &str, entry: fn(&T, &str) -> bool) -> bo
         Item::Entry(value) => entry(value, source),
         Item::If(_) | Item::Let { .. } | Item::Assert { .. } => true,
         Item::For(repeat) => {
-            !matches!(
-                repeat.start.kind,
-                Form::Number {
-                    negative: false,
-                    ..
-                }
-            ) || !matches!(
-                repeat.end.kind,
-                Form::Number {
-                    negative: false,
-                    ..
-                }
-            ) || items(&repeat.body, source, entry)
+            matches!(repeat.input, super::RepeatInput::Collection { .. })
+                || repeat.input.expressions().any(|value| {
+                    !matches!(
+                        value.kind,
+                        Form::Number {
+                            negative: false,
+                            ..
+                        }
+                    )
+                })
+                || items(&repeat.body, source, entry)
         }
     })
 }
@@ -294,6 +296,7 @@ fn natural_value(value: &Value, source: &str) -> bool {
         | Form::Binary(..)
         | Form::If(_)
         | Form::Index(..)
+        | Form::Access(..)
         | Form::Pipe(_)
         | Form::NamedArg(..) => true,
         Form::Array(values) => items(values, source, natural_value),
@@ -302,7 +305,8 @@ fn natural_value(value: &Value, source: &str) -> bool {
             .any(|field| natural_value(&field.value, source)),
         Form::Call(head, args) => {
             let name = head.text(source);
-            sugar::transform_shortcut(name).is_some()
+            name == "when"
+                || sugar::transform_shortcut(name).is_some()
                 || sugar::boolean_shortcut(name).is_some()
                 || types::is_builtin(name)
                 || args.iter().any(|arg| natural_value(arg, source))

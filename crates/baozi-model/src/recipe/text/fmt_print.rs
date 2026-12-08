@@ -351,8 +351,9 @@ impl<'output, 'ledger> Conditions<'output, 'ledger> {
                 Item::Entry(item) => entry(self, item)?,
                 Item::If(branch) => self.conditional(branch, entry)?,
                 Item::For(repeat) => {
-                    self.value(&repeat.start)?;
-                    self.value(&repeat.end)?;
+                    for value in repeat.input.expressions() {
+                        self.value(value)?;
+                    }
                     self.items(&repeat.body, entry)?;
                 }
                 Item::Let { value, .. } => self.value(value)?,
@@ -379,6 +380,7 @@ impl<'output, 'ledger> Conditions<'output, 'ledger> {
 
     fn statement(&mut self, statement: &Statement) -> Result<(), TextError> {
         match statement {
+            Statement::Use { .. } => Ok(()),
             Statement::Define { stages, .. } => self.values(stages),
             Statement::Callable(callable) => self.items(&callable.body, Self::statement),
             Statement::Assert { condition, message } => self.assertion(condition, message.as_ref()),
@@ -407,7 +409,9 @@ impl<'output, 'ledger> Conditions<'output, 'ledger> {
             }
             Form::Call(_, values) | Form::Pipe(values) => self.values(values),
             Form::Array(items) => self.items(items, Self::value),
-            Form::Unary(_, child) | Form::NamedArg(_, child) => self.value(child),
+            Form::Unary(_, child) | Form::NamedArg(_, child) | Form::Access(child, _) => {
+                self.value(child)
+            }
             Form::Binary(_, left, right) | Form::Index(left, right) => {
                 self.value(left)?;
                 self.value(right)
@@ -497,6 +501,7 @@ fn spacing(left: Atom<'_>, right: Atom<'_>, parameter: bool, empty: bool) -> &'s
         _ if empty => "",
         (_, Colon | Comma | Semicolon | CloseParen | CloseBracket)
         | (OpenParen | OpenBracket | Mark | Bang | Range, _) => "",
+        (Dot, _) | (CloseParen | CloseBracket | CloseBrace, Dot) => "",
         (_, Range) if !left.text.ends_with('.') => "",
         (Minus, _) if left.unary => "",
         (Ident, OpenParen) if !matches!(left.text, "if" | "assert" | "in") => "",

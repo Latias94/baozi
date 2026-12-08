@@ -1,0 +1,20 @@
+bzi 1
+
+# ISO 9409 interface layout with caller-supplied bolt circle and pilot dimensions.
+fn iso9409_flange(pcd: length, bolt_r: length, count: uint, outer_r: length, pilot_r: length) -> profile {
+    let bolt = circle(bolt_r) | translate_2d(pcd / 2, 0)
+    let holes = pattern_polar_2d(bolt, count)
+    circle(outer_r) | difference_2d(holes) | when(pilot_r > 0mm, difference_2d(circle(pilot_r)))
+}
+
+# The keyway lies along +X. Its depth is measured from the nominal bore radius.
+fn keyed_bore(bore_r: length, key_w: length, key_h: length) -> profile {
+    let reach = bore_r + key_h
+    let slot = rect(reach, key_w) | translate_2d(reach / 2, 0)
+    union_2d(circle(bore_r), slot)
+}
+
+# A centered rectangular tab with a centered through hole.
+fn mounting_tab(w: length, h: length, hole_r: length) -> profile {
+    difference_2d(rect(w, h), circle(hole_r))
+}

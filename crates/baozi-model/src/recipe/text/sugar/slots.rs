@@ -1,3 +1,4 @@
+use super::super::types::Dim;
 use crate::recipe::metadata::{
     self, BareNameRule, Discriminator, FieldDescriptor, FieldShape, MarkerPermission,
     RecordDescriptor, ScalarWidth, SlotDescriptor, ValueDimension,
@@ -40,6 +41,7 @@ pub(in crate::recipe::text) enum Rule {
     Parameter(Dimension),
     Item(&'static SlotDescriptor),
     Field(&'static FieldDescriptor, ValueDimension),
+    Physical(&'static FieldDescriptor, Dim),
 }
 
 pub(in crate::recipe::text) const PLAIN: Rule = Rule::Value(Dimension::Other);
@@ -61,7 +63,25 @@ impl Rule {
         field: &'static FieldDescriptor,
         sibling_value: Option<&str>,
     ) -> Self {
-        Self::Field(field, field.dimension_with_sibling(sibling_value))
+        match field.name {
+            "mass_kg" => Self::Physical(field, Dim::MASS),
+            "density_kg_m3" => Self::Physical(field, Dim::DENSITY),
+            _ => Self::Field(field, field.dimension_with_sibling(sibling_value)),
+        }
+    }
+
+    pub(in crate::recipe::text) fn in_record(self, record: Record) -> Self {
+        let Self::Field(field, _) = self else {
+            return self;
+        };
+        let dimension = match (record, field.name) {
+            (Record::RevoluteLimits, "effort") => Dim::TORQUE,
+            (Record::RevoluteLimits, "velocity") => Dim::ANGULAR_SPEED,
+            (Record::PrismaticLimits, "effort") => Dim::FORCE,
+            (Record::PrismaticLimits, "velocity") => Dim::SPEED,
+            _ => return self,
+        };
+        Self::Physical(field, dimension)
     }
 
     pub(in crate::recipe::text) fn for_collection(collection: &str) -> Self {
@@ -77,6 +97,7 @@ impl Rule {
             Self::Record(kind) => Some(SlotDescriptor::for_record(kind)),
             Self::Parameter(_) => Some(SlotDescriptor::for_record(Record::Parameter)),
             Self::Item(slot) => Some(*slot),
+            Self::Physical(field, _) => Some(field.slot),
             Self::Field(field, dimension) => {
                 let mut slot = field.slot;
                 slot.dimension = dimension;
@@ -94,7 +115,7 @@ impl Rule {
 
     pub(in crate::recipe::text) fn descriptor(self) -> Option<&'static FieldDescriptor> {
         match self {
-            Self::Field(field, _) => Some(field),
+            Self::Field(field, _) | Self::Physical(field, _) => Some(field),
             _ => None,
         }
     }
@@ -106,9 +127,11 @@ impl Rule {
         )
     }
 
-    pub(in crate::recipe::text) fn is_mass(self) -> bool {
-        self.descriptor()
-            .is_some_and(|field| field.name == "mass_kg")
+    pub(in crate::recipe::text) fn physical_dim(self) -> Option<Dim> {
+        match self {
+            Self::Physical(_, dim) => Some(dim),
+            _ => None,
+        }
     }
 
     pub(in crate::recipe::text) fn record_kind(self) -> Option<Record> {
@@ -213,7 +236,11 @@ impl Rule {
         let sibling_value = field
             .dimension_dispatch
             .and_then(|dispatch| sibling(dispatch.sibling_path));
-        self.with_parameter_dimension(Self::from_field(field, sibling_value))
+        let rule = Self::from_field(field, sibling_value);
+        let rule = self
+            .record_kind()
+            .map_or(rule, |record| rule.in_record(record));
+        self.with_parameter_dimension(rule)
     }
 
     pub(in crate::recipe::text) fn field(self, key: &str, op: &str, amplitude: Dimension) -> Self {
@@ -241,7 +268,14 @@ impl Rule {
             .dimension_dispatch
             .and_then(|_| amplitude.physical())
             .unwrap_or(field.slot.dimension);
-        self.with_parameter_dimension(Self::Field(field, dimension))
+        let rule = match Self::from_field(field, None) {
+            Self::Field(..) => Self::Field(field, dimension),
+            rule => rule,
+        };
+        let rule = self
+            .record_kind()
+            .map_or(rule, |record| rule.in_record(record));
+        self.with_parameter_dimension(rule)
     }
 
     fn with_parameter_dimension(self, rule: Self) -> Self {

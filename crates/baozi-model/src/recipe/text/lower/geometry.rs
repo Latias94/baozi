@@ -90,7 +90,18 @@ impl<'a> Lowerer<'a, '_> {
                 None
             })
         })?;
-        shape_name(result, stages.last().map_or(span, |stage| stage.span))
+        let last = stages.last().map_or(span, |stage| stage.span);
+        let name = shape_name(result, last)?;
+        if self.defs.contains_key(key) {
+            Ok(name)
+        } else {
+            let dest = Destination {
+                key: self.copy_string(key)?,
+                key_span: Some(span),
+                hidden: local,
+            };
+            self.alias(name, Some(dest), last)
+        }
     }
 
     pub(super) fn pipe_expression(
@@ -119,10 +130,32 @@ impl<'a> Lowerer<'a, '_> {
 
     fn lower_stage(
         &mut self,
-        stage: &Value,
+        mut stage: &Value,
         input: Option<(Typed, TextSpan)>,
         destination: impl FnOnce(&mut Self) -> Result<Option<Destination>, TextError>,
     ) -> Result<Typed, TextError> {
+        while let Some((condition, operation)) = sugar::conditional_stage(stage, self.source)? {
+            self.step(stage.span)?;
+            let Some((value, _)) = &input else {
+                return Err(TextError::coded(
+                    "bzi.pipe_stage",
+                    stage.span,
+                    "`when` requires a pipe input",
+                ));
+            };
+            if !matches!(value.ty, Ty::Shape | Ty::Profile) {
+                return Err(TextError::coded(
+                    "bzi.type_mismatch",
+                    stage.span,
+                    "`when` requires a shape or profile",
+                ));
+            }
+            let value = self.eval(condition)?;
+            if !eval::boolean(&value, condition.span)? {
+                return Ok(input.expect("conditional stage has input").0);
+            }
+            stage = operation;
+        }
         let name = match input {
             Some((
                 Typed {
@@ -136,6 +169,14 @@ impl<'a> Lowerer<'a, '_> {
                     && types::is_profile_operation(head.text(self.source))
                 {
                     return self.eval_builtin_call(*head, args, Some(profile), stage.span);
+                }
+                if let Form::Tagged(head, fields) = &stage.kind
+                    && types::is_profile_operation(head.text(self.source))
+                {
+                    let name = head.text(self.source);
+                    let args =
+                        types::profile_record_arguments(name, fields, self.source, head.span)?;
+                    return self.eval_builtin_arguments(name, args, Some(profile), stage.span);
                 }
                 let dest = destination(self)?;
                 self.profile_node(stage, profile, input_span, dest)?
@@ -158,7 +199,7 @@ impl<'a> Lowerer<'a, '_> {
                 let is_node = match &stage.kind {
                     Form::Call(head, _) => {
                         let name = head.text(self.source);
-                        !types::is_builtin(name) && !self.callables.contains_key(name)
+                        !types::is_builtin(name) && self.callable(*head).is_none()
                     }
                     Form::Tagged(head, _) => !matches!(head.text(self.source), "profile" | "path"),
                     _ => false,
@@ -199,7 +240,7 @@ impl<'a> Lowerer<'a, '_> {
                 if let Some(shortcut) = sugar::transform_shortcut(raw) {
                     return self.transform_node(shortcut, args, upstream, destination, span);
                 }
-                if self.callables.contains_key(raw) {
+                if self.callable(*head).is_some() {
                     if upstream.is_some() {
                         return Err(TextError::invalid(
                             span,
@@ -528,7 +569,7 @@ pub(super) fn shape_name(value: Typed, span: TextSpan) -> Result<String, TextErr
 
 struct HiddenName<'a> {
     owner: &'a str,
-    loops: &'a [(&'a str, LoopIterValue)],
+    loops: &'a [expand::Iteration<'a>],
     sites: &'a [usize],
     calls: &'a [CallFrame<'a>],
     site: usize,
@@ -544,13 +585,18 @@ impl std::fmt::Display for HiddenName<'_> {
             while calls.peek().is_some_and(|call| call.loop_depth == depth) {
                 let call = calls.next().expect("peeked call");
                 let separator = if first { "." } else { ".." };
-                write!(formatter, "{separator}__s{}", call.site)?;
+                if call.file == 0 {
+                    write!(formatter, "{separator}__s{}", call.site)?;
+                } else {
+                    write!(formatter, "{separator}__m{}_s{}", call.file, call.site)?;
+                }
                 first = false;
             }
-            if let Some(((_, index), site)) = self.loops.get(depth).zip(self.sites.get(depth)) {
+            if let Some((frame, site)) = self.loops.get(depth).zip(self.sites.get(depth)) {
+                let index = frame.value;
                 let separator = if first { "." } else { ".." };
                 match index {
-                    LoopIterValue::Signed(index) if *index < 0 => {
+                    LoopIterValue::Signed(index) if index < 0 => {
                         write!(formatter, "{separator}__l{site}_m{}", index.unsigned_abs())?
                     }
                     _ => write!(formatter, "{separator}__l{site}_{index}")?,

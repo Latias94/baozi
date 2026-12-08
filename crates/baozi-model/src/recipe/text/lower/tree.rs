@@ -3,7 +3,7 @@
 
 use std::slice::Iter;
 
-use super::expand::LoopRange;
+use super::expand::Iterations;
 use super::*;
 use crate::recipe::metadata::{Discriminator, ScalarWidth};
 use crate::recipe::text::sugar::{self, FlattenedRecord};
@@ -51,7 +51,7 @@ struct ArrayFrame<'v> {
 }
 
 struct ArrayScope<'v> {
-    repeat: Option<(&'v Repeat<Value>, LoopRange)>,
+    repeat: Option<(&'v Repeat<Value>, Iterations)>,
     resume: Iter<'v, Item<Value>>,
     binding_mark: usize,
 }
@@ -552,16 +552,16 @@ impl<'a> Lowerer<'a, '_> {
                 match item {
                     Item::Entry(value) => return Ok(Some(value)),
                     Item::For(repeat) => {
-                        let mut remaining = self.loop_range(repeat)?;
-                        if let Some(index) = remaining.next() {
-                            self.push_iteration(repeat.variable, index)?;
+                        let mut remaining = self.iterations(repeat)?;
+                        let binding_mark = self.bindings.len();
+                        if self.next_iteration(repeat, &mut remaining)? {
                             let resume = std::mem::replace(&mut frame.items, repeat.body.iter());
                             push(
                                 &mut frame.nested,
                                 ArrayScope {
                                     repeat: Some((repeat, remaining)),
                                     resume,
-                                    binding_mark: self.bindings.len(),
+                                    binding_mark,
                                 },
                                 self.ledger,
                             )?;
@@ -587,21 +587,15 @@ impl<'a> Lowerer<'a, '_> {
                 }
             } else if let Some(active) = frame.nested.last_mut() {
                 self.bindings.truncate(active.binding_mark);
-                if let Some((repeat, index)) = active
-                    .repeat
-                    .as_mut()
-                    .and_then(|(repeat, remaining)| remaining.next().map(|index| (*repeat, index)))
-                {
-                    self.control.check()?;
-                    self.scope.last_mut().expect("active array loop").1 = index;
-                    frame.items = repeat.body.iter();
-                } else {
-                    let scope = frame.nested.pop().expect("active array scope");
-                    frame.items = scope.resume;
-                    if scope.repeat.is_some() {
-                        self.pop_iteration();
+                if let Some((repeat, remaining)) = &mut active.repeat {
+                    self.pop_iteration();
+                    if self.next_iteration(repeat, remaining)? {
+                        frame.items = repeat.body.iter();
+                        continue;
                     }
                 }
+                let scope = frame.nested.pop().expect("active array scope");
+                frame.items = scope.resume;
             } else {
                 return Ok(None);
             }

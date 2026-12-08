@@ -266,9 +266,9 @@ fn chord_tolerance_derives_axis_aligned_subdivisions() {
     let (_, coarse_recipe) = check_roundtrip(&coarse);
     let (_, default_recipe) = check_roundtrip(&default);
     for (recipe, cylinder, sphere) in [
-        (fine_recipe, 52, 64),
-        (coarse_recipe, 24, 28),
-        (default_recipe, 32, 40),
+        (fine_recipe, 64, 64),
+        (coarse_recipe, 24, 32),
+        (default_recipe, 32, 48),
     ] {
         let defs = &recipe["defs"];
         assert_eq!(defs["c"]["segments"], json!(cylinder));

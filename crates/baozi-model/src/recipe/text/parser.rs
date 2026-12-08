@@ -40,6 +40,7 @@ pub(crate) enum Form {
     Unary(Kind, Box<Value>),
     Binary(Kind, Box<Value>, Box<Value>),
     Index(Box<Value>, Box<Value>),
+    Access(Box<Value>, Token),
     If(Box<Conditional<Value>>),
     Pipe(Vec<Value>),
     NamedArg(Token, Box<Value>),
@@ -76,9 +77,24 @@ pub(crate) enum Item<T> {
 #[derive(Debug)]
 pub(crate) struct Repeat<T> {
     pub(super) variable: Token,
-    pub(super) start: Value,
-    pub(super) end: Value,
+    pub(super) input: RepeatInput,
     pub(super) body: Vec<Item<T>>,
+}
+
+#[derive(Debug)]
+pub(crate) enum RepeatInput {
+    Range { start: Value, end: Value },
+    Collection { index: Option<Token>, values: Value },
+}
+
+impl RepeatInput {
+    pub(super) fn expressions(&self) -> impl DoubleEndedIterator<Item = &Value> {
+        let (first, end) = match self {
+            Self::Range { start, end } => (start, Some(end)),
+            Self::Collection { values, .. } => (values, None),
+        };
+        std::iter::once(first).chain(end)
+    }
 }
 
 #[derive(Debug)]
@@ -98,6 +114,7 @@ pub(crate) struct TypeExpr {
 pub(crate) enum TypeForm {
     Named(Token),
     Array(Box<TypeExpr>, Option<usize>),
+    Record(Vec<(Token, TypeExpr)>),
 }
 
 #[derive(Debug)]
@@ -111,6 +128,10 @@ pub(crate) struct Callable {
 
 #[derive(Debug)]
 pub(crate) enum Statement {
+    Use {
+        path: Token,
+        alias: Token,
+    },
     Name(Value),
     Define {
         name: Token,
@@ -152,8 +173,53 @@ pub(super) fn parse_document(
     control: CsgControl<'_>,
     recover: bool,
 ) -> Result<CstDocument, TextError> {
-    let mut document =
+    let document =
         lex(source, ledger, limits, control, recover).map_err(|error| error.with_source(source))?;
+    let mut document = parse_lexed(source, document, 0, ledger, limits, control, recover)
+        .map_err(|error| error.with_source(source))?;
+    for index in 0..document.errors.len() {
+        let span = document.errors[index].span;
+        let position = span.and_then(|span| document.position(source, span.start));
+        document.errors[index].position = position;
+    }
+    document
+        .errors
+        .sort_unstable_by_key(|error| error.span.map(|span| span.start));
+    Ok(document)
+}
+
+pub(super) fn parse_module_document(
+    source: &str,
+    offset: usize,
+    token_base: usize,
+    ledger: &mut ModelLedger,
+    limits: &TextParseBudget,
+    control: CsgControl<'_>,
+) -> Result<CstDocument, TextError> {
+    let shift = |span: TextSpan| TextSpan::new(span.start + offset, span.end + offset);
+    let mut document =
+        lex(&source[offset..], ledger, limits, control, false).map_err(|mut error| {
+            error.span = error.span.map(shift);
+            error
+        })?;
+    for token in &mut document.tokens {
+        token.span = shift(token.span);
+    }
+    for token in &mut document.lossless {
+        token.span = shift(token.span);
+    }
+    parse_lexed(source, document, token_base, ledger, limits, control, false)
+}
+
+fn parse_lexed(
+    source: &str,
+    mut document: CstDocument,
+    token_base: usize,
+    ledger: &mut ModelLedger,
+    limits: &TextParseBudget,
+    control: CsgControl<'_>,
+    recover: bool,
+) -> Result<CstDocument, TextError> {
     let look = Look::build(&document.tokens, ledger, control)?;
     let look_bytes = product(look.capacity(), size_of::<Look>())?;
     let result = Parser {
@@ -169,26 +235,14 @@ pub(super) fn parse_document(
         control,
         look: &look,
         cursor: 0,
+        token_base,
         recover,
         allow_markers: true,
     }
     .document();
     drop(look);
     ledger.release_memory(look_bytes);
-    document.statements = result.map_err(|mut error| {
-        error.position = error
-            .span
-            .and_then(|span| document.position(source, span.start));
-        error
-    })?;
-    for index in 0..document.errors.len() {
-        let span = document.errors[index].span;
-        let position = span.and_then(|span| document.position(source, span.start));
-        document.errors[index].position = position;
-    }
-    document
-        .errors
-        .sort_unstable_by_key(|error| error.span.map(|span| span.start));
+    document.statements = result?;
     Ok(document)
 }
 
@@ -205,6 +259,7 @@ struct Parser<'source, 'ledger, 'control> {
     control: CsgControl<'control>,
     look: &'source [Look],
     cursor: usize,
+    token_base: usize,
     recover: bool,
     allow_markers: bool,
 }
@@ -339,30 +394,64 @@ impl Parser<'_, '_, '_> {
 
     fn loop_clause(&self) -> bool {
         let variable = self.significant(self.cursor + 1);
+        let next = self.significant(variable + 1);
         self.keyword("for")
             && self.at(variable).kind == Kind::Ident
-            && self.keyword_at(self.significant(variable + 1), "in")
+            && (self.keyword_at(next, "in") || self.at(next).kind == Kind::Comma)
     }
 
-    fn loop_header(&mut self, depth: usize) -> Result<(Token, Value, Value), TextError> {
+    fn loop_header(&mut self, depth: usize) -> Result<(Token, RepeatInput), TextError> {
         self.next();
         self.lines();
-        let variable = self.plain_name("expected a plain loop variable")?;
-        if matches!(variable.text(self.source), "true" | "false" | "null") {
-            return Err(self.invalid(variable.span, "expected a plain loop variable"));
+        let first = self.loop_variable()?;
+        let (index, variable) = if self.take_lines(Kind::Comma) {
+            self.lines();
+            let variable = self.loop_variable()?;
+            if variable.text(self.source) == first.text(self.source) {
+                return Err(self.invalid(
+                    variable.span,
+                    "collection index and item must have different names",
+                ));
+            }
+            (Some(first), variable)
+        } else {
+            (None, first)
+        };
+        self.lines();
+        if !self.keyword("in") {
+            return Err(self.invalid(self.peek().span, "expected `in` after loop bindings"));
         }
-        self.lines();
         self.next();
-        let (start, end) = self.without_markers(|parser| {
+        let input = self.without_markers(|parser| {
             parser.lines();
-            let start = parser.value(depth, Mode::HEADER)?;
-            parser.expect_lines(Kind::Range, "expected `..` in loop range")?;
-            parser.lines();
-            let end = parser.value(depth, Mode::HEADER)?;
-            Ok((start, end))
+            let first = parser.value(depth, Mode::HEADER)?;
+            if parser.take_lines(Kind::Range) {
+                if let Some(index) = index {
+                    return Err(parser.invalid(
+                        index.span,
+                        "only collection loops bind an index and an item",
+                    ));
+                }
+                parser.lines();
+                let end = parser.value(depth, Mode::HEADER)?;
+                Ok(RepeatInput::Range { start: first, end })
+            } else {
+                Ok(RepeatInput::Collection {
+                    index,
+                    values: first,
+                })
+            }
         })?;
-        self.expect_lines(Kind::OpenBrace, "expected `{` after loop range")?;
-        Ok((variable, start, end))
+        self.expect_lines(Kind::OpenBrace, "expected `{` after loop input")?;
+        Ok((variable, input))
+    }
+
+    fn loop_variable(&mut self) -> Result<Token, TextError> {
+        let token = self.plain_name("expected a plain loop variable")?;
+        if matches!(token.text(self.source), "true" | "false" | "null") {
+            return Err(self.invalid(token.span, "expected a plain loop variable"));
+        }
+        Ok(token)
     }
 
     fn conditional<T>(
@@ -419,7 +508,9 @@ impl Parser<'_, '_, '_> {
                             },
                             self.ledger,
                         )?;
-                        return Ok(Form::Expr(start..self.cursor - 1));
+                        return Ok(Form::Expr(
+                            start + self.token_base..self.cursor - 1 + self.token_base,
+                        ));
                     }
                 }
                 _ => {}

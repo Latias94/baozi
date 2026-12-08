@@ -71,12 +71,11 @@ impl Parser<'_, '_, '_> {
     fn statement_item(&mut self, depth: usize) -> Result<Item<Statement>, TextError> {
         if !self.definition_at(self.cursor) {
             if self.loop_clause() {
-                let (variable, start, end) = self.loop_header(depth)?;
+                let (variable, input) = self.loop_header(depth)?;
                 let body = self.statement_block(depth + 1)?;
                 return Ok(Item::For(Repeat {
                     variable,
-                    start,
-                    end,
+                    input,
                     body,
                 }));
             }
@@ -121,6 +120,22 @@ impl Parser<'_, '_, '_> {
         }
 
         match word {
+            "use" if suffix == Kind::String => {
+                if depth != 1 {
+                    return Err(self.invalid(token.span, "module imports belong at document scope"));
+                }
+                let path = self.at(next);
+                self.cursor = self.significant(next + 1);
+                if !self.keyword("as") {
+                    return Err(self.invalid(self.peek().span, "expected `as` after module path"));
+                }
+                self.next();
+                self.lines();
+                Ok(Statement::Use {
+                    path,
+                    alias: self.new_name()?,
+                })
+            }
             "option" if self.decl_name_before(next, &[Kind::Equal]) => {
                 if depth != 1 {
                     return Err(self.invalid(token.span, "options belong at document scope"));
@@ -421,6 +436,20 @@ impl Parser<'_, '_, '_> {
             };
             self.expect_lines(Kind::CloseBracket, "expected `]` after array type")?;
             TypeForm::Array(self.boxed(element)?, length)
+        } else if self.take(Kind::OpenBrace) {
+            let mut fields = Vec::new();
+            while !self.take_lines(Kind::CloseBrace) {
+                self.lines();
+                let field = self.plain_name("expected a record field name")?;
+                self.expect_lines(Kind::Colon, "expected `:` after record field name")?;
+                let ty = self.type_expr(depth + 1)?;
+                push(&mut fields, (field, ty), self.ledger)?;
+                if self.take_lines(Kind::CloseBrace) {
+                    break;
+                }
+                self.expect_lines(Kind::Comma, "expected `,` between record fields")?;
+            }
+            TypeForm::Record(fields)
         } else {
             TypeForm::Named(self.plain_name("expected a type name")?)
         };
@@ -514,6 +543,7 @@ impl Parser<'_, '_, '_> {
                         | "motion"
                         | "if"
                         | "for"
+                        | "use"
                         | "name"
                 )
     }

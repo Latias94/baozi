@@ -8,9 +8,13 @@ fn phase_one(source: &str, parameters: BTreeMap<String, Ty>) -> Vec<(&'static st
     let limits = TextParseBudget::default();
     let document = parse_document(source, &mut ledger, &limits, control, false).unwrap();
     let mut diagnostics = Diagnostics::new(source, limits.max_diagnostics);
+    let program = Program {
+        source: Cow::Borrowed(source),
+        document,
+        modules: Namespaces::default(),
+    };
     analyze(
-        source,
-        &document.statements,
+        &program,
         &parameters,
         &limits,
         &mut ledger,

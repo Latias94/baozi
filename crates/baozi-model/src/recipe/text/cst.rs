@@ -48,6 +48,7 @@ pub(crate) struct FrozenSpan {
 
 #[derive(Debug)]
 pub(crate) struct CstDocument {
+    pub(super) token_count: usize,
     /// Parser tokens, including newlines and a terminal EOF. `Form::Expr`
     /// indexes this vector between its parentheses. Skip `Kind::Newline`
     /// when reconstructing the legacy expression from these tokens.
@@ -127,8 +128,9 @@ impl Roles<'_, '_, '_> {
                 Item::Entry(item) => entry(self, item)?,
                 Item::If(branch) => self.conditional(branch, entry)?,
                 Item::For(repeat) => {
-                    self.value(&repeat.start)?;
-                    self.value(&repeat.end)?;
+                    for value in repeat.input.expressions() {
+                        self.value(value)?;
+                    }
                     self.items(&repeat.body, entry)?;
                 }
                 Item::Let { value, .. } => self.value(value)?,
@@ -152,6 +154,7 @@ impl Roles<'_, '_, '_> {
 
     fn statement(&mut self, item: &Statement) -> Result<(), TextError> {
         match item {
+            Statement::Use { .. } => Ok(()),
             Statement::Named { name, value, .. } | Statement::Override { name, value } => {
                 self.name(*name)?;
                 self.value(value)
@@ -208,6 +211,7 @@ impl Roles<'_, '_, '_> {
                 self.name(*name)?;
                 self.value(child)
             }
+            Form::Access(base, _) => self.value(base),
             Form::Number { .. } | Form::Expr(_) => Ok(()),
         }
     }
@@ -266,8 +270,6 @@ pub(super) fn position(
     if !source.is_char_boundary(offset) {
         return None;
     }
-    let line = line_offsets.partition_point(|&start| start <= offset);
-    let start = *line_offsets.get(line.checked_sub(1)?)?;
     let offset_bytes = source.as_bytes();
     if offset_bytes.get(offset) == Some(&b'\n')
         && offset
@@ -276,11 +278,27 @@ pub(super) fn position(
             == Some(&b'\r')
     {
         return Some(TextPosition {
-            line: line + 1,
+            line: line_offsets.partition_point(|&start| start <= offset) + 1,
             column: 1,
         });
     }
-    let start = if start == 0 && source.starts_with('\u{feff}') && offset >= 3 {
+    indexed_position(
+        source.starts_with('\u{feff}'),
+        offset,
+        line_offsets,
+        continuation_offsets,
+    )
+}
+
+pub(super) fn indexed_position(
+    bom: bool,
+    offset: usize,
+    line_offsets: &[usize],
+    continuation_offsets: &[usize],
+) -> Option<TextPosition> {
+    let line = line_offsets.partition_point(|&start| start <= offset);
+    let start = *line_offsets.get(line.checked_sub(1)?)?;
+    let start = if start == 0 && bom && offset >= 3 {
         3
     } else {
         start

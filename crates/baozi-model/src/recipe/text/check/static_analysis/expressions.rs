@@ -20,6 +20,10 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 self.natural(|analysis| analysis.binary(*kind, left, right, value.span))?
             }
             Form::Index(array, index) => self.natural(|analysis| analysis.index(array, index))?,
+            Form::Access(base, fields) => {
+                let fact = self.expression(base)?;
+                self.record_access(fact, self.text(*fields), fields.span)?
+            }
             Form::Array(items) => self.natural(|analysis| analysis.array(items, value.span))?,
             Form::If(branch) => {
                 let constant = self.condition(&branch.condition)?;
@@ -39,7 +43,8 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 self.marker_error(value.span)?;
                 None
             }
-            Form::Record(_) | Form::NamedArg(_, _) => {
+            Form::Record(fields) => self.record_expression(fields)?,
+            Form::NamedArg(_, _) => {
                 self.error(
                     "bzi.type_mismatch",
                     value.span,
@@ -72,6 +77,33 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         }
         let name = self.text(token);
         self.legacy_name(token)?;
+        if let Some((file, path)) = self.modules.qualified(token.span, name) {
+            let (name, fields) = path
+                .split_once('.')
+                .map_or((path, None), |(name, fields)| (name, Some(fields)));
+            let fact = match self.modules.export(file, name) {
+                Some(Export::Constant) => self
+                    .exports
+                    .get(&file)
+                    .and_then(|scope| scope.get(name))
+                    .and_then(|binding| binding.fact.clone()),
+                Some(Export::Material) => Symbol::of(Ty::Material),
+                Some(Export::Texture) => Symbol::of(Ty::String),
+                _ => {
+                    let error = self.modules.missing_export(file, name, token.span);
+                    self.out.error(error, self.ledger)?;
+                    return Ok(None);
+                }
+            };
+            if let Some(symbol) = &fact {
+                self.charge_ty(&symbol.ty)?;
+            }
+            return if let Some(fields) = fields {
+                self.record_access(fact, fields, token.span)
+            } else {
+                Ok(fact)
+            };
+        }
         match name {
             "true" | "false" => Ok(Symbol::constant(
                 Ty::Bool,
@@ -90,6 +122,12 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     }
                     return Ok(fact);
                 }
+                if !is_template
+                    && let Some((base, fields)) = name.split_once('.')
+                    && let Some((_, fact)) = self.lookup(base)?
+                {
+                    return self.record_access(fact, fields, token.span);
+                }
                 if is_template {
                     return Ok(Symbol::of(Ty::Shape));
                 }
@@ -103,6 +141,56 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 Ok(None)
             }
         }
+    }
+
+    fn record_expression(&mut self, fields: &'ast [Field]) -> Result<Fact, TextError> {
+        let mut record = BTreeMap::new();
+        let mut valid = true;
+        for field in fields {
+            let name = match crate::recipe::text::types::record_key(
+                field.key,
+                self.source,
+                field.value.span,
+            ) {
+                Ok(name) => name,
+                Err(error) => {
+                    self.out.error(error, self.ledger)?;
+                    valid = false;
+                    continue;
+                }
+            };
+            if let Some(symbol) = self.expression(&field.value)? {
+                self.ledger.charge_memory(name.len())?;
+                charge_map_entry::<String, Ty>(self.ledger)?;
+                if record.insert(name.to_owned(), symbol.ty).is_some() {
+                    self.error(
+                        "bzi.duplicate_field",
+                        field.value.span,
+                        format!("duplicate record field `{name}`"),
+                    )?;
+                    valid = false;
+                }
+            } else {
+                valid = false;
+            }
+        }
+        Ok(valid.then(|| Symbol::of(Ty::Record(record))).flatten())
+    }
+
+    fn record_access(
+        &mut self,
+        mut fact: Fact,
+        fields: &str,
+        span: TextSpan,
+    ) -> Result<Fact, TextError> {
+        for field in fields.split('.') {
+            let Some(base) = fact else {
+                return Ok(None);
+            };
+            self.tick(span)?;
+            fact = self.type_result(base.ty.field(field), span)?;
+        }
+        Ok(fact)
     }
 
     pub(super) fn interpolation(&mut self, token: Token) -> Result<(), TextError> {
@@ -442,6 +530,18 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 return Ok(None);
             }
         };
+        self.builtin_types(token, bound, piped)
+    }
+
+    pub(super) fn builtin_types(
+        &mut self,
+        token: Token,
+        bound: impl Iterator<Item = &'ast Value>,
+        piped: bool,
+    ) -> Result<Fact, TextError> {
+        let name = self.text(token);
+        let mut bound = bound.peekable();
+        let first = bound.peek().map_or(token.span, |arg| arg.span);
         let mut types = Vec::new();
         let mut constants = Vec::new();
         let mut count = usize::from(piped);
@@ -477,7 +577,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             self.lint(
                 "bzi.submeter_rounding_hint",
                 Severity::Info,
-                arguments[0].span,
+                first,
                 "length rounding uses base meters",
                 Some("To round in millimeters, use round(x / 1mm) * 1mm."),
             )?;

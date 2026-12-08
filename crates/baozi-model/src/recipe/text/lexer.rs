@@ -82,6 +82,7 @@ pub(super) fn lex(
         .map_err(|error| error.with_source(source))?;
     scanner.offset = bom;
     let mut document = CstDocument {
+        token_count: 0,
         tokens: Vec::new(),
         lossless: Vec::new(),
         statements: Vec::new(),
@@ -184,6 +185,7 @@ pub(super) fn lex(
         },
         ledger,
     )?;
+    document.token_count = syntax;
     Ok(document)
 }
 
@@ -370,6 +372,14 @@ impl Lexer<'_, '_> {
                 self.scan(digit)?;
             }
         }
+        // Only a complete compound suffix can absorb whitespace or a slash.
+        let digits_end = self.offset;
+        self.scan(horizontal)?;
+        if let Some(len) = super::units::compound_prefix(&self.source[self.offset..]) {
+            self.offset += len;
+            return Ok(());
+        }
+        self.offset = digits_end;
         self.scan(|byte| byte.is_ascii_alphabetic())
     }
 

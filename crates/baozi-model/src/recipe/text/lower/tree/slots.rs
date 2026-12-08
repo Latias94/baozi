@@ -1,5 +1,6 @@
 use super::*;
 use crate::recipe::metadata::{BareNameRule, FieldShape, MarkerPermission};
+use crate::recipe::text::modules::Export;
 use crate::recipe::text::units;
 
 impl Lowerer<'_, '_> {
@@ -14,15 +15,29 @@ impl Lowerer<'_, '_> {
                 return self.on_top_literal(token.span, id);
             }
             Form::Scalar(token) => {
+                let file = self.modules.file_at(span);
+                let bare = rule.bare_name();
                 if token.kind == Kind::String {
-                    Json::String(self.name(*token)?)
+                    let name = self.name(*token)?;
+                    if matches!(
+                        (bare, self.modules.export(file, &name)),
+                        (BareNameRule::MaterialRef, Some(Export::Material))
+                            | (BareNameRule::TextureRef, Some(Export::Texture))
+                    ) {
+                        Json::String(self.module_asset_name(file, &name, span)?)
+                    } else {
+                        Json::String(name)
+                    }
                 } else {
                     let name = token.text(self.source);
-                    match rule.bare_name() {
+                    match bare {
                         BareNameRule::TextLiteral
                         | BareNameRule::SkeletonRef
                         | BareNameRule::TextureRef
-                            if self.has_string_binding(name) =>
+                            if self.has_string_binding(name, span)
+                                || self.is_value_path(name, span)
+                                || bare == BareNameRule::TextureRef
+                                    && self.modules.export(file, name) == Some(Export::Texture) =>
                         {
                             let evaluated = self.eval(value)?;
                             self.typed_json(evaluated, rule, span)?
@@ -35,16 +50,19 @@ impl Lowerer<'_, '_> {
                             }
                         }
                         BareNameRule::DefRef | BareNameRule::MaterialRef => {
-                            let field_ty = if rule.bare_name() == BareNameRule::DefRef {
+                            let field_ty = if bare == BareNameRule::DefRef {
                                 Ty::Shape
                             } else {
                                 Ty::Material
                             };
                             if matches!(name, "true" | "false" | "null") {
                                 self.scalar(*token)?
+                            } else if self.is_value_path(name, span) || file != 0 {
+                                let value = self.eval(value)?;
+                                self.typed_json(value, rule, span)?
                             } else {
                                 let key = self.name(*token)?;
-                                if self.in_part()
+                                if (self.in_part() || self.is_collection_item(&key))
                                     && let Some(value) = self.binding(&key, span)?
                                     && value.ty == field_ty
                                 {
@@ -89,23 +107,24 @@ impl Lowerer<'_, '_> {
             }
             Form::Number { token, negative } => {
                 let text = token.text(self.source);
-                let mass = rule
-                    .is_mass()
-                    .then(|| units::mass_number(text, *negative, self.ledger))
-                    .flatten();
-                let number = if let Some(mass) = mass {
-                    mass
+                if rule.physical_dim().is_some()
+                    && units::split(text)
+                        .map_err(|error| TextError::at(error, span))?
+                        .1
+                        .is_some()
+                {
+                    let evaluated = self.eval(value)?;
+                    self.typed_json(evaluated, rule, span)?
                 } else {
                     self.check_unit(*token, rule.dimension())?;
                     units::number(text, *negative, self.ledger)
-                };
-                number
-                    .map(Json::Number)
-                    .map_err(|error| TextError::at(error, span))?
+                        .map(Json::Number)
+                        .map_err(|error| TextError::at(error, span))?
+                }
             }
             Form::Call(name, args)
                 if !(rule.record_kind() == Some(Record::Path)
-                    && self.callables.contains_key(name.text(self.source)))
+                    && self.callable(*name).is_some())
                     && rule
                         .record_kind()
                         .and_then(|record| sugar::value_layouts(record, name.text(self.source)))
@@ -156,7 +175,7 @@ impl Lowerer<'_, '_> {
         span: TextSpan,
         expression: bool,
     ) -> Result<(), TextError> {
-        if !self.calls.is_empty() {
+        if !self.calls.is_empty() || self.modules.file_at(span) != 0 {
             return Err(TextError::coded(
                 "bzi.legacy_marker_in_expression",
                 span,
@@ -208,6 +227,21 @@ impl Lowerer<'_, '_> {
             },
             _ => {
                 let width = rule.width();
+                if let Some(dim) = rule.physical_dim()
+                    && !Ty::Number(Dim::FLOAT).accepts(&value.ty)
+                {
+                    let value = value
+                        .coerce(&Ty::Number(dim))
+                        .map_err(|error| super::super::eval::typed_error(span, error))?;
+                    let Val::Number(number) = value.value else {
+                        unreachable!("physical quantity");
+                    };
+                    return Ok(Json::from(if dim == Dim::ANGULAR_SPEED {
+                        number.to_radians()
+                    } else {
+                        number
+                    }));
+                }
                 let expected = match rule.bare_name() {
                     BareNameRule::DefRef => Some(Ty::Shape),
                     BareNameRule::MaterialRef => Some(Ty::Material),

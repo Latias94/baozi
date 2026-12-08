@@ -132,7 +132,10 @@ fn arithmetic_keeps_integer_signedness_and_compares_without_promotion() {
 
 #[test]
 fn dimensional_arithmetic_checks_exponents_and_zero_context() {
-    let area = Ty::Number(Dim { len: 2, ang: 0 });
+    let area = Ty::Number(Dim {
+        len: 2,
+        ..Dim::FLOAT
+    });
     let zero = || signed(Ty::ZeroLiteral, 0);
     assert_eq!(type_binary("*", &LENGTH, &LENGTH).unwrap(), area);
     assert_eq!(type_builtin("sqrt", &[area]).unwrap(), LENGTH);
@@ -140,11 +143,11 @@ fn dimensional_arithmetic_checks_exponents_and_zero_context() {
     assert!(type_builtin("hypot", &[ANGLE, ANGLE]).is_err());
     let max_length = Ty::Number(Dim {
         len: i8::MAX,
-        ang: 0,
+        ..Dim::FLOAT
     });
     let min_angle = Ty::Number(Dim {
-        len: 0,
         ang: i8::MIN,
+        ..Dim::FLOAT
     });
     for failure in [
         type_binary("*", &max_length, &LENGTH),

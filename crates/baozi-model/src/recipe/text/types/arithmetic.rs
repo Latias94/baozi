@@ -35,21 +35,7 @@ pub(in crate::recipe::text) fn type_binary(
         "*" | "/" => {
             let a = left.numeric_dim()?;
             let b = right.numeric_dim()?;
-            let combine: fn(i8, i8) -> Option<i8> = if op == "*" {
-                i8::checked_add
-            } else {
-                i8::checked_sub
-            };
-            let overflow = || {
-                TypeError::new(
-                    "bzi.dimension_overflow",
-                    "dimension exponent exceeds i8 range",
-                )
-            };
-            Ok(Ty::Number(Dim {
-                len: combine(a.len, b.len).ok_or_else(overflow)?,
-                ang: combine(a.ang, b.ang).ok_or_else(overflow)?,
-            }))
+            Ok(Ty::Number(a.combine(b, op == "*")?))
         }
         _ => Err(unknown_operator(op)),
     }

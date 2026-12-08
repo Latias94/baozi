@@ -177,14 +177,26 @@ fn chord_segments(
     max: u32,
     span: TextSpan,
 ) -> Result<u32, TextError> {
-    let raw = if tol >= radius {
-        16.0
+    const LADDER: [u32; 10] = [12, 16, 24, 32, 48, 64, 96, 128, 192, 256];
+    let cosine = if tol >= radius {
+        0.0
     } else {
-        let cosine = (1.0 - tol / radius).clamp(-1.0, 1.0);
-        let half_angle = math::acos_deg(cosine)
-            .map_err(|error| super::super::eval::typed_error(span, error.into()))?;
-        (turn * 180.0 / half_angle).ceil()
+        1.0 - tol / radius
     };
+    let half_angle = math::acos_deg(cosine)
+        .map_err(|error| super::super::eval::typed_error(span, error.into()))?;
+    let raw = (turn * 180.0 / half_angle).ceil();
+    if turn == 1.0 {
+        if let Some(step) = LADDER
+            .into_iter()
+            .find(|&step| f64::from(step) >= raw && step <= max)
+        {
+            return Ok(step);
+        }
+        if raw > 256.0 && raw <= f64::from(max - max % 64) {
+            return aligned_count(raw, 256, 64, max, span);
+        }
+    }
     aligned_count(raw, 16, 4, max, span)
 }
 

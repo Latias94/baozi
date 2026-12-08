@@ -11,6 +11,7 @@ pub(super) enum Role {
     Parameter,
     Argument,
     Loop,
+    LoopItem,
 }
 
 pub(super) struct Binding {
@@ -116,15 +117,21 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             );
         }
         let shadows = self.scopes.iter().any(|scope| scope.contains_key(name))
-            || self.parameters.contains_key(name)
+            || self.file == 0 && self.parameters.contains_key(name)
             || name == "pi"
-            || self.callable_ids.contains_key(name)
-            || [Role::Def, Role::Material].into_iter().any(|global| {
-                self.globals
-                    .get(&(name, global))
-                    .is_some_and(|binding| binding.span != token.span)
-            });
-        if shadows && matches!(role, Role::Loop | Role::Let | Role::Argument) {
+            || self.callable_ids.contains_key(&(self.file, name))
+            || self.file == 0
+                && [Role::Def, Role::Material].into_iter().any(|global| {
+                    self.globals
+                        .get(&(name, global))
+                        .is_some_and(|binding| binding.span != token.span)
+                });
+        if shadows
+            && matches!(
+                role,
+                Role::Loop | Role::LoopItem | Role::Let | Role::Argument
+            )
+        {
             self.lint(
                 "bzi.shadowed_binding",
                 Severity::Warning,
@@ -171,9 +178,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         self.lexical_binding(name)
             .map(|binding| binding.role)
             .or_else(|| {
-                self.parameters
-                    .contains_key(name)
-                    .then_some(Role::Parameter)
+                (self.file == 0 && self.parameters.contains_key(name)).then_some(Role::Parameter)
             })
     }
 
@@ -183,8 +188,19 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 .fact
                 .as_ref()
                 .is_some_and(|fact| fact.ty == Ty::String),
-            None => self.parameters.get(name) == Some(&Ty::String),
+            None => self.file == 0 && self.parameters.get(name) == Some(&Ty::String),
         }
+    }
+
+    pub(super) fn is_value_path(&self, token: Token) -> bool {
+        let name = self.text(token);
+        token.kind == Kind::Ident
+            && (self.modules.qualified(token.span, name).is_some()
+                || name.split_once('.').is_some_and(|(base, _)| {
+                    self.lexical_binding(base)
+                        .and_then(|binding| binding.fact.as_ref())
+                        .is_some_and(|symbol| matches!(symbol.ty, Ty::Record(_)))
+                }))
     }
 
     pub(super) fn mark_global(&mut self, name: &'ast str, role: Role) {
@@ -202,7 +218,9 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             }
             return Ok(Some((binding.role, binding.fact.clone())));
         }
-        if let Some(ty) = self.parameters.get(name) {
+        if self.file == 0
+            && let Some(ty) = self.parameters.get(name)
+        {
             if let Some(binding) = self.declared_parameters.get_mut(name) {
                 binding.used = true;
             }
@@ -214,10 +232,18 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
 
     pub(super) fn lookup(&mut self, name: &'ast str) -> Result<Option<(Role, Fact)>, TextError> {
         if let Some((role, fact)) = self.lookup_lexical(name)? {
-            if self.caller.is_none() && matches!(role, Role::Def | Role::Material) {
+            if self.file == 0 && self.caller.is_none() && matches!(role, Role::Def | Role::Material)
+            {
                 self.mark_global(name, role);
             }
             return Ok(Some((role, fact)));
+        }
+        if self.file != 0 {
+            return Ok(match self.modules.export(self.file, name) {
+                Some(Export::Material) => Some((Role::Material, Symbol::of(Ty::Material))),
+                Some(Export::Texture) => Some((Role::Let, Symbol::of(Ty::String))),
+                _ => None,
+            });
         }
         for (role, ty) in [(Role::Def, Ty::Shape), (Role::Material, Ty::Material)] {
             if let Some(binding) = self.globals.get_mut(&(name, role)) {
@@ -241,7 +267,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     collection: "materials",
                     name,
                     ..
-                }) => self.global(*name, Role::Material)?,
+                }) if self.modules.file_at(name.span) == 0 => self.global(*name, Role::Material)?,
                 Item::Entry(Statement::Named {
                     collection: "params",
                     name,
@@ -320,7 +346,8 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 "name is reserved for a built-in or geometry operation",
             );
         }
-        if self.callable_ids.contains_key(name) {
+        let key = (self.modules.file_at(declaration.name.span), name);
+        if self.callable_ids.contains_key(&key) {
             return self.error(
                 "bzi.duplicate_name",
                 declaration.name.span,
@@ -333,8 +360,8 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             push(&mut arguments, ty, self.ledger)?;
         }
         let result = self.signature_type(&declaration.result, declaration.is_part)?;
-        charge_map_entry::<&str, usize>(self.ledger)?;
-        self.callable_ids.insert(name, self.signatures.len());
+        charge_map_entry::<(usize, &str), usize>(self.ledger)?;
+        self.callable_ids.insert(key, self.signatures.len());
         push(
             &mut self.signatures,
             Signature {
@@ -348,6 +375,12 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             self.ledger,
         )?;
         Ok(())
+    }
+
+    pub(super) fn callable_id(&self, token: Token) -> Option<usize> {
+        self.callable_ids
+            .get(&self.modules.symbol(token.span, self.text(token)))
+            .copied()
     }
 
     fn signature_type(&mut self, expr: &TypeExpr, is_part: bool) -> Result<Option<Ty>, TextError> {
@@ -424,7 +457,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         }
         for signature in self.signatures {
             self.control.check()?;
-            if !signature.used {
+            if !signature.used && self.modules.file_at(signature.declaration.name.span) == 0 {
                 let (code, message) = if signature.is_part {
                     ("bzi.unused_part", "part is never called")
                 } else {
@@ -444,12 +477,8 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
     }
 }
 
-pub(super) fn charge_type_storage(ledger: &mut ModelLedger, mut ty: &Ty) -> Result<(), TextError> {
-    while let Ty::Array(element, _) = ty {
-        ledger.charge_memory(size_of::<Ty>())?;
-        ty = element;
-    }
-    Ok(())
+pub(super) fn charge_type_storage(ledger: &mut ModelLedger, ty: &Ty) -> Result<(), TextError> {
+    Ok(ty.charge_storage(ledger)?)
 }
 
 fn unused(
@@ -470,12 +499,12 @@ fn unused(
             "bzi.unused_argument",
             "callable argument is never referenced",
         ),
-        Role::Loop => ("bzi.unused_loop_var", "loop variable is never referenced"),
+        Role::Loop | Role::LoopItem => ("bzi.unused_loop_var", "loop variable is never referenced"),
     };
     out.emit(code, Severity::Warning, binding.span, message, None, ledger)
 }
 
-pub(super) fn item_span(item: &Item<Statement>) -> TextSpan {
+pub(in crate::recipe::text) fn item_span(item: &Item<Statement>) -> TextSpan {
     match item {
         Item::For(repeat) => repeat.variable.span,
         Item::If(conditional) => conditional.condition.span,
@@ -501,5 +530,6 @@ pub(super) fn item_span_for_statement(statement: &Statement) -> TextSpan {
             condition: value, ..
         } => value.span,
         Statement::Callable(callable) => callable.name.span,
+        Statement::Use { path, .. } => path.span,
     }
 }

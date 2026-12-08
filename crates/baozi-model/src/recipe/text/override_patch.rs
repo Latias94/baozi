@@ -459,6 +459,7 @@ fn exact_unit(
         Unit::Inches => (magnitude / 0.0254, "in"),
         Unit::Degrees => (magnitude, "deg"),
         Unit::Radians => (magnitude / super::math::RAD_TO_DEG, "rad"),
+        _ => return Ok(None),
     };
     if !converted.is_finite() {
         return Ok(None);

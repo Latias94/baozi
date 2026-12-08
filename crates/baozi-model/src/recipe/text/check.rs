@@ -10,7 +10,7 @@ mod static_analysis;
 
 pub use graph::check_recipe_graph;
 pub(super) use graph::refine_mesh_error;
-pub(super) use static_analysis::{analyze, boundary_type};
+pub(super) use static_analysis::{analyze, boundary_type, statement_span};
 
 /// One active iteration in the authored integer domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -120,7 +120,7 @@ pub fn check_recipe_bzi(
     limits: &TextParseBudget,
     template_limits: &TemplateBudget,
     control: CsgControl<'_>,
-    _resolver: &dyn SourceResolver,
+    resolver: &dyn SourceResolver,
 ) -> TextCheckReport {
     check(
         source,
@@ -129,6 +129,7 @@ pub fn check_recipe_bzi(
         limits,
         template_limits,
         control,
+        resolver,
     )
 }
 
@@ -140,7 +141,7 @@ pub fn check_recipe_bzi_with_cli_params(
     limits: &TextParseBudget,
     template_limits: &TemplateBudget,
     control: CsgControl<'_>,
-    _resolver: &dyn SourceResolver,
+    resolver: &dyn SourceResolver,
 ) -> TextCheckReport {
     check(
         source,
@@ -149,6 +150,7 @@ pub fn check_recipe_bzi_with_cli_params(
         limits,
         template_limits,
         control,
+        resolver,
     )
 }
 
@@ -159,6 +161,7 @@ fn check(
     limits: &TextParseBudget,
     template_limits: &TemplateBudget,
     control: CsgControl<'_>,
+    resolver: &dyn SourceResolver,
 ) -> TextCheckReport {
     let mut ledger = ModelLedger::new(budget);
     let mut diagnostics = Diagnostics::new(source, limits.max_diagnostics);
@@ -167,7 +170,6 @@ fn check(
         charge_source(source, &mut ledger, limits, control, false)?;
         let before_syntax = ledger.usage().memory_bytes;
         let mut document = parser::parse_document(source, &mut ledger, limits, control, true)?;
-        let syntax_bytes = ledger.usage().memory_bytes - before_syntax;
         diagnostics.line_offsets = std::mem::take(&mut document.line_offsets);
         diagnostics.continuation_offsets = std::mem::take(&mut document.continuation_offsets);
         let line_bytes = (diagnostics.line_offsets.capacity()
@@ -182,19 +184,32 @@ fn check(
             control,
             external,
         };
-        let lowered = lower::lower(
+        let program = modules::Program::link(
             source,
-            &document.tokens,
-            &document.statements,
+            document,
+            modules::ROOT_ID,
+            &mut modules::LegacyResolver(resolver),
             &mut ledger,
             options,
-            Some(&mut diagnostics),
         )?;
-        drop(document);
-        ledger.release_memory(syntax_bytes - line_bytes);
-        let Some(lowered) = lowered else {
+        let syntax_bytes = ledger.usage().memory_bytes - before_syntax;
+        let lowered = lower::lower(&program, &mut ledger, options, Some(&mut diagnostics));
+        for diagnostic in &mut diagnostics.report.diagnostics {
+            if let Some((id, span, position)) = program.modules.source_location(diagnostic.span) {
+                diagnostic.span = Some(span);
+                diagnostic.location = position;
+                diagnostic.message = format!("{id}: {}", diagnostic.message);
+            }
+        }
+        let lowered =
+            lowered.map_err(|error| program.modules.locate_error(&program.source, error))?;
+        let Some(mut lowered) = lowered else {
+            ledger.release_memory(syntax_bytes - line_bytes);
             return Ok(None);
         };
+        let (sites, retained) = program.into_sites(&mut ledger)?;
+        lowered.source_map.modules = sites;
+        ledger.release_memory(syntax_bytes - line_bytes - retained);
         stats = lowered.stats;
         let parsed = finish(
             lowered,
@@ -271,11 +286,7 @@ impl<'a> Diagnostics<'a> {
         ty: &types::Ty,
         ledger: &mut ModelLedger,
     ) -> Result<(), TextError> {
-        let mut element = ty;
-        while let types::Ty::Array(child, _) = element {
-            ledger.charge_memory(size_of::<types::Ty>())?;
-            element = child;
-        }
+        ty.charge_storage(ledger)?;
         charge_map_entry::<(usize, usize), types::Ty>(ledger)?;
         self.expression_types
             .insert((span.start, span.end), ty.clone());
@@ -360,7 +371,11 @@ impl<'a> Diagnostics<'a> {
             TextDiagnostic {
                 code,
                 severity,
-                message: error.error.message,
+                message: if let Some(module) = &details.module {
+                    format!("{module}: {}", error.error.message)
+                } else {
+                    error.error.message
+                },
                 span: error.span,
                 location,
                 loop_iterations: details.iteration_context,
