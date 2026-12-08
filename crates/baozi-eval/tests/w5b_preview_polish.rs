@@ -189,8 +189,8 @@ fn vlm_dimensions_leave_the_tall_model_clear_in_front_and_right_views() {
             }
         }
         let ink = [231, 238, 248, 255];
-        let readout_pixels = (64..316)
-            .flat_map(|x| (0..182).map(move |y| (x, y)))
+        let readout_pixels = (32..316)
+            .flat_map(|x| (0..48).map(move |y| (x, y)))
             .filter(|&(x, y)| pixel(&hud.image, x, y) == ink)
             .count();
         assert!(readout_pixels > 100, "missing dimensions in {view:?}");

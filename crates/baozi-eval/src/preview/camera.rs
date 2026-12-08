@@ -143,6 +143,7 @@ pub(super) struct Camera {
     pub(super) toward: Vec3,
     pub(super) origin: [f64; 2],
     pub(super) scale: f64,
+    pub(super) ruler_ranges: [[f64; 2]; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -183,6 +184,10 @@ impl Camera {
             rect.x as f64 + 0.5 * sizes[0] - scale * ranges[0][0].midpoint(ranges[0][1]),
             rect.y as f64 + 0.5 * sizes[1] + scale * ranges[1][0].midpoint(ranges[1][1]),
         ];
+        let ruler_ranges = [
+            ranges[0].map(|value| origin[0] + scale * value),
+            ranges[1].map(|value| origin[1] - scale * value),
+        ];
         Self {
             rect,
             right,
@@ -190,6 +195,7 @@ impl Camera {
             toward,
             origin,
             scale,
+            ruler_ranges,
         }
     }
 

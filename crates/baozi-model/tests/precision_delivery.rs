@@ -5,8 +5,74 @@ use baozi_core::{
 use baozi_model::csg::CsgControl;
 use baozi_model::external::MemoryAssetResolver;
 use baozi_model::lower::validate_f32_quantization_safety;
+use baozi_model::recipe::text::parse_recipe_bzi;
 use baozi_model::recipe::{InstanceNode, NodeDef};
 use baozi_model::{CompileOptions, ModelBudget, ModelErrorKind, RecipeBuilder, compile_recipe};
+
+#[test]
+fn perforated_plate_with_tangent_decal_delivers_at_f32_precision() {
+    let source = r#"bzi 1
+let blank = rounded_rect(180mm, 110mm, 6mm)
+let stock = blank | extrude(12mm)
+let top_f = face_frame(stock, top)
+let holes = [for col in 0..5 { for row in 0..3 {
+    circle(5.9mm, 36) | translate_2d(-34mm + (float(col) - 2.0) * 12mm, 14mm + (float(row) - 1.0) * 12mm)
+} }]
+plate = blank | difference_2d(holes) | extrude(12mm) | auto_uv(45deg, 1024, 4)
+badge = plate | project_decal {
+    on: top_f, at: [-14mm, -30mm], width: 28mm, height: 28mm, face_selector: top,
+    mode: atlas, resolution: 512, pattern: image { path: "./badge.png" }
+}
+labeled = badge | project_decal {
+    on: top_f, at: [-34mm, 14mm], width: 64mm, height: 35.8mm, face_selector: top,
+    mode: mesh_card, lift: 0.08mm, resolution: 512,
+    pattern: text { text: "OPT-BENCH 15H\nP12.0 ±0.01mm", color: [0.06, 0.12, 0.24, 1.0],
+        background: [0.95, 0.84, 0.22, 0.94], stroke_width: 0.06 }
+}
+finished = labeled | project_decal {
+    on: top_f, at: [-56mm, -30mm], width: 30mm, height: 30mm, face_selector: top,
+    mode: mesh_card, lift: 0.08mm, resolution: 512,
+    pattern: svg { path: "./reticle.svg", background: [0.96, 0.98, 1.0, 0.92] }
+}
+root { source: finished, translate: [0mm, 0mm, 6mm] }
+"#;
+    let budget = ModelBudget::default();
+    let parsed =
+        parse_recipe_bzi(source, &budget, &Default::default(), &Default::default()).unwrap();
+    let options = CompileOptions {
+        validate_f32_export_precision: true,
+        ..CompileOptions::default()
+    };
+    let mut assets = MemoryAssetResolver::new();
+    assets
+        .insert_image_rgba8("./badge.png", 2, 2, vec![255; 16])
+        .unwrap();
+    assets.insert_svg(
+        "./reticle.svg",
+        r#"<svg viewBox="0 0 2 2"><rect x="0" y="0" width="1" height="2"/></svg>"#,
+    );
+    parsed
+        .compile(
+            source,
+            &budget,
+            &options,
+            &mut assets,
+            CsgControl::default(),
+        )
+        .unwrap();
+}
+
+#[test]
+fn distinct_thin_walls_cannot_weld_under_f32() {
+    for thickness in [1e-7, 1e-8] {
+        let front = [[2.0, 0.0, 0.0], [2.0, 1.0, 0.0], [2.0, 0.0, 1.0]];
+        let back = front.map(|[x, y, z]| [x + thickness, y, z]);
+        let scene = scene_with_mesh(vec![triangle(front), triangle(back)]);
+        let error = validate_f32_quantization_safety(&scene).unwrap_err();
+        assert_eq!(error.kind, ModelErrorKind::PrecisionCollapse);
+        assert!(error.message.contains("distinct vertices weld"), "{error}");
+    }
+}
 
 #[test]
 fn local_positions_round_before_placement() {

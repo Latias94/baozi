@@ -12,7 +12,7 @@ use super::scene::{PrimitivePlacement, Recenter, SceneInput};
 use super::section::Sections;
 use super::shaded::{FrameScratch, MaterialSamples, PrimitiveShaded, ShadedTriangle};
 use super::topology::{FaceAppearance, FaceInput, Section, assemble, geometric_normal};
-use super::{CoverageReport, PreviewError, PreviewMode};
+use super::{CoverageReport, PreviewError, PreviewMode, ShadingStyle};
 
 #[derive(Clone, Copy)]
 pub(super) struct Vertex {
@@ -44,6 +44,7 @@ pub(super) struct BuildInput<'a, 'scene> {
     pub(super) center: &'a Recenter,
     pub(super) flip_winding: bool,
     pub(super) mode: PreviewMode,
+    pub(super) shading_style: ShadingStyle,
     pub(super) wide: Option<&'a WidePose<'scene>>,
     pub(super) contact: Option<&'a ContactPaints<'a>>,
     pub(super) parts: Option<&'a PartIds<'scene>>,
@@ -245,7 +246,8 @@ impl<'scene> Builder<'_, 'scene> {
             }
             PreviewMode::Shaded => {
                 let sample = self.material_samples.get(placed.primitive.material);
-                shaded = PrimitiveShaded::new(input, placed.primitive, sample);
+                shaded =
+                    PrimitiveShaded::new(input, placed.primitive, sample, self.input.shading_style);
                 let streams = shaded.frame_streams(placed.primitive);
                 let active = streams.active_morphs(placed.primitive, weights, cancellation)?;
                 sampled = if streams.has_attributes() {

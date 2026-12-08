@@ -492,6 +492,7 @@ fn render_pose(
             center: &center,
             flip_winding: basis.flip_winding,
             mode: config.mode,
+            shading_style: config.shading_style,
             wide: wide.as_ref(),
             contact: paints.as_ref(),
             parts: parts.as_ref(),

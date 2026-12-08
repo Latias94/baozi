@@ -118,6 +118,7 @@ pub struct TextSourceMap {
 struct SourceNode {
     origin: Option<TextOrigin>,
     face_span: Option<TextSpan>,
+    assembly_scope: Option<usize>,
     iteration_context: Vec<(String, LoopIterValue)>,
     keys: BTreeMap<String, usize>,
     indices: BTreeMap<usize, usize>,
@@ -224,6 +225,36 @@ impl TextSourceMap {
 
     pub(super) fn move_origin_tree(&mut self, to: usize, from: usize) {
         self.nodes[to] = std::mem::take(&mut self.nodes[from]);
+    }
+
+    pub(super) fn mapped_key(&self, parent: usize, key: &str) -> Option<usize> {
+        self.nodes[parent].keys.get(key).copied()
+    }
+
+    pub(super) fn mapped_index(&self, parent: usize, index: usize) -> Option<usize> {
+        self.nodes[parent].indices.get(&index).copied()
+    }
+
+    pub(super) fn replace_assembly_scope(
+        &mut self,
+        id: usize,
+        scope: Option<usize>,
+    ) -> Option<usize> {
+        std::mem::replace(&mut self.nodes[id].assembly_scope, scope)
+    }
+
+    pub(super) fn alias_key(
+        &mut self,
+        parent: usize,
+        original: &str,
+        alias: &str,
+        ledger: &mut ModelLedger,
+    ) -> Result<(), ModelError> {
+        let id = self.nodes[parent].keys[original];
+        charge_map_entry::<String, usize>(ledger)?;
+        ledger.charge_memory(alias.len())?;
+        self.nodes[parent].keys.insert(alias.to_owned(), id);
+        Ok(())
     }
 
     pub(super) fn promote_first_element(&mut self, to: usize, array: usize) {

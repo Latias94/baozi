@@ -63,6 +63,7 @@ impl<'a> PrimitiveShaded<'a> {
         input: &SceneInput<'a>,
         primitive: &'a Primitive,
         sample: MaterialSample,
+        style: super::ShadingStyle,
     ) -> Self {
         let material = primitive.material.and_then(|id| input.scene.material(id));
         let bindings = material.map_or([None; 5], texture_bindings);
@@ -96,7 +97,7 @@ impl<'a> PrimitiveShaded<'a> {
                     })
             })
             .map(NormalMapFrame::new);
-        let surface_material = SurfaceMaterial::new(material, emissive, occlusion, sample);
+        let surface_material = SurfaceMaterial::new(material, emissive, occlusion, sample, style);
         let approximated = material.map_or(primitive.material.is_some(), |material| {
             !matches!(
                 material.shading_model,
@@ -225,6 +226,7 @@ impl SurfaceMaterial {
         emissive: Option<&TextureBinding>,
         occlusion: Option<&TextureBinding>,
         sample: MaterialSample,
+        style: super::ShadingStyle,
     ) -> Self {
         let mr = material.and_then(|material| material.pbr_metallic_roughness);
         let eta = material
@@ -232,18 +234,19 @@ impl SurfaceMaterial {
             .filter(|eta| eta.is_finite() && *eta >= 0.0)
             .map_or(1.5, f64::from);
         let reflectance = ((eta - 1.0) / (eta + 1.0)).powi(2) as f32;
-        let base_emission =
-            material
-                .filter(|material| uses_emission(material))
-                .map_or([0.0; 3], |material| {
-                    let strength = nonnegative(material.emissive_strength);
-                    material
-                        .emissive
-                        .map(|factor| nonnegative(factor) * strength)
-                });
+        let matcap = style == super::ShadingStyle::Matcap;
+        let base_emission = material
+            .filter(|material| !matcap && uses_emission(material))
+            .map_or([0.0; 3], |material| {
+                let strength = nonnegative(material.emissive_strength);
+                material
+                    .emissive
+                    .map(|factor| nonnegative(factor) * strength)
+            });
         Self {
             alpha: material.map_or(AlphaMode::Opaque, |material| sample.alpha_mode(material)),
-            unlit: material.is_some_and(|material| material.shading_model == ShadingModel::Unlit),
+            unlit: !matcap
+                && material.is_some_and(|material| material.shading_model == ShadingModel::Unlit),
             metallic: mr.map_or(0.0, |factors| unit(factors.metallic)),
             roughness: mr.map_or_else(
                 || {

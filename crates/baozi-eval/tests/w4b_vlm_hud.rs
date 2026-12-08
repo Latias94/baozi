@@ -100,20 +100,73 @@ fn vlm_hud_rulers_match_the_metric_projection_and_include_dimensions() {
         let vertical: Vec<_> = (0..180)
             .filter(|&y| pixel(&hud.image, 6, y) == INK)
             .collect();
-        // The 100 mm model spans 88% of 320 px. A 20 mm tick is 56.32 px.
-        assert_eq!(horizontal, [4, 60, 117, 173, 229, 286]);
-        assert_eq!(vertical, [11, 67, 124]);
-        assert_ne!(pixel(&hud.image, 60, 182), pixel(&bare.image, 60, 182));
+        // The model starts at x = 19.2 and y = 154.32, with one 20 mm tick per 56.32 px.
+        assert_eq!(horizontal, [19, 76, 132, 188, 244, 301]);
+        assert_eq!(vertical, [42, 98, 154]);
+        assert_ne!(pixel(&hud.image, 76, 182), pixel(&bare.image, 76, 182));
         for (x, y) in [(319, 158), (160, 98)] {
             assert_eq!(pixel(&hud.image, x, y), pixel(&bare.image, x, y));
         }
-        // The dimensions readout occupies the row above the scale bar.
-        let readout_pixels = (160..316)
-            .flat_map(|x| (158..165).map(move |y| (x, y)))
+        // The model leaves room for a header, while the footer would touch its silhouette.
+        let readout_pixels = (60..260)
+            .flat_map(|x| (8..15).map(move |y| (x, y)))
             .filter(|&(x, y)| pixel(&hud.image, x, y) == INK)
             .count();
         assert!(readout_pixels > 100);
     }
+}
+
+#[test]
+fn wide_grounded_model_sets_front_and_right_ruler_origins() {
+    let mut scene = metric_scene();
+    let extents = [306.0, 189.5, 196.0];
+    add_box(&mut scene, [0.0; 3], extents);
+    let config = ortho_quad(929).with_show_overlay(false);
+    let bare = render_scene_preview(&scene, &config, None).unwrap();
+    let hud = render_scene_preview(&scene, &config.with_show_vlm_hud(true), None).unwrap();
+    for (panel, width_mm, step_mm) in [
+        (&hud.report.panels[0], extents[0], 50.0),
+        (&hud.report.panels[1], extents[2], 20.0),
+    ] {
+        let scale =
+            0.88 * (f64::from(panel.width) / width_mm).min(f64::from(panel.height) / extents[1]);
+        let left = f64::from(panel.x) + (f64::from(panel.width) - width_mm * scale) / 2.0;
+        let base = f64::from(panel.y) + (f64::from(panel.height) + extents[1] * scale) / 2.0;
+        let bottom_tick_row = panel.y + panel.height - 21;
+        for i in 0..=(width_mm / step_mm) as u32 {
+            let x = (left + f64::from(i) * step_mm * scale).round() as u32;
+            assert_eq!(
+                pixel(&hud.image, x, bottom_tick_row),
+                INK,
+                "{:?} x {i}",
+                panel.view
+            );
+        }
+        for i in 0..=(extents[1] / step_mm) as u32 {
+            let y = (base - f64::from(i) * step_mm * scale).round() as u32;
+            assert_eq!(
+                pixel(&hud.image, panel.x + 6, y),
+                INK,
+                "{:?} y {i}",
+                panel.view
+            );
+        }
+    }
+
+    let right = &hud.report.panels[1];
+    let center = right.x + right.width / 2;
+    let geometry_y = (right.y..right.y + right.height)
+        .find(|&y| pixel(&bare.image, center, y) != pixel(&bare.image, center, right.y))
+        .unwrap();
+    let badge_y = (right.y..geometry_y)
+        .rfind(|&y| {
+            (center - 20..center + 20).any(|x| pixel(&hud.image, x, y) != pixel(&bare.image, x, y))
+        })
+        .expect("the right panel has a dimension header");
+    assert!(
+        geometry_y - badge_y > 4,
+        "badge row {badge_y}, geometry row {geometry_y}"
+    );
 }
 
 fn project_witness(panel: &PanelReport, world_m: [f64; 3]) -> [u32; 2] {

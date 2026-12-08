@@ -164,7 +164,7 @@ impl TextParseBudget {
             max_call_depth: 16,
             max_part_instantiations: 512,
             max_fn_calls: 4_096,
-            max_eval_steps: 65_536,
+            max_eval_steps: super::params::DEFAULT_MAX_EVAL_STEPS,
             max_diagnostics: 256,
             max_def_name_bytes: 512,
         }

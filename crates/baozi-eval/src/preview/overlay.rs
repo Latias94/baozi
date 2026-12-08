@@ -145,7 +145,13 @@ impl Guides<'_> {
         };
         let meters_per_pixel = camera.meters_per_pixel(self.bounds, self.units);
         let (inset, vertical_ruler) = if self.config.show_vlm_hud && self.dimensions.is_some() {
-            vlm_hud::draw_rulers(&mut overlay, panel.view, title, meters_per_pixel)
+            vlm_hud::draw_rulers(
+                &mut overlay,
+                panel.view,
+                title,
+                camera.ruler_ranges,
+                meters_per_pixel,
+            )
         } else {
             (0, None)
         };

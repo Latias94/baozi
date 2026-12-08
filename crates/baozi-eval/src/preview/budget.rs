@@ -236,7 +236,8 @@ impl Admission {
                 let sample = admission.material_samples.get(primitive.material);
                 if !weights.is_empty() && !primitive.morph_deltas.is_empty() {
                     let active = if shaded && surface {
-                        let material = PrimitiveShaded::new(input, primitive, sample);
+                        let material =
+                            PrimitiveShaded::new(input, primitive, sample, config.shading_style);
                         material.frame_streams(primitive).active_morphs(
                             primitive,
                             weights,

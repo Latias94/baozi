@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
 use super::{BTreeSet, CsgControl, InstanceNode, ModelError, ModelErrorKind, ModelLedger, NodeDef};
-use crate::recipe::Recipe;
+use crate::csg::BooleanOp;
 use crate::recipe::text::span::placement_indices;
 use crate::recipe::text::{PathSegment, TextError, TextSourceMap, charge_map_entry, push};
+use crate::recipe::{FaceFeatureOp, Recipe};
 
 enum Reachable<'a, 'recipe> {
     Node {
@@ -246,12 +247,24 @@ where
                 }
                 Ok(())
             }
+            NodeDef::Boolean {
+                op: BooleanOp::Difference | BooleanOp::Intersection,
+                left,
+                ..
+            } => self.visit_def(left, depth + 1),
             NodeDef::Transform { source, .. }
             | NodeDef::Align { source, .. }
             | NodeDef::Mirror { source, .. }
             | NodeDef::PaintMaterial { source, .. }
             | NodeDef::TagFaces { source, .. }
+            | NodeDef::AsOrigin { source, .. }
             | NodeDef::DefineSockets { source, .. }
+            | NodeDef::FaceFeature {
+                source,
+                operation: FaceFeatureOp::DefineSockets { .. },
+                ..
+            }
+            | NodeDef::ProjectDecal { source, .. }
             | NodeDef::FitBounds { source, .. } => self.visit_def(source, depth + 1),
             _ => Ok(()),
         };

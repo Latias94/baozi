@@ -6,6 +6,9 @@ use crate::recipe::text::units;
 impl Lowerer<'_, '_> {
     pub(super) fn leaf(&mut self, value: &Value, rule: Rule, id: usize) -> Result<Json, TextError> {
         let span = value.span;
+        if let Some(message) = sugar::texture_slot_hint(rule.record_kind(), value, self.source) {
+            return Err(TextError::coded("bzi.type_mismatch", span, message));
+        }
         if let Rule::TextureFactor(factor) = rule {
             let value = self
                 .eval(value)?

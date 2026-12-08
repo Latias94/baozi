@@ -1,9 +1,11 @@
-//! Bounded PNG decoding for image preparation without the optional image codec.
+//! Bounded PNG decoding and internal RGBA8 encoding without the optional image codec.
 
 use crate::{PostProcessError, PostProcessErrorKind};
 use std::borrow::Cow;
 
 mod deflate;
+mod encode;
+pub(crate) use encode::encode_rgba8;
 #[cfg(test)]
 mod tests;
 

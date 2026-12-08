@@ -17,6 +17,10 @@ pub(crate) mod polygon;
 mod repair;
 mod volume;
 
+// Clipped decal seams can differ by rounding dust or a sub-nanometre offset
+// from separating tangent fans. Triangle winding and volume still have to survive.
+const SEAM_TOLERANCE_M: f64 = 1e-9;
+
 pub(crate) fn quantize_and_heal_f32_if_needed(
     mesh: &PolyMesh,
     ledger: &mut ModelLedger,
@@ -37,6 +41,12 @@ pub(crate) fn validate_quantization(
     control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
     control.check()?;
+    let seam_tolerance = SEAM_TOLERANCE_M
+        / scene
+            .space
+            .unit_scale_to_meters
+            .filter(|units| units.is_finite() && *units > 0.0)
+            .unwrap_or(1.0);
     let worlds = scene.compute_world_transforms();
     let reference_worlds = reference_world_transforms(scene, control)?;
     let mut instances_by_mesh = Vec::new();
@@ -61,7 +71,7 @@ pub(crate) fn validate_quantization(
         };
         let surface = MeshSurface::new(logical, control).map_err(local_context)?;
         surface
-            .check(&IDENTITY, Mat4::IDENTITY, control)
+            .check(&IDENTITY, Mat4::IDENTITY, seam_tolerance, control)
             .map_err(local_context)?;
         for id in instances {
             let instance = &scene[id];
@@ -83,7 +93,7 @@ pub(crate) fn validate_quantization(
                     continue;
                 }
                 surface
-                    .check(&reference, placement.transform, control)
+                    .check(&reference, placement.transform, seam_tolerance, control)
                     .map_err(|err| match name(instance.node) {
                         Some(name) => err.at_node(name),
                         None => local_context(err),
@@ -280,6 +290,7 @@ impl MeshSurface {
         &self,
         reference: &Mat4D,
         delivered: Mat4,
+        seam_tolerance: f64,
         control: CsgControl<'_>,
     ) -> Result<(), ModelError> {
         let mut quantized_to_original = HashMap::new();
@@ -303,7 +314,10 @@ impl MeshSurface {
             let previous = quantized_to_original
                 .entry(position_key(after))
                 .or_insert(original);
-            if *previous != original {
+            if *previous != original
+                && (seam_tolerance == 0.0
+                    || length(sub(before, previous.map(f64::from_bits))) > seam_tolerance)
+            {
                 return Err(vertex.collapse("distinct vertices weld under f32 quantization"));
             }
             positions.push([before, after]);
@@ -366,7 +380,7 @@ fn check_delivery(
         triangles,
         shells,
     }
-    .check(&IDENTITY, Mat4::IDENTITY, control)?;
+    .check(&IDENTITY, Mat4::IDENTITY, 0.0, control)?;
 
     // Local winding and welding checks alone cannot detect intersecting faces.
     let bytes = product(mesh.positions.len(), size_of::<Vec3D>())?;

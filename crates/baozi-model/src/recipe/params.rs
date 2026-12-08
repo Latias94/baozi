@@ -14,6 +14,8 @@ mod schema;
 pub(super) use resolve::{Overrides, resolve, resolve_text};
 pub(super) use schema::{NodeFields, ROOT, Scalar, Shape};
 
+pub(super) const DEFAULT_MAX_EVAL_STEPS: usize = 262_144;
+
 /// The declared type of a recipe parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -233,7 +235,7 @@ impl Default for TemplateBudget {
             max_expr_bytes: 256,
             max_expr_tokens: 64,
             max_expr_depth: 16,
-            max_eval_steps: 65_536,
+            max_eval_steps: DEFAULT_MAX_EVAL_STEPS,
             max_override_bytes: 1024 * 1024,
             max_expanded_bytes: 4 * 1024 * 1024,
         }

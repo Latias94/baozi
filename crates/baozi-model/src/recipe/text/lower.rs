@@ -171,6 +171,7 @@ struct Lowerer<'a, 'ledger> {
     expression_types: BTreeMap<(usize, usize), Ty>,
     placement_depth: usize,
     next_assembly_prefix: usize,
+    assembly_prefixes: Vec<tree::AssemblyPrefix>,
     site_ordinals: BTreeMap<(syntax::SiteKind, usize, usize), usize>,
     chord_tol: f64,
 }
@@ -215,6 +216,7 @@ impl<'a, 'ledger> Lowerer<'a, 'ledger> {
             expression_types: BTreeMap::new(),
             placement_depth: 0,
             next_assembly_prefix: 0,
+            assembly_prefixes: Vec::new(),
             site_ordinals: BTreeMap::new(),
             chord_tol: geometry::DEFAULT_CHORD_TOL,
         }

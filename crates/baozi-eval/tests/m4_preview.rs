@@ -264,6 +264,30 @@ fn shaded_authored_unlit_preserves_base_emission_and_blending_in_pbr_and_toon() 
 }
 
 #[test]
+fn shaded_matcap_uses_clay_for_unlit_emissive_surfaces() {
+    let mut scene = Scene::new();
+    let mut cyan = unlit([0.0, 1.0, 1.0, 1.0]);
+    cyan.emissive = [0.0, 1.0, 1.0];
+    let surface = surface(&mut scene, cyan, quad(0.0));
+    scene.add_mesh(LogicalMesh::new(vec![surface]));
+    let textures = PreviewTextures::default();
+    assert_eq!(
+        pixel(&shaded(&scene, &textures), 48, 48),
+        [0, 255, 255, 255]
+    );
+
+    let matcap = config(PreviewMode::Shaded).with_shading_style(ShadingStyle::Matcap);
+    let render = |scene: &Scene| {
+        render_scene_preview_with_textures(scene, &matcap, &textures, None).unwrap()
+    };
+    let cyan = render(&scene);
+    scene.materials[0] = pbr([1.0; 4]);
+    let clay = render(&scene);
+    assert_ne!(pixel(&clay, 48, 48), [0, 255, 255, 255]);
+    assert_eq!(cyan.image, clay.image);
+}
+
+#[test]
 fn shaded_maps_and_coating_affect_distinct_lighting_terms() {
     let mut scene = Scene::new();
     let orm = image(&mut scene, "orm");

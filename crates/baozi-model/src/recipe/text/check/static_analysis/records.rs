@@ -6,8 +6,8 @@ use crate::recipe::metadata::{
 use crate::recipe::text::sugar::{
     ALIGN_AXES, Selector, accepts_inline_shape, accepts_literal_tag, bzi_record as record,
     field_alias, flattened_record, inferred_segments, place_on_top_field, record_literal_tag,
-    selector_expression, socket_gap_field, texture_factor, uniform_radius, value_layouts,
-    variant_message,
+    selector_expression, socket_gap_field, texture_factor, texture_slot_hint, uniform_radius,
+    value_layouts, variant_message,
 };
 
 use crate::recipe::text::sugar::Rule;
@@ -274,11 +274,9 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     RecordKind::Profile => Ty::Profile,
                     RecordKind::Path => Ty::Path,
                     _ => {
-                        return self.error(
-                            "bzi.type_mismatch",
-                            value.span,
-                            "expected a Recipe record",
-                        );
+                        let message = texture_slot_hint(Some(kind), value, self.source)
+                            .unwrap_or_else(|| "expected a Recipe record".into());
+                        return self.error("bzi.type_mismatch", value.span, message);
                     }
                 };
                 let fact = self.expression(value)?;

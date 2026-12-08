@@ -8,6 +8,7 @@ const PAD: usize = 4;
 const TICK: usize = 5;
 const HEIGHT: usize = 2 * PAD + 2 * GLYPH_HEIGHT + TICK + 2 * GAP;
 const HUD_MARGIN: usize = 4;
+const GEOMETRY_CLEARANCE: usize = 4;
 
 type Readout = Text<64>;
 type ScaleLabel = Text<24>;
@@ -201,26 +202,36 @@ impl Dimensions {
     ) -> Option<Rect> {
         let readout = self.readout().ok()?;
         let panel = overlay.rect;
-        for scale in (1..=overlay.text_scale()).rev() {
-            let pad = 2 * scale;
-            let width = readout.width() * scale + 2 * pad;
-            let height = GLYPH_HEIGHT * scale + 2 * pad;
-            if width + 2 * HUD_MARGIN > panel.width {
-                continue;
-            }
-            for y in [panel.y + 6 * scale, panel.y + 1] {
-                if y + height > panel.bottom() {
+        let single_line = [readout.bytes()];
+        let mut axes = readout.bytes().split_inclusive(|&byte| byte == b'X');
+        let stacked: [_; 3] = std::array::from_fn(|_| axes.next().unwrap_or_default());
+        for lines in [&single_line[..], &stacked[..]] {
+            let raw_width = lines.iter().map(|line| text_width(line.len())).max()?;
+            for scale in (1..=overlay.text_scale()).rev() {
+                let pad = 2 * scale;
+                let width = raw_width * scale + 2 * pad;
+                let line_height = (GLYPH_HEIGHT + 1) * scale;
+                let height = (lines.len() - 1) * line_height + GLYPH_HEIGHT * scale + 2 * pad;
+                if width + 2 * HUD_MARGIN > panel.width {
                     continue;
                 }
-                if let Some(rect) = header_rect(overlay, y, width, height, &guides) {
-                    overlay.fill(rect, BACKING, 0.87);
-                    overlay.text(
-                        [(rect.x + pad) as i64, (rect.y + pad) as i64],
-                        readout.bytes(),
-                        scale as i64,
-                        INK,
-                    );
-                    return Some(rect);
+                for y in [panel.y + 6 * scale, panel.y + 1] {
+                    if y + height > panel.bottom() {
+                        continue;
+                    }
+                    if let Some(rect) = header_rect(overlay, y, width, height, &guides) {
+                        overlay.fill(rect, BACKING, 0.87);
+                        for (row, line) in lines.iter().enumerate() {
+                            let y = rect.y + pad + row * line_height;
+                            overlay.text(
+                                [(rect.x + pad) as i64, y as i64],
+                                line,
+                                scale as i64,
+                                INK,
+                            );
+                        }
+                        return Some(rect);
+                    }
                 }
             }
         }
@@ -287,13 +298,20 @@ fn header_rect(
 }
 
 fn hud_background(overlay: &Overlay<'_>, rect: Rect, guides: &[Option<Rect>]) -> bool {
-    !guides.iter().flatten().any(|guide| {
+    if guides.iter().flatten().any(|guide| {
         rect.x < guide.right() + 2
             && rect.right() + 2 > guide.x
             && rect.y < guide.bottom() + 2
             && rect.bottom() + 2 > guide.y
-    }) && !(rect.y..rect.bottom())
-        .any(|y| (rect.x..rect.right()).any(|x| overlay.frame.visible_depth_at(x, y).is_finite()))
+    }) {
+        return false;
+    }
+    let panel = overlay.rect;
+    let left = rect.x.saturating_sub(GEOMETRY_CLEARANCE).max(panel.x);
+    let top = rect.y.saturating_sub(GEOMETRY_CLEARANCE).max(panel.y);
+    let right = (rect.right() + GEOMETRY_CLEARANCE).min(panel.right());
+    let bottom = (rect.bottom() + GEOMETRY_CLEARANCE).min(panel.bottom());
+    !(top..bottom).any(|y| (left..right).any(|x| overlay.frame.visible_depth_at(x, y).is_finite()))
 }
 
 pub(super) fn nice_distance(limit: f64) -> Option<f64> {

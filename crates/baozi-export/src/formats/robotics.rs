@@ -531,9 +531,9 @@ fn warn_joint_loss(
         && reference != 0.0
     {
         ctx.warn_loss(
-            "mjcf.joint_ref",
+            "urdf.joint_ref",
             format!(
-                "export uses zero reference for joint {:?} on link {link:?}, omitting its MJCF ref {reference} (SI)",
+                "export uses zero reference for joint {:?} on link {link:?}, omitting its authored qpos0 reference {reference} (SI)",
                 joint.name
             ),
         )?;

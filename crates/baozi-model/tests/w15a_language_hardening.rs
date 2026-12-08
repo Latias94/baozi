@@ -200,11 +200,11 @@ root { source: body }
         }),
         "{report:?}"
     );
+    let error = parse("bzi 1\noption up_axis = agnostic").unwrap_err();
+    assert_eq!(error.code(), Some("bzi.invalid_option"));
     assert_eq!(
-        parse("bzi 1\noption up_axis = agnostic")
-            .unwrap_err()
-            .code(),
-        Some("bzi.invalid_option")
+        error.error.message,
+        "option up_axis = agnostic is only valid in imported modules, not entry files (entry files must use +Z or +Y)"
     );
 }
 
@@ -282,6 +282,163 @@ fn assembly_names_are_unique_and_references_keep_their_scope() {
         let span = error.span.unwrap();
         assert_eq!(&source[span.start..span.end], "\"absent\"");
     }
+}
+
+#[test]
+fn assembly_prefix_reaches_groups_and_named_pairs_through_wrappers() {
+    let source = r#"bzi 1
+body = box(10mm, 10mm, 10mm)
+part jaws() -> shape {
+    group { children: [
+        { name: carrier, source: body, rigid_body: { kind: dynamic, mass: 1kg },
+          joint: { name: drive, kind: prismatic } },
+        { name: tip, source: body, translate: [20mm, 0mm, 0mm],
+          rigid_body: { kind: dynamic, mass: 1kg, disable_collision_with: [carrier, rest, peg, base] },
+          joint: { name: follower, kind: prismatic, mimic: { joint: drive } } },
+    ] }
+}
+let center = frame(origin = [0mm, 0mm, 0mm], normal = +Z, up = +Y)
+with_socket = body | define_sockets({ at_center: center })
+stack = place_on_top(body, body, target_name = rest, child_name = cap)
+mounted = attach_socket { target: stack | define_sockets({ at_center: center }), target_socket: named(at_center),
+    child: with_socket, child_socket: named(at_center), target_name: cradle, child_name: peg }
+assembly gripper() {
+    group_part = jaws() | translate(0mm, 10mm, 0mm)
+    node { name: head, source: group_part, rigid_body: { kind: dynamic, virtual_inertia: true },
+        children: [node { source: mounted }] }
+}
+node { name: base, source: body, children: [
+    node { assembly: gripper(), prefix: "a_" },
+    node { assembly: gripper(), prefix: "b_", translate: [50mm, 0mm, 0mm] },
+    node { source: mounted },
+] }
+"#;
+    let report = check(source, &NullResolver);
+    assert!(report.passed(), "{:?}", report.diagnostics);
+    let compiled = parse(source)
+        .unwrap()
+        .compile(
+            source,
+            &Default::default(),
+            &Default::default(),
+            &mut baozi_model::external::NoopAssetResolver,
+            CsgControl::default(),
+        )
+        .unwrap();
+    let scene = compiled.scene;
+    for prefix in ["a_", "b_"] {
+        for name in ["carrier", "tip", "rest", "cap", "cradle", "peg"] {
+            let unique = format!("{prefix}{name}");
+            assert_eq!(
+                scene
+                    .nodes
+                    .iter()
+                    .filter(|node| node.name.as_deref() == Some(&unique))
+                    .count(),
+                1,
+                "{unique}"
+            );
+        }
+        let tip = format!("{prefix}tip");
+        let follower = scene
+            .nodes
+            .iter()
+            .find(|node| node.name.as_deref() == Some(&tip))
+            .unwrap();
+        assert_eq!(
+            follower
+                .joint
+                .as_ref()
+                .unwrap()
+                .mimic
+                .as_ref()
+                .unwrap()
+                .joint,
+            format!("{prefix}drive")
+        );
+        for other in [
+            format!("{prefix}carrier"),
+            format!("{prefix}rest"),
+            format!("{prefix}peg"),
+            "base".into(),
+        ] {
+            assert!(
+                scene.collision_filter_pairs.iter().any(|pair| {
+                    let names = pair.map(|id| scene[id].name.as_deref().unwrap());
+                    names.contains(&tip.as_str()) && names.contains(&other.as_str())
+                }),
+                "{tip} / {other}"
+            );
+        }
+    }
+    assert!(
+        scene
+            .nodes
+            .iter()
+            .any(|node| node.name.as_deref() == Some("rest"))
+    );
+}
+
+#[cfg(feature = "csg")]
+#[test]
+fn assembly_prefix_preserves_names_through_group_difference() {
+    let source = r#"bzi 1
+body = box(10mm, 10mm, 10mm)
+cutter = box(2mm, 2mm, 12mm)
+parts = group { children: [{ name: carrier, source: body }] }
+notched = difference(parts, cutter)
+assembly unit() { node { source: notched } }
+node { assembly: unit(), prefix: "a_" }
+node { assembly: unit(), prefix: "b_", translate: [20mm, 0mm, 0mm] }
+"#;
+    let parsed = parse(source).unwrap();
+    let compiled = parsed
+        .compile(
+            source,
+            &Default::default(),
+            &Default::default(),
+            &mut baozi_model::external::NoopAssetResolver,
+            CsgControl::default(),
+        )
+        .unwrap();
+    let names: Vec<_> = compiled
+        .scene
+        .nodes
+        .iter()
+        .filter_map(|node| node.name.as_deref())
+        .collect();
+    assert_eq!(names, ["a_carrier", "b_carrier"]);
+}
+
+#[test]
+fn nested_prefixes_reach_forward_defined_groups_and_keep_the_callers_joint() {
+    let source = r#"bzi 1
+assembly inner() { node { name: head, source: shared } }
+assembly outer() { node { assembly: inner(), prefix: "inner_" } }
+node { source: body, children: [
+    node { assembly: outer(), prefix: "outer_", joint: { name: supplied, kind: fixed } },
+    node { assembly: outer(), prefix: "", joint: { name: other, kind: fixed } },
+] }
+shared = group { children: [{ name: piece, source: body }] }
+body = box(10mm, 10mm, 10mm)
+"#;
+    let parsed = template(&parse(source).unwrap());
+    let children = parsed["roots"][0]["children"].as_array().unwrap();
+    for (node, head, joint, piece) in [
+        (
+            &children[0],
+            "outer_inner_head",
+            "supplied",
+            "outer_inner_piece",
+        ),
+        (&children[1], "inner_head", "other", "inner_piece"),
+    ] {
+        assert_eq!(node["name"], head);
+        assert_eq!(node["joint"]["name"], joint);
+        let source = node["source"].as_str().unwrap();
+        assert_eq!(parsed["defs"][source]["children"][0]["name"], piece);
+    }
+    assert_eq!(parsed["defs"]["shared"]["children"][0]["name"], "piece");
 }
 
 const AUTHORING: &str = r#"bzi 1
@@ -415,6 +572,32 @@ texture bands = stripes { width: 4, height: 4, color_a: [0,0,0,1], color_b: [1,1
     }
     let span = error.span.unwrap();
     assert_eq!(&source[span.start..span.end], "volcanic");
+}
+
+#[test]
+fn bare_material_texture_reference_suggests_the_binding_record() {
+    let source = r#"bzi 1
+texture cloth_tex = checker { width: 4, height: 4, color_a: [0,0,0,1], color_b: [1,1,1,1], tiles: [2,2] }
+material cloth { base_color_texture: cloth_tex }
+"#;
+    let error = parse(source).unwrap_err();
+    assert_eq!(error.code(), Some("bzi.type_mismatch"));
+    assert!(
+        error.error.message.contains("{ texture: cloth_tex }"),
+        "{error}"
+    );
+}
+
+#[test]
+fn default_bzi_eval_budget_accepts_more_than_65536_steps() {
+    let expression = std::iter::repeat_n("(i + i)", 16)
+        .collect::<Vec<_>>()
+        .join(" + ");
+    let source =
+        format!("bzi 1\nfor i in 0..256 {{ for j in 0..5 {{ let score = {expression} + j }} }}");
+    let report = check(&source, &NullResolver);
+    assert!(report.passed(), "{:?}", report.diagnostics);
+    assert!(report.stats.eval_steps > 65_536);
 }
 
 #[cfg(feature = "csg")]

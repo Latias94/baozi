@@ -24,6 +24,7 @@ pub(super) fn draw_rulers(
     overlay: &mut Overlay<'_>,
     view: PreviewView,
     title: Option<Rect>,
+    [horizontal, vertical]: [[f64; 2]; 2],
     meters_per_pixel: f64,
 ) -> (usize, Option<Rect>) {
     let panel = overlay.rect;
@@ -80,9 +81,8 @@ pub(super) fn draw_rulers(
     let unit_x = right + 1 - text_width(unit.len()) * scale;
     overlay.text([unit_x as i64, label_y as i64], unit, scale as i64, INK);
     let mut next_label = left;
-    // Both axes measure from the corner of the rulers, in units of the panel's projection.
-    for (index, offset) in ticks(right - left, step) {
-        let x = left + offset;
+    // The tracks sit at the panel edges, while the ticks measure from the framed bounds.
+    for (index, x) in ticks(horizontal, step).filter(|&(_, x)| (left..=right).contains(&x)) {
         overlay.fill(
             Rect {
                 x,
@@ -108,11 +108,17 @@ pub(super) fn draw_rulers(
         }
     }
     let mut vertical_ruler = None;
-    if top < bottom {
+    let base = (vertical[0].round() as usize).min(panel.bottom() - 1);
+    let vertical_end = bottom.max(base);
+    if top < vertical_end {
         let mut side_right = left + 1;
-        overlay.line([left as i64, top as i64], [left as i64, bottom as i64], INK);
-        for (index, offset) in ticks(bottom - top, step).skip(1) {
-            let y = bottom - offset;
+        overlay.line(
+            [left as i64, top as i64],
+            [left as i64, vertical_end as i64],
+            INK,
+        );
+        for (index, y) in ticks(vertical, step).filter(|&(_, y)| (top..=vertical_end).contains(&y))
+        {
             overlay.fill(
                 Rect {
                     x: left,
@@ -125,7 +131,9 @@ pub(super) fn draw_rulers(
             );
             let label = tick_label(index, distance * factor);
             let x = left + TICK + 2;
-            let y = y.saturating_sub(glyph_height / 2).max(top);
+            let y = y
+                .saturating_sub(glyph_height / 2)
+                .clamp(top, panel.bottom() - glyph_height - 1);
             let width = label.width() * scale;
             if x + width < panel.right() {
                 side_right = side_right.max(x + width + 1);
@@ -146,14 +154,22 @@ pub(super) fn draw_rulers(
             x: left,
             y: top - 1,
             width: side_right - left,
-            height: bottom - top + 1,
+            height: vertical_end - top + 1,
         });
     }
     (inset, vertical_ruler)
 }
 
-fn ticks(span: usize, step: f64) -> impl Iterator<Item = (usize, usize)> {
-    (0..=(span as f64 / step) as usize).map(move |i| (i, (i as f64 * step).round() as usize))
+fn ticks([origin, end]: [f64; 2], step: f64) -> impl Iterator<Item = (usize, usize)> {
+    let span = end - origin;
+    // Allow the final tick when its projected coordinate rounds to the same pixel as the bound.
+    let last = ((span.abs() + 0.5) / step) as usize;
+    (0..=last).map(move |i| {
+        (
+            i,
+            (origin + span.signum() * i as f64 * step).round() as usize,
+        )
+    })
 }
 
 fn tick_label(index: usize, step: f64) -> Text<24> {

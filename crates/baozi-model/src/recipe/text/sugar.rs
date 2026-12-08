@@ -20,6 +20,24 @@ pub(super) use selectors::{Selector, Terms, selector_expression};
 pub(super) use slots::{Dimension, PLAIN, Record, Rule};
 pub(super) use texture_factors::{TextureFactor, texture_factor};
 
+pub(super) fn texture_slot_hint(
+    kind: Option<Record>,
+    value: &Value,
+    source: &str,
+) -> Option<String> {
+    if kind == Some(Record::TextureSlot)
+        && let Form::Scalar(token) = value.kind
+        && token.kind == Kind::Ident
+        && token.text(source) != "null"
+    {
+        let name = token.text(source);
+        return Some(format!(
+            "expected a texture binding record, for example `{{ texture: {name} }}`"
+        ));
+    }
+    None
+}
+
 pub(super) fn bzi_record(kind: Record) -> &'static RecordDescriptor {
     RecordDescriptor::bzi_record(kind)
 }

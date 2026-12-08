@@ -99,7 +99,7 @@ fn png_pixels(data: &ImageData) -> ([usize; 2], Vec<u8>) {
     let size = baozi_postprocess::png::dimensions(bytes)
         .unwrap()
         .map(|side| side as usize);
-    let pixels = baozi_postprocess::png::decode_rgba8(bytes, 128 * 1024, || Ok(())).unwrap();
+    let pixels = baozi_postprocess::png::decode_rgba8(bytes, 10 * 1024 * 1024, || Ok(())).unwrap();
     (size, pixels)
 }
 
@@ -228,6 +228,99 @@ fn png(bytes: &[u8]) -> ImageData {
         media_type: Some("image/png".into()),
         uri: None,
     }
+}
+
+// A transparent 256x256 tile with a small diamond at its center, encoded using zlib.
+const SPARSE_PNG: &[u8] =
+    b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x01\
+    \x00\x00\x00\x01\x00\x08\x06\x00\x00\x00\x5c\x72\xa8\x66\x00\x00\x01\xa2\x49\
+    \x44\x41\x54\x78\xda\xed\xd8\x41\x0d\xc0\x20\x14\x05\x41\x24\x20\xa1\xfe\x55\
+    \xe1\x04\x0e\x0d\x41\xc4\xce\x24\x35\xf0\x9b\xb7\x69\x3a\x06\x00\x00\x00\x00\
+    \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+    \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+    \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+    \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+    \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+    \x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0\x5b\xdf\xdc\xae\x00\xd1\xf1\xdf\xc7\
+    \x35\x20\x3a\x7e\x11\x80\xf8\xf8\x45\x00\xe2\xe3\x17\x01\x88\x8f\x5f\x04\x20\
+    \x3e\x7e\x11\x80\xf8\xf8\x45\x00\xe2\xe3\x17\x01\x88\x8f\x5f\x04\x20\x3e\x7e\
+    \x11\x80\xf8\xf8\x45\x00\xe2\xe3\x17\x01\x88\x8f\x5f\x04\x20\x3e\x7e\x11\x80\
+    \xf8\xf8\x45\x00\xe2\xe3\x17\x01\x88\x8f\x5f\x04\x20\x3e\x7e\x11\x80\xf8\xf8\
+    \x45\x00\x7c\x01\x00\xfe\x01\x00\x99\x08\x78\x0b\x10\x8d\x80\xeb\x43\x34\x02\
+    \xae\x0e\xd1\x08\xb8\x36\x44\x23\xe0\xca\x10\x8d\x80\xeb\x42\x34\x02\xae\x0a\
+    \xd1\x08\xb8\x26\x44\x23\xe0\x8a\x10\x8d\x80\xeb\x41\x34\x02\xae\x06\xd1\x08\
+    \xb8\x16\x44\x23\xe0\x4a\x10\x8d\x80\xeb\x40\x34\x02\xae\x02\xd1\x08\xb8\x06\
+    \x44\x23\xe0\x0a\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+    \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+    \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+    \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+    \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
+    \x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xf0\x1c\x75\
+    \x99\x1e\xf2\xdc\x9f\x9a\x05\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+
+fn sparse_atlas(shades: &[u8]) -> (Scene, Vec<MeshInstanceId>) {
+    let mut scene = Scene {
+        space: SceneSpace::GLTF,
+        ..Scene::new()
+    };
+    let node = scene.add_root_node(Node::new());
+    let original =
+        baozi_postprocess::png::decode_rgba8(SPARSE_PNG, 1024 * 1024, || Ok(())).unwrap();
+    let cards = shades
+        .iter()
+        .enumerate()
+        .map(|(i, &shade)| {
+            let data = if i == 0 {
+                png(SPARSE_PNG)
+            } else {
+                let mut pixels = original.clone();
+                for pixel in pixels.as_chunks_mut::<4>().0 {
+                    if pixel[3] != 0 {
+                        pixel[0] = shade;
+                    }
+                }
+                rgba(256, 256, pixels)
+            };
+            decal(&mut scene, node, i as f32, BLEND, data)
+        })
+        .collect();
+    PackDecalAtlas
+        .run(&mut scene, &mut PassContext::new())
+        .unwrap();
+    assert_eq!(scene.images.len(), 1);
+    (scene, cards)
+}
+
+#[test]
+fn deduplicates_five_decal_cards_to_three_tiles_in_a_512_atlas() {
+    let (scene, cards) = sparse_atlas(&[224, 224, 224, 96, 150]);
+    let (size, pixels) = png_pixels(&scene.images[0].data);
+    let ImageData::Encoded { bytes, .. } = &scene.images[0].data else {
+        unreachable!()
+    };
+    assert_eq!(size, [512, 512], "atlas has {} bytes", bytes.len());
+    assert_eq!(scene.images[0].name.as_deref(), Some("baozi.decal_atlas"));
+    let coords: Vec<_> = cards.iter().map(|&id| uv0(draw(&scene, id))).collect();
+    assert_eq!(coords[0], coords[1]);
+    assert_eq!(coords[0], coords[2]);
+    for (uv, shade) in coords.into_iter().zip([224., 224., 224., 96., 150.]) {
+        let center =
+            std::array::from_fn(|axis| f64::from(uv[0][axis]).midpoint(f64::from(uv[4][axis])));
+        assert_eq!(bilinear(size, &pixels, center), [shade, 32., 16., 255.]);
+        assert_eq!(bilinear(size, &pixels, uv[4].map(f64::from)), [0.; 4]);
+    }
+}
+
+#[test]
+fn compresses_a_sparse_1024_atlas_below_128_kib() {
+    let (scene, _) = sparse_atlas(&[224, 11, 22, 33, 44, 55, 66, 77, 88]);
+    let ImageData::Encoded { bytes, .. } = &scene.images[0].data else {
+        unreachable!()
+    };
+    assert_eq!(baozi_postprocess::png::dimensions(bytes), Some([1024; 2]));
+    assert!(bytes.len() < 128 * 1024, "atlas has {} bytes", bytes.len());
+    let (size, pixels) = png_pixels(&scene.images[0].data);
+    assert_eq!(pixels.len(), size[0] * size[1] * 4);
 }
 
 #[test]
@@ -504,9 +597,8 @@ fn no_fit_ineligibility_and_cancellation_leave_the_scene_untouched() {
     assert_eq!(outside, original);
 
     let mut no_fit = scene.clone();
-    let large = rgba(1024, 1024, vec![255; 1024 * 1024 * 4]);
-    for image in &mut no_fit.images {
-        image.data = large.clone();
+    for (image, shade) in no_fit.images.iter_mut().zip([255, 200]) {
+        image.data = rgba(1024, 1024, vec![shade; 1024 * 1024 * 4]);
     }
     let original = no_fit.clone();
     PackDecalAtlas

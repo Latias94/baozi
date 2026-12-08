@@ -1,4 +1,4 @@
-use std::{borrow::Cow, cmp::Reverse, collections::HashMap};
+use std::{borrow::Cow, collections::HashMap};
 
 use baozi_core::{
     AlphaMode, BlendMode, GeometryRoleFlags, Image, ImageData, ImageId, Material, MaterialId,
@@ -16,11 +16,8 @@ use super::{
 };
 
 mod card;
-mod png;
+mod tile;
 
-const MAX_SIDE: usize = 2048;
-const EXTRUSION: usize = 2;
-const PADDING: usize = EXTRUSION + 2;
 const PACKED_ATLAS: &str = "baozi:decal_atlas";
 
 /// Packs compatible decal images into one power-of-two atlas.
@@ -30,9 +27,10 @@ const PACKED_ATLAS: &str = "baozi:decal_atlas";
 /// require a decal name, a `baozi:decal` marker, or a two-triangle quad with rectangular UVs.
 /// All draws require unit-range UV0, unskinned placements without instance transforms, and
 /// one base-color binding.
-/// The first compatible group that fits and decodes shares one new material. Encoded inputs
-/// yield a PNG atlas. Pixel-only inputs yield RGBA8 pixels. Mipmaps are disabled to keep
-/// tiles isolated at all scales, and padded edge texels preserve base-level addressing.
+/// The first compatible group that fits and decodes shares one new material. Identical
+/// RGBA8 tiles share atlas coordinates. Encoded inputs yield a compressed PNG atlas.
+/// Pixel-only inputs yield RGBA8 pixels. Mipmaps are disabled to keep tiles isolated at all
+/// scales, and padded edge texels preserve base-level addressing.
 /// Shared source resources survive packing, and unused replaced resources are compacted.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PackDecalAtlas;
@@ -358,56 +356,16 @@ fn prepare(
     Ok(None)
 }
 
-#[derive(Clone, Copy)]
-struct Tile<'a> {
-    pixels: Pixels<'a>,
-    origin: [usize; 2],
-}
-
 fn pack(
     scene: &Scene,
     draws: Vec<Draw>,
     appearances: &HashMap<MaterialId, Option<Appearance<'_>>>,
     context: &PassContext<'_>,
 ) -> Result<Option<PackedAtlas>, PostProcessError> {
-    let mut tiles = HashMap::new();
-    let mut total_area = 0;
-    for draw in &draws {
-        context.check_cancelled()?;
-        let appearance = appearances[&draw.material]
-            .as_ref()
-            .expect("eligible appearance");
-        tiles.try_reserve(1)?;
-        if let std::collections::hash_map::Entry::Vacant(entry) = tiles.entry(appearance.image) {
-            if appearance
-                .pixels
-                .size
-                .into_iter()
-                .any(|side| side > MAX_SIDE - 2 * PADDING)
-            {
-                return Ok(None);
-            }
-            let [width, height] = padded_size(appearance.pixels);
-            total_area += width * height;
-            if total_area > MAX_SIDE * MAX_SIDE {
-                return Ok(None);
-            }
-            entry.insert(Tile {
-                pixels: appearance.pixels,
-                origin: [0; 2],
-            });
-        }
-    }
-    if tiles.len() < 2 {
+    let Some(mut tiles) = tile::Tiles::collect(&draws, appearances, context)? else {
         return Ok(None);
-    }
-    let mut sorted = reserved(tiles.len())?;
-    sorted.extend(tiles.iter_mut().map(|(&id, tile)| (id, tile)));
-    sorted.sort_unstable_by_key(|(id, tile)| {
-        let [width, height] = tile.pixels.size;
-        (Reverse(height), Reverse(width), *id)
-    });
-    let Some(size) = layout(&mut sorted, context)? else {
+    };
+    let Some(size) = tiles.layout(context)? else {
         return Ok(None);
     };
     let mut atlas = filled(size[0] * size[1] * 4, 0)?;
@@ -417,16 +375,11 @@ fn pack(
     let mut sampler = appearance
         .sampler
         .map_or_else(Sampler::default, |id| scene[id].clone());
-    for (_, tile) in sorted {
-        context.check_cancelled()?;
-        let Some(pixels) = tile.pixels.decode(context)? else {
-            return Ok(None);
-        };
-        blit(
+    for tile in &tiles.unique {
+        tile::blit(
             &mut atlas,
             size[0],
-            *tile,
-            &pixels,
+            tile,
             [sampler.address_u, sampler.address_v],
             context,
         )?;
@@ -451,15 +404,15 @@ fn pack(
             scene,
             &draw,
             size,
-            tiles[&appearance.image],
+            &tiles.unique[tiles.by_image[&appearance.image]],
             bottom_left,
             context,
         )?;
         edits.push((draw, uv));
     }
-    let data = if tiles.values().any(|tile| tile.pixels.encoded) {
+    let data = if tiles.encoded {
         ImageData::Encoded {
-            bytes: png::encode(size, &atlas, context)?.into(),
+            bytes: crate::png::encode_rgba8(size, &atlas, context)?.into(),
             media_type: Some("image/png".into()),
             uri: None,
         }
@@ -479,108 +432,11 @@ fn pack(
     }))
 }
 
-fn padded_size(pixels: Pixels<'_>) -> [usize; 2] {
-    pixels.size.map(|side| side + PADDING * 2)
-}
-
-fn layout(
-    tiles: &mut [(ImageId, &mut Tile<'_>)],
-    context: &PassContext<'_>,
-) -> Result<Option<[usize; 2]>, PostProcessError> {
-    let min_width = tiles
-        .iter()
-        .map(|(_, tile)| padded_size(tile.pixels)[0])
-        .max()
-        .unwrap();
-    let mut width = min_width.next_power_of_two();
-    let mut best = None;
-    while width <= MAX_SIDE {
-        if let Some(height) = shelves(tiles, width, context)? {
-            let height = height.next_power_of_two();
-            let score = (width * height, width.max(height), width);
-            if best.is_none_or(|(previous, _)| score < previous) {
-                best = Some((score, [width, height]));
-            }
-        }
-        width *= 2;
-    }
-    let Some((_, size)) = best else {
-        return Ok(None);
-    };
-    shelves(tiles, size[0], context)?;
-    Ok(Some(size))
-}
-
-fn shelves(
-    tiles: &mut [(ImageId, &mut Tile<'_>)],
-    width: usize,
-    context: &PassContext<'_>,
-) -> Result<Option<usize>, PostProcessError> {
-    let (mut x, mut y, mut shelf_height) = (0, 0, 0);
-    for (index, (_, tile)) in tiles.iter_mut().enumerate() {
-        checkpoint(Some(context), index)?;
-        let [w, h] = padded_size(tile.pixels);
-        if x + w > width {
-            x = 0;
-            y += shelf_height;
-            shelf_height = 0;
-        }
-        shelf_height = shelf_height.max(h);
-        if y + shelf_height > MAX_SIDE {
-            return Ok(None);
-        }
-        tile.origin = [x + PADDING, y + PADDING];
-        x += w;
-    }
-    Ok(Some(y + shelf_height))
-}
-
-fn blit(
-    atlas: &mut [u8],
-    stride: usize,
-    tile: Tile<'_>,
-    pixels: &[u8],
-    [u, v]: [TextureAddressMode; 2],
-    context: &PassContext<'_>,
-) -> Result<(), PostProcessError> {
-    let [width, height] = tile.pixels.size;
-    let [left, top] = tile.origin;
-    // Fill each tile's padding from the source sampler, including transparent texels.
-    for y in (top - EXTRUSION)..(top + height + EXTRUSION) {
-        context.check_cancelled()?;
-        let src = address(y as isize - top as isize, height, v) * width * 4;
-        let row = &pixels[src..src + width * 4];
-        let dst = (y * stride + left) * 4;
-        atlas[dst..dst + row.len()].copy_from_slice(row);
-        for offset in 0..EXTRUSION {
-            let a = address(-1 - offset as isize, width, u) * 4;
-            let b = address((width + offset) as isize, width, u) * 4;
-            let left = dst - (offset + 1) * 4;
-            let right = dst + row.len() + offset * 4;
-            atlas[left..left + 4].copy_from_slice(&row[a..a + 4]);
-            atlas[right..right + 4].copy_from_slice(&row[b..b + 4]);
-        }
-    }
-    Ok(())
-}
-
-fn address(index: isize, extent: usize, mode: TextureAddressMode) -> usize {
-    let extent = extent as isize;
-    match mode {
-        TextureAddressMode::Repeat => index.rem_euclid(extent) as usize,
-        TextureAddressMode::MirroredRepeat => {
-            let folded = index.rem_euclid(2 * extent);
-            folded.min(2 * extent - folded - 1) as usize
-        }
-        _ => index.clamp(0, extent - 1) as usize,
-    }
-}
-
 fn remap_uvs(
     scene: &Scene,
     draw: &Draw,
     size: [usize; 2],
-    tile: Tile<'_>,
+    tile: &tile::Tile<'_>,
     bottom_left: bool,
     context: &PassContext<'_>,
 ) -> Result<Vec<[f32; 2]>, PostProcessError> {
@@ -590,7 +446,7 @@ fn remap_uvs(
         unreachable!("eligible UV0");
     };
     let [left, top] = tile.origin;
-    let [width, height] = tile.pixels.size;
+    let [width, height] = tile.size;
     let vertical = if bottom_left {
         size[1] - top - height
     } else {
@@ -673,7 +529,9 @@ impl PackedAtlas {
             }
             false
         })?;
-        let mut texture = Texture::new(scene.add_image(Image::new(data)));
+        let mut image = Image::new(data);
+        image.name = Some("baozi.decal_atlas".into());
+        let mut texture = Texture::new(scene.add_image(image));
         texture.sampler = Some(scene.add_sampler(sampler));
         material.bindings[0].texture = scene.add_texture(texture);
         let id = scene.add_material(material);

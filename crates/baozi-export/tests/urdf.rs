@@ -268,7 +268,7 @@ fn reports_animation_on_exported_links_and_geometry() {
 }
 
 #[test]
-fn reports_nonzero_mjcf_joint_reference() {
+fn reports_omitted_authored_joint_reference() {
     common::assert_mjcf_joint_reference("robot.urdf");
 }
 

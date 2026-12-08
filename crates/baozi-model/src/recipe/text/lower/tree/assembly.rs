@@ -1,6 +1,9 @@
-use std::collections::BTreeSet;
-
 use super::*;
+
+mod definitions;
+mod scopes;
+
+pub(in crate::recipe::text::lower) use scopes::AssemblyPrefix;
 
 impl Lowerer<'_, '_> {
     pub(super) fn assembly_field<'v>(
@@ -47,8 +50,6 @@ impl Lowerer<'_, '_> {
                 "assembly has no root placements",
             ));
         }
-        let start_depth = self.placement_depth + 1 + usize::from(pivot);
-        self.prefix_assembly(&mut roots, &prefix, start_depth, span)?;
         let mut root = if pivot {
             self.ledger.charge_nodes(1)?;
             self.ledger.charge_instances(1)?;
@@ -71,7 +72,9 @@ impl Lowerer<'_, '_> {
                 .release_memory(product(roots.capacity(), size_of::<Json>())?);
             root
         };
+        let had_joint = root.contains_key("joint");
         self.apply_assembly_fields(&mut root, id, fields, pivot)?;
+        self.defer_assembly_prefix(id, prefix, span, !had_joint && root.contains_key("joint"))?;
         Ok(Json::Object(root))
     }
 
@@ -95,107 +98,6 @@ impl Lowerer<'_, '_> {
         let index = self.next_assembly_prefix;
         self.next_assembly_prefix = index.checked_add(1).ok_or_else(overflow)?;
         self.counted_name(format_args!("assembly_{index}_"), span)
-    }
-
-    fn prefix_assembly(
-        &mut self,
-        roots: &mut [Json],
-        prefix: &str,
-        start_depth: usize,
-        span: TextSpan,
-    ) -> Result<(), TextError> {
-        let before = self.ledger.usage().memory_bytes;
-        let mut names = AssemblyNames::default();
-        let mut pending = Vec::new();
-        for root in roots.iter() {
-            push(&mut pending, (root, start_depth), self.ledger)?;
-        }
-        while let Some((node, depth)) = pending.pop() {
-            self.control.check()?;
-            self.ledger.charge_work(1)?;
-            self.ledger
-                .check_depth(depth)
-                .map_err(|error| TextError::at(error, span))?;
-            names.collect(node, self.ledger)?;
-            if let Some(children) = node.get("children").and_then(Json::as_array) {
-                for child in children {
-                    push(&mut pending, (child, depth + 1), self.ledger)?;
-                }
-            }
-        }
-        self.ledger
-            .release_memory(product(pending.capacity(), size_of::<(&Json, usize)>())?);
-        drop(pending);
-        let names_bytes = self.ledger.usage().memory_bytes - before;
-
-        let mut bytes = LoweredJsonBytes::new(self.json_bytes.limit);
-        bytes.value(prefix)?;
-        let prefix_bytes = bytes.len - 2;
-        let mut pending = Vec::new();
-        for root in roots {
-            push(&mut pending, root, self.ledger)?;
-        }
-        while let Some(node) = pending.pop() {
-            self.control.check()?;
-            self.ledger.charge_work(1)?;
-            if let Some(name) = node.get_mut("name") {
-                self.prepend_name(name, prefix, prefix_bytes)?;
-            }
-            if let Some(joint) = node.get_mut("joint") {
-                if let Some(name) = joint.get_mut("name") {
-                    self.prepend_name(name, prefix, prefix_bytes)?;
-                }
-                if let Some(target) = joint
-                    .get_mut("mimic")
-                    .and_then(|mimic| mimic.get_mut("joint"))
-                    && target
-                        .as_str()
-                        .is_some_and(|name| names.joints.contains(name))
-                {
-                    self.prepend_name(target, prefix, prefix_bytes)?;
-                }
-            }
-            if let Some(filters) = node
-                .get_mut("rigid_body")
-                .and_then(|body| body.get_mut("disable_collision_with"))
-                .and_then(Json::as_array_mut)
-            {
-                for target in filters {
-                    self.control.check()?;
-                    self.ledger.charge_work(1)?;
-                    if target
-                        .as_str()
-                        .is_some_and(|name| names.nodes.contains(name))
-                    {
-                        self.prepend_name(target, prefix, prefix_bytes)?;
-                    }
-                }
-            }
-            if let Some(children) = node.get_mut("children").and_then(Json::as_array_mut) {
-                for child in children {
-                    push(&mut pending, child, self.ledger)?;
-                }
-            }
-        }
-        self.ledger
-            .release_memory(product(pending.capacity(), size_of::<&mut Json>())?);
-        drop(names);
-        self.ledger.release_memory(names_bytes);
-        Ok(())
-    }
-
-    fn prepend_name(
-        &mut self,
-        value: &mut Json,
-        prefix: &str,
-        prefix_bytes: usize,
-    ) -> Result<(), TextError> {
-        if let Json::String(name) = value {
-            self.json_bytes.add(prefix_bytes)?;
-            reserve(name, prefix.len(), self.ledger)?;
-            name.insert_str(0, prefix);
-        }
-        Ok(())
     }
 
     fn apply_assembly_fields(
@@ -283,33 +185,6 @@ impl Lowerer<'_, '_> {
         let mut count = LoweredJsonBytes::new(self.json_bytes.len);
         count.value(value)?;
         self.json_bytes.len -= count.len;
-        Ok(())
-    }
-}
-
-#[derive(Default)]
-struct AssemblyNames {
-    nodes: BTreeSet<String>,
-    joints: BTreeSet<String>,
-}
-
-impl AssemblyNames {
-    fn collect(&mut self, node: &Json, ledger: &mut ModelLedger) -> Result<(), ModelError> {
-        for (value, names) in [
-            (node.get("name"), &mut self.nodes),
-            (
-                node.get("joint").and_then(|joint| joint.get("name")),
-                &mut self.joints,
-            ),
-        ] {
-            if let Some(name) = value.and_then(Json::as_str)
-                && !names.contains(name)
-            {
-                charge_map_entry::<String, ()>(ledger)?;
-                ledger.charge_memory(name.len())?;
-                names.insert(name.to_owned());
-            }
-        }
         Ok(())
     }
 }

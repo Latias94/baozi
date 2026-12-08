@@ -628,7 +628,7 @@ pub fn assert_mjcf_joint_reference(filename: &str) {
         return;
     }
     let error = strict.export_to_bytes(filename, &scene).unwrap_err();
-    assert_eq!(error.code(), "mjcf.joint_ref");
+    assert_eq!(error.code(), "urdf.joint_ref");
     let message = error.to_string();
     assert!(
         message.contains("pivot") && message.contains("0.5"),
@@ -640,6 +640,9 @@ pub fn assert_mjcf_joint_reference(filename: &str) {
         .unwrap();
     assert_eq!(report.diagnostics.len(), 1);
     let loss = &report.diagnostics[0];
-    assert_eq!(loss.code, "mjcf.joint_ref");
-    assert!(loss.message.contains("ref") && loss.message.contains("pivot"));
+    assert_eq!(loss.code, "urdf.joint_ref");
+    assert_eq!(
+        loss.message,
+        r#"export uses zero reference for joint "pivot" on link "moving", omitting its authored qpos0 reference 0.5 (SI)"#
+    );
 }

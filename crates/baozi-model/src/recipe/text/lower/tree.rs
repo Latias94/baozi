@@ -12,6 +12,7 @@ mod assembly;
 mod selectors;
 mod slots;
 
+pub(super) use assembly::AssemblyPrefix;
 use selectors::SelectorFrame;
 
 struct RecordFrame<'v> {

@@ -55,10 +55,16 @@ impl Lowerer<'_, '_> {
                 ));
             }
             seen = true;
-            if imported
-                && matches!(value.kind, Form::Scalar(token) if token.kind == Kind::Ident && token.text(self.source) == "agnostic")
+            if matches!(value.kind, Form::Scalar(token) if token.kind == Kind::Ident && token.text(self.source) == "agnostic")
             {
-                continue;
+                if imported {
+                    continue;
+                }
+                return Err(TextError::coded(
+                    "bzi.invalid_option",
+                    value.span,
+                    "option up_axis = agnostic is only valid in imported modules, not entry files (entry files must use +Z or +Y)",
+                ));
             }
             let axis = signed_axis(value, self.source);
             let axis = if axis == Some(UpAxis::PosY.direction()) {

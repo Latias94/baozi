@@ -443,6 +443,17 @@ impl<'a> Lowerer<'a, '_> {
         destination: &Destination,
         span: TextSpan,
     ) -> Result<usize, TextError> {
+        let parent = self.charge_definition(destination, span)?;
+        let id = self.map.key(parent, &destination.key, self.ledger)?;
+        self.origin(id, span, destination.key_span)?;
+        Ok(id)
+    }
+
+    fn charge_definition(
+        &mut self,
+        destination: &Destination,
+        span: TextSpan,
+    ) -> Result<usize, TextError> {
         let key = &destination.key;
         if self.defs.contains_key(key)
             || destination.hidden && self.authored_defs.contains_key(key.as_str())
@@ -458,10 +469,36 @@ impl<'a> Lowerer<'a, '_> {
         }
         self.json_bytes.field(key, self.def_count != 0)?;
         self.def_count += 1;
-        let parent = self.map.key(0, "defs", self.ledger)?;
-        let id = self.map.key(parent, key, self.ledger)?;
-        self.origin(id, span, destination.key_span)?;
-        Ok(id)
+        Ok(self.map.key(0, "defs", self.ledger)?)
+    }
+
+    pub(super) fn store_assembly_definition(
+        &mut self,
+        original: &str,
+        value: Json,
+        span: TextSpan,
+    ) -> Result<String, TextError> {
+        let mut index = self.def_count;
+        let key = loop {
+            self.control.check()?;
+            self.ledger.charge_work(1)?;
+            let key = self.counted_name(format_args!("__bzi.__assembly_def_{index}"), span)?;
+            if !self.defs.contains_key(&key) && !self.authored_defs.contains_key(&key) {
+                break key;
+            }
+            self.ledger.release_memory(key.capacity());
+            index = index.checked_add(1).ok_or_else(overflow)?;
+        };
+        let destination = Destination {
+            key,
+            key_span: None,
+            hidden: true,
+        };
+        let parent = self.charge_definition(&destination, span)?;
+        self.json_bytes.value(&value)?;
+        self.map
+            .alias_key(parent, original, &destination.key, self.ledger)?;
+        self.store_node(destination, value)
     }
 
     fn node_head(
@@ -524,6 +561,7 @@ impl<'a> Lowerer<'a, '_> {
         &mut self,
         root: &mut Map<String, Json>,
     ) -> Result<Vec<u32>, TextError> {
+        self.finish_assembly_prefixes(root)?;
         let material_slots = self.finish_materials(root)?;
         self.finish_textures(root)?;
         if !self.defs.is_empty() {
