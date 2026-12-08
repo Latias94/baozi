@@ -281,6 +281,30 @@ fn set_metadata(scene: &mut Scene, extras: bool, record: MetadataMap) {
 }
 
 #[test]
+fn quarter_millimeter_mating_gap_suppresses_the_near_gap_warning() {
+    let gap = 0.00025;
+    // The outer walls of these thin plates are beyond the plane band. Only
+    // the opposing surfaces participate in the authored mating interface.
+    let scene = &mut crate::instanced_pair(
+        vec![cuboid([0.0, 0.0, -gap], [1.0, 1.0, 0.0])],
+        vec![cuboid([0.25, 0.25, gap], [0.75, 0.75, 2.0 * gap])],
+    );
+    let mut record = metadata_record(scene.mesh_instances[0].node, scene.mesh_instances[1].node);
+    record.insert("expected_gap_meters".into(), MetadataValue::Float(gap));
+    record.insert("footprint_min_uv".into(), float_array([0.25; 2]));
+    record.insert("footprint_max_uv".into(), float_array([0.75; 2]));
+    set_metadata(scene, false, record);
+    let mut config = contact_audit_config();
+    config.contacts.warn_on_near_gap = true;
+    let audit = audit_scene(scene, &config, None, None).unwrap();
+    let pair = only_pair(audit.contacts.as_ref().unwrap());
+    assert_eq!(pair.classification, ContactClassification::NearGap);
+    assert_close(pair.min_surface_distance_m.unwrap(), gap, 1e-12);
+    assert!(pair.exempted_mating, "{pair:?}");
+    assert!(!has_finding(&audit, "contact.near_gap"));
+}
+
+#[test]
 fn top_level_and_gltf_extras_metadata_have_the_same_default_mating_band() {
     for extras in [false, true] {
         for (difference, within_band) in [(0.00015, true), (0.00025, false)] {

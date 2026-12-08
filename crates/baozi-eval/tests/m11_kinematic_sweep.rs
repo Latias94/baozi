@@ -18,6 +18,33 @@ use baozi_eval::{
     visible_mesh_placements,
 };
 
+#[test]
+fn rest_only_sweeps_warn_when_no_articulated_joints_are_available() {
+    let mut scene = Scene::new();
+    let root = scene.add_root_node(Node::new());
+    let leaf = scene.add_child_node(root, Node::new()).unwrap();
+    for kind in [
+        None,
+        Some(KinematicJointKind::Fixed),
+        Some(KinematicJointKind::Continuous),
+    ] {
+        scene[leaf].joint = kind.map(|kind| KinematicJoint::new("axis", kind, [1.0, 0.0, 0.0]));
+        let report =
+            analyze_kinematic_sweep(&scene, &KinematicSweepConfig::default(), None).unwrap();
+        assert!(report.passed);
+        if kind == Some(KinematicJointKind::Continuous) {
+            assert!(report.pose_evaluations > 1);
+            assert!(report.no_joints_warning().is_none());
+        } else {
+            assert_eq!(report.pose_evaluations, 1);
+            let finding = report.no_joints_warning().unwrap();
+            assert_eq!(finding.severity, baozi_eval::audit::AuditSeverity::Warning);
+            assert_eq!(finding.code, "kinematic_sweep.no_joints");
+            assert!(finding.hint.unwrap().contains("--kinematic-sweep"));
+        }
+    }
+}
+
 fn named_node(name: &str) -> Node {
     let mut node = Node::new();
     node.name = Some(name.into());
@@ -174,6 +201,61 @@ fn contacts_fall_back_to_visuals_without_a_visible_proxy_placement() {
     assert_eq!(report.body_count, 2);
     assert_eq!(report.bodies[0].instance, Some(visual));
     assert_eq!(report.status_counts.intersecting, 1);
+}
+
+#[test]
+fn sweep_respects_visual_only_attachments_on_imported_fixed_links() {
+    for (key, value) in [
+        ("urdf.geometry.kind", MetadataValue::String("visual".into())),
+        ("mjcf.geom.group", MetadataValue::Int(0)),
+    ] {
+        let mut scene = Scene::new();
+        let root = scene.add_root_node(named_node("root"));
+        attach_box(
+            &mut scene,
+            root,
+            [-3.0; 3],
+            [-2.0; 3],
+            CollisionRole::Collision,
+        );
+        let mut fixed = named_node("armor link");
+        fixed.joint = Some(KinematicJoint::new(
+            "armor mount",
+            KinematicJointKind::Fixed,
+            [0.0; 3],
+        ));
+        let fixed = scene.add_child_node(root, fixed).unwrap();
+        let mut attachment = named_node("armor visual");
+        attachment.metadata.insert(key.into(), value);
+        let attachment = scene.add_child_node(fixed, attachment).unwrap();
+        attach_box(
+            &mut scene,
+            attachment,
+            [1.5, 0.0, 0.0],
+            [2.5, 1.0, 1.0],
+            CollisionRole::Visual,
+        );
+
+        let mut moving = named_node("slider");
+        let mut joint =
+            KinematicJoint::new("slide", KinematicJointKind::Prismatic, [1.0, 0.0, 0.0]);
+        joint.limits = Some(JointLimits::new(0.0, 1.0));
+        moving.joint = Some(joint);
+        let moving = scene.add_child_node(root, moving).unwrap();
+        attach_box(
+            &mut scene,
+            moving,
+            [0.0; 3],
+            [1.0; 3],
+            CollisionRole::Collision,
+        );
+
+        let report =
+            analyze_kinematic_sweep(&scene, &KinematicSweepConfig::default(), None).unwrap();
+        assert!(report.pose_evaluations > 1);
+        assert!(report.passed, "{key}: {report:?}");
+        assert!(report.collisions.is_empty());
+    }
 }
 
 #[test]

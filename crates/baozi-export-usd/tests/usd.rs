@@ -903,6 +903,34 @@ fn empty_skinned_meshes_preserve_existing_atomic_outputs() {
 }
 
 #[test]
+fn unlit_base_color_reports_only_the_shading_model_loss() {
+    let mut scene = triangle_scene();
+    let mut material = Material::default();
+    material.shading_model = ShadingModel::Unlit;
+    material.pbr_metallic_roughness = Some(PbrMetallicRoughness {
+        base_color: [0.25, 0.5, 0.75, 1.0],
+        metallic: 0.0,
+        roughness: 0.25,
+    });
+    let id = scene.add_material(material);
+    scene.meshes[0].primitives[0].material = Some(id);
+
+    for name in OUTPUTS {
+        let (_, report) = exporter()
+            .with_mode(ExportMode::Lenient)
+            .export_to_memory(name, &scene)
+            .unwrap();
+        assert_eq!(
+            report.diagnostics.len(),
+            1,
+            "{name}: {:?}",
+            report.diagnostics
+        );
+        assert_eq!(report.diagnostics[0].code, "usd.shading_model");
+    }
+}
+
+#[test]
 fn authored_unsupported_material_factors_are_reported_even_at_defaults() {
     let strict = exporter().with_mode(ExportMode::Strict);
     let lenient = exporter().with_mode(ExportMode::Lenient);

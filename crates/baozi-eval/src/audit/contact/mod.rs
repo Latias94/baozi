@@ -91,8 +91,9 @@ impl Default for ContactAuditConfig {
 /// Analyzes contacts at the authored rest pose, irrespective of the audit opt-in flag.
 ///
 /// Each link contributes its explicit collision instances when it has any, or its structural
-/// visual instances otherwise. The selected instances use inherited visibility. The audit compares
-/// distinct links, so overlapping pieces of one rigid link's collision shape are allowed.
+/// visual instances otherwise. Imported robotics attachments use their source collision roles.
+/// The selected instances use inherited visibility. The audit compares distinct links, so
+/// overlapping pieces of one rigid link's collision shape are allowed.
 ///
 /// Returns an error for cancellation, invalid thresholds, or incompatible scene data. The report
 /// records budget exhaustion as incomplete analysis.

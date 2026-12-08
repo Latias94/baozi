@@ -450,6 +450,7 @@ fn merge_placements(
                 continue;
             }
             let keep = &scene[id];
+            let role = keep.collision_role;
             let mesh = &scene[keep.mesh];
             let mut last = mesh.primitives.last().expect("eligible mesh has draws");
             let mut count = mesh.primitives.len();
@@ -468,7 +469,7 @@ fn merge_placements(
                 let active = draws.last_mut().filter(|merge| merge.sources.end == count);
                 let left = active.as_ref().map_or(last, |merge| &merge.draw);
                 if keep.instance_transforms != next.instance_transforms
-                    || keep.collision_role != next.collision_role
+                    || role != next.collision_role
                     || mesh.name != other.name
                     || !same_metadata(&mesh.metadata, &other.metadata)
                     || !same_metadata(&keep.metadata, &next.metadata)
@@ -485,8 +486,10 @@ fn merge_placements(
                     break;
                 }
                 if preserve_placement_topology
-                    && (keep.collision_role.is_visual() || keep.collision_role.is_manufacturable())
+                    && (role.is_visual() || role.is_manufacturable() || role.is_collision())
                 {
+                    // Contact analysis welds position seams. A shared vertex can
+                    // turn separate closed hulls into one non-manifold shell.
                     let positions = match &mut positions {
                         Some(positions) => positions,
                         None => positions.insert(PositionSet::from_draws(

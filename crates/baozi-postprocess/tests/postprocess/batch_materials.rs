@@ -325,6 +325,40 @@ fn colors_face_edge_and_corner_touching_boxes_into_vertex_disjoint_batches() {
 }
 
 #[test]
+fn gltf_mesh_optimization_keeps_touching_collider_hulls_separate() {
+    let mut scene = Scene {
+        space: SceneSpace::GLTF,
+        ..Scene::new()
+    };
+    let material = scene.add_material(Material::default());
+    let node = scene.add_root_node(Node::new());
+    for offset in [0.0, 1.0] {
+        let mut hull = unit_box(material);
+        let Positions::F32(points) = &mut hull.positions else {
+            unreachable!();
+        };
+        for point in points {
+            point[0] += offset;
+        }
+        let instance = attach(&mut scene, node, vec![hull]);
+        scene[instance].collision_role = GeometryRoleFlags::COLLIDER_ONLY;
+    }
+
+    Pipeline::from_flags(
+        Flags::GENERATE_NORMALS | Flags::UNIFY_AND_JOIN_VERTICES | Flags::OPTIMIZE_MESHES,
+    )
+    .with_target_space(SceneSpace::GLTF)
+    .run(&mut scene)
+    .unwrap();
+
+    assert_eq!(scene[node].mesh_instances.len(), 2);
+    for &id in &scene[node].mesh_instances {
+        assert_eq!(scene[id].collision_role, GeometryRoleFlags::COLLIDER_ONLY);
+        assert_eq!(scene[scene[id].mesh].primitives[0].face_count(), 12);
+    }
+}
+
+#[test]
 fn checks_all_materials_when_a_draw_would_connect_two_placement_components() {
     let mut scene = Scene::new();
     let [red, blue, green, yellow] =

@@ -10,6 +10,7 @@ struct Visit {
     id: NodeId,
     parent: Option<usize>,
     inherited: Option<AuthoredTransform64>,
+    owner_has_explicit_collision: bool,
 }
 
 /// Projects the validated tree in authored depth-first order and stages link-local meshes.
@@ -37,12 +38,14 @@ pub(in crate::formats) fn project<'a>(
             id,
             parent: None,
             inherited: None,
+            owner_has_explicit_collision: false,
         })
         .collect();
     while let Some(Visit {
         id,
         mut parent,
         inherited,
+        owner_has_explicit_collision,
     }) = pending.pop()
     {
         ctx.check_cancelled()?;
@@ -60,6 +63,7 @@ pub(in crate::formats) fn project<'a>(
                 id,
                 parent,
                 inherited: Some(local),
+                owner_has_explicit_collision,
             }));
             continue;
         }
@@ -115,7 +119,22 @@ pub(in crate::formats) fn project<'a>(
         let joint = (parent.is_some() || node.joint.is_some() && target.is_mjcf())
             .then(|| Joint::new(node, &name, &mut joint_names, map))
             .transpose()?;
-        let (visuals, collisions) = geometry.stage_link(node, residual, &name, ctx)?;
+        let geometry::LinkGeometry {
+            visuals,
+            collisions,
+            has_explicit_collision,
+        } = geometry.stage_link(
+            node,
+            residual,
+            &name,
+            !physical && owner_has_explicit_collision,
+            ctx,
+        )?;
+        let owner_has_explicit_collision = if physical {
+            has_explicit_collision
+        } else {
+            owner_has_explicit_collision
+        };
         let index = links.len();
         links.push(Link {
             source: id,
@@ -146,6 +165,7 @@ pub(in crate::formats) fn project<'a>(
                     } else {
                         residual
                     },
+                    owner_has_explicit_collision,
                 }),
         );
     }

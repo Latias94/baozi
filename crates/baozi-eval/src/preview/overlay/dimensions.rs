@@ -114,32 +114,19 @@ impl Dimensions {
         Some(rect)
     }
 
-    pub(super) fn draw_hud_footer(
-        self,
+    pub(super) fn draw_hud_scale(
         overlay: &mut Overlay<'_>,
-        guides: [Option<Rect>; 3],
-        triad: Option<Rect>,
-        bottom_inset: usize,
+        guides: &[Option<Rect>],
+        left: usize,
+        bottom: usize,
         meters_per_pixel: f64,
     ) -> Option<Rect> {
         let panel = overlay.rect;
         let scale = overlay.text_scale();
         let pad = 2 * scale;
         let glyph_height = GLYPH_HEIGHT * scale;
-        let line_height = glyph_height + scale;
         let right = panel.right().checked_sub(HUD_MARGIN)?;
-        let left = triad.map_or(panel.x + HUD_MARGIN, |triad| triad.right() + GAP);
-        let available = right.checked_sub(left)?.checked_sub(2 * pad)?;
-        let readout = self.readout().ok()?;
-        let bytes = readout.bytes();
-        let split = if readout.width() * scale > available {
-            bytes.iter().rposition(|&byte| byte == b'X')?
-        } else {
-            bytes.len()
-        };
-        let lines = [&bytes[..split], &bytes[split..]];
-        let readout_width = lines.into_iter().map(|line| text_width(line.len())).max()? * scale;
-        let rows = 1 + usize::from(split < bytes.len());
+        let available = right.checked_sub(left + 2 * pad)?;
         let bar_limit = (available / 3).min(72);
         let distance = nice_distance(bar_limit as f64 * meters_per_pixel)?;
         let bar = (distance / meters_per_pixel).round() as usize;
@@ -148,38 +135,16 @@ impl Dimensions {
         }
         let label = scale_label(distance).ok()?;
         let scale_width = bar + 1 + GAP + label.width() * scale;
-        let content_width = readout_width.max(scale_width);
-        if content_width > available {
-            return None;
-        }
-        let width = content_width + 2 * pad;
-        let height = 2 * pad + (rows - 1) * line_height + 2 * glyph_height + 2;
-        let x = right - width;
-        let y = panel
-            .bottom()
-            .checked_sub(bottom_inset + HUD_MARGIN + height)?;
-        let rect = Rect {
-            x,
-            y,
-            width,
-            height,
-        };
-        if y < panel.y + HUD_MARGIN || !hud_background(overlay, rect, &guides) {
-            return None;
-        }
+        let rect = footer_rect(
+            overlay,
+            guides,
+            left,
+            bottom,
+            [scale_width + 2 * pad, glyph_height + 2 * pad],
+        )?;
         overlay.fill(rect, BACKING, 0.87);
-        let align = |width| (x + pad + (content_width - width) / 2) as i64;
-        for (row, line) in lines.into_iter().take(rows).enumerate() {
-            let top = y + pad + row * line_height;
-            overlay.text(
-                [align(text_width(line.len()) * scale), top as i64],
-                line,
-                scale as i64,
-                INK,
-            );
-        }
-        let top = (y + height - pad - glyph_height) as i64;
-        let start = align(scale_width);
+        let top = (rect.y + pad) as i64;
+        let start = (rect.x + pad) as i64;
         let end = start + bar as i64;
         let baseline = top + (glyph_height / 2) as i64;
         overlay.line([start, baseline], [end, baseline], INK);
@@ -195,10 +160,44 @@ impl Dimensions {
         Some(rect)
     }
 
+    pub(super) fn draw_hud_footer(
+        self,
+        overlay: &mut Overlay<'_>,
+        guides: &[Option<Rect>],
+        left: usize,
+        bottom: usize,
+    ) -> Option<Rect> {
+        let scale = overlay.text_scale();
+        let pad = 2 * scale;
+        let right = overlay.rect.right().checked_sub(HUD_MARGIN)?;
+        let available = right.checked_sub(left + 2 * pad)?;
+        let readout = self.readout().ok()?;
+        let bytes = readout.bytes();
+        let split = if readout.width() * scale > available {
+            bytes.iter().rposition(|&byte| byte == b'X')?
+        } else {
+            bytes.len()
+        };
+        let lines = [&bytes[..split], &bytes[split..]];
+        let content_width = lines.map(|line| text_width(line.len())).into_iter().max()? * scale;
+        let rows = 1 + usize::from(split < bytes.len());
+        let line_height = (GLYPH_HEIGHT + 1) * scale;
+        let width = content_width + 2 * pad;
+        let height = (rows - 1) * line_height + GLYPH_HEIGHT * scale + 2 * pad;
+        let rect = footer_rect(overlay, guides, left, bottom, [width, height])?;
+        overlay.fill(rect, BACKING, 0.87);
+        for (row, line) in lines.into_iter().take(rows).enumerate() {
+            let x = rect.x + pad + (content_width - text_width(line.len()) * scale) / 2;
+            let y = rect.y + pad + row * line_height;
+            overlay.text([x as i64, y as i64], line, scale as i64, INK);
+        }
+        Some(rect)
+    }
+
     pub(super) fn draw_hud_header(
         self,
         overlay: &mut Overlay<'_>,
-        guides: [Option<Rect>; 3],
+        guides: &[Option<Rect>],
     ) -> Option<Rect> {
         let readout = self.readout().ok()?;
         let panel = overlay.rect;
@@ -219,7 +218,7 @@ impl Dimensions {
                     if y + height > panel.bottom() {
                         continue;
                     }
-                    if let Some(rect) = header_rect(overlay, y, width, height, &guides) {
+                    if let Some(rect) = header_rect(overlay, y, width, height, guides) {
                         overlay.fill(rect, BACKING, 0.87);
                         for (row, line) in lines.iter().enumerate() {
                             let y = rect.y + pad + row * line_height;
@@ -255,6 +254,24 @@ impl Dimensions {
         text.write_str(unit)?;
         Ok(text)
     }
+}
+
+fn footer_rect(
+    overlay: &Overlay<'_>,
+    guides: &[Option<Rect>],
+    left: usize,
+    bottom: usize,
+    [width, height]: [usize; 2],
+) -> Option<Rect> {
+    let panel = overlay.rect;
+    let rect = Rect {
+        x: panel.right().checked_sub(HUD_MARGIN + width)?,
+        y: bottom.checked_sub(GAP + height)?,
+        width,
+        height,
+    };
+    (rect.x >= left && rect.y >= panel.y + HUD_MARGIN && hud_background(overlay, rect, guides))
+        .then_some(rect)
 }
 
 fn header_rect(

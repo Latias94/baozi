@@ -156,6 +156,55 @@ pub fn text(assets: &ExportedAssets) -> &str {
     std::str::from_utf8(&assets.primary).unwrap()
 }
 
+pub fn rigid_visual_descendants(attachment: bool) -> Scene {
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::BLENDER;
+    let mut base = named_node("base");
+    base.rigid_body = Some(dynamic_body());
+    let base = scene.add_root_node(base);
+    let owner = if attachment {
+        let mut proxy = named_node("proxy");
+        proxy.metadata.insert(
+            "urdf.geometry.kind".into(),
+            MetadataValue::String("collision".into()),
+        );
+        scene.add_child_node(base, proxy).unwrap()
+    } else {
+        base
+    };
+    let collision = scene.add_mesh(LogicalMesh::new(vec![tetrahedron(0.5)]));
+    let proxy = scene.add_mesh_instance(owner, collision).unwrap();
+    scene[proxy].collision_role = CollisionRole::Collision;
+
+    let mut physics = PhysicsMaterial::default();
+    physics.density_kg_m3 = Some(1200.0);
+    let mut material = Material::default();
+    material.physics = Some(physics);
+    let material = scene.add_material(material);
+    let mut primitive = tetrahedron(1.0);
+    primitive.material = Some(material);
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+    let armor = scene.add_child_node(base, named_node("armor")).unwrap();
+    let mut pivot = Node::new();
+    pivot.transform_pivot = true;
+    let pivot = scene.add_child_node(armor, pivot).unwrap();
+    let cap = scene.add_child_node(pivot, named_node("cap")).unwrap();
+    let mut neighbor = named_node("neighbor");
+    neighbor.rigid_body = Some(dynamic_body());
+    let neighbor = scene.add_child_node(armor, neighbor).unwrap();
+    let mut mount = named_node("mount");
+    mount.joint = Some(KinematicJoint::new(
+        "fixed",
+        KinematicJointKind::Fixed,
+        [0.0; 3],
+    ));
+    let mount = scene.add_child_node(armor, mount).unwrap();
+    for node in [armor, cap, neighbor, mount] {
+        scene.add_mesh_instance(node, mesh).unwrap();
+    }
+    scene
+}
+
 pub fn find<'a>(xml: &'a str, start: &str) -> &'a str {
     xml.lines()
         .find(|line| line.trim_start().starts_with(start))

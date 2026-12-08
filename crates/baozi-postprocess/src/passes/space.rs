@@ -5,6 +5,7 @@ use baozi_core::{
 
 mod animation;
 mod geometry;
+mod mating;
 mod node;
 mod physics;
 mod texture;
@@ -199,6 +200,9 @@ impl ConvertSpace {
         }
         for edit in physics_edits {
             edit.apply(&mut scene.nodes);
+        }
+        if spatial {
+            map.convert_mating_relations(&mut scene.metadata, ctx)?;
         }
         scene.space = target;
         Ok(())

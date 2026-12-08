@@ -8,6 +8,37 @@ fn overlapping_boxes() -> Vec<Primitive> {
 }
 
 #[test]
+fn adjacent_proxy_hulls_keep_their_closed_shells_in_a_single_index_stream() {
+    let mut proxy = cuboid([0.0; 3], [1.0; 3]);
+    let right = cuboid([1.0, 0.0, 0.0], [2.0, 1.0, 1.0]);
+    let baozi_core::Positions::F64(left) = &mut proxy.positions else {
+        unreachable!()
+    };
+    let baozi_core::Positions::F64(points) = right.positions else {
+        unreachable!()
+    };
+    let offset = left.len() as u32;
+    left.extend(points);
+    proxy
+        .indices
+        .as_mut()
+        .unwrap()
+        .extend(right.indices.unwrap().into_iter().map(|id| id + offset));
+
+    for (min, max, expected) in [
+        ([0.25, 1.0, 0.25], [1.75, 1.5, 0.75], Contact),
+        ([1.25, 0.25, 0.25], [1.75, 0.75, 0.75], Intersecting),
+    ] {
+        let scene = instanced_pair(vec![proxy.clone()], vec![cuboid(min, max)]);
+        let report = analyze(&scene);
+        let pair = only_pair(&report);
+        assert_eq!(pair.classification, expected, "{pair:?}");
+        assert_eq!(pair.unknown_reason, None);
+        assert!(!report.incomplete);
+    }
+}
+
+#[test]
 fn overlapping_outward_shells_certify_disjoint_touching_and_penetrating_pairs() {
     for (min, max, expected) in [
         ([0.25, 2.25, 1.25], [0.75, 2.75, 1.75], Disjoint),

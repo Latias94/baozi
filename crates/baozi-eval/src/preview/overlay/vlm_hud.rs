@@ -23,10 +23,10 @@ pub(super) const WORKING_BYTES: usize = size_of::<WitnessPixels>() + size_of::<T
 pub(super) fn draw_rulers(
     overlay: &mut Overlay<'_>,
     view: PreviewView,
-    title: Option<Rect>,
+    corner_badges: [Option<Rect>; 2],
     [horizontal, vertical]: [[f64; 2]; 2],
     meters_per_pixel: f64,
-) -> (usize, Option<Rect>) {
+) -> [Option<Rect>; 2] {
     let panel = overlay.rect;
     if !matches!(
         view,
@@ -38,15 +38,15 @@ pub(super) fn draw_rulers(
             | PreviewView::Bottom
     ) || panel.width.min(panel.height) < 48
     {
-        return (0, None);
+        return [None; 2];
     }
     let target = (panel.width.min(panel.height) as f64 / 4.0).clamp(16.0, 40.0);
     let Some(distance) = nice_distance(target * 2.5 * meters_per_pixel) else {
-        return (0, None);
+        return [None; 2];
     };
     let step = distance / meters_per_pixel;
     if !step.is_finite() || step < 1.0 {
-        return (0, None);
+        return [None; 2];
     }
     let (factor, unit) = if distance >= 1.0 {
         (1.0, b"M".as_slice())
@@ -61,17 +61,22 @@ pub(super) fn draw_rulers(
     let glyph_height = GLYPH_HEIGHT * scale;
     let inset = TICK + 5 + glyph_height;
     let bottom = panel.bottom() - inset;
-    let top = title.map_or(panel.y + INSET, |title| title.bottom() + INSET);
-
-    overlay.fill(
-        Rect {
-            y: bottom,
-            height: inset,
-            ..panel
-        },
-        BACKING,
-        0.82,
-    );
+    let top = corner_badges
+        .into_iter()
+        .flatten()
+        .map(Rect::bottom)
+        .max()
+        .unwrap_or(panel.y)
+        + INSET;
+    if top >= bottom {
+        return [None; 2];
+    }
+    let horizontal_ruler = Rect {
+        y: bottom,
+        height: inset,
+        ..panel
+    };
+    overlay.fill(horizontal_ruler, BACKING, 0.82);
     overlay.line(
         [left as i64, bottom as i64],
         [right as i64, bottom as i64],
@@ -108,8 +113,7 @@ pub(super) fn draw_rulers(
         }
     }
     let mut vertical_ruler = None;
-    let base = (vertical[0].round() as usize).min(panel.bottom() - 1);
-    let vertical_end = bottom.max(base);
+    let vertical_end = bottom - 1;
     if top < vertical_end {
         let mut side_right = left + 1;
         overlay.line(
@@ -129,13 +133,14 @@ pub(super) fn draw_rulers(
                 INK,
                 1.0,
             );
+            side_right = side_right.max(left + TICK + 1);
             let label = tick_label(index, distance * factor);
             let x = left + TICK + 2;
-            let y = y
-                .saturating_sub(glyph_height / 2)
-                .clamp(top, panel.bottom() - glyph_height - 1);
             let width = label.width() * scale;
-            if x + width < panel.right() {
+            if top + glyph_height < bottom && x + width < panel.right() {
+                let y = y
+                    .saturating_sub(glyph_height / 2)
+                    .clamp(top, bottom - glyph_height - 1);
                 side_right = side_right.max(x + width + 1);
                 overlay.fill(
                     Rect {
@@ -154,10 +159,10 @@ pub(super) fn draw_rulers(
             x: left,
             y: top - 1,
             width: side_right - left,
-            height: vertical_end - top + 1,
+            height: bottom - top + 1,
         });
     }
-    (inset, vertical_ruler)
+    [Some(horizontal_ruler), vertical_ruler]
 }
 
 fn ticks([origin, end]: [f64; 2], step: f64) -> impl Iterator<Item = (usize, usize)> {

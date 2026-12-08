@@ -18,7 +18,7 @@ pub(super) fn draw(
     overlay: &mut Overlay<'_>,
     parts: &Legend<'_>,
     top_guides: [Option<Rect>; 3],
-    bottom_guides: [Option<Rect>; 3],
+    bottom_guides: [Option<Rect>; 4],
 ) {
     let panel = overlay.rect;
     let available = panel.height.saturating_sub(2 * MARGIN + 2 * PAD);

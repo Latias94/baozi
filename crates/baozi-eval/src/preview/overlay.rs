@@ -143,61 +143,80 @@ impl Guides<'_> {
         } else {
             None
         };
+        let contacts = self.contacts.filter(|_| self.config.show_vlm_hud);
+        let badge = contacts.and_then(|report| vlm_hud::draw_status(&mut overlay, title, report));
         let meters_per_pixel = camera.meters_per_pixel(self.bounds, self.units);
-        let (inset, vertical_ruler) = if self.config.show_vlm_hud && self.dimensions.is_some() {
+        let rulers = if self.config.show_vlm_hud && self.dimensions.is_some() {
             vlm_hud::draw_rulers(
                 &mut overlay,
                 panel.view,
-                title,
+                [title, badge],
                 camera.ruler_ranges,
                 meters_per_pixel,
             )
         } else {
-            (0, None)
+            [None; 2]
         };
-        let triad = if self.config.show_overlay && inset == 0 {
+        let triad = if self.config.show_overlay && rulers[0].is_none() {
             overlay.triad(camera)
         } else {
             None
         };
-        let contacts = self.contacts.filter(|_| self.config.show_vlm_hud);
-        let badge = contacts.and_then(|report| vlm_hud::draw_status(&mut overlay, title, report));
-        let mut header = None;
-        let footer = self.dimensions.and_then(|dimensions| {
+        let [header, footer, scale_bar] = self.dimensions.map_or([None; 3], |dimensions| {
             if self.config.show_vlm_hud {
-                let guides = [title, badge, vertical_ruler];
-                let footer = dimensions.draw_hud_footer(
+                draw_hud_dimensions(
                     &mut overlay,
-                    guides,
+                    dimensions,
+                    [title, badge],
+                    rulers,
                     triad,
-                    inset,
                     meters_per_pixel,
-                );
-                if footer.is_none() {
-                    header = dimensions.draw_hud_header(&mut overlay, guides);
-                }
-                footer
+                )
             } else {
-                dimensions.draw(&mut overlay, title, triad, meters_per_pixel)
+                [
+                    None,
+                    dimensions.draw(&mut overlay, title, triad, meters_per_pixel),
+                    None,
+                ]
             }
         });
         if let Some(legend) = self.legend {
-            let ruler = (inset > 0).then_some(Rect {
-                y: camera.rect.bottom() - inset,
-                height: inset,
-                ..camera.rect
-            });
             legend::draw(
                 &mut overlay,
                 legend,
                 [title, badge, header],
-                [triad, footer, ruler],
+                [triad, footer, scale_bar, rulers[0]],
             );
         }
         if let Some(report) = contacts {
             vlm_hud::draw_witnesses(&mut overlay, camera, self.bounds, self.units, report);
         }
     }
+}
+
+fn draw_hud_dimensions(
+    overlay: &mut Overlay<'_>,
+    dimensions: Dimensions,
+    [title, badge]: [Option<Rect>; 2],
+    [horizontal_ruler, vertical_ruler]: [Option<Rect>; 2],
+    triad: Option<Rect>,
+    meters_per_pixel: f64,
+) -> [Option<Rect>; 3] {
+    let left = triad.map_or(overlay.rect.x + GAP, |rect| rect.right() + GAP);
+    let bottom = horizontal_ruler.map_or(overlay.rect.bottom(), |rect| rect.y);
+    let guides = [title, badge, vertical_ruler, triad];
+    let scale = Dimensions::draw_hud_scale(overlay, &guides, left, bottom, meters_per_pixel);
+    let footer =
+        dimensions.draw_hud_footer(overlay, &guides, left, scale.map_or(bottom, |rect| rect.y));
+    let header = if footer.is_none() {
+        dimensions.draw_hud_header(
+            overlay,
+            &[title, badge, vertical_ruler, horizontal_ruler, triad, scale],
+        )
+    } else {
+        None
+    };
+    [header, footer, scale]
 }
 
 struct Overlay<'a> {

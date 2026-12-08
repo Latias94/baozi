@@ -327,10 +327,12 @@ fn warn_omitted(
     // shading opinion when their numeric factors equal the defaults.
     for (active, name) in [
         (
-            material.shading_model != ShadingModel::PbrMetallicRoughness
-                && material
-                    .pbr_metallic_roughness
-                    .is_some_and(|factors| factors != PbrMetallicRoughness::default()),
+            !matches!(
+                material.shading_model,
+                ShadingModel::PbrMetallicRoughness | ShadingModel::Unlit
+            ) && material
+                .pbr_metallic_roughness
+                .is_some_and(|factors| factors != PbrMetallicRoughness::default()),
             "non-primary metallic-roughness",
         ),
         (
