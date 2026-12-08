@@ -458,6 +458,10 @@ impl InstanceNode {
             .unwrap_or("pivot")
     }
 
+    pub(crate) fn needs_link(&self) -> bool {
+        self.rigid_body.is_some() || self.joint.is_some() || self.collision.is_some() || self.site
+    }
+
     pub(crate) fn validate_pivot(&self) -> Result<(), ModelError> {
         if self.site
             && (self.name.as_deref().is_none_or(str::is_empty)

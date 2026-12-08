@@ -10,7 +10,7 @@ use super::math::{self, MathError};
 use super::{
     TextError,
     lexer::{Kind, plain_ident},
-    parser::Key,
+    parser::{Form, Key, Value},
 };
 
 mod arithmetic;
@@ -32,6 +32,14 @@ pub(super) fn is_reserved_callable(name: &str) -> bool {
         || super::sugar::transform_shortcut(name).is_some()
         || super::sugar::socket_pipe(name).is_some()
         || super::sugar::frame_kind(name).is_some()
+}
+
+pub(super) fn record_access_name<'a>(source: &'a str, base: &Value) -> &'a str {
+    match base.kind {
+        Form::Scalar(token) | Form::Call(token, _) | Form::Tagged(token, _) => token.text(source),
+        Form::Access(_, fields) => fields.text(source).rsplit('.').next().unwrap(),
+        _ => "<inline record>",
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -168,7 +176,7 @@ impl Ty {
         }
     }
 
-    pub(super) fn field(self, name: &str) -> Result<Self, TypeError> {
+    pub(super) fn field(self, name: &str, record: &str) -> Result<Self, TypeError> {
         let Self::Record(mut fields) = self else {
             return Err(TypeError::new(
                 "bzi.type_mismatch",
@@ -176,7 +184,10 @@ impl Ty {
             ));
         };
         fields.remove(name).ok_or_else(|| {
-            TypeError::new("bzi.unknown_field", format!("record has no field `{name}`"))
+            TypeError::new(
+                "bzi.unknown_field",
+                format!("record `{record}` has no field `{name}`"),
+            )
         })
     }
 
@@ -305,8 +316,8 @@ pub(super) struct Typed {
 }
 
 impl Typed {
-    pub(super) fn field(self, name: &str) -> Result<Self, TypeError> {
-        let ty = self.ty.field(name)?;
+    pub(super) fn field(self, name: &str, record: &str) -> Result<Self, TypeError> {
+        let ty = self.ty.field(name, record)?;
         let Val::Record(mut fields) = self.value else {
             return Err(TypeError::invalid_value());
         };

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use baozi_model::csg::CsgControl;
+use baozi_model::external::NoopAssetResolver;
 use baozi_model::recipe::text::{
     NullResolver, ParsedBziRecipe, TextCheckReport, TextError, TextParseBudget, check_recipe_bzi,
     format_recipe_bzi, format_source_bzi, parse_recipe_bzi,
@@ -261,6 +262,113 @@ fn align_diagnostics_point_to_the_authored_field_after_formatting() {
             let span = diagnostic.span.unwrap();
             assert_eq!(span.start, expected, "{input}\n{diagnostic:?}");
             assert_eq!(diagnostic.location, span.start_position(input));
+        }
+    }
+}
+
+#[test]
+fn surface_roughness_noise_accepts_normalized_persistence() {
+    let source = r#"bzi 1
+body = box(40mm, 20mm, 30mm)
+baked = bake_surface_maps {source: body, resolution: 64, gutter_px: 2,
+    micro_roughness_noise: {scale: 6, octaves: 3, PERSISTENCE, seed: 7, amplitude: 0.04}}
+root {source: baked}
+"#;
+    for (value, expected) in [("0.1", 100), ("0.5", 500), ("0.9", 900)] {
+        let normalized = source.replace("PERSISTENCE", &format!("persistence: {value}"));
+        let legacy = source.replace("PERSISTENCE", &format!("persistence_bp: {expected}"));
+        let report = check(&normalized);
+        assert!(report.diagnostics.is_empty(), "{report:?}");
+        let parsed = parse(&normalized).unwrap();
+        let NodeDef::BakeSurfaceMaps {
+            micro_roughness_noise: Some(noise),
+            ..
+        } = &parsed.recipe().defs["baked"]
+        else {
+            panic!("expected baked roughness noise");
+        };
+        assert_eq!(noise.persistence_bp, expected);
+        assert_eq!(report.lowered_digest, check(&legacy).lowered_digest);
+        assert_eq!(
+            parsed.recipe().digest().unwrap(),
+            parse(&legacy).unwrap().recipe().digest().unwrap()
+        );
+        if value == "0.5" {
+            parsed
+                .compile(
+                    &normalized,
+                    &ModelBudget::default(),
+                    &Default::default(),
+                    &mut NoopAssetResolver,
+                    CsgControl::default(),
+                )
+                .unwrap();
+        }
+    }
+    for (field, code) in [
+        ("persistence: 0.0999", "bzi.field_out_of_range"),
+        ("persistence: 0.9001", "bzi.field_out_of_range"),
+        (
+            "persistence: 0.5, persistence_bp: 500",
+            "bzi.duplicate_field",
+        ),
+        (
+            "persistence_bp: 500, persistence: 0.5",
+            "bzi.duplicate_field",
+        ),
+    ] {
+        let invalid = source.replace("PERSISTENCE", field);
+        let report = check(&invalid);
+        assert_eq!(report.diagnostics.len(), 1, "{report:?}");
+        assert_eq!(report.diagnostics[0].code, code);
+        let error = parse(&invalid).unwrap_err();
+        if code == "bzi.duplicate_field" {
+            assert_eq!(error.error.kind, ModelErrorKind::DuplicateName);
+            assert!(error.error.message.contains("persistence_bp"), "{error}");
+        } else {
+            assert_eq!(error.code(), Some(code), "{error}");
+        }
+    }
+}
+
+#[test]
+fn unknown_field_diagnostics_name_the_record_or_operation() {
+    let prefix = "bzi 1\nbody = box(40mm, 20mm, 30mm)\n";
+    for (definition, field, record, coded_in_parse) in [
+        (
+            "result = box {size: [1m, 1m, 1m], sides: 4}",
+            "sides",
+            "box",
+            false,
+        ),
+        ("result = box(1m, 1m, 1m, sides: 4)", "sides", "box", true),
+        (
+            "result = align {source: body, target: body, x: {source: min, target: max, gap: 0mm}}",
+            "gap",
+            "AxisAlign",
+            true,
+        ),
+        (
+            "let config = {size: 1mm}\nlet bad = config.depth",
+            "depth",
+            "config",
+            true,
+        ),
+    ] {
+        let source = format!("{prefix}{definition}\n");
+        let report = check(&source);
+        let diagnostic = report
+            .diagnostics
+            .iter()
+            .find(|item| item.code == "bzi.unknown_field")
+            .unwrap_or_else(|| panic!("{report:?}"));
+        assert!(diagnostic.message.contains(field), "{diagnostic:?}");
+        assert!(diagnostic.message.contains(record), "{diagnostic:?}");
+        let error = parse(&source).unwrap_err();
+        assert!(error.error.message.contains(field), "{error}");
+        if coded_in_parse {
+            assert_eq!(error.code(), Some("bzi.unknown_field"));
+            assert!(error.error.message.contains(record), "{error}");
         }
     }
 }

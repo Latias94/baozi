@@ -194,7 +194,7 @@ impl NamedCall {
                 return Err(TextError::coded(
                     "bzi.unknown_field",
                     arg.span,
-                    format!("unknown keyword field `{}`", arg.name),
+                    format!("unknown keyword field `{}` in `{}`", arg.name, self.variant),
                 ));
             };
             let uniform_radius = uniform_radius(self.record, Some(self.variant), &arg.name);

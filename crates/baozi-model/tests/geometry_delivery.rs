@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use baozi_core::{AttributeDomain, Scene, TextureRole, TopologyKind};
 use baozi_model::csg::CsgControl;
 use baozi_model::external::NoopAssetResolver;
+#[cfg(feature = "csg")]
 use baozi_model::lower::validate_f32_quantization_safety;
 use baozi_model::math::dot;
 use baozi_model::recipe::text::{TextError, parse_recipe_bzi};
@@ -115,6 +116,21 @@ root {source: housing, name: chassis}
     compile(source, false).unwrap();
     let error = compile(source, true).unwrap_err().to_string();
     assert!(error.contains("precision collapse"), "{error}");
+    assert!(
+        error.contains("triangle vertices [[") && error.contains("]] m"),
+        "{error}"
+    );
+    assert!(
+        [
+            "collapsed edge",
+            "degenerate triangle",
+            "flipped winding",
+            "vertices weld"
+        ]
+        .iter()
+        .any(|reason| error.contains(reason)),
+        "{error}"
+    );
     assert!(error.contains("node: chassis"), "{error}");
     assert!(error.starts_with("5:"), "{error}");
 }

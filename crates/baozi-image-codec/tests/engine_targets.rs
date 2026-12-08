@@ -371,6 +371,61 @@ fn flip_normal_green_inverts_g_only_and_skips_mixed_or_external() {
 }
 
 #[test]
+fn flip_normal_green_keeps_a_smooth_normal_map_compact() {
+    const SIDE: u32 = 512;
+    const PERIOD: u32 = 64;
+    let step = std::f64::consts::TAU / f64::from(PERIOD);
+    let mut rgb = Vec::with_capacity((SIDE * SIDE * 3) as usize);
+    // Sample the normals of a repeating sinusoidal height field.
+    for y in 0..SIDE {
+        let (sin_y, cos_y) = (f64::from(y % PERIOD) * step).sin_cos();
+        for x in 0..SIDE {
+            let (sin_x, cos_x) = (f64::from(x % PERIOD) * step).sin_cos();
+            let nx = 0.35 * cos_x * sin_y;
+            let ny = 0.35 * sin_x * cos_y;
+            let length = (nx * nx + ny * ny + 1.0).sqrt();
+            let quantize = |component: f64| ((component / length + 1.0) * 127.5).round() as u8;
+            rgb.extend_from_slice(&[quantize(nx), quantize(ny), quantize(1.0)]);
+        }
+    }
+
+    // Keep the reference size independent of the encoder under test.
+    let mut source = Vec::new();
+    let mut encoder = png::Encoder::new(&mut source, SIDE, SIDE);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::High);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&rgb).unwrap();
+    writer.finish().unwrap();
+    let input_size = source.len();
+
+    let mut scene = Scene::new();
+    let normal = scene.add_image(Image::new(encoded(source, Some("image/png"), None)));
+    let mut material = Material::default();
+    bind(&mut scene, &mut material, normal, TextureRole::Normal);
+    scene.add_material(material);
+    run(FlipNormalGreen::new(), &mut scene);
+
+    let pixels = png_pixels(&scene[normal], (SIDE, SIDE), png::ColorType::Rgb);
+    assert_eq!(pixels.len(), (SIDE * SIDE * 4) as usize);
+    for (index, (&[r, g, b], pixel)) in rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(pixels.as_chunks::<4>().0)
+        .enumerate()
+    {
+        assert_eq!(*pixel, [r, 255 - g, b, 255], "texel {index}");
+    }
+    let output_size = encoded_bytes(&scene[normal], "image/png").len();
+    assert!(
+        output_size <= input_size * 2 && output_size < 50 * 1024,
+        "smooth normal PNG grew from {input_size} to {output_size} bytes"
+    );
+}
+
+#[test]
 fn flip_normal_green_follows_the_y_lane_and_preserves_alpha_when_needed() {
     let mut scene = Scene::new();
     let mut material = Material::default();

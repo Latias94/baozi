@@ -85,6 +85,7 @@ impl ClosedShells {
         &self,
         triangles: &[Triangle],
         positions: &[[Vec3D; 2]],
+        meters_per_unit: f64,
         control: CsgControl<'_>,
     ) -> Result<(), ModelError> {
         if self.triangle_shells.is_empty() {
@@ -110,16 +111,20 @@ impl ClosedShells {
             }
             // The sums are six times the signed volumes. Either orientation is valid.
             let [before, after] = volumes[&shell].each_ref().map(|sum| sum.value);
-            if !before.is_finite()
-                || !after.is_finite()
-                || before == 0.0
-                || after == 0.0
-                || before.is_sign_positive() != after.is_sign_positive()
-            {
-                return Err(triangles[shell].face.collapse(
-                    "closed shell signed volume would collapse or change sign under f32 quantization",
-                ));
-            }
+            let reason = if !before.is_finite() || !after.is_finite() {
+                "closed shell signed volume exceeds representable range"
+            } else if before == 0.0 {
+                "closed shell signed volume is zero before f32 quantization"
+            } else if after == 0.0 {
+                "closed shell signed volume collapses to zero after f32 quantization"
+            } else if before.is_sign_positive() != after.is_sign_positive() {
+                "closed shell signed volume changed sign (inverted shell after f32 quantization)"
+            } else {
+                continue;
+            };
+            let triangle = &triangles[shell];
+            let points = triangle.vertices.map(|vertex| positions[vertex][0]);
+            return Err(triangle.face.collapse_at(reason, points, meters_per_unit));
         }
         Ok(())
     }

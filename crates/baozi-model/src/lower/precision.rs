@@ -13,9 +13,11 @@ use crate::math::{
 };
 use crate::mesh::PolyMesh;
 
+mod diagnostic;
 pub(crate) mod polygon;
 mod repair;
 mod volume;
+use diagnostic::{in_meters, stable, triangle_failure};
 
 // Clipped decal seams can differ by rounding dust or a sub-nanometre offset
 // from separating tangent fans. Triangle winding and volume still have to survive.
@@ -41,12 +43,12 @@ pub(crate) fn validate_quantization(
     control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
     control.check()?;
-    let seam_tolerance = SEAM_TOLERANCE_M
-        / scene
-            .space
-            .unit_scale_to_meters
-            .filter(|units| units.is_finite() && *units > 0.0)
-            .unwrap_or(1.0);
+    let meters_per_unit = scene
+        .space
+        .unit_scale_to_meters
+        .filter(|units| units.is_finite() && *units > 0.0)
+        .unwrap_or(1.0);
+    let seam_tolerance = SEAM_TOLERANCE_M / meters_per_unit;
     let worlds = scene.compute_world_transforms();
     let reference_worlds = reference_world_transforms(scene, control)?;
     let mut instances_by_mesh = Vec::new();
@@ -69,7 +71,7 @@ pub(crate) fn validate_quantization(
         let local_context = |error: ModelError| {
             error.at_node(mesh_name.map_or_else(|| format!("mesh {}", mesh.0), str::to_owned))
         };
-        let surface = MeshSurface::new(logical, control).map_err(local_context)?;
+        let surface = MeshSurface::new(logical, meters_per_unit, control).map_err(local_context)?;
         surface
             .check(&IDENTITY, Mat4::IDENTITY, seam_tolerance, control)
             .map_err(local_context)?;
@@ -193,28 +195,10 @@ struct Face {
     index: usize,
 }
 
-impl Face {
-    fn collapse(self, reason: &str) -> ModelError {
-        collapse(format!(
-            "primitive {}, face {}: {reason}",
-            self.primitive, self.index
-        ))
-    }
-}
-
 struct Vertex {
     local: Vec3D,
     primitive: usize,
     index: usize,
-}
-
-impl Vertex {
-    fn collapse(&self, reason: &str) -> ModelError {
-        collapse(format!(
-            "primitive {}, vertex {}: {reason}",
-            self.primitive, self.index
-        ))
-    }
 }
 
 struct Triangle {
@@ -226,10 +210,15 @@ struct MeshSurface {
     vertices: Vec<Vertex>,
     triangles: Vec<Triangle>,
     shells: volume::ClosedShells,
+    meters_per_unit: f64,
 }
 
 impl MeshSurface {
-    fn new(mesh: &LogicalMesh, control: CsgControl<'_>) -> Result<Self, ModelError> {
+    fn new(
+        mesh: &LogicalMesh,
+        meters_per_unit: f64,
+        control: CsgControl<'_>,
+    ) -> Result<Self, ModelError> {
         let mut vertices = Vec::new();
         let mut triangles = Vec::new();
         let mut geometric_vertices = HashMap::new();
@@ -248,6 +237,7 @@ impl MeshSurface {
                 primitive_id,
                 &mut vertices,
                 &mut geometric_vertices,
+                meters_per_unit,
                 control,
             )?;
             if primitive.topology == TopologyKind::Polygons {
@@ -283,6 +273,7 @@ impl MeshSurface {
             vertices,
             triangles,
             shells,
+            meters_per_unit,
         })
     }
 
@@ -293,6 +284,7 @@ impl MeshSurface {
         seam_tolerance: f64,
         control: CsgControl<'_>,
     ) -> Result<(), ModelError> {
+        let meters_per_unit = self.meters_per_unit;
         let mut quantized_to_original = HashMap::new();
         quantized_to_original
             .try_reserve(self.vertices.len())
@@ -308,7 +300,10 @@ impl MeshSurface {
                 f64::from(cx[axis] * x + cy[axis] * y + cz[axis] * z + translation[axis])
             });
             if !is_finite(before) || !is_finite(after) {
-                return Err(vertex.collapse("placed position exceeds representable range"));
+                return Err(vertex.collapse(format_args!(
+                    "placed position {:?} m exceeds representable range",
+                    in_meters(before, meters_per_unit),
+                )));
             }
             let original = position_key(before);
             let previous = quantized_to_original
@@ -318,23 +313,26 @@ impl MeshSurface {
                 && (seam_tolerance == 0.0
                     || length(sub(before, previous.map(f64::from_bits))) > seam_tolerance)
             {
-                return Err(vertex.collapse("distinct vertices weld under f32 quantization"));
+                return Err(vertex.collapse(format_args!(
+                    "distinct vertices weld under f32 quantization (positions {:?} and {:?} m both round to {:?} m)",
+                    in_meters(before, meters_per_unit),
+                    in_meters(previous.map(f64::from_bits), meters_per_unit),
+                    in_meters(after, meters_per_unit),
+                )));
             }
             positions.push([before, after]);
         }
         for (index, triangle) in self.triangles.iter().enumerate() {
             checkpoint(control, index)?;
-            let [a, b, c] = triangle.vertices.map(|vertex| positions[vertex]);
-            if !same_winding(
-                triangle_normal([a[0], b[0], c[0]]),
-                triangle_normal([a[1], b[1], c[1]]),
-            ) {
-                return Err(triangle
-                    .face
-                    .collapse("triangle area or winding would change under f32 quantization"));
+            let corners = triangle.vertices.map(|vertex| positions[vertex]);
+            let before = corners.map(|[before, _]| before);
+            let after = corners.map(|[_, after]| after);
+            if let Some(reason) = triangle_failure(before, after) {
+                return Err(triangle.face.collapse_at(reason, before, meters_per_unit));
             }
         }
-        self.shells.check(&self.triangles, &positions, control)
+        self.shells
+            .check(&self.triangles, &positions, meters_per_unit, control)
     }
 }
 
@@ -348,6 +346,7 @@ fn same_winding(a: Option<Vec3D>, b: Option<Vec3D>) -> bool {
 
 fn check_delivery(
     mesh: &mut PolyMesh,
+    unstable_triangle: [Vec3D; 3],
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
@@ -379,6 +378,7 @@ fn check_delivery(
         vertices,
         triangles,
         shells,
+        meters_per_unit: 1.0,
     }
     .check(&IDENTITY, Mat4::IDENTITY, 0.0, control)?;
 
@@ -397,7 +397,7 @@ fn check_delivery(
     result.map(|_| ()).map_err(|error| {
         if error.kind == ModelErrorKind::NonManifoldInput {
             collapse(format!(
-                "f32 repair would deliver an invalid surface: {}",
+                "f32 repair would deliver an invalid surface ({}) after repairing triangle vertices {unstable_triangle:?} m",
                 error.message
             ))
         } else {
@@ -408,12 +408,6 @@ fn check_delivery(
 
 fn rounded(point: Vec3D) -> Vec3D {
     point.map(|v| f64::from(v as f32))
-}
-
-fn stable(points: [Vec3D; 3]) -> bool {
-    let after = points.map(rounded);
-    after.into_iter().all(is_finite)
-        && same_winding(triangle_normal(points), triangle_normal(after))
 }
 
 fn quantum(triangle: [Vec3D; 3], axis: usize) -> f64 {
@@ -479,6 +473,7 @@ fn collect_corners(
     primitive_id: usize,
     vertices: &mut Vec<Vertex>,
     geometric_vertices: &mut HashMap<[u64; 3], usize>,
+    meters_per_unit: f64,
     control: CsgControl<'_>,
 ) -> Result<Vec<usize>, ModelError> {
     let mut corners = Vec::new();
@@ -497,7 +492,10 @@ fn collect_corners(
             index,
         };
         if !local.iter().all(|&value| (value as f32).is_finite()) {
-            return Err(vertex.collapse("local position exceeds f32 range"));
+            return Err(vertex.collapse(format_args!(
+                "local position {:?} m exceeds f32 range",
+                in_meters(local, meters_per_unit),
+            )));
         }
         geometric_vertices
             .try_reserve(1)

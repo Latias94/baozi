@@ -74,8 +74,9 @@ pub enum WeightStrategy {
         smoothstep: bool,
     },
     /// Weight a vertex by its distance to bones in the mesh's bind space.
-    /// Each child uses its parent-to-joint segment, and each root or zero-length
-    /// bone uses its joint position. After retaining the strongest influences,
+    /// Each joint uses its nearest outgoing bone. A leaf continues its incoming
+    /// bone by one bone length, or uses its position if there is no incoming
+    /// length. After retaining the strongest influences,
     /// normalized weights below `1e-6` are removed and the row is renormalized.
     BoneProximity {
         /// Finite inverse-distance exponent of at least one.

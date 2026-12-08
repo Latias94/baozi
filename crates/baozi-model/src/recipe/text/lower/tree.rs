@@ -356,14 +356,14 @@ impl<'a> Lowerer<'a, '_> {
                         };
                         let rule = factor.map_or(rule, Rule::TextureFactor);
                         if rule.descriptor().is_none()
-                            && (frame.rule.record_kind() == Some(Record::AxisAlign)
-                                || (frame.rule.record_kind() == Some(Record::Node)
-                                    && frame.variant == Some("align")))
+                            && let Some(kind) = record
+                            && (kind == Record::AxisAlign
+                                || (kind == Record::Node && frame.variant == Some("align")))
                         {
                             return Err(TextError::coded(
                                 "bzi.unknown_field",
                                 key_span,
-                                "field is not part of the Recipe record",
+                                sugar::unknown_record_field(kind, frame.variant, &key),
                             ));
                         }
                         if self.in_part()

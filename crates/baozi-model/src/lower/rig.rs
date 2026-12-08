@@ -9,8 +9,8 @@ use crate::budget::{ModelLedger, overflow, product};
 use crate::compile::Placement;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::external::core_affine_to_row_major;
-use crate::math::{IDENTITY, Mat4D, det3, invert_affine, mul, transform_point};
-use crate::rig::{PreparedWeights, SkinBindDef, ValidatedSkeleton, WeightStrategy, invalid};
+use crate::math::{IDENTITY, Mat4D, det3, invert_affine, mul};
+use crate::rig::{PreparedWeights, SkinBindDef, ValidatedSkeleton, invalid};
 
 #[derive(Default)]
 pub(super) struct RigTargets {
@@ -207,28 +207,13 @@ impl SceneLowerer<'_> {
             .iter()
             .map(|(name, &index)| (name.as_str(), index))
             .collect();
-        if matches!(bind.weights, WeightStrategy::BoneProximity { .. }) {
-            self.ledger.charge_work(count)?;
-        }
         let weights = PreparedWeights::new(
             &bind.weights,
             &indices,
+            skeleton,
+            &rig.binds,
             &mut self.ledger,
             self.control,
-            || {
-                skeleton
-                    .joints
-                    .iter()
-                    .zip(&rig.binds)
-                    .map(|(joint, bind)| {
-                        let end = transform_point(bind, [0.0; 3]);
-                        let start = joint
-                            .parent
-                            .map_or(end, |parent| transform_point(&rig.binds[parent], [0.0; 3]));
-                        [start, end]
-                    })
-                    .collect()
-            },
         );
         drop(indices);
         self.ledger.release_memory(index_bytes);

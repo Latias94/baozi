@@ -65,7 +65,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 self.error(
                     "bzi.unknown_field",
                     field.value.span,
-                    format!("unknown frame field `{key}`"),
+                    format!("unknown field `{key}` in the `{}` frame", variant.name),
                 )?;
                 continue;
             };

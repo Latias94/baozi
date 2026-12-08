@@ -9,6 +9,7 @@ use crate::mesh::{
 };
 use crate::ops::auto_uv::orient_robust;
 
+use super::diagnostic::{first_unstable_triangle, triangle_failure};
 use super::{
     check_delivery, collapse, nearby_f32, needle_tip, polygon, rounded, same_winding, stable,
     triangle_normal, within_quantum,
@@ -19,13 +20,13 @@ pub(super) fn heal_if_needed(
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<Option<PolyMesh>, ModelError> {
-    let Some(failure) = first_collapsing_face(source, ledger, control)? else {
+    let Some((face, points)) = first_unstable_triangle(source, ledger, control)? else {
         return Ok(None);
     };
-    let failure = || {
+    let failure = |reason: &str| {
         collapse(format!(
-            "face {}: triangle area or winding would change under f32 quantization",
-            failure.0,
+            "face {}: {reason} at triangle vertices {points:?} m",
+            face.0
         ))
     };
     let (original, shells) = source.validate_surface_mesh_with_scratch(ledger, control, 0)?;
@@ -38,15 +39,19 @@ pub(super) fn heal_if_needed(
         control.check()?;
         match repair.step(source, &mut positions, ledger, control)? {
             Progress::Edited => (),
-            Progress::Stalled => return Err(failure()),
+            Progress::Stalled => {
+                let reason =
+                    triangle_failure(points, points.map(rounded)).expect("unstable triangle");
+                return Err(failure(reason));
+            }
             Progress::Complete => {
                 let mut healed = repair.finish(source, &positions, ledger, control)?;
                 let (summary, healed_shells) = healed
                     .validate_surface_mesh_with_scratch(ledger, control, 0)
                     .map_err(|error| {
                         if error.kind == ModelErrorKind::NonManifoldInput {
-                            collapse(format!(
-                                "f32 repair produced an invalid surface: {}",
+                            failure(&format!(
+                                "f32 repair produced an invalid surface ({})",
                                 error.message
                             ))
                         } else {
@@ -54,9 +59,9 @@ pub(super) fn heal_if_needed(
                         }
                     })?;
                 if euler(original) != euler(summary) || shells != healed_shells {
-                    return Err(failure());
+                    return Err(failure("f32 repair would change surface topology"));
                 }
-                check_delivery(&mut healed, ledger, control)?;
+                check_delivery(&mut healed, points, ledger, control)?;
                 return Ok(Some(healed));
             }
         }
@@ -65,40 +70,6 @@ pub(super) fn heal_if_needed(
 
 fn euler(summary: ManifoldSummary) -> i64 {
     summary.vertex_count as i64 - summary.edge_count as i64 + summary.face_count as i64
-}
-
-fn first_collapsing_face(
-    mesh: &PolyMesh,
-    ledger: &mut ModelLedger,
-    control: CsgControl<'_>,
-) -> Result<Option<FaceId>, ModelError> {
-    for (index, face) in mesh.faces.iter().enumerate() {
-        control.check()?;
-        let id = FaceId(index as u32);
-        let test = |corners: [Corner; 3]| {
-            !stable(corners.map(|corner| mesh.positions[corner.vertex.0 as usize]))
-        };
-        if face.corners.len() == 3 {
-            ledger.charge_work(1)?;
-            if test(*face.corners.first_chunk::<3>().expect("three corners")) {
-                return Ok(Some(id));
-            }
-        } else {
-            let count = face.corners.len();
-            ledger.charge_work(if mesh.has_tessellation(id) {
-                count
-            } else {
-                product(count, count)?
-            })?;
-            for triangle in mesh.triangulate_face_with_control(id, control)? {
-                control.check()?;
-                if test(triangle.map(|i| face.corners[i])) {
-                    return Ok(Some(id));
-                }
-            }
-        }
-    }
-    Ok(None)
 }
 
 #[derive(Clone, Copy)]
@@ -194,12 +165,7 @@ impl Repair {
             }
             let (topology, scratch) = match &mut topology {
                 Some(topology) => topology,
-                slot => slot.insert(Topology::new(
-                    &self.facets,
-                    source.positions.len(),
-                    ledger,
-                    control,
-                )?),
+                slot => slot.insert(Topology::new(&self.facets, positions, ledger, control)?),
             };
             if self.repair_facet(index, facet, (source, positions), topology, ledger, control)? {
                 ledger.release_memory(*scratch);
@@ -626,11 +592,12 @@ struct Topology {
 impl Topology {
     fn new(
         facets: &[Option<Facet>],
-        vertices: usize,
+        positions: &[Vec3D],
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<(Self, usize), ModelError> {
         let corners = product(facets.len(), 3)?;
+        let vertices = positions.len();
         let scratch = product(corners, 96)?
             .checked_add(product(vertices, size_of::<Vec<usize>>())?)
             .ok_or_else(overflow)?;
@@ -652,9 +619,10 @@ impl Topology {
                     .replace(index)
                     .is_some()
                 {
-                    return Err(collapse(
-                        "f32 repair encountered an unpaired surface edge".into(),
-                    ));
+                    let points = [from, to].map(|vertex| positions[vertex.0 as usize]);
+                    return Err(collapse(format!(
+                        "f32 repair encountered an unpaired surface edge at {points:?} m"
+                    )));
                 }
             }
         }

@@ -127,6 +127,20 @@ impl<'a> Numbers<'a> {
     }
 
     pub(super) fn next(&mut self) -> Result<Option<f64>, ModelError> {
+        self.next_number(false)
+    }
+
+    fn next_number(&mut self, adjacent: bool) -> Result<Option<f64>, ModelError> {
+        let Some(text) = self.argument(adjacent)? else {
+            return Ok(None);
+        };
+        let (value, rest) = number_prefix(text)?;
+        self.rest = rest;
+        self.after_number = true;
+        Ok(Some(value))
+    }
+
+    fn argument(&self, adjacent: bool) -> Result<Option<&'a str>, ModelError> {
         let mut text = trim_start(self.rest);
         if text.is_empty() {
             return Ok(None);
@@ -138,14 +152,11 @@ impl<'a> Numbers<'a> {
             text = trim_start(after_comma);
         } else if self.after_number
             && text.len() == self.rest.len()
-            && !(self.compact && text.starts_with(['+', '-', '.']))
+            && !(adjacent || self.compact && text.starts_with(['+', '-', '.']))
         {
             return Err(invalid("missing number separator"));
         }
-        let (value, rest) = number_prefix(text)?;
-        self.rest = rest;
-        self.after_number = true;
-        Ok(Some(value))
+        Ok(Some(text))
     }
 
     pub(super) fn required(&mut self) -> Result<f64, ModelError> {
@@ -154,6 +165,29 @@ impl<'a> Numbers<'a> {
 
     pub(super) fn point(&mut self) -> Result<Point, ModelError> {
         Ok(Point::new(self.required()?, self.required()?))
+    }
+
+    pub(super) fn arc_flags_and_endpoint(&mut self) -> Result<(bool, bool, Point), ModelError> {
+        // Each flag consumes one byte, so the sweep flag and x coordinate can
+        // each start immediately after a flag, including with an integer digit.
+        let large = self.arc_flag(false)?;
+        let sweep = self.arc_flag(true)?;
+        let x = self
+            .next_number(true)?
+            .ok_or_else(|| invalid("expected a number"))?;
+        Ok((large, sweep, Point::new(x, self.required()?)))
+    }
+
+    fn arc_flag(&mut self, adjacent: bool) -> Result<bool, ModelError> {
+        let text = self.argument(adjacent)?.unwrap_or_default();
+        let flag = match text.as_bytes().first() {
+            Some(b'0') => false,
+            Some(b'1') => true,
+            _ => return Err(invalid("expected an arc flag (0 or 1)")),
+        };
+        self.rest = &text[1..];
+        self.after_number = true;
+        Ok(flag)
     }
 }
 
@@ -277,8 +311,15 @@ impl Affine {
         }
     }
 
-    fn rotate(degrees: f64) -> Self {
-        let (sin, cos) = (degrees % 360.0).to_radians().sin_cos();
+    pub(super) fn rotate(degrees: f64) -> Self {
+        // Exact quarter turns keep roundoff from inflating the corrected radii of thin arcs.
+        let (sin, cos) = match degrees % 360.0 {
+            0.0 => (0.0, 1.0),
+            90.0 | -270.0 => (1.0, 0.0),
+            180.0 | -180.0 => (0.0, -1.0),
+            270.0 | -90.0 => (-1.0, 0.0),
+            remainder => remainder.to_radians().sin_cos(),
+        };
         Self {
             x: Point::new(cos, sin),
             y: Point::new(-sin, cos),

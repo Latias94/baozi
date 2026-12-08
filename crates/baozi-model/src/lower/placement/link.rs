@@ -6,8 +6,8 @@ use baozi_core::{
 };
 
 use super::{
-    Context, LinkGeometryRole, SceneLowerer, core_matrix, core_trs, has_scale, node_matrix,
-    placement_path, placement_scale,
+    Context, LinkGeometryRole, RigScope, SceneLowerer, core_matrix, core_trs, has_scale,
+    node_matrix, placement_path, placement_scale,
 };
 use crate::budget::overflow;
 use crate::compile::{Evaluated, Link, Placement, Shape};
@@ -451,6 +451,27 @@ impl SceneLowerer<'_> {
                 let world = mul(&child.exact, &part.value.mat);
                 self.publish_sockets(part, &path, &world)?;
             }
+            let skin = if role != LinkGeometryRole::Collision
+                && let Some(bind) = &part.skin
+            {
+                let node = child.parent.expect("link node");
+                let frame = &child.exact_node_frame;
+                Some(self.bind_skin(
+                    RigScope::Link(node),
+                    node,
+                    part.name.as_deref(),
+                    bind,
+                    frame,
+                    frame,
+                )?)
+            } else {
+                None
+            };
+            let child = Context {
+                skin: skin.as_ref().or(child.skin),
+                skin_can_end_at_link: skin.is_some() || child.skin_can_end_at_link,
+                ..child
+            };
             let mut nested_index = 0;
             self.link_shape(part, child, role, &mut nested_index, mass)?;
             self.link_parts(&part.children, child, role, &mut nested_index, mass)?;

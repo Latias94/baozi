@@ -27,7 +27,8 @@ pub fn encode_rgba8_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>,
         ));
     }
     let mut output = Vec::new();
-    let mut png = write_header(&mut output, width, height, png::ColorType::Rgba)?;
+    let mut png =
+        write_header(&mut output, width, height, png::ColorType::Rgba).map_err(encode_error)?;
     let mut stream = png.stream_writer().map_err(encode_error)?;
     stream
         .write_all(rgba)
@@ -49,7 +50,8 @@ pub(super) fn encode_rows(
         limit: *remaining,
         context,
     };
-    let mut png = write_header(&mut output, dimensions.width, dimensions.height, color)?;
+    let mut png = write_header(&mut output, dimensions.width, dimensions.height, color)
+        .map_err(encode_error)?;
     let mut stream = png.stream_writer().map_err(encode_error)?;
     let mut row = zeroed(dimensions.width as usize * color.samples())?;
     for row_index in 0..dimensions.height as usize {
@@ -91,17 +93,18 @@ pub(super) fn decode_source<'a>(
     )
 }
 
-fn write_header<W: Write>(
+pub(super) fn write_header<W: Write>(
     output: W,
     width: u32,
     height: u32,
     color: png::ColorType,
-) -> Result<png::Writer<W>, PostProcessError> {
+) -> Result<png::Writer<W>, png::EncodingError> {
     let mut encoder = png::Encoder::new(output, width, height);
     encoder.set_color(color);
     encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Fast);
-    encoder.write_header().map_err(encode_error)
+    // The balanced preset also selects adaptive row filtering.
+    encoder.set_compression(png::Compression::Balanced);
+    encoder.write_header()
 }
 
 fn encode_error(error: png::EncodingError) -> PostProcessError {

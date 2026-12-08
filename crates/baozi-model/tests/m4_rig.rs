@@ -366,7 +366,7 @@ fn axis_gradient_clamps_merges_repeated_joints_and_applies_smoothstep() {
 }
 
 #[test]
-fn bone_proximity_uses_parent_segments_and_drops_negligible_weights() {
+fn bone_proximity_assigns_segments_to_parents_and_drops_negligible_weights() {
     let recipe = rig(
         json!([
             {"name": "base", "transform": {"translate": [-2, 1, 1]}},
@@ -383,18 +383,80 @@ fn bone_proximity_uses_parent_segments_and_drops_negligible_weights() {
         assert!(!joints.contains(&2));
         let point = primitive.positions.get_f64(vertex);
         if point[1..] == [1.0, 1.0] {
-            assert_eq!(joints, [1]);
+            assert_eq!(joints, [0]);
             assert_eq!(weights, [1.0]);
             saw_segment = true;
         } else if point == [1.0, -1.0, 1.0] {
-            // Squared distances are 4 to the segment and 13 to the root point.
-            assert_eq!(joints, [1, 0]);
-            near(f64::from(weights[0]), 13.0 / 17.0);
-            near(f64::from(weights[1]), 4.0 / 17.0);
+            // Squared distances are 4 to the outgoing segment and 5 to its continuation.
+            assert_eq!(joints, [0, 1]);
+            near(f64::from(weights[0]), 5.0 / 9.0);
+            near(f64::from(weights[1]), 4.0 / 9.0);
             saw_blend = true;
         }
     }
     assert!(saw_segment && saw_blend);
+}
+
+#[test]
+fn bone_proximity_follows_humanoid_limbs_and_blends_the_elbow_ring() {
+    for (scale, falloff) in [(1.0, 2), (1.0 / 1024.0, 8)] {
+        assert_humanoid_weights(scale, falloff);
+    }
+}
+
+fn assert_humanoid_weights(scale: f64, falloff: u32) {
+    let scaled = |point: [f64; 3]| point.map(|coordinate| coordinate * scale);
+    let regions = [
+        ("lower_torso", [0.0, 1.0, 0.0], 0),
+        ("clavicle", [0.5, 2.0, 0.0], 1),
+        ("neck", [0.0, 2.5, 0.0], 1),
+        ("upper_arm", [2.0, 2.0, 0.0], 3),
+        ("forearm", [4.0, 2.0, 0.0], 4),
+        ("head", [0.0, 3.5, 0.0], 2),
+        ("elbow", [3.0625, 2.0, 0.0], 4),
+    ];
+    let recipe = decode(json!({
+        "schema_version": 1,
+        "defs": {
+            "sample": {"op": "box", "size": scaled([0.125; 3])},
+            "body": {"op": "group", "children": regions.map(|(name, translate, _)| json!({
+                "source": "sample", "name": name, "transform": {"translate": scaled(translate)}
+            }))}
+        },
+        "skeletons": {"rig": {"joints": [
+            {"name": "pelvis"},
+            {"name": "chest", "parent": "pelvis", "transform": {"translate": scaled([0.0, 2.0, 0.0])}},
+            {"name": "head", "parent": "chest", "transform": {"translate": scaled([0.0, 1.0, 0.0])}},
+            {"name": "left_arm", "parent": "chest", "transform": {"translate": scaled([1.0, 0.0, 0.0])}},
+            {"name": "left_forearm", "parent": "left_arm", "transform": {"translate": scaled([2.0, 0.0, 0.0])}}
+        ]}},
+        "roots": [{
+            "source": "body",
+            "skin": {"skeleton": "rig", "weights": {
+                "kind": "bone_proximity", "falloff": falloff, "max_influences": 2
+            }}
+        }]
+    }));
+    let model = compile(&recipe);
+    let scene = &model.scene;
+    assert_eq!(scene.mesh_instances.len(), regions.len());
+    let mut elbow_ring_vertices = 0;
+    for (instance, (name, _, dominant)) in scene.mesh_instances.iter().zip(regions) {
+        let primitive = &scene[instance.mesh].primitives[0];
+        for (vertex, (joints, weights)) in rows(primitive).enumerate() {
+            if name == "elbow" && primitive.positions.get_f64(vertex)[0] == 3.0 * scale {
+                assert_eq!(joints, [3, 4]);
+                assert_eq!(weights, [0.5, 0.5]);
+                elbow_ring_vertices += 1;
+            } else {
+                assert_eq!(joints[0], dominant, "{name}: {joints:?} {weights:?}");
+                if name != "elbow" {
+                    assert!(weights[0] > 0.9, "{name}: {weights:?}");
+                }
+            }
+        }
+    }
+    assert_eq!(elbow_ring_vertices, 4);
 }
 
 #[test]

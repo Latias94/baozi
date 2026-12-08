@@ -1,15 +1,19 @@
 use std::collections::BTreeMap;
 
-use super::{MAX_JOINTS, WeightStrategy, invalid};
+use super::{MAX_JOINTS, ValidatedSkeleton, WeightStrategy, invalid};
 use crate::budget::{ModelLedger, product};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::{FaceMeta, TagInterner};
-use crate::math::{Vec3D, dot, is_finite, length, mul_scalar, normalize, sub};
+use crate::math::{
+    Mat4D, Vec3D, add, dot, is_finite, length, mul_scalar, normalize, sub, transform_point,
+};
 
 const MAX_INFLUENCES: usize = 4;
 const DISTANCE_EPSILON: f64 = 1e-12;
 const MIN_BONE_WEIGHT: f64 = 1e-6;
+
+type BoneSegment = (u32, [Vec3D; 2]);
 
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct WeightRow([(u32, u32); MAX_INFLUENCES]);
@@ -63,7 +67,8 @@ pub(crate) enum PreparedWeights {
         smoothstep: bool,
     },
     BoneProximity {
-        segments: Vec<[Vec3D; 2]>,
+        segments: Vec<BoneSegment>,
+        joint_count: usize,
         falloff: f64,
         limit: usize,
     },
@@ -77,9 +82,10 @@ impl PreparedWeights {
     pub(crate) fn new(
         strategy: &WeightStrategy,
         joints: &BTreeMap<&str, u32>,
+        skeleton: &ValidatedSkeleton,
+        binds: &[Mat4D],
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
-        segments: impl FnOnce() -> Vec<[Vec3D; 2]>,
     ) -> Result<Self, ModelError> {
         let resolve = |name: &str| {
             joints
@@ -133,9 +139,9 @@ impl PreparedWeights {
                         "bone_proximity needs finite falloff >= 1 and max_influences in 1..=4",
                     ));
                 }
-                ledger.charge_buffer(joints.len(), size_of::<[Vec3D; 2]>())?;
                 Self::BoneProximity {
-                    segments: segments(),
+                    segments: prepare_bone_segments(skeleton, binds, ledger, control)?,
+                    joint_count: joints.len(),
                     falloff: *falloff,
                     limit: *max_influences,
                 }
@@ -206,7 +212,11 @@ impl PreparedWeights {
         let work = match self {
             Self::Rigid(_) => 1,
             Self::AxisGradient { stops, .. } => stops.len().ilog2() as usize + 1,
-            Self::BoneProximity { segments, .. } => segments.len(),
+            Self::BoneProximity {
+                segments,
+                joint_count,
+                ..
+            } => segments.len() + joint_count,
             Self::ByFaceTag { .. } => return Ok(None),
         };
         ledger.charge_work(product(positions.len(), work)?)?;
@@ -225,15 +235,53 @@ impl PreparedWeights {
                 } => axis_row(dot(*axis, point), stops, *smoothstep)?,
                 Self::BoneProximity {
                     segments,
+                    joint_count,
                     falloff,
                     limit,
-                } => bone_row(point, segments, *falloff, *limit)?,
+                } => bone_row(point, segments, *joint_count, *falloff, *limit)?,
                 Self::ByFaceTag { .. } => unreachable!("face rows do not depend on positions"),
             };
             rows.push(row);
         }
         Ok(Some(rows))
     }
+}
+
+fn prepare_bone_segments(
+    skeleton: &ValidatedSkeleton,
+    binds: &[Mat4D],
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<Vec<BoneSegment>, ModelError> {
+    let count = skeleton.joints.len();
+    ledger.charge_work(3 * count)?;
+    let mut leaves = [true; MAX_JOINTS];
+    let mut edges = 0;
+    for joint in &skeleton.joints {
+        if let Some(parent) = joint.parent {
+            leaves[parent] = false;
+            edges += 1;
+        }
+    }
+    let segment_count = edges + leaves[..count].iter().filter(|&&leaf| leaf).count();
+    ledger.charge_buffer(segment_count, size_of::<BoneSegment>())?;
+    let mut segments = Vec::with_capacity(segment_count);
+    for (index, joint) in skeleton.joints.iter().enumerate() {
+        control.check()?;
+        let start = transform_point(&binds[index], [0.0; 3]);
+        let mut terminal = start;
+        if let Some(parent) = joint.parent {
+            let parent_pos = transform_point(&binds[parent], [0.0; 3]);
+            segments.push((parent as u32, [parent_pos, start]));
+            if leaves[index] {
+                terminal = add(start, sub(start, parent_pos));
+            }
+        }
+        if leaves[index] {
+            segments.push((index as u32, [start, terminal]));
+        }
+    }
+    Ok(segments)
 }
 
 fn axis_row(coord: f64, stops: &[(f64, u32)], smoothstep: bool) -> Result<WeightRow, ModelError> {
@@ -275,14 +323,15 @@ fn axis_row(coord: f64, stops: &[(f64, u32)], smoothstep: bool) -> Result<Weight
 
 fn bone_row(
     point: Vec3D,
-    segments: &[[Vec3D; 2]],
+    segments: &[BoneSegment],
+    joint_count: usize,
     falloff: f64,
     limit: usize,
 ) -> Result<WeightRow, ModelError> {
-    let mut scratch = [(0, 0.0); MAX_JOINTS];
-    let candidates = &mut scratch[..segments.len()];
+    let mut scratch = [(0, f64::INFINITY); MAX_JOINTS];
+    let candidates = &mut scratch[..joint_count];
     let mut closest = f64::INFINITY;
-    for (index, (&[start, end], entry)) in segments.iter().zip(candidates.iter_mut()).enumerate() {
+    for &(joint, [start, end]) in segments {
         let delta = sub(end, start);
         let offset = sub(point, start);
         if !is_finite(delta) || !is_finite(offset) {
@@ -302,25 +351,21 @@ fn bone_row(
                 "non-finite bone proximity distance",
             ));
         }
-        if distance < DISTANCE_EPSILON {
-            return Ok(WeightRow::rigid(index as u32));
-        }
         closest = closest.min(distance);
-        *entry = (index as u32, distance);
+        let entry = &mut candidates[joint as usize];
+        entry.1 = entry.1.min(distance);
     }
-    let closest_power = closest.powf(falloff);
-    for (_, distance) in candidates.iter_mut() {
-        let power = distance.powf(falloff);
-        // Divide through by the strongest raw weight. If a power overflows,
-        // the additive epsilon is negligible in that denominator.
-        let weight = if *distance == closest {
-            1.0
-        } else if power.is_infinite() {
-            (closest / *distance).powf(falloff)
-        } else {
-            (closest_power + DISTANCE_EPSILON) / (power + DISTANCE_EPSILON)
-        };
-        *distance = weight;
+    if closest < DISTANCE_EPSILON
+        && let Some(index) = candidates
+            .iter()
+            .position(|&(_, distance)| distance < DISTANCE_EPSILON)
+    {
+        return Ok(WeightRow::rigid(index as u32));
+    }
+    for (index, (joint, distance)) in candidates.iter_mut().enumerate() {
+        *joint = index as u32;
+        // Normalize distances before exponentiation to keep the falloff scale invariant.
+        *distance = (closest / *distance).powf(falloff);
     }
     let count = candidates.len().min(limit);
     if count < candidates.len() {

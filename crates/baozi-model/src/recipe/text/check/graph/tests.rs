@@ -1,6 +1,7 @@
 use baozi_core::CancellationToken;
 use serde_json::{Value, json};
 
+use super::super::check_recipe_graph;
 use super::*;
 use crate::budget::ModelBudget;
 
