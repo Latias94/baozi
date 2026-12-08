@@ -74,8 +74,11 @@ pub fn node_ops() -> Vec<Operation> {
     nodes::entries()
 }
 
-/// Reads all registry categories or finds every exact match for an operation name.
+/// Reads all registry categories, the BZI primer, or exact matches for an operation name.
 pub fn describe(op: Option<&str>) -> Result<Value, SessionError> {
+    if op == Some("primer") {
+        return Ok(serde_json::json!({"primer": include_str!("registry/primer.md")}));
+    }
     let mut tools = tools();
     let mut edits = edit_ops();
     let mut nodes = node_ops();
@@ -90,7 +93,12 @@ pub fn describe(op: Option<&str>) -> Result<Value, SessionError> {
             ));
         }
     }
-    Ok(serde_json::json!({ "tools": tools, "edit_ops": edits, "node_ops": nodes }))
+    let mut description =
+        serde_json::json!({ "tools": tools, "edit_ops": edits, "node_ops": nodes });
+    if op.is_none() {
+        description["topics"] = serde_json::json!(["primer"]);
+    }
+    Ok(description)
 }
 
 /// Parses a named tool's original JSON arguments into the unified request type.

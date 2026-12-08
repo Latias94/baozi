@@ -2,6 +2,7 @@
 
 pub(super) mod assets;
 mod cleanup;
+mod input;
 mod preview;
 mod publish;
 pub(super) mod quality;
@@ -194,10 +195,13 @@ fn build(
 ) -> Result<Outcome, Box<dyn Error>> {
     let asset = args.out().map(output_format).transpose()?;
     let extension = asset.as_ref().map(|(_, _, extension)| extension.as_str());
-    let recipe_path = fs::canonicalize(&args.recipe)
+    let recipe_path = (!recipe_input::is_stdin(&args.recipe))
+        .then(|| fs::canonicalize(&args.recipe))
+        .transpose()
         .map_err(|error| format!("open recipe {}: {error}", args.recipe.display()))?;
     if let Some(path) = args.out()
-        && FileIdentity::read(&recipe_path)?.aliases(&FileIdentity::read_output(path)?)
+        && let Some(recipe) = &recipe_path
+        && FileIdentity::read(recipe)?.aliases(&FileIdentity::read_output(path)?)
     {
         return Err(format!(
             "refusing to overwrite input recipe {}",
@@ -208,17 +212,27 @@ fn build(
     let asset_root = match &args.asset_root {
         Some(root) => fs::canonicalize(root)
             .map_err(|error| format!("open asset root {}: {error}", root.display()))?,
-        None => recipe_path
-            .parent()
-            .ok_or("recipe has no parent directory")?
-            .to_owned(),
+        None => match recipe_path.as_deref() {
+            Some(recipe) => recipe
+                .parent()
+                .ok_or("recipe has no parent directory")?
+                .to_owned(),
+            None => std::env::current_dir()?.canonicalize()?,
+        },
     };
     let pairs = recipe_input::param_pairs(&args.params)?;
     let strict_preset = args
         .strict
         .then(|| args.gltf_strict_preset.unwrap_or_default());
-    let mut resolver =
-        assets::Resolver::new(asset_root, recipe_path.clone(), strict_preset, cancellation)?;
+    let mut resolver = assets::Resolver::new(
+        asset_root,
+        recipe_path.clone().unwrap_or_else(|| args.recipe.clone()),
+        strict_preset,
+        cancellation,
+    )?;
+    if recipe_path.is_none() {
+        resolver.resolved_inputs.clear(); // Stdin has no filesystem identity.
+    }
     let control = CsgControl {
         cancel: Some(cancellation),
         deadline: None,
@@ -232,18 +246,29 @@ fn build(
         embed_mating_metadata: args.embed_mating_metadata,
         ..CompileOptions::default()
     };
-    let (mut compiled, uses_cleanup) = recipe_input::compile_file(
-        &recipe_path,
-        &pairs,
-        &recipe_input::FileCompileOptions {
-            model: options,
-            budget: args.compile_budget.model_budget(),
-            quality: args.quality,
-        },
-        &mut resolver,
-        cancellation,
-        &mut report.resolved_params,
-    )?;
+    let compile_options = recipe_input::FileCompileOptions {
+        model: options,
+        budget: args.compile_budget.model_budget(),
+        quality: args.quality,
+    };
+    let (mut compiled, uses_cleanup) = if let Some(recipe_path) = recipe_path {
+        recipe_input::compile_file(
+            &recipe_path,
+            &pairs,
+            &compile_options,
+            &mut resolver,
+            cancellation,
+            &mut report.resolved_params,
+        )?
+    } else {
+        input::compile_stdin(
+            &pairs,
+            &compile_options,
+            &mut resolver,
+            cancellation,
+            &mut report.resolved_params,
+        )?
+    };
     report.cleanup = std::mem::take(&mut compiled.cleanup_reports);
     let mut extra_findings = cleanup::findings(&report.cleanup, &mut report.diagnostics, output)?;
     let (pipeline, compression, normal_handedness) =

@@ -132,16 +132,28 @@ fn compact_schema_matches_required_fields_for_every_tool_action() {
         ),
         (
             "history",
+            json!({"action":"redo", "request_id":"redo", "expected_head":"force_latest"}),
+            &["action", "request_id", "expected_head"],
+        ),
+        (
+            "history",
             json!({"action":"rollback", "request_id":"rollback", "expected_head":"force_latest", "target":{"commit":id}}),
             &["action", "request_id", "expected_head", "target"],
         ),
         ("query", json!({"action":"describe"}), &["action"]),
-        ("query", json!({"action":"summary"}), &["action"]),
-        ("query", json!({"action":"inspect"}), &["action"]),
-        ("query", json!({"action":"lint"}), &["action"]),
         (
             "query",
-            json!({"action":"render", "layout":"single", "view":"iso", "section_plane":"+z=2mm"}),
+            json!({"action":"describe", "topic":"primer"}),
+            &["action"],
+        ),
+        ("query", json!({"action":"summary"}), &["action"]),
+        ("query", json!({"action":"status"}), &["action"]),
+        ("query", json!({"action":"inspect"}), &["action"]),
+        ("query", json!({"action":"lint"}), &["action"]),
+        ("query", json!({"action":"validate"}), &["action"]),
+        (
+            "query",
+            json!({"action":"render", "shading":"toon", "layout":"single", "view":"iso", "section_plane":"+z=2mm"}),
             &["action"],
         ),
         (

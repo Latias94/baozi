@@ -2,8 +2,9 @@ use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 
 use baozi::session::{
-    AssetIngest, BaselineEditPlan, DiskRecipeSnapshot, EditOp, EditRequest, Session,
-    SessionControl, SessionError, SessionErrorKind, SessionReceipt, SessionRequest,
+    AssetIngest, BaselineEditPlan, DiskRecipeObservation, DiskRecipeSnapshot, EditOp, EditRequest,
+    QueryKind, Session, SessionControl, SessionError, SessionErrorKind, SessionReceipt,
+    SessionRequest,
 };
 
 use super::roots::AuthorizedRoots;
@@ -27,7 +28,10 @@ pub(super) fn execute(
     control: &SessionControl,
     roots: &AuthorizedRoots,
 ) -> Result<SessionReceipt, SessionError> {
-    let entry = refresh(session, control, roots, None)?;
+    if matches!(request, SessionRequest::Query(QueryKind::Describe { .. })) {
+        return session.execute(request, control);
+    }
+    let refresh = refresh(session, control, roots)?;
     if let SessionRequest::Edit(edit) = &request
         && edit
             .ops
@@ -35,7 +39,7 @@ pub(super) fn execute(
             .any(|op| matches!(op, EditOp::WriteModule { .. }))
         && !control.read_only
     {
-        let entry = entry.ok_or_else(|| {
+        let entry = refresh.entry.ok_or_else(|| {
             SessionError::new(
                 SessionErrorKind::PathExcluded,
                 "write_module requires an authorized bound disk recipe",
@@ -48,59 +52,84 @@ pub(super) fn execute(
         module_control.asset_root = roots.disk_root(&entry)?;
         return session.execute_module_edit(edit, &entry, &module_control);
     }
+    if let Some(rejected) = refresh.rejected
+        && !matches!(
+            request,
+            SessionRequest::History(_) | SessionRequest::Query(QueryKind::Summary { .. })
+        )
+    {
+        return Ok(rejected);
+    }
     session.execute(request, control)
+}
+
+#[derive(Default)]
+pub(super) struct Refresh {
+    entry: Option<PathBuf>,
+    rejected: Option<SessionReceipt>,
 }
 
 pub(super) fn refresh(
     session: &Session,
     control: &SessionControl,
     roots: &AuthorizedRoots,
-    explicit: Option<&Path>,
-) -> Result<Option<PathBuf>, SessionError> {
+) -> Result<Refresh, SessionError> {
     if control.read_only {
-        return Ok(None);
+        return Ok(Refresh::default());
     }
     let (head, binding) = session.disk_recipe_state(control)?;
-    let Some(entry) = explicit.or_else(|| binding.as_ref().map(|binding| binding.entry.as_path()))
+    let Some(entry) = roots
+        .recipe_entry()
+        .or_else(|| binding.as_ref().map(|binding| binding.entry.as_path()))
     else {
-        return Ok(None);
+        return Ok(Refresh::default());
     };
     let Some(asset_root) = roots.disk_root(entry)? else {
-        return Ok(None);
+        return Ok(Refresh::default());
     };
-    let prior = binding.as_ref().filter(|binding| binding.entry == entry);
-    let params = prior.map_or(&[][..], |binding| binding.params.as_slice());
-    let snapshot = DiskRecipeSnapshot::load(entry, params, session.budget(), control)?;
-    if prior != Some(&snapshot.binding) {
-        let mut sync_control = control.clone();
-        sync_control
-            .input_paths
-            .extend(snapshot.input_paths().map(Path::to_owned));
-        sync_control.asset_root = Some(asset_root.clone());
-        let nonce = RandomState::new().hash_one(head.commit_seq);
-        let mut edit = EditRequest::new(
-            format!("external-sync-{nonce:016x}"),
-            head.expected(),
-            vec![],
-        );
-        edit.message = Some("external_sync".into());
-        edit.asset_ingest = Some(AssetIngest {
-            asset_root: Some(asset_root),
-            ..AssetIngest::default()
-        });
-        let receipt =
-            session.execute_edit_with_baseline_plan(edit, &sync_control, false, |_| {
-                Ok(
-                    BaselineEditPlan::new(vec![snapshot.replacement.clone()], None)
-                        .with_disk_recipe(Some(snapshot.binding.clone())),
-                )
-            })?;
-        if let Some(gate) = receipt.gate_failures.first() {
-            return Err(SessionError::new(
-                SessionErrorKind::ValidationFailed,
-                format!("external_sync: {}: {}", gate.code, gate.message),
-            ));
-        }
+    let mut result = Refresh {
+        entry: Some(entry.to_owned()),
+        rejected: None,
+    };
+    let snapshot =
+        match DiskRecipeSnapshot::observe(entry, binding.as_ref(), session.budget(), control)? {
+            DiskRecipeObservation::Unchanged => return Ok(result),
+            DiskRecipeObservation::Invalid {
+                fingerprint,
+                diagnostic,
+            } => {
+                result.rejected = Some(diagnostic.into_receipt(head, &fingerprint));
+                return Ok(result);
+            }
+            DiskRecipeObservation::Changed(snapshot) => snapshot,
+        };
+    let mut sync_control = control.clone();
+    sync_control
+        .input_paths
+        .extend(snapshot.input_paths().map(Path::to_owned));
+    sync_control.asset_root = Some(asset_root.clone());
+    let nonce = RandomState::new().hash_one(head.commit_seq);
+    let mut edit = EditRequest::new(
+        format!("external-sync-{nonce:016x}"),
+        head.expected(),
+        vec![],
+    );
+    edit.message = Some("external_sync".into());
+    edit.asset_ingest = Some(AssetIngest {
+        asset_root: Some(asset_root),
+        ..AssetIngest::default()
+    });
+    let receipt = session.execute_edit_with_baseline_plan(edit, &sync_control, false, |_| {
+        Ok(
+            BaselineEditPlan::new(vec![snapshot.replacement.clone()], None)
+                .with_disk_recipe(Some(snapshot.binding.clone())),
+        )
+    })?;
+    if let Some(gate) = receipt.gate_failures.first() {
+        return Err(SessionError::new(
+            SessionErrorKind::ValidationFailed,
+            format!("external_sync: {}: {}", gate.code, gate.message),
+        ));
     }
-    Ok(Some(entry.to_owned()))
+    Ok(result)
 }

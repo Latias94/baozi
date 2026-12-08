@@ -243,6 +243,7 @@ impl AssetRenderArgs {
             .with_show_dimensions(args.show_dimensions)
             .with_show_vlm_hud(self.vlm_hud)
             .with_highlight_backfaces(!args.no_backface_highlight)
+            .with_shading_style(self.shading.into())
             .with_studio_ibl(args.inspection.studio_ibl))
     }
 }
@@ -665,7 +666,6 @@ struct RenderReport<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pose_at: Option<f64>,
     outputs: Vec<Value>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     diagnostics: Vec<Value>,
 }
 

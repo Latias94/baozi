@@ -99,6 +99,7 @@ impl Server {
                         "checkpoint_list",
                         "checkpoint_delete",
                         "undo",
+                        "redo",
                         "rollback"
                     ]),
                 ),
@@ -107,8 +108,10 @@ impl Server {
                     json!([
                         "describe",
                         "summary",
+                        "status",
                         "inspect",
                         "lint",
+                        "validate",
                         "diff",
                         "read_artifact",
                         "render"

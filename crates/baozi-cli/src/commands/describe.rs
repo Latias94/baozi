@@ -21,6 +21,10 @@ pub(super) fn run(
     const FASTENERS: (&str, &str) = ("std/fasteners", "iso");
     const PROFILES: (&str, &str) = ("std/profiles", "prof");
     match args.topic.as_deref() {
+        Some("primer") if args.category.is_some() => {
+            output.error("--category cannot be used with describe primer");
+            return Ok(Outcome::UsageError);
+        }
         Some("formats") => {
             if args.category.is_some() {
                 output.error("--category cannot be used with describe formats");
@@ -71,11 +75,15 @@ fn write_registry(
     args: &DescribeArgs,
     output: &mut OutputContext,
 ) -> io::Result<()> {
+    if let Some(primer) = description["primer"].as_str() {
+        return output.stdout().write_all(primer.as_bytes());
+    }
     let index = args.topic.is_none();
     let mut wrote_section = false;
     if index && args.category.is_none() {
         output.heading("Topics", "")?;
         for (name, summary) in [
+            ("primer", "BZI modeling syntax and the CLI and MCP workflow"),
             (
                 "formats",
                 "Supported file formats, presets, coordinate spaces, and engine targets",

@@ -231,7 +231,8 @@ fn preview_summary(
         _ => "unknown",
     };
     json!({
-        "recipe_rev": id, "bounds": bounds, "mode": request.mode, "layout": layout,
+        "recipe_rev": id, "bounds": bounds, "mode": request.mode(), "layout": layout,
+        "shading": request.shading.unwrap_or_default(),
         "view": (layout == "single").then(|| request.view.unwrap_or(crate::RenderView::Iso)),
         "camera": "orthographic", "width": report.width, "height": report.height,
         "coverage": {

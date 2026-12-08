@@ -103,6 +103,7 @@ pub(super) struct AuthorizedRoots {
     asset: Option<PinnedRoot>,
     export: Option<PinnedRoot>,
     recipe: Option<PinnedRoot>,
+    recipe_entry: Option<PathBuf>,
 }
 
 impl AuthorizedRoots {
@@ -118,7 +119,12 @@ impl AuthorizedRoots {
                 .and_then(Path::parent)
                 .map(PinnedRoot::new)
                 .transpose()?,
+            recipe_entry: recipe.map(Path::to_owned),
         })
+    }
+
+    pub(super) fn recipe_entry(&self) -> Option<&Path> {
+        self.recipe_entry.as_deref()
     }
 
     pub(super) fn asset_root(&self) -> Option<PathBuf> {

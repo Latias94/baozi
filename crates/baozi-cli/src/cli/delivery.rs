@@ -254,6 +254,9 @@ pub(crate) struct LintArgs {
     /// Select the zero-based source scene in a glTF, GLB, or VRM asset.
     #[arg(long, value_name = "INDEX")]
     pub(crate) scene: Option<usize>,
+    /// Ignore node extras.baozi when importing glTF or GLB.
+    #[arg(long)]
+    pub(crate) ignore_baozi_extras: bool,
     /// Report stage progress to stderr.
     #[arg(long)]
     pub(crate) progress: bool,

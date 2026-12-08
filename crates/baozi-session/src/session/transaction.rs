@@ -183,7 +183,9 @@ impl Session {
         let message = match &request {
             SessionRequest::Edit(edit) => edit.message.clone(),
             SessionRequest::History(
-                HistoryRequest::Undo { message, .. } | HistoryRequest::Rollback { message, .. },
+                HistoryRequest::Undo { message, .. }
+                | HistoryRequest::Redo { message, .. }
+                | HistoryRequest::Rollback { message, .. },
             ) => message.clone(),
             _ => None,
         };
@@ -651,6 +653,21 @@ impl Evaluation<'_, '_> {
                     .as_ref()
                     .and_then(|commit| commit.undo_target.clone());
                 (CommitAction::Undo, restore, undo_target)
+            }
+            HistoryRequest::Redo { .. } => {
+                let undo_target = previous_content(self.store, self.head)?;
+                let undone = match &undo_target {
+                    UndoTarget::Genesis => None,
+                    UndoTarget::Commit(id) => Some(reachable_commit(self.store, self.head, id)?),
+                };
+                let (id, seq) = undone
+                    .filter(|commit| commit.action == CommitAction::Undo)
+                    .and_then(|commit| commit.parent_commit.map(|id| (id, commit.commit_seq - 1)))
+                    .ok_or_else(|| {
+                        SessionError::new(SessionErrorKind::NotFound, "there is no undo to redo")
+                    })?;
+                let restore = load_commit(self.store, self.head, &id, seq)?;
+                (CommitAction::Rollback, Some(restore), Some(undo_target))
             }
             HistoryRequest::Rollback { target, .. } => {
                 let selected = find_revision(self.store, self.head, target)?;

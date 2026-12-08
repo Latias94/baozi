@@ -8,17 +8,18 @@ use std::io::{self, Write};
 use baozi::eval::preview::PreviewBudget;
 use baozi::eval::quality::{MeshQualityReport, analyze_scene_quality_with_cancellation};
 use baozi::eval::{EvalError, visible_occurrence_labels};
+use baozi::formats::gltf::GltfOptions;
 use baozi::scene::SceneFeatureReport;
-use baozi::{CancellationToken, Scene};
+use baozi::{CancellationToken, Importer, Scene};
 use serde_json::{Value, json};
 
 use super::{
-    discovery,
+    discovery, importer, read,
     recipe_input::{self, SceneInput, SceneInputOptions},
-    summary_counts,
+    summary_counts, with_import_progress,
 };
-use crate::cli::InspectArgs;
-use crate::output::OutputContext;
+use crate::cli::{InspectArgs, is_recipe};
+use crate::output::{OutputContext, diagnostics_json};
 use tree::{SceneTree, TreeNode};
 
 pub(super) fn run(
@@ -32,20 +33,7 @@ pub(super) fn run(
     if args.deps {
         return discovery::list_dependencies(&args, cancellation, output);
     }
-    let pairs = recipe_input::param_pairs(&args.params)?;
-    let report = recipe_input::load_scene(
-        &args.input,
-        &pairs,
-        &SceneInputOptions {
-            quality: args.quality.unwrap_or_default(),
-            import: &args.import,
-            scene: args.scene,
-            human: !args.json,
-            progress: args.progress && !output.quiet(),
-        },
-        cancellation,
-        output,
-    )?;
+    let report = load_input(&args, cancellation, output)?;
     let features = args.features.then(|| report.scene.inspect_features());
     let quality = args
         .quality
@@ -80,6 +68,52 @@ pub(super) fn run(
     }
     check_cancelled(cancellation)?;
     Ok(())
+}
+
+fn load_input(
+    args: &InspectArgs,
+    cancellation: &CancellationToken,
+    output: &mut OutputContext,
+) -> Result<SceneInput, Box<dyn Error>> {
+    let progress = args.progress && !output.quiet();
+    if args.ignore_baozi_extras && !is_recipe(&args.input) {
+        let importer = importer(
+            args.import.strict,
+            args.import.gltf_strict_preset,
+            (&args.import.limits).into(),
+            args.scene,
+            cancellation,
+        );
+        let importer = with_import_progress(ignore_baozi_extras(importer), progress);
+        let report = read(&importer, &args.input, args.scene, !args.json, output)?;
+        return Ok(SceneInput {
+            scene: report.scene,
+            format: report.format,
+            diagnostics: diagnostics_json(&report.diagnostics),
+            inputs: vec![args.input.clone()],
+        });
+    }
+    recipe_input::load_scene(
+        &args.input,
+        &recipe_input::param_pairs(&args.params)?,
+        &SceneInputOptions {
+            quality: args.quality.unwrap_or_default(),
+            import: &args.import,
+            scene: args.scene,
+            human: !args.json,
+            progress,
+        },
+        cancellation,
+        output,
+    )
+}
+
+pub(super) fn ignore_baozi_extras(importer: Importer) -> Importer {
+    let options = importer
+        .option::<GltfOptions>()
+        .cloned()
+        .unwrap_or_default();
+    importer.with_option(options.with_ignore_baozi_extras(true))
 }
 
 fn check_cancelled(cancellation: &CancellationToken) -> io::Result<()> {
