@@ -63,6 +63,61 @@ fn png_pixels(bytes: Vec<u8>) -> baozi::SharedBytes {
 }
 
 #[test]
+fn fresh_mcp_session_repairs_a_module_that_was_already_broken() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let main = MAIN.replace("./rotor.bzi", "./sub.bzi");
+    fs::write(dir.join("main.bzi"), &main).unwrap();
+    let module = dir.join("sub.bzi");
+    fs::write(&module, "bzi 1\n@\n").unwrap();
+
+    let mut server = mcp_stdio::Server::start(dir, &["--init", "--recipe", "main.bzi"]);
+    server.init("2025-03-26");
+    let inspected = server.call("query", json!({"action":"inspect"}), true);
+    assert_eq!(inspected["head"]["commit_seq"], 0);
+    assert_eq!(inspected["head"]["recipe_rev"], Value::Null);
+    assert_eq!(inspected["committed"], false);
+    assert_eq!(
+        inspected["data"]["diagnostics"],
+        json!([{
+            "file":"sub.bzi", "line":2, "column":1,
+            "code":"bzi.syntax_error", "message":"unexpected text character"
+        }])
+    );
+
+    let repair = json!({"request_id":"first-repair", "expected_head":{"exact":{
+        "store_instance_id":inspected["head"]["store_instance_id"], "commit_seq":0, "recipe_rev":null}},
+        "ops":[{"op":"write_module", "path":"./sub.bzi", "content":rotor(16)}]});
+    let fixed = server.call("edit", repair, false);
+    assert_eq!(fixed["committed"], true);
+    assert_eq!(fixed["head"]["commit_seq"], 1);
+    assert!(fixed["head"]["recipe_rev"].is_string());
+    assert_eq!(fs::read_to_string(&module).unwrap(), rotor(16));
+    assert_eq!(fs::read_to_string(dir.join("main.bzi")).unwrap(), main);
+    server.finish(0);
+
+    let mut server = mcp_stdio::Server::start(dir, &["--asset-root", "."]);
+    server.init("2025-03-26");
+    let inspected = server.call("query", json!({"action":"inspect"}), false);
+    assert_eq!(inspected["head"], fixed["head"]);
+    let external = rotor(20);
+    fs::write(&module, &external).unwrap();
+    let conflict = server.call(
+        "edit",
+        json!({"request_id":"pending-sync", "expected_head":"force_latest",
+        "ops":[{"op":"write_module", "path":"./sub.bzi", "content":rotor(30)}]}),
+        true,
+    );
+    assert_eq!(conflict["code"], "head_conflict");
+    assert_eq!(conflict["head"], fixed["head"]);
+    assert_eq!(fs::read_to_string(module).unwrap(), external);
+    let synced = server.call("query", json!({"action":"inspect"}), false);
+    assert_eq!(synced["head"]["commit_seq"], 2);
+    assert_ne!(synced["head"]["recipe_rev"], fixed["head"]["recipe_rev"]);
+    server.finish(0);
+}
+
+#[test]
 fn broken_disk_module_keeps_mcp_reachable_and_accepts_a_verified_repair() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -80,8 +135,9 @@ fn broken_disk_module_keeps_mcp_reachable_and_accepts_a_verified_repair() {
     fs::write(&module, broken).unwrap();
     let described = server.call("query", json!({"action":"describe", "op":"box"}), false);
     assert_eq!(described["data"]["node_ops"][0]["name"], "box");
-    for action in ["inspect", "validate"] {
-        let rejected = server.call("query", json!({"action":action}), true);
+    let observed = server.call("query", json!({"action":"inspect"}), true);
+    let validated = server.call("query", json!({"action":"validate"}), true);
+    for rejected in [&observed, &validated] {
         assert_eq!(rejected["head"], synced["head"]);
         assert_eq!(rejected["committed"], false);
         let diagnostic = &rejected["data"]["diagnostics"][0];
@@ -117,6 +173,22 @@ fn broken_disk_module_keeps_mcp_reachable_and_accepts_a_verified_repair() {
     );
     assert_eq!(redo["head"]["recipe_rev"], synced["head"]["recipe_rev"]);
     assert_eq!(fs::read_to_string(&module).unwrap(), broken);
+
+    let malformed = json!({"request_id":"malformed-repair", "expected_head":"force_latest",
+        "ops":[{"op":"write_module", "path":"./rotor.bzi", "content":broken}]});
+    for original in [broken, rotor(25).as_str()] {
+        fs::write(&module, original).unwrap();
+        let rejected = server.call("edit", malformed.clone(), true);
+        assert_eq!(
+            rejected["data"]["diagnostics"],
+            observed["data"]["diagnostics"]
+        );
+        assert_eq!(rejected["gate_failures"], observed["gate_failures"]);
+        assert_eq!(rejected["committed"], false);
+        assert_eq!(rejected["head"], redo["head"]);
+        assert_eq!(fs::read_to_string(&module).unwrap(), original);
+    }
+    fs::write(&module, broken).unwrap();
 
     let invalid = json!({"request_id":"invalid-repair", "expected_head":"force_latest",
         "ops":[{"op":"write_module", "path":"./rotor.bzi", "content":rotor(0)}]});

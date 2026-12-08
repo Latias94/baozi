@@ -4,12 +4,14 @@ use std::path::Path;
 use crate::audit::Evaluation;
 use crate::build::{MaterializeFiles, RunOptions, deliver, preflight};
 use crate::diagnostics::AuditSnapshot;
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+use crate::disk_recipe::{ModulePreparation, ModuleWrite};
 use crate::edit::{apply_ops_with_control, locate_bzi_error};
 use crate::error::{corrupt, invalid};
 use crate::history::{
     HeadManifest, ReceiptIndex, check_expected, check_request_id, encode_revision, find_revision,
-    head_conflict, load_commit, previous_content, reachable_commit, read_revision,
-    read_revision_with_inputs,
+    head_conflict, load_commit, previous_content, reachable_commit, read_commit_revision,
+    read_revision,
 };
 use crate::materialize::{DeliveryScope, ObservedTargets, protection::InputProtection};
 use crate::request::validate_render_outputs;
@@ -37,6 +39,7 @@ struct EditAnnotations<'a> {
 struct Candidate {
     action: CommitAction,
     recipe_rev: Option<String>,
+    input_protection: Option<String>,
     undo_target: Option<UndoTarget>,
     audit: Option<AuditSnapshot>,
     checkpoints: BTreeMap<String, CheckpointRecord>,
@@ -98,6 +101,8 @@ impl Session {
             )?;
             (self.intent_digest(&request)?, annotations)
         };
+        let mut receipt = SessionReceipt::new(baseline.public.clone());
+        receipt.baseline_head = Some(baseline.public.clone());
         let mut module_control = None;
         #[cfg(all(feature = "fs", not(target_family = "wasm")))]
         let mut module_write = None;
@@ -110,20 +115,20 @@ impl Session {
             };
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
             {
-                let binding = baseline
-                    .disk_recipe
-                    .as_ref()
-                    .filter(|binding| binding.entry == entry)
-                    .ok_or_else(|| {
-                        invalid("write_module requires a bound and authorized disk recipe")
-                    })?;
-                let prepared = crate::disk_recipe::ModuleWrite::prepare(
-                    binding,
+                let prepared = match ModuleWrite::prepare(
+                    entry,
+                    baseline.disk_recipe.as_ref(),
                     path,
                     content,
                     &self.budget,
                     control,
-                )?;
+                )? {
+                    ModulePreparation::Ready(prepared) => prepared,
+                    ModulePreparation::Invalid(diagnostic) => {
+                        diagnostic.reject(&mut receipt);
+                        return Ok(receipt);
+                    }
+                };
                 edit.ops = vec![prepared.replacement];
                 if edit.asset_ingest.is_none() && control.asset_root.is_some() {
                     edit.asset_ingest = Some(crate::AssetIngest {
@@ -159,8 +164,6 @@ impl Session {
             control,
             dry_run,
         };
-        let mut receipt = SessionReceipt::new(baseline.public.clone());
-        receipt.baseline_head = Some(baseline.public.clone());
         let previous = baseline.commit(&maint)?;
         let candidate = match &request {
             SessionRequest::Edit(edit) => self.edit(
@@ -202,6 +205,7 @@ impl Session {
             parent_commit: baseline.public.head_commit.clone(),
             undo_target: candidate.undo_target,
             recipe_rev: candidate.recipe_rev,
+            input_protection: candidate.input_protection,
             action: candidate.action,
             artifacts: receipt.artifacts.clone(),
             build_key: receipt.build_key.clone(),
@@ -360,7 +364,7 @@ impl Session {
             ));
         }
         request.verify.validate()?;
-        let prior = read_revision_with_inputs(eval.store, eval.head.public.recipe_rev.as_deref())?;
+        let prior = read_commit_revision(eval.store, previous)?;
         let prior_revision = prior.as_ref().map(|(revision, _)| revision);
         let mut policy = match &request.import_policy {
             Some(policy) => {
@@ -415,7 +419,7 @@ impl Session {
         });
         let diagnostics = std::mem::take(&mut candidate.diagnostics);
         let revision = candidate.finish(assets.lock.clone(), policy)?;
-        let revision_bytes = encode_revision(&revision, &inputs)?;
+        let revision_bytes = encode_revision(&revision)?;
         let revision_id = object_id(ObjectKind::RecipeRev, &revision_bytes);
         receipt.changed_parts = Some(ChangedParts::between(
             prior_revision,
@@ -466,6 +470,9 @@ impl Session {
         if receipt.rejected() {
             return Ok(None);
         }
+        let input_protection = (!eval.dry_run && !inputs.is_empty())
+            .then(|| eval.store.put_json(ObjectKind::InputProtection, &inputs))
+            .transpose()?;
         if let Some(prior_id) = &eval.head.public.recipe_rev {
             run.artifacts.add_source_revision(prior_id);
         }
@@ -512,6 +519,7 @@ impl Session {
         Ok(Some(Candidate {
             action: CommitAction::Edit,
             recipe_rev: Some(revision_id),
+            input_protection,
             undo_target: Some(undo_target),
             audit: Some(run.audit),
             checkpoints: eval.head.checkpoints.clone(),
@@ -690,7 +698,9 @@ impl Evaluation<'_, '_> {
             )?);
         }
         receipt.build_key = restore.as_ref().and_then(|commit| commit.build_key.clone());
-        let audit = restore.and_then(|commit| commit.audit);
+        let (input_protection, audit) = restore
+            .map(|commit| (commit.input_protection, commit.audit))
+            .unwrap_or_default();
         if let Some(audit) = &audit {
             audit.list_in(
                 receipt,
@@ -701,6 +711,7 @@ impl Evaluation<'_, '_> {
         Ok(Candidate {
             action,
             recipe_rev,
+            input_protection,
             undo_target,
             audit,
             checkpoints,

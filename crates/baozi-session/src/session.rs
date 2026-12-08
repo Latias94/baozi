@@ -257,8 +257,10 @@ impl Session {
         )
     }
 
-    /// Executes a `write_module` edit through the bound native workspace.
+    /// Executes a `write_module` edit through an authorized native workspace.
     /// The host must authorize the canonical entry directory before calling this method.
+    /// The entry must match any existing disk binding. If the store has no binding,
+    /// a verified repair binds the entry at publication.
     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
     pub fn execute_module_edit(
         &self,
@@ -313,7 +315,7 @@ impl Session {
             control.check()?;
             let selected = history::find_revision(&maint, &head, target)?;
             if let Some((_, protection)) =
-                history::read_revision_with_inputs(&maint, selected.revision_id())?
+                history::read_commit_revision(&maint, selected.record.as_ref())?
             {
                 inputs.merge(protection);
             }

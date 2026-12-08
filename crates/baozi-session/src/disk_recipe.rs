@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 mod native;
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-pub(crate) use native::ModuleWrite;
-#[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub use native::{DiskRecipeDiagnostic, DiskRecipeObservation, DiskRecipeSnapshot};
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+pub(crate) use native::{ModulePreparation, ModuleWrite};
 
 /// Local recipe entry and most recently absorbed disk contents for an attached store.
 /// This marker records the disk observation independently of history navigation.

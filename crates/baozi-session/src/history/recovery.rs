@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use serde::{Deserialize, Serialize};
 
 use crate::error::corrupt;
+use crate::materialize::protection::InputProtection;
 use crate::store::{GcReport, Maintenance, ObjectKind, Store, sha256_hex, valid_id};
 use crate::{
     AssetLockManifest, LockedFileStatus, SessionArtifactRef, SessionControl, SessionError,
@@ -65,7 +66,9 @@ fn mark_history(
         }
         if let Some(child) = &child
             && child.action.is_checkpoint()
-            && (child.recipe_rev != commit.recipe_rev || child.undo_target != commit.undo_target)
+            && (child.recipe_rev != commit.recipe_rev
+                || child.input_protection != commit.input_protection
+                || child.undo_target != commit.undo_target)
         {
             return Err(corrupt("checkpoint commit altered content history"));
         }
@@ -77,6 +80,11 @@ fn mark_history(
             ));
         }
         reachable.objects.insert(id.clone());
+        if let Some(id) = &commit.input_protection
+            && reachable.objects.insert(id.clone())
+        {
+            store.read_json::<InputProtection>(ObjectKind::InputProtection, id)?;
+        }
         if let Some(revision_id) = &commit.recipe_rev
             && revisions.insert(revision_id.clone())
         {

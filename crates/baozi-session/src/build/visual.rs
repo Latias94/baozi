@@ -10,7 +10,7 @@ use baozi_eval::preview::{
 use crate::audit::{Evaluation, PreparedScene};
 use crate::diagnostics::Findings;
 use crate::error::{eval_error, invalid};
-use crate::history::{find_revision, read_revision_with_inputs};
+use crate::history::{find_revision, read_commit_revision};
 use crate::materialize::protection::InputProtection;
 use crate::{RenderSpec, SessionError, SessionErrorKind, VerifySpec, VisualDiffSpec};
 
@@ -118,7 +118,7 @@ impl Evaluation<'_, '_> {
             )
         })?;
         let (revision, mut input_protection) =
-            read_revision_with_inputs(self.store, Some(revision_id))?.expect("presence checked");
+            read_commit_revision(self.store, selected.record.as_ref())?.expect("presence checked");
         let build = self.compile_locked(&revision, verify.strict)?;
         let mut baseline = PreparedScene::new(build, candidate.delivery.clone());
         let preparation = self.prepare_scene(&mut baseline, &verify.pose, verify.strict);

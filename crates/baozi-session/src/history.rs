@@ -68,6 +68,9 @@ pub struct CommitRecord {
     pub undo_target: Option<UndoTarget>,
     /// Recipe revision at this point in history.
     pub recipe_rev: Option<String>,
+    // Filesystem provenance belongs to each commit that observed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) input_protection: Option<String>,
     /// Operation that created this commit.
     pub action: CommitAction,
     /// Artifacts produced by this commit.
@@ -146,6 +149,13 @@ pub(crate) fn load_commit(
         return Err(corrupt(
             "commit generation, parent, or sequence contradicts HEAD",
         ));
+    }
+    if record
+        .input_protection
+        .as_deref()
+        .is_some_and(|id| record.recipe_rev.is_none() || !valid_id(id))
+    {
+        return Err(corrupt("invalid commit input protection reference"));
     }
     Ok(record)
 }
@@ -256,15 +266,29 @@ struct RevisionObject<R, P> {
     input_protection: P,
 }
 
-pub(crate) fn encode_revision(
-    revision: &RecipeRevision,
-    inputs: &InputProtection,
-) -> Result<Vec<u8>, SessionError> {
+pub(crate) fn encode_revision(revision: &RecipeRevision) -> Result<Vec<u8>, SessionError> {
+    // Preserve the original object IDs for revisions that had no input protection.
     serde_json::to_vec(&RevisionObject {
         revision,
-        input_protection: inputs,
+        input_protection: InputProtection::default(),
     })
     .map_err(invalid)
+}
+
+pub(crate) fn read_commit_revision(
+    store: &Maintenance<'_>,
+    commit: Option<&CommitRecord>,
+) -> Result<Option<(RecipeRevision, InputProtection)>, SessionError> {
+    let Some(commit) = commit else {
+        return Ok(None);
+    };
+    let mut revision = read_revision_with_inputs(store, commit.recipe_rev.as_deref())?;
+    if let Some((_, inputs)) = &mut revision
+        && let Some(id) = &commit.input_protection
+    {
+        inputs.merge(store.read_json(ObjectKind::InputProtection, id)?);
+    }
+    Ok(revision)
 }
 
 pub(crate) fn read_revision_with_inputs(
