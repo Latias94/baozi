@@ -708,7 +708,7 @@ pub(crate) fn tag_surface_build(recipe: &Recipe, options_tag: &mut String) {
             super::NodeDef::BakeSurfaceMaps { .. } | super::NodeDef::ProjectDecal { .. }
         )
     }) {
-        options_tag.push_str(";surface_maps=m10_v2");
+        options_tag.push_str(";surface_maps=m10_v3");
     }
 }
 

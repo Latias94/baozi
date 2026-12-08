@@ -84,7 +84,7 @@ fn every_node_example_roundtrips_through_bzi_text_with_the_same_recipe_identity(
         .collect::<serde_json::Map<_, _>>();
     assert_eq!(
         defs.len(),
-        38,
+        metadata::node_ops().len(),
         "expected one example per Recipe v1 operation"
     );
     for name in ["body", "cap", "tool", "lid"] {

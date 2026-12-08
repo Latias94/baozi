@@ -1,9 +1,12 @@
 //! Profile extrusion with mapped hole boundaries and checked miter insets.
 
+use std::f64::consts::FRAC_PI_2;
+
 use crate::budget::{ModelBudget, ModelLedger, overflow, product};
+use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::mesh::PolyMesh;
-use crate::profile::{Profile2D, ProfileTriangulation};
+use crate::profile::{OffsetJoin, Profile2D, ProfileSet2D, ProfileTriangulation};
 
 use super::{
     BEVEL_MARGIN, MeshBuilder, cap_basis, invalid_bevel, invalid_primitive, positive_finite,
@@ -321,4 +324,325 @@ fn sub(a: Point, b: Point) -> Point {
 
 fn dot(a: Point, b: Point) -> f64 {
     a[0] * b[0] + a[1] * b[1]
+}
+
+impl PolyMesh {
+    pub(crate) fn extrude_with_fillets(
+        profile: &Profile2D,
+        height: f64,
+        chamfers: [Option<f64>; 2],
+        fillets: [Option<f64>; 2],
+        steps: u32,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Self, ModelError> {
+        for (end, chamfer, fillet) in [
+            ("bottom", chamfers[0], fillets[0]),
+            ("top", chamfers[1], fillets[1]),
+        ] {
+            if chamfer.is_some() && fillet.is_some() {
+                return Err(invalid_primitive(&format!(
+                    "{end}_chamfer and {end}_fillet_m are mutually exclusive"
+                )));
+            }
+        }
+        let [bottom, top] = std::array::from_fn(|i| fillets[i].or(chamfers[i]).unwrap_or(0.0));
+        if !positive_finite(height)
+            || !fillets
+                .into_iter()
+                .chain(chamfers)
+                .flatten()
+                .all(positive_finite)
+            || bottom + top >= height
+        {
+            return Err(invalid_primitive(
+                "cap fillet and chamfer distances must be finite and positive and sum to less than the extrusion height",
+            ));
+        }
+        ledger.check_segments(steps)?;
+        let count = profile.point_count()?;
+        ledger.charge_work(product(count, count)?)?;
+        profile.validate_with_control(ledger.budget(), control)?;
+        let ends = [-height / 2.0, height / 2.0];
+        let middle = [ends[0] + bottom, ends[1] - top];
+        if middle[0] >= middle[1] {
+            return Err(invalid_primitive(
+                "fillet leaves no representable straight wall",
+            ));
+        }
+        let mut mesh = MeshBuilder::new(0, 0);
+        for y in middle {
+            charge_layer(ledger, count)?;
+            push_layer(&mut mesh, profile, y);
+        }
+        ledger.charge_geometry(0, product(count, 2)?)?;
+        ledger.charge_buffer(count, 384)?;
+        let mut offset = 0;
+        for ring in std::iter::once(&profile.outer).chain(&profile.holes) {
+            for index in 0..ring.len() {
+                control.check()?;
+                let a = offset + index;
+                let b = offset + (index + 1) % ring.len();
+                mesh.planar(&[a, a + count, b + count, b], "side")?;
+                mesh.faces.last_mut().unwrap().meta.smoothing_group = 1;
+            }
+            offset += ring.len();
+        }
+        let grid = FilletGrid::new(profile, count, ledger)?;
+        for end in 0..2 {
+            let top = end == 1;
+            let mut layer = end * count;
+            let mut cap = std::borrow::Cow::Borrowed(profile);
+            if let Some(radius) = fillets[end] {
+                let mut previous_y = middle[end];
+                for step in 1..=steps {
+                    control.check()?;
+                    let (sin, cos) = (FRAC_PI_2 * f64::from(step) / f64::from(steps)).sin_cos();
+                    let (inset, y) = if step == steps {
+                        (radius, ends[end])
+                    } else {
+                        (
+                            radius * (1.0 - cos),
+                            middle[end] + radius.copysign(ends[end]) * sin,
+                        )
+                    };
+                    if (top && y <= previous_y) || (!top && y >= previous_y) {
+                        return Err(fillet_collapse());
+                    }
+                    let next = grid.inset(&cap, inset, ledger)?;
+                    layer = add_transition(
+                        &mut mesh,
+                        layer,
+                        &cap,
+                        &next,
+                        y,
+                        top,
+                        "bevel_face",
+                        ledger,
+                        control,
+                    )?;
+                    cap = std::borrow::Cow::Owned(next);
+                    previous_y = y;
+                }
+            } else if let Some(distance) = chamfers[end] {
+                control.check()?;
+                if middle[end] == ends[end] {
+                    return Err(invalid_bevel(
+                        "cap chamfer height is not distinguishable from the cap",
+                    ));
+                }
+                let name = if top { "top_chamfer" } else { "bottom_chamfer" };
+                let next = inset_profile(profile, name, distance, ledger.budget())?;
+                layer = add_transition(
+                    &mut mesh, layer, &cap, &next, ends[end], top, "chamfer", ledger, control,
+                )?;
+                cap = std::borrow::Cow::Owned(next);
+            }
+            let count = cap.point_count()?;
+            charge_triangulation(ledger, count, cap.holes.len())?;
+            let triangulation = (!cap.holes.is_empty())
+                .then(|| cap.triangulate_with_control(control))
+                .transpose()?;
+            add_cap(
+                &mut mesh,
+                triangulation.as_ref(),
+                layer,
+                count,
+                ends[end],
+                top,
+            )?;
+        }
+        mesh.finish()
+    }
+}
+
+struct FilletGrid {
+    profile: ProfileSet2D,
+    anchor: Point,
+    scale: f64,
+}
+
+impl FilletGrid {
+    fn new(
+        profile: &Profile2D,
+        count: usize,
+        ledger: &mut ModelLedger,
+    ) -> Result<Self, ModelError> {
+        let anchor = profile.outer[0];
+        let extent = profile.outer.iter().fold(0.0_f64, |max, &point| {
+            let [x, z] = sub(point, anchor);
+            max.max(x.abs()).max(z.abs())
+        });
+        // Use the integer grid at profile scale so sub-micron arc steps remain distinct.
+        let scale = 100_000.0 / extent;
+        if !positive_finite(scale) {
+            return Err(fillet_collapse());
+        }
+        ledger.charge_buffer(count, size_of::<Point>())?;
+        ledger.charge_buffer(profile.holes.len(), size_of::<Vec<Point>>())?;
+        let ring = |points: &[Point]| {
+            points
+                .iter()
+                .map(|&point| sub(point, anchor).map(|v| v * scale))
+                .collect()
+        };
+        Ok(Self {
+            profile: Profile2D {
+                outer: ring(&profile.outer),
+                holes: profile.holes.iter().map(|hole| ring(hole)).collect(),
+            }
+            .into(),
+            anchor,
+            scale,
+        })
+    }
+
+    fn inset(
+        &self,
+        previous: &Profile2D,
+        distance: f64,
+        ledger: &mut ModelLedger,
+    ) -> Result<Profile2D, ModelError> {
+        let mut inset = self
+            .profile
+            .offset_2d(-distance * self.scale, OffsetJoin::Miter, ledger)
+            .and_then(ProfileSet2D::into_profile)
+            .map_err(fillet_error)?;
+        if inset.holes.len() != previous.holes.len() {
+            return Err(fillet_collapse());
+        }
+        for point in std::iter::once(&mut inset.outer)
+            .chain(&mut inset.holes)
+            .flatten()
+        {
+            for (value, anchor) in point.iter_mut().zip(self.anchor) {
+                *value = *value / self.scale + anchor;
+            }
+        }
+        ledger.charge_work(product(previous.holes.len(), inset.point_count()?)?)?;
+        // Clipper may reorder holes. Each prior hole must nest in one distinct new hole.
+        for (i, hole) in previous.holes.iter().enumerate() {
+            let j = (i..inset.holes.len())
+                .find(|&j| contains(&inset.holes[j], hole[0]))
+                .ok_or_else(fillet_collapse)?;
+            inset.holes.swap(i, j);
+        }
+        Ok(inset)
+    }
+}
+
+fn contains(ring: &[Point], [x, z]: Point) -> bool {
+    let mut inside = false;
+    for (&[ax, az], &[bx, bz]) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        if (az > z) != (bz > z) && x < ax + (bx - ax) * ((z - az) / (bz - az)) {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "joins two placed profiles into one surface band"
+)]
+fn add_transition(
+    mesh: &mut MeshBuilder,
+    from_offset: usize,
+    from: &Profile2D,
+    to: &Profile2D,
+    y: f64,
+    top: bool,
+    tag: &str,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<usize, ModelError> {
+    let to_offset = mesh.positions.len();
+    charge_layer(ledger, to.point_count()?)?;
+    push_layer(mesh, to, y);
+    let from_rings = std::iter::once(&from.outer).chain(&from.holes);
+    let to_rings = std::iter::once(&to.outer).chain(&to.holes);
+    let mut offsets = [from_offset, to_offset];
+    for (i, (a, b)) in from_rings.zip(to_rings).enumerate() {
+        control.check()?;
+        let count = a.len().checked_add(b.len()).ok_or_else(overflow)?;
+        charge_triangulation(ledger, count, 1)?;
+        let (band, index, reversed) = if i == 0 {
+            (
+                Profile2D {
+                    outer: a.clone(),
+                    holes: vec![b.iter().rev().copied().collect()],
+                },
+                offsets,
+                [false, true],
+            )
+        } else {
+            (
+                Profile2D {
+                    outer: b.iter().rev().copied().collect(),
+                    holes: vec![a.clone()],
+                },
+                [offsets[1], offsets[0]],
+                [true, false],
+            )
+        };
+        // Triangulate the annular footprint instead of requiring the same corner
+        // count or order at both offsets. The original ring edges stay welded.
+        let split = band.outer.len();
+        let lengths = [split, count - split];
+        let vertex = |v: usize| {
+            let (ring, v) = if v < split { (0, v) } else { (1, v - split) };
+            index[ring]
+                + if reversed[ring] {
+                    lengths[ring] - 1 - v
+                } else {
+                    v
+                }
+        };
+        for triangle in band
+            .triangulate_with_control(control)
+            .map_err(fillet_error)?
+            .triangles
+        {
+            control.check()?;
+            let [a, b, c] = triangle.map(vertex);
+            mesh.planar(&if top { [a, c, b] } else { [a, b, c] }, tag)?;
+            if tag == "bevel_face" {
+                mesh.faces.last_mut().unwrap().meta.smoothing_group = 1;
+            }
+        }
+        offsets[0] += a.len();
+        offsets[1] += b.len();
+    }
+    Ok(to_offset)
+}
+
+fn charge_layer(ledger: &mut ModelLedger, vertices: usize) -> Result<(), ModelError> {
+    ledger.charge_geometry(vertices, 0)?;
+    ledger.charge_work(vertices)?;
+    ledger.charge_buffer(vertices, 48)
+}
+
+fn charge_triangulation(
+    ledger: &mut ModelLedger,
+    points: usize,
+    holes: usize,
+) -> Result<(), ModelError> {
+    let triangles = (points - 2)
+        .checked_add(product(holes, 2)?)
+        .ok_or_else(overflow)?;
+    ledger.charge_work(product(points, points)?)?;
+    ledger.charge_geometry(0, triangles)?;
+    ledger.charge_buffer(triangles, 384)
+}
+
+fn fillet_error(error: ModelError) -> ModelError {
+    if error.kind == ModelErrorKind::InvalidProfile {
+        fillet_collapse()
+    } else {
+        error
+    }
+}
+
+fn fillet_collapse() -> ModelError {
+    invalid_primitive("fillet radius collapses profile feature")
 }

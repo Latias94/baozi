@@ -87,6 +87,7 @@ impl<'a> Targets<'a> {
             NodeDef::Transform { source, .. }
             | NodeDef::Mirror { source, .. }
             | NodeDef::Align { source, .. }
+            | NodeDef::AsOrigin { source, .. }
             | NodeDef::DefineSockets { source, .. }
             | NodeDef::ConditionExternal { source, .. }
             | NodeDef::FitBounds { source, .. } => self.shape(source, depth),

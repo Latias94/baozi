@@ -353,8 +353,8 @@ fn check_wire(kind: R, roundtrip: impl Fn(Value) -> serde_json::Result<Value>) {
 #[test]
 fn node_ops_are_a_bijection_and_decode_minimal_and_maximal_json() {
     let names: BTreeSet<_> = node_ops().iter().map(|op| op.name).collect();
-    assert_eq!(node_ops().len(), 38);
-    assert_eq!(names.len(), 38);
+    assert_eq!(node_ops().len(), 39);
+    assert_eq!(names.len(), 39);
     let Discriminator::Internal(tag) = record(R::Node).discriminator else {
         panic!("missing op tag")
     };

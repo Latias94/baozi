@@ -22,15 +22,40 @@ pub(crate) fn delivered_triangles(
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<Vec<SurfaceTriangle>, ModelError> {
-    let count = mesh.faces.iter().try_fold(0usize, |sum, face| {
-        control.check()?;
-        sum.checked_add(face.corners.len().saturating_sub(2))
+    let triangles = surface_triangles(mesh, None, ledger, control)?;
+    if triangles.is_empty() {
+        return Err(invalid("surface atlas requires delivered triangles"));
+    }
+    Ok(triangles)
+}
+
+pub(crate) fn surface_triangles(
+    mesh: &PolyMesh,
+    selection: Option<&[bool]>,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<Vec<SurfaceTriangle>, ModelError> {
+    let selected = |id| selection.is_none_or(|faces| faces[id]);
+    let count = mesh
+        .faces
+        .iter()
+        .enumerate()
+        .try_fold(0usize, |sum, (id, face)| {
+            control.check()?;
+            sum.checked_add(if selected(id) {
+                face.corners.len().saturating_sub(2)
+            } else {
+                0
+            })
             .ok_or_else(overflow)
-    })?;
+        })?;
     ledger.charge_work(count)?;
     let mut triangles = buffer(count, ledger)?;
     for (face_id, face) in mesh.faces.iter().enumerate() {
         control.check()?;
+        if !selected(face_id) {
+            continue;
+        }
         let face_index = FaceId(u32::try_from(face_id).map_err(|_| overflow())?);
         let corners = face.corners.len();
         // Includes the delivered index buffer and planar projection/earcut scratch.
@@ -54,9 +79,6 @@ pub(crate) fn delivered_triangles(
                 material: face.meta.material,
             });
         }
-    }
-    if triangles.is_empty() {
-        return Err(invalid("surface atlas requires delivered triangles"));
     }
     Ok(triangles)
 }
@@ -136,15 +158,10 @@ impl RasterMaps {
         ledger.charge_bake_work(product(atlas.triangles.len(), 2)?)?;
         for (id, triangle) in atlas.triangles.iter().enumerate() {
             control.check()?;
-            if atlas
-                .active_faces
-                .is_some_and(|faces| !faces[triangle.face])
-            {
-                continue;
-            }
-            let projected = PixelTriangle::new(triangle, side)?;
-            let island = u32::try_from(atlas.islands[id]).map_err(|_| overflow())?;
-            let [[lo_x, hi_x], [lo_y, hi_y]] = projected.bounds(side, true);
+            let projected = PixelTriangle::atlas(triangle, side)?;
+            let owner = u32::try_from(id).map_err(|_| overflow())?;
+            let active = atlas.active_faces.is_none_or(|faces| faces[triangle.face]);
+            let [[lo_x, hi_x], [lo_y, hi_y]] = projected.bounds([side; 2], true);
             ledger.charge_bake_work(product(hi_x - lo_x, hi_y - lo_y)?)?;
             for y in lo_y..hi_y {
                 control.check()?;
@@ -153,8 +170,10 @@ impl RasterMaps {
                     if owners[pixel] == u32::MAX
                         && let Some(weights) = projected.center_weights(pixel_center(x, y))
                     {
-                        self.write(pixel, shade(texel(id, triangle, weights, [x, y]), ledger)?);
-                        owners[pixel] = island;
+                        if active {
+                            self.write(pixel, shade(texel(id, triangle, weights, [x, y]), ledger)?);
+                        }
+                        owners[pixel] = owner;
                     }
                 }
             }
@@ -164,15 +183,9 @@ impl RasterMaps {
         // closer triangle in another part of the same texel.
         for (id, triangle) in atlas.triangles.iter().enumerate() {
             control.check()?;
-            if atlas
-                .active_faces
-                .is_some_and(|faces| !faces[triangle.face])
-            {
-                continue;
-            }
             let id = u32::try_from(id).map_err(|_| overflow())?;
-            let projected = PixelTriangle::new(triangle, side)?;
-            let [[lo_x, hi_x], [lo_y, hi_y]] = projected.bounds(side, false);
+            let projected = PixelTriangle::atlas(triangle, side)?;
+            let [[lo_x, hi_x], [lo_y, hi_y]] = projected.bounds([side; 2], false);
             ledger.charge_bake_work(product(hi_x - lo_x, hi_y - lo_y)?)?;
             for y in lo_y..hi_y {
                 control.check()?;
@@ -202,21 +215,24 @@ impl RasterMaps {
             ledger.charge_bake_work(1)?;
             let id = candidate.triangle as usize;
             let triangle = &atlas.triangles[id];
-            let projected = PixelTriangle::new(triangle, side)?;
-            let (_, weights) = projected.closest_edge(pixel_center(pixel % side, pixel / side));
-            self.write(
-                pixel,
-                shade(
-                    texel(id, triangle, weights, [pixel % side, pixel / side]),
-                    ledger,
-                )?,
-            );
-            owners[pixel] = atlas.islands[id] as u32;
+            if atlas.active_faces.is_none_or(|faces| faces[triangle.face]) {
+                let projected = PixelTriangle::atlas(triangle, side)?;
+                let (_, weights) = projected.closest_edge(pixel_center(pixel % side, pixel / side));
+                self.write(
+                    pixel,
+                    shade(
+                        texel(id, triangle, weights, [pixel % side, pixel / side]),
+                        ledger,
+                    )?,
+                );
+            }
+            owners[pixel] = candidate.triangle;
         }
         ledger.release_memory(product(count, size_of::<Candidate>())?);
         dilation::dilate(
             self,
             &owners,
+            atlas.islands,
             side,
             atlas.dilation_px as usize,
             ledger,
@@ -241,22 +257,24 @@ impl Candidate {
     };
 }
 
-struct PixelTriangle {
+pub(crate) struct PixelTriangle {
     uv: [[f64; 2]; 3],
     area: f64,
 }
 
 impl PixelTriangle {
-    fn new(triangle: &SurfaceTriangle, side: usize) -> Result<Self, ModelError> {
-        let uv = triangle.uv0.map(|p| p.map(|x| f64::from(x) * side as f64));
-        let area = orient_robust(uv[0], uv[1], uv[2]);
-        if area == 0.0 || !area.is_finite() {
-            return Err(invalid("surface atlas has a degenerate UV triangle"));
-        }
-        Ok(Self { uv, area })
+    fn atlas(triangle: &SurfaceTriangle, side: usize) -> Result<Self, ModelError> {
+        Self::from_uv(triangle.uv0.map(|uv| uv.map(f64::from)), [side; 2])
+            .ok_or_else(|| invalid("surface atlas has a degenerate UV triangle"))
     }
 
-    fn bounds(&self, side: usize, centers: bool) -> [[usize; 2]; 2] {
+    pub(crate) fn from_uv(uv: [[f64; 2]; 3], size: [usize; 2]) -> Option<Self> {
+        let uv = uv.map(|p| std::array::from_fn(|axis| p[axis] * size[axis] as f64));
+        let area = orient_robust(uv[0], uv[1], uv[2]);
+        (area != 0.0 && area.is_finite()).then_some(Self { uv, area })
+    }
+
+    pub(crate) fn bounds(&self, size: [usize; 2], centers: bool) -> [[usize; 2]; 2] {
         std::array::from_fn(|axis| {
             let [a, b, c] = self.uv.map(|p| p[axis]);
             let min = a.min(b).min(c);
@@ -266,7 +284,7 @@ impl PixelTriangle {
             } else {
                 [min.floor(), max.floor() + 1.0]
             };
-            [lo, hi].map(|i| (i as usize).min(side))
+            [lo, hi].map(|i| (i as usize).min(size[axis]))
         })
     }
 
@@ -285,7 +303,7 @@ impl PixelTriangle {
         Some(weights.map(|w| w / sum))
     }
 
-    fn intersects_cell(&self, x: usize, y: usize) -> bool {
+    pub(crate) fn intersects_cell(&self, x: usize, y: usize) -> bool {
         // The scan bounds already test the two axis-aligned separating axes.
         // On each triangle edge test the cell's furthest corner towards the interior.
         let sign = self.area.signum();
@@ -369,6 +387,64 @@ fn invalid(message: &str) -> ModelError {
 mod tests {
     use super::*;
     use crate::ModelBudget;
+
+    #[test]
+    fn one_pixel_voronoi_midline_is_unclaimed() {
+        const SIDE: u32 = 256;
+        let triangle = |face, x| SurfaceTriangle {
+            face,
+            positions: [[0.0; 3]; 3],
+            normal: [0.0, 0.0, 1.0],
+            uv0: [[x, 7.25], [x + 0.25, 7.25], [x, 7.75]].map(|p| p.map(|u| u / SIDE as f32)),
+            material: MaterialSlotId(0),
+        };
+        for active in [[true, true], [true, false]] {
+            let mut ledger = ModelLedger::new(&ModelBudget::default());
+            let control = CsgControl::default();
+            let mut maps = RasterMaps::new(SIDE, true, &mut ledger, control).unwrap();
+            maps.render(
+                Atlas {
+                    triangles: &[triangle(0, 14.25), triangle(1, 16.25)],
+                    islands: &[0, 1],
+                    resolution: SIDE,
+                    dilation_px: 1,
+                    active_faces: Some(&active),
+                },
+                &mut ledger,
+                control,
+                |texel, _| {
+                    let left = texel.triangle == 0;
+                    Ok(SurfaceColor {
+                        base: if left {
+                            [1.0, 0.0, 0.0, 1.0]
+                        } else {
+                            [0.0, 0.0, 1.0, 1.0]
+                        },
+                        orm: if left {
+                            [0.0, 0.0, 0.0]
+                        } else {
+                            [1.0, 1.0, 1.0]
+                        },
+                    })
+                },
+            )
+            .unwrap();
+            let row = 7 * SIDE as usize;
+            assert_eq!(
+                &maps.base.data[row + 12..row + 19],
+                &[
+                    [0; 4],
+                    [255, 0, 0, 255],
+                    [255, 0, 0, 255],
+                    [0; 4],
+                    if active[1] { [0, 0, 255, 255] } else { [0; 4] },
+                    if active[1] { [0, 0, 255, 255] } else { [0; 4] },
+                    [0; 4],
+                ]
+            );
+            assert_eq!(maps.orm.unwrap().data[row + 15], [255, 255, 0, 255]);
+        }
+    }
 
     #[test]
     fn a_shared_cell_without_center_coverage_uses_the_closest_island() {

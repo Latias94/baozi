@@ -34,6 +34,7 @@ struct Output {
     owners: Vec<Owner>,
     untouched: Vec<Option<FaceId>>,
     tags: TagInterner,
+    bevel_face: TagId,
     bevel_sg: u32,
     frames: Option<Frames>,
 }
@@ -51,11 +52,16 @@ pub(super) fn build(
     let source = geometry.source;
     charge_tag_interner(&source.tags, work.ledger, work.control)?;
     charge_tag_interner(&source.origins, work.ledger, work.control)?;
+    let mut tags = source.tags.clone();
+    if tags.get("bevel_face").is_none() {
+        charge_tag_name("bevel_face", work.ledger)?;
+    }
     let mut output = Output {
         faces: work.vec(source.faces.len())?,
         owners: work.vec(source.faces.len())?,
         untouched: work.vec(source.faces.len())?,
-        tags: source.tags.clone(),
+        bevel_face: tags.intern("bevel_face"),
+        tags,
         frames: Frames::build(geometry, layout, &arena, components, work)?,
         bevel_sg: if geometry.samples == 1 {
             0
@@ -303,8 +309,8 @@ impl Output {
         tag: TagId,
         work: &mut Work<'_>,
     ) -> Result<FaceMeta, ModelError> {
-        let mut tags = work.vec(1)?;
-        tags.push(tag);
+        let mut tags = work.vec(2)?;
+        tags.extend([tag, self.bevel_face]);
         Ok(FaceMeta {
             material,
             smoothing_group: self.bevel_sg,

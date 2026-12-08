@@ -63,8 +63,11 @@ nodes! {
     Extrude, "extrude" => &[
         req("profile", rec(R::Profile)),
         req("height", METERS),
-        nullable("top_chamfer", METERS),
-        nullable("bottom_chamfer", METERS),
+        nullable("top_chamfer", METERS).at_most_one("top_edge"),
+        nullable("bottom_chamfer", METERS).at_most_one("bottom_edge"),
+        nullable("top_fillet_m", POSITIVE_METERS).at_most_one("top_edge"),
+        nullable("bottom_fillet_m", POSITIVE_METERS).at_most_one("bottom_edge"),
+        nullable("fillet_segments", U32.number_range(Included(2.0), Included(32.0)).with_description("Defaults to 4")),
     ],
     Revolve, "revolve" => &[req("points_rz", LENGTH_PAIRS), SEGMENTS],
     Sweep, "sweep" => &[
@@ -114,6 +117,7 @@ nodes! {
         req("tag", STRING),
         ASSERTION,
     ],
+    AsOrigin, "as_origin" => &[SOURCE, req("origin", STRING)],
     ArrayLinear, "array_linear" => &[SOURCE, req("count", USIZE), req("step", LENGTH3)],
     ArrayRadial, "array_radial" => &[
         SOURCE,
@@ -217,6 +221,8 @@ nodes! {
         SOURCE,
         BAKE_RESOLUTION,
         INHERITED_GUTTER_PX,
+        opt("mode", tokens(&["atlas", "mesh_card"]), String("atlas")),
+        nullable("lift_m", METERS.number_range(Excluded(0.0), Included(0.01))),
         req("face_selector", rec(R::FaceSelector)),
         req("projection", rec(R::DecalProjection)),
         req("pattern", rec(R::DecalPattern)),

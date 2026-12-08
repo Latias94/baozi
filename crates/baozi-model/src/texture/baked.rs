@@ -193,19 +193,28 @@ impl BakedPixels {
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Self, ModelError> {
+        Self::rectangular(resolution, resolution, empty_pixel, ledger, control)
+    }
+
+    pub(crate) fn rectangular(
+        width: u32,
+        height: u32,
+        empty_pixel: [u8; 4],
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Self, ModelError> {
         control.check()?;
-        ledger.check_texture_dimensions(resolution, resolution)?;
-        let layout = Layout::new(resolution, resolution, Format::Rgba)?;
-        let rows = resolution as usize;
+        ledger.check_texture_dimensions(width, height)?;
+        let layout = Layout::new(width, height, Format::Rgba)?;
         let count = layout.pixel_bytes / 4;
         ledger.charge_bake_work(count)?;
         ledger.charge_texture_scratch(layout.pixel_bytes)?;
         let result = (|| {
             let mut data = Vec::new();
             reserve(&mut data, count)?;
-            for row in 1..=rows {
+            for row in 1..=height as usize {
                 control.check()?;
-                data.resize(row * rows, empty_pixel);
+                data.resize(row * width as usize, empty_pixel);
             }
             Ok(Self { layout, data })
         })();

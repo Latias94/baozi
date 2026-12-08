@@ -92,6 +92,7 @@ impl Evaluator<'_, '_> {
             | NodeDef::BevelEdges { .. }
             | NodeDef::Subdivide { .. }
             | NodeDef::PaintMaterial { .. }
+            | NodeDef::AsOrigin { .. }
             | NodeDef::TagFaces { .. } => self.eval_modifier(op, name),
             NodeDef::FaceFeature { .. } => self.eval_face_feature(op, name),
             NodeDef::AutoUv { .. }

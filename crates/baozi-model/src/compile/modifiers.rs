@@ -5,7 +5,7 @@ use super::evaluate::{polygon, polygon_arc};
 use super::{Evaluated, Evaluator, Placement, Shape};
 use crate::budget::{ModelLedger, overflow};
 use crate::error::{DiagnosticSeverity, ModelDiagnostic, ModelError, ModelErrorKind};
-use crate::material::{MaterialSlotId, TagId};
+use crate::material::{MaterialSlotId, OriginSet, TagId};
 use crate::math::{IDENTITY, Mat4D, mul};
 use crate::mesh::{FaceId, PolyMesh};
 use crate::ops::{self, DeformKind};
@@ -21,6 +21,7 @@ type NamedSockets = Arc<BTreeMap<String, Socket>>;
 enum FaceEdit<'a> {
     Paint(MaterialSlotId),
     Tag(&'a str),
+    Origin(&'a str),
 }
 
 struct GroupFaceEdit<'a> {
@@ -213,6 +214,20 @@ impl Evaluator<'_, '_> {
                 tag,
                 assertion,
             } => self.edit_faces(source, selector, *assertion, FaceEdit::Tag(tag)),
+            NodeDef::AsOrigin { source, origin } => {
+                if origin.trim().is_empty() {
+                    return Err(ModelError::new(
+                        ModelErrorKind::InvalidRecipe,
+                        "as_origin requires a nonempty origin name",
+                    ));
+                }
+                self.edit_faces(
+                    source,
+                    &FaceSelector::All,
+                    SelectorAssertion::None,
+                    FaceEdit::Origin(origin),
+                )
+            }
             _ => unreachable!("polygon modifier dispatch"),
         }
     }
@@ -501,6 +516,18 @@ impl Evaluator<'_, '_> {
                     }
                 }
             }
+            FaceEdit::Origin(name) => {
+                self.ledger.charge_memory(128)?;
+                self.ledger.charge_buffer(name.len(), 2)?;
+                self.ledger.charge_buffer(faces.len(), size_of::<TagId>())?;
+                let mesh = self.edit_polygon(value)?;
+                mesh.origins = Default::default();
+                let origin = mesh.origins.intern(name);
+                for id in faces {
+                    self.control.check()?;
+                    mesh.faces[id.0 as usize].meta.origins = OriginSet::Assigned(vec![origin]);
+                }
+            }
         }
         Ok(())
     }
@@ -520,6 +547,7 @@ impl Evaluator<'_, '_> {
                 sockets,
                 packed_uv: source.packed_uv,
                 reconcile_mating: source.reconcile_mating,
+                decal_cards: source.rebase_decal_cards(&mut self.ledger, self.control)?,
                 ..polygon_arc(mesh)
             }
         } else {
@@ -575,6 +603,7 @@ fn selector_needs_placed_geometry(selector: &FaceSelector) -> bool {
         FaceSelector::All
         | FaceSelector::FromPart(_)
         | FaceSelector::Tag(_)
+        | FaceSelector::Unpainted
         | FaceSelector::Material(_) => false,
         FaceSelector::And(selectors) | FaceSelector::Or(selectors) => {
             selectors.iter().any(selector_needs_placed_geometry)

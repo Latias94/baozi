@@ -406,6 +406,7 @@ fn walk(
         | FaceSelector::Facing { .. }
         | FaceSelector::InBox { .. }
         | FaceSelector::Tag(_)
+        | FaceSelector::Unpainted
         | FaceSelector::AreaGt(_) => {}
     }
     path.truncate(len);

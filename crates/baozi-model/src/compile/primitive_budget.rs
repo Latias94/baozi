@@ -120,7 +120,29 @@ pub(super) fn build(
             height,
             top_chamfer,
             bottom_chamfer,
+            top_fillet_m,
+            bottom_fillet_m,
+            fillet_segments,
         } => {
+            let steps = fillet_segments.unwrap_or(4);
+            if !(2..=32).contains(&steps) {
+                return Err(ModelError::new(
+                    ModelErrorKind::InvalidRecipe,
+                    "fillet_segments must be in 2..=32",
+                ));
+            }
+            if top_fillet_m.is_some() || bottom_fillet_m.is_some() {
+                return PolyMesh::extrude_with_fillets(
+                    profile,
+                    *height,
+                    [*bottom_chamfer, *top_chamfer],
+                    [*bottom_fillet_m, *top_fillet_m],
+                    steps,
+                    ledger,
+                    control,
+                )
+                .map(Some);
+            }
             let count = profile
                 .holes
                 .iter()

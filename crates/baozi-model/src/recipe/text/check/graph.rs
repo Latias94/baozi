@@ -299,7 +299,9 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             | NodeDef::BakeSurfaceMaps { source, .. } => {
                 self.mesh_modifier(source, depth, ShapeKind::Polygon)?
             }
-            NodeDef::TagFaces { source, .. } => self.face_group_modifier(source, depth)?,
+            NodeDef::TagFaces { source, .. } | NodeDef::AsOrigin { source, .. } => {
+                self.face_group_modifier(source, depth)?
+            }
             NodeDef::FaceFeature { source, .. } => {
                 self.mesh_modifier(source, depth, ShapeKind::Solid)?
             }

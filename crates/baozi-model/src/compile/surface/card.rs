@@ -1,0 +1,149 @@
+use std::sync::Arc;
+
+use baozi_core::{AlphaMode, Material, PbrMetallicRoughness, TextureBinding, TextureRole};
+
+use super::{Decal, Evaluated, Evaluator, buffer, invalid, surface_name};
+use crate::budget::{ModelLedger, overflow};
+use crate::csg::CsgControl;
+use crate::error::{DiagnosticSeverity, ModelDiagnostic, ModelError};
+use crate::material::MaterialSlotId;
+use crate::math::{IDENTITY, invert_affine, mul};
+use crate::ops::decal::card::{CARD_ALPHA_CUTOFF, DecalCard, PlacedDecalCard, hits_ink};
+use crate::recipe::NodeDef;
+use crate::recipe::surface::MAX_BAKE_RESOLUTION;
+
+impl Evaluated {
+    pub(in crate::compile) fn rebase_decal_cards(
+        &self,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Arc<[PlacedDecalCard]>, ModelError> {
+        if self.decal_cards.is_empty() || self.mat == IDENTITY {
+            return Ok(Arc::clone(&self.decal_cards));
+        }
+        let mut cards = buffer(self.decal_cards.len(), ledger)?;
+        for card in self.decal_cards.iter() {
+            control.check()?;
+            cards.push(PlacedDecalCard {
+                card: Arc::clone(&card.card),
+                to_local: mul(&self.mat, &card.to_local),
+            });
+        }
+        Ok(cards.into())
+    }
+}
+
+impl Evaluator<'_, '_> {
+    pub(super) fn eval_decal_card(
+        &mut self,
+        op: &NodeDef,
+        name: &str,
+        lift: f64,
+    ) -> Result<Evaluated, ModelError> {
+        let NodeDef::ProjectDecal {
+            source,
+            resolution,
+            face_selector,
+            projection,
+            pattern,
+            ..
+        } = op
+        else {
+            unreachable!("mesh card dispatch");
+        };
+        if !(64..=MAX_BAKE_RESOLUTION).contains(resolution) {
+            return Err(invalid(format!(
+                "mesh_card resolution must be in 64..={MAX_BAKE_RESOLUTION}"
+            )));
+        }
+        let input = self.eval(source)?;
+        let (mesh, _) = self.modifier_input(source, None)?;
+        let mut value = input.as_ref().clone();
+        let decal = Decal::new(projection, pattern, &mut self.ledger, self.control)?;
+        let faces = face_selector.select_with_origin(
+            &mesh,
+            Some(source),
+            &mut self.ledger,
+            self.control,
+        )?;
+        let mut selected = buffer(mesh.faces.len(), &mut self.ledger)?;
+        selected.resize(mesh.faces.len(), false);
+        for face in faces {
+            selected[face.0 as usize] = true;
+        }
+        let triangles = decal.clip_card(&mesh, &selected, lift, &mut self.ledger, self.control)?;
+        if triangles.is_empty() {
+            self.card_diagnostic(
+                name,
+                "model.decal_zero_hit",
+                "painted zero mesh-card texels. Check face selection and projection bounds",
+            );
+            return Ok(value);
+        }
+        let (pixels, size) = decal.card_pixels(*resolution, &mut self.ledger, self.control)?;
+        if !hits_ink(&triangles, &pixels, size, &mut self.ledger, self.control)? {
+            pixels.discard(&mut self.ledger);
+            self.card_diagnostic(name, "model.decal_zero_hit", "painted zero mesh-card texels. Check projection coverage and pattern opacity or increase the card resolution");
+            return Ok(value);
+        }
+        if let Some(height) = decal
+            .card_glyph_height(size[1])
+            .filter(|height| *height < 6.0)
+        {
+            self.card_diagnostic(
+                name,
+                "model.decal_glyph_too_small",
+                &format!("has a glyph height of {height:.1} px on the mesh card (minimum 6 px)"),
+            );
+        }
+
+        let texture_name = surface_name(name, ".mesh_card", &mut self.ledger)?;
+        let texture = self.generated_textures.register(
+            &mut self.scene,
+            pixels,
+            texture_name,
+            &mut self.ledger,
+            self.control,
+        )?;
+        let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness {
+            metallic: 0.0,
+            roughness: 0.65,
+            ..Default::default()
+        });
+        material.name = Some(surface_name(name, ".ink", &mut self.ledger)?);
+        material.alpha_mode = AlphaMode::Mask {
+            cutoff: CARD_ALPHA_CUTOFF,
+        };
+        material
+            .bindings
+            .push(TextureBinding::new(TextureRole::BaseColor, texture));
+        self.ledger
+            .charge_memory(size_of::<Material>() + size_of::<TextureBinding>())?;
+        let slot =
+            MaterialSlotId(u32::try_from(self.scene.materials.len()).map_err(|_| overflow())?);
+        self.scene.materials.push(material);
+
+        let mut cards = buffer(value.decal_cards.len() + 1, &mut self.ledger)?;
+        cards.extend(value.decal_cards.iter().cloned());
+        self.ledger.charge_memory(size_of::<DecalCard>())?;
+        cards.push(PlacedDecalCard {
+            card: Arc::new(DecalCard {
+                triangles,
+                name: surface_name(name, ".mesh_card", &mut self.ledger)?,
+                material: slot,
+            }),
+            to_local: invert_affine(&value.mat)?,
+        });
+        value.decal_cards = cards.into();
+        Ok(value)
+    }
+
+    fn card_diagnostic(&mut self, name: &str, code: &str, detail: &str) {
+        self.diagnostics.push(ModelDiagnostic {
+            code: code.into(),
+            severity: DiagnosticSeverity::Warning,
+            message: format!("decal node {name:?} {detail}"),
+            node: Some(name.to_owned()),
+        });
+    }
+}

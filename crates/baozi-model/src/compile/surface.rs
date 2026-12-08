@@ -12,9 +12,10 @@ use crate::ops::auto_uv::{auto_uv_weighted, dilation_px, existing_islands};
 use crate::ops::bake_surface::SurfaceBaker;
 use crate::ops::decal::Decal;
 use crate::ops::surface_atlas::{Atlas, RasterMaps, buffer, delivered_triangles, interpolate_uv};
-use crate::recipe::NodeDef;
 use crate::recipe::surface::{MAX_BAKE_RESOLUTION, default_chart_angle, default_gutter};
+use crate::recipe::{DecalMode, NodeDef};
 
+mod card;
 mod compose;
 mod layers;
 mod live;
@@ -54,6 +55,17 @@ impl Evaluator<'_, '_> {
         op: &NodeDef,
         name: &str,
     ) -> Result<Evaluated, ModelError> {
+        if let NodeDef::ProjectDecal { mode, lift_m, .. } = op {
+            let lift = lift_m.unwrap_or(0.00005);
+            if !(lift > 0.0 && lift <= 0.01) {
+                return Err(invalid(
+                    "decal lift_m must be finite and in (0, 0.01] meters",
+                ));
+            }
+            if *mode == DecalMode::MeshCard {
+                return self.eval_decal_card(op, name, lift);
+            }
+        }
         let (source, resolution, authored_resolution, gutter_px, angle) = match op {
             NodeDef::AutoUv {
                 source,
@@ -113,10 +125,12 @@ impl Evaluator<'_, '_> {
             input.as_ref().clone()
         } else {
             let (mesh, sockets) = self.modifier_input(source, None)?;
+            let decal_cards = input.rebase_decal_cards(&mut self.ledger, self.control)?;
             self.with_surface_origins(
                 Evaluated {
                     sockets,
                     packed_uv: input.packed_uv,
+                    decal_cards,
                     ..polygon_arc(mesh)
                 },
                 source,
@@ -305,7 +319,7 @@ impl Evaluator<'_, '_> {
             triangles: delivered,
             islands,
             resolution,
-            dilation_px: surface_dilation(resolution, gutter_px, &active),
+            dilation_px: dilation_px(resolution, gutter_px),
             active_faces: Some(&active),
         };
         let control = self.control;
@@ -413,17 +427,6 @@ impl Evaluator<'_, '_> {
     }
 }
 
-fn surface_dilation(resolution: u32, gutter_px: u32, active: &[bool]) -> u32 {
-    let dilation = dilation_px(resolution, gutter_px);
-    // An unshaded island has no Voronoi seeds. Allow two pixels for
-    // the combined half-diagonals of conservative raster cells.
-    if active.contains(&false) {
-        dilation.saturating_sub(2_u32.saturating_sub(gutter_px))
-    } else {
-        dilation
-    }
-}
-
 fn materialize_origins(
     mesh: &mut PolyMesh,
     source: &str,
@@ -500,7 +503,7 @@ mod tests {
                     triangles: &triangles,
                     islands: &[0, 1],
                     resolution: SIDE,
-                    dilation_px: surface_dilation(SIDE, 1, &active),
+                    dilation_px: dilation_px(SIDE, 1),
                     active_faces: Some(&active),
                 },
                 &mut ledger,
@@ -522,7 +525,7 @@ mod tests {
                 assert_eq!(pixel(84, 103), blue);
                 assert_eq!(pixel(86, 105), blue);
             } else {
-                assert_eq!(pixel(84, 103), red);
+                assert_eq!(pixel(84, 103), [0; 4]);
                 assert_eq!(pixel(86, 105), [0; 4]);
             }
         }

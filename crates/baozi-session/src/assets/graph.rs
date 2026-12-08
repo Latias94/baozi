@@ -94,6 +94,7 @@ pub(crate) fn placed_definitions<'a, T>(
             | NodeDef::Subdivide { source, .. }
             | NodeDef::PaintMaterial { source, .. }
             | NodeDef::TagFaces { source, .. }
+            | NodeDef::AsOrigin { source, .. }
             | NodeDef::AutoUv { source, .. }
             | NodeDef::BakeSurfaceMaps { source, .. }
             | NodeDef::ProjectDecal { source, .. }

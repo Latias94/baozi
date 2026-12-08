@@ -1,7 +1,7 @@
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
 use super::BareNameRule::TextLiteral;
-use super::DefaultHint::{Bool, EmptyArray, EmptyObject, Float, String, Vector};
+use super::DefaultHint::{Bool, EmptyArray, EmptyObject, Float, String, Unsigned, Vector};
 use super::RecordKind as R;
 use super::ValueDimension::{AreaSquareMeters, Other};
 use super::slots::*;
@@ -60,7 +60,7 @@ pub(super) static FACE_FEATURE_OP: RecordDescriptor = tagged!(
     ],
 );
 
-const CURVE_KINDS: &[&str] = &["arc", "cubic_bezier", "catmull_rom"];
+const CURVE_KINDS: &[&str] = &["arc", "cubic_bezier", "catmull_rom", "polyline_3d"];
 const PATH_KIND: FieldDescriptor = FieldDescriptor {
     required: false,
     ..req("kind", tokens(CURVE_KINDS).literal())
@@ -102,6 +102,19 @@ pub(super) static PATH: RecordDescriptor = RecordDescriptor {
                 req("segments_per_span", U32),
             ],
         ),
+        VariantDescriptor::new(
+            CURVE_KINDS[3],
+            &[
+                req("points", array(&LENGTH3)),
+                req("bend_radius_m", FEATURE_MARGIN),
+                opt(
+                    "segments_per_bend",
+                    U32.number_range(Included(1.0), Unbounded),
+                    Unsigned(8),
+                ),
+                PATH_CLOSED,
+            ],
+        ),
     ],
     untagged_fields: Some(&[req("points", array(&LENGTH3)), PATH_CLOSED]),
 };
@@ -126,6 +139,7 @@ const SELECTOR_SHAPE_NAME: SlotDescriptor = SlotDescriptor {
 const FACE: SlotDescriptor = rec(R::FaceSelector);
 pub(super) static FACE_SELECTOR: RecordDescriptor = RecordDescriptor::external(&[
     VariantDescriptor::new("all", &[]),
+    VariantDescriptor::new("unpainted", &[]),
     external!("facing", rec(R::SelectorFacing)),
     external!("in_box", rec(R::SelectorBox)),
     external!("tag", STRING),

@@ -48,6 +48,7 @@ fn mesh(parsed: &ParsedBziRecipe) -> PolyMesh {
         height,
         top_chamfer,
         bottom_chamfer,
+        ..
     } = &parsed.recipe().defs["body"]
     else {
         panic!("expected an extrusion");
