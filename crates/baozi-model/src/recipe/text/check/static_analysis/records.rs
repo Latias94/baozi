@@ -248,22 +248,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 self.call_fields(*name, args, call, None)
             }
             Form::Scalar(token) if record(kind).discriminator == Discriminator::External => {
-                self.legacy_name(*token)?;
-                self.interpolation(*token)?;
-                let tag = self.decoded_name(*token)?;
-                if token.kind != Kind::Number
-                    && record(kind)
-                        .variant(&tag)
-                        .is_some_and(|variant| variant.fields.is_empty())
-                {
-                    Ok(())
-                } else {
-                    self.error(
-                        "bzi.unknown_enum",
-                        token.span,
-                        variant_message(record(kind), &tag, |variant| variant.fields.is_empty()),
-                    )
-                }
+                self.external_token(*token, rule)
             }
             Form::Scalar(token) if kind == RecordKind::Attach && self.name(*token) == "on_top" => {
                 Ok(())
@@ -487,6 +472,9 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             }
         }
         stack[pending..].reverse();
+        if kind == RecordKind::Material {
+            self.warn_unlit_emissive_strength(&seen)?;
+        }
         if align
             && ALIGN_AXES
                 .iter()

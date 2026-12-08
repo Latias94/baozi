@@ -59,34 +59,27 @@ impl Evaluator<'_, '_> {
         Ok(Evaluated::new(Shape::Solid(Arc::new(solid)), bounds))
     }
 
-    pub(super) fn suppress_cutter_island_warnings(&mut self) -> Result<(), ModelError> {
+    pub(super) fn suppress_intermediate_island_warnings(&mut self) -> Result<(), ModelError> {
         let recipe = self.recipe;
-        let is_union_warning = |diagnostic: &ModelDiagnostic| {
+        let is_boolean_warning = |diagnostic: &ModelDiagnostic| {
             diagnostic.code == DISCONNECTED_ISLANDS
                 && diagnostic.node.as_deref().is_some_and(|name| {
-                    matches!(
-                        recipe.defs.get(name),
-                        Some(NodeDef::Boolean {
-                            op: BooleanOp::Union,
-                            ..
-                        })
-                    )
+                    matches!(recipe.defs.get(name), Some(NodeDef::Boolean { .. }))
                 })
         };
-        if !self.diagnostics.iter().any(is_union_warning) {
+        if !self.diagnostics.iter().any(is_boolean_warning) {
             return Ok(());
         }
-        // Reachability from the roots accounts for uses that arrived after a memoized cut.
         let before = self.ledger.usage().memory_bytes;
-        let positive = super::graph::positive_uses(recipe, &mut self.ledger, self.control)?;
+        let placed = super::graph::placed_uses(recipe, &self.memo, &mut self.ledger, self.control)?;
         self.diagnostics.retain(|diagnostic| {
-            !is_union_warning(diagnostic)
+            !is_boolean_warning(diagnostic)
                 || diagnostic
                     .node
                     .as_deref()
-                    .is_some_and(|name| positive.contains(name))
+                    .is_some_and(|name| placed.contains(name))
         });
-        drop(positive);
+        drop(placed);
         self.ledger
             .release_memory(self.ledger.usage().memory_bytes - before);
         Ok(())

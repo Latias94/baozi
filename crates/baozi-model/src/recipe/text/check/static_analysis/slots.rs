@@ -2,9 +2,9 @@ use std::ops::{Bound, RangeBounds};
 
 use crate::recipe::metadata::{
     BareNameRule, FieldDescriptor, FieldShape, MarkerPermission, RecordKind, ScalarWidth,
-    SlotDescriptor, ValueConstraint, ValueDimension,
+    SlotDescriptor, ValueConstraint, ValueDimension, VariantDescriptor,
 };
-use crate::recipe::text::sugar::{Rule, enum_message};
+use crate::recipe::text::sugar::{Rule, enum_message, variant_message};
 
 use super::constants::bare_number;
 use super::record_splices::{Element, SpliceTask};
@@ -12,6 +12,24 @@ use super::records::{RecordStack, RecordTask};
 use super::*;
 
 impl<'ast> Analyzer<'ast, '_, '_, '_> {
+    pub(super) fn external_token(&mut self, token: Token, rule: Rule) -> Result<(), TextError> {
+        self.legacy_name(token)?;
+        self.interpolation(token)?;
+        let tag = self.decoded_name(token)?;
+        let record = rule.record_descriptor().expect("externally tagged record");
+        let accepts_bare = |variant: &VariantDescriptor| {
+            variant.fields.is_empty() || rule.has_default_payload(variant.name)
+        };
+        if token.kind != Kind::Number && record.variant(&tag).is_some_and(accepts_bare) {
+            return Ok(());
+        }
+        self.error(
+            "bzi.unknown_enum",
+            token.span,
+            variant_message(record, &tag, accepts_bare),
+        )
+    }
+
     pub(super) fn queue_field(
         &mut self,
         fields: &[Field],

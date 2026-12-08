@@ -261,6 +261,76 @@ fn lints_are_positioned_and_pure_definition_libraries_are_exempt() {
 }
 
 #[test]
+fn assembly_body_uses_outer_geometry_through_visuals_collisions_and_expressions() {
+    let source = r#"bzi 1
+visual = box(15mm, 10mm, 10mm)
+hitbox = box(16mm, 11mm, 11mm)
+detail = box(8mm, 8mm, 8mm)
+assembly unit() {
+    node { name: body, source: visual, collision: hitbox, rigid_body: { kind: static } }
+    node { source: translate(detail, 20mm, 0mm, 0mm) }
+    unused = box(4mm, 4mm, 4mm)
+    node { source: unused, translate: [40mm, 0mm, 0mm] }
+}
+node { assembly: unit() }
+"#;
+    for (source, expected) in [
+        (source.to_owned(), None),
+        (
+            source.replace(
+                "assembly unit()",
+                "unused = box(2mm, 2mm, 2mm)\nassembly unit()",
+            ),
+            Some("unused"),
+        ),
+    ] {
+        let report = check(&source);
+        assert!(report.passed(), "{:#?}", report.diagnostics);
+        let unused: Vec<_> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "bzi.unused_def")
+            .collect();
+        assert_eq!(unused.len(), usize::from(expected.is_some()), "{unused:#?}");
+        if let Some(expected) = expected {
+            let span = unused[0].span.unwrap();
+            assert_eq!(&source[span.start..span.end], expected);
+            assert_eq!(span.start, source.find(expected).unwrap());
+        }
+    }
+}
+
+#[test]
+fn check_warns_when_an_unlit_material_sets_emissive_strength() {
+    for (material, expected) in [
+        ("unlit: true, emissive_strength: 2.0", true),
+        ("unlit: true", false),
+        ("unlit: false, emissive_strength: 2.0", false),
+    ] {
+        let source = format!(
+            "bzi 1\nmaterial m {{ base_color: [1,1,1,1], {material} }}\nbody = box(1m,1m,1m)\nnode {{ source: body, material: m }}\n"
+        );
+        let report = check(&source);
+        assert!(report.passed(), "{:#?}", report.diagnostics);
+        let warnings: Vec<_> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == TextDiagnosticSeverity::Warning)
+            .collect();
+        assert_eq!(warnings.len(), usize::from(expected), "{warnings:#?}");
+        if let Some(warning) = warnings.first() {
+            assert_eq!(warning.code, "bzi.unlit_emissive_strength");
+            assert_eq!(
+                warning.hint.as_deref(),
+                Some(
+                    "KHR_materials_unlit ignores emissive_strength in glTF; remove emissive_strength or set unlit: false."
+                )
+            );
+        }
+    }
+}
+
+#[test]
 fn unquoted_name_shadow_requires_a_scalar_binding() {
     let geometry = r#"bzi 1
 receiver = box(10mm, 10mm, 10mm)

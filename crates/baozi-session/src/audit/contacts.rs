@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use baozi_core::{NodeId, Scene};
 use baozi_eval::audit::{
-    ContactAuditConfig, ContactAuditReport, ContactBody, ContactClassification, ContactPairReport,
-    analyze_pose_contacts, analyze_scene_contacts,
+    ContactAnalysis, ContactAuditConfig, ContactAuditReport, ContactBody, ContactClassification,
+    ContactPairReport, analyze_pose_contacts, analyze_scene_contacts,
 };
 
 use crate::diagnostics::Findings;
@@ -32,22 +32,30 @@ impl Evaluation<'_, '_> {
         config
     }
 
-    pub(crate) fn contacts(
+    pub(crate) fn analyze_contacts(
+        &self,
+        prepared: &PreparedScene,
+        settings: &ContactConfig,
+    ) -> Result<ContactAnalysis, SessionError> {
+        let config = self.contact_config(prepared, settings);
+        let scene = &prepared.build.scene;
+        let cancel = Some(&self.control.cancellation);
+        match prepared.pose.as_ref() {
+            Some(pose) => analyze_pose_contacts(scene, pose, &config, cancel),
+            None => analyze_scene_contacts(scene, &config, cancel),
+        }
+        .map_err(eval_error)
+    }
+
+    pub(crate) fn audit_contacts(
         &self,
         prepared: &mut PreparedScene,
         settings: &ContactConfig,
     ) -> Result<(), SessionError> {
-        let config = self.contact_config(prepared, settings);
-        let scene = &prepared.build.scene;
-        let cancel = Some(&self.control.cancellation);
-        let analysis = match prepared.pose.as_ref() {
-            Some(pose) => analyze_pose_contacts(scene, pose, &config, cancel),
-            None => analyze_scene_contacts(scene, &config, cancel),
-        }
-        .map_err(eval_error)?;
+        let analysis = self.analyze_contacts(prepared, settings)?;
         record(
             &mut prepared.build.findings,
-            scene,
+            &prepared.build.scene,
             &analysis.report,
             settings,
         );

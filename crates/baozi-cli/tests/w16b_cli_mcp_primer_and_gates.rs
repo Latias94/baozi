@@ -241,11 +241,84 @@ fn broken_disk_module_keeps_mcp_reachable_and_accepts_a_verified_repair() {
 }
 
 #[test]
+fn mcp_build_contact_lint_defaults_to_lenient_export() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut server = mcp_stdio::Server::start(temp.path(), &["--init"]);
+    server.init("2025-03-26");
+    let applied = server.call("edit", json!({
+        "request_id":"export-probe", "expected_head":"force_latest", "ops":[{
+            "op":"replace_recipe", "recipe":"bzi 1\nbody = box(15mm, 20mm, 30mm)\nnode { source: body, ground: true }\n"
+        }]
+    }), false);
+    assert_eq!(applied["committed"], true);
+
+    let mut build = json!({"exports":[{"filename":"body.glb"}]});
+    let baseline = server.call("build", build.clone(), false);
+    build["lint"] = json!({"contact_config":{"enabled":true}});
+    let lenient = server.call("build", build.clone(), false);
+    assert_eq!(
+        lenient["artifacts"][0]["sha256"],
+        baseline["artifacts"][0]["sha256"]
+    );
+    let warnings: Vec<_> = lenient["new_findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["severity"] == "warning")
+        .map(|finding| finding["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(warnings, ["gltf.position_precision"], "{lenient}");
+    assert_eq!(lenient["data"]["exports"][0]["loss_occurred"], true);
+
+    build["lint"]["strict"] = json!(true);
+    let rejected = server.call("build", build, true);
+    assert_eq!(rejected["gate_failures"][0]["code"], "export_failed");
+    assert!(
+        rejected["gate_failures"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("gltf.position_precision"),
+        "{rejected}"
+    );
+    assert_eq!(rejected["artifacts"], json!([]));
+    server.finish(0);
+}
+
+#[test]
+fn mcp_build_renders_a_pbr_vlm_hud_png() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join("main.bzi"), MAIN).unwrap();
+    fs::write(dir.join("rotor.bzi"), rotor(30)).unwrap();
+    let mut server = mcp_stdio::Server::start(dir, &["--init", "--recipe", "main.bzi"]);
+    server.init("2025-03-26");
+    let render = |server: &mut mcp_stdio::Server, hud| {
+        let response = server.request(
+            json!("hud"),
+            "tools/call",
+            json!({
+                "name":"build", "arguments":{"renders":[{
+                    "filename":"hud.png", "mode":"pbr", "view":"front", "size":64, "vlm_hud":hud
+                }]}
+            }),
+        );
+        let receipt = mcp_stdio::tool_result(&response, false);
+        assert_eq!(receipt["artifacts"][0]["filename"], "hud.png");
+        let png = STANDARD
+            .decode(response["result"]["content"][1]["data"].as_str().unwrap())
+            .unwrap();
+        png_pixels(png)
+    };
+    assert_ne!(render(&mut server, true), render(&mut server, false));
+    server.finish(0);
+}
+
+#[test]
 fn cli_and_mcp_share_the_primer_and_keep_tool_discovery_compact() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let primer = run(dir, &["describe", "primer"]);
-    assert!(primer.len() <= 8_000 && !primer.trim().is_empty());
+    assert!(primer.len() < 7_200 && !primer.trim().is_empty());
     for token in [
         "loft",
         "subdivide",
@@ -257,13 +330,22 @@ fn cli_and_mcp_share_the_primer_and_keep_tool_discovery_compact() {
         "assembly",
         "project_decal",
         "collision_proxy",
+        "use \"./parts.bzi\" as parts",
+        "kind: bone_proximity, falloff: 4.0, max_influences: 4",
         "--shading",
     ] {
         assert!(primer.contains(token), "missing {token}");
     }
     assert!(run(dir, &["describe"]).contains("primer"));
     let collision = run(dir, &["describe", "collision_proxy"]);
-    assert!(collision.contains("convex_hull") && collision.contains("convex_decomposition"));
+    assert!(!collision.contains("sphere"), "{collision}");
+    for kind in ["box", "capsule", "convex_hull", "convex_decomposition"] {
+        assert!(collision.contains(kind), "{collision}");
+    }
+    let bake = run(dir, &["describe", "bake_surface_maps"]);
+    for token in ["persistence", "0.1..=0.9", "persistence_bp", "100..=900"] {
+        assert!(bake.contains(token), "{bake}");
+    }
 
     let mut server = mcp_stdio::Server::start(dir, &["--init"]);
     server.init("2025-03-26");

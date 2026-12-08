@@ -310,7 +310,7 @@ pub fn compile_recipe(
     };
     let roots = eval.instances(&recipe.roots, 1, None, None, None)?;
     eval.check_overlap(&roots);
-    eval.suppress_cutter_island_warnings()?;
+    eval.suppress_intermediate_island_warnings()?;
     let baked_textures = eval.generated_textures.baked_ids(&mut eval.ledger)?;
     eval.generated_textures.release_pixels(&mut eval.ledger);
     let Evaluator {

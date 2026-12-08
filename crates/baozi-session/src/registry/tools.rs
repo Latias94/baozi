@@ -210,7 +210,7 @@ fn build() -> Operation {
         .extend(Map::from_iter([
             ("action".into(), json!({"const": "build"})),
             ("revision".into(), revision()),
-            ("lint".into(), nullable(payloads::verify())),
+            ("lint".into(), nullable(payloads::build_lint())),
             ("pose".into(), payloads::pose()),
             ("materialize".into(), nullable(payloads::materialize())),
         ]));

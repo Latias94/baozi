@@ -1,6 +1,11 @@
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
-use super::DefaultHint::{Bool, EmptyArray, Float, Vector};
+use crate::recipe::conditioning::{
+    default_decomposition_max_concavity, default_decomposition_max_hulls,
+    default_decomposition_resolution,
+};
+
+use super::DefaultHint::{Bool, EmptyArray, Float, Unsigned, Vector};
 use super::RecordKind as R;
 use super::slots::*;
 use super::{RecordDescriptor, SlotDescriptor, VariantDescriptor};
@@ -115,10 +120,19 @@ pub(super) static CONVEX_HULL: RecordDescriptor = RecordDescriptor::plain(&[null
 )]);
 
 pub(super) static CONVEX_DECOMPOSITION: RecordDescriptor = RecordDescriptor::plain(&[
-    req("max_hulls", U32.number_range(Included(1.0), Included(32.0))),
-    req("max_concavity", POSITIVE),
-    req(
+    opt(
+        "max_hulls",
+        U32.number_range(Included(1.0), Included(32.0)),
+        Unsigned(default_decomposition_max_hulls() as u64),
+    ),
+    opt(
+        "max_concavity",
+        POSITIVE,
+        Float(default_decomposition_max_concavity()),
+    ),
+    opt(
         "resolution",
         U32.number_range(Included(4.0), Included(32.0)),
+        Unsigned(default_decomposition_resolution() as u64),
     ),
 ]);

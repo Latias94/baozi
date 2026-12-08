@@ -218,6 +218,15 @@ impl Lowerer<'_, '_> {
             }
         };
         let scalar = match scalar {
+            Json::String(tag) if rule.has_default_payload(&tag) => {
+                self.json_bytes.add(4)?;
+                self.json_bytes.field(&tag, false)?;
+                let id = self.map.key(id, &tag, self.ledger)?;
+                self.origin(id, span, Some(span))?;
+                let mut value = Map::new();
+                self.insert(&mut value, tag, Json::Object(Map::new()))?;
+                return Ok(Json::Object(value));
+            }
             Json::String(name) if rule.slot().is_some_and(|slot| slot.resolve_part_shape_name) => {
                 Json::String(self.selector_shape_name(name, span)?)
             }

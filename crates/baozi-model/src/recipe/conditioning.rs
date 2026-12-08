@@ -62,11 +62,14 @@ pub enum CollisionProxyKind {
     },
     /// Convex enclosures of recursively split regions of a closed solid.
     ConvexDecomposition {
-        /// Maximum number of hulls (`1..=32`).
+        /// Maximum number of hulls (`1..=32`, defaults to 4).
+        #[serde(default = "default_decomposition_max_hulls")]
         max_hulls: u32,
-        /// Positive relative hull volume excess at which splitting stops.
+        /// Positive relative hull volume excess at which splitting stops. Defaults to `0.02`.
+        #[serde(default = "default_decomposition_max_concavity")]
         max_concavity: f64,
-        /// Plane sampling resolution (`4..=32`).
+        /// Plane sampling resolution (`4..=32`, defaults to 8).
+        #[serde(default = "default_decomposition_resolution")]
         resolution: u32,
     },
 }
@@ -92,6 +95,18 @@ impl CollisionProxyKind {
         };
         Err(ModelError::new(ModelErrorKind::InvalidRecipe, message))
     }
+}
+
+pub(super) const fn default_decomposition_max_hulls() -> u32 {
+    4
+}
+
+pub(super) const fn default_decomposition_max_concavity() -> f64 {
+    0.02
+}
+
+pub(super) const fn default_decomposition_resolution() -> u32 {
+    8
 }
 
 pub(super) fn default_proxy_segments() -> u32 {

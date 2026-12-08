@@ -47,7 +47,8 @@ Records use `key: value` and calls use `key = value` for named arguments.
   `difference(base, cutter)`, or `intersect`. With `base | place_on_top(cap, gap = 1mm, center_xy = false)`,
   the result is a `group` containing both `base` and the shifted `cap`. Place the group once.
   The cap keeps its horizontal offset. Use `center_xy = true` to center it.
-- Use dot access for module members. Define pure functions with `fn`, reusable shapes or records
+- Prefix local imports with `./`, as in `use "./parts.bzi" as parts`. Built-in modules use `std/`.
+  Use dot access for module members. Define pure functions with `fn`, reusable shapes or records
   with `part`, and placement hierarchies with `assembly`.
 
 ```bzi
@@ -76,7 +77,8 @@ mutate an outer `let`. For example, use
   `polyline.points` use `[0, 1]` UV coordinates. `u` increases from `0` to `1` along `u_axis`.
   `v` runs from `0` (bottom, `-v_axis`) to `1` (top, `+v_axis`). `mode = atlas` (alias
   `texture_bake`) writes into the material texture. `mode = mesh_card` adds geometry to unskinned placements only.
-- Declare a `skeleton` with a joint hierarchy. Use `skin: { skeleton: rig, weights: { kind: bone_proximity } }`
+- Declare a `skeleton` with a joint hierarchy. Use
+  `skin: { skeleton: rig, weights: { kind: bone_proximity, falloff: 4.0, max_influences: 4 } }`
   on a mesh or a `group` placement. Joint transforms use the skinned node's local frame.
   Meshes in the group share one skeleton instance. Use typed
   `time` values (`s` or `ms`) in `motion` start and duration fields or `animation` timestamps.
@@ -84,8 +86,9 @@ mutate an outer `let`. For example, use
   joint to `position`, `velocity`, `torque`, or `passive`. A revolute position drive uses
   `actuator: { mode: position, kp: 80Nm/rad, kd: 8Nms/rad, gear: 2, effort: 40Nm }`.
   Give `limits`, `armature`, `mimic`, and `qpos0` units matching the joint kind. Use
-  `node { name: tcp, site: true }` for a massless reference frame and `collision_proxy` with
-  `convex_hull` or `convex_decomposition` for collision shapes.
+  `node { name: tcp, site: true }` for a massless reference frame. For `collision_proxy`, use
+  `kind: box`, `capsule`, `convex_hull`, or `convex_decomposition`. Tune the convex kinds with a
+  record such as `kind: { convex_hull: { max_vertices: 32 } }`.
 
 ## CLI and MCP
 

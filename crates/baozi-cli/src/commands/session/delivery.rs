@@ -238,6 +238,7 @@ pub(super) fn output_plan(
             show_overlay: None,
             ssao: args.ssao.then_some(true),
             show_dimensions: args.show_dimensions.then_some(true),
+            vlm_hud: None,
             studio_ibl: args.inspection.studio_ibl.then_some(true),
             focus_part: args.inspection.focus_part.clone(),
             ghost_alpha: args.inspection.ghost_alpha,

@@ -1,5 +1,5 @@
 use baozi_eval::audit::{ContactAuditConfig, KinematicSweepConfig};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{FindingSeverity, error::invalid};
 
@@ -144,7 +144,7 @@ impl Default for KinematicSweepSpec {
 pub struct VerifySpec {
     /// Reject a finding at or above this severity.
     pub fail_on: FindingSeverity,
-    /// Reject truncated diagnostics and exhausted preview texture budgets.
+    /// Reject export losses, truncated diagnostics, and exhausted preview texture budgets.
     pub strict: bool,
     /// Override the target's suggested maximum texture dimension.
     pub max_texture_size: Option<u32>,
@@ -174,6 +174,39 @@ impl Default for VerifySpec {
 }
 
 impl VerifySpec {
+    pub(crate) fn build_default() -> Self {
+        Self {
+            strict: false,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn deserialize_build_lint<'de, D: Deserializer<'de>>(
+        de: D,
+    ) -> Result<Option<Self>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(
+            remote = "VerifySpec",
+            default = "VerifySpec::build_default",
+            deny_unknown_fields
+        )]
+        struct BuildVerify {
+            fail_on: FindingSeverity,
+            strict: bool,
+            max_texture_size: Option<u32>,
+            for_export: Option<String>,
+            contact_config: ContactConfig,
+            pose: PoseRequest,
+            kinematic_sweep: Option<KinematicSweepSpec>,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(transparent)]
+        struct BuildLint(#[serde(with = "BuildVerify")] VerifySpec);
+
+        Ok(Option::<BuildLint>::deserialize(de)?.map(|BuildLint(verify)| verify))
+    }
+
     pub(crate) fn validate(&self) -> Result<(), crate::SessionError> {
         let config = &self.contact_config;
         if self.max_texture_size == Some(0)
