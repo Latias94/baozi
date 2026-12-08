@@ -1,5 +1,5 @@
 use super::*;
-use crate::recipe::metadata::{self, MutualExclusionGroup};
+use crate::recipe::metadata::MutualExclusionGroup;
 use crate::recipe::text::sugar;
 use crate::recipe::text::sugar::positional::{profile_pipe_field, unsupported_profile_pipe};
 use crate::recipe::text::types;
@@ -143,11 +143,11 @@ impl<'a> Lowerer<'a, '_> {
                     "`when` requires a pipe input",
                 ));
             };
-            if !matches!(value.ty, Ty::Shape | Ty::Profile) {
+            if !matches!(value.ty, Ty::Shape | Ty::Profile | Ty::Frame) {
                 return Err(TextError::coded(
                     "bzi.type_mismatch",
                     stage.span,
-                    "`when` requires a shape or profile",
+                    "`when` requires a shape, profile, or frame",
                 ));
             }
             let value = self.eval(condition)?;
@@ -181,13 +181,32 @@ impl<'a> Lowerer<'a, '_> {
                 let dest = destination(self)?;
                 self.profile_node(stage, profile, input_span, dest)?
             }
+            Some((
+                Typed {
+                    value: Val::Frame(frame),
+                    ..
+                },
+                _,
+            )) => {
+                self.step(stage.span)?;
+                if let Form::Call(head, args) = &stage.kind
+                    && sugar::frame_kind(head.text(self.source)).is_some()
+                {
+                    return self.eval_frame(*head, args, Some(frame), stage.span);
+                }
+                return Err(TextError::coded(
+                    "bzi.pipe_stage",
+                    stage.span,
+                    "a frame pipe requires translate_frame or rotate_frame",
+                ));
+            }
             Some((value, span)) => {
                 let Val::Shape(source) = value.value else {
                     return Err(TextError::coded(
                         "bzi.type_mismatch",
                         span,
                         format!(
-                            "left side of `|` must be a shape or profile, found {}",
+                            "left side of `|` must be a shape, profile, or frame, found {}",
                             value.ty,
                         ),
                     ));
@@ -199,7 +218,10 @@ impl<'a> Lowerer<'a, '_> {
                 let is_node = match &stage.kind {
                     Form::Call(head, _) => {
                         let name = head.text(self.source);
-                        !types::is_builtin(name) && self.callable(*head).is_none()
+                        !types::is_builtin(name)
+                            && sugar::frame_kind(name).is_none()
+                            && name != "polyline_3d"
+                            && self.callable(*head).is_none()
                     }
                     Form::Tagged(head, _) => !matches!(head.text(self.source), "profile" | "path"),
                     _ => false,
@@ -253,17 +275,20 @@ impl<'a> Lowerer<'a, '_> {
                 }
                 let destination = self.destination(destination, span, raw)?;
                 let id = self.begin_definition(&destination, span)?;
+                let bytes = self.json_bytes.len;
                 let mut json = self.eval_node_call(*head, args, id, upstream)?;
+                self.lower_frame_operation(&mut json, bytes, span)?;
                 self.complete_segments(&mut json, id, span)?;
                 self.store_node(destination, json)
             }
             Form::Tagged(head, fields) => {
                 let raw = head.text(self.source);
-                let variant = metadata::node_op(raw).ok_or_else(|| {
+                let variant = sugar::bzi_node_op(raw).ok_or_else(|| {
                     TextError::invalid(head.span, format!("unknown shape operation {raw:?}"))
                 })?;
                 let destination = self.destination(destination, span, raw)?;
                 let id = self.begin_definition(&destination, span)?;
+                let bytes = self.json_bytes.len;
                 let mut json = self.record(
                     fields,
                     Rule::Record(Record::Node),
@@ -271,6 +296,7 @@ impl<'a> Lowerer<'a, '_> {
                     Some(*head),
                     upstream,
                 )?;
+                self.lower_frame_operation(&mut json, bytes, span)?;
                 if raw == "align"
                     && !variant.fields.iter().any(|field| {
                         matches!(
@@ -467,7 +493,7 @@ impl<'a> Lowerer<'a, '_> {
         )
     }
 
-    fn counted_name(
+    pub(super) fn counted_name(
         &mut self,
         name: std::fmt::Arguments<'_>,
         span: TextSpan,

@@ -64,6 +64,14 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         dimension: ValueDimension,
         stack: &mut RecordStack<'ast>,
     ) -> Result<(), TextError> {
+        if crate::recipe::text::sugar::axis_slot(slot)
+            && crate::recipe::text::sugar::signed_axis(value, self.source).is_some()
+        {
+            return Ok(());
+        }
+        if slot.is_frame_spec() {
+            return self.frame_slot(value, stack);
+        }
         if matches!(value.kind, Form::Param(_) | Form::Expr(_)) {
             return self.marker(value, slot);
         }

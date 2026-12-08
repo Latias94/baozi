@@ -1,7 +1,8 @@
 use super::super::types::Dim;
+use super::bzi_record;
 use crate::recipe::metadata::{
-    self, BareNameRule, Discriminator, FieldDescriptor, FieldShape, MarkerPermission,
-    RecordDescriptor, ScalarWidth, SlotDescriptor, ValueDimension,
+    BareNameRule, Discriminator, FieldDescriptor, FieldShape, MarkerPermission, RecordDescriptor,
+    ScalarWidth, SlotDescriptor, ValueDimension,
 };
 
 pub(in crate::recipe::text) use crate::recipe::metadata::RecordKind as Record;
@@ -142,7 +143,14 @@ impl Rule {
     }
 
     pub(in crate::recipe::text) fn record_descriptor(self) -> Option<&'static RecordDescriptor> {
-        self.record_kind().map(metadata::record)
+        if self.is_frame_spec() {
+            return Some(RecordDescriptor::bzi_frame_spec());
+        }
+        self.record_kind().map(bzi_record)
+    }
+
+    pub(in crate::recipe::text) fn is_frame_spec(self) -> bool {
+        self.slot().is_some_and(SlotDescriptor::is_frame_spec)
     }
 
     pub(in crate::recipe::text) fn tag(self) -> Option<&'static str> {

@@ -1,10 +1,11 @@
 use super::*;
 use crate::recipe::text::modules::Export;
 use crate::recipe::text::parser::TypeExpr;
-use crate::recipe::text::{decode, types, units};
+use crate::recipe::text::{decode, sugar, types, units};
 use std::borrow::Cow;
 
 mod binding;
+mod frames;
 mod sketch;
 
 impl<'a> Lowerer<'a, '_> {
@@ -106,6 +107,14 @@ impl<'a> Lowerer<'a, '_> {
             }
             Form::Call(head, args) if types::is_builtin(head.text(self.source)) => {
                 self.eval_builtin_call(*head, args, None, span)
+            }
+            Form::Call(head, args) if sugar::frame_kind(head.text(self.source)).is_some() => {
+                self.eval_frame(*head, args, None, span)
+            }
+            Form::Call(head, args)
+                if head.text(self.source) == "polyline_3d" && self.callable(*head).is_none() =>
+            {
+                self.eval_rounded_path(*head, args, span)
             }
             Form::Call(head, args) if self.callable(*head).is_some() => {
                 self.call(*head, args, span)
@@ -656,7 +665,9 @@ pub(super) fn charge_value(value: &Val, ledger: &mut ModelLedger) -> Result<(), 
         Val::String(name) | Val::Shape(name) | Val::Material(name) => {
             ledger.charge_memory(name.len())
         }
-        Val::Profile(value) | Val::Path(value) => decode::charge_decode(ledger, value),
+        Val::Profile(value) | Val::Path(value) | Val::Frame(value) => {
+            decode::charge_decode(ledger, value)
+        }
         _ => Ok(()),
     }
 }

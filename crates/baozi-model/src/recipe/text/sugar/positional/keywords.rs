@@ -3,12 +3,13 @@ use std::borrow::Cow;
 use super::{NamedCall, PositionalArg, PositionalLayout, Record};
 use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
-use crate::recipe::metadata::{self, Discriminator, FieldDescriptor};
+use crate::recipe::metadata::{Discriminator, FieldDescriptor};
 use crate::recipe::text::lexer::{Kind, Token};
 use crate::recipe::text::parameters::decode_text;
 use crate::recipe::text::parser::{Form, Value};
 use crate::recipe::text::sugar::{
-    ALIGN_AXES, FlattenedRecord, field_alias, flattened_record, inferred_segments, uniform_radius,
+    ALIGN_AXES, FlattenedRecord, bzi_record, field_alias, flattened_record, inferred_segments,
+    uniform_radius,
 };
 use crate::recipe::text::{TextError, TextSpan, push};
 
@@ -159,7 +160,7 @@ impl NamedCall {
         }
         let flat = flattened_record(self.record, Some(self.variant));
         let inner_variant = if let Some(flat) = flat
-            && let Discriminator::Internal(tag) = metadata::record(flat.inner).discriminator
+            && let Discriminator::Internal(tag) = bzi_record(flat.inner).discriminator
             && let Some(named) = named.iter().find(|named| named.name == tag.name)
             && let Form::Scalar(token) = named.value.kind
         {
@@ -172,7 +173,7 @@ impl NamedCall {
             control.check()?;
             ledger.charge_work(1)?;
             let outer = lookup(self.record, Some(self.variant), &arg.name).filter(|field| {
-                !matches!(metadata::record(self.record).discriminator,
+                !matches!(bzi_record(self.record).discriminator,
                     Discriminator::Internal(tag) if tag.name == field.name)
             });
             let (field, flattened) = if let Some(field) = outer {
@@ -275,7 +276,7 @@ impl NamedCall {
             ));
         }
         if !bound.keywords.is_empty() {
-            let descriptor = metadata::record(self.record);
+            let descriptor = bzi_record(self.record);
             let local = descriptor
                 .variant(self.variant)
                 .map_or(&[][..], |variant| variant.fields);
@@ -304,7 +305,7 @@ impl NamedCall {
 }
 
 fn lookup(record: Record, variant: Option<&str>, key: &str) -> Option<&'static FieldDescriptor> {
-    let descriptor = metadata::record(record);
+    let descriptor = bzi_record(record);
     let key = field_alias(record, variant, key).unwrap_or(key);
     super::super::record_field(descriptor, variant, key)
 }

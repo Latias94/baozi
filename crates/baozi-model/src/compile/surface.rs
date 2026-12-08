@@ -20,14 +20,17 @@ mod compose;
 mod layers;
 mod live;
 mod materials;
+mod projection;
 
 use layers::Layers;
 pub(super) use live::retain_live_atlases;
 use materials::{Palette, Rebind, rebind};
+use projection::ResolvedProjection;
 
 pub(super) struct SurfaceStack {
     previous: Option<Arc<Self>>,
     name: String,
+    projector: Option<ResolvedProjection>,
     resolution: u32,
     authored_resolution: u32,
     gutter_px: u32,
@@ -38,14 +41,13 @@ pub(super) struct SurfaceStack {
 }
 
 impl SurfaceStack {
-    fn names(&self, ledger: &mut ModelLedger) -> Result<Vec<&str>, ModelError> {
-        let mut names = buffer(self.len, ledger)?;
-        names.extend(
-            std::iter::successors(Some(self), |stack| stack.previous.as_deref())
-                .map(|stack| stack.name.as_str()),
-        );
-        names.reverse();
-        Ok(names)
+    fn stages(&self, ledger: &mut ModelLedger) -> Result<Vec<&Self>, ModelError> {
+        let mut stages = buffer(self.len, ledger)?;
+        stages.extend(std::iter::successors(Some(self), |stack| {
+            stack.previous.as_deref()
+        }));
+        stages.reverse();
+        Ok(stages)
     }
 }
 
@@ -55,17 +57,21 @@ impl Evaluator<'_, '_> {
         op: &NodeDef,
         name: &str,
     ) -> Result<Evaluated, ModelError> {
-        if let NodeDef::ProjectDecal { mode, lift_m, .. } = op {
+        let projector = if let NodeDef::ProjectDecal { mode, lift_m, .. } = op {
             let lift = lift_m.unwrap_or(0.00005);
             if !(lift > 0.0 && lift <= 0.01) {
                 return Err(invalid(
                     "decal lift_m must be finite and in (0, 0.01] meters",
                 ));
             }
+            let projection = self.resolve_projection(op)?;
             if *mode == DecalMode::MeshCard {
-                return self.eval_decal_card(op, name, lift);
+                return self.eval_decal_card(op, name, lift, &projection);
             }
-        }
+            Some(projection)
+        } else {
+            None
+        };
         let (source, resolution, authored_resolution, gutter_px, angle) = match op {
             NodeDef::AutoUv {
                 source,
@@ -161,6 +167,7 @@ impl Evaluator<'_, '_> {
         value.surface = Some(Arc::new(SurfaceStack {
             previous,
             name: name.to_owned(),
+            projector,
             resolution,
             authored_resolution,
             gutter_px,
@@ -219,7 +226,7 @@ impl Evaluator<'_, '_> {
         let old = delivered_triangles(original, &mut self.ledger, self.control)?;
         let mut layers = Layers::prepare(
             self.recipe,
-            &stack.names(&mut self.ledger)?,
+            &stack.stages(&mut self.ledger)?,
             original,
             &old,
             stack.authored_resolution,

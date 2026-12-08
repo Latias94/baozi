@@ -168,6 +168,7 @@ impl Roles<'_, '_, '_> {
             Statement::Name(value)
             | Statement::Roots(value)
             | Statement::Params(value)
+            | Statement::UpAxis(value)
             | Statement::ChordTolerance(value)
             | Statement::Append { value, .. }
             | Statement::Let { value, .. }

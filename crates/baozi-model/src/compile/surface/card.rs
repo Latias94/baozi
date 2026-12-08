@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use baozi_core::{AlphaMode, Material, PbrMetallicRoughness, TextureBinding, TextureRole};
 
-use super::{Decal, Evaluated, Evaluator, buffer, invalid, surface_name};
+use super::{Decal, Evaluated, Evaluator, ResolvedProjection, buffer, invalid, surface_name};
 use crate::budget::{ModelLedger, overflow};
 use crate::csg::CsgControl;
 use crate::error::{DiagnosticSeverity, ModelDiagnostic, ModelError};
@@ -39,12 +39,12 @@ impl Evaluator<'_, '_> {
         op: &NodeDef,
         name: &str,
         lift: f64,
+        projector: &ResolvedProjection,
     ) -> Result<Evaluated, ModelError> {
         let NodeDef::ProjectDecal {
             source,
             resolution,
             face_selector,
-            projection,
             pattern,
             ..
         } = op
@@ -59,10 +59,16 @@ impl Evaluator<'_, '_> {
         let input = self.eval(source)?;
         let (mesh, _) = self.modifier_input(source, None)?;
         let mut value = input.as_ref().clone();
-        let decal = Decal::new(projection, pattern, &mut self.ledger, self.control)?;
-        let faces = face_selector.select_with_origin(
+        let decal = Decal::new(
+            &projector.projection,
+            pattern,
+            &mut self.ledger,
+            self.control,
+        )?;
+        let faces = face_selector.select_with_origin_filtered(
             &mesh,
             Some(source),
+            projector.facing.as_ref(),
             &mut self.ledger,
             self.control,
         )?;

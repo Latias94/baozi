@@ -36,6 +36,7 @@ mod sugar;
 mod types;
 mod units;
 
+pub(super) use check::validate_frame_dependencies;
 pub use check::{
     LoopIterValue, TextCheckReport, TextCheckStats, TextDiagnostic, TextDiagnosticSeverity,
     check_recipe_bzi, check_recipe_bzi_with_cli_params, check_recipe_graph,

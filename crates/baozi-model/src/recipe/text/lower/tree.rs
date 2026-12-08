@@ -276,6 +276,12 @@ impl<'a> Lowerer<'a, '_> {
                         if let Some(canonical) = canonical {
                             key = self.copy_string(canonical)?;
                         }
+                        if frame.rule.is_frame_spec() && frame.variant == Some("explicit") {
+                            let canonical = sugar::frame_field_alias(&key);
+                            if canonical != key {
+                                key = self.copy_string(canonical)?;
+                            }
+                        }
                         if frame.pipe_key == Some(key.as_str()) {
                             return Err(TextError::invalid(
                                 key_span,
@@ -464,7 +470,16 @@ impl<'a> Lowerer<'a, '_> {
                 .and_then(|record| record.variant(op))
                 .map(|variant| variant.name)
         } else {
-            self.authored_variant(rule, fields)
+            let variant = self.authored_variant(rule, fields);
+            if rule.is_frame_spec() && self.sibling(fields, &["kind"]).is_none() {
+                let span = fields
+                    .first()
+                    .map_or(TextSpan::new(0, 0), |field| field.value.span);
+                self.generated_field(&mut object, id, "kind", "explicit", span)?;
+                Some("explicit")
+            } else {
+                variant
+            }
         };
         if let Some(token) = tag {
             if let Some(field) = rule.tag() {

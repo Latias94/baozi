@@ -1,5 +1,7 @@
 //! Semantic selectors over logical polygon faces and manifold edges.
 
+use std::cell::Cell;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ModelLedger;
@@ -8,6 +10,7 @@ use crate::error::{ModelError, ModelErrorKind};
 use crate::material::MaterialSlotId;
 use crate::math::{Vec3D, dot, is_finite, length, normalize};
 use crate::mesh::{BoundaryNormals, EdgeId, Face, FaceId, HalfEdge, PolyMesh};
+use crate::recipe::UpAxis;
 
 mod diagnostics;
 mod semantics;
@@ -17,17 +20,36 @@ pub(crate) use diagnostics::{explain_edge_mismatch, explain_face_mismatch};
 const FLAT_ANGLE_TOLERANCE_DEG: f64 = 1e-9;
 const SHARP_ANGLE_DEG: f64 = 30.0;
 
+thread_local! {
+    static RECIPE_UP_AXIS: Cell<UpAxis> = const { Cell::new(UpAxis::PosY) };
+}
+
+/// Sets the semantic axis for synchronous kernel selection in a recipe operation.
+/// The guard preserves the outer axis across nested operations and unwinding.
+pub(crate) fn with_recipe_up_axis<T>(axis: UpAxis, run: impl FnOnce() -> T) -> T {
+    struct Reset(UpAxis);
+
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            RECIPE_UP_AXIS.set(self.0);
+        }
+    }
+
+    let _reset = Reset(RECIPE_UP_AXIS.replace(axis));
+    run()
+}
+
 /// Predicate over logical polygon faces.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum FaceSelector {
     /// Matches every logical face.
     All,
-    /// Matches faces whose delivered normals lie within 15 degrees of +Y.
+    /// Matches faces within 15 degrees of the recipe's up direction (+Y by default).
     Top,
-    /// Matches faces whose delivered normals lie within 15 degrees of -Y.
+    /// Matches faces within 15 degrees of the direction opposite recipe up.
     Bottom,
-    /// Matches faces whose delivered normals lie within 15 degrees of the XZ plane.
+    /// Matches faces whose normals lie within 15 degrees of the horizontal plane.
     Sides,
     /// Matches faces with provenance from the named definition.
     FromPart(String),
@@ -63,9 +85,44 @@ pub enum FaceSelector {
 }
 
 impl FaceSelector {
+    pub(crate) fn check_json_depth(&self, depth: usize) -> Result<(), ModelError> {
+        use crate::builder::check_json_depth;
+        check_json_depth(depth)?;
+        match self {
+            Self::Not(inner) => inner.check_json_depth(depth + 1),
+            Self::And(items) | Self::Or(items) => {
+                check_json_depth(depth + 1)?;
+                items
+                    .iter()
+                    .try_for_each(|item| item.check_json_depth(depth + 2))
+            }
+            Self::Facing { .. } | Self::InBox { .. } => check_json_depth(depth + 3),
+            Self::AreaGt(_) | Self::Tag(_) | Self::Material(_) | Self::FromPart(_) => {
+                check_json_depth(depth + 1)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn normalize_frame_selector(&mut self) -> Result<(), ModelError> {
+        use crate::builder::normalize_numbers;
+        match self {
+            Self::Facing { dir, angle_tol_deg } => {
+                normalize_numbers(dir.iter_mut().chain([angle_tol_deg]))
+            }
+            Self::InBox { min, max } => normalize_numbers(min.iter_mut().chain(max)),
+            Self::AreaGt(area) => normalize_numbers([area]),
+            Self::And(selectors) | Self::Or(selectors) => selectors
+                .iter_mut()
+                .try_for_each(Self::normalize_frame_selector),
+            Self::Not(selector) => selector.normalize_frame_selector(),
+            _ => Ok(()),
+        }
+    }
+
     /// Returns matching face IDs in arena order.
     pub fn select(&self, mesh: &PolyMesh) -> Result<Vec<FaceId>, ModelError> {
-        self.select_with_work(mesh, SelectionWork::default())
+        self.select_with_work(mesh, None, SelectionWork::default())
     }
 
     pub(crate) fn select_with_origin(
@@ -75,18 +132,39 @@ impl FaceSelector {
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Vec<FaceId>, ModelError> {
-        self.select_with_work(mesh, SelectionWork::new(ledger, control, implicit_origin))
+        self.select_with_origin_filtered(mesh, implicit_origin, None, ledger, control)
+    }
+
+    pub(crate) fn select_with_origin_filtered(
+        &self,
+        mesh: &PolyMesh,
+        implicit_origin: Option<&str>,
+        filter: Option<&Self>,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Vec<FaceId>, ModelError> {
+        self.select_with_work(
+            mesh,
+            filter,
+            SelectionWork::new(ledger, control, implicit_origin),
+        )
     }
 
     fn select_with_work(
         &self,
         mesh: &PolyMesh,
+        filter: Option<&Self>,
         mut work: SelectionWork<'_>,
     ) -> Result<Vec<FaceId>, ModelError> {
         self.validate(&mut work)?;
+        if let Some(filter) = filter {
+            filter.validate(&mut work)?;
+        }
         let mut matches = Vec::new();
         Self::visit_faces(mesh, &mut work, |target, work| {
-            if self.matches(target, work)? {
+            if self.matches(target, work)?
+                && filter.map_or(Ok(true), |filter| filter.matches(target, work))?
+            {
                 work.push(&mut matches, target.id)?;
             }
             Ok(())
@@ -226,13 +304,13 @@ pub enum EdgeSelector {
     },
     /// Matches edges with an unsigned dihedral of at least 30 degrees.
     Sharp,
-    /// Matches edge directions within 15 degrees of the Y axis.
+    /// Matches edge directions within 15 degrees of the recipe's up axis.
     Vertical,
-    /// Matches edge directions within 15 degrees of the XZ plane.
+    /// Matches edge directions within 15 degrees of the horizontal plane.
     Horizontal,
-    /// Matches edges with exactly one incident boundary normal within 15 degrees of +Y.
+    /// Matches edges with exactly one incident boundary normal within 15 degrees of recipe up.
     TopRim,
-    /// Matches edges with exactly one incident boundary normal within 15 degrees of -Y.
+    /// Matches edges with exactly one incident boundary normal pointing within 15 degrees of down.
     BottomRim,
     /// Matches edges whose unsigned angle between incident normals is above the threshold.
     DihedralAngleGt(f64),
@@ -346,7 +424,7 @@ impl EdgeSelector {
             Self::BooleanSeam => Ok(target.is_boolean_seam()),
             Self::OnSeam { a, b } => target.on_seam(a, b, work),
             Self::Sharp => Ok(target.angle(work)?.abs() >= SHARP_ANGLE_DEG - 32.0 * f64::EPSILON),
-            Self::Vertical | Self::Horizontal => target.matches_axis(self),
+            Self::Vertical | Self::Horizontal => target.matches_axis(self, work.up_axis),
             Self::TopRim | Self::BottomRim => target.is_rim(self, work),
             Self::DihedralAngleGt(angle) => Ok(target.angle(work)?.abs() > *angle),
             Self::Convex => Ok(target.angle(work)? > FLAT_ANGLE_TOLERANCE_DEG),
@@ -412,6 +490,7 @@ struct SelectionWork<'a> {
     ledger: Option<&'a mut ModelLedger>,
     control: CsgControl<'a>,
     implicit_origin: Option<&'a str>,
+    up_axis: UpAxis,
     until_poll: usize,
 }
 
@@ -425,6 +504,7 @@ impl<'a> SelectionWork<'a> {
             ledger: Some(ledger),
             control,
             implicit_origin,
+            up_axis: RECIPE_UP_AXIS.get(),
             until_poll: 0,
         }
     }

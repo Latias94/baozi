@@ -211,6 +211,7 @@ fn write_document(
         !matches!(
             key.as_str(),
             "schema_version"
+                | "up_axis"
                 | "name"
                 | "params"
                 | "textures"
@@ -226,6 +227,21 @@ fn write_document(
     }
     writer.depth(1)?;
     writer.header()?;
+    if let Some(axis) = root.get("up_axis") {
+        let axis = match axis.as_str() {
+            Some("pos_y" | "y") => b"Y",
+            Some("pos_z" | "z") => b"Z",
+            _ => return Err(invalid("up_axis must be pos_y or pos_z")),
+        };
+        writer.lowered_field("up_axis", &root["up_axis"])?;
+        writer.token(b"option")?;
+        writer.raw(b" ")?;
+        writer.token(b"up_axis")?;
+        writer.equals()?;
+        writer.token(b"+")?;
+        writer.token(axis)?;
+        writer.raw(b"\n")?;
+    }
     if let Some(name) = root.get("name") {
         writer.lowered_field("name", name)?;
         writer.token(b"name")?;

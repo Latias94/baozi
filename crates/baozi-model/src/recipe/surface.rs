@@ -1,6 +1,97 @@
 use serde::{Deserialize, Serialize};
 
 use crate::math::Vec3D;
+use crate::selector::FaceSelector;
+
+/// An authored right-handed frame in the coordinate space of a definition.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FrameSpec {
+    /// Uses an explicit origin and two independent directions.
+    Explicit {
+        /// Origin in meters.
+        origin: Vec3D,
+        /// Direction of local +Z.
+        normal: Vec3D,
+        /// Projected into the plane to determine local +Y.
+        up: Vec3D,
+    },
+    /// Uses the area centroid and outward normal of selected coplanar faces.
+    Face {
+        /// Definition whose placed faces determine the frame.
+        source: String,
+        /// Selects the coplanar faces.
+        selector: FaceSelector,
+        /// Local +Y hint. Defaults to the recipe's up axis.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        up: Option<Vec3D>,
+    },
+    /// Reuses a named socket's position and axes.
+    Socket {
+        /// Definition containing the socket.
+        source: String,
+        /// Socket name local to the definition.
+        socket: String,
+    },
+    /// Translates along the base axes and rotates about the base normal.
+    Transform {
+        /// Frame to transform.
+        base: Box<FrameSpec>,
+        /// Translation along the base frame's X, Y and Z in meters.
+        #[serde(default, skip_serializing_if = "super::is_default")]
+        translate_local: Vec3D,
+        /// Right-handed rotation around local +Z in degrees.
+        #[serde(default, skip_serializing_if = "super::is_default")]
+        rotate_z_deg: f64,
+    },
+}
+
+impl FrameSpec {
+    pub(crate) fn normalize_floats(&mut self) -> Result<(), crate::ModelError> {
+        use crate::builder::normalize_numbers;
+        let mut frame = self;
+        loop {
+            match frame {
+                Self::Transform {
+                    base,
+                    translate_local,
+                    rotate_z_deg,
+                } => {
+                    normalize_numbers(translate_local.iter_mut().chain([rotate_z_deg]))?;
+                    frame = base;
+                }
+                Self::Explicit { origin, normal, up } => {
+                    return normalize_numbers(origin.iter_mut().chain(normal).chain(up));
+                }
+                Self::Face { up, selector, .. } => {
+                    normalize_numbers(up.iter_mut().flatten())?;
+                    return selector.normalize_frame_selector();
+                }
+                Self::Socket { .. } => return Ok(()),
+            }
+        }
+    }
+
+    pub(crate) fn check_json_depth(&self, mut depth: usize) -> Result<(), crate::ModelError> {
+        let mut frame = self;
+        loop {
+            crate::builder::check_json_depth(depth)?;
+            match frame {
+                Self::Transform { base, .. } => {
+                    crate::builder::check_json_depth(depth + 2)?;
+                    frame = base;
+                    depth += 1;
+                }
+                Self::Face { selector, .. } => {
+                    crate::builder::check_json_depth(depth + 2)?;
+                    return selector.check_json_depth(depth + 1);
+                }
+                Self::Explicit { .. } => return crate::builder::check_json_depth(depth + 2),
+                Self::Socket { .. } => return crate::builder::check_json_depth(depth + 1),
+            }
+        }
+    }
+}
 
 /// Where a projected decal's appearance is stored.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,11 +226,13 @@ pub enum DecalPattern {
         /// Printable ASCII and the symbols Ω, μ, ±, °, ⌀, and ×.
         text: String,
         /// Linear RGBA of the strokes.
+        #[serde(default = "default_text_color")]
         color: [f32; 4],
         /// Optional solid background over the projection rectangle.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         background: Option<[f32; 4]>,
         /// Stroke width as a fraction of the shorter projected dimension.
+        #[serde(default = "default_text_stroke_width")]
         stroke_width: f32,
     },
     /// Alternating bands rotated in the projection plane.
@@ -195,4 +288,12 @@ pub enum DecalPattern {
         /// Stroke width in normalized pattern coordinates.
         stroke_width: f32,
     },
+}
+
+fn default_text_color() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
+}
+
+fn default_text_stroke_width() -> f32 {
+    0.06
 }

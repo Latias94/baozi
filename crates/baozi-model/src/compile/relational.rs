@@ -4,7 +4,9 @@ use super::{Evaluated, Evaluator, Mount, Placement, Shape, union_bounds};
 use crate::error::{ModelError, ModelErrorKind};
 use crate::math::{IDENTITY, invert_affine, mul, mul_scalar, sub, translate};
 use crate::mating::{MatingPatch, anchor_normal};
-use crate::recipe::{ALIGN_AXES_REQUIRED, AlignAnchor, AttachToParent, AxisAlign, TransformDef};
+use crate::recipe::{
+    ALIGN_AXES_REQUIRED, AlignAnchor, AttachToParent, AxisAlign, TransformDef, UpAxis,
+};
 use crate::socket::{BuiltInAnchor, SocketFrame, SocketRef, align_child_to_target};
 
 impl Evaluator<'_, '_> {
@@ -97,7 +99,7 @@ impl Evaluator<'_, '_> {
             } => {
                 let target = self.resolve_socket(parent, parent_socket)?;
                 let pivot = self.resolve_socket(child, child_socket)?;
-                let patch = MatingPatch::socket(target, parent_socket, *gap);
+                let patch = MatingPatch::socket(target, parent_socket, *gap, self.recipe.up_axis);
                 (target, pivot, patch)
             }
         };
@@ -139,7 +141,12 @@ impl Evaluator<'_, '_> {
     ) -> Result<(SocketFrame, SocketFrame, MatingPatch), ModelError> {
         let target = self.anchor_frame(target, BuiltInAnchor::TopCenter)?;
         let pivot = self.anchor_frame(child, BuiltInAnchor::BottomCenter)?;
-        let patch = MatingPatch::socket(target, &SocketRef::Anchor(BuiltInAnchor::TopCenter), gap);
+        let patch = MatingPatch::socket(
+            target,
+            &SocketRef::Anchor(BuiltInAnchor::TopCenter),
+            gap,
+            self.recipe.up_axis,
+        );
         Ok((target, pivot, patch))
     }
 
@@ -158,7 +165,7 @@ impl Evaluator<'_, '_> {
                 AttachToParent::OnTop { gap } => {
                     let (top, bottom, patch) = self.stack_frames(&target, &child, *gap)?;
                     let mut offset = sub(top.origin(), bottom.origin());
-                    offset[1] += gap;
+                    offset[self.recipe.up_axis.index()] += gap;
                     (translate(offset), patch)
                 }
                 AttachToParent::Socket {
@@ -170,7 +177,7 @@ impl Evaluator<'_, '_> {
                     let child = self.resolve_socket(&child, child_socket)?;
                     (
                         align_child_to_target(&child, &target),
-                        MatingPatch::socket(target, parent_socket, *gap),
+                        MatingPatch::socket(target, parent_socket, *gap, self.recipe.up_axis),
                     )
                 }
             };
@@ -211,10 +218,14 @@ fn anchor(anchor: AlignAnchor, min: f64, max: f64) -> f64 {
 }
 
 impl MatingPatch {
-    fn socket(frame: SocketFrame, reference: &SocketRef, gap: f64) -> Self {
+    fn socket(frame: SocketFrame, reference: &SocketRef, gap: f64, up_axis: UpAxis) -> Self {
         Self {
             point: frame.origin(),
             normal: match reference {
+                SocketRef::Anchor(BuiltInAnchor::TopCenter) => Some(up_axis.direction()),
+                SocketRef::Anchor(BuiltInAnchor::BottomCenter) => {
+                    Some(mul_scalar(up_axis.direction(), -1.0))
+                }
                 SocketRef::Anchor(anchor) => anchor_normal(*anchor),
                 SocketRef::Named(_) => None,
             },

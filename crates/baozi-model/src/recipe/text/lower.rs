@@ -22,7 +22,9 @@ use super::{
 
 mod eval;
 mod expand;
+mod frames;
 mod geometry;
+mod options;
 mod parameters;
 mod shortcuts;
 mod syntax;
@@ -104,6 +106,7 @@ pub(super) fn lower<'a>(
     )?;
     let mut document = Map::new();
     lowerer.insert_fixed(&mut document, "schema_version", version)?;
+    lowerer.lower_up_axis(statements, &mut document)?;
     let overrides = match lowerer.hoist(
         statements,
         &mut document,
@@ -319,6 +322,7 @@ impl<'a> Lowerer<'a, '_> {
             Statement::Use { .. }
             | Statement::Params(_)
             | Statement::ChordTolerance(_)
+            | Statement::UpAxis(_)
             | Statement::Override { .. }
             | Statement::Callable(_) => {}
         }

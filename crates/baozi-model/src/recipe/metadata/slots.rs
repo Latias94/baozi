@@ -40,8 +40,14 @@ pub(super) const VEC3: SlotDescriptor = fixed(3, &F64);
 pub(super) const LENGTH2: SlotDescriptor = fixed(2, &METERS);
 pub(super) const LENGTH3: SlotDescriptor = fixed(3, &METERS);
 pub(super) const LENGTH_PAIRS: SlotDescriptor = array(&LENGTH2);
+pub(super) const FRAME_SPEC: SlotDescriptor =
+    SlotDescriptor::new(FieldShape::AnyOf(&[]), Other, ValueExpr, Disallowed);
 
 impl SlotDescriptor {
+    pub(crate) fn is_frame_spec(self) -> bool {
+        self == FRAME_SPEC
+    }
+
     const fn new(
         shape: FieldShape,
         dimension: ValueDimension,

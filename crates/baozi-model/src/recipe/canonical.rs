@@ -5,9 +5,9 @@ use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
 
-use super::{Recipe, SCHEMA_VERSION};
+use super::{Recipe, SCHEMA_VERSION, check_recipe_depth};
 use crate::budget::ModelLedger;
-use crate::builder::{check_json_depth, check_recipe_depth};
+use crate::builder::check_json_depth;
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 
@@ -298,6 +298,7 @@ pub(super) fn json_after_graph_validation(
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<String, ModelError> {
+    super::text::validate_frame_dependencies(recipe, ledger, control)?;
     encode(recipe, Some(ledger), usize::MAX, true, control)
 }
 
@@ -694,6 +695,19 @@ pub(super) fn normalize(mut recipe: Recipe) -> Result<Recipe, ModelError> {
         return Err(error);
     }
     crate::builder::normalize_fields(&mut recipe)?;
+    for node in recipe.defs.values_mut() {
+        if let super::NodeDef::ProjectDecal {
+            frame,
+            max_angle_deg,
+            ..
+        } = node
+        {
+            crate::builder::normalize_numbers(max_angle_deg)?;
+            if let Some(frame) = frame {
+                frame.normalize_floats()?;
+            }
+        }
+    }
     Ok(recipe)
 }
 

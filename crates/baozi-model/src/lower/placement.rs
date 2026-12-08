@@ -1,12 +1,15 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use baozi_core::{CollisionRole, MeshInstanceId, Node, NodeId};
+use baozi_core::{CollisionRole, MeshInstanceId, Node, NodeId, SceneSpace};
 
 use super::{SceneLowerer, core_matrix, core_trs, geometry, node_matrix, scene_error};
 use crate::budget::overflow;
 use crate::compile::{Placement, Shape};
 use crate::error::{ModelError, ModelErrorKind};
+use crate::external::{
+    convert_external_material_uvs, convert_external_primitive_uvs, scene_space_matrix,
+};
 use crate::material::MaterialSlotId;
 use crate::math::{IDENTITY, Mat4D, det3, dot, invert_affine, mul};
 use crate::ops::decal::card::DecalCard;
@@ -82,6 +85,29 @@ pub(super) struct PendingDecalCard {
 
 impl SceneLowerer<'_> {
     pub(crate) fn finish_decal_cards(&mut self) -> Result<(), ModelError> {
+        self.emit_decal_cards()?;
+        if self.scene.space == SceneSpace::BLENDER {
+            // All procedural and imported surfaces are evaluated in top-left UVs.
+            // Deliver the bottom-left UV parameterization specified by SceneSpace::BLENDER.
+            convert_external_material_uvs(
+                self.scene.space,
+                &mut self.scene.materials,
+                self.control,
+            )?;
+            for mesh in &mut self.scene.meshes {
+                for primitive in &mut mesh.primitives {
+                    self.control.check()?;
+                    for channel in &primitive.texcoords {
+                        self.ledger.charge_work(channel.values.len())?;
+                    }
+                    convert_external_primitive_uvs(self.scene.space, primitive, self.control)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_decal_cards(&mut self) -> Result<(), ModelError> {
         if self.decal_cards.is_empty() {
             return Ok(());
         }
@@ -495,6 +521,14 @@ impl SceneLowerer<'_> {
             }
             Shape::Group(_) => return Ok(None),
             Shape::External(external) => {
+                let residual = if self.scene.space == SceneSpace::BLENDER {
+                    mul(
+                        &residual,
+                        &invert_affine(&scene_space_matrix(self.scene.space)?)?,
+                    )
+                } else {
+                    residual
+                };
                 if let Some(role) = link_role {
                     self.external_on_link(&external.scene, node, &residual, material, role)?;
                 } else {

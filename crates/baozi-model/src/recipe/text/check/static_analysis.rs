@@ -21,6 +21,7 @@ mod bindings;
 mod constants;
 mod definitions;
 mod expressions;
+mod frames;
 mod geometry;
 mod record_splices;
 mod records;
@@ -140,6 +141,7 @@ pub(in crate::recipe::text) fn boundary_type(source: &str, ty: &TypeExpr) -> Res
             "material" => Ok(Ty::Material),
             "profile" => Ok(Ty::Profile),
             "path" => Ok(Ty::Path),
+            "frame" => Ok(Ty::Frame),
             name => Dim::named(name)
                 .map(Ty::Number)
                 .ok_or_else(|| TextError::invalid(ty.span, "unknown boundary type")),

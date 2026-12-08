@@ -142,12 +142,13 @@ impl Parser<'_, '_, '_> {
                 }
                 self.cursor = next;
                 let name = self.plain_name("expected an option name")?;
-                if name.text(self.source) != "chord_tol" {
-                    return Err(self.invalid(name.span, "unknown document option"));
-                }
                 self.expect_lines(Kind::Equal, "expected `=` after option name")?;
                 self.lines();
-                Ok(Statement::ChordTolerance(self.value(depth, Mode::NAMED)?))
+                match name.text(self.source) {
+                    "chord_tol" => Ok(Statement::ChordTolerance(self.value(depth, Mode::NAMED)?)),
+                    "up_axis" => Ok(Statement::UpAxis(self.value(depth, Mode::NAMED)?)),
+                    _ => Err(self.invalid(name.span, "unknown document option")),
+                }
             }
             "param" if self.decl_name_before(next, &[Kind::Colon, Kind::OpenBrace]) => {
                 self.top_level_param(depth, token)?;

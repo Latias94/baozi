@@ -87,10 +87,21 @@ impl Evaluator<'_, '_> {
                     format!("cannot resolve {anchor:?} on empty bounds"),
                 )
             })?;
+        let (anchor, forward) = match self.recipe.up_axis {
+            crate::recipe::UpAxis::PosY => (anchor, [0.0, 0.0, 1.0]),
+            crate::recipe::UpAxis::PosZ => (
+                match anchor {
+                    BuiltInAnchor::TopCenter => BuiltInAnchor::MaxZ,
+                    BuiltInAnchor::BottomCenter => BuiltInAnchor::MinZ,
+                    anchor => anchor,
+                },
+                [0.0, -1.0, 0.0],
+            ),
+        };
         SocketFrame::new(
             bounds.anchor_point(anchor),
-            [0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0],
+            self.recipe.up_axis.direction(),
+            forward,
         )
     }
 }
