@@ -7,9 +7,9 @@ use baozi_core::{
     physics::robotics_geometry_parent,
 };
 
+use super::{MeshAsset, RoboticsSpaceMap, Target, base_color, geom_metadata};
 #[cfg(feature = "format-mjcf")]
-use super::geom_friction;
-use super::{MeshAsset, Names, RoboticsSpaceMap, Target, base_color, geom_metadata};
+use super::{Names, geom_friction};
 use crate::formats::stl;
 use crate::{ExportContext, ExportError};
 
@@ -21,6 +21,7 @@ pub(super) struct Projection<'a> {
     scene: &'a Scene,
     map: RoboticsSpaceMap,
     target: Target,
+    #[cfg(feature = "format-mjcf")]
     names: Names<'a>,
     pub(super) visual_materials: HashSet<MaterialId>,
 }
@@ -47,6 +48,7 @@ impl<'a> Projection<'a> {
             scene,
             map,
             target,
+            #[cfg(feature = "format-mjcf")]
             names: Names::new(scene.meshes.iter().filter_map(|mesh| mesh.name.as_deref())),
             visual_materials: HashSet::new(),
         }
@@ -240,15 +242,14 @@ impl<'a> Projection<'a> {
                 let prefix = self.target.sidecar_prefix();
                 let filename = ctx.reserve_sidecar_name(&format!("{prefix}_{candidate}"), "stl");
                 ctx.stage_sidecar(&filename, || shell.bytes)?;
-                let mesh = &self.scene[self.scene[surface.instance].mesh];
-                let source = mesh.name.as_deref().filter(|name| !name.is_empty());
-                let name = if self.target.is_mjcf() {
-                    Some(self.names.allocate(source, &candidate))
-                } else {
-                    source.map(str::to_owned)
-                };
+                #[cfg(feature = "format-mjcf")]
+                let name = self.target.is_mjcf().then(|| {
+                    let mesh = &self.scene[self.scene[surface.instance].mesh];
+                    self.names.allocate(mesh.name.as_deref(), &candidate)
+                });
                 assets.push(MeshAsset {
                     filename,
+                    #[cfg(feature = "format-mjcf")]
                     name,
                     material,
                     #[cfg(feature = "format-mjcf")]

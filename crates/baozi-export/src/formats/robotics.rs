@@ -543,6 +543,7 @@ fn warn_joint_loss(
 
 pub(super) struct MeshAsset {
     pub(super) filename: String,
+    #[cfg(feature = "format-mjcf")]
     pub(super) name: Option<String>,
     pub(super) material: Option<MaterialId>,
     #[cfg(feature = "format-mjcf")]
@@ -572,14 +573,14 @@ pub(super) fn joint_names<'a>(links: &'a [Link<'_>]) -> HashMap<&'a str, &'a Joi
         .collect()
 }
 
-struct Names<'a> {
+pub(super) struct Names<'a> {
     source: HashSet<&'a str>,
     used: HashSet<String>,
     next_ordinal: HashMap<String, usize>,
 }
 
 impl<'a> Names<'a> {
-    fn new(source: impl Iterator<Item = &'a str>) -> Self {
+    pub(super) fn new(source: impl Iterator<Item = &'a str>) -> Self {
         Self {
             source: source.collect(),
             used: HashSet::new(),
@@ -588,7 +589,7 @@ impl<'a> Names<'a> {
     }
 
     // Preserve distinct authored names and reserve them ahead of generated names.
-    fn allocate(&mut self, source: Option<&str>, fallback: &str) -> String {
+    pub(super) fn allocate(&mut self, source: Option<&str>, fallback: &str) -> String {
         let source = source.filter(|name| !name.is_empty());
         let base = source.unwrap_or(fallback);
         if (source.is_some() || !self.source.contains(base)) && self.used.insert(base.to_owned()) {

@@ -1,6 +1,6 @@
 use baozi_core::{
     AlphaMode, BlendMode, CancellationToken, LogicalMesh, Material, PbrMetallicRoughness,
-    Primitive, Scene, TopologyKind,
+    Primitive, Scene, ShadingModel, TopologyKind,
 };
 use baozi_eval::preview::{
     PreviewConfig, PreviewError, PreviewLayout, PreviewMode, PreviewView, render_scene_preview,
@@ -118,6 +118,46 @@ fn ambient_occlusion_smooths_the_length_of_a_crease() {
     assert!(darkening(215, 160) > 15);
     assert!(max_step <= 7, "shadow step of {max_step} RGB levels");
     assert!(max_ripple <= 2, "visible tiling of {max_ripple} RGB levels");
+}
+
+#[test]
+fn ambient_occlusion_preserves_unlit_pixels_and_shadows_the_lit_neighbor() {
+    let mut scene = strip([0.11, 0.0, 0.11], 1.0, false);
+    let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness {
+        base_color: [1.0, 0.25, 0.0, 1.0],
+        ..Default::default()
+    });
+    material.shading_model = ShadingModel::Unlit;
+    let unlit_id = scene.add_material(material);
+    let primitives = &mut scene.meshes[0].primitives;
+    let mut unlit = primitives[0].clone();
+    primitives[0].indices.as_mut().unwrap().drain(..6);
+    unlit.indices.as_mut().unwrap().truncate(6);
+    unlit.material = Some(unlit_id);
+    primitives.push(unlit);
+
+    let config = bare(PreviewView::Front).with_mode(PreviewMode::Shaded);
+    for alpha in [AlphaMode::Opaque, AlphaMode::Blend(BlendMode::Alpha)] {
+        scene[unlit_id].alpha_mode = alpha;
+        let base = image(&scene, config);
+        let ao = image(&scene, config.with_ssao(true));
+        let unlit_color = [255, 137, 0, 255];
+        let mut unlit_pixels = 0;
+        for (before, after) in base
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(ao.rgba.as_chunks::<4>().0)
+        {
+            if *before == unlit_color {
+                assert_eq!(before, after, "{alpha:?}");
+                unlit_pixels += 1;
+            }
+        }
+        assert!(unlit_pixels > 1_000, "{alpha:?}");
+        assert!((121..132).any(|x| pixel(&base, x, 90)[0] > pixel(&ao, x, 90)[0] + 8));
+    }
 }
 
 #[test]
@@ -287,6 +327,24 @@ fn ambient_occlusion_bills_rotated_taps_and_three_rows_per_panel() {
             enabled.with_budget(enabled.budget.with_max_memory_bytes(requested)),
         );
     }
+}
+
+#[test]
+fn shaded_ambient_occlusion_bills_one_unlit_flag_per_pixel() {
+    let scene = Scene::new();
+    let config = bare(PreviewView::Front)
+        .with_mode(PreviewMode::Shaded)
+        .with_ssao(true);
+    let pixels = (config.width * config.height) as usize;
+    let taps = 16 * 16 * (size_of::<[i64; 2]>() + size_of::<f64>());
+    let requested = pixels * 9 + taps + 3 * config.width as usize * size_of::<f32>();
+    let at = |limit| config.with_budget(config.budget.with_max_memory_bytes(limit));
+    assert!(matches!(
+        render_scene_preview(&scene, &at(requested - 1), None),
+        Err(PreviewError::BudgetExceeded { resource: "memory_bytes", requested: actual, limit })
+            if actual == requested && limit == requested - 1
+    ));
+    image(&scene, at(requested));
 }
 
 #[test]

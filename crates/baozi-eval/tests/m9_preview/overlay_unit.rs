@@ -1,6 +1,4 @@
-use baozi_core::SceneSpace;
-
-use super::super::camera::{Basis, Viewports};
+use super::super::camera::Viewports;
 use super::super::{CoverageReport, PreviewLayout, PreviewView};
 use super::{
     ContactAuditReport, Dimensions, Frame, GAP, INK, Overlay, PreviewConfig, draw_hud_dimensions,
@@ -48,7 +46,6 @@ fn overlay_rasterizes_numeric_and_punctuation_glyphs() {
 
 #[test]
 fn hud_dimensions_scale_rulers_and_corner_badges_do_not_overlap() {
-    let basis = Basis::new(SceneSpace::GLTF).unwrap();
     let coverage = CoverageReport {
         framed_bounds_min: Some([0.0; 3]),
         framed_bounds_max: Some([0.095129, 0.108, 0.05125]),
@@ -62,7 +59,7 @@ fn hud_dimensions_scale_rulers_and_corner_badges_do_not_overlap() {
             .with_show_vlm_hud(true);
         let viewports = Viewports::new(size, size, config.layout);
         let mut frame = Frame::new(&config, size * size, 0, false, &viewports, None).unwrap();
-        let dimensions = Dimensions::new(&config, &coverage, &basis, 1.0).unwrap();
+        let dimensions = Dimensions::new(&config, &coverage, 1.0).unwrap();
         let report = ContactAuditReport::default();
         for (view, rect) in viewports.panels.into_iter().flatten() {
             let mut overlay = Overlay {

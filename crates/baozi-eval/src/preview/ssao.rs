@@ -8,7 +8,7 @@ use super::budget::reserve;
 use super::camera::{Camera, Rect, Viewports};
 use super::raster::Frame;
 use super::scene::Recenter;
-use super::{PreviewConfig, PreviewError};
+use super::{PreviewConfig, PreviewError, PreviewMode, ShadingStyle};
 
 const TAPS: usize = 16;
 const TILE: usize = 4;
@@ -28,8 +28,17 @@ pub(super) fn eligible(config: &PreviewConfig, rect: Rect) -> bool {
     config.ssao && config.mode.supports_ssao() && rect.width > 1 && rect.height > 1
 }
 
-pub(super) fn working_bytes(config: &PreviewConfig) -> Option<usize> {
-    let views = Viewports::new(config.width as usize, config.height as usize, config.layout);
+pub(super) fn needs_unlit_mask(config: &PreviewConfig, views: &Viewports) -> bool {
+    config.mode == PreviewMode::Shaded
+        && config.shading_style != ShadingStyle::Matcap
+        && views
+            .panels
+            .iter()
+            .flatten()
+            .any(|&(_, rect)| eligible(config, rect))
+}
+
+pub(super) fn working_bytes(config: &PreviewConfig, views: &Viewports) -> Option<usize> {
     let Some(width) = views
         .panels
         .into_iter()
@@ -101,6 +110,9 @@ pub(super) fn draw(
         let y = next - 1;
         for x in 0..rect.width {
             checkpoint(cancellation, x)?;
+            if frame.is_unlit(rect.x + x, rect.y + y) {
+                continue;
+            }
             let ao = smooth_ao(frame, rect, &rows, [x, y], camera.scale);
             if ao < 1.0 {
                 frame.modulate(rect.x + x, rect.y + y, ao);

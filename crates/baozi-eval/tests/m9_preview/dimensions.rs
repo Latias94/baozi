@@ -53,15 +53,16 @@ fn metric_hud_uses_wide_scene_axes_and_camera_calibrated_ticks() {
         .with_width(320)
         .with_height(196)
         .with_show_grid(false);
+    // The readout uses scene XYZ even when the camera's vertical axis is Z.
     for (units, extents, readout, scale, expected_px) in [
         (
             0.001,
             [200.25, 80.0, 120.5],
-            "200.25X120.5X80 MM",
+            "200.25X80X120.5 MM",
             "50MM",
             70,
         ),
-        (1.0, [4.0, 0.75, 1.25], "4X1.25X0.75 M", "1.0M", 70),
+        (1.0, [4.0, 0.75, 1.25], "4X0.75X1.25 M", "1.0M", 70),
     ] {
         let scene = metric_scene(units, extents);
         let bare = image(&scene, config.with_show_overlay(false));
@@ -117,6 +118,22 @@ fn metric_hud_yields_to_the_triad_in_a_narrow_panel() {
         image(&scene, dimensions),
         image(&scene, dimensions.with_show_dimensions(true))
     );
+}
+
+#[test]
+fn z_up_dimension_readouts_show_the_same_xyz_values() {
+    let mut scene = metric_scene(0.001, [200.25, 80.0, 120.5]);
+    scene.space.up_axis = Some(Axis::PosZ);
+    let config = PreviewConfig::single(PreviewView::Front)
+        .with_width(320)
+        .with_height(240)
+        .with_show_grid(false)
+        .with_show_overlay(false);
+    let ordinary = image(&scene, config.with_show_dimensions(true));
+    let vlm = image(&scene, config.with_show_vlm_hud(true));
+    let readout = "200.25X80X120.5 MM";
+    assert_text(&ordinary, 203, 203, readout);
+    assert_text(&vlm, 106, 8, readout);
 }
 
 #[test]

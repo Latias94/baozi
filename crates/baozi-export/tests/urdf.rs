@@ -1,8 +1,8 @@
 use std::f64::consts::FRAC_PI_2;
 
 use baozi_core::{
-    AuthoredTransform, KinematicJoint, KinematicJointKind, MetadataValue, Node, Scene, SceneSpace,
-    Vec3,
+    AuthoredTransform, KinematicJoint, KinematicJointKind, LogicalMesh, MetadataValue, Node, Scene,
+    SceneSpace, Vec3,
 };
 use baozi_export::{ExportErrorKind, ExportMode, Exporter};
 
@@ -140,8 +140,8 @@ fn exports_articulated_links_and_meter_space_sidecars() {
         );
 
         let arm = link(xml, "arm");
-        assert_eq!(arm.matches("<visual>").count(), 2);
-        assert_eq!(arm.matches("<collision>").count(), 1);
+        assert_eq!(arm.matches("<visual ").count(), 2);
+        assert_eq!(arm.matches("<collision ").count(), 1);
         assert!(arm.contains("<color rgba=\"1 0.25 0 0.5\"/>"));
         assert!(arm.contains("<color rgba=\"0 0.5 0.75 1\"/>"));
         assert_close(
@@ -267,7 +267,8 @@ fn names_and_sidecar_references_are_unique_and_portable() {
     link(xml, root);
     for (name, child) in [("joint/ &amp; &quot;轴&quot;", "arm?"), ("joint?", "ARM*")] {
         let geometry = link(xml, child);
-        assert!(geometry.contains("<visual name=\"mesh &amp; &quot;fixture&quot; / 轴\">"));
+        assert_eq!(attr(find(geometry, "<visual "), "name"), child);
+        assert_eq!(attr(find(geometry, "<collision "), "name"), child);
         let joint = joint(xml, name);
         assert_eq!(attr(joint, "type"), "continuous");
         assert_eq!(attr(find(joint, "<parent "), "link"), root);
@@ -275,6 +276,50 @@ fn names_and_sidecar_references_are_unique_and_portable() {
     }
     common::assert_unique_sidecars(&assets);
     common::assert_long_sidecar_names("urdf", "filename");
+}
+
+#[test]
+fn geometry_names_follow_prefixed_links_sharing_a_mesh() {
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::BLENDER;
+    let root = scene.add_root_node(common::named_node("base"));
+    let mut mesh = LogicalMesh::new(vec![common::tetrahedron(0.01)]);
+    mesh.name = Some("bolt_ne_shcs_bolt".into());
+    let mesh = scene.add_mesh(mesh);
+    let names = [
+        ("bolt_ne_shcs_bolt", "bolt_ne_shcs_bolt"),
+        ("bolt_nw_shcs_bolt", "bolt_nw_shcs_bolt"),
+        ("bolt_ne_shcs_bolt_2", "bolt_ne_shcs_bolt_2"),
+        ("bolt_sw & \"washer\"", "bolt_sw &amp; &quot;washer&quot;"),
+    ];
+    for (index, (name, _)) in names.into_iter().enumerate() {
+        let node = scene
+            .add_child_node(root, common::named_node(name))
+            .unwrap();
+        scene.add_mesh_instance(node, mesh).unwrap();
+        if index == 0 {
+            scene.add_mesh_instance(node, mesh).unwrap();
+        }
+    }
+    let (assets, _) = Exporter::default()
+        .export_to_memory("robot.urdf", &scene)
+        .unwrap();
+    let xml = text(&assets);
+    for role in ["visual", "collision"] {
+        let tag = format!("<{role} ");
+        for (index, (_, name)) in names.into_iter().enumerate() {
+            let names = link(xml, name)
+                .lines()
+                .filter(|line| line.trim_start().starts_with(&tag))
+                .map(|line| attr(line, "name"))
+                .collect::<Vec<_>>();
+            if index == 0 {
+                assert_eq!(names, [name, "bolt_ne_shcs_bolt_3"], "{role}");
+            } else {
+                assert_eq!(names, [name], "{role}");
+            }
+        }
+    }
 }
 
 #[test]

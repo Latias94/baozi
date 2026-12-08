@@ -61,6 +61,38 @@ fn export(scene: &Scene, mode: ExportMode) -> (Value, ExportReport) {
 }
 
 #[test]
+fn material_extension_diagnostics_include_nonempty_authored_names() {
+    let mut scene = texture_scene();
+    let mut material = Material::default();
+    material.shading_model = ShadingModel::Unlit;
+    material.emissive_strength = 2.0;
+    scene.materials.push(material);
+
+    for (name, location) in [
+        (Some("aether_core"), "material 0 (aether_core)"),
+        (Some(""), "material 0"),
+        (None, "material 0"),
+    ] {
+        scene.materials[0].name = name.map(str::to_owned);
+        let (_, report) = export(&scene, ExportMode::Lenient);
+        let [diagnostic] = report.diagnostics.as_slice() else {
+            panic!("{:?}", report.diagnostics);
+        };
+        assert_eq!(diagnostic.code, "gltf.material_extension");
+        let message = format!(
+            "{location} cannot use KHR_materials_emissive_strength with its glTF shading model"
+        );
+        assert_eq!(diagnostic.message, message);
+        let error = exporter()
+            .with_mode(ExportMode::Strict)
+            .export_to_bytes("appearance.gltf", &scene)
+            .unwrap_err();
+        assert_eq!(error.code(), diagnostic.code);
+        assert!(error.to_string().contains(&message));
+    }
+}
+
+#[test]
 fn aggregate_layout_and_compression_allow_individual_overrides() {
     let mut scene = texture_scene();
     let mut primitive = Primitive::new(

@@ -6,18 +6,19 @@ use crate::pose::{JointCouplings, evaluate_joint_pose_into, prismatic_axis, vali
 use crate::{EvalError, ScenePose, check_cancelled, checkpoint};
 
 use super::{
-    ColliderProxySealsCavity, ContactAuditConfig, ContactAuditReport, ContactClassification,
+    ColliderProxySealsCavity, ContactAnalysis, ContactAuditConfig, ContactClassification,
     ContactPairReport, contact,
 };
 
 const DIAGNOSTIC_LABEL_BYTES: usize = 128;
-const DIAGNOSTIC_JOINT_NAME_BYTES: usize = 48;
 const INTERSECTION_MESSAGE_BYTES: usize = 512;
 
 mod diagnostics;
 mod halton;
+mod movement;
 mod pose_label;
 
+use movement::are_direct_joint_neighbors;
 use pose_label::PoseLabel;
 
 /// How the kinematic sweep covers the joint domain.
@@ -139,8 +140,9 @@ pub struct KinematicSweepReport {
 /// Mimic joints follow their leader at every pose. With up to two independent joints, single
 /// and pair grids retain the authored zero pose and the existing bounded grids or one revolution
 /// without repeating its endpoint. With three or more and combination checks enabled, the sweep
-/// samples the clamped zero pose, each axis's limits and midpoint at that pose, and a deterministic
-/// Halton sequence up to the pose budget. Missing prismatic limits leave the report incomplete.
+/// checks rest first, then samples each axis's limits and midpoint with other axes at clamped
+/// zero, and a deterministic Halton sequence up to the pose budget. Missing prismatic limits
+/// leave the report incomplete. Later poses skip physical tests between two static bodies.
 ///
 /// The joint pair count, pose count, and storage are admitted before any pose is evaluated.
 /// Retained intersections share the memory budget with the pose and current contact audit.
@@ -281,12 +283,25 @@ pub fn analyze_kinematic_sweep<'scene>(
 
     let mut pose = ScenePose::default();
     let mut couplings = JointCouplings::new(scene, cancellation)?;
+    let mut movable_nodes = Vec::new();
     let mut sampled_state = Vec::new();
     if storage.followers != 0 {
         sampled_state.try_reserve_exact(storage.followers + moved_joints)?;
     }
     let mut sample = |values: &[(&'scene str, f64)]| -> Result<bool, EvalError> {
         check_cancelled(cancellation)?;
+        let at_rest = report.pose_evaluations == 0;
+        if !at_rest && movable_nodes.is_empty() {
+            if movement::bytes(scene).is_none_or(|bytes| bytes > contact_bytes) {
+                report.mark_incomplete(|| {
+                    "movable nodes exceed the contact audit memory budget".into()
+                });
+                return Ok(false);
+            }
+            // Leave rest's contact budget intact. Only the mask stays live during later audits.
+            movable_nodes = movement::movable_nodes(scene, cancellation)?;
+            contact_bytes -= movable_nodes.capacity() * size_of::<bool>();
+        }
         evaluate_joint_pose_into(
             scene,
             values.len(),
@@ -322,7 +337,10 @@ pub fn analyze_kinematic_sweep<'scene>(
             scene,
             &pose,
             &config.contacts,
-            contact_bytes,
+            (
+                contact_bytes,
+                (!at_rest).then_some(movable_nodes.as_slice()),
+            ),
             observer,
             report.collider_proxy_seals_cavity.is_none(),
             cancellation,
@@ -340,7 +358,7 @@ pub fn analyze_kinematic_sweep<'scene>(
         }
         let available = contact_bytes.saturating_sub(analysis.bytes().unwrap_or(usize::MAX));
         let mut record_bytes = available;
-        let values = if storage.followers == 0 {
+        let sampled_values = if storage.followers == 0 {
             values
         } else {
             sampled_state.clear();
@@ -351,8 +369,8 @@ pub fn analyze_kinematic_sweep<'scene>(
         };
         let can_continue = report.record_contacts(
             scene,
-            values,
-            &analysis.report,
+            PoseLabel::new(sampled_values, at_rest),
+            &analysis,
             intersection,
             &mut record_bytes,
             cancellation,
@@ -360,18 +378,17 @@ pub fn analyze_kinematic_sweep<'scene>(
         contact_bytes -= available - record_bytes;
         Ok(can_continue)
     };
-    if hybrid && !grids.is_empty() {
-        halton::sample(
-            &grids,
-            config.max_pose_evaluations,
-            &mut sample,
-            cancellation,
-        )?;
-        check_cancelled(cancellation)?;
-        return Ok(report);
-    }
     'sweep: {
         if !sample(&[])? {
+            break 'sweep;
+        }
+        if hybrid && !grids.is_empty() {
+            halton::sample(
+                &grids,
+                config.max_pose_evaluations - 1,
+                &mut sample,
+                cancellation,
+            )?;
             break 'sweep;
         }
         for grid in &grids {
@@ -578,15 +595,16 @@ impl KinematicSweepReport {
     fn record_contacts(
         &mut self,
         scene: &Scene,
-        values: &[(&str, f64)],
-        contacts: &ContactAuditReport,
+        label: PoseLabel<'_>,
+        analysis: &ContactAnalysis,
         intersection: Option<Intersection>,
         remaining: &mut usize,
         cancellation: Option<&CancellationToken>,
     ) -> Result<bool, EvalError> {
-        let label = PoseLabel(values, None);
+        let contacts = &analysis.report;
+        let values = label.values;
+        let diagnostic_label = label.diagnostic();
         let label_bytes = label.bytes();
-        let diagnostic_label = PoseLabel(values, Some(DIAGNOSTIC_JOINT_NAME_BYTES));
         if let Some(Intersection {
             bodies: [a, b],
             distance,
@@ -607,7 +625,12 @@ impl KinematicSweepReport {
             self.passed = false;
         }
         if contacts.incomplete {
-            self.mark_incomplete(|| format!("contact audit incomplete at {diagnostic_label}"));
+            self.mark_incomplete(|| {
+                format!(
+                    "contact audit incomplete at {diagnostic_label}: {}",
+                    analysis.incomplete_details()
+                )
+            });
         }
         // Allow for spare slots and bookkeeping in the BTreeMap as well as key bytes.
         let map_bytes = values.len().div_ceil(4).saturating_mul(512);
@@ -705,30 +728,6 @@ impl KinematicSweepReport {
         *remaining = available - (self.collisions.capacity() - capacity) * size;
         Ok(true)
     }
-}
-
-fn are_direct_joint_neighbors(
-    scene: &Scene,
-    nodes: [Option<NodeId>; 2],
-    cancellation: Option<&CancellationToken>,
-) -> Result<bool, EvalError> {
-    let [Some(a), Some(b)] = nodes else {
-        return Ok(false);
-    };
-    Ok(direct_joint_parent(scene, a, cancellation)? == Some(b)
-        || direct_joint_parent(scene, b, cancellation)? == Some(a))
-}
-
-fn direct_joint_parent(
-    scene: &Scene,
-    child: NodeId,
-    cancellation: Option<&CancellationToken>,
-) -> Result<Option<NodeId>, EvalError> {
-    let node = &scene[child];
-    node.parent
-        .filter(|_| node.joint.is_some())
-        .map(|parent| contact::link_owner(scene, parent, || check_cancelled(cancellation)))
-        .transpose()
 }
 
 fn copy_text(source: &str) -> Result<String, EvalError> {

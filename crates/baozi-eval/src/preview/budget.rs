@@ -7,7 +7,7 @@ use crate::occurrence::LabelBudget;
 use crate::{EvalError, WidePose, check_cancelled, checkpoint};
 
 use super::albedo::AlbedoTriangle;
-use super::camera::Projected;
+use super::camera::{Projected, Viewports};
 use super::contact::ContactPaint;
 use super::geometry::{Triangle, Vertex};
 use super::inspection::Inspection;
@@ -16,6 +16,7 @@ use super::raster::Transparency;
 use super::scene::SceneInput;
 use super::section::Sections;
 use super::shaded::{self, FrameMorphs, MaterialSamples, PrimitiveShaded, ShadedTriangle};
+use super::ssao;
 use super::topology::{Section, visit_polygon_faces};
 use super::{CoverageReport, PreviewConfig, PreviewError, PreviewLayout, PreviewMode};
 
@@ -454,13 +455,15 @@ fn working_bytes(
     let evaluation = scratch
         .evaluation_bytes()?
         .checked_add(admission.material_samples.bytes()?)?;
+    let views = Viewports::new(config.width as usize, config.height as usize, config.layout);
+    let unlit_bytes = usize::from(ssao::needs_unlit_mask(config, &views)) * size_of::<bool>();
     let raster = pixels
-        .checked_mul(BYTES_PER_PIXEL)?
+        .checked_mul(BYTES_PER_PIXEL + unlit_bytes)?
         .checked_add(admission.vertices.checked_mul(size_of::<Projected>())?)?
         .checked_add(Transparency::bytes(pixels, admission.translucent)?)?
         .checked_add(super::overlay::panel_label_bytes(config.layout))?;
     let panel_scratch =
-        super::ssao::working_bytes(config)?.max(super::overlay::working_bytes(config));
+        ssao::working_bytes(config, &views)?.max(super::overlay::working_bytes(config));
     let part_table = if config.mode == PreviewMode::PartId {
         let selection = if config.show_overlay {
             super::part_id::LEGEND_SELECTION_BYTES

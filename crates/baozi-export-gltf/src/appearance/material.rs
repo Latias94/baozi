@@ -121,7 +121,10 @@ pub(super) fn write<'scene>(
     index: usize,
     material: &'scene Material,
 ) -> Result<JsonObject, ExportError> {
-    let location = format!("material {index}");
+    let location = match material.name.as_deref().filter(|name| !name.is_empty()) {
+        Some(name) => format!("material {index} ({name})"),
+        None => format!("material {index}"),
+    };
     let core = appearance_host_object(
         builder,
         Target::Material(index),

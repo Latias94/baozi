@@ -7,7 +7,7 @@ use crate::{ScenePose, WidePose};
 
 use super::ContactAuditConfig;
 use super::classify;
-use super::control::{self, Stop, Work, WorkResult};
+use super::control::{self, BudgetLimit, Stop, Work, WorkResult};
 use super::extract::{self, Body};
 use super::mating::Relations;
 use super::report::{
@@ -26,7 +26,7 @@ pub(super) fn run(
     sources: MeshSources<'_>,
     (pose, wide): (&ScenePose, &WidePose<'_>),
     units: f64,
-    config: &ContactAuditConfig,
+    (config, movable_nodes): (&ContactAuditConfig, Option<&[bool]>),
     analysis: &mut ContactAnalysis,
     observer: &mut PairObserver<'_>,
     work: &mut Work<'_>,
@@ -81,7 +81,15 @@ pub(super) fn run(
     });
     match extraction {
         Ok(()) => {}
-        Err(Stop::Budget) => omitted(analysis, bodies.len()),
+        Err(Stop::Budget) => omitted(
+            analysis,
+            bodies.len(),
+            if bodies.len() == maximum {
+                BudgetLimit::Bodies
+            } else {
+                BudgetLimit::Memory
+            },
+        ),
         Err(stop) => return Err(stop),
     }
     let mut filters = work.vec(sources.scene.collision_filter_pairs.len())?;
@@ -107,7 +115,7 @@ pub(super) fn run(
         config,
         analysis,
         &mut relations,
-        (capacity, &filters, reserve),
+        (capacity, &filters, reserve, movable_nodes),
         observer,
         work,
     );
@@ -148,22 +156,28 @@ fn classify_pairs(
     config: &ContactAuditConfig,
     analysis: &mut ContactAnalysis,
     relations: &mut Relations,
-    (capacity, filters, reserve): (usize, &[[NodeId; 2]], usize),
+    (capacity, filters, reserve, movable_nodes): (usize, &[[NodeId; 2]], usize, Option<&[bool]>),
     observer: &mut PairObserver<'_>,
     work: &mut Work<'_>,
 ) -> WorkResult<()> {
     let mut checks_exhausted = false;
+    let stays_static = |body: ContactBody| {
+        !body.deformed
+            && body.node.is_some_and(|id| {
+                movable_nodes.and_then(|nodes| nodes.get(id.index())) == Some(&false)
+            })
+    };
     for (left, body_a) in bodies.iter().enumerate() {
+        let static_a = stays_static(analysis.report.bodies[left]);
         for (right, body_b) in bodies.iter().enumerate().skip(left + 1) {
             work.step()?;
             if body_a.link.is_some() && body_a.link == body_b.link {
                 continue;
             }
-            let mut report = ContactPairReport::new(left, right);
-            let owners = [left, right]
-                .map(|index| bodies[index].link.or(analysis.report.bodies[index].node));
             let nodes = [left, right].map(|index| analysis.report.bodies[index].node);
+            let owners = [body_a.link.or(nodes[0]), body_b.link.or(nodes[1])];
             if !filters.is_empty() && is_filtered(owners, nodes, filters) {
+                let mut report = ContactPairReport::new(left, right);
                 report.exempted_filter = true;
                 analysis.report.filtered_pairs += 1;
                 // An explicitly excluded peer cannot establish that a body is isolated.
@@ -172,10 +186,16 @@ fn classify_pairs(
                 retain(&mut analysis.report.pairs, capacity, report);
                 continue;
             }
+            // Keep authored filter counts across poses. Rest already classified static peers.
+            if static_a && stays_static(analysis.report.bodies[right]) {
+                continue;
+            }
+            let mut report = ContactPairReport::new(left, right);
             if classify::is_candidate(body_a, body_b, config.near_gap_threshold_meters) {
-                if checks_exhausted || analysis.report.candidate_pairs == config.max_candidate_pairs
-                {
-                    mark_unexamined(analysis, &mut report);
+                if checks_exhausted {
+                    mark_unexamined(analysis, &mut report, BudgetLimit::TriangleChecks);
+                } else if analysis.report.candidate_pairs == config.max_candidate_pairs {
+                    mark_unexamined(analysis, &mut report, BudgetLimit::CandidatePairs);
                 } else {
                     analysis.report.candidate_pairs += 1;
                     match work.scoped(|work| {
@@ -191,7 +211,12 @@ fn classify_pairs(
                         Ok(()) => {}
                         Err(stop @ (Stop::Budget | Stop::TriangleChecks)) => {
                             checks_exhausted = matches!(stop, Stop::TriangleChecks);
-                            mark_unexamined(analysis, &mut report);
+                            let limit = if checks_exhausted {
+                                BudgetLimit::TriangleChecks
+                            } else {
+                                BudgetLimit::Memory
+                            };
+                            mark_unexamined(analysis, &mut report, limit);
                         }
                         Err(stop) => return Err(stop),
                     }
@@ -286,7 +311,7 @@ fn without_geometry(
     analysis: &mut ContactAnalysis,
     work: &mut Work<'_>,
 ) -> WorkResult<()> {
-    omitted(analysis, 0);
+    omitted(analysis, 0, BudgetLimit::Memory);
     let capacity = prepare_details(sources, config, analysis, 0, work)?;
     finish_details(analysis, capacity, work)
 }
@@ -369,8 +394,9 @@ fn pairs(body_count: usize) -> u64 {
     (bodies * bodies.saturating_sub(1) / 2).min(u128::from(u64::MAX)) as u64
 }
 
-pub(super) fn omitted(analysis: &mut ContactAnalysis, extracted: usize) {
+pub(super) fn omitted(analysis: &mut ContactAnalysis, extracted: usize, limit: BudgetLimit) {
     let count = pairs(analysis.report.body_count) - pairs(extracted);
+    analysis.budget_limit.get_or_insert(limit);
     analysis.extraction_incomplete = true;
     analysis.report.incomplete = true;
     analysis.report.budget_incomplete = true;
@@ -379,8 +405,13 @@ pub(super) fn omitted(analysis: &mut ContactAnalysis, extracted: usize) {
     analysis.report.unexamined_pairs += count;
 }
 
-fn mark_unexamined(analysis: &mut ContactAnalysis, report: &mut ContactPairReport) {
+fn mark_unexamined(
+    analysis: &mut ContactAnalysis,
+    report: &mut ContactPairReport,
+    limit: BudgetLimit,
+) {
     report.unknown(ContactUnknownReason::BudgetExceeded);
+    analysis.budget_limit.get_or_insert(limit);
     analysis.report.incomplete = true;
     analysis.report.budget_incomplete = true;
     analysis.report.unexamined_pairs +=
@@ -484,7 +515,7 @@ mod tests {
                 &ContactAuditConfig::default(),
                 &mut analysis,
                 &mut Relations::default(),
-                (0, &[], 0),
+                (0, &[], 0, None),
                 &mut |_, _, _, _| Ok(()),
                 &mut pair_work
             )

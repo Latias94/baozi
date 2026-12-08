@@ -288,6 +288,7 @@ pub(super) struct MaterialFragment {
     pub(super) rgb: [f32; 3],
     pub(super) opacity: f32,
     pub(super) reflected_fraction: f32,
+    pub(super) unlit: bool,
 }
 
 impl ShadedTriangle<'_> {
@@ -374,6 +375,7 @@ impl ShadedTriangle<'_> {
             rgb: studio.tint(rgb, backface && !ghost && !self.base.double_sided),
             opacity,
             reflected_fraction,
+            unlit: material.unlit,
         })
     }
 }

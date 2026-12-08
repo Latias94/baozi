@@ -39,7 +39,7 @@ impl AuditTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 #[non_exhaustive]
 pub enum AuditSourceFormat {
-    /// Apply the ordinary scene checks for normals and tangents.
+    /// Apply ordinary geometry checks, using known source metadata when available.
     #[default]
     Other,
     /// 3MF derives normals from triangle winding.
@@ -48,6 +48,8 @@ pub enum AuditSourceFormat {
     Stl,
     /// OpenUSD does not define a glTF-style tangent frame for normal maps.
     Usd,
+    /// Wavefront OBJ has no standard vertex tangent attribute.
+    Obj,
 }
 
 /// Delivery target and thresholds for scene audit findings.

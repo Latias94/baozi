@@ -14,6 +14,25 @@ pub(super) enum Stop {
 
 pub(super) type WorkResult<T> = Result<T, Stop>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BudgetLimit {
+    Bodies,
+    CandidatePairs,
+    TriangleChecks,
+    Memory,
+}
+
+impl std::fmt::Display for BudgetLimit {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            Self::Bodies => "body budget (max_bodies)",
+            Self::CandidatePairs => "candidate pair budget (max_candidate_pairs)",
+            Self::TriangleChecks => "triangle check budget (max_triangle_checks)",
+            Self::Memory => "memory budget (max_memory_bytes)",
+        })
+    }
+}
+
 pub(super) struct Work<'a> {
     pub(super) cancellation: Option<&'a CancellationToken>,
     pub(super) bytes: usize,

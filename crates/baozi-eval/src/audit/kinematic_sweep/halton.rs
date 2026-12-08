@@ -18,9 +18,7 @@ pub(super) fn sample<'a>(
         checkpoint(cancellation, index)?;
         values.push((grid.name, 0.0_f64.clamp(grid.lower, grid.upper)));
     }
-    if !visit(&values)? {
-        return Ok(());
-    }
+    // The neutral combination is either the already audited rest or an endpoint below.
     for (axis, grid) in grids.iter().enumerate() {
         let rest = values[axis].1;
         for fraction in [0.0, 0.5, 1.0] {
@@ -31,7 +29,7 @@ pub(super) fn sample<'a>(
         }
         values[axis].1 = rest;
     }
-    let remaining = total - 1 - grids.len() * 3;
+    let remaining = total - grids.len() * 3;
     if remaining == 0 {
         return Ok(());
     }

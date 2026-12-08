@@ -1,6 +1,8 @@
+use std::fmt;
+
 use baozi_core::{MeshId, MeshInstanceId, NodeId};
 
-use super::ColliderProxySealsCavity;
+use super::{ColliderProxySealsCavity, control::BudgetLimit};
 
 /// Physical result of a two-body query, ordered from least to most severe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -247,6 +249,7 @@ pub struct ContactAnalysis {
     pub(super) body_marks: Vec<BodyMark>,
     pub(super) triangles: Vec<ContactTriangleMark>,
     pub(super) extraction_incomplete: bool,
+    pub(super) budget_limit: Option<BudgetLimit>,
 }
 
 pub(super) type ContactTriangleMark = (ContactTriangleRef, ContactClassification);
@@ -259,6 +262,23 @@ pub(super) struct BodyMark {
 }
 
 impl ContactAnalysis {
+    pub(in crate::audit) fn incomplete_details(&self) -> impl fmt::Display + '_ {
+        fmt::from_fn(|out| {
+            let report = &self.report;
+            if let Some(limit) = self.budget_limit {
+                write!(out, "exceeded {limit}; ")?;
+            }
+            write!(
+                out,
+                "{} unknown pairs, {} unexamined pairs, {} candidate pairs, {} triangle checks",
+                report.status_counts.unknown,
+                report.unexamined_pairs,
+                report.candidate_pairs,
+                report.triangle_checks,
+            )
+        })
+    }
+
     /// Returns visualization severity for a whole body, including containment and unknown work.
     pub fn body_classification(&self, body_index: usize) -> ContactClassification {
         let mark = self

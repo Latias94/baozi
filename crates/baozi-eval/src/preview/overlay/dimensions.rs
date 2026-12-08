@@ -1,6 +1,6 @@
 use std::fmt::{self, Write};
 
-use super::super::camera::{Basis, Rect};
+use super::super::camera::Rect;
 use super::super::{CoverageReport, PreviewConfig};
 use super::{BACKING, GAP, GLYPH_HEIGHT, INK, MARGIN, Overlay, Text, text_width};
 
@@ -22,7 +22,6 @@ impl Dimensions {
     pub(in crate::preview) fn new(
         config: &PreviewConfig,
         coverage: &CoverageReport,
-        basis: &Basis,
         units: f64,
     ) -> Option<Self> {
         if !config.displays_dimensions() || !units.is_finite() || units <= 0.0 {
@@ -37,23 +36,10 @@ impl Dimensions {
                 max[axis] * units - min[axis] * units
             }
         });
-        let dimensions = if config.show_vlm_hud {
-            extents_m
-        } else {
-            // The ordinary dimension guide uses width, height, and depth in the scene basis.
-            [basis.right, basis.up, basis.front].map(|axis| {
-                let index = axis
-                    .to_array()
-                    .iter()
-                    .position(|value| *value != 0.0)
-                    .expect("the scene basis uses coordinate axes");
-                extents_m[index]
-            })
-        };
-        dimensions
+        extents_m
             .iter()
             .all(|value| value.is_finite())
-            .then_some(Self(dimensions))
+            .then_some(Self(extents_m))
     }
 
     pub(super) fn draw(
@@ -244,13 +230,13 @@ impl Dimensions {
         } else {
             (1.0, " M")
         };
-        let [width, height, depth] = self.0.map(|value| value * factor);
+        let [x, y, z] = self.0.map(|value| value * factor);
         let mut text = Readout::new();
-        decimal(&mut text, width, false)?;
+        decimal(&mut text, x, false)?;
         text.write_char('X')?;
-        decimal(&mut text, height, false)?;
+        decimal(&mut text, y, false)?;
         text.write_char('X')?;
-        decimal(&mut text, depth, false)?;
+        decimal(&mut text, z, false)?;
         text.write_str(unit)?;
         Ok(text)
     }
@@ -380,21 +366,20 @@ pub(super) fn decimal<const N: usize>(
 
 #[cfg(test)]
 mod tests {
-    use baozi_core::SceneSpace;
-
     use super::*;
 
     #[test]
-    fn vlm_readout_is_in_scene_xyz_order_for_y_up_and_z_up() {
+    fn both_readouts_use_scene_xyz_order() {
         let coverage = CoverageReport {
             framed_bounds_min: Some([-10.0, 15.0, 30.0]),
             framed_bounds_max: Some([470.0, 215.0, 170.0]),
             ..CoverageReport::default()
         };
-        let hud = PreviewConfig::default().with_show_vlm_hud(true);
-        for space in [SceneSpace::GLTF, SceneSpace::BLENDER] {
-            let basis = Basis::new(space).unwrap();
-            let dimensions = Dimensions::new(&hud, &coverage, &basis, 0.001).unwrap();
+        for config in [
+            PreviewConfig::default().with_show_vlm_hud(true),
+            PreviewConfig::default().with_show_dimensions(true),
+        ] {
+            let dimensions = Dimensions::new(&config, &coverage, 0.001).unwrap();
             assert_eq!(dimensions.readout().unwrap().bytes(), b"480X200X140 MM");
         }
     }

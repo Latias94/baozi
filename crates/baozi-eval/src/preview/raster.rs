@@ -10,6 +10,7 @@ use super::geometry::{Geometry, Triangle};
 use super::scene::Recenter;
 use super::shaded::{MaterialFragment, Studio};
 use super::shading::{Painter, Shading};
+use super::ssao;
 use super::{PanelReport, PreviewConfig, PreviewError, PreviewMode, PreviewView};
 
 mod shaded;
@@ -27,6 +28,7 @@ pub(super) struct Frame {
     mode: PreviewMode,
     transparency: Option<Transparency>,
     section_mask: Vec<bool>,
+    unlit: Vec<bool>,
 }
 
 pub(super) struct DrawPanel<'a> {
@@ -56,6 +58,11 @@ impl Frame {
         let mut depth = Vec::new();
         reserve(&mut rgba, 4 * pixels)?;
         reserve(&mut depth, pixels)?;
+        let mut unlit = Vec::new();
+        let track_unlit = ssao::needs_unlit_mask(config, views);
+        if track_unlit {
+            reserve(&mut unlit, pixels)?;
+        }
         let width = config.width as usize;
         for y in 0..config.height as usize {
             check_cancelled(cancellation)?;
@@ -71,6 +78,9 @@ impl Frame {
                 rgba.extend([rgb[0], rgb[1], rgb[2], 255]);
             }
             depth.resize(depth.len() + width, f32::INFINITY);
+            if track_unlit {
+                unlit.resize(unlit.len() + width, false);
+            }
         }
         let transparency = (translucent != 0)
             .then(|| Transparency::new(pixels, translucent, cancellation))
@@ -87,11 +97,22 @@ impl Frame {
             mode: config.mode,
             transparency,
             section_mask,
+            unlit,
         })
     }
 
     pub(super) fn depth_at(&self, x: usize, y: usize) -> f32 {
         surface_depth(self.depth[y * self.width + x])
+    }
+
+    pub(super) fn is_unlit(&self, x: usize, y: usize) -> bool {
+        self.unlit.get(y * self.width + x) == Some(&true)
+    }
+
+    fn mark_unlit(&mut self, index: usize, unlit: bool) {
+        if let Some(flag) = self.unlit.get_mut(index) {
+            *flag = unlit;
+        }
     }
 
     pub(super) fn visible_depth_at(&self, x: usize, y: usize) -> f32 {
@@ -212,6 +233,7 @@ impl Frame {
                             rgb,
                             opacity,
                             reflected_fraction: 1.0,
+                            unlit: false,
                         },
                         BlendMode::Alpha,
                     );

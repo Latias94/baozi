@@ -30,7 +30,7 @@ pub use report::{
     ContactPairReport, ContactStatusCounts, ContactTriangleRef, ContactUnknownReason,
 };
 
-use control::{Stop, Work, WorkResult};
+use control::{BudgetLimit, Stop, Work, WorkResult};
 
 pub(super) type IntersectionObserver<'a> =
     dyn FnMut(&ContactPairReport, [Option<NodeId>; 2]) -> Result<(), EvalError> + 'a;
@@ -106,7 +106,7 @@ pub fn analyze_scene_contacts(
         scene,
         (None, None),
         config,
-        config.max_memory_bytes,
+        (config.max_memory_bytes, None),
         None,
         true,
         cancellation,
@@ -127,7 +127,7 @@ pub fn analyze_pose_contacts(
         scene,
         pose,
         config,
-        config.max_memory_bytes,
+        (config.max_memory_bytes, None),
         None,
         true,
         cancellation,
@@ -138,7 +138,7 @@ pub(super) fn analyze_pose_contacts_with_memory(
     scene: &Scene,
     pose: &ScenePose,
     config: &ContactAuditConfig,
-    memory_limit: usize,
+    admission: (usize, Option<&[bool]>),
     observer: Option<&mut IntersectionObserver<'_>>,
     check_cavity: bool,
     cancellation: Option<&CancellationToken>,
@@ -147,7 +147,7 @@ pub(super) fn analyze_pose_contacts_with_memory(
         scene,
         (Some(pose), None),
         config,
-        memory_limit,
+        admission,
         observer,
         check_cavity,
         cancellation,
@@ -158,7 +158,7 @@ fn analyze(
     scene: &Scene,
     (pose, wide): (Option<&ScenePose>, Option<&WidePose<'_>>),
     config: &ContactAuditConfig,
-    memory_limit: usize,
+    (memory_limit, movable_nodes): (usize, Option<&[bool]>),
     mut observer: Option<&mut IntersectionObserver<'_>>,
     check_cavity: bool,
     cancellation: Option<&CancellationToken>,
@@ -173,7 +173,7 @@ fn analyze(
         Ok(nodes) => nodes,
         Err(Stop::Budget) => {
             let mut analysis = ContactAnalysis::default();
-            collect::omitted(&mut analysis, 0);
+            collect::omitted(&mut analysis, 0, BudgetLimit::Memory);
             check_cancelled(cancellation)?;
             return Ok(analysis);
         }
@@ -210,7 +210,7 @@ fn analyze(
             sources,
             (sampled, wide),
             units,
-            config,
+            (config, movable_nodes),
             &mut analysis,
             &mut |pair, owners, bodies, work| {
                 if let Some(observer) = observer.as_deref_mut() {
@@ -249,7 +249,7 @@ fn analyze(
     });
     if let Err(error) = result {
         match Stop::from_eval(error)? {
-            Stop::Budget => collect::omitted(&mut analysis, 0),
+            Stop::Budget => collect::omitted(&mut analysis, 0, BudgetLimit::Memory),
             stop => return Err(stop.into_eval()),
         }
     }
@@ -418,7 +418,7 @@ pub(crate) fn analyze_wide_contacts(
         scene,
         (Some(pose), Some(wide)),
         config,
-        preview_memory_bytes.min(config.max_memory_bytes),
+        (preview_memory_bytes.min(config.max_memory_bytes), None),
         None,
         true,
         cancellation,

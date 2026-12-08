@@ -1,9 +1,9 @@
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
     AttributeDomain, AuthoredTransform, Axis, CancellationToken, Handedness, Image, ImageData,
-    ImageId, LogicalMesh, Material, MaterialVariant, MeshId, Node, PixelFormat, Primitive, Scene,
-    SceneSpace, ShadingModel, TangentAttribute, TangentBasis, TexcoordChannel, TexcoordValues,
-    Texture, TextureBinding, TextureId, TextureRole, TopologyKind, TypedAttribute,
+    ImageId, LogicalMesh, Material, MaterialVariant, MeshId, MetadataValue, Node, PixelFormat,
+    Primitive, Scene, SceneSpace, ShadingModel, TangentAttribute, TangentBasis, TexcoordChannel,
+    TexcoordValues, Texture, TextureBinding, TextureId, TextureRole, TopologyKind, TypedAttribute,
 };
 use baozi_eval::{
     EvalError, SceneEvaluator, ScenePose,
@@ -345,11 +345,22 @@ fn source_format_only_relaxes_its_missing_geometry_attributes() {
     primitive.material = Some(material);
 
     use AuditSeverity::{Info, Warning};
-    for (format, normals, tangents) in [
-        (AuditSourceFormat::Other, Warning, Warning),
-        (AuditSourceFormat::ThreeMf, Info, Warning),
-        (AuditSourceFormat::Stl, Info, Warning),
-        (AuditSourceFormat::Usd, Warning, Info),
+    for (format, normals, tangents, reason) in [
+        (AuditSourceFormat::Other, Warning, Warning, None),
+        (AuditSourceFormat::ThreeMf, Info, Warning, None),
+        (AuditSourceFormat::Stl, Info, Warning, None),
+        (
+            AuditSourceFormat::Usd,
+            Warning,
+            Info,
+            Some("OpenUSD has no standard glTF-style vertex tangent attribute."),
+        ),
+        (
+            AuditSourceFormat::Obj,
+            Warning,
+            Info,
+            Some("Wavefront OBJ has no standard vertex tangent attribute."),
+        ),
     ] {
         let config = AuditConfig::default().with_source_format(format);
         let report = audit_scene(&scene, &config, None, None).unwrap();
@@ -357,15 +368,38 @@ fn source_format_only_relaxes_its_missing_geometry_attributes() {
             finding(&report, "geometry.missing_normals").severity,
             normals
         );
-        assert_eq!(
-            finding(&report, "geometry.missing_tangents_for_normal_map").severity,
-            tangents,
-        );
+        let finding_tangents = finding(&report, "geometry.missing_tangents_for_normal_map");
+        assert_eq!(finding_tangents.severity, tangents, "{format:?}");
+        if let Some(reason) = reason {
+            assert!(finding_tangents.message.ends_with(reason));
+            assert_eq!(finding_tangents.hint, None);
+        } else {
+            assert_eq!(
+                finding_tangents.hint.as_deref(),
+                Some("baozi convert <in> <out> --preset gpu")
+            );
+        }
         assert_eq!(
             finding(&report, "geometry.missing_uvs_for_textured_material").severity,
             Warning,
         );
     }
+
+    // The OBJ importer retains this ordinal on every mesh, including unnamed objects.
+    scene.meshes[0]
+        .metadata
+        .insert("obj:ordinal".into(), MetadataValue::Uint(0));
+    let mut gltf = scene.meshes[0].clone();
+    gltf.source_index = Some(0);
+    scene.meshes.push(gltf);
+    let report = audit(&scene);
+    let tangents: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.code == "geometry.missing_tangents_for_normal_map")
+        .map(|finding| finding.severity)
+        .collect();
+    assert_eq!(tangents, [Info, Warning]);
 }
 
 #[test]

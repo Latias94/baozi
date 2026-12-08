@@ -3,7 +3,7 @@ use std::io::Write;
 
 use baozi_core::{JointLimits, KinematicJointKind, PhysicsMaterial, Scene};
 
-use super::robotics::{self, CARDINAL_EPSILON, Link, Numbers, Target, XmlAttr};
+use super::robotics::{self, CARDINAL_EPSILON, Link, Names, Numbers, Target, XmlAttr};
 use crate::{ExportContext, ExportError, ExportFormatInfo, FormatExporter};
 
 /// Exports a single rooted URDF link tree, with binary STL companion assets.
@@ -48,9 +48,11 @@ impl FormatExporter for UrdfExporter {
             "<robot name=\"{}\">",
             robotics::robot_name(scene, ctx)
         )?;
+        let mut geometry_names =
+            [(); 2].map(|_| Names::new(links.iter().map(|link| link.name.as_str())));
         for link in &links {
             ctx.check_cancelled()?;
-            write_link(scene, link, ctx, writer)?;
+            write_link(scene, link, &mut geometry_names, ctx, writer)?;
             write_gazebo_surface(scene, link, ctx, writer)?;
         }
         for link in &links[1..] {
@@ -86,6 +88,7 @@ impl FormatExporter for UrdfExporter {
 fn write_link(
     scene: &Scene,
     link: &Link<'_>,
+    [visual_names, collision_names]: &mut [Names<'_>; 2],
     ctx: &ExportContext<'_>,
     writer: &mut dyn Write,
 ) -> Result<(), ExportError> {
@@ -109,14 +112,14 @@ fn write_link(
         )?;
         writeln!(writer, "    </inertial>")?;
     }
-    for (role, meshes) in [("visual", &link.visuals), ("collision", &link.collisions)] {
+    for (role, meshes, names) in [
+        ("visual", &link.visuals, visual_names),
+        ("collision", &link.collisions, collision_names),
+    ] {
         for mesh in meshes {
             ctx.check_cancelled()?;
-            write!(writer, "    <{role}")?;
-            if let Some(name) = &mesh.name {
-                write!(writer, " name=\"{}\"", XmlAttr(name))?;
-            }
-            writeln!(writer, ">")?;
+            let name = names.allocate(Some(&link.name), role);
+            writeln!(writer, "    <{role} name=\"{}\">", XmlAttr(&name))?;
             writeln!(
                 writer,
                 "      <geometry><mesh filename=\"{}\"/></geometry>",

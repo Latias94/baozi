@@ -283,7 +283,7 @@ pub struct PreviewConfig {
     pub show_grid: bool,
     /// Draws the view label, projected world axes and PartId legend when the panel has room.
     pub show_overlay: bool,
-    /// Draws metric dimensions of the framed geometry and a scale bar when the panel has room.
+    /// Draws metric X × Y × Z dimensions of the framed geometry and a scale bar when there is room.
     pub show_dimensions: bool,
     /// Draws metric rulers, scene X × Y × Z dimensions, and contact audit callouts.
     pub show_vlm_hud: bool,

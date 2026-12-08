@@ -123,7 +123,9 @@ fn overlap(shelf_rise: f64) -> Scene {
 
 #[test]
 fn ghost_fragments_do_not_participate_in_ssao() {
-    let scene = overlap(0.0);
+    let mut scene = overlap(0.0);
+    // The target must receive SSAO so the shelf's contribution is observable.
+    scene.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
     let config = bare(PreviewView::Front).with_mode(PreviewMode::Shaded);
     let options = PreviewInspection::default().with_focus_part("target");
     let legacy = render_scene_preview(&scene, &config, None).unwrap();

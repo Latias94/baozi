@@ -2,22 +2,28 @@ use std::fmt::{self, Write};
 
 use super::contact;
 
-pub(super) struct PoseLabel<'a>(pub(super) &'a [(&'a str, f64)], pub(super) Option<usize>);
+#[derive(Clone, Copy)]
+pub(super) struct PoseLabel<'a> {
+    pub(super) values: &'a [(&'a str, f64)],
+    at_rest: bool,
+    diagnostic: bool,
+}
 
 impl fmt::Display for PoseLabel<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.0.is_empty() {
+        if self.at_rest {
             return out.write_str("rest");
         }
-        for (index, (name, q)) in self.0.iter().enumerate() {
-            if self.1.is_some() && index == 4 {
+        let max_name_bytes = if self.diagnostic { 48 } else { usize::MAX };
+        for (index, (name, q)) in self.values.iter().enumerate() {
+            if self.diagnostic && index == 4 {
                 return out.write_str(", …");
             }
             if index != 0 {
                 out.write_str(",")?;
             }
-            let name = contact::DiagnosticLabel(name, self.1.unwrap_or(usize::MAX));
-            if self.1.is_some() && *q != 0.0 && !(5e-5..1e9).contains(&q.abs()) {
+            let name = contact::DiagnosticLabel(name, max_name_bytes);
+            if self.diagnostic && *q != 0.0 && !(5e-5..1e9).contains(&q.abs()) {
                 write!(out, "{name}={q:.4e}")?;
             } else {
                 write!(out, "{name}={q:.4}")?;
@@ -27,7 +33,22 @@ impl fmt::Display for PoseLabel<'_> {
     }
 }
 
-impl PoseLabel<'_> {
+impl<'a> PoseLabel<'a> {
+    pub(super) fn new(values: &'a [(&'a str, f64)], at_rest: bool) -> Self {
+        Self {
+            values,
+            at_rest,
+            diagnostic: false,
+        }
+    }
+
+    pub(super) fn diagnostic(self) -> Self {
+        Self {
+            diagnostic: true,
+            ..self
+        }
+    }
+
     pub(super) fn bytes(&self) -> Option<usize> {
         struct ByteCount(usize);
 

@@ -529,7 +529,7 @@ fn render_pose(
     let units = scene.space.unit_scale_to_meters.unwrap_or(1.0);
     let guides = overlay::Guides {
         config,
-        dimensions: overlay::Dimensions::new(config, &coverage, &basis, units),
+        dimensions: overlay::Dimensions::new(config, &coverage, units),
         legend: legend.as_ref(),
         bounds: &center,
         units,

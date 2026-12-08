@@ -198,6 +198,7 @@ impl Frame {
                     return;
                 }
                 self.depth[index] = super::surface_depth(depth);
+                self.mark_unlit(index, false);
                 if self.mode == PreviewMode::Shaded
                     && let Some(pass) = &mut self.transparency
                 {
@@ -319,6 +320,7 @@ impl Frame {
                 self.blend_translucent(index, (pixel.depth, backface), fragment, mode);
             } else {
                 self.depth[index] = with_facing(pixel.depth, backface);
+                self.mark_unlit(index, fragment.unlit);
                 if let Some(pass) = &mut self.transparency {
                     pass.linear[index].rgb = fragment.rgb;
                 } else {
@@ -346,9 +348,11 @@ impl Frame {
                 f32::from(self.rgba[4 * index + channel]) / 255.0
             }));
         }
+        let unlit = fragment.unlit;
         current.rgb = composite(current.rgb, fragment, mode);
         if closer(depth, backface, current.front_translucent) {
             current.front_translucent = with_facing(depth, backface);
+            self.mark_unlit(index, unlit);
         }
     }
 

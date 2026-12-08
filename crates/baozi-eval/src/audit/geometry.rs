@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
-use baozi_core::{AttributeDomain, CancellationToken, Primitive, Scene, TextureRole, TopologyKind};
+use baozi_core::{
+    AttributeDomain, CancellationToken, MetadataValue, Primitive, Scene, TextureRole, TopologyKind,
+};
 
 use crate::{EvalError, checkpoint};
 
@@ -23,6 +25,18 @@ pub(super) fn audit(
     meshes.try_reserve_exact(scene.meshes.len())?;
     for (mesh_index, mesh) in scene.meshes.iter().enumerate() {
         checkpoint(cancellation, mesh_index)?;
+        // OBJ import marks every object mesh with its source ordinal. Use it when
+        // the caller has not supplied a more specific format, including mixed scenes.
+        let source_format = if source_format == AuditSourceFormat::Other
+            && mesh.source_index.is_none()
+            && matches!(
+                mesh.metadata.get("obj:ordinal"),
+                Some(MetadataValue::Uint(_))
+            ) {
+            AuditSourceFormat::Obj
+        } else {
+            source_format
+        };
         let mut counts = MeshCounts::default();
         for (primitive_index, primitive) in mesh.primitives.iter().enumerate() {
             checkpoint(cancellation, primitive_index)?;
@@ -190,18 +204,22 @@ fn audit_texture_attributes(
             )
         })
     {
-        let (severity, reason, hint) = if source_format == AuditSourceFormat::Usd {
-            (
+        let (severity, reason, hint) = match source_format {
+            AuditSourceFormat::Usd => (
                 AuditSeverity::Info,
                 " OpenUSD has no standard glTF-style vertex tangent attribute.",
                 None,
-            )
-        } else {
-            (
+            ),
+            AuditSourceFormat::Obj => (
+                AuditSeverity::Info,
+                " Wavefront OBJ has no standard vertex tangent attribute.",
+                None,
+            ),
+            _ => (
                 AuditSeverity::Warning,
                 "",
                 Some("baozi convert <in> <out> --preset gpu".into()),
-            )
+            ),
         };
         report.push_finding(
             severity,
