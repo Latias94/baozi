@@ -67,7 +67,9 @@ impl<'recipe> Graph<'recipe, '_, '_> {
                     return Err(path.attribute(group, error, self.ledger));
                 }
             }
-            self.collect_source(&instance.source, depth, targets)?;
+            if let Some(source) = instance.source.as_deref() {
+                self.collect_source(source, depth, targets)?;
+            }
             self.collect_placements(&instance.children, group, Some(&path), depth + 1, targets)?;
         }
         Ok(())

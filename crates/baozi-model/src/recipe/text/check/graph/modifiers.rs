@@ -100,6 +100,27 @@ impl<'recipe> Graph<'recipe, '_, '_> {
         Ok(Shape { kind, ..shape })
     }
 
+    pub(super) fn face_group_modifier(
+        &mut self,
+        source: &'recipe str,
+        depth: usize,
+    ) -> Result<Shape<'recipe>, ModelError> {
+        let shape = self.definition(source, depth)?;
+        if shape.kind == ShapeKind::External {
+            return Err(invalid(EXTERNAL_SOLID_REQUIRED));
+        }
+        if shape.is_mesh() {
+            return Ok(Shape {
+                kind: ShapeKind::Polygon,
+                ..shape
+            });
+        }
+        if shape.contents.contains_external {
+            return Err(invalid(GROUP_EXTERNAL_SOLID_REQUIRED));
+        }
+        Ok(shape)
+    }
+
     pub(super) fn validate_decal_text(&mut self, pattern: &DecalPattern) -> Result<(), ModelError> {
         let (DecalPattern::Text { text, .. } | DecalPattern::Badge { text, .. }) = pattern else {
             return Ok(());

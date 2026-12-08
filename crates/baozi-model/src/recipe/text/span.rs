@@ -409,7 +409,7 @@ pub(super) fn placement_path(recipe: &Recipe, name: &str) -> Option<Vec<PathSegm
     fn find(placements: &[InstanceNode], name: &str, path: &mut Vec<PathSegment>) -> bool {
         for (index, placement) in placements.iter().enumerate() {
             path.push(PathSegment::Index(index));
-            if placement.name.as_deref().unwrap_or(&placement.source) == name {
+            if placement.name.as_deref().or(placement.source.as_deref()) == Some(name) {
                 return true;
             }
             path.push(PathSegment::Key("children".into()));

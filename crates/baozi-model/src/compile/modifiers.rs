@@ -381,6 +381,7 @@ impl Evaluator<'_, '_> {
                 skin: placement.skin.clone(),
                 link: placement.link.clone(),
                 bounds: placement.bounds,
+                pivot: placement.pivot,
             });
         }
         Ok(result)

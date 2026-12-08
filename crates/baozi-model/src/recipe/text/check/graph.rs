@@ -296,10 +296,10 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             | NodeDef::BevelEdges { source, .. }
             | NodeDef::Subdivide { source, .. }
             | NodeDef::AutoUv { source, .. }
-            | NodeDef::BakeSurfaceMaps { source, .. }
-            | NodeDef::TagFaces { source, .. } => {
+            | NodeDef::BakeSurfaceMaps { source, .. } => {
                 self.mesh_modifier(source, depth, ShapeKind::Polygon)?
             }
+            NodeDef::TagFaces { source, .. } => self.face_group_modifier(source, depth)?,
             NodeDef::FaceFeature { source, .. } => {
                 self.mesh_modifier(source, depth, ShapeKind::Solid)?
             }
@@ -313,7 +313,7 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                 source, material, ..
             } => {
                 require(&self.recipe.materials, "material", material)?;
-                self.mesh_modifier(source, depth, ShapeKind::Polygon)?
+                self.face_group_modifier(source, depth)?
             }
             NodeDef::DefineSockets { source, sockets } => {
                 let mut shape = self.definition(source, depth)?;
