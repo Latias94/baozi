@@ -1,5 +1,5 @@
 use baozi_eval::preview::{
-    PreviewConfig, PreviewInspection, PreviewLayout, PreviewView, SectionPlane,
+    PreviewConfig, PreviewInspection, PreviewLayout, PreviewView, SectionPlane, ShadingStyle,
 };
 use serde::{Deserialize, Serialize};
 
@@ -18,14 +18,43 @@ pub enum RenderQueryLayout {
     Single,
 }
 
+/// Lighting style for lit surfaces in a shaded render query.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderShading {
+    /// Metallic-roughness shading.
+    #[default]
+    Pbr,
+    /// Banded cel shading.
+    Toon,
+    /// Camera-space ceramic shading.
+    Matcap,
+}
+
+impl RenderShading {
+    pub(crate) const NAMES: &'static [&'static str] = &["pbr", "toon", "matcap"];
+}
+
+impl From<RenderShading> for ShadingStyle {
+    fn from(shading: RenderShading) -> Self {
+        match shading {
+            RenderShading::Pbr => Self::Pbr,
+            RenderShading::Toon => Self::Toon,
+            RenderShading::Matcap => Self::Matcap,
+        }
+    }
+}
+
 /// Read-only rendering options for a committed session revision.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RenderQuery {
     /// Revision to render. Defaults to the current head.
     pub revision: RevisionTarget,
-    /// Surface rendering mode.
-    pub mode: RenderMode,
+    /// Surface rendering mode. Defaults to shaded when `shading` is supplied, otherwise clay.
+    pub mode: Option<RenderMode>,
+    /// Lighting style for shaded previews. Defaults to PBR.
+    pub shading: Option<RenderShading>,
     /// Panel arrangement. Defaults to single when `view` is supplied, quad otherwise.
     pub layout: Option<RenderQueryLayout>,
     /// View for the single layout. Accepts named and orbit views.
@@ -49,6 +78,14 @@ pub struct RenderQuery {
 }
 
 impl RenderQuery {
+    pub(crate) fn mode(&self) -> RenderMode {
+        self.mode.unwrap_or(if self.shading.is_some() {
+            RenderMode::Shaded
+        } else {
+            RenderMode::Clay
+        })
+    }
+
     pub(crate) fn preview_options(
         &self,
     ) -> Result<(PreviewConfig, PreviewInspection), SessionError> {
@@ -73,7 +110,8 @@ impl RenderQuery {
             config.width = size;
             config.height = size;
         }
-        config.mode = self.mode.into();
+        config.mode = self.mode().into();
+        config.shading_style = self.shading.unwrap_or_default().into();
         config.show_vlm_hud = self.vlm_hud;
         config.ssao = self.ssao;
         config.show_grid &= !self.no_grid;

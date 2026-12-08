@@ -5,19 +5,69 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use baozi_model::recipe::text::{
-    FsModuleResolver, SourceResolver, TextError, TextParseBudget,
+    FsModuleResolver, ParsedBziRecipe, SourceResolver, TextError, TextParseBudget,
     parse_recipe_bzi_with_raw_params_with_control,
 };
 use baozi_model::{ModelError, ModelErrorKind};
-use serde_json::value::{RawValue, to_raw_value};
+use serde::Serialize;
+use serde_json::{
+    json,
+    value::{RawValue, to_raw_value},
+};
 use sha2::{Digest, Sha256};
 
 use super::DiskRecipeBinding;
 use crate::revision::bzi_control;
 use crate::store::{disk_paths::TempFile, hex};
 use crate::{
-    EditOp, SessionBudget, SessionControl, SessionError, SessionErrorKind, error::invalid,
+    EditOp, GateFailure, SessionBudget, SessionControl, SessionError, SessionErrorKind,
+    SessionHead, SessionReceipt, error::invalid,
 };
+
+mod import_scan;
+
+/// A disk observation relative to the last verified session binding.
+pub enum DiskRecipeObservation {
+    /// The verified source fingerprint still matches the binding.
+    Unchanged,
+    /// The source graph changed and parsed successfully.
+    Changed(Box<DiskRecipeSnapshot>),
+    /// The current source graph could not be parsed.
+    Invalid {
+        /// Fingerprint of the raw entry and the known or discovered local sources.
+        fingerprint: String,
+        /// The parser's first failure, with its source location when available.
+        diagnostic: DiskRecipeDiagnostic,
+    },
+}
+
+/// A located failure in an observed disk recipe.
+#[derive(Debug, Serialize)]
+pub struct DiskRecipeDiagnostic {
+    /// File relative to the entry directory, or an embedded module ID.
+    pub file: String,
+    /// One-based source line, when known.
+    pub line: Option<usize>,
+    /// One-based source column, when known.
+    pub column: Option<usize>,
+    /// Stable code reported by the text compiler or assigned by the disk observer.
+    pub code: &'static str,
+    /// Parse failure reported by the text compiler.
+    pub message: String,
+}
+
+impl DiskRecipeDiagnostic {
+    /// Reports rejected disk input against the unchanged session head.
+    pub fn into_receipt(self, head: SessionHead, fingerprint: &str) -> SessionReceipt {
+        let mut receipt = SessionReceipt::new(head);
+        receipt.gate_failures.push(GateFailure::new(
+            self.code,
+            format!("{}: {}", self.file, self.message),
+        ));
+        receipt.data = json!({"diagnostics": [self], "disk_fingerprint": fingerprint});
+        receipt
+    }
+}
 
 /// A validated snapshot of a BZI entry and all local imports loaded during expansion.
 pub struct DiskRecipeSnapshot {
@@ -37,8 +87,8 @@ impl DiskRecipeSnapshot {
         budget: &SessionBudget,
         control: &SessionControl,
     ) -> Result<Self, SessionError> {
-        let source = read_source(entry, budget.model.max_recipe_bytes, control)?;
-        Self::from_source(entry, &source, params, budget, control)
+        let bytes = read_bytes(entry, budget.model.max_recipe_bytes, control)?;
+        Self::from_source(entry, source_text(entry, &bytes)?, params, budget, control)
     }
 
     /// Uses already-read entry bytes and resolves all imports relative to the canonical entry.
@@ -49,7 +99,15 @@ impl DiskRecipeSnapshot {
         budget: &SessionBudget,
         control: &SessionControl,
     ) -> Result<Self, SessionError> {
-        Self::capture(entry, source, params, budget, control, None)
+        let files = workspace(entry)?;
+        let capture = Capture::new(&files, budget, control);
+        let parsed = capture.parse(source, params, budget).map_err(|error| {
+            control
+                .check()
+                .err()
+                .unwrap_or_else(|| bzi_error(entry, error))
+        })?;
+        capture.snapshot(entry, source, params, budget, parsed)
     }
 
     /// Files that the replacement depends on, including the entry.
@@ -57,42 +115,124 @@ impl DiskRecipeSnapshot {
         self.sources.files.keys().map(PathBuf::as_path)
     }
 
-    fn capture(
+    /// Observes the raw sources of a workspace, including those of a broken import graph.
+    /// The caller grants access to the canonical entry's directory.
+    pub fn observe(
         entry: &Path,
+        prior: Option<&DiskRecipeBinding>,
+        budget: &SessionBudget,
+        control: &SessionControl,
+    ) -> Result<DiskRecipeObservation, SessionError> {
+        let files = workspace(entry)?;
+        let capture = Capture::new(&files, budget, control);
+        let prior = prior.filter(|binding| binding.entry == entry);
+        let params = prior.map_or(&[][..], |binding| binding.params.as_slice());
+        let bytes = read_bytes(entry, capture.limit, control)?;
+        let file = || {
+            entry
+                .file_name()
+                .expect("canonical entry filename")
+                .to_string_lossy()
+        };
+        let diagnostic = match std::str::from_utf8(&bytes) {
+            Ok(source) => match capture.parse(source, params, budget) {
+                Ok(parsed) => {
+                    let snapshot = capture.snapshot(entry, source, params, budget, parsed)?;
+                    // Legacy bindings have the same fingerprint without the import IDs.
+                    return Ok(
+                        if prior
+                            .is_some_and(|prior| prior.fingerprint == snapshot.binding.fingerprint)
+                        {
+                            DiskRecipeObservation::Unchanged
+                        } else {
+                            DiskRecipeObservation::Changed(Box::new(snapshot))
+                        },
+                    );
+                }
+                Err(error) => {
+                    control.check()?;
+                    if bzi_error_kind(&error) != SessionErrorKind::InvalidRecipe {
+                        return Err(bzi_error(entry, error));
+                    }
+                    DiskRecipeDiagnostic {
+                        file: error
+                            .module_id()
+                            .map_or_else(|| file().into_owned(), str::to_owned),
+                        line: error.position.map(|position| position.line),
+                        column: error.position.map(|position| position.column),
+                        code: error.code().unwrap_or("bzi.syntax_error"),
+                        message: error.error.message.clone(),
+                    }
+                }
+            },
+            Err(error) => DiskRecipeDiagnostic {
+                file: file().into_owned(),
+                line: None,
+                column: None,
+                code: "bzi.invalid_utf8",
+                message: error.to_string(),
+            },
+        };
+        let mut sources = capture.sources.into_inner();
+        sources.files.insert(entry.to_owned(), bytes);
+        let known = prior.map_or(&[][..], |binding| binding.module_paths.as_slice());
+        import_scan::discover(&mut sources, &files, entry, known, capture.limit, control)?;
+        Ok(DiskRecipeObservation::Invalid {
+            fingerprint: sources.fingerprint(files.root_dir(), control)?,
+            diagnostic,
+        })
+    }
+}
+
+struct Capture<'a> {
+    files: &'a FsModuleResolver,
+    sources: RefCell<Sources>,
+    overlay: Option<(&'a Path, &'a str)>,
+    limit: usize,
+    control: &'a SessionControl,
+}
+
+impl<'a> Capture<'a> {
+    fn new(
+        files: &'a FsModuleResolver,
+        budget: &SessionBudget,
+        control: &'a SessionControl,
+    ) -> Self {
+        Self {
+            files,
+            sources: RefCell::new(Sources::default()),
+            overlay: None,
+            limit: budget.model.max_recipe_bytes,
+            control,
+        }
+    }
+
+    fn parse(
+        &self,
         source: &str,
         params: &[(String, String)],
         budget: &SessionBudget,
-        control: &SessionControl,
-        overlay: Option<(&Path, &str)>,
-    ) -> Result<Self, SessionError> {
-        check_canonical(entry)?;
-        let files = FsModuleResolver::for_entry(entry)?;
-        if Some(files.root_dir()) != entry.parent() {
-            return Err(disk_changed());
-        }
-        let resolver = Capture {
-            files: &files,
-            sources: RefCell::new(Sources::default()),
-            overlay,
-            limit: budget.model.max_recipe_bytes,
-            control,
-        };
-        let mut parsed = parse_recipe_bzi_with_raw_params_with_control(
+    ) -> Result<ParsedBziRecipe, TextError> {
+        parse_recipe_bzi_with_raw_params_with_control(
             source,
             params,
             &budget.model,
             &TextParseBudget::for_model(&budget.model),
             &budget.templates,
-            bzi_control(control),
-            &resolver,
+            bzi_control(self.control),
+            self,
         )
-        .map_err(|error| {
-            control
-                .check()
-                .err()
-                .unwrap_or_else(|| bzi_error(entry, error))
-        })?;
-        let mut sources = resolver.sources.into_inner();
+    }
+
+    fn snapshot(
+        self,
+        entry: &Path,
+        source: &str,
+        params: &[(String, String)],
+        budget: &SessionBudget,
+        mut parsed: ParsedBziRecipe,
+    ) -> Result<DiskRecipeSnapshot, SessionError> {
+        let mut sources = self.sources.into_inner();
         let (recipe, overrides) = if sources.files.is_empty() {
             let overrides = params
                 .iter()
@@ -117,16 +257,19 @@ impl DiskRecipeSnapshot {
                 BTreeMap::new(),
             )
         };
-        sources.files.insert(entry.to_owned(), source.to_owned());
-        if overlay.is_none() {
-            sources.check_current(&files, (entry, source), control)?;
+        sources
+            .files
+            .insert(entry.to_owned(), source.as_bytes().to_vec());
+        if self.overlay.is_none() {
+            sources.check_current(self.files, None, self.control)?;
         }
-        let fingerprint = sources.fingerprint(files.root_dir(), control)?;
-        Ok(Self {
+        let fingerprint = sources.fingerprint(self.files.root_dir(), self.control)?;
+        Ok(DiskRecipeSnapshot {
             binding: DiskRecipeBinding {
                 entry: entry.into(),
                 fingerprint,
                 params: params.to_vec(),
+                module_paths: sources.imports.keys().cloned().collect(),
             },
             replacement: EditOp::ReplaceRecipe {
                 recipe,
@@ -140,7 +283,7 @@ impl DiskRecipeSnapshot {
 
 #[derive(Default)]
 struct Sources {
-    files: BTreeMap<PathBuf, String>,
+    files: BTreeMap<PathBuf, Vec<u8>>,
     imports: BTreeMap<String, PathBuf>,
 }
 
@@ -166,7 +309,7 @@ impl Sources {
         let mut hash = Sha256::new();
         hash.update(b"baozi-disk-recipe-v1\0");
         for (path, source) in manifest {
-            for bytes in [path.as_bytes(), source.as_bytes()] {
+            for bytes in [path.as_bytes(), source.as_slice()] {
                 hash.update((bytes.len() as u64).to_le_bytes());
                 for block in bytes.chunks(32 * 1024) {
                     control.check()?;
@@ -180,34 +323,24 @@ impl Sources {
     fn check_current(
         &self,
         resolver: &FsModuleResolver,
-        original: (&Path, &str),
+        original: Option<(&Path, &[u8])>,
         control: &SessionControl,
     ) -> Result<(), SessionError> {
         for (id, path) in &self.imports {
-            if resolver.canonical_path(id).as_ref().ok() != Some(path) {
+            if confined_path(resolver, id).as_ref().ok() != Some(path) {
                 return Err(disk_changed());
             }
         }
         for (path, source) in &self.files {
-            let expected = if path == original.0 {
-                original.1
-            } else {
-                source
-            };
-            if read_source(path, expected.len(), control)? != expected {
+            let expected = original
+                .filter(|(target, _)| path == target)
+                .map_or(source.as_slice(), |(_, bytes)| bytes);
+            if read_bytes(path, expected.len(), control)? != expected {
                 return Err(disk_changed());
             }
         }
         Ok(())
     }
-}
-
-struct Capture<'a> {
-    files: &'a FsModuleResolver,
-    sources: RefCell<Sources>,
-    overlay: Option<(&'a Path, &'a str)>,
-    limit: usize,
-    control: &'a SessionControl,
 }
 
 impl SourceResolver for Capture<'_> {
@@ -217,22 +350,41 @@ impl SourceResolver for Capture<'_> {
 
     fn resolve(&self, id: &str) -> Result<Option<String>, ModelError> {
         let error = |message: String| ModelError::new(ModelErrorKind::InvalidRecipe, message);
-        let path = self.files.canonical_path(id).map_err(error)?;
-        if !path.starts_with(self.files.root_dir()) {
-            return Err(error("module escaped the entry directory".into()));
-        }
+        let path = confined_path(self.files, id).map_err(error)?;
         let mut sources = self.sources.borrow_mut();
         sources.imports.insert(id.into(), path.clone());
-        if let Some(source) = sources.files.get(&path) {
-            return Ok(Some(source.clone()));
-        }
-        let source = match self.overlay {
-            Some((target, text)) if path == target => text.to_owned(),
-            _ => read_source(&path, self.limit, self.control).map_err(|err| error(err.message))?,
+        let bytes = match sources.files.entry(path) {
+            std::collections::btree_map::Entry::Occupied(file) => file.into_mut(),
+            std::collections::btree_map::Entry::Vacant(file) => {
+                let bytes = match self.overlay {
+                    Some((target, text)) if file.key() == target => text.as_bytes().to_vec(),
+                    _ => read_bytes(file.key(), self.limit, self.control)
+                        .map_err(|err| error(err.message))?,
+                };
+                file.insert(bytes)
+            }
         };
-        sources.files.insert(path, source.clone());
-        Ok(Some(source))
+        std::str::from_utf8(bytes)
+            .map(|source| Some(source.to_owned()))
+            .map_err(|err| error(err.to_string()))
     }
+}
+
+fn workspace(entry: &Path) -> Result<FsModuleResolver, SessionError> {
+    check_canonical(entry)?;
+    let files = FsModuleResolver::for_entry(entry)?;
+    if Some(files.root_dir()) != entry.parent() {
+        return Err(disk_changed());
+    }
+    Ok(files)
+}
+
+fn confined_path(resolver: &FsModuleResolver, id: &str) -> Result<PathBuf, String> {
+    let path = resolver.canonical_path(id)?;
+    if !path.starts_with(resolver.root_dir()) {
+        return Err("module escaped the entry directory".into());
+    }
+    Ok(path)
 }
 
 fn check_canonical(path: &Path) -> Result<(), SessionError> {
@@ -245,14 +397,19 @@ fn check_canonical(path: &Path) -> Result<(), SessionError> {
     Ok(())
 }
 
-fn read_source(
+fn read_bytes(
     path: &Path,
     limit: usize,
     control: &SessionControl,
-) -> Result<String, SessionError> {
+) -> Result<Vec<u8>, SessionError> {
     control.check()?;
     check_canonical(path)?;
-    let mut file = File::open(path)?.take((limit as u64).saturating_add(1));
+    let file = File::open(path)?;
+    check_canonical(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(disk_changed());
+    }
+    let mut file = file.take((limit as u64).saturating_add(1));
     let mut data = Vec::new();
     let mut block = [0; 8192];
     loop {
@@ -270,7 +427,11 @@ fn read_source(
             format!("recipe source exceeds {limit} bytes"),
         ));
     }
-    String::from_utf8(data).map_err(|error| {
+    Ok(data)
+}
+
+fn source_text<'a>(path: &Path, bytes: &'a [u8]) -> Result<&'a str, SessionError> {
+    std::str::from_utf8(bytes).map_err(|error| {
         SessionError::new(
             SessionErrorKind::InvalidRecipe,
             format!("{}:{error}", path.display()),
@@ -279,12 +440,18 @@ fn read_source(
 }
 
 fn bzi_error(path: &Path, error: TextError) -> SessionError {
-    let kind = match error.error.kind {
+    SessionError::new(
+        bzi_error_kind(&error),
+        format!("{}:{error}", path.display()),
+    )
+}
+
+fn bzi_error_kind(error: &TextError) -> SessionErrorKind {
+    match error.error.kind {
         ModelErrorKind::BudgetExceeded => SessionErrorKind::BudgetExceeded,
         ModelErrorKind::Cancelled => SessionErrorKind::Cancelled,
         _ => SessionErrorKind::InvalidRecipe,
-    };
-    SessionError::new(kind, format!("{}:{error}", path.display()))
+    }
 }
 
 fn disk_changed() -> SessionError {
@@ -298,7 +465,7 @@ pub(crate) struct ModuleWrite {
     path: PathBuf,
     sources: Sources,
     resolver: FsModuleResolver,
-    original: String,
+    original: Vec<u8>,
 }
 
 pub(crate) struct ModuleEdit {
@@ -323,33 +490,36 @@ impl ModuleWrite {
         {
             return Err(invalid("write_module requires a relative .bzi module path"));
         }
-        let resolver = FsModuleResolver::for_entry(&binding.entry)?;
-        let path = resolver
-            .canonical_path(id)
+        let resolver = workspace(&binding.entry)?;
+        let path = confined_path(&resolver, id)
             .map_err(|message| SessionError::new(SessionErrorKind::PathExcluded, message))?;
-        let mut current =
-            DiskRecipeSnapshot::load(&binding.entry, &binding.params, budget, control)?;
-        if current.binding.fingerprint != binding.fingerprint {
-            return Err(disk_changed());
+        let imported = || invalid("write_module requires an imported module of the bound entry");
+        if path == binding.entry {
+            return Err(imported());
         }
-        let original = current
-            .sources
-            .files
-            .remove(&path)
-            .filter(|_| path != binding.entry)
-            .ok_or_else(|| {
-                invalid("write_module requires an imported module of the bound entry")
+        let mut capture = Capture::new(&resolver, budget, control);
+        capture.overlay = Some((&path, content));
+        let original = read_bytes(&path, capture.limit, control)?;
+        let entry_bytes = read_bytes(&binding.entry, capture.limit, control)?;
+        let entry = source_text(&binding.entry, &entry_bytes)?;
+        let parsed = capture
+            .parse(entry, &binding.params, budget)
+            .map_err(|error| {
+                control
+                    .check()
+                    .err()
+                    .unwrap_or_else(|| bzi_error(&binding.entry, error))
             })?;
-        let entry = &current.sources.files[&binding.entry];
-        let snapshot = DiskRecipeSnapshot::capture(
-            &binding.entry,
-            entry,
-            &binding.params,
-            budget,
-            control,
-            Some((&path, content)),
-        )?;
+        let snapshot = capture.snapshot(&binding.entry, entry, &binding.params, budget, parsed)?;
         if !snapshot.sources.files.contains_key(&path) {
+            return Err(imported());
+        }
+        // A valid external edit must be absorbed before replacing a module. A broken
+        // original is repairable because the overlay has already supplied the candidate.
+        if matches!(
+            DiskRecipeSnapshot::observe(&binding.entry, Some(binding), budget, control)?,
+            DiskRecipeObservation::Changed(_)
+        ) {
             return Err(disk_changed());
         }
         let inputs = snapshot.input_paths().map(Path::to_owned).collect();
@@ -373,24 +543,24 @@ impl ModuleWrite {
     ) -> Result<Option<String>, SessionError> {
         let dir = self.path.parent().expect("module parent");
         let replacement = &self.sources.files[&self.path];
-        let stage = |source: &str| -> Result<TempFile, SessionError> {
+        let stage = |source: &[u8]| -> Result<TempFile, SessionError> {
             let (temp, mut file) = TempFile::unique(dir, "baozi-module")?;
             file.set_permissions(fs::metadata(&self.path)?.permissions())?;
-            temp.write(&mut file, source.as_bytes(), control)?;
+            temp.write(&mut file, source, control)?;
             temp.sync(&file)?;
             Ok(temp)
         };
         let next = stage(replacement)?;
         let backup = stage(&self.original)?;
         self.sources
-            .check_current(&self.resolver, (&self.path, &self.original), control)?;
+            .check_current(&self.resolver, Some((&self.path, &self.original)), control)?;
         control.check()?;
         next.rename(&self.path)?;
         match publish_head() {
             Ok(warning) => Ok(warning),
             Err(error) => {
                 // Avoid undoing a distinct disk edit that arrived after publication.
-                if read_source(&self.path, replacement.len(), &SessionControl::default())
+                if read_bytes(&self.path, replacement.len(), &SessionControl::default())
                     .is_ok_and(|current| current == *replacement)
                 {
                     backup.rename(&self.path).map_err(|restore| {

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use baozi::eval::preview::{PreviewClipPlane, SectionPlane};
+use baozi::eval::preview::{PreviewClipPlane, SectionPlane, ShadingStyle};
 use baozi::model::ModelBudget;
 use baozi::model::csg::CsgEngineKind;
 use baozi::session::RenderClipPlane;
@@ -55,7 +55,7 @@ impl CompileBudgetArgs {
 
 #[derive(Args)]
 pub(crate) struct BuildArgs {
-    /// Input Recipe v1 JSON or bzi 1 text file.
+    /// Input Recipe v1 JSON or bzi 1 text file, or - for stdin.
     #[arg(value_name = "RECIPE")]
     pub(crate) recipe: PathBuf,
     /// Output asset (.glb, .gltf, .obj, .stl, .ply, .3mf, .usdz, .usda, .usdc, .urdf, or .mjcf).
@@ -124,6 +124,9 @@ pub(crate) struct BuildArgs {
     /// One or more comma-separated modes [default with --render: clay].
     #[arg(long = "mode", value_enum, value_delimiter = ',', requires = "render")]
     pub(crate) modes: Option<Vec<RenderModeArg>>,
+    /// Lighting for shaded previews [default: pbr]. Selects shaded mode if --mode is omitted.
+    #[arg(long, value_enum, requires = "render")]
+    pub(crate) shading: Option<ShadingArg>,
     /// Arrange four panels (default), or one panel.
     #[arg(long, value_enum, requires = "render")]
     pub(crate) layout: Option<RenderLayout>,
@@ -305,6 +308,24 @@ pub(crate) enum RenderModeArg {
     EdgeHighlight,
 }
 
+#[derive(Clone, Copy, Default, ValueEnum)]
+pub(crate) enum ShadingArg {
+    #[default]
+    Pbr,
+    Toon,
+    Matcap,
+}
+
+impl From<ShadingArg> for ShadingStyle {
+    fn from(shading: ShadingArg) -> Self {
+        match shading {
+            ShadingArg::Pbr => Self::Pbr,
+            ShadingArg::Toon => Self::Toon,
+            ShadingArg::Matcap => Self::Matcap,
+        }
+    }
+}
+
 impl RenderModeArg {
     pub(crate) fn legacy(self) -> RenderMode {
         match self {
@@ -325,6 +346,7 @@ pub(crate) struct AssetRenderArgs {
     pub(crate) asset: RenderArgs,
     pub(crate) compile_budget: CompileBudgetArgs,
     pub(crate) modes: Vec<RenderModeArg>,
+    pub(crate) shading: ShadingArg,
     pub(crate) view: Option<RenderViewArg>,
     pub(crate) layout: Option<RenderLayout>,
     pub(crate) vlm_hud: bool,
@@ -353,6 +375,9 @@ impl FromArgMatches for AssetRenderArgs {
             .and_then(|mut raw| raw.next())
             .map(parsed_enum);
         let out = matches.remove_one::<PathBuf>("out");
+        let shading = matches
+            .remove_one::<ShadingArg>("shading")
+            .unwrap_or_default();
         let vlm_hud = matches.get_flag("vlm_hud");
         let section_plane = matches.remove_one::<SectionPlane>("section_plane");
         let quality = *matches
@@ -367,6 +392,7 @@ impl FromArgMatches for AssetRenderArgs {
             asset,
             compile_budget,
             modes,
+            shading,
             view,
             layout,
             vlm_hud,
@@ -378,6 +404,9 @@ impl FromArgMatches for AssetRenderArgs {
     fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
         if let Some(modes) = matches.get_raw("modes") {
             self.modes = modes.map(parsed_enum).collect();
+        }
+        if let Some(&shading) = matches.get_one::<ShadingArg>("shading") {
+            self.shading = shading;
         }
         if let Some(view) = matches.get_raw("view").and_then(|mut raw| raw.next()) {
             self.view = Some(parsed_enum(view));
@@ -433,6 +462,12 @@ fn asset_render_selectors(command: clap::Command) -> clap::Command {
                 .conflicts_with("output"),
         )
         .arg(
+            Arg::new("shading")
+                .long("shading")
+                .value_parser(EnumValueParser::<ShadingArg>::new())
+                .help("Lighting for shaded previews [default: pbr]. Selects shaded mode if --mode is omitted"),
+        )
+        .arg(
             Arg::new("vlm_hud")
                 .long("vlm-hud")
                 .action(ArgAction::SetTrue)
@@ -472,7 +507,8 @@ fn asset_render_selectors(command: clap::Command) -> clap::Command {
             arg.value_parser(EnumValueParser::<RenderLayout>::new().map(RenderLayout::legacy))
         })
         .mut_arg("modes", |arg| {
-            arg.value_parser(EnumValueParser::<RenderModeArg>::new().map(RenderModeArg::legacy))
+            arg.default_value_if("shading", ArgPredicate::IsPresent, Some("shaded"))
+                .value_parser(EnumValueParser::<RenderModeArg>::new().map(RenderModeArg::legacy))
         })
         .mut_arg("view", |arg| {
             arg.value_parser(EnumValueParser::<RenderViewArg>::new().map(RenderViewArg::legacy))

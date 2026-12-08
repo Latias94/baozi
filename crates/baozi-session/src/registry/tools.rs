@@ -76,13 +76,14 @@ const HISTORY_ACTIONS: &[&str] = &[
     "checkpoint_list",
     "checkpoint_delete",
     "undo",
+    "redo",
     "rollback",
 ];
 
 fn history() -> Operation {
     Operation {
         name: "history",
-        description: "Read the session history, manage named checkpoints, undo, or roll back.",
+        description: "Read history, manage checkpoints, undo, redo, or roll back.",
         schema: json!({ "type": "object", "oneOf": [
             action("status", json!({}), &[]),
             action("log", json!({"before": nullable(count()), "limit": {"type": "integer", "minimum": 1, "maximum": 1024}}), &[]),
@@ -90,6 +91,7 @@ fn history() -> Operation {
             mutation("checkpoint_create", json!({"name": text(), "note": nullable(text()), "overwrite": flag()}), &["name"]),
             mutation("checkpoint_delete", json!({"name": text()}), &["name"]),
             mutation("undo", json!({"message": nullable(text())}), &[]),
+            mutation("redo", json!({"message": nullable(text())}), &[]),
             mutation("rollback", json!({"target": revision(), "message": nullable(text())}), &["target"]),
         ] }),
         fields: vec![
@@ -123,8 +125,10 @@ fn history() -> Operation {
 const QUERY_ACTIONS: &[&str] = &[
     "describe",
     "summary",
+    "status",
     "inspect",
     "lint",
+    "validate",
     "diff",
     "read_artifact",
     "render",
@@ -135,10 +139,12 @@ fn query() -> Operation {
         name: "query",
         description: "Inspect, lint, render, or compare revisions and read schemas or artifact bytes.",
         schema: json!({ "type": "object", "oneOf": [
-            action("describe", json!({"op": nullable(text())}), &[]),
+            action("describe", json!({"op": nullable(text()), "topic": nullable(text())}), &[]),
             action("summary", json!({"revision": revision()}), &[]),
+            action("status", json!({"revision": revision()}), &[]),
             action("inspect", json!({"revision": revision(), "def": nullable(text())}), &[]),
             action("lint", json!({"revision": revision(), "verify": payloads::verify(), "delivery": payloads::delivery()}), &[]),
+            action("validate", json!({"revision": revision(), "verify": payloads::verify(), "delivery": payloads::delivery()}), &[]),
             action("diff", json!({"revision": revision(), "against": revision()}), &["against"]),
             action("read_artifact", json!({
                 "store_instance_id": id(), "artifact_id": id(), "offset": count(),
@@ -149,6 +155,7 @@ fn query() -> Operation {
         fields: vec![
             field("action", Dimension::Text, true, false, QUERY_ACTIONS),
             field("op", Dimension::Text, false, true, &[]),
+            field("topic", Dimension::Text, false, true, &[]),
             field(
                 "revision",
                 Dimension::Other,
@@ -171,6 +178,13 @@ fn query() -> Operation {
             field("offset", Dimension::Count, false, false, &[]),
             field("max_bytes", Dimension::Count, false, false, &[]),
             field("mode", Dimension::Text, false, false, &[]),
+            field(
+                "shading",
+                Dimension::Text,
+                false,
+                true,
+                crate::RenderShading::NAMES,
+            ),
             field("layout", Dimension::Text, false, true, &[]),
             field("view", Dimension::Other, false, true, &[]),
             field("size", Dimension::Count, false, true, &[]),

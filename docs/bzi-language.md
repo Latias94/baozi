@@ -2,6 +2,9 @@
 
 BZI is the UTF-8 source format for Recipe v1. Start a `.bzi` file with `bzi 1`, optionally preceded by a BOM, whitespace, or `#` and `//` line comments. A complete statement ends at a newline or an explicit `;`. Parentheses, arrays, and records allow line breaks, as do unfinished operators and pipes. A pending `if` accepts `else` on the next line. Names are case-sensitive. Quote text values and use `"item_{i}"` to interpolate names. Escape literal braces with `{{` and `}}`. For example, `"{{bin}}_{i}"` becomes `"{bin}_2"` when `i` is `2`. Use bare definition names in reference fields such as `source`.
 
+Run `baozi describe primer` for the authoring cheat sheet. In MCP, call `query` with
+`{"action":"describe","op":"primer"}` to read the same text.
+
 ## Parameters and expressions
 
 `param name: type = default` declares a top-level scalar parameter. An optional `[min..max]` or `[min..=max]` gives inclusive bounds. `override name = value` sets one explicit value per parameter. The compiler collects these declarations and overrides before evaluating any geometry or control flow. Caller values from `-P KEY=VALUE` (`--param`) or session edits take precedence over source overrides.
@@ -28,11 +31,15 @@ BZI is the UTF-8 source format for Recipe v1. Start a `.bzi` file with `bzi 1`, 
 
 A fixed-length array can be passed as a variable-length array. To pass a variable-length array to a fixed-length parameter, construct a fixed-length array by indexing its elements. `[]` takes its element type from context. Document `param` declarations accept scalar types, including engineering quantities. Local bindings and callable signatures also accept composite types. Pure `fn` signatures and bodies exclude `shape` at any nesting level.
 
-Expressions track four dimensional exponents for length, mass, time, and angle, using meters, kilograms, seconds, and degrees internally. Type annotations can combine dimension names with `*`, `/`, parentheses, and signed integer powers. `length * length`, `length^2`, `qty<m^2>`, and `area` name the same type. Inside `qty<...>`, use units as the factors, as in `qty<kg*m^2>` or `qty<Nms/rad>`. The unit spelling names the dimension and each literal supplies its own scale.
+Expressions track four dimensional exponents for length, mass, time, and angle, using meters, kilograms, seconds, and degrees internally. Type annotations can combine dimension names with `*`, `/`, parentheses, and signed integer powers. `length * length`, `length^2`, `qty<m^2>`, and `area` name the same type. Inside `qty<...>`, use units as the factors, as in `qty<kg*m^2>` or `qty<Nms/rad>`. The unit spelling names the dimension and each literal supplies its own scale. When a type expression mixes division with multiplication or another division, group the operations explicitly. For example, use `qty<kg / (m * m^2)>` for density or `qty<kg * m^-1 * s^-1>` for damping.
+
+Angles carry their own dimension. Write `I * (alpha / 1rad)` for torque from inertia and angular acceleration, or `tau * (omega / 1rad)` for power from torque and angular speed. Dividing by `1rad` converts the angular factor to radians and removes its angle dimension.
 
 Addition, subtraction, and comparisons require equal dimensions. Multiplication adds exponents and division subtracts them. `sqrt` halves even length, mass, and time exponents and requires zero angle exponent. `hypot` and `atan2` take two values of the same angle-free dimension. `hypot` preserves that dimension and `atan2` returns an `angle`. Use `arc_length(10mm, 90deg)` to compute the length of a circular arc. A bare zero, `0` or `0.0`, can take its physical dimension from a signature, a field, or the other operand in either position, as in `0 + 5mm` and `5mm + 0`. An unannotated `let` binds otherwise unconstrained integer literals as `int`. Write `10mm` for a length even when its numeric value is a whole number.
 
 Arithmetic checks integer overflow, finite results, division by zero, and function domains. Integer promotion to floating point requires an exact conversion. `&&` and `||` short-circuit. Write separate comparisons for range checks. Built-in trigonometry uses deterministic degree reduction, so `sin(30deg)` equals `0.5` and `cos(90deg)` equals `0` exactly. `tan(90deg)` raises a domain error. `asin` and `acos` require inputs from −1 through 1. `atan2(0, 0)` returns `0deg`. `floor`, `ceil`, and `round` return `int` for dimensionless floats and preserve length or angle when applied to physical values, rounding in meters or degrees. Use `round(width / 1mm) * 1mm` for millimeter rounding. `clamp` requires ordered bounds and `approx_eq` requires a nonnegative tolerance.
+
+`%` takes the remainder of dimensionless `int`, `uint`, or `float` operands. It has the same precedence as `*` and `/`. The result follows the dividend's sign, so `-7 % 3` is `-1`. A zero divisor raises an error.
 
 Use `let name = expression` for any typed value, including a `shape`, and add a type annotation when needed. At document scope `let body = box(...)` and `body = box(...)` both create a named geometry definition. Arrays and records can carry shapes as values. A pure `fn` computes a value from typed arguments and returns the final expression. A `part` may define local geometry and private materials and can return a shape or a composite value containing shapes. Calls use lexical scope and recursion is rejected. Identifiers in new declarations reserve `__` for generated names. Identical private materials from repeated calls to the same part share a generated material entry. Use `uint(x)` to convert a dimensionless nonnegative whole number and `float(x)` for an explicit floating-point conversion. `assert condition, "message"` checks an invariant during active evaluation.
 
@@ -88,7 +95,7 @@ Import filesystem modules with `use "./foo.bzi" as foo`, then call `foo.mount(..
 
 `baozi inspect main.bzi --deps --json` lists recursive local module dependencies and kitbash asset references. `session apply main.bzi` binds the entry file and records the parameter overrides and a SHA-256 manifest of its local source tree. Launch a writable MCP server with `baozi mcp --session work --init --recipe main.bzi --asset-root .` to import and synchronize the same tree. Before tool calls, changed module contents are verified and absorbed in an `external_sync` commit. An undo restores the earlier revision and retains the last observed disk fingerprint across restarts. A subsequent disk change triggers another sync. The MCP `write_module` edit operation validates a replacement's effect on the whole recipe before publishing the module and its revision. Read-only MCP servers use committed snapshots. [Disk synchronization](../crates/baozi-cli/README.md#disk-recipe-synchronization)
 
-A module can declare `option up_axis = +Y` or `option up_axis = +Z` to require that axis. The entry document sets the axis for the whole import graph, including transitive imports. A conflicting declaration raises `bzi.module_up_axis_mismatch` at the imported value's file, line, and column. Modules that omit the option inherit the entry's axis. `std/fasteners` and `std/profiles` work in both orientations.
+A module can declare `option up_axis = +Y` or `option up_axis = +Z` to require that axis. The entry document sets the axis for the whole import graph, including transitive imports. A conflicting declaration raises `bzi.module_up_axis_mismatch` at the imported value's file, line, and column. Use `option up_axis = agnostic` in a reusable module to inherit the entry's axis explicitly. Omitting the option also inherits that axis in a module. Entry documents select a concrete axis and default to `+Z`. `std/fasteners` and `std/profiles` work in both orientations.
 
 ```bzi
 bzi 1
@@ -145,6 +152,22 @@ root { source: ring, translate: [30mm, 0, 0] }
 
 A `path` takes 3D points, optionally with `closed`, a unitless `up_hint` vector, and `twist_deg`. Use typed constructors in functions and pass the results to geometry operations.
 
+In a `let` binding, callable, or `path` slot, use `arc_path(center, radius, normal, start_dir, angle_deg, segments)`,
+`cubic_bezier(p0, p1, p2, p3, segments)`, or `catmull_rom(control_points, closed, segments_per_span)`.
+The compiler samples the curve at build time. These constructors also accept `up_hint` and `twist_deg`
+and preserve the priority of authored callables. In Recipe v1 JSON, the curve records use `kind` values
+`"arc"`, `"cubic_bezier"`, and `"catmull_rom"`.
+
+Use `polyline_3d` to round corners with metric circular bends. A zero `bend_radius` preserves sharp corners. A closed path connects the last point to the first. `sweep` carries the profile along the resulting path using rotation-minimizing frames, with optional `up_hint` and total `twist` distributed by path length.
+
+Set `profile_scale_curve: [[0, 1], [0.5, 1.5], [1, 1]]` on `sweep` to scale the section along
+normalized arc length. Each knot inserts a station, even between the original path points. Coordinates
+in the first column must strictly increase within `[0, 1]`, and scales must be positive. Closed paths
+require equal scales at both ends. Choose either `profile_scale_curve` or `scale_end`.
+
+`loft` connects profiles at two or more sections. Each section's `transform` places that
+profile in world coordinates. Use `resample_segments` to give sections a common vertex count.
+
 ```bzi
 bzi 1
 fn cross_section() -> profile {
@@ -153,33 +176,30 @@ fn cross_section() -> profile {
         holes: [[[-4mm, -4mm], [-4mm, 4mm], [4mm, 4mm], [4mm, -4mm]]]
     }
 }
-fn guide() -> path {
-    path {points: [[0, 0, 0], [100mm, 0, 0]], closed: false, up_hint: [0, 1, 0], twist_deg: 0deg}
+fn straight() -> path {
+    path { points: [[0, 0, 0], [100mm, 0, 0]], closed: false, up_hint: [0, 1, 0], twist_deg: 0deg }
 }
-tube = sweep {profile: cross_section(), path: guide()}
-root {source: tube}
-```
-
-In a `path` slot, use `arc_path(center, radius, normal, start_dir, angle_deg, segments)`,
-`cubic_bezier(p0, p1, p2, p3, segments)`, or `catmull_rom(control_points, closed, segments_per_span)`.
-The compiler samples the curve at build time. These constructors also accept `up_hint` and `twist_deg`
-and preserve the priority of authored callables. In Recipe v1 JSON, the curve records use `kind` values
-`"arc"`, `"cubic_bezier"`, and `"catmull_rom"`.
-
-Use `polyline_3d` to round corners with metric circular bends. A zero `bend_radius` preserves sharp corners. A closed path connects the last point to the first. `sweep` carries the profile along the resulting path using rotation-minimizing frames, with optional `up_hint` and total `twist` distributed by path length.
-
-```bzi
-bzi 1
-let guide = polyline_3d([[0, 0, 0], [30mm, 0, 0], [30mm, 20mm, 5mm]],
+duct = sweep { profile: cross_section(), path: straight() }
+let elbow = polyline_3d([[0, 0, 0], [30mm, 0, 0], [30mm, 20mm, 5mm]],
     bend_radius = 3mm, segments_per_bend = 8, closed = false, up_hint = +Z, twist = 0deg)
-pipe = sweep { profile: annulus(2mm, 1mm), path: guide }
-root { source: pipe }
+pipe = sweep { profile: annulus(2mm, 1mm), path: elbow }
+let guide = catmull_rom([[0, 0, 0], [0, 20mm, 2mm], [0, 40mm, 8mm]], false, 8)
+tube = sweep { profile: circle(2mm), path: guide, profile_scale_curve: [[0, 1], [1, 0.7]] }
+neck = loft { sections: [
+    { profile: circle(8mm, 32) },
+    { profile: circle(6mm, 16), transform: { translate: [2mm, 0, 20mm] } }
+], resample_segments: 16 }
+node { source: duct }
+node { source: pipe, translate: [0, 20mm, 0] }
+node { source: tube, translate: [50mm, 20mm, 0] }
+node { source: neck, translate: [70mm, 20mm, 0] }
 ```
 
-Set `profile_scale_curve: [[0, 1], [0.5, 1.5], [1, 1]]` on `sweep` to scale the section along
-normalized arc length. Each knot inserts a station, even between the original path points. Coordinates
-in the first column must strictly increase within `[0, 1]`, and scales must be positive. Closed paths
-require equal scales at both ends. Choose either `profile_scale_curve` or `scale_end`.
+Use `subdivide { source: body, levels: 1, scheme: catmull_clark }` to smooth a polygon mesh, or
+select `scheme: loop` for triangle subdivision. `creases` controls sharpness on selected edges.
+`deform { source: body, deform: twist { axis: z, angle: 15deg } }` applies a twist along the
+selected axis. Use `bend` or `taper` for the corresponding deformations and optional `segments`
+to refine geometry before deforming. `shell` adds thickness and can remove selected `open_faces`.
 
 A definition is `name = operation` and a placement is `node {source: name}` (or legacy `root {source: name}` / `place {source: name}`). Use `|` to pass geometry to the next operation. Parenthesized calls accept positional arguments, `key = value` keyword arguments (e.g., `cylinder(r = 6mm, h = 20mm)`, `extrude(p, 10mm, top_chamfer = 1mm)`), or brace records. Mass literals `g` and `kg` (e.g., `250g`, `0.5kg`) and unit-clean field aliases (`mass`, `angle`, `rotate`, `margin`, `max_distance`, `width`, `height`, `max_depth`, `lower`, `upper`, `angle_tol`) are accepted alongside canonical suffixed names.
 
@@ -202,7 +222,7 @@ Each transform applies scale, fixed-axis X/Y/Z rotation, then translation. Separ
 
 Use variadic `group(a, b)` to collect shapes or `group { children: [{ source: a }, { source: b }] }` to supply placement records. Use `part | array_radial(count, axis, angle_deg)` to place copies around an axis, for example `pin | array_radial(6, +Z, 360deg)`.
 
-`target | place_on_top(child, gap)` places the child above the target using their bounds. For a nested placement, `attach: { kind: on_top, gap: 2mm }` does the same along the recipe's up axis. `target | attach_socket { target_socket: ..., child: ..., child_socket: ... }` aligns two socket frames. On a child `node`, use `attach: { kind: socket, parent_socket: named(outlet), child_socket: named(inlet), twist: 45deg }`. The attach aligns the child socket's positive `forward` direction parallel to the parent socket's positive `forward` direction. The twist is a right-handed rotation about the parent socket's forward axis before the child's local transform. `twist_deg` is the canonical field and defaults to zero. An optional signed `gap` moves along the geometric mating normal and defaults to zero. Use `anchor(top_center)` for a built-in bounds anchor or `named(pin)` for a socket from `define_sockets`.
+`target | place_on_top(child, gap)` places the child above the target using their bounds. Set `center_xy = false` to keep the child's offset in the plane perpendicular to the recipe's up axis, or set `center_xy = true` to center it explicitly in that plane. Omitting `center_xy` centers the child and warns when centering discards an authored horizontal offset. For a nested placement, `attach: { kind: on_top, gap: 2mm }` seats the child along the recipe's up axis. `target | attach_socket { target_socket: ..., child: ..., child_socket: ... }` aligns two socket frames. On a child `node`, use `attach: { kind: socket, parent_socket: named(outlet), child_socket: named(inlet), twist: 45deg }`. The attach aligns the child socket's positive `forward` direction parallel to the parent socket's positive `forward` direction. The twist is a right-handed rotation about the parent socket's forward axis before the child's local transform. `twist_deg` is the canonical field and defaults to zero. An optional signed `gap` moves along the geometric mating normal and defaults to zero. Use `anchor(top_center)` for a built-in bounds anchor or `named(pin)` for a socket from `define_sockets`.
 
 ```bzi
 bzi 1
@@ -324,7 +344,8 @@ ORM channels cleanly. `bake_surface_maps` uses jittered hemisphere AO sampling, 
 color and linear ORM textures, and bills pixel/ray work to its dedicated bake compute ledger.
 
 `project_decal` can use `on: f` with `at: [x, y]` in local frame coordinates, or an explicit `projection` such as `planar { ... }` for a badge or `cylindrical { ... }` for markings around a dial. A planar `origin` is the decal center, with `+u` to the right and `+v` up. `mode: atlas` (the default) composites into the base-color texture on faces selected by `face_selector`. `mode: mesh_card` adds a separate textured mesh lifted along the projection normal by `lift` (default `0.05mm`). Patterns include
-`text`, `badge` (with optional `stroke_width`), `caution_stripes`, `radial_dial`, and `polyline`. Use
+`text`, `badge` (with optional `stroke_width`), `caution_stripes`, `radial_dial`, `polyline`,
+`sketch`, `image`, and `svg`. For positional calls pass `mode = mesh_card` as a named argument. Use
 `\n` in a `text` or `badge` string for a line break, as in `"24 V\nMAX 2 A"`. Mesh cards pad the PNG
 with transparency to power-of-two dimensions and preserve the projected aspect ratio. The
 built-in vector font covers all printable ASCII (`U+0020–U+007E`, including lowercase) plus `Ω`, `μ`,
@@ -335,13 +356,51 @@ either order. Apply decals before placing the finished part.
 `radial_dial` measures `inner_radius` and `outer_radius` in `[0, 1]` UV space around `(0.5, 0.5)`.
 For an unclipped dial, use radii in `[0, 0.5]` with `inner_radius < outer_radius`.
 
+`sketch { profile: circle(3mm), fill: [0.2, 0.5, 0.8, 1], stroke: [0, 0, 0, 1] }` paints a
+2D profile in metric coordinates around the projection center. Provide at least one of `fill`,
+`gradient`, or `stroke`. The gradient composites over the fill, and the stroke follows the outer
+boundary and holes. `gradient` accepts
+`linear { start, end, color_a, color_b }` or `radial { center, radius, color_a, color_b }` in
+normalized projector UV coordinates. Colors are linear RGBA. `image { path: "./label.png" }`
+samples a local PNG, and `svg { path: "./logo.svg" }` rasterizes a local SVG from the supported
+shape, path, transform, and gradient subset. Asset paths resolve within the authorized asset root.
+
 Textures can use the seamless `perlin_fbm` and `worley_cells` color generators. In a `normal_map`
-texture, use `perlin_fbm`, `worley`, or `diamond_knurl` as a height source.
+texture, use `perlin_fbm`, `worley`, or `diamond_knurl` as a height source. Use normalized
+`persistence` for `perlin_fbm` (`0.1..=0.9`) and `jitter` for Worley and `depth` for
+`diamond_knurl` (`0..=1`). Materials with `unlit: true` display base color independent of lighting.
 
 The standard recipes cover [M4 fasteners and a rubber foot](../examples/recipes/std_fasteners.bzi),
 an [extruded parametric spur gear](../examples/recipes/std_spur_gear.bzi), and a
 [rangefinder with baked PBR maps and two decal projectors](../examples/recipes/reverse_hybrid_camera_body.bzi).
 Build the rangefinder to GLB or USDZ and preserve its UV0 layout when authoring replacement PBR maps.
+
+## Rigging and animation
+
+Declare `skeleton` with ordered joints. Each joint has a `name` and may name a `parent` and a
+rest `transform`. Set `skin` on a mesh placement or on a `group` placement. Group skinning shares
+one skeleton instance across the group's meshes. Use `weights: { kind: bone_proximity, falloff: 2.0,
+max_influences: 2 }` to generate weights by distance to bones.
+
+```bzi
+bzi 1
+skeleton rig { joints: [
+    { name: base },
+    { name: tip, parent: base, transform: { translate: [0, 0, 30mm] } }
+] }
+rod = box(4mm, 4mm, 30mm) | translate(0, 0, 15mm)
+pair = group(rod, rod | translate(6mm, 0, 0))
+node { name: rods, source: pair, skin: { skeleton: rig,
+    weights: { kind: bone_proximity, falloff: 2.0, max_influences: 2 } } }
+let interval: time = 500ms
+animation { target: rods, timestamps: [0s, interval, 1s], values: {
+    translation: [[0, 0, 0], [2mm, 0, 0], [0, 0, 0]]
+} }
+```
+
+Procedural `motion` records take `start_time` and `duration`. Both fields and `animation`
+timestamps accept `time` expressions with `s` or `ms`. Legacy bare numbers in these fields
+are seconds. A keyframe array has one value per timestamp in each authored channel.
 
 ## SimReady physics
 
@@ -379,6 +438,9 @@ Write revolute limits with angle units such as `-60deg` and prismatic limits wit
 | `limits.velocity` | `rad/s`, `deg/s` | `m/s`, `mm/s` |
 
 These fields lower to SI numbers in Recipe v1 JSON and the compiled scene. Bare numbers in these fields are already in SI. Revolute `limits.lower_deg` and `limits.upper_deg` are an exception in Recipe JSON. They store degrees and compile to radians. Continuous joints omit `limits`.
+
+`qpos0` sets the joint's reference coordinate. Use a length such as `qpos0: 5mm` on a prismatic
+joint or an angle such as `qpos0: 15deg` on a revolute or continuous joint.
 
 Set `mimic: { joint: "left_jaw_joint", multiplier: -1.0, offset: 0mm }` on a prismatic joint or `mimic: { joint: "j1", offset: 15deg }` on a revolute or continuous joint. The named leader may be declared later. The follower coordinate is `multiplier * leader + offset`. The multiplier defaults to `1.0` and the offset to zero. JSON accepts `offset_m` for a linear offset and `offset_deg` for an angular offset alongside the legacy field spelling `offset`. URDF, MJCF, and USDZ round-trip the coupling through Baozi.
 
@@ -446,6 +508,7 @@ node { assembly: slide(travel = 30mm), prefix: "right_", translate: [0, 25mm, 0]
 The installed command guides are `baozi-check(1)` and `baozi-fmt(1)`.
 
 ```sh
+baozi describe primer
 baozi check pads.bzi -P pitch=35mm --fail-on warning --sweep-params --json
 baozi fmt --check pads.bzi
 baozi fmt pads.bzi
@@ -467,6 +530,10 @@ baozi describe radial_dial
 Compile with `baozi build housing.bzi -o housing.glb --normal-weighting face-weighted` to use logical polygon-face-weighted smooth normals. The default is `triangle-area`. Pass `--quality draft` to `baozi build` to clamp surface bake/texture resolution to 256px and AO to 4 rays while keeping exact geometry, contacts, and kinematic sweeps. Use `baozi build housing.bzi --render preview.png --quality draft` or `baozi render housing.bzi preview.png` to write a preview. Add `--layout ortho-quad --vlm-hud` for a `FRONT`/`RIGHT`/`TOP`/`ISO` sheet with calibrated metric rulers, dimensions in scene `X × Y × Z` order, and projected collision markers. `--section-plane x=10mm` adds a hatched cut and keeps the positive side. Prefix the axis with `-` to keep the negative side, for example `--section-plane=-z=2cm`. The offset accepts `m`, `cm`, `mm`, or a bare value in meters. `--section-plane` and `--clip-plane` are mutually exclusive. `render` replaces existing previews by default and accepts `-f` or `--overwrite` to request this explicitly.
 
 `baozi build RECIPE --dry-run` compiles the recipe in memory. Add `--out` or `--render` to validate those outputs without writing files. Recipe compilation in `baozi build` and `baozi render` defaults to 512 MiB. Use `--max-compile-memory-mb` and `--max-work-steps` to adjust the compile budgets. `--max-memory-mb` controls preview memory and defaults to 128 MiB.
+
+Use `baozi build - --dry-run` to compile BZI or JSON supplied on stdin. Use `--shading pbr|toon|matcap`
+on `render` or `build --render` to set CPU lighting for every shaded view. For an external-engine
+check of `.glb` or `.gltf`, pass `--ignore-baozi-extras` to `inspect` or `lint`.
 
 When a section plane lies strictly beyond the world AABB along its selected axis, `render`, `build --render`, and MCP `query` with `action: "render"` report `render.section_plane_outside_bounds`. The diagnostic provides the coordinate and axis bounds in millimeters. CLI JSON lint and build findings include `suggested_render_args` for witness-driven previews. Append these flags to a render command for the same recipe and parameter configuration. MCP render returns bounds in millimeters, layout, camera, pixel coverage, and a native PNG image without a new commit. [Native preview results](../crates/baozi-cli/README.md#native-preview-results)
 

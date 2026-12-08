@@ -36,6 +36,7 @@ URDF, and MJCF assets.
 ## Quick start
 
 ```sh
+baozi describe primer
 baozi describe formats --json
 baozi check model.bzi
 baozi build model.bzi model.glb
@@ -80,6 +81,9 @@ for the 0.1.x numeric rules. The same flags apply to imports from `build` recipe
 
 `inspect`, `check`, `lint`, `render`, and `convert` accept `--scene INDEX` for glTF, GLB, and VRM inputs only.
 Use `baozi inspect INPUT --scenes` to find the zero-based index.
+Use `baozi lint model.glb --ignore-baozi-extras` or `baozi inspect model.gltf --ignore-baozi-extras`
+to check how an external engine sees the asset. Node roles and sites from `extras.baozi` are
+ignored, and meshes, including decal cards, use generic imported-mesh roles.
 
 Native builds include the pure-Rust decoder for the supported Draco 2.2 mesh profile in
 `KHR_draco_mesh_compression`. To exercise decoding, inspect the Khronos Box fixture from the
@@ -291,8 +295,14 @@ the same meaning. `--layout ortho-quad --vlm-hud` adds metric rulers and scene d
 textures with light directional shading. Alpha masks show cutouts. Unsupported, oversized,
 or URI-only images and missing UVs fall back to the material and vertex colors.
 
-`--mode shaded` previews metallic-roughness shading with base-color, ORM, normal, and emissive
-maps. A `--mode contact` heatmap uses the contact audit's default thresholds and embedded mating
+`--shading pbr|toon|matcap` selects lighting for shaded previews. `pbr` is the default and uses
+metallic-roughness shading with base-color, ORM, normal, and emissive maps. `toon` uses bands of
+light and `matcap` uses camera-space ceramic lighting. Supplying `--shading` on its own selects
+shaded mode. With a list such as `--mode shaded,normals`, the style applies to the shaded output.
+All three styles use the deterministic CPU renderer, including in builds with GPU support elsewhere.
+Successful `render --json` reports always include a `diagnostics` array.
+
+A `--mode contact` heatmap uses the contact audit's default thresholds and embedded mating
 declarations. Intersections are red, unknown results magenta, near gaps amber, and contacts or
 exempted mating teal. Per-output JSON includes `contacts` for this mode.
 
@@ -337,7 +347,8 @@ budget in MiB, including the contact analysis, and caps the total decoded textur
 or shaded. Contact analysis that exhausts its budget reports incomplete results. Use `--progress`
 for import and render stage progress on stderr.
 
-`--json` writes `input`, `format`, optional `pose_at`, `diagnostics`, and an ordered `outputs` array. Each
+`--json` writes `input`, `format`, optional `pose_at`, `diagnostics`, and an ordered `outputs` array.
+`diagnostics` is `[]` when there are no diagnostics. Each
 entry includes `mode`, `path`, `width`, `height`, `bytes`, `layout`, aggregate `coverage`, and
 `panels` with view names, pixel rectangles, and per-view coverage counts. Coverage records bounds,
 drawn triangles and instances, backfacing pixels, and unrendered point and line geometry.
@@ -355,6 +366,9 @@ the operation list. `baozi describe std` lists the built-in BZI modules and thei
 and engine targets. `describe formats --json` writes `importers`, `exporters`, `presets`, `spaces`, and `targets`.
 Format entries have `id`, `name`, and `extensions` and are sorted by `id`. Extension, preset, space,
 and target lists are sorted alphabetically.
+
+`describe primer` prints the BZI authoring cheat sheet and the CLI and MCP workflows. MCP returns
+the same text in `data.primer` for `query` with `{"action":"describe","op":"primer"}`.
 
 ## Build from a recipe
 
@@ -399,7 +413,8 @@ see the [BZI language reference](../../docs/bzi-language.md#face-operations-and-
   corresponding `override KEY = VALUE`. Remaining parameters use their authored overrides or defaults.
 - `--pack-uvs` uses the same atlas settings as `convert`. Use `--uv-destination replace:0`
   to deliver a packed UV0 on an untextured procedural mesh.
-- The output extension selects `.glb`, `.gltf`, `.obj`, `.stl`, `.ply`, `.3mf`, or `.usdz`.
+- The output extension selects `.glb`, `.gltf`, `.obj`, `.stl`, `.ply`, `.3mf`, `.usdz`, `.usda`,
+  `.usdc`, `.urdf`, or `.mjcf`.
   `--target unity|unreal|godot|bevy|web` applies an engine delivery profile.
   Use `--normal-handedness auto|opengl|directx` to control normal-map handling and `--strict` for
   strict import and export loss checks. `opengl` and `directx` require GLB, glTF, or `--target`.
@@ -429,11 +444,16 @@ see the [BZI language reference](../../docs/bzi-language.md#face-operations-and-
   `--view iso|front|side|top` and set `--size PX` to choose the resolution. Use `--ssao` and
   `--show-dimensions` for occlusion shading and metric overlays. `--layout ortho-quad`,
   `--vlm-hud`, and `--section-plane` work as on `render`, including section bounds diagnostics.
+  `--shading pbr|toon|matcap` applies to all panels of the shaded preview and selects shaded mode
+  when `--mode` is omitted.
 - `--pose-at SEC` with optional `--clip <NAME|INDEX>` samples the final scene once for `--lint`,
   `--render`, or both. The exported asset retains its animation and is not baked.
 - `--dry-run` compiles, runs requested checks, and encodes assets and previews in memory without
   writing files. `-f` or `--overwrite` allows replacing existing regular output files. Output symlinks,
   input paths, and collisions between planned outputs are rejected even with `--overwrite`.
+- `baozi build - --dry-run` reads BZI or Recipe v1 JSON from stdin and detects the format from its
+  content. Use `baozi build - -o out.glb` to publish an asset. Stdin accepts embedded BZI modules.
+  External assets resolve relative to `--asset-root` or the current directory.
 
 Single-file outputs (`.glb`, `.stl`, `.ply`, `.3mf`, `.usdz`) stage the asset in the output
 directory and publish it atomically by rename where supported. For new files, the CLI uses a
@@ -615,16 +635,21 @@ An existing binding from `session apply` or a previous MCP process can also be u
 entry is under the granted asset root. The entry directory confines all relative `.bzi` imports,
 including nested `../` references and symlink targets.
 
-Before a writable server executes a tool call, it checks a SHA-256 manifest over the sorted
-canonical relative paths and contents of the entry and all local imports. A changed manifest
-triggers a verified `external_sync` commit using the parameter overrides from the binding.
-Verification failures leave the prior head available. A successful sync advances the head, so
-an edit with an outdated exact precondition may need to be retried against the new head.
+The writable server checks a SHA-256 manifest over the sorted canonical relative paths and raw
+bytes of the entry and its imports. When parsing fails, it also reads the last verified import
+paths and looks for local `use` declarations in the source. `query` with `action: "inspect"`
+or `"validate"` (`"lint"`) returns a rejected receipt with `data.diagnostics` entries containing
+`file`, `line`, `column`, `code`, and `message`, plus the observed `data.disk_fingerprint`.
+The session keeps its last verified head. A successful `external_sync` uses the bound parameter
+overrides and advances the head. An outdated exact precondition requires a retry against that head.
 
-`history` with `action: "undo"`, or `session undo`, restores the preceding content revision.
-The last observed disk fingerprint remains in HEAD across undo, rollback, and process restart.
-The restored revision stays active until another disk content change. `--read-only` serves
-committed snapshots and permits in-memory preview rendering.
+`query` with `action: "describe"` or `"status"` (`"summary"`) and the `history` tool remain usable
+while source files are malformed. `history` with `action: "undo"` restores the previous content
+revision. After an undo, `action: "redo"` restores the state immediately before it and logs the
+restoration as a rollback. Both actions use `request_id` and `expected_head` and leave source files untouched.
+The last verified disk fingerprint stays in HEAD across history navigation and restarts. The
+restored revision stays active until the disk contents change. `--read-only` serves committed
+snapshots and permits in-memory preview rendering.
 
 An agent can replace an existing imported module with a single verified edit operation.
 
@@ -636,22 +661,26 @@ An agent can replace an existing imported module with a single verified edit ope
 }
 ```
 
-The path is relative to the bound entry's directory. The server verifies the complete candidate
-recipe and requested outputs before replacing the module and publishing the corresponding head.
-A failed verification keeps the previous module and revision. Reuse the request ID for an
-idempotent retry. An undo restores the committed recipe while retaining the latest disk marker.
+The path is relative to the bound entry's directory. The server overlays `content` before
+parsing, so the replacement can repair a malformed imported module. It verifies the complete
+candidate recipe and requested outputs before atomically replacing the module and publishing the
+corresponding head. A failed verification keeps the previous module and revision. Reuse the
+request ID for an idempotent retry. For a malformed entry file, repair the entry in the editor
+to resume synchronization.
 
 #### Native preview results
 
 Call `query` with the `render` action to inspect a committed revision without advancing history.
 
 ```json
-{"action":"render","mode":"shaded","layout":"ortho-quad","size":512,"vlm_hud":true,"section_plane":"+z=12.5mm"}
+{"action":"render","shading":"toon","layout":"ortho-quad","size":512,"vlm_hud":true,"section_plane":"+z=12.5mm"}
 ```
 
-Optional fields are `revision`, `mode`, `layout` (`quad`, `ortho-quad`, or `single`), `view`,
+Optional fields are `revision`, `mode`, `shading` (`pbr`, `toon`, or `matcap`),
+`layout` (`quad`, `ortho-quad`, or `single`), `view`,
 `size` (2–2048), `vlm_hud`, `section_plane`, `focus_part`, `ghost_alpha`, `ssao`, `no_grid`, and
-`no_overlay`. Use a named or orbit view for `single`. The receipt's `data` includes `bounds`
+`no_overlay`. Use a named or orbit view for `single`. An explicit `shading` selects shaded mode
+when `mode` is omitted. The receipt's `data` includes `bounds`
 (`min_mm`, `max_mm`, `extents_mm`), camera, mode, layout, dimensions, coverage, panels, and
 section-plane diagnostics. Writable stores retain a pinned PNG artifact. Read-only rendering
 returns the PNG in memory.
@@ -800,6 +829,10 @@ Use `--progress` for stage updates on stderr. Single-file validation
 and conversion failures report plain text on stderr, leave stdout empty, and exit with status
 `1`. Batch validation with `--json` writes the batch report to stdout even when files fail.
 
-Exit status `0` indicates success, `1` indicates a lint threshold or operation failure, `2` indicates invalid
-command-line arguments, `3` indicates a `diff` that found differences or an inconclusive visual
-comparison, and `130` indicates an operation interrupted by Ctrl-C.
+| Code | Meaning |
+| --- | --- |
+| `0` | Successful operation or matching scenes. |
+| `1` | Operation error, validation failure, or failed lint threshold. |
+| `2` | Invalid command-line usage. |
+| `3` | `diff` found differences or an inconclusive visual comparison. |
+| `130` | Interrupted by Ctrl-C. |

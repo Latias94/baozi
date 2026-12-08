@@ -370,7 +370,12 @@ fn compact_property(schema: &Value) -> Value {
     }
     for key in ["oneOf", "anyOf"] {
         if let Some(variants) = schema[key].as_array() {
-            let options: Vec<_> = variants.iter().map(compact_property).collect();
+            let mut options = Vec::new();
+            for option in variants.iter().map(compact_property) {
+                if !options.contains(&option) {
+                    options.push(option);
+                }
+            }
             // Dropping nested keys can make alternatives overlap.
             compact.insert("anyOf".into(), json!(options));
         }

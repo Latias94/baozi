@@ -131,6 +131,7 @@ pub(super) fn render_query() -> Value {
     json!({
         "revision": revision(),
         "mode": fields["mode"],
+        "shading": nullable(string_enum(crate::RenderShading::NAMES)),
         "layout": nullable(string_enum(&["quad", "ortho-quad", "ortho_quad", "single"])),
         "view": fields["view"],
         "size": nullable(json!({"type":"integer", "minimum":2, "maximum":2048})),

@@ -28,10 +28,16 @@ pub(super) fn plan(
         .with_show_dimensions(args.show_dimensions)
         .with_show_vlm_hud(args.vlm_hud)
         .with_highlight_backfaces(!args.no_backface_highlight)
+        .with_shading_style(args.shading.unwrap_or_default().into())
         .with_studio_ibl(args.inspection.studio_ibl);
     let mut inspection = args.inspection.preview_inspection();
     inspection.section_plane = args.section_plane;
-    let modes = render::unique_modes(args.modes.as_deref().unwrap_or(&[RenderModeArg::Clay]));
+    let default_mode = [if args.shading.is_some() {
+        RenderModeArg::Shaded
+    } else {
+        RenderModeArg::Clay
+    }];
+    let modes = render::unique_modes(args.modes.as_deref().unwrap_or(&default_mode));
     let multiple = modes.len() > 1;
     let mut warning = None;
     for mode in modes {

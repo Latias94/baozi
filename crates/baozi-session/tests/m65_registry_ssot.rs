@@ -61,15 +61,15 @@ fn operations_match_the_registry_snapshots() {
         [
             (
                 "node_ops",
-                "101734e5be8ab31d517341469e69549b0cc2af9532c44a1aa644bc80e5a3c24e"
+                "81bf693d1dd8fcc63c37ba9504c4f505f064809c85f93affd4781ad160e47d20"
             ),
             (
                 "edit_ops",
-                "7c27f6c7d4f0e3b9f101f873857082658373a9791f1cc4131bd69370ef61a1c3"
+                "be950e8a8bf58b10dd271e30dc174b54d2e5dd2e45ccdad1c101a6eb45ca21db"
             ),
             (
                 "tools",
-                "4b6d9ca593638bf2b2eaedca116d7dbee582c58a5b19c73bda123b5c1f30ab30"
+                "ac01a3b474c889800b579896ef74594c3e1d2e92e2766a4896cd6c134076b808"
             ),
         ]
     );

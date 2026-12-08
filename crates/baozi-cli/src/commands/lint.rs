@@ -99,6 +99,9 @@ pub(super) fn run_with_contacts(
             if args.sweep.kinematic_sweep || args.for_export.is_some_and(format_preserves_physics) {
                 importer = with_collision_geometry(importer);
             }
+            if args.ignore_baozi_extras {
+                importer = super::inspect::ignore_baozi_extras(importer);
+            }
             let importer = with_import_progress(importer, progress);
             let imported = read(&importer, &args.input, args.scene, !args.json, output)?;
             (

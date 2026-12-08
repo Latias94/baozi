@@ -82,7 +82,8 @@ pub(crate) enum ColorChoice {
 pub(crate) enum Command {
     /// Compile a Recipe v1 JSON or bzi 1 text file for preview or asset export.
     ///
-    /// Recipes use +Y up by default. Set `option up_axis = +Z` in bzi 1 for Z-up.
+    /// bzi 1 defaults to +Z up. JSON Recipe v1 defaults to +Y up.
+    /// Use `option up_axis = +Y` for Y-up or `option up_axis = +Z` to specify Z-up explicitly.
     #[command(
         mut_arg("studio_ibl", |arg| arg.requires("render")),
         mut_arg("orbit", |arg| arg.conflicts_with(clap::builder::Resettable::Reset).requires("render")
@@ -235,7 +236,7 @@ fn recipe_flags(
 
 #[derive(Args)]
 pub(crate) struct DescribeArgs {
-    /// Operation or topic, such as extrude, formats, std, std/fasteners, or std/profiles.
+    /// Operation or topic, such as primer, extrude, formats, std, std/fasteners, or std/profiles.
     #[arg(value_name = "TOPIC")]
     pub(crate) topic: Option<String>,
     /// Limit results to a registry category.
@@ -423,6 +424,9 @@ pub(crate) struct InspectArgs {
     /// Select the zero-based source scene in a glTF, GLB, or VRM asset.
     #[arg(long, value_name = "INDEX")]
     pub(crate) scene: Option<usize>,
+    /// Ignore node extras.baozi when importing glTF or GLB.
+    #[arg(long)]
+    pub(crate) ignore_baozi_extras: bool,
     #[command(flatten)]
     pub(crate) import: ImportArgs,
 }

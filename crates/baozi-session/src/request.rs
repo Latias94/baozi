@@ -220,6 +220,16 @@ pub enum HistoryRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
+    /// Restore the state immediately before the most recent undo.
+    Redo {
+        /// Caller-selected idempotency key.
+        request_id: String,
+        /// Concurrency precondition for this redo.
+        expected_head: ExpectedHead,
+        /// Optional message stored with the restoration commit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
     /// Restore a reachable state as a new commit.
     Rollback {
         /// Caller-selected idempotency key.
@@ -239,6 +249,11 @@ impl HistoryRequest {
         match self {
             Self::Status {} | Self::Log { .. } | Self::CheckpointList {} => None,
             Self::Undo {
+                request_id,
+                expected_head,
+                ..
+            }
+            | Self::Redo {
                 request_id,
                 expected_head,
                 ..
@@ -273,10 +288,11 @@ pub enum QueryKind {
     /// Read the operation registry, with an optional exact name filter.
     Describe {
         /// Exact registry name to describe, or all operations when absent.
-        #[serde(default)]
+        #[serde(default, alias = "topic")]
         op: Option<String>,
     },
     /// Summarize a committed recipe and its asset lock.
+    #[serde(alias = "status")]
     Summary {
         /// Recipe revision to summarize.
         #[serde(default)]
@@ -292,6 +308,7 @@ pub enum QueryKind {
         def: Option<String>,
     },
     /// Compile and audit a committed recipe without publishing outputs.
+    #[serde(alias = "validate")]
     Lint {
         /// Recipe revision to inspect.
         #[serde(default)]

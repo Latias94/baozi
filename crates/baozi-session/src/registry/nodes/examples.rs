@@ -155,7 +155,7 @@ pub(super) fn documentation(name: &str) -> (&'static str, Value) {
             json!({"source": "body", "fit_box_m": [1, 2, 3], "ground_y": false}),
         ),
         "collision_proxy" => (
-            "Replace a shape with a closed box or capsule enclosing its evaluated bounds",
+            "Approximate collision geometry with a box, sphere, capsule, convex_hull, or convex_decomposition",
             json!({"source": "body", "kind": "capsule", "margin_m": 0.02, "segments": 16}),
         ),
         "auto_uv" => (
