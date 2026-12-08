@@ -65,6 +65,10 @@ impl<'a> Resolver<'a> {
         self
     }
 
+    pub(in crate::commands) fn protect_inputs(&mut self, inputs: Vec<PathBuf>) {
+        self.resolved_inputs.extend(inputs);
+    }
+
     fn fingerprint(
         &mut self,
         path: &AssetPath,

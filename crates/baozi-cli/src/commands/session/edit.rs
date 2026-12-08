@@ -84,17 +84,19 @@ pub(super) fn apply(
                 (recipe, overrides)
             }
             RecipeFormat::BziText => {
-                let source = std::str::from_utf8(&bytes).map_err(invalid_recipe)?;
-                let overrides = {
-                    let (_, mut parsed) = recipe_input::parse_bzi(
-                        &bytes,
-                        &pairs,
-                        &budget.model,
-                        &budget.templates,
-                        &cli.control.cancellation,
-                    )
-                    .map_err(|error| bzi_error(error, Some(&args.recipe)))?;
-                    pairs
+                let modules = recipe_input::BziModules::for_input(&args.recipe)?;
+                let (source, mut parsed) = recipe_input::parse_bzi(
+                    &bytes,
+                    &pairs,
+                    &budget.model,
+                    &budget.templates,
+                    &cli.control.cancellation,
+                    &modules,
+                )
+                .map_err(|error| bzi_error(error, Some(&args.recipe)))?;
+                let inputs = modules.into_inputs();
+                if inputs.is_empty() {
+                    let overrides = pairs
                         .iter()
                         .map(|(name, _)| {
                             (
@@ -105,12 +107,25 @@ pub(super) fn apply(
                                     .expect("parsed CLI override"),
                             )
                         })
-                        .collect()
-                };
-                (
-                    serde_json::value::to_raw_value(source).map_err(invalid_recipe)?,
-                    overrides,
-                )
+                        .collect();
+                    (
+                        serde_json::value::to_raw_value(source).map_err(invalid_recipe)?,
+                        overrides,
+                    )
+                } else {
+                    // Store a self-contained graph so the revision does not need local module files.
+                    cli.control.input_paths.extend(inputs);
+                    let expanded = parsed
+                        .recipe()
+                        .to_canonical_json_bounded(&budget.model)
+                        .map_err(|error| {
+                            bzi_error(parsed.annotate_error(error), Some(&args.recipe))
+                        })?;
+                    (
+                        RawValue::from_string(expanded).map_err(invalid_recipe)?,
+                        BTreeMap::new(),
+                    )
+                }
             }
         };
         let mut request = EditRequest::new(

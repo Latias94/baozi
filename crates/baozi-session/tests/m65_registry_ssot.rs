@@ -151,6 +151,18 @@ fn describe_replacement_accepts_object_or_string_and_exposes_parameter_shapes() 
 }
 
 #[test]
+fn describe_placement_exposes_optional_virtual_inertia() {
+    let description = registry::describe(Some("upsert_root")).unwrap();
+    let rigid_body = &description["edit_ops"][0]["schema"]["$defs"]["placement"]["properties"]["rigid_body"]
+        ["anyOf"][0];
+    assert_eq!(
+        rigid_body["properties"]["virtual_inertia"],
+        json!({ "type": "boolean", "default": false })
+    );
+    assert_eq!(rigid_body["required"], json!(["kind"]));
+}
+
+#[test]
 fn describe_leaves_generic_float_overrides_without_a_fixed_unit() {
     let edit = registry::describe(Some("set_param")).unwrap();
     let variants = edit["edit_ops"][0]["schema"]["properties"]["value"]["anyOf"]

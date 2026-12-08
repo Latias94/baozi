@@ -1,7 +1,7 @@
-use baozi_core::{JointLimits, KinematicJoint};
+use baozi_core::{JointLimits, JointMimic, KinematicJoint};
 use serde::{Deserialize, Serialize};
 
-use super::{InstanceNode, NodeDef, Recipe};
+use super::{InstanceNode, NodeDef, Recipe, is_default};
 use crate::budget::{ModelBudget, ModelLedger};
 use crate::builder::normalize_numbers;
 use crate::csg::CsgControl;
@@ -23,6 +23,9 @@ pub struct RigidBodyDef {
     /// Explicit positive density in kilograms per cubic meter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub density_kg_m3: Option<f64>,
+    /// Uses fixed positive micro-inertia in place of integrating link geometry.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub virtual_inertia: bool,
 }
 
 impl RigidBodyDef {
@@ -39,6 +42,40 @@ impl RigidBodyDef {
                 "rigid_body mass_kg and density_kg_m3 must be finite and positive",
             ))
         }
+    }
+}
+
+/// A joint coordinate driven by another joint's displacement.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JointMimicDef {
+    /// The name of the leader joint.
+    pub joint: String,
+    /// Scale applied to the leader coordinate. Defaults to one.
+    #[serde(default = "default_one")]
+    pub multiplier: f64,
+    /// Constant offset in degrees for angular joints or meters for prismatic joints.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub offset: f64,
+}
+
+impl JointMimicDef {
+    fn lower(&self, kind: KinematicJointKind) -> Result<JointMimic, ModelError> {
+        let offset = match kind {
+            KinematicJointKind::Revolute | KinematicJointKind::Continuous => {
+                self.offset.to_radians()
+            }
+            KinematicJointKind::Prismatic => self.offset,
+            _ => return Err(invalid("joint mimic requires a movable joint")),
+        };
+        if !self.multiplier.is_finite() || !offset.is_finite() {
+            return Err(invalid("joint mimic multiplier and offset must be finite"));
+        }
+        Ok(JointMimic {
+            joint: self.joint.clone(),
+            multiplier: self.multiplier,
+            offset,
+        })
     }
 }
 
@@ -66,6 +103,9 @@ pub struct JointAuthoringDef {
     /// Optional finite nonnegative spring stiffness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stiffness: Option<f64>,
+    /// Optional coupling that drives this joint from a leader joint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mimic: Option<JointMimicDef>,
 }
 
 impl JointAuthoringDef {
@@ -81,6 +121,11 @@ impl JointAuthoringDef {
         joint.damping = self.damping;
         joint.friction = self.friction;
         joint.stiffness = self.stiffness;
+        joint.mimic = self
+            .mimic
+            .as_ref()
+            .map(|mimic| mimic.lower(self.kind))
+            .transpose()?;
         if !joint.is_valid() {
             return Err(invalid(
                 "joint requires a name, finite axis, ordered bounds and nonnegative dynamics",
@@ -99,6 +144,9 @@ impl JointAuthoringDef {
         )?;
         if let Some(limits) = &mut self.limits {
             limits.normalize()?;
+        }
+        if let Some(mimic) = &mut self.mimic {
+            normalize_numbers([&mut mimic.multiplier, &mut mimic.offset])?;
         }
         self.lower().map(|_| ())
     }
@@ -195,6 +243,10 @@ impl JointLimitsDef {
 
 fn default_axis() -> [f64; 3] {
     [0.0, 0.0, 1.0]
+}
+
+fn default_one() -> f64 {
+    1.0
 }
 
 fn invalid(message: &str) -> ModelError {

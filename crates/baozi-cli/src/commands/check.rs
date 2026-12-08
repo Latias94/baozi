@@ -6,7 +6,7 @@ use baozi::CancellationToken;
 use baozi::import::Severity;
 use baozi::model::ModelBudget;
 use baozi::model::recipe::text::{
-    NullResolver, RecipeFormat, TextCheckReport, TextDiagnostic, TextDiagnosticSeverity as Level,
+    RecipeFormat, TextCheckReport, TextDiagnostic, TextDiagnosticSeverity as Level,
     TextParseBudget, check_recipe_bzi_with_cli_params, detect_recipe_format, recipe_source_payload,
 };
 use serde_json::{Value, json};
@@ -94,7 +94,7 @@ fn check_file(
             limits,
             &templates,
             control,
-            &NullResolver,
+            &recipe_input::BziModules::for_input(file)?,
         ),
         RecipeFormat::Json => json_graph::check(
             recipe_source_payload(&bytes),

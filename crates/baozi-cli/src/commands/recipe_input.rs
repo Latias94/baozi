@@ -1,17 +1,17 @@
 //! Shared text-recipe and parameter decoding for file-based CLI commands.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use baozi::CancellationToken;
 use baozi::model::csg::CsgControl;
-use baozi::model::external::ExternalAssetResolver;
 use baozi::model::recipe::text::{
-    NullResolver, ParsedBziRecipe, RecipeFormat, TextError, TextParseBudget,
-    compile_recipe_with_conditioned_imports, detect_recipe_format,
+    FsModuleResolver, NullResolver, ParsedBziRecipe, RecipeFormat, SourceResolver, TextError,
+    TextParseBudget, compile_recipe_with_conditioned_imports, detect_recipe_format,
     parse_recipe_bzi_with_raw_params_with_control, recipe_source_payload,
 };
 use baozi::model::recipe::{NodeDef, ParamDecl, ParamValue, TemplateBudget};
@@ -21,11 +21,13 @@ use baozi::model::{
 use baozi::session::{SessionError, SessionErrorKind};
 use serde::Deserialize;
 
+use super::build::assets::Resolver;
+
 pub(super) fn compile_file(
     path: &Path,
     pairs: &[(String, String)],
     options: &CompileOptions,
-    resolver: &mut dyn ExternalAssetResolver,
+    resolver: &mut Resolver<'_>,
     cancellation: &CancellationToken,
     resolved_params: &mut BTreeMap<String, ParamValue>,
 ) -> Result<(CompiledModel, bool), Box<dyn Error>> {
@@ -67,7 +69,10 @@ pub(super) fn compile_file(
             Ok((compiled, has_cleanup(&resolved.recipe)))
         }
         RecipeFormat::BziText => {
-            let (source, parsed) = parse_bzi(&bytes, pairs, &budget, &templates, cancellation)?;
+            let modules = BziModules::for_input(path)?;
+            let (source, parsed) =
+                parse_bzi(&bytes, pairs, &budget, &templates, cancellation, &modules)?;
+            resolver.protect_inputs(modules.into_inputs());
             let uses_cleanup = has_cleanup(parsed.recipe());
             let compiled = parsed.compile(source, &budget, options, resolver, control);
             *resolved_params = parsed.resolved.resolved_params;
@@ -231,12 +236,54 @@ fn check_cancelled(cancellation: &CancellationToken) -> Result<(), SessionError>
     Ok(())
 }
 
+pub(super) struct BziModules {
+    filesystem: Option<(PathBuf, FsModuleResolver)>,
+    inputs: RefCell<Vec<PathBuf>>,
+}
+
+impl BziModules {
+    pub(super) fn for_input(path: &Path) -> io::Result<Self> {
+        let filesystem = if is_stdin(path) {
+            None
+        } else {
+            let root = fs::canonicalize(path)?
+                .parent()
+                .ok_or_else(|| io::Error::other("recipe has no parent directory"))?
+                .to_owned();
+            let resolver = FsModuleResolver::new(root.clone());
+            Some((root, resolver))
+        };
+        Ok(Self {
+            filesystem,
+            inputs: RefCell::default(),
+        })
+    }
+
+    pub(super) fn into_inputs(self) -> Vec<PathBuf> {
+        self.inputs.into_inner()
+    }
+}
+
+impl SourceResolver for BziModules {
+    fn resolve(&self, logical_ref: &str) -> Result<Option<String>, ModelError> {
+        let Some((root, resolver)) = &self.filesystem else {
+            return NullResolver.resolve(logical_ref);
+        };
+        let source = resolver.resolve(logical_ref)?;
+        if source.is_some() {
+            self.inputs.borrow_mut().push(root.join(logical_ref));
+        }
+        Ok(source)
+    }
+}
+
 pub(super) fn parse_bzi<'a>(
     bytes: &'a [u8],
     pairs: &[(String, String)],
     budget: &ModelBudget,
     templates: &TemplateBudget,
     cancellation: &CancellationToken,
+    modules: &BziModules,
 ) -> Result<(&'a str, ParsedBziRecipe), TextError> {
     let source = std::str::from_utf8(bytes)
         .map_err(|error| ModelError::new(ModelErrorKind::InvalidRecipe, error.to_string()))?;
@@ -247,7 +294,7 @@ pub(super) fn parse_bzi<'a>(
         &TextParseBudget::for_model(budget),
         templates,
         control(cancellation),
-        &NullResolver,
+        modules,
     )?;
     Ok((source, parsed))
 }
