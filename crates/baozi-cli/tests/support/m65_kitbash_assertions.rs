@@ -390,12 +390,20 @@ pub(super) fn verify_statue(scene: &Scene, lug_count: usize, with_crown: bool) {
         .filter_map(|node| node.name.as_deref())
         .filter(|name| name.starts_with("lug_"))
         .collect();
-    assert_eq!(names.len(), lug_count, "placed lugs: {names:?}");
     let step = 360.0 / lug_count as f64;
+    let centers: Vec<[f64; 3]> = if !names.is_empty() {
+        assert_eq!(names.len(), lug_count, "placed lugs: {names:?}");
+        (0..lug_count)
+            .map(|i| {
+                let (min, max) = bounds(scene, &format!("lug_{i}"));
+                std::array::from_fn(|axis| (min[axis] + max[axis]) / 2.0)
+            })
+            .collect()
+    } else {
+        batched_trim_lug_centers(scene, lug_count)
+    };
     let mut angles = Vec::new();
-    for i in 0..lug_count {
-        let (min, max) = bounds(scene, &format!("lug_{i}"));
-        let [x, y, z] = std::array::from_fn(|axis| (min[axis] + max[axis]) / 2.0);
+    for (i, [x, y, z]) in centers.into_iter().enumerate() {
         let theta = (step * i as f64).to_radians();
         close(x, 0.71 * theta.cos());
         close(y, 0.301);
@@ -410,4 +418,90 @@ pub(super) fn verify_statue(scene: &Scene, lug_count: usize, with_crown: bool) {
             "lug {i}: {spacing} vs {step} degrees"
         );
     }
+}
+
+fn batched_trim_lug_centers(scene: &Scene, expected_lugs: usize) -> Vec<[f64; 3]> {
+    let trim = scene
+        .materials_iter()
+        .find_map(|(id, mat)| (mat.name.as_deref() == Some("trim")).then_some(id))
+        .expect("trim material present");
+    let transforms = scene.compute_world_transforms();
+    let mut points = Vec::new();
+    let mut adj: Vec<Vec<usize>> = Vec::new();
+    let mut trim_draws = 0usize;
+    for placement in scene.placements(&transforms) {
+        for primitive in &scene[placement.mesh].primitives {
+            if primitive.material != Some(trim) {
+                continue;
+            }
+            trim_draws += 1;
+            let base = points.len();
+            for i in 0..primitive.positions.len() {
+                points.push(
+                    placement
+                        .transform
+                        .transform_point3_f64(primitive.positions.get_f64(i)),
+                );
+                adj.push(Vec::new());
+            }
+            let triangles: Vec<usize> = match &primitive.indices {
+                Some(indices) => indices.iter().map(|&idx| base + idx as usize).collect(),
+                None => (base..points.len()).collect(),
+            };
+            for &[a, b, c] in triangles.as_chunks::<3>().0 {
+                for (u, v) in [(a, b), (b, c), (c, a)] {
+                    adj[u].push(v);
+                    adj[v].push(u);
+                }
+            }
+        }
+    }
+    assert_eq!(trim_draws, 1, "trim lugs should batch into 1 draw call");
+    // Weld identical quantized positions so split-normal corners stay in one component.
+    let mut key_map: BTreeMap<[i64; 3], usize> = BTreeMap::new();
+    for (idx, p) in points.iter().enumerate() {
+        let key = p.map(|v| (v * 1e5).round() as i64);
+        if let Some(&first) = key_map.get(&key) {
+            adj[first].push(idx);
+            adj[idx].push(first);
+        } else {
+            key_map.insert(key, idx);
+        }
+    }
+    let mut visited = vec![false; points.len()];
+    let mut centers = Vec::new();
+    for start in 0..points.len() {
+        if visited[start] {
+            continue;
+        }
+        let mut stack = vec![start];
+        visited[start] = true;
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        while let Some(v) = stack.pop() {
+            let p = points[v];
+            for axis in 0..3 {
+                min[axis] = min[axis].min(p[axis]);
+                max[axis] = max[axis].max(p[axis]);
+            }
+            for &next in &adj[v] {
+                if !visited[next] {
+                    visited[next] = true;
+                    stack.push(next);
+                }
+            }
+        }
+        centers.push(std::array::from_fn(|axis| (min[axis] + max[axis]) / 2.0));
+    }
+    assert_eq!(
+        centers.len(),
+        expected_lugs,
+        "batched trim lug components: {centers:?}"
+    );
+    centers.sort_by(|a, b| {
+        let ta = a[2].atan2(a[0]).rem_euclid(std::f64::consts::TAU);
+        let tb = b[2].atan2(b[0]).rem_euclid(std::f64::consts::TAU);
+        ta.total_cmp(&tb)
+    });
+    centers
 }

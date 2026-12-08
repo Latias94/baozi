@@ -351,7 +351,7 @@ fn baozi_extras_restore_roles_on_gpu_instances_and_can_be_ignored() {
     );
     assert_eq!(
         scene.mesh_instances[1].collision_role,
-        GeometryRoleFlags::SOLID_DEFAULT
+        GeometryRoleFlags::default()
     );
     assert!(scene.nodes[2].is_site);
     assert!(scene.nodes[2].metadata.is_empty());

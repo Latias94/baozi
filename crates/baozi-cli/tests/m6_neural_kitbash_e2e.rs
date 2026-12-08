@@ -181,7 +181,8 @@ fn apply_build_checkout_and_collider_roundtrip() {
 
     let applied = kit.json(&apply, 0);
     assert_eq!(applied["committed"], true);
-    assert_eq!(applied["data"]["lint"]["contacts"]["body_count"], 9);
+    // `--target web` batches the 6 identical-material trim lugs onto the pedestal.
+    assert_eq!(applied["data"]["lint"]["contacts"]["body_count"], 4);
     assert_eq!(
         applied["data"]["lint"]["contacts"]["status_counts"]["intersecting"],
         0

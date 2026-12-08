@@ -17,7 +17,7 @@ pub(super) fn write_node(node: &mut Map<String, Value>, site: bool) {
 }
 
 pub(super) fn write_roles(node: &mut Map<String, Value>, roles: Roles) {
-    if roles == Roles::SOLID_DEFAULT {
+    if roles == Roles::SOLID_DEFAULT || roles == Roles::STRUCTURAL_VISUAL {
         return;
     }
     let names: Vec<_> = [

@@ -166,11 +166,7 @@ pub(crate) fn read_scene(
     let ignore_baozi_extras = ctx
         .option::<GltfOptions>()
         .is_some_and(|options| options.ignore_baozi_extras);
-    let default_roles = if ignore_baozi_extras {
-        GeometryRoleFlags::default()
-    } else {
-        GeometryRoleFlags::SOLID_DEFAULT
-    };
+    let default_roles = GeometryRoleFlags::default();
     for (index, raw) in doc.nodes.iter().enumerate() {
         ctx.check_cancelled()?;
         let subject = DiagnosticSubject::Node { node: index };

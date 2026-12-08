@@ -73,11 +73,12 @@ fn exports_visible_cube_without_collision_proxies() {
     let exporter = common::exporter();
     let options = ExportOptions::new().with_mode(ExportMode::Strict);
     for (role, extras) in [
-        (
-            CollisionRole::Visual,
-            Some(json!({"v": 1, "roles": ["visual", "mass", "manufacturable"]})),
-        ),
+        (CollisionRole::Visual, None),
         (CollisionRole::VisualAndCollision, None),
+        (
+            GeometryRoleFlags::DECAL_OVERLAY,
+            Some(json!({"v": 1, "roles": ["visual"]})),
+        ),
     ] {
         scene[cube_instance].collision_role = role;
         reference[cube_instance].collision_role = role;
