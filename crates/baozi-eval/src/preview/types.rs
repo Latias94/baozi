@@ -185,6 +185,7 @@ pub struct PreviewBudget {
     /// Maximum output height in pixels.
     pub max_height: u32,
     /// Maximum estimated bytes for rendering, including owned pose and contact work in wide modes.
+    /// Defaults to 128 MiB.
     pub max_memory_bytes: usize,
     /// Maximum candidate triangle count across all placements, including section cut expansion.
     pub max_triangles: usize,
@@ -243,7 +244,7 @@ impl Default for PreviewBudget {
         Self {
             max_width: 2048,
             max_height: 2048,
-            max_memory_bytes: 64 * 1024 * 1024,
+            max_memory_bytes: 128 * 1024 * 1024,
             max_triangles: 2_000_000,
             max_vertices: 2_000_000,
             max_instances: 10_000,
@@ -269,7 +270,7 @@ pub struct PreviewConfig {
     pub show_overlay: bool,
     /// Draws metric dimensions of the framed geometry and a scale bar when the panel has room.
     pub show_dimensions: bool,
-    /// Draws metric rulers, dimensions, and callouts for any attached contact audit.
+    /// Draws metric rulers, scene X × Y × Z dimensions, and contact audit callouts.
     pub show_vlm_hud: bool,
     /// Enables depth-buffer ambient occlusion in Clay, Albedo, Shaded and Contact. Off by default.
     pub ssao: bool,

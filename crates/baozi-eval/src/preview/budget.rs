@@ -68,7 +68,7 @@ pub(super) struct Admission {
     pub(super) coverage: CoverageReport,
     pub(super) material_samples: MaterialSamples,
     pub(super) part_labels: LabelBudget,
-    pub(super) focus: Option<usize>,
+    pub(super) focus: Vec<bool>,
     pub(super) section_triangles: usize,
     pub(super) section_placements: usize,
 }
@@ -136,13 +136,16 @@ impl Admission {
             };
             let first_placement = placements;
             placements = add("instances", placements, count, 1, max_instances)?;
-            let focused_here =
-                focus.is_some_and(|focus| (first_placement..placements).contains(&focus));
-            let ghost_count = if ghost_alpha.is_some() {
-                count - usize::from(focused_here)
-            } else {
-                0
-            };
+            let mut ghost_count = 0;
+            if ghost_alpha.is_some() {
+                for (index, &focused) in admission.focus[first_placement..placements]
+                    .iter()
+                    .enumerate()
+                {
+                    checkpoint(input.cancellation, index)?;
+                    ghost_count += usize::from(!focused);
+                }
+            }
             if config.mode == PreviewMode::PartId {
                 admission
                     .part_labels
@@ -485,6 +488,7 @@ fn working_bytes(
                 .max(raster.checked_add(panel_scratch)?),
         )?
         .checked_add(part_table)?
+        .checked_add(admission.focus.len())?
         .checked_add(if admission.section_triangles == 0 {
             0
         } else {

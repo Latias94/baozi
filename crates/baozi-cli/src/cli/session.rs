@@ -311,13 +311,13 @@ pub(crate) struct RollbackArgs {
 
 #[derive(Args)]
 pub(crate) struct DescribeArgs {
-    /// Operation name or topic such as material, placement, decal, or uv.
+    /// Operation or topic, such as material, placement, std, fasteners, or profiles.
     #[arg(value_name = "OP")]
     pub(crate) op: Option<String>,
     /// Limit results to a registry category.
     #[arg(long, value_enum)]
     pub(crate) category: Option<RegistryCategory>,
-    /// Write the registry as JSON.
+    /// Write the description as JSON.
     #[arg(long)]
     pub(crate) json: bool,
 }

@@ -394,7 +394,7 @@ impl Recenter {
         wide: Option<&WidePose<'_>>,
         scratch: &mut EvaluatedPrimitive,
         coverage: &mut CoverageReport,
-        focus: Option<usize>,
+        focus: &[bool],
         mut legend: Option<&mut LegendOrder>,
     ) -> Result<Self, PreviewError> {
         let (mut bounds, mut focused_bounds) = (None, None);
@@ -402,7 +402,7 @@ impl Recenter {
         input.visit_meshes(|source| {
             for placement in 0..source.placement_count() {
                 checkpoint(input.cancellation, placement)?;
-                let focused = focus == Some(occurrence);
+                let focused = focus.get(occurrence) == Some(&true);
                 let mut part_bounds = None;
                 for primitive in source.primitives(placement) {
                     for (index, point) in primitive
@@ -420,7 +420,8 @@ impl Recenter {
                     include(&mut bounds, min);
                     include(&mut bounds, max);
                     if focused {
-                        focused_bounds = part_bounds;
+                        include(&mut focused_bounds, min);
+                        include(&mut focused_bounds, max);
                     }
                 }
                 if let Some(legend) = &mut legend {
@@ -437,9 +438,9 @@ impl Recenter {
             coverage.bounds_min = Some(min);
             coverage.bounds_max = Some(max);
         }
-        let framed = if focus.is_some() {
+        let framed = if !focus.is_empty() {
             Some(focused_bounds.ok_or_else(|| {
-                PreviewError::InvalidConfig("focus occurrence has no vertices to frame".into())
+                PreviewError::InvalidConfig("focused occurrences have no vertices to frame".into())
             })?)
         } else {
             bounds

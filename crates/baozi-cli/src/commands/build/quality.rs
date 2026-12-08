@@ -1,101 +1,12 @@
 //! Apply the draft surface settings to a resolved file recipe.
 
-use std::collections::BTreeMap;
-use std::error::Error;
-use std::path::Path;
-
-use baozi::CancellationToken;
-use baozi::model::recipe::text::{
-    RecipeFormat, compile_recipe_with_conditioned_imports, recipe_source_payload,
-};
-use baozi::model::recipe::{NodeDef, ParamValue, TemplateBudget};
+use baozi::model::Recipe;
+use baozi::model::recipe::NodeDef;
 use baozi::model::texture::TextureDef;
-use baozi::model::{CompileOptions, CompiledModel, ModelBudget, Recipe};
-
-use super::{assets::Resolver, recipe_input};
-use crate::cli::BuildQuality;
 
 const MAX_RESOLUTION: u32 = 256;
 
-pub(in crate::commands) fn compile_file(
-    path: &Path,
-    pairs: &[(String, String)],
-    options: &CompileOptions,
-    resolver: &mut Resolver<'_>,
-    cancellation: &CancellationToken,
-    resolved_params: &mut BTreeMap<String, ParamValue>,
-    quality: BuildQuality,
-) -> Result<(CompiledModel, bool), Box<dyn Error>> {
-    if quality == BuildQuality::Production {
-        return recipe_input::compile_file(
-            path,
-            pairs,
-            options,
-            resolver,
-            cancellation,
-            resolved_params,
-        );
-    }
-
-    let budget = ModelBudget::default();
-    let templates = TemplateBudget::default();
-    let load_error =
-        |error: &dyn std::fmt::Display| format!("read recipe {}: {error}", path.display());
-    let (format, bytes) = recipe_input::read(
-        path,
-        budget.max_recipe_bytes,
-        budget.max_recipe_bytes,
-        cancellation,
-    )
-    .map_err(|error| load_error(&error))?;
-    let control = recipe_input::control(cancellation);
-    let has_cleanup = |recipe: &Recipe| {
-        recipe
-            .defs
-            .values()
-            .any(|def| matches!(def, NodeDef::ConditionExternal { .. }))
-    };
-    match format {
-        RecipeFormat::Json => {
-            let mut resolved = Recipe::from_json_with_cli_params(
-                recipe_source_payload(&bytes),
-                pairs,
-                &budget,
-                &templates,
-            )
-            .map_err(|error| load_error(&error))?;
-            apply_draft_quality(&mut resolved.recipe);
-            *resolved_params = resolved.resolved_params;
-            let compiled = compile_recipe_with_conditioned_imports(
-                &resolved.recipe,
-                &budget,
-                options,
-                resolver,
-                control,
-            )?;
-            Ok((compiled, has_cleanup(&resolved.recipe)))
-        }
-        RecipeFormat::BziText => {
-            let modules = recipe_input::BziModules::for_input(path)?;
-            let (source, mut parsed) = recipe_input::parse_bzi(
-                &bytes,
-                pairs,
-                &budget,
-                &templates,
-                cancellation,
-                &modules,
-            )?;
-            resolver.protect_inputs(modules.into_inputs());
-            apply_draft_quality(&mut parsed.resolved.recipe);
-            let uses_cleanup = has_cleanup(parsed.recipe());
-            let compiled = parsed.compile(source, &budget, options, resolver, control);
-            *resolved_params = parsed.resolved.resolved_params;
-            Ok((compiled?, uses_cleanup))
-        }
-    }
-}
-
-fn apply_draft_quality(recipe: &mut Recipe) {
+pub(in crate::commands) fn apply_draft_quality(recipe: &mut Recipe) {
     let inherits_gutter: Vec<_> = recipe
         .defs
         .values()
@@ -179,6 +90,8 @@ fn apply_draft_quality(recipe: &mut Recipe) {
 
 #[cfg(test)]
 mod tests {
+    use baozi::model::ModelBudget;
+
     use super::*;
 
     #[test]

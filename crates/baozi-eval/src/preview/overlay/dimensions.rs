@@ -36,15 +36,19 @@ impl Dimensions {
                 max[axis] * units - min[axis] * units
             }
         });
-        // The scene basis consists of signed coordinate axes. A reversed axis retains its span.
-        let dimensions = [basis.right, basis.up, basis.front].map(|axis| {
-            let index = axis
-                .to_array()
-                .iter()
-                .position(|value| *value != 0.0)
-                .expect("the scene basis uses coordinate axes");
-            extents_m[index]
-        });
+        let dimensions = if config.show_vlm_hud {
+            extents_m
+        } else {
+            // The ordinary dimension guide uses width, height, and depth in the scene basis.
+            [basis.right, basis.up, basis.front].map(|axis| {
+                let index = axis
+                    .to_array()
+                    .iter()
+                    .position(|value| *value != 0.0)
+                    .expect("the scene basis uses coordinate axes");
+                extents_m[index]
+            })
+        };
         dimensions
             .iter()
             .all(|value| value.is_finite())
@@ -337,4 +341,26 @@ pub(super) fn decimal<const N: usize>(
     }
     debug_assert!(text.len > start);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use baozi_core::SceneSpace;
+
+    use super::*;
+
+    #[test]
+    fn vlm_readout_is_in_scene_xyz_order_for_y_up_and_z_up() {
+        let coverage = CoverageReport {
+            framed_bounds_min: Some([-10.0, 15.0, 30.0]),
+            framed_bounds_max: Some([470.0, 215.0, 170.0]),
+            ..CoverageReport::default()
+        };
+        let hud = PreviewConfig::default().with_show_vlm_hud(true);
+        for space in [SceneSpace::GLTF, SceneSpace::BLENDER] {
+            let basis = Basis::new(space).unwrap();
+            let dimensions = Dimensions::new(&hud, &coverage, &basis, 0.001).unwrap();
+            assert_eq!(dimensions.readout().unwrap().bytes(), b"480X200X140 MM");
+        }
+    }
 }

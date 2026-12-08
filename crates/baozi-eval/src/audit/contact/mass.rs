@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use baozi_core::{CancellationToken, GeometryRoleFilter, NodeId, Scene};
 
 use crate::occurrence::MeshSources;
@@ -5,7 +7,7 @@ use crate::{EvalError, ScenePose, WidePose, check_cancelled};
 
 use super::super::{AuditReport, AuditSeverity};
 use super::control::{self, Stop, Work, WorkResult};
-use super::extract::{self, Source};
+use super::extract;
 use super::mating::Relations;
 use super::{
     ContactAnalysis, ContactAuditConfig, ContactBody, ContactClassification, ContactPairReport,
@@ -140,8 +142,9 @@ fn run(
                         findings += 1;
                         record(
                             scene,
-                            entries,
+                            entries[0].0,
                             [left, right].map(|i| analysis.report.bodies[i]),
+                            &pair,
                             report,
                         );
                     }
@@ -155,25 +158,42 @@ fn run(
 
 fn record(
     scene: &Scene,
-    entries: &[(NodeId, usize, Source<'_>)],
-    bodies: [ContactBody; 2],
+    link: NodeId,
+    [a, b]: [ContactBody; 2],
+    pair: &ContactPairReport,
     report: &mut AuditReport,
 ) {
-    let link = entries[0].0;
     let link_name = DiagnosticLabel(scene[link].name.as_deref().unwrap_or("unnamed link"), 128);
-    let mesh = |body: ContactBody| {
-        DiagnosticLabel(
+    let solid = |body: ContactBody, witness: Option<[f64; 3]>| {
+        let name = DiagnosticLabel(
             scene[body.mesh]
                 .name
                 .as_deref()
+                .filter(|name| !name.is_empty())
                 .or_else(|| body.node.and_then(|id| scene[id].name.as_deref()))
                 .unwrap_or("unnamed mesh"),
             128,
-        )
+        );
+        let instance = body.instance.expect("mass solid is placed").index();
+        let mut label = format!(
+            "{name} (mesh {}, instance {instance}, placement {})",
+            body.mesh, body.placement_index,
+        );
+        if let Some([x, y, z]) = witness {
+            write!(label, " near world ({x:.6}, {y:.6}, {z:.6}) m")
+                .expect("writing to String succeeds");
+        }
+        label
     };
-    let [a, b] = bodies;
-    let instance = |body: ContactBody| body.instance.expect("mass solid is placed").index();
-    report.push_finding(AuditSeverity::Warning, "physics.overlapping_mass_solids",
-        format!("Rigid link {link_name} (node {link}) has overlapping mass solids {} (instance {}, placement {}) and {} (instance {}, placement {})",
-            mesh(a), instance(a), a.placement_index, mesh(b), instance(b), b.placement_index), None, None);
+    report.push_finding(
+        AuditSeverity::Warning,
+        "physics.overlapping_mass_solids",
+        format!(
+            "Rigid link {link_name} (node {link}) has overlapping mass solids {} and {}",
+            solid(a, pair.witness_a),
+            solid(b, pair.witness_b),
+        ),
+        None,
+        None,
+    );
 }

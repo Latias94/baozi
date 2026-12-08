@@ -6,6 +6,24 @@ use super::*;
 use crate::cli::{Cli, ColorChoice, Command};
 
 #[test]
+fn file_recipe_commands_default_to_512_mib_for_compilation() {
+    let cli = Cli::try_parse_from(["baozi", "build", "part.bzi", "--dry-run"]).unwrap();
+    let Command::Build(build) = cli.command else {
+        panic!("expected build command");
+    };
+    let cli = Cli::try_parse_from(["baozi", "render", "part.bzi", "part.png"]).unwrap();
+    let Command::Render(render) = cli.command else {
+        panic!("expected render command");
+    };
+    let build = build.compile_budget.model_budget();
+    let render = render.compile_budget.model_budget();
+    let lint = recipe_input::FileCompileOptions::default().budget;
+    assert_eq!(build.max_memory_bytes, 512 * 1024 * 1024);
+    assert_eq!(render, build);
+    assert_eq!(lint, build);
+}
+
+#[test]
 fn build_lint_checks_the_truncated_delivery_tail_before_publishing() {
     let dir = tempfile::tempdir().unwrap();
     let recipe = dir.path().join("part.bzi");

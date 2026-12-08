@@ -43,7 +43,9 @@ fn main() -> ExitCode {
         output.flush()?;
         Ok(outcome)
     });
-    if let Err(error) = &result {
+    if let Err(error) = &result
+        && !output.stdout_broken_pipe()
+    {
         output.error(error);
     }
     if cancellation.is_cancelled() {
@@ -53,6 +55,7 @@ fn main() -> ExitCode {
         Ok(Outcome::Success) => ExitCode::SUCCESS,
         Ok(Outcome::UsageError) => ExitCode::from(2),
         Ok(Outcome::Different) => ExitCode::from(3),
+        Err(_) if output.stdout_broken_pipe() => ExitCode::SUCCESS,
         Ok(Outcome::Failed) | Err(_) => ExitCode::FAILURE,
     }
 }

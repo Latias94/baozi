@@ -12,7 +12,9 @@ use baozi::formats::gltf::GltfStrictPreset;
 use baozi::session::GltfStrictPresetRecord;
 use clap::{Args, Parser, Subcommand, ValueEnum, builder::TypedValueParser as _};
 
-pub(crate) use build::{AssetRenderArgs, BuildArgs, BuildQuality, RenderModeArg, RenderViewArg};
+pub(crate) use build::{
+    AssetRenderArgs, BuildArgs, BuildQuality, RenderModeArg, RenderViewArg, cli_model_budget,
+};
 pub(crate) use delivery::{
     ContactArgs, EngineTarget, ExportFormatArg, FailOn, LintArgs, NormalHandedness, RenderLayout,
     RenderMode, RenderView, SweepArgs,
@@ -82,7 +84,7 @@ pub(crate) enum Command {
     /// Print an asset's scene summary and diagnostics.
     ///
     /// Report bounds, geometry and resource counts, and the imported scene's
-    /// coordinate conventions. JSON includes the import diagnostics in the report.
+    /// coordinate conventions. JSON includes import diagnostics and visible occurrence labels.
     #[command(after_help = "Use `baozi list-scenes INPUT` to find indices for --scene.")]
     Inspect(InspectArgs),
     /// Import one or more assets and check their scene structure.
@@ -120,6 +122,8 @@ pub(crate) enum Command {
     /// JSON reports the geometry and pixel coverage for each output.
     Render(AssetRenderArgs),
     /// Compile a Recipe v1 JSON or bzi 1 text file for preview or asset export.
+    ///
+    /// Recipes use +Y up by default. Set `option up_axis = +Z` in bzi 1 for Z-up.
     #[command(
         mut_arg("studio_ibl", |arg| arg.requires("render")),
         mut_arg("orbit", |arg| arg.conflicts_with(clap::builder::Resettable::Reset).requires("render")
@@ -177,7 +181,7 @@ pub(crate) enum Command {
     Undo(UndoArgs),
     /// Restore a specific history state as a new commit.
     Rollback(RollbackArgs),
-    /// Describe session tools, edit operations, or modeling operations.
+    /// Describe session tools, modeling operations, or standard BZI modules.
     #[command(mut_arg("op", |arg| arg.value_parser(
         clap::builder::StringValueParser::new().map(described_operation)
     )))]
@@ -238,7 +242,13 @@ fn described_operation(name: String) -> String {
         "texture" => "set_texture",
         "mating" => "add_mating",
         "node" | "placement" | "root" | "joint" | "rigid_body" => "add_root",
-        "decal" | "radial_dial" | "badge" => "project_decal",
+        "mimic" | "virtual_inertia" | "disable_collision_with" => "upsert_root",
+        "cut_on" | "boss_on" | "face_frame" => "face_feature",
+        "polyline_3d" => "sweep",
+        "decal" | "radial_dial" | "badge" | "mesh_card" => "project_decal",
+        "top_fillet" | "bottom_fillet" => "extrude",
+        "fasteners" => "std/fasteners",
+        "profiles" => "std/profiles",
         "bake" => "bake_surface_maps",
         "uv" => "auto_uv",
         _ => return name,

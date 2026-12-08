@@ -325,7 +325,7 @@ fn dry_run_plans_existing_outputs_without_overwriting_them() {
 }
 
 #[test]
-fn dry_run_can_lint_or_render_without_an_asset_output() {
+fn dry_run_can_compile_lint_or_render_without_an_asset_output() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     fs::write(
@@ -333,6 +333,16 @@ fn dry_run_can_lint_or_render_without_an_asset_output() {
         "bzi 1\nbody = box(1m, 1m, 1m)\nroot {source: body, ground: true}\n",
     )
     .unwrap();
+    let compiled = run(dir, &["build", "model.bzi", "--dry-run", "--json"]);
+    assert_exit(&compiled, 0);
+    let report = read_report(&compiled);
+    assert_eq!(report["dry_run"], true);
+    assert_eq!(report["counts"]["triangles"], 12);
+    assert!(report["output"].is_null());
+    assert!(report["lint"].is_null());
+    assert_eq!(report["planned_files"], json!([]));
+    assert_eq!(report["written_files"], json!([]));
+
     let audited = run(
         dir,
         &[
@@ -369,7 +379,7 @@ fn dry_run_can_lint_or_render_without_an_asset_output() {
     assert_paths(&read_report(&rendered)["planned_files"], &["preview.png"]);
     assert_entries(dir, &["model.bzi"]);
 
-    for flags in [&[][..], &["--dry-run"], &["--lint"]] {
+    for flags in [&[][..], &["--lint"]] {
         let output = run(dir, &[&["build", "model.bzi"][..], flags].concat());
         assert_exit(&output, 2);
         assert!(String::from_utf8_lossy(&output.stderr).contains("--out"));

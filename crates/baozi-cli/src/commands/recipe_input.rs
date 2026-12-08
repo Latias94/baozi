@@ -22,16 +22,34 @@ use baozi::session::{SessionError, SessionErrorKind};
 use serde::Deserialize;
 
 use super::build::assets::Resolver;
+use super::build::quality::apply_draft_quality;
+use crate::cli::{BuildQuality, cli_model_budget};
+
+pub(super) struct FileCompileOptions {
+    pub(super) model: CompileOptions,
+    pub(super) budget: ModelBudget,
+    pub(super) quality: BuildQuality,
+}
+
+impl Default for FileCompileOptions {
+    fn default() -> Self {
+        Self {
+            model: CompileOptions::default(),
+            budget: cli_model_budget(),
+            quality: BuildQuality::default(),
+        }
+    }
+}
 
 pub(super) fn compile_file(
     path: &Path,
     pairs: &[(String, String)],
-    options: &CompileOptions,
+    options: &FileCompileOptions,
     resolver: &mut Resolver<'_>,
     cancellation: &CancellationToken,
     resolved_params: &mut BTreeMap<String, ParamValue>,
 ) -> Result<(CompiledModel, bool), Box<dyn Error>> {
-    let budget = ModelBudget::default();
+    let budget = &options.budget;
     let templates = TemplateBudget::default();
     let load_error =
         |error: &dyn std::fmt::Display| format!("read recipe {}: {error}", path.display());
@@ -42,7 +60,10 @@ pub(super) fn compile_file(
         cancellation,
     )
     .map_err(|error| load_error(&error))?;
-    let has_cleanup = |recipe: &Recipe| {
+    let prepare = |recipe: &mut Recipe| {
+        if options.quality == BuildQuality::Draft {
+            apply_draft_quality(recipe);
+        }
         recipe
             .defs
             .values()
@@ -51,30 +72,31 @@ pub(super) fn compile_file(
     let control = control(cancellation);
     match format {
         RecipeFormat::Json => {
-            let resolved = Recipe::from_json_with_cli_params(
+            let mut resolved = Recipe::from_json_with_cli_params(
                 recipe_source_payload(&bytes),
                 pairs,
-                &budget,
+                budget,
                 &templates,
             )
             .map_err(|error| load_error(&error))?;
+            let uses_cleanup = prepare(&mut resolved.recipe);
             *resolved_params = resolved.resolved_params;
             let compiled = compile_recipe_with_conditioned_imports(
                 &resolved.recipe,
-                &budget,
-                options,
+                budget,
+                &options.model,
                 resolver,
                 control,
             )?;
-            Ok((compiled, has_cleanup(&resolved.recipe)))
+            Ok((compiled, uses_cleanup))
         }
         RecipeFormat::BziText => {
             let modules = BziModules::for_input(path)?;
-            let (source, parsed) =
-                parse_bzi(&bytes, pairs, &budget, &templates, cancellation, &modules)?;
+            let (source, mut parsed) =
+                parse_bzi(&bytes, pairs, budget, &templates, cancellation, &modules)?;
             resolver.protect_inputs(modules.into_inputs());
-            let uses_cleanup = has_cleanup(parsed.recipe());
-            let compiled = parsed.compile(source, &budget, options, resolver, control);
+            let uses_cleanup = prepare(&mut parsed.resolved.recipe);
+            let compiled = parsed.compile(source, budget, &options.model, resolver, control);
             *resolved_params = parsed.resolved.resolved_params;
             Ok((compiled?, uses_cleanup))
         }

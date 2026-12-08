@@ -115,7 +115,7 @@ impl<'scene> Geometry<'scene> {
                 let first_triangle = geometry.triangles.len();
                 let style = PlacementStyle {
                     occurrence,
-                    ghost: geometry.ghost_alpha.is_some() && admission.focus != Some(occurrence),
+                    ghost: geometry.ghost_alpha.is_some() && !admission.focus[occurrence],
                     contact: contacts.map(|contacts| {
                         contacts.placement(source.placements, placement, link_paint)
                     }),

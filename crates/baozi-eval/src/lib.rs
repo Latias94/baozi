@@ -38,7 +38,7 @@ pub use baozi_core::{AnimationPointerValue, GltfAnimationPointer};
 pub use baozi_eval_derive::VertexLayout;
 pub use deform::{EvaluatedPrimitive, WidePose};
 pub use error::EvalError;
-pub use occurrence::{VisibleMeshSource, visible_mesh_placements};
+pub use occurrence::{VisibleMeshSource, visible_mesh_placements, visible_occurrence_labels};
 pub use pose::{SceneEvaluator, ScenePose};
 pub use preview::render_contact_preview_with_analysis_and_inspection;
 pub use selector::{ClipSelector, PoseRequest, evaluate_pose_request, resolve_clip};

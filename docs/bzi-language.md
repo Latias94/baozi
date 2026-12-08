@@ -26,7 +26,7 @@ Expressions track four dimensional exponents `Dim { len, mass, time, ang }` in m
 
 Arithmetic checks integer overflow, finite results, division by zero, and function domains. Integer promotion to floating point requires an exact conversion. `&&` and `||` short-circuit. Write separate comparisons for range checks. Built-in trigonometry uses deterministic degree reduction, so `sin(30deg)` equals `0.5` and `cos(90deg)` equals `0` exactly. `tan(90deg)` raises a domain error. `asin` and `acos` require inputs from −1 through 1. `atan2(0, 0)` returns `0deg`. `floor`, `ceil`, and `round` return `int` for dimensionless floats and preserve length or angle when applied to physical values, rounding in meters or degrees. Use `round(width / 1mm) * 1mm` for millimeter rounding. `clamp` requires ordered bounds and `approx_eq` requires a nonnegative tolerance.
 
-`let` binds a local value. `assert condition, "message"` checks an invariant during active evaluation. A pure `fn` computes a value from typed arguments and returns the final expression. A `part` returns a shape and may define local geometry and private materials. Calls use lexical scope and recursion is rejected. Identifiers in new declarations reserve `__` for generated names. Identical private materials from repeated calls to the same part share a generated material entry.
+Use `let name = expression` for non-shape values such as lengths, profiles, paths, and frames. Use `name = shape` for a named geometry definition. Use `uint(x)` to convert a dimensionless nonnegative whole number and `float(x)` for an explicit floating-point conversion. `assert condition, "message"` checks an invariant during active evaluation. A pure `fn` computes a value from typed arguments and returns the final expression. A `part` returns a shape and may define local geometry and private materials. Calls use lexical scope and recursion is rejected. Identifiers in new declarations reserve `__` for generated names. Identical private materials from repeated calls to the same part share a generated material entry.
 
 ```bzi
 bzi 1
@@ -75,7 +75,26 @@ tab = prof.mounting_tab(20mm, 10mm, clearance / 2) | extrude(2mm)
 root { source: tab }
 ```
 
-`std/fasteners` also provides `shcs_head_d(m)`, `shcs_head_h(m)`, `shcs_bolt(m, shank_len)`, `hex_nut(m)`, `washer(m)`, and `counterbore_cutter(m, through_depth, head_extra)`. Pass a nominal metric size such as `4` for M4. `std/profiles` also provides `iso9409_flange(pcd, bolt_r, count, outer_r, pilot_r)` and `keyed_bore(bore_r, key_w, key_h)`.
+Run `baozi describe std` to list the embedded modules' exports, or `baozi describe fasteners` and `baozi describe profiles` to look up one module.
+
+`std/fasteners` takes a dimensionless nominal size `m` such as `4` for M4. It supports M2, M2.5, M3, M4, M5, M6, M8, M10, and M12.
+
+| Callable | Result and datum |
+| --- | --- |
+| `bolt_clearance(m: float)` | ISO 273 medium clearance hole diameter as a `length`. |
+| `shcs_head_d(m: float)`, `shcs_head_h(m: float)` | ISO 4762 socket head diameter and height as lengths. |
+| `shcs_bolt(m: float, shank_len: length)` | Bolt shape with its head seating plane at the origin and an unthreaded shank on the negative side. |
+| `hex_nut(m: float)`, `washer(m: float)` | Shapes centered at the origin, including across their thickness. |
+| `counterbore_cutter(m: float, through_depth: length, head_extra: length)` | Cutter shape with the shoulder at `Z=0` in a Z-up recipe (`Y=0` in Y-up). The clearance bore extends `through_depth` below it. The head pocket extends `shcs_head_h(m) + head_extra` above it. |
+| `metric(m: float)` | Row of 11 lengths for the given size from the `dimensions` constant. |
+
+`std/profiles` returns 2D profiles in sketch coordinates. Extrusion maps them into the plane perpendicular to the recipe's up axis.
+
+| Callable | Profile and datum |
+| --- | --- |
+| `mounting_tab(w: length, h: length, hole_r: length)` | Rectangle and through hole centered at `(0, 0)`. |
+| `iso9409_flange(pcd: length, bolt_r: length, count: uint, outer_r: length, pilot_r: length)` | Flange centered at `(0, 0)`. `pcd` is the bolt-circle diameter. The first bolt-hole center is `(pcd / 2, 0)` at 0° on `+X`. The remaining centers are spaced by `360deg / count`. Set `pilot_r` to `0mm` to omit the pilot hole. |
+| `keyed_bore(bore_r: length, key_w: length, key_h: length)` | Bore centered at `(0, 0)` with a keyway toward `+X` that reaches `bore_r + key_h`. |
 
 ## Profiles, 2D sketch algebra, paths, and geometry
 
@@ -155,7 +174,9 @@ Each transform applies scale, fixed-axis X/Y/Z rotation, then translation. Separ
 
 `union` and `intersect` require at least one shape and return their input for a single operand. `difference` requires a single base shape as its first argument and returns that shape when the cutter list is empty. Solid-only `array_linear` / `linear_pattern`, `array_radial` / `polar_pattern`, and `group` definitions can be passed directly as Boolean operands (for example `body | difference(slot | array_linear(6, [0, 0, 8mm]))`). All three fold left and apply the selected `engine:` at each Boolean step. Only the cutters of `difference` accept splices or an array of shapes. `union` and `intersect` accept these at any argument. Array operands flatten by one level. A public definition that aliases an existing shape lowers to an identity transform.
 
-`target | place_on_top(child, gap)` places the child above the target using their bounds. For a nested placement, `attach: { kind: on_top, gap: 2mm }` does the same along the recipe's up axis. `target | attach_socket { target_socket: ..., child: ..., child_socket: ... }` aligns two socket frames. On a child `node`, use `attach: { kind: socket, parent_socket: named(outlet), child_socket: named(inlet), twist: 45deg }`. The twist is a right-handed rotation about the parent socket's forward axis before the child's local transform. `twist_deg` is the canonical field and defaults to zero. An optional signed `gap` moves along the geometric mating normal and defaults to zero. Use `anchor(top_center)` for a built-in bounds anchor or `named(pin)` for a socket from `define_sockets`.
+Use variadic `group(a, b)` to collect shapes or `group { children: [{ source: a }, { source: b }] }` to supply placement records. Use `part | array_radial(count, axis, angle_deg)` to place copies around an axis, for example `pin | array_radial(6, +Z, 360deg)`.
+
+`target | place_on_top(child, gap)` places the child above the target using their bounds. For a nested placement, `attach: { kind: on_top, gap: 2mm }` does the same along the recipe's up axis. `target | attach_socket { target_socket: ..., child: ..., child_socket: ... }` aligns two socket frames. On a child `node`, use `attach: { kind: socket, parent_socket: named(outlet), child_socket: named(inlet), twist: 45deg }`. The attach aligns the child socket's positive `forward` direction parallel to the parent socket's positive `forward` direction. The twist is a right-handed rotation about the parent socket's forward axis before the child's local transform. `twist_deg` is the canonical field and defaults to zero. An optional signed `gap` moves along the geometric mating normal and defaults to zero. Use `anchor(top_center)` for a built-in bounds anchor or `named(pin)` for a socket from `define_sockets`.
 
 ```bzi
 bzi 1
@@ -207,6 +228,7 @@ Face and edge selectors work after Boolean operations and compose using infix bo
 | `tag("shell_inner")`, `tag("shell_rim")` | The interior skin and opening rims generated by `shell`. |
 | `tag("bevel_face")` | Faces generated by `bevel_edges` and rounded extrusion edges. |
 | `from("body")` | Faces originating from the named definition. |
+| `in_box(min, max)` or `in_box { min: ..., max: ... }` | Faces with every corner inside the inclusive bounds. Both bounds are three-element length vectors. |
 | `boolean_seam` | Edges introduced by a Boolean operation. |
 | `on_seam("body", "tool")` | Boolean seams with one incident face from each named operand. |
 | `sharp` | Edges with an unsigned dihedral angle of at least 30 degrees. |
@@ -274,7 +296,9 @@ ORM channels cleanly. `bake_surface_maps` uses jittered hemisphere AO sampling, 
 color and linear ORM textures, and bills pixel/ray work to its dedicated bake compute ledger.
 
 `project_decal` can use `on: f` with `at: [x, y]` in local frame coordinates, or an explicit `projection` such as `planar { ... }` for a badge or `cylindrical { ... }` for markings around a dial. A planar `origin` is the decal center, with `+u` to the right and `+v` up. `mode: atlas` (the default) composites into the base-color texture on faces selected by `face_selector`. `mode: mesh_card` adds a separate textured mesh lifted along the projection normal by `lift` (default `0.05mm`). Patterns include
-`text`, `badge` (with optional `stroke_width`), `caution_stripes`, `radial_dial`, and `polyline`. The
+`text`, `badge` (with optional `stroke_width`), `caution_stripes`, `radial_dial`, and `polyline`. Use
+`\n` in a `text` or `badge` string for a line break, as in `"24 V\nMAX 2 A"`. Mesh cards pad the PNG
+with transparency to power-of-two dimensions and preserve the projected aspect ratio. The
 built-in vector font covers all printable ASCII (`U+0020–U+007E`, including lowercase) plus `Ω`, `μ`,
 `±`, `°`, `⌀`, and `×`, preserving physical glyph aspect ratio on non-square rectangles. Both
 projectors work in local model space. `auto_uv` + `paint(normal_map)` + `bake_surface_maps` works in
@@ -302,7 +326,19 @@ Use `node { name: wrist, translate: [0, 0, 40mm], children: [...] }` for a trans
 
 Set `joint` on a child placement to connect it to its parent link. Give it a unique name and
 choose `fixed`, `revolute`, `continuous`, or `prismatic`. The movable joint's `axis` is in the
-child link's local frame. Write revolute limits with angle units such as `-60deg` and prismatic
+child link's local frame. With socket attachment, this is the frame after rebasing the child
+onto its socket. Local `+Z` follows the aligned socket `forward`. In this example, the inlet
+points along the shape's original `+X`. `axis: [0, 0, 1]` spins the child about the aligned socket.
+
+```bzi
+bzi 1
+base = box(40mm, 40mm, 12mm) | define_sockets({ mount: frame([0, 0, 6mm], +Z, +Y) })
+link = box(20mm, 8mm, 16mm) | define_sockets({ pin: frame([-10mm, 0, 0], +X, +Y) })
+node { source: base, name: base, rigid_body: { kind: static }, children: [node { source: link, name: link, rigid_body: { kind: dynamic, mass: 250g },
+    attach: { kind: socket, parent_socket: named(mount), child_socket: named(pin) }, joint: { name: spin, kind: continuous, axis: [0, 0, 1] } }] }
+```
+
+Write revolute limits with angle units such as `-60deg` and prismatic
 limits with length units such as `120mm`. Optional `effort` and `velocity` use `Nm` and `rad/s` for revolute limits or `N` and `m/s` for prismatic limits. The compiled scene uses radians and meters.
 
 Set `mimic: { joint: "left_jaw_joint", multiplier: -1.0, offset: 0mm }` on a prismatic joint or `mimic: { joint: "j1", offset: 15deg }` on a revolute or continuous joint. The named leader may be declared later. The follower coordinate is `multiplier * leader + offset`. The multiplier defaults to `1.0` and the offset to zero. JSON accepts `offset_m` for a linear offset and `offset_deg` for an angular offset alongside the legacy field spelling `offset`. URDF, MJCF, and USDZ round-trip the coupling through Baozi.
@@ -348,6 +384,7 @@ The installed `baozi(1)` manual includes the `check` and `fmt` command guides.
 baozi check pads.bzi --param pitch=35mm --fail-on warning --json
 baozi fmt --check pads.bzi
 baozi fmt pads.bzi
+baozi build pads.bzi --dry-run
 baozi build pads.bzi --param heading=45deg --out pads.glb
 baozi apply pads.bzi --init --session work --param pitch=35mm
 baozi session edit --session work --set param.pitch=40mm --set param.count=4
@@ -357,7 +394,13 @@ baozi render housing.bzi preview.png --section-plane x=10mm --overwrite
 baozi describe radial_dial --json
 ```
 
-Compile with `baozi build housing.bzi -o housing.glb --normal-weighting face-weighted` to use logical polygon-face-weighted smooth normals. The default is `triangle-area`. Pass `--quality draft` to `baozi build` to clamp surface bake/texture resolution to 256px and AO to 4 rays while keeping exact geometry, contacts, and kinematic sweeps. Use `baozi build housing.bzi --render preview.png --quality draft` or `baozi render housing.bzi preview.png` to write a preview. Add `--layout ortho-quad --vlm-hud` for a `FRONT`/`RIGHT`/`TOP`/`ISO` sheet with calibrated metric rulers, dimensions, and projected collision markers. `--section-plane x=10mm` adds a hatched cut and keeps the positive side. Prefix the axis with `-` to keep the negative side, for example `--section-plane=-z=2cm`. The offset accepts `m`, `cm`, `mm`, or a bare value in meters. `--section-plane` and `--clip-plane` are mutually exclusive. `render --overwrite` allows replacement of an existing output.
+Compile with `baozi build housing.bzi -o housing.glb --normal-weighting face-weighted` to use logical polygon-face-weighted smooth normals. The default is `triangle-area`. Pass `--quality draft` to `baozi build` to clamp surface bake/texture resolution to 256px and AO to 4 rays while keeping exact geometry, contacts, and kinematic sweeps. Use `baozi build housing.bzi --render preview.png --quality draft` or `baozi render housing.bzi preview.png` to write a preview. Add `--layout ortho-quad --vlm-hud` for a `FRONT`/`RIGHT`/`TOP`/`ISO` sheet with calibrated metric rulers, dimensions in scene `X × Y × Z` order, and projected collision markers. `--section-plane x=10mm` adds a hatched cut and keeps the positive side. Prefix the axis with `-` to keep the negative side, for example `--section-plane=-z=2cm`. The offset accepts `m`, `cm`, `mm`, or a bare value in meters. `--section-plane` and `--clip-plane` are mutually exclusive. `render --overwrite` allows replacement of an existing output.
+
+`baozi build RECIPE --dry-run` compiles the recipe in memory. Add `--out` or `--render` to validate those outputs without writing files. Recipe compilation in `baozi build` and `baozi render` defaults to 512 MiB. Use `--max-compile-memory-mb` and `--max-work-steps` to adjust the compile budgets. `--max-memory-mb` controls preview memory and defaults to 128 MiB.
+
+Use `--focus-part` with a node or mesh name, a subtree path such as `base_link/link1/link2`, or an exact occurrence label. The preview frames all matching visible geometry. `baozi inspect ASSET --json` lists exact labels under `occurrences`. Use a numbered label such as `base_link/pin#2` to focus a single placement in a batch.
+
+Use `--lint --fail-on warning` on `baozi build` to block publishing when lint reports a warning or error. `baozi lint --fail-on warning` applies the same threshold to an input asset. `baozi build --strict` rejects export format losses and recoverable asset import problems.
 
 `baozi rollback --session work --to SEQ_OR_ID` restores a history commit's revision and records a new commit. Use `baozi describe material --json`, `baozi describe texture --json`, `baozi describe node --json`, `baozi describe mating --json`, or `baozi describe radial_dial --json` to look up the corresponding fields and examples. Session lint, edit, apply, and build accept `--kinematic-sweep`, `--sweep-samples`, and `--exempt-direct-joint-neighbors`. Session edits set the `normal_weighting` field of `set_compile_profile` to `face_weighted` or `triangle_area`.
 

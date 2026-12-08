@@ -18,16 +18,14 @@ use baozi::eval::preview::{
     render_scene_preview_with_inspection,
 };
 use baozi::image_codec::encode_rgba8_png;
-use baozi::model::{CompileOptions, DiagnosticSeverity};
+use baozi::model::DiagnosticSeverity;
 use baozi::{Scene, Severity, eval::ScenePose};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{
-    build::{assets::Resolver, quality},
-    contact, importer, mating,
-    paths::same_file_path,
-    pose, read, recipe_input, with_import_progress, write_import_diagnostics,
+    build::assets::Resolver, contact, importer, mating, paths::same_file_path, pose, read,
+    recipe_input, with_import_progress, write_import_diagnostics,
 };
 use crate::cli::asset_render::RenderLayout;
 use crate::cli::{AssetRenderArgs, RenderMode, RenderModeArg, RenderViewArg};
@@ -40,7 +38,11 @@ pub(super) fn run(
 ) -> Result<(), Box<dyn Error>> {
     let config = args.preview_config()?;
     let modes = unique_modes(&args.modes);
-    let quality = args.quality;
+    let compile_options = recipe_input::FileCompileOptions {
+        budget: args.compile_budget.model_budget(),
+        quality: args.quality,
+        ..Default::default()
+    };
     let section_plane = args.section_plane;
     let args = args.asset;
     let progress = args.progress && !output.quiet();
@@ -64,14 +66,13 @@ pub(super) fn run(
             .then(|| args.import.gltf_strict_preset.unwrap_or_default());
         let mut resolver =
             Resolver::new(root, path.clone(), strict, cancellation)?.with_limits(limits);
-        let (compiled, _) = quality::compile_file(
+        let (compiled, _) = recipe_input::compile_file(
             &path,
             &[],
-            &CompileOptions::default(),
+            &compile_options,
             &mut resolver,
             cancellation,
             &mut Default::default(),
-            quality,
         )?;
         if !args.json {
             write_import_diagnostics(&resolver.diagnostics, output)?;
