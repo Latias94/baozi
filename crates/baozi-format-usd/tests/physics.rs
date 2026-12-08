@@ -110,6 +110,76 @@ def Xform "Assembly" {
 }
 
 #[test]
+fn legacy_nested_and_external_flat_articulations_restore_the_same_joint_tree() {
+    let source = r#"#usda 1.0
+(metersPerUnit = 1)
+def Xform "Assembly" ROOT_SCHEMA {
+    def Xform "Base" (prepend apiSchemas = ["PhysicsRigidBodyAPI"]) {
+        bool physics:rigidBodyEnabled = false
+        double3 xformOp:translate = (1048576.03125, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    BASE_END
+    def Xform "Slider" (prepend apiSchemas = ["PhysicsRigidBodyAPI"]) {
+        bool physics:kinematicEnabled = true
+        double3 xformOp:translate = (TRANSLATION, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    NESTED_END
+    def PhysicsPrismaticJoint "Slide" {
+        uniform token physics:axis = "X"
+        float physics:lowerLimit = -0.125
+        float physics:upperLimit = 0.25
+        point3f physics:localPos0 = (0.125, 0, 0)
+        point3f physics:localPos1 = (0, 0, 0)
+        rel physics:body0 = </Assembly/Base>
+        rel physics:body1 = <BODY_PATH>
+    }
+}
+"#;
+    let read = |flat| {
+        let input = if flat {
+            source
+                .replace(
+                    "ROOT_SCHEMA",
+                    "(prepend apiSchemas = [\"PhysicsArticulationRootAPI\"])",
+                )
+                .replace("BASE_END", "}")
+                .replace("NESTED_END", "")
+                .replace("TRANSLATION", "1048576.15625")
+                .replace("BODY_PATH", "/Assembly/Slider")
+        } else {
+            source
+                .replace("ROOT_SCHEMA", "")
+                .replace("BASE_END", "")
+                .replace("NESTED_END", "}")
+                .replace("TRANSLATION", "0.125")
+                .replace("BODY_PATH", "/Assembly/Base/Slider")
+        };
+        Importer::default()
+            .with_format(UsdImporter)
+            .with_mode(ImportMode::Strict)
+            .read_bytes("assembly.usda", input.as_bytes())
+            .unwrap()
+            .scene
+    };
+    let nested = read(false);
+    let flat = read(true);
+    for scene in [&nested, &flat] {
+        assert_eq!(scene[NodeId(2)].parent, Some(NodeId(1)));
+        assert_eq!(
+            scene.compute_world_transforms_f64()[2][3],
+            [1048576.15625, 0.0, 0.0, 1.0]
+        );
+    }
+    assert_eq!(flat[NodeId(2)].joint, nested[NodeId(2)].joint);
+    let config = KinematicSweepConfig::default();
+    assert_eq!(
+        analyze_kinematic_sweep(&flat, &config, None).unwrap(),
+        analyze_kinematic_sweep(&nested, &config, None).unwrap()
+    );
+}
+
+#[test]
 fn unsupported_physics_keeps_lenient_sweeps_incomplete_and_strict_imports_fail() {
     for (body, detail) in [
         (

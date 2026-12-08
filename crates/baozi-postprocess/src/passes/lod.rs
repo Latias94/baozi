@@ -337,6 +337,7 @@ fn snapshot(
         animations: previous.animations.clone(),
         metadata: previous.metadata.clone(),
         vrm: previous.vrm.clone(),
+        collision_filter_pairs: previous.collision_filter_pairs.clone(),
     };
     for ((source, mesh), states) in source.meshes.iter().zip(&previous.meshes).zip(reductions) {
         context.check_cancelled()?;

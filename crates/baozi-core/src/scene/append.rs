@@ -62,11 +62,12 @@ macro_rules! append_arenas {
         }
 
         fn extend_scene(target: &mut Scene, source: Scene) {
-            let Scene { name, space: _, roots, metadata, vrm: _, $($arena),+ } = source;
+            let Scene { name, space: _, roots, metadata, vrm: _, collision_filter_pairs, $($arena),+ } = source;
             if target.name.is_none() {
                 target.name = name;
             }
             target.roots.extend(roots);
+            target.collision_filter_pairs.extend(collision_filter_pairs);
             $(target.$arena.extend($arena);)+
             for (key, value) in metadata {
                 target.metadata.entry(key).or_insert(value);
@@ -266,6 +267,10 @@ impl SceneRemap<'_> {
     pub(super) fn rebase(&self, source: &mut Scene) -> Result<(), ValidationError> {
         for root in &mut source.roots {
             *root = self.require_id(*root)?;
+        }
+        for [a, b] in &mut source.collision_filter_pairs {
+            *a = self.require_id(*a)?;
+            *b = self.require_id(*b)?;
         }
         for node in &mut source.nodes {
             node.parent = node.parent.map(|id| self.require_id(id)).transpose()?;

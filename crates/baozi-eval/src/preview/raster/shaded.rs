@@ -7,6 +7,7 @@ use baozi_core::{BlendMode, CancellationToken, ColorInterpretation};
 use crate::{EvalError, check_cancelled, checkpoint};
 
 use super::super::PreviewMode;
+use super::super::section::Sections;
 use super::super::shaded::{MaterialFragment, ShadedTriangle, Studio};
 use super::{
     DrawPanel, Frame, Geometry, PreviewError, Projected, Rect, ScreenTriangle, Shading, Triangle,
@@ -137,7 +138,7 @@ impl Frame {
         panel: &DrawPanel<'_>,
         geometry: &mut Geometry<'_>,
         projected: &[Projected],
-    ) -> Result<usize, PreviewError> {
+    ) -> Result<(usize, usize), PreviewError> {
         let studio = panel.studio();
         let triangles = &geometry.triangles;
         let materials = geometry
@@ -165,6 +166,7 @@ impl Frame {
                 )?);
             }
         }
+        let section_pixels = self.draw_sections(panel, geometry.caps.as_ref())?;
         let resolve = if geometry.ghost_alpha.is_some() {
             // Resolve the focused opaque layer for SSAO before compositing context.
             Resolve::Opaque
@@ -174,7 +176,41 @@ impl Frame {
             Resolve::Legacy
         };
         self.finish_transparency(panel.camera.rect, resolve, panel.cancellation)?;
-        Ok(textured_triangles)
+        Ok((textured_triangles, section_pixels))
+    }
+
+    pub(super) fn draw_sections(
+        &mut self,
+        panel: &DrawPanel<'_>,
+        sections: Option<&Sections>,
+    ) -> Result<usize, PreviewError> {
+        let Some(sections) = sections else {
+            return Ok(0);
+        };
+        let mut count = 0;
+        sections.rasterize(
+            panel.camera,
+            panel.center,
+            panel.cancellation,
+            |x, y, depth, rgb| {
+                let index = y * self.width + x;
+                if !closer(depth, false, self.depth[index]) {
+                    return;
+                }
+                self.depth[index] = super::surface_depth(depth);
+                if self.mode == PreviewMode::Shaded
+                    && let Some(pass) = &mut self.transparency
+                {
+                    pass.linear[index].rgb = ColorInterpretation::srgb_to_linear_rgb(
+                        rgb.map(|channel| f32::from(channel) / 255.0),
+                    );
+                } else {
+                    self.paint(index, rgb);
+                }
+                count += usize::from(!std::mem::replace(&mut self.section_mask[index], true));
+            },
+        )?;
+        Ok(count)
     }
 
     pub(in crate::preview) fn draw_context(

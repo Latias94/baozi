@@ -19,6 +19,7 @@ pub(super) struct Field {
 
 pub(super) struct Property {
     pub(super) name: String,
+    pub(super) custom: bool,
     pub(super) metadata: Vec<Field>,
     pub(super) value: PropertyValue,
 }
@@ -159,6 +160,10 @@ impl Field {
 }
 
 impl Prim {
+    pub(super) fn custom_attribute(&mut self, name: &str, type_name: &'static str, value: Value) {
+        self.attribute(name, type_name, value).custom = true;
+    }
+
     pub(super) fn attribute(
         &mut self,
         name: impl Into<String>,
@@ -253,6 +258,7 @@ impl Prim {
     ) -> &mut Property {
         self.properties.push(Property {
             name: name.into(),
+            custom: false,
             value,
             metadata: Vec::new(),
         });

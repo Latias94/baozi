@@ -41,6 +41,7 @@ pub(super) fn run(
     let config = args.preview_config()?;
     let modes = unique_modes(&args.modes);
     let quality = args.quality;
+    let section_plane = args.section_plane;
     let args = args.asset;
     let progress = args.progress && !output.quiet();
     let limits = (&args.import.limits).into();
@@ -134,7 +135,8 @@ pub(super) fn run(
         })
         .transpose()?;
 
-    let inspection = args.inspection.preview_inspection();
+    let mut inspection = args.inspection.preview_inspection();
+    inspection.section_plane = section_plane;
     let mut planned = Vec::with_capacity(modes.len());
     let multiple = modes.len() > 1;
     reject_parent_traversal(&args.output, "render")?;
@@ -686,6 +688,7 @@ fn coverage_json(c: &CoverageReport) -> Value {
         "covered_pixel_count": c.covered_pixel_count,
         "total_pixel_count": c.total_pixel_count,
         "backfacing_pixel_count": c.backfacing_pixel_count,
+        "section_cap_pixels": c.section_cap_pixels,
         "bounds_min": c.bounds_min,
         "bounds_max": c.bounds_max,
     })

@@ -287,7 +287,9 @@ pub(crate) fn read_ops(
         row.text()
             .is_some_and(|name| name.ends_with(":baoziJointLocal"))
     };
-    let use_local = reset && joint_local && active_ops(order, ctx)?.1.any(|row| local(&row));
+    let use_local = joint_local
+        && (reset || prim.value("baozi:kinematicParent").is_some())
+        && active_ops(order, ctx)?.1.any(|row| local(&row));
     transform.reset = reset && !use_local;
     let count = prim
         .properties

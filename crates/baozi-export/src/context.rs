@@ -15,14 +15,16 @@ mod progress;
 #[cfg(any(feature = "format-obj", feature = "format-ply", feature = "format-stl"))]
 pub(crate) use progress::EncodeProgress;
 
-/// A single representation loss reported in Lenient mode.
+/// An export message about representation loss or a format-specific transformation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ExportDiagnostic {
-    /// Stable identifier for the kind of loss.
+    /// Stable identifier for the diagnostic.
     pub code: &'static str,
-    /// Description of the loss for this export.
+    /// Description of the event for this export.
     pub message: String,
+    /// Whether this is an informational message available in both export modes.
+    pub informational: bool,
 }
 
 impl ExportDiagnostic {
@@ -31,13 +33,19 @@ impl ExportDiagnostic {
         Self {
             code,
             message: message.into(),
+            informational: false,
         }
     }
 }
 
 impl fmt::Display for ExportDiagnostic {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "warning[{}]: {}", self.code, self.message)
+        let level = if self.informational {
+            "info"
+        } else {
+            "warning"
+        };
+        write!(formatter, "{level}[{}]: {}", self.code, self.message)
     }
 }
 
@@ -187,10 +195,21 @@ impl<'a> ExportContext<'a> {
             return Err(ExportError::unsupported(code, message));
         }
         self.loss_occurred = true;
+        self.record_diagnostic(ExportDiagnostic::new(code, message));
+        Ok(())
+    }
+
+    /// Records an informational diagnostic without reporting representation loss.
+    pub fn info(&mut self, code: &'static str, message: impl Into<String>) {
+        let mut diagnostic = ExportDiagnostic::new(code, message);
+        diagnostic.informational = true;
+        self.record_diagnostic(diagnostic);
+    }
+
+    fn record_diagnostic(&mut self, diagnostic: ExportDiagnostic) {
         if !self.diagnostics_truncated {
-            let diagnostic = ExportDiagnostic::new(code, message);
             if self.seen_diagnostics.contains(&diagnostic) {
-                return Ok(());
+                return;
             }
             if self.diagnostics.len() < self.options.max_diagnostics() {
                 self.seen_diagnostics.insert(diagnostic.clone());
@@ -199,7 +218,6 @@ impl<'a> ExportContext<'a> {
                 self.diagnostics_truncated = true;
             }
         }
-        Ok(())
     }
 
     /// Stages a copy of the bytes under a unique portable ASCII filename.

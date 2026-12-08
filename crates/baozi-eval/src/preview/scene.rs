@@ -470,8 +470,10 @@ impl Recenter {
     }
 
     pub(super) fn position(&self, point: [f64; 3]) -> Vec3 {
-        Vec3::from_array(std::array::from_fn(|axis| {
-            ((point[axis] - self.center[axis]) / self.radius) as f32
-        }))
+        Vec3::from_array(self.position_f64(point).map(|value| value as f32))
+    }
+
+    pub(super) fn position_f64(&self, point: [f64; 3]) -> [f64; 3] {
+        std::array::from_fn(|axis| (point[axis] - self.center[axis]) / self.radius)
     }
 }

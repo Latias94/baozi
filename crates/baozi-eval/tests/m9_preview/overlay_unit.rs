@@ -24,7 +24,7 @@ fn overlay_rasterizes_numeric_and_punctuation_glyphs() {
         .with_width(120)
         .with_height(12);
     let views = Viewports::new(120, 12, config.layout);
-    let mut frame = Frame::new(&config, 120 * 12, 0, &views, None).unwrap();
+    let mut frame = Frame::new(&config, 120 * 12, 0, false, &views, None).unwrap();
     Overlay {
         frame: &mut frame,
         rect: views.panels[0].unwrap().1,

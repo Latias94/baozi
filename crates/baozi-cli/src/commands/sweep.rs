@@ -4,6 +4,7 @@ use baozi::eval::audit::{
     AuditSeverity, ContactAuditConfig, KinematicSweepConfig, KinematicSweepReport,
     analyze_kinematic_sweep,
 };
+use baozi::scene::KinematicJointKind;
 use baozi::{CancellationToken, EvalError, Scene};
 
 use crate::cli::SweepArgs;
@@ -27,6 +28,22 @@ pub(super) fn run(
     };
     if let Some(samples) = args.sweep_samples {
         config.samples_per_joint = usize::from(samples);
+        let axes = scene
+            .nodes
+            .iter()
+            .filter(|node| {
+                node.joint.as_ref().is_some_and(|joint| {
+                    joint.kind != KinematicJointKind::Fixed && joint.mimic.is_none()
+                })
+            })
+            .count();
+        if axes >= 3 {
+            config.max_pose_evaluations = config
+                .samples_per_joint
+                .saturating_mul(axes)
+                .max(axes.saturating_mul(3).saturating_add(1))
+                .min(1024);
+        }
     }
     let report = analyze_kinematic_sweep(scene, &config, Some(cancellation))?;
     if !report.passed {
@@ -74,8 +91,9 @@ pub(super) fn summary(report: &KinematicSweepReport) -> String {
         "failed"
     };
     format!(
-        "Kinematic sweep {status} ({} sampled poses, {} observed intersections)",
+        "Kinematic sweep {status} ({} sampled poses, {} observed intersections, {} filtered pairs)",
         report.pose_evaluations,
         report.collisions.len(),
+        report.filtered_pairs,
     )
 }

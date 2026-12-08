@@ -1,3 +1,5 @@
+use baozi_core::Axis;
+
 use crate::occurrence::{LabelBudget, Labels};
 use crate::{EvalError, checkpoint};
 
@@ -45,6 +47,34 @@ impl PreviewClipPlane {
     }
 }
 
+/// An axis-aligned section in world meters, with hatched caps on closed meshes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SectionPlane {
+    /// Axis along which the offset and kept half-space are measured.
+    pub axis: Axis,
+    /// Coordinate along the signed axis in meters.
+    pub coord: f64,
+    /// Keeps coordinates at or above `coord`. Otherwise keeps coordinates at or below it.
+    pub keep_positive: bool,
+}
+
+impl SectionPlane {
+    fn clip(self, units: f64) -> Result<ClipPlane, PreviewError> {
+        let sign = if self.keep_positive { -1.0 } else { 1.0 };
+        let axis = self.axis.components();
+        let normal = axis.map(|value| f64::from(value) * sign);
+        let lane = axis
+            .iter()
+            .position(|&value| value != 0)
+            .expect("cardinal axis");
+        ClipPlane::new(
+            PreviewClipPlane::new(normal, self.coord * sign)?,
+            units,
+            Some(lane),
+        )
+    }
+}
+
 /// Optional focus and section controls for a preview.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -56,6 +86,8 @@ pub struct PreviewInspection {
     pub ghost_alpha: f32,
     /// Plane to cut against, leaving the cut open.
     pub clip_plane: Option<PreviewClipPlane>,
+    /// Capped cutaway. Mutually exclusive with [`Self::clip_plane`].
+    pub section_plane: Option<SectionPlane>,
 }
 
 impl Default for PreviewInspection {
@@ -64,6 +96,7 @@ impl Default for PreviewInspection {
             focus_part: None,
             ghost_alpha: 0.18,
             clip_plane: None,
+            section_plane: None,
         }
     }
 }
@@ -89,6 +122,13 @@ impl PreviewInspection {
         self.clip_plane = Some(plane);
         self
     }
+
+    /// Clips the mesh and draws solid hatched caps on the exposed cut surfaces.
+    #[must_use]
+    pub const fn with_section_plane(mut self, plane: SectionPlane) -> Self {
+        self.section_plane = Some(plane);
+        self
+    }
 }
 
 #[derive(Default)]
@@ -105,13 +145,20 @@ impl<'a> Inspection<'a> {
                 "ghost_alpha must be in [0, 1]".into(),
             ));
         }
+        let clip_plane = match (options.clip_plane, options.section_plane) {
+            (Some(_), Some(_)) => {
+                return Err(PreviewError::InvalidConfig(
+                    "clip plane and section plane are mutually exclusive".into(),
+                ));
+            }
+            (Some(plane), None) => Some(ClipPlane::new(plane, units, None)?),
+            (None, Some(plane)) => Some(plane.clip(units)?),
+            (None, None) => None,
+        };
         Ok(Self {
             focus_part: options.focus_part.as_deref(),
             ghost_alpha: options.ghost_alpha,
-            clip_plane: options
-                .clip_plane
-                .map(|plane| ClipPlane::new(plane, units))
-                .transpose()?,
+            clip_plane,
         })
     }
 

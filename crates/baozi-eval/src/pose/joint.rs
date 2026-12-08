@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use baozi_core::{
     AuthoredTransform, CancellationToken, KinematicJoint, KinematicJointKind, Mat4, Node, Scene,
@@ -13,7 +13,9 @@ use crate::{EvalError, check_cancelled, checkpoint};
 /// continuous values are in radians, and prismatic values are in meters. The resulting
 /// transforms use scene length units.
 /// Each local transform is composed as `T_rest * T_joint(q)`. Joint limits do not clamp
-/// the requested values. Authored visibility, morph weights, and skin bindings are retained.
+/// the requested values. A mimic joint always uses its leader's displacement, including when
+/// a value for the follower is supplied or the leader is omitted. Authored visibility, morph
+/// weights, and skin bindings are retained.
 /// Prismatic distances use the axis length in the authored world transform and the scene's
 /// meters per unit.
 ///
@@ -40,9 +42,124 @@ pub fn evaluate_joint_pose(
         |name| joint_values.get(name).copied(),
         meters_per_unit,
         &mut pose,
+        &mut JointCouplings::new(scene, cancellation)?,
         cancellation,
     )?;
     Ok(pose)
+}
+
+pub(crate) struct JointCouplings {
+    order: Vec<(usize, usize)>,
+    values: Vec<f64>,
+}
+
+impl JointCouplings {
+    /// Bounds transient index storage as well as the live coupling state.
+    pub(crate) const BYTES_PER_NODE: usize = 2 * size_of::<(&'static str, usize)>()
+        + size_of::<Option<usize>>()
+        + size_of::<(usize, usize)>()
+        + size_of::<f64>()
+        + 2;
+
+    pub(crate) fn new(
+        scene: &Scene,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<Self, EvalError> {
+        let mut result = Self {
+            order: Vec::new(),
+            values: Vec::new(),
+        };
+        let mut count = 0;
+        for (index, node) in scene.nodes.iter().enumerate() {
+            checkpoint(cancellation, index)?;
+            count += usize::from(
+                node.joint
+                    .as_ref()
+                    .is_some_and(|joint| joint.mimic.is_some()),
+            );
+        }
+        if count == 0 {
+            return Ok(result);
+        }
+        let len = scene.nodes.len();
+        let mut names = HashMap::new();
+        names.try_reserve(len)?;
+        for (id, node) in scene.nodes_iter() {
+            checkpoint(cancellation, id.index())?;
+            if let Some(joint) = &node.joint {
+                names.insert(joint.name.as_str(), id.index());
+            }
+        }
+        let mut leaders = Vec::new();
+        leaders.try_reserve_exact(len)?;
+        for (index, node) in scene.nodes.iter().enumerate() {
+            checkpoint(cancellation, index)?;
+            let mimic = node.joint.as_ref().and_then(|joint| joint.mimic.as_ref());
+            leaders.push(mimic.map(|mimic| names[mimic.joint.as_str()]));
+        }
+        result.order.try_reserve_exact(count)?;
+        for start in 0..len {
+            checkpoint(cancellation, start)?;
+            let first = result.order.len();
+            let mut follower = start;
+            // Validation has already ruled out cycles and missing leaders.
+            while let Some(leader) = leaders[follower].take() {
+                checkpoint(cancellation, result.order.len())?;
+                result.order.push((follower, leader));
+                follower = leader;
+            }
+            result.order[first..].reverse();
+        }
+        result.values.try_reserve_exact(len)?;
+        result.values.resize(len, 0.0);
+        Ok(result)
+    }
+
+    pub(crate) fn followers<'scene>(
+        &self,
+        scene: &'scene Scene,
+    ) -> impl Iterator<Item = (&'scene str, f64)> {
+        self.order.iter().map(move |&(index, _)| {
+            let joint = scene.nodes[index]
+                .joint
+                .as_ref()
+                .expect("mapped follower joint");
+            (joint.name.as_str(), self.values[index])
+        })
+    }
+
+    fn resolve(
+        &mut self,
+        scene: &Scene,
+        joint_value: &impl Fn(&str) -> Option<f64>,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<(), EvalError> {
+        for (index, (node, value)) in scene.nodes.iter().zip(&mut self.values).enumerate() {
+            checkpoint(cancellation, index)?;
+            *value = node
+                .joint
+                .as_ref()
+                .and_then(|joint| joint_value(&joint.name))
+                .unwrap_or(0.0);
+            if !value.is_finite() {
+                return Err(EvalError::NonFinite("joint value"));
+            }
+        }
+        for (index, &(follower, leader)) in self.order.iter().enumerate() {
+            checkpoint(cancellation, index)?;
+            let joint = scene.nodes[follower]
+                .joint
+                .as_ref()
+                .expect("mapped follower joint");
+            let mimic = joint.mimic.as_ref().expect("mapped mimic dependency");
+            let value = mimic.multiplier * self.values[leader] + mimic.offset;
+            if !value.is_finite() {
+                return Err(EvalError::NonFinite("mimic joint value"));
+            }
+            self.values[follower] = value;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn validate_joint_scene(
@@ -64,19 +181,29 @@ pub(crate) fn evaluate_joint_pose_into(
     joint_value: impl Fn(&str) -> Option<f64>,
     meters_per_unit: f64,
     pose: &mut ScenePose,
+    couplings: &mut JointCouplings,
     cancellation: Option<&CancellationToken>,
 ) -> Result<(), EvalError> {
     pose.reset_inputs(scene, cancellation)?;
-    if joint_count != 0 {
-        pose.joint_locals
-            .try_reserve_exact(joint_count.min(scene.nodes.len()))?;
+    if joint_count != 0 || !couplings.order.is_empty() {
+        couplings.resolve(scene, &joint_value, cancellation)?;
+        pose.joint_locals.try_reserve_exact(
+            joint_count
+                .saturating_add(couplings.order.len())
+                .min(scene.nodes.len()),
+        )?;
         let mut matched = 0;
         for (index, node) in scene.nodes.iter().enumerate() {
             checkpoint(cancellation, index)?;
-            if let Some(joint) = &node.joint
-                && let Some(q) = joint_value(&joint.name)
-            {
-                matched += 1;
+            if let Some(joint) = &node.joint {
+                let provided = joint_value(&joint.name);
+                matched += usize::from(provided.is_some());
+                let q = couplings
+                    .values
+                    .get(index)
+                    .copied()
+                    .or(provided)
+                    .unwrap_or(0.0);
                 if !q.is_finite() {
                     return Err(EvalError::NonFinite("joint value"));
                 }

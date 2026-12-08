@@ -129,23 +129,29 @@ impl Motion<'_> {
         Ok(())
     }
 
-    pub(super) fn world_node(
+    pub(super) fn lifted_node(
         &self,
         scene: &Scene,
         id: NodeId,
-        joint_local: bool,
+        scope: LiftedTransform,
         prim: &mut Prim,
         ctx: &ExportContext<'_>,
     ) -> Result<(), ExportError> {
         let mut ancestors = Vec::new();
-        for id in std::iter::successors(Some(id), |&id| scene[id].parent) {
+        let (relative_to, joint_local, mut order) = match scope {
+            LiftedTransform::Reset { joint_local } => {
+                (None, joint_local, vec!["!resetXformStack!".into()])
+            }
+            LiftedTransform::Articulation { relative_to } => (relative_to, true, Vec::new()),
+        };
+        for id in std::iter::successors(Some(id), |&id| scene[id].parent)
+            .take_while(|&id| Some(id) != relative_to)
+        {
             ctx.check_cancelled()?;
             ancestors.push(id);
         }
 
-        // Rebuild the world transform on the reset prim. Separate animated ops preserve
-        // each track's timestamps and interpolation as the hierarchy is composed.
-        let mut order = vec!["!resetXformStack!".into()];
+        // Separate animated ops preserve each track's times and interpolation after lifting.
         let mut static_transform = DMat4::IDENTITY;
         for ancestor in ancestors.into_iter().rev() {
             ctx.check_cancelled()?;
@@ -245,6 +251,11 @@ impl Motion<'_> {
         }
         Ok(samples)
     }
+}
+
+pub(super) enum LiftedTransform {
+    Reset { joint_local: bool },
+    Articulation { relative_to: Option<NodeId> },
 }
 
 fn append_static_transform(prim: &mut Prim, order: &mut Vec<String>, transform: DMat4) {

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use baozi_core::{
     Axis, CollisionRole, KinematicJoint, KinematicJointKind, MetadataValue, NodeId,
@@ -12,7 +12,11 @@ use super::{
     project::numbered_name,
 };
 
+mod articulation;
 mod inertia;
+
+pub(super) use articulation::Articulation;
+pub(super) use articulation::{filtered_pairs, roots as articulation_roots};
 
 pub(super) const COLLIDER_APPROXIMATION: &str = "baozi.usd.collider_approximation";
 
@@ -27,22 +31,24 @@ pub(super) struct BodyEndpoint {
 }
 
 pub(super) fn has_data(scene: &Scene, ctx: &ExportContext<'_>) -> Result<bool, ExportError> {
-    let authored = scene
-        .nodes
-        .iter()
-        .map(|node| node.rigid_body.is_some() || node.joint.is_some())
-        .chain(
-            scene
-                .materials
-                .iter()
-                .map(|material| material.physics.is_some()),
-        )
-        .chain(
-            scene
-                .mesh_instances
-                .iter()
-                .map(|instance| instance.collision_role != CollisionRole::Visual),
-        );
+    let authored = std::iter::once(!scene.collision_filter_pairs.is_empty()).chain(
+        scene
+            .nodes
+            .iter()
+            .map(|node| node.rigid_body.is_some() || node.joint.is_some())
+            .chain(
+                scene
+                    .materials
+                    .iter()
+                    .map(|material| material.physics.is_some()),
+            )
+            .chain(
+                scene
+                    .mesh_instances
+                    .iter()
+                    .map(|instance| instance.collision_role != CollisionRole::Visual),
+            ),
+    );
     for present in authored {
         ctx.check_cancelled()?;
         if present {
@@ -99,6 +105,10 @@ pub(super) fn material(
 
 pub(super) fn rigid_body(prim: &mut Prim, body: RigidBodyPhysics) -> Result<(), ExportError> {
     prim.apply_schema("PhysicsRigidBodyAPI");
+    prim.apply_schema("PhysicsMassAPI");
+    if body.virtual_inertia {
+        prim.custom_attribute("baozi:virtualInertia", "bool", Value::Bool(true));
+    }
     match body.kind {
         RigidBodyKind::Dynamic => {}
         RigidBodyKind::Kinematic => {
@@ -115,7 +125,6 @@ pub(super) fn rigid_body(prim: &mut Prim, body: RigidBodyPhysics) -> Result<(), 
     }
     if body.mass_kg > 0.0 || body.center_of_mass != [0.0; 3] || body.inertia_tensor != [0.0; 6] {
         let (diagonal, axes) = inertia::principal(body.inertia_tensor)?;
-        prim.apply_schema("PhysicsMassAPI");
         float(prim, "physics:mass", body.mass_kg)?;
         let center = narrow_vec3("physics:centerOfMass", body.center_of_mass)?;
         point(prim, "physics:centerOfMass", center);
@@ -176,11 +185,27 @@ pub(super) fn joints(
     layer: &mut Layer,
     root: usize,
     scene: &Scene,
-    joints: &[(NodeId, [Option<BodyEndpoint>; 2])],
+    joints: &[JointPlacement],
     ctx: &mut ExportContext<'_>,
 ) -> Result<(), ExportError> {
-    let mut scope = None;
-    for &(id, bodies) in joints {
+    let mut scopes = BTreeMap::new();
+    let mut exported_names = HashSet::new();
+    for placement in joints {
+        ctx.check_cancelled()?;
+        if placement.bodies[0] != placement.bodies[1] {
+            let joint = scene[placement.id]
+                .joint
+                .as_ref()
+                .expect("collected an authored joint");
+            exported_names.insert(joint.name.as_str());
+        }
+    }
+    for placement in joints {
+        let JointPlacement {
+            id,
+            bodies,
+            articulation,
+        } = *placement;
         ctx.check_cancelled()?;
         let joint = scene[id]
             .joint
@@ -198,19 +223,28 @@ pub(super) fn joints(
             )?;
             continue;
         }
-        let scope = *scope.get_or_insert_with(|| layer.add_prim(Some(root), "Joints", "Scope"));
-        write_joint(layer, scope, scene, id, bodies, joint, ctx)?;
+        let root = articulation.map_or(root, |articulation| articulation.prim);
+        let scope = *scopes
+            .entry(root)
+            .or_insert_with(|| layer.add_prim(Some(root), "Joints", "Scope"));
+        write_joint(layer, scope, scene, placement, joint, &exported_names, ctx)?;
     }
     Ok(())
+}
+
+pub(super) struct JointPlacement {
+    pub(super) id: NodeId,
+    pub(super) bodies: [Option<BodyEndpoint>; 2],
+    pub(super) articulation: Option<Articulation>,
 }
 
 fn write_joint(
     layer: &mut Layer,
     scope: usize,
     scene: &Scene,
-    id: NodeId,
-    bodies: [Option<BodyEndpoint>; 2],
+    placement: &JointPlacement,
     joint: &KinematicJoint,
+    exported_names: &HashSet<&str>,
     ctx: &mut ExportContext<'_>,
 ) -> Result<(), ExportError> {
     let (schema, drive_kind) = match joint.kind {
@@ -221,11 +255,41 @@ fn write_joint(
         KinematicJointKind::Prismatic => ("PhysicsPrismaticJoint", Some("linear")),
         _ => return Err(ExportError::invalid_data("unsupported OpenUSD joint kind")),
     };
+    let JointPlacement { id, bodies, .. } = *placement;
     let paths = bodies.map(|body| body.map(|body| layer.path(body.prim)));
     let name = numbered_name("Joint", id.index(), Some(&joint.name));
     let prim = layer.add_prim(Some(scope), name, schema);
     let prim = &mut layer.prims[prim];
     prim.display_name(Some(&joint.name));
+    if let Some(mimic) = &joint.mimic {
+        if exported_names.contains(mimic.joint.as_str()) {
+            prim.custom_attribute(
+                "baozi:mimicJoint",
+                "string",
+                Value::String(mimic.joint.clone()),
+            );
+            prim.custom_attribute(
+                "baozi:mimicMultiplier",
+                "double",
+                Value::Double(mimic.multiplier),
+            );
+            prim.custom_attribute("baozi:mimicOffset", "double", Value::Double(mimic.offset));
+        } else {
+            ctx.warn_loss(
+                "usd.mimic_leader",
+                format!(
+                    "OpenUSD omits coupling to unexported joint {:?}",
+                    mimic.joint
+                ),
+            )?;
+        }
+    }
+    // UsdPhysics frames and limits are float-valued. Keep the authored joint
+    // coordinate system available to Baozi's double-precision sweep on import.
+    prim.custom_attribute("baozi:jointAxis", "double3", Value::Vec3d(joint.axis));
+    if joint.kind == KinematicJointKind::Revolute && joint.limits.is_none() {
+        prim.custom_attribute("baozi:unboundedRevolute", "bool", Value::Bool(true));
+    }
     for (name, path) in ["physics:body0", "physics:body1"].into_iter().zip(paths) {
         if let Some(path) = path {
             prim.relationship(name, vec![path]);
@@ -238,6 +302,8 @@ fn write_joint(
         axis_rotation = rotation;
         prim.uniform("physics:axis", "token", Value::Token(token.into()));
         if let Some(limits) = joint.limits {
+            prim.custom_attribute("baozi:jointLower", "double", Value::Double(limits.lower));
+            prim.custom_attribute("baozi:jointUpper", "double", Value::Double(limits.upper));
             let limit = |value: f64| {
                 if joint.kind == KinematicJointKind::Revolute {
                     value.to_degrees()

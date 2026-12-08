@@ -119,8 +119,13 @@ fn property_text(
     match &property.value {
         PropertyValue::Relationship(targets) => {
             indent(writer, depth)?;
+            if property.custom {
+                writer.write_all(b"custom ")?;
+            }
             write!(writer, "rel {name} = ")?;
-            if let [target] = targets.as_slice() {
+            if let [target] = targets.as_slice()
+                && name != "physics:filteredPairs"
+            {
                 path(writer, target)?;
             } else {
                 array(writer, targets, ctx, |writer, target| path(writer, target))?;
@@ -139,6 +144,9 @@ fn property_text(
                 || samples.is_empty() && connection.is_none()
             {
                 indent(writer, depth)?;
+                if property.custom {
+                    writer.write_all(b"custom ")?;
+                }
                 if *uniform {
                     writer.write_all(b"uniform ")?;
                 }

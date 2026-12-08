@@ -22,6 +22,11 @@ pub(in crate::formats) fn project<'a>(
     let map = RoboticsSpaceMap::new(scene.space)?;
     let mut link_names = Names::new(scene.nodes.iter().filter_map(|node| node.name.as_deref()));
     let mut joint_names = Names::new(scene.nodes.iter().filter_map(source_joint_name));
+    let mut filter_endpoints = std::collections::HashSet::new();
+    for &pair in &scene.collision_filter_pairs {
+        ctx.check_cancelled()?;
+        filter_endpoints.extend(pair);
+    }
     let mut geometry = geometry::Projection::new(scene, map, target);
     let mut links = Vec::with_capacity(scene.nodes.len());
     let mut pending: Vec<_> = scene
@@ -45,7 +50,11 @@ pub(in crate::formats) fn project<'a>(
         let authored = node.local_transform_f64();
         let local = inherited.map_or(authored, |frame| frame.compose(authored));
         let physical = node.joint.is_some() || node.rigid_body.is_some();
-        if node.transform_pivot && !physical && node.mesh_instances.is_empty() {
+        if node.transform_pivot
+            && !physical
+            && node.mesh_instances.is_empty()
+            && !filter_endpoints.contains(&id)
+        {
             pending.extend(node.children.iter().rev().copied().map(|id| Visit {
                 id,
                 parent,
@@ -96,7 +105,7 @@ pub(in crate::formats) fn project<'a>(
                 Err(error) => return Err(error),
             }
         };
-        let inertial = map.inertial(node)?;
+        let inertial = map.inertial(node, &name, ctx)?;
         let joint = (parent.is_some() || node.joint.is_some() && target.is_mjcf())
             .then(|| Joint::new(node, &name, &mut joint_names, map))
             .transpose()?;

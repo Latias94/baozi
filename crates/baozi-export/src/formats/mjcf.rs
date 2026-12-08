@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write;
 
 use baozi_core::{KinematicJointKind, Scene};
@@ -52,9 +52,97 @@ impl FormatExporter for MjcfExporter {
             ctx.check_cancelled()?;
             close_body(&mut open, writer)?;
         }
-        writeln!(writer, "  </worldbody>\n</mujoco>")?;
+        writeln!(writer, "  </worldbody>")?;
+        write_couplings(&links, ctx, writer)?;
+        write_exclusions(scene, &links, ctx, writer)?;
+        writeln!(writer, "</mujoco>")?;
         Ok(())
     }
+}
+
+fn write_couplings(
+    links: &[Link<'_>],
+    ctx: &mut ExportContext<'_>,
+    writer: &mut dyn Write,
+) -> Result<(), ExportError> {
+    let names = robotics::joint_names(links);
+    let mut open = false;
+    for follower in links.iter().filter_map(|link| link.joint.as_ref()) {
+        ctx.check_cancelled()?;
+        let Some(mimic) = follower.authored.and_then(|joint| joint.mimic.as_ref()) else {
+            continue;
+        };
+        let Some(leader) = names.get(mimic.joint.as_str()).filter(|leader| {
+            follower.kind != KinematicJointKind::Fixed && leader.kind != KinematicJointKind::Fixed
+        }) else {
+            ctx.warn_loss(
+                "mjcf.mimic_joint",
+                format!(
+                    "MJCF joint equality requires two exported movable joints for {:?}",
+                    follower.name
+                ),
+            )?;
+            continue;
+        };
+        if !open {
+            writeln!(writer, "  <equality>")?;
+            open = true;
+        }
+        writeln!(
+            writer,
+            "    <joint joint1=\"{}\" joint2=\"{}\" polycoef=\"{} {} 0 0 0\"/>",
+            XmlAttr(&follower.name),
+            XmlAttr(&leader.name),
+            mimic.offset,
+            mimic.multiplier
+        )?;
+    }
+    if open {
+        writeln!(writer, "  </equality>")?;
+    }
+    Ok(())
+}
+
+fn write_exclusions(
+    scene: &Scene,
+    links: &[Link<'_>],
+    ctx: &mut ExportContext<'_>,
+    writer: &mut dyn Write,
+) -> Result<(), ExportError> {
+    if scene.collision_filter_pairs.is_empty() {
+        return Ok(());
+    }
+    let names: HashMap<_, _> = links
+        .iter()
+        .map(|link| (link.source, link.name.as_str()))
+        .collect();
+    let mut pairs = BTreeSet::new();
+    for mut pair in scene.collision_filter_pairs.iter().copied() {
+        ctx.check_cancelled()?;
+        pair.sort_unstable();
+        if let [Some(a), Some(b)] = pair.map(|id| names.get(&id)) {
+            pairs.insert([*a, *b]);
+        } else {
+            ctx.warn_loss(
+                "mjcf.collision_filter",
+                format!("MJCF could not export both bodies for collision filter {pair:?}"),
+            )?;
+        }
+    }
+    if !pairs.is_empty() {
+        writeln!(writer, "  <contact>")?;
+        for [a, b] in pairs {
+            ctx.check_cancelled()?;
+            writeln!(
+                writer,
+                "    <exclude body1=\"{}\" body2=\"{}\"/>",
+                XmlAttr(a),
+                XmlAttr(b)
+            )?;
+        }
+        writeln!(writer, "  </contact>")?;
+    }
+    Ok(())
 }
 
 /// MuJoCo requires a moving body's mass and inertia to come from the body itself or

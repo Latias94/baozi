@@ -1,17 +1,18 @@
 use std::{
     collections::BTreeMap,
     f64::consts::{FRAC_PI_2, FRAC_PI_3, TAU},
+    time::{Duration, Instant},
 };
 
 use baozi_core::{
-    AuthoredTransform, CancellationToken, CollisionRole, JointLimits, KinematicJoint,
+    AuthoredTransform, CancellationToken, CollisionRole, JointLimits, JointMimic, KinematicJoint,
     KinematicJointKind, LogicalMesh, MeshInstanceId, MetadataValue, Node, NodeId, Primitive, Quat,
-    Scene, TopologyKind, Vec3,
+    RigidBodyKind, RigidBodyPhysics, Scene, TopologyKind, Vec3,
 };
 use baozi_eval::{
     ContactAuditConfig, ContactClassification, EvalError, EvaluatedPrimitive, KinematicSweepConfig,
     SceneEvaluator, ScenePose, SweepCoverage, analyze_pose_contacts, analyze_scene_contacts,
-    audit::{AuditConfig, analyze_kinematic_sweep, audit_scene_at_pose},
+    audit::{AuditConfig, analyze_kinematic_sweep, audit_scene, audit_scene_at_pose},
     evaluate_joint_pose,
     preview::{PreviewConfig, PreviewMode, PreviewView, render_pose_preview, render_scene_preview},
     visible_mesh_placements,
@@ -572,32 +573,10 @@ fn pairwise_sweep_checks_combinations_and_honors_the_pair_cap() {
     assert!(singles.passed);
     assert!(!singles.incomplete);
     assert_eq!(singles.pose_evaluations, 1 + 2 * 3);
-
-    for name in ["spin_1", "spin_2", "spin_3"] {
-        scene
-            .add_child_node(
-                base,
-                joint_node(name, KinematicJointKind::Continuous, [0.0, 0.0, 1.0]),
-            )
-            .unwrap();
-    }
-    config.check_pairs = true;
-    config.max_joint_pairs = 6;
-    let over_four = analyze_kinematic_sweep(&scene, &config, None).unwrap();
-    assert!(over_four.incomplete);
-    assert!(!over_four.passed);
-    assert_eq!(over_four.pose_evaluations, 0);
-
-    config.max_joint_pairs = 10;
-    let all_pairs = analyze_kinematic_sweep(&scene, &config, None).unwrap();
-    assert!(!all_pairs.incomplete);
-    assert!(!all_pairs.passed);
-    assert_eq!(all_pairs.pose_evaluations, 1 + 5 * 3 + 10 * 9);
-    assert_eq!(all_pairs.collisions, report.collisions);
 }
 
 #[test]
-fn sweep_rejects_a_partial_pair_budget_for_three_movable_joints() {
+fn three_axis_sweep_honors_the_pose_budget_instead_of_the_pair_cap() {
     let (mut scene, base, _) = arm();
     scene
         .add_child_node(
@@ -605,8 +584,9 @@ fn sweep_rejects_a_partial_pair_budget_for_three_movable_joints() {
             joint_node("spin", KinematicJointKind::Continuous, [0.0, 0.0, 1.0]),
         )
         .unwrap();
-    let config = KinematicSweepConfig {
+    let mut config = KinematicSweepConfig {
         max_joint_pairs: 1,
+        max_pose_evaluations: 9,
         ..Default::default()
     };
     let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();
@@ -615,8 +595,12 @@ fn sweep_rejects_a_partial_pair_budget_for_three_movable_joints() {
     assert_eq!(report.pose_evaluations, 0);
     assert_eq!(
         report.incomplete_reason.as_deref(),
-        Some("requested joint pair count (3) exceeds max_joint_pairs (1)")
+        Some("planned pose count (10) exceeds max_pose_evaluations (9)")
     );
+    config.max_pose_evaluations = 13;
+    let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();
+    assert!(!report.incomplete && report.passed);
+    assert_eq!(report.pose_evaluations, 13);
 }
 
 #[test]
@@ -814,6 +798,225 @@ fn sweep_validates_config_and_reports_linear_steps_in_meters() {
         analyze_kinematic_sweep(&scene, &config, None),
         Err(EvalError::InvalidData(_))
     ));
+}
+
+fn rigid_body() -> RigidBodyPhysics {
+    RigidBodyPhysics::new(
+        RigidBodyKind::Dynamic,
+        1.0,
+        [0.0; 3],
+        [1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+    )
+}
+
+#[test]
+fn intra_link_overlap_finds_mass_solids_and_ignores_flush_parts_and_proxies() {
+    let mut scene = Scene::new();
+    let mut housing = named_node("Housing");
+    housing.rigid_body = Some(rigid_body());
+    let housing = scene.add_root_node(housing);
+    let wall = scene.add_child_node(housing, named_node("Wall")).unwrap();
+    let insert = scene.add_child_node(housing, named_node("Insert")).unwrap();
+    attach_box(&mut scene, wall, [0.0; 3], [1.0; 3], CollisionRole::Visual);
+    attach_box(
+        &mut scene,
+        insert,
+        [1.0, 0.0, 0.0],
+        [2.0, 1.0, 1.0],
+        CollisionRole::VisualAndCollision,
+    );
+    attach_box(
+        &mut scene,
+        housing,
+        [0.2; 3],
+        [0.8; 3],
+        CollisionRole::Collision,
+    );
+    let mut config = AuditConfig::default();
+    config.contacts.enabled = true;
+    let findings = |scene: &Scene| {
+        audit_scene(scene, &config, None, None)
+            .unwrap()
+            .findings
+            .into_iter()
+            .filter(|finding| finding.code == "physics.overlapping_mass_solids")
+            .collect::<Vec<_>>()
+    };
+    assert!(findings(&scene).is_empty());
+
+    scene[insert].transform = translation([-0.2, 0.0, 0.0]);
+    let overlap = findings(&scene);
+    assert_eq!(overlap.len(), 1, "{overlap:?}");
+    for label in ["Housing", "Wall", "Insert"] {
+        assert!(overlap[0].message.contains(label), "{overlap:?}");
+    }
+}
+
+#[test]
+fn mimic_fingers_share_one_sweep_axis_and_explicit_filters_exempt_the_pair() {
+    let mut scene = Scene::new();
+    let base = scene.add_root_node(named_node("gripper"));
+    let axis = [1.0, 0.0, 0.0];
+    let mut right = joint_node("right", KinematicJointKind::Prismatic, axis);
+    right.transform = translation([1.0, 0.0, 0.0]);
+    right.rigid_body = Some(rigid_body());
+    right.joint.as_mut().unwrap().mimic = Some(JointMimic {
+        joint: "left".into(),
+        multiplier: -1.0,
+        offset: 0.03125,
+    });
+    let right = scene.add_child_node(base, right).unwrap();
+    let mut marker = joint_node("marker", KinematicJointKind::Prismatic, axis);
+    marker.joint.as_mut().unwrap().mimic = Some(JointMimic {
+        joint: "right".into(),
+        multiplier: 0.5,
+        offset: 0.125,
+    });
+    let marker = scene.add_child_node(base, marker).unwrap();
+    let mut left = joint_node("left", KinematicJointKind::Prismatic, axis);
+    left.transform = translation([-1.0, 0.0, 0.0]);
+    left.rigid_body = Some(rigid_body());
+    left.joint.as_mut().unwrap().limits = Some(JointLimits::new(0.0, 1.0));
+    let left = scene.add_child_node(base, left).unwrap();
+    let pads = [left, right].map(|finger| {
+        let pad = scene.add_child_node(finger, named_node("pad")).unwrap();
+        attach_box(
+            &mut scene,
+            pad,
+            [-0.1; 3],
+            [0.1; 3],
+            CollisionRole::VisualAndCollision,
+        );
+        pad
+    });
+    let pose = evaluate_joint_pose(
+        &scene,
+        &BTreeMap::from([("left", 0.75), ("right", 123.0)]),
+        None,
+    )
+    .unwrap();
+    for (id, x) in [(left, -0.25), (right, 0.28125), (marker, -0.234375)] {
+        assert_point(
+            pose.worlds()[id].transform_point3_f64([0.0; 3]),
+            [x, 0.0, 0.0],
+        );
+    }
+    let config = KinematicSweepConfig::default();
+    let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();
+    assert_eq!(report.movable_joints, ["left"]);
+    assert_eq!(report.pose_evaluations, 10);
+    assert!(!report.incomplete && !report.passed);
+    for hit in &report.collisions {
+        assert_eq!(
+            hit.joint_values["right"],
+            0.03125 - hit.joint_values["left"]
+        );
+        assert_eq!(
+            hit.joint_values["marker"],
+            0.5 * hit.joint_values["right"] + 0.125
+        );
+    }
+
+    let closed = evaluate_joint_pose(&scene, &BTreeMap::from([("left", 1.0)]), None).unwrap();
+    let contacts = analyze_pose_contacts(&scene, &closed, &config.contacts, None).unwrap();
+    assert_eq!(contacts.report.status_counts.intersecting, 1);
+    for pair in [[right, left], [left, right], [left, pads[1]]] {
+        scene.collision_filter_pairs = vec![pair];
+        let contacts = analyze_pose_contacts(&scene, &closed, &config.contacts, None).unwrap();
+        assert_eq!(contacts.report.status_counts.intersecting, 0);
+        assert_eq!(contacts.report.filtered_pairs, 1);
+        assert!(contacts.report.pairs[0].exempted_filter);
+        let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();
+        assert!(report.passed && !report.incomplete && report.collisions.is_empty());
+        assert_eq!(report.filtered_pairs, 10);
+        let baked = SceneEvaluator::new().bake_pose(&scene, &closed).unwrap();
+        assert_eq!(baked.collision_filter_pairs, [pair]);
+        let contacts = analyze_scene_contacts(&baked, &config.contacts, None).unwrap();
+        assert_eq!(contacts.report.filtered_pairs, 1);
+        assert_eq!(contacts.report.status_counts.intersecting, 0);
+    }
+}
+
+#[test]
+fn six_axis_halton_sweep_is_deterministic_and_catches_a_multi_axis_collision() {
+    let mut scene = Scene::new();
+    let mut base = named_node("base");
+    base.rigid_body = Some(RigidBodyPhysics::new(
+        RigidBodyKind::Static,
+        0.0,
+        [0.0; 3],
+        [0.0; 6],
+    ));
+    let base = scene.add_root_node(base);
+    let joint_names = ["j1", "j2", "j3", "j4", "j5", "j6"];
+    let limits = JointLimits::new(-0.8, 0.9);
+    let mut end = base;
+    for (index, name) in joint_names.into_iter().enumerate() {
+        let mut axis = [0.0; 3];
+        axis[index % 3] = 1.0;
+        let mut link = joint_node(name, KinematicJointKind::Revolute, axis);
+        link.transform = translation([0.4, 0.03, 0.1]);
+        link.rigid_body = Some(rigid_body());
+        link.joint.as_mut().unwrap().limits = Some(limits);
+        end = scene.add_child_node(end, link).unwrap();
+    }
+    let tip = [0.31, 0.02, 0.06];
+    attach_box(
+        &mut scene,
+        end,
+        tip.map(|v| v - 0.02),
+        tip.map(|v| v + 0.02),
+        CollisionRole::Visual,
+    );
+    let expected = BTreeMap::from_iter(
+        joint_names.into_iter().zip(
+            [2.0, 3.0, 5.0, 7.0, 11.0, 13.0]
+                .map(|base| (limits.upper - limits.lower).mul_add(1.0 / base, limits.lower)),
+        ),
+    );
+    let pose = evaluate_joint_pose(&scene, &expected, None).unwrap();
+    let center = pose.worlds()[end].transform_point3_f64(tip);
+    attach_box(
+        &mut scene,
+        base,
+        center.map(|v| v - 0.012),
+        center.map(|v| v + 0.012),
+        CollisionRole::Visual,
+    );
+
+    let extrema = analyze_kinematic_sweep(
+        &scene,
+        &KinematicSweepConfig {
+            max_pose_evaluations: 19,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    assert!(extrema.passed && !extrema.incomplete);
+    let config = KinematicSweepConfig::default();
+    let started = Instant::now();
+    let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();
+    let elapsed = started.elapsed();
+    eprintln!(
+        "six-axis sweep evaluated {} poses in {elapsed:?}",
+        report.pose_evaluations
+    );
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    assert!(!report.passed && !report.incomplete, "{report:?}");
+    assert_eq!(report.pose_evaluations, 256);
+    assert_eq!(report.movable_joints, joint_names);
+    assert_eq!(
+        report.collisions[0].joint_values,
+        expected
+            .into_iter()
+            .map(|(name, q)| (name.into(), q))
+            .collect()
+    );
+    assert_eq!(
+        report,
+        analyze_kinematic_sweep(&scene, &config, None).unwrap()
+    );
 }
 
 #[test]

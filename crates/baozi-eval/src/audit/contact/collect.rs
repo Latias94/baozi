@@ -1,5 +1,7 @@
 use std::cmp::Reverse;
 
+use baozi_core::NodeId;
+
 use crate::occurrence::MeshSources;
 use crate::{ScenePose, WidePose};
 
@@ -74,6 +76,12 @@ pub(super) fn run(
         Err(Stop::Budget) => omitted(analysis, bodies.len()),
         Err(stop) => return Err(stop),
     }
+    let mut filters = work.vec(sources.scene.collision_filter_pairs.len())?;
+    for &[a, b] in &sources.scene.collision_filter_pairs {
+        work.step()?;
+        filters.push([a.min(b), a.max(b)]);
+    }
+    control::sort(&mut filters, |&pair| pair, work)?;
     let reserve = workspace(&bodies, work)?;
     let mut relations = work.leave_available(reserve, |work| {
         Relations::load(
@@ -91,7 +99,7 @@ pub(super) fn run(
         config,
         analysis,
         &mut relations,
-        capacity,
+        (capacity, &filters),
         observer,
         work,
     );
@@ -132,7 +140,7 @@ fn classify_pairs(
     config: &ContactAuditConfig,
     analysis: &mut ContactAnalysis,
     relations: &mut Relations,
-    capacity: usize,
+    (capacity, filters): (usize, &[[NodeId; 2]]),
     mut observer: Option<&mut IntersectionObserver<'_>>,
     work: &mut Work<'_>,
 ) -> WorkResult<()> {
@@ -144,6 +152,18 @@ fn classify_pairs(
                 continue;
             }
             let mut report = ContactPairReport::new(left, right);
+            let owners = [left, right]
+                .map(|index| bodies[index].link.or(analysis.report.bodies[index].node));
+            let nodes = [left, right].map(|index| analysis.report.bodies[index].node);
+            if !filters.is_empty() && is_filtered(owners, nodes, filters) {
+                report.exempted_filter = true;
+                analysis.report.filtered_pairs += 1;
+                // An explicitly excluded peer cannot establish that a body is isolated.
+                analysis.body_marks[left].connected = true;
+                analysis.body_marks[right].connected = true;
+                retain(&mut analysis.report.pairs, capacity, report);
+                continue;
+            }
             if classify::is_candidate(body_a, body_b, config.near_gap_threshold_meters) {
                 if checks_exhausted || analysis.report.candidate_pairs == config.max_candidate_pairs
                 {
@@ -178,14 +198,28 @@ fn classify_pairs(
             if report.classification == ContactClassification::Intersecting
                 && let Some(observer) = observer.as_deref_mut()
             {
-                let nodes = [left, right]
-                    .map(|index| bodies[index].link.or(analysis.report.bodies[index].node));
-                observer(&report, nodes).map_err(Stop::occurrence)?;
+                observer(&report, owners).map_err(Stop::occurrence)?;
             }
             retain(&mut analysis.report.pairs, capacity, report);
         }
     }
     Ok(())
+}
+
+fn is_filtered(
+    [owner_a, owner_b]: [Option<NodeId>; 2],
+    [node_a, node_b]: [Option<NodeId>; 2],
+    filters: &[[NodeId; 2]],
+) -> bool {
+    let [Some(a), Some(b)] = [node_a, node_b] else {
+        return false;
+    };
+    let owners = [owner_a.filter(|&id| id != a), owner_b.filter(|&id| id != b)];
+    std::iter::once(a).chain(owners[0]).any(|a| {
+        std::iter::once(b)
+            .chain(owners[1])
+            .any(|b| filters.binary_search(&[a.min(b), a.max(b)]).is_ok())
+    })
 }
 
 fn finish_floating(
@@ -346,8 +380,12 @@ fn mark_unexamined(analysis: &mut ContactAnalysis, report: &mut ContactPairRepor
         u64::from(report.classification == ContactClassification::Unknown);
 }
 
-fn rank(pair: &ContactPairReport) -> (ContactClassification, Reverse<[usize; 2]>) {
-    (pair.classification, Reverse([pair.body_a, pair.body_b]))
+fn rank(pair: &ContactPairReport) -> (ContactClassification, bool, Reverse<[usize; 2]>) {
+    (
+        pair.classification,
+        pair.exempted_filter,
+        Reverse([pair.body_a, pair.body_b]),
+    )
 }
 
 fn retain(buffer: &mut Vec<ContactPairReport>, maximum: usize, row: ContactPairReport) {
@@ -439,7 +477,7 @@ mod tests {
                 &ContactAuditConfig::default(),
                 &mut analysis,
                 &mut Relations::default(),
-                0,
+                (0, &[]),
                 None,
                 &mut pair_work
             )

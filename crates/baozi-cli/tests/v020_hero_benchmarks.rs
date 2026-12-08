@@ -30,6 +30,7 @@ const ARM_DELTA: &[&str] = &[
 ];
 const CAMERA_DELTA: &[&str] = &["body_width=148mm", "body_height=78mm", "body_depth=40mm"];
 const JOINTS: [&str; 4] = ["base_yaw", "shoulder_pitch", "elbow_pitch", "wrist_slide"];
+const ARM_SWEEP_SAMPLES: u64 = 16;
 
 fn recipe(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -82,6 +83,7 @@ fn assert_formatted(dir: &Path, name: &str) {
 #[track_caller]
 fn dry_build(dir: &Path, name: &str, params: &[&str], sweep: bool) -> Value {
     let path = recipe(name);
+    let sweep_samples = ARM_SWEEP_SAMPLES.to_string();
     let mut args = vec![
         "build",
         path.to_str().unwrap(),
@@ -93,7 +95,7 @@ fn dry_build(dir: &Path, name: &str, params: &[&str], sweep: bool) -> Value {
         "--json",
     ];
     if sweep {
-        args.push("--kinematic-sweep");
+        args.extend(["--kinematic-sweep", "--sweep-samples", &sweep_samples]);
     }
     // An intact preview checks visual winding and counts the visual triangles.
     args.extend([
@@ -169,13 +171,14 @@ fn assert_sweep(sweep: &Value, stroke: f64) {
     assert_eq!(sweep["coverage"], "sampled");
     assert_eq!(sweep["movable_joints"], json!(JOINTS));
     assert_eq!(sweep["collisions"], json!([]));
-    // Rest pose, four 9-point grids, and six pairwise 3x3 grids.
-    assert_eq!(sweep["samples_per_joint"], 9);
-    assert_eq!(sweep["pose_evaluations"], 91);
-    assert!(
-        (sweep["max_step_rad"].as_f64().unwrap() - (300.0_f64 / 8.0).to_radians()).abs() < 1e-8
+    // The explicit budget covers rest, each axis's limits and midpoint, and Halton samples.
+    assert_eq!(sweep["samples_per_joint"], ARM_SWEEP_SAMPLES);
+    assert_eq!(
+        sweep["pose_evaluations"],
+        ARM_SWEEP_SAMPLES * JOINTS.len() as u64
     );
-    assert!((sweep["max_step_m"].as_f64().unwrap() - stroke / 8.0).abs() < 1e-8);
+    assert!((sweep["max_step_rad"].as_f64().unwrap() - 150.0_f64.to_radians()).abs() < 1e-8);
+    assert!((sweep["max_step_m"].as_f64().unwrap() - stroke / 2.0).abs() < 1e-8);
 }
 
 #[track_caller]
@@ -448,7 +451,17 @@ fn assert_robot_arm_robotics_export(extension: &str, attribute: &str) {
     let asset = bundle.join(&name);
     assert!(asset.is_file());
     assert_robotics_bundle(bundle, &asset, attribute);
-    let lint = report(bundle, &["lint", &name, "--kinematic-sweep", "--json"]);
+    let lint = report(
+        bundle,
+        &[
+            "lint",
+            &name,
+            "--kinematic-sweep",
+            "--sweep-samples",
+            &ARM_SWEEP_SAMPLES.to_string(),
+            "--json",
+        ],
+    );
     assert_eq!(lint["passed"], true, "{name}: {lint}");
     assert_sweep(&lint["kinematic_sweep"], 0.035);
     assert!(built["written_files"].as_array().unwrap().len() >= 11);

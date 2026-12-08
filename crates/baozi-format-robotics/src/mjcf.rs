@@ -1,6 +1,7 @@
 //! MuJoCo XML Format scene import.
 
 mod assets;
+mod constraints;
 mod defaults;
 mod document;
 mod geometry;

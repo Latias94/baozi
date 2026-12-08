@@ -19,7 +19,7 @@ fn ambient_occlusion_pass_has_its_own_cancellation_checkpoint() {
         max: Vec3::ONE,
     };
     let camera = Camera::new(PreviewView::Front, rect, &basis, &bounds);
-    let mut frame = Frame::new(&config, 128 * 128, 0, &viewports, None).unwrap();
+    let mut frame = Frame::new(&config, 128 * 128, 0, false, &viewports, None).unwrap();
     let token = CancellationToken::new();
     token.cancel();
     assert!(matches!(

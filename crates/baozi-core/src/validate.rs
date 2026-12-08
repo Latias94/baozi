@@ -11,6 +11,7 @@ use crate::{
 
 mod animations;
 mod error;
+mod physics;
 
 pub use error::{AttributeLengthError, ValidationError};
 
@@ -90,7 +91,8 @@ impl Scene {
     /// Primitive checks include topology counts, vertex indices, attribute lengths, and numeric
     /// values. Encoded images are checked for nonempty bytes, and external images for a nonempty URI.
     /// Rigid bodies require uniformly scaled local and world frames. Joints require a parent
-    /// link and a name unique within the scene.
+    /// link and a name unique within the scene. Mimic dependencies must resolve without cycles.
+    /// Collision filters require two distinct, valid node IDs per unordered pair.
     /// VRM checks include referenced entities, spring parameters and links, and constraint dependencies.
     ///
     /// # Errors
@@ -168,7 +170,8 @@ impl Scene {
             self.check_link(&mut linked, root, None)?;
         }
         let mut placed = vec![false; self.mesh_instances.len()];
-        let mut joint_names = HashSet::new();
+        let mut joint_names = HashMap::new();
+        let mut has_mimic = false;
         let mut has_rigid_bodies = false;
         for (index, node) in self.nodes.iter().enumerate() {
             check.at(index)?;
@@ -194,11 +197,12 @@ impl Scene {
                 if node.parent.is_none() || !joint.is_valid() {
                     return Err(ValidationError::InvalidJoint(id));
                 }
-                if !joint_names.insert(joint.name.as_str()) {
+                if joint_names.insert(joint.name.as_str(), id).is_some() {
                     return Err(ValidationError::DuplicateJointName(
                         joint.name.as_str().into(),
                     ));
                 }
+                has_mimic |= joint.mimic.is_some();
             }
             for (index, &child) in node.children.iter().enumerate() {
                 check.at(index)?;
@@ -272,7 +276,10 @@ impl Scene {
         if let Some((index, _)) = check.find(linked.iter().enumerate(), |(_, linked)| !**linked)? {
             return Err(ValidationError::CycleDetected(NodeId(index as u32)));
         }
-        Ok(())
+        if has_mimic {
+            physics::validate_mimic(self, &joint_names, check)?;
+        }
+        physics::validate_collision_filters(self, check)
     }
 
     fn check_link(

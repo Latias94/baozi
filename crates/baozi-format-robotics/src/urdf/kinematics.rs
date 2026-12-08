@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 
 use baozi_core::{
-    JointLimits, KinematicJoint, KinematicJointKind, MetadataMap, MetadataValue, Node, NodeId,
+    JointLimits, JointMimic, KinematicJoint, KinematicJointKind, MetadataMap, MetadataValue, Node,
+    NodeId,
 };
 use baozi_import::util::alloc::{try_reserve_map, try_reserve_set};
 use baozi_import::{DecodeBudget, ImportError, ImportLimits, SourceLocation};
@@ -284,22 +285,25 @@ fn read_joint(
             MetadataValue::Map(properties),
             budget,
         )?;
-        return build.ctx.recover(
-            "urdf.mimic_joint",
-            format!(
-                "urdf.mimic_joint: joint {:?} on link {child:?} mimics {:?}; dependent joint motion is unsupported",
-                joint.name,
-                mimic.attr("joint").unwrap_or_default()
-            ),
-            Some(SourceLocation::new((*mimic.source).clone())),
-        );
     }
     let kind = match joint.kind {
         "fixed" => KinematicJointKind::Fixed,
         "revolute" => KinematicJointKind::Revolute,
         "continuous" => KinematicJointKind::Continuous,
         "prismatic" => KinematicJointKind::Prismatic,
-        _ => return Ok(()),
+        _ => {
+            if let Some(mimic) = joint.element.child("mimic") {
+                build.ctx.recover(
+                    "urdf.mimic_joint",
+                    format!(
+                        "joint {:?} on link {child:?} has unsupported motion for mimic",
+                        joint.name
+                    ),
+                    Some(SourceLocation::new((*mimic.source).clone())),
+                )?;
+            }
+            return Ok(());
+        }
     };
     let default_axis = if kind == KinematicJointKind::Fixed {
         [0.0, 0.0, 1.0]
@@ -312,6 +316,21 @@ fn read_joint(
         .and_then(unit_axis)
         .unwrap_or(default_axis);
     let mut typed = KinematicJoint::new(copy_text(joint.name, build.ctx)?, kind, axis);
+    if let Some(mimic) = joint.element.child("mimic") {
+        typed.mimic = Some(JointMimic {
+            joint: copy_text(required(mimic, "joint")?, build.ctx)?,
+            multiplier: mimic
+                .attr("multiplier")
+                .map(scalar64)
+                .transpose()?
+                .unwrap_or(1.0),
+            offset: mimic
+                .attr("offset")
+                .map(scalar64)
+                .transpose()?
+                .unwrap_or(0.0),
+        });
+    }
     if matches!(
         kind,
         KinematicJointKind::Revolute | KinematicJointKind::Prismatic

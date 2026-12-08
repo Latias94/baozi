@@ -489,6 +489,7 @@ impl<'a> StaticScene<'a> {
             lights: scene.lights.clone(),
             metadata: scene.metadata.clone(),
             vrm,
+            collision_filter_pairs: scene.collision_filter_pairs.clone(),
             ..Scene::default()
         };
         if self.unified {

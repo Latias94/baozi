@@ -201,6 +201,18 @@ impl Camera {
         }
     }
 
+    pub(super) fn project_f64(&self, point: [f64; 3]) -> Projected {
+        let dot = |axis: Vec3| {
+            let [x, y, z] = axis.to_array().map(f64::from);
+            x * point[0] + y * point[1] + z * point[2]
+        };
+        Projected {
+            x: self.origin[0] + self.scale * dot(self.right),
+            y: self.origin[1] - self.scale * dot(self.up),
+            depth: -dot(self.toward),
+        }
+    }
+
     pub(super) fn meters_per_pixel(&self, bounds: &Recenter, unit_scale_to_meters: f64) -> f64 {
         bounds.radius * unit_scale_to_meters / self.scale
     }

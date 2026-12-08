@@ -439,16 +439,30 @@ fn simulate_export(
                     .diagnostics
                     .into_iter()
                     .map(|diagnostic| {
-                        let expected = expected_loss(format, diagnostic.code, &diagnostic.message);
-                        let (severity, code) = if expected {
-                            (AuditSeverity::Info, "export.expected_loss")
+                        let expected = diagnostic.informational
+                            || expected_loss(format, diagnostic.code, &diagnostic.message);
+                        let (severity, code, message) = if diagnostic.informational {
+                            (
+                                AuditSeverity::Info,
+                                diagnostic.code,
+                                diagnostic.message.clone(),
+                            )
                         } else {
-                            (AuditSeverity::Warning, "export.unexpected_loss")
+                            let (severity, code) = if expected {
+                                (AuditSeverity::Info, "export.expected_loss")
+                            } else {
+                                (AuditSeverity::Warning, "export.unexpected_loss")
+                            };
+                            (
+                                severity,
+                                code,
+                                format!("{}: {}", diagnostic.code, diagnostic.message),
+                            )
                         };
                         findings.push(Finding {
                             severity,
                             code: code.into(),
-                            message: format!("{}: {}", diagnostic.code, diagnostic.message),
+                            message,
                             metric: None,
                             hint: None,
                         });

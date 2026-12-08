@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::{
     AnimationClip, AnimationTarget, GltfAnimationPointer, GltfPointerHost, LogicalMesh,
     MeshInstance, Node, NodeId, ValidationError, validate::check_id, vrm::VrmSpringBone,
@@ -15,7 +17,8 @@ impl Scene {
     /// referenced skin joints and skeleton roots, and their ancestors are retained as
     /// transform-only dependencies so world transforms and skinning remain unchanged.
     /// Dependency nodes omit rigid bodies and joints. A joint on the selected node still
-    /// connects to its retained parent.
+    /// connects to its retained parent. Mimic couplings to omitted joints and collision filters
+    /// with omitted endpoints are dropped.
     /// Clips keep only channels targeting retained entities, including supported glTF pointers.
     /// Empty clips are omitted.
     /// Entity arenas are compacted in source order, so IDs can change. Canonical node paths
@@ -153,6 +156,26 @@ fn retain_ancestors(scene: &Scene, selected: &mut [bool], mut next: Option<NodeI
     }
 }
 
+fn retain_mimic_dependencies(scene: &mut Scene) {
+    let joints = || {
+        scene
+            .nodes_iter()
+            .filter_map(|(id, node)| Some((id, node.joint.as_ref()?)))
+    };
+    if joints().any(|(_, joint)| joint.mimic.is_some()) {
+        let names: HashSet<_> = joints().map(|(_, joint)| joint.name.as_str()).collect();
+        let omitted: Vec<_> = joints()
+            .filter_map(|(id, joint)| {
+                let mimic = joint.mimic.as_ref()?;
+                (!names.contains(mimic.joint.as_str())).then_some(id)
+            })
+            .collect();
+        for id in omitted {
+            scene[id].joint.as_mut().expect("retained joint").mimic = None;
+        }
+    }
+}
+
 struct Selection {
     nodes: Vec<bool>,
     meshes: Vec<bool>,
@@ -259,6 +282,10 @@ impl Selection {
                 .collect(),
             metadata: take_field!(metadata),
             vrm: take_field!(vrm),
+            collision_filter_pairs: take_field!(collision_filter_pairs)
+                .into_iter()
+                .filter(|pair| pair.iter().all(|id| self.nodes[id.index()]))
+                .collect(),
             ..Scene::default()
         };
         let mut ids = SceneExtractMap::default();
@@ -368,6 +395,9 @@ impl Selection {
                 clips
             }
         };
+        if !animations_only {
+            retain_mimic_dependencies(&mut scene);
+        }
         SceneRemap::Extract(&ids).rebase(&mut scene)?;
         if !animations_only && let Some(mut vrm) = scene.vrm.take() {
             if let Some(avatar) = &mut vrm.avatar {

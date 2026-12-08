@@ -14,6 +14,9 @@ use crate::{
 use super::Index;
 
 pub(super) mod joints;
+mod relationships;
+
+pub(super) use relationships::{collision_filters, is_articulation_container, kinematic_parent};
 
 const OMITTED: &str = "baozi.usd.physics_omitted";
 const COLLIDER_APPROXIMATION: &str = "baozi.usd.collider_approximation";
@@ -75,7 +78,7 @@ pub(super) fn inspect(
                 prim.type_name == "Mesh" && has_schema(prim, "PhysicsCollisionAPI")
             }
             "PhysicsMaterialAPI" => prim.type_name == "Material",
-            "PhysicsArticulationRootAPI" => true,
+            "PhysicsArticulationRootAPI" | "PhysicsFilteredPairsAPI" => true,
             "PhysicsDriveAPI:angular" => prim.type_name == "PhysicsRevoluteJoint",
             "PhysicsDriveAPI:linear" => prim.type_name == "PhysicsPrismaticJoint",
             _ => false,
@@ -174,6 +177,7 @@ pub(super) fn rigid_body(
         RigidBodyKind::Dynamic
     };
     let mut body = RigidBodyPhysics::new(kind, 0.0, [0.0; 3], [0.0; 6]);
+    body.virtual_inertia = boolean(prim, "baozi:virtualInertia", false)?;
     if has_schema(prim, "PhysicsMassAPI") {
         body.mass_kg = scalar(prim, "physics:mass")?.unwrap_or(0.0) * units.kilograms;
         body.center_of_mass = tuple(prim, "physics:centerOfMass", [0.0; 3])?;
