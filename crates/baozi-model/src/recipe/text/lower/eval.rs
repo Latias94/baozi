@@ -154,7 +154,9 @@ impl<'a> Lowerer<'a, '_> {
                 "legacy `$` markers are not allowed in natural expressions; drop `$` and use the parameter name",
             )),
             Form::Record(fields) => self.immutable_record(fields),
-            Form::NamedArg(_, _) => Err(TextError::invalid(span, "expected a typed expression")),
+            Form::NamedArg(_, _) | Form::ParamType(_) => {
+                Err(TextError::invalid(span, "expected a typed expression"))
+            }
         }
     }
 
@@ -571,7 +573,7 @@ impl<'a> Lowerer<'a, '_> {
             |ty| boundary_type(self.source, ty),
         )?;
         charge_type(&expected, self.ledger)?;
-        if self.calls.last().is_some_and(|frame| !frame.is_part) && expected.contains_shape() {
+        if self.in_fn() && expected.contains_shape() {
             return Err(TextError::invalid(
                 expr.span,
                 "pure functions cannot bind shape values",

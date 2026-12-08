@@ -8,6 +8,7 @@ mod material;
 mod operations;
 mod segments;
 
+pub(super) use material::PrivateAssets;
 pub(super) use segments::DEFAULT_CHORD_TOL;
 
 pub(super) struct Destination {
@@ -524,6 +525,7 @@ impl<'a> Lowerer<'a, '_> {
         root: &mut Map<String, Json>,
     ) -> Result<Vec<u32>, TextError> {
         let material_slots = self.finish_materials(root)?;
+        self.finish_textures(root)?;
         if !self.defs.is_empty() {
             let defs = Json::Object(std::mem::take(&mut self.defs));
             self.insert_fixed(root, "defs", defs)?;

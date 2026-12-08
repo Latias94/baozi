@@ -11,7 +11,7 @@ use crate::recipe::{ParamKind, ParamValue};
 use super::cst::CstDocument;
 use super::lexer::{Kind, Token};
 use super::parser::{Field, Form, Item, Key, Statement, Value};
-use super::sugar::Dimension;
+use super::types::Dim;
 use super::units::{self, Unit};
 use super::{TextError, TextParseBudget, charge_map_entry, charge_source, check_limit, parser};
 
@@ -24,6 +24,8 @@ pub struct BziParamDeclInfo {
     pub kind: ParamKind,
     /// Lengths use meters and angles use degrees.
     pub dimension: ValueDimension,
+    /// Exponents of meters, kilograms, seconds, and degrees, in that order.
+    pub dimension_exponents: [i8; 4],
 }
 
 /// Summary of one declared `bzi 1` parameter for UI controls and cross-runtime inspection.
@@ -165,21 +167,35 @@ pub fn parse_bzi_cli_param_value(
     raw: &str,
     ledger: &mut ModelLedger,
 ) -> Result<ParamValue, ModelError> {
-    parse_cli_value(decl.kind, decl.dimension.into(), raw, ledger)
+    let [len, mass, time, ang] = decl.dimension_exponents;
+    parse_cli_value(
+        decl.kind,
+        Dim {
+            len,
+            mass,
+            time,
+            ang,
+        },
+        raw,
+        ledger,
+    )
 }
 
 pub(super) struct Decl {
     pub(super) name: Token,
     pub(super) kind: ParamKind,
-    pub(super) dimension: Dimension,
+    pub(super) dimension: Dim,
     pub(super) unit: Option<Unit>,
 }
 
 impl Decl {
     fn info(self) -> BziParamDeclInfo {
         let dimension = match (self.dimension, self.kind) {
-            (Dimension::Length, _) => ValueDimension::LengthMeters,
-            (Dimension::Angle, _) => ValueDimension::AngleDegrees,
+            (Dim::LENGTH, _) => ValueDimension::LengthMeters,
+            (Dim::ANGLE, _) => ValueDimension::AngleDegrees,
+            (Dim::AREA, _) => ValueDimension::AreaSquareMeters,
+            (Dim::TIME, _) => ValueDimension::Seconds,
+            (dim, ParamKind::Float) if dim != Dim::FLOAT => ValueDimension::Other,
             (_, ParamKind::Float) => ValueDimension::Unitless,
             (_, ParamKind::Int | ParamKind::Uint) => ValueDimension::Count,
             (_, ParamKind::Bool) => ValueDimension::Boolean,
@@ -188,6 +204,12 @@ impl Decl {
         BziParamDeclInfo {
             kind: self.kind,
             dimension,
+            dimension_exponents: [
+                self.dimension.len,
+                self.dimension.mass,
+                self.dimension.time,
+                self.dimension.ang,
+            ],
         }
     }
 }
@@ -265,9 +287,23 @@ fn declaration(
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<Decl, TextError> {
+    let (kind, dimension, unit) = declaration_type(source, value, ledger, control)?;
+    Ok(Decl {
+        name,
+        kind,
+        dimension,
+        unit,
+    })
+}
+
+pub(super) fn declaration_type(
+    source: &str,
+    value: &Value,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<(ParamKind, Dim, Option<Unit>), TextError> {
     let mut kind = None;
-    let mut declared = Dimension::Other;
-    let mut inferred = Dimension::Other;
+    let mut declared = None;
     let mut default_unit = None;
     let mut bounds_unit = None;
     for Field { key, value } in parameter_fields(value)? {
@@ -281,27 +317,33 @@ fn declaration(
             ("type", Form::Scalar(token)) => {
                 let (param_kind, dimension) =
                     match decode_text(source, *token, ledger, control)?.as_ref() {
-                        "float" => (ParamKind::Float, Dimension::Other),
-                        "length" => (ParamKind::Float, Dimension::Length),
-                        "angle" => (ParamKind::Float, Dimension::Angle),
-                        "int" => (ParamKind::Int, Dimension::Other),
-                        "uint" => (ParamKind::Uint, Dimension::Other),
-                        "bool" => (ParamKind::Bool, Dimension::Other),
-                        "string" => (ParamKind::String, Dimension::Other),
-                        _ => return Err(TextError::invalid(token.span, "unknown parameter kind")),
+                        "float" => (ParamKind::Float, None),
+                        "int" => (ParamKind::Int, None),
+                        "uint" => (ParamKind::Uint, None),
+                        "bool" => (ParamKind::Bool, None),
+                        "string" => (ParamKind::String, None),
+                        name => (
+                            ParamKind::Float,
+                            Some(Dim::named(name).ok_or_else(|| {
+                                TextError::invalid(token.span, "unknown parameter kind")
+                            })?),
+                        ),
                     };
                 kind = Some(param_kind);
                 declared = dimension;
+            }
+            ("type", Form::ParamType(dim)) => {
+                kind = Some(ParamKind::Float);
+                declared = Some(*dim);
             }
             (key @ ("default" | "min" | "max"), Form::Number { token, .. }) => {
                 let (_, unit) = units::split(token.text(source))
                     .map_err(|error| TextError::at(error, token.span))?;
                 if let Some(unit) = unit {
-                    if inferred == Dimension::Other {
-                        inferred = unit.dimension();
+                    if let Some(first) = default_unit.or(bounds_unit) {
+                        units::check_dim(unit, Unit::dim(first))
+                            .map_err(|error| TextError::at(error, token.span))?;
                     }
-                    units::check(unit, inferred)
-                        .map_err(|error| TextError::at(error, token.span))?;
                     if key == "default" {
                         default_unit = Some(unit);
                     } else {
@@ -314,25 +356,18 @@ fn declaration(
     }
     let kind = kind.ok_or_else(|| TextError::invalid(value.span, "expected a parameter kind"))?;
     let unit = default_unit.or(bounds_unit);
-    let dimension = if declared == Dimension::Other {
-        inferred
-    } else {
-        declared
-    };
+    let dimension = declared
+        .or_else(|| unit.map(Unit::dim))
+        .unwrap_or(Dim::FLOAT);
     if let Some(unit) = unit {
-        units::check(unit, dimension).map_err(|error| TextError::at(error, value.span))?;
+        units::check_dim(unit, dimension).map_err(|error| TextError::at(error, value.span))?;
     }
-    Ok(Decl {
-        name,
-        kind,
-        dimension,
-        unit,
-    })
+    Ok((kind, dimension, unit))
 }
 
 pub(super) fn parse_cli_value(
     kind: ParamKind,
-    dimension: Dimension,
+    dimension: Dim,
     raw: &str,
     ledger: &mut ModelLedger,
 ) -> Result<ParamValue, ModelError> {
@@ -349,7 +384,7 @@ pub(super) fn parse_cli_value(
         ));
     }
     if let Some(unit) = unit {
-        units::check(unit, dimension)?;
+        units::check_dim(unit, dimension)?;
     }
     let number = units::decimal(digits, negative, unit, ledger)?;
     if number == 0.0 && nonzero_significand(digits) {
@@ -389,6 +424,13 @@ pub(super) fn nonzero_significand(raw: &str) -> bool {
         .map_or(raw, |(digits, _)| digits)
         .bytes()
         .any(|digit| matches!(digit, b'1'..=b'9'))
+}
+
+pub(super) fn interpolation_integer(text: &str) -> Option<super::LoopIterValue> {
+    text.parse::<i64>()
+        .ok()
+        .map(super::LoopIterValue::Signed)
+        .or_else(|| text.parse::<u64>().ok().map(super::LoopIterValue::Unsigned))
 }
 
 pub(super) fn decode_text<'source>(

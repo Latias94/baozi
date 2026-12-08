@@ -29,7 +29,6 @@ impl Binding {
 
 pub(super) struct Signature<'ast> {
     pub(super) declaration: &'ast Callable,
-    pub(super) is_part: bool,
     pub(super) arguments: Vec<Option<Ty>>,
     pub(super) result: Option<Ty>,
     used: bool,
@@ -351,22 +350,25 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             return self.error(
                 "bzi.duplicate_name",
                 declaration.name.span,
-                "duplicate function or part",
+                "duplicate callable",
             );
         }
         let mut arguments = Vec::new();
-        for (_, annotation) in &declaration.parameters {
-            let ty = self.signature_type(annotation, declaration.is_part)?;
+        for parameter in &declaration.parameters {
+            let ty = self.signature_type(&parameter.ty, declaration.kind)?;
             push(&mut arguments, ty, self.ledger)?;
         }
-        let result = self.signature_type(&declaration.result, declaration.is_part)?;
+        let result = if let Some(result) = &declaration.result {
+            self.signature_type(result, declaration.kind)?
+        } else {
+            None
+        };
         charge_map_entry::<(usize, &str), usize>(self.ledger)?;
         self.callable_ids.insert(key, self.signatures.len());
         push(
             &mut self.signatures,
             Signature {
                 declaration,
-                is_part: declaration.is_part,
                 arguments,
                 result,
                 used: false,
@@ -383,9 +385,13 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             .copied()
     }
 
-    fn signature_type(&mut self, expr: &TypeExpr, is_part: bool) -> Result<Option<Ty>, TextError> {
+    fn signature_type(
+        &mut self,
+        expr: &TypeExpr,
+        kind: CallableKind,
+    ) -> Result<Option<Ty>, TextError> {
         let ty = self.annotation(expr)?;
-        if !is_part && ty.as_ref().is_some_and(Ty::contains_shape) {
+        if kind == CallableKind::Function && ty.as_ref().is_some_and(Ty::contains_shape) {
             self.error(
                 "bzi.impure_fn",
                 expr.span,
@@ -458,10 +464,12 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         for signature in self.signatures {
             self.control.check()?;
             if !signature.used && self.modules.file_at(signature.declaration.name.span) == 0 {
-                let (code, message) = if signature.is_part {
-                    ("bzi.unused_part", "part is never called")
-                } else {
-                    ("bzi.unused_fn", "function is never called")
+                let (code, message) = match signature.declaration.kind {
+                    CallableKind::Part => ("bzi.unused_part", "part is never called"),
+                    CallableKind::Function => ("bzi.unused_fn", "function is never called"),
+                    CallableKind::Assembly => {
+                        ("bzi.unused_assembly", "assembly is never instantiated")
+                    }
                 };
                 self.out.emit(
                     code,

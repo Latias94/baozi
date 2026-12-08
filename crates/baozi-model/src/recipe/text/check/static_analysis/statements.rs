@@ -43,24 +43,34 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
     }
 
     fn statement(&mut self, statement: &'ast Statement) -> Result<Fact, TextError> {
-        if self.caller.is_some()
-            && !matches!(
-                statement,
+        if let Some(kind) = self.caller_kind() {
+            let allowed = match statement {
                 Statement::Define { .. }
-                    | Statement::Named {
-                        collection: "materials",
-                        ..
-                    }
-                    | Statement::Let { .. }
-                    | Statement::Assert { .. }
-                    | Statement::Expression(_)
-            )
-        {
-            self.error(
-                "bzi.invalid_scope",
-                item_span_for_statement(statement),
-                "document declaration is not allowed inside a callable",
-            )?;
+                | Statement::Named {
+                    collection: "materials",
+                    ..
+                }
+                | Statement::Let { .. }
+                | Statement::Assert { .. } => true,
+                Statement::Expression(_) => kind != CallableKind::Assembly,
+                Statement::Append {
+                    collection: "roots",
+                    ..
+                }
+                | Statement::Roots(_) => kind == CallableKind::Assembly,
+                Statement::Named {
+                    collection: "textures",
+                    ..
+                } => kind != CallableKind::Function,
+                _ => false,
+            };
+            if !allowed {
+                self.error(
+                    "bzi.invalid_scope",
+                    item_span_for_statement(statement),
+                    "declaration is not allowed in this callable body",
+                )?;
+            }
         }
         match statement {
             Statement::Use { .. } => {}
@@ -117,6 +127,8 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 self.record_value(value, kind)?;
                 if kind == RecordKind::Material && self.in_part() {
                     self.bind(*name, Role::Material, Symbol::of(Ty::Material))?;
+                } else if kind == RecordKind::Texture && self.in_part() {
+                    self.bind(*name, Role::Let, Symbol::of(Ty::String))?;
                 } else {
                     if kind == RecordKind::Material && self.in_fn() {
                         self.error(
@@ -171,16 +183,25 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         }
         let previous = self.caller.replace(id);
         let result = self.with_scope(|analysis| {
-            for (index, (token, _)) in callable.parameters.iter().enumerate() {
+            for (index, parameter) in callable.parameters.iter().enumerate() {
                 let ty = &analysis.signatures[id].arguments[index];
                 if let Some(ty) = ty {
                     charge_type_storage(analysis.ledger, ty)?;
                 }
                 let fact = ty.clone().and_then(Symbol::of);
-                analysis.bind(*token, Role::Argument, fact)?;
+                if let Some(default) = &parameter.default {
+                    let actual = analysis.natural(|analysis| analysis.expression(default))?;
+                    if let Some(expected) = &fact {
+                        analysis.require(&expected.ty, &actual, default.span)?;
+                    }
+                }
+                analysis.bind(parameter.name, Role::Argument, fact)?;
             }
             let fact = analysis.statements(&callable.body)?;
-            let span = callable.body.last().map_or(callable.result.span, item_span);
+            let Some(result) = &callable.result else {
+                return Ok(());
+            };
+            let span = callable.body.last().map_or(result.span, item_span);
             if !callable.body.last().is_some_and(returns_value) {
                 analysis.error(
                     "bzi.missing_return",
@@ -312,8 +333,12 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         repeat: &'ast Repeat<T>,
     ) -> Result<Option<usize>, TextError> {
         match &repeat.input {
-            RepeatInput::Range { start, end } => {
-                let (ty, count) = self.range_header(start, end)?;
+            RepeatInput::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let (ty, count) = self.range_header(start, end, *inclusive)?;
                 self.open_scope()?;
                 self.bind(repeat.variable, Role::Loop, ty)?;
                 Ok(count)
@@ -351,6 +376,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         &mut self,
         start: &'ast Value,
         end: &'ast Value,
+        inclusive: bool,
     ) -> Result<(Fact, Option<usize>), TextError> {
         let span = TextSpan::new(start.span.start, end.span.end);
         let start = self.expression(start)?;
@@ -366,7 +392,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                         start.constant.and_then(Constant::integer),
                         end.constant.and_then(Constant::integer),
                     ) {
-                        count = usize::try_from((end - start).max(0)).ok();
+                        count = usize::try_from((end - start + i128::from(inclusive)).max(0)).ok();
                         if count == Some(0) {
                             self.lint(
                                 "bzi.empty_loop",

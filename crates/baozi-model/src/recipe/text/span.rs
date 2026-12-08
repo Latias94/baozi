@@ -209,6 +209,20 @@ impl TextSourceMap {
         Ok(child)
     }
 
+    pub(super) fn detached(&mut self, ledger: &mut ModelLedger) -> Result<usize, ModelError> {
+        let id = self.nodes.len();
+        push(&mut self.nodes, SourceNode::default(), ledger)?;
+        Ok(id)
+    }
+
+    pub(super) fn move_origin_tree(&mut self, to: usize, from: usize) {
+        self.nodes[to] = std::mem::take(&mut self.nodes[from]);
+    }
+
+    pub(super) fn promote_first_element(&mut self, to: usize, array: usize) {
+        self.move_origin_tree(to, self.nodes[array].indices[&0]);
+    }
+
     pub(super) fn set_origin(&mut self, id: usize, origin: TextOrigin) {
         self.nodes[id].origin = Some(origin);
     }

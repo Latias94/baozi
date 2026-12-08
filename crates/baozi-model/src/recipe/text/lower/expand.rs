@@ -84,7 +84,11 @@ impl<'a> Lowerer<'a, '_> {
         self.check_loop_binding(repeat.variable)?;
         let span = repeat.variable.span;
         let (range, items) = match &repeat.input {
-            RepeatInput::Range { start, end } => (self.loop_range(start, end, span)?, None),
+            RepeatInput::Range {
+                start,
+                end,
+                inclusive,
+            } => (self.loop_range(start, end, *inclusive, span)?, None),
             RepeatInput::Collection { index, values } => {
                 if let Some(index) = index {
                     self.check_loop_binding(*index)?;
@@ -134,6 +138,7 @@ impl<'a> Lowerer<'a, '_> {
         &mut self,
         start: &Value,
         end: &Value,
+        inclusive: bool,
         span: TextSpan,
     ) -> Result<LoopRange, TextError> {
         let start = self.eval(start)?;
@@ -163,7 +168,8 @@ impl<'a> Lowerer<'a, '_> {
         };
         Ok(LoopRange {
             next: first,
-            end: last,
+            // i128 also represents the exclusive sentinel after i64::MAX or u64::MAX.
+            end: last + i128::from(inclusive),
             unsigned,
         })
     }
@@ -300,7 +306,10 @@ impl<'a> Lowerer<'a, '_> {
                 let (name, tail) = stripped.split_once('}').ok_or_else(|| {
                     TextError::invalid(span, "unclosed interpolation; use `{{` for a literal brace")
                 })?;
-                if let Some(value) = self.loop_value(name) {
+                if let Some(value) = self
+                    .loop_value(name)
+                    .or_else(|| super::super::parameters::interpolation_integer(name))
+                {
                     reserve(&mut output, 20, self.ledger)?;
                     write!(output, "{value}").expect("writing to String");
                 } else if let Some(value) = self.binding(name, span)? {

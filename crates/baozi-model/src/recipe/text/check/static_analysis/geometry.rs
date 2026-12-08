@@ -272,7 +272,15 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         id: usize,
         piped: bool,
     ) -> Result<Fact, TextError> {
-        self.edge(id, token.span)?;
+        let kind = self.signatures[id].declaration.kind;
+        if kind == CallableKind::Assembly {
+            self.error(
+                "bzi.assembly_placement",
+                token.span,
+                "instantiate an assembly in a placement's `assembly` field",
+            )?;
+            return Ok(None);
+        }
         if piped {
             self.error(
                 "bzi.pipe_stage",
@@ -280,43 +288,49 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 "calls to a function or part use explicit arguments",
             )?;
         }
-        if self.in_fn() && self.signatures[id].is_part {
+        if self.in_fn() && kind == CallableKind::Part {
             self.error(
                 "bzi.impure_fn",
                 token.span,
                 "a pure function cannot instantiate a part",
             )?;
         }
-        let declaration = self.signatures[id].declaration;
-        let length = declaration.parameters.len();
-        if args.len() != length {
-            self.error(
-                "bzi.call_arity",
-                token.span,
-                "argument count does not match the callable signature",
-            )?;
-        }
-        for (index, argument) in args.iter().enumerate() {
-            let (name, value) = named_argument(argument);
-            if let Some(name) = name {
-                self.error(
-                    "bzi.named_argument",
-                    name.span,
-                    "calls to a function or part use positional arguments",
-                )?;
-            }
-            let actual = self.natural(|analysis| analysis.expression(value))?;
-            if let Some(Some(expected)) = self.signatures[id].arguments.get(index) {
-                charge_type_storage(self.ledger, expected)?;
-                let expected = expected.clone();
-                self.require(&expected, &actual, value.span)?;
-            }
-        }
+        self.check_call_arguments(token, args, id)?;
         if let Some(expected) = &self.signatures[id].result {
             charge_type_storage(self.ledger, expected)?;
             return Ok(Symbol::of(expected.clone()));
         }
         Ok(None)
+    }
+
+    pub(super) fn check_call_arguments(
+        &mut self,
+        head: Token,
+        args: &'ast [Value],
+        id: usize,
+    ) -> Result<(), TextError> {
+        self.edge(id, head.span)?;
+        let declaration = self.signatures[id].declaration;
+        let args = match declaration.arguments(self.source, args, head.span, self.ledger) {
+            Ok(args) => args,
+            Err(error) if error.error.kind == crate::error::ModelErrorKind::BudgetExceeded => {
+                return Err(error);
+            }
+            Err(error) => return self.out.error(error, self.ledger),
+        };
+        for (index, argument) in args.iter().enumerate() {
+            if let Some(value) = argument {
+                let actual = self.natural(|analysis| analysis.expression(value))?;
+                if let Some(expected) = &self.signatures[id].arguments[index] {
+                    charge_type_storage(self.ledger, expected)?;
+                    let expected = expected.clone();
+                    self.require(&expected, &actual, value.span)?;
+                }
+            }
+        }
+        self.ledger
+            .release_memory(args.capacity() * size_of::<Option<&Value>>());
+        Ok(())
     }
 
     pub(super) fn tagged(

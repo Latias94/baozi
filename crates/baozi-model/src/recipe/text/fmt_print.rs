@@ -144,7 +144,9 @@ impl<'source> Printer<'source> {
                     let current = Atom {
                         kind,
                         text,
-                        unary: role.is_some_and(|role| role.unary),
+                        unary: role.is_some_and(|role| role.unary)
+                            || kind == Kind::Minus
+                                && self.previous.is_some_and(|atom| atom.kind == Kind::Caret),
                         leading_pipe: kind == Kind::Pipe && start >= *condition_end,
                     };
                     index = last;
@@ -418,7 +420,11 @@ impl<'output, 'ledger> Conditions<'output, 'ledger> {
                 self.value(right)
             }
             Form::If(branch) => self.conditional(branch, Self::value),
-            Form::Scalar(_) | Form::Number { .. } | Form::Param(_) | Form::Expr(_) => Ok(()),
+            Form::Scalar(_)
+            | Form::Number { .. }
+            | Form::Param(_)
+            | Form::Expr(_)
+            | Form::ParamType(_) => Ok(()),
         }
     }
 
@@ -501,9 +507,10 @@ fn spacing(left: Atom<'_>, right: Atom<'_>, parameter: bool, empty: bool) -> &'s
     match (left.kind, right.kind) {
         _ if empty => "",
         (_, Colon | Comma | Semicolon | CloseParen | CloseBracket)
-        | (OpenParen | OpenBracket | Mark | Bang | Range, _) => "",
+        | (OpenParen | OpenBracket | Mark | Bang | Range | RangeInclusive | Caret, _)
+        | (_, Caret) => "",
         (Dot, _) | (CloseParen | CloseBracket | CloseBrace, Dot) => "",
-        (_, Range) if !left.text.ends_with('.') => "",
+        (_, Range | RangeInclusive) if !left.text.ends_with('.') => "",
         (Plus | Minus, _) if left.unary => "",
         (Ident, OpenParen) if !matches!(left.text, "if" | "assert" | "in") => "",
         (_, OpenBracket)

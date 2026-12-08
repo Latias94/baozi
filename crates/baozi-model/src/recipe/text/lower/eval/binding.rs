@@ -115,6 +115,62 @@ impl<'a> Lowerer<'a, '_> {
                 format!("unknown callable {name:?}"),
             )
         })?;
+        let result = callable.result.as_ref().ok_or_else(|| {
+            TextError::coded(
+                "bzi.assembly_placement",
+                span,
+                "an assembly call belongs in a placement's `assembly` field",
+            )
+        })?;
+        self.with_call(callable, head, args, span, |this| {
+            let value = this.body(&callable.body, None)?.ok_or_else(|| {
+                TextError::invalid(
+                    callable.name.span,
+                    format!("callable {name:?} has no result expression"),
+                )
+            })?;
+            let expected = boundary_type(this.source, result)?;
+            charge_type(&expected, this.ledger)?;
+            value
+                .coerce(&expected)
+                .map_err(|error| typed_error(span, error))
+        })
+    }
+
+    pub(in crate::recipe::text::lower) fn call_assembly(
+        &mut self,
+        head: Token,
+        args: &[Value],
+        span: TextSpan,
+        parent: usize,
+    ) -> Result<Vec<Json>, TextError> {
+        self.step(span)?;
+        let callable = self
+            .callable(head)
+            .filter(|callable| callable.kind == CallableKind::Assembly)
+            .ok_or_else(|| {
+                TextError::coded("bzi.unknown_assembly", head.span, "unknown assembly")
+            })?;
+        let mut roots = AssemblyRoots {
+            parent,
+            nodes: Vec::new(),
+        };
+        self.with_call(callable, head, args, span, |this| {
+            this.body(&callable.body, Some(&mut roots))?;
+            Ok(())
+        })?;
+        Ok(roots.nodes)
+    }
+
+    fn with_call<T>(
+        &mut self,
+        callable: &Callable,
+        head: Token,
+        args: &[Value],
+        span: TextSpan,
+        evaluate_body: impl FnOnce(&mut Self) -> Result<T, TextError>,
+    ) -> Result<T, TextError> {
+        let name = head.text(self.source);
         let file = self.modules.file_at(callable.name.span);
         let local_name = callable.name.text(self.source);
         if self
@@ -128,7 +184,7 @@ impl<'a> Lowerer<'a, '_> {
                 format!("recursive call to {name:?}"),
             ));
         }
-        if callable.is_part && self.calls.last().is_some_and(|frame| !frame.is_part) {
+        if callable.kind != CallableKind::Function && self.in_fn() {
             return Err(TextError::invalid(
                 head.span,
                 "pure functions cannot call parts",
@@ -140,7 +196,7 @@ impl<'a> Lowerer<'a, '_> {
             "BZI call depth",
         )
         .map_err(|error| TextError::at(error, span))?;
-        let (count, limit, resource) = if callable.is_part {
+        let (count, limit, resource) = if callable.kind != CallableKind::Function {
             (
                 &mut self.stats.part_instantiations,
                 self.limits.max_part_instantiations,
@@ -156,32 +212,24 @@ impl<'a> Lowerer<'a, '_> {
         check_limit(count.checked_add(1).ok_or_else(overflow)?, limit, resource)
             .map_err(|error| TextError::at(error, span))?;
         *count += 1;
-        if args.len() != callable.parameters.len() {
-            return Err(TextError::invalid(
-                span,
-                format!(
-                    "call to {name:?} expects {} arguments",
-                    callable.parameters.len()
-                ),
-            ));
-        }
+        let arguments = callable.arguments(self.source, args, head.span, self.ledger)?;
         let mut bound = Vec::new();
-        for (arg, (param, ty)) in args.iter().zip(&callable.parameters) {
-            let expected = boundary_type(self.source, ty)?;
-            let value = self.eval(arg)?;
-            charge_type(&expected, self.ledger)?;
-            let value = value
-                .coerce(&expected)
-                .map_err(|error| typed_error(arg.span, error))?;
-            let key = self.copy_string(param.text(self.source))?;
-            push(&mut bound, (key, value), self.ledger)?;
+        for (arg, param) in arguments.iter().zip(&callable.parameters) {
+            let value = arg
+                .map(|arg| self.call_argument(arg, &param.ty))
+                .transpose()?;
+            push(&mut bound, value, self.ledger)?;
         }
+        self.ledger
+            .release_memory(product(arguments.capacity(), size_of::<Option<&Value>>())?);
+        drop(arguments);
+        let bound_bytes = product(bound.capacity(), size_of::<Option<Typed>>())?;
         let frame = CallFrame {
             name: local_name,
             file,
             site: self.site_ordinal(syntax::SiteKind::Call, span)?,
             span,
-            is_part: callable.is_part,
+            kind: callable.kind,
             loop_depth: self.scope.len(),
         };
         push(&mut self.calls, frame, self.ledger)?;
@@ -190,35 +238,49 @@ impl<'a> Lowerer<'a, '_> {
         self.binding_base = self.bindings.len();
         self.loop_base = self.scope.len();
         let result = (|| {
-            for (name, value) in bound {
+            for (value, param) in bound.into_iter().zip(&callable.parameters) {
+                let value = match value {
+                    Some(value) => value,
+                    None => self.call_argument(
+                        param.default.as_ref().expect("validated default"),
+                        &param.ty,
+                    )?,
+                };
+                let name = self.copy_string(param.name.text(self.source))?;
                 push(&mut self.bindings, (name, value), self.ledger)?;
             }
-            let value = self.body(&callable.body)?.ok_or_else(|| {
-                TextError::invalid(
-                    callable.name.span,
-                    format!("callable {name:?} has no result expression"),
-                )
-            })?;
-            let expected = boundary_type(self.source, &callable.result)?;
-            charge_type(&expected, self.ledger)?;
-            value
-                .coerce(&expected)
-                .map_err(|error| typed_error(span, error))
+            evaluate_body(self)
         })()
         .map_err(|error| self.locate_loop(error));
         self.bindings.truncate(self.binding_base);
         self.binding_base = previous_base;
         self.loop_base = previous_loop_base;
         self.calls.pop();
+        self.ledger.release_memory(bound_bytes);
         result
     }
 
-    fn body(&mut self, body: &[Item<Statement>]) -> Result<Option<Typed>, TextError> {
+    fn call_argument(&mut self, arg: &Value, ty: &TypeExpr) -> Result<Typed, TextError> {
+        let expected = boundary_type(self.source, ty)?;
+        let value = self.eval(arg)?;
+        charge_type(&expected, self.ledger)?;
+        value
+            .coerce(&expected)
+            .map_err(|error| typed_error(arg.span, error))
+    }
+
+    fn body(
+        &mut self,
+        body: &[Item<Statement>],
+        mut roots: Option<&mut AssemblyRoots>,
+    ) -> Result<Option<Typed>, TextError> {
         let mut result = None;
         for item in body {
             self.control.check()?;
             result = match item {
-                Item::Entry(Statement::Expression(value)) => Some(self.eval(value)?),
+                Item::Entry(Statement::Expression(value)) if roots.is_none() => {
+                    Some(self.eval(value)?)
+                }
                 Item::Entry(Statement::Define { name, stages }) if self.in_part() => {
                     self.definition(*name, stages)?;
                     None
@@ -231,6 +293,27 @@ impl<'a> Lowerer<'a, '_> {
                     self.private_material(*name, value)?;
                     None
                 }
+                Item::Entry(Statement::Named {
+                    collection: "textures",
+                    name,
+                    value,
+                }) if self.in_part() => {
+                    self.private_texture(*name, value)?;
+                    None
+                }
+                Item::Entry(Statement::Append {
+                    collection: "roots",
+                    value,
+                }) if roots.is_some() => {
+                    let roots = roots.as_deref_mut().expect("assembly roots");
+                    self.append_value(value, "roots", roots.parent, &mut roots.nodes)?;
+                    None
+                }
+                Item::Entry(Statement::Roots(value)) if roots.is_some() => {
+                    let roots = roots.as_deref_mut().expect("assembly roots");
+                    self.append_roots(value, roots.parent, &mut roots.nodes)?;
+                    None
+                }
                 Item::Entry(Statement::Let { name, ty, value }) | Item::Let { name, ty, value } => {
                     self.let_binding(*name, ty.as_ref(), value)?;
                     None
@@ -241,12 +324,14 @@ impl<'a> Lowerer<'a, '_> {
                     None
                 }
                 Item::For(repeat) => {
-                    self.expand(repeat, |this, body| this.body(body).map(|_| ()))?;
+                    self.expand(repeat, |this, body| {
+                        this.body(body, roots.as_deref_mut()).map(|_| ())
+                    })?;
                     None
                 }
                 Item::If(branch) => {
                     let selected = self.active_branch(branch)?;
-                    self.with_scope(|this| this.body(selected))?
+                    self.with_scope(|this| this.body(selected, roots.as_deref_mut()))?
                 }
                 Item::Entry(_) => {
                     return Err(TextError::invalid(
@@ -262,8 +347,21 @@ impl<'a> Lowerer<'a, '_> {
     }
 
     pub(in crate::recipe::text::lower) fn in_part(&self) -> bool {
-        self.calls.last().is_some_and(|frame| frame.is_part)
+        self.calls
+            .last()
+            .is_some_and(|frame| frame.kind != CallableKind::Function)
     }
+
+    pub(super) fn in_fn(&self) -> bool {
+        self.calls
+            .last()
+            .is_some_and(|frame| frame.kind == CallableKind::Function)
+    }
+}
+
+struct AssemblyRoots {
+    parent: usize,
+    nodes: Vec<Json>,
 }
 
 fn local_binding<'a>(bindings: &'a [(String, Typed)], name: &str) -> Option<&'a Typed> {

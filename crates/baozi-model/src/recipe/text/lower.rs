@@ -11,7 +11,8 @@ use super::check::{Diagnostics, analyze, boundary_type};
 use super::lexer::{Kind, Token};
 use super::modules::{Namespaces, Program};
 use super::parser::{
-    Callable, Conditional, Field, Form, Item, Key, Repeat, RepeatInput, Statement, Value,
+    Callable, CallableKind, Conditional, Field, Form, Item, Key, Repeat, RepeatInput, Statement,
+    Value,
 };
 use super::sugar::{Dimension, PLAIN, Record, Rule};
 use super::types::{Dim, Ty, Typed, Val};
@@ -19,6 +20,8 @@ use super::{
     CsgControl, LoopIterValue, LoweredJsonBytes, Overrides, TextCheckStats, TextError, TextOrigin,
     TextParseBudget, TextSourceMap, TextSpan, charge_map_entry, check_limit, push, reserve,
 };
+
+use geometry::PrivateAssets;
 
 mod eval;
 mod expand;
@@ -80,8 +83,8 @@ pub(super) fn lower<'a>(
         authored_materials: BTreeMap::new(),
         defs: Map::new(),
         def_count: 0,
-        private_materials: Map::new(),
-        private_content: BTreeMap::new(),
+        private_materials: PrivateAssets::default(),
+        private_textures: PrivateAssets::default(),
         bindings: Vec::new(),
         globals: BTreeMap::new(),
         binding_base: 0,
@@ -92,6 +95,7 @@ pub(super) fn lower<'a>(
         stats: TextCheckStats::default(),
         expression_types: BTreeMap::new(),
         placement_depth: 0,
+        next_assembly_prefix: 0,
         site_ordinals: BTreeMap::new(),
         chord_tol: geometry::DEFAULT_CHORD_TOL,
     };
@@ -161,7 +165,7 @@ struct Lowerer<'a, 'ledger> {
     map: TextSourceMap,
     scope: Vec<expand::Iteration<'a>>,
     loop_sites: Vec<usize>,
-    parameters: BTreeMap<String, Dimension>,
+    parameters: BTreeMap<String, Dim>,
     param_types: BTreeMap<String, Ty>,
     selected: BTreeMap<String, ParamValue>,
     callables: BTreeMap<(usize, &'a str), &'a Callable>,
@@ -169,8 +173,8 @@ struct Lowerer<'a, 'ledger> {
     authored_materials: BTreeMap<String, TextSpan>,
     defs: Map<String, Json>,
     def_count: usize,
-    private_materials: Map<String, Json>,
-    private_content: BTreeMap<String, String>,
+    private_materials: PrivateAssets,
+    private_textures: PrivateAssets,
     bindings: Vec<(String, Typed)>,
     globals: BTreeMap<usize, BTreeMap<String, Typed>>,
     binding_base: usize,
@@ -181,6 +185,7 @@ struct Lowerer<'a, 'ledger> {
     stats: TextCheckStats,
     expression_types: BTreeMap<(usize, usize), Ty>,
     placement_depth: usize,
+    next_assembly_prefix: usize,
     site_ordinals: BTreeMap<(syntax::SiteKind, usize, usize), usize>,
     chord_tol: f64,
 }
@@ -190,7 +195,7 @@ struct CallFrame<'a> {
     file: usize,
     site: usize,
     span: TextSpan,
-    is_part: bool,
+    kind: CallableKind,
     loop_depth: usize,
 }
 
@@ -291,26 +296,16 @@ impl<'a> Lowerer<'a, '_> {
                     .collection(root, collection, Json::Array(Vec::new()))?
                     .as_array_mut()
                     .expect("known array");
-                self.json_bytes.add(usize::from(!array.is_empty()))?;
                 let id = self.map.key(0, collection, self.ledger)?;
-                let index = self.map.index(id, array.len(), self.ledger)?;
-                let item = self.value(value, Rule::for_collection(collection), index, None)?;
-                push(array, item, self.ledger)?;
+                self.append_value(value, collection, id, array)?;
             }
             Statement::Roots(value) => {
-                let Form::Array(values) = &value.kind else {
-                    return Err(TextError::invalid(
-                        value.span,
-                        "expected an array of root placements",
-                    ));
-                };
                 let id = self.map.key(0, "roots", self.ledger)?;
-                self.origin(id, value.span, None)?;
                 let array = self
                     .collection(root, "roots", Json::Array(Vec::new()))?
                     .as_array_mut()
                     .expect("root array");
-                self.elements(values, Rule::for_collection("roots"), id, array)?;
+                self.append_roots(value, id, array)?;
             }
             Statement::Let { name, ty, value } => self.let_binding(*name, ty.as_ref(), value)?,
             Statement::Assert { condition, message } => {

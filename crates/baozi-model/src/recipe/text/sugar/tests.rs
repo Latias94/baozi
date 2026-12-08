@@ -47,7 +47,7 @@ fn canonical_slots_distinguish_nested_materials_and_legacy_markers() {
     assert_eq!(nested_material.width(), Some(ScalarWidth::U32));
     assert_eq!(nested_material.bare_name(), BareNameRule::ValueExpr);
 
-    let parameter = Rule::Parameter(Dimension::Length);
+    let parameter = Rule::Parameter(crate::recipe::text::types::Dim::LENGTH);
     assert_eq!(parameter.tag(), Some("type"));
     let description = parameter.field_with_sibling("description", Some("float"), |_| None);
     assert_eq!(description.bare_name(), BareNameRule::TextLiteral);
