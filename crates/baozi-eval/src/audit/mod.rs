@@ -147,6 +147,7 @@ fn audit(
             check_cancelled(cancellation)?;
             bounds::audit(extrema, scene.space, config, &mut report)?;
             if config.contacts.enabled {
+                contact::mass::audit(scene, pose, &config.contacts, &mut report, cancellation)?;
                 let contacts = if let Some(contacts) = contacts {
                     contacts.clone()
                 } else if let Some(pose) = pose {

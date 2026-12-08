@@ -7,10 +7,15 @@ pub(super) struct ClipPlane {
     normal: [f64; 3],
     offset_m: f64,
     units: f64,
+    section_axis: Option<usize>,
 }
 
 impl ClipPlane {
-    pub(super) fn new(plane: PreviewClipPlane, units: f64) -> Result<Self, PreviewError> {
+    pub(super) fn new(
+        plane: PreviewClipPlane,
+        units: f64,
+        section_axis: Option<usize>,
+    ) -> Result<Self, PreviewError> {
         if !units.is_finite() || units <= 0.0 {
             return Err(PreviewError::InvalidConfig(
                 "clip plane requires a finite positive scene unit scale".into(),
@@ -20,6 +25,7 @@ impl ClipPlane {
             normal: plane.unit_normal()?,
             offset_m: plane.offset_m,
             units,
+            section_axis,
         })
     }
 
@@ -48,8 +54,31 @@ impl ClipPlane {
         points.map(|point| dot(point.map(|value| value / scale)) - offset)
     }
 
-    pub(super) fn triangles(self, points: [[f64; 3]; 3]) -> impl Iterator<Item = [Corner; 3]> {
+    pub(super) fn has_caps(self) -> bool {
+        self.section_axis.is_some()
+    }
+
+    pub(super) fn normal(self) -> Vec3 {
+        Vec3::from_array(self.normal.map(|value| value as f32))
+    }
+
+    pub(super) fn triangles(
+        self,
+        points: [[f64; 3]; 3],
+    ) -> (impl Iterator<Item = [Corner; 3]>, Cut) {
         let distances = self.distances(points);
+        let mut cut = Cut {
+            inside: distances.iter().any(|&value| value < 0.0),
+            outside: distances.iter().any(|&value| value > 0.0),
+            ..Cut::default()
+        };
+        let (mut edge, mut crossings) = ([[0.0; 3]; 2], 0);
+        let mut add_edge = |point| {
+            if let Some(slot) = edge.get_mut(crossings) {
+                *slot = point;
+            }
+            crossings += 1;
+        };
         let corners: [Corner; 3] = std::array::from_fn(|index| {
             let mut weights = [0.0; 3];
             weights[index] = 1.0;
@@ -66,6 +95,9 @@ impl ClipPlane {
             if a <= 0.0 {
                 polygon[count] = corners[here];
                 count += 1;
+                if self.has_caps() && cut.outside && a == 0.0 {
+                    add_edge(points[here]);
+                }
             }
             let crossing = if a < 0.0 && b > 0.0 {
                 Some([here, next])
@@ -88,17 +120,32 @@ impl ClipPlane {
                 } else {
                     [outside, inside]
                 };
-                polygon[count] = Corner {
-                    point: std::array::from_fn(|axis| {
-                        lerp(points[start][axis], points[end][axis], weights[end])
-                    }),
-                    weights,
-                };
+                let mut point = std::array::from_fn(|axis| {
+                    lerp(points[start][axis], points[end][axis], weights[end])
+                });
+                if let Some(axis) = self.section_axis {
+                    point[axis] = (self.offset_m / self.units) * self.normal[axis];
+                    add_edge(point);
+                }
+                polygon[count] = Corner { point, weights };
                 count += 1;
             }
         }
-        (2..count).map(move |index| [polygon[0], polygon[index - 1], polygon[index]])
+        if crossings == 2 && edge[0] != edge[1] {
+            cut.segment = Some(edge);
+        }
+        (
+            (2..count).map(move |index| [polygon[0], polygon[index - 1], polygon[index]]),
+            cut,
+        )
     }
+}
+
+#[derive(Default)]
+pub(super) struct Cut {
+    pub(super) inside: bool,
+    pub(super) outside: bool,
+    pub(super) segment: Option<[[f64; 3]; 2]>,
 }
 
 fn lerp(a: f64, b: f64, t: f64) -> f64 {

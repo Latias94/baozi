@@ -7,6 +7,7 @@ use super::budget::reserve;
 use super::camera::{Basis, Camera, Projected, Rect, Viewports};
 use super::contact::ContactPaint;
 use super::geometry::{Geometry, Triangle};
+use super::scene::Recenter;
 use super::shaded::{MaterialFragment, Studio};
 use super::shading::{Painter, Shading};
 use super::{PanelReport, PreviewConfig, PreviewError, PreviewMode, PreviewView};
@@ -25,11 +26,13 @@ pub(super) struct Frame {
     width: usize,
     mode: PreviewMode,
     transparency: Option<Transparency>,
+    section_mask: Vec<bool>,
 }
 
 pub(super) struct DrawPanel<'a> {
     pub(super) camera: &'a Camera,
     pub(super) basis: &'a Basis,
+    pub(super) center: &'a Recenter,
     pub(super) config: &'a PreviewConfig,
     pub(super) cancellation: Option<&'a CancellationToken>,
 }
@@ -50,6 +53,7 @@ impl Frame {
         config: &PreviewConfig,
         pixels: usize,
         translucent: usize,
+        has_caps: bool,
         views: &Viewports,
         cancellation: Option<&CancellationToken>,
     ) -> Result<Self, PreviewError> {
@@ -76,12 +80,18 @@ impl Frame {
         let transparency = (translucent != 0)
             .then(|| Transparency::new(pixels, translucent, cancellation))
             .transpose()?;
+        let mut section_mask = Vec::new();
+        if has_caps {
+            reserve(&mut section_mask, pixels)?;
+            section_mask.resize(pixels, false);
+        }
         Ok(Self {
             rgba,
             depth,
             width,
             mode: config.mode,
             transparency,
+            section_mask,
         })
     }
 
@@ -115,7 +125,7 @@ impl Frame {
         panel: &DrawPanel<'_>,
         geometry: &mut Geometry<'_>,
         projected: &mut Vec<Projected>,
-    ) -> Result<usize, PreviewError> {
+    ) -> Result<(usize, usize), PreviewError> {
         projected.clear();
         for (index, vertex) in geometry.vertices.iter().enumerate() {
             checkpoint(panel.cancellation, index)?;
@@ -139,7 +149,10 @@ impl Frame {
                 );
             }
         }
-        Ok(textured_triangles)
+        Ok((
+            textured_triangles,
+            self.draw_sections(panel, geometry.caps.as_ref())?,
+        ))
     }
 
     fn draw_plain(

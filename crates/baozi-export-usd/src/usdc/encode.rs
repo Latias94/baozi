@@ -5,7 +5,7 @@
 
 use baozi_export::{ExportContext, ExportError};
 
-use super::super::layer::{Field, Layer, Property, PropertyValue};
+use super::super::layer::{Field, Layer, Property, PropertyValue, Value};
 use super::paths::identifier;
 use super::tables::{SpecKind, Tables};
 use super::values::{Body, Rep, SPECIFIER, TOKEN, VARIABILITY};
@@ -129,6 +129,10 @@ impl<'a> Plan<'a> {
                 let rep = self.body.targets(indices)?;
                 self.field("targetPaths", rep, ctx)?;
             }
+        }
+        if property.custom {
+            let rep = self.body.value(&Value::Bool(true), &mut self.tables, ctx)?;
+            self.field("custom", rep, ctx)?;
         }
         self.metadata(&property.metadata, ctx)?;
         self.tables.end_spec()

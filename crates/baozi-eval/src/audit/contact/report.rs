@@ -101,6 +101,8 @@ pub struct ContactPairReport {
     pub witness_b: Option<[f64; 3]>,
     /// Whether all relevant witnesses are within a declared mating footprint and gap band.
     pub exempted_mating: bool,
+    /// Whether an explicit collision filter exempted this pair from physical classification.
+    pub exempted_filter: bool,
     /// Reason for an [`Unknown`](ContactClassification::Unknown) result.
     pub unknown_reason: Option<ContactUnknownReason>,
     /// Estimated absolute roundoff bound for the reported distance and witnesses, in meters.
@@ -120,6 +122,7 @@ impl ContactPairReport {
             witness_a: None,
             witness_b: None,
             exempted_mating: false,
+            exempted_filter: false,
             unknown_reason: None,
             error_bound_m: 0.0,
         }
@@ -186,6 +189,8 @@ pub struct ContactAuditReport {
     pub pairs: Vec<ContactPairReport>,
     /// Counts for all unordered pairs, independent of how many details were retained.
     pub status_counts: ContactStatusCounts,
+    /// Body pairs excluded by authored collision filters, outside the physical status counts.
+    pub filtered_pairs: u64,
     /// Indices into [`Self::bodies`] proven isolated from other visible bodies or rigid links.
     /// All sub-hulls of a link share its isolation result. Near gaps connect linked bodies.
     /// A sole body or rigid link and groups with unresolved pairs are excluded.

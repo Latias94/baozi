@@ -34,23 +34,31 @@ pub(super) struct Source<'a> {
     source: MeshPlacements<'a>,
     mesh: &'a LogicalMesh,
     placement: usize,
-    link: Option<NodeId>,
+    pub(super) link: Option<NodeId>,
 }
 
 pub(super) fn visit_sources(
     sources: MeshSources<'_>,
     work: &mut Work<'_>,
-    mut visit: impl FnMut(Source<'_>, &mut Work<'_>) -> WorkResult<()>,
+    visit: impl FnMut(Source<'_>, &mut Work<'_>) -> WorkResult<()>,
 ) -> WorkResult<()> {
-    for source in sources.visible() {
+    visit_placements(sources.scene, sources.visible(), work, visit)
+}
+
+pub(super) fn visit_placements<'a>(
+    scene: &'a Scene,
+    placements: impl Iterator<Item = Result<MeshPlacements<'a>, EvalError>>,
+    work: &mut Work<'_>,
+    mut visit: impl FnMut(Source<'a>, &mut Work<'_>) -> WorkResult<()>,
+) -> WorkResult<()> {
+    for source in placements {
         let source = source.map_err(Stop::occurrence)?;
-        let mesh = sources
-            .scene
+        let mesh = scene
             .mesh(source.mesh)
             .ok_or(Stop::Invalid("invalid contact mesh instance"))?;
         let link = source
             .instance
-            .map(|(_, instance)| link(sources.scene, instance, work))
+            .map(|(_, instance)| link(scene, instance, work))
             .transpose()?
             .flatten();
         for placement in 0..source.count() {

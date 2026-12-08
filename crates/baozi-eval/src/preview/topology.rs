@@ -236,7 +236,11 @@ impl Faces<'_, '_> {
             self.input.coverage.skipped_degenerate_triangles += 1;
             return Ok(Submission::Skipped);
         };
-        let mut clipped = section.plane.triangles(world).peekable();
+        let (clipped, cut) = section.plane.triangles(world);
+        if let Some(caps) = &mut self.geometry.caps {
+            caps.record(world, cut);
+        }
+        let mut clipped = clipped.peekable();
         if clipped.peek().is_none() {
             return Ok(Submission::Clipped);
         }

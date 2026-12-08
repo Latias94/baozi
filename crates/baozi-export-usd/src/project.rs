@@ -3,15 +3,15 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use baozi_core::{
-    AuthoredTransform, AuthoredTransform64, Axis, MeshInstance, MeshInstanceId, Scene, SceneSpace,
-    UvOrigin,
+    AuthoredTransform, AuthoredTransform64, Axis, MeshInstance, MeshInstanceId, NodeId, Scene,
+    SceneSpace, UvOrigin,
 };
 use baozi_postprocess::{ConvertSpace, PassContext, PostProcessErrorKind, PostProcessPass as _};
 
 use baozi_export::{ExportContext, ExportError, ExportErrorKind};
 
 use super::{
-    animation::Motion,
+    animation::{LiftedTransform, Motion},
     deform::Skeletons,
     geometry, identifier,
     layer::{Field, Layer, Prim, Value},
@@ -137,17 +137,44 @@ struct Projection<'a> {
     explicit_colliders: Vec<bool>,
 }
 
+struct Visit {
+    id: NodeId,
+    parent: usize,
+    parent_body: Option<physics::BodyEndpoint>,
+    articulation: Option<physics::Articulation>,
+    inherited_visible: bool,
+}
+
 impl Projection<'_> {
     fn write(&mut self, ctx: &mut ExportContext<'_>) -> Result<(), ExportError> {
         let scene = self.scene;
         let mut joints = Vec::new();
+        let grouped = if self.write_physics {
+            physics::articulation_roots(scene, ctx)?
+        } else {
+            Vec::new()
+        };
+        let mut prims = vec![0; scene.nodes.len()];
         let mut nodes = scene
             .roots
             .iter()
             .rev()
-            .map(|&id| (id, self.root, None))
+            .map(|&id| Visit {
+                id,
+                parent: self.root,
+                parent_body: None,
+                articulation: None,
+                inherited_visible: true,
+            })
             .collect::<Vec<_>>();
-        while let Some((id, parent, parent_body)) = nodes.pop() {
+        while let Some(Visit {
+            id,
+            parent,
+            parent_body,
+            mut articulation,
+            inherited_visible,
+        }) = nodes.pop()
+        {
             ctx.check_cancelled()?;
             let node = &scene[id];
             if !node.metadata.is_empty() {
@@ -156,20 +183,50 @@ impl Projection<'_> {
                     "node metadata has no mapping in the OpenUSD export profile",
                 )?;
             }
+            let rigid_body = node.rigid_body.filter(|_| self.write_physics);
+            let lifted = articulation.filter(|_| rigid_body.is_some());
+            if grouped.get(id.index()) == Some(&true) {
+                articulation = Some(physics::Articulation::add(
+                    scene,
+                    &mut self.layer,
+                    id,
+                    parent,
+                ));
+            }
+            let prim_parent = if rigid_body.is_some() {
+                articulation.map_or(parent, |articulation| articulation.prim)
+            } else {
+                parent
+            };
             let prim = self.layer.add_prim(
-                Some(parent),
+                Some(prim_parent),
                 numbered_name("Node", id.0 as usize, node.name.as_deref()),
                 "Xform",
             );
+            prims[id.index()] = prim;
+            let kinematic_parent = lifted.map(|_| self.layer.path(parent));
             let xform = &mut self.layer.prims[prim];
             xform.display_name(node.name.as_deref());
-            if !node.visible {
+            let visible = inherited_visible && node.visible;
+            if !node.visible || lifted.is_some() && !visible {
                 xform.attribute("visibility", "token", Value::Token("invisible".into()));
             }
-            let rigid_body = node.rigid_body.filter(|_| self.write_physics);
-            if rigid_body.is_some() && parent_body.is_some() {
-                self.motion
-                    .world_node(scene, id, node.joint.is_some(), xform, ctx)?;
+            if let Some((articulation, target)) = lifted.zip(kinematic_parent) {
+                xform
+                    .relationship("baozi:kinematicParent", vec![target])
+                    .custom = true;
+                if node.visible && !visible {
+                    xform.custom_attribute("baozi:kinematicVisible", "bool", Value::Bool(true));
+                }
+                let scope = LiftedTransform::Articulation {
+                    relative_to: articulation.relative_to,
+                };
+                self.motion.lifted_node(scene, id, scope, xform, ctx)?;
+            } else if rigid_body.is_some() && parent_body.is_some() {
+                let scope = LiftedTransform::Reset {
+                    joint_local: node.joint.is_some(),
+                };
+                self.motion.lifted_node(scene, id, scope, xform, ctx)?;
             } else {
                 self.motion
                     .node(id, node.local_transform_f64(), xform, ctx)?;
@@ -181,7 +238,11 @@ impl Projection<'_> {
                 parent_body
             };
             if self.write_physics && node.joint.is_some() {
-                joints.push((id, [parent_body, body]));
+                joints.push(physics::JointPlacement {
+                    id,
+                    bodies: [parent_body, body],
+                    articulation,
+                });
             }
             let fallback = body.is_some_and(|body| !self.explicit_colliders[body.node.index()]);
             for &instance in &node.mesh_instances {
@@ -226,9 +287,18 @@ impl Projection<'_> {
             for (slot, &light) in node.lights.iter().enumerate() {
                 visuals::light(&mut self.layer, prim, slot, &scene[light], ctx)?;
             }
-            nodes.extend(node.children.iter().rev().map(|&child| (child, prim, body)));
+            nodes.extend(node.children.iter().rev().map(|&id| Visit {
+                id,
+                parent: prim,
+                parent_body: body,
+                articulation,
+                inherited_visible: visible,
+            }));
         }
         physics::joints(&mut self.layer, self.root, scene, &joints, ctx)?;
+        if self.write_physics {
+            physics::filtered_pairs(&mut self.layer, scene, &prims, ctx)?;
+        }
         self.skeletons.warn_unplaced(scene, self.write_physics, ctx)
     }
 

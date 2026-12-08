@@ -13,6 +13,7 @@ mod collect;
 mod control;
 mod distance;
 mod extract;
+pub(super) mod mass;
 mod math;
 mod mating;
 mod occupancy;
@@ -488,6 +489,18 @@ pub(super) fn findings(
             format!(
                 "{} body pairs have a non-exempted near gap",
                 contact.non_exempted_near_gaps
+            ),
+            None,
+            None,
+        );
+    }
+    if contact.filtered_pairs > 0 {
+        report.push_finding(
+            AuditSeverity::Info,
+            "contact.filtered_pairs",
+            format!(
+                "Authored collision filters exempted {} body pairs",
+                contact.filtered_pairs
             ),
             None,
             None,

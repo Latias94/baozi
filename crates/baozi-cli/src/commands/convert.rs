@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use baozi::export::formats::gltf::{GltfBufferLayout, GltfCompression, GltfImageLayout};
 use baozi::export::formats::{ply::PlyEncoding, stl::StlEncoding};
-use baozi::export::{ExportError, ExportMode, ExportReport, Exporter, SidecarPolicy};
+use baozi::export::{
+    ExportDiagnostic, ExportError, ExportMode, ExportReport, Exporter, SidecarPolicy,
+};
 use baozi::import::Severity;
 use baozi::postprocess::{
     NormalizeAnchor, NormalizeScene, PassContext, PostProcessError, PostProcessPass,
@@ -27,6 +29,14 @@ use crate::cli::{
 };
 use crate::output::{OutputContext, diagnostic_json, diagnostics_json};
 use presets::PresetOptions;
+
+pub(super) fn export_severity(diagnostic: &ExportDiagnostic) -> Severity {
+    if diagnostic.informational {
+        Severity::Info
+    } else {
+        Severity::Warning
+    }
+}
 
 pub(super) fn build_delivery(
     args: &BuildArgs,
@@ -300,7 +310,7 @@ impl ConvertArgs {
                 .iter()
                 .map(|diagnostic| {
                     diagnostic_json(
-                        Severity::Warning,
+                        export_severity(diagnostic),
                         diagnostic.code,
                         &diagnostic.message,
                         None,
@@ -333,7 +343,7 @@ impl ConvertArgs {
             output.json(&summary)?;
         } else {
             for diagnostic in &exported.diagnostics {
-                output.diagnostic("export", Severity::Warning, diagnostic)?;
+                output.diagnostic("export", export_severity(diagnostic), diagnostic)?;
             }
             if !output.quiet() {
                 let path = self.output.display();

@@ -2,6 +2,8 @@
 //! Frame elements carry pose and default-class scope without adding nodes.
 //! Joint metadata retains the authored body frame.
 
+use std::collections::HashMap;
+
 use baozi_core::{
     Camera, CameraId, CameraProjection, CollisionRole, LegacyAttenuation, Light, LightId,
     LightKind, MetadataValue, Node, NodeId, RigidBodyKind, RigidBodyPhysics,
@@ -11,6 +13,7 @@ use baozi_import::{ImportContext, ImportError};
 use crate::{
     Build,
     build::GeometryPlacement,
+    build::reserve_map,
     copy_text, invalid,
     numbers::{floats, floats64, scalar},
     orientation, push,
@@ -20,7 +23,7 @@ use crate::{
 use super::{
     MjcfGeometryMode, MjcfOptions,
     assets::Assets,
-    at,
+    at, constraints,
     defaults::{Attributes, Defaults, Pose, RigidPose, coordinates},
     document::{Compiler, boolean, integer},
     geometry::{self, Geometry},
@@ -46,6 +49,10 @@ pub(super) fn read<'a>(
         options,
         joint_names: JointNames::read(model, build.ctx)?,
         world_link: None,
+        body_names: model
+            .named("contact")
+            .any(|contact| contact.child("exclude").is_some())
+            .then(HashMap::new),
         build,
     };
     for element in model.named("worldbody") {
@@ -58,7 +65,7 @@ pub(super) fn read<'a>(
             },
         )?;
     }
-    Ok(())
+    constraints::read(model, world.body_names.as_ref(), world.build)
 }
 
 #[derive(Clone, Copy)]
@@ -89,6 +96,7 @@ struct World<'a, 'b, 'ctx, 'io> {
     options: &'b MjcfOptions,
     joint_names: JointNames<'a>,
     world_link: Option<NodeId>,
+    body_names: Option<HashMap<&'a str, Option<NodeId>>>,
     build: &'b mut Build<'ctx, 'io>,
 }
 
@@ -195,7 +203,18 @@ impl<'a> World<'a, '_, '_, '_> {
                 self.build,
             )?;
         }
-        body_scope.parent = Some(self.build.node(parent, body)?);
+        let id = self.build.node(parent, body)?;
+        if let Some(names) = &mut self.body_names
+            && let Some(name) = element.attr("name")
+        {
+            if let Some(existing) = names.get_mut(name) {
+                *existing = None;
+            } else {
+                reserve_map(names, self.build.ctx)?;
+                names.insert(name, Some(id));
+            }
+        }
+        body_scope.parent = Some(id);
         self.children(element, body_scope)
     }
 

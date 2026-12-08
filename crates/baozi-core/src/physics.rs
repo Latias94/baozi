@@ -81,13 +81,16 @@ pub enum RigidBodyKind {
 pub struct RigidBodyPhysics {
     /// How the simulation treats the body's pose.
     pub kind: RigidBodyKind,
-    /// Mass in kilograms, strictly positive for dynamic bodies.
+    /// Mass in kilograms, strictly positive for dynamic bodies without virtual inertia.
     pub mass_kg: f64,
     /// Center of mass in scene length units (meters in an SI scene).
     pub center_of_mass: [f64; 3],
     /// Symmetric inertia about the center of mass in kilograms times squared scene length units.
     /// Stored as `[ixx, iyy, izz, ixy, ixz, iyz]`.
     pub inertia_tensor: [f64; 6],
+    /// Requests synthetic micro-inertia for a massless or lightweight simulation link.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_false"))]
+    pub virtual_inertia: bool,
 }
 
 impl RigidBodyPhysics {
@@ -103,6 +106,7 @@ impl RigidBodyPhysics {
             mass_kg,
             center_of_mass,
             inertia_tensor,
+            virtual_inertia: false,
         }
     }
 
@@ -112,7 +116,12 @@ impl RigidBodyPhysics {
             && self.center_of_mass.into_iter().all(f64::is_finite)
             && match self.kind {
                 RigidBodyKind::Dynamic => {
-                    self.mass_kg > 0.0 && Self::inertia_is_positive_definite(self.inertia_tensor)
+                    if self.virtual_inertia {
+                        self.inertia_tensor.into_iter().all(f64::is_finite)
+                    } else {
+                        self.mass_kg > 0.0
+                            && Self::inertia_is_positive_definite(self.inertia_tensor)
+                    }
                 }
                 RigidBodyKind::Kinematic | RigidBodyKind::Static => {
                     self.inertia_tensor.into_iter().all(f64::is_finite)
@@ -181,6 +190,18 @@ impl JointLimits {
     }
 }
 
+/// A joint coordinate driven by another joint's displacement from its rest pose.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct JointMimic {
+    /// Name of the leader joint being mimicked.
+    pub joint: String,
+    /// Linear scale factor applied to the leader joint coordinate in radians or meters.
+    pub multiplier: f64,
+    /// Constant offset in radians for revolute joints or meters for prismatic joints.
+    pub offset: f64,
+}
+
 /// A joint connecting the owning child node directly to its parent link.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -200,6 +221,12 @@ pub struct KinematicJoint {
     pub friction: Option<f64>,
     /// Finite nonnegative spring stiffness.
     pub stiffness: Option<f64>,
+    /// Optional coupling to another joint in the scene.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub mimic: Option<JointMimic>,
 }
 
 impl KinematicJoint {
@@ -213,6 +240,7 @@ impl KinematicJoint {
             damping: None,
             friction: None,
             stiffness: None,
+            mimic: None,
         }
     }
 
@@ -232,6 +260,10 @@ impl KinematicJoint {
             && self.damping.is_none_or(nonnegative_finite)
             && self.friction.is_none_or(nonnegative_finite)
             && self.stiffness.is_none_or(nonnegative_finite)
+            && self
+                .mimic
+                .as_ref()
+                .is_none_or(|mimic| mimic.multiplier.is_finite() && mimic.offset.is_finite())
     }
 }
 
@@ -291,6 +323,11 @@ pub enum GeometryRoleFilter {
 
 fn nonnegative_finite(value: f64) -> bool {
     value.is_finite() && value >= 0.0
+}
+
+#[cfg(feature = "serde")]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 pub(crate) fn valid_rigid_body_transform(transform: Mat4) -> bool {

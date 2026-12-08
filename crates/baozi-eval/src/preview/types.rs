@@ -553,6 +553,8 @@ pub struct CoverageReport {
     pub recenter_offset_world: [f64; 3],
     /// Number of pixels with a visible surface fragment across all panels.
     pub covered_pixel_count: usize,
+    /// Number of pixels showing a section cap across all panels, before transparency and guides.
+    pub section_cap_pixels: usize,
     /// Number of output pixels, including dividers, guides, and background.
     pub total_pixel_count: usize,
     /// Number of covered pixels whose visible face points away from its panel camera.

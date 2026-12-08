@@ -85,6 +85,12 @@ pub struct Scene {
     pub roots: Vec<NodeId>,
     /// Hierarchy nodes indexed by [`NodeId`].
     pub nodes: Vec<Node>,
+    /// Unordered node pairs exempt from collision checks. Either endpoint order is accepted.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub collision_filter_pairs: Vec<[NodeId; 2]>,
     /// Shareable mesh definitions indexed by [`MeshId`].
     pub meshes: Vec<LogicalMesh>,
     /// Attachments of meshes to nodes, indexed by [`MeshInstanceId`].

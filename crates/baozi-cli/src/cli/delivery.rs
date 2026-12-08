@@ -207,7 +207,8 @@ pub(crate) struct SweepArgs {
     /// Check sampled joint poses for intersections.
     #[arg(long)]
     pub(crate) kinematic_sweep: bool,
-    /// Samples per movable joint [default: 9, range: 2-33].
+    /// Samples per joint [default: 9, range: 2-33]. For build and lint sweeps with
+    /// three or more axes, an explicit value scales the pose budget by the axis count.
     #[arg(long, value_parser = clap::value_parser!(u8).range(2..=33), requires = "kinematic_sweep")]
     pub(crate) sweep_samples: Option<u8>,
     /// Allow direct joint neighbors to intersect while retaining them in the report.

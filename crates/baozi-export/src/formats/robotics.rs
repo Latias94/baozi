@@ -4,7 +4,8 @@ use std::fmt::{self, Write as _};
 use baozi_core::{
     AnimationTarget, AuthoredTransform64, GltfAnimationPointer, GltfPointerHost, Handedness,
     JointLimits, KinematicJoint, KinematicJointKind, Mat4, Material, MaterialId, MeshInstance,
-    MeshInstanceId, MetadataMap, MetadataValue, Node, NodeId, RigidBodyPhysics, Scene, SceneSpace,
+    MeshInstanceId, MetadataMap, MetadataValue, Node, NodeId, RigidBodyKind, RigidBodyPhysics,
+    Scene, SceneSpace,
 };
 
 use crate::{ExportContext, ExportError};
@@ -226,7 +227,32 @@ impl RoboticsSpaceMap {
         Ok(limits)
     }
 
-    fn inertial(self, node: &Node) -> Result<Option<RigidBodyPhysics>, ExportError> {
+    fn inertial(
+        self,
+        node: &Node,
+        link: &str,
+        ctx: &mut ExportContext<'_>,
+    ) -> Result<Option<RigidBodyPhysics>, ExportError> {
+        if let Some(body) = node.rigid_body
+            && body.virtual_inertia
+            && (body.kind == RigidBodyKind::Dynamic
+                || (body.kind == RigidBodyKind::Kinematic
+                    && body.mass_kg == 0.0
+                    && node.joint.is_some()))
+        {
+            ctx.info(
+                "robotics.virtual_inertia",
+                format!(
+                    "Injected virtual inertia of 0.0001 kg and 0.00000001 kg·m² on link {link:?}"
+                ),
+            );
+            return Ok(Some(RigidBodyPhysics::new(
+                body.kind,
+                1e-4,
+                [0.0; 3],
+                [1e-8, 1e-8, 1e-8, 0.0, 0.0, 0.0],
+            )));
+        }
         let Some(mut body) = node.rigid_body.filter(|body| {
             body.mass_kg > 0.0
                 && RigidBodyPhysics::inertia_is_positive_definite(body.inertia_tensor)
@@ -471,7 +497,7 @@ pub(super) struct MeshAsset {
 }
 
 pub(super) struct Link<'a> {
-    source: NodeId,
+    pub(super) source: NodeId,
     pub(super) name: String,
     pub(super) parent: Option<usize>,
     pub(super) pose: Pose,
@@ -479,6 +505,16 @@ pub(super) struct Link<'a> {
     pub(super) joint: Option<Joint<'a>>,
     pub(super) visuals: Vec<MeshAsset>,
     pub(super) collisions: Vec<MeshAsset>,
+}
+
+pub(super) fn joint_names<'a>(links: &'a [Link<'_>]) -> HashMap<&'a str, &'a Joint<'a>> {
+    links
+        .iter()
+        .filter_map(|link| {
+            let joint = link.joint.as_ref()?;
+            Some((joint.authored?.name.as_str(), joint))
+        })
+        .collect()
 }
 
 struct Names<'a> {

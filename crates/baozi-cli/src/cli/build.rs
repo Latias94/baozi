@@ -2,8 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use baozi::eval::preview::PreviewClipPlane;
+use baozi::eval::preview::{PreviewClipPlane, SectionPlane};
 use baozi::model::csg::CsgEngineKind;
+use baozi::scene::Axis;
 use baozi::session::RenderClipPlane;
 use clap::builder::{ArgPredicate, EnumValueParser, TypedValueParser as _};
 use clap::{Arg, ArgAction, ArgMatches, Args, FromArgMatches, ValueEnum};
@@ -14,6 +15,9 @@ use super::{
     EngineTarget, FailOn, GltfStrictPresetArg, NormalHandedness, RenderMode, RenderView,
     finite_seconds,
 };
+
+const SECTION_PLANE_HELP: &str =
+    "Cut along x, y, or z and hatch closed solids. Use [+-]AXIS=OFFSET in m, cm, or mm";
 
 #[derive(Args)]
 pub(crate) struct BuildArgs {
@@ -26,7 +30,7 @@ pub(crate) struct BuildArgs {
         "target", "normal_handedness", "strict", "lint", "check_contacts", "contact_tolerance", "near_gap",
         "embed_mating_metadata", "fail_on", "render", "modes", "layout", "view", "size", "pose_at", "pack_uvs",
         "normal_weighting", "ssao", "show_dimensions", "vlm_hud", "kinematic_sweep", "studio_ibl", "orbit",
-        "focus_part", "ghost_alpha", "clip_plane", "no_grid", "no_overlay", "no_backface_highlight",
+        "focus_part", "ghost_alpha", "clip_plane", "section_plane", "no_grid", "no_overlay", "no_backface_highlight",
         "max_triangles", "max_vertices", "max_instances", "max_memory_mb"
     ])]
     pub(crate) session: Option<PathBuf>,
@@ -123,6 +127,9 @@ pub(crate) struct BuildArgs {
     pub(crate) vlm_hud: bool,
     #[command(flatten)]
     pub(crate) inspection: InspectionArgs,
+    #[arg(long, value_name = "SPEC", help = SECTION_PLANE_HELP, value_parser = parse_section_plane,
+        allow_hyphen_values = true, requires = "render", conflicts_with = "clip_plane")]
+    pub(crate) section_plane: Option<SectionPlane>,
     /// Disable crimson tinting of backfaces.
     #[arg(long, requires = "render")]
     pub(crate) no_backface_highlight: bool,
@@ -317,6 +324,7 @@ pub(crate) struct AssetRenderArgs {
     pub(crate) layout: Option<RenderLayout>,
     pub(crate) vlm_hud: bool,
     pub(crate) quality: BuildQuality,
+    pub(crate) section_plane: Option<SectionPlane>,
 }
 
 impl FromArgMatches for AssetRenderArgs {
@@ -341,6 +349,7 @@ impl FromArgMatches for AssetRenderArgs {
             .map(parsed_enum);
         let out = matches.remove_one::<PathBuf>("out");
         let vlm_hud = matches.get_flag("vlm_hud");
+        let section_plane = matches.remove_one::<SectionPlane>("section_plane");
         let quality = *matches
             .get_one::<BuildQuality>("quality")
             .expect("default quality");
@@ -355,6 +364,7 @@ impl FromArgMatches for AssetRenderArgs {
             layout,
             vlm_hud,
             quality,
+            section_plane,
         })
     }
 
@@ -377,6 +387,9 @@ impl FromArgMatches for AssetRenderArgs {
         }
         if let Some(&quality) = matches.get_one::<BuildQuality>("quality") {
             self.quality = quality;
+        }
+        if let Some(&plane) = matches.get_one::<SectionPlane>("section_plane") {
+            self.section_plane = Some(plane);
         }
         Ok(())
     }
@@ -414,6 +427,15 @@ fn asset_render_selectors(command: clap::Command) -> clap::Command {
                 .help("Draw metric rulers, model dimensions, and contact callouts"),
         )
         .arg(
+            Arg::new("section_plane")
+                .long("section-plane")
+                .value_name("SPEC")
+                .help(SECTION_PLANE_HELP)
+                .value_parser(parse_section_plane)
+                .allow_hyphen_values(true)
+                .conflicts_with("clip_plane"),
+        )
+        .arg(
             Arg::new("overwrite")
                 .long("overwrite")
                 .action(ArgAction::SetTrue)
@@ -443,6 +465,34 @@ fn asset_render_selectors(command: clap::Command) -> clap::Command {
             arg.value_parser(EnumValueParser::<RenderViewArg>::new().map(RenderViewArg::legacy))
         })
         .mut_arg("clip_plane", clip_plane_arg)
+}
+
+fn parse_section_plane(raw: &str) -> Result<SectionPlane, String> {
+    const EXPECTED: &str =
+        "expected [+-]x=offset, [+-]y=offset, or [+-]z=offset with a finite offset in m, cm, or mm";
+    let (axis, offset) = raw.split_once('=').ok_or(EXPECTED)?;
+    let axis = axis.trim();
+    let keep_positive = !axis.starts_with('-');
+    let axis = match axis.strip_prefix(['+', '-']).unwrap_or(axis) {
+        "x" => Axis::PosX,
+        "y" => Axis::PosY,
+        "z" => Axis::PosZ,
+        _ => return Err(EXPECTED.into()),
+    };
+    let offset = offset.trim();
+    let (coord, divisor) = [("mm", 1000.0), ("cm", 100.0), ("m", 1.0)]
+        .into_iter()
+        .find_map(|(unit, divisor)| offset.strip_suffix(unit).map(|value| (value, divisor)))
+        .unwrap_or((offset, 1.0));
+    let coord = coord.trim().parse::<f64>().map_err(|_| EXPECTED)? / divisor;
+    if !coord.is_finite() {
+        return Err(EXPECTED.into());
+    }
+    Ok(SectionPlane {
+        axis,
+        coord,
+        keep_positive,
+    })
 }
 
 pub(super) fn clip_plane_arg(arg: clap::Arg) -> clap::Arg {

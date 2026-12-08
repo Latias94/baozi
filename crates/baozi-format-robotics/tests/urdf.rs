@@ -273,21 +273,18 @@ fn mimic_joints_preserve_their_declaration_without_an_independent_dof() {
           <mimic joint="drive" multiplier="-2" offset="0.125"/>
         </joint>"#,
     );
-    let strict = importer()
+    let report = importer()
         .with_mode(ImportMode::Strict)
         .read_bytes("mimic.urdf", xml.as_bytes())
-        .unwrap_err();
-    assert!(strict.to_string().contains("urdf.mimic_joint"));
-    assert!(strict.to_string().contains("follow"));
-
-    let report = importer().read_bytes("mimic.urdf", xml.as_bytes()).unwrap();
-    assert!(report.diagnostics.iter().any(|diagnostic| {
-        diagnostic.code == "urdf.mimic_joint" && diagnostic.message.contains("follow")
-    }));
+        .unwrap();
+    assert!(report.diagnostics.is_empty());
     let scene = report.scene;
     assert!(node(&scene, "driver").joint.is_some());
     let follower = node(&scene, "follower");
-    assert!(follower.joint.is_none());
+    let typed = follower.joint.as_ref().unwrap().mimic.as_ref().unwrap();
+    assert_eq!(typed.joint, "drive");
+    assert_eq!(typed.multiplier, -2.0);
+    assert_eq!(typed.offset, 0.125);
     let MetadataValue::Map(mimic) = &follower.metadata["urdf.joint.mimic"] else {
         panic!("expected mimic declaration metadata");
     };

@@ -28,6 +28,13 @@ impl FormatExporter for UrdfExporter {
             ));
         }
         let links = robotics::project(scene, Target::Urdf, ctx)?;
+        if !scene.collision_filter_pairs.is_empty() {
+            ctx.warn_loss(
+                "urdf.collision_filters",
+                "URDF has no collision pair exclusion element",
+            )?;
+        }
+        let names = robotics::joint_names(&links);
         let root = &links[0].pose;
         if root.translation != [0.0; 3] || root.rotation != [1.0, 0.0, 0.0, 0.0] {
             ctx.warn_loss(
@@ -48,7 +55,24 @@ impl FormatExporter for UrdfExporter {
         }
         for link in &links[1..] {
             ctx.check_cancelled()?;
-            write_joint(&links, link, ctx, writer)?;
+            let mimic = link
+                .joint
+                .as_ref()
+                .and_then(|joint| joint.authored?.mimic.as_ref());
+            let mimic = match mimic {
+                Some(mimic) => match names.get(mimic.joint.as_str()) {
+                    Some(leader) => Some((leader.name.as_str(), mimic)),
+                    None => {
+                        ctx.warn_loss(
+                            "urdf.mimic_leader",
+                            format!("URDF omits coupling to unexported joint {:?}", mimic.joint),
+                        )?;
+                        None
+                    }
+                },
+                None => None,
+            };
+            write_joint(&links, link, mimic, ctx, writer)?;
         }
         writeln!(writer, "</robot>")?;
         Ok(())
@@ -187,6 +211,7 @@ fn write_gazebo_surface(
 fn write_joint(
     links: &[Link<'_>],
     link: &Link<'_>,
+    mimic: Option<(&str, &baozi_core::JointMimic)>,
     ctx: &mut ExportContext<'_>,
     writer: &mut dyn Write,
 ) -> Result<(), ExportError> {
@@ -267,6 +292,15 @@ fn write_joint(
                 )?;
             }
         }
+    }
+    if let Some((leader, mimic)) = mimic {
+        writeln!(
+            writer,
+            "    <mimic joint=\"{}\" multiplier=\"{}\" offset=\"{}\"/>",
+            XmlAttr(leader),
+            mimic.multiplier,
+            mimic.offset
+        )?;
     }
     writeln!(writer, "  </joint>")?;
     Ok(())

@@ -9,6 +9,7 @@ use super::clip::ClipPlane;
 use super::contact::{ContactPaint, ContactPaints, PlacementContact};
 use super::part_id::PartIds;
 use super::scene::{PrimitivePlacement, Recenter, SceneInput};
+use super::section::Sections;
 use super::shaded::{FrameScratch, MaterialSamples, PrimitiveShaded, ShadedTriangle};
 use super::topology::{FaceAppearance, FaceInput, Section, assemble, geometric_normal};
 use super::{CoverageReport, PreviewError, PreviewMode};
@@ -35,6 +36,7 @@ pub(super) struct Geometry<'a> {
     pub(super) shaded: Option<Vec<ShadedTriangle<'a>>>,
     pub(super) contact: Option<Vec<ContactPaint>>,
     pub(super) ghost_alpha: Option<f32>,
+    pub(super) caps: Option<Sections>,
 }
 
 pub(super) struct BuildInput<'a, 'scene> {
@@ -58,6 +60,17 @@ impl<'scene> Geometry<'scene> {
     ) -> Result<Self, PreviewError> {
         let mut geometry = Self {
             ghost_alpha: input.ghost_alpha,
+            caps: input
+                .clip_plane
+                .filter(|plane| plane.has_caps())
+                .map(|plane| {
+                    Sections::new(
+                        plane,
+                        admission.section_triangles,
+                        admission.section_placements,
+                    )
+                })
+                .transpose()?,
             ..Self::default()
         };
         reserve(&mut geometry.vertices, admission.vertices)?;
@@ -111,6 +124,10 @@ impl<'scene> Geometry<'scene> {
                     check_cancelled(scene.cancellation)?;
                     builder.append(&mut geometry, &primitive, weights, coverage, style)?;
                 }
+                if let Some(caps) = &mut geometry.caps {
+                    let color = builder.input.parts.map(|parts| parts.color(occurrence));
+                    caps.finish_mesh(color, style.ghost, scene.cancellation)?;
+                }
                 occurrence += 1;
                 if geometry.triangles.len() > first_triangle {
                     if source.is_unplaced() {
@@ -122,6 +139,9 @@ impl<'scene> Geometry<'scene> {
             }
             Ok(())
         })?;
+        if let Some(caps) = &mut geometry.caps {
+            caps.finish();
+        }
         coverage.rendered_triangles = geometry.triangles.len();
         Ok(geometry)
     }

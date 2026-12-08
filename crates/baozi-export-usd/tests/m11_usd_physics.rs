@@ -3,9 +3,9 @@ use std::f64::consts::FRAC_PI_2;
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationClipId, AnimationInterpolation, AnimationTarget,
     AnimationValues, AuthoredTransform, AuthoredTransform64, CollisionRole, JointLimits,
-    KinematicJoint, KinematicJointKind, LogicalMesh, Mat4, Material, MetadataValue, Node, NodeId,
-    PhysicsMaterial, Primitive, Quat, RigidBodyKind, RigidBodyPhysics, Scene, SceneSpace,
-    TopologyKind, Vec3,
+    JointMimic, KinematicJoint, KinematicJointKind, LogicalMesh, Mat4, Material, MetadataValue,
+    Node, NodeId, PhysicsMaterial, Primitive, Quat, RigidBodyKind, RigidBodyPhysics, Scene,
+    SceneSpace, TopologyKind, Vec3,
 };
 use baozi_eval::{
     ContactAuditConfig, KinematicSweepConfig, SceneEvaluator, ScenePose, analyze_scene_contacts,
@@ -242,11 +242,11 @@ fn check_articulated(text: &str) {
         "PhysicsRevoluteJoint",
         "Shoulder_hinge",
         "PhysicsDriveAPI:angular",
-        "\"!resetXformStack!\"",
+        "PhysicsArticulationRootAPI",
         "float physics:mass = 2",
         "point3f physics:centerOfMass = (1, 2, 3)",
-        "rel physics:body0 = </Robot/Node0_Base>",
-        "rel physics:body1 = </Robot/Node0_Base/Node1_Arm>",
+        "rel physics:body0 = </Robot/Articulation0/Node0_Base>",
+        "rel physics:body1 = </Robot/Articulation0/Node1_Arm>",
         "point3f physics:localPos0 = (10, 20, 30)",
         "point3f physics:localPos1 = (0, 0, 0)",
         "float physics:lowerLimit = -90",
@@ -268,6 +268,14 @@ fn check_articulated(text: &str) {
         "0" | "false"
     ));
     assert_eq!(text.matches("PhysicsCollisionAPI").count(), 2);
+    assert!(text.contains("    def Xform \"Articulation0\""));
+    for body in ["Node0_Base", "Node1_Arm"] {
+        assert!(
+            text.lines()
+                .any(|line| line == format!("        def Xform \"{body}\" (")),
+            "{text}"
+        );
+    }
     assert_eq!(text.matches("material:binding:physics").count(), 2);
     assert_eq!(text.matches("purpose = \"guide\"").count(), 1);
     assert!((scalar(text, "physics:density") - 0.001).abs() <= 1e-9);
@@ -474,7 +482,8 @@ fn prismatic_and_fixed_joint_defaults_use_stage_frames() {
     assert_eq!(scalar(&text, "physics:upperLimit"), 17.0);
     assert_eq!(property(&text, "physics:axis"), "\"X\"");
     assert_eq!(quaternion(&text, "physics:localRot1") * DVec3::X, -DVec3::X);
-    assert_eq!(text.matches("\"!resetXformStack!\"").count(), 2);
+    assert_eq!(text.matches("PhysicsArticulationRootAPI").count(), 1);
+    assert!(!text.contains("!resetXformStack!"));
 }
 
 fn joint_properties<'a>(text: &'a str, header: &str) -> &'a str {
@@ -491,7 +500,7 @@ fn check_joint_chain(text: &str, sign: f64) {
     assert!(!world.contains("physics:body0"));
     assert_eq!(
         property(world, "physics:body1"),
-        "</Chain/Node0_Origin/Node1_Driver>"
+        "</Chain/Node0_Origin/Articulation1/Node1_Driver>"
     );
     assert_eq!(tuple(world, "physics:localPos0"), [sign * 10.0, 2.0, 0.0]);
     assert_eq!(tuple(world, "physics:localPos1"), [0.0; 3]);
@@ -501,17 +510,18 @@ fn check_joint_chain(text: &str, sign: f64) {
     let slider = joint_properties(text, "def PhysicsPrismaticJoint \"Joint3_Slider\"");
     assert_eq!(
         property(slider, "physics:body0"),
-        "</Chain/Node0_Origin/Node1_Driver>"
+        "</Chain/Node0_Origin/Articulation1/Node1_Driver>"
     );
     assert_eq!(
         property(slider, "physics:body1"),
-        "</Chain/Node0_Origin/Node1_Driver/Node2_Spacer/Node3_Link>"
+        "</Chain/Node0_Origin/Articulation1/Node3_Link>"
     );
     assert_eq!(tuple(slider, "physics:localPos0"), [0.0, 5.0, 0.0]);
     assert_eq!(tuple(slider, "physics:localPos1"), [0.0; 3]);
     assert!((quaternion(slider, "physics:localRot0") * DVec3::X - DVec3::Y).length() < 1e-6);
     assert!((quaternion(slider, "physics:localRot1") * DVec3::X - sign * DVec3::X).length() < 1e-6);
-    assert_eq!(text.matches("\"!resetXformStack!\"").count(), 1);
+    assert!(text.contains("PhysicsArticulationRootAPI"));
+    assert!(!text.contains("!resetXformStack!"));
 }
 
 #[test]
@@ -750,6 +760,108 @@ fn exact_prismatic_origin_survives_usd_roundtrip_and_flush_contact() {
 }
 
 #[test]
+fn flattened_usd_rest_hierarchy_coupling_filters_and_sweep_round_trip_exactly() {
+    let mut source = sweep_scene();
+    let base = source.roots[0];
+    let slider = NodeId(2);
+    let transform = |translation| AuthoredTransform64::Trs {
+        translation,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0; 3],
+    };
+    source[base].set_transform_f64(transform([16_777_216.125, 0.0, 0.0]));
+    source[slider].set_transform_f64(transform([0.027, 0.0, 0.0]));
+    source[slider].joint.as_mut().unwrap().limits = Some(JointLimits::new(-0.018, 0.003));
+    source[NodeId(1)].name = Some("Spacer".into());
+    let mut follower = Node::new();
+    follower.name = Some("Follower".into());
+    let mut joint = KinematicJoint::new(
+        "Coupled axis",
+        KinematicJointKind::Prismatic,
+        [0.0, 0.6, 0.8],
+    );
+    joint.mimic = Some(JointMimic {
+        joint: "Slide axis".into(),
+        multiplier: -0.375,
+        offset: 0.00017,
+    });
+    follower.joint = Some(joint);
+    follower.rigid_body = Some(RigidBodyPhysics::new(
+        RigidBodyKind::Dynamic,
+        0.0,
+        [0.0; 3],
+        [0.0; 6],
+    ));
+    follower.rigid_body.as_mut().unwrap().virtual_inertia = true;
+    follower.set_transform_f64(transform([0.03, 0.05, 0.0001875]));
+    let follower = source.add_child_node(slider, follower).unwrap();
+    source.collision_filter_pairs = vec![[slider, base], [base, slider]];
+    let config = KinematicSweepConfig::default();
+    let expected = analyze_kinematic_sweep(&source, &config, None).unwrap();
+    assert!(expected.passed && !expected.incomplete);
+    assert_eq!(expected.movable_joints, ["Slide axis"]);
+    assert_eq!(expected.filtered_pairs, 10);
+    let worlds = source.compute_world_transforms_f64();
+
+    for encoding in ENCODINGS {
+        let (assets, report) = exporter()
+            .export_to_memory(&format!("coupled.{encoding}"), &source)
+            .unwrap();
+        assert!(report.diagnostics.is_empty());
+        if encoding == "usda" {
+            let text = std::str::from_utf8(&assets.primary).unwrap();
+            assert_eq!(text.matches("PhysicsFilteredPairsAPI").count(), 2);
+            assert!(
+                text.contains("rel physics:filteredPairs = [</Scene/Articulation0/Node2_Slide>]")
+            );
+            assert!(text.contains("custom string baozi:mimicJoint = \"Slide axis\""));
+            assert!(text.contains("custom double baozi:mimicMultiplier = -0.375"));
+            assert!(text.contains("custom double baozi:mimicOffset = 0.00017"));
+        }
+        let restored = read_physics(assets);
+        let find = |name: &str| {
+            restored
+                .nodes_iter()
+                .find(|(_, node)| node.name.as_deref() == Some(name))
+                .unwrap()
+                .0
+        };
+        let mapped = [
+            find("Base"),
+            find("Spacer"),
+            find("Slide"),
+            find("Follower"),
+        ];
+        let after = restored.compute_world_transforms_f64();
+        for (id, mapped) in source.nodes_iter().map(|(id, _)| id).zip(mapped) {
+            assert_eq!(
+                after[mapped.index()],
+                worlds[id.index()],
+                "{encoding} node {id}"
+            );
+            assert_eq!(
+                restored[mapped].joint, source[id].joint,
+                "{encoding} node {id}"
+            );
+        }
+        assert_eq!(restored[mapped[1]].parent, Some(mapped[0]));
+        assert_eq!(restored[mapped[2]].parent, Some(mapped[1]));
+        assert_eq!(restored[mapped[follower.index()]].parent, Some(mapped[2]));
+        assert!(
+            restored[mapped[follower.index()]]
+                .rigid_body
+                .unwrap()
+                .virtual_inertia
+        );
+        assert_eq!(restored.collision_filter_pairs, [[mapped[0], mapped[2]]]);
+        assert_eq!(
+            analyze_kinematic_sweep(&restored, &config, None).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn usdz_visual_fallback_colliders_intersect_during_sweep() {
     let (assets, _) = exporter()
         .export_to_memory("sweep.usdz", &sweep_scene())
@@ -791,7 +903,7 @@ fn usdz_visual_fallback_colliders_intersect_during_sweep() {
 }
 
 #[test]
-fn nested_rigid_bodies_preserve_world_pose_and_motion() {
+fn flattened_rigid_bodies_preserve_world_pose_and_motion() {
     let mut source = nested_bodies();
     let evaluator = SceneEvaluator::new();
     for animated in [true, false] {
@@ -814,9 +926,16 @@ fn nested_rigid_bodies_preserve_world_pose_and_motion() {
             };
             let driver = node_id("Driver");
             let link = node_id("Link");
-            let mut ancestors =
-                std::iter::successors(restored[link].parent, |&id| restored[id].parent);
-            assert!(ancestors.any(|id| id == driver), "{extension}");
+            assert_eq!(
+                restored[link].parent,
+                Some(node_id("Spacer")),
+                "{extension}"
+            );
+            assert!(
+                std::iter::successors(restored[link].parent, |&id| restored[id].parent)
+                    .any(|id| id == driver),
+                "{extension}"
+            );
 
             let mut expected = ScenePose::from_rest(&source).unwrap();
             let mut actual = ScenePose::from_rest(&restored).unwrap();

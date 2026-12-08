@@ -1,14 +1,15 @@
 use baozi_core::{
-    AttributeDomain, ColorChannel, ColorInterpretation, Image, ImageData, LogicalMesh, Material,
-    PbrMetallicRoughness, Primitive, Scene, TangentAttribute, TangentBasis, TexcoordChannel,
-    TexcoordValues, Texture, TextureBinding, TextureRole, TopologyKind, TypedAttribute, UvOrigin,
+    AttributeDomain, Axis, ColorChannel, ColorInterpretation, Image, ImageData, LogicalMesh,
+    Material, PbrMetallicRoughness, Primitive, Scene, TangentAttribute, TangentBasis,
+    TexcoordChannel, TexcoordValues, Texture, TextureBinding, TextureRole, TopologyKind,
+    TypedAttribute, UvOrigin,
 };
 use baozi_eval::ScenePose;
 use baozi_eval::preview::{
     PreviewBudget, PreviewClipPlane, PreviewConfig, PreviewError, PreviewInspection, PreviewMode,
-    PreviewTexture, PreviewTextures, PreviewView, render_pose_preview_with_inspection,
-    render_pose_preview_with_textures, render_scene_preview, render_scene_preview_with_inspection,
-    render_scene_preview_with_textures,
+    PreviewTexture, PreviewTextures, PreviewView, SectionPlane,
+    render_pose_preview_with_inspection, render_pose_preview_with_textures, render_scene_preview,
+    render_scene_preview_with_inspection, render_scene_preview_with_textures,
 };
 
 use crate::{bare, cuboid, inspect, named, part, pixel, quad, translation};
@@ -39,6 +40,40 @@ fn section_opens_a_hollow_box_and_preserves_interior_facing() {
     assert_eq!(coverage.rendered_triangles, 28);
     assert_eq!(coverage.bounds_min, full.report.coverage.bounds_min);
     assert_eq!(coverage.bounds_max, full.report.coverage.bounds_max);
+}
+
+#[test]
+fn capped_section_hatches_the_walls_and_leaves_the_nested_cavity_open() {
+    let mut scene = Scene::new();
+    let outer = cuboid([-1.0; 3], [1.0; 3]);
+    let mut inner = cuboid([-0.4; 3], [0.4; 3]);
+    for triangle in inner.indices.as_mut().unwrap().as_chunks_mut::<3>().0 {
+        triangle.swap(1, 2);
+    }
+    scene.add_mesh(LogicalMesh::new(vec![outer, inner]));
+    let section = PreviewInspection::default().with_section_plane(SectionPlane {
+        axis: Axis::PosZ,
+        coord: 0.0,
+        keep_positive: false,
+    });
+    let config = bare(PreviewView::Front);
+    for mode in [PreviewMode::Clay, PreviewMode::Shaded] {
+        let config = config.with_mode(mode);
+        let clipped = inspect(&scene, config, &cut([0.0, 0.0, 1.0], 0.0));
+        let capped = inspect(&scene, config, &section);
+        assert!(capped.report.coverage.section_cap_pixels > 8000);
+        assert_eq!(pixel(&clipped.image, 80, 64), pixel(&capped.image, 80, 64));
+        assert_eq!(pixel(&capped.image, 124, 64), [243, 213, 158, 255]);
+        assert_eq!(pixel(&capped.image, 128, 64), [117, 102, 76, 255]);
+    }
+
+    scene.meshes[0].primitives[0]
+        .indices
+        .as_mut()
+        .unwrap()
+        .truncate(33);
+    let open = inspect(&scene, config, &section);
+    assert_eq!(open.report.coverage.section_cap_pixels, 0);
 }
 
 fn textured_triangle() -> (Scene, PreviewTextures) {

@@ -6,7 +6,7 @@ use crate::{ExportDiagnostic, ExportFormatInfo};
 pub struct ExportReport {
     /// The encoder selected for the output.
     pub format: ExportFormatInfo,
-    /// Unique Lenient warnings in encounter order, up to the configured limit.
+    /// Unique diagnostics in encounter order, up to the configured limit.
     pub diagnostics: Vec<ExportDiagnostic>,
     /// Names of the resources written alongside the primary asset, in staging order.
     pub written_sidecars: Vec<String>,
@@ -20,14 +20,18 @@ impl ExportReport {
         self.loss_occurred
     }
 
-    /// Returns whether the diagnostic limit omitted any distinct representation loss warning.
+    /// Returns whether the diagnostic limit omitted any distinct diagnostic.
     pub fn diagnostics_truncated(&self) -> bool {
         self.diagnostics_truncated
     }
 
     /// Returns whether the encoder reported losses or the report contains loss diagnostics.
     pub fn has_losses(&self) -> bool {
-        self.loss_occurred() || !self.diagnostics.is_empty()
+        self.loss_occurred()
+            || self
+                .diagnostics
+                .iter()
+                .any(|diagnostic| !diagnostic.informational)
     }
 
     /// Returns whether the export reported no representation losses.

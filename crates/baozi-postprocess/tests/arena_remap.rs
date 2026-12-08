@@ -56,6 +56,32 @@ fn optimize_graph_keeps_and_rebases_the_legacy_first_person_bone() {
     scene.validate().unwrap();
 }
 
+#[test]
+fn optimize_graph_keeps_collision_filter_endpoints_and_remaps_pairs() {
+    let mut scene = Scene::new();
+    let dropped = scene.add_root_node(Node::new());
+    let parent = scene.add_root_node(translated_node(2.0));
+    let a = scene.add_child_node(parent, translated_node(3.0)).unwrap();
+    let b = scene.add_root_node(translated_node(7.0));
+    let mesh = scene.add_mesh(LogicalMesh::new(vec![triangle(0.0)]));
+    let instance = scene.add_mesh_instance(a, mesh).unwrap();
+    scene.collision_filter_pairs.push([b, a]);
+    let before = scene.compute_world_transforms_f64();
+    let mut ctx = PassContext::default().with_arena_remap(&scene);
+    PreTransformVertices.run(&mut scene, &mut ctx).unwrap();
+    assert_eq!(scene[instance].node, a);
+    OptimizeGraph::default().run(&mut scene, &mut ctx).unwrap();
+    let remap = ctx.arena_remap().unwrap();
+    assert_eq!(remap.node(dropped), Some(None));
+    let [new_a, new_b] = [a, b].map(|node| remap.node(node).unwrap().unwrap());
+    assert_eq!(scene.collision_filter_pairs, [[new_b, new_a]]);
+    assert_eq!(scene[instance].node, new_a);
+    let after = scene.compute_world_transforms_f64();
+    assert_eq!(after[new_a.index()], before[a.index()]);
+    assert_eq!(after[new_b.index()], before[b.index()]);
+    scene.validate().unwrap();
+}
+
 fn triangle(x: f32) -> Primitive {
     Primitive::new(
         TopologyKind::Triangles,

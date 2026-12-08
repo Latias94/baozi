@@ -298,6 +298,7 @@ fn populated_scene() -> Scene {
             ]),
         )]),
         vrm: None,
+        collision_filter_pairs: Vec::new(),
     }
 }
 

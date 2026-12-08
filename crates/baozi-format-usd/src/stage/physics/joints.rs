@@ -1,5 +1,5 @@
 use baozi_core::{
-    AuthoredTransform64, JointLimits, KinematicJoint, KinematicJointKind, NodeId, Scene,
+    AuthoredTransform64, JointLimits, JointMimic, KinematicJoint, KinematicJointKind, NodeId, Scene,
 };
 use baozi_import::{DecodeBudget, ImportContext, ImportError};
 use glam::{DMat4, DVec3};
@@ -95,6 +95,16 @@ pub(in crate::stage) fn project(
             charge.commit();
         }
         names.insert(copy_text(&joint.name, ctx)?, ());
+        if let Some(leader) = authored(prim, "baozi:mimicJoint") {
+            let leader = leader
+                .text()
+                .ok_or_else(|| invalid("baozi:mimicJoint must be a string"))?;
+            joint.mimic = Some(JointMimic {
+                joint: copy_text(leader, ctx)?,
+                multiplier: scalar(prim, "baozi:mimicMultiplier")?.unwrap_or(1.0),
+                offset: scalar(prim, "baozi:mimicOffset")?.unwrap_or(0.0),
+            });
+        }
         scene[child].joint = Some(joint);
     }
     Ok(())
@@ -112,6 +122,7 @@ fn read(prim: &Prim<'_>, units: Units) -> Result<Option<KinematicJoint>, ImportE
     };
     let mut joint = KinematicJoint::new(prim.name.as_ref(), kind, [0.0; 3]);
     if kind == KinematicJointKind::Fixed {
+        joint.axis = tuple(prim, "baozi:jointAxis", joint.axis)?;
         return Ok(Some(joint));
     }
     let axis = match authored(prim, "physics:axis") {
@@ -124,7 +135,7 @@ fn read(prim: &Prim<'_>, units: Units) -> Result<Option<KinematicJoint>, ImportE
         },
     };
     let axis = rotation(prim, "physics:localRot1")? * axis;
-    joint.axis = axis.to_array();
+    joint.axis = tuple(prim, "baozi:jointAxis", axis.to_array())?;
     let angular = kind == KinematicJointKind::Revolute;
     if angular {
         let pivot = DVec3::from_array(tuple(prim, "physics:localPos1", [0.0; 3])?);
@@ -146,9 +157,14 @@ fn read(prim: &Prim<'_>, units: Units) -> Result<Option<KinematicJoint>, ImportE
         [true, true] => {
             let [lower, upper] =
                 [lower, upper].map(|value| if angular { value.to_radians() } else { value });
-            joint.limits = Some(JointLimits::new(lower, upper));
+            joint.limits = Some(JointLimits::new(
+                scalar(prim, "baozi:jointLower")?.unwrap_or(lower),
+                scalar(prim, "baozi:jointUpper")?.unwrap_or(upper),
+            ));
         }
-        [false, false] if angular => joint.kind = KinematicJointKind::Continuous,
+        [false, false] if angular && !boolean(prim, "baozi:unboundedRevolute", false)? => {
+            joint.kind = KinematicJointKind::Continuous;
+        }
         [false, false] => (),
         _ => return Err(invalid("one-sided joint limits are not representable")),
     }

@@ -19,8 +19,8 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 /// Meshes affected by transform or visibility animation, morphing, or explicit instancing
 /// keep their authored placements. Meshes with material lengths also keep their placements
 /// when the transform may change those lengths.
-/// Rigid bodies, articulated links, and explicit collision owners keep their mesh attachments
-/// in their link frames.
+/// Rigid bodies, articulated links, and nodes with explicit collision geometry or filters keep
+/// their mesh attachments in their link frames.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PreTransformVertices;
 
@@ -334,6 +334,11 @@ pub(super) fn protected_nodes(
         checkpoint(Some(ctx), index)?;
         pending.try_reserve(1)?;
         pending.push(node);
+    }
+    for &pair in &scene.collision_filter_pairs {
+        ctx.check_cancelled()?;
+        pending.try_reserve(pair.len())?;
+        pending.extend(pair);
     }
     if preserve_collision_owners {
         for instance in &scene.mesh_instances {

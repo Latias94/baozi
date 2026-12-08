@@ -33,6 +33,12 @@ pub enum ValidationError {
     /// Multiple nodes carry a kinematic joint with this name.
     #[error("duplicate kinematic joint name {0:?}")]
     DuplicateJointName(Box<str>),
+    /// A mimic joint refers to a missing leader or participates in a dependency cycle.
+    #[error("invalid mimic dependency for joint {0:?}: {1}")]
+    InvalidJointMimic(NodeId, &'static str),
+    /// A collision filter names the same node on both ends.
+    #[error("collision filter pair repeats node {0:?}")]
+    SelfCollisionFilter(NodeId),
     /// The mesh instance is unlinked, linked more than once, or linked by the wrong node.
     /// The payload is the instance's arena index.
     #[error("mesh instance {0} must belong to exactly one node")]

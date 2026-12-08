@@ -410,9 +410,10 @@ fn build(
             .export_to_memory(filename, scene)
             .map_err(|error| format!("export {}: {error}", path.display()))?;
         for diagnostic in &export_report.diagnostics {
-            output.diagnostic("export", Severity::Warning, diagnostic)?;
+            let severity = super::convert::export_severity(diagnostic);
+            output.diagnostic("export", severity, diagnostic)?;
             report.diagnostics.push(diagnostic_json(
-                Severity::Warning,
+                severity,
                 diagnostic.code,
                 &diagnostic.message,
                 None,
@@ -646,7 +647,8 @@ fn plan_previews(
         .with_show_vlm_hud(args.vlm_hud)
         .with_highlight_backfaces(!args.no_backface_highlight)
         .with_studio_ibl(args.inspection.studio_ibl);
-    let inspection = args.inspection.preview_inspection();
+    let mut inspection = args.inspection.preview_inspection();
+    inspection.section_plane = args.section_plane;
     let modes = render::unique_modes(args.modes.as_deref().unwrap_or(&[RenderModeArg::Clay]));
     let multiple = modes.len() > 1;
     for mode in modes {

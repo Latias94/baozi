@@ -21,6 +21,7 @@ mod overlay;
 mod part_id;
 mod raster;
 mod scene;
+mod section;
 mod shaded;
 mod shading;
 mod ssao;
@@ -37,7 +38,7 @@ pub use diff::{
     compare_pose_visuals_with_textures, compare_scene_visuals, compare_scene_visuals_with_textures,
     preflight_visual_comparison, visual_comparison_texture_budget,
 };
-pub use inspection::{PreviewClipPlane, PreviewInspection};
+pub use inspection::{PreviewClipPlane, PreviewInspection, SectionPlane};
 pub use types::{
     CoverageReport, PanelReport, PreviewBudget, PreviewConfig, PreviewError, PreviewImage,
     PreviewLayout, PreviewMode, PreviewOutput, PreviewReport, PreviewTexture, PreviewTextures,
@@ -515,6 +516,7 @@ fn render_pose(
         config,
         pixels,
         admission.translucent,
+        geometry.caps.as_ref().is_some_and(|caps| !caps.is_empty()),
         &viewports,
         cancellation,
     )?;
@@ -534,14 +536,21 @@ fn render_pose(
     };
     for (view, rect) in viewports.panels.into_iter().flatten() {
         check_cancelled(cancellation)?;
-        let camera = Camera::new(view, rect, &basis, &center);
+        let camera_view = geometry
+            .caps
+            .as_ref()
+            .map_or(view, |caps| caps.cutaway_view(view, &basis));
+        let camera = Camera::new(camera_view, rect, &basis, &center);
         let panel = DrawPanel {
             camera: &camera,
             basis: &basis,
+            center: &center,
             config,
             cancellation,
         };
-        coverage.textured_triangles += frame.draw(&panel, &mut geometry, &mut projected)?;
+        let (textured, section_pixels) = frame.draw(&panel, &mut geometry, &mut projected)?;
+        coverage.textured_triangles += textured;
+        coverage.section_cap_pixels += section_pixels;
         if ssao::eligible(config, rect) {
             ssao::draw(&mut frame, &camera, &center, units, cancellation)?;
         }

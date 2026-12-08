@@ -100,6 +100,11 @@ fn protected_nodes(
             protect_path(Some(joint))?;
         }
     }
+    for &pair in &scene.collision_filter_pairs {
+        for endpoint in pair {
+            protect_path(Some(endpoint))?;
+        }
+    }
     for instance in &scene.mesh_instances {
         ctx.check_cancelled()?;
         if instance.skin.is_some()
@@ -337,6 +342,9 @@ impl GraphPlan {
             *root = new_id(*root);
         }
         scene.roots = roots;
+        for pair in &mut scene.collision_filter_pairs {
+            *pair = pair.map(new_id);
+        }
 
         for (instance, owner) in scene.mesh_instances.iter_mut().zip(mesh_nodes) {
             instance.node = new_id(owner.expect("every instance was assigned a node"));

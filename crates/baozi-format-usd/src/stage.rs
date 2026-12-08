@@ -307,6 +307,11 @@ impl Projection<'_> {
             }
             let prim_type = prim.type_name.as_ref();
             physics::inspect(index, row, is_geometry(prim_type), &mut self.scene, ctx)?;
+            if physics::is_articulation_container(prim) {
+                nodes[row] = parent;
+                row += 1;
+                continue;
+            }
             let read_visibility = match prim_type {
                 "Material" | "Shader" | "NodeGraph" | "GeomSubset" | "SkelAnimation"
                 | "BlendShape" => {
@@ -357,6 +362,9 @@ impl Projection<'_> {
                 check_prim_fields(prim, index.path(row), ctx)?;
             }
             let rigid = physics::has_schema(prim, "PhysicsRigidBodyAPI");
+            if rigid {
+                parent = physics::kinematic_parent(index, row, &nodes, ctx)?.or(parent);
+            }
             let xform = xform::read_ops(prim, rigid && parent.is_some(), self.budget, ctx)?;
             if xform.reset {
                 parent = None;
@@ -388,7 +396,12 @@ impl Projection<'_> {
                 }
             }
             let node = parent.ok_or_else(|| invalid("expected a projected node"))?;
-            self.scene[node].visible = authored_visible;
+            self.scene[node].visible = authored_visible
+                || rigid
+                    && matches!(
+                        prim.value("baozi:kinematicVisible"),
+                        Some(Value::Bool(true))
+                    );
             if rigid {
                 match physics::rigid_body(prim, self.units) {
                     Ok(body) => self.scene[node].rigid_body = body,
@@ -428,6 +441,7 @@ impl Projection<'_> {
             self.budget,
             ctx,
         )?;
+        physics::collision_filters(index, &nodes, &mut self.scene, self.budget, ctx)?;
         let mut meshes = MeshScope {
             files,
             nodes: &nodes,

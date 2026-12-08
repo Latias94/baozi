@@ -14,6 +14,7 @@ use super::inspection::Inspection;
 use super::part_id::PartIds;
 use super::raster::Transparency;
 use super::scene::SceneInput;
+use super::section::Sections;
 use super::shaded::{self, FrameMorphs, MaterialSamples, PrimitiveShaded, ShadedTriangle};
 use super::topology::{Section, visit_polygon_faces};
 use super::{CoverageReport, PreviewConfig, PreviewError, PreviewLayout, PreviewMode};
@@ -68,6 +69,8 @@ pub(super) struct Admission {
     pub(super) material_samples: MaterialSamples,
     pub(super) part_labels: LabelBudget,
     pub(super) focus: Option<usize>,
+    pub(super) section_triangles: usize,
+    pub(super) section_placements: usize,
 }
 
 impl Admission {
@@ -86,6 +89,9 @@ impl Admission {
         let focus = inspection.resolve_focus(input, max_instances, budget.max_memory_bytes)?;
         let ghost_alpha = inspection.ghost_alpha(config.mode);
         let clipping = inspection.clip_plane.is_some();
+        let caps = inspection
+            .clip_plane
+            .is_some_and(super::clip::ClipPlane::has_caps);
         let mut admission = Self {
             coverage: CoverageReport {
                 is_empty_scene: true,
@@ -160,6 +166,16 @@ impl Admission {
                 checkpoint(input.cancellation, index)?;
                 let vertices = primitive.positions.len();
                 let candidates = candidate_triangles(primitive, input.cancellation)?;
+                if caps {
+                    admission.section_triangles = add(
+                        "triangles",
+                        admission.section_triangles,
+                        count,
+                        candidates,
+                        budget.max_triangles,
+                    )?;
+                    admission.section_placements = placements;
+                }
                 let surface = candidates != 0 || primitive.topology == TopologyKind::Polygons;
                 let triangles = if clipping {
                     within(
@@ -468,7 +484,21 @@ fn working_bytes(
                 .checked_add(wide_bytes)?
                 .max(raster.checked_add(panel_scratch)?),
         )?
-        .checked_add(part_table)
+        .checked_add(part_table)?
+        .checked_add(if admission.section_triangles == 0 {
+            0
+        } else {
+            admission
+                .section_triangles
+                .checked_mul(Sections::BYTES_PER_TRIANGLE)?
+                .checked_add(
+                    admission
+                        .section_placements
+                        .min(admission.section_triangles)
+                        .checked_mul(Sections::BYTES_PER_MESH)?,
+                )?
+                .checked_add(pixels.checked_mul(size_of::<bool>())?)?
+        })
 }
 
 fn meshlet_bytes(vertices: usize, triangles: usize) -> usize {
