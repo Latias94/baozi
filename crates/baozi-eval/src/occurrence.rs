@@ -163,6 +163,47 @@ pub fn visible_mesh_placements<'a>(
     }))
 }
 
+/// Lists sorted, exact focus labels for the scene's visible visual mesh placements.
+///
+/// Uses authored visibility and the same paths and disambiguation as the preview.
+/// `max_memory_bytes` bounds the combined label table and returned strings.
+///
+/// # Errors
+///
+/// Returns [`EvalError::LimitExceeded`] if the labels exceed the memory budget,
+/// or an evaluation error for invalid ancestry, failed allocation, or cancellation.
+pub fn visible_occurrence_labels(
+    scene: &Scene,
+    max_memory_bytes: usize,
+    cancellation: Option<&CancellationToken>,
+) -> Result<Vec<String>, EvalError> {
+    const LIMIT: EvalError = EvalError::LimitExceeded("mesh occurrence label bytes");
+    check_cancelled(cancellation)?;
+    let sources = MeshSources::filtered(scene, None, GeometryRoleFilter::VisualOnly, cancellation);
+    let mut budget = LabelBudget::default();
+    let mut remaining = max_memory_bytes;
+    for source in sources.visible() {
+        budget.add(scene, source?, cancellation)?;
+        remaining = budget
+            .bytes()
+            .and_then(|bytes| {
+                bytes.checked_add(budget.occurrences.checked_mul(size_of::<String>())?)
+            })
+            .and_then(|bytes| max_memory_bytes.checked_sub(bytes))
+            .ok_or(LIMIT)?;
+    }
+    let labels = Labels::build(sources, budget, |_| true)?;
+    let mut result = Vec::new();
+    result.try_reserve_exact(labels.iter().len())?;
+    for (index, (_, label)) in labels.iter().enumerate() {
+        checkpoint(cancellation, index)?;
+        remaining = remaining.checked_sub(label.len()).ok_or(LIMIT)?;
+        result.push(label.to_owned()?);
+    }
+    check_cancelled(cancellation)?;
+    Ok(result)
+}
+
 impl MeshPlacements<'_> {
     pub(crate) fn count(self) -> usize {
         self.instance
@@ -220,6 +261,20 @@ impl MeshPlacements<'_> {
                 Ok((_, node)) => node.name.as_deref().filter(|name| !name.is_empty()).map(Ok),
                 Err(error) => Some(Err(error)),
             })
+    }
+
+    pub(crate) fn has_node_name(
+        self,
+        scene: &Scene,
+        wanted: &str,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<bool, EvalError> {
+        for name in self.names(scene, cancellation) {
+            if name? == wanted {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn path<'a>(

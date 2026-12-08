@@ -1,14 +1,17 @@
+use std::fmt::Write as _;
+
 use baozi_core::Axis;
 
 use crate::occurrence::{LabelBudget, Labels};
-use crate::{EvalError, checkpoint};
+use crate::{EvalError, check_cancelled, checkpoint};
 
-use super::budget::within;
+use super::budget::{reserve, within};
 use super::clip::ClipPlane;
 use super::scene::SceneInput;
 use super::{PreviewConfig, PreviewError, PreviewMode, memory_error};
 
 const MAX_FOCUS_LABEL_EXCERPT_BYTES: usize = 64;
+const MAX_FOCUS_SUGGESTIONS: usize = 20;
 
 /// A world-space plane retaining the half-space `dot(point_m, unit_normal) <= offset_m`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,7 +82,8 @@ impl SectionPlane {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct PreviewInspection {
-    /// Exact label of a visible occurrence, matching the PartId legend.
+    /// Visible occurrence label, subtree path, or node or mesh name to frame.
+    /// An exact numbered label from the PartId legend selects a single placement.
     pub focus_part: Option<String>,
     /// Opacity multiplier for surrounding occurrences. Defaults to 0.18 and must be in `[0, 1]`.
     /// PartId and Contact retain their ordinary depth-tested colors.
@@ -102,10 +106,10 @@ impl Default for PreviewInspection {
 }
 
 impl PreviewInspection {
-    /// Frames the panels around the visible occurrence with the given canonical label.
+    /// Frames the panels around the visible occurrences matching the query.
     #[must_use]
-    pub fn with_focus_part(mut self, label: impl Into<String>) -> Self {
-        self.focus_part = Some(label.into());
+    pub fn with_focus_part(mut self, query: impl Into<String>) -> Self {
+        self.focus_part = Some(query.into());
         self
     }
 
@@ -178,9 +182,9 @@ impl<'a> Inspection<'a> {
         input: &SceneInput<'_>,
         max_instances: usize,
         memory_limit: usize,
-    ) -> Result<Option<usize>, PreviewError> {
+    ) -> Result<Vec<bool>, PreviewError> {
         let Some(wanted) = self.focus_part else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         let mut labels = LabelBudget::default();
         input.visit_meshes(|source| {
@@ -197,27 +201,100 @@ impl<'a> Inspection<'a> {
                         EvalError::LimitExceeded(_) => memory_error(usize::MAX, memory_limit),
                         other => other.into(),
                     })?;
-                within("memory_bytes", labels.bytes(), memory_limit)?;
+                within(
+                    "memory_bytes",
+                    labels
+                        .bytes()
+                        .and_then(|bytes| bytes.checked_add(labels.occurrences)),
+                    memory_limit,
+                )?;
             }
             Ok(())
         })?;
         let labels = Labels::build(input.visual_sources(), labels, |_| true)?;
-        for (index, (source, label)) in labels.iter().enumerate() {
-            checkpoint(input.cancellation, index)?;
-            if wanted.strip_prefix(label.path) == Some(label.suffix(&mut [0; 21])) {
-                return Ok(Some(source));
+        let mut focus = Vec::new();
+        reserve(&mut focus, labels.iter().len())?;
+        focus.resize(labels.iter().len(), false);
+        let mut found = false;
+        if !wanted.is_empty() {
+            for (index, (occurrence, label)) in labels.iter().enumerate() {
+                checkpoint(input.cancellation, index)?;
+                if label.ordinal != 0
+                    && wanted.strip_prefix(label.path) == Some(label.suffix(&mut [0; 21]))
+                {
+                    focus.fill(false);
+                    focus[occurrence] = true;
+                    return Ok(focus);
+                }
+                if label
+                    .path
+                    .strip_prefix(wanted)
+                    .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('/'))
+                {
+                    focus[occurrence] = true;
+                    found = true;
+                }
             }
+            let mut first = 0;
+            input.visit_meshes(|source| {
+                let end = first + source.placement_count();
+                if end > first
+                    && (source.mesh.name.as_deref() == Some(wanted)
+                        || source.placements.has_node_name(
+                            input.scene,
+                            wanted,
+                            input.cancellation,
+                        )?)
+                {
+                    focus[first..end].fill(true);
+                    found = true;
+                }
+                first = end;
+                Ok(())
+            })?;
         }
-        let end = wanted.floor_char_boundary(MAX_FOCUS_LABEL_EXCERPT_BYTES);
-        let message = if end == wanted.len() {
-            format!("focus part {wanted:?} does not match a visible occurrence")
-        } else {
-            format!(
-                "focus part {:?}... ({} bytes) does not match a visible occurrence",
-                &wanted[..end],
-                wanted.len(),
-            )
-        };
-        Err(PreviewError::InvalidConfig(message))
+        check_cancelled(input.cancellation)?;
+        if found {
+            return Ok(focus);
+        }
+        Err(missing_focus(wanted, &labels))
     }
+}
+
+fn missing_focus(wanted: &str, labels: &Labels<'_>) -> PreviewError {
+    let end = wanted.floor_char_boundary(MAX_FOCUS_LABEL_EXCERPT_BYTES);
+    let mut message = if end == wanted.len() {
+        format!("focus part {wanted:?} does not match a visible occurrence")
+    } else {
+        format!(
+            "focus part {:?}... ({} bytes) does not match a visible occurrence",
+            &wanted[..end],
+            wanted.len(),
+        )
+    };
+    message.push_str(" (available parts: ");
+    let count = labels.iter().len();
+    if count == 0 {
+        message.push_str("none");
+    }
+    for (index, (_, label)) in labels.iter().take(MAX_FOCUS_SUGGESTIONS).enumerate() {
+        if index > 0 {
+            message.push_str(", ");
+        }
+        let end = label
+            .path
+            .floor_char_boundary(MAX_FOCUS_LABEL_EXCERPT_BYTES);
+        write!(message, "{}", label.path[..end].escape_debug())
+            .expect("writing to String succeeds");
+        if end < label.path.len() {
+            message.push_str("...");
+        }
+        message.push_str(label.suffix(&mut [0; 21]));
+    }
+    if count > MAX_FOCUS_SUGGESTIONS {
+        write!(message, ", ... and {} more", count - MAX_FOCUS_SUGGESTIONS)
+            .expect("writing to String succeeds");
+    }
+    message.push(')');
+    PreviewError::InvalidConfig(message)
 }

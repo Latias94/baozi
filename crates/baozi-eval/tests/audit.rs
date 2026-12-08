@@ -8,8 +8,8 @@ use baozi_core::{
 use baozi_eval::{
     EvalError, SceneEvaluator, ScenePose,
     audit::{
-        AuditConfig, AuditFinding, AuditReport, AuditSeverity, AuditTarget, ImageAuditInput,
-        audit_scene, audit_scene_at_pose,
+        AuditConfig, AuditFinding, AuditReport, AuditSeverity, AuditSourceFormat, AuditTarget,
+        ImageAuditInput, audit_scene, audit_scene_at_pose,
     },
 };
 
@@ -327,6 +327,44 @@ fn normal_maps_on_base_and_variant_materials_require_vertex_tangents_and_the_bou
             TangentBasis::SignInW,
         ));
         assert!(!audit(&scene).has_warnings());
+    }
+}
+
+#[test]
+fn source_format_only_relaxes_its_missing_geometry_attributes() {
+    let mut scene = cube(1.0, [0.0; 3]);
+    let image = scene.add_image(encoded("image/png"));
+    let texture = scene.add_texture(Texture::new(image));
+    let mut material = Material::default();
+    material
+        .bindings
+        .push(TextureBinding::new(TextureRole::Normal, texture));
+    let material = scene.add_material(material);
+    let primitive = &mut scene.meshes[0].primitives[0];
+    primitive.normals = None;
+    primitive.material = Some(material);
+
+    use AuditSeverity::{Info, Warning};
+    for (format, normals, tangents) in [
+        (AuditSourceFormat::Other, Warning, Warning),
+        (AuditSourceFormat::ThreeMf, Info, Warning),
+        (AuditSourceFormat::Stl, Info, Warning),
+        (AuditSourceFormat::Usd, Warning, Info),
+    ] {
+        let config = AuditConfig::default().with_source_format(format);
+        let report = audit_scene(&scene, &config, None, None).unwrap();
+        assert_eq!(
+            finding(&report, "geometry.missing_normals").severity,
+            normals
+        );
+        assert_eq!(
+            finding(&report, "geometry.missing_tangents_for_normal_map").severity,
+            tangents,
+        );
+        assert_eq!(
+            finding(&report, "geometry.missing_uvs_for_textured_material").severity,
+            Warning,
+        );
     }
 }
 

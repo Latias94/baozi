@@ -4,7 +4,7 @@ use baozi_core::{AttributeDomain, CancellationToken, Primitive, Scene, TextureRo
 
 use crate::{EvalError, checkpoint};
 
-use super::{AuditReport, AuditSeverity, QUALITY_HINT};
+use super::{AuditReport, AuditSeverity, AuditSourceFormat, AuditSubject, QUALITY_HINT};
 
 #[derive(Default)]
 struct MeshCounts {
@@ -15,6 +15,7 @@ struct MeshCounts {
 
 pub(super) fn audit(
     scene: &Scene,
+    source_format: AuditSourceFormat,
     report: &mut AuditReport,
     cancellation: Option<&CancellationToken>,
 ) -> Result<(), EvalError> {
@@ -29,15 +30,32 @@ pub(super) fn audit(
             if let Some(triangles) = surface_triangles(primitive, cancellation)? {
                 counts.triangles = counts.triangles.saturating_add(triangles);
                 if primitive.normals.is_none() {
-                    report.push_finding(
-                        AuditSeverity::Warning,
+                    let (severity, reason, hint) = match source_format {
+                        AuditSourceFormat::ThreeMf => (
+                            AuditSeverity::Info,
+                            " 3MF derives normals from triangle winding.",
+                            None,
+                        ),
+                        AuditSourceFormat::Stl => (
+                            AuditSeverity::Info,
+                            " STL facet normals can be derived from triangle winding.",
+                            None,
+                        ),
+                        _ => (AuditSeverity::Warning, "", Some(QUALITY_HINT.into())),
+                    };
+                    let finding = report.push_finding(
+                        severity,
                         "geometry.missing_normals",
                         format!(
-                            "Mesh {mesh_index} primitive {primitive_index} has no surface normals."
+                            "Mesh {mesh_index} primitive {primitive_index} has no surface normals.{reason}"
                         ),
                         None,
-                        Some(QUALITY_HINT.into()),
-                    ).subject = Some(super::AuditSubject::Primitive { mesh: mesh_index, primitive: primitive_index });
+                        hint,
+                    );
+                    finding.subject = Some(AuditSubject::Primitive {
+                        mesh: mesh_index,
+                        primitive: primitive_index,
+                    });
                 }
             }
             audit_texture_attributes(
@@ -45,6 +63,7 @@ pub(super) fn audit(
                 primitive,
                 mesh_index,
                 primitive_index,
+                source_format,
                 report,
                 cancellation,
             )?;
@@ -132,9 +151,14 @@ fn audit_texture_attributes(
     primitive: &Primitive,
     mesh_index: usize,
     primitive_index: usize,
+    source_format: AuditSourceFormat,
     report: &mut AuditReport,
     cancellation: Option<&CancellationToken>,
 ) -> Result<(), EvalError> {
+    let subject = Some(AuditSubject::Primitive {
+        mesh: mesh_index,
+        primitive: primitive_index,
+    });
     let mut has_normal_map = false;
     let mut missing_uvs = BTreeSet::new();
     let bindings = primitive
@@ -166,13 +190,26 @@ fn audit_texture_attributes(
             )
         })
     {
+        let (severity, reason, hint) = if source_format == AuditSourceFormat::Usd {
+            (
+                AuditSeverity::Info,
+                " OpenUSD has no standard glTF-style vertex tangent attribute.",
+                None,
+            )
+        } else {
+            (
+                AuditSeverity::Warning,
+                "",
+                Some("baozi convert <in> <out> --preset gpu".into()),
+            )
+        };
         report.push_finding(
-            AuditSeverity::Warning,
+            severity,
             "geometry.missing_tangents_for_normal_map",
-            format!("Mesh {mesh_index} primitive {primitive_index} uses a normal map without vertex tangents."),
+            format!("Mesh {mesh_index} primitive {primitive_index} uses a normal map without vertex tangents.{reason}"),
             None,
-            Some("baozi convert <in> <out> --preset gpu".into()),
-        ).subject = Some(super::AuditSubject::Primitive { mesh: mesh_index, primitive: primitive_index });
+            hint,
+        ).subject = subject;
     }
     for uv_set in missing_uvs {
         report.push_finding(
@@ -181,7 +218,7 @@ fn audit_texture_attributes(
             format!("Mesh {mesh_index} primitive {primitive_index} lacks UV set {uv_set} required by its material."),
             None,
             Some("Author the required UV channel or update the material to use an existing channel.".into()),
-        ).subject = Some(super::AuditSubject::Primitive { mesh: mesh_index, primitive: primitive_index });
+        ).subject = subject;
     }
     Ok(())
 }

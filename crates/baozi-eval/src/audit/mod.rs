@@ -15,7 +15,7 @@ mod report;
 mod surface;
 
 pub use crate::pose::evaluate_joint_pose;
-pub use config::{AuditConfig, AuditTarget};
+pub use config::{AuditConfig, AuditSourceFormat, AuditTarget};
 pub use contact::{
     ContactAnalysis, ContactAuditConfig, ContactAuditReport, ContactBody, ContactClassification,
     ContactDiagnostics, ContactMatingExemption, ContactPairReport, ContactStatusCounts,
@@ -169,7 +169,7 @@ fn audit(
         }
         Err(error) => return Err(error),
     }
-    geometry::audit(scene, &mut report, cancellation)?;
+    geometry::audit(scene, config.source_format, &mut report, cancellation)?;
     images::audit(scene, config, image_inputs, &mut report, cancellation)?;
     bounds::audit_conventions(scene.space, &mut report);
     check_cancelled(cancellation)?;

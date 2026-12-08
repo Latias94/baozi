@@ -108,11 +108,11 @@ fn write_tree_scene(dir: &Path) {
 }
 
 #[test]
-fn inspect_tree_keeps_the_default_json_bytes_and_shows_scene_attachments() {
+fn inspect_tree_preserves_the_json_summary_and_shows_scene_attachments() {
     let dir = tempfile::tempdir().unwrap();
     write_tree_scene(dir.path());
     let default = run(dir.path(), &["inspect", "tree.gltf", "--json"]);
-    let expected = json!({
+    let mut expected = json!({
         "format": "gltf",
         "name": "Tree",
         "scene_space": SceneSpace::GLTF,
@@ -123,11 +123,14 @@ fn inspect_tree_keeps_the_default_json_bytes_and_shows_scene_attachments() {
         },
         "diagnostics": []
     });
-    assert_eq!(report(&default), expected);
+    let summary = serde_json::to_string_pretty(&expected).unwrap();
+    let summary = summary.strip_suffix("\n}").unwrap();
     assert_eq!(
         default.stdout,
-        format!("{}\n", serde_json::to_string_pretty(&expected).unwrap()).as_bytes()
+        format!("{summary},\n  \"occurrences\": [\n    \"Visible\"\n  ]\n}}\n").as_bytes()
     );
+    expected["occurrences"] = json!(["Visible"]);
+    assert_eq!(report(&default), expected);
 
     let text = run(dir.path(), &["inspect", "tree.gltf", "--tree"]);
     assert!(text.status.success() && text.stderr.is_empty(), "{text:?}");

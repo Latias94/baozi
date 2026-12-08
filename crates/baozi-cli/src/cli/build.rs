@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use baozi::eval::preview::{PreviewClipPlane, SectionPlane};
+use baozi::model::ModelBudget;
 use baozi::model::csg::CsgEngineKind;
 use baozi::scene::Axis;
 use baozi::session::RenderClipPlane;
@@ -19,6 +20,40 @@ use super::{
 const SECTION_PLANE_HELP: &str =
     "Cut along x, y, or z and hatch closed solids. Use [+-]AXIS=OFFSET in m, cm, or mm";
 
+pub(crate) fn cli_model_budget() -> ModelBudget {
+    ModelBudget {
+        max_memory_bytes: 512 * 1024 * 1024,
+        ..ModelBudget::default()
+    }
+}
+
+#[derive(Args)]
+pub(crate) struct CompileBudgetArgs {
+    /// Maximum estimated recipe compilation memory in MiB [default: 512].
+    #[arg(long, value_name = "MB", value_parser = clap::value_parser!(u32).range(1..=2048))]
+    max_compile_memory_mb: Option<u32>,
+    /// Maximum recipe work steps [default: 256000000].
+    ///
+    /// The compiler derives this limit from the triangle budget. An override
+    /// sets that budget to one triangle per 128 steps, rounded down.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(4096..=2_000_000_000))]
+    max_work_steps: Option<u32>,
+}
+
+impl CompileBudgetArgs {
+    pub(crate) fn model_budget(&self) -> ModelBudget {
+        let mut budget = cli_model_budget();
+        if let Some(mib) = self.max_compile_memory_mb {
+            budget.max_memory_bytes = mib as usize * 1024 * 1024;
+        }
+        if let Some(steps) = self.max_work_steps {
+            // ModelLedger derives work from the triangle limit at 128 steps per triangle.
+            budget.max_triangles = steps as usize / 128;
+        }
+        budget
+    }
+}
+
 #[derive(Args)]
 pub(crate) struct BuildArgs {
     /// Input Recipe v1 JSON or bzi 1 text file.
@@ -31,7 +66,7 @@ pub(crate) struct BuildArgs {
         "embed_mating_metadata", "fail_on", "render", "modes", "layout", "view", "size", "pose_at", "pack_uvs",
         "normal_weighting", "ssao", "show_dimensions", "vlm_hud", "kinematic_sweep", "studio_ibl", "orbit",
         "focus_part", "ghost_alpha", "clip_plane", "section_plane", "no_grid", "no_overlay", "no_backface_highlight",
-        "max_triangles", "max_vertices", "max_instances", "max_memory_mb"
+        "max_triangles", "max_vertices", "max_instances", "max_memory_mb", "max_compile_memory_mb", "max_work_steps"
     ])]
     pub(crate) session: Option<PathBuf>,
     /// Write a recipe revision from the session. The .bzi or .json suffix selects the format.
@@ -46,7 +81,7 @@ pub(crate) struct BuildArgs {
     #[command(flatten)]
     pub(crate) uv: super::delivery::UvPackArgs,
     /// Output asset (.glb, .gltf, .obj, .stl, .ply, .3mf, .usdz, .usda, .usdc, .urdf, or .mjcf).
-    /// Optional with --render or with --dry-run --lint.
+    /// Optional with --render or --dry-run.
     #[arg(short, long, value_name = "OUTPUT", required_unless_present_any = ["session", "dry_run", "render"])]
     out: Option<PathBuf>,
     /// Root for kitbash assets and sidecars [default: recipe's canonical parent].
@@ -60,6 +95,8 @@ pub(crate) struct BuildArgs {
     /// Surface bake and procedural texture quality.
     #[arg(long, value_enum, default_value = "production")]
     pub(crate) quality: BuildQuality,
+    #[command(flatten)]
+    pub(crate) compile_budget: CompileBudgetArgs,
     /// Weight normals by triangle area (default) or logical face area.
     #[arg(long, value_enum)]
     pub(crate) normal_weighting: Option<NormalWeightingArg>,
@@ -75,7 +112,7 @@ pub(crate) struct BuildArgs {
     /// Select tangent-space normal Y. DirectX inverts the green channel.
     #[arg(long, value_enum, default_value_t = NormalHandedness::Auto)]
     pub(crate) normal_handedness: NormalHandedness,
-    /// Reject recoverable import problems and export losses.
+    /// Reject export format losses and recoverable asset import problems.
     #[arg(long)]
     pub(crate) strict: bool,
     /// Numeric preset for strict glTF imports [default: khronos-validator].
@@ -91,7 +128,7 @@ pub(crate) struct BuildArgs {
     /// Embed mating declarations in GLB/glTF extras for later contact audits.
     #[arg(long)]
     pub(crate) embed_mating_metadata: bool,
-    /// Fail the build and block asset export at this severity [default: error with --lint].
+    /// Fail the build on lint findings at this severity or higher [default: error with --lint].
     #[arg(long, value_enum)]
     pub(crate) fail_on: Option<FailOn>,
     /// PNG path for one mode. With multiple modes, use a prefix or a directory such as quad/.
@@ -121,7 +158,7 @@ pub(crate) struct BuildArgs {
     /// Draw a metric scale bar and model dimensions.
     #[arg(long, requires = "render")]
     pub(crate) show_dimensions: bool,
-    /// Draw metric rulers, model dimensions, and contact callouts in the preview.
+    /// Draw metric rulers, scene X × Y × Z dimensions, and contact callouts in the preview.
     /// Contact lint can still write this preview when intersections block asset export.
     #[arg(long, requires = "render")]
     pub(crate) vlm_hud: bool,
@@ -142,7 +179,7 @@ pub(crate) struct BuildArgs {
     /// Maximum visible mesh placements in the preview.
     #[arg(long, value_name = "COUNT", requires = "render")]
     pub(crate) max_instances: Option<usize>,
-    /// Maximum estimated preview working memory in MiB.
+    /// Maximum estimated preview working memory in MiB [default: 128].
     #[arg(long, value_name = "MB", requires = "render")]
     pub(crate) max_memory_mb: Option<usize>,
     /// Audit and/or render the evaluated pose at this time in seconds.
@@ -151,7 +188,7 @@ pub(crate) struct BuildArgs {
     /// Clip name or zero-based index [default: first]. Use name:0 for a numeric name.
     #[arg(long, value_name = "CLIP")]
     pub(crate) clip: Option<String>,
-    /// Encode and validate all outputs in memory without writing any files.
+    /// Compile the recipe and validate any requested outputs without writing files.
     #[arg(long)]
     pub(crate) dry_run: bool,
     /// Replace existing output files. Input files are always protected.
@@ -174,10 +211,6 @@ impl BuildArgs {
             }) {
                 return Err("--checkout-recipe requires a .bzi or .json output filename");
             }
-        } else if self.out.is_none() && self.render.is_none() && !(self.dry_run && self.lint) {
-            return Err(
-                "--out is required unless --render is given or --dry-run is paired with --lint.",
-            );
         }
         if !self.lint && self.fail_on.is_some() {
             return Err("--fail-on requires --lint.");
@@ -245,12 +278,13 @@ enum Engine {
     Robust,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, ValueEnum)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum BuildQuality {
     /// Limit surface textures and AO samples for fast iteration.
     Draft,
     /// Use the authored bake and texture settings.
+    #[default]
     Production,
 }
 
@@ -319,6 +353,7 @@ impl RenderModeArg {
 /// Extends the asset renderer's selectors while leaving the session selectors on their wire types.
 pub(crate) struct AssetRenderArgs {
     pub(crate) asset: RenderArgs,
+    pub(crate) compile_budget: CompileBudgetArgs,
     pub(crate) modes: Vec<RenderModeArg>,
     pub(crate) view: Option<RenderViewArg>,
     pub(crate) layout: Option<RenderLayout>,
@@ -353,12 +388,14 @@ impl FromArgMatches for AssetRenderArgs {
         let quality = *matches
             .get_one::<BuildQuality>("quality")
             .expect("default quality");
+        let compile_budget = CompileBudgetArgs::from_arg_matches_mut(matches)?;
         let mut asset = RenderArgs::from_arg_matches_mut(matches)?;
         if let Some(out) = out {
             asset.output = out;
         }
         Ok(Self {
             asset,
+            compile_budget,
             modes,
             view,
             layout,
@@ -379,6 +416,7 @@ impl FromArgMatches for AssetRenderArgs {
             self.layout = Some(parsed_enum(layout));
         }
         self.asset.update_from_arg_matches(matches)?;
+        self.compile_budget.update_from_arg_matches(matches)?;
         if let Some(out) = matches.get_one::<PathBuf>("out") {
             self.asset.output.clone_from(out);
         }
@@ -397,11 +435,15 @@ impl FromArgMatches for AssetRenderArgs {
 
 impl Args for AssetRenderArgs {
     fn augment_args(command: clap::Command) -> clap::Command {
-        asset_render_selectors(RenderArgs::augment_args(command))
+        let command = CompileBudgetArgs::augment_args(RenderArgs::augment_args(command));
+        asset_render_selectors(command)
     }
 
     fn augment_args_for_update(command: clap::Command) -> clap::Command {
-        asset_render_selectors(RenderArgs::augment_args_for_update(command))
+        let command = CompileBudgetArgs::augment_args_for_update(
+            RenderArgs::augment_args_for_update(command),
+        );
+        asset_render_selectors(command)
     }
 }
 
@@ -424,7 +466,7 @@ fn asset_render_selectors(command: clap::Command) -> clap::Command {
             Arg::new("vlm_hud")
                 .long("vlm-hud")
                 .action(ArgAction::SetTrue)
-                .help("Draw metric rulers, model dimensions, and contact callouts"),
+                .help("Draw metric rulers, scene X × Y × Z dimensions, and contact callouts"),
         )
         .arg(
             Arg::new("section_plane")

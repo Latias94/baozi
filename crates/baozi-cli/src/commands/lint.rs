@@ -7,14 +7,15 @@ use std::io::{self, Write};
 use baozi::eval::ContactAuditReport;
 use baozi::eval::EvalError;
 use baozi::eval::audit::{
-    AuditConfig, AuditFinding, AuditMetrics, AuditSeverity, AuditTarget, ContactAuditConfig,
-    ImageAuditEntry, ImageAuditInput, KinematicSweepReport, audit_scene, audit_scene_at_pose,
+    AuditConfig, AuditFinding, AuditMetrics, AuditSeverity, AuditSourceFormat, AuditTarget,
+    ContactAuditConfig, ImageAuditEntry, ImageAuditInput, KinematicSweepReport, audit_scene,
+    audit_scene_at_pose,
 };
 use baozi::export::formats::gltf::{GltfBufferLayout, GltfImageLayout};
 use baozi::export::{ExportErrorKind, ExportMode, Exporter};
 use baozi::image_codec::inspect_image_data;
 use baozi::import::Severity;
-use baozi::model::{CompileOptions, DiagnosticSeverity, ModelDiagnostic};
+use baozi::model::{DiagnosticSeverity, ModelDiagnostic};
 use baozi::scene::ImageData;
 use baozi::{CancellationToken, Scene};
 use serde::{Serialize, Serializer};
@@ -66,7 +67,7 @@ pub(super) fn run_with_contacts(
             let (compiled, _) = recipe_input::compile_file(
                 &path,
                 &[],
-                &CompileOptions::default(),
+                &recipe_input::FileCompileOptions::default(),
                 &mut resolver,
                 cancellation,
                 &mut Default::default(),
@@ -109,6 +110,12 @@ pub(super) fn run_with_contacts(
         OutputContext::progress("lint", "audit", None);
     }
     let mut config = AuditConfig::for_target(args.target.map_or(AuditTarget::None, Into::into))
+        .with_source_format(match format {
+            "3mf" => AuditSourceFormat::ThreeMf,
+            "stl" => AuditSourceFormat::Stl,
+            "usd" => AuditSourceFormat::Usd,
+            _ => AuditSourceFormat::Other,
+        })
         .with_max_texture_dimension(args.max_texture_size);
     config.contacts = contacts;
     let mut image_inputs = Vec::new();

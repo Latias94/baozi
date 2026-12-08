@@ -5,7 +5,9 @@ pub(super) mod tree;
 use std::error::Error;
 use std::io::{self, Write};
 
+use baozi::eval::preview::PreviewBudget;
 use baozi::eval::quality::{MeshQualityReport, analyze_scene_quality_with_cancellation};
+use baozi::eval::{EvalError, visible_occurrence_labels};
 use baozi::scene::SceneFeatureReport;
 use baozi::{CancellationToken, ImportReport};
 use serde_json::{Value, json};
@@ -45,6 +47,7 @@ pub(super) fn run(
             features.as_ref(),
             quality.as_ref(),
             tree.as_ref(),
+            cancellation,
             output,
         )?;
     } else if !output.quiet() {
@@ -75,12 +78,16 @@ fn write_json(
     features: Option<&SceneFeatureReport>,
     quality: Option<&MeshQualityReport>,
     tree: Option<&SceneTree<'_>>,
+    cancellation: &CancellationToken,
     out: &mut OutputContext,
-) -> io::Result<()> {
+) -> Result<(), Box<dyn Error>> {
     #[derive(serde::Serialize)]
     struct JsonReport<'a> {
         #[serde(flatten)]
         summary: Value,
+        occurrences: &'a [String],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        occurrences_truncated: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         features: Option<&'a SceneFeatureReport>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -92,6 +99,15 @@ fn write_json(
     }
 
     let scene = &report.scene;
+    let occurrences = match visible_occurrence_labels(
+        scene,
+        PreviewBudget::default().max_memory_bytes,
+        Some(cancellation),
+    ) {
+        Ok(labels) => Some(labels),
+        Err(EvalError::LimitExceeded(_)) => None,
+        Err(error) => return Err(error.into()),
+    };
     let bounds = scene
         .compute_bounds()
         .map(|bounds| json!({"min": bounds.min.to_array(), "max": bounds.max.to_array()}));
@@ -108,11 +124,14 @@ fn write_json(
     ]);
     out.json(&JsonReport {
         summary,
+        occurrences: occurrences.as_deref().unwrap_or_default(),
+        occurrences_truncated: occurrences.is_none().then_some(true),
         features,
         quality: quality.map(quality_json),
         tree: tree.map(|tree| tree.roots.as_slice()),
         tree_truncated: tree.is_some_and(|tree| tree.truncated).then_some(true),
-    })
+    })?;
+    Ok(())
 }
 
 fn write_text(

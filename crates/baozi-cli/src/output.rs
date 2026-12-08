@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::cli::ColorChoice;
 
 pub(crate) struct OutputContext {
-    stdout: io::StdoutLock<'static>,
+    stdout: Stdout,
     stderr: io::Stderr,
     color_stdout: bool,
     color_stderr: bool,
@@ -37,7 +37,10 @@ impl OutputContext {
         Self {
             color_stdout: color && stdout.is_terminal(),
             color_stderr: color && stderr.is_terminal(),
-            stdout: stdout.lock(),
+            stdout: Stdout {
+                inner: stdout.lock(),
+                broken_pipe: false,
+            },
             stderr,
             quiet,
         }
@@ -49,6 +52,10 @@ impl OutputContext {
 
     pub(crate) fn flush(&mut self) -> io::Result<()> {
         self.stdout.flush()
+    }
+
+    pub(crate) fn stdout_broken_pipe(&self) -> bool {
+        self.stdout.broken_pipe
     }
 
     pub(crate) const fn quiet(&self) -> bool {
@@ -130,6 +137,25 @@ impl OutputContext {
 
     pub(crate) fn batch_progress(&mut self, index: usize, total: usize, path: impl Display) {
         let _ = writeln!(self.stderr, "[{index}/{total}] {path}");
+    }
+}
+
+struct Stdout {
+    inner: io::StdoutLock<'static>,
+    broken_pipe: bool,
+}
+
+impl Write for Stdout {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        self.inner.write(buffer).inspect_err(|error| {
+            self.broken_pipe |= error.kind() == io::ErrorKind::BrokenPipe;
+        })
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush().inspect_err(|error| {
+            self.broken_pipe |= error.kind() == io::ErrorKind::BrokenPipe;
+        })
     }
 }
 

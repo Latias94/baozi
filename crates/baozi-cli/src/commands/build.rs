@@ -230,14 +230,17 @@ fn build(
         embed_mating_metadata: args.embed_mating_metadata,
         ..CompileOptions::default()
     };
-    let (mut compiled, uses_cleanup) = quality::compile_file(
+    let (mut compiled, uses_cleanup) = recipe_input::compile_file(
         &recipe_path,
         &pairs,
-        &options,
+        &recipe_input::FileCompileOptions {
+            model: options,
+            budget: args.compile_budget.model_budget(),
+            quality: args.quality,
+        },
         &mut resolver,
         cancellation,
         &mut report.resolved_params,
-        args.quality,
     )?;
     report.cleanup = std::mem::take(&mut compiled.cleanup_reports);
     let mut extra_findings = cleanup::findings(&report.cleanup, &mut report.diagnostics, output)?;

@@ -483,7 +483,7 @@ fn render_pose(
         wide.as_ref(),
         &mut scratch,
         &mut admission.coverage,
-        admission.focus,
+        &admission.focus,
         prioritize.then_some(&mut legend_order),
     )?;
     let mut geometry = Geometry::build(

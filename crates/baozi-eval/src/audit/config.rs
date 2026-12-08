@@ -35,12 +35,29 @@ impl AuditTarget {
     }
 }
 
+/// Source formats with special rules for missing geometry attributes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+#[non_exhaustive]
+pub enum AuditSourceFormat {
+    /// Apply the ordinary scene checks for normals and tangents.
+    #[default]
+    Other,
+    /// 3MF derives normals from triangle winding.
+    ThreeMf,
+    /// STL stores facet normals and can derive them from triangle winding.
+    Stl,
+    /// OpenUSD does not define a glTF-style tangent frame for normal maps.
+    Usd,
+}
+
 /// Delivery target and thresholds for scene audit findings.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct AuditConfig {
     /// Delivery target for this audit. Defaults to [`AuditTarget::None`].
     pub target: AuditTarget,
+    /// Source format's geometry conventions. Defaults to [`AuditSourceFormat::Other`].
+    pub source_format: AuditSourceFormat,
     /// Maximum image width or height in pixels. Defaults to 2048 for Web and 4096 otherwise.
     pub max_texture_dimension: Option<u32>,
     /// Maximum payload bytes for one image. Defaults to 4 MiB.
@@ -68,6 +85,7 @@ impl Default for AuditConfig {
     fn default() -> Self {
         Self {
             target: AuditTarget::None,
+            source_format: AuditSourceFormat::Other,
             max_texture_dimension: None,
             max_single_image_bytes: None,
             max_total_image_bytes: None,
@@ -91,6 +109,13 @@ impl AuditConfig {
     #[must_use]
     pub fn with_target(mut self, target: AuditTarget) -> Self {
         self.target = target;
+        self
+    }
+
+    /// Sets the source format used to interpret missing geometry attributes.
+    #[must_use]
+    pub fn with_source_format(mut self, format: AuditSourceFormat) -> Self {
+        self.source_format = format;
         self
     }
 

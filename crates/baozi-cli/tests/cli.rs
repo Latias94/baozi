@@ -76,7 +76,8 @@ fn inspect_json_reports_scene_space_bounds_and_geometry_counts() {
                 "triangles": 2, "materials": 0, "images": 0, "skins": 0,
                 "animations": 0, "variants": 0
             },
-            "diagnostics": []
+            "diagnostics": [],
+            "occurrences": ["mesh_0"]
         })
     );
 
@@ -88,6 +89,7 @@ fn inspect_json_reports_scene_space_bounds_and_geometry_counts() {
     let empty = inspect(dir.path(), "empty.gltf");
     assert_eq!(empty["name"], "Empty stage");
     assert_eq!(empty["bounds"], Value::Null);
+    assert_eq!(empty["occurrences"], json!([]));
 }
 
 #[test]

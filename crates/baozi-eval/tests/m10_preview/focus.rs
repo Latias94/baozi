@@ -8,7 +8,7 @@ use baozi_eval::preview::{
     render_pose_preview_with_inspection, render_scene_preview,
     render_scene_preview_with_inspection,
 };
-use baozi_eval::{SceneEvaluator, ScenePose};
+use baozi_eval::{EvalError, SceneEvaluator, ScenePose, visible_occurrence_labels};
 
 use crate::{bare, cuboid, inspect, named, part, pixel, quad, translation};
 
@@ -201,6 +201,14 @@ fn named_focus_uses_canonical_labels_for_batches_and_sampled_visibility() {
         translation(-2.0, 0.0, 0.0),
         translation(2.0, 0.0, 0.0),
     ]);
+    assert_eq!(
+        visible_occurrence_labels(&scene, 1024, None).unwrap(),
+        ["assembly/pin#1", "assembly/pin#2"],
+    );
+    assert!(matches!(
+        visible_occurrence_labels(&scene, 64, None),
+        Err(EvalError::LimitExceeded(_)),
+    ));
     let clip = scene.add_animation(AnimationClip::new(
         1.0,
         vec![AnimationChannel::new(
@@ -230,9 +238,20 @@ fn named_focus_uses_canonical_labels_for_batches_and_sampled_visibility() {
             None,
         )
     };
-    for label in ["assembly/pin", "assembly/Pin#2", "pin#2", "assembly/pin#3"] {
+    for label in ["pin", "assembly/pin"] {
+        let batch = render(&PreviewInspection::default().with_focus_part(label)).unwrap();
+        assert_eq!(
+            batch.report.coverage.framed_bounds_min,
+            Some([-2.25, -0.25, -0.25])
+        );
+        assert_eq!(
+            batch.report.coverage.framed_bounds_max,
+            Some([2.25, 0.25, 0.25])
+        );
+    }
+    for label in ["assembly/Pin#2", "pin#2", "assembly/pin#3"] {
         assert!(
-            matches!(render(&PreviewInspection::default().with_focus_part(label)), Err(PreviewError::InvalidConfig(message)) if message.contains(label))
+            matches!(render(&PreviewInspection::default().with_focus_part(label)), Err(PreviewError::InvalidConfig(message)) if message.contains(label) && message.contains("available parts: assembly/pin#1, assembly/pin#2"))
         );
     }
     for alpha in [-0.01, 1.001, f32::NAN, f32::INFINITY] {
@@ -246,7 +265,68 @@ fn named_focus_uses_canonical_labels_for_batches_and_sampled_visibility() {
         .unwrap();
     assert!(scene[root].visible);
     assert!(
-        matches!(render_pose_preview_with_inspection(&scene, &pose, &config, &PreviewTextures::default(), &options, None), Err(PreviewError::InvalidConfig(message)) if message.contains("assembly/pin#2"))
+        matches!(render_pose_preview_with_inspection(&scene, &pose, &config, &PreviewTextures::default(), &options, None), Err(PreviewError::InvalidConfig(message)) if message.contains("assembly/pin#2") && message.contains("available parts: none"))
+    );
+}
+
+#[test]
+fn focus_by_group_name_or_path_frames_all_visible_descendants() {
+    let mut scene = Scene::new();
+    let base = scene.add_root_node(named("base"));
+    let link1 = scene.add_child_node(base, named("link1")).unwrap();
+    let group = scene.add_child_node(link1, named("link2")).unwrap();
+    let solid = || cuboid([-0.25; 3], [0.25; 3]);
+    let barrel = part(&mut scene, named("barrel_geo"), Some(group), solid());
+    scene[barrel].transform = translation(-1.0, 0.0, 0.0);
+    scene.meshes[0].name = Some("m12_barrel".into());
+    let cap = part(&mut scene, named("cap_geo"), Some(group), solid());
+    scene[cap].transform = translation(1.0, 0.0, 0.0);
+    let hidden = part(&mut scene, named("hidden"), Some(group), solid());
+    scene[hidden].visible = false;
+    scene[hidden].transform = translation(-20.0, 0.0, 0.0);
+    let context = part(&mut scene, named("link20"), Some(link1), solid());
+    scene[context].transform = translation(10.0, 0.0, 0.0);
+
+    let config = bare(PreviewView::Front).with_mode(PreviewMode::Shaded);
+    let frame = |scene, query| {
+        let options = PreviewInspection::default()
+            .with_focus_part(query)
+            .with_ghost_alpha(0.0);
+        inspect(scene, config, &options)
+    };
+    let mut isolated = scene.clone();
+    isolated[context].visible = false;
+    let expected = render_scene_preview(&isolated, &config, None).unwrap();
+    for query in ["base/link1/link2", "link2"] {
+        let group = frame(&scene, query);
+        assert_eq!(
+            group.report.coverage.framed_bounds_min,
+            Some([-1.25, -0.25, -0.25])
+        );
+        assert_eq!(
+            group.report.coverage.framed_bounds_max,
+            Some([1.25, 0.25, 0.25])
+        );
+        assert!(group.image == expected.image, "{query}");
+    }
+    for query in ["base/link1/link2/barrel_geo", "barrel_geo", "m12_barrel"] {
+        let barrel = frame(&scene, query);
+        assert_eq!(
+            barrel.report.coverage.framed_bounds_min,
+            Some([-1.25, -0.25, -0.25])
+        );
+        assert_eq!(
+            barrel.report.coverage.framed_bounds_max,
+            Some([-0.75, 0.25, 0.25])
+        );
+    }
+    assert_eq!(
+        visible_occurrence_labels(&scene, 4096, None).unwrap(),
+        [
+            "base/link1/link2/barrel_geo",
+            "base/link1/link2/cap_geo",
+            "base/link1/link20"
+        ],
     );
 }
 

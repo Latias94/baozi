@@ -853,6 +853,52 @@ fn intra_link_overlap_finds_mass_solids_and_ignores_flush_parts_and_proxies() {
 }
 
 #[test]
+fn intra_link_overlap_names_shared_node_meshes_and_locates_witnesses_in_world_meters() {
+    let mut scene = Scene::new();
+    scene.space.unit_scale_to_meters = Some(0.01);
+    let mut base = named_node("Base");
+    base.rigid_body = Some(rigid_body());
+    base.transform = translation([100.0, -50.0, 25.0]);
+    let base = scene.add_root_node(base);
+    let a = attach_box(&mut scene, base, [0.0; 3], [2.0; 3], CollisionRole::Visual);
+    let b = attach_box(&mut scene, base, [1.0; 3], [3.0; 3], CollisionRole::Visual);
+    for (instance, name) in [(a, "Foot"), (b, "Support")] {
+        let mesh = scene[instance].mesh;
+        scene[mesh].name = Some(name.into());
+    }
+    let mut config = AuditConfig::default();
+    config.contacts.enabled = true;
+    let report = audit_scene(&scene, &config, None, None).unwrap();
+    let message = &report
+        .findings
+        .iter()
+        .find(|finding| finding.code == "physics.overlapping_mass_solids")
+        .unwrap()
+        .message;
+    assert!(
+        message.contains("Foot (mesh 0, instance 0, placement 0)"),
+        "{message}"
+    );
+    assert!(
+        message.contains("Support (mesh 1, instance 1, placement 0)"),
+        "{message}"
+    );
+    let witnesses: Vec<_> = message.split("near world (").skip(1).collect();
+    assert_eq!(witnesses.len(), 2, "{message}");
+    for witness in witnesses {
+        let (coords, _) = witness.split_once(") m").unwrap();
+        let point: Vec<_> = coords
+            .split(", ")
+            .map(|value| value.parse::<f64>().unwrap())
+            .collect();
+        assert_eq!(point.len(), 3);
+        assert!((1.01..=1.02).contains(&point[0]), "{message}");
+        assert!((-0.49..=-0.48).contains(&point[1]), "{message}");
+        assert!((0.26..=0.27).contains(&point[2]), "{message}");
+    }
+}
+
+#[test]
 fn mimic_fingers_share_one_sweep_axis_and_explicit_filters_exempt_the_pair() {
     let mut scene = Scene::new();
     let base = scene.add_root_node(named_node("gripper"));

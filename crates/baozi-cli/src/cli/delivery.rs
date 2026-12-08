@@ -313,7 +313,8 @@ pub(crate) struct InspectionArgs {
     /// Draw a single orbit view with azimuth and elevation in degrees.
     #[arg(long, value_name = "AZ,EL", value_parser = parse_orbit, allow_hyphen_values = true, conflicts_with = "view")]
     pub(crate) orbit: Option<[f64; 2]>,
-    /// Frame a visible occurrence by its exact label.
+    /// Frame visible parts by occurrence label, subtree path, or node or mesh name.
+    /// `baozi inspect --json` lists exact occurrence labels for assets.
     #[arg(long, value_name = "NAME")]
     pub(crate) focus_part: Option<String>,
     /// Set context opacity when focusing [default: 0.18].
@@ -438,7 +439,7 @@ pub(crate) struct RenderArgs {
     /// Maximum visible mesh placements.
     #[arg(long, value_name = "COUNT")]
     pub(crate) max_instances: Option<usize>,
-    /// Maximum estimated preview working memory in MiB.
+    /// Maximum estimated preview working memory in MiB [default: 128].
     #[arg(long, value_name = "MB")]
     pub(crate) max_memory_mb: Option<usize>,
     /// Select the zero-based source scene in a glTF, GLB, or VRM asset.
