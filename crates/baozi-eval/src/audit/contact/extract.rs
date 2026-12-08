@@ -1,7 +1,8 @@
 use std::cell::Cell;
 
 use baozi_core::{
-    LogicalMesh, MeshInstance, MeshInstanceId, NodeId, Positions, Primitive, Scene, TopologyKind,
+    FrontFaceWinding, Handedness, LogicalMesh, MeshInstance, MeshInstanceId, NodeId, Positions,
+    Primitive, Scene, TopologyKind,
 };
 
 use crate::deform::{ABSOLUTE_MORPH_ROW_BYTES, Morphs};
@@ -12,6 +13,7 @@ use super::bvh::Bvh;
 use super::control::{Stop, Work, WorkResult};
 use super::link_owner;
 use super::math::{Bounds, Point, scale};
+use super::occupancy::OccupancyMode;
 use super::report::{ContactBody, ContactTriangleMark, ContactTriangleRef, ContactUnknownReason};
 use super::shells::{self, Component};
 use super::tri_tri::Triangle;
@@ -25,8 +27,9 @@ pub(super) struct Body {
     pub(super) problem: Option<ContactUnknownReason>,
     pub(super) unbounded: bool,
     pub(super) closed: bool,
+    pub(super) all_shells_outward: bool,
     pub(super) has_f32_positions: bool,
-    pub(super) occupancy: Cell<Option<Result<(), ContactUnknownReason>>>,
+    pub(super) occupancy: Cell<Option<Result<OccupancyMode, ContactUnknownReason>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -34,6 +37,7 @@ pub(super) struct Source<'a> {
     source: MeshPlacements<'a>,
     mesh: &'a LogicalMesh,
     placement: usize,
+    outward_winding: f64,
     pub(super) link: Option<NodeId>,
 }
 
@@ -51,6 +55,10 @@ pub(super) fn visit_placements<'a>(
     work: &mut Work<'_>,
     mut visit: impl FnMut(Source<'a>, &mut Work<'_>) -> WorkResult<()>,
 ) -> WorkResult<()> {
+    // The volume determinant is positive for right-handed, counterclockwise exteriors.
+    let reverse = (scene.space.handedness == Some(Handedness::LeftHanded))
+        ^ (scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise));
+    let outward_winding = if reverse { -1.0 } else { 1.0 };
     for source in placements {
         let source = source.map_err(Stop::occurrence)?;
         let mesh = scene
@@ -68,6 +76,7 @@ pub(super) fn visit_placements<'a>(
                     source,
                     mesh,
                     placement,
+                    outward_winding,
                     link,
                 },
                 work,
@@ -118,6 +127,7 @@ impl Source<'_> {
             problem: None,
             unbounded: false,
             closed: false,
+            all_shells_outward: false,
             has_f32_positions: false,
             occupancy: Cell::new(None),
         };
@@ -187,9 +197,12 @@ impl Source<'_> {
         }
         body.components = shells::certify(&mut body.triangles, work)?;
         body.closed = !body.components.is_empty() && body.problem.is_none();
+        body.all_shells_outward = body.closed;
         for component in &body.components {
             work.step()?;
             body.closed &= component.closed;
+            body.all_shells_outward &=
+                component.closed && component.winding == self.outward_winding;
         }
         body.tree = Bvh::build(&body.triangles, work)?;
         Ok((identity, body, marks))

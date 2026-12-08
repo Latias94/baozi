@@ -71,8 +71,9 @@ mutate an outer `let`. For example, use
   `badge`, `caution_stripes`, `radial_dial`, `polyline`, `sketch { profile, fill, gradient, stroke }`,
   `image { path: "./label.png" }`, or `svg { path: "./logo.svg" }`. `sketch.profile` coordinates
   are local physical lengths with `(0, 0)` at the decal center. `gradient.start/end` and
-  `polyline.points` use normalized `[0, 1]` coordinates. `mode = atlas` writes into the material
-  texture. `mode = mesh_card` adds separate visual geometry.
+  `polyline.points` use `[0, 1]` UV coordinates. `u` increases from `0` to `1` along `u_axis`.
+  `v` runs from `0` (bottom, `-v_axis`) to `1` (top, `+v_axis`). `mode = atlas` writes into the
+  material texture. `mode = mesh_card` adds separate visual geometry.
 - Declare a `skeleton` with a joint hierarchy. Use `skin: { skeleton: rig, weights: { kind: bone_proximity } }`
   on a mesh or a `group` placement. Meshes in the group share one skeleton instance. Use typed
   `time` values (`s` or `ms`) in `motion` start and duration fields or `animation` timestamps.

@@ -195,6 +195,7 @@ impl Bvh {
         triangles: &[Triangle],
         point: Point,
         horizon: f64,
+        includes: impl Fn(&Triangle) -> bool,
         work: &mut Work<'_>,
     ) -> WorkResult<Result<Option<Witness>, Indeterminate>> {
         let mut best = None;
@@ -205,6 +206,7 @@ impl Bvh {
                 0,
                 Bounds::of([point]),
                 horizon,
+                &includes,
                 &mut best,
                 &mut numeric,
                 work,
@@ -224,6 +226,7 @@ impl Bvh {
         index: usize,
         point: Bounds,
         horizon: f64,
+        includes: &impl Fn(&Triangle) -> bool,
         best: &mut Option<(Witness, usize)>,
         numeric: &mut bool,
         work: &mut Work<'_>,
@@ -241,13 +244,15 @@ impl Bvh {
                 children.swap(0, 1);
             }
             for child in children {
-                self.point_at(triangles, child, point, horizon, best, numeric, work)?;
+                self.point_at(
+                    triangles, child, point, horizon, includes, best, numeric, work,
+                )?;
             }
         } else {
             for item in &self.order[node.range.clone()] {
                 let triangle = &triangles[item.index];
                 let upper = best.map_or(horizon, |(found, _)| found.distance);
-                if triangle.bounds.distance_lower(point) <= upper {
+                if includes(triangle) && triangle.bounds.distance_lower(point) <= upper {
                     work.check_triangle()?;
                     match distance::point_triangle(point.min, triangle) {
                         Ok(witness) if witness.distance <= horizon => {
