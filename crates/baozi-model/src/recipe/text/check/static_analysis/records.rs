@@ -1,12 +1,13 @@
 use crate::recipe::ALIGN_AXES_REQUIRED;
 use crate::recipe::metadata::{
     BareNameRule, Discriminator, FieldDescriptor, FieldShape, MutualExclusionGroup, RecordKind,
-    SlotDescriptor, ValueDimension,
+    SlotDescriptor,
 };
 use crate::recipe::text::sugar::{
     ALIGN_AXES, Selector, accepts_inline_shape, accepts_literal_tag, bzi_record as record,
-    field_alias, flattened_record, inferred_segments, record_literal_tag, selector_expression,
-    socket_gap_field, uniform_radius, value_layouts,
+    field_alias, flattened_record, inferred_segments, place_on_top_field, record_literal_tag,
+    selector_expression, socket_gap_field, texture_factor, uniform_radius, value_layouts,
+    variant_message,
 };
 
 use crate::recipe::text::sugar::Rule;
@@ -17,7 +18,7 @@ use super::*;
 pub(super) enum RecordTask<'a> {
     Value(&'a Value, Rule),
     Fields(&'a [Field], Rule, Option<Token>, Option<&'a str>, TextSpan),
-    Slot(&'a Value, SlotDescriptor, ValueDimension),
+    Slot(&'a Value, SlotDescriptor, Option<&'static str>),
     Splice(SpliceTask<'a>),
     Unknown(&'a Value),
     Dynamic(&'a Value),
@@ -35,7 +36,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     && name == "description"
                 {
                     if !descriptor.nullable || !self.is_null(&field.value) {
-                        self.slot(&field.value, descriptor.slot, descriptor.slot.dimension)?;
+                        self.slot(&field.value, descriptor.slot, Some(descriptor.name))?;
                     }
                 } else if matches!(field.value.kind, Form::Param(_) | Form::Expr(_)) {
                     self.error(
@@ -90,8 +91,8 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     RecordTask::Fields(fields, rule, tag, injected, span) => {
                         self.check_fields(fields, rule, tag, injected, span, &mut stack)?;
                     }
-                    RecordTask::Slot(value, slot, dim) => {
-                        self.nested(value.span, |a| a.slot_inner(value, slot, dim, &mut stack))?;
+                    RecordTask::Slot(value, slot, field) => {
+                        self.nested(value.span, |a| a.slot_inner(value, slot, field, &mut stack))?;
                     }
                     RecordTask::Splice(task) => self.splice_task(task, &mut count, &mut stack)?,
                     RecordTask::Dynamic(value) => {
@@ -260,7 +261,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     self.error(
                         "bzi.unknown_enum",
                         token.span,
-                        "expected a unit variant of this Recipe enum",
+                        variant_message(record(kind), &tag, |variant| variant.fields.is_empty()),
                     )
                 }
             }
@@ -335,7 +336,11 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         if let Some(variant) = variant
             && descriptor.variant(variant).is_none()
         {
-            self.error("bzi.unknown_variant", span, "unknown Recipe record variant")?;
+            return self.error(
+                "bzi.unknown_variant",
+                tag.map_or(span, |token| token.span),
+                variant_message(descriptor, variant, |_| true),
+            );
         }
         let flat = flattened_record(kind, variant);
         let using_flat = if let Some(flat) = flat {
@@ -373,7 +378,8 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         let mut seen = BTreeMap::new();
         let pending = stack.len();
         for (index, (field, name)) in fields.iter().zip(&keys).enumerate() {
-            let name = name.as_ref();
+            let factor = texture_factor(kind, variant, name);
+            let name = factor.map_or(name.as_ref(), |factor| factor.wire_key);
             if name.contains(['{', '}']) {
                 self.dynamic_field(field, stack)?;
                 continue;
@@ -384,6 +390,10 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             };
             self.seen_field(&mut seen, name, &field.value, key_span)?;
             if assembly && self.assembly_placement_field(name, &field.value)? {
+                continue;
+            }
+            if let Some(factor) = factor {
+                self.apply_rule(&field.value, Rule::TextureFactor(factor))?;
                 continue;
             }
             if uniform_index == Some(index) {
@@ -418,6 +428,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             }
             if let Some(metadata) = descriptor
                 .field(variant, name)
+                .or_else(|| place_on_top_field(kind, variant, name))
                 .or_else(|| socket_gap_field(kind, variant, name))
                 .or_else(|| {
                     descriptor
@@ -621,7 +632,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 self.error(
                     "bzi.unknown_variant",
                     field.value.span,
-                    "unknown externally tagged Recipe variant",
+                    variant_message(descriptor, name, |_| true),
                 )?;
                 self.queue(stack, RecordTask::Unknown(&field.value))?;
             }

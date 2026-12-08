@@ -1,5 +1,5 @@
 use super::super::types::Dim;
-use super::bzi_record;
+use super::{TextureFactor, bzi_record, place_on_top_field};
 use crate::recipe::metadata::{
     BareNameRule, Discriminator, FieldDescriptor, FieldShape, MarkerPermission, RecordDescriptor,
     ScalarWidth, SlotDescriptor, ValueDimension,
@@ -51,6 +51,7 @@ pub(in crate::recipe::text) enum Rule {
     Actuator(&'static FieldDescriptor, JointMotion),
     Physical(&'static FieldDescriptor, Dim),
     ParameterQuantity(&'static FieldDescriptor, Dim),
+    TextureFactor(TextureFactor),
 }
 
 pub(in crate::recipe::text) const PLAIN: Rule = Rule::Value(Dimension::Other);
@@ -140,7 +141,7 @@ impl Rule {
                 }
                 Some(slot)
             }
-            Self::Value(_) => None,
+            Self::Value(_) | Self::TextureFactor(_) => None,
         }
     }
 
@@ -271,6 +272,7 @@ impl Rule {
         let Some(field) = self
             .record_descriptor()
             .and_then(|record| record_field(record, variant, key))
+            .or_else(|| place_on_top_field(self.record_kind()?, variant, key))
         else {
             return PLAIN;
         };
@@ -286,19 +288,22 @@ impl Rule {
             return PLAIN;
         };
         let variant = (!op.is_empty()).then_some(op);
-        let field = record_field(record, variant, key).or_else(|| {
-            if variant.is_some() || !matches!(record.discriminator, Discriminator::Internal(_)) {
-                return None;
-            }
-            if matches!(self, Self::Parameter(_)) {
-                record.field(Some("float"), key)
-            } else {
-                record
-                    .variants
-                    .iter()
-                    .find_map(|variant| variant.field(key))
-            }
-        });
+        let field = record_field(record, variant, key)
+            .or_else(|| place_on_top_field(self.record_kind()?, variant, key))
+            .or_else(|| {
+                if variant.is_some() || !matches!(record.discriminator, Discriminator::Internal(_))
+                {
+                    return None;
+                }
+                if matches!(self, Self::Parameter(_)) {
+                    record.field(Some("float"), key)
+                } else {
+                    record
+                        .variants
+                        .iter()
+                        .find_map(|variant| variant.field(key))
+                }
+            });
         let Some(field) = field else {
             return PLAIN;
         };

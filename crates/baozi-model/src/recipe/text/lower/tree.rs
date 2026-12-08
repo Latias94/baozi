@@ -216,6 +216,10 @@ impl<'a> Lowerer<'a, '_> {
                         push(&mut tasks, Task::EndPlacement, self.ledger)?;
                     }
                     self.origin(id, value.span, key_span)?;
+                    if matches!(rule, Rule::TextureFactor(_)) {
+                        result = Some(self.leaf(value, rule, id)?);
+                        continue;
+                    }
                     if rule.is_selector()
                         && let Some(selector) = sugar::selector_expression(value, self.source)
                     {
@@ -302,6 +306,8 @@ impl<'a> Lowerer<'a, '_> {
                     if let Some(field) = frame.fields.next() {
                         let (mut key, key_span) = self.key(field, &field.value)?;
                         let record = frame.rule.record_kind();
+                        let factor = record
+                            .and_then(|kind| sugar::texture_factor(kind, frame.variant, &key));
                         let uniform = record
                             .is_some_and(|kind| sugar::uniform_radius(kind, frame.variant, &key));
                         let canonical = record
@@ -310,7 +316,8 @@ impl<'a> Lowerer<'a, '_> {
                                 let flat = frame.flat.as_ref()?;
                                 sugar::field_alias(flat.rule.record_kind()?, flat.variant, &key)
                             });
-                        if let Some(canonical) = canonical {
+                        if let Some(canonical) = factor.map(|factor| factor.wire_key).or(canonical)
+                        {
                             key = self.copy_string(canonical)?;
                         }
                         if frame.rule.is_frame_spec() && frame.variant == Some("explicit") {
@@ -346,6 +353,7 @@ impl<'a> Lowerer<'a, '_> {
                             };
                             (&frame.object, frame.id, rule)
                         };
+                        let rule = factor.map_or(rule, Rule::TextureFactor);
                         if rule.descriptor().is_none()
                             && (frame.rule.record_kind() == Some(Record::AxisAlign)
                                 || (frame.rule.record_kind() == Some(Record::Node)

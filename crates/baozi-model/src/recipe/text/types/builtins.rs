@@ -8,6 +8,7 @@ const FLOAT: Ty = Ty::Number(Dim::FLOAT);
 const ANGLE: Ty = Ty::Number(Dim::ANGLE);
 const LENGTH: Ty = Ty::Number(Dim::LENGTH);
 
+#[derive(Clone, Copy)]
 enum SketchSignature {
     Fixed(usize, &'static [SketchArg]),
     Transform(usize, &'static [(&'static str, SketchArg)]),
@@ -110,6 +111,31 @@ impl SketchSignature {
             expected.require(argument)?;
         }
         Ok(Ty::Profile)
+    }
+
+    fn arguments(&self) -> String {
+        let arguments = match self {
+            Self::Translate => return "profile, [length; 2] or profile, length, length".into(),
+            Self::Boolean(_) => return "profile, profile, ... or [profile]".into(),
+            Self::Fixed(min, args) => args
+                .iter()
+                .enumerate()
+                .map(|(i, arg)| arg.label(i >= *min))
+                .collect::<Vec<_>>(),
+            Self::Transform(min, args) => {
+                let mut parameters = vec!["profile".to_owned()];
+                parameters.extend(args.iter().enumerate().map(|(i, (name, arg))| {
+                    let parameter = format!("{name}: {}", arg.label(false));
+                    if i >= *min {
+                        format!("[{parameter}]")
+                    } else {
+                        parameter
+                    }
+                }));
+                parameters
+            }
+        };
+        arguments.join(", ")
     }
 }
 
@@ -293,6 +319,25 @@ fn duplicate_profile(span: TextSpan) -> TextError {
 }
 
 impl SketchArg {
+    fn label(&self, optional: bool) -> String {
+        let label = match self {
+            Self::Length => "length",
+            Self::Angle => "angle",
+            Self::Float => "float",
+            Self::Count => "int or uint",
+            Self::String => "string",
+            Self::Profile => "profile",
+            Self::Vector => "[length; 2]",
+            Self::Radii => "length or [length; 4]",
+            Self::Points => "point array",
+        };
+        if optional {
+            format!("[{label}]")
+        } else {
+            label.into()
+        }
+    }
+
     fn require(&self, actual: &Ty) -> Result<(), TypeError> {
         match self {
             Self::Length => require(&LENGTH, actual),
@@ -398,7 +443,42 @@ impl Builtin {
         }
     }
 
+    fn signature_description(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Sin | Self::Cos | Self::Tan => ("angle", "float"),
+            Self::Asin | Self::Acos => ("float", "angle"),
+            Self::Atan2 => ("y: T, x: T", "angle"),
+            Self::Hypot | Self::Min | Self::Max => ("T, T", "T"),
+            Self::Sqrt => (
+                "number with even exponents and no angle",
+                "square root dimension",
+            ),
+            Self::ArcLength => ("length, angle", "length"),
+            Self::Lerp => ("T, T, float", "T"),
+            Self::ApproxEq => ("T, T, T", "bool"),
+            Self::Abs => ("number", "same dimension"),
+            Self::Floor | Self::Ceil | Self::Round => (
+                "int, uint, float, length or angle",
+                "int, uint, length or angle",
+            ),
+            Self::Clamp => ("value: T, min: T, max: T", "T"),
+            Self::Uint => ("float", "uint"),
+            Self::Float => ("float", "float"),
+        }
+    }
+
     fn signature<'a>(
+        self,
+        name: &str,
+        args: impl ExactSizeIterator<Item = &'a Ty>,
+    ) -> Result<Ty, TypeError> {
+        self.check_signature(name, args).map_err(|error| {
+            let (arguments, result) = self.signature_description();
+            error.with_signature(format_args!("{name}({arguments}) -> {result}"))
+        })
+    }
+
+    fn check_signature<'a>(
         self,
         name: &str,
         mut args: impl ExactSizeIterator<Item = &'a Ty>,
@@ -507,7 +587,10 @@ pub(in crate::recipe::text) fn is_builtin(name: &str) -> bool {
 
 pub(in crate::recipe::text) fn type_builtin(name: &str, args: &[Ty]) -> Result<Ty, TypeError> {
     if let Some(sketch) = SketchSignature::named(name) {
-        sketch.signature(name, args)
+        sketch.signature(name, args).map_err(|error| {
+            let arguments = sketch.arguments();
+            error.with_signature(format_args!("{name}({arguments}) -> profile"))
+        })
     } else if let Some(rotation) = super::rotations::Rotation::named(name) {
         rotation.signature(name, args.iter())
     } else {

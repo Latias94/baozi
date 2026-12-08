@@ -11,6 +11,7 @@ mod static_analysis;
 pub use graph::check_recipe_graph;
 pub(super) use graph::refine_mesh_error;
 pub(in crate::recipe) use graph::validate_frame_dependencies;
+pub(super) use graph::validate_placement_symbols;
 pub(super) use static_analysis::{analyze, boundary_type, statement_span};
 
 /// One active iteration in the authored integer domain.

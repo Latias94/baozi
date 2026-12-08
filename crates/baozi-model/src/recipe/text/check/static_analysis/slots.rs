@@ -1,8 +1,10 @@
+use std::ops::{Bound, RangeBounds};
+
 use crate::recipe::metadata::{
     BareNameRule, FieldDescriptor, FieldShape, MarkerPermission, RecordKind, ScalarWidth,
-    SlotDescriptor, ValueDimension,
+    SlotDescriptor, ValueConstraint, ValueDimension,
 };
-use crate::recipe::text::sugar::Rule;
+use crate::recipe::text::sugar::{Rule, enum_message};
 
 use super::constants::bare_number;
 use super::record_splices::{Element, SpliceTask};
@@ -35,12 +37,23 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 this.queue(stack, RecordTask::Value(value, rule))
             })
         } else {
-            self.queue(stack, RecordTask::Slot(value, slot, slot.dimension))
+            self.queue(stack, RecordTask::Slot(value, slot, Some(field.name)))
         }
     }
 
     pub(super) fn apply_rule(&mut self, value: &'ast Value, rule: Rule) -> Result<(), TextError> {
-        if let Some(slot) = rule.slot() {
+        if let Rule::TextureFactor(factor) = rule {
+            let fact = self.expression(value)?;
+            let float = Ty::Number(Dim::FLOAT);
+            self.require(&float, &fact, value.span)?;
+            if let Some(fact) = fact
+                && float.accepts(&fact.ty)
+                && let Some(amount) = fact.constant.and_then(Constant::number)
+                && let Err(error) = factor.thousandths(amount, value.span)
+            {
+                self.out.error(error, self.ledger)?;
+            }
+        } else if let Some(slot) = rule.slot() {
             if !self.is_null(value)
                 || !rule
                     .descriptor()
@@ -49,7 +62,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 if let Some(dim) = rule.physical_dim() {
                     self.physical_slot(value, slot, dim)?;
                 } else {
-                    self.slot(value, slot, slot.dimension)?;
+                    self.slot(value, slot, rule.descriptor().map(|field| field.name))?;
                 }
             }
         } else {
@@ -81,18 +94,19 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         &mut self,
         value: &'ast Value,
         slot: SlotDescriptor,
-        dimension: ValueDimension,
+        field: Option<&'static str>,
     ) -> Result<(), TextError> {
-        self.record_walk(RecordTask::Slot(value, slot, dimension))
+        self.record_walk(RecordTask::Slot(value, slot, field))
     }
 
     pub(super) fn slot_inner(
         &mut self,
         value: &'ast Value,
         slot: SlotDescriptor,
-        dimension: ValueDimension,
+        field: Option<&'static str>,
         stack: &mut RecordStack<'ast>,
     ) -> Result<(), TextError> {
+        let dimension = slot.dimension;
         if crate::recipe::text::sugar::axis_slot(slot)
             && crate::recipe::text::sugar::signed_axis(value, self.source).is_some()
         {
@@ -126,10 +140,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     if let Key::Token(token) = field.key {
                         self.interpolation(token)?;
                     }
-                    self.queue(
-                        stack,
-                        RecordTask::Slot(&field.value, *element, element.dimension),
-                    )?;
+                    self.queue(stack, RecordTask::Slot(&field.value, *element, None))?;
                 }
                 return Ok(());
             }
@@ -148,7 +159,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 BareNameRule::TextLiteral | BareNameRule::EnumToken
                     if matches!(token.kind, Kind::Ident | Kind::String) =>
                 {
-                    self.text_slot(token, slot)?;
+                    self.text_slot(token, slot, field)?;
                     return Ok(());
                 }
                 BareNameRule::DefRef | BareNameRule::MaterialRef if path => {}
@@ -183,6 +194,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         ) {
             if bare_number(value, self.source) {
                 let fact = self.expression(value)?;
+                self.field_range(field, slot.constraint, &fact, value.span)?;
                 if dimension != ValueDimension::AreaSquareMeters
                     && fact
                         .as_ref()
@@ -217,6 +229,15 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         }
         let actual = self.expression(value)?;
         if let Some(expected) = expected {
+            let expected = if dimension == ValueDimension::Seconds
+                && let Some(actual) = &actual
+                && let Some(float) = self.slot_type(slot, ValueDimension::Unitless)?
+                && float.accepts(&actual.ty)
+            {
+                float
+            } else {
+                expected
+            };
             if matches!(value.kind, Form::Number { .. })
                 && actual
                     .as_ref()
@@ -230,6 +251,12 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 );
             }
             self.require(&expected, &actual, value.span)?;
+            if actual
+                .as_ref()
+                .is_some_and(|fact| expected.accepts(&fact.ty))
+            {
+                self.field_range(field, slot.constraint, &actual, value.span)?;
+            }
         } else if actual.is_some() {
             self.error(
                 "bzi.type_mismatch",
@@ -260,9 +287,9 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             (FieldShape::Record(RecordKind::Profile), _) => Ty::Profile,
             (FieldShape::Record(RecordKind::Path), _) => Ty::Path,
             (FieldShape::FixedArray { length, element }, _) => {
-                return self.array_type(*element, Some(length));
+                return self.array_type(*element, Some(length), dimension);
             }
-            (FieldShape::Array(element), _) => return self.array_type(*element, None),
+            (FieldShape::Array(element), _) => return self.array_type(*element, None, dimension),
             _ => return Ok(None),
         };
         Ok(Some(scalar))
@@ -272,8 +299,14 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         &mut self,
         element: SlotDescriptor,
         length: Option<usize>,
+        dimension: ValueDimension,
     ) -> Result<Option<Ty>, TextError> {
-        let Some(element) = self.slot_type(element, element.dimension)? else {
+        let dimension = if element.dimension == ValueDimension::Seconds {
+            dimension
+        } else {
+            element.dimension
+        };
+        let Some(element) = self.slot_type(element, dimension)? else {
             return Ok(None);
         };
         self.ledger.charge_memory(size_of::<Ty>())?;
@@ -349,7 +382,12 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         Ok(())
     }
 
-    fn text_slot(&mut self, token: Token, slot: SlotDescriptor) -> Result<(), TextError> {
+    fn text_slot(
+        &mut self,
+        token: Token,
+        slot: SlotDescriptor,
+        field: Option<&str>,
+    ) -> Result<(), TextError> {
         if token.kind == Kind::Ident {
             self.legacy_name(token)?;
             if self.lexical_role(self.text(token)).is_some() {
@@ -371,7 +409,47 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             self.error(
                 "bzi.unknown_enum",
                 token.span,
-                "unknown token for this Recipe enum",
+                enum_message(field, &name, choices.iter().copied()),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn field_range(
+        &mut self,
+        field: Option<&str>,
+        constraint: ValueConstraint,
+        fact: &Fact,
+        span: TextSpan,
+    ) -> Result<(), TextError> {
+        if let (
+            Some(field),
+            ValueConstraint::Number {
+                min,
+                max,
+                allow_zero,
+            },
+        ) = (field, constraint)
+            && let Some(value) = fact
+                .as_ref()
+                .and_then(|fact| fact.constant)
+                .and_then(Constant::number)
+            && !(allow_zero && value == 0.0 || (min, max).contains(&value))
+        {
+            let range = match (min, max) {
+                (Bound::Included(min), Bound::Included(max)) => format!("in {min}..={max}"),
+                (Bound::Excluded(min), Bound::Included(max)) => {
+                    format!("greater than {min} and at most {max}")
+                }
+                (Bound::Included(min), Bound::Unbounded) => format!("at least {min}"),
+                (Bound::Excluded(min), Bound::Unbounded) => format!("greater than {min}"),
+                _ => format!("in the range {min:?} to {max:?}"),
+            };
+            let zero = if allow_zero { "zero or " } else { "" };
+            self.error(
+                "bzi.field_out_of_range",
+                span,
+                format!("`{field}` must be {zero}{range}, found {value}"),
             )?;
         }
         Ok(())

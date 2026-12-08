@@ -1,12 +1,13 @@
 use super::*;
 use crate::recipe::text::sugar::{frame_kind, node_layouts};
+use crate::recipe::text::types::FrameValue;
 
 impl Lowerer<'_, '_> {
     pub(in crate::recipe::text::lower) fn eval_frame(
         &mut self,
         head: Token,
         args: &[Value],
-        base: Option<Json>,
+        base: Option<FrameValue>,
         span: TextSpan,
     ) -> Result<Typed, TextError> {
         let name = head.text(self.source);
@@ -22,25 +23,33 @@ impl Lowerer<'_, '_> {
         let mut frame = Map::new();
         self.json_bytes.add(2)?;
         self.generated_field(&mut frame, id, "kind", kind, head.span)?;
+        let mut face_span = (kind == "face").then_some(span);
         let pipe_key = if let Some(base) = base {
-            self.generated_argument(&mut frame, id, "base", base, span)?;
+            face_span = base.face_span;
+            self.generated_argument(&mut frame, id, "base", base.json, span)?;
             Some("base")
         } else {
             None
         };
         let call = node_layouts(name).expect("frame constructor layout");
         self.call_fields(&mut frame, head, args, id, call, pipe_key)?;
+        if kind == "transform" && pipe_key.is_none() {
+            face_span = self.map.child_face_span(id, "base");
+        }
         self.json_bytes.len = bytes;
         let value = Json::Object(frame);
         // Repeated expansion can compose frames without nesting the source syntax.
         super::super::super::check_lowered_depth(&value, 0)?;
         Ok(Typed {
             ty: Ty::Frame,
-            value: Val::Frame(value),
+            value: Val::Frame(FrameValue {
+                json: value,
+                face_span,
+            }),
         })
     }
 
-    pub(super) fn eval_rounded_path(
+    pub(super) fn eval_path(
         &mut self,
         head: Token,
         args: &[Value],

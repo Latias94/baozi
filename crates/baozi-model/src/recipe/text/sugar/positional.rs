@@ -43,7 +43,6 @@ impl PositionalArg {
 pub(in crate::recipe::text) struct PositionalLayout {
     args: &'static [PositionalArg],
     pub(in crate::recipe::text) copy_first_to: Option<&'static str>,
-    requires_pipe: bool,
 }
 
 impl PositionalLayout {
@@ -52,7 +51,7 @@ impl PositionalLayout {
         pipe_key: Option<&str>,
     ) -> Option<&'static [PositionalArg]> {
         let Some(key) = pipe_key else {
-            return (!self.requires_pipe).then_some(self.args);
+            return Some(self.args);
         };
         let (first, tail) = self.args.split_first()?;
         matches!(first, Field(field) if *field == key).then_some(tail)
@@ -87,7 +86,6 @@ macro_rules! args {
         PositionalLayout {
             args: &[$($arg),*],
             copy_first_to: None,
-            requires_pipe: false,
         }
     };
 }
@@ -140,7 +138,6 @@ pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
             PositionalLayout {
                 args: &[Field("radius_bottom"), Field("height"), Field("segments")],
                 copy_first_to: Some("radius_top"),
-                requires_pipe: false,
             },
             args![Field("radius_bottom"), Field("radius_top"), Field("height"), Field("segments")],
         ],
@@ -262,14 +259,8 @@ pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
         "mirror" => &[args![Field("source"), Field("axis")]],
         "collision_proxy" => &[args![Field("source"), Field("kind")]],
         "place_on_top" => &[
-            PositionalLayout {
-                requires_pipe: true,
-                ..args![Field("target"), Field("child")]
-            },
-            PositionalLayout {
-                requires_pipe: true,
-                ..args![Field("target"), Field("child"), Field("gap")]
-            },
+            args![Field("target"), Field("child")],
+            args![Field("target"), Field("child"), Field("gap")],
         ],
     };
     Some(NamedCall {

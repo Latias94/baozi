@@ -33,6 +33,9 @@ mod shortcuts;
 mod syntax;
 mod tree;
 
+#[cfg(test)]
+mod tests;
+
 pub(super) struct Lowered {
     pub(super) value: Json,
     pub(super) overrides: BTreeMap<String, ParamValue>,

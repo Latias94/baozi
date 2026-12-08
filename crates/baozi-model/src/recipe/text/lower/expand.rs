@@ -36,7 +36,6 @@ pub(super) struct Iterations {
 
 pub(super) struct Iteration<'a> {
     index: Option<&'a str>,
-    item_binding: Option<usize>,
     pub(super) label: &'a str,
     pub(super) value: LoopIterValue,
 }
@@ -65,19 +64,6 @@ impl<'a> Lowerer<'a, '_> {
             .iter()
             .rev()
             .find_map(|frame| (frame.index == Some(name)).then_some(frame.value))
-    }
-
-    pub(super) fn is_collection_item(&self, name: &str) -> bool {
-        let Some(index) = self.bindings[self.binding_base..]
-            .iter()
-            .rposition(|(key, _)| key == name)
-        else {
-            return false;
-        };
-        let binding = self.binding_base + index;
-        self.scope[self.loop_base..]
-            .iter()
-            .any(|frame| frame.item_binding == Some(binding))
     }
 
     pub(super) fn iterations<T>(&mut self, repeat: &Repeat<T>) -> Result<Iterations, TextError> {
@@ -219,7 +205,7 @@ impl<'a> Lowerer<'a, '_> {
             RepeatInput::Range { .. } => Some(variable),
             RepeatInput::Collection { index, .. } => index.map(|token| token.text(self.source)),
         };
-        let item_binding = if let Some((ty, items)) = &mut iterations.items {
+        if let Some((ty, items)) = &mut iterations.items {
             let value = items.next().expect("one item per iteration");
             super::eval::charge_type(ty, self.ledger)?;
             let item = Typed {
@@ -227,18 +213,13 @@ impl<'a> Lowerer<'a, '_> {
                 value,
             };
             let key = self.copy_string(variable)?;
-            let binding = self.bindings.len();
             push(&mut self.bindings, (key, item), self.ledger)?;
-            Some(binding)
-        } else {
-            None
-        };
+        }
         let loop_site = self.site_ordinal(syntax::SiteKind::Loop, token.span)?;
         push(
             &mut self.scope,
             Iteration {
                 index,
-                item_binding,
                 label: index.unwrap_or(variable),
                 value,
             },

@@ -16,10 +16,12 @@ use crate::socket::{BuiltInAnchor, Socket, SocketFrame, SocketRef};
 mod frames;
 mod modifiers;
 mod rigs;
+mod symbols;
 mod targets;
 
 pub(in crate::recipe) use frames::validate_frame_dependencies;
 pub(in crate::recipe::text) use modifiers::refine_mesh_error;
+pub(in crate::recipe::text) use symbols::validate_placement_symbols;
 
 #[cfg(test)]
 mod tests;

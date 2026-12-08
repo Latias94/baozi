@@ -7,6 +7,8 @@ use crate::recipe::{InstanceNode, NodeDef, Recipe};
 
 use super::{LoopIterValue, charge_map_entry, push};
 
+mod frame_errors;
+
 /// Half-open UTF-8 byte offsets into the original BZI text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextSpan {
@@ -115,6 +117,7 @@ pub struct TextSourceMap {
 #[derive(Debug, Default)]
 struct SourceNode {
     origin: Option<TextOrigin>,
+    face_span: Option<TextSpan>,
     iteration_context: Vec<(String, LoopIterValue)>,
     keys: BTreeMap<String, usize>,
     indices: BTreeMap<usize, usize>,
@@ -131,6 +134,10 @@ impl TextSourceMap {
     /// Finds the exact source origin of a lowered recipe path.
     /// Embedded overrides are indexed under `overrides` and their decoded name.
     pub fn get(&self, path: &[PathSegment]) -> Option<&TextOrigin> {
+        self.node_at(path)?.origin.as_ref()
+    }
+
+    fn node_at(&self, path: &[PathSegment]) -> Option<&SourceNode> {
         let mut node = self.nodes.first()?;
         for segment in path {
             let index = match segment {
@@ -139,7 +146,7 @@ impl TextSourceMap {
             }?;
             node = &self.nodes[*index];
         }
-        node.origin.as_ref()
+        Some(node)
     }
 
     pub(super) fn new(ledger: &mut ModelLedger) -> Result<Self, ModelError> {
@@ -227,6 +234,14 @@ impl TextSourceMap {
         self.nodes[id].origin = Some(origin);
     }
 
+    pub(super) fn set_face_span(&mut self, id: usize, span: Option<TextSpan>) {
+        self.nodes[id].face_span = span;
+    }
+
+    pub(super) fn child_face_span(&self, id: usize, key: &str) -> Option<TextSpan> {
+        self.nodes[*self.nodes[id].keys.get(key)?].face_span
+    }
+
     pub(super) fn set_iteration_context(
         &mut self,
         id: usize,
@@ -266,9 +281,20 @@ impl TextSourceMap {
     pub(in crate::recipe) fn located_error(
         &self,
         error: ModelError,
+        path: Vec<PathSegment>,
+        expression: Option<usize>,
+        key: bool,
+    ) -> TextError {
+        self.located_error_with_span(error, path, expression, key, None)
+    }
+
+    pub(super) fn located_error_with_span(
+        &self,
+        error: ModelError,
         mut path: Vec<PathSegment>,
         expression: Option<usize>,
         key: bool,
+        span: Option<TextSpan>,
     ) -> TextError {
         if expression.is_some()
             && self
@@ -283,14 +309,16 @@ impl TextSourceMap {
         let origin = (0..=path.len())
             .rev()
             .find_map(|len| self.get(&path[..len]));
-        let span = origin.map(|origin| {
-            if let Some(offset) = expression {
-                origin.expression_span(offset)
-            } else if key {
-                origin.key_span.unwrap_or(origin.span)
-            } else {
-                origin.span
-            }
+        let span = span.or_else(|| {
+            origin.map(|origin| {
+                if let Some(offset) = expression {
+                    origin.expression_span(offset)
+                } else if key {
+                    origin.key_span.unwrap_or(origin.span)
+                } else {
+                    origin.span
+                }
+            })
         });
         let iteration_context = self.iteration_context(&path);
         let error = TextError {
@@ -386,13 +414,12 @@ impl TextError {
     }
 
     pub(super) fn coded(code: &'static str, span: TextSpan, message: impl Into<String>) -> Self {
-        Self {
-            details: Some(Box::new(DiagnosticDetails {
-                code: Some(code),
-                ..DiagnosticDetails::default()
-            })),
-            ..Self::invalid(span, message)
-        }
+        Self::invalid(span, message).with_code(code)
+    }
+
+    pub(super) fn with_code(mut self, code: &'static str) -> Self {
+        self.details.get_or_insert_with(Default::default).code = Some(code);
+        self
     }
 
     pub(super) fn with_source(mut self, source: &str) -> Self {
@@ -450,7 +477,7 @@ impl std::error::Error for TextError {
     }
 }
 
-fn placement_indices(group: Option<&str>, indices: &[usize]) -> Vec<PathSegment> {
+pub(super) fn placement_indices(group: Option<&str>, indices: &[usize]) -> Vec<PathSegment> {
     let mut path = if let Some(group) = group {
         vec![
             PathSegment::Key("defs".into()),

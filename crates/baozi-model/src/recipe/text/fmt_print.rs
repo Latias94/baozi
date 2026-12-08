@@ -290,7 +290,11 @@ impl<'source> Printer<'source> {
             self.layout.line("", indent, Break::Hard(lines), output)?;
         } else if soft {
             let kind = match left.kind {
-                Kind::Plus | Kind::Minus | Kind::Star | Kind::Slash if !left.unary => Break::Fill,
+                Kind::Plus | Kind::Minus | Kind::Star | Kind::Slash | Kind::Percent
+                    if !left.unary =>
+                {
+                    Break::Fill
+                }
                 _ => Break::Soft,
             };
             self.layout.line(flat, indent, kind, output)?;
@@ -492,6 +496,7 @@ fn break_after(atom: Atom<'_>) -> bool {
                 | Kind::Minus
                 | Kind::Star
                 | Kind::Slash
+                | Kind::Percent
         )
         && !atom.leading_pipe
 }

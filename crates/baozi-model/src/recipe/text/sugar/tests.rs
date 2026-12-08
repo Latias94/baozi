@@ -250,7 +250,13 @@ fn flat_records_and_pipe_shortcuts_keep_the_canonical_keys() {
         Some(DefaultHint::Float(0.0))
     );
     let call = node_layouts("place_on_top").unwrap();
-    assert!(call.layouts[0].arguments(None).is_none());
+    assert_eq!(
+        call.layout(2, None).unwrap().1,
+        [
+            PositionalArg::Field("target"),
+            PositionalArg::Field("child")
+        ]
+    );
     assert_eq!(
         call.layout(2, Some(placement_pipe.target.name)).unwrap().1,
         [PositionalArg::Field("child"), PositionalArg::Field("gap")]

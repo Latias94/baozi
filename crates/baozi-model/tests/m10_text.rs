@@ -140,8 +140,10 @@ tube = sweep {
         }
     ));
 
-    let source = "bzi 1\nlet invalid = arc_path([0,0,0], 50mm, [0,1,0], [1,0,0], 90deg, 8)\n";
-    assert!(check(source).lowered_digest.is_none());
+    let source = "bzi 1\nlet valid = arc_path([0,0,0], 50mm, [0,1,0], [1,0,0], 90deg, 8)\n";
+    assert!(check(source).lowered_digest.is_some());
+    let bad = "bzi 1\nlet invalid = arc_path([0,0,0], 50mm)\n";
+    assert!(check(bad).lowered_digest.is_none());
 }
 
 #[test]

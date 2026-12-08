@@ -124,6 +124,19 @@ impl Dim {
         }
         Ok(Self::new(self.len / 2, self.mass / 2, self.time / 2, 0))
     }
+
+    pub(super) fn angle_bridge(self, actual: Self) -> Option<&'static str> {
+        if (self.len, self.mass, self.time) != (actual.len, actual.mass, actual.time) {
+            return None;
+        }
+        match i16::from(actual.ang) - i16::from(self.ang) {
+            1 => Some("Divide by 1rad (e.g. `x / 1rad`)"),
+            2 => Some("Divide by 1rad twice (e.g. `x / (1rad * 1rad)`)"),
+            -1 => Some("Multiply by 1rad (e.g. `x * 1rad`)"),
+            -2 => Some("Multiply by 1rad twice (e.g. `x * 1rad * 1rad`)"),
+            _ => None,
+        }
+    }
 }
 
 fn dimension_overflow() -> TypeError {
@@ -139,6 +152,7 @@ impl From<ValueDimension> for Dim {
             ValueDimension::LengthMeters => Self::LENGTH,
             ValueDimension::AngleDegrees => Self::ANGLE,
             ValueDimension::AreaSquareMeters => Self::AREA,
+            ValueDimension::Seconds => Self::TIME,
             _ => Self::FLOAT,
         }
     }

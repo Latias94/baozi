@@ -89,7 +89,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                         "recipe name must be a string",
                     )?;
                 } else if !self.is_null(value) {
-                    self.slot(value, field.slot, field.slot.dimension)?;
+                    self.slot(value, field.slot, Some(field.name))?;
                 }
             }
             Statement::Define { name, stages } => {
@@ -162,7 +162,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 let field = record(RecordKind::Recipe)
                     .field(None, "roots")
                     .expect("Recipe.roots");
-                self.slot(value, field.slot, field.slot.dimension)?;
+                self.slot(value, field.slot, Some(field.name))?;
             }
             Statement::Let { name, ty, value } => self.let_binding(*name, ty.as_ref(), value)?,
             Statement::Assert { condition, message } => {
@@ -245,7 +245,8 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             }
         } else if let Some(symbol) = fact.as_mut() {
             self.charge_ty(&symbol.ty)?;
-            symbol.ty = symbol.ty.collapse();
+            symbol.ty = symbol.ty.binding_type();
+            symbol.constant = symbol.constant.and_then(|value| value.for_type(&symbol.ty));
         }
         self.bind(name, Role::Let, fact)
     }

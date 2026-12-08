@@ -114,10 +114,23 @@ fn builtins_and_geometry_shortcuts_cannot_be_shadowed() {
 }
 
 #[test]
-fn bare_document_slot_ignores_top_level_let_of_same_name() {
+fn top_level_let_cannot_shadow_same_scope_shape_def() {
     let source = "bzi 1\nparam enabled: bool = true\nbase = box(1,1,1)\nother = box(2,2,2)\nlet base = other\nroot {source: base}\n";
-    let parsed = parse(source, true);
-    assert_eq!(parsed.recipe().roots[0].source.as_deref(), Some("base"));
+    let budget = ModelBudget::default();
+    let error = parse_recipe_bzi_with_params(
+        source,
+        &BTreeMap::from([("enabled".into(), ParamValue::Bool(true))]),
+        &budget,
+        &TextParseBudget::for_model(&budget),
+        &TemplateBudget::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), Some("bzi.duplicate_binding"));
+
+    let scoped = "bzi 1\nparam enabled: bool = true\nbase = box(1,1,1)\nother = box(2,2,2)\nif enabled { let base = other\n root {source: base} }\nroot {source: base}\n";
+    let parsed = parse(scoped, true);
+    assert_eq!(parsed.recipe().roots[0].source.as_deref(), Some("other"));
+    assert_eq!(parsed.recipe().roots[1].source.as_deref(), Some("base"));
 }
 
 #[test]

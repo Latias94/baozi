@@ -108,7 +108,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     let sum = previous.and_then(|n| n.checked_add(1));
                     self.queue_splice(stack, SpliceTask::Items(rest, element, sum))?;
                     let task = match element {
-                        Element::Slot(slot) => RecordTask::Slot(value, *slot, slot.dimension),
+                        Element::Slot(slot) => RecordTask::Slot(value, *slot, None),
                         Element::Placement => {
                             RecordTask::Value(value, Rule::Record(RecordKind::Placement))
                         }

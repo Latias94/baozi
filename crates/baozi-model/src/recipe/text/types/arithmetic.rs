@@ -24,6 +24,12 @@ pub(in crate::recipe::text) fn type_binary(
             Ok(Ty::Bool)
         }
         "+" | "-" => Ok(common_number(left, right)?.collapse()),
+        "%" => {
+            let dimensionless = Ty::Number(Dim::FLOAT);
+            require(&dimensionless, left)?;
+            require(&dimensionless, right)?;
+            Ok(common_number(left, right)?.collapse())
+        }
         "*" | "/" if left.is_integer() && right.is_integer() => {
             let integer = common_number(left, right)?.collapse();
             Ok(if op == "*" {
@@ -61,6 +67,9 @@ pub(in crate::recipe::text) fn eval_binary(
     right: Typed,
 ) -> Result<Typed, TypeError> {
     let ty = type_binary(op, &left.ty, &right.ty)?;
+    if op == "%" && matches!(right.value, Val::Int(0) | Val::Uint(0) | Val::Number(0.0)) {
+        return Err(math::MathError::DivisionByZero.into());
+    }
     let value = match op {
         // The AST evaluator handles short-circuiting before evaluating operands.
         "&&" | "||" => {
@@ -89,6 +98,7 @@ pub(in crate::recipe::text) fn eval_binary(
                 "-" => math::finite(a - b)?,
                 "*" => math::finite(a * b)?,
                 "/" => math::div_f64(a, b)?,
+                "%" => math::finite(a % b)?,
                 _ => return Err(unknown_operator(op)),
             })
         }
@@ -100,12 +110,14 @@ pub(in crate::recipe::text) fn eval_binary(
                     "+" => math::checked_add_i64(a, b)?,
                     "-" => math::checked_sub_i64(a, b)?,
                     "*" => math::checked_mul_i64(a, b)?,
+                    "%" => a.wrapping_rem(b),
                     _ => return Err(unknown_operator(op)),
                 }),
                 (Val::Uint(a), Val::Uint(b)) => Val::Uint(match op {
                     "+" => math::checked_add_u64(a, b)?,
                     "-" => math::checked_sub_u64(a, b)?,
                     "*" => math::checked_mul_u64(a, b)?,
+                    "%" => a % b,
                     _ => return Err(unknown_operator(op)),
                 }),
                 _ => return Err(TypeError::invalid_value()),

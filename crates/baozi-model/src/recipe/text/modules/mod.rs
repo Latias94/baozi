@@ -427,12 +427,14 @@ impl Loader<'_, '_> {
                 name,
                 ..
             }) => (*name, Export::Texture),
-            Item::Entry(Statement::UpAxis(_)) => return Ok(()),
+            Item::Entry(Statement::UpAxis(_) | Statement::Assert { .. }) | Item::Assert { .. } => {
+                return Ok(());
+            }
             _ => {
                 return Err(TextError::coded(
                     "bzi.module_forbidden_item",
                     super::check::statement_span(item),
-                    "imported modules may declare only `let`, `fn`, `part`, `assembly`, `material`, `texture`, `use`, and `option up_axis`",
+                    "imported modules may contain only `let`, `fn`, `part`, `assembly`, `material`, `texture`, `use`, `assert`, and `option up_axis`",
                 ));
             }
         };

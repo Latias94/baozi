@@ -83,6 +83,13 @@ impl Lowerer<'_, '_> {
                     "assembly prefix must be a string",
                 ));
             };
+            if !prefix.is_empty() && !super::super::super::lexer::plain_ident(&prefix) {
+                return Err(TextError::coded(
+                    "bzi.invalid_assembly_prefix",
+                    value.span,
+                    "assembly prefix must be empty or match [A-Za-z_][A-Za-z0-9_]*",
+                ));
+            }
             return Ok(prefix);
         }
         let index = self.next_assembly_prefix;

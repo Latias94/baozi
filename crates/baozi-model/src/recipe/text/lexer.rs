@@ -38,6 +38,7 @@ pub(crate) enum Kind {
     Minus,
     Star,
     Slash,
+    Percent,
     Caret,
     Arrow,
     Dot,
@@ -312,6 +313,7 @@ impl Lexer<'_, '_> {
             b'-' => self.pair(b'>', Kind::Arrow, Kind::Minus),
             b'*' => Kind::Star,
             b'/' => Kind::Slash,
+            b'%' => Kind::Percent,
             b'^' => Kind::Caret,
             b'.' if self.peek() == Some(b'.') => {
                 self.offset += 1;

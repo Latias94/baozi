@@ -112,9 +112,10 @@ impl<'a> Lowerer<'a, '_> {
                 self.eval_frame(*head, args, None, span)
             }
             Form::Call(head, args)
-                if head.text(self.source) == "polyline_3d" && self.callable(*head).is_none() =>
+                if sugar::path_constructor(head.text(self.source)).is_some()
+                    && self.callable(*head).is_none() =>
             {
-                self.eval_rounded_path(*head, args, span)
+                self.eval_path(*head, args, span)
             }
             Form::Call(head, args) if self.callable(*head).is_some() => {
                 self.call(*head, args, span)
@@ -569,7 +570,7 @@ impl<'a> Lowerer<'a, '_> {
         let value = self.eval(expr)?;
         charge_type(&value.ty, self.ledger)?;
         let expected = annotation.map_or_else(
-            || Ok(value.ty.collapse()),
+            || Ok(value.ty.binding_type()),
             |ty| boundary_type(self.source, ty),
         )?;
         charge_type(&expected, self.ledger)?;
@@ -667,9 +668,8 @@ pub(super) fn charge_value(value: &Val, ledger: &mut ModelLedger) -> Result<(), 
         Val::String(name) | Val::Shape(name) | Val::Material(name) => {
             ledger.charge_memory(name.len())
         }
-        Val::Profile(value) | Val::Path(value) | Val::Frame(value) => {
-            decode::charge_decode(ledger, value)
-        }
+        Val::Profile(value) | Val::Path(value) => decode::charge_decode(ledger, value),
+        Val::Frame(value) => decode::charge_decode(ledger, &value.json),
         _ => Ok(()),
     }
 }
@@ -695,6 +695,7 @@ pub(super) fn operator(kind: Kind) -> &'static str {
         Kind::Minus => "-",
         Kind::Star => "*",
         Kind::Slash => "/",
+        Kind::Percent => "%",
         Kind::EqualEqual => "==",
         Kind::NotEqual => "!=",
         Kind::Less => "<",

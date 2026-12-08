@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use super::{NamedCall, PositionalArg, PositionalLayout, Record};
+use super::{NamedCall, PositionalArg, PositionalLayout, Record, Rule};
 use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
 use crate::recipe::metadata::{Discriminator, FieldDescriptor};
@@ -8,8 +8,8 @@ use crate::recipe::text::lexer::{Kind, Token};
 use crate::recipe::text::parameters::decode_text;
 use crate::recipe::text::parser::{Form, Value};
 use crate::recipe::text::sugar::{
-    ALIGN_AXES, FlattenedRecord, bzi_record, field_alias, flattened_record, inferred_segments,
-    uniform_radius,
+    ALIGN_AXES, FlattenedRecord, TextureFactor, bzi_record, field_alias, flattened_record,
+    inferred_segments, place_on_top_field, texture_factor, uniform_radius,
 };
 use crate::recipe::text::{TextError, TextSpan, push};
 
@@ -35,9 +35,15 @@ pub(in crate::recipe::text) struct Keyword<'a> {
     pub(in crate::recipe::text) span: TextSpan,
     pub(in crate::recipe::text) flattened: bool,
     pub(in crate::recipe::text) uniform_radius: bool,
+    factor: Option<TextureFactor>,
 }
 
 impl Keyword<'_> {
+    pub(in crate::recipe::text) fn rule(&self) -> Rule {
+        self.factor
+            .map_or_else(|| Rule::from_field(self.field, None), Rule::TextureFactor)
+    }
+
     fn provides(&self, name: &str) -> bool {
         self.field.name == name || (self.uniform_radius && name == "radius_top")
     }
@@ -172,7 +178,9 @@ impl NamedCall {
         for arg in &named {
             control.check()?;
             ledger.charge_work(1)?;
-            let outer = lookup(self.record, Some(self.variant), &arg.name).filter(|field| {
+            let factor = texture_factor(self.record, Some(self.variant), &arg.name);
+            let key = factor.map_or(arg.name.as_ref(), |factor| factor.wire_key);
+            let outer = lookup(self.record, Some(self.variant), key).filter(|field| {
                 !matches!(bzi_record(self.record).discriminator,
                     Discriminator::Internal(tag) if tag.name == field.name)
             });
@@ -210,6 +218,7 @@ impl NamedCall {
                     span: arg.span,
                     flattened,
                     uniform_radius,
+                    factor,
                 },
                 ledger,
             )?;
@@ -308,6 +317,7 @@ fn lookup(record: Record, variant: Option<&str>, key: &str) -> Option<&'static F
     let descriptor = bzi_record(record);
     let key = field_alias(record, variant, key).unwrap_or(key);
     super::super::record_field(descriptor, variant, key)
+        .or_else(|| place_on_top_field(record, variant, key))
 }
 
 fn duplicate(key: &str, span: TextSpan) -> TextError {

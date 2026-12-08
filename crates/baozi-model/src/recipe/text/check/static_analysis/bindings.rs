@@ -105,6 +105,18 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         }
         let current = self.scopes.last().expect("scope exists");
         if let Some(previous) = current.get(name)
+            && matches!(
+                (role, previous.role),
+                (Role::Let, Role::Def) | (Role::Def, Role::Let)
+            )
+        {
+            return self.error(
+                "bzi.duplicate_binding",
+                token.span,
+                format!("`{name}` already has a binding in this scope; rename the `let` or shape definition"),
+            );
+        }
+        if let Some(previous) = current.get(name)
             && matches!(role, Role::Def | Role::Material | Role::Argument)
             && previous.role == role
             && !(role == Role::Def && self.caller.is_none() && name.contains('{'))

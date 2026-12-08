@@ -208,13 +208,26 @@ node { source: stock, name: housing,
         [[scene.roots[0], scene.roots[1]]]
     );
 
-    for (name, message) in [("missing", "unknown placement"), ("collar", "itself")] {
-        let invalid = source.replace("\"housing\"", &format!("\"{name}\""));
-        let error = compile(&parse(&invalid)).unwrap_err();
-        assert_eq!(error.kind, ModelErrorKind::InvalidRecipe);
-        assert!(error.message.contains("disable_collision_with"), "{error}");
-        assert!(error.message.contains(message), "{error}");
-    }
+    let missing = source.replace("\"housing\"", "\"missing\"");
+    let parse_error = parse_recipe_bzi(
+        &missing,
+        &ModelBudget::default(),
+        &TextParseBudget::default(),
+        &TemplateBudget::default(),
+    )
+    .unwrap_err();
+    assert_eq!(parse_error.error.kind, ModelErrorKind::UnknownReference);
+    assert!(
+        parse_error.error.message.contains("disable_collision_with")
+            && parse_error.error.message.contains("missing"),
+        "{parse_error}"
+    );
+
+    let self_ref = source.replace("\"housing\"", "\"collar\"");
+    let error = compile(&parse(&self_ref)).unwrap_err();
+    assert_eq!(error.kind, ModelErrorKind::InvalidRecipe);
+    assert!(error.message.contains("disable_collision_with"), "{error}");
+    assert!(error.message.contains("itself"), "{error}");
 }
 
 #[test]

@@ -56,6 +56,7 @@ impl Parser<'_, '_, '_> {
     fn dimension_product(&mut self, depth: usize, unit: bool) -> Result<Dim, TextError> {
         self.depth(depth)?;
         let mut dim = self.dimension_factor(depth, unit)?;
+        let mut divided = false;
         loop {
             let index = self.significant(self.cursor);
             let token = self.at(index);
@@ -64,6 +65,14 @@ impl Parser<'_, '_, '_> {
                 Kind::Slash => false,
                 _ => return Ok(dim),
             };
+            if divided {
+                return Err(TextError::coded(
+                    "bzi.ambiguous_dimension_type",
+                    token.span,
+                    "use parentheses after a dimension division (e.g. `kg / (m * m2)` or `(force / length) / time`), or use negative exponents (e.g. `kg * m^-1 * s^-1`)",
+                ));
+            }
+            divided = !multiply;
             self.step()?;
             self.cursor = index + 1;
             let right = self.dimension_factor(depth, unit)?;

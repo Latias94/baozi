@@ -120,7 +120,7 @@ pub(super) fn binding_power(kind: Kind) -> Option<u8> {
         | Kind::Greater
         | Kind::GreaterEqual => 4,
         Kind::Plus | Kind::Minus => 5,
-        Kind::Star | Kind::Slash => 6,
+        Kind::Star | Kind::Slash | Kind::Percent => 6,
         _ => return None,
     })
 }

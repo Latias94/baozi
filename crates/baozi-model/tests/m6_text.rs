@@ -129,7 +129,7 @@ fn loop_order_and_builtin_call_identity_survive_lowering() {
            for max in 0..2 {
                part_{max} = box($(max(1, $max) + max), 1, 1) | tag_faces(all, "lug_{max}{{x}}")
            }
-           root {source: body, name: first}
+           root {source: body, name: solo}
            root {source: body, children: [
                {source: body, name: first},
                for i in 0..2 { {source: part_{i}, name: "child_{i}"} },

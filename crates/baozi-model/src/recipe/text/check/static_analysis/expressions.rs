@@ -660,6 +660,7 @@ fn operator(kind: Kind) -> &'static str {
         Kind::Minus => "-",
         Kind::Star => "*",
         Kind::Slash => "/",
+        Kind::Percent => "%",
         Kind::Bang => "!",
         Kind::EqualEqual => "==",
         Kind::NotEqual => "!=",

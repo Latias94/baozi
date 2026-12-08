@@ -10,6 +10,15 @@ pub(super) enum Constant {
 }
 
 impl Constant {
+    pub(super) fn number(self) -> Option<f64> {
+        match self {
+            Self::Signed(value) => Some(value as f64),
+            Self::Unsigned(value) => Some(value as f64),
+            Self::Number(value) => Some(value),
+            Self::Bool(_) => None,
+        }
+    }
+
     pub(super) fn integer(self) -> Option<i128> {
         match self {
             Self::Signed(value) => Some(i128::from(value)),

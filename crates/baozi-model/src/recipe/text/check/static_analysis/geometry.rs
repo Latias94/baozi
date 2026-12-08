@@ -3,8 +3,8 @@ use crate::recipe::text::sugar::positional::{
     NamedCall, positional_group, profile_pipe_field, unsupported_profile_pipe,
 };
 use crate::recipe::text::sugar::{
-    BooleanOperand, BooleanShortcut, Rule, TransformForm, TransformShortcut, boolean_shortcut,
-    conditional_stage, frame_kind, node_layouts, pipe_input, transform_shortcut, value_layouts,
+    BooleanOperand, BooleanShortcut, TransformForm, TransformShortcut, boolean_shortcut,
+    conditional_stage, frame_kind, node_layouts, path_constructor, pipe_input, transform_shortcut,
 };
 use crate::recipe::text::types::{is_profile_operation, profile_record_arguments};
 
@@ -192,9 +192,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             }
             return self.frame_call(token, args, None);
         }
-        if name == "polyline_3d" && !piped {
-            let layout =
-                value_layouts(RecordKind::Path, name).expect("polyline constructor layout");
+        if !piped && let Some(layout) = path_constructor(name) {
             self.call_fields(token, args, layout, None)?;
             return Ok(Symbol::of(Ty::Path));
         }
@@ -390,7 +388,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             )?;
         }
         for keyword in &bound.keywords {
-            self.apply_rule(keyword.value, Rule::from_field(keyword.field, None))?;
+            self.apply_rule(keyword.value, keyword.rule())?;
         }
         bound.release(self.ledger);
         Ok(())

@@ -1,11 +1,23 @@
 use super::*;
-use crate::recipe::metadata::{BareNameRule, FieldShape, MarkerPermission};
+use crate::recipe::metadata::{BareNameRule, FieldShape, MarkerPermission, ValueDimension};
 use crate::recipe::text::modules::Export;
 use crate::recipe::text::units;
 
 impl Lowerer<'_, '_> {
     pub(super) fn leaf(&mut self, value: &Value, rule: Rule, id: usize) -> Result<Json, TextError> {
         let span = value.span;
+        if let Rule::TextureFactor(factor) = rule {
+            let value = self
+                .eval(value)?
+                .coerce(&Ty::Number(Dim::FLOAT))
+                .map_err(|error| super::super::eval::typed_error(span, error))?;
+            let Val::Number(amount) = value.value else {
+                unreachable!("float factor")
+            };
+            let scalar = Json::from(factor.thousandths(amount, span)?);
+            self.json_bytes.value(&scalar)?;
+            return Ok(scalar);
+        }
         if rule.slot().is_some_and(sugar::axis_slot)
             && let Some(axis) = sugar::signed_axis(value, self.source)
         {
@@ -27,7 +39,8 @@ impl Lowerer<'_, '_> {
                         "expected a frame value",
                     ));
                 };
-                frame
+                self.map.set_face_span(id, frame.face_span);
+                frame.json
             };
             self.json_bytes.value(&scalar)?;
             return Ok(scalar);
@@ -88,14 +101,7 @@ impl Lowerer<'_, '_> {
                                 self.typed_json(value, rule, span)?
                             } else {
                                 let key = self.name(*token)?;
-                                let authored = if bare == BareNameRule::DefRef {
-                                    self.authored_defs.contains_key(&key)
-                                        || self.defs.contains_key(&key)
-                                } else {
-                                    self.authored_materials.contains_key(&key)
-                                };
-                                if (!authored || self.in_part() || self.is_collection_item(&key))
-                                    && let Some(value) = self.binding(&key, span)?
+                                if let Some(value) = self.binding(&key, span)?
                                     && value.ty == field_ty
                                 {
                                     self.typed_json(value, rule, span)?
@@ -139,11 +145,13 @@ impl Lowerer<'_, '_> {
             }
             Form::Number { token, negative } => {
                 let text = token.text(self.source);
-                let dim = rule.physical_dim().or_else(|| {
-                    (rule.value_dimension()
-                        == crate::recipe::metadata::ValueDimension::AreaSquareMeters)
-                        .then_some(Dim::AREA)
-                });
+                let dim = rule
+                    .physical_dim()
+                    .or_else(|| match rule.value_dimension() {
+                        ValueDimension::AreaSquareMeters => Some(Dim::AREA),
+                        ValueDimension::Seconds => Some(Dim::TIME),
+                        _ => None,
+                    });
                 let (digits, unit) =
                     units::split(text).map_err(|error| TextError::at(error, span))?;
                 if let (Some(dim), Some(unit)) = (dim, unit) {
@@ -212,6 +220,20 @@ impl Lowerer<'_, '_> {
             }
             _ => scalar,
         };
+        if let Some(FieldShape::Enum(choices)) = rule.shape()
+            && let Json::String(name) = &scalar
+            && !choices.contains(&name.as_str())
+        {
+            return Err(TextError::coded(
+                "bzi.unknown_enum",
+                span,
+                sugar::enum_message(
+                    rule.descriptor().map(|field| field.name),
+                    name,
+                    choices.iter().copied(),
+                ),
+            ));
+        }
         self.json_bytes
             .value(&scalar)
             .map_err(|error| TextError::at(error, span))?;
@@ -303,7 +325,16 @@ impl Lowerer<'_, '_> {
                         Some(ScalarWidth::Bool) => Some(Ty::Bool),
                         Some(ScalarWidth::String) => Some(Ty::String),
                         Some(ScalarWidth::F32 | ScalarWidth::F64) => {
-                            Some(Ty::Number(rule.value_dimension().into()))
+                            let float = Ty::Number(Dim::FLOAT);
+                            Some(
+                                if rule.value_dimension() == ValueDimension::Seconds
+                                    && float.accepts(&value.ty)
+                                {
+                                    float
+                                } else {
+                                    Ty::Number(rule.value_dimension().into())
+                                },
+                            )
                         }
                         Some(ScalarWidth::I64) => Some(Ty::Int),
                         Some(ScalarWidth::U32 | ScalarWidth::U64 | ScalarWidth::Usize) => {

@@ -26,6 +26,21 @@ impl Rotation {
         name: &str,
         args: impl ExactSizeIterator<Item = &'a Ty>,
     ) -> Result<Ty, TypeError> {
+        self.check_signature(name, args).map_err(|error| {
+            let arguments = match self {
+                Self::Rpy => "angle, angle, angle",
+                Self::AxisAngle => "[float; 3], angle",
+                Self::Quat => "float, float, float, float",
+            };
+            error.with_signature(format_args!("{name}({arguments}) -> [angle; 3]"))
+        })
+    }
+
+    fn check_signature<'a>(
+        self,
+        name: &str,
+        args: impl ExactSizeIterator<Item = &'a Ty>,
+    ) -> Result<Ty, TypeError> {
         let axis_types = [Ty::Array(Box::new(FLOAT), Some(3)), ANGLE];
         let expected: &[Ty] = match self {
             Self::Rpy => &[ANGLE; 3],

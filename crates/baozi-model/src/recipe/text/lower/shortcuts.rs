@@ -292,7 +292,7 @@ impl Lowerer<'_, '_> {
             None
         };
         for keyword in &bound.keywords {
-            let rule = Rule::from_field(keyword.field, None);
+            let rule = keyword.rule();
             let (parent, object) = if keyword.flattened {
                 let (_, parent, object) = flat.as_mut().expect("flattened keyword");
                 (*parent, object)

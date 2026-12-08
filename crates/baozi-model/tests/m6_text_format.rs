@@ -67,7 +67,7 @@ fn roundtrips_every_node_operation() {
             "radial": {"op":"array_radial","source":"box","count":3,"axis":[0,1,0],"angle_deg":360},
             "sockets": {"op":"define_sockets","source":"box","sockets":[{"name":"top_center","origin":[0,0,0],"up":[0,1,0],"forward":[0,0,1]}]},
             "boolean": {"op":"boolean","left":"box","right":"box","operation":"union","engine":"exact"},
-            "group": {"op":"group","children":[{"source":"sockets","name":"first","children":[{"source":"box","attach":{"kind":"socket","parent_socket":{"named":"top_center"},"child_socket":{"anchor":"bottom_center"},"gap":0.1}},{"source":"sphere","attach":{"kind":"on_top"}}]}]},
+            "group": {"op":"group","children":[{"source":"sockets","name":"group_first","children":[{"source":"box","attach":{"kind":"socket","parent_socket":{"named":"top_center"},"child_socket":{"anchor":"bottom_center"},"gap":0.1}},{"source":"sphere","attach":{"kind":"on_top"}}]}]},
             "top": {"op":"place_on_top","target":"box","child":"sphere","gap":0.2,"target_name":"base","child_name":"moving"},
             "socket": {"op":"attach_socket","target":"sockets","target_socket":{"named":"top_center"},"child":"box","child_socket":{"anchor":"bottom_center"}},
             "external": {"op":"external_part","logical_ref":"mesh/{source}.glb"},

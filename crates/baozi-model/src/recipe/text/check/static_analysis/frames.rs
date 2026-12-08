@@ -80,7 +80,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             if !slot.nullable || !self.is_null(&field.value) {
                 self.queue(
                     stack,
-                    RecordTask::Slot(&field.value, slot.slot, slot.slot.dimension),
+                    RecordTask::Slot(&field.value, slot.slot, Some(slot.name)),
                 )?;
             }
         }

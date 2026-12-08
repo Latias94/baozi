@@ -225,8 +225,12 @@ impl ParsedBziRecipe {
                 .as_deref()
                 .and_then(|name| span::placement_path(self.recipe(), name))
         });
+        let path = path.unwrap_or_default();
+        let span = self
+            .source_map
+            .face_error_span(self.recipe(), &path, &error);
         self.source_map
-            .located_error(error, path.unwrap_or_default(), None, false)
+            .located_error_with_span(error, path, None, false, span)
     }
 
     /// Borrows the resolved recipe independently of its template metadata.
@@ -552,6 +556,7 @@ fn finish(
     drop(material_slots);
     ledger.release_memory(slot_bytes);
     let (resolved, steps) = resolved?;
+    check::validate_placement_symbols(&resolved.recipe, &source_map, ledger, control)?;
     stats.eval_steps = steps;
     Ok(ParsedBziRecipe {
         template_json,

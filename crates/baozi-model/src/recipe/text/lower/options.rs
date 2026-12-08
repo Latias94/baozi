@@ -10,11 +10,11 @@ impl Lowerer<'_, '_> {
     ) -> Result<(), TextError> {
         let entry = self.modules.entry_statements(statements);
         let (axis, span) = self
-            .authored_up_axis(entry)?
+            .authored_up_axis(entry, false)?
             .unwrap_or((default, TextSpan::new(0, 0)));
         for (file, statements) in self.modules.units(statements) {
             if file != 0
-                && let Some((module_axis, span)) = self.authored_up_axis(statements)?
+                && let Some((module_axis, span)) = self.authored_up_axis(statements, true)?
                 && module_axis != axis
             {
                 return Err(TextError::coded(
@@ -38,19 +38,27 @@ impl Lowerer<'_, '_> {
     fn authored_up_axis(
         &self,
         statements: &[Item<Statement>],
+        imported: bool,
     ) -> Result<Option<(UpAxis, TextSpan)>, TextError> {
+        let mut seen = false;
         let mut authored = None;
         for statement in statements {
             self.control.check()?;
             let Item::Entry(Statement::UpAxis(value)) = statement else {
                 continue;
             };
-            if authored.is_some() {
+            if seen {
                 return Err(TextError::coded(
                     "bzi.duplicate_option",
                     value.span,
                     "duplicate `up_axis` option",
                 ));
+            }
+            seen = true;
+            if imported
+                && matches!(value.kind, Form::Scalar(token) if token.kind == Kind::Ident && token.text(self.source) == "agnostic")
+            {
+                continue;
             }
             let axis = signed_axis(value, self.source);
             let axis = if axis == Some(UpAxis::PosY.direction()) {
@@ -61,7 +69,11 @@ impl Lowerer<'_, '_> {
                 return Err(TextError::coded(
                     "bzi.invalid_option",
                     value.span,
-                    "up_axis must be +Y or +Z",
+                    if imported {
+                        "module up_axis must be +Y, +Z, or agnostic"
+                    } else {
+                        "up_axis must be +Y or +Z"
+                    },
                 ));
             };
             authored = Some((axis, value.span));

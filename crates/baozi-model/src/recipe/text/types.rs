@@ -126,6 +126,14 @@ impl Ty {
         }
     }
 
+    pub(super) fn binding_type(&self) -> Self {
+        if *self == Self::ZeroLiteral {
+            Self::Number(Dim::FLOAT)
+        } else {
+            self.collapse()
+        }
+    }
+
     pub(super) fn contains_shape(&self) -> bool {
         match self {
             Self::Shape => true,
@@ -236,9 +244,15 @@ pub(super) enum Val {
     Record(BTreeMap<String, Val>),
     Profile(serde_json::Value),
     Path(serde_json::Value),
-    Frame(serde_json::Value),
+    Frame(FrameValue),
     Shape(String),
     Material(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct FrameValue {
+    pub(super) json: serde_json::Value,
+    pub(super) face_span: Option<super::TextSpan>,
 }
 
 impl Val {
@@ -329,13 +343,9 @@ impl TypeError {
 
     pub(super) fn mismatch(expected: &Ty, actual: &Ty) -> Self {
         let code = match (expected.dim(), actual.dim()) {
-            (Some(Dim::LENGTH), Some(Dim::LENGTH_TIMES_ANGLE)) => {
-                return Self::new(
-                    "bzi.dimension_mismatch",
-                    "length × angle is not a length; use arc_length(r, angle) or divide the product by 1rad",
-                );
+            (Some(a), Some(b)) if a != b => {
+                return Self::dimension_mismatch(a, b);
             }
-            (Some(a), Some(b)) if a != b => "bzi.dimension_mismatch",
             _ if let (Ty::Array(expected, a), Ty::Array(actual, b)) = (expected, actual)
                 && (a.is_none() || a == b)
                 && !expected.accepts(actual) =>
@@ -354,6 +364,40 @@ impl TypeError {
             _ => "bzi.type_mismatch",
         };
         Self::new(code, format!("expected {expected}, found {actual}"))
+    }
+
+    fn dimension_mismatch(expected: Dim, actual: Dim) -> Self {
+        let mut message = format!("expected {expected}, found {actual}");
+        if let Some(bridge) = expected.angle_bridge(actual) {
+            message.push_str(". The angle dimension differs. ");
+            message.push_str(bridge);
+            if (expected, actual) == (Dim::LENGTH, Dim::LENGTH_TIMES_ANGLE) {
+                message.push_str(" or use arc_length(r, angle)");
+            }
+            message.push('.');
+        } else {
+            match (expected, actual) {
+                (Dim::LENGTH, Dim::FLOAT) => message.push_str(". Add an `m` or `mm` suffix."),
+                (Dim::TIME, _) => {
+                    message.push_str(". Use an `s` or `ms` suffix for a time literal.")
+                }
+                _ => {}
+            }
+        }
+        if (expected, actual) == (Dim::ANGLE, Dim::FLOAT) {
+            message.push_str(" An angle literal takes a `deg` or `rad` suffix.");
+        }
+        Self::new("bzi.dimension_mismatch", message)
+    }
+
+    fn with_signature(self, signature: impl fmt::Display) -> Self {
+        Self::new(
+            self.code,
+            format!(
+                "{}. Call signature is `{signature}`.",
+                self.message.trim_end_matches('.')
+            ),
+        )
     }
 
     fn invalid_value() -> Self {

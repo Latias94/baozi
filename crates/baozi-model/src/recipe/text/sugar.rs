@@ -1,8 +1,8 @@
 //! BZI surface forms and their projections onto Recipe v1 metadata.
 
 use crate::recipe::metadata::{
-    self, BareNameRule, FieldDescriptor, FieldShape, RecordDescriptor, SlotDescriptor,
-    ValueDimension, VariantDescriptor,
+    self, BareNameRule, Discriminator, FieldDescriptor, FieldShape, RecordDescriptor,
+    SlotDescriptor, ValueDimension, VariantDescriptor,
 };
 
 use super::TextError;
@@ -13,10 +13,12 @@ use slots::record_field;
 pub(super) mod positional;
 mod selectors;
 mod slots;
+mod texture_factors;
 
 pub(super) use positional::{node_layouts, value_layouts};
 pub(super) use selectors::{Selector, Terms, selector_expression};
 pub(super) use slots::{Dimension, PLAIN, Record, Rule};
+pub(super) use texture_factors::{TextureFactor, texture_factor};
 
 pub(super) fn bzi_record(kind: Record) -> &'static RecordDescriptor {
     RecordDescriptor::bzi_record(kind)
@@ -24,6 +26,48 @@ pub(super) fn bzi_record(kind: Record) -> &'static RecordDescriptor {
 
 pub(super) fn bzi_node_op(name: &str) -> Option<&'static VariantDescriptor> {
     bzi_record(Record::Node).variant(name)
+}
+
+pub(super) fn place_on_top_field(
+    record: Record,
+    variant: Option<&str>,
+    key: &str,
+) -> Option<&'static FieldDescriptor> {
+    // The text form already accepts the field while the placement model gains support.
+    static CENTER_XY: std::sync::LazyLock<FieldDescriptor> =
+        std::sync::LazyLock::new(|| FieldDescriptor {
+            name: "center_xy",
+            default_hint: Some(metadata::DefaultHint::Bool(true)),
+            ..*bzi_record(Record::Material)
+                .field(None, "double_sided")
+                .expect("boolean slot")
+        });
+    (record == Record::Node && variant == Some("place_on_top") && key == "center_xy")
+        .then_some(&CENTER_XY)
+        .map(|field| &**field)
+}
+
+pub(super) fn enum_message<'a>(
+    field: Option<&str>,
+    token: &str,
+    choices: impl IntoIterator<Item = &'a str>,
+) -> String {
+    let field = field.map_or_else(String::new, |name| format!(" for `{name}`"));
+    let choices = choices.into_iter().collect::<Vec<_>>().join(", ");
+    format!("unknown enum token {token:?}{field}. Expected one of {choices}.")
+}
+
+pub(super) fn variant_message(
+    record: &RecordDescriptor,
+    token: &str,
+    include: impl Fn(&VariantDescriptor) -> bool,
+) -> String {
+    let field = match record.discriminator {
+        Discriminator::Internal(field) => Some(field.name),
+        _ => None,
+    };
+    let choices = record.variants.iter().filter(|variant| include(variant));
+    enum_message(field, token, choices.map(|variant| variant.name))
 }
 
 pub(super) fn frame_kind(name: &str) -> Option<&'static str> {
@@ -179,6 +223,15 @@ pub(super) fn curve_record_alias(record: Option<Record>, tag: &str) -> &str {
         "arc"
     } else {
         tag
+    }
+}
+
+pub(super) fn path_constructor(name: &str) -> Option<positional::NamedCall> {
+    match name {
+        "polyline_3d" | "arc_path" | "cubic_bezier" | "catmull_rom" => {
+            value_layouts(Record::Path, name)
+        }
+        _ => None,
     }
 }
 
