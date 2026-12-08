@@ -1,9 +1,10 @@
 use baozi_core::{
     AlphaMode, AttributeDomain, AuthoredTransform, Axis, BlendMode, ClearcoatFactors,
-    FrontFaceWinding, Image, ImageData, ImageId, LegacyMaterial, LogicalMesh, Material, MaterialId,
-    MeshId, MeshInstance, MeshInstanceId, MetadataValue, Node, NodeId, PbrMetallicRoughness,
-    Primitive, Scene, ShadingModel, TexcoordChannel, TexcoordValues, Texture, TextureBinding,
-    TextureId, TextureRole, TextureTransform, TopologyKind, TypedAttribute, UvOrigin, Vec2, Vec3,
+    FrontFaceWinding, GeometryRoleFlags, Image, ImageData, ImageId, LegacyMaterial, LogicalMesh,
+    Material, MaterialId, MeshId, MeshInstance, MeshInstanceId, MetadataValue, Node, NodeId,
+    PbrMetallicRoughness, Primitive, Scene, ShadingModel, TexcoordChannel, TexcoordValues, Texture,
+    TextureBinding, TextureId, TextureRole, TextureTransform, TopologyKind, TypedAttribute,
+    UvOrigin, Vec2, Vec3,
 };
 use baozi_export::{ExportErrorKind, ExportMode, Exporter};
 
@@ -23,6 +24,44 @@ fn triangle() -> Primitive {
         TopologyKind::Triangles,
         vec![[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]].into(),
     )
+}
+
+#[test]
+fn exports_visual_solids_and_unplaced_meshes_without_collider_only_instances() {
+    let mut scene = mesh_scene(triangle());
+    for (name, role) in [
+        ("collider", GeometryRoleFlags::COLLIDER_ONLY),
+        ("visual", GeometryRoleFlags::VISUAL),
+        ("solid", GeometryRoleFlags::SOLID_DEFAULT),
+    ] {
+        let mut mesh = LogicalMesh::new(vec![triangle()]);
+        mesh.name = Some(if role.is_visual() {
+            name.into()
+        } else {
+            String::new()
+        });
+        let mesh = scene.add_mesh(mesh);
+        let mut node = Node::new();
+        node.name = Some(name.into());
+        let node = scene.add_root_node(node);
+        let instance = scene.add_mesh_instance(node, mesh).unwrap();
+        scene[instance].collision_role = role;
+    }
+
+    let (bytes, report) = Exporter::default()
+        .with_mode(ExportMode::Strict)
+        .export_to_bytes("visual.obj", &scene)
+        .unwrap();
+
+    assert!(report.diagnostics.is_empty(), "{report:?}");
+    let text = String::from_utf8(bytes).unwrap();
+    let objects: Vec<_> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("o "))
+        .collect();
+    assert_eq!(objects, ["visual", "solid", "front panel"]);
+    let faces: Vec<_> = text.lines().filter(|line| line.starts_with("f ")).collect();
+    assert_eq!(faces, ["f 1 2 3", "f 4 5 6", "f 7 8 9"]);
 }
 
 #[test]

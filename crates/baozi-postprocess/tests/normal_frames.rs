@@ -1,12 +1,14 @@
 use baozi_core::{
-    AttributeDomain, CustomAttribute, CustomAttributeData, Image, ImageData, LogicalMesh, Material,
-    MaterialId, MaterialVariant, MorphDelta, MorphTargetDeltas, MorphTargetInfo, Positions,
-    Primitive, Scene, SceneSpace, TangentAttribute, TangentBasis, TexcoordChannel, TexcoordValues,
-    Texture, TextureBinding, TextureRole, TopologyKind, TypedAttribute, UvOrigin,
+    AttributeDomain, CustomAttribute, CustomAttributeData, GeometryRoleFlags, Image, ImageData,
+    LogicalMesh, Material, MaterialId, MaterialVariant, MorphDelta, MorphTargetDeltas,
+    MorphTargetInfo, Node, Positions, Primitive, Scene, SceneSpace, TangentAttribute, TangentBasis,
+    TexcoordChannel, TexcoordValues, Texture, TextureBinding, TextureRole, TopologyKind,
+    TypedAttribute, UvOrigin,
 };
 use baozi_postprocess::{
-    FixInfacingNormals, GenerateNormals, GenerateTangents, NormalMode, PassContext, Pipeline,
-    PostProcessBudget, PostProcessDiagnosticSubject, PostProcessErrorKind, Severity,
+    FixInfacingNormals, GenerateBakedTextureTangents, GenerateNormals, GenerateTangents,
+    NormalMode, PassContext, Pipeline, PostProcessBudget, PostProcessDiagnosticSubject,
+    PostProcessErrorKind, PostProcessPass, Severity,
 };
 
 fn framed_triangle() -> Scene {
@@ -31,6 +33,129 @@ fn framed_triangle() -> Scene {
         space: SceneSpace::GLTF,
         ..Scene::default()
     }
+}
+
+fn degenerate_uv_scene() -> Scene {
+    let mut scene = framed_triangle();
+    let draw = &mut scene.meshes[0].primitives[0];
+    draw.tangents = None;
+    draw.bitangents = None;
+    draw.texcoords[0].values = TexcoordValues::Vec2(vec![[0.0; 2]; 3]);
+    scene
+}
+
+#[test]
+fn collider_only_meshes_keep_their_frames_without_reporting_fallbacks() {
+    let mut scene = degenerate_uv_scene();
+    let original = scene.meshes[0].clone();
+    let collider = baozi_core::MeshId(0);
+    let shared = scene.add_mesh(original.clone());
+    let unplaced = scene.add_mesh(original.clone());
+    let root = scene.add_root_node(Node::new());
+    for mesh in [collider, shared] {
+        let instance = scene.add_mesh_instance(root, mesh).unwrap();
+        scene[instance].collision_role = GeometryRoleFlags::COLLIDER_ONLY;
+    }
+    let instance = scene.add_mesh_instance(root, shared).unwrap();
+    scene[instance].collision_role = GeometryRoleFlags::VISUAL;
+
+    for budget in [
+        PostProcessBudget::default(),
+        PostProcessBudget {
+            max_memory_bytes: 32_768,
+            ..Default::default()
+        },
+    ] {
+        let mut scene = scene.clone();
+        let mut context = PassContext::new().with_budget(budget);
+        let stats = GenerateTangents::default()
+            .run_with_stats(&mut scene, &mut context)
+            .unwrap();
+
+        assert_eq!(scene[collider], original);
+        assert_eq!(stats.primitives_unchanged, 1);
+        assert_eq!(stats.primitives_updated, 2);
+        assert!(scene[shared].primitives[0].tangents.is_some());
+        assert!(scene[unplaced].primitives[0].tangents.is_some());
+        assert_eq!(
+            context
+                .diagnostics()
+                .iter()
+                .map(|d| d.subject)
+                .collect::<Vec<_>>(),
+            [
+                Some(PostProcessDiagnosticSubject::Primitive {
+                    mesh: shared.index(),
+                    primitive: 0
+                }),
+                Some(PostProcessDiagnosticSubject::Primitive {
+                    mesh: unplaced.index(),
+                    primitive: 0
+                }),
+            ]
+        );
+    }
+}
+
+#[test]
+fn baked_texture_tangents_report_fallbacks_only_for_tangent_maps_or_zero_normals() {
+    let mut scene = degenerate_uv_scene();
+    let image = scene.add_image(Image::new(ImageData::External {
+        uri: "map.png".into(),
+        media_type: None,
+    }));
+    let texture = scene.add_texture(Texture::new(image));
+    let [base_color, normal, clearcoat, anisotropy] = [
+        TextureRole::BaseColor,
+        TextureRole::Normal,
+        TextureRole::ClearcoatNormal,
+        TextureRole::Anisotropy,
+    ]
+    .map(|role| {
+        let mut material = Material::default();
+        material.bindings.push(TextureBinding::new(role, texture));
+        scene.add_material(material)
+    });
+    let variant = scene.add_material_variant(MaterialVariant::new("Alternate finish"));
+    let untextured = scene.meshes[0].primitives[0].clone();
+    let mut color_only = untextured.clone();
+    color_only.material = Some(base_color);
+    let mut zero_normal = untextured.clone();
+    zero_normal.normals.as_mut().unwrap().values[0] = [0.0; 3];
+    let mut mapped = untextured.clone();
+    mapped.material = Some(normal);
+    let variant_mapped = [clearcoat, anisotropy].map(|material| {
+        let mut draw = color_only.clone();
+        draw.material_variants.push((variant, material));
+        draw
+    });
+    scene.meshes[0].primitives = vec![untextured, color_only, zero_normal, mapped];
+    scene.meshes[0].primitives.extend(variant_mapped);
+    let mut context = PassContext::new();
+
+    GenerateBakedTextureTangents
+        .run(&mut scene, &mut context)
+        .unwrap();
+
+    assert!(
+        scene.meshes[0]
+            .primitives
+            .iter()
+            .all(|draw| draw.tangents.is_some())
+    );
+    assert_eq!(
+        context
+            .diagnostics()
+            .iter()
+            .map(|d| {
+                assert!(d.message.contains("used 3 fallback tangents"), "{d:?}");
+                d.subject
+            })
+            .collect::<Vec<_>>(),
+        [2, 3, 4, 5].map(|primitive| {
+            Some(PostProcessDiagnosticSubject::Primitive { mesh: 0, primitive })
+        })
+    );
 }
 
 #[test]

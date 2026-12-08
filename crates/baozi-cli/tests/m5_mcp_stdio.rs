@@ -16,6 +16,33 @@ mod mcp_stdio;
 use mcp_stdio::{Server, initialize_params, tool_result};
 
 #[test]
+fn cli_and_mcp_resolve_describe_aliases_to_canonical_operations() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let mut server = Server::start(dir, &["--init"]);
+    server.init("2025-03-26");
+    for (alias, category, canonical) in [
+        ("skeleton", "edit_ops", "upsert_skeleton"),
+        ("animation", "edit_ops", "upsert_animation"),
+        ("motion", "edit_ops", "upsert_motion"),
+        ("material", "edit_ops", "upsert_material"),
+        ("texture", "edit_ops", "upsert_texture"),
+        ("decal", "node_ops", "project_decal"),
+        ("sketch", "node_ops", "project_decal"),
+        ("caution_stripes", "node_ops", "project_decal"),
+        ("radial_dial", "node_ops", "project_decal"),
+        ("badge", "node_ops", "project_decal"),
+    ] {
+        let description = cli(dir, &["describe", alias], 0);
+        assert_eq!(description[category][0]["name"], canonical);
+        assert_eq!(description, cli(dir, &["describe", canonical], 0));
+        let response = server.call("query", json!({ "action": "describe", "op": alias }), false);
+        assert_eq!(response["data"], description, "alias {alias}");
+    }
+    server.finish(0);
+}
+
+#[test]
 fn negotiates_both_versions_and_enforces_lifecycle() {
     for (offer, selected) in [
         ("2024-11-05", "2024-11-05"),

@@ -7,6 +7,7 @@ use baozi_core::{
 
 use super::{
     scene_references::{animated_node_subtrees, has_blocking_geometry_pointer, sortable_materials},
+    surface_positions::{PositionPrecision, PositionSet},
     topology::checkpoint,
     vertex_map::{filled, index32, reserved},
 };
@@ -25,6 +26,7 @@ pub struct OptimizeMeshes {
     /// Positive maximum vertex count for a merged primitive. `None` imposes no configured cap.
     /// Primitives that already exceed the cap are retained.
     pub max_vertices: Option<usize>,
+    preserve_placement_topology: bool,
 }
 
 impl OptimizeMeshes {
@@ -32,6 +34,12 @@ impl OptimizeMeshes {
     #[must_use]
     pub const fn with_max_vertices(mut self, value: Option<usize>) -> Self {
         self.max_vertices = value;
+        self
+    }
+
+    /// Retains the topology separation created by material batching after nodes are flattened.
+    pub(crate) const fn with_placement_topology_preserved(mut self, preserve: bool) -> Self {
+        self.preserve_placement_topology = preserve;
         self
     }
 }
@@ -75,7 +83,7 @@ impl PostProcessPass for OptimizeMeshes {
             context.check_cancelled()?;
             merge_adjacent(&mut mesh.primitives, &rules, context)?;
         }
-        merge_placements(scene, &rules, context)
+        merge_placements(scene, &rules, self.preserve_placement_topology, context)
     }
 }
 
@@ -399,6 +407,7 @@ struct MeshMerge {
 fn merge_placements(
     scene: &mut Scene,
     rules: &MergeRules<'_>,
+    preserve_placement_topology: bool,
     context: &mut PassContext<'_>,
 ) -> Result<(), PostProcessError> {
     if !scene.nodes.iter().any(|node| node.mesh_instances.len() > 1) {
@@ -447,6 +456,7 @@ fn merge_placements(
             let mut absorbed = Vec::new();
             let mut draws: Vec<DrawMerge> = Vec::new();
             let mut groups = HashSet::new();
+            let mut positions = None;
             let mut preceding = id;
             while let Some(&candidate) = instances.peek() {
                 context.check_cancelled()?;
@@ -473,6 +483,27 @@ fn merge_placements(
                 }
                 if smoothing_groups(other).any(|group| groups.contains(&group)) {
                     break;
+                }
+                if preserve_placement_topology
+                    && (keep.collision_role.is_visual() || keep.collision_role.is_manufacturable())
+                {
+                    let positions = match &mut positions {
+                        Some(positions) => positions,
+                        None => positions.insert(PositionSet::from_draws(
+                            &mesh.primitives,
+                            PositionPrecision::Gltf,
+                            context,
+                        )?),
+                    };
+                    let other_positions = PositionSet::from_draws(
+                        &other.primitives,
+                        PositionPrecision::Gltf,
+                        context,
+                    )?;
+                    if positions.shares_vertex(&other_positions, context)? {
+                        break;
+                    }
+                    positions.extend(other_positions, context)?;
                 }
                 collect_groups(other, &mut groups, context)?;
 

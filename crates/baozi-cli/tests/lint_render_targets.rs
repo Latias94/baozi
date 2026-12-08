@@ -99,6 +99,89 @@ fn write_scene(dir: &Path, name: &str, scene: &Scene) {
     assert!(exported.diagnostics.is_empty(), "{exported:?}");
 }
 
+#[test]
+fn lint_keeps_touching_box_batches_watertight() {
+    for (step, nested) in [
+        ([1.0, 0.0, 0.0], true),
+        ([1.0, 1.0, 0.0], true),
+        ([1.0, 1.0, 1.0], false),
+    ] {
+        let mut scene = cube(1.0, [0.0; 3], false);
+        let first = scene.roots[0];
+        for index in 1..4 {
+            let mut node = Node::new();
+            node.transform = baozi::scene::AuthoredTransform::Trs {
+                translation: step.map(|v| v * index as f32).into(),
+                rotation: baozi::Quat::IDENTITY,
+                scale: baozi::Vec3::ONE,
+            };
+            let owner = if nested {
+                scene.add_child_node(first, node).unwrap()
+            } else {
+                scene.add_root_node(node)
+            };
+            scene
+                .add_mesh_instance(owner, baozi::scene::MeshId(0))
+                .unwrap();
+        }
+        use baozi::PostProcessFlags as Flags;
+        Pipeline::from_flags(
+            Flags::GENERATE_NORMALS | Flags::OPTIMIZE_GRAPH | Flags::OPTIMIZE_MESHES,
+        )
+        .with_target_space(SceneSpace::GLTF)
+        .run(&mut scene)
+        .unwrap();
+        assert_eq!(scene.mesh_instances.len(), 2);
+        assert_clean_watertight_glb(&scene);
+    }
+}
+
+#[test]
+fn gltf_batching_accounts_for_positions_that_touch_only_at_export_precision() {
+    let mut scene = cube(1.0, [0.0; 3], false);
+    let mut second = scene.meshes[0].primitives[0].clone();
+    let points = second.positions.to_f64_vec();
+    scene.meshes[0].primitives[0].positions = points.clone().into();
+    second.positions = points
+        .into_iter()
+        .map(|[x, y, z]| [x + 1.0 + 2.0_f64.powi(-30), y, z])
+        .collect::<Vec<_>>()
+        .into();
+    let second = scene.add_mesh(LogicalMesh::new(vec![second]));
+    scene.add_mesh_instance(scene.roots[0], second).unwrap();
+
+    use baozi::PostProcessFlags as Flags;
+    Pipeline::from_flags(Flags::GENERATE_NORMALS | Flags::OPTIMIZE_GRAPH | Flags::OPTIMIZE_MESHES)
+        .with_target_space(SceneSpace::GLTF)
+        .run(&mut scene)
+        .unwrap();
+
+    assert_eq!(scene.mesh_instances.len(), 2);
+    assert_clean_watertight_glb(&scene);
+}
+
+fn assert_clean_watertight_glb(scene: &Scene) {
+    for mesh in &scene.meshes {
+        let quality = baozi::eval::quality::analyze_mesh_quality(mesh).unwrap();
+        assert_eq!(quality.non_manifold_edges, 0, "{quality:?}");
+        assert_eq!(quality.non_manifold_vertices, 0, "{quality:?}");
+        assert_eq!(quality.duplicate_triangles, 0, "{quality:?}");
+        assert!(quality.is_watertight, "{quality:?}");
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    Exporter::default()
+        .export_to_file(dir.join("batched.glb"), scene)
+        .unwrap();
+    let lint = report(
+        dir,
+        &["lint", "batched.glb", "--json", "--fail-on", "warning"],
+        0,
+    );
+    assert_eq!(lint["metrics"]["is_watertight"], true);
+    assert_eq!(lint["summary"]["warnings"], 0);
+}
+
 fn add_map(scene: &mut Scene, material: &mut Material, role: TextureRole, image: Image) {
     let image = scene.add_image(image);
     let texture = scene.add_texture(Texture::new(image));

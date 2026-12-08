@@ -164,7 +164,8 @@ purpose, and whether they are required. Both modes skip geometry decoding and ac
 and `--json`. Use one discovery flag per invocation. JSON lists use `index`, `name`, and
 `is_default` for scenes and `reference`, `resolved`, `kind`, and `required` for dependencies.
 For recipes, `--scenes` returns a single default scene at index `0`. `--deps` lists recursive
-local BZI imports (`kind: "module"`) and external asset references (`kind: "model_part"`).
+local BZI imports (`kind: "module"`), external parts and solids (`kind: "model_part"`), and
+external texture and decal assets (`kind: "image"`).
 Both recipe discovery modes accept parameter overrides.
 
 `diff LEFT RIGHT` compares scene counts, space, bounds, oriented face connectivity, materials,
@@ -266,7 +267,7 @@ threshold is reached. Use `--progress` to see stage progress on stderr.
 | `input`, `format`, `target`, `pose_at` | Input path, importer ID, and audit target (`none` for the general profile). `pose_at` appears when supplied. |
 | `fail_on`, `passed`, `summary` | Threshold, pass status, and `errors`, `warnings`, and `infos` counts. |
 | `metrics` | Stored and evaluated geometry counts, resource counts, topology and surface measurements, and physical bounds in meters. |
-| `images` | Image index and name, format, dimensions, payload bytes, usage roles, and external URI, KTX2, and power-of-two flags. |
+| `images` | Image index and name, format, dimensions, payload size in `encoded_bytes`, usage roles in `usages`, and the `is_power_of_two`, `is_external_uri`, and `is_ktx2` flags. |
 | `findings` | Entries with `severity`, `code`, `message`, `metric`, and `hint`. Findings with a renderable witness can include `suggested_render_args`, an array of CLI arguments. Lenient import diagnostics retain their original codes. |
 | `contacts` | Opt-in physical contact report with `status_counts`, `bodies`, retained `pairs`, witnesses, `exempted_mating`, and completeness diagnostics. |
 | `export_simulation` | Present with `--for-export`. Includes `format` (extension), `output_bytes` (primary), `sidecar_count`, `total_diagnostics`, `unexpected_loss_count`, and the complete `diagnostics` array of `{code, message, expected}`. |

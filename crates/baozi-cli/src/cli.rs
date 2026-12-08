@@ -270,8 +270,8 @@ fn described_operation(name: String) -> String {
         "paint" => "paint_material",
         "translate" | "rotate" | "rotate_x" | "rotate_y" | "rotate_z" | "scale" => "transform",
         "union" | "difference" | "intersect" => "boolean",
-        "material" | "set_material" => "upsert_material",
-        "texture" | "set_texture" => "upsert_texture",
+        "set_material" => "upsert_material",
+        "set_texture" => "upsert_texture",
         "mating"
         | "add_mating"
         | "add_root"
@@ -285,7 +285,7 @@ fn described_operation(name: String) -> String {
         | "disable_collision_with" => "upsert_root",
         "cut_on" | "boss_on" | "face_frame" => "face_feature",
         "polyline_3d" => "sweep",
-        "decal" | "radial_dial" | "badge" | "mesh_card" => "project_decal",
+        "mesh_card" => "project_decal",
         "top_fillet" | "bottom_fillet" => "extrude",
         "fasteners" => "std/fasteners",
         "profiles" => "std/profiles",

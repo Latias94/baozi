@@ -395,6 +395,11 @@ pub(super) struct BakeTransform {
 }
 
 impl BakeTransform {
+    pub(super) fn pure_translation(&self) -> Option<[f64; 3]> {
+        (self.linear == [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+            .then_some(self.translation)
+    }
+
     fn new(world: Mat4, allow_singular: bool) -> Option<Self> {
         if !world.is_affine() || !world.is_finite() {
             return None;

@@ -138,7 +138,7 @@ fn explicit_gltf_optimization_packs_and_batches_four_cards() {
         decal(
             &mut original,
             owner,
-            i as f32,
+            2.0 * i as f32,
             MASK,
             rgba(2, 2, swatch(shade)),
         );
@@ -464,12 +464,12 @@ fn blending_keeps_owner_attachment_order_and_transparent_barriers() {
         ..Scene::new()
     };
     let owner = scene.add_root_node(Node::new());
-    let other = scene.add_child_node(owner, Node::new()).unwrap();
+    let other = scene.add_root_node(Node::new());
     let [a, b, c, d] = [1, 2, 3, 4].map(|x| {
         decal(
             &mut scene,
             owner,
-            f32::from(x),
+            2.0 * f32::from(x),
             BLEND,
             rgba(2, 2, swatch(x)),
         )
@@ -511,7 +511,7 @@ fn blending_keeps_owner_attachment_order_and_transparent_barriers() {
             x(last, 0),
             x(last, 6)
         ],
-        [2., 1., 10., 4., 3.]
+        [4., 2., 10., 8., 6.]
     );
     assert_eq!(first.material, last.material);
     assert_ne!(middle.material, first.material);
@@ -520,6 +520,42 @@ fn blending_keeps_owner_attachment_order_and_transparent_barriers() {
     assert_eq!(scene[scene[texture].image], ordinary);
     assert_eq!(scene[other].mesh_instances.len(), 1);
     assert_eq!(draw(&scene, scene[other].mesh_instances[0]).face_count(), 2);
+    scene.validate().unwrap();
+}
+
+#[test]
+fn coincident_alpha_cards_keep_separate_ordered_draws_after_atlasing() {
+    let mut scene = Scene {
+        space: SceneSpace::GLTF,
+        ..Scene::new()
+    };
+    let owner = scene.add_root_node(Node::new());
+    let originals = [(0., 1), (0., 2), (2., 3)]
+        .map(|(x, shade)| decal(&mut scene, owner, x, BLEND, rgba(2, 2, swatch(shade))));
+    Pipeline::new()
+        .with(PackDecalAtlas)
+        .run(&mut scene)
+        .unwrap();
+    let uvs = originals.map(|id| uv0(draw(&scene, id)).to_vec());
+    let atlas_material = draw(&scene, originals[0]).material;
+    assert!(atlas_material.is_some());
+    for id in originals {
+        assert_eq!(draw(&scene, id).material, atlas_material);
+    }
+
+    Pipeline::new()
+        .with(BatchMaterials::default())
+        .run(&mut scene)
+        .unwrap();
+
+    let &[first, second] = scene[owner].mesh_instances.as_slice() else {
+        panic!("expected two ordered draws on the original root");
+    };
+    assert_eq!(uv0(draw(&scene, first)), uvs[0]);
+    assert_eq!(
+        uv0(draw(&scene, second)),
+        [uvs[1].as_slice(), uvs[2].as_slice()].concat()
+    );
     scene.validate().unwrap();
 }
 

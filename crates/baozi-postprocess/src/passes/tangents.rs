@@ -11,7 +11,7 @@ use super::normals::{
 use super::ordered;
 use super::space::invert_cross_sign;
 use super::topology::{checkpoint, has_connected_triangles};
-use super::vertex_map::reserved;
+use super::vertex_map::{filled, reserved};
 use crate::{
     PassContext, PostProcessDiagnosticSubject, PostProcessError, PostProcessErrorKind,
     PostProcessPass,
@@ -24,6 +24,7 @@ pub(super) const TANGENT_SPACE_TEXTURE_ROLES: [TextureRole; 3] = [
 ];
 
 /// Generates corner tangents from the selected texture coordinates and existing normals.
+/// Meshes referenced exclusively by non-visual instances keep their authored frames.
 /// If the UV origin is unspecified, successful tangent generation records a top-left origin.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -43,7 +44,7 @@ pub struct GenerateTangentsStats {
     pub primitives_updated: usize,
     /// Primitives where regeneration was prevented by topology, missing inputs, or frame dependencies.
     pub primitives_skipped: usize,
-    /// Primitives that needed no edit or had no triangle faces to process.
+    /// Primitives that needed no edit, had no triangle faces, or belonged to non-visual meshes.
     pub primitives_unchanged: usize,
     /// Primitives whose tangent data changed, including removal of a separate bitangent stream.
     pub tangents_modified: usize,
@@ -168,18 +169,33 @@ impl GenerateTangents {
             materials: &scene.materials,
             space: scene.space,
         };
+        let mut visual = if scene.mesh_instances.is_empty() {
+            Vec::new()
+        } else {
+            filled(scene.meshes.len(), None)?
+        };
+        for (index, instance) in scene.mesh_instances.iter().enumerate() {
+            checkpoint(Some(ctx), index)?;
+            if let Some(visual) = visual.get_mut(instance.mesh.index()) {
+                *visual = Some(visual.unwrap_or(false) || instance.collision_role.is_visual());
+            }
+        }
+        let non_visual = |mesh| visual.get(mesh) == Some(&Some(false));
         let mut memory = ctx.budget().max_memory_bytes;
         let workers = if memory == usize::MAX {
-            ordered::primitive_workers(ctx, &scene.meshes, |primitive| {
-                if self.needs_tangents(primitive)
-                    && primitive.normals.is_some()
-                    && !primitive.texcoords.is_empty()
-                {
-                    ordered::rows(primitive)
-                } else {
-                    0
-                }
-            })
+            let rows = scene
+                .meshes
+                .iter()
+                .enumerate()
+                .filter(|(mesh, _)| !non_visual(*mesh))
+                .flat_map(|(_, mesh)| &mesh.primitives)
+                .filter(|primitive| {
+                    self.needs_tangents(primitive)
+                        && primitive.normals.is_some()
+                        && !primitive.texcoords.is_empty()
+                })
+                .map(ordered::rows);
+            ordered::workers(ctx, rows)
         } else {
             1
         };
@@ -192,13 +208,17 @@ impl GenerateTangents {
                 data.primitives
                     .iter_mut()
                     .enumerate()
-                    .map(move |(primitive, data)| {
-                        (
-                            PostProcessDiagnosticSubject::Primitive { mesh, primitive },
-                            data,
-                        )
-                    })
+                    .map(move |(primitive, data)| ((mesh, primitive), data))
             });
+        let generate = |(mesh, primitive), draw: &Primitive, ctx: &mut PassContext<'_>, memory| {
+            if non_visual(mesh) {
+                ctx.check_cancelled()?;
+                Ok(TangentEdit::Unchanged)
+            } else {
+                let subject = PostProcessDiagnosticSubject::Primitive { mesh, primitive };
+                self.generate_primitive(draw, &inputs, subject, ctx, memory)
+            }
+        };
         let result = (|| {
             if memory == usize::MAX {
                 return ordered::for_each_keyed(
@@ -206,15 +226,14 @@ impl GenerateTangents {
                     ctx,
                     workers,
                     |subject, primitive, ctx, edit| {
-                        *edit =
-                            self.generate_primitive(primitive, &inputs, subject, ctx, usize::MAX)?;
+                        *edit = generate(subject, primitive, ctx, usize::MAX)?;
                         Ok(())
                     },
                     |primitive, edit: TangentEdit| edit.apply(primitive, &mut stats),
                 );
             }
             for (subject, primitive) in parts {
-                let edit = self.generate_primitive(primitive, &inputs, subject, ctx, memory)?;
+                let edit = generate(subject, primitive, ctx, memory)?;
                 if let TangentEdit::Updated(tangents) = &edit {
                     let before = primitive
                         .tangents
@@ -278,11 +297,10 @@ impl GenerateTangents {
                 return Ok(TangentEdit::Skipped);
             }
         }
-        let uv_set = match inputs.selection {
-            UvSelection::Fixed => self.uv_set,
-            UvSelection::FirstBound => {
-                tangent_uv_set(primitive, inputs.materials).unwrap_or(self.uv_set)
-            }
+        let (uv_set, report_fallbacks) = match inputs.selection {
+            UvSelection::Fixed => (self.uv_set, true),
+            UvSelection::FirstBound => tangent_uv_set(primitive, inputs.materials)
+                .map_or((self.uv_set, false), |set| (set, true)),
             UvSelection::SharedMaterial => {
                 let Some(set) =
                     shared_tangent_uv_set(primitive, inputs.materials, self.uv_set, ctx)?
@@ -295,7 +313,7 @@ impl GenerateTangents {
                     );
                     return Ok(TangentEdit::Skipped);
                 };
-                set
+                (set, true)
             }
         };
         let report_missing = self.overwrite || self.material_uvs;
@@ -365,7 +383,7 @@ impl GenerateTangents {
             values: geometry.tangents,
             basis: TangentBasis::MikkTSpace(uv_set),
         };
-        if fallbacks > 0 || zero_normals > 0 {
+        if zero_normals > 0 || (fallbacks > 0 && report_fallbacks) {
             ctx.warn_with_subject(self.name(), self.name(), subject, format!("used {fallbacks} fallback tangents and substituted {zero_normals} zero-length normals during MikkTSpace generation"));
         }
         if primitive.bitangents.is_none() && primitive.tangents.as_ref() == Some(&tangents) {

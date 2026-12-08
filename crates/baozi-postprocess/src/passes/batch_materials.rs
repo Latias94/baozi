@@ -4,42 +4,48 @@ use std::{
 };
 
 use baozi_core::{
-    AuthoredTransform64, GeometryRoleFlags, LogicalMesh, Mat4, MaterialId, MeshId, MeshInstanceId,
-    NodeId, Primitive, Scene, SkinId, TopologyKind, physics::robotics_geometry_parent,
+    AuthoredTransform64, GeometryRoleFlags, LogicalMesh, Mat4, MeshInstanceId, NodeId, Scene,
+    SkinId, physics::robotics_geometry_parent,
 };
 
 use super::{
-    bounds::primitive_bounds,
-    optimize_meshes::{
-        MergeRules, append_draw, assign_ids, collect_groups, compact_arenas, matching_draws,
-        same_metadata, smoothing_groups,
-    },
+    optimize_meshes::{MergeRules, collect_groups, same_metadata, smoothing_groups},
     pretransform::{BakeTransform, mesh_local_material_lengths, preserves_lengths},
     scene_references::{
         animated_node_subtrees, animation_pointers, has_blocking_geometry_pointer, node_pointer,
         sortable_materials,
     },
-    topology::{checkpoint, collinear},
+    surface_positions::PositionPrecision,
+    topology::checkpoint,
     vertex_map::{filled, reserved},
 };
-use crate::{ArenaEdit, PassContext, PostProcessError, PostProcessErrorKind, PostProcessPass};
+use crate::{PassContext, PostProcessError, PostProcessPass};
 
+mod draws;
 mod ordered_decals;
+mod placement_edits;
+
+use draws::{DrawBatches, is_triangle_draw};
+use placement_edits::{PlacementEdit, apply_placements};
 
 /// Batches compatible triangle draws by material and geometry roles.
 ///
-/// Static sibling attachments are baked into their common parent's local frame. Compatible
-/// skinned attachments share a skin palette and retain their bind-space vertices. Node frames
-/// and references keep their IDs. Mesh definitions still used outside a batch stay available.
+/// Static sibling attachments are baked into their common parent's local frame. Movable static
+/// roots without collision roles can batch in scene space. Compatible skinned attachments share
+/// a skin palette and retain their bind-space vertices. Node frames and references keep their IDs.
+/// Mesh definitions still used outside a batch stay available.
 /// Repeated placements and morphing attachments keep their placement boundaries.
 /// Order-sensitive materials separate draw batches. Adjacent atlas-packed alpha decals can
 /// share a draw in their original order on the same owner.
-/// Static placement groups keep their original placements if baking would collapse a triangle.
+/// Placement groups that share exact vertex positions stay in separate logical meshes.
+/// Static placement groups keep their original placements if baking would change surface welds
+/// or collapse a triangle.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct BatchMaterials {
     /// Positive maximum vertex count for a batched primitive. `None` uses the index width limit.
     pub max_vertices: Option<usize>,
+    position_precision: PositionPrecision,
 }
 
 impl BatchMaterials {
@@ -47,6 +53,11 @@ impl BatchMaterials {
     #[must_use]
     pub const fn with_max_vertices(mut self, value: Option<usize>) -> Self {
         self.max_vertices = value;
+        self
+    }
+
+    pub(crate) const fn for_gltf_output(mut self) -> Self {
+        self.position_precision = PositionPrecision::Gltf;
         self
     }
 }
@@ -93,12 +104,19 @@ impl PostProcessPass for BatchMaterials {
         };
         if scene.mesh_instances.len() >= 2 {
             let mut edits = Vec::new();
-            for group in placement_groups(scene, &rules, context)? {
+            for group in placement_groups(scene, &rules, self.position_precision, context)? {
                 if group.placements.len() > 1 {
                     group.stage(scene, &rules, &[], &mut edits, context)?;
                 }
             }
-            ordered_decals::stage_placements(scene, &rules, &packed_blends, &mut edits, context)?;
+            ordered_decals::stage_placements(
+                scene,
+                &rules,
+                &packed_blends,
+                self.position_precision,
+                &mut edits,
+                context,
+            )?;
             if !edits.is_empty() {
                 apply_placements(scene, edits, context)?;
             }
@@ -108,12 +126,9 @@ impl PostProcessPass for BatchMaterials {
             if mesh.primitives.len() < 2 {
                 continue;
             }
-            let mut batches = DrawBatches {
-                packed_blends: &packed_blends,
-                ..Default::default()
-            };
+            let mut batches = DrawBatches::new(&packed_blends);
             for draw in &mesh.primitives {
-                batches.push(0, Cow::Borrowed(draw), &rules, context)?;
+                batches.push(0, Cow::Borrowed(draw), &rules, context, |_| Ok(true))?;
             }
             if batches.draws.len() != mesh.primitives.len() {
                 let mut output = reserved(batches.draws.len())?;
@@ -127,80 +142,9 @@ impl PostProcessPass for BatchMaterials {
     }
 }
 
-struct Draw<'a> {
-    source: usize,
-    primitive: Cow<'a, Primitive>,
-}
-
-impl Draw<'_> {
-    fn finish(self, context: &PassContext<'_>) -> Result<Primitive, PostProcessError> {
-        match self.primitive {
-            Cow::Borrowed(draw) => Ok(draw.clone()),
-            Cow::Owned(mut draw) => {
-                draw.bounds = primitive_bounds(&draw, false, context)?.0;
-                Ok(draw)
-            }
-        }
-    }
-}
-
-#[derive(Default)]
-struct DrawBatches<'a> {
-    draws: Vec<Draw<'a>>,
-    active: HashMap<Option<MaterialId>, Vec<usize>>,
-    packed_blends: &'a [bool],
-}
-
-impl<'a> DrawBatches<'a> {
-    fn push(
-        &mut self,
-        source: usize,
-        primitive: Cow<'a, Primitive>,
-        rules: &MergeRules<'_>,
-        context: &PassContext<'_>,
-    ) -> Result<Option<usize>, PostProcessError> {
-        context.check_cancelled()?;
-        if rules.ordered_draw(&primitive) {
-            self.active.clear();
-            if ordered_decals::can_append(&primitive, self.packed_blends)
-                && is_triangle_draw(&primitive)
-                && let Some(previous) = self.draws.last_mut()
-                && matching_draws(&previous.primitive, &primitive)
-                && rules.fits(&previous.primitive, &primitive)
-            {
-                append_draw(previous.primitive.to_mut(), &primitive, context)?;
-                return Ok(Some(previous.source));
-            }
-        } else if is_triangle_draw(&primitive) {
-            self.active.try_reserve(1)?;
-            let active = self.active.entry(primitive.material).or_default();
-            if let Some(index) = active
-                .iter_mut()
-                .find(|index| matching_draws(&self.draws[**index].primitive, &primitive))
-            {
-                let batch = &mut self.draws[*index];
-                if rules.fits(&batch.primitive, &primitive) {
-                    append_draw(batch.primitive.to_mut(), &primitive, context)?;
-                    return Ok(Some(batch.source));
-                }
-                *index = self.draws.len();
-            } else {
-                active.try_reserve(1)?;
-                active.push(self.draws.len());
-            }
-        }
-        self.draws.try_reserve(1)?;
-        self.draws.push(Draw { source, primitive });
-        Ok(None)
-    }
-}
-
-fn is_triangle_draw(draw: &Primitive) -> bool {
-    draw.topology == TopologyKind::Triangles && draw.corner_count() != 0
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum PlacementScope {
+    StaticRoot,
     Static(NodeId),
     Skin(Option<NodeId>),
     SkinOnOwner(NodeId),
@@ -220,6 +164,7 @@ struct Placement {
 
 struct PlacementGroup {
     scope: PlacementScope,
+    position_precision: PositionPrecision,
     placements: Vec<Placement>,
     smoothing_groups: HashSet<u32>,
 }
@@ -227,6 +172,7 @@ struct PlacementGroup {
 fn placement_groups(
     scene: &Scene,
     rules: &MergeRules<'_>,
+    position_precision: PositionPrecision,
     context: &PassContext<'_>,
 ) -> Result<Vec<PlacementGroup>, PostProcessError> {
     let frames = Frames::new(scene, context)?;
@@ -278,10 +224,17 @@ fn placement_groups(
                     && !scene[*parent].is_site
                     && frames.contact[parent.index()].can_receive(roles)
             });
-            let owner = parent.unwrap_or(instance.node);
-            let frame = parent.map_or(AuthoredTransform64::IDENTITY, |_| {
+            let static_root = node.parent.is_none() && can_move && !roles.is_collision();
+            let scope = if static_root {
+                PlacementScope::StaticRoot
+            } else {
+                PlacementScope::Static(parent.unwrap_or(instance.node))
+            };
+            let frame = if static_root || parent.is_some() {
                 node.local_transform_f64()
-            });
+            } else {
+                AuthoredTransform64::IDENTITY
+            };
             let relative = frame.compose(local).to_matrix_f64();
             let bake = if relative == AuthoredTransform64::IDENTITY.to_matrix_f64() {
                 None
@@ -296,7 +249,7 @@ fn placement_groups(
                 };
                 Some(bake)
             };
-            (PlacementScope::Static(owner), bake)
+            (scope, bake)
         };
 
         let key = PlacementKey {
@@ -327,6 +280,7 @@ fn placement_groups(
             let index = groups.len();
             groups.push(PlacementGroup {
                 scope,
+                position_precision,
                 placements: Vec::new(),
                 smoothing_groups: HashSet::new(),
             });
@@ -357,237 +311,6 @@ fn fully_weighted(mesh: &LogicalMesh, context: &PassContext<'_>) -> Result<bool,
         }
     }
     Ok(true)
-}
-
-struct PlacementEdit {
-    keep: MeshInstanceId,
-    owner: NodeId,
-    absorbed: Vec<MeshInstanceId>,
-    draws: Vec<Primitive>,
-}
-
-impl PlacementGroup {
-    fn stage(
-        &self,
-        scene: &Scene,
-        rules: &MergeRules<'_>,
-        packed_blends: &[bool],
-        edits: &mut Vec<PlacementEdit>,
-        context: &PassContext<'_>,
-    ) -> Result<(), PostProcessError> {
-        let count = self.placements.len();
-        let mut parents = reserved(count)?;
-        parents.extend(0..count);
-        let mut batches = DrawBatches {
-            packed_blends,
-            ..Default::default()
-        };
-        for (source, placement) in self.placements.iter().enumerate() {
-            let instance = &scene[placement.id];
-            for draw in &scene[instance.mesh].primitives {
-                let draw = if let Some(bake) = &placement.bake {
-                    context.check_cancelled()?;
-                    let mut baked = draw.clone();
-                    if let Err(error) = bake.primitive(&mut baked, context) {
-                        if matches!(error.kind(), PostProcessErrorKind::Invalid(_)) {
-                            return Ok(());
-                        }
-                        return Err(error);
-                    }
-                    if collapses_triangle(draw, &baked, context)? {
-                        return Ok(());
-                    }
-                    Cow::Owned(baked)
-                } else {
-                    Cow::Borrowed(draw)
-                };
-                if let Some(first) = batches.push(source, draw, rules, context)? {
-                    let a = batch_root(&mut parents, first);
-                    let b = batch_root(&mut parents, source);
-                    parents[a.max(b)] = a.min(b);
-                }
-            }
-        }
-
-        // A logical mesh can contain several materials. Keep all its draws together on
-        // compaction, but move only placements connected by at least one actual draw merge.
-        let mut updates = reserved(count)?;
-        updates.resize_with(count, || None::<PlacementEdit>);
-        for index in 0..count {
-            checkpoint(Some(context), index)?;
-            let root = batch_root(&mut parents, index);
-            if root == index {
-                continue;
-            }
-            let keep = self.placements[root].id;
-            let edit = updates[root].get_or_insert_with(|| PlacementEdit {
-                keep,
-                owner: match self.scope {
-                    PlacementScope::Static(owner) => owner,
-                    _ => scene[keep].node,
-                },
-                absorbed: Vec::new(),
-                draws: Vec::new(),
-            });
-            edit.absorbed.try_reserve(1)?;
-            edit.absorbed.push(self.placements[index].id);
-        }
-        for draw in batches.draws {
-            context.check_cancelled()?;
-            if let Some(edit) = &mut updates[parents[draw.source]] {
-                edit.draws.try_reserve(1)?;
-                edit.draws.push(draw.finish(context)?);
-            }
-        }
-        edits.try_reserve(updates.iter().flatten().count())?;
-        edits.extend(updates.into_iter().flatten());
-        Ok(())
-    }
-}
-
-fn collapses_triangle(
-    source: &Primitive,
-    baked: &Primitive,
-    context: &PassContext<'_>,
-) -> Result<bool, PostProcessError> {
-    for face in 0..source.face_count() {
-        checkpoint(Some(context), face)?;
-        let corners = source.triangle_corners(face).expect("triangle draw");
-        // Winding reversal changes corner order but leaves the positions in vertex order.
-        let vertices = corners.map(|corner| source.vertex_index(corner));
-        let is_collinear = |primitive: &Primitive| {
-            let [a, b, c] = vertices.map(|vertex| primitive.positions.get_f64(vertex));
-            collinear(a, b, c)
-        };
-        if is_collinear(baked) && !is_collinear(source) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn batch_root(parents: &mut [usize], index: usize) -> usize {
-    let mut root = index;
-    while parents[root] != root {
-        root = parents[root];
-    }
-    let mut current = index;
-    while current != root {
-        let next = parents[current];
-        parents[current] = root;
-        current = next;
-    }
-    root
-}
-
-fn apply_placements(
-    scene: &mut Scene,
-    edits: Vec<PlacementEdit>,
-    context: &mut PassContext<'_>,
-) -> Result<(), PostProcessError> {
-    let mesh_count = scene.meshes.len();
-    let all_meshes = mesh_count
-        .checked_add(edits.len())
-        .filter(|&count| u32::try_from(count - 1).is_ok())
-        .ok_or_else(|| PostProcessError::invalid("material batches exceed u32 mesh indices"))?;
-    let mut instance_ids = filled(scene.mesh_instances.len(), Some(MeshInstanceId(0)))?;
-    let mut moved = filled(scene.mesh_instances.len(), false)?;
-    let mut incoming = filled(scene.nodes.len(), 0usize)?;
-    let mut uses = filled(mesh_count, 0usize)?;
-    for instance in &scene.mesh_instances {
-        context.check_cancelled()?;
-        uses[instance.mesh.index()] += 1;
-    }
-    let mut replacements = filled(mesh_count, Replacement::Unused)?;
-    for (index, edit) in edits.iter().enumerate() {
-        context.check_cancelled()?;
-        if scene[edit.keep].node != edit.owner {
-            moved[edit.keep.index()] = true;
-            incoming[edit.owner.index()] += 1;
-        }
-        for &id in &edit.absorbed {
-            instance_ids[id.index()] = None;
-        }
-        for id in std::iter::once(edit.keep).chain(edit.absorbed.iter().copied()) {
-            let mesh = scene[id].mesh.index();
-            uses[mesh] -= 1;
-            replacements[mesh] = replacements[mesh].include(index);
-        }
-    }
-    let mut mesh_ids = reserved(all_meshes)?;
-    mesh_ids.extend(uses.iter().zip(&replacements).map(|(&uses, &replacement)| {
-        (uses != 0 || replacement == Replacement::Unused).then_some(MeshId(0))
-    }));
-    mesh_ids.resize(all_meshes, Some(MeshId(0)));
-    assign_ids(&mut mesh_ids)?;
-    assign_ids(&mut instance_ids)?;
-    scene.meshes.try_reserve(edits.len())?;
-    for (node, count) in scene.nodes.iter_mut().zip(incoming) {
-        node.mesh_instances.try_reserve(count)?;
-    }
-    context.check_cancelled()?;
-
-    let aliases = if context.arena_remap().is_some() {
-        let mut aliases = reserved(mesh_count)?;
-        aliases.extend(mesh_ids[..mesh_count].iter().zip(replacements).map(
-            |(&survivor, replacement)| {
-                survivor.or_else(|| match replacement {
-                    Replacement::One(index) => mesh_ids[mesh_count + index],
-                    _ => None,
-                })
-            },
-        ));
-        Some(aliases)
-    } else {
-        None
-    };
-    for node in &mut scene.nodes {
-        node.mesh_instances.retain(|id| !moved[id.index()]);
-    }
-    for edit in edits {
-        let source = &scene[scene[edit.keep].mesh];
-        let mut mesh = LogicalMesh::new(edit.draws);
-        mesh.name.clone_from(&source.name);
-        mesh.source_index = source.source_index;
-        mesh.metadata.clone_from(&source.metadata);
-        for id in edit.absorbed {
-            let source = &scene[scene[id].mesh];
-            if source.source_index != mesh.source_index {
-                mesh.source_index = None;
-            }
-            if source.name != mesh.name {
-                mesh.name = None;
-            }
-        }
-        scene[edit.keep].mesh = scene.add_mesh(mesh);
-        scene[edit.keep].instance_transforms = None;
-        if moved[edit.keep.index()] {
-            scene[edit.keep].node = edit.owner;
-            scene[edit.owner].mesh_instances.push(edit.keep);
-        }
-    }
-    compact_arenas(scene, &mesh_ids, &instance_ids);
-    if let Some(aliases) = aliases {
-        context.record_arena_edit(ArenaEdit::Meshes(aliases));
-    }
-    Ok(())
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Replacement {
-    Unused,
-    One(usize),
-    Multiple,
-}
-
-impl Replacement {
-    fn include(self, index: usize) -> Self {
-        match self {
-            Self::Unused => Self::One(index),
-            Self::One(previous) if previous == index => self,
-            _ => Self::Multiple,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Default)]

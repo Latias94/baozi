@@ -3,6 +3,7 @@ use serde_json::{Value, value::RawValue};
 
 use crate::{SessionError, SessionErrorKind, SessionRequest, request::decode_tool};
 
+mod aliases;
 mod edits;
 mod nodes;
 mod tools;
@@ -74,7 +75,7 @@ pub fn node_ops() -> Vec<Operation> {
     nodes::entries()
 }
 
-/// Reads all registry categories, the BZI primer, or exact matches for an operation name.
+/// Reads all registry categories, the BZI primer, or an operation by canonical name or topic alias.
 pub fn describe(op: Option<&str>) -> Result<Value, SessionError> {
     if op == Some("primer") {
         return Ok(serde_json::json!({"primer": include_str!("registry/primer.md")}));
@@ -82,14 +83,15 @@ pub fn describe(op: Option<&str>) -> Result<Value, SessionError> {
     let mut tools = tools();
     let mut edits = edit_ops();
     let mut nodes = node_ops();
-    if let Some(name) = op {
+    if let Some(topic) = op {
+        let name = aliases::canonical_topic(topic);
         tools.retain(|op| op.name == name);
         edits.retain(|op| op.name == name);
         nodes.retain(|op| op.name == name);
         if tools.is_empty() && edits.is_empty() && nodes.is_empty() {
             return Err(SessionError::new(
                 SessionErrorKind::NotFound,
-                format!("unknown operation {name:?}"),
+                format!("unknown operation {topic:?}"),
             ));
         }
     }

@@ -2,7 +2,7 @@ use baozi_core::{MeshInstanceId, Primitive, Scene};
 
 use super::{
     MergeRules, PassContext, Placement, PlacementEdit, PlacementGroup, PlacementScope,
-    PostProcessError, checkpoint, is_triangle_draw, same_metadata,
+    PositionPrecision, PostProcessError, checkpoint, is_triangle_draw, same_metadata,
 };
 use crate::passes::{
     pack_decal_atlas::{is_packed_blend, supports_decal_role},
@@ -38,6 +38,7 @@ pub(super) fn stage_placements(
     scene: &Scene,
     rules: &MergeRules<'_>,
     materials: &[bool],
+    position_precision: PositionPrecision,
     edits: &mut Vec<PlacementEdit>,
     context: &PassContext<'_>,
 ) -> Result<(), PostProcessError> {
@@ -50,6 +51,7 @@ pub(super) fn stage_placements(
         context.check_cancelled()?;
         let mut group = PlacementGroup {
             scope: PlacementScope::Static(owner),
+            position_precision,
             placements: Vec::new(),
             smoothing_groups: Default::default(),
         };
