@@ -5,6 +5,25 @@ use super::constants::integer_type;
 use super::*;
 
 impl<'ast> Analyzer<'ast, '_, '_, '_> {
+    pub(super) fn warn_unlit_emissive_strength(
+        &mut self,
+        fields: &BTreeMap<&str, &Value>,
+    ) -> Result<(), TextError> {
+        if let (Some(unlit), Some(strength)) =
+            (fields.get("unlit"), fields.get("emissive_strength"))
+            && matches!(unlit.kind, Form::Scalar(token) if token.kind == Kind::Ident && self.text(token) == "true")
+        {
+            self.lint(
+                "bzi.unlit_emissive_strength",
+                Severity::Warning,
+                strength.span,
+                "unlit material sets emissive_strength",
+                Some("KHR_materials_unlit ignores emissive_strength in glTF; remove emissive_strength or set unlit: false."),
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn statements(&mut self, items: &'ast [Item<Statement>]) -> Result<Fact, TextError> {
         let mut result = None;
         for (index, item) in items.iter().enumerate() {

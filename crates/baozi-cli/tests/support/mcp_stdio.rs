@@ -82,7 +82,7 @@ impl Server {
             let frame = server.receive_frame();
             assert!(frame.ends_with('\n'), "unterminated tools/list response");
             assert!(
-                frame.len() <= 6_144,
+                frame.len() < 5_600,
                 "{version} tools/list used {} bytes",
                 frame.len()
             );

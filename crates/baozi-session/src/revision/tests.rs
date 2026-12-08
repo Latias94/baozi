@@ -434,8 +434,9 @@ fn renaming_a_legacy_locked_revision_reuses_its_audit_snapshot() {
         guard.write_head(&head).unwrap();
     }
 
+    // Match the strict audit profile used by the edit that seeded the snapshot.
     let replay = session
-        .execute_json(r#"{"tool":"build","lint":{}}"#, &control)
+        .execute_json(r#"{"tool":"build","lint":{"strict":true}}"#, &control)
         .unwrap();
     assert!(!replay.rejected(), "{:?}", replay.gate_failures);
     assert_eq!(replay.audit_profile_key, initial.audit_profile_key);

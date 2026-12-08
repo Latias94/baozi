@@ -106,7 +106,7 @@ fn render() -> Value {
     object(
         json!({
             "filename": text(),
-            "mode": string_enum(&["clay", "normals", "wireframe", "meshlets", "albedo", "shaded", "contact", "part_id"]),
+            "mode": string_enum(&["clay", "normals", "wireframe", "meshlets", "albedo", "shaded", "pbr", "contact", "part_id"]),
             "shading": nullable(string_enum(crate::RenderShading::NAMES)),
             "view": nullable(view),
             "size": nullable(count()),
@@ -121,6 +121,7 @@ fn render() -> Value {
             "ssao": nullable(flag()),
             "studio_ibl": nullable(flag()),
             "show_dimensions": nullable(flag()),
+            "vlm_hud": nullable(flag()),
         }),
         &["filename"],
     )
@@ -158,6 +159,7 @@ fn visual_diff_render() -> Value {
             "size": nullable(count()),
             "ssao": disabled,
             "show_dimensions": disabled,
+            "vlm_hud": disabled,
         }),
         &["filename"],
     )
@@ -185,6 +187,12 @@ pub(super) fn verify() -> Value {
         }),
         &[],
     )
+}
+
+pub(super) fn build_lint() -> Value {
+    let mut schema = verify();
+    schema["properties"]["strict"]["default"] = json!(crate::VerifySpec::build_default().strict);
+    schema
 }
 
 pub(super) fn pose() -> Value {

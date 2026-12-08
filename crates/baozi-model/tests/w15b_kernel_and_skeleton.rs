@@ -268,6 +268,50 @@ root { source: joined }
 
 #[test]
 #[cfg(feature = "csg")]
+fn nested_booleans_report_islands_only_in_placed_results() {
+    let defs = r#"bzi 1
+left_arm = box(20mm, 20mm, 20mm) | translate([-20mm, 0mm, 0mm])
+right_arm = box(20mm, 20mm, 20mm) | translate([20mm, 0mm, 0mm])
+bridge = box(25mm, 8mm, 8mm)
+"#;
+    let compile = |operations: &str| {
+        let parsed = baozi_model::recipe::text::parse_recipe_bzi(
+            &format!("{defs}{operations}"),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        )
+        .unwrap();
+        build(parsed.recipe()).unwrap()
+    };
+    let nested = compile("node { source: union(union(left_arm, right_arm), bridge) }");
+    assert!(nested.diagnostics.is_empty(), "{:?}", nested.diagnostics);
+    let grouped = compile(
+        r#"arm = group { children: [{ source: left_arm }] }
+node { source: intersect(arm, union(left_arm, right_arm)) }"#,
+    );
+    assert!(grouped.diagnostics.is_empty(), "{:?}", grouped.diagnostics);
+    for operand in [
+        "union(left_arm, right_arm)",
+        "difference(box(60mm, 20mm, 20mm), box(20mm, 22mm, 22mm))",
+        "intersect(union(left_arm, right_arm), box(70mm, 24mm, 24mm))",
+    ] {
+        let ops = format!("arms = {operand}\nnode {{ source: union(arms, bridge) }}\n");
+        for (extra, expected) in [("", Vec::new()), ("node { source: arms }", vec!["arms"])] {
+            let model = compile(&format!("{ops}{extra}"));
+            let islands: Vec<_> = model
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == "geometry.disconnected_solid_islands")
+                .map(|d| d.node.as_deref().unwrap())
+                .collect();
+            assert_eq!(islands, expected, "{operand}: {:?}", model.diagnostics);
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "csg")]
 fn disconnected_union_warns_only_when_it_has_a_non_cutter_use() {
     let defs = r#"bzi 1
 plate = box(40mm, 30mm, 4mm)

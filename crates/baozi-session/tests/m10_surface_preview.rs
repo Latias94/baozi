@@ -79,6 +79,7 @@ fn visual_comparison_rejects_preview_options_in_json_and_rust_requests() {
         ),
         ("show_grid", json!(false), "show_grid"),
         ("show_overlay", json!(false), "show_overlay"),
+        ("vlm_hud", json!(true), "vlm_hud"),
     ] {
         let mut render = json!({"filename":"diff.png"});
         render[field] = value;
@@ -118,7 +119,7 @@ fn visual_comparison_rejects_preview_options_in_json_and_rust_requests() {
 fn visual_comparison_keeps_resolution_and_legacy_render_options() {
     let wire = json!({"against":"head", "render":{
         "filename":"diff.png", "mode":"albedo", "view":"front", "size":96,
-        "ssao":false, "show_dimensions":false,
+        "ssao":false, "show_dimensions":false, "vlm_hud":false,
     }});
     let diff: VisualDiffSpec = serde_json::from_str(&wire.to_string()).unwrap();
     assert_eq!(serde_json::to_value(diff).unwrap(), wire);
@@ -129,6 +130,7 @@ fn visual_comparison_keeps_resolution_and_legacy_render_options() {
     .unwrap();
     assert!(diff.render.ssao.is_none());
     assert!(diff.render.show_dimensions.is_none());
+    assert!(diff.render.vlm_hud.is_none());
 }
 
 #[test]
@@ -150,6 +152,12 @@ fn full_discovery_distinguishes_previews_from_visual_comparisons() {
     assert_eq!(orbit["properties"]["elevation_deg"]["maximum"], 90);
     assert_eq!(diff["additionalProperties"], false);
     assert_eq!(diff["properties"]["size"], preview["size"]);
+    assert_eq!(preview["vlm_hud"]["anyOf"][0]["type"], "boolean");
+    assert_eq!(diff["properties"]["vlm_hud"]["anyOf"][0]["const"], false);
+    assert_eq!(
+        properties["lint"]["anyOf"][0]["properties"]["strict"]["default"],
+        false
+    );
     for field in [
         "studio_ibl",
         "focus_part",

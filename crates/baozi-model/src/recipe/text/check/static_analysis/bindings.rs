@@ -17,6 +17,7 @@ pub(super) enum Role {
 pub(super) struct Binding {
     pub(super) fact: Fact,
     pub(super) role: Role,
+    entry_definition: bool,
     used: bool,
     span: TextSpan,
 }
@@ -157,6 +158,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             Binding {
                 fact,
                 role,
+                entry_definition: self.file == 0 && self.caller.is_none() && role == Role::Def,
                 used: false,
                 span: token.span,
             },
@@ -167,22 +169,23 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         Ok(())
     }
 
-    fn lexical_scope(&self, name: &str) -> Option<usize> {
+    fn lexical_scope(&self, name: &str) -> Option<(usize, &'ast str)> {
         let mut nearest = None;
         for (index, scope) in self.scopes.iter().enumerate().rev() {
-            if let Some(binding) = scope.get(name) {
+            if let Some((&name, binding)) = scope.get_key_value(name) {
                 // The lowerer resolves active loop indices before local values.
                 if binding.role == Role::Loop {
-                    return Some(index);
+                    return Some((index, name));
                 }
-                nearest.get_or_insert(index);
+                nearest.get_or_insert((index, name));
             }
         }
         nearest
     }
 
     fn lexical_binding(&self, name: &str) -> Option<&Binding> {
-        self.scopes[self.lexical_scope(name)?].get(name)
+        let (index, name) = self.lexical_scope(name)?;
+        self.scopes[index].get(name)
     }
 
     pub(super) fn lexical_role(&self, name: &str) -> Option<Role> {
@@ -240,13 +243,17 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
     }
 
     pub(super) fn lookup_lexical(&mut self, name: &str) -> Result<Option<(Role, Fact)>, TextError> {
-        if let Some(index) = self.lexical_scope(name) {
+        if let Some((index, name)) = self.lexical_scope(name) {
             let binding = self.scopes[index].get_mut(name).expect("matched binding");
-            binding.used = true;
+            binding.mark_used();
             if let Some(fact) = &binding.fact {
                 charge_type_storage(self.ledger, &fact.ty)?;
             }
-            return Ok(Some((binding.role, binding.fact.clone())));
+            let (role, fact) = (binding.role, binding.fact.clone());
+            if binding.entry_definition {
+                self.mark_global(name, role);
+            }
+            return Ok(Some((role, fact)));
         }
         if self.file == 0
             && let Some(ty) = self.parameters.get(name)
@@ -261,12 +268,8 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
     }
 
     pub(super) fn lookup(&mut self, name: &'ast str) -> Result<Option<(Role, Fact)>, TextError> {
-        if let Some((role, fact)) = self.lookup_lexical(name)? {
-            if self.file == 0 && self.caller.is_none() && matches!(role, Role::Def | Role::Material)
-            {
-                self.mark_global(name, role);
-            }
-            return Ok(Some((role, fact)));
+        if let Some(binding) = self.lookup_lexical(name)? {
+            return Ok(Some(binding));
         }
         if self.file != 0 {
             return Ok(match self.modules.export(self.file, name) {
@@ -341,6 +344,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 Binding {
                     fact: None,
                     role: Role::Parameter,
+                    entry_definition: false,
                     used: false,
                     span,
                 },
@@ -358,6 +362,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 Binding {
                     fact: None,
                     role,
+                    entry_definition: false,
                     used: false,
                     span: token.span,
                 },

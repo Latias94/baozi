@@ -1,6 +1,7 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use super::{PlacementPath, unknown};
+use super::{Evaluated, PlacementPath, Shape, unknown};
 use crate::budget::ModelLedger;
 use crate::csg::{BooleanOp, CsgControl};
 use crate::error::ModelError;
@@ -12,19 +13,20 @@ pub(crate) fn validate(
     control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
     control.check()?;
-    let mut graph = Graph::new(recipe, ledger, control, true)?;
+    let mut graph = Graph::new(recipe, ledger, control, None)?;
     for name in recipe.defs.keys() {
         graph.visit(name)?;
     }
     graph.placements(&recipe.roots, None, None)
 }
 
-pub(super) fn positive_uses<'recipe>(
+pub(super) fn placed_uses<'recipe>(
     recipe: &'recipe Recipe,
+    evaluated: &BTreeMap<Arc<str>, Arc<Evaluated>>,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<BTreeSet<&'recipe str>, ModelError> {
-    let mut graph = Graph::new(recipe, ledger, control, false)?;
+    let mut graph = Graph::new(recipe, ledger, control, Some(evaluated))?;
     graph.placements(&recipe.roots, None, None)?;
     Ok(graph.visited)
 }
@@ -34,7 +36,7 @@ struct Graph<'recipe, 'ledger, 'control> {
     ledger: &'ledger mut ModelLedger,
     control: CsgControl<'control>,
     visited: BTreeSet<&'recipe str>,
-    follow_cutters: bool,
+    evaluated: Option<&'ledger BTreeMap<Arc<str>, Arc<Evaluated>>>,
 }
 
 impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
@@ -42,7 +44,7 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
         recipe: &'recipe Recipe,
         ledger: &'ledger mut ModelLedger,
         control: CsgControl<'control>,
-        follow_cutters: bool,
+        evaluated: Option<&'ledger BTreeMap<Arc<str>, Arc<Evaluated>>>,
     ) -> Result<Self, ModelError> {
         ledger.charge_buffer(recipe.defs.len(), 4 * size_of::<&str>())?;
         Ok(Self {
@@ -50,7 +52,7 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             ledger,
             control,
             visited: BTreeSet::new(),
-            follow_cutters,
+            evaluated,
         })
     }
 
@@ -104,11 +106,20 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                 kind.validate()?;
                 self.visit(source)
             }
+            NodeDef::Boolean { .. }
+                if self
+                    .evaluated
+                    .and_then(|memo| memo.get(name))
+                    .is_some_and(|value| matches!(value.shape, Shape::Solid(_))) =>
+            {
+                Ok(())
+            }
+            // Group cuts retain the target's placement hierarchy.
             NodeDef::Boolean {
-                op: BooleanOp::Difference,
+                op: BooleanOp::Difference | BooleanOp::Intersection,
                 left,
                 ..
-            } if !self.follow_cutters => self.visit(left),
+            } if self.evaluated.is_some() => self.visit(left),
             NodeDef::Boolean { left, right, .. }
             | NodeDef::Align {
                 source: left,

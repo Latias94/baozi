@@ -155,7 +155,7 @@ pub(super) fn documentation(name: &str) -> (&'static str, Value) {
             json!({"source": "body", "fit_box_m": [1, 2, 3], "ground_y": false}),
         ),
         "collision_proxy" => (
-            "Approximate collision geometry with a box, sphere, capsule, convex_hull, or convex_decomposition",
+            "Approximate collision geometry with box, capsule, convex_hull, or convex_decomposition. BZI 1 accepts bare kinds with defaults and records such as { convex_hull: { max_vertices: 32 } } for tuning.",
             json!({"source": "body", "kind": "capsule", "margin_m": 0.02, "segments": 16}),
         ),
         "auto_uv" => (
@@ -163,7 +163,7 @@ pub(super) fn documentation(name: &str) -> (&'static str, Value) {
             json!({"source":"body", "angle_threshold_deg":45, "resolution":256, "gutter_px":4}),
         ),
         "bake_surface_maps" => (
-            "Bake edge wear and cavity occlusion into base color and linear ORM textures",
+            "Bake edge wear and cavity occlusion into base color and linear ORM textures. Roughness noise uses normalized persistence (0.1..=0.9) in BZI 1 and persistence_bp (100..=900) in JSON.",
             json!({"source":"body", "resolution":256, "edge_wear":{
                 "wear_color":[0.5,0.5,0.5], "wear_roughness":0.35, "wear_metallic":1,
                 "dihedral_threshold_deg":30, "wear_width_m":0.001, "intensity":0.8

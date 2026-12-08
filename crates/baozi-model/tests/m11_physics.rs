@@ -51,6 +51,61 @@ place {
 "#;
 
 #[test]
+fn bzi_collision_proxy_accepts_default_and_tuned_convex_kinds() {
+    for kinds in [
+        [
+            "convex_hull",
+            "{ convex_hull: {} }",
+            "{ convex_hull: { max_vertices: 8 } }",
+        ],
+        [
+            "convex_decomposition",
+            "{ convex_decomposition: {} }",
+            "{ convex_decomposition: { max_hulls: 3, max_concavity: 0.01, resolution: 6 } }",
+        ],
+    ] {
+        let source = |kind| {
+            format!(
+                "bzi 1\nbody = box(15mm, 20mm, 30mm)\nproxy = collision_proxy {{ source: body, kind: {kind} }}\nnode {{ source: body, collision: proxy, rigid_body: {{ kind: static }} }}\n"
+            )
+        };
+        let mut digests = Vec::new();
+        for kind in kinds {
+            let source = source(kind);
+            let report = check_recipe_bzi(
+                &source,
+                &BTreeMap::new(),
+                &Default::default(),
+                &Default::default(),
+                &Default::default(),
+                CsgControl::default(),
+                &NullResolver,
+            );
+            assert!(report.diagnostics.is_empty(), "{:#?}", report.diagnostics);
+            let parsed = parse_recipe_bzi(
+                &source,
+                &Default::default(),
+                &Default::default(),
+                &Default::default(),
+            )
+            .unwrap();
+            let model = compile_recipe(
+                parsed.recipe(),
+                &Default::default(),
+                &Default::default(),
+                &mut NoopAssetResolver,
+                CsgControl::default(),
+            )
+            .unwrap();
+            assert!(model.diagnostics.is_empty(), "{:#?}", model.diagnostics);
+            digests.push(parsed.recipe().digest().unwrap());
+        }
+        assert_eq!(digests[0], digests[1]);
+        assert_ne!(digests[0], digests[2]);
+    }
+}
+
+#[test]
 fn articulated_arm_round_trips_and_lowers_in_si_link_frames() {
     let budget = ModelBudget::default();
     let text = TextParseBudget::default();

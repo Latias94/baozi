@@ -159,7 +159,7 @@ impl Evaluation<'_, '_> {
             let mut prepared = PreparedScene::new(build, Default::default());
             self.prepare_scene(&mut prepared, &pose, false)?;
             if config.mode == PreviewMode::Contact || config.show_vlm_hud {
-                self.contacts(&mut prepared, &Default::default())?;
+                prepared.contacts = Some(self.analyze_contacts(&prepared, &Default::default())?);
             }
             let preview = self.render_preview(&mut prepared, config, &inspection, false)?;
             let meters_per_unit = prepared

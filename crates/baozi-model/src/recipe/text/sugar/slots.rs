@@ -199,6 +199,11 @@ impl Rule {
             .is_some_and(|record| record.discriminator == Discriminator::External)
     }
 
+    pub(in crate::recipe::text) fn has_default_payload(self, tag: &str) -> bool {
+        self.record_kind() == Some(Record::CollisionProxyKind)
+            && matches!(tag, "convex_hull" | "convex_decomposition")
+    }
+
     pub(in crate::recipe::text) fn shape(self) -> Option<FieldShape> {
         self.slot().map(|slot| slot.shape)
     }

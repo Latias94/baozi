@@ -91,12 +91,19 @@ impl Evaluation<'_, '_> {
         staged.add_source_revision(revision_id);
         let result = (|| -> Result<(), SessionError> {
             self.prepare_scene(&mut prepared, &verify.pose, verify.strict)?;
-            let wants_contacts = outputs
+            if verify.contact_config.enabled
+                || outputs
+                    .renders
+                    .iter()
+                    .any(|render| render.mode == RenderMode::Contact)
+            {
+                self.audit_contacts(&mut prepared, &verify.contact_config)?;
+            } else if outputs
                 .renders
                 .iter()
-                .any(|render| render.mode == RenderMode::Contact);
-            if verify.contact_config.enabled || wants_contacts {
-                self.contacts(&mut prepared, &verify.contact_config)?;
+                .any(|render| render.vlm_hud == Some(true))
+            {
+                prepared.contacts = Some(self.analyze_contacts(&prepared, &verify.contact_config)?);
             }
             let sweep = self.kinematic_sweep(&mut prepared, verify, summarize_spatial)?;
             let sweep_passed = sweep.as_ref().map(|report| report.passed);
@@ -370,9 +377,8 @@ impl Evaluation<'_, '_> {
         let spec = request.materialize.take();
         let lint = request.lint.is_some();
         let verify = request.lint.take().unwrap_or_else(|| VerifySpec {
-            strict: false,
             pose: request.pose.clone(),
-            ..VerifySpec::default()
+            ..VerifySpec::build_default()
         });
         let outputs = request.into_outputs();
         let checkout_only = outputs.checkout_recipe.as_ref().filter(|_| {

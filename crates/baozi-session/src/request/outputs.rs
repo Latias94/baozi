@@ -30,7 +30,8 @@ pub enum RenderMode {
     Meshlets,
     /// Material base color with optional textures.
     Albedo,
-    /// Studio lighting and physically based materials.
+    /// Studio lighting and physically based materials (`shaded`, also accepted as `pbr`).
+    #[serde(alias = "pbr")]
     Shaded,
     /// Shaded preview with an explicit lighting style, encoded in `RenderSpec` as `shading`.
     #[serde(skip)]
@@ -186,6 +187,9 @@ pub struct RenderSpec {
     /// Draw a metric scale bar and model dimensions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_dimensions: Option<bool>,
+    /// Draw the VLM HUD with dimensions, rulers, and contact guides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vlm_hud: Option<bool>,
     /// Enable world-space studio environment lighting in shaded mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub studio_ibl: Option<bool>,
@@ -222,6 +226,7 @@ impl RenderSpec {
         }
         config.ssao = self.ssao.unwrap_or_default();
         config.show_dimensions = self.show_dimensions.unwrap_or_default();
+        config.show_vlm_hud = self.vlm_hud.unwrap_or_default();
         config.studio_ibl = self.studio_ibl.unwrap_or_default();
         config.mode = self.mode.into();
         if let RenderMode::ShadedWith(shading) = self.mode {
@@ -253,6 +258,9 @@ impl RenderSpec {
             return Err(invalid(
                 "visual comparison cannot enable ssao or show_dimensions",
             ));
+        }
+        if self.vlm_hud == Some(true) {
+            return Err(invalid("visual comparison cannot enable vlm_hud"));
         }
         if self.studio_ibl.is_some() {
             return Err(invalid("visual comparison does not support studio_ibl"));
@@ -311,6 +319,7 @@ fn visual_render<'de, D: Deserializer<'de>>(de: D) -> Result<RenderSpec, D::Erro
         size: Option<u32>,
         ssao: Option<bool>,
         show_dimensions: Option<bool>,
+        vlm_hud: Option<bool>,
     }
 
     let wire: VisualDiffRender = deserialize_object(de)?;
@@ -323,6 +332,7 @@ fn visual_render<'de, D: Deserializer<'de>>(de: D) -> Result<RenderSpec, D::Erro
         show_overlay: None,
         ssao: wire.ssao,
         show_dimensions: wire.show_dimensions,
+        vlm_hud: wire.vlm_hud,
         studio_ibl: None,
         focus_part: None,
         ghost_alpha: None,
@@ -426,8 +436,11 @@ pub struct BuildRequest {
     pub action: BuildAction,
     /// Recipe or commit from which to build or obtain artifacts.
     pub revision: RevisionTarget,
-    /// Optional full lint and verification pass before publishing pins.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Optional full lint before publishing pins. JSON requests default `lint.strict` to `false`.
+    #[serde(
+        deserialize_with = "VerifySpec::deserialize_build_lint",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub lint: Option<VerifySpec>,
     /// Pose for previews when lint is omitted.
     #[serde(skip_serializing_if = "is_rest")]
