@@ -72,7 +72,7 @@ impl Profile2D {
     ) -> Result<Self, ModelError> {
         if segments == 0 || !segments.is_multiple_of(4) {
             return Err(invalid_profile(
-                "circle segments must be a positive multiple of four",
+                "circle segments must be a positive multiple of four (for example: 8, 12, 16, 24, 32)",
             ));
         }
         Self::regular_polygon_with_ledger(radius, segments, ledger)

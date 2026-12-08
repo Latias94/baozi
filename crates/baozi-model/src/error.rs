@@ -88,7 +88,7 @@ pub enum ModelErrorSubject {
 
 /// A modeling failure with optional definition or instance context.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("{kind}: {message}{context}", context = .node.as_ref().map(|n| format!(" (node: {n})")).unwrap_or_default())]
+#[error("{kind}: {message}{context}", context = .node.as_deref().and_then(humanize_node_name).map(|n| format!(" (node: {n})")).unwrap_or_default())]
 pub struct ModelError {
     /// Machine-readable failure reason.
     pub kind: ModelErrorKind,
@@ -161,6 +161,28 @@ impl ModelError {
     }
 }
 
+fn humanize_node_name(name: &str) -> Option<&str> {
+    // Keep the full key in ModelError for source-map lookup.
+    let owner = name.match_indices(".__").find_map(|(offset, marker)| {
+        let component = name[offset + marker.len()..].split('.').next()?;
+        let index = component
+            .strip_prefix("pipe_")
+            .or_else(|| component.strip_prefix("assembly_def_"))
+            .or_else(|| component.strip_prefix('s'))
+            .or_else(|| {
+                let (index, _) = component.strip_prefix(['d', 'l', 'm'])?.split_once('_')?;
+                Some(index)
+            })?;
+        (!index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()))
+            .then_some(&name[..offset])
+    });
+    match owner {
+        Some("__bzi" | "") => None,
+        Some(owner) => Some(owner),
+        None => Some(name),
+    }
+}
+
 /// Severity of a non-fatal modeling diagnostic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticSeverity {
@@ -181,4 +203,28 @@ pub struct ModelDiagnostic {
     pub message: String,
     /// Node associated with the observation, when known.
     pub node: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_node_names_handle_assembly_module_and_loop_components() {
+        for (name, context) in [
+            ("__bzi.__assembly_def_12", ""),
+            ("__bzi.__l0_m2..__d1_box", ""),
+            ("cabinet.door.__m1_s0..__d2_box", " (node: cabinet.door)"),
+            ("cabinet.__l2_1..__d2_box", " (node: cabinet)"),
+            ("cabinet.__shelves", " (node: cabinet.__shelves)"),
+            ("__bzi", " (node: __bzi)"),
+        ] {
+            let error = ModelError::new(ModelErrorKind::InvalidRecipe, "detail").at_node(name);
+            assert_eq!(
+                error.to_string(),
+                format!("invalid recipe: detail{context}")
+            );
+            assert_eq!(error.node.as_deref(), Some(name));
+        }
+    }
 }

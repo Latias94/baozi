@@ -215,6 +215,47 @@ fn named_rhs_continuations_and_contextual_keywords_have_no_symbol_dependency() {
 }
 
 #[test]
+fn leading_continuations_keep_precedence_and_statement_boundaries() {
+    let source = "bzi 1\n\
+                  let enabled = a # keep the inline comment\n\
+                  || b\n // keep the line comment\n && c\n\
+                  a = box(1,1,1)\n | paint(all, mat)\n\
+                  b = box(1,1,1)";
+    let document = parse(source);
+    let [
+        Item::Entry(Statement::Let { value, .. }),
+        Item::Entry(Statement::Define { name: a, stages }),
+        Item::Entry(Statement::Define { name: b, .. }),
+    ] = document.statements.as_slice()
+    else {
+        panic!("expected a let and two definitions");
+    };
+    assert!(matches!(
+        &value.kind,
+        Form::Binary(Kind::OrOr, _, rhs) if matches!(rhs.kind, Form::Binary(Kind::AndAnd, _, _))
+    ));
+    assert_eq!(a.text(source), "a");
+    assert_eq!(b.text(source), "b");
+    assert_eq!(stages.len(), 2);
+}
+
+#[test]
+fn leading_binary_operators_explain_how_to_continue_an_expression() {
+    for operator in ["*", "/", "%", "==", "!=", "<", "<=", ">", ">="] {
+        let source = format!("bzi 1\nlet x = 1\n{operator} 2");
+        let error = parse_with(&source, &TextParseBudget::default(), false).unwrap_err();
+        assert!(
+            error.error.message.starts_with("expected a BZI value"),
+            "{error}"
+        );
+        assert!(error.error.message.contains("parentheses"), "{error}");
+        assert!(error.error.message.contains("previous line"), "{error}");
+        let span = error.span.unwrap();
+        assert_eq!(&source[span.start..span.end], operator);
+    }
+}
+
+#[test]
 fn splices_and_if_expressions_share_one_lookahead() {
     let source = "bzi 1\n\
                   p = box([if,if,if])\n\

@@ -390,13 +390,13 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
     ) -> Result<(), TextError> {
         if token.kind == Kind::Ident {
             self.legacy_name(token)?;
-            if self.lexical_role(self.text(token)).is_some() {
+            if self.has_scalar_binding(self.text(token)) {
                 self.lint(
                     "bzi.unquoted_name_shadow",
                     Severity::Warning,
                     token.span,
                     "bare name here is literal text, not a variable",
-                    Some("Use quoted interpolation, such as \"{name}\", to read the variable."),
+                    Some("Quote the name for literal text, or interpolate a string binding or loop index with \"{name}\"."),
                 )?;
             }
         }
