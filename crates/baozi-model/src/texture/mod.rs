@@ -10,12 +10,15 @@ use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 
 use self::baked::{GeneratedTextures, RawPixels};
+use self::external::BuildAssets;
 
 pub(crate) mod baked;
+pub(crate) mod external;
 mod noise;
 mod png;
 mod sample;
 mod slot;
+pub(crate) mod svg;
 
 pub(crate) use noise::perlin_fbm;
 pub use slot::TextureSlotDef;
@@ -404,21 +407,35 @@ impl HeightSourceDef {
 }
 
 pub(crate) fn lower_textures(
-    definitions: &BTreeMap<String, TextureDef>,
+    definitions: &crate::recipe::TextureDefinitions,
     scene: &mut Scene,
+    assets: &mut BuildAssets<'_>,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<(BTreeMap<String, TextureId>, GeneratedTextures), ModelError> {
     let mut generated = GeneratedTextures::new();
     let lowered = (|| {
         let mut textures = BTreeMap::new();
-        for (name, definition) in definitions {
+        for (name, definition) in definitions.iter() {
             control.check()?;
-            let pixels = definition
-                .rasterize(ledger, control)
-                .map_err(|error| error.at_node(name))?;
+            let (pixels, clamp) = match definition {
+                crate::recipe::TextureDef::Procedural(texture) => {
+                    (texture.rasterize(ledger, control), false)
+                }
+                _ => (
+                    external::texture_pixels(definition, assets, ledger, control),
+                    true,
+                ),
+            };
             let id = generated
-                .register_pixels(scene, pixels, name.clone(), false, ledger, control)
+                .register_pixels(
+                    scene,
+                    pixels.map_err(|error| error.at_node(name))?,
+                    name.clone(),
+                    clamp,
+                    ledger,
+                    control,
+                )
                 .map_err(|error| error.at_node(name))?;
             textures.insert(name.clone(), id);
         }

@@ -45,12 +45,14 @@ fn builder_normalizes_signed_zero_in_m10_color_palettes() {
         .unwrap();
     for texture in recipe.textures.values() {
         let (color_a, color_b) = match texture {
-            TextureDef::PerlinFbm {
-                color_a, color_b, ..
-            }
-            | TextureDef::WorleyCells {
-                color_a, color_b, ..
-            } => (color_a, color_b),
+            baozi_model::recipe::TextureDef::Procedural(
+                TextureDef::PerlinFbm {
+                    color_a, color_b, ..
+                }
+                | TextureDef::WorleyCells {
+                    color_a, color_b, ..
+                },
+            ) => (color_a, color_b),
             _ => unreachable!(),
         };
         assert!(color_a.iter().chain(color_b).all(|c| c.to_bits() == 0));
@@ -100,7 +102,7 @@ root {source: panel, material: grip_finish}
     );
     assert!(matches!(
         parsed.recipe().textures["grain"],
-        TextureDef::PerlinFbm { seed: u64::MAX, .. }
+        baozi_model::recipe::TextureDef::Procedural(TextureDef::PerlinFbm { seed: u64::MAX, .. })
     ));
     let digest = parsed.recipe().digest().unwrap();
     let checked = check_recipe_bzi(

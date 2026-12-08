@@ -139,6 +139,93 @@ impl Projection {
         }
     }
 
+    pub(super) fn metric_extent(&self) -> [f64; 2] {
+        match *self {
+            Self::Planar { width, height, .. } => [width, height],
+            Self::Cylindrical {
+                angle,
+                height,
+                min_radius,
+                max_radius,
+                ..
+            } => [angle.to_radians() * min_radius.midpoint(max_radius), height],
+        }
+    }
+
+    pub(super) fn raster_size(&self, density: u32) -> [u32; 2] {
+        let ratios = match *self {
+            Self::Planar { width, height, .. } => {
+                let longest = width.max(height);
+                [width / longest, height / longest]
+            }
+            Self::Cylindrical { .. } => {
+                // Invert short-side UV scale to get relative pixel counts.
+                let [u, v] = self.short_side_uv();
+                let longest = u.max(v);
+                [v / longest, u / longest]
+            }
+        };
+        ratios.map(|ratio| (ratio * f64::from(density)).round().max(1.0) as u32)
+    }
+
+    pub(super) fn uv_steps(
+        &self,
+        position: Vec3D,
+        triangle: &SurfaceTriangle,
+        resolution: u32,
+    ) -> [[f64; 2]; 2] {
+        let [a, b, c] = triangle.uv0.map(|point| point.map(f64::from));
+        let [du1, dv1] = [b[0] - a[0], b[1] - a[1]];
+        let [du2, dv2] = [c[0] - a[0], c[1] - a[1]];
+        let area = crate::ops::auto_uv::orient_robust(a, b, c) * f64::from(resolution);
+        let [a, b, c] = triangle.positions;
+        let e1 = sub(b, a);
+        let e2 = sub(c, a);
+        let steps = [[dv2, -dv1], [-du2, du1]].map(|[a, b]| {
+            let step = add(mul_scalar(e1, a / area), mul_scalar(e2, b / area));
+            match *self {
+                Self::Planar {
+                    u,
+                    v,
+                    width,
+                    height,
+                    ..
+                } => [dot(step, u) / width, dot(step, v) / height],
+                Self::Cylindrical {
+                    origin,
+                    axis,
+                    zero,
+                    tangent,
+                    angle,
+                    height,
+                    ..
+                } => {
+                    let radial = sub(position, origin);
+                    let [x, y] = [dot(radial, zero), dot(radial, tangent)];
+                    let radius = x.hypot(y);
+                    let around = add(
+                        mul_scalar(tangent, x / radius),
+                        mul_scalar(zero, -y / radius),
+                    );
+                    [
+                        dot(step, around) / radius / angle.to_radians(),
+                        dot(step, axis) / height,
+                    ]
+                }
+            }
+        });
+        // A nearly singular chart can cover the whole projection in one texel.
+        steps.map(|step| {
+            step.map(|value| {
+                if value.is_nan() {
+                    0.0
+                } else {
+                    value.clamp(-2.0, 2.0)
+                }
+            })
+        })
+    }
+
     pub(super) fn v_delta(&self, edge: Vec3D) -> f64 {
         let (vertical, height) = match *self {
             Self::Planar { v, height, .. } => (v, height),

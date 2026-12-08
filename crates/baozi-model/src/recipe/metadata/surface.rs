@@ -1,5 +1,6 @@
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
+use super::RecordKind as R;
 use super::slots::*;
 use super::{
     DefaultHint, FieldDescriptor, RecordDescriptor, ScalarWidth, SlotDescriptor, ValueDimension,
@@ -78,4 +79,18 @@ pub(super) static DECAL_PATTERN: RecordDescriptor = tagged!(
     ],
     "badge" => &[req("border_color", COLOR), req("fill_color", COLOR), req("text", STRING), req("text_color", COLOR), OPT_STROKE],
     "polyline" => &[req("points", array(&fixed(2, &UNIT))), req("closed", BOOL), PATTERN_COLOR, STROKE],
+    "sketch" => &[
+        req("profile", rec(R::Profile)), nullable("fill", COLOR),
+        nullable("gradient", rec(R::DecalGradient)), nullable("stroke", COLOR), OPT_STROKE, BACKGROUND,
+    ],
+    "image" => &[req("logical_ref", STRING), TINT],
+    "svg" => &[req("logical_ref", STRING), TINT, BACKGROUND],
+);
+
+const TINT: FieldDescriptor = opt("tint", COLOR, DefaultHint::Vector(&[1.0; 4]));
+const UV: SlotDescriptor = fixed(2, &UNIT);
+pub(super) static DECAL_GRADIENT: RecordDescriptor = tagged!(
+    "kind", &[req("color_a", COLOR), req("color_b", COLOR)],
+    "linear" => &[req("start", UV), req("end", UV)],
+    "radial" => &[req("center", UV), req("radius", STROKE.slot)],
 );

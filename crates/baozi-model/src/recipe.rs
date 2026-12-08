@@ -9,7 +9,6 @@ use crate::csg::CsgControl;
 use crate::error::ModelError;
 use crate::material::MaterialDef;
 use crate::rig::{SkeletonDef, SkinBindDef};
-use crate::texture::TextureDef;
 
 mod animation;
 mod assembly;
@@ -24,6 +23,7 @@ mod physics;
 pub(crate) mod surface;
 /// Parsing and formatting for the `.bzi 1` recipe language.
 pub mod text;
+mod textures;
 
 pub use animation::*;
 pub(crate) use assembly::ALIGN_AXES_REQUIRED;
@@ -38,9 +38,10 @@ pub use physics::{
     KinematicJointKind, RigidBodyDef, RigidBodyKind,
 };
 pub use surface::{
-    CavityAoSpec, DecalMode, DecalPattern, DecalProjection, EdgeWearSpec, FrameSpec,
+    CavityAoSpec, DecalGradient, DecalMode, DecalPattern, DecalProjection, EdgeWearSpec, FrameSpec,
     RoughnessNoiseSpec,
 };
+pub use textures::{TextureDef, TextureDefinitions};
 
 pub use canonical::compute_build_key;
 pub(crate) use canonical::tag_surface_build;
@@ -125,9 +126,13 @@ pub struct Recipe {
     /// Named joint forests instantiated by skinned placements.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skeletons: BTreeMap<String, SkeletonDef>,
-    /// Named procedural textures shared by material bindings.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub textures: BTreeMap<String, TextureDef>,
+    /// Named procedural and resolver-backed textures shared by material bindings.
+    #[serde(default, skip_serializing_if = "texture_definitions_empty")]
+    pub textures: TextureDefinitions,
+}
+
+fn texture_definitions_empty(textures: &TextureDefinitions) -> bool {
+    textures.is_empty()
 }
 
 impl Default for Recipe {
@@ -142,12 +147,36 @@ impl Default for Recipe {
             animations: Vec::new(),
             motions: Vec::new(),
             skeletons: BTreeMap::new(),
-            textures: BTreeMap::new(),
+            textures: TextureDefinitions::default(),
         }
     }
 }
 
 impl Recipe {
+    /// Visits authored external scene and image references, including unplaced definitions.
+    /// The same reference may occur more than once.
+    pub fn external_assets(&self) -> impl Iterator<Item = &str> {
+        self.defs
+            .values()
+            .filter_map(|def| match def {
+                NodeDef::ExternalPart { logical_ref }
+                | NodeDef::ExternalSolid { logical_ref, .. } => Some(logical_ref.as_str()),
+                _ => None,
+            })
+            .chain(self.external_images())
+    }
+
+    /// Visits authored PNG and SVG references in textures and decal patterns.
+    pub fn external_images(&self) -> impl Iterator<Item = &str> {
+        self.textures
+            .values()
+            .filter_map(TextureDef::image_ref)
+            .chain(self.defs.values().filter_map(|def| match def {
+                NodeDef::ProjectDecal { pattern, .. } => pattern.image_ref(),
+                _ => None,
+            }))
+    }
+
     pub(crate) fn normalized(self) -> Result<Self, ModelError> {
         canonical::normalize(self)
     }

@@ -313,7 +313,7 @@ impl Evaluator<'_, '_> {
 
     fn external(&mut self, logical_ref: &str) -> Result<Scene, ModelError> {
         self.control.check()?;
-        let asset = self.resolver.resolve(
+        let asset = self.assets.resolver.resolve(
             &ExternalAssetRequest {
                 logical_ref: logical_ref.to_owned(),
                 declaring_asset: None,
@@ -321,16 +321,8 @@ impl Evaluator<'_, '_> {
             &mut self.ledger,
         )?;
         self.control.check()?;
-        if let Some(old) = self
-            .dependencies
-            .insert(asset.logical_ref, asset.content_digest.clone())
-            && old != asset.content_digest
-        {
-            return Err(ModelError::new(
-                ModelErrorKind::ExternalAssetError,
-                format!("asset {logical_ref:?} changed during compilation"),
-            ));
-        }
+        self.assets
+            .record(asset.logical_ref, asset.content_digest)?;
         Ok(asset.scene)
     }
 

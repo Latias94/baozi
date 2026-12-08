@@ -11,6 +11,7 @@ mod context;
 mod error;
 pub mod passes;
 mod pipeline;
+pub mod png;
 pub mod util;
 
 pub use baozi_core::CancellationToken;

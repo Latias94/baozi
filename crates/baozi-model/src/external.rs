@@ -7,6 +7,7 @@ use baozi_core::{Axis, Handedness, Mat4, Scene, SceneSpace};
 use sha2::{Digest, Sha256};
 
 use crate::budget::{ModelLedger, overflow};
+use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::MaterialSlotId;
 use crate::math::{Mat4D, cross, mul_scalar};
@@ -57,7 +58,75 @@ pub struct ResolvedExternalAsset {
     pub logical_ref: String,
 }
 
-/// Host-provided external scene resolution. Resolvers bill allocations to the active ledger.
+/// Pixels or SVG markup returned by a trusted asset resolver.
+#[derive(Debug, Clone)]
+pub enum ResolvedImageSource {
+    /// Tightly packed, top-first rows of sRGB RGBA8 with straight linear alpha.
+    Rgba8 {
+        /// Image width in pixels.
+        width: u32,
+        /// Image height in pixels.
+        height: u32,
+        /// Exactly `width * height * 4` bytes.
+        pixels: Vec<u8>,
+    },
+    /// UTF-8 SVG source to rasterize at the requested size.
+    Svg(String),
+}
+
+impl ResolvedImageSource {
+    /// Returns the number of bytes retained by the source payload.
+    pub fn byte_len(&self) -> usize {
+        match self {
+            Self::Rgba8 { pixels, .. } => pixels.len(),
+            Self::Svg(text) => text.len(),
+        }
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), ModelError> {
+        if let Self::Rgba8 {
+            width,
+            height,
+            pixels,
+        } = self
+            && (*width == 0
+                || *height == 0
+                || u64::from(*width)
+                    .checked_mul(u64::from(*height))
+                    .and_then(|area| area.checked_mul(4))
+                    != Some(pixels.len() as u64))
+        {
+            return Err(asset_error(
+                "invalid dimensions or byte length for RGBA8 image",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Resolved image asset and its original content identity for the build key.
+#[derive(Debug, Clone)]
+pub struct ResolvedImageAsset {
+    /// Pixels or SVG markup.
+    pub source: ResolvedImageSource,
+    /// Lowercase hexadecimal SHA-256 of the original file bytes.
+    pub content_digest: String,
+    /// Normalized logical asset identity within the resolver's asset namespace.
+    pub logical_ref: String,
+}
+
+/// Hashes an image's original bytes without copying them.
+pub fn image_content_digest(bytes: &[u8], control: CsgControl<'_>) -> Result<String, ModelError> {
+    let mut hash = Sha256::new();
+    control.check()?;
+    for chunk in bytes.chunks(64 * 1024) {
+        control.check()?;
+        hash.update(chunk);
+    }
+    Ok(hex_digest(&hash.finalize()))
+}
+
+/// Host-provided asset resolution. Resolvers bill allocations to the active ledger.
 pub trait ExternalAssetResolver {
     /// Resolves one logical reference and charges resource usage to the supplied ledger.
     fn resolve(
@@ -65,6 +134,18 @@ pub trait ExternalAssetResolver {
         req: &ExternalAssetRequest,
         ledger: &mut ModelLedger,
     ) -> Result<ResolvedExternalAsset, ModelError>;
+
+    /// Resolves one local image and charges its returned allocations to the ledger.
+    fn resolve_image(
+        &mut self,
+        req: &ExternalAssetRequest,
+        _ledger: &mut ModelLedger,
+    ) -> Result<ResolvedImageAsset, ModelError> {
+        Err(asset_error(format!(
+            "no image asset resolver is configured for {:?}",
+            req.logical_ref
+        )))
+    }
 
     /// Conditions an evaluator-owned copy in source scene coordinates.
     ///
@@ -104,10 +185,11 @@ impl ExternalAssetResolver for NoopAssetResolver {
     }
 }
 
-/// Resolver backed by caller-supplied scenes keyed by exact logical reference.
+/// Resolver backed by caller-supplied scenes and images keyed by exact logical reference.
 #[derive(Debug, Default)]
 pub struct MemoryAssetResolver {
     assets: BTreeMap<String, MemoryAsset>,
+    images: BTreeMap<String, ResolvedImageAsset>,
 }
 
 #[derive(Debug)]
@@ -144,6 +226,55 @@ impl MemoryAssetResolver {
             .insert(logical_ref.into(), asset)
             .map(|old| old.scene)
     }
+
+    /// Inserts or replaces tightly packed sRGB RGBA8. The identity includes the dimensions.
+    pub fn insert_image_rgba8(
+        &mut self,
+        logical_ref: impl Into<String>,
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+    ) -> Result<(), ModelError> {
+        let source = ResolvedImageSource::Rgba8 {
+            width,
+            height,
+            pixels,
+        };
+        source.validate()?;
+        let ResolvedImageSource::Rgba8 { pixels, .. } = &source else {
+            unreachable!()
+        };
+        let mut hash = Sha256::new();
+        hash.update(b"baozi memory RGBA8\0");
+        hash.update(width.to_le_bytes());
+        hash.update(height.to_le_bytes());
+        hash.update(pixels);
+        self.set_image(logical_ref.into(), source, hex_digest(&hash.finalize()));
+        Ok(())
+    }
+
+    /// Inserts or replaces a UTF-8 SVG, fingerprinted by its original markup bytes.
+    pub fn insert_svg(&mut self, logical_ref: impl Into<String>, text: impl Into<String>) {
+        let text = text.into();
+        let digest = hex_digest(&Sha256::digest(text.as_bytes()));
+        self.set_image(logical_ref.into(), ResolvedImageSource::Svg(text), digest);
+    }
+
+    fn set_image(
+        &mut self,
+        logical_ref: String,
+        source: ResolvedImageSource,
+        content_digest: String,
+    ) {
+        self.images.insert(
+            logical_ref.clone(),
+            ResolvedImageAsset {
+                source,
+                content_digest,
+                logical_ref,
+            },
+        );
+    }
 }
 
 impl ExternalAssetResolver for MemoryAssetResolver {
@@ -169,6 +300,22 @@ impl ExternalAssetResolver for MemoryAssetResolver {
             content_digest: asset.digest.clone(),
             logical_ref: req.logical_ref.clone(),
         })
+    }
+
+    fn resolve_image(
+        &mut self,
+        req: &ExternalAssetRequest,
+        ledger: &mut ModelLedger,
+    ) -> Result<ResolvedImageAsset, ModelError> {
+        let asset = self.images.get(&req.logical_ref).ok_or_else(|| {
+            asset_error(format!(
+                "image {:?} is absent from the asset map",
+                req.logical_ref
+            ))
+        })?;
+        ledger.charge_memory(asset.source.byte_len())?;
+        ledger.charge_memory(asset.content_digest.len() + asset.logical_ref.len())?;
+        Ok(asset.clone())
     }
 }
 

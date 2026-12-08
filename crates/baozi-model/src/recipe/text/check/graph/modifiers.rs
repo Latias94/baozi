@@ -174,7 +174,11 @@ impl<'recipe> Graph<'recipe, '_, '_> {
         None
     }
 
-    pub(super) fn validate_decal_text(&mut self, pattern: &DecalPattern) -> Result<(), ModelError> {
+    pub(super) fn validate_decal_pattern(
+        &mut self,
+        pattern: &DecalPattern,
+    ) -> Result<(), ModelError> {
+        crate::ops::decal::validate_pattern_paint(pattern)?;
         let (DecalPattern::Text { text, .. } | DecalPattern::Badge { text, .. }) = pattern else {
             return Ok(());
         };

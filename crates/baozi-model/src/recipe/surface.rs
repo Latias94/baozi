@@ -291,6 +291,88 @@ pub enum DecalPattern {
         /// Stroke width in normalized pattern coordinates.
         stroke_width: f32,
     },
+    /// Filled and stroked profile in the projector's centered metric coordinates.
+    Sketch {
+        /// Profile in meters, including holes. Cylindrical X measures arc length at the
+        /// midpoint of the projector's radius range, and Y measures axial distance.
+        profile: crate::profile::Profile2D,
+        /// Linear RGBA applied inside the outline, above the background.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<[f32; 4]>,
+        /// Gradient applied inside the outline, composited source-over the solid fill.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gradient: Option<DecalGradient>,
+        /// Linear RGBA applied above the fill and gradient along every profile boundary.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stroke: Option<[f32; 4]>,
+        /// Stroke width as a fraction of the shorter projection dimension. Defaults to `0.02`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stroke_width: Option<f32>,
+        /// Linear RGBA under the entire projection rectangle.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        background: Option<[f32; 4]>,
+    },
+    /// PNG pixels sampled in linear light with bilinear filtering.
+    Image {
+        /// Resolver-owned reference to a local PNG.
+        logical_ref: String,
+        /// Component-wise linear RGBA multiplier. Defaults to white.
+        #[serde(default = "default_white")]
+        tint: [f32; 4],
+    },
+    /// A local SVG rasterized at the projector's target resolution.
+    Svg {
+        /// Resolver-owned reference to a local UTF-8 SVG.
+        logical_ref: String,
+        /// Component-wise linear RGBA multiplier. Defaults to white.
+        #[serde(default = "default_white")]
+        tint: [f32; 4],
+        /// Linear RGBA underneath the SVG, before applying the tint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        background: Option<[f32; 4]>,
+    },
+}
+
+impl DecalPattern {
+    /// Returns the reference supplied to the image resolver, if any.
+    pub fn image_ref(&self) -> Option<&str> {
+        match self {
+            Self::Image { logical_ref, .. } | Self::Svg { logical_ref, .. } => Some(logical_ref),
+            _ => None,
+        }
+    }
+}
+
+/// A gradient in bottom-left projector UVs with linearly interpolated linear RGBA stops.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DecalGradient {
+    /// Project UV onto the line from `start` to `end`, clamping to the endpoint colors.
+    Linear {
+        /// First point in `[0, 1]²`.
+        start: [f32; 2],
+        /// Second point in `[0, 1]²`, distinct from `start`.
+        end: [f32; 2],
+        /// Linear RGBA at `start`.
+        color_a: [f32; 4],
+        /// Linear RGBA at `end`.
+        color_b: [f32; 4],
+    },
+    /// Interpolate from the center to the radius in normalized UV units.
+    Radial {
+        /// Center in `[0, 1]²`.
+        center: [f32; 2],
+        /// Positive radius in UV units.
+        radius: f32,
+        /// Linear RGBA at the center.
+        color_a: [f32; 4],
+        /// Linear RGBA at and beyond the radius.
+        color_b: [f32; 4],
+    },
+}
+
+fn default_white() -> [f32; 4] {
+    [1.0; 4]
 }
 
 fn default_text_color() -> [f32; 4] {

@@ -8,6 +8,7 @@ use crate::store::{MemoryStore, ObjectKind, Store};
 use super::lock::model_dep_digest;
 use super::*;
 
+mod images;
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 mod native;
 mod strict_policy;

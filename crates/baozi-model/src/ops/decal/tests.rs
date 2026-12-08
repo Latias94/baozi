@@ -64,7 +64,7 @@ fn repertoire_includes_all_printable_ascii_and_engineering_symbols() {
             assert!((0..=5).contains(&x) && (-2..=8).contains(&y), "{scalar:?}");
         }
         let pattern = label(&scalar.to_string(), 0.08);
-        let decal = Decal::new(&projection, &pattern, &mut ledger, control).unwrap();
+        let decal = Decal::new(&projection, &pattern, (128, None), &mut ledger, control).unwrap();
         let contains_ink = (0..16).any(|y| {
             (0..16).any(|x| {
                 let point = [
@@ -72,7 +72,10 @@ fn repertoire_includes_all_printable_ascii_and_engineering_symbols() {
                     (f64::from(y) + 0.5) / 16.0 - 0.5,
                     0.0,
                 ];
-                decal.sample(point, FRONT, &mut ledger, control).unwrap() == Some(INK)
+                decal
+                    .sample(point, FRONT, None, &mut ledger, control)
+                    .unwrap()
+                    == Some(INK)
             })
         });
         assert_eq!(contains_ink, scalar != ' ', "{scalar:?}");
@@ -103,7 +106,7 @@ fn text_uses_equal_physical_scale_and_stroke_width_in_both_axes() {
         (planar(2.0, 4.0), 0.8, 1.28),
         (cylindrical(), 0.5, 0.8),
     ] {
-        let decal = Decal::new(&projection, &pattern, &mut ledger, control).unwrap();
+        let decal = Decal::new(&projection, &pattern, (128, None), &mut ledger, control).unwrap();
         for (x, y, expected) in [
             (0.0, 0.09, Some(INK)),
             (0.0, 0.11, None),
@@ -120,7 +123,9 @@ fn text_uses_equal_physical_scale_and_stroke_width_in_both_axes() {
                 }
             };
             assert_eq!(
-                decal.sample(point, normal, &mut ledger, control).unwrap(),
+                decal
+                    .sample(point, normal, None, &mut ledger, control)
+                    .unwrap(),
                 expected,
                 "{point:?}"
             );
@@ -136,7 +141,8 @@ fn badge_border_is_uniform_and_explicit_stroke_controls_only_lettering() {
         let projection = planar(width, 2.0);
         for (stroke_width, near_text) in [(None, FILL), (Some(0.12), INK)] {
             let pattern = badge("H", stroke_width);
-            let decal = Decal::new(&projection, &pattern, &mut ledger, control).unwrap();
+            let decal =
+                Decal::new(&projection, &pattern, (128, None), &mut ledger, control).unwrap();
             for (point, expected) in [
                 ([width * 0.5 - 0.11, 0.0, 0.0], BORDER),
                 ([width * 0.5 - 0.13, 0.0, 0.0], FILL),
@@ -146,7 +152,9 @@ fn badge_border_is_uniform_and_explicit_stroke_controls_only_lettering() {
                 ([0.0, 0.10, 0.0], near_text),
             ] {
                 assert_eq!(
-                    decal.sample(point, FRONT, &mut ledger, control).unwrap(),
+                    decal
+                        .sample(point, FRONT, None, &mut ledger, control)
+                        .unwrap(),
                     Some(expected)
                 );
             }
@@ -176,12 +184,12 @@ fn long_labels_charge_bake_work_only_for_nearby_strokes() {
     let mut ledger = ModelLedger::new(&ModelBudget::default());
     let projection = planar(448.0, 8.0);
     let pattern = label(&"H".repeat(64), 0.05);
-    let decal = Decal::new(&projection, &pattern, &mut ledger, control).unwrap();
+    let decal = Decal::new(&projection, &pattern, (128, None), &mut ledger, control).unwrap();
     let before = ledger.usage();
     for x in [-176.4, 176.4] {
         assert_eq!(
             decal
-                .sample([x, 0.0, 0.0], FRONT, &mut ledger, control)
+                .sample([x, 0.0, 0.0], FRONT, None, &mut ledger, control)
                 .unwrap(),
             Some(INK)
         );
@@ -197,11 +205,11 @@ fn thick_strokes_can_extend_into_the_next_glyph_cell() {
     let mut ledger = ModelLedger::new(&ModelBudget::default());
     let projection = planar(2.0, 2.0);
     let pattern = label("H ", 0.4);
-    let decal = Decal::new(&projection, &pattern, &mut ledger, control).unwrap();
+    let decal = Decal::new(&projection, &pattern, (128, None), &mut ledger, control).unwrap();
     for (x, expected) in [(0.2, Some(INK)), (0.3, None)] {
         assert_eq!(
             decal
-                .sample([x, 0.4, 0.0], FRONT, &mut ledger, control)
+                .sample([x, 0.4, 0.0], FRONT, None, &mut ledger, control)
                 .unwrap(),
             expected,
         );
@@ -225,8 +233,14 @@ fn cap_height_uses_the_projector_v_gradient_in_atlas_space() {
     let mut triangle = triangle();
     for projection in [planar(4.0, 2.0), cylindrical()] {
         for (pattern, cap_height) in [(label("H", 0.05), 0.8), (badge("H", None), 0.68)] {
-            let decal =
-                Decal::new(&projection, &pattern, &mut ledger, CsgControl::default()).unwrap();
+            let decal = Decal::new(
+                &projection,
+                &pattern,
+                (128, None),
+                &mut ledger,
+                CsgControl::default(),
+            )
+            .unwrap();
             let expected = cap_height * f64::from(resolution) / 8.0_f64.sqrt();
             let measured = decal.glyph_height_pixels(&triangle, resolution).unwrap();
             assert!(
@@ -246,11 +260,25 @@ fn cap_height_uses_the_projector_v_gradient_in_atlas_space() {
             angle_deg: 0.0,
         },
     ] {
-        let decal = Decal::new(&projection, &pattern, &mut ledger, CsgControl::default()).unwrap();
+        let decal = Decal::new(
+            &projection,
+            &pattern,
+            (128, None),
+            &mut ledger,
+            CsgControl::default(),
+        )
+        .unwrap();
         assert_eq!(decal.glyph_height_pixels(&triangle, resolution), None);
     }
     let badge = badge("H", None);
-    let decal = Decal::new(&projection, &badge, &mut ledger, CsgControl::default()).unwrap();
+    let decal = Decal::new(
+        &projection,
+        &badge,
+        (128, None),
+        &mut ledger,
+        CsgControl::default(),
+    )
+    .unwrap();
     triangle.uv0[2] = triangle.uv0[1];
     assert_eq!(decal.glyph_height_pixels(&triangle, resolution), None);
 }
@@ -260,7 +288,14 @@ fn planar_targeting_includes_boundary_overlap_and_checks_depth_and_facing() {
     let projection = planar(4.0, 2.0);
     let pattern = label("H", 0.05);
     let mut ledger = ModelLedger::new(&ModelBudget::default());
-    let decal = Decal::new(&projection, &pattern, &mut ledger, CsgControl::default()).unwrap();
+    let decal = Decal::new(
+        &projection,
+        &pattern,
+        (128, None),
+        &mut ledger,
+        CsgControl::default(),
+    )
+    .unwrap();
     let mut triangle = triangle();
     assert!(decal.may_target(&triangle));
     for (offset, touches) in [(5.0, true), (5.01, false)] {

@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use baozi_core::{AlphaMode, Material, PbrMetallicRoughness, TextureBinding, TextureRole};
+use baozi_core::{
+    AlphaMode, BlendMode, Material, PbrMetallicRoughness, TextureBinding, TextureRole,
+};
 
 use super::{
     Decal, Evaluated, Evaluator, ResolvedProjection, Shape, buffer, invalid, surface_name,
@@ -77,6 +79,7 @@ impl Evaluator<'_, '_> {
             resolution,
             face_selector,
             pattern,
+            lift_m,
             ..
         } = op
         else {
@@ -84,9 +87,14 @@ impl Evaluator<'_, '_> {
         };
         let (mesh, _) = self.modifier_geometry(input, None)?;
         let mut value = input.clone();
+        let image = pattern
+            .image_ref()
+            .map(|reference| self.assets.image(reference, &mut self.ledger, self.control))
+            .transpose()?;
         let decal = Decal::new(
             &projector.projection,
             pattern,
+            (*resolution, image),
             &mut self.ledger,
             self.control,
         )?;
@@ -102,9 +110,17 @@ impl Evaluator<'_, '_> {
         for face in faces {
             selected[face.0 as usize] = true;
         }
+        let filtered = decal.has_filtered_alpha();
+        let lift = if filtered && lift_m.is_none() {
+            // Resolve coplanar default lifts in recipe order for alpha-blended cards.
+            lift + 0.00001 * value.decal_cards.len() as f64
+        } else {
+            lift
+        };
         let mut triangles =
             decal.clip_card(&mesh, &selected, lift, &mut self.ledger, self.control)?;
         if triangles.is_empty() {
+            decal.discard(&mut self.ledger);
             self.card_diagnostic(
                 name,
                 "model.decal_zero_hit",
@@ -113,15 +129,15 @@ impl Evaluator<'_, '_> {
             return Ok(value);
         }
         let raster = decal.card_pixels(*resolution, &mut self.ledger, self.control)?;
-        if !raster.hits_ink(&triangles, &mut self.ledger, self.control)? {
+        let glyph_height = decal.card_glyph_height(raster.content[1]);
+        decal.discard(&mut self.ledger);
+        let cutoff = if filtered { 1 } else { 128 };
+        if !raster.hits_ink(&triangles, cutoff, &mut self.ledger, self.control)? {
             raster.pixels.discard(&mut self.ledger);
             self.card_diagnostic(name, "model.decal_zero_hit", "painted zero mesh-card texels. Check projection coverage and pattern opacity or increase the card resolution");
             return Ok(value);
         }
-        if let Some(height) = decal
-            .card_glyph_height(raster.content[1])
-            .filter(|height| *height < 6.0)
-        {
+        if let Some(height) = glyph_height.filter(|height| *height < 6.0) {
             self.card_diagnostic(
                 name,
                 "model.decal_glyph_too_small",
@@ -144,8 +160,12 @@ impl Evaluator<'_, '_> {
             ..Default::default()
         });
         material.name = Some(surface_name(name, ".ink", &mut self.ledger)?);
-        material.alpha_mode = AlphaMode::Mask {
-            cutoff: CARD_ALPHA_CUTOFF,
+        material.alpha_mode = if filtered {
+            AlphaMode::Blend(BlendMode::Alpha)
+        } else {
+            AlphaMode::Mask {
+                cutoff: CARD_ALPHA_CUTOFF,
+            }
         };
         material
             .bindings

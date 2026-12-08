@@ -6,6 +6,7 @@ use crate::error::{DiagnosticSeverity, ModelDiagnostic};
 use crate::mesh::PolyMesh;
 use crate::ops::surface_atlas::{SurfaceColor, SurfaceTriangle, Texel, buffer};
 use crate::recipe::{DecalPattern, NodeDef, Recipe};
+use crate::texture::external::BuildAssets;
 use baozi_core::AlphaMode;
 
 pub(super) struct Layers<'a> {
@@ -13,6 +14,7 @@ pub(super) struct Layers<'a> {
     pub(super) bake: bool,
     pub(super) selected: Vec<bool>,
     pub(super) priorities: Vec<f64>,
+    resolution: u32,
     authored_resolution: u32,
 }
 
@@ -29,9 +31,9 @@ impl<'a> Layers<'a> {
     pub(super) fn prepare(
         recipe: &'a Recipe,
         stages: &[&'a SurfaceStack],
-        mesh: &PolyMesh,
-        triangles: &[SurfaceTriangle],
-        authored_resolution: u32,
+        (mesh, triangles): (&PolyMesh, &[SurfaceTriangle]),
+        (resolution, authored_resolution): (u32, u32),
+        assets: &mut BuildAssets<'_>,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Self, ModelError> {
@@ -47,9 +49,15 @@ impl<'a> Layers<'a> {
                 .defs
                 .get_key_value(&stage.name)
                 .expect("surface definition");
-            let Some(layer) =
-                Layer::prepare((name, definition, stage), mesh, triangles, ledger, control)
-                    .map_err(|error| error.at_definition(name))?
+            let Some(layer) = Layer::prepare(
+                (name, definition, stage),
+                mesh,
+                triangles,
+                assets,
+                ledger,
+                control,
+            )
+            .map_err(|error| error.at_definition(name))?
             else {
                 continue;
             };
@@ -72,6 +80,7 @@ impl<'a> Layers<'a> {
             bake,
             selected,
             priorities,
+            resolution,
             authored_resolution,
         })
     }
@@ -101,7 +110,13 @@ impl<'a> Layers<'a> {
             }
             if layer
                 .style
-                .apply(texel, to, color, ink_material, ledger, control)
+                .apply(
+                    (texel, to, self.resolution),
+                    color,
+                    ink_material,
+                    ledger,
+                    control,
+                )
                 .map_err(|error| error.at_definition(layer.name))?
             {
                 layer.hits += 1;
@@ -123,7 +138,16 @@ impl<'a> Layers<'a> {
         Ok(painted)
     }
 
-    pub(super) fn diagnose(&self, diagnostics: &mut Vec<ModelDiagnostic>) {
+    pub(super) fn finish(self, diagnostics: &mut Vec<ModelDiagnostic>, ledger: &mut ModelLedger) {
+        self.diagnose(diagnostics);
+        for layer in self.ordered {
+            if let Style::Decal { decal, .. } = layer.style {
+                decal.discard(ledger);
+            }
+        }
+    }
+
+    fn diagnose(&self, diagnostics: &mut Vec<ModelDiagnostic>) {
         const MIN_GLYPH_HEIGHT: f64 = 6.0;
         for layer in &self.ordered {
             let Style::Decal { pattern, .. } = &layer.style else {
@@ -167,6 +191,9 @@ fn describe_pattern(pattern: &DecalPattern) -> String {
         DecalPattern::CautionStripes { .. } => return "caution_stripes".into(),
         DecalPattern::RadialDial { .. } => return "radial_dial".into(),
         DecalPattern::Polyline { .. } => return "polyline".into(),
+        DecalPattern::Sketch { .. } => return "sketch".into(),
+        DecalPattern::Image { .. } => return "image".into(),
+        DecalPattern::Svg { .. } => return "svg".into(),
     };
     if let Some((end, _)) = text.char_indices().nth(MAX_SNIPPET_CHARS) {
         let snippet = format!("{}…", &text[..end]);
@@ -181,6 +208,7 @@ impl<'a> Layer<'a> {
         (name, definition, stage): (&'a str, &'a NodeDef, &'a SurfaceStack),
         mesh: &PolyMesh,
         triangles: &[SurfaceTriangle],
+        assets: &mut BuildAssets<'_>,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Option<Self>, ModelError> {
@@ -220,7 +248,17 @@ impl<'a> Layer<'a> {
                 ..
             } => {
                 let projector = stage.projector.as_ref().expect("resolved decal projection");
-                let decal = Decal::new(&projector.projection, pattern, ledger, control)?;
+                let image = pattern
+                    .image_ref()
+                    .map(|reference| assets.image(reference, ledger, control))
+                    .transpose()?;
+                let decal = Decal::new(
+                    &projector.projection,
+                    pattern,
+                    (stage.resolution, image),
+                    ledger,
+                    control,
+                )?;
                 let faces = face_selector.select_with_origin_filtered(
                     mesh,
                     Some(source),

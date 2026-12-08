@@ -1,7 +1,7 @@
 use super::*;
 use crate::material::MaterialDef;
+use crate::recipe::TextureDef;
 use crate::recipe::text::{decode, write_json};
-use crate::texture::TextureDef;
 use serde::{Serialize, de::DeserializeOwned};
 
 #[derive(Default)]

@@ -302,7 +302,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         let tag_name = tag.map(|token| self.decoded_name(token)).transpose()?;
         let tag_name = tag_name
             .as_deref()
-            .map(|name| super::super::super::sugar::curve_record_alias(Some(kind), name));
+            .map(|name| super::super::super::sugar::record_tag_alias(Some(kind), name));
         let tag =
             tag.filter(|_| !(kind == RecordKind::Path && tag_name == record_literal_tag(kind)));
         let mut keys = Vec::new();

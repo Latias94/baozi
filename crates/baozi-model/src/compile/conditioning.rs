@@ -65,7 +65,7 @@ impl Evaluator<'_, '_> {
         }
         control.check()?;
         let mut candidate = external.scene.clone();
-        let report = self.resolver.condition_external(
+        let report = self.assets.resolver.condition_external(
             &mut candidate,
             steps,
             def_name,

@@ -244,14 +244,14 @@ impl Evaluator<'_, '_> {
         let mut layers = Layers::prepare(
             self.recipe,
             &stack.stages(&mut self.ledger)?,
-            original,
-            &old,
-            stack.authored_resolution,
+            (original, &old),
+            (stack.resolution, stack.authored_resolution),
+            &mut self.assets,
             &mut self.ledger,
             self.control,
         )?;
         if !explicit_uv && !layers.bake && !layers.selected.contains(&true) {
-            layers.diagnose(&mut self.diagnostics);
+            layers.finish(&mut self.diagnostics, &mut self.ledger);
             return Ok(value);
         }
         let mut islands = if explicit_uv {
@@ -304,7 +304,7 @@ impl Evaluator<'_, '_> {
             active[to.face] |= layers.bake || reproject || layers.selected[from.face];
         }
         if !active.contains(&true) {
-            layers.diagnose(&mut self.diagnostics);
+            layers.finish(&mut self.diagnostics, &mut self.ledger);
             return Ok(value);
         }
         // Shade adjacent faces sharing an island so dilation cannot smear a
@@ -369,8 +369,9 @@ impl Evaluator<'_, '_> {
             )?;
             Ok(color)
         })?;
-        layers.diagnose(&mut self.diagnostics);
-        if !layers.bake && !painted.contains(&true) {
+        let baked_surface = layers.bake;
+        layers.finish(&mut self.diagnostics, &mut self.ledger);
+        if !baked_surface && !painted.contains(&true) {
             maps.base.discard(&mut self.ledger);
             if let Some(orm) = maps.orm {
                 orm.discard(&mut self.ledger);

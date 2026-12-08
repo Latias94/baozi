@@ -233,12 +233,16 @@ impl RecipeBuilder {
     }
 
     /// Registers a named procedural texture used by material bindings.
-    pub fn texture(mut self, name: impl Into<String>, texture: TextureDef) -> Self {
+    pub fn texture(
+        mut self,
+        name: impl Into<String>,
+        texture: impl Into<crate::recipe::TextureDef>,
+    ) -> Self {
         insert_named(
             &mut self.recipe.textures,
             &mut self.error,
             name.into(),
-            texture,
+            texture.into(),
         );
         self
     }
@@ -324,16 +328,21 @@ impl InstanceNode {
 }
 
 pub(super) fn normalize_assets(recipe: &mut Recipe) -> Result<(), ModelError> {
-    for (name, texture) in &mut recipe.textures {
+    for (name, texture) in recipe.textures.iter_mut() {
         texture.validate().map_err(|error| error.at_node(name))?;
-        if let TextureDef::PerlinFbm {
-            color_a, color_b, ..
-        }
-        | TextureDef::WorleyCells {
-            color_a, color_b, ..
-        } = texture
-        {
-            normalize_numbers(color_a.iter_mut().chain(color_b))?;
+        match texture {
+            crate::recipe::TextureDef::Procedural(
+                TextureDef::PerlinFbm {
+                    color_a, color_b, ..
+                }
+                | TextureDef::WorleyCells {
+                    color_a, color_b, ..
+                },
+            ) => normalize_numbers(color_a.iter_mut().chain(color_b))?,
+            crate::recipe::TextureDef::ExternalSvg { background, .. } => {
+                normalize_numbers(background.iter_mut().flatten())?;
+            }
+            _ => {}
         }
     }
     for skeleton in recipe.skeletons.values_mut() {

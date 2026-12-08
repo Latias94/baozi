@@ -127,6 +127,8 @@ pub struct CompiledModel {
     pub recipe_digest: String,
     /// Identity of the recipe, dependencies, effective options, and executed cleanup adapters.
     pub build_key: String,
+    /// Resolved logical references and content digests used to build the scene.
+    pub external_assets: BTreeMap<String, String>,
     /// Resource usage and output statistics.
     pub stats: CompileStats,
     /// World-space sockets keyed by placement path and local socket name.
@@ -223,13 +225,12 @@ struct Evaluator<'a, 'control> {
     recipe: &'a Recipe,
     ledger: ModelLedger,
     options: &'a CompileOptions,
-    resolver: &'a mut dyn ExternalAssetResolver,
+    assets: crate::texture::external::BuildAssets<'a>,
     control: CsgControl<'control>,
     memo: BTreeMap<String, Arc<Evaluated>>,
     surface_memo: BTreeMap<String, Arc<Evaluated>>,
     socket_memo: BTreeMap<String, BTreeMap<usize, sockets::SocketMemoEntry>>,
     materials: BTreeMap<String, MaterialSlotId>,
-    dependencies: BTreeMap<String, String>,
     diagnostics: Vec<ModelDiagnostic>,
     cleanup_reports: Vec<ExternalCleanupReport>,
     generated_textures: GeneratedTextures,
@@ -269,8 +270,14 @@ pub fn compile_recipe(
         PbrMetallicRoughness::default(),
     ));
     let mut materials = BTreeMap::new();
-    let (textures, generated_textures) =
-        crate::texture::lower_textures(&recipe.textures, &mut scene, &mut ledger, control)?;
+    let mut assets = crate::texture::external::BuildAssets::new(resolver);
+    let (textures, generated_textures) = crate::texture::lower_textures(
+        &recipe.textures,
+        &mut scene,
+        &mut assets,
+        &mut ledger,
+        control,
+    )?;
     ledger.charge_buffer(recipe.materials.len(), size_of::<Material>())?;
     for (name, def) in &recipe.materials {
         control.check()?;
@@ -286,13 +293,12 @@ pub fn compile_recipe(
         recipe,
         ledger,
         options,
-        resolver,
+        assets,
         control,
         memo: BTreeMap::new(),
         surface_memo: BTreeMap::new(),
         socket_memo: BTreeMap::new(),
         materials,
-        dependencies: BTreeMap::new(),
         diagnostics: Vec::new(),
         cleanup_reports: Vec::new(),
         generated_textures,
@@ -303,13 +309,14 @@ pub fn compile_recipe(
     let baked_textures = eval.generated_textures.baked_ids(&mut eval.ledger)?;
     eval.generated_textures.release_pixels(&mut eval.ledger);
     let Evaluator {
-        ledger,
+        mut ledger,
         scene,
-        dependencies,
+        assets,
         mut diagnostics,
         cleanup_reports,
         ..
     } = eval;
+    let dependencies = assets.finish(&mut ledger);
     // Generated images precede the imported scenes appended during lowering.
     let generated_images = scene.images.len();
     let mut lowerer = SceneLowerer::new(scene, ledger, control, options.smooth_angle_deg);
@@ -375,6 +382,7 @@ pub fn compile_recipe(
         diagnostics,
         recipe_digest: digest,
         build_key,
+        external_assets: dependencies,
         stats,
         sockets: lowerer.sockets,
         mating_relations: lowerer.mating_relations,

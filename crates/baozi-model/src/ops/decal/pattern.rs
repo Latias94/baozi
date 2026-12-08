@@ -2,15 +2,18 @@
 
 use std::f64::consts::TAU;
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
+use crate::external::ResolvedImageSource;
 use crate::ops::invalid;
 use crate::ops::surface_atlas::buffer;
 use crate::recipe::DecalPattern;
+use crate::texture::{baked::BakedPixels, external::sample_rgba};
 
-use super::{font, supports_char};
+use super::{font, projection::Projection, sketch::Sketch, supports_char, validate_pattern_paint};
 
 const MAX_GLYPHS: usize = 64;
 const MAX_STROKE_SEGMENTS: usize = 512;
@@ -58,15 +61,28 @@ pub(super) enum Pattern<'a> {
         radius_squared: f64,
         ink: Color,
     },
+    Sketch(Sketch<'a>),
+    Image {
+        source: Arc<ResolvedImageSource>,
+        tint: Color,
+    },
+    Svg {
+        pixels: BakedPixels,
+        tint: Color,
+    },
 }
 
 impl<'a> Pattern<'a> {
     pub(super) fn new(
         pattern: &'a DecalPattern,
-        short_side_uv: Point,
+        projection: &Projection,
+        raster: ([u32; 2], Option<Arc<ResolvedImageSource>>),
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Self, ModelError> {
+        validate_pattern_paint(pattern)?;
+        let short_side_uv = projection.short_side_uv();
+        let (size, source) = raster;
         match pattern {
             DecalPattern::Text {
                 text,
@@ -189,6 +205,50 @@ impl<'a> Pattern<'a> {
                     ink: validate_color(*color)?,
                 })
             }
+            DecalPattern::Sketch { .. } => {
+                Sketch::new(pattern, projection.metric_extent(), ledger, control).map(Self::Sketch)
+            }
+            DecalPattern::Image { tint, .. } => {
+                let source = source
+                    .filter(|source| matches!(source.as_ref(), ResolvedImageSource::Rgba8 { .. }))
+                    .ok_or_else(|| invalid("image decal requires RGBA8 image pixels"))?;
+                Ok(Self::Image {
+                    source,
+                    tint: *tint,
+                })
+            }
+            DecalPattern::Svg {
+                tint, background, ..
+            } => {
+                let Some(ResolvedImageSource::Svg(text)) = source.as_deref() else {
+                    return Err(invalid("svg decal requires SVG source text"));
+                };
+                let pixels = crate::texture::svg::rasterize(
+                    text,
+                    size[0],
+                    size[1],
+                    *background,
+                    ledger,
+                    control,
+                )?;
+                Ok(Self::Svg {
+                    pixels,
+                    tint: *tint,
+                })
+            }
+        }
+    }
+
+    pub(super) fn has_filtered_alpha(&self) -> bool {
+        matches!(
+            self,
+            Self::Sketch(_) | Self::Image { .. } | Self::Svg { .. }
+        )
+    }
+
+    pub(super) fn discard(self, ledger: &mut ModelLedger) {
+        if let Self::Svg { pixels, .. } = self {
+            pixels.discard(ledger);
         }
     }
 
@@ -204,7 +264,9 @@ impl<'a> Pattern<'a> {
     pub(super) fn sample(
         &self,
         uv: Point,
+        steps: impl FnOnce() -> [Point; 2],
         ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
     ) -> Result<Option<Color>, ModelError> {
         ledger.charge_bake_work(1)?;
         Ok(match self {
@@ -297,8 +359,28 @@ impl<'a> Pattern<'a> {
                     || (*closed && hits(points[points.len() - 1], points[0]));
                 covered.then_some(*ink)
             }
+            Self::Sketch(sketch) => Some(sketch.sample(uv, steps(), ledger, control)?),
+            Self::Image { source, tint } => {
+                let ResolvedImageSource::Rgba8 {
+                    width,
+                    height,
+                    pixels,
+                } = source.as_ref()
+                else {
+                    unreachable!("validated image pattern");
+                };
+                Some(tinted(sample_rgba(pixels, [*width, *height], uv), *tint))
+            }
+            Self::Svg { pixels, tint } => Some(tinted(
+                sample_rgba(pixels.data.as_flattened(), pixels.size(), uv),
+                *tint,
+            )),
         })
     }
+}
+
+fn tinted(color: Color, tint: Color) -> Color {
+    std::array::from_fn(|i| color[i] * tint[i])
 }
 
 fn segment_count(points: &[[f32; 2]], closed: bool) -> usize {
@@ -315,7 +397,7 @@ fn check_segment_limit(count: usize) -> Result<(), ModelError> {
     Ok(())
 }
 
-fn validate_color(color: Color) -> Result<Color, ModelError> {
+pub(super) fn validate_color(color: Color) -> Result<Color, ModelError> {
     if color.iter().all(|value| (0.0..=1.0).contains(value)) {
         Ok(color)
     } else {
@@ -325,14 +407,14 @@ fn validate_color(color: Color) -> Result<Color, ModelError> {
     }
 }
 
-fn stroke_radius(width: f32) -> Result<f64, ModelError> {
+pub(super) fn stroke_radius(width: f32) -> Result<f64, ModelError> {
     if !width.is_finite() || width <= 0.0 {
         return Err(invalid("decal stroke width must be finite and positive"));
     }
     Ok(0.5 * f64::from(width))
 }
 
-fn over_background(foreground: Color, background: Option<Color>) -> Color {
+pub(super) fn over_background(foreground: Color, background: Option<Color>) -> Color {
     let Some(background) = background else {
         return foreground;
     };

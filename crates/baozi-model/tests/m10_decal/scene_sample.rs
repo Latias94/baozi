@@ -5,7 +5,7 @@ use baozi_core::{
 use baozi_model::math::{Vec3D, cross, dot, length, sub};
 
 #[path = "../../src/texture/png/test_decode.rs"]
-mod png;
+pub(super) mod png;
 
 pub(super) struct SurfacePoint<'a> {
     scene: &'a Scene,

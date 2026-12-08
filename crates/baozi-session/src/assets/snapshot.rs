@@ -274,16 +274,24 @@ impl<'a> ScopeIo<'a> {
         }
     }
 
-    pub(super) fn require_primary(&self, path: &AssetName) -> Result<(), SessionError> {
-        let result = self.open(path.path());
+    pub(super) fn primary_bytes(
+        &self,
+        path: &AssetName,
+        max_bytes: usize,
+    ) -> Result<SharedBytes, SessionError> {
+        let result = self.admit_bounded(path.path(), max_bytes);
         self.check_refusal()?;
-        result.map_err(|error| {
-            SessionError::new(
-                Kind::CompileFailed,
-                format!("cannot open primary asset {}: {error}", path.path()),
-            )
-        })?;
-        Ok(())
+        if let Err(error @ (IoError::LimitExceeded { .. } | IoError::Cancelled)) = &result {
+            return Err(backend_error(path.path().as_str(), error));
+        }
+        result
+            .and_then(|bytes| bytes.ok_or_else(|| io::Error::from(ErrorKind::NotFound).into()))
+            .map_err(|error| {
+                SessionError::new(
+                    Kind::CompileFailed,
+                    format!("cannot open primary asset {}: {error}", path.path()),
+                )
+            })
     }
 
     pub(super) fn check_refusal(&self) -> Result<(), SessionError> {
@@ -314,19 +322,33 @@ impl<'a> ScopeIo<'a> {
     }
 
     fn admit(&self, path: &AssetPath) -> Result<Option<SharedBytes>, IoError> {
+        self.admit_bounded(path, usize::MAX)
+    }
+
+    fn admit_bounded(
+        &self,
+        path: &AssetPath,
+        max_bytes: usize,
+    ) -> Result<Option<SharedBytes>, IoError> {
         if let Err(error) = AssetName::check_path(path) {
             return self.refuse(path.as_str(), error);
         }
         check_cancelled(self.control)?;
         let mut state = self.state.lock().expect("asset scope");
         if let Some(bytes) = state.accessed.get(path) {
+            check_limit(
+                "primary asset bytes",
+                bytes.as_ref().map_or(0, SharedBytes::len),
+                max_bytes,
+            )?;
             return Ok(bytes.clone());
         }
         let bytes = match self.source {
             View::Capture(source) => {
                 let quota = state.quota.as_mut().expect("capture has a quota");
                 let result = quota.admit_file().and_then(|()| {
-                    let bytes = source.open(path, quota.max_bytes(), self.control)?;
+                    let bytes =
+                        source.open(path, quota.max_bytes().min(max_bytes), self.control)?;
                     quota.admit_bytes(bytes.as_ref().map_or(0, SharedBytes::len))?;
                     Ok(bytes)
                 });
@@ -345,6 +367,11 @@ impl<'a> ScopeIo<'a> {
                     state.refusal.get_or_insert_with(|| unpinned(path.as_str()));
                     return Err(IoError::ExternalDenied);
                 };
+                check_limit(
+                    "primary asset bytes",
+                    bytes.as_ref().map_or(0, SharedBytes::len),
+                    max_bytes,
+                )?;
                 bytes.clone()
             }
         };

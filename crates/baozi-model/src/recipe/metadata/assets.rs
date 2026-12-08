@@ -25,19 +25,24 @@ const PERSISTENCE: FieldDescriptor = req(
 );
 const CELLS: FieldDescriptor = req("cells", NOISE_PERIOD);
 const JITTER: FieldDescriptor = req("jitter_bp", THOUSANDTHS);
+const WIDTH: FieldDescriptor = req("width", U32);
+const HEIGHT: FieldDescriptor = req("height", U32);
+const REF: FieldDescriptor = req("logical_ref", STRING);
 
 pub(super) static TEXTURE: RecordDescriptor = tagged!(
-    "kind", &[req("width", U32), req("height", U32)],
-    "checker" => &[COLOR_A, COLOR_B, TILES],
-    "stripes" => &[COLOR_A, COLOR_B, req("count", U32), AXIS_UV],
-    "grid" => &[COLOR_A, COLOR_B, TILES, req("line_width", F32)],
-    "gradient" => &[COLOR_A, COLOR_B, AXIS_UV],
-    "brushed_metal" => &[COLOR_A, COLOR_B, STREAKS, SEED],
-    "brick" => &[req("brick_color", COLOR), req("mortar_color", COLOR), TILES, req("mortar_width", F32)],
-    "metallic_roughness" => &[req("occlusion", F32), req("roughness", F32), req("metallic", F32)],
-    "normal_map" => &[req("height_source", rec(R::HeightSource)), opt("strength", F32, Float(1.0))],
-    "perlin_fbm" => &[COLOR_A, COLOR_B, NOISE_SCALE, OCTAVES, PERSISTENCE, SEED],
-    "worley_cells" => &[COLOR_A, COLOR_B, CELLS, JITTER, SEED],
+    "kind", &[],
+    "checker" => &[WIDTH, HEIGHT, COLOR_A, COLOR_B, TILES],
+    "stripes" => &[WIDTH, HEIGHT, COLOR_A, COLOR_B, req("count", U32), AXIS_UV],
+    "grid" => &[WIDTH, HEIGHT, COLOR_A, COLOR_B, TILES, req("line_width", F32)],
+    "gradient" => &[WIDTH, HEIGHT, COLOR_A, COLOR_B, AXIS_UV],
+    "brushed_metal" => &[WIDTH, HEIGHT, COLOR_A, COLOR_B, STREAKS, SEED],
+    "brick" => &[WIDTH, HEIGHT, req("brick_color", COLOR), req("mortar_color", COLOR), TILES, req("mortar_width", F32)],
+    "metallic_roughness" => &[WIDTH, HEIGHT, req("occlusion", F32), req("roughness", F32), req("metallic", F32)],
+    "normal_map" => &[WIDTH, HEIGHT, req("height_source", rec(R::HeightSource)), opt("strength", F32, Float(1.0))],
+    "perlin_fbm" => &[WIDTH, HEIGHT, COLOR_A, COLOR_B, NOISE_SCALE, OCTAVES, PERSISTENCE, SEED],
+    "worley_cells" => &[WIDTH, HEIGHT, COLOR_A, COLOR_B, CELLS, JITTER, SEED],
+    "external_image" => &[REF],
+    "external_svg" => &[REF, WIDTH, HEIGHT, nullable("background", COLOR)],
 );
 
 pub(super) static TEXTURE_SLOT: RecordDescriptor = RecordDescriptor::plain(&[

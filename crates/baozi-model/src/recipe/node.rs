@@ -171,6 +171,10 @@ pub(crate) fn normalize_profile(profile: &mut Profile2D) -> Result<(), ModelErro
 /// One reusable procedural modeling operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Keep decal patterns inline in the public Recipe API"
+)]
 pub enum NodeDef {
     /// An axis-aligned box centered at the origin.
     Box {
@@ -478,7 +482,8 @@ pub enum NodeDef {
         /// Whether to paint the mesh's atlas or create a conformal visual mesh.
         #[serde(default, skip_serializing_if = "is_default")]
         mode: DecalMode,
-        /// Outward mesh-card offset in meters. Defaults to 0.00005 m.
+        /// Outward mesh-card offset in meters. The default is 0.00005 m, plus
+        /// 0.00001 m per preceding card for Sketch, Image, and SVG layers.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lift_m: Option<f64>,
     },

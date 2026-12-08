@@ -1,7 +1,7 @@
 use super::normalize_numbers;
 use crate::error::ModelError;
 use crate::recipe::{
-    CavityAoSpec, DecalPattern, DecalProjection, EdgeWearSpec, RoughnessNoiseSpec,
+    CavityAoSpec, DecalGradient, DecalPattern, DecalProjection, EdgeWearSpec, RoughnessNoiseSpec,
 };
 
 pub(super) fn normalize_bake(
@@ -110,5 +110,47 @@ pub(super) fn normalize_pattern(pattern: &mut DecalPattern) -> Result<(), ModelE
                 .chain(color)
                 .chain([stroke_width]),
         ),
+        DecalPattern::Sketch {
+            profile,
+            fill,
+            gradient,
+            stroke,
+            stroke_width,
+            background,
+        } => {
+            crate::recipe::normalize_profile(profile)?;
+            normalize_numbers(
+                fill.iter_mut()
+                    .flatten()
+                    .chain(stroke.iter_mut().flatten())
+                    .chain(background.iter_mut().flatten())
+                    .chain(stroke_width),
+            )?;
+            match gradient {
+                Some(DecalGradient::Linear {
+                    start,
+                    end,
+                    color_a,
+                    color_b,
+                }) => normalize_numbers(start.iter_mut().chain(end).chain(color_a).chain(color_b)),
+                Some(DecalGradient::Radial {
+                    center,
+                    radius,
+                    color_a,
+                    color_b,
+                }) => normalize_numbers(
+                    center
+                        .iter_mut()
+                        .chain([radius])
+                        .chain(color_a)
+                        .chain(color_b),
+                ),
+                None => Ok(()),
+            }
+        }
+        DecalPattern::Image { tint, .. } => normalize_numbers(tint),
+        DecalPattern::Svg {
+            tint, background, ..
+        } => normalize_numbers(tint.iter_mut().chain(background.iter_mut().flatten())),
     }
 }

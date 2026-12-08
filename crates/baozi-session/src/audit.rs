@@ -4,7 +4,9 @@ use baozi_eval::audit::{
 };
 use baozi_eval::{BakeOptions, EvalError, SceneEvaluator, ScenePose, evaluate_pose_request};
 use baozi_model::csg::CsgControl;
-use baozi_model::external::{ExternalAssetRequest, ExternalAssetResolver, ResolvedExternalAsset};
+use baozi_model::external::{
+    ExternalAssetRequest, ExternalAssetResolver, ResolvedExternalAsset, ResolvedImageAsset,
+};
 use baozi_model::{
     DiagnosticSeverity, ExternalCleanupControl, ExternalCleanupReport, ExternalCleanupStep,
     ModelError, ModelErrorKind, ModelLedger, Recipe, compile_recipe,
@@ -89,6 +91,14 @@ impl ExternalAssetResolver for HostedAssetResolver<'_> {
         ledger: &mut ModelLedger,
     ) -> Result<ResolvedExternalAsset, ModelError> {
         self.resolver.resolve(request, ledger)
+    }
+
+    fn resolve_image(
+        &mut self,
+        request: &ExternalAssetRequest,
+        ledger: &mut ModelLedger,
+    ) -> Result<ResolvedImageAsset, ModelError> {
+        self.resolver.resolve_image(request, ledger)
     }
 
     fn condition_external(

@@ -14,15 +14,15 @@ use baozi_model::recipe::metadata::{
     parameter_override, record, record_kinds,
 };
 use baozi_model::recipe::{
-    AnimationTrackDef, AttachToParent, AxisAlign, CavityAoSpec, CollisionProxyKind, DecalPattern,
-    DecalProjection, EdgeWearSpec, FaceFeatureOp, InstanceNode, JointActuatorDef,
+    AnimationTrackDef, AttachToParent, AxisAlign, CavityAoSpec, CollisionProxyKind, DecalGradient,
+    DecalPattern, DecalProjection, EdgeWearSpec, FaceFeatureOp, InstanceNode, JointActuatorDef,
     JointAuthoringDef, JointLimitsDef, JointMimicDef, MotionDef, NodeDef, OscillationChannel,
-    ParamDecl, PathSpec, RigidBodyDef, RoughnessNoiseSpec, TrackValues, TransformDef,
+    ParamDecl, PathSpec, RigidBodyDef, RoughnessNoiseSpec, TextureDef, TrackValues, TransformDef,
 };
 use baozi_model::rig::{JointDef, SkeletonDef, SkinBindDef, WeightStop, WeightStrategy};
 use baozi_model::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
 use baozi_model::socket::{Socket, SocketRef};
-use baozi_model::texture::{HeightSourceDef, TextureDef, TextureSlotDef};
+use baozi_model::texture::{HeightSourceDef, TextureSlotDef};
 use baozi_model::{
     CompileOptions, ExternalCleanupStep, LoftSection, ModelBudget, ModelError, ModelErrorKind,
     Recipe, compile_recipe,
@@ -376,7 +376,7 @@ fn node_ops_are_a_bijection_and_decode_minimal_and_maximal_json() {
 #[test]
 fn record_descriptors_match_the_wire_fields() {
     let kinds: BTreeSet<_> = record_kinds().iter().collect();
-    assert_eq!(kinds.len(), 59);
+    assert_eq!(kinds.len(), 60);
     for &kind in record_kinds() {
         match kind {
             R::Node => (), // Covered with the operation identity assertions.
@@ -424,6 +424,7 @@ fn record_descriptors_match_the_wire_fields() {
             R::RoughnessNoise => check_wire(kind, roundtrip::<RoughnessNoiseSpec>),
             R::DecalProjection => check_wire(kind, roundtrip::<DecalProjection>),
             R::DecalPattern => check_wire(kind, roundtrip::<DecalPattern>),
+            R::DecalGradient => check_wire(kind, roundtrip::<DecalGradient>),
             R::Material => check_wire(kind, roundtrip::<MaterialDef>),
             R::AlphaMode => check_wire(kind, roundtrip::<AlphaModeDef>),
             R::Skeleton => check_wire(kind, roundtrip::<SkeletonDef>),

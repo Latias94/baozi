@@ -11,7 +11,7 @@ use crate::csg::CsgControl;
 use crate::error::ModelError;
 use crate::external::{
     ExternalAssetRequest, ExternalAssetResolver, ExternalCleanupControl, ExternalCleanupReport,
-    ResolvedExternalAsset, validate_cleanup_steps,
+    ResolvedExternalAsset, ResolvedImageAsset, validate_cleanup_steps,
 };
 use crate::recipe::{ExternalCleanupStep, NodeDef, Recipe, canonical, compute_build_key};
 
@@ -176,6 +176,14 @@ struct ConditioningResolver<'a, 'host, 'control> {
 }
 
 impl ExternalAssetResolver for ConditioningResolver<'_, '_, '_> {
+    fn resolve_image(
+        &mut self,
+        req: &ExternalAssetRequest,
+        ledger: &mut ModelLedger,
+    ) -> Result<ResolvedImageAsset, ModelError> {
+        self.host.resolve_image(req, ledger)
+    }
+
     fn resolve(
         &mut self,
         req: &ExternalAssetRequest,

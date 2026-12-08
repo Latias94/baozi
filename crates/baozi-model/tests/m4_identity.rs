@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 
 use baozi_model::csg::CsgControl;
 use baozi_model::external::NoopAssetResolver;
-use baozi_model::recipe::{MotionDef, NodeDef, ParamValue};
+use baozi_model::recipe::{MotionDef, NodeDef, ParamValue, TextureDef};
 use baozi_model::rig::WeightStrategy;
-use baozi_model::texture::TextureDef;
+use baozi_model::texture::TextureDef as ProceduralTexture;
 use baozi_model::{
     CompileOptions, CompiledModel, ModelBudget, ModelErrorKind, Recipe, compile_recipe,
 };
@@ -92,7 +92,7 @@ fn unsigned_seed_overrides_replay_resolved_json_without_losing_type_or_bits() {
         let replay = Recipe::from_json_with_params(&input, &decoded, &budget).unwrap();
         assert_eq!(replay.resolved_params["seed"], ParamValue::Uint(seed));
         assert!(
-            matches!(replay.recipe.textures["steel"], TextureDef::BrushedMetal { seed: actual, .. } if actual == seed)
+            matches!(replay.recipe.textures["steel"], TextureDef::Procedural(ProceduralTexture::BrushedMetal { seed: actual, .. }) if actual == seed)
         );
         assert_eq!(
             first.recipe.digest().unwrap(),
@@ -170,7 +170,7 @@ fn nested_m4_templates_resolve_and_canonicalize_idempotently() {
         }
     ));
     assert!(
-        matches!(recipe.textures["steel"], TextureDef::BrushedMetal { seed, .. } if seed == u64::MAX - 4)
+        matches!(recipe.textures["steel"], TextureDef::Procedural(ProceduralTexture::BrushedMetal { seed, .. }) if seed == u64::MAX - 4)
     );
     assert_eq!(recipe.materials["steel"].clearcoat, Some(0.5));
     let skin = recipe.roots[0].children[0].skin.as_ref().unwrap();

@@ -177,6 +177,8 @@ pub(super) fn field_alias(
         (Record::RigidBody, _, "mass") => "mass_kg",
         (Record::RigidBody | Record::Material, _, "density") => "density_kg_m3",
         (Record::Transform, _, "rotate") => "rotate_deg",
+        (Record::DecalPattern, Some("image" | "svg"), "path")
+        | (Record::Texture, Some("external_image" | "external_svg"), "path") => "logical_ref",
         (Record::DecalProjection, _, "width") => "width_m",
         (Record::DecalProjection, _, "height") => "height_m",
         (Record::DecalProjection, _, "max_depth") => "max_depth_m",
@@ -218,11 +220,12 @@ pub(super) fn inferred_segments(record: Record, variant: Option<&str>, field: &s
         )
 }
 
-pub(super) fn curve_record_alias(record: Option<Record>, tag: &str) -> &str {
-    if record == Some(Record::Path) && tag == "arc_path" {
-        "arc"
-    } else {
-        tag
+pub(super) fn record_tag_alias(record: Option<Record>, tag: &str) -> &str {
+    match (record, tag) {
+        (Some(Record::Path), "arc_path") => "arc",
+        (Some(Record::Texture), "image") => "external_image",
+        (Some(Record::Texture), "svg") => "external_svg",
+        _ => tag,
     }
 }
 

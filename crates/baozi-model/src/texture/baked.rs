@@ -173,6 +173,10 @@ impl RawPixels {
         }
     }
 
+    pub(super) fn authored_rgba(pixels: BakedPixels) -> Self {
+        Self::authored(pixels.layout, pixels.data.into_flattened())
+    }
+
     fn bytes(&self) -> &[u8] {
         match &self.data {
             PixelData::Authored(bytes) => bytes,
@@ -187,6 +191,10 @@ pub(crate) struct BakedPixels {
 }
 
 impl BakedPixels {
+    pub(crate) fn size(&self) -> [u32; 2] {
+        [self.layout.width, self.layout.height]
+    }
+
     pub(crate) fn new(
         resolution: u32,
         empty_pixel: [u8; 4],

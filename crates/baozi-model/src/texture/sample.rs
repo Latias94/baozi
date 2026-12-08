@@ -442,7 +442,9 @@ mod tests {
     fn noise_work_and_texture_bytes_fit_exactly_at_the_budget_boundary() {
         use baozi_core::{ImageData, Scene};
 
-        use crate::texture::lower_textures;
+        use crate::external::NoopAssetResolver;
+        use crate::recipe::TextureDefinitions;
+        use crate::texture::{external::BuildAssets, lower_textures};
 
         let perlin =
             json!({"kind":"perlin_fbm", "scale":7, "octaves":3, "persistence_bp":500, "seed":42});
@@ -475,11 +477,19 @@ mod tests {
                 max_textures: 1,
                 ..ModelBudget::default()
             };
-            let definitions = [("noise".into(), definition)].into();
+            let mut definitions = TextureDefinitions::default();
+            definitions.insert("noise".into(), definition);
             let build = |ledger: &mut ModelLedger| {
                 let mut scene = Scene::new();
-                let (_, generated) =
-                    lower_textures(&definitions, &mut scene, ledger, CsgControl::default())?;
+                let mut resolver = NoopAssetResolver;
+                let mut assets = BuildAssets::new(&mut resolver);
+                let (_, generated) = lower_textures(
+                    &definitions,
+                    &mut scene,
+                    &mut assets,
+                    ledger,
+                    CsgControl::default(),
+                )?;
                 let ImageData::Encoded { bytes, .. } = &scene.images[0].data else {
                     panic!("expected a PNG");
                 };

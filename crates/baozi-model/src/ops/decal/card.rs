@@ -16,6 +16,8 @@ use crate::ops::surface_atlas::{PixelTriangle, buffer, surface_triangles};
 use crate::recipe::surface::MAX_BAKE_RESOLUTION;
 use crate::texture::baked::{BakedPixels, rgba_srgb};
 
+mod cylindrical;
+
 pub(crate) const CARD_ALPHA_CUTOFF: f32 = 0.5;
 
 pub(crate) struct DecalCard {
@@ -62,7 +64,7 @@ impl Decal<'_> {
             ..
         } = self.projection
         else {
-            return Err(invalid("mesh_card decals require a planar projection"));
+            return cylindrical::clip(&self.projection, mesh, selected, lift, ledger, control);
         };
         let triangles = surface_triangles(mesh, Some(selected), ledger, control)?;
         let mut polygon = buffer(9, ledger)?;
@@ -108,32 +110,15 @@ impl Decal<'_> {
                     break;
                 }
             }
-            for i in 1..polygon.len().saturating_sub(1) {
-                let vertices = [polygon[0], polygon[i], polygon[i + 1]];
-                let uv = vertices.map(|vertex| vertex.uv());
-                if orient_robust(uv[0], uv[1], uv[2]).abs() <= 8.0 * f64::EPSILON {
-                    continue;
-                }
-                let positions = vertices.map(|vertex| add(vertex.position, lift));
-                if !positions.into_iter().all(is_finite) {
-                    return Err(invalid("mesh_card lift exceeds finite coordinates"));
-                }
-                ledger.charge_geometry(3, 1)?;
-                if clipped.len() == clipped.capacity() {
-                    let grow = clipped.len().max(4);
-                    ledger.charge_buffer(grow, size_of::<CardTriangle>())?;
-                    clipped.try_reserve_exact(grow).map_err(|error| {
-                        ModelError::new(ModelErrorKind::BudgetExceeded, error.to_string())
-                    })?;
-                }
-                clipped.push(CardTriangle {
-                    positions,
-                    uv,
-                    normal: tri.normal,
-                });
-            }
+            append_fan(
+                &polygon,
+                tri.normal,
+                |vertex| add(vertex.position, lift),
+                &mut clipped,
+                ledger,
+            )?;
         }
-        split_pinched_fans(&mut clipped, facing, ledger, control)?;
+        split_pinched_fans(&mut clipped, |_| facing, ledger, control)?;
         Ok(clipped)
     }
 
@@ -143,22 +128,26 @@ impl Decal<'_> {
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<CardRaster, ModelError> {
-        let Projection::Planar { width, height, .. } = self.projection else {
-            return Err(invalid("mesh_card decals require a planar projection"));
-        };
         ledger.check_texture_dimensions(resolution, resolution)?;
         let limit = MAX_BAKE_RESOLUTION.min(ledger.budget().max_texture_dimension);
-        let mut density = resolution.next_power_of_two();
-        if density > limit {
-            density /= 2;
-        }
-        let longest = width.max(height);
-        let content = [width, height]
-            .map(|dim| (f64::from(density) * (dim / longest)).round().max(1.0) as u32);
-        let canvas = content.map(u32::next_power_of_two);
+        let density = if self.has_filtered_alpha() {
+            resolution
+        } else {
+            let power = resolution.next_power_of_two();
+            if power <= limit { power } else { power / 2 }
+        };
+        let content = self.projection.raster_size(density);
+        let canvas = content.map(|size| {
+            let power = size.next_power_of_two();
+            if power <= limit { power } else { size }
+        });
         let mut pixels = BakedPixels::rectangular(canvas[0], canvas[1], [0; 4], ledger, control)?;
         let result = (|| {
             let [width, height] = content.map(|axis| axis as usize);
+            let steps = [
+                [1.0 / f64::from(content[0]), 0.0],
+                [0.0, 1.0 / f64::from(content[1])],
+            ];
             let stride = canvas[0] as usize;
             for (y, row) in pixels
                 .data
@@ -173,7 +162,7 @@ impl Decal<'_> {
                         control.check()?;
                     }
                     let u = (x as f64 + 0.5) / f64::from(content[0]);
-                    if let Some(color) = self.pattern.sample([u, v], ledger)? {
+                    if let Some(color) = self.pattern.sample([u, v], || steps, ledger, control)? {
                         *pixel = rgba_srgb(color);
                     }
                 }
@@ -222,31 +211,47 @@ impl Vertex {
 }
 
 fn clip_plane(input: &[Vertex], output: &mut Vec<Vertex>, axis: usize, bound: f64, greater: bool) {
+    clip_polygon(
+        input,
+        output,
+        bound,
+        greater,
+        |p| p[axis],
+        |p| p[axis] = bound,
+    );
+}
+
+fn clip_polygon(
+    input: &[Vertex],
+    output: &mut Vec<Vertex>,
+    bound: f64,
+    greater: bool,
+    coordinate: impl Fn(Vec3D) -> f64,
+    fix_boundary: impl Fn(&mut Vec3D),
+) {
     output.clear();
-    let inside = |vertex: Vertex| {
-        let coordinate = vertex.projected[axis];
+    let inside = |value: f64| {
         if greater {
-            coordinate >= bound
+            value >= bound
         } else {
-            coordinate <= bound
+            value <= bound
         }
     };
     let Some(&last) = input.last() else { return };
     let mut previous = last;
+    let mut prior = coordinate(previous.projected);
     for &current in input {
-        let current_inside = inside(current);
-        if inside(previous) != current_inside
-            && previous.projected[axis] != bound
-            && current.projected[axis] != bound
-        {
+        let value = coordinate(current.projected);
+        let current_inside = inside(value);
+        if inside(prior) != current_inside && prior != bound && value != bound {
             // Sort endpoints so shared triangle edges are clipped the same way in both directions.
-            let (a, b) = if previous.projected[axis] < current.projected[axis] {
-                (previous, current)
+            let (a, b, low, high) = if prior < value {
+                (previous, current, prior, value)
             } else {
-                (current, previous)
+                (current, previous, value, prior)
             };
-            let left = bound - a.projected[axis];
-            let right = b.projected[axis] - bound;
+            let left = bound - low;
+            let right = high - bound;
             let t = if left <= right {
                 let ratio = left / right;
                 ratio / (1.0 + ratio)
@@ -255,7 +260,7 @@ fn clip_plane(input: &[Vertex], output: &mut Vec<Vertex>, axis: usize, bound: f6
             };
             let lerp = |a, b| add(mul_scalar(a, 1.0 - t), mul_scalar(b, t));
             let mut projected = lerp(a.projected, b.projected);
-            projected[axis] = bound;
+            fix_boundary(&mut projected);
             output.push(Vertex {
                 position: lerp(a.position, b.position),
                 projected,
@@ -265,7 +270,42 @@ fn clip_plane(input: &[Vertex], output: &mut Vec<Vertex>, axis: usize, bound: f6
             output.push(current);
         }
         previous = current;
+        prior = value;
     }
+}
+
+fn append_fan(
+    polygon: &[Vertex],
+    normal: Vec3D,
+    position: impl Fn(Vertex) -> Vec3D,
+    clipped: &mut Vec<CardTriangle>,
+    ledger: &mut ModelLedger,
+) -> Result<(), ModelError> {
+    for i in 1..polygon.len().saturating_sub(1) {
+        let vertices = [polygon[0], polygon[i], polygon[i + 1]];
+        let uv = vertices.map(Vertex::uv);
+        if orient_robust(uv[0], uv[1], uv[2]).abs() <= 8.0 * f64::EPSILON {
+            continue;
+        }
+        let positions = vertices.map(&position);
+        if !positions.into_iter().all(is_finite) {
+            return Err(invalid("mesh_card lift exceeds finite coordinates"));
+        }
+        ledger.charge_geometry(3, 1)?;
+        if clipped.len() == clipped.capacity() {
+            let grow = clipped.len().max(4);
+            ledger.charge_buffer(grow, size_of::<CardTriangle>())?;
+            clipped.try_reserve_exact(grow).map_err(|error| {
+                ModelError::new(ModelErrorKind::BudgetExceeded, error.to_string())
+            })?;
+        }
+        clipped.push(CardTriangle {
+            positions,
+            uv,
+            normal,
+        });
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -276,7 +316,7 @@ struct EdgeUse {
 
 fn split_pinched_fans(
     triangles: &mut [CardTriangle],
-    facing: Vec3D,
+    lift_direction: impl Fn(Vec3D) -> Vec3D,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
@@ -353,11 +393,12 @@ fn split_pinched_fans(
     // after f32 conversion. Its projected footprint and UVs stay in place.
     let mut moved = buffer(count, ledger)?;
     moved.resize(count, None);
-    let axis = (0..3)
-        .max_by(|&a, &b| facing[a].abs().total_cmp(&facing[b].abs()))
-        .expect("three projector axes");
     for corner in detached {
         let point = triangles[corner / 3].positions[corner % 3];
+        let facing = lift_direction(point);
+        let axis = (0..3)
+            .max_by(|&a, &b| facing[a].abs().total_cmp(&facing[b].abs()))
+            .expect("three projector axes");
         let coordinate = point[axis].abs();
         let sample = coordinate as f32;
         let quantum = if sample < f32::MAX {
@@ -421,6 +462,7 @@ impl CardRaster {
     pub(crate) fn hits_ink(
         &self,
         triangles: &[CardTriangle],
+        cutoff: u8,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<bool, ModelError> {
@@ -436,8 +478,8 @@ impl CardRaster {
             for y in lo_y..hi_y {
                 control.check()?;
                 for x in lo_x..hi_x {
-                    let alpha = f32::from(self.pixels.data[y * stride + x][3]) / 255.0;
-                    if alpha >= CARD_ALPHA_CUTOFF && projected.intersects_cell(x, y) {
+                    let alpha = self.pixels.data[y * stride + x][3];
+                    if alpha >= cutoff && projected.intersects_cell(x, y) {
                         return Ok(true);
                     }
                 }

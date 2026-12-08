@@ -325,7 +325,7 @@ fn encode(
             .validate()
             .map_err(|error| error.at_material(name))?;
     }
-    for (name, texture) in &recipe.textures {
+    for (name, texture) in recipe.textures.iter() {
         control.check()?;
         texture.validate().map_err(|error| error.at_node(name))?;
     }

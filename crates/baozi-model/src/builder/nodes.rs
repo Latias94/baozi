@@ -208,7 +208,8 @@ pub(super) fn normalize_node(node: &mut NodeDef) -> Result<(), ModelError> {
             normalize_selector(face_selector)?;
             normalize_numbers(lift_m)?;
             surface::normalize_projection(projection)?;
-            surface::normalize_pattern(pattern)
+            surface::normalize_pattern(pattern)?;
+            crate::ops::decal::validate_pattern_paint(pattern)
         }
         NodeDef::Mirror { .. }
         | NodeDef::AsOrigin { .. }

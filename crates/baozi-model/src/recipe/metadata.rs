@@ -429,8 +429,10 @@ records! {
     RoughnessNoise => surface::ROUGHNESS_NOISE,
     /// Geometric decal projector selected by `kind`.
     DecalProjection => surface::DECAL_PROJECTION,
-    /// Vector decal pattern selected by `kind`.
+    /// Decal pattern selected by `kind`.
     DecalPattern => surface::DECAL_PATTERN,
+    /// Sketch paint gradient selected by `kind`.
+    DecalGradient => surface::DECAL_GRADIENT,
     /// Metallic-roughness material.
     Material => assets::MATERIAL,
     /// Alpha coverage and blending selected by `mode`.

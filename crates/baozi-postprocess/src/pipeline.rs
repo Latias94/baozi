@@ -7,9 +7,9 @@ use crate::{
     FixInfacingNormals, FlipUVs, GenerateBakedTextureTangents, GenerateBounds, GenerateNormals,
     GenerateTangents, LimitBoneWeights, NarrowPositionsToF32, NormalMode, NormalizeScene,
     OptimizeGraph, OptimizeMeshes, OptimizeOverdraw, OptimizeVertexCache, OptimizeVertexFetch,
-    PassContext, PostProcessDiagnostic, PostProcessError, PostProcessReport, PreTransformVertices,
-    RemoveDegenerates, RemoveRedundantMaterials, SanitizeInvalidData, SimplifyMesh,
-    SplitByBoneCount, SplitLargeMeshes, Triangulate, UnifyAndJoinVertices,
+    PackDecalAtlas, PassContext, PostProcessDiagnostic, PostProcessError, PostProcessReport,
+    PreTransformVertices, RemoveDegenerates, RemoveRedundantMaterials, SanitizeInvalidData,
+    SimplifyMesh, SplitByBoneCount, SplitLargeMeshes, Triangulate, UnifyAndJoinVertices,
 };
 
 /// A reusable, thread-safe pass over a scene. Passes may leave partial edits on failure.
@@ -70,7 +70,7 @@ bitflags::bitflags! {
         const REMOVE_REDUNDANT_MATERIALS = 1 << 16;
         /// Collapses eligible static nodes.
         const OPTIMIZE_GRAPH = 1 << 17;
-        /// Merges compatible adjacent triangle draws. An explicit glTF target also batches materials.
+        /// Merges adjacent triangle draws. An explicit glTF target also packs decals and batches materials.
         const OPTIMIZE_MESHES = 1 << 18;
         /// Reduces the triangle count with quadric error metrics.
         const SIMPLIFY_MESH = 1 << 19;
@@ -436,9 +436,14 @@ impl Pipeline {
             .then_some(self.split_meshes.max_vertices);
         let mesh_optimization = OptimizeMeshes::default().with_max_vertices(mesh_vertex_limit);
         let batch_materials = BatchMaterials::default().with_max_vertices(mesh_vertex_limit);
-        let material_batching = (self.target_space == Some(SceneSpace::GLTF)
-            && self.flags.contains(Flags::OPTIMIZE_MESHES))
-        .then_some(&batch_materials as &dyn PostProcessPass);
+        let gltf_batching: [&dyn PostProcessPass; 2] = [&PackDecalAtlas, &batch_materials];
+        let material_batching = if self.target_space == Some(SceneSpace::GLTF)
+            && self.flags.contains(Flags::OPTIMIZE_MESHES)
+        {
+            gltf_batching.as_slice()
+        } else {
+            &[]
+        };
         let tangent_generation = GenerateTangents::default();
         let tangents: &dyn PostProcessPass = if self.use_material_tangent_uvs
             || self.flags.contains(Flags::BAKE_TEXTURE_TRANSFORMS)
@@ -540,7 +545,7 @@ impl Pipeline {
     fn resolve<'a>(
         &'a self,
         built_ins: impl Iterator<Item = BuiltIn<'a>>,
-        material_batching: Option<&'a dyn PostProcessPass>,
+        material_batching: &[&'a dyn PostProcessPass],
     ) -> Result<Vec<&'a dyn PostProcessPass>, PostProcessError> {
         for (placement, _) in &self.passes {
             if let Placement::Before(flag) | Placement::After(flag) = placement
@@ -554,16 +559,14 @@ impl Pipeline {
 
         let mut passes = Vec::new();
         passes.try_reserve_exact(
-            self.passes.len()
-                + self.flags.bits().count_ones() as usize
-                + usize::from(material_batching.is_some()),
+            self.passes.len() + self.flags.bits().count_ones() as usize + material_batching.len(),
         )?;
         let mut built_ins = built_ins.peekable();
         for stage in PassStage::ORDER {
             while let Some((_, flag, pass)) = built_ins.next_if(|(slot, _, _)| *slot == stage) {
                 // Batch in the original sibling scopes, before graph optimization folds them.
                 if flag == PostProcessFlags::OPTIMIZE_GRAPH {
-                    passes.extend(material_batching);
+                    passes.extend(material_batching.iter().copied());
                 }
                 passes.extend(self.passes_at(Placement::Before(flag)));
                 if self.flags.contains(flag) {

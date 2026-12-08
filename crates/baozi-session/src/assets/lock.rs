@@ -114,7 +114,7 @@ pub(super) fn load_locked(
     Ok(files)
 }
 
-fn file_entry(
+pub(super) fn file_entry(
     bytes: Option<&SharedBytes>,
     control: &SessionControl,
 ) -> Result<LockedFileEntry, SessionError> {

@@ -180,11 +180,18 @@ fn rejects_structurally_incompatible_sources_without_geometry() {
     let mut recipe = rigged_recipe();
     recipe["defs"]["group"] = json!({"op": "group", "children": [{"source": "mesh"}]});
     recipe["roots"][0]["source"] = json!("group");
+    check(recipe.clone()).unwrap();
+
+    recipe["defs"]["external"] = json!({"op": "external_part", "logical_ref": "missing.glb"});
+    recipe["defs"]["group"]["children"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"source": "external"}));
     let error = check(recipe.clone()).unwrap_err();
     assert!(
         error
             .message
-            .contains("skin binding requires a single compiled mesh")
+            .contains("skin binding requires compiled mesh geometry or a group of meshes")
     );
 
     recipe["roots"] = json!([]);

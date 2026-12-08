@@ -4,14 +4,19 @@ pub(crate) mod card;
 mod font;
 mod pattern;
 mod projection;
+mod sketch;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use font::supports_char;
+pub(crate) use sketch::validate_pattern_paint;
+
+use std::sync::Arc;
 
 use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
 use crate::error::ModelError;
+use crate::external::ResolvedImageSource;
 use crate::math::{Vec3D, sub};
 use crate::ops::surface_atlas::SurfaceTriangle;
 use crate::recipe::{DecalPattern, DecalProjection};
@@ -29,6 +34,7 @@ impl<'a> Decal<'a> {
     pub(crate) fn new(
         projection: &'a DecalProjection,
         pattern: &'a DecalPattern,
+        (density, source): (u32, Option<Arc<ResolvedImageSource>>),
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Self, ModelError> {
@@ -36,9 +42,23 @@ impl<'a> Decal<'a> {
         ledger.charge_work(2)?;
         let projection = Projection::new(projection)?;
         Ok(Self {
-            pattern: Pattern::new(pattern, projection.short_side_uv(), ledger, control)?,
+            pattern: Pattern::new(
+                pattern,
+                &projection,
+                (projection.raster_size(density), source),
+                ledger,
+                control,
+            )?,
             projection,
         })
+    }
+
+    pub(crate) fn has_filtered_alpha(&self) -> bool {
+        self.pattern.has_filtered_alpha()
+    }
+
+    pub(crate) fn discard(self, ledger: &mut ModelLedger) {
+        self.pattern.discard(ledger);
     }
 
     /// Conservatively checks whether the projector can reach the triangle.
@@ -74,6 +94,7 @@ impl<'a> Decal<'a> {
         &self,
         position: Vec3D,
         normal: Vec3D,
+        footprint: Option<(&SurfaceTriangle, u32)>,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Option<[f32; 4]>, ModelError> {
@@ -84,7 +105,16 @@ impl<'a> Decal<'a> {
         };
         Ok(self
             .pattern
-            .sample(uv, ledger)?
+            .sample(
+                uv,
+                || {
+                    footprint.map_or([[0.0; 2]; 2], |(triangle, resolution)| {
+                        self.projection.uv_steps(position, triangle, resolution)
+                    })
+                },
+                ledger,
+                control,
+            )?
             .filter(|color| color[3] > 0.0))
     }
 }

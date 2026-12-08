@@ -167,7 +167,7 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                 ),
             ));
         }
-        for (name, texture) in &self.recipe.textures {
+        for (name, texture) in self.recipe.textures.iter() {
             self.step()?;
             texture.validate().map_err(|error| error.at_node(name))?;
         }
@@ -334,7 +334,7 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                 if let Some(frame) = frame {
                     self.validate_frame(frame, depth)?;
                 }
-                self.validate_decal_text(pattern)?;
+                self.validate_decal_pattern(pattern)?;
                 self.face_group_modifier(source, depth)?
             }
             NodeDef::PaintMaterial {

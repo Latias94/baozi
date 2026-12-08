@@ -507,7 +507,7 @@ impl<'a> Lowerer<'a, '_> {
         let mut object = Map::new();
         let record = rule.record_kind();
         let op = tag.map_or("", |token| {
-            sugar::curve_record_alias(record, token.text(self.source))
+            sugar::record_tag_alias(record, token.text(self.source))
         });
         let tag = tag.filter(|_| {
             !(record == Some(Record::Path) && sugar::record_literal_tag(Record::Path) == Some(op))

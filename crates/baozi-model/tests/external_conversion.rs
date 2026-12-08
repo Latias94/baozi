@@ -81,7 +81,7 @@ fn normal_override() -> Recipe {
     );
     recipe.textures.insert(
         "relief".into(),
-        serde_json::from_value(serde_json::json!({
+        serde_json::from_value::<baozi_model::recipe::TextureDef>(serde_json::json!({
             "kind":"normal_map", "width":2, "height":2,
             "height_source":{"kind":"sine","cycles":[1,1]}
         }))

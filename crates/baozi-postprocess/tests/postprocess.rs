@@ -7,6 +7,8 @@ mod appearance_optimization;
 mod batch_materials;
 #[path = "postprocess/cleanup.rs"]
 mod cleanup;
+#[path = "postprocess/decal_atlas.rs"]
+mod decal_atlas;
 #[path = "postprocess/join_and_cache.rs"]
 mod join_and_cache;
 #[path = "postprocess/optimize_graph.rs"]

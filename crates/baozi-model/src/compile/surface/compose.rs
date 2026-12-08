@@ -22,8 +22,7 @@ pub(super) enum Style<'a> {
 impl Style<'_> {
     pub(super) fn apply(
         &self,
-        texel: &Texel,
-        triangle: &SurfaceTriangle,
+        (texel, triangle, resolution): (&Texel, &SurfaceTriangle, u32),
         color: &mut SurfaceColor,
         ink_material: (AlphaMode, bool),
         ledger: &mut ModelLedger,
@@ -74,7 +73,13 @@ impl Style<'_> {
                 }
             }
             Self::Decal { decal, .. } => {
-                let Some(over) = decal.sample(texel.position, triangle.normal, ledger, control)?
+                let Some(over) = decal.sample(
+                    texel.position,
+                    triangle.normal,
+                    Some((triangle, resolution)),
+                    ledger,
+                    control,
+                )?
                 else {
                     return Ok(false);
                 };

@@ -6,14 +6,20 @@ use std::io::{self, Read, SeekFrom};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use baozi::image_codec::{DecodeLimits, decode_image_rgba8};
 use baozi::import::{SharedByteBudget, io::AssetHandle};
-use baozi::model::external::{ExternalAssetRequest, ExternalAssetResolver, ResolvedExternalAsset};
+use baozi::model::csg::CsgControl;
+use baozi::model::external::{
+    ExternalAssetRequest, ExternalAssetResolver, ResolvedExternalAsset, ResolvedImageAsset,
+    ResolvedImageSource, image_content_digest,
+};
 use baozi::model::recipe::compute_build_key;
 use baozi::model::{
     ExternalCleanupControl, ExternalCleanupReport, ExternalCleanupStep, ModelError, ModelErrorKind,
     ModelLedger,
 };
 use baozi::model_cleanup::condition_external_scene;
+use baozi::scene::{Image, ImageData};
 use baozi::{
     AssetIo, AssetObservation, AssetPath, CancellationToken, Diagnostic, ExternalRefPolicy,
     FsAssetIo, ImportLimits, IoError, Scene, SharedBytes,
@@ -146,6 +152,93 @@ impl ExternalAssetResolver for Resolver<'_> {
         Ok(ResolvedExternalAsset {
             scene: report.scene,
             content_digest: compute_build_key(path.as_str(), &digests, "kitbash dependencies v1"),
+            logical_ref: path.as_str().to_owned(),
+        })
+    }
+
+    fn resolve_image(
+        &mut self,
+        req: &ExternalAssetRequest,
+        ledger: &mut ModelLedger,
+    ) -> Result<ResolvedImageAsset, ModelError> {
+        let fail = |error: IoError| match error {
+            IoError::Cancelled => ModelError::new(ModelErrorKind::Cancelled, error.to_string()),
+            IoError::LimitExceeded { .. } => {
+                ModelError::new(ModelErrorKind::BudgetExceeded, error.to_string())
+            }
+            _ => asset_error(&req.logical_ref, error),
+        };
+        reject_parent_segments(&req.logical_ref).map_err(fail)?;
+        let path = AssetPath::new(&req.logical_ref).map_err(|error| fail(error.into()))?;
+        let extension = std::path::Path::new(path.as_str())
+            .extension()
+            .and_then(|ext| ext.to_str());
+        let png = extension.is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
+        let svg = extension.is_some_and(|ext| ext.eq_ignore_ascii_case("svg"));
+        if !png && !svg {
+            return Err(asset_error(&path, "expected a local .png or .svg image"));
+        }
+        let remaining = ledger.budget().max_memory_bytes - ledger.usage().memory_bytes;
+        let limits = DecodeLimits::from_import_limits(self.limits);
+        let max_input = limits
+            .max_input_bytes
+            .min(if svg { 4 * 1024 * 1024 } else { usize::MAX });
+        let cache = self.io.cache.get_mut().expect("asset cache mutex");
+        cache.max_file = max_input as u64;
+        cache.remaining = remaining as u64;
+        let AssetHandle::Bytes(bytes) = self.io.open(&path).map_err(fail)? else {
+            unreachable!("image snapshot always has shared bytes");
+        };
+        check_snapshot_limit(bytes.len() as u64, max_input as u64).map_err(fail)?;
+        let cache = self.io.cache.get_mut().expect("asset cache mutex");
+        ledger.charge_memory(remaining - cache.remaining as usize)?;
+        self.fingerprint(&path, AssetObservation::loaded(bytes.len() as u64))?;
+        let content_digest = image_content_digest(
+            &bytes,
+            CsgControl {
+                cancel: Some(self.cancellation),
+                deadline: None,
+            },
+        )?;
+        let overhead = content_digest.len() + path.as_str().len();
+        ledger.charge_memory(overhead)?;
+        let source = if svg {
+            let text = std::str::from_utf8(&bytes).map_err(|error| asset_error(&path, error))?;
+            ledger.charge_memory(text.len())?;
+            ResolvedImageSource::Svg(text.to_owned())
+        } else {
+            if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                return Err(asset_error(&path, "invalid PNG signature"));
+            }
+            let image = Image::new(ImageData::Encoded {
+                bytes,
+                media_type: Some("image/png".into()),
+                uri: None,
+            });
+            let available = ledger.budget().max_memory_bytes - ledger.usage().memory_bytes;
+            let limits = limits.with_max_pixel_bytes(limits.max_pixel_bytes.min(available));
+            let decoded =
+                decode_image_rgba8(&image, limits, self.cancellation).map_err(|error| {
+                    use baozi::PostProcessErrorKind as Kind;
+                    let kind = match error.kind() {
+                        Kind::Cancelled => ModelErrorKind::Cancelled,
+                        Kind::LimitExceeded(_) | Kind::Allocation(_) => {
+                            ModelErrorKind::BudgetExceeded
+                        }
+                        _ => ModelErrorKind::ExternalAssetError,
+                    };
+                    ModelError::new(kind, format!("{path}: {error}"))
+                })?;
+            ledger.charge_memory(decoded.bytes.len())?;
+            ResolvedImageSource::Rgba8 {
+                width: decoded.width,
+                height: decoded.height,
+                pixels: decoded.bytes.into_vec(),
+            }
+        };
+        Ok(ResolvedImageAsset {
+            source,
+            content_digest,
             logical_ref: path.as_str().to_owned(),
         })
     }
@@ -370,6 +463,51 @@ fn reject_parent_segments(reference: &str) -> Result<(), IoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_resolution_fingerprints_original_bytes_and_denies_traversal() {
+        use baozi::model::ModelBudget;
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(fixture.path()).unwrap();
+        let png = baozi::image_codec::encode_rgba8_png(1, 1, &[12, 34, 56, 78]).unwrap();
+        fs::write(root.join("dot.png"), &png).unwrap();
+        let cancellation = CancellationToken::new();
+        let mut resolver =
+            Resolver::new(root.clone(), root.join("model.bzi"), None, &cancellation).unwrap();
+        let resolve = |resolver: &mut Resolver<'_>, reference: &str| {
+            resolver.resolve_image(
+                &ExternalAssetRequest {
+                    logical_ref: reference.into(),
+                    declaring_asset: None,
+                },
+                &mut ModelLedger::new(&ModelBudget::default()),
+            )
+        };
+        let image = resolve(&mut resolver, "./dot.png").unwrap();
+        assert_eq!(image.logical_ref, "dot.png");
+        assert_eq!(
+            image.content_digest,
+            image_content_digest(&png, CsgControl::default()).unwrap()
+        );
+        assert!(
+            matches!(image.source, ResolvedImageSource::Rgba8 { width: 1, height: 1, pixels } if pixels == [12, 34, 56, 78])
+        );
+        assert!(resolve(&mut resolver, "dir/../dot.png").is_err());
+
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            let target = outside.path().join("dot.png");
+            fs::write(&target, &png).unwrap();
+            std::os::unix::fs::symlink(target, root.join("escape.png")).unwrap();
+            assert!(
+                resolve(&mut resolver, "escape.png")
+                    .unwrap_err()
+                    .message
+                    .contains("root")
+            );
+        }
+    }
 
     #[test]
     fn fingerprints_and_reopens_the_bytes_imported_before_a_same_length_edit() {

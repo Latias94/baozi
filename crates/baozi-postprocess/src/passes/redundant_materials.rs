@@ -59,34 +59,9 @@ impl PostProcessPass for RemoveRedundantMaterials {
             );
             return Ok(());
         }
-        let mut live = filled(scene.materials.len(), !self.prune_unused)?;
-        let mut protected = filled(scene.materials.len(), false)?;
-        if let Some(vrm) = &scene.vrm {
-            for (index, id) in vrm.referenced_materials().enumerate() {
-                checkpoint(Some(context), index)?;
-                if let Some(keep) = protected.get_mut(id.index()) {
-                    *keep = true;
-                }
-            }
-        }
-        for (index, pointer) in animation_pointers(scene).enumerate() {
-            checkpoint(Some(context), index)?;
-            if let Some(GltfPointerHost::Material(id)) =
-                GltfAnimationPointer::parse(pointer).map(GltfAnimationPointer::host)
-            {
-                mark(&mut protected, id.index(), "animated material")?;
-            }
-        }
-        for (index, ((used, protected), material)) in live
-            .iter_mut()
-            .zip(&mut protected)
-            .zip(&scene.materials)
-            .enumerate()
-        {
-            checkpoint(Some(context), index)?;
-            *protected |= is_pinned(&material.metadata);
-            *used |= *protected;
-        }
+        let protected = protected_materials(scene, context)?;
+        let mut live = reserved(protected.len())?;
+        live.extend(protected.iter().map(|keep| *keep || !self.prune_unused));
         for primitive in scene.meshes.iter().flat_map(|mesh| &mesh.primitives) {
             context.check_cancelled()?;
             for id in primitive
@@ -126,8 +101,85 @@ impl PostProcessPass for RemoveRedundantMaterials {
 
         let resources = self
             .prune_unused
-            .then(|| ResourceEdits::new(scene, &live, context))
+            .then(|| ResourceEdits::new(scene, &live, false, context))
             .transpose()?;
+        AppearanceEdits {
+            live,
+            materials,
+            resources,
+        }
+        .apply(scene, context, |_, _, _| false)?;
+        for (material, source_index) in scene.materials.iter_mut().zip(provenance) {
+            material.source_index = source_index;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn protected_materials(
+    scene: &Scene,
+    context: &PassContext<'_>,
+) -> Result<Vec<bool>, PostProcessError> {
+    let mut protected = filled(scene.materials.len(), false)?;
+    if let Some(vrm) = &scene.vrm {
+        for (index, id) in vrm.referenced_materials().enumerate() {
+            checkpoint(Some(context), index)?;
+            if let Some(keep) = protected.get_mut(id.index()) {
+                *keep = true;
+            }
+        }
+    }
+    for (index, pointer) in animation_pointers(scene).enumerate() {
+        checkpoint(Some(context), index)?;
+        if let Some(GltfPointerHost::Material(id)) =
+            GltfAnimationPointer::parse(pointer).map(GltfAnimationPointer::host)
+        {
+            mark(&mut protected, id.index(), "animated material")?;
+        }
+    }
+    for (index, material) in scene.materials.iter().enumerate() {
+        checkpoint(Some(context), index)?;
+        protected[index] |= is_pinned(&material.metadata);
+    }
+    Ok(protected)
+}
+
+pub(super) struct AppearanceEdits {
+    live: Vec<bool>,
+    materials: Vec<Option<MaterialId>>,
+    resources: Option<ResourceEdits>,
+}
+
+impl AppearanceEdits {
+    pub(super) fn prune_replaced(
+        scene: &Scene,
+        live: Vec<bool>,
+        context: &PassContext<'_>,
+    ) -> Result<Self, PostProcessError> {
+        let materials = compact_ids(&live)?;
+        let resources = Some(ResourceEdits::new(scene, &live, true, context)?);
+        Ok(Self {
+            live,
+            materials,
+            resources,
+        })
+    }
+
+    pub(super) fn next_material(&self) -> Result<MaterialId, PostProcessError> {
+        appearance_id(self.live.iter().filter(|&&used| used).count()).map(MaterialId)
+    }
+
+    pub(super) fn apply(
+        self,
+        scene: &mut Scene,
+        context: &mut PassContext<'_>,
+        mut replace_draw_material: impl FnMut(usize, usize, &mut Primitive) -> bool,
+    ) -> Result<(), PostProcessError> {
+        let Self {
+            live,
+            materials,
+            resources,
+        } = self;
         context.check_cancelled()?;
         if let Some(vrm) = &mut scene.vrm {
             vrm.remap_references(
@@ -140,24 +192,20 @@ impl PostProcessPass for RemoveRedundantMaterials {
                 },
             )?;
         }
-        for primitive in scene
-            .meshes
-            .iter_mut()
-            .flat_map(|mesh| &mut mesh.primitives)
-        {
-            for id in primitive
-                .material
-                .iter_mut()
-                .chain(primitive.material_variants.iter_mut().map(|(_, id)| id))
-            {
-                *id = materials[id.index()].expect("referenced material is retained");
+        for (mesh, logical_mesh) in scene.meshes.iter_mut().enumerate() {
+            for (draw, primitive) in logical_mesh.primitives.iter_mut().enumerate() {
+                if !replace_draw_material(mesh, draw, primitive)
+                    && let Some(id) = &mut primitive.material
+                {
+                    *id = materials[id.index()].expect("referenced material is retained");
+                }
+                for (_, id) in &mut primitive.material_variants {
+                    *id = materials[id.index()].expect("referenced material is retained");
+                }
             }
         }
         retain(&mut scene.materials, live);
-        for (material, source_index) in scene.materials.iter_mut().zip(provenance) {
-            material.source_index = source_index;
-        }
-        if retained != materials.len() {
+        if scene.materials.len() != materials.len() {
             for channel in scene
                 .animations
                 .iter_mut()
@@ -201,11 +249,32 @@ impl ResourceEdits {
     fn new(
         scene: &Scene,
         materials: &[bool],
+        keep_unrelated: bool,
         context: &PassContext<'_>,
     ) -> Result<Self, PostProcessError> {
-        let mut textures = filled(scene.textures.len(), false)?;
-        let mut samplers = filled(scene.samplers.len(), false)?;
-        let mut images = filled(scene.images.len(), false)?;
+        let mut textures = filled(scene.textures.len(), keep_unrelated)?;
+        let mut samplers = filled(scene.samplers.len(), keep_unrelated)?;
+        let mut images = filled(scene.images.len(), keep_unrelated)?;
+        if keep_unrelated {
+            // Only the resources of replaced materials can become newly unused.
+            for (material, &keep) in scene.materials.iter().zip(materials) {
+                context.check_cancelled()?;
+                if !keep {
+                    for binding in &material.bindings {
+                        textures[binding.texture.index()] = false;
+                    }
+                }
+            }
+            for (texture, &keep) in scene.textures.iter().zip(&textures) {
+                context.check_cancelled()?;
+                if !keep {
+                    images[texture.image.index()] = false;
+                    if let Some(sampler) = texture.sampler {
+                        samplers[sampler.index()] = false;
+                    }
+                }
+            }
+        }
         if let Some(vrm) = &scene.vrm {
             for (index, id) in vrm.referenced_images().enumerate() {
                 checkpoint(Some(context), index)?;
@@ -236,9 +305,9 @@ impl ResourceEdits {
             }
         }
         Ok(Self {
-            textures: compact_ids(textures)?,
-            samplers: compact_ids(samplers)?,
-            images: compact_ids(images)?,
+            textures: compact_ids(&textures)?,
+            samplers: compact_ids(&samplers)?,
+            images: compact_ids(&images)?,
         })
     }
 
@@ -277,14 +346,14 @@ fn mark(used: &mut [bool], index: usize, arena: &str) -> Result<(), PostProcessE
     Ok(())
 }
 
-fn appearance_id(index: usize) -> Result<u32, PostProcessError> {
+pub(super) fn appearance_id(index: usize) -> Result<u32, PostProcessError> {
     u32::try_from(index).map_err(|_| PostProcessError::invalid("appearance arena exceeds u32 IDs"))
 }
 
-fn compact_ids<Id: From<u32>>(keep: Vec<bool>) -> Result<Vec<Option<Id>>, PostProcessError> {
+fn compact_ids<Id: From<u32>>(keep: &[bool]) -> Result<Vec<Option<Id>>, PostProcessError> {
     let mut output = reserved(keep.len())?;
     let mut next = 0;
-    for keep in keep {
+    for &keep in keep {
         output.push(
             keep.then(|| appearance_id(next).map(Id::from))
                 .transpose()?,
@@ -299,7 +368,7 @@ fn retain<T>(values: &mut Vec<T>, keep: impl IntoIterator<Item = bool>) {
     values.retain(|_| keep.next().expect("one entry per arena ID"));
 }
 
-struct MaterialKey<'a>(&'a Material);
+pub(super) struct MaterialKey<'a>(pub(super) &'a Material);
 
 impl PartialEq for MaterialKey<'_> {
     fn eq(&self, other: &Self) -> bool {

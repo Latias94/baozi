@@ -7,7 +7,9 @@ use baozi_import::{
     Diagnostic, GltfStrictPreset, ImageLoadPolicy, ImportError, ImportErrorKind, ImportLimits,
     ImportMode, ImportOptions, IoError, Severity,
 };
-use baozi_model::external::{ExternalAssetRequest, ExternalAssetResolver, ResolvedExternalAsset};
+use baozi_model::external::{
+    ExternalAssetRequest, ExternalAssetResolver, ResolvedExternalAsset, ResolvedImageAsset,
+};
 use baozi_model::recipe::NodeDef;
 use baozi_model::{ModelBudget, ModelError, ModelErrorKind, ModelLedger, Recipe};
 use serde::{Deserialize, Serialize};
@@ -21,6 +23,7 @@ use crate::{
 };
 
 mod graph;
+mod images;
 mod lock;
 mod memory;
 mod snapshot;
@@ -147,7 +150,7 @@ impl ImportPolicyRecord {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AssetLockManifest {
-    /// Scoped import locks, including those for unplaced definitions.
+    /// Scoped scene and image locks, including those for unplaced definitions.
     #[serde(deserialize_with = "unique_asset_map")]
     pub assets: BTreeMap<String, LockedAsset>,
     /// Selected native subdirectory, relative to the host grant, for input path protection.
@@ -191,16 +194,16 @@ impl AssetLockManifest {
     }
 }
 
-/// Assets visible to a single external import.
+/// Assets visible to a single external scene import or image reference.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LockedAsset {
-    /// Format ID selected for the primary file, used to bypass probing on replay.
+    /// Scene importer ID or built-in image format ID, used to select the replay decoder.
     pub format_id: String,
     /// Sorted, distinct format IDs selected by nested imports. Legacy locks omit this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nested_format_ids: Option<Vec<String>>,
-    /// Legacy identity of the primary path and its observed model dependencies.
+    /// SHA-256 for an image, or the scene import's framed content and dependency digest.
     pub content_digest: String,
     /// Files keyed by normalized relative `AssetPath` spelling.
     #[serde(deserialize_with = "unique_asset_map")]
@@ -209,13 +212,15 @@ pub struct LockedAsset {
 
 impl LockedAsset {
     fn format_ids(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.format_id.as_str()).chain(
-            self.nested_format_ids
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .map(String::as_str),
-        )
+        std::iter::once(self.format_id.as_str())
+            .chain(
+                self.nested_format_ids
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(String::as_str),
+            )
+            .filter(|id| !images::is_format(id))
     }
 
     fn matches_record(&self, saved: &Self) -> bool {
@@ -289,6 +294,7 @@ pub(crate) struct AssetDiagnostic {
 #[derive(Default)]
 pub(crate) struct LockedAssetResolver {
     assets: BTreeMap<String, (ResolvedExternalAsset, usize)>,
+    images: BTreeMap<String, (ResolvedImageAsset, usize)>,
     retained_bytes: usize,
 }
 
@@ -315,6 +321,21 @@ impl ExternalAssetResolver for LockedAssetResolver {
         ledger.charge_memory(*clone_bytes)?;
         Ok(asset.clone())
     }
+
+    fn resolve_image(
+        &mut self,
+        request: &ExternalAssetRequest,
+        ledger: &mut ModelLedger,
+    ) -> Result<ResolvedImageAsset, ModelError> {
+        let (asset, clone_bytes) = self.images.get(&request.logical_ref).ok_or_else(|| {
+            ModelError::new(
+                ModelErrorKind::ExternalAssetError,
+                unpinned(&request.logical_ref).to_string(),
+            )
+        })?;
+        ledger.charge_memory(*clone_bytes)?;
+        Ok(asset.clone())
+    }
 }
 
 pub(crate) fn prepare(
@@ -333,7 +354,19 @@ pub(crate) fn prepare(
         .into_iter()
         .filter_map(logical_ref)
         .collect::<BTreeSet<_>>();
-    let refs: BTreeSet<&str> = recipe.defs.values().filter_map(logical_ref).collect();
+    let images = recipe.external_images().collect::<BTreeSet<_>>();
+    if let Some(reference) = recipe
+        .defs
+        .values()
+        .filter_map(logical_ref)
+        .find(|path| images.contains(path))
+    {
+        return Err(SessionError::new(
+            Kind::InvalidRecipe,
+            format!("asset {reference:?} is used as both a scene and an image"),
+        ));
+    }
+    let refs = recipe.external_assets().collect::<BTreeSet<_>>();
     let replay = prior.filter(|_| ingest.is_none() && !refresh);
     let mut assets = PreparedAssets::default();
     let mut quota = Quota::new(ctx.budget);
@@ -341,7 +374,7 @@ pub(crate) fn prepare(
         if refs.is_empty() {
             return Ok(assets);
         }
-        preflight_locked(lock, kernel_version, &refs, ctx)?;
+        preflight_locked(lock, kernel_version, &refs, &images, ctx)?;
         assets
             .lock
             .authorized_root_prefix
@@ -354,14 +387,18 @@ pub(crate) fn prepare(
                 .ok_or_else(|| unpinned(reference))?;
             let files = load_locked(locked, &mut quota, ctx)?;
             let io = ScopeIo::locked(&files, ctx.control);
-            import_scope(
-                &mut assets,
-                reference,
-                &io,
-                Some(locked),
-                placed.contains(reference),
-                ctx,
-            )?;
+            if images.contains(reference) {
+                images::prepare(&mut assets, reference, &io, Some(locked), ctx)?;
+            } else {
+                import_scope(
+                    &mut assets,
+                    reference,
+                    &io,
+                    Some(locked),
+                    placed.contains(reference),
+                    ctx,
+                )?;
+            }
         }
         return Ok(assets);
     }
@@ -381,14 +418,19 @@ pub(crate) fn prepare(
         for reference in refs {
             ctx.control.check()?;
             let io = ScopeIo::capture(&capture, &mut quota, ctx.control);
-            if let Err(error) = import_scope(
-                &mut assets,
-                reference,
-                &io,
-                None,
-                placed.contains(reference),
-                ctx,
-            ) {
+            let result = if images.contains(reference) {
+                images::prepare(&mut assets, reference, &io, None, ctx)
+            } else {
+                import_scope(
+                    &mut assets,
+                    reference,
+                    &io,
+                    None,
+                    placed.contains(reference),
+                    ctx,
+                )
+            };
+            if let Err(error) = result {
                 if matches!(error.kind, Kind::CompileFailed | Kind::UnsupportedFeature)
                     && let Some(expected) = expected
                     && differs_from(reference, &io.files(), expected, ctx.control)?
@@ -426,6 +468,7 @@ fn preflight_locked(
     lock: &AssetLockManifest,
     kernel_version: &str,
     refs: &BTreeSet<&str>,
+    images: &BTreeSet<&str>,
     ctx: &AssetContext<'_>,
 ) -> Result<(), SessionError> {
     if kernel_version != baozi_model::CRATE_VERSION {
@@ -449,6 +492,9 @@ fn preflight_locked(
             .assets
             .get(*reference)
             .ok_or_else(|| unpinned(reference))?;
+        if images.contains(reference) != images::is_format(&scope.format_id) {
+            return Err(mismatch());
+        }
         for id in scope.format_ids() {
             check_format(ctx.host, id)?;
         }
@@ -502,7 +548,7 @@ fn differs_from(
 }
 
 fn check_format(host: &dyn SessionHost, id: &str) -> Result<(), SessionError> {
-    if id.is_empty() || !host.supports_import_format(id) {
+    if id.is_empty() || images::is_format(id) || !host.supports_import_format(id) {
         return Err(SessionError::new(
             Kind::UnsupportedFeature,
             format!("import format {id:?} is unavailable"),
@@ -520,7 +566,7 @@ fn import_scope(
     ctx: &AssetContext<'_>,
 ) -> Result<(), SessionError> {
     let primary = AssetName::parse(reference)?;
-    io.require_primary(&primary)?;
+    io.primary_bytes(&primary, usize::MAX)?;
     let defaults = ImportLimits::default();
     let model = &ctx.budget.model;
     let available = model.max_memory_bytes - prepared.resolver.retained_bytes;

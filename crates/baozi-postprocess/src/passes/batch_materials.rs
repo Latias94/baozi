@@ -24,13 +24,16 @@ use super::{
 };
 use crate::{ArenaEdit, PassContext, PostProcessError, PostProcessErrorKind, PostProcessPass};
 
+mod ordered_decals;
+
 /// Batches compatible triangle draws by material and geometry roles.
 ///
 /// Static sibling attachments are baked into their common parent's local frame. Compatible
 /// skinned attachments share a skin palette and retain their bind-space vertices. Node frames
 /// and references keep their IDs. Mesh definitions still used outside a batch stay available.
 /// Repeated placements and morphing attachments keep their placement boundaries.
-/// Order-sensitive materials separate draw batches.
+/// Order-sensitive materials separate draw batches. Adjacent atlas-packed alpha decals can
+/// share a draw in their original order on the same owner.
 /// Static placement groups keep their original placements if baking would collapse a triangle.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -83,6 +86,7 @@ impl PostProcessPass for BatchMaterials {
         }
 
         let sortable = sortable_materials(scene, context)?;
+        let packed_blends = ordered_decals::materials(scene, context)?;
         let rules = MergeRules {
             max_vertices: self.max_vertices.unwrap_or(usize::MAX),
             sortable: &sortable,
@@ -91,9 +95,10 @@ impl PostProcessPass for BatchMaterials {
             let mut edits = Vec::new();
             for group in placement_groups(scene, &rules, context)? {
                 if group.placements.len() > 1 {
-                    group.stage(scene, &rules, &mut edits, context)?;
+                    group.stage(scene, &rules, &[], &mut edits, context)?;
                 }
             }
+            ordered_decals::stage_placements(scene, &rules, &packed_blends, &mut edits, context)?;
             if !edits.is_empty() {
                 apply_placements(scene, edits, context)?;
             }
@@ -103,7 +108,10 @@ impl PostProcessPass for BatchMaterials {
             if mesh.primitives.len() < 2 {
                 continue;
             }
-            let mut batches = DrawBatches::default();
+            let mut batches = DrawBatches {
+                packed_blends: &packed_blends,
+                ..Default::default()
+            };
             for draw in &mesh.primitives {
                 batches.push(0, Cow::Borrowed(draw), &rules, context)?;
             }
@@ -140,6 +148,7 @@ impl Draw<'_> {
 struct DrawBatches<'a> {
     draws: Vec<Draw<'a>>,
     active: HashMap<Option<MaterialId>, Vec<usize>>,
+    packed_blends: &'a [bool],
 }
 
 impl<'a> DrawBatches<'a> {
@@ -153,6 +162,15 @@ impl<'a> DrawBatches<'a> {
         context.check_cancelled()?;
         if rules.ordered_draw(&primitive) {
             self.active.clear();
+            if ordered_decals::can_append(&primitive, self.packed_blends)
+                && is_triangle_draw(&primitive)
+                && let Some(previous) = self.draws.last_mut()
+                && matching_draws(&previous.primitive, &primitive)
+                && rules.fits(&previous.primitive, &primitive)
+            {
+                append_draw(previous.primitive.to_mut(), &primitive, context)?;
+                return Ok(Some(previous.source));
+            }
         } else if is_triangle_draw(&primitive) {
             self.active.try_reserve(1)?;
             let active = self.active.entry(primitive.material).or_default();
@@ -353,13 +371,17 @@ impl PlacementGroup {
         &self,
         scene: &Scene,
         rules: &MergeRules<'_>,
+        packed_blends: &[bool],
         edits: &mut Vec<PlacementEdit>,
         context: &PassContext<'_>,
     ) -> Result<(), PostProcessError> {
         let count = self.placements.len();
         let mut parents = reserved(count)?;
         parents.extend(0..count);
-        let mut batches = DrawBatches::default();
+        let mut batches = DrawBatches {
+            packed_blends,
+            ..Default::default()
+        };
         for (source, placement) in self.placements.iter().enumerate() {
             let instance = &scene[placement.id];
             for draw in &scene[instance.mesh].primitives {
