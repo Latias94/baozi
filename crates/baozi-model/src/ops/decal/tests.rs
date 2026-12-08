@@ -284,6 +284,48 @@ fn cap_height_uses_the_projector_v_gradient_in_atlas_space() {
 }
 
 #[test]
+fn caution_stripes_preserve_the_physical_angle_and_projection_span() {
+    let control = CsgControl::default();
+    let mut ledger = ModelLedger::new(&ModelBudget::default());
+    let pattern = DecalPattern::CautionStripes {
+        color_a: INK,
+        color_b: FILL,
+        count: 4,
+        angle_deg: 45.0,
+    };
+    let strip = planar(0.080, 0.013);
+    let decal = Decal::new(&strip, &pattern, (128, None), &mut ledger, control).unwrap();
+    let mut color = |decal: &Decal<'_>, x, y| {
+        decal
+            .sample([x, y, 0.0], FRONT, None, &mut ledger, control)
+            .unwrap()
+    };
+    // Each pair of samples lies along the same 45-degree stripe in meters.
+    for (x, expected) in [(0.001, INK), (0.010, FILL), (0.020, INK)] {
+        assert_eq!(color(&decal, x - 0.005, 0.005), Some(expected));
+        assert_eq!(color(&decal, x + 0.005, -0.005), Some(expected));
+    }
+    let square = planar(0.080, 0.080);
+    let decal = Decal::new(&square, &pattern, (128, None), &mut ledger, control).unwrap();
+    for x in [-0.034, -0.002, 0.013, 0.027] {
+        for y in [-0.033, -0.011, 0.009, 0.032] {
+            let along = 0.5 + (x / 0.080 + y / 0.080) * std::f64::consts::FRAC_1_SQRT_2;
+            let expected = if (along * 4.0).rem_euclid(1.0) < 0.5 {
+                INK
+            } else {
+                FILL
+            };
+            assert_eq!(
+                decal
+                    .sample([x, y, 0.0], FRONT, None, &mut ledger, control)
+                    .unwrap(),
+                Some(expected)
+            );
+        }
+    }
+}
+
+#[test]
 fn planar_targeting_includes_boundary_overlap_and_checks_depth_and_facing() {
     let projection = planar(4.0, 2.0);
     let pattern = label("H", 0.05);

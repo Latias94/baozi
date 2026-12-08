@@ -35,7 +35,8 @@ pub(in crate::recipe::text) fn texture_factor(
     key: &str,
 ) -> Option<TextureFactor> {
     let (name, wire_key, min, max) = match (record, variant, key) {
-        (Record::Texture | Record::HeightSource, Some("perlin_fbm"), "persistence") => {
+        (Record::Texture | Record::HeightSource, Some("perlin_fbm"), "persistence")
+        | (Record::RoughnessNoise, None, "persistence") => {
             ("persistence", "persistence_bp", 0.1, 0.9)
         }
         (Record::Texture, Some("worley_cells"), "jitter")

@@ -1,5 +1,7 @@
 use crate::recipe::text::lexer::{ident_continue, ident_start};
-use crate::recipe::text::types::{Typed, builtin_arguments, eval_binary, eval_builtin, eval_unary};
+use crate::recipe::text::types::{
+    Typed, builtin_arguments, eval_binary, eval_builtin, eval_unary, record_access_name,
+};
 
 use super::constants::integer_type;
 use super::*;
@@ -22,7 +24,12 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             Form::Index(array, index) => self.natural(|analysis| analysis.index(array, index))?,
             Form::Access(base, fields) => {
                 let fact = self.expression(base)?;
-                self.record_access(fact, self.text(*fields), fields.span)?
+                self.record_access(
+                    fact,
+                    record_access_name(self.source, base),
+                    self.text(*fields),
+                    fields.span,
+                )?
             }
             Form::Array(items) => self.natural(|analysis| analysis.array(items, value.span))?,
             Form::If(branch) => {
@@ -99,7 +106,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 self.charge_ty(&symbol.ty)?;
             }
             return if let Some(fields) = fields {
-                self.record_access(fact, fields, token.span)
+                self.record_access(fact, name, fields, token.span)
             } else {
                 Ok(fact)
             };
@@ -126,7 +133,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     && let Some((base, fields)) = name.split_once('.')
                     && let Some((_, fact)) = self.lookup(base)?
                 {
-                    return self.record_access(fact, fields, token.span);
+                    return self.record_access(fact, base, fields, token.span);
                 }
                 if is_template {
                     return Ok(Symbol::of(Ty::Shape));
@@ -177,10 +184,11 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         Ok(valid.then(|| Symbol::of(Ty::Record(record))).flatten())
     }
 
-    fn record_access(
+    fn record_access<'record>(
         &mut self,
         mut fact: Fact,
-        fields: &str,
+        mut record: &'record str,
+        fields: &'record str,
         span: TextSpan,
     ) -> Result<Fact, TextError> {
         for field in fields.split('.') {
@@ -188,7 +196,8 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 return Ok(None);
             };
             self.tick(span)?;
-            fact = self.type_result(base.ty.field(field), span)?;
+            fact = self.type_result(base.ty.field(field, record), span)?;
+            record = field;
         }
         Ok(fact)
     }

@@ -1,4 +1,4 @@
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, TAU};
 
 use crate::error::ModelError;
 
@@ -121,6 +121,29 @@ struct Builder<'a, 'ledger, 'control> {
     resources: &'a mut Resources<'ledger, 'control>,
 }
 
+struct PathArc {
+    radii: Point,
+    rotation: f64,
+    large: bool,
+    sweep: bool,
+    end: Point,
+}
+
+impl PathArc {
+    fn parse(numbers: &mut Numbers<'_>, base: Point) -> Result<Self, ModelError> {
+        let radii = numbers.point()?;
+        let rotation = numbers.required()?;
+        let (large, sweep, end) = numbers.arc_flags_and_endpoint()?;
+        Ok(Self {
+            radii,
+            rotation,
+            large,
+            sweep,
+            end: (base + end).checked()?,
+        })
+    }
+}
+
 impl Builder<'_, '_, '_> {
     fn start(&mut self, point: Point) -> Result<(), ModelError> {
         self.resources.push(
@@ -198,11 +221,28 @@ impl Builder<'_, '_, '_> {
                 command = None;
                 continue;
             }
+            let arc = if op_upper == b'A' {
+                self.resources.control.check()?;
+                self.resources.ledger.charge_work(1)?;
+                let arc = PathArc::parse(&mut numbers, base)?;
+                if arc.end == current {
+                    continue;
+                }
+                Some(arc)
+            } else {
+                None
+            };
             if needs_contour {
                 self.start(current)?;
                 start = current;
                 needs_contour = false;
             }
+            if let Some(arc) = arc {
+                self.arc(current, &arc)?;
+                current = arc.end;
+                continue;
+            }
+            let mut segments = 0;
             let end = match op_upper {
                 b'L' => base + numbers.point()?,
                 b'H' => Point::new(base.x + numbers.required()?, current.y),
@@ -211,7 +251,7 @@ impl Builder<'_, '_, '_> {
                     let a = (base + numbers.point()?).checked()?;
                     let b = (base + numbers.point()?).checked()?;
                     let end = (base + numbers.point()?).checked()?;
-                    self.curve([current, a, b, end])?;
+                    self.curve([current, a, b, end], &mut segments)?;
                     current = end;
                     continue;
                 }
@@ -219,12 +259,15 @@ impl Builder<'_, '_, '_> {
                     let middle = (base + numbers.point()?).checked()?;
                     let end = (base + numbers.point()?).checked()?;
                     // Degree elevation preserves the quadratic exactly.
-                    self.curve([
-                        current,
-                        current + (middle - current) * (2.0 / 3.0),
-                        end + (middle - end) * (2.0 / 3.0),
-                        end,
-                    ])?;
+                    self.curve(
+                        [
+                            current,
+                            current + (middle - current) * (2.0 / 3.0),
+                            end + (middle - end) * (2.0 / 3.0),
+                            end,
+                        ],
+                        &mut segments,
+                    )?;
                     current = end;
                     continue;
                 }
@@ -241,13 +284,67 @@ impl Builder<'_, '_, '_> {
         Ok(())
     }
 
-    fn curve(&mut self, points: [Point; 4]) -> Result<(), ModelError> {
+    fn arc(&mut self, start: Point, arc: &PathArc) -> Result<(), ModelError> {
+        let PathArc {
+            radii,
+            rotation,
+            large,
+            sweep,
+            end,
+        } = *arc;
+        let radii = Point::new(radii.x.abs(), radii.y.abs());
+        if radii.x == 0.0 || radii.y == 0.0 {
+            return self.line(end);
+        }
+
+        // SVG 1.1 F.6.5: work in the ellipse's unit-circle coordinates.
+        let (radii, direction, distance) = correct_arc_radii(start - end, rotation, radii);
+        let axes = Affine::rotate(rotation).compose(Affine::scale(radii));
+        let sign = if large == sweep { -1.0 } else { 1.0 };
+        let offset = (1.0 - distance * distance).sqrt() * sign;
+        let center_offset = Point::new(direction.y, -direction.x) * offset;
+        let center = (start + end) * 0.5 + axes.vector(center_offset);
+        let start_radius = direction * distance - center_offset;
+        let end_radius = direction * -distance - center_offset;
+
+        // The chord length gives the minor sweep without subtracting nearly
+        // equal endpoint angles. The flags pick its complement and direction.
+        let minor = 2.0 * distance.asin();
+        let span = if large { TAU - minor } else { minor };
+        let cubics = (span / FRAC_PI_2).ceil().max(1.0) as u32;
+        let step = span / f64::from(cubics) * if sweep { 1.0 } else { -1.0 };
+        let tangent_scale = (4.0 / 3.0) * (step * 0.25).tan();
+        let tangent = |radius: Point| axes.vector(Point::new(-radius.y, radius.x) * tangent_scale);
+
+        let mut segments = 0;
+        let mut point = start;
+        let mut radius = start_radius;
+        for index in 1..=cubics {
+            let (next, next_radius) = if index == cubics {
+                (end, end_radius)
+            } else {
+                let (sin, cos) = (f64::from(index) * step).sin_cos();
+                let radius = Point::new(
+                    cos * start_radius.x - sin * start_radius.y,
+                    sin * start_radius.x + cos * start_radius.y,
+                );
+                (center + axes.vector(radius), radius)
+            };
+            let first = (point + tangent(radius)).checked()?;
+            let second = (next - tangent(next_radius)).checked()?;
+            self.curve([point, first, second, next.checked()?], &mut segments)?;
+            point = next;
+            radius = next_radius;
+        }
+        Ok(())
+    }
+
+    fn curve(&mut self, points: [Point; 4], segments: &mut u32) -> Result<(), ModelError> {
         for point in points {
             self.matrix.point(point).checked()?;
         }
         include_curve_bounds(&mut self.geometry.bounds, points);
-        let mut segments = 0;
-        self.flatten(points, 0, &mut segments)
+        self.flatten(points, 0, segments)
     }
 
     fn flatten(
@@ -338,6 +435,46 @@ impl Builder<'_, '_, '_> {
         }
         self.close();
         Ok(())
+    }
+}
+
+/// Apply SVG 1.1 F.6.6 and return the corrected radii, unit direction and
+/// length of the half-chord in the normalized ellipse coordinates.
+fn correct_arc_radii(chord: Point, rotation: f64, mut radii: Point) -> (Point, Point, f64) {
+    const SCALE: f64 = 1e64;
+    let inverse = Affine::rotate(-rotation);
+    let normalized_chord = |radii: Point, half: f64| {
+        let half_chord = inverse.vector(chord * half);
+        Point::new(half_chord.x / radii.x, half_chord.y / radii.y)
+    };
+    let mut half_chord = normalized_chord(radii, 0.5);
+    let mut distance = half_chord.length();
+    if !distance.is_finite() {
+        // Keep the ratio finite even for subnormal radii. Radius correction
+        // multiplies these scaled radii by the correspondingly smaller ratio.
+        radii = radii * SCALE;
+        half_chord = normalized_chord(radii, 0.5);
+        distance = half_chord.length();
+    }
+
+    // Recover the direction even when division underflows for a tiny chord.
+    let (direction, distance) = if distance < f64::MIN_POSITIVE {
+        let scaled = normalized_chord(radii, 0.5 * SCALE);
+        let length = scaled.length();
+        (
+            Point::new(scaled.x / length, scaled.y / length),
+            length / SCALE,
+        )
+    } else {
+        (
+            Point::new(half_chord.x / distance, half_chord.y / distance),
+            distance,
+        )
+    };
+    if distance > 1.0 {
+        (radii * distance, direction, 1.0)
+    } else {
+        (radii, direction, distance)
     }
 }
 

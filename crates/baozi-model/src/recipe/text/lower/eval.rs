@@ -78,7 +78,12 @@ impl<'a> Lowerer<'a, '_> {
             }
             Form::Access(base, fields) => {
                 let value = self.eval(base)?;
-                self.record_access(value, fields.text(self.source), fields.span)
+                self.record_access(
+                    value,
+                    types::record_access_name(self.source, base),
+                    fields.text(self.source),
+                    fields.span,
+                )
             }
             Form::Array(items) => self.array(items, span),
             Form::If(branch) => {
@@ -315,7 +320,7 @@ impl<'a> Lowerer<'a, '_> {
                 return Err(self.modules.missing_export(file, name, token.span));
             };
             return if let Some(fields) = fields {
-                self.record_access(value, fields, token.span)
+                self.record_access(value, name, fields, token.span)
             } else {
                 Ok(value)
             };
@@ -355,7 +360,7 @@ impl<'a> Lowerer<'a, '_> {
             if let Some((base, fields)) = name.split_once('.')
                 && let Some(value) = self.binding(base, token.span)?
             {
-                return self.record_access(value, fields, token.span);
+                return self.record_access(value, base, fields, token.span);
             }
             return Err(TextError::coded(
                 "bzi.unknown_binding",
@@ -420,17 +425,19 @@ impl<'a> Lowerer<'a, '_> {
         })
     }
 
-    fn record_access(
+    fn record_access<'record>(
         &mut self,
         mut value: Typed,
-        fields: &str,
+        mut record: &'record str,
+        fields: &'record str,
         span: TextSpan,
     ) -> Result<Typed, TextError> {
         for field in fields.split('.') {
             self.step(span)?;
             value = value
-                .field(field)
+                .field(field, record)
                 .map_err(|error| typed_error(span, error))?;
+            record = field;
         }
         Ok(value)
     }

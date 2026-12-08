@@ -210,6 +210,7 @@ fn bind_named<'a, 's>(
                 *slot = parameter;
             }
             bind_sketch_keywords(
+                name,
                 named,
                 supplied,
                 piped,
@@ -218,9 +219,15 @@ fn bind_named<'a, 's>(
                 span,
             )
         }
-        Some(SketchSignature::Translate) => {
-            bind_sketch_keywords(named, supplied, piped, &["profile", "dx", "dy"], 3, span)
-        }
+        Some(SketchSignature::Translate) => bind_sketch_keywords(
+            name,
+            named,
+            supplied,
+            piped,
+            &["profile", "dx", "dy"],
+            3,
+            span,
+        ),
         Some(SketchSignature::Boolean(keywords)) if piped => {
             let count = named.len();
             if let Some(argument) = named.next() {
@@ -264,6 +271,7 @@ fn keyword_argument<'a, 's>(
 }
 
 fn bind_sketch_keywords<'a, 's>(
+    operation: &str,
     arguments: impl Iterator<Item = Result<(&'s str, &'a Value, TextSpan), TextError>>,
     supplied: usize,
     piped: bool,
@@ -283,7 +291,7 @@ fn bind_sketch_keywords<'a, 's>(
             TextError::coded(
                 "bzi.unknown_field",
                 span,
-                format!("unknown keyword argument `{key}`"),
+                format!("unknown keyword argument `{key}` in `{operation}`"),
             )
         })?;
         if index == 0 && piped {

@@ -224,7 +224,7 @@ nodes! {
         SOURCE,
         BAKE_RESOLUTION,
         INHERITED_GUTTER_PX,
-        opt("mode", tokens(&["atlas", "mesh_card"]), String("atlas")),
+        DECAL_MODE,
         nullable("lift_m", METERS.number_range(Excluded(0.0), Included(0.01))),
         req("face_selector", rec(R::FaceSelector)),
         req("projection", rec(R::DecalProjection)),
@@ -233,6 +233,11 @@ nodes! {
 }
 
 const FEATURE_PROFILE: super::FieldDescriptor = req("profile", rec(R::Profile));
+const DECAL_MODE: super::FieldDescriptor = opt(
+    "mode",
+    tokens(&["atlas", "mesh_card", "texture_bake"]),
+    String("atlas"),
+);
 const FEATURE_OFFSET: super::FieldDescriptor =
     opt("offset", LENGTH2, super::DefaultHint::Vector(&[0.0; 2]));
 const FRAME: super::FieldDescriptor = req("frame", FRAME_SPEC);
@@ -283,7 +288,7 @@ const BZI_DECAL: VariantDescriptor = VariantDescriptor::new(
         SOURCE,
         BAKE_RESOLUTION,
         INHERITED_GUTTER_PX,
-        opt("mode", tokens(&["atlas", "mesh_card"]), String("atlas")),
+        DECAL_MODE,
         nullable("lift_m", METERS.number_range(Excluded(0.0), Included(0.01))),
         nullable("face_selector", rec(R::FaceSelector)),
         nullable("projection", rec(R::DecalProjection)),

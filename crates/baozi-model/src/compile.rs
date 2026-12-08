@@ -563,12 +563,12 @@ impl Evaluator<'_, '_> {
     }
 
     fn link(&mut self, instance: &InstanceNode) -> Result<Option<Arc<Link>>, ModelError> {
+        if !instance.needs_link() {
+            return Ok(None);
+        }
         let rigid_body = instance.rigid_body.as_ref();
         let joint = instance.joint.as_ref();
         let collision = instance.collision.as_deref();
-        if rigid_body.is_none() && joint.is_none() && collision.is_none() && !instance.site {
-            return Ok(None);
-        }
         if let Some(body) = rigid_body {
             body.validate()?;
             crate::recipe::validate_rigid_body_scale(instance.transform.scale)?;

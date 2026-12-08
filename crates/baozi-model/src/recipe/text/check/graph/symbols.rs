@@ -110,7 +110,7 @@ pub(in crate::recipe::text) fn validate_placement_symbols(
     })?;
     drop((nodes, joints));
     ledger.release_memory(ledger.usage().memory_bytes - before);
-    Ok(())
+    super::decals::validate_placements(recipe, Some(map), ledger, control)
 }
 
 struct ReachableWalker<'recipe, 'ledger, 'control, F> {

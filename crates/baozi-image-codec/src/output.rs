@@ -6,7 +6,7 @@ use baozi_postprocess::{ImageTranscodeRequest, PostProcessError, TranscodedImage
 use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
 use image_webp::{ColorType, WebPEncoder};
 
-use crate::{DecodeLimits, Rgba};
+use crate::{DecodeLimits, Rgba, png_encode};
 
 pub(crate) fn png(
     request: ImageTranscodeRequest<'_>,
@@ -111,15 +111,14 @@ fn stream_png(
     rgba: Rgba<'_>,
 ) -> Result<(), PostProcessError> {
     let opaque = rgba.is_opaque(request)?;
-    let mut encoder = png::Encoder::new(output, rgba.dimensions.width, rgba.dimensions.height);
-    encoder.set_color(if opaque {
+    let color = if opaque {
         png::ColorType::Rgb
     } else {
         png::ColorType::Rgba
-    });
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Fast);
-    let mut png = encoder.write_header().map_err(encode_error)?;
+    };
+    let mut png =
+        png_encode::write_header(output, rgba.dimensions.width, rgba.dimensions.height, color)
+            .map_err(encode_error)?;
     let mut stream = png.stream_writer().map_err(encode_error)?;
     let row_bytes = rgba.dimensions.rgba_bytes() / rgba.dimensions.height as usize;
     if opaque {

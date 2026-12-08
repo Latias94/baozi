@@ -31,6 +31,7 @@ struct Context<'a> {
     reconcile_mating: bool,
     scaled_ancestor: bool,
     skin: Option<&'a SkinBinding>,
+    skin_can_end_at_link: bool,
     path: &'a str,
     depth: usize,
 }
@@ -156,6 +157,7 @@ impl SceneLowerer<'_> {
                     reconcile_mating: false,
                     scaled_ancestor: false,
                     skin: None,
+                    skin_can_end_at_link: false,
                     path: &path,
                     depth: 1,
                 },
@@ -185,9 +187,13 @@ impl SceneLowerer<'_> {
             && !link.is_site
         {
             if content.skin.is_some() && placement.skin.is_none() {
-                return Err(
-                    crate::rig::invalid("a group skin cannot cross a rigid link").at_node(&path),
-                );
+                if !content.skin_can_end_at_link {
+                    return Err(
+                        crate::rig::invalid("a group skin cannot cross a rigid link")
+                            .at_node(&path),
+                    );
+                }
+                content.skin = None;
             }
             content.has_collision_proxy = link.collision.is_some();
         }
@@ -228,6 +234,7 @@ impl SceneLowerer<'_> {
         };
         let shape_context = Context {
             skin: skin.as_ref().or(content.skin),
+            skin_can_end_at_link: skin.is_none() && content.skin_can_end_at_link,
             ..content
         };
         let source_children: &[Placement] = match &placement.value.shape {
@@ -266,7 +273,12 @@ impl SceneLowerer<'_> {
         };
         self.children(
             &placement.children,
-            &content,
+            &Context {
+                // Explicit children can own an independent rigid link. A skin
+                // bound to the source group still covers its generated members.
+                skin_can_end_at_link: skin.is_some() || content.skin_can_end_at_link,
+                ..shape_context
+            },
             &mut anonymous_index,
             Some(&nodes),
         )?;
@@ -457,22 +469,7 @@ impl SceneLowerer<'_> {
         } else {
             mul(&context.pending, &placement.value.mat)
         };
-        let folded_skin = if link_role.is_some_and(|role| role != LinkGeometryRole::Collision)
-            && placement.link.is_none()
-            && let Some(bind) = &placement.skin
-        {
-            Some(self.bind_skin(
-                RigScope::Link(node),
-                node,
-                placement.name.as_deref(),
-                bind,
-                actual,
-                actual,
-            )?)
-        } else {
-            None
-        };
-        let skin = folded_skin.as_ref().or(context.skin).filter(|_| {
+        let skin = context.skin.filter(|_| {
             link_role != Some(LinkGeometryRole::Collision)
                 && !matches!(placement.value.shape, Shape::External(_))
         });
@@ -494,7 +491,8 @@ impl SceneLowerer<'_> {
                 return Err(ModelError::new(
                     ModelErrorKind::InvalidRecipe,
                     "mesh_card decals require an unskinned placement",
-                ));
+                )
+                .at_node(context.path));
             }
             for card in placement.value.decal_cards.iter() {
                 self.control.check()?;

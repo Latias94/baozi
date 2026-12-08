@@ -8,11 +8,22 @@ use crate::budget::ModelUsage;
 mod graph;
 mod static_analysis;
 
-pub use graph::check_recipe_graph;
 pub(super) use graph::refine_mesh_error;
 pub(in crate::recipe) use graph::validate_frame_dependencies;
 pub(super) use graph::validate_placement_symbols;
 pub(super) use static_analysis::{analyze, boundary_type, statement_span};
+
+/// Checks structural references in a resolved recipe without evaluating geometry or loading assets.
+pub fn check_recipe_graph(
+    recipe: &Recipe,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<Vec<TextDiagnostic>, ModelError> {
+    graph::validate_graph(recipe, ledger, control)?;
+    graph::validate_mesh_card_placements(recipe, None, ledger, control)
+        .map_err(TextError::into_model_error)?;
+    Ok(Vec::new())
+}
 
 /// One active iteration in the authored integer domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -226,7 +237,7 @@ fn check(
             control,
             &mut stats,
         )?;
-        check_recipe_graph(parsed.recipe(), &mut ledger, control)
+        graph::validate_graph(parsed.recipe(), &mut ledger, control)
             .map_err(|error| parsed.annotate_error(error))?;
         control.check()?;
         let canonical = parsed.recipe().canonical_json_with_ledger(&mut ledger)?;

@@ -102,6 +102,7 @@ impl FrameSpec {
 pub enum DecalMode {
     /// Paints the source mesh's base color atlas.
     #[default]
+    #[serde(alias = "texture_bake")]
     Atlas,
     /// Creates conformal visual geometry with its own transparent texture.
     MeshCard,

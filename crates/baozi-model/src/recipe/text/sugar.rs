@@ -46,6 +46,13 @@ pub(super) fn bzi_node_op(name: &str) -> Option<&'static VariantDescriptor> {
     bzi_record(Record::Node).variant(name)
 }
 
+pub(super) fn unknown_record_field(kind: Record, variant: Option<&str>, field: &str) -> String {
+    match variant {
+        Some(name) => format!("unknown field `{field}` in `{name}`"),
+        None => format!("unknown field `{field}` in the `{kind:?}` record"),
+    }
+}
+
 pub(super) fn place_on_top_field(
     record: Record,
     variant: Option<&str>,

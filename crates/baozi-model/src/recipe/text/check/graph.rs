@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::charge_map_entry;
-use super::TextDiagnostic;
 use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind, ModelErrorSubject};
@@ -13,12 +12,14 @@ use crate::recipe::{
 use crate::rig::{invalid, validate_skeletons};
 use crate::socket::{BuiltInAnchor, Socket, SocketFrame, SocketRef};
 
+mod decals;
 mod frames;
 mod modifiers;
 mod rigs;
 mod symbols;
 mod targets;
 
+pub(super) use decals::validate_placements as validate_mesh_card_placements;
 pub(in crate::recipe) use frames::validate_frame_dependencies;
 pub(in crate::recipe::text) use modifiers::refine_mesh_error;
 pub(in crate::recipe::text) use symbols::validate_placement_symbols;
@@ -26,14 +27,12 @@ pub(in crate::recipe::text) use symbols::validate_placement_symbols;
 #[cfg(test)]
 mod tests;
 
-/// Checks structural references in a resolved recipe without evaluating geometry or loading assets.
-pub fn check_recipe_graph(
+pub(super) fn validate_graph(
     recipe: &Recipe,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
-) -> Result<Vec<TextDiagnostic>, ModelError> {
-    Graph::new(recipe, ledger, control).validate()?;
-    Ok(Vec::new())
+) -> Result<(), ModelError> {
+    Graph::new(recipe, ledger, control).validate()
 }
 
 struct Graph<'recipe, 'ledger, 'control> {

@@ -118,8 +118,26 @@ impl<'a> Pattern<'a> {
                     ));
                 }
                 let (sine, cosine) = (f64::from(*angle_deg) % 360.0).to_radians().sin_cos();
+                let [width, height] = projection.metric_extent();
+                let mut direction = [cosine, sine];
+                if width != height {
+                    let longest = width.max(height);
+                    let [u, v] = if width.is_finite() && width > 0.0 {
+                        [width / longest, height / longest]
+                    } else {
+                        // The unwrapped cylindrical width may overflow or underflow.
+                        [short_side_uv[1], short_side_uv[0]]
+                    };
+                    let [x, y] = [cosine * u, sine * v];
+                    let span = x.abs() + y.abs();
+                    if span > 0.0 {
+                        // Preserve the phase span between the two farthest corners.
+                        let prior_span = cosine.abs() + sine.abs();
+                        direction = [prior_span * (x / span), prior_span * (y / span)];
+                    }
+                }
                 Ok(Self::CautionStripes {
-                    direction: [cosine, sine],
+                    direction,
                     pairs: f64::from(*count),
                     colors: [validate_color(*color_a)?, validate_color(*color_b)?],
                 })

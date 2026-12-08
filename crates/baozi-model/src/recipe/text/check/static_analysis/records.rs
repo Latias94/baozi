@@ -7,7 +7,7 @@ use crate::recipe::text::sugar::{
     ALIGN_AXES, Selector, accepts_inline_shape, accepts_literal_tag, bzi_record as record,
     field_alias, flattened_record, inferred_segments, place_on_top_field, record_literal_tag,
     selector_expression, socket_gap_field, texture_factor, texture_slot_hint, uniform_radius,
-    value_layouts, variant_message,
+    unknown_record_field, value_layouts, variant_message,
 };
 
 use crate::recipe::text::sugar::Rule;
@@ -480,7 +480,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                         } else {
                             field.value.span
                         },
-                        "field is not part of the Recipe record",
+                        unknown_record_field(kind, variant, name),
                     )?;
                 }
                 self.queue(stack, RecordTask::Unknown(&field.value))?;

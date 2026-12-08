@@ -96,6 +96,195 @@ fn curved_path_and_transformed_stroke_keep_coverage_inside_their_bounds() {
     assert_eq!(at(10, 5), [0; 4]);
 }
 
+fn path_pixels(path: &str) -> Vec<[u8; 4]> {
+    pixels(&format!("<svg><path d='{path}'/></svg>"), 24, 24, None)
+}
+
+#[test]
+fn elliptical_arcs_choose_large_and_sweep_directions() {
+    // The possible centers are (12, 7) and (12, 13). The minor arcs
+    // reach two units from the chord and the major arcs reach eight.
+    for (flags, expected) in [
+        ("0 0", [0, 0, 255, 0]),
+        ("0 1", [0, 255, 0, 0]),
+        ("1 0", [0, 0, 255, 255]),
+        ("1 1", [255, 255, 0, 0]),
+    ] {
+        let image = path_pixels(&format!("M8 10 A5 5 0 {flags} 16 10 Z"));
+        assert_eq!([5, 9, 10, 14].map(|y| image[y * 24 + 11][3]), expected);
+        let compact = flags.replace(' ', "");
+        assert_eq!(
+            path_pixels(&format!("M8 10 A5 5 0 {compact}16 10 Z")),
+            image
+        );
+    }
+}
+
+#[test]
+fn elliptical_arcs_parse_compact_flags_and_implicit_tuples() {
+    let explicit = path_pixels(
+        "M2 8 A4 3 0 0 1 10 8 A4 3 0 0 1 14.5 12.5 A4 3 0 0 1 .5 10 A4 3 0 0 1 -.5 9 l0 2 Z",
+    );
+    assert!(explicit.iter().any(|pixel| pixel[3] == 255));
+    for path in [
+        "M2 8 A4,3,0,0110 8 4 3 0 01+14.5+12.5 4 3 0 01.5+10 4 3 0 01-.5+9 l0 2 Z",
+        "M2 8 a4 3 0 018 0 4 3 0 01+4.5+4.5 4 3 0 01-14-2.5 4 3 0 01-1-1 l0 2 Z",
+    ] {
+        assert_eq!(path_pixels(path), explicit, "{path}");
+    }
+}
+
+#[test]
+fn elliptical_arcs_rotate_the_ellipse_axes() {
+    // The endpoints are opposite ends of the major axis of the ellipse
+    // centered at (12, 12) with radii (8, 3) and axis rotation of 30 degrees.
+    let image = path_pixels(
+        "M18.92820323027551 16 A8 3 390 0 1 5.07179676972449 8 8 3 390 0 1 18.92820323027551 16 Z",
+    );
+    assert_eq!(image[14 * 24 + 16][3], 255);
+    assert_eq!(image[9 * 24 + 7][3], 255);
+    assert_eq!(image[9 * 24 + 16][3], 0);
+    assert_eq!(image[14 * 24 + 7][3], 0);
+
+    let eccentric = path_pixels("M16 12 A8 4 90 1 0 12 20 Z");
+    assert_eq!(eccentric[6 * 24 + 11][3], 255);
+    assert_eq!(eccentric[12 * 24 + 10][3], 255);
+    assert_eq!(eccentric[19 * 24 + 15][3], 0);
+}
+
+#[test]
+fn quarter_turns_keep_thin_elliptical_arcs_within_their_expected_bounds() {
+    let image = pixels(
+        "<svg><path fill='none' stroke='red' d='M12 4 A8 1e-20 90 0 1 12 20'/></svg>",
+        24,
+        24,
+        None,
+    );
+    assert!(image[12 * 24 + 12][3] > 0);
+    assert_eq!(image[12][3], 0);
+    assert_eq!(image[23 * 24 + 12][3], 0);
+}
+
+#[test]
+fn elliptical_arcs_use_a_line_when_either_radius_is_zero() {
+    let line = path_pixels("M4 4 L20 6 L8 20 Z");
+    for radii in ["0 3", "5 0"] {
+        assert_eq!(
+            path_pixels(&format!("M4 4 A{radii} 30 1 1 20 6 L8 20 Z")),
+            line,
+        );
+    }
+}
+
+#[test]
+fn elliptical_arcs_omit_coincident_endpoints() {
+    let mut ledger = ModelLedger::new(&ModelBudget {
+        max_profile_points: 3,
+        ..ModelBudget::default()
+    });
+    let result = rasterize(
+        "<svg><path d='M4 4 A4 3 30 1 1 4 4 L12 4 L4 12 Z a4 3 30 11 0 0'/></svg>",
+        24,
+        24,
+        None,
+        &mut ledger,
+        CsgControl::default(),
+    )
+    .unwrap();
+    assert_eq!(result.data, path_pixels("M4 4 L12 4 L4 12 Z"));
+}
+
+#[test]
+fn elliptical_arcs_scale_radii_uniformly_and_drop_negative_signs() {
+    let corrected = path_pixels("M4 14 A8 4 0 0 1 20 14 Z");
+    assert_eq!(corrected[11 * 24 + 11][3], 255);
+    assert_eq!(corrected[9 * 24 + 11][3], 0);
+    for radii in ["2 1", "-2 1", "2 -1", "1e-310 5e-311"] {
+        assert_eq!(
+            path_pixels(&format!("M4 14 A{radii} 0 0 1 20 14 Z")),
+            corrected,
+            "{radii}",
+        );
+    }
+}
+
+const MAJOR_ARC: &str = "M1 1 A.0625 .0625 0 1 1 1.0625 1";
+
+#[test]
+fn elliptical_arcs_share_subdivision_and_point_budgets() {
+    // The 300-degree arc fits in four cubics, each flat enough for one
+    // chord at unit scale. Scaling it up forces additional subdivision.
+    for (segments, points, scale, expected) in [
+        (4, 5, 1, None),
+        (3, 5, 1, Some("segments")),
+        (4, 4, 1, Some("flattened points")),
+        (4, 32, 16, Some("segments")),
+    ] {
+        let mut ledger = ModelLedger::new(&ModelBudget {
+            max_segments: segments,
+            max_profile_points: points,
+            ..ModelBudget::default()
+        });
+        let svg = format!("<svg><path transform='scale({scale})' d='{MAJOR_ARC}'/></svg>");
+        let result = rasterize(&svg, 4, 4, None, &mut ledger, CsgControl::default());
+        if let Some(expected) = expected {
+            let Err(error) = result else {
+                panic!("exceeded a budget with {svg}");
+            };
+            assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
+            assert!(error.message.contains(expected), "{error}");
+            assert_eq!(ledger.usage().memory_bytes, 0);
+            assert_eq!(ledger.usage().texture_bytes, 0);
+        } else {
+            result.unwrap().discard(&mut ledger);
+        }
+    }
+}
+
+#[test]
+fn elliptical_arcs_check_work_limits_and_cancellation() {
+    use super::Resources;
+    use super::geometry::Geometry;
+    use super::syntax::{Affine, Point};
+    use super::xml::Document;
+
+    for expected in [ModelErrorKind::BudgetExceeded, ModelErrorKind::Cancelled] {
+        let cancel = baozi_core::CancellationToken::new();
+        let mut ledger = ModelLedger::new(&ModelBudget::default());
+        let mut resources = Resources::new(
+            &mut ledger,
+            CsgControl {
+                cancel: Some(&cancel),
+                deadline: None,
+            },
+        );
+        let path = if expected == ModelErrorKind::Cancelled {
+            "M1 1 A1 1 0 0 1 1 1"
+        } else {
+            MAJOR_ARC
+        };
+        let svg = format!("<svg><path d='{path}'/></svg>");
+        let document = Document::parse(&svg, &mut resources).unwrap();
+        if expected == ModelErrorKind::Cancelled {
+            cancel.cancel();
+        } else {
+            // Six steps cover the move, arc tuple and four emitted points.
+            // Flattening must also bill work for each cubic it visits.
+            let remaining = resources.ledger.max_work_steps() - resources.ledger.usage().work_steps;
+            resources.ledger.charge_work(remaining - 6).unwrap();
+        }
+        let Err(error) = Geometry::parse(
+            &document.elements[1],
+            Point::new(4.0, 4.0),
+            Affine::IDENTITY,
+            &mut resources,
+        ) else {
+            panic!("arc flattening ignored {expected:?}");
+        };
+        assert_eq!(error.kind, expected);
+    }
+}
+
 #[test]
 fn basic_shapes_hex_alpha_and_stroke_pieces_preserve_coverage() {
     let svg = r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -184,6 +373,10 @@ fn malformed_documents_and_external_resources_are_invalid_recipes() {
         ),
         ("<svg><g></svg>", "closing"),
         ("<svg><path d='M0 0 L 1,'/></svg>", "number"),
+        ("<svg><path d='M0 0 A2 2 0 02 3 3'/></svg>", "flag"),
+        ("<svg><path d='M0 0 A2 2 0 +0 1 3 3'/></svg>", "flag"),
+        ("<svg><path d='M0 0 A2 2 0 0'/></svg>", "flag"),
+        ("<svg><path d='M0 0 A2 2 0 01 3'/></svg>", "number"),
         ("<svg><rect width='10'", "truncated"),
         ("<svg><g id='x'/><rect id='x'/></svg>", "duplicate id"),
         ("<svg><!-- \u{0} --></svg>", "XML character"),
