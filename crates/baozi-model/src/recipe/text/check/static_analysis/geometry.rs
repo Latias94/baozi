@@ -1,9 +1,12 @@
 use crate::recipe::metadata::{FieldShape, RecordKind, node_op};
-use crate::recipe::text::sugar::positional::NamedCall;
+use crate::recipe::text::sugar::positional::{
+    NamedCall, profile_pipe_field, unsupported_profile_pipe,
+};
 use crate::recipe::text::sugar::{
     BooleanOperand, BooleanShortcut, Rule, TransformForm, TransformShortcut, boolean_shortcut,
     node_layouts, pipe_input, transform_shortcut,
 };
+use crate::recipe::text::types::is_profile_operation;
 
 use super::bindings::charge_type_storage;
 use super::expressions::named_argument;
@@ -15,35 +18,96 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         stages: &'ast [Value],
         span: TextSpan,
     ) -> Result<Fact, TextError> {
+        let fact = self.pipe_expression(stages)?;
+        self.require(
+            &Ty::Shape,
+            &fact,
+            stages.last().map_or(span, |stage| stage.span),
+        )?;
+        Ok(fact)
+    }
+
+    pub(super) fn pipe_expression(&mut self, stages: &'ast [Value]) -> Result<Fact, TextError> {
         let Some((first, rest)) = stages.split_first() else {
             return Ok(None);
         };
         let mut fact = self.expression(first)?;
-        self.require(&Ty::Shape, &fact, first.span)?;
+        let mut input_span = first.span;
         for stage in rest {
+            let Some(input) = fact else {
+                return Ok(None);
+            };
             self.tick(stage.span)?;
-            fact = match &stage.kind {
-                Form::Call(token, args) => self.call(*token, args, true)?,
-                Form::Tagged(token, fields) => self.tagged(*token, fields, true, stage.span)?,
+            fact = match input.ty {
+                Ty::Profile => self.profile_stage(stage)?,
+                Ty::Shape => match &stage.kind {
+                    Form::Call(token, args) => self.call(*token, args, true)?,
+                    Form::Tagged(token, fields) => self.tagged(*token, fields, true, stage.span)?,
+                    _ => {
+                        self.error(
+                            "bzi.pipe_stage",
+                            stage.span,
+                            "expected an operation after `|`",
+                        )?;
+                        return Ok(None);
+                    }
+                },
                 _ => {
                     self.error(
-                        "bzi.pipe_stage",
-                        stage.span,
-                        "expected an operation after `|`",
+                        "bzi.type_mismatch",
+                        input_span,
+                        format!(
+                            "left side of `|` must be a shape or profile, found {}",
+                            input.ty
+                        ),
                     )?;
-                    self.expression(stage)?
+                    return Ok(None);
                 }
             };
-            self.require(&Ty::Shape, &fact, stage.span)?;
-        }
-        if self.in_fn() {
-            self.error(
-                "bzi.impure_fn",
-                span,
-                "pure functions cannot use geometry pipelines",
-            )?;
+            input_span = stage.span;
         }
         Ok(fact)
+    }
+
+    fn profile_stage(&mut self, stage: &'ast Value) -> Result<Fact, TextError> {
+        let token = match &stage.kind {
+            Form::Call(token, _) | Form::Tagged(token, _) => *token,
+            _ => {
+                self.error(
+                    "bzi.pipe_stage",
+                    stage.span,
+                    "expected an operation after `|`",
+                )?;
+                return Ok(None);
+            }
+        };
+        let name = self.text(token);
+        if let Form::Call(_, args) = &stage.kind
+            && is_profile_operation(name)
+        {
+            return self.natural(|analysis| analysis.builtin(token, args, true));
+        }
+        if let Some(key) = profile_pipe_field(name) {
+            match &stage.kind {
+                Form::Call(_, args) => {
+                    let layout = node_layouts(name).expect("profile transition layout");
+                    self.call_fields(token, args, layout, Some(key))?;
+                }
+                Form::Tagged(_, fields) => {
+                    self.record_fields(
+                        fields,
+                        RecordKind::Node,
+                        Some(token),
+                        Some(key),
+                        stage.span,
+                    )?;
+                }
+                _ => unreachable!("validated pipe stage"),
+            }
+            return Ok(Symbol::of(Ty::Shape));
+        }
+        self.error("bzi.pipe_stage", token.span, unsupported_profile_pipe(name))?;
+        Ok(None)
     }
 
     pub(super) fn call(
@@ -58,13 +122,15 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         }
         if is_builtin(name) {
             if piped {
-                self.error(
-                    "bzi.pipe_stage",
-                    token.span,
-                    "this built-in cannot receive a piped shape",
-                )?;
+                let message = if is_profile_operation(name) {
+                    "this operation expects a 2D profile on the left side of `|`"
+                } else {
+                    "this built-in cannot receive a piped shape"
+                };
+                self.error("bzi.pipe_stage", token.span, message)?;
+                return Ok(None);
             }
-            return self.natural(|analysis| analysis.builtin(token, args));
+            return self.natural(|analysis| analysis.builtin(token, args, false));
         }
         if let Some(shortcut) = boolean_shortcut(name) {
             self.boolean_call(token, args, piped, shortcut)?;

@@ -1,5 +1,5 @@
 use crate::recipe::text::lexer::{ident_continue, ident_start};
-use crate::recipe::text::types::{Typed, eval_binary, eval_builtin, eval_unary};
+use crate::recipe::text::types::{Typed, builtin_arguments, eval_binary, eval_builtin, eval_unary};
 
 use super::constants::integer_type;
 use super::*;
@@ -34,7 +34,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             }
             Form::Call(name, args) => self.call(*name, args, false)?,
             Form::Tagged(tag, fields) => self.tagged(*tag, fields, false, value.span)?,
-            Form::Pipe(stages) => self.pipeline(stages, value.span)?,
+            Form::Pipe(stages) => self.pipe_expression(stages)?,
             Form::Param(_) | Form::Expr(_) => {
                 self.marker_error(value.span)?;
                 None
@@ -432,19 +432,24 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         &mut self,
         token: Token,
         arguments: &'ast [Value],
+        piped: bool,
     ) -> Result<Fact, TextError> {
         let name = self.text(token);
+        let bound = match builtin_arguments(name, arguments, piped, self.source, token.span) {
+            Ok(bound) => bound,
+            Err(error) => {
+                self.out.error(error, self.ledger)?;
+                return Ok(None);
+            }
+        };
         let mut types = Vec::new();
         let mut constants = Vec::new();
-        for arg in arguments {
-            let (name, arg) = named_argument(arg);
-            if let Some(name) = name {
-                self.error(
-                    "bzi.named_argument",
-                    name.span,
-                    "built-ins use positional arguments",
-                )?;
-            }
+        let mut count = usize::from(piped);
+        if piped {
+            push(&mut types, Ty::Profile, self.ledger)?;
+        }
+        for arg in bound {
+            count += 1;
             if let Some(symbol) = self.expression(arg)? {
                 let constant = symbol.constant;
                 if let Some(constant) = constant {
@@ -461,7 +466,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 push(&mut types, symbol.ty, self.ledger)?;
             }
         }
-        if types.len() != arguments.len() {
+        if types.len() != count {
             return Ok(None);
         }
         let result = type_builtin(name, &types);
@@ -479,7 +484,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         }
         let mut fact = self.type_result(result, token.span)?;
         if let Some(fact) = &mut fact
-            && constants.len() == arguments.len()
+            && constants.len() == count
         {
             fact.constant = eval_builtin(name, constants)
                 .ok()

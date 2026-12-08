@@ -254,25 +254,29 @@ impl Args<'_> {
     }
 
     fn operands(&self, ledger: &mut ModelLedger) -> Result<Vec<ProfileSet2D>, TextError> {
-        if let [
-            Typed {
-                value: Val::Array(items),
-                ..
-            },
-        ] = self.arguments
-        {
-            ledger.charge_buffer(items.len(), size_of::<ProfileSet2D>())?;
-            items
-                .iter()
-                .map(|value| decode_sketch(value, ledger, self.span))
-                .collect()
-        } else {
-            ledger.charge_buffer(self.arguments.len(), size_of::<ProfileSet2D>())?;
-            self.arguments
-                .iter()
-                .map(|arg| decode_sketch(&arg.value, ledger, self.span))
-                .collect()
-        }
+        let (prefix, list) = match self.arguments {
+            [
+                Typed {
+                    value: Val::Array(items),
+                    ..
+                },
+            ] => (&[][..], items.as_slice()),
+            [
+                base,
+                Typed {
+                    value: Val::Array(items),
+                    ..
+                },
+            ] => (std::slice::from_ref(base), items.as_slice()),
+            _ => (self.arguments, &[][..]),
+        };
+        ledger.charge_buffer(prefix.len() + list.len(), size_of::<ProfileSet2D>())?;
+        prefix
+            .iter()
+            .map(|arg| &arg.value)
+            .chain(list)
+            .map(|value| decode_sketch(value, ledger, self.span))
+            .collect()
     }
 }
 

@@ -100,6 +100,22 @@ macro_rules! layouts {
     };
 }
 
+pub(in crate::recipe::text) fn profile_pipe_field(name: &str) -> Option<&'static str> {
+    match name {
+        "extrude" => Some("profile"),
+        "revolve" => Some("points_rz"),
+        _ => None,
+    }
+}
+
+pub(in crate::recipe::text) fn unsupported_profile_pipe(name: &str) -> &'static str {
+    if super::pipe_input(name).is_some() || super::boolean_shortcut(name).is_some() {
+        "this operation expects a 3D shape. Extrude or revolve the 2D profile first"
+    } else {
+        "this stage cannot receive a piped profile"
+    }
+}
+
 pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
     let name = positional_node_name(name);
     let (variant, layouts): (_, &'static [PositionalLayout]) = layouts! {
@@ -146,6 +162,7 @@ pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
         "bevel_edges" => &[
             args![Field("source"), Field("selector"), Field("width")],
             args![Field("source"), Field("selector"), Field("width"), Field("segments")],
+            args![Field("source"), Field("selector"), Field("width"), Field("segments"), Field("assertion")],
         ],
         "inset_faces" => &[
             args![Field("source"), Field("selector"), Field("distance")],
@@ -171,9 +188,16 @@ pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
                 Field("individual"), Field("assertion"),
             ],
         ],
-        "face_feature" => &[args![Field("source"), Field("selector"), Field("operation")]],
+        "face_feature" => &[
+            args![Field("source"), Field("selector"), Field("operation")],
+            args![Field("source"), Field("selector"), Field("operation"), Field("assertion")],
+            args![Field("source"), Field("selector"), Field("operation"), Field("assertion"), Field("tag")],
+        ],
         "array_linear" => &[args![Field("source"), Field("count"), Field("step")]],
-        "array_radial" => &[args![Field("source"), Field("count"), Field("axis"), Field("angle_deg")]],
+        "array_radial" => &[
+            args![Field("source"), Field("count"), Field("axis")],
+            args![Field("source"), Field("count"), Field("axis"), Field("angle_deg")],
+        ],
         "shell" => &[
             args![Field("source"), Field("thickness")],
             args![Field("source"), Field("thickness"), Field("direction")],
@@ -184,8 +208,14 @@ pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
             ],
         ],
         "align" => &[args![Field("source"), Field("target")]],
-        "paint_material" => &[args![Field("source"), Field("selector"), Field("material")]],
-        "tag_faces" => &[args![Field("source"), Field("selector"), Field("tag")]],
+        "paint_material" => &[
+            args![Field("source"), Field("selector"), Field("material")],
+            args![Field("source"), Field("selector"), Field("material"), Field("assertion")],
+        ],
+        "tag_faces" => &[
+            args![Field("source"), Field("selector"), Field("tag")],
+            args![Field("source"), Field("selector"), Field("tag"), Field("assertion")],
+        ],
         "auto_uv" => &[
             args![Field("source")],
             args![Field("source"), Field("angle_threshold_deg")],

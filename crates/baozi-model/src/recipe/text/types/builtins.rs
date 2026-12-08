@@ -1,3 +1,6 @@
+use crate::recipe::text::parser::{Form, Value};
+use crate::recipe::text::{TextError, TextSpan};
+
 use super::arithmetic::{common_number, require};
 use super::{Dim, Ty, TypeError, Typed, Val, math};
 
@@ -7,8 +10,9 @@ const LENGTH: Ty = Ty::Number(Dim::LENGTH);
 
 enum SketchSignature {
     Fixed(usize, &'static [SketchArg]),
+    Transform(usize, &'static [(&'static str, SketchArg)]),
     Translate,
-    Boolean,
+    Boolean(&'static [&'static str]),
 }
 
 enum SketchArg {
@@ -36,13 +40,14 @@ impl SketchSignature {
             "trapezoid" => Self::Fixed(3, &[Length, Length, Length]),
             "polygon_rounded" => Self::Fixed(1, &[Points, Count]),
             "translate_2d" => Self::Translate,
-            "rotate_2d" => Self::Fixed(2, &[Profile, Angle]),
-            "scale_2d" => Self::Fixed(2, &[Profile, Float, Float]),
-            "pattern_linear_2d" => Self::Fixed(3, &[Profile, Count, Vector]),
-            "pattern_polar_2d" => Self::Fixed(2, &[Profile, Count, Angle]),
-            "union_2d" | "difference_2d" | "intersect_2d" => Self::Boolean,
-            "offset_2d" => Self::Fixed(2, &[Profile, Length, String]),
-            "fillet_corners_2d" => Self::Fixed(2, &[Profile, Length, Count]),
+            "rotate_2d" => Self::Transform(1, &[("angle", Angle)]),
+            "scale_2d" => Self::Transform(1, &[("sx", Float), ("sy", Float)]),
+            "pattern_linear_2d" => Self::Transform(2, &[("count", Count), ("step", Vector)]),
+            "pattern_polar_2d" => Self::Transform(1, &[("count", Count), ("angle_span", Angle)]),
+            "union_2d" | "intersect_2d" => Self::Boolean(&["other", "others", "profiles"]),
+            "difference_2d" => Self::Boolean(&["cut", "cutters", "profiles"]),
+            "offset_2d" => Self::Transform(1, &[("delta", Length), ("join", String)]),
+            "fillet_corners_2d" => Self::Transform(1, &[("radius", Length), ("segments", Count)]),
             _ => return None,
         })
     }
@@ -54,9 +59,27 @@ impl SketchSignature {
             Self::Fixed(min, expected) if (min..=expected.len()).contains(&args.len()) => expected,
             Self::Translate if args.len() == 2 => &[Profile, Vector],
             Self::Translate if args.len() == 3 => &[Profile, Length, Length],
-            Self::Boolean => {
+            Self::Transform(min, parameters) => {
+                if let [profile, rest @ ..] = args
+                    && (min..=parameters.len()).contains(&rest.len())
+                {
+                    require(&Ty::Profile, profile)?;
+                    for (argument, (_, expected)) in rest.iter().zip(parameters) {
+                        expected.require(argument)?;
+                    }
+                    return Ok(Ty::Profile);
+                }
+                return Err(sketch_arity(
+                    name,
+                    &argument_count(min + 1, parameters.len() + 1),
+                ));
+            }
+            Self::Boolean(_) => {
                 match args {
                     [Ty::Array(element, count)] if count.is_none_or(|n| n >= 2) => {
+                        require(&Ty::Profile, element)?;
+                    }
+                    [Ty::Profile, Ty::Array(element, count)] if count.is_none_or(|n| n >= 1) => {
                         require(&Ty::Profile, element)?;
                     }
                     [_, _, ..] => {
@@ -74,12 +97,7 @@ impl SketchSignature {
                 return Ok(Ty::Profile);
             }
             Self::Fixed(min, expected) => {
-                let expected = if min == expected.len() {
-                    format!("{min} arguments")
-                } else {
-                    format!("{min} to {} arguments", expected.len())
-                };
-                return Err(sketch_arity(name, &expected));
+                return Err(sketch_arity(name, &argument_count(min, expected.len())));
             }
             Self::Translate => {
                 return Err(sketch_arity(
@@ -93,6 +111,166 @@ impl SketchSignature {
         }
         Ok(Ty::Profile)
     }
+}
+
+fn argument_count(min: usize, max: usize) -> String {
+    if min == max {
+        format!("{min} arguments")
+    } else {
+        format!("{min} to {max} arguments")
+    }
+}
+
+pub(in crate::recipe::text) fn is_profile_operation(name: &str) -> bool {
+    matches!(
+        SketchSignature::named(name),
+        Some(
+            SketchSignature::Transform(..)
+                | SketchSignature::Translate
+                | SketchSignature::Boolean(_)
+        )
+    )
+}
+
+pub(in crate::recipe::text) fn builtin_arguments<'a>(
+    name: &str,
+    args: &'a [Value],
+    piped: bool,
+    source: &str,
+    span: TextSpan,
+) -> Result<impl Iterator<Item = &'a Value> + use<'a>, TextError> {
+    let arity = args
+        .iter()
+        .take_while(|arg| !matches!(arg.kind, Form::NamedArg(..)))
+        .count();
+    let (positional, named) = args.split_at(arity);
+    let mut slots = [None; 3];
+    if let Some(first) = named.first() {
+        let supplied = arity + usize::from(piped);
+        match SketchSignature::named(name) {
+            Some(SketchSignature::Transform(min, parameters)) => {
+                let mut names = ["profile"; 3];
+                for (slot, (parameter, _)) in names[1..].iter_mut().zip(parameters) {
+                    *slot = parameter;
+                }
+                slots = bind_sketch_keywords(
+                    named,
+                    supplied,
+                    piped,
+                    &names[..1 + parameters.len()],
+                    min + 1,
+                    source,
+                    span,
+                )?;
+            }
+            Some(SketchSignature::Translate) => {
+                slots = bind_sketch_keywords(
+                    named,
+                    supplied,
+                    piped,
+                    &["profile", "dx", "dy"],
+                    3,
+                    source,
+                    span,
+                )?;
+            }
+            Some(SketchSignature::Boolean(keywords)) if piped => {
+                let (key, value, span) = keyword_argument(first, source)?;
+                if key == "profile" {
+                    return Err(duplicate_profile(span));
+                }
+                if !keywords.contains(&key) || named.len() != 1 {
+                    return Err(TextError::coded(
+                        "bzi.named_argument",
+                        span,
+                        format!(
+                            "`{name}` accepts one keyword operand (`{}`) or a `profiles` list",
+                            keywords[0],
+                        ),
+                    ));
+                }
+                slots[0] = Some(value);
+            }
+            _ => {
+                return Err(TextError::coded(
+                    "bzi.named_argument",
+                    first.span,
+                    "built-ins use positional arguments",
+                ));
+            }
+        }
+    }
+    Ok(positional.iter().chain(slots.into_iter().flatten()))
+}
+
+fn keyword_argument<'a, 's>(
+    arg: &'a Value,
+    source: &'s str,
+) -> Result<(&'s str, &'a Value, TextSpan), TextError> {
+    let Form::NamedArg(key, value) = &arg.kind else {
+        return Err(TextError::coded(
+            "bzi.named_argument",
+            arg.span,
+            "positional arguments must precede keyword arguments",
+        ));
+    };
+    Ok((key.text(source), value, key.span))
+}
+
+fn bind_sketch_keywords<'a>(
+    arguments: &'a [Value],
+    supplied: usize,
+    piped: bool,
+    names: &[&str],
+    required: usize,
+    source: &str,
+    span: TextSpan,
+) -> Result<[Option<&'a Value>; 3], TextError> {
+    let mut slots = [None; 3];
+    let mut end = required;
+    for argument in arguments {
+        let (key, value, span) = keyword_argument(argument, source)?;
+        let key = match (key, names.last()) {
+            ("angle" | "angle_deg", Some(&"angle_span")) => "angle_span",
+            _ => key,
+        };
+        let index = names.iter().position(|&name| name == key).ok_or_else(|| {
+            TextError::coded(
+                "bzi.unknown_field",
+                span,
+                format!("unknown keyword argument `{key}`"),
+            )
+        })?;
+        if index == 0 && piped {
+            return Err(duplicate_profile(span));
+        }
+        if index < supplied || slots[index].replace(value).is_some() {
+            return Err(TextError::coded(
+                "bzi.duplicate_field",
+                span,
+                format!("duplicate argument `{key}`"),
+            ));
+        }
+        end = end.max(index + 1);
+    }
+    for index in supplied..end {
+        if slots[index].is_none() {
+            return Err(TextError::coded(
+                "bzi.missing_field",
+                span,
+                format!("missing required argument `{}`", names[index]),
+            ));
+        }
+    }
+    Ok(slots)
+}
+
+fn duplicate_profile(span: TextSpan) -> TextError {
+    TextError::coded(
+        "bzi.pipe_source",
+        span,
+        "piped stage already receives its profile",
+    )
 }
 
 impl SketchArg {
