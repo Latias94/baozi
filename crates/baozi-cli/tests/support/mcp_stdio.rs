@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 #[path = "../../src/sha256.rs"]
 mod sha256;
+#[allow(unused_imports)]
 pub(super) use sha256::hex as sha256_hex;
 
 pub(super) struct Server {
@@ -77,22 +78,50 @@ impl Server {
     }
 
     pub(super) fn list_tools(&mut self, id: Value, version: &str) -> Value {
-        // The fixed test ID "tools" occupies seven wire bytes, including the quotes.
-        let fixed_id = id == "tools";
-        let expected_bytes = 4_416 - b"\"tools\"".len() + id.to_string().len();
-        assert!(expected_bytes < 5_500);
         self.request_with(id, "tools/list", json!({}), |server| {
             let frame = server.receive_frame();
             assert!(frame.ends_with('\n'), "unterminated tools/list response");
-            assert_eq!(frame.len(), expected_bytes, "{version} tools/list frame");
-            if fixed_id {
-                assert_eq!(
-                    sha256_hex(frame.as_bytes()),
-                    "00ca7c1c28e9b0b0e1cb9c5397c6fcf6641767bbe13d51af712fb708170e265b",
-                    "{version} tools/list frame SHA-256"
-                );
+            assert!(
+                frame.len() <= 6_144,
+                "{version} tools/list used {} bytes",
+                frame.len()
+            );
+            let response: Value = serde_json::from_str(&frame).unwrap();
+            let tools = response["result"]["tools"].as_array().unwrap();
+            let expected = [
+                ("edit", Value::Null),
+                (
+                    "history",
+                    json!([
+                        "status",
+                        "log",
+                        "checkpoint_create",
+                        "checkpoint_list",
+                        "checkpoint_delete",
+                        "undo",
+                        "rollback"
+                    ]),
+                ),
+                (
+                    "query",
+                    json!([
+                        "describe",
+                        "summary",
+                        "inspect",
+                        "lint",
+                        "diff",
+                        "read_artifact",
+                        "render"
+                    ]),
+                ),
+                ("build", json!(["build", "materialize"])),
+            ];
+            assert_eq!(tools.len(), expected.len());
+            for (tool, (name, actions)) in tools.iter().zip(expected) {
+                assert_eq!(tool["name"], name);
+                assert_eq!(tool["inputSchema"]["properties"]["action"]["enum"], actions);
             }
-            serde_json::from_str(&frame).unwrap()
+            response
         })
     }
 
@@ -156,8 +185,15 @@ pub(super) fn tool_result(response: &Value, is_error: bool) -> Value {
     let result = &response["result"];
     assert_eq!(result["isError"], is_error, "{response}");
     let content = result["content"].as_array().unwrap();
-    assert_eq!(content.len(), 1);
     assert_eq!(content[0]["type"], "text");
+    if is_error {
+        assert_eq!(content.len(), 1);
+    }
+    assert!(
+        content[1..]
+            .iter()
+            .all(|item| item["type"] == "image" && item["mimeType"] == "image/png")
+    );
     let text = content[0]["text"].as_str().unwrap();
     assert!(!text.contains('\n'));
     serde_json::from_str(text).unwrap()

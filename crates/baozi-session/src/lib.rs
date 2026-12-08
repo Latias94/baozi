@@ -9,6 +9,7 @@ mod bounded_bytes;
 mod build;
 mod control;
 mod diagnostics;
+mod disk_recipe;
 mod edit;
 mod error;
 mod history;
@@ -33,6 +34,7 @@ pub use diagnostics::{
     ContactEndpoint, DeltaMode, DiagnosticId, DiagnosticSubject, Finding, FindingSeverity,
     GateFailure, cleanup_omission_severity,
 };
+pub use disk_recipe::*;
 pub use edit::*;
 pub use error::{SessionError, SessionErrorKind};
 pub use history::{

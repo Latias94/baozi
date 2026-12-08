@@ -106,6 +106,13 @@ operations! {
         #[serde(default)]
         refresh_assets: bool,
     },
+    /// Replace a bound local module through an authorized native host.
+    WriteModule {
+        /// Relative path of an existing imported `.bzi` module.
+        path: String,
+        /// Complete replacement BZI source.
+        content: String,
+    },
     /// Re-resolve the attached template with one changed parameter.
     SetParam {
         /// Declared parameter name.
@@ -502,6 +509,11 @@ pub(crate) fn apply_ops_with_control(
                 }
                 candidate.compile_profile = *profile;
             }
+            EditOp::WriteModule { .. } => {
+                return Err(invalid_edit(
+                    "write_module requires an authorized disk recipe",
+                ));
+            }
             structural => {
                 apply_structural(
                     &mut candidate.recipe,
@@ -631,6 +643,7 @@ fn apply_structural(
         }
         EditOp::RemoveMotion { index } => remove_index(&mut recipe.motions, *index, "motion")?,
         EditOp::ReplaceRecipe { .. }
+        | EditOp::WriteModule { .. }
         | EditOp::SetParam { .. }
         | EditOp::SetCompileProfile { .. } => {
             unreachable!("nonstructural operations are evaluated separately")

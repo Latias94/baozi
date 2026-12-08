@@ -137,8 +137,10 @@ cargo install --locked --path crates/baozi-cli
 
 baozi describe formats                                   # List importers, exporters, presets, and spaces
 baozi check model.bzi                                    # Check a recipe before compiling it
+baozi check model.bzi --sweep-params --json                # Check declared parameter bounds
 baozi build model.bzi model.glb                           # Compile a recipe to GLB
-baozi inspect model.glb --parts                           # List focusable occurrence paths
+baozi inspect model.bzi --parts --json                    # Inspect the recipe directly
+baozi inspect model.bzi --deps                           # List local modules and kitbash assets
 baozi check a.glb b.fbx --strict --json                   # Validate assets and write a batch report
 baozi diff before.glb after.glb --pose-at 0.5              # Topology + sampled world-space pose diff
 baozi convert asset.fbx web.glb --preset web --dry-run     # Preview conversion & losses without writing
@@ -146,6 +148,30 @@ baozi convert asset.fbx web.glb --preset web --threads 0 --ground --normalize-ex
 baozi completions zsh > _baozi                             # Shell completions (bash/zsh/fish/ps/elvish)
 baozi man --out-dir ./man                                 # Generate section 1 manuals
 ```
+
+`inspect`, `lint`, `render`, and `diff` also compile `.bzi` and Recipe v1 `.json` inputs in
+memory. Use `-P KEY=VALUE` (or `--param`) on these recipe commands, `build`, `check`, and
+`session apply`. For example, compare two configurations with
+`baozi diff gripper.bzi gripper.bzi --left-param open=0mm --right-param open=30mm --json`.
+Use `--quality draft|production` on `inspect`, `lint`, `render`, and `build` to select surface
+bake quality. `lint` and `build` JSON findings include `suggested_render_args` for witness-based
+inspection. Pass these arguments to `baozi render`. A section outside world bounds reports
+`render.section_plane_outside_bounds` in the preview diagnostics.
+
+Start an interactive agent session with
+`baozi mcp --session work.session --init --recipe model.bzi --asset-root . --export-root .`.
+The server imports the entry and its confined relative modules and records subsequent disk
+changes as verified `external_sync` commits. Undo restores an earlier revision and keeps the
+last observed disk fingerprint until the files change again. Use the `write_module` edit
+operation to verify and publish an imported module change. The four MCP tools remain `edit`,
+`history`, `query`, and `build`, within a 6,144-byte catalog budget. Call `query` with
+`{"action":"render","layout":"ortho-quad","vlm_hud":true}` to receive metric bounds, coverage,
+and a native MCP PNG image. Successful render, build, and edit results attach up to four
+images and 4 MiB of raw PNG data. [CLI and MCP reference](crates/baozi-cli/README.md#mcp-over-stdio)
+
+The CLI exit status contract is `0` for success, `1` for a build, lint, check, or other operation
+failure, `2` for invalid usage, `3` for a difference or inconclusive visual comparison, and
+`130` for interruption.
 
 ### Python (`baozi3d`) and TypeScript (`@baozi3d/wasm`)
 

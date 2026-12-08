@@ -6,8 +6,8 @@ use std::io::Write;
 use baozi::{AssetPath, CancellationToken, DependencyKind};
 use serde_json::json;
 
-use super::importer;
-use crate::cli::InspectArgs;
+use super::{importer, recipe_input};
+use crate::cli::{InspectArgs, is_recipe};
 use crate::output::OutputContext;
 
 pub(super) fn list_scenes(
@@ -15,6 +15,20 @@ pub(super) fn list_scenes(
     cancellation: &CancellationToken,
     out: &mut OutputContext,
 ) -> Result<(), Box<dyn Error>> {
+    if is_recipe(&args.input) {
+        let path = args.input.canonicalize()?;
+        recipe_input::dependency_references(
+            &path,
+            &recipe_input::param_pairs(&args.params)?,
+            cancellation,
+        )?;
+        if args.json {
+            out.json(&json!([{"index":0, "name": "Default", "is_default":true}]))?;
+        } else if !out.quiet() {
+            writeln!(out.stdout(), "0\tDefault [default]")?;
+        }
+        return Ok(());
+    }
     let scenes = importer(
         args.import.strict,
         None,
@@ -48,6 +62,34 @@ pub(super) fn list_dependencies(
     cancellation: &CancellationToken,
     out: &mut OutputContext,
 ) -> Result<(), Box<dyn Error>> {
+    if is_recipe(&args.input) {
+        let path = args.input.canonicalize()?;
+        let (modules, refs) = recipe_input::dependency_references(
+            &path,
+            &recipe_input::param_pairs(&args.params)?,
+            cancellation,
+        )?;
+        let entries = modules.into_iter().map(|path| {
+            let path = path.to_string_lossy().replace('\\', "/");
+            json!({"kind":"module", "reference": path, "resolved":path, "required":true})
+        }).chain(refs.into_iter().map(|reference| {
+            json!({"kind":"model_part", "reference":reference, "resolved":AssetPath::new(&reference).ok().map(|path| path.as_str().to_owned()), "required":true})
+        })).collect::<Vec<_>>();
+        if args.json {
+            out.json(&entries)?;
+        } else if !out.quiet() {
+            for entry in entries {
+                writeln!(
+                    out.stdout(),
+                    "{}\trequired\t{}\t{}",
+                    entry["kind"].as_str().unwrap(),
+                    entry["reference"].as_str().unwrap(),
+                    entry["resolved"].as_str().unwrap_or("(unresolved)")
+                )?;
+            }
+        }
+        return Ok(());
+    }
     let deps = importer(
         args.import.strict,
         None,

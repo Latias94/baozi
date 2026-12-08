@@ -460,12 +460,7 @@ impl Evaluation<'_, '_> {
             return Ok(receipt);
         }
         {
-            let _commit = self.store.commit(true, self.control)?;
-            receipt.durability_warning = self.store.pin(
-                &self.head.public.store_instance_id,
-                &receipt.artifacts,
-                self.budget.max_ephemeral_pins,
-            )?;
+            self.pin_outputs(&mut receipt)?;
         }
         if let (Some(spec), Some((files, observed))) = (&spec, delivery) {
             receipt.materialization = Some(deliver(
@@ -478,6 +473,16 @@ impl Evaluation<'_, '_> {
             ));
         }
         Ok(receipt)
+    }
+
+    pub(crate) fn pin_outputs(&self, receipt: &mut SessionReceipt) -> Result<(), SessionError> {
+        let _commit = self.store.commit(true, self.control)?;
+        receipt.durability_warning = self.store.pin(
+            &self.head.public.store_instance_id,
+            &receipt.artifacts,
+            self.budget.max_ephemeral_pins,
+        )?;
+        Ok(())
     }
 
     pub(crate) fn rejected(

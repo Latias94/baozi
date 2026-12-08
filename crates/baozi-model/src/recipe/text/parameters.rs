@@ -160,6 +160,38 @@ pub fn parse_bzi_param_declarations(
     result
 }
 
+/// Reads complete typed parameter declarations, including defaults and bounds, without
+/// evaluating assertions or expanding geometry. Relative imports use the supplied resolver.
+pub fn parse_bzi_param_bounds(
+    source: &str,
+    budget: &crate::budget::ModelBudget,
+    limits: &TextParseBudget,
+    templates: &crate::recipe::TemplateBudget,
+    control: CsgControl<'_>,
+    resolver: &dyn super::SourceResolver,
+) -> Result<BTreeMap<String, crate::recipe::ParamDecl>, TextError> {
+    let mut ledger = ModelLedger::new(budget);
+    let overrides = BTreeMap::new();
+    let options = super::lower::Options::new(
+        limits,
+        templates,
+        control,
+        super::Overrides::Typed(&overrides),
+    );
+    super::charge_source(source, &mut ledger, limits, control, false)?;
+    let document = parser::parse_document(source, &mut ledger, limits, control, false)?;
+    let program = super::modules::Program::link(
+        source,
+        document,
+        resolver.entry_id(),
+        &mut super::modules::LegacyResolver(resolver),
+        &mut ledger,
+        options,
+    )?;
+    super::lower::parameter_declarations(&program, &mut ledger, options)
+        .map_err(|error| error.with_source(source))
+}
+
 /// Parses one BZI CLI override using the kind and dimension of the declaration.
 /// Numeric bounds and document invariants are checked when applying the override.
 pub fn parse_bzi_cli_param_value(

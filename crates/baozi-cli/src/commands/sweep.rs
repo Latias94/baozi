@@ -60,6 +60,7 @@ pub(super) fn run(
             message,
             metric: None,
             hint: intersection_details(&report, args.exempt_direct_joint_neighbors),
+            suggested_render_args: None,
         });
     }
     Ok(Some(report))

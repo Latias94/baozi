@@ -485,18 +485,11 @@ fn nested_session_commands_preserve_recipe_and_history() {
 }
 
 #[test]
-fn mcp_tools_list_keeps_the_locked_wire_frame() {
+fn mcp_tools_list_keeps_the_tool_and_action_contract_within_budget() {
     let temp = tempfile::tempdir().unwrap();
     let mut server = mcp_stdio::Server::start(temp.path(), &["--init"]);
     server.init("2025-03-26");
-    let frame = server.list_tools(json!("tools"), "2025-03-26");
-    let names = frame["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|tool| tool["name"].as_str().unwrap())
-        .collect::<Vec<_>>();
-    assert_eq!(names, ["edit", "history", "query", "build"]);
+    server.list_tools(json!("tools"), "2025-03-26");
     assert_eq!(
         server.call("history", json!({"action": "status"}), false)["head"]["commit_seq"],
         0

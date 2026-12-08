@@ -56,6 +56,8 @@ pub struct AuditFinding {
     pub metric: Option<f64>,
     /// Action the caller can take to address the finding.
     pub hint: Option<String>,
+    /// Optional world-space witness in meters for a geometry or contact finding.
+    pub witness_m: Option<[f64; 3]>,
 }
 
 /// Delivery metadata for an image in the audited scene.
@@ -210,6 +212,7 @@ impl AuditReport {
             subject: None,
             metric,
             hint,
+            witness_m: None,
         });
         self.findings.last_mut().expect("just inserted")
     }

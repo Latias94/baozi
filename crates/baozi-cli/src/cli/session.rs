@@ -212,7 +212,7 @@ pub(crate) struct ApplyArgs {
     #[arg(value_name = "RECIPE")]
     pub(crate) recipe: PathBuf,
     /// Override a declared recipe parameter. Repeat once for each key.
-    #[arg(long = "param", value_name = "KEY=VALUE", value_parser = assignment)]
+    #[arg(short = 'P', long = "param", value_name = "KEY=VALUE", value_parser = assignment)]
     pub(crate) params: Vec<String>,
     /// Initialize the session directory when it is missing or empty.
     #[arg(long)]
@@ -339,6 +339,9 @@ pub(crate) struct McpArgs {
     /// Open the store with shared, read-only handles and disallow mutations.
     #[arg(long)]
     pub(crate) read_only: bool,
+    /// Bind and synchronize a disk BZI entry and its local modules.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) recipe: Option<PathBuf>,
     /// Permit native asset reads beneath this directory.
     #[arg(long, value_name = "DIR")]
     pub(crate) asset_root: Option<PathBuf>,

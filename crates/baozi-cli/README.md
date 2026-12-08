@@ -97,6 +97,12 @@ including mesh, skin, camera, light, and instancing details. Nodes hidden by an 
 `[hidden]` even if they are locally visible. The tree preview stops at 60 levels.
 Add `--parts` to list visible occurrence paths for `render --focus-part`.
 
+Recipe inputs (`.bzi` and `.json`) compile directly in memory with the standard CLI model
+budget of 512 MiB. The same inspection flags work on recipes. Repeat `-P KEY=VALUE` or
+`--param KEY=VALUE` for distinct parameter overrides. `--quality draft|production` selects
+recipe compilation quality and includes surface metrics. A bare `--quality` requests surface
+metrics at production quality, including for imported assets.
+
 `inspect INPUT --json` writes one object on success.
 
 | Field | Contents |
@@ -125,8 +131,13 @@ reverses its sign. A watertight surface can still have inconsistent winding, whi
 ### Check recipes and assets
 
 `check INPUT [INPUT ...]` runs static syntax, parameter, and reference checks on `.bzi`, `.json`,
-or `-` (stdin). Recipe checks accept `--param` and `--fail-on` and report `passed` and `files`
-with `--json`. [Recipe diagnostics](../../docs/bzi-language.md#check-format-build-and-checkout)
+or `-` (stdin). Recipe checks accept `-P` (`--param`) and `--fail-on` and report `passed` and `files`
+with `--json`. Use `--sweep-params` to additionally check each parameter with both bounds at its
+minimum, declared default, and maximum. Each case varies one parameter while retaining the
+caller overrides on other parameters. The JSON `param_sweep` array reports `path`, `param`,
+`case`, `value`, `passed`, diagnostics, and check statistics for each case. A case reaching the
+severity threshold causes exit status `1`. `--sweep-params` requires recipe inputs.
+[Recipe diagnostics](../../docs/bzi-language.md#check-format-build-and-checkout)
 
 For 3D asset inputs, `check` imports each file and validates the scene structure. Multiple inputs
 are checked in argument order even if a file fails. Text mode prints successes to stdout and
@@ -148,6 +159,9 @@ report without writing to stderr.
 purpose, and whether they are required. Both modes skip geometry decoding and accept `--strict`
 and `--json`. Use one discovery flag per invocation. JSON lists use `index`, `name`, and
 `is_default` for scenes and `reference`, `resolved`, `kind`, and `required` for dependencies.
+For recipes, `--scenes` returns a single default scene at index `0`. `--deps` lists recursive
+local BZI imports (`kind: "module"`) and external asset references (`kind: "model_part"`).
+Both recipe discovery modes accept parameter overrides.
 
 `diff LEFT RIGHT` compares scene counts, space, bounds, oriented face connectivity, materials,
 and animations in scene order. `--strict` applies strict import checks to both inputs.
@@ -160,6 +174,14 @@ The default is the first clip where available. An input without animations uses 
 `differences`, with `path`, `left`, and `right` for each difference.
 Reports include up to 64 entries and count further differences in `omitted_differences` when
 present. `diff --json` continues to report import diagnostics on stderr, subject to `--quiet`.
+
+Either input may be a `.bzi` or `.json` recipe. `-P KEY=VALUE` (`--param`) sets a common override
+on recipe inputs. Repeat `--left-param KEY=VALUE` or `--right-param KEY=VALUE` for overrides
+specific to that side. Side-specific values take precedence over common values. For example,
+
+```sh
+baozi diff gripper.bzi gripper.bzi --left-param open=0mm --right-param open=30mm --json
+```
 
 ### Visual comparison
 
@@ -211,6 +233,10 @@ to override its dimension limit. `--pose-at SEC` samples animated bounds, ground
 contacts. Select a name or zero-based index with `--clip <NAME|INDEX>`, which defaults to the
 first clip when available.
 
+`lint` accepts `.bzi` and `.json` recipes directly, with the same audit, contact, sweep, and
+export simulation options as asset inputs. Use `-P KEY=VALUE` (`--param`) to set parameters
+and `--quality draft|production` to select compilation quality.
+
 ```sh
 baozi lint asset.glb --target unreal --for-export usdz --fail-on warning --json
 ```
@@ -237,9 +263,15 @@ threshold is reached. Use `--progress` to see stage progress on stderr.
 | `fail_on`, `passed`, `summary` | Threshold, pass status, and `errors`, `warnings`, and `infos` counts. |
 | `metrics` | Stored and evaluated geometry counts, resource counts, topology and surface measurements, and physical bounds in meters. |
 | `images` | Image index and name, format, dimensions, payload bytes, usage roles, and external URI, KTX2, and power-of-two flags. |
-| `findings` | Entries with `severity`, `code`, `message`, `metric`, and `hint`. Lenient import diagnostics retain their original codes. |
+| `findings` | Entries with `severity`, `code`, `message`, `metric`, and `hint`. Findings with a renderable witness can include `suggested_render_args`, an array of CLI arguments. Lenient import diagnostics retain their original codes. |
 | `contacts` | Opt-in physical contact report with `status_counts`, `bodies`, retained `pairs`, witnesses, `exempted_mating`, and completeness diagnostics. |
 | `export_simulation` | Present with `--for-export`. Includes `format` (extension), `output_bytes` (primary), `sidecar_count`, `total_diagnostics`, `unexpected_loss_count`, and the complete `diagnostics` array of `{code, message, expected}`. |
+
+Pass a finding's `suggested_render_args` to `baozi render INPUT preview.png`. Contact findings
+can select the contact heatmap, and world-space witnesses can select a section through the
+reported location in millimeters. Disconnected-solid findings suggest an orthographic sheet
+that shows the resulting islands across views. `build --json` uses the same field in modeling
+diagnostics and `lint.findings` when applicable.
 
 ## Render
 
@@ -250,6 +282,10 @@ isometric views at 1024×1024 by default. `--layout single` defaults to isometri
 `--view iso|front|back|left|right|top|bottom` selects a single view and implies `single` when
 `--layout` is omitted. Set `--size PIXELS` from 2 to 2048. Use `--no-grid`, `--no-overlay`, or
 `--no-backface-highlight` to hide individual guides or tinting.
+
+Render `.bzi` and `.json` recipes directly with parameter overrides such as
+`baozi render housing.bzi cut.png -P height=30mm --quality draft`. The `--param` spelling has
+the same meaning. `--layout ortho-quad --vlm-hud` adds metric rulers and scene dimensions.
 
 `--mode albedo` shows material factors, vertex colors, and available base-color or diffuse
 textures with light directional shading. Alpha masks show cutouts. Unsupported, oversized,
@@ -277,6 +313,12 @@ with a case-sensitive occurrence path from `baozi inspect INPUT --parts`. Join n
 `/` and use the `#N` suffix for repeated occurrences. The
 surrounding parts use `--ghost-alpha ALPHA` in surface modes, from `0` through `1`, defaulting to `0.18`.
 `--clip-plane NX,NY,NZ,OFFSET` keeps the side where `dot(point_m, unit_normal) <= OFFSET` in world meters.
+Use `--section-plane +z=12.5mm` for an axis-aligned, hatched cut with solid caps. Prefix the axis
+with `-` to retain the negative side (for example, `--section-plane=-z=12.5mm`). Section planes
+accept meters, centimeters, millimeters, or bare meters. The section and clip flags are mutually
+exclusive. If a section coordinate lies strictly outside the evaluated world bounds on its axis,
+the command emits `render.section_plane_outside_bounds`, with `axis`, `min_mm`, `max_mm`, and
+`coordinate_mm`. Human reports send the warning to stderr. JSON reports include it in `diagnostics`.
 
 ```sh
 baozi build examples/recipes/reverse_hybrid_camera_body.bzi --out camera.glb
@@ -295,7 +337,7 @@ budget in MiB, including the contact analysis, and caps the total decoded textur
 or shaded. Contact analysis that exhausts its budget reports incomplete results. Use `--progress`
 for import and render stage progress on stderr.
 
-`--json` writes `input`, `format`, optional `pose_at`, and an ordered `outputs` array. Each
+`--json` writes `input`, `format`, optional `pose_at`, `diagnostics`, and an ordered `outputs` array. Each
 entry includes `mode`, `path`, `width`, `height`, `bytes`, `layout`, aggregate `coverage`, and
 `panels` with view names, pixel rectangles, and per-view coverage counts. Coverage records bounds,
 drawn triangles and instances, backfacing pixels, and unrendered point and line geometry.
@@ -353,7 +395,7 @@ see the [BZI language reference](../../docs/bzi-language.md#face-operations-and-
 
 - Declare `float`, `int`, `uint`, `bool`, or `string` values in `params`. Reference a value with
   `{"$param":"width"}` or compute a numeric field with `{"$expr":"width / 2"}`.
-  Repeat `--param KEY=VALUE` once per overridden key. For BZI text, each argument replaces the
+  Repeat `-P KEY=VALUE` or `--param KEY=VALUE` once per overridden key. For BZI text, each argument replaces the
   corresponding `override KEY = VALUE`. Remaining parameters use their authored overrides or defaults.
 - `--pack-uvs` uses the same atlas settings as `convert`. Use `--uv-destination replace:0`
   to deliver a packed UV0 on an untextured procedural mesh.
@@ -385,7 +427,8 @@ see the [BZI language reference](../../docs/bzi-language.md#face-operations-and-
 - `--render PATH` encodes CPU PNG previews. Select modes with `--mode clay,normals,wireframe,meshlets,albedo,shaded,contact,part-id`
   (default `clay`). With `--render`, choose at most one of `--layout quad|single` and
   `--view iso|front|side|top` and set `--size PX` to choose the resolution. Use `--ssao` and
-  `--show-dimensions` for occlusion shading and metric overlays.
+  `--show-dimensions` for occlusion shading and metric overlays. `--layout ortho-quad`,
+  `--vlm-hud`, and `--section-plane` work as on `render`, including section bounds diagnostics.
 - `--pose-at SEC` with optional `--clip <NAME|INDEX>` samples the final scene once for `--lint`,
   `--render`, or both. The exported asset retains its animation and is not baked.
 - `--dry-run` compiles, runs requested checks, and encodes assets and previews in memory without
@@ -439,6 +482,11 @@ an array with `--set 'defs.NAME./ARRAY/+=VALUE'`. Use `--set param.NAME=VALUE` t
 template parameter. Structural edits detach the template. `session checkout` defaults to expanded
 JSON. Add `--format bzi` for text and `--template` to retain parameter declarations and overrides.
 Checking out a detached template reports `template_detached`.
+
+`session apply FILE.bzi` accepts `-P KEY=VALUE` (`--param`) and stores the canonical disk entry,
+its parameter overrides, and a SHA-256 fingerprint of its local module tree in the session's
+HEAD metadata. A writable MCP server can subsequently synchronize that source. Applying an entry
+with local imports captures an independently rebuildable expanded revision. [Disk synchronization](#disk-recipe-synchronization)
 
 `session apply`, `session edit`, `session lint`, and `session build --lint` use strict verification by
 default. Strict verification rejects reported export losses, including conversion of double-precision
@@ -541,10 +589,13 @@ The `2024-11-05` protocol uses individual messages. With `2025-03-26`, a batch c
 16 MiB. Use `--max-message-bytes` to adjust the input limit. Stdio closes if pending replies
 exhaust the transport's buffers.
 
-The server provides `edit`, `history`, `query`, and `build`. Call `query` with
+The server provides `edit`, `history`, `query`, and `build`, in that order, with a 6,144-byte
+budget for the `tools/list` response. Call `query` with
 `{"action":"describe"}` to read the registry in the receipt's `data`. Add `"op":"edit"` to
 look up the `edit` tool contract. Tool results carry compact JSON in `content[0].text`.
 Inspect `isError` for a domain failure and the JSON-RPC `error` object for a protocol failure.
+Invalid tool arguments return JSON-RPC `-32602` (`INVALID_PARAMS`) with a usage hint for the
+selected tool or action.
 
 `--read-only` limits clients to queries and other non-writing operations. Grant native asset
 reads with `--asset-root DIR` and external delivery with `--export-root DIR`. The server
@@ -552,6 +603,65 @@ validates and pins the configured directory identities at startup and rechecks t
 the corresponding native operations. The session directory and protected source files are
 excluded from external output paths. The server accepts inline `asset_ingest.files` and chunked
 `query` `read_artifact` requests without native roots.
+
+#### Disk recipe synchronization
+
+```sh
+baozi mcp --session work.session --init --recipe main.bzi --asset-root . --export-root .
+```
+
+`--recipe` grants access to the canonical entry directory and binds the entry to the store.
+An existing binding from `session apply` or a previous MCP process can also be used when the
+entry is under the granted asset root. The entry directory confines all relative `.bzi` imports,
+including nested `../` references and symlink targets.
+
+Before a writable server executes a tool call, it checks a SHA-256 manifest over the sorted
+canonical relative paths and contents of the entry and all local imports. A changed manifest
+triggers a verified `external_sync` commit using the parameter overrides from the binding.
+Verification failures leave the prior head available. A successful sync advances the head, so
+an edit with an outdated exact precondition may need to be retried against the new head.
+
+`history` with `action: "undo"`, or `session undo`, restores the preceding content revision.
+The last observed disk fingerprint remains in HEAD across undo, rollback, and process restart.
+The restored revision stays active until another disk content change. `--read-only` serves
+committed snapshots and permits in-memory preview rendering.
+
+An agent can replace an existing imported module with a single verified edit operation.
+
+```json
+{
+  "request_id": "update-part",
+  "expected_head": "force_latest",
+  "ops": [{"op":"write_module", "path":"./part.bzi", "content":"bzi 1\npart block() -> shape { box(10mm, 10mm, 50mm) }\n"}]
+}
+```
+
+The path is relative to the bound entry's directory. The server verifies the complete candidate
+recipe and requested outputs before replacing the module and publishing the corresponding head.
+A failed verification keeps the previous module and revision. Reuse the request ID for an
+idempotent retry. An undo restores the committed recipe while retaining the latest disk marker.
+
+#### Native preview results
+
+Call `query` with the `render` action to inspect a committed revision without advancing history.
+
+```json
+{"action":"render","mode":"shaded","layout":"ortho-quad","size":512,"vlm_hud":true,"section_plane":"+z=12.5mm"}
+```
+
+Optional fields are `revision`, `mode`, `layout` (`quad`, `ortho-quad`, or `single`), `view`,
+`size` (2–2048), `vlm_hud`, `section_plane`, `focus_part`, `ghost_alpha`, `ssao`, `no_grid`, and
+`no_overlay`. Use a named or orbit view for `single`. The receipt's `data` includes `bounds`
+(`min_mm`, `max_mm`, `extents_mm`), camera, mode, layout, dimensions, coverage, panels, and
+section-plane diagnostics. Writable stores retain a pinned PNG artifact. Read-only rendering
+returns the PNG in memory.
+
+Successful `query` render, `build` (`renders` or `visual_diff`), and `edit` (`outputs.renders`)
+calls include native MCP image content alongside the text receipt. A client can display the PNG
+from `{"type":"image","mimeType":"image/png","data":"<RFC 4648 base64>"}`. Up to four images
+and 4 MiB of combined raw PNG bytes are attached per call. When additional images are omitted,
+the text receipt includes `inline_images` with `truncated`, `attached`, and `omitted`.
+Use `query` with `action: "read_artifact"` for retained outputs beyond this inline budget.
 
 ## Convert
 

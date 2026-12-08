@@ -15,7 +15,7 @@ pub(crate) use paths::checked_root;
 use paths::{TempFile, io_error, open_file, read_file, require_dir, require_file, sync_dir};
 
 mod objects;
-mod paths;
+pub(crate) mod paths;
 mod pins;
 mod sweep;
 #[cfg(test)]

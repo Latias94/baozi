@@ -8,9 +8,10 @@ use baozi::eval::preview::{
     compare_scene_visuals_with_textures, visual_comparison_texture_budget,
 };
 use baozi::image_codec::encode_rgba8_png;
-use baozi::{CancellationToken, ImportReport, Scene};
+use baozi::{CancellationToken, Scene};
 
 use crate::cli::{DiffArgs, VisualModeArg, VisualProfileArg, VisualViewArg};
+use crate::commands::recipe_input::SceneInput;
 use crate::commands::render::textures::decode_with_remaining;
 
 use super::publish::Destination;
@@ -70,7 +71,7 @@ pub(super) fn comparison_config(
 
 pub(super) fn run(
     args: &DiffArgs,
-    [left, right]: [&ImportReport; 2],
+    [left, right]: [&SceneInput; 2],
     poses: Option<&[SampledPose; 2]>,
     config: &VisualDiffConfig,
     cancellation: &CancellationToken,
@@ -81,7 +82,7 @@ pub(super) fn run(
         .map(|path| {
             Destination::new(
                 path,
-                [(&args.left, left), (&args.right, right)],
+                left.inputs.iter().chain(&right.inputs).cloned().collect(),
                 args.overwrite,
             )
             .map_err(|error| format!("prepare heatmap {}: {error}", path.display()))

@@ -102,13 +102,22 @@ fn excluded(path: &Path, message: impl std::fmt::Display) -> SessionError {
 pub(super) struct AuthorizedRoots {
     asset: Option<PinnedRoot>,
     export: Option<PinnedRoot>,
+    recipe: Option<PinnedRoot>,
 }
 
 impl AuthorizedRoots {
-    pub(super) fn new(asset: Option<&Path>, export: Option<&Path>) -> Result<Self, SessionError> {
+    pub(super) fn new(
+        asset: Option<&Path>,
+        export: Option<&Path>,
+        recipe: Option<&Path>,
+    ) -> Result<Self, SessionError> {
         Ok(Self {
             asset: asset.map(PinnedRoot::new).transpose()?,
             export: export.map(PinnedRoot::new).transpose()?,
+            recipe: recipe
+                .and_then(Path::parent)
+                .map(PinnedRoot::new)
+                .transpose()?,
         })
     }
 
@@ -118,6 +127,28 @@ impl AuthorizedRoots {
 
     pub(super) fn export_root(&self) -> Option<PathBuf> {
         self.export.as_ref().map(PinnedRoot::grant)
+    }
+
+    pub(super) fn disk_root(&self, entry: &Path) -> Result<Option<PathBuf>, SessionError> {
+        if entry
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+        {
+            return Err(excluded(entry, "expected a canonical disk entry"));
+        }
+        let grant = [&self.recipe, &self.asset]
+            .into_iter()
+            .flatten()
+            .find(|root| entry.starts_with(&root.canonical));
+        if let Some(root) = grant {
+            root.recheck()?;
+            if let Some(asset) = &self.asset {
+                asset.recheck()?;
+                return Ok(Some(asset.grant()));
+            }
+            return Ok(Some(root.grant()));
+        }
+        Ok(None)
     }
 
     pub(super) fn check(&self, request: &SessionRequest) -> Result<(), SessionError> {

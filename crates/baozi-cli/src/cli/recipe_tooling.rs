@@ -1,8 +1,26 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
 
 use super::{FailOn, ImportArgs};
+
+pub(crate) fn param_pairs(entries: &[String]) -> Result<Vec<(String, String)>, String> {
+    let mut seen = BTreeSet::new();
+    entries
+        .iter()
+        .map(|entry| {
+            let (key, value) = entry
+                .split_once('=')
+                .filter(|(key, _)| !key.is_empty())
+                .ok_or_else(|| format!("expected --param KEY=VALUE, got {entry:?}"))?;
+            if !seen.insert(key) {
+                return Err(format!("duplicate --param key {key:?}"));
+            }
+            Ok((key.to_owned(), value.to_owned()))
+        })
+        .collect()
+}
 
 #[derive(Args)]
 pub(crate) struct CheckArgs {
@@ -10,8 +28,11 @@ pub(crate) struct CheckArgs {
     #[arg(value_name = "INPUT", required = true)]
     pub(crate) inputs: Vec<PathBuf>,
     /// Override a declared recipe parameter. Malformed items or repeated keys return status 2.
-    #[arg(long = "param", value_name = "KEY=VALUE")]
+    #[arg(short = 'P', long = "param", value_name = "KEY=VALUE")]
     pub(crate) params: Vec<String>,
+    /// Check each bounded parameter at its minimum, default and maximum.
+    #[arg(long)]
+    pub(crate) sweep_params: bool,
     /// Return status 1 at this recipe diagnostic severity or higher [default: error].
     #[arg(long, value_enum)]
     pub(crate) fail_on: Option<FailOn>,
@@ -53,6 +74,9 @@ impl CheckArgs {
                 );
             }
         } else {
+            if self.sweep_params {
+                return Err("--sweep-params requires recipe inputs");
+            }
             if !self.params.is_empty() || self.fail_on.is_some() {
                 return Err("--param and --fail-on require recipe inputs");
             }

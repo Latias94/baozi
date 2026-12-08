@@ -127,12 +127,13 @@ const QUERY_ACTIONS: &[&str] = &[
     "lint",
     "diff",
     "read_artifact",
+    "render",
 ];
 
 fn query() -> Operation {
     Operation {
         name: "query",
-        description: "Read operation contracts, inspect a revision, compare recipes, lint, or read artifact bytes.",
+        description: "Inspect, lint, render, or compare revisions and read schemas or artifact bytes.",
         schema: json!({ "type": "object", "oneOf": [
             action("describe", json!({"op": nullable(text())}), &[]),
             action("summary", json!({"revision": revision()}), &[]),
@@ -143,6 +144,7 @@ fn query() -> Operation {
                 "store_instance_id": id(), "artifact_id": id(), "offset": count(),
                 "max_bytes": {"type": "integer", "minimum": 1, "maximum": crate::artifact::MAX_CHUNK_BYTES},
             }), &["store_instance_id", "artifact_id"]),
+            action("render", payloads::render_query(), &[]),
         ] }),
         fields: vec![
             field("action", Dimension::Text, true, false, QUERY_ACTIONS),
@@ -168,6 +170,17 @@ fn query() -> Operation {
             field("artifact_id", Dimension::Text, false, false, &[]),
             field("offset", Dimension::Count, false, false, &[]),
             field("max_bytes", Dimension::Count, false, false, &[]),
+            field("mode", Dimension::Text, false, false, &[]),
+            field("layout", Dimension::Text, false, true, &[]),
+            field("view", Dimension::Other, false, true, &[]),
+            field("size", Dimension::Count, false, true, &[]),
+            field("vlm_hud", Dimension::Boolean, false, false, &[]),
+            field("section_plane", Dimension::Text, false, true, &[]),
+            field("focus_part", Dimension::Text, false, true, &[]),
+            field("ghost_alpha", Dimension::Unitless, false, true, &[]),
+            field("ssao", Dimension::Boolean, false, false, &[]),
+            field("no_grid", Dimension::Boolean, false, false, &[]),
+            field("no_overlay", Dimension::Boolean, false, false, &[]),
         ],
         example: json!({"action": "summary"}),
     }

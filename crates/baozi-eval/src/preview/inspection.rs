@@ -62,6 +62,32 @@ pub struct SectionPlane {
 }
 
 impl SectionPlane {
+    /// Reports a cut strictly outside the evaluated world bounds along its axis.
+    /// `meters_per_unit` converts the bounds from scene coordinates to meters.
+    pub fn outside_bounds(
+        self,
+        coverage: &super::CoverageReport,
+        meters_per_unit: f64,
+    ) -> Option<SectionPlaneWarning> {
+        let [x, y, z] = self.axis.components();
+        let lane = [x, y, z].iter().position(|&component| component != 0)?;
+        let sign = f64::from([x, y, z][lane]);
+        let min = coverage.bounds_min?[lane] * meters_per_unit;
+        let max = coverage.bounds_max?[lane] * meters_per_unit;
+        let coordinate = self.coord * sign;
+        if coordinate >= min && coordinate <= max {
+            return None;
+        }
+        Some(SectionPlaneWarning {
+            code: "render.section_plane_outside_bounds",
+            severity: "warning",
+            axis: ["x", "y", "z"][lane],
+            min_mm: min * 1000.0,
+            max_mm: max * 1000.0,
+            coordinate_mm: coordinate * 1000.0,
+        })
+    }
+
     fn clip(self, units: f64) -> Result<ClipPlane, PreviewError> {
         let sign = if self.keep_positive { -1.0 } else { 1.0 };
         let axis = self.axis.components();
@@ -74,6 +100,65 @@ impl SectionPlane {
             PreviewClipPlane::new(normal, self.coord * sign)?,
             units,
             Some(lane),
+        )
+    }
+}
+
+impl std::str::FromStr for SectionPlane {
+    type Err = &'static str;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        const EXPECTED: &str = "expected [+-]x=offset, [+-]y=offset, or [+-]z=offset with a finite offset in m, cm, or mm";
+        let (axis, offset) = raw.split_once('=').ok_or(EXPECTED)?;
+        let axis = axis.trim();
+        let keep_positive = !axis.starts_with('-');
+        let axis = match axis.strip_prefix(['+', '-']).unwrap_or(axis) {
+            "x" => Axis::PosX,
+            "y" => Axis::PosY,
+            "z" => Axis::PosZ,
+            _ => return Err(EXPECTED),
+        };
+        let offset = offset.trim();
+        let (coord, divisor) = [("mm", 1000.0), ("cm", 100.0), ("m", 1.0)]
+            .into_iter()
+            .find_map(|(unit, divisor)| offset.strip_suffix(unit).map(|value| (value, divisor)))
+            .unwrap_or((offset, 1.0));
+        let coord = coord.trim().parse::<f64>().map_err(|_| EXPECTED)? / divisor;
+        if !coord.is_finite() {
+            return Err(EXPECTED);
+        }
+        Ok(Self {
+            axis,
+            coord,
+            keep_positive,
+        })
+    }
+}
+
+/// Diagnostic for a section plane beyond the geometry's evaluated bounds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct SectionPlaneWarning {
+    /// Stable diagnostic code.
+    pub code: &'static str,
+    /// Diagnostic severity.
+    pub severity: &'static str,
+    /// World coordinate axis.
+    pub axis: &'static str,
+    /// Minimum on that axis, in millimeters.
+    pub min_mm: f64,
+    /// Maximum on that axis, in millimeters.
+    pub max_mm: f64,
+    /// Plane coordinate on that axis, in millimeters.
+    pub coordinate_mm: f64,
+}
+
+impl std::fmt::Display for SectionPlaneWarning {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "section plane {}={:.6} mm is outside [{:.6}, {:.6}] mm",
+            self.axis, self.coordinate_mm, self.min_mm, self.max_mm
         )
     }
 }

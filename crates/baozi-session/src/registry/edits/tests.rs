@@ -12,6 +12,7 @@ fn every_edit_example_roundtrips_and_required_fields_are_enforced() {
     let entries = entries();
     let mut expected: BTreeSet<_> = [
         "replace_recipe",
+        "write_module",
         "set_param",
         "set_compile_profile",
         "set_name",
@@ -143,6 +144,7 @@ fn placement_and_root_contracts_preserve_nullability_and_exclusive_targets() {
 fn tag(value: &EditOp) -> &'static str {
     match value {
         EditOp::ReplaceRecipe { .. } => "replace_recipe",
+        EditOp::WriteModule { .. } => "write_module",
         EditOp::SetParam { .. } => "set_param",
         EditOp::SetCompileProfile { .. } => "set_compile_profile",
         EditOp::SetName { .. } => "set_name",

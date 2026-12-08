@@ -30,6 +30,12 @@ pub(crate) fn entries() -> Vec<Operation> {
             json!({"recipe": {"schema_version": 1, "defs": {"body": {"op": "box", "size": [1, 1, 1]}}}}),
         ),
         make(
+            "write_module",
+            "Replace an imported .bzi file, verify the bound entry, and commit once. Use as the only edit operation",
+            vec![req("path", text()), req("content", text())],
+            json!({"path": "./part.bzi", "content": "bzi 1\npart block() -> shape { box(10mm, 10mm, 20mm) }\n"}),
+        ),
+        make(
             "set_param",
             "Change one explicit override on the attached template",
             vec![name(), req("value", payloads::param_value())],

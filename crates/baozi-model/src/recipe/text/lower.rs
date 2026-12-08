@@ -76,47 +76,11 @@ pub(super) fn lower<'a>(
 ) -> Result<Option<Lowered>, TextError> {
     let source = &program.source;
     let statements = &program.document.statements;
-    let mut json_bytes = LoweredJsonBytes::new(options.limits.lowered_json_limit(ledger.budget()));
     let version = Json::from(1);
-    json_bytes.add(2)?;
-    json_bytes.field("schema_version", false)?;
-    json_bytes.value(&version)?;
-    let mut lowerer = Lowerer {
-        source,
-        tokens: &program.document.tokens,
-        modules: &program.modules,
-        ledger,
-        limits: options.limits,
-        template_limits: options.template_limits,
-        control: options.control,
-        json_bytes,
-        map: TextSourceMap::default(),
-        scope: Vec::new(),
-        loop_sites: Vec::new(),
-        parameters: BTreeMap::new(),
-        param_types: BTreeMap::new(),
-        selected: BTreeMap::new(),
-        callables: BTreeMap::new(),
-        authored_defs: BTreeMap::new(),
-        authored_materials: BTreeMap::new(),
-        defs: Map::new(),
-        def_count: 0,
-        private_materials: PrivateAssets::default(),
-        private_textures: PrivateAssets::default(),
-        bindings: Vec::new(),
-        globals: BTreeMap::new(),
-        binding_base: 0,
-        loop_base: 0,
-        calls: Vec::new(),
-        owner: None,
-        local_depth: 0,
-        stats: TextCheckStats::default(),
-        expression_types: BTreeMap::new(),
-        placement_depth: 0,
-        next_assembly_prefix: 0,
-        site_ordinals: BTreeMap::new(),
-        chord_tol: geometry::DEFAULT_CHORD_TOL,
-    };
+    let mut lowerer = Lowerer::new(program, ledger, options);
+    lowerer.json_bytes.add(2)?;
+    lowerer.json_bytes.field("schema_version", false)?;
+    lowerer.json_bytes.value(&version)?;
     lowerer.configure_chord_tolerance(statements)?;
     lowerer.site_ordinals =
         syntax::build_site_ordinals(statements, lowerer.ledger, lowerer.control)?;
@@ -206,6 +170,98 @@ struct Lowerer<'a, 'ledger> {
     next_assembly_prefix: usize,
     site_ordinals: BTreeMap<(syntax::SiteKind, usize, usize), usize>,
     chord_tol: f64,
+}
+
+impl<'a, 'ledger> Lowerer<'a, 'ledger> {
+    fn new(
+        program: &'a Program<'_>,
+        ledger: &'ledger mut ModelLedger,
+        options: Options<'a>,
+    ) -> Self {
+        let json_bytes = LoweredJsonBytes::new(options.limits.lowered_json_limit(ledger.budget()));
+        Self {
+            source: &program.source,
+            tokens: &program.document.tokens,
+            modules: &program.modules,
+            ledger,
+            limits: options.limits,
+            template_limits: options.template_limits,
+            control: options.control,
+            json_bytes,
+            map: TextSourceMap::default(),
+            scope: Vec::new(),
+            loop_sites: Vec::new(),
+            parameters: BTreeMap::new(),
+            param_types: BTreeMap::new(),
+            selected: BTreeMap::new(),
+            callables: BTreeMap::new(),
+            authored_defs: BTreeMap::new(),
+            authored_materials: BTreeMap::new(),
+            defs: Map::new(),
+            def_count: 0,
+            private_materials: PrivateAssets::default(),
+            private_textures: PrivateAssets::default(),
+            bindings: Vec::new(),
+            globals: BTreeMap::new(),
+            binding_base: 0,
+            loop_base: 0,
+            calls: Vec::new(),
+            owner: None,
+            local_depth: 0,
+            stats: TextCheckStats::default(),
+            expression_types: BTreeMap::new(),
+            placement_depth: 0,
+            next_assembly_prefix: 0,
+            site_ordinals: BTreeMap::new(),
+            chord_tol: geometry::DEFAULT_CHORD_TOL,
+        }
+    }
+}
+
+pub(super) fn parameter_declarations(
+    program: &Program<'_>,
+    ledger: &mut ModelLedger,
+    options: Options<'_>,
+) -> Result<BTreeMap<String, crate::recipe::ParamDecl>, TextError> {
+    let mut lowerer = Lowerer::new(program, ledger, options);
+    lowerer.map = TextSourceMap::new(lowerer.ledger)?;
+    let statements = &program.document.statements;
+    let mut document = Map::new();
+    lowerer.json_bytes.add(2)?;
+    lowerer.collect_parameters(statements)?;
+    for item in statements {
+        match item {
+            Item::Entry(Statement::Named {
+                collection: "params",
+                name,
+                value,
+            }) => {
+                let key = lowerer.name(*name)?;
+                let rule = Rule::Parameter(lowerer.parameters[&key]);
+                lowerer.named(&mut document, "params", key, Some(name.span), value, rule)?;
+            }
+            Item::Entry(Statement::Params(value)) => lowerer.params(&mut document, value)?,
+            _ => (),
+        }
+    }
+    let Some(params) = document.get("params").and_then(Json::as_object) else {
+        return Ok(BTreeMap::new());
+    };
+    check_limit(
+        params.len(),
+        options.template_limits.max_params,
+        "parameter declarations",
+    )?;
+    params
+        .iter()
+        .map(|(name, value)| {
+            options.control.check()?;
+            super::decode::charge_decode(lowerer.ledger, value)?;
+            let decl = super::decode::declaration(&lowerer.map, name, value)?;
+            charge_map_entry::<String, crate::recipe::ParamDecl>(lowerer.ledger)?;
+            Ok((lowerer.copy_string(name)?, decl))
+        })
+        .collect()
 }
 
 struct CallFrame<'a> {

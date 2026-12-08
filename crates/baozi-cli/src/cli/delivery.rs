@@ -218,8 +218,14 @@ pub(crate) struct SweepArgs {
 
 #[derive(Args)]
 pub(crate) struct LintArgs {
-    /// Input asset, .bzi file, or .recipe.json file.
+    /// Input asset or .bzi or .json recipe.
     pub(crate) input: PathBuf,
+    /// Override a declared recipe parameter.
+    #[arg(short = 'P', long = "param", value_name = "KEY=VALUE")]
+    pub(crate) params: Vec<String>,
+    /// Surface bake and procedural texture quality for recipes.
+    #[arg(long, value_enum, default_value = "production")]
+    pub(crate) quality: super::BuildQuality,
     /// Write a structured audit report to stdout.
     #[arg(long)]
     pub(crate) json: bool,
@@ -393,6 +399,9 @@ pub(crate) struct RenderArgs {
     pub(crate) input: PathBuf,
     /// PNG path for one mode. With multiple modes, use a prefix or a directory such as quad/.
     pub(crate) output: PathBuf,
+    /// Override a declared recipe parameter.
+    #[arg(short = 'P', long = "param", value_name = "KEY=VALUE")]
+    pub(crate) params: Vec<String>,
     /// Arrange four panels (default), or one panel when --view or --orbit is given.
     #[arg(long, value_enum)]
     pub(crate) layout: Option<RenderLayout>,

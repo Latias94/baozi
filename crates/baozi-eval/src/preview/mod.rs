@@ -38,7 +38,7 @@ pub use diff::{
     compare_pose_visuals_with_textures, compare_scene_visuals, compare_scene_visuals_with_textures,
     preflight_visual_comparison, visual_comparison_texture_budget,
 };
-pub use inspection::{PreviewClipPlane, PreviewInspection, SectionPlane};
+pub use inspection::{PreviewClipPlane, PreviewInspection, SectionPlane, SectionPlaneWarning};
 pub use types::{
     CoverageReport, PanelReport, PreviewBudget, PreviewConfig, PreviewError, PreviewImage,
     PreviewLayout, PreviewMode, PreviewOutput, PreviewReport, PreviewTexture, PreviewTextures,

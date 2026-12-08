@@ -47,6 +47,9 @@ pub struct SessionReceipt {
     pub materialization: Option<MaterializationReport>,
     /// Chunk returned by an artifact read.
     pub artifact_chunk: Option<ArtifactChunk>,
+    /// Transient PNG bytes from a render query, omitted from serialized receipts.
+    #[serde(skip)]
+    pub preview_png: Option<Vec<u8>>,
     /// Operation-specific structured result, when available.
     pub data: serde_json::Value,
 }
@@ -73,6 +76,7 @@ impl SessionReceipt {
             artifacts: Vec::new(),
             materialization: None,
             artifact_chunk: None,
+            preview_png: None,
             data: serde_json::Value::Null,
         }
     }

@@ -9,12 +9,16 @@ use baozi::eval::preview::PreviewBudget;
 use baozi::eval::quality::{MeshQualityReport, analyze_scene_quality_with_cancellation};
 use baozi::eval::{EvalError, visible_occurrence_labels};
 use baozi::scene::SceneFeatureReport;
-use baozi::{CancellationToken, ImportReport, Scene};
+use baozi::{CancellationToken, Scene};
 use serde_json::{Value, json};
 
-use super::{discovery, importer, read, summary_counts, with_import_progress};
+use super::{
+    discovery,
+    recipe_input::{self, SceneInput, SceneInputOptions},
+    summary_counts,
+};
 use crate::cli::InspectArgs;
-use crate::output::{OutputContext, diagnostics_json};
+use crate::output::OutputContext;
 use tree::{SceneTree, TreeNode};
 
 pub(super) fn run(
@@ -28,18 +32,24 @@ pub(super) fn run(
     if args.deps {
         return discovery::list_dependencies(&args, cancellation, output);
     }
-    let importer = importer(
-        args.import.strict,
-        args.import.gltf_strict_preset,
-        (&args.import.limits).into(),
-        args.scene,
+    let pairs = recipe_input::param_pairs(&args.params)?;
+    let report = recipe_input::load_scene(
+        &args.input,
+        &pairs,
+        &SceneInputOptions {
+            quality: args.quality.unwrap_or_default(),
+            import: &args.import,
+            scene: args.scene,
+            human: !args.json,
+            progress: args.progress && !output.quiet(),
+        },
         cancellation,
-    );
-    let importer = with_import_progress(importer, args.progress && !output.quiet());
-    let report = read(&importer, &args.input, args.scene, !args.json, output)?;
+        output,
+    )?;
     let features = args.features.then(|| report.scene.inspect_features());
     let quality = args
         .quality
+        .is_some()
         .then(|| analyze_scene_quality_with_cancellation(&report.scene, Some(cancellation)))
         .transpose()
         .map_err(|error| format!("inspect quality {}: {error}", args.input.display()))?;
@@ -118,7 +128,7 @@ fn write_parts(
 }
 
 fn write_json(
-    report: &ImportReport,
+    report: &SceneInput,
     features: Option<&SceneFeatureReport>,
     quality: Option<&MeshQualityReport>,
     tree: Option<&SceneTree<'_>>,
@@ -153,10 +163,7 @@ fn write_json(
         ("scene_space", json!(scene.space)),
         ("bounds", bounds.unwrap_or(Value::Null)),
         ("counts", Value::from_iter(summary_counts(scene))),
-        (
-            "diagnostics",
-            Value::Array(diagnostics_json(&report.diagnostics)),
-        ),
+        ("diagnostics", Value::Array(report.diagnostics.clone())),
     ]);
     out.json(&JsonReport {
         summary,
@@ -171,7 +178,7 @@ fn write_json(
 }
 
 fn write_text(
-    report: &ImportReport,
+    report: &SceneInput,
     features: Option<&SceneFeatureReport>,
     quality: Option<&MeshQualityReport>,
     tree: Option<&SceneTree<'_>>,

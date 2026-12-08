@@ -76,7 +76,8 @@ impl FsModuleResolver {
         &self.root_dir
     }
 
-    fn read(&self, id: &str, max_bytes: usize) -> Result<String, String> {
+    /// Resolves a canonical module ID to a regular file confined to the module root.
+    pub fn canonical_path(&self, id: &str) -> Result<PathBuf, String> {
         if !super::is_canonical_file_id(id) {
             return Err("invalid canonical module ID".into());
         }
@@ -91,6 +92,11 @@ impl FsModuleResolver {
         {
             return Err("module path must identify a regular file".into());
         }
+        Ok(path)
+    }
+
+    fn read(&self, id: &str, max_bytes: usize) -> Result<String, String> {
+        let path = self.canonical_path(id)?;
         let file = File::open(path).map_err(|error| error.to_string())?;
         let mut source = String::new();
         file.take((max_bytes as u64).saturating_add(1))

@@ -125,6 +125,25 @@ fn render() -> Value {
     )
 }
 
+pub(super) fn render_query() -> Value {
+    let render = render();
+    let fields = &render["properties"];
+    json!({
+        "revision": revision(),
+        "mode": fields["mode"],
+        "layout": nullable(string_enum(&["quad", "ortho-quad", "ortho_quad", "single"])),
+        "view": fields["view"],
+        "size": nullable(json!({"type":"integer", "minimum":2, "maximum":2048})),
+        "vlm_hud": flag(),
+        "section_plane": nullable(json!({"type":"string", "description":"World cut coordinate such as +z=12.5mm"})),
+        "focus_part": fields["focus_part"],
+        "ghost_alpha": fields["ghost_alpha"],
+        "ssao": flag(),
+        "no_grid": flag(),
+        "no_overlay": flag(),
+    })
+}
+
 fn visual_diff_render() -> Value {
     let disabled = nullable(json!({"const": false}));
     object(

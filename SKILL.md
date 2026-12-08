@@ -1,11 +1,13 @@
 ---
 name: baozi
-description: Build 3D assets from procedural Recipe v1 JSON. Edit and verify recipes in persistent sessions, or audit, preview, compare, convert, and condition assets for engine delivery with the `baozi` CLI.
+description: Build and inspect 3D assets and procedural BZI or Recipe v1 JSON. Check parameters, audit geometry, render previews, compare configurations, edit sessions through CLI or MCP, and condition assets for engine delivery with Baozi.
 ---
 
 # Baozi 3D Asset CLI Skill
 
 Read `baozi` reports from stdout with `--json` and check the process status. Progress and operational errors go to stderr.
+
+Exit status is `0` for success, `1` for a build, lint, check, or other operation failure, `2` for usage errors, `3` for a diff mismatch or inconclusive visual comparison, and `130` for interruption.
 
 ## Install or Locate `baozi`
 
@@ -52,7 +54,7 @@ Use `sweep` for a profile along a path, `loft` for a solid between sections, `sh
 
 Select faces with `top`, `bottom`, `sides`, or `from("body")` (JSON `{"from_part":"body"}`), and edges with `boolean_seam`, `on_seam("body", "tool")`, `sharp`, `vertical`, `horizontal`, `top_rim`, or `bottom_rim`. Use definition names for origins and `non_empty` assertions to verify selections. Place a part with `lid | align(housing, y: {source: min, target: max, offset: 3mm})`. For logical polygon-face-weighted normals, compile with `--normal-weighting face-weighted`. The default is `triangle-area`. [Hard-surface operations](docs/bzi-language.md#face-operations-and-alignment)
 
-Run `baozi check model.bzi --json` for static diagnostics and `baozi fmt --check model.bzi` for formatting verification. `baozi fmt model.bzi` formats in place. Recipe v1 JSON also works with `check`, `build`, and `session apply`. Use `length` and `angle` for physical BZI parameters. Save this example beside `scan.glb`, or select its directory with `--asset-root`. [BZI language reference](docs/bzi-language.md)
+Run `baozi check model.bzi --sweep-params --json` for static diagnostics at each bounded parameter's minimum, default, and maximum. Read `param_sweep` and correct any failing cases. Use `baozi fmt --check model.bzi` for formatting verification and `baozi fmt model.bzi` to format in place. `check`, `build`, `inspect`, `lint`, `render`, `diff`, and `session apply` accept `.bzi` or Recipe v1 `.json` inputs and `-P KEY=VALUE` (`--param`). Use `length` and `angle` for physical BZI parameters. Save this example beside `scan.glb`, or select its directory with `--asset-root`. [BZI language reference](docs/bzi-language.md)
 
 ```text
 bzi 1
@@ -103,7 +105,11 @@ Use `--dry-run` on `session apply`, `session edit`, `session build`, or `session
 
 In a `SessionReceipt`, check `head` and `committed` for the original outcome and `replayed` for an idempotent retry. Read `gate_failures` when verification rejects an operation. If `committed` is true and `materialization.status` is `failed`, retry delivery with `session materialize` using an artifact ID from the receipt. `session gc`, `session recover`, and `describe` return command-specific reports. [Session JSON reports](crates/baozi-cli/README.md#session-json-reports)
 
-For a stdio client, launch `baozi mcp --session work.session`. Send `initialize`, confirm the selected protocol version, and send `notifications/initialized` before requesting tools. The server echoes `2024-11-05` or `2025-03-26` and proposes `2025-03-26` for other offers. Only `2025-03-26` supports batches. Configure `--asset-root` or `--export-root` for native file access within directories pinned at startup. Use `query` with `{"action":"describe","op":"patch_def_field"}` for the same operation reference as `baozi describe patch_def_field --json`. [MCP reference](crates/baozi-cli/README.md#mcp-over-stdio)
+For a stdio client, launch `baozi mcp --session work.session`. Send `initialize`, confirm the selected protocol version, and send `notifications/initialized` before requesting tools. The server echoes `2024-11-05` or `2025-03-26` and proposes `2025-03-26` for other offers. Only `2025-03-26` supports batches. Configure `--asset-root` or `--export-root` for native file access within directories pinned at startup. The tool catalog contains `edit`, `history`, `query`, and `build`, with a 6,144-byte budget. Use `query` with `{"action":"describe","op":"patch_def_field"}` for the same operation reference as `baozi describe patch_def_field --json`. Follow the usage hint in a JSON-RPC `INVALID_PARAMS` error when correcting a call. [MCP reference](crates/baozi-cli/README.md#mcp-over-stdio)
+
+For disk-based iteration, launch `baozi mcp --session work.session --init --recipe main.bzi --asset-root . --export-root .`. The entry binding also persists when applying a BZI file with `session apply`. Local modules are confined to the entry directory. A writable MCP server absorbs changed source contents into an `external_sync` commit before tool calls. Read the new `head` before editing against an exact precondition. Use undo to restore the prior revision. Its disk marker persists until the next source change. Use `edit` with one `write_module` operation containing `path` and `content` to replace an imported file and verify its complete recipe in one commit. [Disk synchronization](crates/baozi-cli/README.md#disk-recipe-synchronization)
+
+Call `query` with `{"action":"render","mode":"shaded","layout":"ortho-quad","vlm_hud":true}` to obtain a PNG and metric bounds without a new commit. Read the JSON receipt in `content[0].text`, inspect `data.bounds.extents_mm` and `data.diagnostics`, and view the subsequent MCP `image` content items. Render queries accept `revision`, `view`, `size`, `section_plane`, `focus_part`, `ghost_alpha`, `ssao`, `no_grid`, and `no_overlay`. Build and edit previews also return native image content. Each response attaches at most four PNGs and 4 MiB of raw image bytes. If `inline_images.truncated` is true, retrieve the remaining retained outputs with `query` `read_artifact`. [Native preview results](crates/baozi-cli/README.md#native-preview-results)
 
 ## Core Agent Workflow
 
@@ -116,6 +122,8 @@ baozi lint input.glb --target web --json
 ```
 
 Read `findings[].code` and `hint`, then check `metrics` for signed volume, `min_up_meters`, and physical extents. Use `images` for header-level texture dimensions, usages, and external references. Add `--for-export usdz` or another output extension to see exact export loss codes. Use `--fail-on warning` to gate delivery on warnings and errors. Lint writes its report even when findings make it exit `1`.
+
+For recipes, audit the source directly with `baozi lint model.bzi -P width=30mm --quality draft --check-contacts --kinematic-sweep --json`. When a finding includes `suggested_render_args`, append the array to `baozi render model.bzi preview.png` with the same parameter overrides. Build JSON exposes these arguments in modeling diagnostics and `lint.findings` as well.
 
 Add `--check-contacts` for narrow-phase penetration, touch, and clearance checks. Inspect `contacts.status_counts` and `contacts.pairs` (under `lint` for builds). Set `--contact-tolerance METERS` and `--near-gap METERS` to tune the thresholds, or add `--warn-on-near-gap` to raise non-exempted near gaps to warnings. The warning flag requires `--check-contacts`. The distance thresholds also work with `build --render PATH --mode contact`. A mating exemption never hides a penetration.
 
@@ -130,6 +138,8 @@ Open the previews to check silhouette, orientation, ground contact, and backface
 Use `--mode clay --ssao` for occlusion shading and `--mode part-id --show-dimensions` for distinct mesh occurrence colors, a legend, and metric dimensions. The same flags work with `--render` on builds and session outputs. Session JSON uses `part_id`, `ssao`, and `show_dimensions`. Keep visual comparisons in clay, normals, or albedo with the effects disabled.
 
 Use `--studio-ibl --mode shaded` for studio lighting and `--orbit AZ,EL` for a custom view in degrees. Use the case-sensitive occurrence path with `--focus-part NAME`, set context opacity with `--ghost-alpha`, and section the scene with `--clip-plane NX,NY,NZ,OFFSET` in world meters. These flags also work with session `--render` outputs. [Preview options](crates/baozi-cli/README.md#render)
+
+Use `--section-plane +z=12.5mm` to render a hatched cut through closed solids with `render` or `build --render`. If `render.section_plane_outside_bounds` appears, read its `min_mm`, `max_mm`, and `coordinate_mm` and adjust the cut to the reported world bounds. Use `--layout ortho-quad --vlm-hud` for calibrated orthographic views.
 
 With multiple modes, a trailing `/` or an existing directory writes one `<mode>.png` per mode. Use `--render quad/ --mode shaded,normals` on `build`, `session apply`, or `session build` to select the same naming. Dry runs plan these paths without creating the directory.
 
@@ -171,8 +181,10 @@ Targets default to the `quality` pipeline, triangulation, normals, MikkTSpace ta
 - `baozi inspect input.gltf --deps --json` lists authored external dependencies without importing geometry.
 - `baozi inspect input.glb --parts` lists occurrence paths for `--focus-part`. With `--json`, read `occurrences`.
 - `baozi inspect input.glb --quality --features --tree --json` expands topology metrics, coordinate conventions, and scene attachments.
+- `baozi inspect model.bzi --parts --json` inspects compiled recipe geometry. Use `--deps` for recursive local module and kitbash references, `--scenes` for the default scene at index `0`, and `--quality draft` for cheaper surface baking.
 - `baozi check a.glb b.fbx c.obj --strict --json` writes one batch report with each file's result and exits `1` if any file fails.
 - `baozi diff before.glb after.glb --pose-at 0.5 --clip 0 --tolerance 0.001 --json` compares scene structure and sampled poses.
+- `baozi diff gripper.bzi gripper.bzi --left-param open=0mm --right-param open=30mm --json` compares two parameter configurations in memory. Per-side overrides take precedence over `-P`.
 
 ### Verify visual fidelity after conversion
 

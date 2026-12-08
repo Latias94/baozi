@@ -1,14 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::artifact;
+use baozi_eval::preview::{PreviewLayout, PreviewMode, PreviewReport};
+use serde_json::{Value, json};
+
+use crate::artifact::{self, StagedArtifacts};
 use crate::audit::Evaluation;
 use crate::build::RunOptions;
 use crate::error::invalid;
-use crate::history::{HeadManifest, find_revision, load_commit, read_revision};
+use crate::history::{
+    HeadManifest, find_revision, load_commit, read_revision, read_revision_with_inputs,
+};
 use crate::store::{Maintenance, valid_id};
 use crate::{
-    BuildOutputs, ChangedParts, QueryKind, SessionArtifactRef, SessionControl, SessionError,
-    SessionErrorKind, SessionReceipt, registry,
+    ArtifactRole, BuildOutputs, ChangedParts, PoseRequest, QueryKind, RenderQuery,
+    SessionArtifactRef, SessionControl, SessionError, SessionErrorKind, SessionReceipt,
+    audit::PreparedScene, registry,
 };
 
 impl Evaluation<'_, '_> {
@@ -123,9 +129,121 @@ impl Evaluation<'_, '_> {
                 receipt.artifacts = result;
                 serde_json::Value::Null
             }
+            QueryKind::Render(request) => return self.query_render(request, receipt),
         };
         Ok(receipt)
     }
+
+    fn query_render(
+        &self,
+        request: RenderQuery,
+        mut receipt: SessionReceipt,
+    ) -> Result<SessionReceipt, SessionError> {
+        let (config, inspection) = request.preview_options()?;
+        let selected = find_revision(self.store, self.head, &request.revision)?;
+        let id = selected
+            .revision_id()
+            .ok_or_else(|| not_found("selected history state has no recipe"))?;
+        let (revision, mut inputs) =
+            read_revision_with_inputs(self.store, Some(id))?.expect("presence checked");
+        let result = (|| {
+            let build = self.compile_locked(&revision, false)?;
+            let mut prepared = PreparedScene::new(build, Default::default());
+            self.prepare_scene(&mut prepared, &PoseRequest::default(), false)?;
+            if config.mode == PreviewMode::Contact || config.show_vlm_hud {
+                self.contacts(&mut prepared, &Default::default())?;
+            }
+            let preview = self.render_preview(&mut prepared, config, &inspection, false)?;
+            let meters_per_unit = prepared
+                .build
+                .scene
+                .space
+                .unit_scale_to_meters
+                .unwrap_or(1.0);
+            receipt.data = preview_summary(&request, id, meters_per_unit, &preview.report);
+            let warning = inspection
+                .section_plane
+                .and_then(|plane| plane.outside_bounds(&preview.report.coverage, meters_per_unit));
+            receipt.data["diagnostics"] = warning.map_or_else(
+                || json!([]),
+                |warning| {
+                    let mut entry = json!(warning);
+                    entry["message"] = json!(warning.to_string());
+                    json!([entry])
+                },
+            );
+            receipt.build_key = Some(prepared.build.build_key);
+            let png = self.host.encode_png(&preview.image)?;
+            if png.len() > self.budget.max_artifact_bytes {
+                return Err(SessionError::new(
+                    SessionErrorKind::BudgetExceeded,
+                    "preview exceeds the artifact byte budget",
+                ));
+            }
+            self.control.check()?;
+            if !self.dry_run && !self.store.is_read_only() && self.budget.max_ephemeral_pins != 0 {
+                inputs.merge(prepared.build.input_protection);
+                let mut artifacts = StagedArtifacts::default();
+                artifacts.add_source_revision(id);
+                artifacts.push(
+                    self.budget,
+                    ArtifactRole::Preview,
+                    "preview.png".into(),
+                    png.clone(),
+                )?;
+                receipt.artifacts = artifacts.stage(
+                    self.store,
+                    &self.head.public.store_instance_id,
+                    &inputs,
+                    false,
+                )?;
+                self.pin_outputs(&mut receipt)?;
+            }
+            receipt.preview_png = Some(png);
+            Ok(())
+        })();
+        match result {
+            Ok(()) => Ok(receipt),
+            Err(error) => self.rejected(&mut receipt, error),
+        }
+    }
+}
+
+fn preview_summary(
+    request: &RenderQuery,
+    id: &str,
+    meters_per_unit: f64,
+    report: &PreviewReport,
+) -> Value {
+    let coverage = &report.coverage;
+    let bounds = coverage
+        .bounds_min
+        .zip(coverage.bounds_max)
+        .map(|(min, max)| {
+            let to_mm = |value| value * meters_per_unit * 1000.0;
+            let extents = std::array::from_fn::<_, 3, _>(|axis| to_mm(max[axis] - min[axis]));
+            json!({"min_mm": min.map(to_mm), "max_mm": max.map(to_mm), "extents_mm": extents})
+        });
+    let layout = match report.layout {
+        PreviewLayout::Quad => "quad",
+        PreviewLayout::OrthoQuad => "ortho-quad",
+        PreviewLayout::Single(_) => "single",
+        _ => "unknown",
+    };
+    json!({
+        "recipe_rev": id, "bounds": bounds, "mode": request.mode, "layout": layout,
+        "view": (layout == "single").then(|| request.view.unwrap_or(crate::RenderView::Iso)),
+        "camera": "orthographic", "width": report.width, "height": report.height,
+        "coverage": {
+            "covered_pixel_count": coverage.covered_pixel_count,
+            "total_pixel_count": coverage.total_pixel_count,
+            "backfacing_pixel_count": coverage.backfacing_pixel_count,
+            "section_cap_pixels": coverage.section_cap_pixels,
+        },
+        "panels": report.panels.iter().map(|panel| json!({
+            "view": panel.view.label().to_ascii_lowercase(), "covered_pixels": panel.covered_pixels,
+        })).collect::<Vec<_>>(),
+    })
 }
 
 pub(crate) fn lookup_artifacts(

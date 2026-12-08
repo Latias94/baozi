@@ -2,7 +2,11 @@
 
 use std::time::Duration;
 
-use baozi::session::{Session, SessionControl, registry};
+use baozi::session::{
+    ArtifactRole, BuildAction, QueryKind, Session, SessionControl, SessionReceipt, SessionRequest,
+    registry,
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json, value::RawValue};
 
@@ -114,14 +118,32 @@ fn call(
     }
     let request = match registry::parse_tool(&call.name, arguments) {
         Ok(request) => request,
-        Err(error) => return Body::error(INVALID_PARAMS, error.message),
+        Err(error) => {
+            return Body::error(
+                INVALID_PARAMS,
+                format!("{}. {}", error.message, usage(&call.name, arguments)),
+            );
+        }
+    };
+    let inline_outputs = match &request {
+        SessionRequest::Edit(_) | SessionRequest::Query(QueryKind::Render(_)) => true,
+        SessionRequest::Build(build) => build.action == BuildAction::Build,
+        _ => false,
     };
     match control
         .check()
         .and_then(|()| roots.check(&request))
-        .and_then(|()| session.execute(request, control))
+        .and_then(|()| super::disk::execute(request, session, control, roots))
     {
-        Ok(receipt) => tool_result(&receipt, receipt_failed(&receipt)),
+        Ok(receipt) => {
+            let failed = receipt_failed(&receipt);
+            let images = if inline_outputs && !failed {
+                InlineImages::for_receipt(&receipt, session, control)
+            } else {
+                InlineImages::default()
+            };
+            tool_result(&receipt, failed, images)
+        }
         Err(error) => {
             let report_control = SessionControl {
                 lock_timeout: Duration::from_millis(50),
@@ -129,18 +151,125 @@ fn call(
                 ..SessionControl::default()
             };
             let head = session.head(&report_control).ok();
-            tool_result(&error_report(&error, head.as_ref()), true)
+            tool_result(
+                &error_report(&error, head.as_ref()),
+                true,
+                InlineImages::default(),
+            )
         }
     }
 }
 
-fn tool_result(value: &impl Serialize, is_error: bool) -> Body {
-    match serde_json::to_string(value) {
-        Ok(text) => {
-            Body::result(json!({"content": [{"type": "text", "text": text}], "isError": is_error}))
+fn usage(tool: &str, arguments: &RawValue) -> String {
+    let Some(operation) = registry::tools().into_iter().find(|op| op.name == tool) else {
+        return "Usage: name edit, history, query, or build".into();
+    };
+    let args: Value = serde_json::from_str(arguments.get()).unwrap_or_default();
+    let action = args["action"].as_str();
+    let branch = operation.schema["oneOf"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|branch| {
+            action.is_some() && branch["properties"]["action"]["const"].as_str() == action
+        });
+    if let Some(branch) = branch {
+        let action = action.expect("matched action");
+        let required = branch["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|&key| key != "action")
+            .collect::<Vec<_>>();
+        let mut hint = format!("Usage: {tool} with action={action}");
+        if !required.is_empty() {
+            hint.push_str(&format!(" and required keys {}", required.join(", ")));
         }
-        Err(error) => Body::error(INTERNAL_ERROR, error.to_string()),
+        return hint;
     }
+    if tool == "edit" {
+        return "Usage: edit with request_id, expected_head (e.g. force_latest), and a nonempty ops array".into();
+    }
+    let actions = &operation
+        .fields
+        .iter()
+        .find(|field| field.path == "action")
+        .expect("tool actions")
+        .values;
+    format!("Usage: {tool} with action={}", actions.join("|"))
+}
+
+#[derive(Default)]
+struct InlineImages {
+    content: Vec<Value>,
+    bytes: usize,
+    omitted: usize,
+}
+
+impl InlineImages {
+    const COUNT_LIMIT: usize = 4;
+    const BYTE_LIMIT: usize = 4 * 1024 * 1024;
+
+    fn for_receipt(receipt: &SessionReceipt, session: &Session, control: &SessionControl) -> Self {
+        let mut images = Self::default();
+        if let Some(png) = &receipt.preview_png {
+            images.push(png);
+            return images;
+        }
+        for artifact in receipt.artifacts.iter().filter(|artifact| {
+            matches!(
+                artifact.role,
+                ArtifactRole::Preview | ArtifactRole::VisualDiff
+            )
+        }) {
+            let remaining = Self::BYTE_LIMIT - images.bytes;
+            if artifact.byte_len > remaining as u64 || images.content.len() == Self::COUNT_LIMIT {
+                images.omitted += 1;
+                continue;
+            }
+            match session.read_artifact_bytes(
+                &artifact.artifact_id,
+                &artifact.store_instance_id,
+                remaining,
+                control,
+            ) {
+                Ok(raw) => images.push(&raw.bytes),
+                Err(_) => images.omitted += 1,
+            }
+        }
+        images
+    }
+
+    fn push(&mut self, png: &[u8]) {
+        if self.content.len() == Self::COUNT_LIMIT
+            || png.len() > Self::BYTE_LIMIT - self.bytes
+            || !png.starts_with(b"\x89PNG\r\n\x1a\n")
+        {
+            self.omitted += 1;
+            return;
+        }
+        self.bytes += png.len();
+        self.content
+            .push(json!({"type": "image", "mimeType": "image/png", "data": STANDARD.encode(png)}));
+    }
+}
+
+fn tool_result(value: &impl Serialize, is_error: bool, images: InlineImages) -> Body {
+    let text = if images.omitted == 0 {
+        serde_json::to_string(value)
+    } else {
+        serde_json::to_value(value).and_then(|mut metadata| {
+            metadata["inline_images"] = json!({"truncated": true, "attached": images.content.len(), "omitted": images.omitted});
+            serde_json::to_string(&metadata)
+        })
+    };
+    let Ok(text) = text else {
+        return Body::error(INTERNAL_ERROR, "serialize tool receipt");
+    };
+    let mut content = vec![json!({"type": "text", "text": text})];
+    content.extend(images.content);
+    Body::result(json!({"content": content, "isError": is_error}))
 }
 
 fn tool_list() -> Value {
