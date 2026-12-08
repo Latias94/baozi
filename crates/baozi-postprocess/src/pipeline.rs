@@ -434,12 +434,16 @@ impl Pipeline {
             .flags
             .contains(Flags::SPLIT_LARGE_MESHES)
             .then_some(self.split_meshes.max_vertices);
-        let mesh_optimization = OptimizeMeshes::default().with_max_vertices(mesh_vertex_limit);
-        let batch_materials = BatchMaterials::default().with_max_vertices(mesh_vertex_limit);
+        let batch_for_gltf = self.target_space == Some(SceneSpace::GLTF)
+            && self.flags.contains(Flags::OPTIMIZE_MESHES);
+        let mesh_optimization = OptimizeMeshes::default()
+            .with_max_vertices(mesh_vertex_limit)
+            .with_placement_topology_preserved(batch_for_gltf);
+        let batch_materials = BatchMaterials::default()
+            .with_max_vertices(mesh_vertex_limit)
+            .for_gltf_output();
         let gltf_batching: [&dyn PostProcessPass; 2] = [&PackDecalAtlas, &batch_materials];
-        let material_batching = if self.target_space == Some(SceneSpace::GLTF)
-            && self.flags.contains(Flags::OPTIMIZE_MESHES)
-        {
+        let material_batching = if batch_for_gltf {
             gltf_batching.as_slice()
         } else {
             &[]

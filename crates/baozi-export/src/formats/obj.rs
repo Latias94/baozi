@@ -18,7 +18,7 @@ use crate::context::EncodeProgress;
 use crate::util::{PlacementName, placements, reverse_winding_for_ccw_cross, warn_flattened_scene};
 use crate::{ExportContext, ExportError, ExportErrorKind, ExportFormatInfo, FormatExporter};
 
-/// Exports Wavefront geometry and, when the destination supports them, material and image sidecars.
+/// Exports visible Wavefront geometry and, when supported, material and image sidecars.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ObjExporter;
 
@@ -52,14 +52,6 @@ impl FormatExporter for ObjExporter {
         if scene.name.is_some() {
             ctx.warn_loss("obj.scene_name", "OBJ cannot declare a scene name")?;
         }
-        if scene
-            .meshes
-            .iter()
-            .any(|mesh| mesh.name.as_deref() == Some(""))
-        {
-            ctx.warn_loss("obj.object_name", "OBJ cannot declare an empty mesh name")?;
-        }
-
         let flip_v = space.uv_origin == Some(UvOrigin::TopLeft);
         let mut objects = Vec::new();
         let mut names = HashMap::new();
@@ -67,10 +59,21 @@ impl FormatExporter for ObjExporter {
         let mut totals = Indices::default();
         let mut elements = 0_u64;
         let mut has_smoothing_state = false;
+        let mut warned_empty_mesh_name = false;
         let worlds = scene.compute_world_transforms();
         for placement in placements(scene, &worlds) {
             ctx.check_cancelled()?;
+            if placement
+                .instance
+                .is_some_and(|id| !scene[id].collision_role.is_visual())
+            {
+                continue;
+            }
             let mesh = &scene[placement.mesh];
+            if !warned_empty_mesh_name && mesh.name.as_deref() == Some("") {
+                ctx.warn_loss("obj.object_name", "OBJ cannot declare an empty mesh name")?;
+                warned_empty_mesh_name = true;
+            }
             let frame = Frame::new(placement.transform, space)?;
             let mut geometry = Vec::new();
             for primitive in &mesh.primitives {
@@ -146,6 +149,12 @@ impl FormatExporter for ObjExporter {
                 node.name
                     .as_deref()
                     .is_some_and(|name| !emitted || name.is_empty())
+                    && (node.mesh_instances.is_empty()
+                        || !node.children.is_empty()
+                        || node
+                            .mesh_instances
+                            .iter()
+                            .any(|&id| scene[id].collision_role.is_visual()))
             })
         {
             ctx.warn_loss(

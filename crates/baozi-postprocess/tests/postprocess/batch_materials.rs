@@ -157,6 +157,207 @@ fn bakes_sibling_affines_and_keeps_reflected_attributes_aligned() {
 }
 
 #[test]
+fn batches_static_roots_at_identity_without_disturbing_other_attachments() {
+    for (x, occupied) in [(0.0, false), (0.0, true), (2.0, false), (2.0, true)] {
+        let mut scene = Scene::new();
+        let material = scene.add_material(Material::default());
+        let left = scene.add_root_node(translated(x));
+        let right = scene.add_root_node(translated(5.0));
+        let physics = scene.add_root_node(translated(9.0));
+        let keep = attach(&mut scene, left, vec![triangle(material)]);
+        let proxy = attach(&mut scene, physics, vec![triangle(material)]);
+        scene[proxy].collision_role = GeometryRoleFlags::COLLIDER_ONLY;
+        if occupied {
+            let instance = attach(&mut scene, left, vec![triangle(material)]);
+            scene[instance].collision_role = GeometryRoleFlags::COLLIDER_ONLY;
+        }
+        let absorbed = attach(&mut scene, right, vec![triangle(material)]);
+        if occupied {
+            // Keep the visual placements movable while their owner also carries a collider.
+            scene[keep].collision_role = GeometryRoleFlags::VISUAL;
+            scene[absorbed].collision_role = GeometryRoleFlags::VISUAL;
+        }
+        scene[absorbed].instance_transforms = Some(vec![translated(1.0).transform]);
+        let original = scene.clone();
+        let bounds = scene.compute_bounds_f64();
+
+        batch(&mut scene);
+
+        let owner = if x == 0.0 && !occupied {
+            assert_eq!(scene.roots, [left, right, physics]);
+            left
+        } else {
+            let new_root = NodeId(3);
+            assert_eq!(scene.roots, [left, right, physics, new_root]);
+            new_root
+        };
+        assert_eq!(scene.nodes.len(), scene.roots.len());
+        assert_eq!(scene[owner].transform, AuthoredTransform::IDENTITY);
+        assert_eq!(scene[owner].mesh_instances, [keep]);
+        assert_eq!(scene[keep].node, owner);
+        assert!(scene[right].mesh_instances.is_empty());
+        for id in [left, right, physics] {
+            assert_eq!(
+                scene[id].local_transform_f64(),
+                original[id].local_transform_f64()
+            );
+        }
+        assert_eq!(scene[physics].mesh_instances, [proxy]);
+        assert_eq!(scene[scene[proxy].mesh], original[original[proxy].mesh]);
+        if occupied {
+            let [instance] = scene[left].mesh_instances.as_slice() else {
+                panic!("expected the unbatched collider on its original root");
+            };
+            assert_eq!(scene[*instance].node, left);
+            assert_eq!(
+                scene[*instance].collision_role,
+                GeometryRoleFlags::COLLIDER_ONLY
+            );
+            assert_eq!(
+                scene[scene[*instance].mesh].primitives,
+                [triangle(material)]
+            );
+        }
+        let [draw] = scene[scene[keep].mesh].primitives.as_slice() else {
+            panic!("expected one batched draw");
+        };
+        assert_eq!(draw.face_count(), 2);
+        assert_eq!(draw.positions.get_f64(0), [f64::from(x), 0.0, 0.0]);
+        assert_eq!(draw.positions.get_f64(3), [6.0, 0.0, 0.0]);
+        assert_eq!(scene.compute_bounds_f64(), bounds);
+        scene.validate().unwrap();
+    }
+}
+
+fn unit_box(material: MaterialId) -> Primitive {
+    let mut draw = Primitive::new(
+        TopologyKind::Triangles,
+        vec![
+            [0.0_f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ]
+        .into(),
+    );
+    draw.indices = Some(vec![
+        0, 3, 2, 0, 2, 1, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 0, 4, 7, 0, 7, 3,
+        1, 2, 6, 1, 6, 5,
+    ]);
+    draw.material = Some(material);
+    draw
+}
+
+#[test]
+fn colors_face_edge_and_corner_touching_boxes_into_vertex_disjoint_batches() {
+    for (step, expected_batches) in [
+        (Vec3::new(1.0, 0.0, 0.0), 2),
+        (Vec3::new(1.0, 1.0, 0.0), 2),
+        (Vec3::new(1.0, 1.0, 1.0), 2),
+        (Vec3::new(2.0, 0.0, 0.0), 1),
+    ] {
+        let mut scene = Scene::new();
+        let material = scene.add_material(Material::default());
+        let cube = unit_box(material);
+        let parent = scene.add_root_node(Node::new());
+        for index in 0..4 {
+            let mut node = Node::new();
+            node.transform = AuthoredTransform::Trs {
+                translation: step * index as f32,
+                rotation: Quat::IDENTITY,
+                scale: Vec3::ONE,
+            };
+            let child = scene.add_child_node(parent, node).unwrap();
+            attach(&mut scene, child, vec![cube.clone()]);
+        }
+
+        batch(&mut scene);
+
+        assert_eq!(
+            scene.mesh_instances.len(),
+            expected_batches,
+            "step {step:?}"
+        );
+        assert_eq!(scene.meshes.len(), expected_batches);
+        for mesh in &scene.meshes {
+            let [draw] = mesh.primitives.as_slice() else {
+                panic!("expected one draw per batch");
+            };
+            // Keep each closed box intact, with no shared positions for the topology weld.
+            let boxes = 4 / expected_batches;
+            assert_eq!(draw.face_count(), boxes * cube.face_count());
+            let vertices = draw.positions.as_f32().unwrap();
+            assert_eq!(vertices.len(), boxes * 8);
+            let unique: std::collections::HashSet<_> = vertices
+                .iter()
+                .map(|point| point.map(|v| if v == 0.0 { 0 } else { v.to_bits() }))
+                .collect();
+            assert_eq!(unique.len(), vertices.len());
+            for (index, corners) in draw.indices.as_ref().unwrap().chunks_exact(36).enumerate() {
+                assert!(
+                    corners.iter().copied().eq(cube
+                        .indices
+                        .as_ref()
+                        .unwrap()
+                        .iter()
+                        .map(|corner| corner + 8 * index as u32))
+                );
+            }
+        }
+        scene.validate().unwrap();
+    }
+}
+
+#[test]
+fn checks_all_materials_when_a_draw_would_connect_two_placement_components() {
+    let mut scene = Scene::new();
+    let [red, blue, green, yellow] =
+        std::array::from_fn(|_| scene.add_material(Material::default()));
+    let parent = scene.add_root_node(Node::new());
+    let offset_draw = |material, x| {
+        let mut draw = triangle(material);
+        let Positions::F32(points) = &mut draw.positions else {
+            unreachable!();
+        };
+        for point in points {
+            point[0] += x;
+        }
+        draw
+    };
+    let mut coincident = offset_draw(yellow, 2.0);
+    coincident.positions = coincident
+        .positions
+        .to_f64_vec()
+        .into_iter()
+        .map(|[x, y, _]| [x, y, -0.0])
+        .collect::<Vec<_>>()
+        .into();
+    for draws in [
+        vec![offset_draw(red, 0.0), offset_draw(green, 2.0)],
+        vec![offset_draw(blue, 4.0), coincident],
+        vec![offset_draw(red, 6.0), offset_draw(blue, 8.0)],
+    ] {
+        let node = scene.add_child_node(parent, Node::new()).unwrap();
+        attach(&mut scene, node, draws);
+    }
+
+    batch(&mut scene);
+
+    assert_eq!(scene.meshes.len(), 2);
+    let draw_counts: Vec<_> = scene
+        .meshes
+        .iter()
+        .map(|mesh| mesh.primitives.len())
+        .collect();
+    assert_eq!(draw_counts, [2, 3]);
+    scene.validate().unwrap();
+}
+
+#[test]
 fn retains_placements_when_baking_would_collapse_a_triangle() {
     let mut scene = Scene::new();
     let material = scene.add_material(Material::default());
@@ -172,6 +373,33 @@ fn retains_placements_when_baking_would_collapse_a_triangle() {
 
     assert_eq!(scene, original);
     assert_eq!(scene.compute_bounds_f64().unwrap().1[0], 1.0);
+}
+
+#[test]
+fn keeps_root_shells_separate_when_translation_would_round_away_their_gap() {
+    let mut scene = Scene::new();
+    let first_material = scene.add_material(Material::default());
+    let second_material = scene.add_material(Material::default());
+    let boxes =
+        [(first_material, -4.0, 0.0), (second_material, 0.25, 4.0)].map(|(material, min, max)| {
+            let mut draw = unit_box(material);
+            let Positions::F32(points) = &mut draw.positions else {
+                unreachable!()
+            };
+            for point in points {
+                point[0] = if point[0] == 0.0 { min } else { max };
+            }
+            draw
+        });
+    let translated = scene.add_root_node(translated(16_777_216.0));
+    attach(&mut scene, translated, boxes.into());
+    let distant = scene.add_root_node(Node::new());
+    attach(&mut scene, distant, vec![unit_box(first_material)]);
+    let original = scene.clone();
+
+    batch(&mut scene);
+
+    assert_eq!(scene, original);
 }
 
 #[test]

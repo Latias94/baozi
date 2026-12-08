@@ -13,6 +13,49 @@ fn run(directory: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn recipe_dependencies_include_unique_decal_and_texture_images() {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    fs::write(
+        dir.join("part.bzi"),
+        "bzi 1\npart shape() -> shape { external_part(\"parts/fitting.glb\") }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("main.bzi"),
+        r#"bzi 1
+use "./part.bzi" as kit
+texture raster = image { path: "./assets/texture.png" }
+texture vector = svg { path: "assets/texture.svg", width: 8, height: 8 }
+texture duplicate = image { path: "./assets/texture.png" }
+body = box(30mm, 2mm, 30mm)
+fitting = kit.shape()
+raster_card = body | project_decal(top, planar { origin: [0mm, 1mm, 0mm], u_axis: [1, 0, 0], v_axis: [0, 0, -1], width: 20mm, height: 20mm, max_depth: 1mm, front_facing_only: true }, image { path: "assets/decal.png" }, 64, 2)
+vector_card = raster_card | project_decal(top, planar { origin: [0mm, 1mm, 0mm], u_axis: [1, 0, 0], v_axis: [0, 0, -1], width: 20mm, height: 20mm, max_depth: 1mm, front_facing_only: true }, svg { path: "assets/decal.svg" }, 64, 2)
+root { source: vector_card }
+root { source: fitting }
+"#,
+    )
+    .unwrap();
+
+    let output = run(dir, &["inspect", "main.bzi", "--deps", "--json"]);
+
+    assert!(output.status.success(), "{output:?}");
+    let dependencies: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        dependencies,
+        json!([
+            {"kind": "module", "reference": "part.bzi", "resolved": "part.bzi", "required": true},
+            {"kind": "model_part", "reference": "parts/fitting.glb", "resolved": "parts/fitting.glb", "required": true},
+            {"kind": "image", "reference": "./assets/texture.png", "resolved": "assets/texture.png", "required": true},
+            {"kind": "image", "reference": "assets/decal.png", "resolved": "assets/decal.png", "required": true},
+            {"kind": "image", "reference": "assets/decal.svg", "resolved": "assets/decal.svg", "required": true},
+            {"kind": "image", "reference": "assets/texture.svg", "resolved": "assets/texture.svg", "required": true},
+        ])
+    );
+}
+
+#[test]
 fn inspect_only_adds_feature_details_when_requested() {
     let directory = tempfile::tempdir().unwrap();
     fs::write(

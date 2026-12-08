@@ -39,11 +39,17 @@ pub(super) fn format(path: &Path) -> FormatInfo {
     }
 }
 
+pub(super) struct DependencyReferences {
+    pub(super) modules: BTreeSet<PathBuf>,
+    pub(super) model_parts: BTreeSet<String>,
+    pub(super) images: BTreeSet<String>,
+}
+
 pub(super) fn dependency_references(
     path: &Path,
     params: &[(String, String)],
     cancellation: &CancellationToken,
-) -> Result<(Vec<PathBuf>, BTreeSet<String>), Box<dyn Error>> {
+) -> Result<DependencyReferences, Box<dyn Error>> {
     let budget = cli_model_budget();
     let templates = TemplateBudget::default();
     let (format, bytes) = read(
@@ -70,16 +76,25 @@ pub(super) fn dependency_references(
                 .recipe
         }
     };
-    let refs = recipe
-        .defs
-        .values()
-        .filter_map(|def| match def {
+    let mut model_parts = BTreeSet::new();
+    let mut images = BTreeSet::new();
+    for def in recipe.defs.values() {
+        match def {
             NodeDef::ExternalPart { logical_ref } | NodeDef::ExternalSolid { logical_ref, .. } => {
-                Some(logical_ref.clone())
+                model_parts.insert(logical_ref.clone());
             }
-            _ => None,
-        })
-        .collect();
+            NodeDef::ProjectDecal { pattern, .. } => {
+                images.extend(pattern.image_ref().map(str::to_owned));
+            }
+            _ => {}
+        }
+    }
+    images.extend(
+        recipe
+            .textures
+            .values()
+            .filter_map(|texture| texture.image_ref().map(str::to_owned)),
+    );
     let root = path.parent().ok_or("recipe has no parent directory")?;
     let modules = modules
         .into_inputs()
@@ -90,10 +105,12 @@ pub(super) fn dependency_references(
                 .expect("module under canonical root")
                 .to_owned()
         })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
         .collect();
-    Ok((modules, refs))
+    Ok(DependencyReferences {
+        modules,
+        model_parts,
+        images,
+    })
 }
 
 pub(super) struct FileCompileOptions {

@@ -31,6 +31,7 @@ mod simplify;
 mod space;
 mod split_bones;
 mod split_meshes;
+mod surface_positions;
 mod tangents;
 pub(crate) mod topology;
 mod transcode_images;

@@ -64,31 +64,29 @@ pub(super) fn list_dependencies(
 ) -> Result<(), Box<dyn Error>> {
     if is_recipe(&args.input) {
         let path = args.input.canonicalize()?;
-        let (modules, refs) = recipe_input::dependency_references(
+        let refs = recipe_input::dependency_references(
             &path,
             &recipe_input::param_pairs(&args.params)?,
             cancellation,
         )?;
-        let entries = modules.into_iter().map(|path| {
-            let path = path.to_string_lossy().replace('\\', "/");
-            json!({"kind":"module", "reference": path, "resolved":path, "required":true})
-        }).chain(refs.into_iter().map(|reference| {
-            json!({"kind":"model_part", "reference":reference, "resolved":AssetPath::new(&reference).ok().map(|path| path.as_str().to_owned()), "required":true})
-        })).collect::<Vec<_>>();
-        if args.json {
-            out.json(&entries)?;
-        } else if !out.quiet() {
-            for entry in entries {
-                writeln!(
-                    out.stdout(),
-                    "{}\trequired\t{}\t{}",
-                    entry["kind"].as_str().unwrap(),
-                    entry["reference"].as_str().unwrap(),
-                    entry["resolved"].as_str().unwrap_or("(unresolved)")
-                )?;
-            }
-        }
-        return Ok(());
+        let modules = refs.modules.into_iter().map(|path| {
+            let reference = path.to_string_lossy().replace('\\', "/");
+            ("module", reference.clone(), Some(reference), true)
+        });
+        let assets = [
+            (DependencyKind::ModelPart, refs.model_parts),
+            (DependencyKind::Image, refs.images),
+        ]
+        .into_iter()
+        .flat_map(|(dependency_kind, refs)| {
+            refs.into_iter().map(move |reference| {
+                let resolved = AssetPath::new(&reference)
+                    .ok()
+                    .map(|path| path.as_str().to_owned());
+                (kind(dependency_kind), reference, resolved, true)
+            })
+        });
+        return write_dependencies(modules.chain(assets), args.json, out);
     }
     let deps = importer(
         args.import.strict,
@@ -99,28 +97,43 @@ pub(super) fn list_dependencies(
     )
     .list_dependencies_file(&args.input)
     .map_err(|error| format!("list dependencies {}: {error}", args.input.display()))?;
-    if args.json {
-        out.json_array(deps.iter().map(|dep| {
+    write_dependencies(
+        deps.iter().map(|dep| {
+            (
+                kind(dep.kind),
+                dep.reference.as_str(),
+                dep.resolved.as_ref().map(AssetPath::as_str),
+                dep.required,
+            )
+        }),
+        args.json,
+        out,
+    )
+}
+
+fn write_dependencies<S: AsRef<str>>(
+    entries: impl Iterator<Item = (&'static str, S, Option<S>, bool)>,
+    json_output: bool,
+    out: &mut OutputContext,
+) -> Result<(), Box<dyn Error>> {
+    if json_output {
+        out.json_array(entries.map(|(kind, reference, resolved, required)| {
             json!({
-                "kind": kind(dep.kind),
-                "reference": dep.reference,
-                "resolved": dep.resolved.as_ref().map(AssetPath::as_str),
-                "required": dep.required,
+                "kind": kind,
+                "reference": reference.as_ref(),
+                "resolved": resolved.as_ref().map(AsRef::as_ref),
+                "required": required,
             })
         }))?;
     } else if !out.quiet() {
         let out = out.stdout();
-        for dep in deps {
-            let required = if dep.required { "required" } else { "optional" };
-            let resolved = dep
-                .resolved
-                .as_ref()
-                .map_or("(unresolved)", AssetPath::as_str);
+        for (kind, reference, resolved, required) in entries {
+            let required = if required { "required" } else { "optional" };
+            let resolved = resolved.as_ref().map_or("(unresolved)", AsRef::as_ref);
             writeln!(
                 out,
-                "{}\t{required}\t{}\t{resolved}",
-                kind(dep.kind),
-                dep.reference
+                "{kind}\t{required}\t{}\t{resolved}",
+                reference.as_ref()
             )?;
         }
     }
