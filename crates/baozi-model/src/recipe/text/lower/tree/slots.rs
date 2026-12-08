@@ -6,6 +6,32 @@ use crate::recipe::text::units;
 impl Lowerer<'_, '_> {
     pub(super) fn leaf(&mut self, value: &Value, rule: Rule, id: usize) -> Result<Json, TextError> {
         let span = value.span;
+        if rule.slot().is_some_and(sugar::axis_slot)
+            && let Some(axis) = sugar::signed_axis(value, self.source)
+        {
+            self.ledger.charge_buffer(3, size_of::<Json>())?;
+            let scalar = Json::Array(axis.into_iter().map(Json::from).collect());
+            self.json_bytes.value(&scalar)?;
+            return Ok(scalar);
+        }
+        if rule.is_frame_spec() {
+            let scalar = if matches!(value.kind, Form::Scalar(token) if token.kind == Kind::Ident && token.text(self.source) == "null")
+            {
+                Json::Null
+            } else {
+                let evaluated = self.eval(value)?;
+                let Val::Frame(frame) = evaluated.value else {
+                    return Err(TextError::coded(
+                        "bzi.type_mismatch",
+                        span,
+                        "expected a frame value",
+                    ));
+                };
+                frame
+            };
+            self.json_bytes.value(&scalar)?;
+            return Ok(scalar);
+        }
         let scalar = match &value.kind {
             Form::Scalar(token)
                 if rule.record_kind() == Some(Record::Attach)

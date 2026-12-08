@@ -38,6 +38,9 @@ pub(in crate::recipe) fn recipe(
     for (name, value) in object {
         match name.as_str() {
             "schema_version" => {}
+            "up_axis" => {
+                recipe.up_axis = item(map, value, &[name], ROOT.field(name, None), ledger)?
+            }
             "name" => recipe.name = item(map, value, &[name], ROOT.field(name, None), ledger)?,
             "defs" => named(map, name, value, &mut recipe.defs, ledger)?,
             "materials" => named(map, name, value, &mut recipe.materials, ledger)?,

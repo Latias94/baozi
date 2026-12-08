@@ -1,11 +1,12 @@
 use crate::recipe::ALIGN_AXES_REQUIRED;
 use crate::recipe::metadata::{
     BareNameRule, Discriminator, FieldDescriptor, FieldShape, MutualExclusionGroup, RecordKind,
-    SlotDescriptor, ValueDimension, record,
+    SlotDescriptor, ValueDimension,
 };
 use crate::recipe::text::sugar::{
-    ALIGN_AXES, Selector, accepts_inline_shape, accepts_literal_tag, field_alias, flattened_record,
-    inferred_segments, record_literal_tag, selector_expression, uniform_radius, value_layouts,
+    ALIGN_AXES, Selector, accepts_inline_shape, accepts_literal_tag, bzi_record as record,
+    field_alias, flattened_record, inferred_segments, record_literal_tag, selector_expression,
+    uniform_radius, value_layouts,
 };
 
 use crate::recipe::text::sugar::Rule;
@@ -132,7 +133,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         Ok(push(stack, (self.depth, task), self.ledger)?)
     }
 
-    fn decoded_key(&mut self, key: Key) -> Result<Cow<'ast, str>, TextError> {
+    pub(super) fn decoded_key(&mut self, key: Key) -> Result<Cow<'ast, str>, TextError> {
         match key {
             Key::Token(token) => self.decoded_name(token),
             Key::Fixed(name) => Ok(Cow::Borrowed(name)),

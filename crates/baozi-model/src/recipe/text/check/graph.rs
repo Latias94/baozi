@@ -13,10 +13,12 @@ use crate::recipe::{
 use crate::rig::{invalid, validate_skeletons};
 use crate::socket::{BuiltInAnchor, Socket, SocketFrame, SocketRef};
 
+mod frames;
 mod modifiers;
 mod rigs;
 mod targets;
 
+pub(in crate::recipe) use frames::validate_frame_dependencies;
 pub(in crate::recipe::text) use modifiers::refine_mesh_error;
 
 #[cfg(test)]
@@ -302,12 +304,34 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             NodeDef::TagFaces { source, .. } | NodeDef::AsOrigin { source, .. } => {
                 self.face_group_modifier(source, depth)?
             }
-            NodeDef::FaceFeature { source, .. } => {
-                self.mesh_modifier(source, depth, ShapeKind::Solid)?
-            }
+            NodeDef::FaceFeature {
+                source, operation, ..
+            } => match operation {
+                crate::recipe::FaceFeatureOp::DefineSockets { sockets } => {
+                    let mut shape = self.definition(source, depth)?;
+                    for (socket, frame) in sockets {
+                        self.validate_frame(frame, depth)?;
+                        self.add_socket(name, socket)?;
+                    }
+                    shape.socket_owner = Some(name);
+                    shape
+                }
+                operation => {
+                    if let crate::recipe::FaceFeatureOp::InFrame { frame, .. } = operation {
+                        self.validate_frame(frame, depth)?;
+                    }
+                    self.mesh_modifier(source, depth, ShapeKind::Solid)?
+                }
+            },
             NodeDef::ProjectDecal {
-                source, pattern, ..
+                source,
+                pattern,
+                frame,
+                ..
             } => {
+                if let Some(frame) = frame {
+                    self.validate_frame(frame, depth)?;
+                }
                 self.validate_decal_text(pattern)?;
                 self.mesh_modifier(source, depth, ShapeKind::Polygon)?
             }
@@ -441,22 +465,8 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
         sockets: &'recipe [Socket],
     ) -> Result<(), ModelError> {
         for socket in sockets {
-            self.step()?;
-            let name = socket.name.as_str();
-            if name.is_empty() || name.contains('/') {
-                return Err(ModelError::new(
-                    ModelErrorKind::InvalidSocket,
-                    "socket name must be nonempty and contain no path separator",
-                ));
-            }
             SocketFrame::new(socket.origin, socket.up, socket.forward)?;
-            charge_map_entry::<(&str, &str), ()>(self.ledger)?;
-            if !self.local_sockets.insert((owner, name)) {
-                return Err(ModelError::new(
-                    ModelErrorKind::DuplicateName,
-                    format!("duplicate socket {name:?}"),
-                ));
-            }
+            self.add_socket(owner, &socket.name)?;
         }
         Ok(())
     }
@@ -555,17 +565,7 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
         socket: &'recipe SocketRef,
     ) -> Result<(), ModelError> {
         match socket {
-            SocketRef::Named(name) => match self.find_socket(source, name, 1)? {
-                SocketMatch::Unique => Ok(()),
-                SocketMatch::Missing => Err(ModelError::new(
-                    ModelErrorKind::MissingSocket,
-                    format!("missing socket {name:?}"),
-                )),
-                SocketMatch::Ambiguous => Err(ModelError::new(
-                    ModelErrorKind::DuplicateName,
-                    format!("ambiguous socket {name:?} across group children"),
-                )),
-            },
+            SocketRef::Named(name) => self.require_named_socket(source, name),
             SocketRef::Anchor(anchor) => self.require_anchor(source, *anchor),
         }
     }

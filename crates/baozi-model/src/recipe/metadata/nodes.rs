@@ -228,3 +228,145 @@ nodes! {
         req("pattern", rec(R::DecalPattern)),
     ],
 }
+
+const FEATURE_PROFILE: super::FieldDescriptor = req("profile", rec(R::Profile));
+const FEATURE_OFFSET: super::FieldDescriptor =
+    opt("offset", LENGTH2, super::DefaultHint::Vector(&[0.0; 2]));
+const FRAME: super::FieldDescriptor = req("frame", FRAME_SPEC);
+const MAX_ANGLE: super::FieldDescriptor = nullable(
+    "max_angle_deg",
+    DEGREES.number_range(Included(0.0), Included(180.0)),
+);
+const BOSS_FILLET: super::FieldDescriptor =
+    nullable("top_fillet_m", POSITIVE_METERS).at_most_one("top_edge");
+const FILLET_SEGMENTS: super::FieldDescriptor = nullable(
+    "fillet_segments",
+    U32.number_range(Included(2.0), Included(32.0)),
+);
+const BOSS_CHAMFER: super::FieldDescriptor =
+    nullable("top_chamfer", POSITIVE_METERS).at_most_one("top_edge");
+
+static BZI_FACE_FEATURE_OP: RecordDescriptor = tagged!(
+    "kind", &[],
+    "cut_extrude" => &[
+        FEATURE_PROFILE, FEATURE_OFFSET, req("depth", POSITIVE_METERS),
+        nullable("through_margin", METERS.number_range(Included(0.0), Unbounded)),
+    ],
+    "boss_extrude" => &[
+        FEATURE_PROFILE, FEATURE_OFFSET, req("height", POSITIVE_METERS),
+        BOSS_CHAMFER, BOSS_FILLET, FILLET_SEGMENTS,
+        nullable("embed_margin", METERS.number_range(Included(0.0), Unbounded)),
+    ],
+    "in_frame" => &[FRAME, req("operation", rec(R::FaceFeatureOp))],
+    "define_sockets" => &[req("sockets", map(&FRAME_SPEC))],
+);
+
+static BZI_FRAME_SPEC: RecordDescriptor = tagged!(
+    "kind", &[],
+    "explicit" => &[req("origin", LENGTH3), req("normal", VEC3), req("up", VEC3)],
+    "face" => &[SOURCE, FACE_SELECTION, nullable("up", VEC3)],
+    "socket" => &[SOURCE, req("socket", STRING)],
+    "transform" => &[nullable("translate_local", LENGTH3), nullable("rotate_z_deg", DEGREES), req("base", FRAME_SPEC)],
+);
+
+const BZI_DECAL: VariantDescriptor = VariantDescriptor::new(
+    "project_decal",
+    &[
+        SOURCE,
+        BAKE_RESOLUTION,
+        INHERITED_GUTTER_PX,
+        opt("mode", tokens(&["atlas", "mesh_card"]), String("atlas")),
+        nullable("lift_m", METERS.number_range(Excluded(0.0), Included(0.01))),
+        nullable("face_selector", rec(R::FaceSelector)),
+        nullable("projection", rec(R::DecalProjection)),
+        nullable("frame", FRAME_SPEC),
+        nullable("on", FRAME_SPEC),
+        nullable("at", LENGTH2),
+        nullable("width_m", POSITIVE_METERS),
+        nullable("height_m", POSITIVE_METERS),
+        nullable("max_depth_m", POSITIVE_METERS),
+        MAX_ANGLE,
+        req("pattern", rec(R::DecalPattern)),
+    ],
+);
+
+static FRAME_FORMS: [VariantDescriptor; 8] = [
+    VariantDescriptor::new("frame", BZI_FRAME_SPEC.variants[0].fields),
+    VariantDescriptor::new("face_frame", BZI_FRAME_SPEC.variants[1].fields),
+    VariantDescriptor::new("socket_frame", BZI_FRAME_SPEC.variants[2].fields),
+    VariantDescriptor::new(
+        "translate_frame",
+        &[req("base", FRAME_SPEC), req("translate_local", LENGTH3)],
+    ),
+    VariantDescriptor::new(
+        "rotate_frame",
+        &[req("base", FRAME_SPEC), req("rotate_z_deg", DEGREES)],
+    ),
+    VariantDescriptor::new(
+        "cut_on",
+        &[
+            SOURCE,
+            FRAME,
+            FEATURE_PROFILE,
+            req("depth", POSITIVE_METERS),
+            nullable("offset", METERS),
+            nullable("tag", STRING),
+            nullable(
+                "through_margin",
+                METERS.number_range(Included(0.0), Unbounded),
+            ),
+        ],
+    ),
+    VariantDescriptor::new(
+        "boss_on",
+        &[
+            SOURCE,
+            FRAME,
+            FEATURE_PROFILE,
+            req("height", POSITIVE_METERS),
+            nullable("offset", METERS),
+            nullable("tag", STRING),
+            BOSS_CHAMFER,
+            BOSS_FILLET,
+            FILLET_SEGMENTS,
+            nullable(
+                "embed_margin",
+                METERS.number_range(Included(0.0), Unbounded),
+            ),
+        ],
+    ),
+    VariantDescriptor::new("socket_frames", &[SOURCE, req("sockets", map(&FRAME_SPEC))]),
+];
+
+// Text accepts authoring forms which are lowered before Recipe deserialization.
+static BZI_NODE: RecordDescriptor = RecordDescriptor {
+    variants: &{
+        let mut variants = [BZI_DECAL; NODE.variants.len() + FRAME_FORMS.len()];
+        let (nodes, frames) = variants.split_at_mut(NODE.variants.len());
+        nodes.copy_from_slice(NODE.variants);
+        let mut index = 0;
+        while index < nodes.len() {
+            if let b"project_decal" = nodes[index].name.as_bytes() {
+                nodes[index] = BZI_DECAL;
+            }
+            index += 1;
+        }
+        frames.copy_from_slice(&FRAME_FORMS);
+        variants
+    },
+    ..NODE
+};
+
+impl RecordDescriptor {
+    pub(crate) fn bzi_record(kind: R) -> &'static Self {
+        match kind {
+            R::Node => &BZI_NODE,
+            R::FaceFeatureOp => &BZI_FACE_FEATURE_OP,
+            _ => super::record(kind),
+        }
+    }
+
+    pub(crate) fn bzi_frame_spec() -> &'static Self {
+        &BZI_FRAME_SPEC
+    }
+}

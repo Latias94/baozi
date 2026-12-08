@@ -37,7 +37,8 @@ pub use physics::{
     JointAuthoringDef, JointLimitsDef, KinematicJointKind, RigidBodyDef, RigidBodyKind,
 };
 pub use surface::{
-    CavityAoSpec, DecalMode, DecalPattern, DecalProjection, EdgeWearSpec, RoughnessNoiseSpec,
+    CavityAoSpec, DecalMode, DecalPattern, DecalProjection, EdgeWearSpec, FrameSpec,
+    RoughnessNoiseSpec,
 };
 
 pub use canonical::compute_build_key;
@@ -57,12 +58,51 @@ pub(crate) fn hex_digest(bytes: &[u8]) -> String {
     hex
 }
 
+/// Positive vertical axis for recipe geometry and semantic placement.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpAxis {
+    /// The glTF convention, with +Y vertical.
+    #[default]
+    #[serde(alias = "y")]
+    PosY,
+    /// The robotics and Blender scene convention, with +Z vertical.
+    #[serde(alias = "z")]
+    PosZ,
+}
+
+impl UpAxis {
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::PosY => 1,
+            Self::PosZ => 2,
+        }
+    }
+
+    pub(crate) const fn direction(self) -> [f64; 3] {
+        match self {
+            Self::PosY => [0.0, 1.0, 0.0],
+            Self::PosZ => [0.0, 0.0, 1.0],
+        }
+    }
+
+    pub(crate) const fn scene_space(self) -> baozi_core::SceneSpace {
+        match self {
+            Self::PosY => baozi_core::SceneSpace::GLTF,
+            Self::PosZ => baozi_core::SceneSpace::BLENDER,
+        }
+    }
+}
+
 /// A versioned procedural model with named definitions and ordered placements.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Recipe {
     /// Version of the JSON operation graph.
     pub schema_version: u32,
+    /// Positive vertical axis. Defaults to +Y for existing recipes.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub up_axis: UpAxis,
     /// Optional display name for the assembled model.
     #[serde(default)]
     pub name: Option<String>,
@@ -93,6 +133,7 @@ impl Default for Recipe {
     fn default() -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
+            up_axis: UpAxis::default(),
             name: None,
             materials: BTreeMap::new(),
             defs: BTreeMap::new(),
@@ -231,12 +272,40 @@ pub(crate) fn charge_recipe_structure(
     recipe: &Recipe,
     ledger: &mut ModelLedger,
 ) -> Result<(), ModelError> {
-    crate::builder::check_recipe_depth(recipe)?;
+    check_recipe_depth(recipe)?;
     ledger.charge_nodes(recipe.defs.len())?;
     charge_placements(&recipe.roots, 1, ledger)?;
     for node in recipe.defs.values() {
         if let NodeDef::Group { children } = node {
             charge_placements(children, 1, ledger)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_recipe_depth(recipe: &Recipe) -> Result<(), ModelError> {
+    crate::builder::check_recipe_depth(recipe)?;
+    for (name, node) in &recipe.defs {
+        if let NodeDef::FaceFeature {
+            operation: FaceFeatureOp::InFrame { operation, .. },
+            ..
+        } = node
+            && !matches!(
+                operation.as_ref(),
+                FaceFeatureOp::CutExtrude { .. } | FaceFeatureOp::BossExtrude { .. }
+            )
+        {
+            return Err(ModelError::new(
+                crate::ModelErrorKind::InvalidRecipe,
+                "in_frame requires a cut_extrude or boss_extrude operation",
+            )
+            .at_definition(name));
+        }
+        for frame in node.frame_specs() {
+            // Socket frames are nested under defs, the node, operation and socket map.
+            frame
+                .check_json_depth(5)
+                .map_err(|error| error.at_definition(name))?;
         }
     }
     Ok(())

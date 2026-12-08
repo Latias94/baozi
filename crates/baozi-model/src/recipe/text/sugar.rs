@@ -1,8 +1,12 @@
 //! BZI surface forms and their projections onto Recipe v1 metadata.
 
-use crate::recipe::metadata::{self, BareNameRule, FieldDescriptor, FieldShape};
+use crate::recipe::metadata::{
+    self, BareNameRule, FieldDescriptor, FieldShape, RecordDescriptor, SlotDescriptor,
+    ValueDimension, VariantDescriptor,
+};
 
 use super::TextError;
+use super::lexer::Kind;
 use super::parser::{Form, Value};
 use slots::record_field;
 
@@ -14,7 +18,56 @@ pub(super) use positional::{node_layouts, value_layouts};
 pub(super) use selectors::{Selector, Terms, selector_expression};
 pub(super) use slots::{Dimension, PLAIN, Record, Rule};
 
+pub(super) fn bzi_record(kind: Record) -> &'static RecordDescriptor {
+    RecordDescriptor::bzi_record(kind)
+}
+
+pub(super) fn bzi_node_op(name: &str) -> Option<&'static VariantDescriptor> {
+    bzi_record(Record::Node).variant(name)
+}
+
+pub(super) fn frame_kind(name: &str) -> Option<&'static str> {
+    match name {
+        "frame" => Some("explicit"),
+        "face_frame" => Some("face"),
+        "socket_frame" => Some("socket"),
+        "translate_frame" | "rotate_frame" => Some("transform"),
+        _ => None,
+    }
+}
+
+pub(super) fn axis_slot(slot: SlotDescriptor) -> bool {
+    matches!(slot.shape, FieldShape::FixedArray { length: 3, element }
+        if element.dimension == ValueDimension::Unitless)
+}
+
+pub(super) fn frame_field_alias(name: &str) -> &str {
+    match name {
+        "position" => "origin",
+        "forward" => "normal",
+        name => name,
+    }
+}
+
 pub(super) const ALIGN_AXES: [&str; 3] = ["x", "y", "z"];
+
+pub(super) fn signed_axis(value: &Value, source: &str) -> Option<[f64; 3]> {
+    let Form::Unary(sign @ (Kind::Plus | Kind::Minus), axis) = &value.kind else {
+        return None;
+    };
+    let Form::Scalar(token) = axis.kind else {
+        return None;
+    };
+    let index = match (token.kind, token.text(source)) {
+        (Kind::Ident, "X") => 0,
+        (Kind::Ident, "Y") => 1,
+        (Kind::Ident, "Z") => 2,
+        _ => return None,
+    };
+    let mut vector = [0.0; 3];
+    vector[index] = if *sign == Kind::Minus { -1.0 } else { 1.0 };
+    Some(vector)
+}
 
 pub(super) fn conditional_stage<'a>(
     stage: &'a Value,
@@ -41,6 +94,7 @@ pub(super) fn conditional_stage<'a>(
 pub(super) fn positional_node_name(name: &str) -> &str {
     match name {
         "paint" => "paint_material",
+        "define_sockets" => "socket_frames",
         "linear_pattern" => "array_linear",
         "polar_pattern" => "array_radial",
         _ => name,
@@ -80,6 +134,16 @@ pub(super) fn field_alias(
         (Record::DecalProjection, _, "width") => "width_m",
         (Record::DecalProjection, _, "height") => "height_m",
         (Record::DecalProjection, _, "max_depth") => "max_depth_m",
+        (Record::Node, Some("project_decal"), "lift") => "lift_m",
+        (Record::Node, Some("project_decal"), "width") => "width_m",
+        (Record::Node, Some("project_decal"), "height") => "height_m",
+        (Record::Node, Some("project_decal"), "max_depth") => "max_depth_m",
+        (Record::Node, Some("project_decal"), "max_angle") => "max_angle_deg",
+        (Record::Node, Some("rotate_frame"), "angle") => "rotate_z_deg",
+        (Record::Node, Some("extrude" | "boss_on"), "top_fillet") => "top_fillet_m",
+        (Record::Node, Some("extrude"), "bottom_fillet") => "bottom_fillet_m",
+        (Record::Path, Some("polyline_3d"), "bend_radius") => "bend_radius_m",
+        (Record::Path, _, "twist") => "twist_deg",
         (Record::Node, Some("capsule"), "h" | "height") => "cylinder_height",
         (Record::Node, Some("cylinder" | "cone" | "sphere"), "h") => "height",
         (Record::Node, Some("cylinder"), "r") => "radius_bottom",
@@ -91,7 +155,7 @@ pub(super) fn field_alias(
         (_, _, "angle_threshold") => "angle_threshold_deg",
         _ => return None,
     };
-    record_field(metadata::record(record), variant, canonical).map(|field| field.name)
+    record_field(bzi_record(record), variant, canonical).map(|field| field.name)
 }
 
 pub(super) fn uniform_radius(record: Record, variant: Option<&str>, key: &str) -> bool {
@@ -159,7 +223,7 @@ pub(super) fn flattened_record(record: Record, variant: Option<&str>) -> Option<
         (Record::Node, Some("deform")) => "deform",
         _ => return None,
     };
-    let outer = record_field(metadata::record(record), variant, key)?;
+    let outer = record_field(bzi_record(record), variant, key)?;
     let FieldShape::Record(inner) = outer.slot.shape else {
         return None;
     };
@@ -168,7 +232,7 @@ pub(super) fn flattened_record(record: Record, variant: Option<&str>) -> Option<
 
 pub(super) fn accepts_inline_shape(record: Record, variant: Option<&str>, key: &str) -> bool {
     matches!(key, "source" | "target" | "child" | "left" | "right")
-        && record_field(metadata::record(record), variant, key)
+        && record_field(bzi_record(record), variant, key)
             .is_some_and(|field| field.slot.bare_name == BareNameRule::DefRef)
 }
 
@@ -287,8 +351,10 @@ pub(super) fn pipe_input(op: &str) -> Option<&'static FieldDescriptor> {
     } else {
         positional_node_name(op)
     };
-    if crate::recipe::params::NodeFields::new(op).accepts_source() {
-        metadata::node_op(op)?.field("source")
+    if crate::recipe::params::NodeFields::new(op).accepts_source()
+        || matches!(op, "cut_on" | "boss_on" | "socket_frames")
+    {
+        bzi_node_op(op)?.field("source")
     } else {
         None
     }

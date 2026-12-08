@@ -258,7 +258,7 @@ impl Parser<'_, '_, '_> {
                     negative: false,
                 }
             }
-            Kind::Minus | Kind::Bang => {
+            Kind::Plus | Kind::Minus | Kind::Bang => {
                 self.next();
                 self.lines();
                 if start.kind == Kind::Minus && self.peek().kind == Kind::Number {

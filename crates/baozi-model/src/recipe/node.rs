@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::LoftSection;
@@ -12,8 +14,8 @@ use crate::socket::{Socket, SocketRef};
 
 use super::{
     AxisAlign, CavityAoSpec, CollisionProxyKind, DecalMode, DecalPattern, DecalProjection,
-    EdgeWearSpec, ExternalCleanupStep, InstanceNode, MirrorAxis, PathSpec, RoughnessNoiseSpec,
-    TransformDef, conditioning, default_true, is_default, surface,
+    EdgeWearSpec, ExternalCleanupStep, FrameSpec, InstanceNode, MirrorAxis, PathSpec,
+    RoughnessNoiseSpec, TransformDef, conditioning, default_true, is_default, surface,
 };
 
 fn default_bevel_segments() -> u32 {
@@ -68,9 +70,27 @@ pub enum FaceFeatureOp {
         /// Optional chamfer inset at the exposed cap in meters.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         top_chamfer: Option<f64>,
+        /// Optional fillet radius at the exposed cap in meters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        top_fillet_m: Option<f64>,
+        /// Number of steps per quarter circle. Defaults to four.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fillet_segments: Option<u32>,
         /// Nonnegative tool extension below the plane in meters. Defaults to 0.0001 m.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         embed_margin: Option<f64>,
+    },
+    /// Applies a cut or boss extrusion in a declarative frame.
+    InFrame {
+        /// Workplane resolved in the receiving definition's coordinate space.
+        frame: FrameSpec,
+        /// Cut or boss to apply to the workplane.
+        operation: Box<Self>,
+    },
+    /// Defines sockets on the source from declarative frames.
+    DefineSockets {
+        /// Socket names and their frames in the source definition's coordinate space.
+        sockets: BTreeMap<String, FrameSpec>,
     },
 }
 
@@ -91,7 +111,9 @@ impl FaceFeatureOp {
                 height,
                 offset,
                 top_chamfer,
+                top_fillet_m,
                 embed_margin,
+                ..
             } => {
                 normalize_profile(profile)?;
                 normalize_numbers(
@@ -99,10 +121,40 @@ impl FaceFeatureOp {
                         .iter_mut()
                         .chain([height])
                         .chain(top_chamfer)
+                        .chain(top_fillet_m)
                         .chain(embed_margin),
                 )
             }
+            Self::InFrame { frame, operation } => {
+                frame.normalize_floats()?;
+                operation.normalize_floats()
+            }
+            Self::DefineSockets { sockets } => sockets
+                .values_mut()
+                .try_for_each(FrameSpec::normalize_floats),
         }
+    }
+}
+
+impl NodeDef {
+    pub(crate) fn frame_specs(&self) -> impl Iterator<Item = &FrameSpec> {
+        let (frame, sockets) = match self {
+            Self::FaceFeature {
+                operation: FaceFeatureOp::InFrame { frame, .. },
+                ..
+            }
+            | Self::ProjectDecal {
+                frame: Some(frame), ..
+            } => (Some(frame), None),
+            Self::FaceFeature {
+                operation: FaceFeatureOp::DefineSockets { sockets },
+                ..
+            } => (None, Some(sockets)),
+            _ => (None, None),
+        };
+        frame
+            .into_iter()
+            .chain(sockets.into_iter().flat_map(BTreeMap::values))
     }
 }
 
@@ -409,6 +461,12 @@ pub enum NodeDef {
         face_selector: FaceSelector,
         /// Projector geometry and facing constraint.
         projection: DecalProjection,
+        /// Optional frame in which the planar projection's origin and axes are expressed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<FrameSpec>,
+        /// Maximum angle between a receiving face normal and the frame's +Z, in degrees.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_angle_deg: Option<f64>,
         /// Pattern evaluated at projected coordinates.
         pattern: DecalPattern,
         /// Whether to paint the mesh's atlas or create a conformal visual mesh.

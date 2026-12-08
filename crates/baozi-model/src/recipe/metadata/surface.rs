@@ -2,7 +2,7 @@ use std::ops::Bound::{Excluded, Included, Unbounded};
 
 use super::slots::*;
 use super::{
-    FieldDescriptor, RecordDescriptor, ScalarWidth, SlotDescriptor, ValueDimension,
+    DefaultHint, FieldDescriptor, RecordDescriptor, ScalarWidth, SlotDescriptor, ValueDimension,
     VariantDescriptor,
 };
 
@@ -65,7 +65,12 @@ const OPT_STROKE: FieldDescriptor =
     nullable("stroke_width", F32.number_range(Excluded(0.0), Unbounded));
 pub(super) static DECAL_PATTERN: RecordDescriptor = tagged!(
     "kind", &[],
-    "text" => &[req("text", STRING), PATTERN_COLOR, BACKGROUND, STROKE],
+    "text" => &[
+        req("text", STRING),
+        opt("color", COLOR, DefaultHint::Vector(&[0.0, 0.0, 0.0, 1.0])),
+        BACKGROUND,
+        opt("stroke_width", STROKE.slot, DefaultHint::Float(0.06)),
+    ],
     "caution_stripes" => &[req("color_a", COLOR), req("color_b", COLOR), req("count", U32), req("angle_deg", ANGLE32)],
     "radial_dial" => &[
         req("ticks", U32), req("major_every", U32), PATTERN_COLOR, BACKGROUND,

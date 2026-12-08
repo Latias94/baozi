@@ -31,6 +31,7 @@ pub(super) fn is_reserved_callable(name: &str) -> bool {
         || super::sugar::boolean_shortcut(name).is_some()
         || super::sugar::transform_shortcut(name).is_some()
         || super::sugar::socket_pipe(name).is_some()
+        || super::sugar::frame_kind(name).is_some()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -49,6 +50,7 @@ pub(super) enum Ty {
     Number(Dim),
     Profile,
     Path,
+    Frame,
     Shape,
     Material,
 }
@@ -212,6 +214,7 @@ impl fmt::Display for Ty {
             Self::Number(dim) => return dim.fmt(f),
             Self::Profile => "profile",
             Self::Path => "path",
+            Self::Frame => "frame",
             Self::Shape => "shape",
             Self::Material => "material",
         };
@@ -230,6 +233,7 @@ pub(super) enum Val {
     Record(BTreeMap<String, Val>),
     Profile(serde_json::Value),
     Path(serde_json::Value),
+    Frame(serde_json::Value),
     Shape(String),
     Material(String),
 }

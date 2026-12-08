@@ -1,5 +1,5 @@
 use super::compose::{Style, validate_roughness};
-use super::{Decal, ModelError, SurfaceBaker};
+use super::{Decal, ModelError, SurfaceBaker, SurfaceStack};
 use crate::ModelLedger;
 use crate::csg::CsgControl;
 use crate::error::{DiagnosticSeverity, ModelDiagnostic};
@@ -28,27 +28,28 @@ struct Layer<'a> {
 impl<'a> Layers<'a> {
     pub(super) fn prepare(
         recipe: &'a Recipe,
-        names: &[&str],
+        stages: &[&'a SurfaceStack],
         mesh: &PolyMesh,
         triangles: &[SurfaceTriangle],
         authored_resolution: u32,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Self, ModelError> {
-        let mut ordered = buffer(names.len(), ledger)?;
+        let mut ordered = buffer(stages.len(), ledger)?;
         let mut priorities = buffer(mesh.faces.len(), ledger)?;
         priorities.resize(mesh.faces.len(), 1.0);
         let mut selected = buffer(mesh.faces.len(), ledger)?;
         selected.resize(mesh.faces.len(), false);
         let mut bake = false;
-        for name in names {
+        for stage in stages {
             control.check()?;
             let (name, definition) = recipe
                 .defs
-                .get_key_value(*name)
+                .get_key_value(&stage.name)
                 .expect("surface definition");
-            let Some(layer) = Layer::prepare(name, definition, mesh, triangles, ledger, control)
-                .map_err(|error| error.at_definition(name))?
+            let Some(layer) =
+                Layer::prepare((name, definition, stage), mesh, triangles, ledger, control)
+                    .map_err(|error| error.at_definition(name))?
             else {
                 continue;
             };
@@ -177,8 +178,7 @@ fn describe_pattern(pattern: &DecalPattern) -> String {
 
 impl<'a> Layer<'a> {
     fn prepare(
-        name: &'a str,
-        definition: &'a NodeDef,
+        (name, definition, stage): (&'a str, &'a NodeDef, &'a SurfaceStack),
         mesh: &PolyMesh,
         triangles: &[SurfaceTriangle],
         ledger: &mut ModelLedger,
@@ -216,13 +216,18 @@ impl<'a> Layer<'a> {
             NodeDef::ProjectDecal {
                 source,
                 face_selector,
-                projection,
                 pattern,
                 ..
             } => {
-                let decal = Decal::new(projection, pattern, ledger, control)?;
-                let faces =
-                    face_selector.select_with_origin(mesh, Some(source), ledger, control)?;
+                let projector = stage.projector.as_ref().expect("resolved decal projection");
+                let decal = Decal::new(&projector.projection, pattern, ledger, control)?;
+                let faces = face_selector.select_with_origin_filtered(
+                    mesh,
+                    Some(source),
+                    projector.facing.as_ref(),
+                    ledger,
+                    control,
+                )?;
                 let mut selected = buffer(mesh.faces.len(), ledger)?;
                 selected.resize(mesh.faces.len(), false);
                 for face in faces {

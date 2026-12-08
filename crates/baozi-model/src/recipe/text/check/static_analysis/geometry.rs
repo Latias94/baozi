@@ -4,7 +4,7 @@ use crate::recipe::text::sugar::positional::{
 };
 use crate::recipe::text::sugar::{
     BooleanOperand, BooleanShortcut, Rule, TransformForm, TransformShortcut, boolean_shortcut,
-    conditional_stage, node_layouts, pipe_input, transform_shortcut,
+    conditional_stage, frame_kind, node_layouts, pipe_input, transform_shortcut, value_layouts,
 };
 use crate::recipe::text::types::{is_profile_operation, profile_record_arguments};
 
@@ -38,12 +38,12 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 return Ok(None);
             };
             self.tick(stage.span)?;
-            if !matches!(input.ty, Ty::Shape | Ty::Profile) {
+            if !matches!(input.ty, Ty::Shape | Ty::Profile | Ty::Frame) {
                 self.error(
                     "bzi.type_mismatch",
                     input_span,
                     format!(
-                        "left side of `|` must be a shape or profile, found {}",
+                        "left side of `|` must be a shape, profile, or frame, found {}",
                         input.ty
                     ),
                 )?;
@@ -79,6 +79,19 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         }
         if *input == Ty::Profile {
             return self.profile_stage(stage);
+        }
+        if *input == Ty::Frame {
+            if let Form::Call(token, args) = &stage.kind
+                && frame_kind(self.text(*token)) == Some("transform")
+            {
+                return self.frame_call(*token, args, Some("base"));
+            }
+            self.error(
+                "bzi.pipe_stage",
+                stage.span,
+                "a frame pipe requires translate_frame or rotate_frame",
+            )?;
+            return Ok(None);
         }
         match &stage.kind {
             Form::Call(token, args) => self.call(*token, args, true),
@@ -163,6 +176,23 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 self.ledger,
             )?;
             return Ok(None);
+        }
+        if frame_kind(name).is_some() {
+            if piped {
+                self.error(
+                    "bzi.pipe_stage",
+                    token.span,
+                    "frame constructors require explicit arguments",
+                )?;
+                return Ok(None);
+            }
+            return self.frame_call(token, args, None);
+        }
+        if name == "polyline_3d" && !piped {
+            let layout =
+                value_layouts(RecordKind::Path, name).expect("polyline constructor layout");
+            self.call_fields(token, args, layout, None)?;
+            return Ok(Symbol::of(Ty::Path));
         }
         if is_builtin(name) {
             if piped {

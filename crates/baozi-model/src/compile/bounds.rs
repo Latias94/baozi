@@ -56,7 +56,7 @@ impl Evaluator<'_, '_> {
             }
             Shape::External(external) => transformed_external_scene_bounds(
                 &external.scene,
-                &mat,
+                &mul(&mat, &self.external_basis()),
                 &mut self.ledger,
                 self.control,
             ),

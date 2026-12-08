@@ -11,14 +11,15 @@ use crate::budget::overflow;
 use crate::csg::{BooleanOp, CsgEngineKind, ManifoldSolid};
 use crate::error::{ModelError, ModelErrorKind};
 use crate::external::{
-    ExternalAssetRequest, convert_external_material_uvs, external_scene_bounds,
-    extract_closed_solid_with_control,
+    ExternalAssetRequest, convert_external_material_uvs, extract_closed_solid_with_control,
+    transformed_external_scene_bounds,
 };
 use crate::lower::scene_error;
 use crate::material::MaterialSlotId;
 use crate::math::{IDENTITY, Mat4D, Vec3D, mul, mul_scalar, normalize, scale, translate};
 use crate::mesh::PolyMesh;
-use crate::recipe::{AttachToParent, MirrorAxis, NodeDef};
+use crate::recipe::{AttachToParent, MirrorAxis, NodeDef, UpAxis};
+use crate::selector::with_recipe_up_axis;
 
 impl Evaluator<'_, '_> {
     pub(super) fn eval(&mut self, name: &str) -> Result<Arc<Evaluated>, ModelError> {
@@ -30,9 +31,10 @@ impl Evaluator<'_, '_> {
         if value.surface.is_none() {
             return Ok(value);
         }
-        let materialized = self
-            .materialize_surface(&value, name)
-            .map_err(|error| error.at_definition(name))?;
+        let materialized = with_recipe_up_axis(self.recipe.up_axis, || {
+            self.materialize_surface(&value, name)
+        })
+        .map_err(|error| error.at_definition(name))?;
         let materialized = Arc::new(materialized);
         self.surface_memo
             .insert(name.to_owned(), Arc::clone(&materialized));
@@ -41,13 +43,14 @@ impl Evaluator<'_, '_> {
 
     pub(super) fn eval_deferred(&mut self, name: &str) -> Result<Arc<Evaluated>, ModelError> {
         self.control.check()?;
+        self.scene.space = self.recipe.up_axis.scene_space();
         if let Some(value) = self.memo.get(name) {
             return Ok(Arc::clone(value));
         }
         self.ledger
             .enter_node(name)
             .map_err(|error| error.at_definition(name))?;
-        let result = self.eval_node(name);
+        let result = with_recipe_up_axis(self.recipe.up_axis, || self.eval_node(name));
         self.ledger.exit_node();
         let value = Arc::new(result.map_err(|err| err.at_definition(name))?);
         self.memo.insert(name.to_owned(), Arc::clone(&value));
@@ -60,7 +63,21 @@ impl Evaluator<'_, '_> {
             .defs
             .get(name)
             .ok_or_else(|| unknown("definition", name))?;
-        if let Some(mesh) = primitive_budget::build(op, &mut self.ledger, self.control)? {
+        if let Some(mut mesh) = primitive_budget::build(op, &mut self.ledger, self.control)? {
+            if recipe.up_axis == UpAxis::PosZ {
+                let basis = match op {
+                    NodeDef::Extrude { .. } => Some(SWAP_YZ),
+                    NodeDef::Cylinder { .. }
+                    | NodeDef::Cone { .. }
+                    | NodeDef::Capsule { .. }
+                    | NodeDef::Revolve { .. }
+                    | NodeDef::Torus { .. } => Some(Y_UP_TO_Z_UP),
+                    _ => None,
+                };
+                if let Some(basis) = basis {
+                    self.transform_polygon(&mut mesh, &basis)?;
+                }
+            }
             return Ok(polygon(mesh));
         }
         match op {
@@ -187,7 +204,12 @@ impl Evaluator<'_, '_> {
             }
             NodeDef::ExternalPart { logical_ref } => {
                 let scene = self.external(logical_ref)?;
-                let bounds = external_scene_bounds(&scene, &mut self.ledger, self.control)?;
+                let bounds = transformed_external_scene_bounds(
+                    &scene,
+                    &self.external_basis(),
+                    &mut self.ledger,
+                    self.control,
+                )?;
                 self.ledger.charge_memory(logical_ref.len())?;
                 Ok(Evaluated::new(
                     Shape::External(Arc::new(ExternalShape {
@@ -198,7 +220,11 @@ impl Evaluator<'_, '_> {
                 ))
             }
             NodeDef::ConditionExternal { source, steps } => {
-                self.condition_external(source, steps, name)
+                let mut value = self.condition_external(source, steps, name)?;
+                if recipe.up_axis == UpAxis::PosZ {
+                    value.bounds = value.bounds.map(|bounds| bounds.transform(&Y_UP_TO_Z_UP));
+                }
+                Ok(value)
             }
             NodeDef::FitBounds {
                 source,
@@ -230,6 +256,9 @@ impl Evaluator<'_, '_> {
                     &mut self.ledger,
                     self.control,
                 )?;
+                if recipe.up_axis == UpAxis::PosZ {
+                    self.transform_polygon(&mut mesh, &Y_UP_TO_Z_UP)?;
+                }
                 if override_slot.is_none() && !scene.materials.is_empty() {
                     let offset = self.import_materials(scene)?;
                     for face in &mut mesh.faces {
@@ -467,6 +496,21 @@ impl Evaluator<'_, '_> {
                 "Boolean operands require closed solids; import the mesh with external_solid(...) instead of external_part(...)",
             )),
             Shape::Group(_) => unreachable!("boolean operand groups are flattened before import"),
+        }
+    }
+}
+
+// A proper rotation from +Y up/+Z front to the Blender scene basis.
+const Y_UP_TO_Z_UP: Mat4D = [IDENTITY[0], [0.0, 0.0, -1.0, 0.0], IDENTITY[1], IDENTITY[3]];
+// Extrusion sketches are stored in (X, Z). Preserve both sketch coordinates and
+// the positive height cap. PolyMesh::transform reverses winding for this swap.
+const SWAP_YZ: Mat4D = [IDENTITY[0], IDENTITY[2], IDENTITY[1], IDENTITY[3]];
+
+impl Evaluator<'_, '_> {
+    pub(super) fn external_basis(&self) -> Mat4D {
+        match self.recipe.up_axis {
+            UpAxis::PosY => IDENTITY,
+            UpAxis::PosZ => Y_UP_TO_Z_UP,
         }
     }
 }

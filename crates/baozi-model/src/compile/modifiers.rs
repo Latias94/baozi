@@ -266,22 +266,30 @@ impl Evaluator<'_, '_> {
         let mut mesh = Arc::clone(mesh);
         if *mat != IDENTITY {
             bill_mesh_copy(&mut self.ledger, &mesh, counts, self.control)?;
-            // Transform stages new face records and may rebuild reflected adjacency.
-            let corners = mesh.half_edges().len();
-            self.ledger.charge_buffer(corners, 192)?;
-            self.ledger.charge_work(crate::budget::product(
-                corners,
-                1 + corners.checked_ilog2().unwrap_or(0) as usize,
-            )?)?;
-            for face in &mesh.faces {
-                self.control.check()?;
-                self.ledger
-                    .charge_buffer(face.meta.tags.len() + face.meta.origins.len(), 4)?;
-            }
-            Arc::make_mut(&mut mesh).transform(mat)?;
-            self.control.check()?;
+            self.transform_polygon(Arc::make_mut(&mut mesh), mat)?;
         }
         Ok(mesh)
+    }
+
+    pub(super) fn transform_polygon(
+        &mut self,
+        mesh: &mut PolyMesh,
+        mat: &Mat4D,
+    ) -> Result<(), ModelError> {
+        // Transform stages new face records and may rebuild reflected adjacency.
+        let corners = mesh.half_edges().len();
+        self.ledger.charge_buffer(corners, 192)?;
+        self.ledger.charge_work(crate::budget::product(
+            corners,
+            1 + corners.checked_ilog2().unwrap_or(0) as usize,
+        )?)?;
+        for face in &mesh.faces {
+            self.control.check()?;
+            self.ledger
+                .charge_buffer(face.meta.tags.len() + face.meta.origins.len(), 4)?;
+        }
+        mesh.transform(mat)?;
+        self.control.check()
     }
 
     fn modifier_sockets(

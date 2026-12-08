@@ -390,6 +390,7 @@ impl<'output, 'ledger> Conditions<'output, 'ledger> {
             | Statement::Append { value, .. }
             | Statement::Roots(value)
             | Statement::Params(value)
+            | Statement::UpAxis(value)
             | Statement::ChordTolerance(value)
             | Statement::Let { value, .. }
             | Statement::Expression(value) => self.value(value),

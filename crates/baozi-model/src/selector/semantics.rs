@@ -3,6 +3,7 @@ use crate::error::ModelError;
 use crate::material::OriginSet;
 use crate::math::{normalize, sub};
 use crate::mesh::{Face, PolyMesh};
+use crate::recipe::UpAxis;
 
 const ANGLE_DEG: f64 = 15.0;
 const ANGLE_EPSILON: f64 = 4.0 * f64::EPSILON;
@@ -35,14 +36,16 @@ impl FaceMatch<'_> {
         selector: &FaceSelector,
         work: &mut SelectionWork<'_>,
     ) -> Result<bool, ModelError> {
-        let min_y = ANGLE_DEG.to_radians().cos() - ANGLE_EPSILON;
-        let max_side_y = ANGLE_DEG.to_radians().sin() + ANGLE_EPSILON;
-        for &[_, y, _] in self.measure(work)?.normals.as_slice() {
+        let min_top = ANGLE_DEG.to_radians().cos() - ANGLE_EPSILON;
+        let max_side = ANGLE_DEG.to_radians().sin() + ANGLE_EPSILON;
+        let axis = work.up_axis.index();
+        for normal in self.measure(work)?.normals.as_slice() {
             work.step()?;
+            let up = normal[axis];
             let matches = match selector {
-                FaceSelector::Top => y >= min_y,
-                FaceSelector::Bottom => y <= -min_y,
-                FaceSelector::Sides => y.abs() <= max_side_y,
+                FaceSelector::Top => up >= min_top,
+                FaceSelector::Bottom => up <= -min_top,
+                FaceSelector::Sides => up.abs() <= max_side,
                 _ => unreachable!(),
             };
             if !matches {
@@ -78,13 +81,18 @@ impl EdgeMatch<'_, '_> {
         Ok((a0 && !a1 && b1 && !b0) || (a1 && !a0 && b0 && !b1))
     }
 
-    pub(super) fn matches_axis(&self, selector: &EdgeSelector) -> Result<bool, ModelError> {
+    pub(super) fn matches_axis(
+        &self,
+        selector: &EdgeSelector,
+        up: UpAxis,
+    ) -> Result<bool, ModelError> {
         let [a, b] = self.vertices.map(|v| self.mesh.positions[v.0 as usize]);
-        let [_, y, _] = normalize(sub(b, a))
+        let direction = normalize(sub(b, a))
             .ok_or_else(|| invalid_selector("edge direction requires distinct finite endpoints"))?;
+        let vertical = direction[up.index()].abs();
         Ok(match selector {
-            EdgeSelector::Vertical => y.abs() >= ANGLE_DEG.to_radians().cos() - ANGLE_EPSILON,
-            EdgeSelector::Horizontal => y.abs() <= ANGLE_DEG.to_radians().sin() + ANGLE_EPSILON,
+            EdgeSelector::Vertical => vertical >= ANGLE_DEG.to_radians().cos() - ANGLE_EPSILON,
+            EdgeSelector::Horizontal => vertical <= ANGLE_DEG.to_radians().sin() + ANGLE_EPSILON,
             _ => unreachable!(),
         })
     }
@@ -99,10 +107,11 @@ impl EdgeMatch<'_, '_> {
         } else {
             -1.0
         };
-        let min_y = ANGLE_DEG.to_radians().cos() - ANGLE_EPSILON;
+        let min_top = ANGLE_DEG.to_radians().cos() - ANGLE_EPSILON;
+        let axis = work.up_axis.index();
         let [a, b] = self
             .boundary_pair(work)?
-            .map(|normal| sign * normal[1] >= min_y);
+            .map(|normal| sign * normal[axis] >= min_top);
         Ok(a ^ b)
     }
 }

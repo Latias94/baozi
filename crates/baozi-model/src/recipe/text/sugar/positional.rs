@@ -1,6 +1,6 @@
-use crate::recipe::metadata::{self, Discriminator, FieldShape};
+use crate::recipe::metadata::{Discriminator, FieldShape};
 
-use super::{PLAIN, Record, Rule, positional_node_name};
+use super::{PLAIN, Record, Rule, bzi_node_op, bzi_record, positional_node_name};
 
 mod keywords;
 
@@ -95,7 +95,7 @@ macro_rules! layouts {
     ($name:expr, $($variant:literal => $layouts:expr),+ $(,)?) => {
         match $name {
             $($variant => ($variant, $layouts),)+
-            _ => (metadata::node_op($name)?.name, &[]),
+            _ => (bzi_node_op($name)?.name, &[]),
         }
     };
 }
@@ -216,6 +216,21 @@ pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
             args![Field("source"), Field("selector"), Field("tag")],
             args![Field("source"), Field("selector"), Field("tag"), Field("assertion")],
         ],
+        "as_origin" => &[args![Field("source"), Field("origin")]],
+        "frame" => &[args![Field("origin"), Field("normal"), Field("up")]],
+        "face_frame" => &[
+            args![Field("source"), Field("selector")],
+            args![Field("source"), Field("selector"), Field("up")],
+        ],
+        "socket_frame" => &[args![Field("source"), Field("socket")]],
+        "translate_frame" => &[
+            args![Field("base"), Field("translate_local")],
+            args![Field("base"), Element("translate_local", 0), Element("translate_local", 1), Element("translate_local", 2)],
+        ],
+        "rotate_frame" => &[args![Field("base"), Field("rotate_z_deg")]],
+        "cut_on" => &[args![Field("source"), Field("frame"), Field("profile"), Field("depth")]],
+        "boss_on" => &[args![Field("source"), Field("frame"), Field("profile"), Field("height")]],
+        "socket_frames" => &[args![Field("source"), Field("sockets")]],
         "auto_uv" => &[
             args![Field("source")],
             args![Field("source"), Field("angle_threshold_deg")],
@@ -231,6 +246,7 @@ pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
             args![Field("source"), Field("resolution"), Field("gutter_px"), Field("edge_wear"), Field("cavity_ao"), Field("micro_roughness_noise")],
         ],
         "project_decal" => &[
+            args![Field("source")],
             args![Field("source"), Field("face_selector"), Field("projection"), Field("pattern")],
             args![Field("source"), Field("face_selector"), Field("projection"), Field("pattern"), Field("resolution")],
             args![Field("source"), Field("face_selector"), Field("projection"), Field("pattern"), Field("resolution"), Field("gutter_px")],
@@ -401,6 +417,39 @@ pub(in crate::recipe::text) fn value_layouts(record: Record, name: &str) -> Opti
                 ],
             ],
         ),
+        (Record::Path, "polyline_3d") => (
+            record,
+            "polyline_3d",
+            &[
+                args![Field("points"), Field("bend_radius_m")],
+                args![
+                    Field("points"),
+                    Field("bend_radius_m"),
+                    Field("segments_per_bend")
+                ],
+                args![
+                    Field("points"),
+                    Field("bend_radius_m"),
+                    Field("segments_per_bend"),
+                    Field("closed")
+                ],
+                args![
+                    Field("points"),
+                    Field("bend_radius_m"),
+                    Field("segments_per_bend"),
+                    Field("closed"),
+                    Field("up_hint")
+                ],
+                args![
+                    Field("points"),
+                    Field("bend_radius_m"),
+                    Field("segments_per_bend"),
+                    Field("closed"),
+                    Field("up_hint"),
+                    Field("twist_deg")
+                ],
+            ],
+        ),
         _ => return keyword_value_layout(record, name),
     };
     Some(NamedCall {
@@ -411,7 +460,7 @@ pub(in crate::recipe::text) fn value_layouts(record: Record, name: &str) -> Opti
 }
 
 fn keyword_value_layout(record: Record, name: &str) -> Option<NamedCall> {
-    let descriptor = metadata::record(record);
+    let descriptor = bzi_record(record);
     let (record, variant) = match descriptor.discriminator {
         Discriminator::Internal(_) => (record, descriptor.variant(name)?.name),
         Discriminator::External => {

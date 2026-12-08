@@ -67,7 +67,7 @@ impl Lowerer<'_, '_> {
         Ok(Json::Object(map))
     }
 
-    fn call_fields(
+    pub(super) fn call_fields(
         &mut self,
         map: &mut Map<String, Json>,
         token: Token,
