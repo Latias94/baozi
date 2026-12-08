@@ -58,6 +58,8 @@ pub(super) enum Ty {
 impl Ty {
     pub(super) fn unify(&self, other: &Self) -> Result<Self, TypeError> {
         match (self, other) {
+            (Self::ZeroFloatLiteral, Self::ZeroLiteral)
+            | (Self::ZeroLiteral, Self::ZeroFloatLiteral) => Ok(Self::ZeroFloatLiteral),
             (Self::ZeroFloatLiteral, integer) | (integer, Self::ZeroFloatLiteral)
                 if integer.is_integer() =>
             {
@@ -84,6 +86,7 @@ impl Ty {
             return true;
         }
         match (self, actual) {
+            (Self::ZeroFloatLiteral, Self::ZeroLiteral) => true,
             (Self::PosIntLiteral, Self::ZeroLiteral) => true,
             (Self::Int | Self::Uint, Self::ZeroLiteral | Self::PosIntLiteral) => true,
             (
@@ -272,7 +275,9 @@ impl Val {
                 let unsigned = u64::try_from(*integer).map_err(|_| MathError::IntegerOverflow)?;
                 *value = Self::Uint(unsigned);
             }
-            (_, Ty::Number(_), value) => *value = Self::Number(value.number()?),
+            (_, Ty::Number(_) | Ty::ZeroFloatLiteral, value) => {
+                *value = Self::Number(value.number()?)
+            }
             _ => return Err(TypeError::invalid_value()),
         }
         Ok(())

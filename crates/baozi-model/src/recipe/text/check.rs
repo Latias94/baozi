@@ -77,7 +77,7 @@ pub struct TextDiagnostic {
 pub struct TextCheckStats {
     /// Count of active loop iterations.
     pub loop_iterations: usize,
-    /// Count of active part instantiations.
+    /// Count of active part and assembly instantiations.
     pub part_instantiations: usize,
     /// Count of active user-defined pure function calls.
     pub fn_calls: usize,

@@ -357,7 +357,7 @@ impl Lowerer<'_, '_> {
         self.argument_at(map, parent, key, value, rule, None)
     }
 
-    fn argument_at(
+    pub(super) fn argument_at(
         &mut self,
         map: &mut Map<String, Json>,
         parent: usize,

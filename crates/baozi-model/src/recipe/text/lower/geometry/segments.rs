@@ -177,7 +177,7 @@ fn chord_segments(
     max: u32,
     span: TextSpan,
 ) -> Result<u32, TextError> {
-    const LADDER: [u32; 10] = [12, 16, 24, 32, 48, 64, 96, 128, 192, 256];
+    const LADDER: [u32; 7] = [12, 24, 48, 96, 192, 384, 768];
     let cosine = if tol >= radius {
         0.0
     } else {
@@ -187,15 +187,20 @@ fn chord_segments(
         .map_err(|error| super::super::eval::typed_error(span, error.into()))?;
     let raw = (turn * 180.0 / half_angle).ceil();
     if turn == 1.0 {
-        if let Some(step) = LADDER
-            .into_iter()
-            .find(|&step| f64::from(step) >= raw && step <= max)
-        {
-            return Ok(step);
+        let mut steps = LADDER.into_iter().chain(std::iter::successors(
+            LADDER[LADDER.len() - 1].checked_mul(2),
+            |step| step.checked_mul(2),
+        ));
+        let mut selected = steps.next().expect("nonempty segment ladder");
+        check_limit(selected as usize, max as usize, "automatic segments")
+            .map_err(|error| TextError::at(error, span))?;
+        for step in steps.take_while(|&step| step <= max) {
+            if f64::from(selected) >= raw {
+                break;
+            }
+            selected = step;
         }
-        if raw > 256.0 && raw <= f64::from(max - max % 64) {
-            return aligned_count(raw, 256, 64, max, span);
-        }
+        return Ok(selected);
     }
     aligned_count(raw, 16, 4, max, span)
 }

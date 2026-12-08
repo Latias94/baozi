@@ -28,6 +28,31 @@ pub(super) enum Unit {
     MillimetersPerSecond,
     RadiansPerSecond,
     DegreesPerSecond,
+    SquareMillimeters,
+    SquareCentimeters,
+    SquareMeters,
+    CubicMillimeters,
+    CubicCentimeters,
+    CubicMeters,
+    Pascals,
+    Kilopascals,
+    Megapascals,
+    KilogramSquareMeters,
+    GramSquareMillimeters,
+    NewtonsPerMeter,
+    NewtonsPerMillimeter,
+    NewtonSeconds,
+    NewtonSecondsPerMeter,
+    NewtonMetersPerRadian,
+    NewtonMetersPerDegree,
+    NewtonMeterSeconds,
+    NewtonMeterSecondsPerRadian,
+    NewtonMeterSecondsPerDegree,
+    Watts,
+    Joules,
+    MetersPerSecondSquared,
+    RadiansPerSecondSquared,
+    DegreesPerSecondSquared,
 }
 
 impl Unit {
@@ -42,31 +67,82 @@ impl Unit {
             Self::KilogramsPerCubicMeter | Self::GramsPerCubicCentimeter => Dim::DENSITY,
             Self::MetersPerSecond | Self::MillimetersPerSecond => Dim::SPEED,
             Self::RadiansPerSecond | Self::DegreesPerSecond => Dim::ANGULAR_SPEED,
-        }
-    }
-
-    pub(super) fn dimension(self) -> Dimension {
-        match self.dim() {
-            Dim::ANGLE => Dimension::Angle,
-            Dim::LENGTH => Dimension::Length,
-            _ => Dimension::Other,
+            Self::SquareMillimeters | Self::SquareCentimeters | Self::SquareMeters => Dim::AREA,
+            Self::CubicMillimeters | Self::CubicCentimeters | Self::CubicMeters => Dim::VOLUME,
+            Self::Pascals | Self::Kilopascals | Self::Megapascals => Dim::PRESSURE,
+            Self::KilogramSquareMeters | Self::GramSquareMillimeters => Dim::INERTIA,
+            Self::NewtonsPerMeter | Self::NewtonsPerMillimeter => Dim::STIFFNESS,
+            Self::NewtonSeconds => Dim::FORCE_TIMES_TIME,
+            Self::NewtonSecondsPerMeter => Dim::DAMPING,
+            Self::NewtonMetersPerRadian | Self::NewtonMetersPerDegree => Dim::ROTATIONAL_STIFFNESS,
+            Self::NewtonMeterSeconds => Dim::TORQUE_TIMES_TIME,
+            Self::NewtonMeterSecondsPerRadian | Self::NewtonMeterSecondsPerDegree => {
+                Dim::ROTATIONAL_DAMPING
+            }
+            Self::Watts => Dim::POWER,
+            Self::Joules => Dim::TORQUE,
+            Self::MetersPerSecondSquared => Dim::ACCELERATION,
+            Self::RadiansPerSecondSquared | Self::DegreesPerSecondSquared => {
+                Dim::ANGULAR_ACCELERATION
+            }
         }
     }
 }
 
-const COMPOUND: [(&str, Unit); 8] = [
+// More specific suffixes precede their shorter spellings. In particular, an
+// operator can be part of a numeric suffix or can start the next expression.
+const SUFFIXES: &[(&str, Unit)] = &[
     ("kg/m3", Unit::KilogramsPerCubicMeter),
     ("g/cm3", Unit::GramsPerCubicCentimeter),
     ("kg_m3", Unit::KilogramsPerCubicMeter),
     ("g_cm3", Unit::GramsPerCubicCentimeter),
+    ("m/s2", Unit::MetersPerSecondSquared),
+    ("rad/s2", Unit::RadiansPerSecondSquared),
+    ("deg/s2", Unit::DegreesPerSecondSquared),
     ("m/s", Unit::MetersPerSecond),
     ("mm/s", Unit::MillimetersPerSecond),
     ("rad/s", Unit::RadiansPerSecond),
     ("deg/s", Unit::DegreesPerSecond),
+    ("kg*m2", Unit::KilogramSquareMeters),
+    ("kg_m2", Unit::KilogramSquareMeters),
+    ("g*mm2", Unit::GramSquareMillimeters),
+    ("g_mm2", Unit::GramSquareMillimeters),
+    ("N/m", Unit::NewtonsPerMeter),
+    ("N/mm", Unit::NewtonsPerMillimeter),
+    ("Ns/m", Unit::NewtonSecondsPerMeter),
+    ("Nm/rad", Unit::NewtonMetersPerRadian),
+    ("Nm/deg", Unit::NewtonMetersPerDegree),
+    ("Nms/rad", Unit::NewtonMeterSecondsPerRadian),
+    ("Nms/deg", Unit::NewtonMeterSecondsPerDegree),
+    ("mm2", Unit::SquareMillimeters),
+    ("cm2", Unit::SquareCentimeters),
+    ("m2", Unit::SquareMeters),
+    ("mm3", Unit::CubicMillimeters),
+    ("cm3", Unit::CubicCentimeters),
+    ("m3", Unit::CubicMeters),
+    ("Pa", Unit::Pascals),
+    ("kPa", Unit::Kilopascals),
+    ("MPa", Unit::Megapascals),
+    ("W", Unit::Watts),
+    ("J", Unit::Joules),
+    ("mm", Unit::Millimeters),
+    ("cm", Unit::Centimeters),
+    ("m", Unit::Meters),
+    ("in", Unit::Inches),
+    ("deg", Unit::Degrees),
+    ("rad", Unit::Radians),
+    ("g", Unit::Grams),
+    ("kg", Unit::Kilograms),
+    ("s", Unit::Seconds),
+    ("ms", Unit::Milliseconds),
+    ("N", Unit::Newtons),
+    ("Nm", Unit::NewtonMeters),
+    ("Ns", Unit::NewtonSeconds),
+    ("Nms", Unit::NewtonMeterSeconds),
 ];
 
-pub(super) fn compound_prefix(rest: &str) -> Option<usize> {
-    COMPOUND.iter().find_map(|&(suffix, _)| {
+pub(super) fn suffix_prefix(rest: &str) -> Option<usize> {
+    SUFFIXES.iter().find_map(|&(suffix, _)| {
         let tail = rest.strip_prefix(suffix)?;
         (!tail
             .bytes()
@@ -74,6 +150,12 @@ pub(super) fn compound_prefix(rest: &str) -> Option<usize> {
             .is_some_and(super::lexer::ident_continue))
         .then_some(suffix.len())
     })
+}
+
+pub(super) fn named(suffix: &str) -> Option<Unit> {
+    SUFFIXES
+        .iter()
+        .find_map(|&(name, unit)| (name == suffix).then_some(unit))
 }
 
 pub(super) fn split(token: &str) -> Result<(&str, Option<Unit>), ModelError> {
@@ -91,39 +173,38 @@ pub(super) fn split(token: &str) -> Result<(&str, Option<Unit>), ModelError> {
     }
     let unit = match token[end..].trim_start() {
         "" => None,
-        "mm" => Some(Unit::Millimeters),
-        "cm" => Some(Unit::Centimeters),
-        "m" => Some(Unit::Meters),
-        "in" => Some(Unit::Inches),
-        "deg" => Some(Unit::Degrees),
-        "rad" => Some(Unit::Radians),
-        "g" => Some(Unit::Grams),
-        "kg" => Some(Unit::Kilograms),
-        "s" => Some(Unit::Seconds),
-        "ms" => Some(Unit::Milliseconds),
-        "N" => Some(Unit::Newtons),
-        "Nm" => Some(Unit::NewtonMeters),
-        suffix => Some(
-            COMPOUND
-                .iter()
-                .find_map(|&(key, unit)| (key == suffix).then_some(unit))
-                .ok_or_else(|| invalid("unknown numeric unit suffix"))?,
-        ),
+        suffix => Some(named(suffix).ok_or_else(|| invalid("unknown numeric unit suffix"))?),
     };
     Ok((&token[..end], unit))
 }
 
 pub(super) fn check(unit: Unit, expected: Dimension) -> Result<(), ModelError> {
-    if expected != Dimension::Other && unit.dimension() == expected {
+    check_dim(
+        unit,
+        match expected {
+            Dimension::Length => Dim::LENGTH,
+            Dimension::Angle => Dim::ANGLE,
+            Dimension::Other => Dim::FLOAT,
+        },
+    )
+}
+
+pub(super) fn check_dim(unit: Unit, expected: Dim) -> Result<(), ModelError> {
+    if unit.dim() == expected {
         Ok(())
     } else if unit.dim() == Dim::MASS {
         Err(invalid("mass unit suffix requires a mass field"))
     } else {
-        Err(invalid(match expected {
-            Dimension::Length => "field requires a length suffix",
-            Dimension::Angle => "field requires an angle suffix",
-            Dimension::Other => "field does not accept a physical unit suffix",
-        }))
+        match expected {
+            Dim::LENGTH => Err(invalid("field requires a length suffix")),
+            Dim::ANGLE => Err(invalid("field requires an angle suffix")),
+            Dim::AREA => Err(invalid("field requires an area suffix")),
+            Dim::FLOAT => Err(invalid("field does not accept a physical unit suffix")),
+            _ => Err(ModelError::new(
+                ModelErrorKind::InvalidRecipe,
+                format!("expected {expected}, found {}", unit.dim()),
+            )),
+        }
     }
 }
 
@@ -147,19 +228,31 @@ pub(super) fn decimal(
         }
         Some(Unit::Centimeters) => shift(token, 2, false, ledger)?,
         Some(Unit::Inches) => shift(token, 4, true, ledger)?,
-        Some(Unit::GramsPerCubicCentimeter) => shift(token, -3, false, ledger)?,
-        Some(Unit::Radians | Unit::RadiansPerSecond) => finite(
-            token
-                .parse::<f64>()
-                .ok()
-                .map(|v| v * super::math::RAD_TO_DEG),
-        )?,
+        Some(Unit::SquareCentimeters) => shift(token, 4, false, ledger)?,
+        Some(Unit::SquareMillimeters | Unit::CubicCentimeters) => shift(token, 6, false, ledger)?,
+        Some(Unit::CubicMillimeters | Unit::GramSquareMillimeters) => {
+            shift(token, 9, false, ledger)?
+        }
+        Some(Unit::GramsPerCubicCentimeter | Unit::Kilopascals | Unit::NewtonsPerMillimeter) => {
+            shift(token, -3, false, ledger)?
+        }
+        Some(Unit::Megapascals) => shift(token, -6, false, ledger)?,
+        Some(Unit::Radians | Unit::RadiansPerSecond | Unit::RadiansPerSecondSquared) => {
+            scaled(token, super::math::RAD_TO_DEG)?
+        }
+        Some(Unit::NewtonMetersPerRadian | Unit::NewtonMeterSecondsPerRadian) => {
+            scaled(token, super::math::DEG_TO_RAD)?
+        }
         _ => finite(token.parse().ok())?,
     };
     if unit.is_some() {
         check_conversion(token, magnitude)?;
     }
     Ok(if negative { -magnitude } else { magnitude })
+}
+
+fn scaled(token: &str, factor: f64) -> Result<f64, ModelError> {
+    finite(token.parse::<f64>().ok().map(|value| value * factor))
 }
 
 pub(super) fn number(

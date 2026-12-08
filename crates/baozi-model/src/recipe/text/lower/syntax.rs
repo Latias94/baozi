@@ -190,7 +190,11 @@ impl SiteBuilder<'_, '_> {
                         self.enqueue(stack, Work::ValueItems(&branch.yes))?;
                         self.enqueue(stack, Work::Value(&branch.condition))?;
                     }
-                    Form::Scalar(_) | Form::Number { .. } | Form::Param(_) | Form::Expr(_) => {}
+                    Form::Scalar(_)
+                    | Form::Number { .. }
+                    | Form::Param(_)
+                    | Form::Expr(_)
+                    | Form::ParamType(_) => {}
                 },
             }
         }
@@ -208,6 +212,11 @@ impl SiteBuilder<'_, '_> {
             Statement::Callable(callable) => {
                 self.enqueue(stack, Work::PopScope)?;
                 self.enqueue(stack, Work::StatementItems(&callable.body, true))?;
+                for parameter in callable.parameters.iter().rev() {
+                    if let Some(default) = &parameter.default {
+                        self.enqueue(stack, Work::Value(default))?;
+                    }
+                }
                 self.enqueue(stack, Work::ResetScope)?;
             }
             Statement::Define { name, stages } => {

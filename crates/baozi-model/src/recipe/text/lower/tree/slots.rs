@@ -88,7 +88,13 @@ impl Lowerer<'_, '_> {
                                 self.typed_json(value, rule, span)?
                             } else {
                                 let key = self.name(*token)?;
-                                if (self.in_part() || self.is_collection_item(&key))
+                                let authored = if bare == BareNameRule::DefRef {
+                                    self.authored_defs.contains_key(&key)
+                                        || self.defs.contains_key(&key)
+                                } else {
+                                    self.authored_materials.contains_key(&key)
+                                };
+                                if (!authored || self.in_part() || self.is_collection_item(&key))
                                     && let Some(value) = self.binding(&key, span)?
                                     && value.ty == field_ty
                                 {
@@ -133,16 +139,23 @@ impl Lowerer<'_, '_> {
             }
             Form::Number { token, negative } => {
                 let text = token.text(self.source);
-                if rule.physical_dim().is_some()
-                    && units::split(text)
-                        .map_err(|error| TextError::at(error, span))?
-                        .1
-                        .is_some()
-                {
+                let dim = rule.physical_dim().or_else(|| {
+                    (rule.value_dimension()
+                        == crate::recipe::metadata::ValueDimension::AreaSquareMeters)
+                        .then_some(Dim::AREA)
+                });
+                let (_, unit) = units::split(text).map_err(|error| TextError::at(error, span))?;
+                if let (Some(dim), Some(unit)) = (dim, unit) {
+                    if dim == Dim::AREA && rule.physical_dim().is_none() {
+                        units::check_dim(unit, dim).map_err(|error| TextError::at(error, span))?;
+                    }
                     let evaluated = self.eval(value)?;
                     self.typed_json(evaluated, rule, span)?
                 } else {
-                    self.check_unit(*token, rule.dimension())?;
+                    if let Some(unit) = unit {
+                        units::check(unit, rule.dimension())
+                            .map_err(|error| TextError::at(error, span))?;
+                    }
                     units::number(text, *negative, self.ledger)
                         .map(Json::Number)
                         .map_err(|error| TextError::at(error, span))?
@@ -262,11 +275,16 @@ impl Lowerer<'_, '_> {
                     let Val::Number(number) = value.value else {
                         unreachable!("physical quantity");
                     };
-                    return Ok(Json::from(if dim == Dim::ANGULAR_SPEED {
-                        number.to_radians()
-                    } else {
-                        number
-                    }));
+                    let radians = crate::recipe::text::math::RAD_TO_DEG;
+                    let canonical = match (rule, dim.ang) {
+                        (Rule::Physical(..), 1) => number / radians,
+                        (Rule::Physical(..), -1) => number * radians,
+                        (Rule::Physical(..), power) => number / radians.powi(i32::from(power)),
+                        _ => number,
+                    };
+                    return serde_json::Number::from_f64(canonical)
+                        .map(Json::Number)
+                        .ok_or_else(|| TextError::invalid(span, "unit conversion must be finite"));
                 }
                 let expected = match rule.bare_name() {
                     BareNameRule::DefRef => Some(Ty::Shape),

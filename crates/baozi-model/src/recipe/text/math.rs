@@ -2,13 +2,6 @@
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "The expression evaluator is wired up in a later wave"
-    )
-)]
 
 /// Pi, rounded to binary64.
 pub(crate) const PI: f64 = core::f64::consts::PI;

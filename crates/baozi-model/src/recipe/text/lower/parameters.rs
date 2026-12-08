@@ -1,7 +1,17 @@
 use super::*;
-use crate::recipe::text::parameters::{nonzero_significand, parameter_fields, parse_cli_value};
+use crate::recipe::text::parameters::{
+    declaration_type, nonzero_significand, parameter_fields, parse_cli_value,
+};
 use crate::recipe::text::{decode, units};
 use crate::recipe::{ParamDecl, ParamKind};
+
+pub(super) fn dimension_type(dimension: Dimension) -> Dim {
+    match dimension {
+        Dimension::Length => Dim::LENGTH,
+        Dimension::Angle => Dim::ANGLE,
+        Dimension::Other => Dim::FLOAT,
+    }
+}
 
 impl<'a> Lowerer<'a, '_> {
     pub(super) fn hoist(
@@ -44,7 +54,7 @@ impl<'a> Lowerer<'a, '_> {
                 decode::charge_decode(self.ledger, value)?;
                 let decl = decode::declaration(&self.map, name, value)?;
                 let ty = match decl.kind {
-                    ParamKind::Float => Ty::Number(dimension_type(self.parameters[name])),
+                    ParamKind::Float => Ty::Number(self.parameters[name]),
                     ParamKind::Int => Ty::Int,
                     ParamKind::Uint => Ty::Uint,
                     ParamKind::Bool => Ty::Bool,
@@ -141,44 +151,12 @@ impl<'a> Lowerer<'a, '_> {
         span: TextSpan,
         declaration: &Value,
     ) -> Result<(), TextError> {
-        let fields = parameter_fields(declaration)?;
-        let declared = fields.iter().find_map(|field| {
-            let key = match field.key {
-                Key::Fixed(key) => key,
-                Key::Token(key) => key.text(self.source),
-            };
-            match (&field.value.kind, key) {
-                (Form::Scalar(token), "type" | "\"type\"") => match token.text(self.source) {
-                    "length" | "\"length\"" => Some(Dimension::Length),
-                    "angle" | "\"angle\"" => Some(Dimension::Angle),
-                    _ => None,
-                },
-                _ => None,
-            }
-        });
-        let mut dimension = declared.unwrap_or(Dimension::Other);
-        for field in fields {
-            let Form::Number { token, .. } = &field.value.kind else {
-                continue;
-            };
-            let (key, _) = self.key(field, &field.value)?;
-            if matches!(key.as_str(), "default" | "min" | "max") {
-                let (_, unit) = units::split(token.text(self.source))
-                    .map_err(|error| TextError::at(error, token.span))?;
-                if let Some(unit) = unit {
-                    if dimension == Dimension::Other {
-                        dimension = unit.dimension();
-                    } else {
-                        units::check(unit, dimension)
-                            .map_err(|error| TextError::at(error, token.span))?;
-                    }
-                }
-            }
-        }
+        let (_, dimension, _) =
+            declaration_type(self.source, declaration, self.ledger, self.control)?;
         match self.parameters.entry(name) {
             Entry::Occupied(old) => Err(duplicate(old.key(), span)),
             Entry::Vacant(entry) => {
-                charge_map_entry::<String, Dimension>(self.ledger)?;
+                charge_map_entry::<String, Dim>(self.ledger)?;
                 entry.insert(dimension);
                 Ok(())
             }
@@ -240,7 +218,7 @@ impl<'a> Lowerer<'a, '_> {
         &mut self,
         kind: &str,
         value: &Value,
-        dimension: Dimension,
+        dimension: Dim,
     ) -> Result<ParamValue, TextError> {
         let mismatch =
             || TextError::invalid(value.span, format!("expected a {kind} override literal"));
@@ -249,7 +227,7 @@ impl<'a> Lowerer<'a, '_> {
                 let (digits, unit) = units::split(token.text(self.source))
                     .map_err(|error| TextError::at(error, value.span))?;
                 if let Some(unit) = unit {
-                    units::check(unit, dimension)
+                    units::check_dim(unit, dimension)
                         .map_err(|error| TextError::at(error, value.span))?;
                 }
                 match kind {
@@ -287,15 +265,17 @@ impl<'a> Lowerer<'a, '_> {
         })
     }
 
-    fn override_scalar(
-        &mut self,
-        value: &Value,
-        dimension: Dimension,
-    ) -> Result<ParamValue, TextError> {
+    fn override_scalar(&mut self, value: &Value, dimension: Dim) -> Result<ParamValue, TextError> {
         let raw = match value.kind {
             Form::Scalar(token) => self.scalar(token)?,
             Form::Number { token, negative } => {
-                self.check_unit(token, dimension)?;
+                if let Some(unit) = units::split(token.text(self.source))
+                    .map_err(|error| TextError::at(error, token.span))?
+                    .1
+                {
+                    units::check_dim(unit, dimension)
+                        .map_err(|error| TextError::at(error, token.span))?;
+                }
                 Json::Number(
                     units::number(token.text(self.source), negative, self.ledger)
                         .map_err(|error| TextError::at(error, value.span))?,
@@ -382,13 +362,5 @@ impl<'a> Lowerer<'a, '_> {
             }
         }
         Ok(())
-    }
-}
-
-pub(super) fn dimension_type(dimension: Dimension) -> Dim {
-    match dimension {
-        Dimension::Length => Dim::LENGTH,
-        Dimension::Angle => Dim::ANGLE,
-        Dimension::Other => Dim::FLOAT,
     }
 }

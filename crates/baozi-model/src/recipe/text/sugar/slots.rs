@@ -39,10 +39,11 @@ impl Dimension {
 pub(in crate::recipe::text) enum Rule {
     Value(Dimension),
     Record(Record),
-    Parameter(Dimension),
+    Parameter(Dim),
     Item(&'static SlotDescriptor),
     Field(&'static FieldDescriptor, ValueDimension),
     Physical(&'static FieldDescriptor, Dim),
+    ParameterQuantity(&'static FieldDescriptor, Dim),
 }
 
 pub(in crate::recipe::text) const PLAIN: Rule = Rule::Value(Dimension::Other);
@@ -71,15 +72,23 @@ impl Rule {
         }
     }
 
-    pub(in crate::recipe::text) fn in_record(self, record: Record) -> Self {
+    pub(in crate::recipe::text) fn in_record(self, record: Record, variant: Option<&str>) -> Self {
         let Self::Field(field, _) = self else {
             return self;
         };
-        let dimension = match (record, field.name) {
-            (Record::RevoluteLimits, "effort") => Dim::TORQUE,
-            (Record::RevoluteLimits, "velocity") => Dim::ANGULAR_SPEED,
-            (Record::PrismaticLimits, "effort") => Dim::FORCE,
-            (Record::PrismaticLimits, "velocity") => Dim::SPEED,
+        let dimension = match (record, variant, field.name) {
+            (Record::RevoluteLimits, _, "effort") => Dim::TORQUE,
+            (Record::RevoluteLimits, _, "velocity") => Dim::ANGULAR_SPEED,
+            (Record::PrismaticLimits, _, "effort") => Dim::FORCE,
+            (Record::PrismaticLimits, _, "velocity") => Dim::SPEED,
+            (Record::KinematicJoint, Some("revolute" | "continuous"), "stiffness") => {
+                Dim::ROTATIONAL_STIFFNESS
+            }
+            (Record::KinematicJoint, Some("revolute" | "continuous"), "damping") => {
+                Dim::ROTATIONAL_DAMPING
+            }
+            (Record::KinematicJoint, Some("prismatic"), "stiffness") => Dim::STIFFNESS,
+            (Record::KinematicJoint, Some("prismatic"), "damping") => Dim::DAMPING,
             _ => return self,
         };
         Self::Physical(field, dimension)
@@ -98,7 +107,7 @@ impl Rule {
             Self::Record(kind) => Some(SlotDescriptor::for_record(kind)),
             Self::Parameter(_) => Some(SlotDescriptor::for_record(Record::Parameter)),
             Self::Item(slot) => Some(*slot),
-            Self::Physical(field, _) => Some(field.slot),
+            Self::Physical(field, _) | Self::ParameterQuantity(field, _) => Some(field.slot),
             Self::Field(field, dimension) => {
                 let mut slot = field.slot;
                 slot.dimension = dimension;
@@ -116,7 +125,9 @@ impl Rule {
 
     pub(in crate::recipe::text) fn descriptor(self) -> Option<&'static FieldDescriptor> {
         match self {
-            Self::Field(field, _) | Self::Physical(field, _) => Some(field),
+            Self::Field(field, _)
+            | Self::Physical(field, _)
+            | Self::ParameterQuantity(field, _) => Some(field),
             _ => None,
         }
     }
@@ -130,7 +141,7 @@ impl Rule {
 
     pub(in crate::recipe::text) fn physical_dim(self) -> Option<Dim> {
         match self {
-            Self::Physical(_, dim) => Some(dim),
+            Self::Physical(_, dim) | Self::ParameterQuantity(_, dim) => Some(dim),
             _ => None,
         }
     }
@@ -247,7 +258,7 @@ impl Rule {
         let rule = Self::from_field(field, sibling_value);
         let rule = self
             .record_kind()
-            .map_or(rule, |record| rule.in_record(record));
+            .map_or(rule, |record| rule.in_record(record, variant));
         self.with_parameter_dimension(rule)
     }
 
@@ -282,7 +293,7 @@ impl Rule {
         };
         let rule = self
             .record_kind()
-            .map_or(rule, |record| rule.in_record(record));
+            .map_or(rule, |record| rule.in_record(record, variant));
         self.with_parameter_dimension(rule)
     }
 
@@ -290,9 +301,13 @@ impl Rule {
         if let (Self::Parameter(dimension), Self::Field(field, ValueDimension::Unitless)) =
             (self, rule)
             && field.slot.shape == FieldShape::Scalar(ScalarWidth::F64)
-            && let Some(dimension) = dimension.physical()
         {
-            return Self::Field(field, dimension);
+            return match dimension {
+                Dim::LENGTH => Self::Field(field, ValueDimension::LengthMeters),
+                Dim::ANGLE => Self::Field(field, ValueDimension::AngleDegrees),
+                Dim::FLOAT => rule,
+                dim => Self::ParameterQuantity(field, dim),
+            };
         }
         rule
     }

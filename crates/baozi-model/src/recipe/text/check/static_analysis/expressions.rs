@@ -44,7 +44,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 None
             }
             Form::Record(fields) => self.record_expression(fields)?,
-            Form::NamedArg(_, _) => {
+            Form::NamedArg(_, _) | Form::ParamType(_) => {
                 self.error(
                     "bzi.type_mismatch",
                     value.span,
@@ -210,6 +210,10 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     "unmatched interpolation brace; double it for literal text",
                 );
             };
+            if crate::recipe::text::parameters::interpolation_integer(name).is_some() {
+                tail = rest;
+                continue;
+            }
             match self.lookup_lexical(name)? {
                 Some((Role::Loop, _)) => {}
                 Some((_, fact)) => self.require(&Ty::String, &fact, token.span)?,

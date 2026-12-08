@@ -177,10 +177,17 @@ impl Parser<'_, '_, '_> {
                 let (condition, message) = self.assertion(depth, false)?;
                 Ok(Statement::Assert { condition, message })
             }
-            "fn" | "part" if self.decl_name_before(next, &[Kind::OpenParen]) => {
+            "fn" | "part" | "assembly" if self.decl_name_before(next, &[Kind::OpenParen]) => {
+                let kind = match word {
+                    "fn" => CallableKind::Function,
+                    "part" => CallableKind::Part,
+                    _ if depth == 1 => CallableKind::Assembly,
+                    _ => {
+                        return Err(self.invalid(token.span, "assemblies belong at document scope"));
+                    }
+                };
                 self.cursor = next;
-                self.callable(depth, word == "part")
-                    .map(Statement::Callable)
+                self.callable(depth, kind).map(Statement::Callable)
             }
             "material" | "skeleton" if self.decl_name_before(next, &[Kind::OpenBrace]) => {
                 self.cursor = next;
@@ -266,7 +273,12 @@ impl Parser<'_, '_, '_> {
             });
         }
         self.expect(Kind::Colon, "expected `:` after parameter name")?;
-        let kind = self.expect_lines(Kind::Ident, "expected a parameter type")?;
+        let kind = self.type_expr(depth + 1)?;
+        let type_form = match kind.kind {
+            TypeForm::Named(token) => Form::Scalar(token),
+            TypeForm::Dimension(dim) => Form::ParamType(dim),
+            _ => return Err(self.invalid(kind.span, "parameter type must be scalar")),
+        };
         self.expect_lines(Kind::Equal, "expected `=` before parameter default")?;
         self.lines();
         let default = self.value(depth + 1, Mode::PARAM_DEFAULT)?;
@@ -275,7 +287,7 @@ impl Parser<'_, '_, '_> {
             &mut fields,
             "type",
             Value {
-                kind: Form::Scalar(kind),
+                kind: type_form,
                 span: kind.span,
             },
         )?;
@@ -283,7 +295,12 @@ impl Parser<'_, '_, '_> {
         if self.take_lines(Kind::OpenBracket) {
             self.lines();
             let min = self.value(depth + 1, Mode::DELIMITED)?;
-            self.expect_lines(Kind::Range, "expected `..` between parameter bounds")?;
+            if self.range_operator().is_none() {
+                return Err(self.invalid(
+                    self.peek().span,
+                    "expected `..` or `..=` between parameter bounds",
+                ));
+            }
             self.lines();
             let max = self.value(depth + 1, Mode::DELIMITED)?;
             self.expect_lines(Kind::CloseBracket, "expected `]` after parameter bounds")?;
@@ -391,24 +408,38 @@ impl Parser<'_, '_, '_> {
         })
     }
 
-    fn callable(&mut self, depth: usize, is_part: bool) -> Result<Callable, TextError> {
+    fn callable(&mut self, depth: usize, kind: CallableKind) -> Result<Callable, TextError> {
         let name = self.new_name()?;
         self.expect_lines(Kind::OpenParen, "expected `(` after callable name")?;
         let mut parameters = Vec::new();
         while !self.take_lines(Kind::CloseParen) {
             self.step()?;
             self.lines();
-            let parameter = self.new_name()?;
+            let name = self.new_name()?;
             self.expect_lines(Kind::Colon, "expected `:` after callable parameter")?;
             let ty = self.type_expr(depth + 1)?;
-            push(&mut parameters, (parameter, ty), self.ledger)?;
+            let default = if kind != CallableKind::Function && self.take_lines(Kind::Equal) {
+                self.lines();
+                Some(self.without_markers(|parser| parser.value(depth + 1, Mode::DELIMITED))?)
+            } else {
+                None
+            };
+            push(
+                &mut parameters,
+                Parameter { name, ty, default },
+                self.ledger,
+            )?;
             if self.take_lines(Kind::CloseParen) {
                 break;
             }
             self.expect_lines(Kind::Comma, "expected `,` between callable parameters")?;
         }
-        self.expect_lines(Kind::Arrow, "expected `->` before callable result type")?;
-        let result = self.type_expr(depth + 1)?;
+        let result = if kind == CallableKind::Assembly {
+            None
+        } else {
+            self.expect_lines(Kind::Arrow, "expected `->` before callable result type")?;
+            Some(self.type_expr(depth + 1)?)
+        };
         self.expect_lines(Kind::OpenBrace, "expected callable body")?;
         let body = self.without_markers(|parser| parser.statement_block(depth + 1))?;
         Ok(Callable {
@@ -416,47 +447,7 @@ impl Parser<'_, '_, '_> {
             parameters,
             result,
             body,
-            is_part,
-        })
-    }
-
-    fn type_expr(&mut self, depth: usize) -> Result<TypeExpr, TextError> {
-        self.lines();
-        self.depth(depth)?;
-        self.step()?;
-        let start = self.peek();
-        let kind = if self.take(Kind::OpenBracket) {
-            let element = self.type_expr(depth + 1)?;
-            let length = if self.take_lines(Kind::Semicolon) {
-                let token = self.expect_lines(Kind::Number, "expected a fixed-array length")?;
-                Some(token.text(self.source).parse::<usize>().map_err(|_| {
-                    self.invalid(token.span, "expected a nonnegative integer array length")
-                })?)
-            } else {
-                None
-            };
-            self.expect_lines(Kind::CloseBracket, "expected `]` after array type")?;
-            TypeForm::Array(self.boxed(element)?, length)
-        } else if self.take(Kind::OpenBrace) {
-            let mut fields = Vec::new();
-            while !self.take_lines(Kind::CloseBrace) {
-                self.lines();
-                let field = self.plain_name("expected a record field name")?;
-                self.expect_lines(Kind::Colon, "expected `:` after record field name")?;
-                let ty = self.type_expr(depth + 1)?;
-                push(&mut fields, (field, ty), self.ledger)?;
-                if self.take_lines(Kind::CloseBrace) {
-                    break;
-                }
-                self.expect_lines(Kind::Comma, "expected `,` between record fields")?;
-            }
-            TypeForm::Record(fields)
-        } else {
-            TypeForm::Named(self.plain_name("expected a type name")?)
-        };
-        Ok(TypeExpr {
             kind,
-            span: TextSpan::new(start.span.start, self.last_end()),
         })
     }
 
@@ -532,6 +523,7 @@ impl Parser<'_, '_, '_> {
                         | "assert"
                         | "fn"
                         | "part"
+                        | "assembly"
                         | "material"
                         | "texture"
                         | "skeleton"

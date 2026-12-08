@@ -133,9 +133,9 @@ pub struct TextParseBudget {
     pub max_resolved_json_bytes: usize,
     /// Maximum bytes emitted by the formatter before delivery.
     pub max_formatted_bytes: usize,
-    /// Maximum nested function and part calls.
+    /// Maximum nested function, part, and assembly calls.
     pub max_call_depth: usize,
-    /// Maximum total active part instantiations.
+    /// Maximum total active part and assembly instantiations.
     pub max_part_instantiations: usize,
     /// Maximum total active pure function calls.
     pub max_fn_calls: usize,

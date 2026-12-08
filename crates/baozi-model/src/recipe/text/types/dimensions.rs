@@ -22,9 +22,22 @@ impl Dim {
     pub(in crate::recipe::text) const TORQUE: Self = Self::new(2, 1, -2, 0);
     pub(in crate::recipe::text) const SPEED: Self = Self::new(1, 0, -1, 0);
     pub(in crate::recipe::text) const ANGULAR_SPEED: Self = Self::new(0, 0, -1, 1);
+    pub(in crate::recipe::text) const AREA: Self = Self::new(2, 0, 0, 0);
+    pub(in crate::recipe::text) const VOLUME: Self = Self::new(3, 0, 0, 0);
+    pub(in crate::recipe::text) const PRESSURE: Self = Self::new(-1, 1, -2, 0);
+    pub(in crate::recipe::text) const INERTIA: Self = Self::new(2, 1, 0, 0);
+    pub(in crate::recipe::text) const STIFFNESS: Self = Self::new(0, 1, -2, 0);
+    pub(in crate::recipe::text) const ROTATIONAL_STIFFNESS: Self = Self::new(2, 1, -2, -1);
+    pub(in crate::recipe::text) const DAMPING: Self = Self::new(0, 1, -1, 0);
+    pub(in crate::recipe::text) const ROTATIONAL_DAMPING: Self = Self::new(2, 1, -1, -1);
+    pub(in crate::recipe::text) const POWER: Self = Self::new(2, 1, -3, 0);
+    pub(in crate::recipe::text) const ACCELERATION: Self = Self::new(1, 0, -2, 0);
+    pub(in crate::recipe::text) const ANGULAR_ACCELERATION: Self = Self::new(0, 0, -2, 1);
+    pub(in crate::recipe::text) const TORQUE_TIMES_TIME: Self = Self::new(2, 1, -1, 0);
+    pub(in crate::recipe::text) const FORCE_TIMES_TIME: Self = Self::new(1, 1, -1, 0);
     pub(super) const LENGTH_TIMES_ANGLE: Self = Self::new(1, 0, 0, 1);
 
-    const NAMES: [(&str, Self); 10] = [
+    const NAMES: &[(&str, Self)] = &[
         ("float", Self::FLOAT),
         ("length", Self::LENGTH),
         ("angle", Self::ANGLE),
@@ -35,6 +48,18 @@ impl Dim {
         ("torque", Self::TORQUE),
         ("speed", Self::SPEED),
         ("angular_speed", Self::ANGULAR_SPEED),
+        ("area", Self::AREA),
+        ("volume", Self::VOLUME),
+        ("pressure", Self::PRESSURE),
+        ("inertia", Self::INERTIA),
+        ("stiffness", Self::STIFFNESS),
+        ("rotational_stiffness", Self::ROTATIONAL_STIFFNESS),
+        ("damping", Self::DAMPING),
+        ("rotational_damping", Self::ROTATIONAL_DAMPING),
+        ("power", Self::POWER),
+        ("energy", Self::TORQUE),
+        ("acceleration", Self::ACCELERATION),
+        ("angular_acceleration", Self::ANGULAR_ACCELERATION),
     ];
 
     const fn new(len: i8, mass: i8, time: i8, ang: i8) -> Self {
@@ -52,25 +77,37 @@ impl Dim {
             .find_map(|&(key, dim)| (key == name).then_some(dim))
     }
 
-    pub(super) fn combine(self, other: Self, multiply: bool) -> Result<Self, TypeError> {
+    pub(in crate::recipe::text) fn combine(
+        self,
+        other: Self,
+        multiply: bool,
+    ) -> Result<Self, TypeError> {
         let apply = if multiply {
             i8::checked_add
         } else {
             i8::checked_sub
         };
-        let exponent = |a, b| {
-            apply(a, b).ok_or_else(|| {
-                TypeError::new(
-                    "bzi.dimension_overflow",
-                    "dimension exponent exceeds i8 range",
-                )
-            })
-        };
+        let exponent = |a, b| apply(a, b).ok_or_else(dimension_overflow);
         Ok(Self::new(
             exponent(self.len, other.len)?,
             exponent(self.mass, other.mass)?,
             exponent(self.time, other.time)?,
             exponent(self.ang, other.ang)?,
+        ))
+    }
+
+    pub(in crate::recipe::text) fn pow(self, power: i64) -> Result<Self, TypeError> {
+        let exponent = |exp: i8| {
+            i64::from(exp)
+                .checked_mul(power)
+                .and_then(|value| i8::try_from(value).ok())
+                .ok_or_else(dimension_overflow)
+        };
+        Ok(Self::new(
+            exponent(self.len)?,
+            exponent(self.mass)?,
+            exponent(self.time)?,
+            exponent(self.ang)?,
         ))
     }
 
@@ -89,12 +126,19 @@ impl Dim {
     }
 }
 
+fn dimension_overflow() -> TypeError {
+    TypeError::new(
+        "bzi.dimension_overflow",
+        "dimension exponent exceeds i8 range",
+    )
+}
+
 impl From<ValueDimension> for Dim {
     fn from(dimension: ValueDimension) -> Self {
         match dimension {
             ValueDimension::LengthMeters => Self::LENGTH,
             ValueDimension::AngleDegrees => Self::ANGLE,
-            ValueDimension::AreaSquareMeters => Self::new(2, 0, 0, 0),
+            ValueDimension::AreaSquareMeters => Self::AREA,
             _ => Self::FLOAT,
         }
     }

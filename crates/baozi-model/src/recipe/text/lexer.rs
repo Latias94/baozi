@@ -33,10 +33,12 @@ pub(crate) enum Kind {
     Bang,
     Pipe,
     Range,
+    RangeInclusive,
     Plus,
     Minus,
     Star,
     Slash,
+    Caret,
     Arrow,
     Dot,
     Newline,
@@ -310,9 +312,10 @@ impl Lexer<'_, '_> {
             b'-' => self.pair(b'>', Kind::Arrow, Kind::Minus),
             b'*' => Kind::Star,
             b'/' => Kind::Slash,
+            b'^' => Kind::Caret,
             b'.' if self.peek() == Some(b'.') => {
                 self.offset += 1;
-                Kind::Range
+                self.pair(b'=', Kind::RangeInclusive, Kind::Range)
             }
             b'.' if self.peek().is_some_and(ident_start) => Kind::Dot,
             b'0'..=b'9' if in_interpolated_name => {
@@ -372,10 +375,10 @@ impl Lexer<'_, '_> {
                 self.scan(digit)?;
             }
         }
-        // Only a complete compound suffix can absorb whitespace or a slash.
+        // Only a known suffix can absorb whitespace or an operator.
         let digits_end = self.offset;
         self.scan(horizontal)?;
-        if let Some(len) = super::units::compound_prefix(&self.source[self.offset..]) {
+        if let Some(len) = super::units::suffix_prefix(&self.source[self.offset..]) {
             self.offset += len;
             return Ok(());
         }

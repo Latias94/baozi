@@ -357,10 +357,11 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         } else {
             (Ty::Material, Role::Material)
         };
+        let authored = self.file == 0 && self.globals.contains_key(&(name, role));
         if token.kind == Kind::Ident
             && let Some(lexical) = self.lexical_role(name)
             && lexical != Role::Parameter
-            && (self.in_part() || lexical == Role::LoopItem)
+            && (self.in_part() || lexical == Role::LoopItem || (!authored && lexical == Role::Let))
             && let Some((_, fact)) = self.lookup(name)?
         {
             self.require(&ty, &fact, token.span)?;

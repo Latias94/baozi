@@ -9,8 +9,10 @@ use super::cst::{CstDocument, CstToken, FrozenSpan, OverrideSpan, token_range};
 use super::lexer::{Kind, Token, lex, plain_ident};
 use super::{TextError, TextParseBudget, TextSpan, check_limit, push};
 
+mod arguments;
 mod document;
 mod lookahead;
+mod type_expr;
 mod value;
 
 #[cfg(test)]
@@ -36,6 +38,7 @@ pub(crate) enum Form {
     Tagged(Token, Vec<Field>),
     Call(Token, Vec<Value>),
     Param(Token),
+    ParamType(super::types::Dim),
     Expr(Range<usize>),
     Unary(Kind, Box<Value>),
     Binary(Kind, Box<Value>, Box<Value>),
@@ -83,14 +86,21 @@ pub(crate) struct Repeat<T> {
 
 #[derive(Debug)]
 pub(crate) enum RepeatInput {
-    Range { start: Value, end: Value },
-    Collection { index: Option<Token>, values: Value },
+    Range {
+        start: Value,
+        end: Value,
+        inclusive: bool,
+    },
+    Collection {
+        index: Option<Token>,
+        values: Value,
+    },
 }
 
 impl RepeatInput {
     pub(super) fn expressions(&self) -> impl DoubleEndedIterator<Item = &Value> {
         let (first, end) = match self {
-            Self::Range { start, end } => (start, Some(end)),
+            Self::Range { start, end, .. } => (start, Some(end)),
             Self::Collection { values, .. } => (values, None),
         };
         std::iter::once(first).chain(end)
@@ -113,6 +123,7 @@ pub(crate) struct TypeExpr {
 #[derive(Debug)]
 pub(crate) enum TypeForm {
     Named(Token),
+    Dimension(super::types::Dim),
     Array(Box<TypeExpr>, Option<usize>),
     Record(Vec<(Token, TypeExpr)>),
 }
@@ -120,10 +131,24 @@ pub(crate) enum TypeForm {
 #[derive(Debug)]
 pub(crate) struct Callable {
     pub(super) name: Token,
-    pub(super) parameters: Vec<(Token, TypeExpr)>,
-    pub(super) result: TypeExpr,
+    pub(super) parameters: Vec<Parameter>,
+    pub(super) result: Option<TypeExpr>,
     pub(super) body: Vec<Item<Statement>>,
-    pub(super) is_part: bool,
+    pub(super) kind: CallableKind,
+}
+
+#[derive(Debug)]
+pub(super) struct Parameter {
+    pub(super) name: Token,
+    pub(super) ty: TypeExpr,
+    pub(super) default: Option<Value>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CallableKind {
+    Function,
+    Part,
+    Assembly,
 }
 
 #[derive(Debug)]
@@ -426,7 +451,7 @@ impl Parser<'_, '_, '_> {
         let input = self.without_markers(|parser| {
             parser.lines();
             let first = parser.value(depth, Mode::HEADER)?;
-            if parser.take_lines(Kind::Range) {
+            if let Some(inclusive) = parser.range_operator() {
                 if let Some(index) = index {
                     return Err(parser.invalid(
                         index.span,
@@ -435,7 +460,11 @@ impl Parser<'_, '_, '_> {
                 }
                 parser.lines();
                 let end = parser.value(depth, Mode::HEADER)?;
-                Ok(RepeatInput::Range { start: first, end })
+                Ok(RepeatInput::Range {
+                    start: first,
+                    end,
+                    inclusive,
+                })
             } else {
                 Ok(RepeatInput::Collection {
                     index,
@@ -445,6 +474,17 @@ impl Parser<'_, '_, '_> {
         })?;
         self.expect_lines(Kind::OpenBrace, "expected `{` after loop input")?;
         Ok((variable, input))
+    }
+
+    fn range_operator(&mut self) -> Option<bool> {
+        let index = self.significant(self.cursor);
+        let inclusive = match self.at(index).kind {
+            Kind::Range => false,
+            Kind::RangeInclusive => true,
+            _ => return None,
+        };
+        self.cursor = index + 1;
+        Some(inclusive)
     }
 
     fn loop_variable(&mut self) -> Result<Token, TextError> {

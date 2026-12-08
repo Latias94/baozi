@@ -8,6 +8,7 @@ use super::*;
 use crate::recipe::metadata::{Discriminator, ScalarWidth};
 use crate::recipe::text::sugar::{self, FlattenedRecord};
 
+mod assembly;
 mod selectors;
 mod slots;
 
@@ -97,6 +98,35 @@ enum Task<'v> {
 }
 
 impl<'a> Lowerer<'a, '_> {
+    pub(super) fn append_value(
+        &mut self,
+        value: &Value,
+        collection: &str,
+        parent: usize,
+        output: &mut Vec<Json>,
+    ) -> Result<(), TextError> {
+        self.json_bytes.add(usize::from(!output.is_empty()))?;
+        let id = self.map.index(parent, output.len(), self.ledger)?;
+        let item = self.value(value, Rule::for_collection(collection), id, None)?;
+        Ok(push(output, item, self.ledger)?)
+    }
+
+    pub(super) fn append_roots(
+        &mut self,
+        value: &Value,
+        parent: usize,
+        output: &mut Vec<Json>,
+    ) -> Result<(), TextError> {
+        let Form::Array(values) = &value.kind else {
+            return Err(TextError::invalid(
+                value.span,
+                "expected an array of root placements",
+            ));
+        };
+        self.origin(parent, value.span, None)?;
+        self.elements(values, Rule::for_collection("roots"), parent, output)
+    }
+
     pub(super) fn value(
         &mut self,
         value: &Value,
@@ -169,6 +199,13 @@ impl<'a> Lowerer<'a, '_> {
                     if rule.record_kind() == Some(Record::Placement) {
                         while let Form::If(branch) = &value.kind {
                             value = self.placement_branch(branch, value.span)?;
+                        }
+                        if let Form::Record(fields) | Form::Tagged(_, fields) = &value.kind
+                            && let Some(call) = self.assembly_field(fields, "assembly")?
+                        {
+                            self.origin(id, value.span, key_span)?;
+                            result = Some(self.assembly_placement(fields, call, id, value.span)?);
+                            continue;
                         }
                         self.placement_depth += 1;
                         self.ledger
@@ -345,11 +382,13 @@ impl<'a> Lowerer<'a, '_> {
                         });
                         if matches!(frame.rule, Rule::Parameter(_))
                             && rule.descriptor().is_some_and(|field| field.name == "type")
-                            && let Form::Scalar(token) = field.value.kind
-                            && matches!(
-                                token.text(self.source),
-                                "length" | "angle" | "\"length\"" | "\"angle\""
-                            )
+                            && match field.value.kind {
+                                Form::ParamType(_) => true,
+                                Form::Scalar(token) => {
+                                    Dim::named(token.text(self.source).trim_matches('"')).is_some()
+                                }
+                                _ => false,
+                            }
                         {
                             self.origin(id, field.value.span, Some(key_span))?;
                             self.json_bytes.value("float")?;
@@ -630,8 +669,7 @@ impl<'a> Lowerer<'a, '_> {
             return None;
         };
         let variant = self.sibling(fields, &[tag.name])?;
-        let variant = if matches!(rule, Rule::Parameter(_)) && matches!(variant, "length" | "angle")
-        {
+        let variant = if matches!(rule, Rule::Parameter(_)) && Dim::named(variant).is_some() {
             "float"
         } else {
             variant

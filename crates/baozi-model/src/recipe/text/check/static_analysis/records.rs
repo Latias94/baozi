@@ -200,7 +200,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             | Form::Index(..)
             | Form::Access(..)
             | Form::Pipe(_) => self.expression(value).map(|_| ()),
-            Form::Number { .. } => Ok(()),
+            Form::Number { .. } | Form::ParamType(_) => Ok(()),
         }
     }
 
@@ -307,6 +307,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             self.tick(field.value.span)?;
             push(&mut keys, self.decoded_key(field.key)?, self.ledger)?;
         }
+        let assembly = kind == RecordKind::Placement && keys.iter().any(|name| name == "assembly");
         if let Discriminator::External = descriptor.discriminator {
             return self.external_record(fields, &keys, kind, tag_name, span, stack);
         }
@@ -380,6 +381,9 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 Key::Fixed(_) => field.value.span,
             };
             self.seen_field(&mut seen, name, &field.value, key_span)?;
+            if assembly && self.assembly_placement_field(name, &field.value)? {
+                continue;
+            }
             if uniform_index == Some(index) {
                 self.seen_field(&mut seen, "radius_top", &field.value, key_span)?;
             }
@@ -431,7 +435,14 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                         "inline shape is not supported in this field",
                     )?;
                 }
-                self.queue_field(fields, &keys, &field.value, metadata, kind, stack)?;
+                self.queue_field(
+                    fields,
+                    &keys,
+                    &field.value,
+                    metadata,
+                    (kind, variant),
+                    stack,
+                )?;
             } else if let Some(metadata) =
                 inner.and_then(|flat| record(flat.inner).field(inner_variant, name))
             {
@@ -440,7 +451,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     &keys,
                     &field.value,
                     metadata,
-                    inner.expect("inner field").inner,
+                    (inner.expect("inner field").inner, inner_variant),
                     stack,
                 )?;
             } else {
@@ -590,7 +601,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                         Some("Tag faces before selecting them inside a part."),
                     )?;
                 }
-                self.queue_field(fields, keys, &field.value, metadata, kind, stack)?;
+                self.queue_field(fields, keys, &field.value, metadata, (kind, None), stack)?;
             } else {
                 self.error(
                     "bzi.unknown_variant",
@@ -672,7 +683,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         keys: &[Cow<'ast, str>],
         value: &'ast Value,
         field: &'static FieldDescriptor,
-        kind: RecordKind,
+        (kind, variant): (RecordKind, Option<&str>),
         stack: &mut RecordStack<'ast>,
     ) -> Result<(), TextError> {
         if !field.nullable || !self.is_null(value) {
@@ -680,7 +691,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 Some(rule) => self.field_at(fields, keys, rule.sibling_path)?,
                 None => None,
             };
-            let rule = Rule::from_field(field, sibling.as_deref()).in_record(kind);
+            let rule = Rule::from_field(field, sibling.as_deref()).in_record(kind, variant);
             let slot = rule.slot().expect("field slot");
             if let Some(dim) = rule.physical_dim() {
                 self.physical_slot(value, slot, dim)?;

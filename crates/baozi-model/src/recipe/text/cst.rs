@@ -164,7 +164,14 @@ impl Roles<'_, '_, '_> {
                 self.values(stages)
             }
             Statement::Assert { condition, message } => self.assertion(condition, message.as_ref()),
-            Statement::Callable(callable) => self.items(&callable.body, Self::statement),
+            Statement::Callable(callable) => {
+                for parameter in &callable.parameters {
+                    if let Some(default) = &parameter.default {
+                        self.value(default)?;
+                    }
+                }
+                self.items(&callable.body, Self::statement)
+            }
             Statement::Name(value)
             | Statement::Roots(value)
             | Statement::Params(value)
@@ -213,7 +220,7 @@ impl Roles<'_, '_, '_> {
                 self.value(child)
             }
             Form::Access(base, _) => self.value(base),
-            Form::Number { .. } | Form::Expr(_) => Ok(()),
+            Form::Number { .. } | Form::Expr(_) | Form::ParamType(_) => Ok(()),
         }
     }
 

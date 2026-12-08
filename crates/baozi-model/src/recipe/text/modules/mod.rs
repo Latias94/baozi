@@ -421,7 +421,7 @@ impl Loader<'_, '_> {
                 return Err(TextError::coded(
                     "bzi.module_forbidden_item",
                     super::check::statement_span(item),
-                    "imported modules may declare only `let`, `fn`, `part`, `material`, `texture`, and `use`",
+                    "imported modules may declare only `let`, `fn`, `part`, `assembly`, `material`, `texture`, and `use`",
                 ));
             }
         };

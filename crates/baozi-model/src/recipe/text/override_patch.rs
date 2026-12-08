@@ -13,7 +13,7 @@ use super::fmt_doc::{Output, document_eol, rewrite};
 use super::lexer::{Kind, Token};
 use super::parameters::{Decl, declarations, decode_text};
 use super::parser::{Form, Item, Statement, Value};
-use super::sugar::Dimension;
+use super::types::Dim;
 use super::units::{self, Unit};
 use super::{ParamValue, TemplateBudget, TextError, TextParseBudget, TextSpan, check_limit};
 
@@ -210,7 +210,7 @@ impl Authored {
     fn matches(
         &self,
         source: &str,
-        dimension: Dimension,
+        dimension: Dim,
         expected: &ParamValue,
         output: &mut Output<'_>,
     ) -> Result<bool, TextError> {
@@ -234,7 +234,8 @@ impl Authored {
         let (digits, unit) =
             units::split(raw).map_err(|error| TextError::at(error, self.atom.span))?;
         if let Some(unit) = unit {
-            units::check(unit, dimension).map_err(|error| TextError::at(error, self.atom.span))?;
+            units::check_dim(unit, dimension)
+                .map_err(|error| TextError::at(error, self.atom.span))?;
         }
         let parse_error = |error| TextError::at(error, self.atom.span);
         Ok(match (head, expected) {
@@ -390,9 +391,9 @@ impl<'value> Literal<'value> {
             ParamValue::Float(value) => {
                 literal.negative = value.is_sign_negative();
                 let base = match decl.dimension {
-                    Dimension::Length => Some(Unit::Meters),
-                    Dimension::Angle => Some(Unit::Degrees),
-                    Dimension::Other => None,
+                    Dim::LENGTH => Some(Unit::Meters),
+                    Dim::ANGLE => Some(Unit::Degrees),
+                    _ => None,
                 };
                 for unit in [decl.unit, base].into_iter().flatten() {
                     if let Some((digits, suffix)) = exact_unit(*value, unit, output.ledger)? {

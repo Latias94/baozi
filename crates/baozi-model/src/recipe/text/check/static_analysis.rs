@@ -6,7 +6,8 @@ use crate::csg::CsgControl;
 use crate::recipe::text::lexer::{Kind, Token};
 use crate::recipe::text::modules::{Export, Namespaces, Program};
 use crate::recipe::text::parser::{
-    Callable, Field, Form, Item, Key, Repeat, RepeatInput, Statement, TypeExpr, TypeForm, Value,
+    Callable, CallableKind, Field, Form, Item, Key, Repeat, RepeatInput, Statement, TypeExpr,
+    TypeForm, Value,
 };
 use crate::recipe::text::types::{
     Dim, Ty, TypeError, is_builtin, type_binary, type_builtin, type_unary,
@@ -17,6 +18,7 @@ use crate::recipe::text::{
 
 use super::{Diagnostics, TextDiagnosticSeverity as Severity};
 
+mod assemblies;
 mod bindings;
 mod constants;
 mod definitions;
@@ -132,6 +134,7 @@ pub(in crate::recipe::text) fn analyze(
 
 pub(in crate::recipe::text) fn boundary_type(source: &str, ty: &TypeExpr) -> Result<Ty, TextError> {
     match &ty.kind {
+        TypeForm::Dimension(dim) => Ok(Ty::Number(*dim)),
         TypeForm::Named(token) => match token.text(source) {
             "int" => Ok(Ty::Int),
             "uint" => Ok(Ty::Uint),
@@ -330,11 +333,16 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
     }
 
     fn in_part(&self) -> bool {
-        self.caller.is_some_and(|id| self.signatures[id].is_part)
+        self.caller_kind()
+            .is_some_and(|kind| kind != CallableKind::Function)
     }
 
     fn in_fn(&self) -> bool {
-        self.caller.is_some_and(|id| !self.signatures[id].is_part)
+        self.caller_kind() == Some(CallableKind::Function)
+    }
+
+    fn caller_kind(&self) -> Option<CallableKind> {
+        self.caller.map(|id| self.signatures[id].declaration.kind)
     }
 
     fn natural<T>(
