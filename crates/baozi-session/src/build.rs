@@ -7,7 +7,7 @@ use crate::artifact::{StagedArtifacts, check_filename};
 use crate::audit::{Evaluation, PreparedScene, SceneBuild};
 use crate::diagnostics::AuditSnapshot;
 use crate::error::invalid;
-use crate::history::{find_revision, read_revision_with_inputs};
+use crate::history::{find_revision, read_commit_revision, read_revision_with_inputs};
 use crate::materialize::{DeliveryScope, ObservedTargets, protection::InputProtection};
 use crate::query::lookup_artifacts;
 use crate::revision::{BziBudget, bzi_control};
@@ -284,7 +284,7 @@ impl Evaluation<'_, '_> {
         request.validate_shape()?;
         let mut receipt = SessionReceipt::new(self.head.public.clone());
         let selected = find_revision(self.store, self.head, &request.revision)?;
-        let revision = read_revision_with_inputs(self.store, selected.revision_id())?;
+        let revision = read_commit_revision(self.store, selected.record.as_ref())?;
         if request.action == BuildAction::Materialize {
             let spec = request.materialize.expect("materialize shape validated");
             if request.artifact_ids.len() > self.budget.max_artifacts {

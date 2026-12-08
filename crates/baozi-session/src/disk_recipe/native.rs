@@ -57,15 +57,50 @@ pub struct DiskRecipeDiagnostic {
 }
 
 impl DiskRecipeDiagnostic {
+    fn from_text_error(
+        entry: &Path,
+        error: TextError,
+        control: &SessionControl,
+    ) -> Result<Self, SessionError> {
+        control.check()?;
+        if bzi_error_kind(&error) != SessionErrorKind::InvalidRecipe {
+            return Err(bzi_error(entry, error));
+        }
+        Ok(Self {
+            file: error
+                .module_id()
+                .map_or_else(|| entry_name(entry), str::to_owned),
+            line: error.position.map(|position| position.line),
+            column: error.position.map(|position| position.column),
+            code: error.code().unwrap_or("bzi.syntax_error"),
+            message: error.error.message,
+        })
+    }
+
+    fn invalid_utf8(entry: &Path, error: std::str::Utf8Error) -> Self {
+        Self {
+            file: entry_name(entry),
+            line: None,
+            column: None,
+            code: "bzi.invalid_utf8",
+            message: error.to_string(),
+        }
+    }
+
     /// Reports rejected disk input against the unchanged session head.
     pub fn into_receipt(self, head: SessionHead, fingerprint: &str) -> SessionReceipt {
         let mut receipt = SessionReceipt::new(head);
+        self.reject(&mut receipt);
+        receipt.data["disk_fingerprint"] = json!(fingerprint);
+        receipt
+    }
+
+    pub(crate) fn reject(self, receipt: &mut SessionReceipt) {
         receipt.gate_failures.push(GateFailure::new(
             self.code,
             format!("{}: {}", self.file, self.message),
         ));
-        receipt.data = json!({"diagnostics": [self], "disk_fingerprint": fingerprint});
-        receipt
+        receipt.data = json!({"diagnostics": [self]});
     }
 }
 
@@ -128,12 +163,6 @@ impl DiskRecipeSnapshot {
         let prior = prior.filter(|binding| binding.entry == entry);
         let params = prior.map_or(&[][..], |binding| binding.params.as_slice());
         let bytes = read_bytes(entry, capture.limit, control)?;
-        let file = || {
-            entry
-                .file_name()
-                .expect("canonical entry filename")
-                .to_string_lossy()
-        };
         let diagnostic = match std::str::from_utf8(&bytes) {
             Ok(source) => match capture.parse(source, params, budget) {
                 Ok(parsed) => {
@@ -149,29 +178,9 @@ impl DiskRecipeSnapshot {
                         },
                     );
                 }
-                Err(error) => {
-                    control.check()?;
-                    if bzi_error_kind(&error) != SessionErrorKind::InvalidRecipe {
-                        return Err(bzi_error(entry, error));
-                    }
-                    DiskRecipeDiagnostic {
-                        file: error
-                            .module_id()
-                            .map_or_else(|| file().into_owned(), str::to_owned),
-                        line: error.position.map(|position| position.line),
-                        column: error.position.map(|position| position.column),
-                        code: error.code().unwrap_or("bzi.syntax_error"),
-                        message: error.error.message.clone(),
-                    }
-                }
+                Err(error) => DiskRecipeDiagnostic::from_text_error(entry, error, control)?,
             },
-            Err(error) => DiskRecipeDiagnostic {
-                file: file().into_owned(),
-                line: None,
-                column: None,
-                code: "bzi.invalid_utf8",
-                message: error.to_string(),
-            },
+            Err(error) => DiskRecipeDiagnostic::invalid_utf8(entry, error),
         };
         let mut sources = capture.sources.into_inner();
         sources.files.insert(entry.to_owned(), bytes);
@@ -182,6 +191,14 @@ impl DiskRecipeSnapshot {
             diagnostic,
         })
     }
+}
+
+fn entry_name(entry: &Path) -> String {
+    entry
+        .file_name()
+        .expect("canonical entry filename")
+        .to_string_lossy()
+        .into_owned()
 }
 
 struct Capture<'a> {
@@ -475,14 +492,26 @@ pub(crate) struct ModuleEdit {
     pub(crate) write: ModuleWrite,
 }
 
+pub(crate) enum ModulePreparation {
+    Ready(Box<ModuleEdit>),
+    Invalid(DiskRecipeDiagnostic),
+}
+
 impl ModuleWrite {
     pub(crate) fn prepare(
-        binding: &DiskRecipeBinding,
+        entry: &Path,
+        binding: Option<&DiskRecipeBinding>,
         path: &str,
         content: &str,
         budget: &SessionBudget,
         control: &SessionControl,
-    ) -> Result<ModuleEdit, SessionError> {
+    ) -> Result<ModulePreparation, SessionError> {
+        if binding.is_some_and(|binding| binding.entry != entry) {
+            return Err(invalid(
+                "write_module requires the authorized entry to match its disk binding",
+            ));
+        }
+        let params = binding.map_or(&[][..], |binding| binding.params.as_slice());
         let id = path.strip_prefix("./").unwrap_or(path);
         if !Path::new(id)
             .extension()
@@ -490,40 +519,47 @@ impl ModuleWrite {
         {
             return Err(invalid("write_module requires a relative .bzi module path"));
         }
-        let resolver = workspace(&binding.entry)?;
+        let resolver = workspace(entry)?;
         let path = confined_path(&resolver, id)
             .map_err(|message| SessionError::new(SessionErrorKind::PathExcluded, message))?;
-        let imported = || invalid("write_module requires an imported module of the bound entry");
-        if path == binding.entry {
+        let imported = || invalid("write_module requires an imported module of the recipe entry");
+        if path == entry {
             return Err(imported());
         }
         let mut capture = Capture::new(&resolver, budget, control);
         capture.overlay = Some((&path, content));
         let original = read_bytes(&path, capture.limit, control)?;
-        let entry_bytes = read_bytes(&binding.entry, capture.limit, control)?;
-        let entry = source_text(&binding.entry, &entry_bytes)?;
-        let parsed = capture
-            .parse(entry, &binding.params, budget)
-            .map_err(|error| {
-                control
-                    .check()
-                    .err()
-                    .unwrap_or_else(|| bzi_error(&binding.entry, error))
-            })?;
-        let snapshot = capture.snapshot(&binding.entry, entry, &binding.params, budget, parsed)?;
+        let entry_bytes = read_bytes(entry, capture.limit, control)?;
+        let source = match std::str::from_utf8(&entry_bytes) {
+            Ok(source) => source,
+            Err(error) => {
+                return Ok(ModulePreparation::Invalid(
+                    DiskRecipeDiagnostic::invalid_utf8(entry, error),
+                ));
+            }
+        };
+        let parsed = match capture.parse(source, params, budget) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return Ok(ModulePreparation::Invalid(
+                    DiskRecipeDiagnostic::from_text_error(entry, error, control)?,
+                ));
+            }
+        };
+        let snapshot = capture.snapshot(entry, source, params, budget, parsed)?;
         if !snapshot.sources.files.contains_key(&path) {
             return Err(imported());
         }
         // A valid external edit must be absorbed before replacing a module. A broken
         // original is repairable because the overlay has already supplied the candidate.
         if matches!(
-            DiskRecipeSnapshot::observe(&binding.entry, Some(binding), budget, control)?,
+            DiskRecipeSnapshot::observe(entry, binding, budget, control)?,
             DiskRecipeObservation::Changed(_)
         ) {
             return Err(disk_changed());
         }
         let inputs = snapshot.input_paths().map(Path::to_owned).collect();
-        Ok(ModuleEdit {
+        Ok(ModulePreparation::Ready(Box::new(ModuleEdit {
             binding: snapshot.binding,
             replacement: snapshot.replacement,
             inputs,
@@ -533,7 +569,7 @@ impl ModuleWrite {
                 resolver,
                 original,
             },
-        })
+        })))
     }
 
     pub(crate) fn publish(

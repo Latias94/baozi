@@ -73,7 +73,7 @@ if with_cap {
 }
 ```
 
-`for i in start..end` uses a half-open range with bounds of the same integer type. `start..=end` includes the upper bound. Use `for item in list` to iterate values or `for i, item in list` to also bind a zero-based `uint` index. Inside arrays and Boolean operand lists, `for` and `if` blocks can splice zero or more items. A value-producing `if` has two compatible branches. Static checks analyze both branches and the bodies of empty loops. Only active paths evaluate assertions and construct geometry definitions.
+`for i in start..end` uses a half-open range with bounds of the same integer type. `start..=end` includes the upper bound. Use `for item in list` to iterate values or `for i, item in list` to also bind a zero-based `uint` index. Inside arrays and Boolean operand lists, `for` and `if` blocks can splice zero or more items. For example, `children: [for i in 0..3 { node { source: pad, translate: [i * 30mm, 0mm, 0mm] } }]` produces three placements. Loop bindings are immutable and outer `let` bindings stay fixed through each iteration. A value-producing `if` has two compatible branches. Static checks analyze both branches and the bodies of empty loops. Only active paths evaluate assertions and construct geometry definitions.
 
 Anonymous records are immutable. Write `let dims = { width: 20mm, height: 10mm }` and read `dims.width`. A callable can use an inline record type such as `{ width: length, height: length }`. Use `body | when(with_cap, translate(0, 0, 10mm))` to conditionally run a pipe stage on a `shape` or `profile`. The operation is type-checked either way and evaluated only when the condition is true.
 
@@ -93,7 +93,9 @@ node { source: bracket }
 
 Import filesystem modules with `use "./foo.bzi" as foo`, then call `foo.mount(...)` or read `foo.pitch`. A module starts with `bzi 1` and may export `let`, `fn`, `part`, `assembly`, `material`, and `texture` declarations. Imports are file-local and resolve relative to the importing file. The CLI confines them to the entry file's directory, including resolved symlink targets, and rejects import cycles. Stdin can use embedded modules. Applying a file with local imports saves an expanded recipe in the session.
 
-`baozi inspect main.bzi --deps --json` lists recursive local module dependencies and kitbash asset references. `session apply main.bzi` binds the entry file and records the parameter overrides and a SHA-256 manifest of its local source tree. Launch a writable MCP server with `baozi mcp --session work --init --recipe main.bzi --asset-root .` to import and synchronize the same tree. Before tool calls, changed module contents are verified and absorbed in an `external_sync` commit. An undo restores the earlier revision and retains the last observed disk fingerprint across restarts. A subsequent disk change triggers another sync. The MCP `write_module` edit operation validates a replacement's effect on the whole recipe before publishing the module and its revision. Read-only MCP servers use committed snapshots. [Disk synchronization](../crates/baozi-cli/README.md#disk-recipe-synchronization)
+`baozi inspect main.bzi --deps --json` lists recursive local module dependencies and kitbash asset references. `session apply main.bzi` binds the entry file and records the parameter overrides and a SHA-256 manifest of its local source tree. Launch a writable MCP server with `baozi mcp --session work --init --recipe main.bzi --asset-root .` to import and synchronize the same tree. Calls such as `query` with `action: "inspect"` verify and absorb changed module contents in an `external_sync` commit. An undo restores the earlier revision and retains the last observed disk fingerprint across restarts. A subsequent disk change triggers another sync. The MCP `write_module` edit operation validates the replacement across the whole recipe before publishing the module and its revision. A valid replacement returns a head conflict when an external change is ready to sync. Call `query` with `action: "inspect"` to sync that change. Read-only MCP servers use committed snapshots. [Disk synchronization](../crates/baozi-cli/README.md#disk-recipe-synchronization)
+
+When an imported module is already broken at startup with `--init --recipe`, the session starts at sequence zero. `query` with `action: "inspect"` reports the module's location and diagnostic code. A successful `write_module` repair publishes the first revision and binds the entry. An invalid replacement reports the same diagnostic fields under `data.diagnostics` and leaves the files and session head intact.
 
 A module can declare `option up_axis = +Y` or `option up_axis = +Z` to require that axis. The entry document sets the axis for the whole import graph, including transitive imports. A conflicting declaration raises `bzi.module_up_axis_mismatch` at the imported value's file, line, and column. Use `option up_axis = agnostic` in a reusable module to inherit the entry's axis explicitly. Omitting the option also inherits that axis in a module. Entry documents select a concrete axis and default to `+Z`. `std/fasteners` and `std/profiles` work in both orientations.
 
@@ -211,10 +213,12 @@ Use `cylinder(5mm, 20mm, circumscribed = true)` for a bore cutter that clears a 
 
 | Geometry | `+Y` up | `+Z` up |
 | --- | --- | --- |
-| `box`, `sphere` | Centered at the origin. | Centered at the origin. |
-| `cylinder`, `cone`, `capsule`, `revolve` | Axis along `Y`. | Axis along `Z`. |
+| `box`, `sphere`, `cylinder` | Centered at the origin. The cylinder axis is `Y`. | Centered at the origin. The cylinder axis is `Z`. |
+| `cone`, `capsule`, `revolve` | Axis along `Y`. | Axis along `Z`. |
 | `torus` | Ring in the `XZ` plane. | Ring in the `XY` plane. |
 | `extrude(profile, h)` | Profile `(x, y)` maps to `(X, Z)`, with `Y` from `-h/2` to `+h/2`. | Profile `(x, y)` maps to `(X, Y)`, with `Z` from `-h/2` to `+h/2`. |
+
+`extrude` centers the height on the origin and preserves the profile's in-plane coordinates.
 
 Each transform applies scale, fixed-axis X/Y/Z rotation, then translation. Separate pipe stages execute in the authored order. `translate` accepts three lengths or a three-element length vector. `rotate` takes three angles or an angle vector. `rotate_x`, `rotate_y`, and `rotate_z` each take one angle. `scale` accepts a scalar, three scalars, or a scalar vector. Use `rpy(rx, ry, rz)` for fixed-axis X, then Y, then Z, `axis_angle([x, y, z], angle)` for rotation about a nonzero unitless direction, or `quat(x, y, z, w)` for a nonzero unitless quaternion in scalar-last order. The latter two normalize their inputs. For example, `body | rotate(axis_angle([0, 0, 1], 45deg))` and `node { source: body, rotate: rpy(0deg, 0deg, 45deg) }` apply the same rotation.
 
@@ -222,7 +226,7 @@ Each transform applies scale, fixed-axis X/Y/Z rotation, then translation. Separ
 
 Use variadic `group(a, b)` to collect shapes or `group { children: [{ source: a }, { source: b }] }` to supply placement records. Use `part | array_radial(count, axis, angle_deg)` to place copies around an axis, for example `pin | array_radial(6, +Z, 360deg)`.
 
-`target | place_on_top(child, gap)` places the child above the target using their bounds. Set `center_xy = false` to keep the child's offset in the plane perpendicular to the recipe's up axis, or set `center_xy = true` to center it explicitly in that plane. Omitting `center_xy` centers the child and warns when centering discards an authored horizontal offset. For a nested placement, `attach: { kind: on_top, gap: 2mm }` seats the child along the recipe's up axis. `target | attach_socket { target_socket: ..., child: ..., child_socket: ... }` aligns two socket frames. On a child `node`, use `attach: { kind: socket, parent_socket: named(outlet), child_socket: named(inlet), twist: 45deg }`. The attach aligns the child socket's positive `forward` direction parallel to the parent socket's positive `forward` direction. The twist is a right-handed rotation about the parent socket's forward axis before the child's local transform. `twist_deg` is the canonical field and defaults to zero. An optional signed `gap` moves along the geometric mating normal and defaults to zero. Use `anchor(top_center)` for a built-in bounds anchor or `named(pin)` for a socket from `define_sockets`.
+`target | place_on_top(child, gap)` returns a `group` containing both the target and the child shifted above it using their bounds. Place the group once to include both shapes. Set `center_xy = false` to keep the child's offset in the plane perpendicular to the recipe's up axis, or set `center_xy = true` to center it explicitly in that plane. Omitting `center_xy` centers the child and warns when centering discards an authored horizontal offset. For a nested placement, `attach: { kind: on_top, gap: 2mm }` seats the child along the recipe's up axis. `target | attach_socket { target_socket: ..., child: ..., child_socket: ... }` aligns two socket frames. On a child `node`, use `attach: { kind: socket, parent_socket: named(outlet), child_socket: named(inlet), twist: 45deg }`. The attach aligns the child socket's positive `forward` direction parallel to the parent socket's positive `forward` direction. The twist is a right-handed rotation about the parent socket's forward axis before the child's local transform. `twist_deg` is the canonical field and defaults to zero. An optional signed `gap` moves along the geometric mating normal and defaults to zero. Use `anchor(top_center)` for a built-in bounds anchor or `named(pin)` for a socket from `define_sockets`.
 
 ```bzi
 bzi 1
@@ -357,18 +361,21 @@ either order. Apply decals before placing the finished part.
 For an unclipped dial, use radii in `[0, 0.5]` with `inner_radius < outer_radius`.
 
 `sketch { profile: circle(3mm), fill: [0.2, 0.5, 0.8, 1], stroke: [0, 0, 0, 1] }` paints a
-2D profile in metric coordinates around the projection center. Provide at least one of `fill`,
-`gradient`, or `stroke`. The gradient composites over the fill, and the stroke follows the outer
-boundary and holes. `gradient` accepts
+2D profile in local physical lengths, with `(0, 0)` at the decal center. Bare coordinates are
+meters. Use `profile { outer: [[x, y], ...], holes: [...] }` for a custom outline with optional
+holes. Provide at least one of `fill`, `gradient`, or `stroke`. The gradient composites over the fill,
+and the stroke follows the outer boundary and holes. `gradient` accepts
 `linear { start, end, color_a, color_b }` or `radial { center, radius, color_a, color_b }` in
-normalized projector UV coordinates. Colors are linear RGBA. `image { path: "./label.png" }`
-samples a local PNG, and `svg { path: "./logo.svg" }` rasterizes a local SVG from the supported
-shape, path, transform, and gradient subset. Asset paths resolve within the authorized asset root.
+normalized `[0, 1]` projector UV coordinates, as used by `polyline.points`. Colors are linear RGBA.
+`image { path: "./label.png" }` samples a local PNG, and `svg { path: "./logo.svg" }` rasterizes a
+local SVG from the supported shape, path, transform, and gradient subset. Asset paths resolve
+within the authorized asset root.
 
 Textures can use the seamless `perlin_fbm` and `worley_cells` color generators. In a `normal_map`
 texture, use `perlin_fbm`, `worley`, or `diamond_knurl` as a height source. Use normalized
 `persistence` for `perlin_fbm` (`0.1..=0.9`) and `jitter` for Worley and `depth` for
 `diamond_knurl` (`0..=1`). Materials with `unlit: true` display base color independent of lighting.
+Bind a declared texture in a material with `base_color_texture: { texture: my_tex }`.
 
 The standard recipes cover [M4 fasteners and a rubber foot](../examples/recipes/std_fasteners.bzi),
 an [extruded parametric spur gear](../examples/recipes/std_spur_gear.bzi), and a
@@ -542,6 +549,8 @@ Use `--focus-part` with a node or mesh name, a subtree path such as `base_link/l
 Use `--fail-on warning` on `baozi build` to run lint and block publishing at the warning threshold. `--check-contacts` and `--kinematic-sweep` also enable build lint. `baozi lint --fail-on warning` applies the same threshold to an input asset. `baozi build --strict` rejects export format losses and recoverable asset import problems.
 
 `baozi session rollback --session work --to SEQ_OR_ID` restores a history commit's revision and records a new commit. Use `baozi describe TOPIC` with `material`, `texture`, `node`, `mating`, or `radial_dial` to look up fields and examples. Add `--json` for the full schema. Session lint, edit, apply, and build accept `--kinematic-sweep`, `--sweep-samples`, and `--exempt-direct-joint-neighbors`. Session edits set the `normal_weighting` field of `set_compile_profile` to `face_weighted` or `triangle_area`.
+
+`baozi build` enables the single-precision geometry check when an export filename is given, except for OBJ and PLY. Use `--no-f32-precision-check` to disable it. `baozi session build` and MCP `build` replay the selected revision's stored compile profile across output formats. The default profile has `validate_f32_export_precision: false`. To enable the check for a session revision, commit a `set_compile_profile` edit with `validate_f32_export_precision` set to `true` in its `profile`.
 
 `baozi check` accepts one or more `.bzi` or `.json` inputs and accepts `-` once for stdin. It detects the recipe format from the content, resolves parameters, and checks references without evaluating geometry or reading external assets. `--fail-on` defaults to `error` and also accepts `warning` and `info`. Both reported and omitted diagnostics count toward the threshold. The exit status is 0 on success and 1 if any file fails. A malformed `--param` argument or a repeated parameter key is a usage error with exit status 2 and a message on stderr. `--json` returns `{passed, files}` after argument validation. Each file reports diagnostics, `dropped_diagnostics`, `max_dropped_severity`, `lowered_digest`, and expansion `stats`. Locations use 1-based lines and columns and half-open `byte_span: {start, end}` offsets in the original source. Entries without a source location use `null`. `loop_iterations` contains ordered `[name, integer]` pairs.
 

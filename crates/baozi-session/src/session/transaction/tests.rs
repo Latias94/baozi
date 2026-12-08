@@ -66,18 +66,13 @@ fn legacy_compile_profile_replays_and_weighting_changes_revision_identity() {
             .unwrap()
             .contains(&format!(r#""compile_profile":{PROFILE}"#))
     );
-    let (stored, inputs) = read_revision_with_inputs(&store, Some(revision_id))
-        .unwrap()
-        .unwrap();
+    let stored = read_revision(&store, Some(revision_id)).unwrap().unwrap();
     assert_eq!(
         stored.compile_profile.normal_weighting,
         baozi_model::NormalWeighting::TriangleArea
     );
     assert_eq!(
-        object_id(
-            ObjectKind::RecipeRev,
-            &encode_revision(&stored, &inputs).unwrap()
-        ),
+        object_id(ObjectKind::RecipeRev, &encode_revision(&stored).unwrap()),
         revision_id
     );
     drop(store);
@@ -296,7 +291,7 @@ fn dual_template_revisions_fail_serialization_and_cas_readback() {
         assert!(error.to_string().contains("both JSON and BZI templates"));
     }
     assert!(serde_json::to_vec(&revision).is_err());
-    assert!(encode_revision(&revision, &InputProtection::default()).is_err());
+    assert!(encode_revision(&revision).is_err());
     for value in [
         bytes.clone(),
         serde_json::json!({"revision": bytes, "input_protection": InputProtection::default()}),

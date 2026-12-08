@@ -8,7 +8,7 @@ use crate::audit::Evaluation;
 use crate::build::RunOptions;
 use crate::error::invalid;
 use crate::history::{
-    HeadManifest, find_revision, load_commit, read_revision, read_revision_with_inputs,
+    HeadManifest, encode_revision, find_revision, load_commit, read_commit_revision, read_revision,
 };
 use crate::store::{Maintenance, valid_id};
 use crate::{
@@ -71,7 +71,15 @@ impl Evaluation<'_, '_> {
                     new_revision.as_ref(),
                     &self.budget.model,
                 )?);
-                serde_json::json!({ "equal": old.revision_id() == new.revision_id(), "against": old.revision_id(), "recipe_rev": new.revision_id() })
+                // Some older revisions hashed the same recipe with different native inputs.
+                let equal = old.revision_id() == new.revision_id()
+                    || match (&old_revision, &new_revision) {
+                        (Some(old), Some(new)) if old == new => {
+                            encode_revision(old)? == encode_revision(new)?
+                        }
+                        _ => false,
+                    };
+                serde_json::json!({ "equal": equal, "against": old.revision_id(), "recipe_rev": new.revision_id() })
             }
             QueryKind::Lint {
                 revision,
@@ -145,7 +153,7 @@ impl Evaluation<'_, '_> {
             .revision_id()
             .ok_or_else(|| not_found("selected history state has no recipe"))?;
         let (revision, mut inputs) =
-            read_revision_with_inputs(self.store, Some(id))?.expect("presence checked");
+            read_commit_revision(self.store, selected.record.as_ref())?.expect("presence checked");
         let result = (|| {
             let build = self.compile_locked(&revision, false)?;
             let mut prepared = PreparedScene::new(build, Default::default());

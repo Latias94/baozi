@@ -27,8 +27,11 @@ Records use `key: value` and calls use `key = value` for named arguments.
 ## Geometry and reuse
 
 - Start with `box(w, d, h)`, `cylinder(r, h, circumscribed = true)` for clearance to polygon
-  edges, `sphere`, `capsule`, `torus`, or `cone`. Use `rect`, `circle`, or a `profile` with
-  `extrude(profile, h)`. With `revolve`, profile coordinates are radius and axial position.
+  edges, `sphere`, `capsule`, `torus`, or `cone`. `box`, `cylinder`, and `sphere` are centered at
+  the origin. `extrude(profile, h)` keeps the profile coordinates and spans `[-h/2, +h/2]` along
+  the up axis, centered at zero. Use `rect`, `circle`, or a custom profile such as
+  `profile { outer: [[-4mm, -2mm], [4mm, -2mm], [4mm, 2mm], [-4mm, 2mm]] }`. Add optional
+  `holes: [[[x, y], ...], ...]` for inner rings. With `revolve`, coordinates are radius and axial position.
 - Construct paths in `let` with `catmull_rom(points, closed, segments_per_span)`,
   `cubic_bezier(p0, p1, p2, p3, segments)`, or `arc_path(center, radius, normal, start_dir, angle, segments)`.
   Use `sweep { profile: circle(2mm), path: guide, profile_scale_curve: [[0, 1], [1, 0.6]] }` for
@@ -40,28 +43,45 @@ Records use `key: value` and calls use `key = value` for named arguments.
   socket. Use `body | cut_on(f, circle(3mm), depth = 4mm)` into the frame and
   `body | boss_on(f, circle(5mm), height = 2mm)` out of it. Combine solids with `union`,
   `difference(base, cutter)`, or `intersect`. With `base | place_on_top(cap, gap = 1mm, center_xy = false)`,
-  the cap keeps its horizontal offset. Use `center_xy = true` to center it.
-- Pure `fn` returns a computed value. A `part` can return a `shape` or a composite such as
-  `{ base: shape, cap: shape }`. Use `node { assembly: slide(), prefix: "left_" }` to instantiate
-  an `assembly` and namespace its placements and joints. Import `use "std/fasteners" as iso`,
-  `use "std/profiles" as prof`, or `use "./part.bzi" as part_lib`.
+  the result is a `group` containing both `base` and the shifted `cap`. Place the group once.
+  The cap keeps its horizontal offset. Use `center_xy = true` to center it.
+- Use dot access for module members. Define pure functions with `fn`, reusable shapes or records
+  with `part`, and placement hierarchies with `assembly`.
+
+```bzi
+use "std/fasteners" as iso
+let clearance = iso.bolt_clearance(5.0)
+fn twice(w: length) -> length { w * 2 }
+part bracket(w: length) -> { shape: shape, h: length } { { shape: box(w, 10mm, 4mm), h: 4mm } }
+assembly unit(span: length) { node { source: box(span, 10mm, 4mm) } }
+node { assembly: unit(30mm), prefix: "left_" }
+```
+
+Use `prefix` to namespace assembly placements and joints. `for` loops emit items and cannot
+mutate an outer `let`. For example, use
+`children: [for i in 0..3 { node { source: body, translate: [i * 40mm, 0mm, 0mm] } }]`.
 
 ## Surfaces, motion, and physics
 
 - `material ink { base_color: [0.1, 0.4, 0.8, 1], unlit: true }` uses unlit color. Apply with
-  `body | paint(all, ink)`. Procedural texture factors use normalized values. `persistence`
+  `body | paint(all, ink)`. Bind a texture with `base_color_texture: { texture: my_tex }` in a
+  `material` record. Procedural texture factors use normalized values. `persistence`
   accepts `0.1..=0.9` and `jitter` and `depth` accept `0..=1`.
 - Use `project_decal` with a face frame or explicit projection and a pattern such as `text`,
   `badge`, `caution_stripes`, `radial_dial`, `polyline`, `sketch { profile, fill, gradient, stroke }`,
-  `image { path: "./label.png" }`, or `svg { path: "./logo.svg" }`. `mode = atlas` writes into the
-  material texture. `mode = mesh_card` adds separate visual geometry.
+  `image { path: "./label.png" }`, or `svg { path: "./logo.svg" }`. `sketch.profile` coordinates
+  are local physical lengths with `(0, 0)` at the decal center. `gradient.start/end` and
+  `polyline.points` use normalized `[0, 1]` coordinates. `mode = atlas` writes into the material
+  texture. `mode = mesh_card` adds separate visual geometry.
 - Declare a `skeleton` with a joint hierarchy. Use `skin: { skeleton: rig, weights: { kind: bone_proximity } }`
   on a mesh or a `group` placement. Meshes in the group share one skeleton instance. Use typed
   `time` values (`s` or `ms`) in `motion` start and duration fields or `animation` timestamps.
-- Add `rigid_body` to link placements and `joint` to a child link. Author `limits`, `armature`,
-  `actuator`, `mimic`, and `qpos0` with units matching the joint kind. `node { name: tcp, site: true }`
-  creates a massless reference frame. Set `collision` to a `collision_proxy` with `convex_hull`
-  or `convex_decomposition` for dedicated collision shapes.
+- Add `rigid_body` to link placements and `joint` to a child link. Set `actuator.mode` in the
+  joint to `position`, `velocity`, `torque`, or `passive`. A revolute position drive uses
+  `actuator: { mode: position, kp: 80Nm/rad, kd: 8Nms/rad, gear: 2, effort: 40Nm }`.
+  Give `limits`, `armature`, `mimic`, and `qpos0` units matching the joint kind. Use
+  `node { name: tcp, site: true }` for a massless reference frame and `collision_proxy` with
+  `convex_hull` or `convex_decomposition` for collision shapes.
 
 ## CLI and MCP
 

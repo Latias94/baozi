@@ -27,7 +27,6 @@ enum NativePath {
 }
 
 impl InputProtection {
-    #[cfg(all(test, feature = "fs", not(target_family = "wasm")))]
     pub(crate) fn is_empty(&self) -> bool {
         self.inputs.is_empty() && !self.legacy_unknown
     }

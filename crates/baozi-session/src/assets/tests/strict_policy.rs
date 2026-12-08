@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use crate::edit::apply_ops;
-use crate::history::{ReceiptIndex, encode_revision};
+use crate::history::ReceiptIndex;
 use crate::{CommitAction, CommitRecord, EditOp, Session, SessionHead, UndoTarget};
 
 use super::*;
@@ -47,7 +47,11 @@ fn seed_legacy_strict_revision(
     let mut policy: ImportPolicyRecord = serde_json::from_str(r#"{"strict":true}"#).unwrap();
     policy.record_formats(&assets.lock);
     let revision = candidate.finish(assets.lock, policy.clone()).unwrap();
-    let bytes = encode_revision(&revision, &assets.input_protection).unwrap();
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "revision": revision,
+        "input_protection": assets.input_protection,
+    }))
+    .unwrap();
     assert!(
         !std::str::from_utf8(&bytes)
             .unwrap()
@@ -66,6 +70,7 @@ fn seed_legacy_strict_revision(
         parent_commit: None,
         undo_target: Some(UndoTarget::Genesis),
         recipe_rev: head.public.recipe_rev.clone(),
+        input_protection: None,
         action: CommitAction::Edit,
         artifacts: Vec::new(),
         build_key: None,

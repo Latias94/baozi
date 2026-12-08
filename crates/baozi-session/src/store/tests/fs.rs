@@ -49,6 +49,7 @@ fn commit_record(head: &SessionHead) -> CommitRecord {
         parent_commit: head.head_commit.clone(),
         undo_target: None,
         recipe_rev: None,
+        input_protection: None,
         action: CommitAction::CheckpointCreate,
         artifacts: Vec::new(),
         build_key: None,

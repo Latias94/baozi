@@ -2,9 +2,9 @@ use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 
 use baozi::session::{
-    AssetIngest, BaselineEditPlan, DiskRecipeObservation, DiskRecipeSnapshot, EditOp, EditRequest,
-    QueryKind, Session, SessionControl, SessionError, SessionErrorKind, SessionReceipt,
-    SessionRequest,
+    AssetIngest, BaselineEditPlan, DiskRecipeBinding, DiskRecipeObservation, DiskRecipeSnapshot,
+    EditOp, EditRequest, QueryKind, Session, SessionControl, SessionError, SessionErrorKind,
+    SessionReceipt, SessionRequest,
 };
 
 use super::roots::AuthorizedRoots;
@@ -31,28 +31,32 @@ pub(super) fn execute(
     if matches!(request, SessionRequest::Query(QueryKind::Describe { .. })) {
         return session.execute(request, control);
     }
-    let refresh = refresh(session, control, roots)?;
-    if let SessionRequest::Edit(edit) = &request
-        && edit
-            .ops
-            .iter()
-            .any(|op| matches!(op, EditOp::WriteModule { .. }))
-        && !control.read_only
-    {
-        let entry = refresh.entry.ok_or_else(|| {
-            SessionError::new(
-                SessionErrorKind::PathExcluded,
-                "write_module requires an authorized bound disk recipe",
-            )
-        })?;
-        let SessionRequest::Edit(edit) = request else {
-            unreachable!()
-        };
-        let mut module_control = control.clone();
-        module_control.asset_root = roots.disk_root(&entry)?;
-        return session.execute_module_edit(edit, &entry, &module_control);
-    }
-    if let Some(rejected) = refresh.rejected
+    let request = match request {
+        SessionRequest::Edit(edit)
+            if !control.read_only
+                && edit
+                    .ops
+                    .iter()
+                    .any(|op| matches!(op, EditOp::WriteModule { .. })) =>
+        {
+            // A rejected overlay must leave HEAD intact even when disk changes await sync.
+            let (_, binding) = session.disk_recipe_state(control)?;
+            let (entry, asset_root) =
+                authorized_recipe(roots, binding.as_ref())?.ok_or_else(|| {
+                    SessionError::new(
+                        SessionErrorKind::PathExcluded,
+                        "write_module requires an authorized disk recipe entry",
+                    )
+                })?;
+            let module_control = SessionControl {
+                asset_root: Some(asset_root),
+                ..control.clone()
+            };
+            return session.execute_module_edit(edit, entry, &module_control);
+        }
+        request => request,
+    };
+    if let Some(rejected) = refresh(session, control, roots)?
         && !matches!(
             request,
             SessionRequest::History(_) | SessionRequest::Query(QueryKind::Summary { .. })
@@ -63,43 +67,39 @@ pub(super) fn execute(
     session.execute(request, control)
 }
 
-#[derive(Default)]
-pub(super) struct Refresh {
-    entry: Option<PathBuf>,
-    rejected: Option<SessionReceipt>,
+fn authorized_recipe<'a>(
+    roots: &'a AuthorizedRoots,
+    binding: Option<&'a DiskRecipeBinding>,
+) -> Result<Option<(&'a Path, PathBuf)>, SessionError> {
+    let Some(entry) = roots
+        .recipe_entry()
+        .or_else(|| binding.map(|binding| binding.entry.as_path()))
+    else {
+        return Ok(None);
+    };
+    Ok(roots.disk_root(entry)?.map(|root| (entry, root)))
 }
 
 pub(super) fn refresh(
     session: &Session,
     control: &SessionControl,
     roots: &AuthorizedRoots,
-) -> Result<Refresh, SessionError> {
+) -> Result<Option<SessionReceipt>, SessionError> {
     if control.read_only {
-        return Ok(Refresh::default());
+        return Ok(None);
     }
     let (head, binding) = session.disk_recipe_state(control)?;
-    let Some(entry) = roots
-        .recipe_entry()
-        .or_else(|| binding.as_ref().map(|binding| binding.entry.as_path()))
-    else {
-        return Ok(Refresh::default());
-    };
-    let Some(asset_root) = roots.disk_root(entry)? else {
-        return Ok(Refresh::default());
-    };
-    let mut result = Refresh {
-        entry: Some(entry.to_owned()),
-        rejected: None,
+    let Some((entry, asset_root)) = authorized_recipe(roots, binding.as_ref())? else {
+        return Ok(None);
     };
     let snapshot =
         match DiskRecipeSnapshot::observe(entry, binding.as_ref(), session.budget(), control)? {
-            DiskRecipeObservation::Unchanged => return Ok(result),
+            DiskRecipeObservation::Unchanged => return Ok(None),
             DiskRecipeObservation::Invalid {
                 fingerprint,
                 diagnostic,
             } => {
-                result.rejected = Some(diagnostic.into_receipt(head, &fingerprint));
-                return Ok(result);
+                return Ok(Some(diagnostic.into_receipt(head, &fingerprint)));
             }
             DiskRecipeObservation::Changed(snapshot) => snapshot,
         };
@@ -131,5 +131,5 @@ pub(super) fn refresh(
             format!("external_sync: {}: {}", gate.code, gate.message),
         ));
     }
-    Ok(result)
+    Ok(None)
 }
