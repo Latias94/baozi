@@ -13,7 +13,14 @@ fn urdf_and_mjcf_round_trip_couplings_and_positive_virtual_inertia() {
         unit_scale_to_meters: Some(0.01),
         ..SceneSpace::BLENDER
     };
-    let root = scene.add_root_node(Node::new());
+    let mut base = Node::new();
+    base.rigid_body = Some(RigidBodyPhysics::new(
+        RigidBodyKind::Static,
+        0.0,
+        [0.0; 3],
+        [0.0; 6],
+    ));
+    let root = scene.add_root_node(base);
     let add = |scene: &mut Scene, parent, name, kind, mimic| {
         let mut node = Node::new();
         node.name = Some(String::from(name));
@@ -50,7 +57,13 @@ fn urdf_and_mjcf_round_trip_couplings_and_positive_virtual_inertia() {
     let importer = Importer::default().with_mode(ImportMode::Strict);
     for encoding in ["urdf", "mjcf"] {
         let mut scene = scene.clone();
-        if encoding == "mjcf" {
+        if encoding == "urdf" {
+            for id in [leader, follower] {
+                let limits = scene[id].joint.as_mut().unwrap().limits.as_mut().unwrap();
+                limits.effort = Some(100.0);
+                limits.velocity = Some(10.0);
+            }
+        } else {
             scene.collision_filter_pairs = vec![[follower, leader], [leader, follower]];
         }
         let path = format!("robot.{encoding}");

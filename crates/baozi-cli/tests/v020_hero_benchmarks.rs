@@ -330,8 +330,16 @@ fn assert_robotics_bundle(dir: &Path, asset: &Path, attribute: &str) {
         .iter()
         .filter_map(|node| node.rigid_body)
         .collect();
-    // The static base_pedestal has zero mass and omits <inertial>; all four moving links are dynamic.
-    assert_eq!(bodies.len(), 4);
+    let base = scene
+        .nodes
+        .iter()
+        .find(|node| node.name.as_deref() == Some("base_pedestal"))
+        .unwrap()
+        .rigid_body
+        .unwrap();
+    assert_eq!(base.kind, baozi::physics::RigidBodyKind::Static);
+    assert_eq!(base.mass_kg, 0.0);
+    assert_eq!(bodies.len(), 5);
     assert_eq!(
         scene
             .nodes

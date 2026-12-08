@@ -1,5 +1,9 @@
 use baozi_core::{RigidBodyKind, RigidBodyPhysics};
 
+pub(crate) fn static_body() -> RigidBodyPhysics {
+    RigidBodyPhysics::new(RigidBodyKind::Static, 0.0, [0.0; 3], [0.0; 6])
+}
+
 pub(crate) fn unit_axis(axis: [f64; 3]) -> Option<[f64; 3]> {
     let scale = axis.map(f64::abs).into_iter().fold(0.0, f64::max);
     if scale == 0.0 || !scale.is_finite() {

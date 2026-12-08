@@ -231,6 +231,7 @@ impl RecipeRevision {
         BziBudget::new(&budget.model).expand(
             source,
             &merged,
+            self.recipe(&budget.model)?.up_axis,
             &budget.templates,
             bzi_control(control),
         )

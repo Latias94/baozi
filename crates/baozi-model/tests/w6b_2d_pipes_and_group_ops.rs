@@ -119,6 +119,7 @@ fn profile_pipe_patterns_and_boolean_lists_feed_record_extrusion() {
     ] {
         let source = format!(
             r#"bzi 1
+option up_axis = +Y
 let linear = circle(1mm) | translate_2d([-20mm, 0]) | {linear}
 let polar = circle(1mm) | translate_2d(9mm, dy = 0) | {polar}
 body = rect(60mm, 40mm) | difference_2d(cutters = [linear, polar]) | extrude {{ height: 5mm }}
@@ -139,6 +140,7 @@ root {{ source: moved }}
 #[test]
 fn profile_pipe_union_intersection_and_scale_match_the_expected_bounds() {
     let source = r#"bzi 1
+option up_axis = +Y
 let mask = rect(20mm, 10mm)
     | union_2d([rect(20mm, 10mm) | translate_2d(10mm, 0), rect(20mm, 10mm) | translate_2d(-10mm, 0)])
     | intersect_2d(other = rect(32mm, 8mm))
@@ -182,6 +184,7 @@ fn profile_pipe_booleans_accept_a_profile_or_a_list_of_profiles() {
     ] {
         let source = format!(
             r#"bzi 1
+option up_axis = +Y
 let base = rect(100mm, 40mm)
 let tab = rect(20mm, 40mm) | translate_2d(50mm, 0mm)
 let window = rect(60mm, 40mm) | translate_2d(25mm, 0mm)
@@ -212,6 +215,7 @@ fn profile_pipe_revolve_accepts_calls_records_and_inferred_segments() {
     ] {
         let source = format!(
             r#"bzi 1
+option up_axis = +Y
 let meridian = rect(8mm, 12mm) | translate_2d(4mm, 6mm)
 body = meridian | {stage}
 root {{ source: body }}
@@ -242,6 +246,7 @@ fn profile_pipe_revolve_clamps_both_sides_of_the_axis() {
     for sign in ['-', '+'] {
         let source = format!(
             r#"bzi 1
+option up_axis = +Y
 let meridian = rect(8mm, 12mm) | translate_2d(4mm {sign} 0.0000000005mm, 6mm)
 body = meridian | revolve(24)
 root {{ source: body }}

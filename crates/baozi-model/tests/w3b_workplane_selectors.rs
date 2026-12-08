@@ -104,7 +104,7 @@ fn inline_linear_and_radial_arrays_cut_through_holes() {
 fn inline_linear_and_radial_arrays_union_bosses() {
     for (array, start, count) in ARRAY_FIXTURES {
         let source = format!(
-            "bzi 1\nbody = box(12m, 2m, 12m)\npin = box(1m, 2m, 1m) | translate([{start}m, 1.5m, 0m])\n\
+            "bzi 1\noption up_axis = +Y\nbody = box(12m, 2m, 12m)\npin = box(1m, 2m, 1m) | translate([{start}m, 1.5m, 0m])\n\
              result = body | union(pin | {array})\nroot {{source: result}}\n"
         );
         let report = check(&source);
@@ -124,6 +124,7 @@ fn inline_linear_and_radial_arrays_union_bosses() {
 #[test]
 fn group_boolean_composes_source_and_authored_child_transforms() {
     let source = r#"bzi 1
+option up_axis = +Y
 material finish {}
 body = box(12m, 2m, 6m)
 pin = box(1m, 2m, 1m) | translate([0m, 0.5m, 0m])
@@ -226,7 +227,7 @@ root {source: result}
 fn mirror_unions_and_bevels_an_asymmetric_solid() {
     for (axis, component) in [("x", 0), ("y", 1), ("z", 2)] {
         let fixture = format!(
-            "bzi 1\nblank = box(4m, 3m, 2m)\n\
+            "bzi 1\noption up_axis = +Y\nblank = box(4m, 3m, 2m)\n\
             original = blank | bevel_edges(top_rim, 0.2m) | translate([3m, 4m, 5m])\n\
             reflected = original | mirror({axis})\n\
             pair = union(original, reflected)\n\

@@ -18,6 +18,7 @@ use assertions::{
 };
 
 const DEFINITIONS: &str = r#"bzi 1
+option up_axis = +Y
 name = "Neural kitbash"
 param height: length = 1.3m [0.5m..2m]
 param lug_radius: length = 60cm

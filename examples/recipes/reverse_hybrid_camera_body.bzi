@@ -1,4 +1,5 @@
 bzi 1
+option up_axis = +Y
 name = "R-35 Rangefinder"
 
 param body_width: length = 136mm [124mm..148mm]

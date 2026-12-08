@@ -21,10 +21,10 @@ pub(super) static KINEMATIC_JOINT: RecordDescriptor = tagged!(
     "kind", &[
         req("name", STRING),
         opt("axis", VEC3, Vector(&[0.0, 0.0, 1.0])),
-        nullable("damping", NONNEGATIVE),
+        nullable("damping", NONNEGATIVE.with_description("Damping in Nms/rad for angular joints or Ns/m for prismatic joints")),
         nullable("friction", NONNEGATIVE),
         nullable("stiffness", NONNEGATIVE),
-        nullable("armature", NONNEGATIVE),
+        nullable("armature", NONNEGATIVE.with_description("Reflected inertia in kg·m² for angular joints or mass in kg for prismatic joints")),
         nullable("actuator", rec(R::JointActuator)),
     ],
     "fixed" => &[nullable("limits", NULL), nullable("mimic", NULL)],
@@ -38,10 +38,27 @@ pub(super) static JOINT_ACTUATOR: RecordDescriptor = RecordDescriptor::plain(&[
         "mode",
         tokens(&["passive", "position", "velocity", "torque"]),
     ),
-    nullable("kp", NONNEGATIVE),
-    nullable("kd", NONNEGATIVE),
-    nullable("gear", F64),
-    nullable("effort", NONNEGATIVE),
+    nullable(
+        "kp",
+        NONNEGATIVE.with_description(
+            "Proportional gain in Nm/rad for angular joints or N/m for prismatic joints",
+        ),
+    ),
+    nullable(
+        "kd",
+        NONNEGATIVE.with_description(
+            "Damping gain in Nms/rad for angular joints or Ns/m for prismatic joints",
+        ),
+    ),
+    nullable(
+        "gear",
+        F64.with_description("Finite, nonzero signed transmission ratio"),
+    ),
+    nullable(
+        "effort",
+        NONNEGATIVE
+            .with_description("Effort limit in Nm for angular joints or N for prismatic joints"),
+    ),
 ]);
 
 const MIMIC_JOINT: super::FieldDescriptor = req("joint", STRING);

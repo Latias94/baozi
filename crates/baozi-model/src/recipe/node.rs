@@ -184,7 +184,7 @@ pub enum NodeDef {
         /// Bevel inset in meters.
         chamfer: f64,
     },
-    /// A straight or tapered cylinder along Y.
+    /// A straight or tapered cylinder along the recipe's up axis.
     Cylinder {
         /// Radius at the bottom in meters.
         radius_bottom: f64,
@@ -198,7 +198,7 @@ pub enum NodeDef {
         #[serde(default, skip_serializing_if = "super::is_default")]
         circumscribed: bool,
     },
-    /// A cone along Y with the apex at the top.
+    /// A cone with its apex along the recipe's up axis.
     Cone {
         /// Base radius in meters.
         radius: f64,
@@ -216,7 +216,7 @@ pub enum NodeDef {
         /// Number of latitude subdivisions.
         segments_v: u32,
     },
-    /// A capsule with hemispherical ends and a cylindrical midsection along Y.
+    /// A capsule with hemispherical ends along the recipe's up axis.
     Capsule {
         /// Radius of the cylinder and both ends in meters.
         radius: f64,
@@ -227,7 +227,7 @@ pub enum NodeDef {
         /// Number of subdivisions used for the rounded ends.
         segments_v: u32,
     },
-    /// A centered torus around Y.
+    /// A centered torus around the recipe's up axis.
     Torus {
         /// Distance from the origin to the tube centerline in meters.
         major_radius: f64,
@@ -238,9 +238,9 @@ pub enum NodeDef {
         /// Number of subdivisions around each tube cross-section.
         minor_segments: u32,
     },
-    /// A profile extruded along Y, optionally with beveled caps.
+    /// A profile extruded along the recipe's up axis, optionally with beveled caps.
     Extrude {
-        /// Profile outline and holes in the XZ sketch plane.
+        /// Profile outline and holes in the XZ sketch plane for +Y up or XY for +Z up.
         profile: Profile2D,
         /// Distance between caps in meters.
         height: f64,
@@ -260,7 +260,7 @@ pub enum NodeDef {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fillet_segments: Option<u32>,
     },
-    /// A closed curve revolved around Y.
+    /// A closed curve revolved around the recipe's up axis.
     Revolve {
         /// Ordered pairs of radius and height in meters.
         points_rz: Vec<[f64; 2]>,
@@ -349,8 +349,11 @@ pub enum NodeDef {
         source: String,
         /// Selects one or more coplanar faces with consistent outward normals.
         selector: FaceSelector,
-        /// Direction projected into the plane to set local +Y. Defaults to global +Y,
-        /// falling back to global -Z when the absolute dot with the normal exceeds 0.999.
+        /// Permits the selector-derived workplane to span disconnected regions.
+        #[serde(default, skip_serializing_if = "super::is_default")]
+        allow_multi_region: bool,
+        /// Direction projected into the plane to set local +Y. Defaults to the recipe's up axis.
+        /// Near a parallel normal, uses -Z for Y-up recipes or +Y for Z-up recipes.
         /// An explicit direction must be finite, nonzero, and nonparallel to the normal.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         up: Option<[f64; 3]>,

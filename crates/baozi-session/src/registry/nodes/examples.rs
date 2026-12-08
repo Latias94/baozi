@@ -9,11 +9,11 @@ pub(super) fn documentation(name: &str) -> (&'static str, Value) {
             json!({"size": [1, 2, 3], "chamfer": 0.05}),
         ),
         "cylinder" => (
-            "Make a straight or tapered cylinder along Y",
-            json!({"radius_bottom": 0.5, "radius_top": 0.4, "height": 1, "segments": 24}),
+            "Make a straight or tapered cylinder along the recipe's up axis",
+            json!({"radius_bottom": 0.5, "radius_top": 0.4, "height": 1, "segments": 24, "circumscribed": true}),
         ),
         "cone" => (
-            "Make a cone with its apex along positive Y",
+            "Make a cone with its apex along the recipe's up axis",
             json!({"radius": 0.5, "height": 1, "segments": 24}),
         ),
         "sphere" => (
@@ -25,15 +25,15 @@ pub(super) fn documentation(name: &str) -> (&'static str, Value) {
             json!({"radius": 0.25, "cylinder_height": 1, "segments_u": 24, "segments_v": 12}),
         ),
         "torus" => (
-            "Make an origin-centered torus around Y",
+            "Make an origin-centered torus around the recipe's up axis",
             json!({"major_radius": 1, "minor_radius": 0.2, "major_segments": 24, "minor_segments": 12}),
         ),
         "extrude" => (
-            "Extrude a sketch along Y with optional chamfered or rounded cap edges",
+            "Extrude a sketch along the recipe's up axis with optional chamfered or rounded cap edges",
             json!({"profile": sketch, "height": 1, "top_fillet_m": 0.05, "fillet_segments": 4}),
         ),
         "revolve" => (
-            "Revolve a radius-height loop around Y",
+            "Revolve a radius-height loop around the recipe's up axis",
             json!({"points_rz": [[0.5, 0], [1, 0], [1, 1], [0.5, 1]], "segments": 24}),
         ),
         "sweep" => (
@@ -59,7 +59,7 @@ pub(super) fn documentation(name: &str) -> (&'static str, Value) {
             json!({"source": "body", "selector": {"and": ["top", {"from_part": "body"}]}, "distance": 0.02, "scale": 0.9}),
         ),
         "face_feature" => (
-            "Cut a pocket or add a boss perpendicular to selected coplanar faces",
+            "Cut a pocket or add a boss on a workplane. In BZI, use `face_frame(body, top, allow_multi_region = true)` to place a frame across disconnected coplanar faces.",
             json!({"source": "body", "selector": {"facing": {"dir": [0, 0, 1], "angle_tol_deg": 5}},
                 "operation": {"kind": "cut_extrude", "profile": {"outer": [[-0.03, -0.02], [0.03, -0.02], [0.03, 0.02], [-0.03, 0.02]]}, "depth": 0.004},
                 "assertion": "non_empty", "tag": "screen_pocket"}),

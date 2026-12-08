@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use baozi_core::{
     Camera, CameraId, CameraProjection, CollisionRole, LegacyAttenuation, Light, LightId,
-    LightKind, MetadataValue, Node, NodeId, RigidBodyKind, RigidBodyPhysics,
+    LightKind, MetadataValue, Node, NodeId, RigidBodyPhysics,
 };
 use baozi_import::{ImportContext, ImportError};
 
@@ -16,7 +16,9 @@ use crate::{
     build::reserve_map,
     copy_text, invalid,
     numbers::{floats, floats64, scalar},
-    orientation, push,
+    orientation,
+    physics::static_body,
+    push,
     xml::Element,
 };
 
@@ -62,6 +64,7 @@ pub(super) fn read<'a>(
                 parent: None,
                 class: defaults.child_class(element, None)?,
                 frame: RigidPose::IDENTITY,
+                fixed_to_world: true,
             },
         )?;
     }
@@ -73,6 +76,7 @@ struct Scope<'a> {
     parent: Option<NodeId>,
     class: Option<&'a str>,
     frame: RigidPose,
+    fixed_to_world: bool,
 }
 
 impl Scope<'_> {
@@ -159,6 +163,7 @@ impl<'a> World<'a, '_, '_, '_> {
             parent: None,
             class: self.defaults.child_class(element, scope.class)?,
             frame: RigidPose::IDENTITY,
+            fixed_to_world: scope.fixed_to_world,
         };
         let pose = Pose::read(attributes, self.compiler)?;
         let mut pose = scope.frame.compose(pose.rigid, element)?;
@@ -167,6 +172,7 @@ impl<'a> World<'a, '_, '_, '_> {
         let mut data = BodyData::default();
         self.collect_body(element, body_scope, &mut data)?;
         body.rigid_body = self.body_inertia(element, body_scope, &data)?;
+        body_scope.fixed_to_world &= data.items.is_empty();
 
         let mut parent = scope.parent;
         if data.items.len() == 1
@@ -191,7 +197,12 @@ impl<'a> World<'a, '_, '_, '_> {
                     }
                 }
                 body.joint = Some(joint);
-                if parent.is_none() {
+                if let Some(id) = parent {
+                    // A jointless body welded to the world is a static joint endpoint.
+                    if scope.fixed_to_world && self.build.scene[id].rigid_body.is_none() {
+                        self.build.scene[id].rigid_body = Some(static_body());
+                    }
+                } else {
                     parent = Some(self.world_link()?);
                 }
             }
@@ -226,12 +237,7 @@ impl<'a> World<'a, '_, '_, '_> {
         }
         let mut world = Node::new();
         world.name = Some(copy_text("world", self.build.ctx)?);
-        world.rigid_body = Some(RigidBodyPhysics::new(
-            RigidBodyKind::Static,
-            0.0,
-            [0.0; 3],
-            [0.0; 6],
-        ));
+        world.rigid_body = Some(static_body());
         let id = self.build.node(None, world)?;
         self.world_link = Some(id);
         Ok(id)

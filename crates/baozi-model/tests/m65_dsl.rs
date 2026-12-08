@@ -97,6 +97,7 @@ fn near(actual: f64, expected: f64) {
 }
 
 const FLANGE: &str = r#"bzi 1
+option up_axis = +Y
 param bolt_count: uint = 5 [4..12]
 param with_boss: bool = true
 
@@ -494,6 +495,7 @@ fn boolean_sugar_flattens_once_and_forwards_engine_through_each_left_fold() {
 #[test]
 fn m6_contextual_keywords_suffixes_and_pipes_keep_canonical_identity() {
     let source = r#"bzi 1
+option up_axis = +Y
 param w: float = 80mm [80mm..300mm]
 param n: uint = 1
 [0..1]
@@ -684,7 +686,7 @@ fn bevel_edges_calls_match_the_record_and_recipe_v1() {
         );
         for call in [record.as_str(), direct, piped] {
             let parsed = parse(&format!(
-                "bzi 1\nbody = box(1m, 1m, 1m)\nout = {call}\nroot {{source: out}}\n"
+                "bzi 1\noption up_axis = +Y\nbody = box(1m, 1m, 1m)\nout = {call}\nroot {{source: out}}\n"
             ));
             assert_eq!(
                 parsed.recipe().to_canonical_json().unwrap(),

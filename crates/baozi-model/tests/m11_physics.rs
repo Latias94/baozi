@@ -26,6 +26,7 @@ use baozi_model::{
 use serde_json::{Value, json};
 
 const ARM: &str = r#"bzi 1
+option up_axis = +Y
 material steel {
     density_kg_m3: 7800, static_friction: 0.6, dynamic_friction: 0.4, restitution: 0.1
 }

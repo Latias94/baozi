@@ -179,12 +179,7 @@ fn check(
         for error in std::mem::take(&mut document.errors) {
             diagnostics.error(error, &mut ledger)?;
         }
-        let options = lower::Options {
-            limits,
-            template_limits,
-            control,
-            external,
-        };
+        let options = lower::Options::new(limits, template_limits, control, external);
         let program = modules::Program::link(
             source,
             document,

@@ -28,8 +28,9 @@ fn lowered_json_budget_stops_expansion_before_later_invalid_entries() {
 
 #[test]
 fn bounded_canonical_json_checks_output_larger_than_the_lowered_document() {
+    let lowered = r#"{"schema_version":1,"up_axis":"pos_z"}"#;
     let budget = ModelBudget {
-        max_recipe_bytes: 20,
+        max_recipe_bytes: lowered.len(),
         ..ModelBudget::default()
     };
     let parsed = parse_recipe_bzi(
@@ -39,7 +40,7 @@ fn bounded_canonical_json_checks_output_larger_than_the_lowered_document() {
         &TemplateBudget::default(),
     )
     .unwrap();
-    assert_eq!(parsed.template_json.len(), 20);
+    assert_eq!(parsed.template_json, lowered);
     assert_eq!(
         parsed
             .recipe()

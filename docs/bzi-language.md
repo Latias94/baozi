@@ -1,6 +1,6 @@
 # BZI 1 language
 
-BZI is the UTF-8 source format for Recipe v1. Start a `.bzi` file with `bzi 1`, optionally preceded by a BOM, whitespace, or `#` and `//` line comments. A complete statement ends at a newline or an explicit `;`. Parentheses, arrays, and records allow line breaks, as do unfinished operators and pipes. A pending `if` accepts `else` on the next line. Names are case-sensitive. Quote text values and use `"item_{i}"` to interpolate loop indices into names. Use bare definition names in reference fields such as `source`.
+BZI is the UTF-8 source format for Recipe v1. Start a `.bzi` file with `bzi 1`, optionally preceded by a BOM, whitespace, or `#` and `//` line comments. A complete statement ends at a newline or an explicit `;`. Parentheses, arrays, and records allow line breaks, as do unfinished operators and pipes. A pending `if` accepts `else` on the next line. Names are case-sensitive. Quote text values and use `"item_{i}"` to interpolate names. Escape literal braces with `{{` and `}}`. For example, `"{{bin}}_{i}"` becomes `"{bin}_2"` when `i` is `2`. Use bare definition names in reference fields such as `source`.
 
 ## Parameters and expressions
 
@@ -13,6 +13,12 @@ BZI is the UTF-8 source format for Recipe v1. Start a `.bzi` file with `bzi 1`, 
 | `mass`, `time` | `250g`, `0.5kg`, `1s`, `500ms`. |
 | `density`, `force`, `torque` | `2700kg/m3`, `2.7g/cm3`, `4N`, `2Nm`. |
 | `speed`, `angular_speed` | `0.2m/s`, `35mm/s`, `1rad/s`, `90deg/s`. |
+| `area`, `volume` | `25mm2`, `1cm2`, `2m2`, `32mm3`, `1cm3`, `0.01m3`. |
+| `pressure`, `inertia` | `1Pa`, `20kPa`, `1MPa`, `0.05kg*m2`, `500g*mm2`. The inertia suffixes also accept `kg_m2` and `g_mm2`. |
+| `stiffness`, `damping` | `10N/m`, `1N/mm`, `3Ns/m`. |
+| `rotational_stiffness`, `rotational_damping` | `100Nm/rad`, `2Nm/deg`, `10Nms/rad`, `1Nms/deg`. |
+| `power`, `energy` | `20W`, `4J`. Energy and torque have the same exponents. |
+| `acceleration`, `angular_acceleration` | `9.81m/s2`, `1rad/s2`, `60deg/s2`. |
 | `float` | Finite dimensionless binary64 value. |
 | `int`, `uint` | Signed and unsigned 64-bit integers. |
 | `bool`, `string` | `true` or `false`, and quoted UTF-8 text. |
@@ -20,13 +26,15 @@ BZI is the UTF-8 source format for Recipe v1. Start a `.bzi` file with `bzi 1`, 
 | `profile`, `path`, `frame` | Typed sketch, sweep path, and coordinate frame values. |
 | `shape`, `material` | Geometry and material references. |
 
-A fixed-length array can be passed as a variable-length array. To pass a variable-length array to a fixed-length parameter, construct a fixed-length array by indexing its elements. `[]` takes its element type from context. Document `param` declarations accept `length`, `angle`, `float`, `int`, `uint`, `bool`, and `string`. Local bindings and callable signatures also accept the other value types. Pure `fn` signatures and bodies exclude `shape` values, including arrays of shapes.
+A fixed-length array can be passed as a variable-length array. To pass a variable-length array to a fixed-length parameter, construct a fixed-length array by indexing its elements. `[]` takes its element type from context. Document `param` declarations accept scalar types, including engineering quantities. Local bindings and callable signatures also accept composite types. Pure `fn` signatures and bodies exclude `shape` at any nesting level.
 
-Expressions track four dimensional exponents `Dim { len, mass, time, ang }` in meters, kilograms, seconds, and degrees. Addition, subtraction, and comparisons require equal dimensions. Multiplication adds exponents and division subtracts them. `sqrt` halves even length, mass, and time exponents and requires zero angle exponent. `hypot` and `atan2` take two values of the same angle-free dimension. `hypot` preserves that dimension and `atan2` returns an `angle`. Use `arc_length(10mm, 90deg)` to compute the length of a circular arc. Signatures and geometry fields require the declared dimension. A bare zero, `0` or `0.0`, can take a physical dimension from context. An unannotated `let` binds otherwise unconstrained integer literals as `int`. Write `10mm` for a length even when its numeric value is a whole number.
+Expressions track four dimensional exponents for length, mass, time, and angle, using meters, kilograms, seconds, and degrees internally. Type annotations can combine dimension names with `*`, `/`, parentheses, and signed integer powers. `length * length`, `length^2`, `qty<m^2>`, and `area` name the same type. Inside `qty<...>`, use units as the factors, as in `qty<kg*m^2>` or `qty<Nms/rad>`. The unit spelling names the dimension and each literal supplies its own scale.
+
+Addition, subtraction, and comparisons require equal dimensions. Multiplication adds exponents and division subtracts them. `sqrt` halves even length, mass, and time exponents and requires zero angle exponent. `hypot` and `atan2` take two values of the same angle-free dimension. `hypot` preserves that dimension and `atan2` returns an `angle`. Use `arc_length(10mm, 90deg)` to compute the length of a circular arc. A bare zero, `0` or `0.0`, can take its physical dimension from a signature, a field, or the other operand in either position, as in `0 + 5mm` and `5mm + 0`. An unannotated `let` binds otherwise unconstrained integer literals as `int`. Write `10mm` for a length even when its numeric value is a whole number.
 
 Arithmetic checks integer overflow, finite results, division by zero, and function domains. Integer promotion to floating point requires an exact conversion. `&&` and `||` short-circuit. Write separate comparisons for range checks. Built-in trigonometry uses deterministic degree reduction, so `sin(30deg)` equals `0.5` and `cos(90deg)` equals `0` exactly. `tan(90deg)` raises a domain error. `asin` and `acos` require inputs from −1 through 1. `atan2(0, 0)` returns `0deg`. `floor`, `ceil`, and `round` return `int` for dimensionless floats and preserve length or angle when applied to physical values, rounding in meters or degrees. Use `round(width / 1mm) * 1mm` for millimeter rounding. `clamp` requires ordered bounds and `approx_eq` requires a nonnegative tolerance.
 
-Use `let name = expression` for non-shape values such as lengths, profiles, paths, and frames. Use `name = shape` for a named geometry definition. Use `uint(x)` to convert a dimensionless nonnegative whole number and `float(x)` for an explicit floating-point conversion. `assert condition, "message"` checks an invariant during active evaluation. A pure `fn` computes a value from typed arguments and returns the final expression. A `part` returns a shape and may define local geometry and private materials. Calls use lexical scope and recursion is rejected. Identifiers in new declarations reserve `__` for generated names. Identical private materials from repeated calls to the same part share a generated material entry.
+Use `let name = expression` for any typed value, including a `shape`, and add a type annotation when needed. At document scope `let body = box(...)` and `body = box(...)` both create a named geometry definition. Arrays and records can carry shapes as values. A pure `fn` computes a value from typed arguments and returns the final expression. A `part` may define local geometry and private materials and can return a shape or a composite value containing shapes. Calls use lexical scope and recursion is rejected. Identifiers in new declarations reserve `__` for generated names. Identical private materials from repeated calls to the same part share a generated material entry. Use `uint(x)` to convert a dimensionless nonnegative whole number and `float(x)` for an explicit floating-point conversion. `assert condition, "message"` checks an invariant during active evaluation.
 
 ```bzi
 bzi 1
@@ -43,7 +51,7 @@ fn spacing(step: length, index: uint) -> length {
 
 part pad(width: length, azimuth: angle) -> shape {
     material blue {base_color: [0.1, 0.3, 0.7, 1]}
-    box(width, 6mm, width) | paint(all, blue) | rotate_y(azimuth)
+    box(width, width, 6mm) | paint(all, blue) | rotate_z(azimuth)
 }
 
 let width = if with_cap { 20mm } else { 16mm }
@@ -53,18 +61,32 @@ for i in 0..count {
     root {source: pad_{i}, name: "pad_{i}"}
 }
 if with_cap {
-    cap = box(12mm, 4mm, 12mm) | translate(0, 10mm, 0)
+    cap = box(12mm, 12mm, 4mm) | translate(0, 0, 10mm)
     root {source: cap}
 }
 ```
 
-`for i in start..end` uses a half-open range with bounds of the same integer type. Use `for item in list` to iterate values or `for i, item in list` to also bind a zero-based `uint` index. Inside arrays and Boolean operand lists, `for` and `if` blocks can splice zero or more items. A value-producing `if` has two compatible branches. Static checks analyze both branches and the bodies of empty loops. Only active paths evaluate assertions and construct geometry definitions.
+`for i in start..end` uses a half-open range with bounds of the same integer type. `start..=end` includes the upper bound. Use `for item in list` to iterate values or `for i, item in list` to also bind a zero-based `uint` index. Inside arrays and Boolean operand lists, `for` and `if` blocks can splice zero or more items. A value-producing `if` has two compatible branches. Static checks analyze both branches and the bodies of empty loops. Only active paths evaluate assertions and construct geometry definitions.
 
-Anonymous records are immutable. Write `let dims = { width: 20mm, height: 10mm }` and read `dims.width`. A callable can use an inline record type such as `{ width: length, height: length }`. Use `body | when(with_cap, translate(0, 10mm, 0))` to conditionally run a pipe stage on a `shape` or `profile`. The operation is type-checked either way and evaluated only when the condition is true.
+Anonymous records are immutable. Write `let dims = { width: 20mm, height: 10mm }` and read `dims.width`. A callable can use an inline record type such as `{ width: length, height: length }`. Use `body | when(with_cap, translate(0, 0, 10mm))` to conditionally run a pipe stage on a `shape` or `profile`. The operation is type-checked either way and evaluated only when the condition is true.
+
+```bzi
+bzi 1
+part pads(width: length) -> { base: shape, tabs: [shape; 2] } {
+    let tab = box(6mm, 4mm, 2mm)
+    { base: box(width, 12mm, 4mm),
+      tabs: [tab | translate(-8mm, 0, 3mm), tab | translate(8mm, 0, 3mm)] }
+}
+let pieces = pads(30mm)
+let bracket = group(pieces.base, pieces.tabs[0], pieces.tabs[1])
+node { source: bracket }
+```
 
 ## Modules
 
-Import filesystem modules with `use "./foo.bzi" as foo`, then call `foo.mount(...)` or read `foo.pitch`. A module starts with `bzi 1` and may export `let`, `fn`, `part`, `material`, and `texture` declarations. Imports are file-local and resolve relative to the importing file. The CLI confines them to the entry file's directory, including resolved symlink targets, and rejects import cycles. Stdin can use embedded modules. Applying a file with local imports saves an expanded recipe in the session.
+Import filesystem modules with `use "./foo.bzi" as foo`, then call `foo.mount(...)` or read `foo.pitch`. A module starts with `bzi 1` and may export `let`, `fn`, `part`, `assembly`, `material`, and `texture` declarations. Imports are file-local and resolve relative to the importing file. The CLI confines them to the entry file's directory, including resolved symlink targets, and rejects import cycles. Stdin can use embedded modules. Applying a file with local imports saves an expanded recipe in the session.
+
+A module can declare `option up_axis = +Y` or `option up_axis = +Z` to require that axis. The entry document sets the axis for the whole import graph, including transitive imports. A conflicting declaration raises `bzi.module_up_axis_mismatch` at the imported value's file, line, and column. Modules that omit the option inherit the entry's axis. `std/fasteners` and `std/profiles` work in both orientations.
 
 ```bzi
 bzi 1
@@ -159,9 +181,11 @@ require equal scales at both ends. Choose either `profile_scale_curve` or `scale
 
 A definition is `name = operation` and a placement is `node {source: name}` (or legacy `root {source: name}` / `place {source: name}`). Use `|` to pass geometry to the next operation. Parenthesized calls accept positional arguments, `key = value` keyword arguments (e.g., `cylinder(r = 6mm, h = 20mm)`, `extrude(p, 10mm, top_chamfer = 1mm)`), or brace records. Mass literals `g` and `kg` (e.g., `250g`, `0.5kg`) and unit-clean field aliases (`mass`, `angle`, `rotate`, `margin`, `max_distance`, `width`, `height`, `max_depth`, `lower`, `upper`, `angle_tol`) are accepted alongside canonical suffixed names.
 
-Set `option up_axis = +Z` after `bzi 1` for a right-handed Z-up scene in meters. `option up_axis = +Y` is the default. Z-up recipes use the same axis and meter basis as URDF and MJCF, so exports preserve the authored axes 1:1. `ground: true` seats the placement's minimum on the selected up axis at zero.
+`.bzi 1` defaults to a right-handed `+Z`-up scene in meters. To preserve the axes of a legacy Y-up source, add `option up_axis = +Y` after `bzi 1`. A Recipe v1 JSON document without `up_axis` defaults to `+Y`. Z-up recipes use the same axis and meter basis as URDF and MJCF. `ground: true` seats the placement's minimum on the selected up axis at zero.
 
-Curved primitives (`cylinder`, `cone`, `sphere`, `capsule`, `torus`, `revolve`) infer omitted subdivisions from `option chord_tol = 0.05mm` at the top of the file. Full circles use the smallest adequate step on the harmonic ladder `[12, 16, 24, 32, 48, 64, 96, 128, 192, 256]` within the segment budget. Larger required counts can use increments of 64 up to that budget. Partial turns, latitude subdivisions, and budget-limited cases use their own aligned counts. Explicit counts take precedence.
+Curved primitives (`cylinder`, `cone`, `sphere`, `capsule`, `torus`, `revolve`) infer omitted subdivisions from the document's `chord_tol`, which defaults to `0.05mm`. Full turns use the first adequate count on the strictly divisible ladder `[12, 24, 48, 96, 192, 384, 768]`, doubling further when the segment budget allows. If the budget prevents reaching the desired count, inference uses the largest allowed step. Partial turns and latitude subdivisions use aligned counts. Explicit counts take precedence.
+
+Use `cylinder(5mm, 20mm, circumscribed = true)` for a bore cutter that clears a round 5 mm radius shaft even between polygon vertices. Each end's authored radius is the distance to its polygon edges. The default `circumscribed = false` measures to its vertices. The same field is available in the `cylinder { ... }` record.
 
 | Geometry | `+Y` up | `+Z` up |
 | --- | --- | --- |
@@ -180,9 +204,9 @@ Use variadic `group(a, b)` to collect shapes or `group { children: [{ source: a 
 
 ```bzi
 bzi 1
-base = box(40mm, 12mm, 40mm)
-cap = box(16mm, 8mm, 16mm)
-cap_pose = cap | scale(1.25) | rotate_x(0deg) | rotate_y(0deg) | rotate_z(0deg) | rotate(0deg, 45deg, 0deg)
+base = box(40mm, 40mm, 12mm)
+cap = box(16mm, 16mm, 8mm)
+cap_pose = cap | scale(1.25) | rotate_z(45deg)
 hole = cylinder(4mm, 18mm, 32)
 perforated = base | difference([hole])
 merged = union(perforated, cap_pose)
@@ -245,7 +269,9 @@ Use `tag_faces(body, top, "bezel", non_empty)` or `body | tag_faces(top, "bezel"
 
 A `frame` is a typed right-handed workplane. Use `frame(origin, normal, up)` with a length vector and two independent unitless directions, for example `frame([0, 0, 3mm], +Z, +Y)`. Local `+Z` is the normal and local `+Y` follows `up` projected into the plane. `face_frame(shape, selector)` places the frame at the area centroid of selected coplanar faces. Pass a third argument or `up = +Y` to control its orientation. The default follows the recipe's up axis when it can be projected. `socket_frame(shape, "outlet")` reads an existing named socket's origin and orientation. `translate_frame(f, [x, y, z])` and `translate_frame(f, x, y, z)` move along the frame's local axes. `rotate_frame(f, angle)` rotates around its local `+Z`. All of these accept pipe input where the first argument is a frame.
 
-`cut_on(shape, f, profile, depth)` cuts into the frame plane along `-Z`. `boss_on(shape, f, profile, height)` adds material in `+Z`. Both take an optional signed `offset` along local `+Z` and a `tag` for the feature faces. `boss_on` also accepts `top_fillet`, `top_chamfer`, or `fillet_segments` as applicable. Use `define_sockets({ name: f })` to publish a frame as a named socket. In the legacy `face_feature` record, select planar faces with `selector` and set `operation` to `cut_extrude { profile, depth, offset }` or `boss_extrude { profile, height, offset, top_chamfer }`. Those records use a two-length in-plane `offset`.
+`cut_on(shape, f, profile, depth)` cuts into the frame plane along `-Z`. `boss_on(shape, f, profile, height)` adds material in `+Z`. Both take an optional signed `offset` along local `+Z` and a `tag` for the feature faces. `boss_on` also accepts `top_fillet`, `top_chamfer`, or `fillet_segments` as applicable. Use `define_sockets({ name: f })` to publish a frame as a named socket. In a `face_feature` record, select planar faces with `selector` and set `operation` to `cut_extrude { profile, depth, offset }` or `boss_extrude { profile, height, offset, top_chamfer }`. Those records use a two-length in-plane `offset`.
+
+Face-selected workplanes require one connected region by default. Use `face_frame(body, top, allow_multi_region = true)` or `allow_multi_region: true` in a selector-based `face_feature` to share one workplane across disconnected regions. The faces must still be coplanar and have consistent outward normals.
 
 ```bzi
 bzi 1
@@ -270,13 +296,13 @@ root { source: finished, name: "panel" }
 ```bzi
 bzi 1
 body = cylinder(72mm, 80mm, 8)
-tool = box(200mm, 30mm, 200mm) | translate(0, -40mm, 0)
+tool = box(200mm, 200mm, 30mm) | translate(0, 0, -40mm)
 cut = body | difference(tool)
 beveled = cut | bevel_edges(on_seam("body", "tool"), 1mm)
 inset = beveled | inset_faces({and: [bottom, from("tool")]}, 5mm, -2mm, false, non_empty)
 housing = shell {source: inset, thickness: 0.5mm, open_faces: top, assertion: non_empty}
-lid_raw = box(60mm, 12mm, 50mm)
-lid = lid_raw | align(housing, y: {source: min, target: max, offset: 3mm})
+lid_raw = box(60mm, 50mm, 12mm)
+lid = lid_raw | align(housing, z: {source: min, target: max, offset: 3mm})
 root {source: housing, name: "housing"}
 root {source: lid, name: "lid"}
 ```
@@ -317,12 +343,14 @@ Build the rangefinder to GLB or USDZ and preserve its UV0 layout when authoring 
 
 ## SimReady physics
 
-Materials accept `density_kg_m3`, `static_friction`, `dynamic_friction`, and `restitution`.
-Density is positive, friction coefficients are nonnegative, and restitution is in `[0, 1]`.
+Materials accept `density_kg_m3` (or `density`), `static_friction`, `dynamic_friction`,
+`torsional_friction`, `rolling_friction`, and `restitution`. Density is positive, friction coefficients are finite and nonnegative, and restitution is in `[0, 1]`. Torsional friction resists twisting around the contact normal. Rolling friction resists rotation about the contact tangent axes.
 Set `rigid_body` on a placement with `kind: dynamic`, `kinematic`, or `static`. For a dynamic
 link, supply `mass_kg` or a uniform density on the body or its material. Baozi computes the
 center of mass and inertia from the closed solid in the link's local frame.
 Use `node { name: wrist, translate: [0, 0, 40mm], children: [...] }` for a transform-only pivot. Omit `source` on the pivot. `rigid_body: { kind: dynamic, virtual_inertia: true }` supplies a `0.0001kg` body with positive micro-inertia for a pivot without solid geometry of its own.
+
+Use `node { name: tcp, site: true, translate: [0, 0, 50mm] }` for a named massless reference frame. A site has no `source`, `rigid_body`, `joint`, or `collision`.
 
 Set `joint` on a child placement to connect it to its parent link. Give it a unique name and
 choose `fixed`, `revolute`, `continuous`, or `prismatic`. The movable joint's `axis` is in the
@@ -338,8 +366,17 @@ node { source: base, name: base, rigid_body: { kind: static }, children: [node {
     attach: { kind: socket, parent_socket: named(mount), child_socket: named(pin) }, joint: { name: spin, kind: continuous, axis: [0, 0, 1] } }] }
 ```
 
-Write revolute limits with angle units such as `-60deg` and prismatic
-limits with length units such as `120mm`. Optional `effort` and `velocity` use `Nm` and `rad/s` for revolute limits or `N` and `m/s` for prismatic limits. The compiled scene uses radians and meters.
+Write revolute limits with angle units such as `-60deg` and prismatic limits with length units such as `120mm`. Use `armature` for reflected inertia or mass. An `actuator` record requires `mode`, one of `passive`, `position`, `velocity`, or `torque`. Its `kp`, `kd`, `gear`, and `effort` fields are optional. `gear` is a signed, finite, nonzero dimensionless ratio. Gains, armature, damping, and effort limits are finite and nonnegative.
+
+| Field | Revolute or continuous | Prismatic |
+| --- | --- | --- |
+| `armature` | `kg*m2`, `g*mm2` | `kg`, `g` |
+| `stiffness`, `actuator.kp` | `Nm/rad`, `Nm/deg` | `N/m`, `N/mm` |
+| `damping`, `actuator.kd` | `Nms/rad`, `Nms/deg` | `Ns/m` |
+| `actuator.effort`, `limits.effort` | `Nm` | `N` |
+| `limits.velocity` | `rad/s`, `deg/s` | `m/s`, `mm/s` |
+
+These fields lower to SI numbers in Recipe v1 JSON and the compiled scene. Bare numbers in these fields are already in SI. Revolute `limits.lower_deg` and `limits.upper_deg` are an exception in Recipe JSON. They store degrees and compile to radians. Continuous joints omit `limits`.
 
 Set `mimic: { joint: "left_jaw_joint", multiplier: -1.0, offset: 0mm }` on a prismatic joint or `mimic: { joint: "j1", offset: 15deg }` on a revolute or continuous joint. The named leader may be declared later. The follower coordinate is `multiplier * leader + offset`. The multiplier defaults to `1.0` and the offset to zero. JSON accepts `offset_m` for a linear offset and `offset_deg` for an angular offset alongside the legacy field spelling `offset`. URDF, MJCF, and USDZ round-trip the coupling through Baozi.
 
@@ -349,32 +386,58 @@ the requested number of hulls and takes a positive concavity threshold and a spl
 Collision checks prefer the proxy when one is assigned to the link and otherwise use its visual
 geometry. Add `disable_collision_with: ["housing"]` to the body's `rigid_body` record to exempt the pair from contact and sweep intersection checks. List placement names, which may be declared later. Each pair is symmetric and duplicates collapse to one pair. Unknown names and self-references fail the build.
 
+Compiled mesh instances use independent `GeometryRoleFlags` for visibility, collision, structural mass, and manufacturing. A recipe solid normally serves all four roles. Assigning a separate `collision` definition gives that proxy only the collider role and keeps the original solid for rendering, inertia, and manufacturing. A mesh-card decal is visual only. A `site` contributes a frame without generating a mesh instance.
+
 GLB contains the visible meshes. URDF and MJCF write mesh data as sibling STL files. Collision pair filters export as MJCF `<exclude>` and USD `PhysicsFilteredPairsAPI`. URDF reports them as a format loss. USDZ exports articulated rigid links as flat bodies under an Xform with `PhysicsArticulationRootAPI`.
 
 ```bzi
 bzi 1
-material steel {density_kg_m3: 7800, static_friction: 0.6, dynamic_friction: 0.4, restitution: 0.1}
-base_plate = box(140mm, 60mm, 140mm)
-arm = box(100mm, 40mm, 80mm)
+material steel { density: 7800kg/m3, static_friction: 0.6, dynamic_friction: 0.4,
+    torsional_friction: 0.02, rolling_friction: 0.001, restitution: 0.1 }
+base_plate = box(140mm, 140mm, 60mm)
+arm = box(100mm, 80mm, 40mm)
 arm_proxy = collision_proxy(arm, convex_hull(8))
 slider = box(40mm, 30mm, 30mm)
 slider_proxy = collision_proxy(slider, convex_decomposition(4, 0.02, 8))
 place {
     source: base_plate, name: base, rigid_body: {kind: static},
     children: [place {
-        source: arm, name: upper, material: steel, translate: [0, 150mm, 0],
+        source: arm, name: upper, material: steel, translate: [0, 0, 150mm],
         rigid_body: {kind: dynamic}, collision: arm_proxy,
-        joint: {name: hinge, kind: revolute, axis: [0, 1, 0], limits: {lower: -60deg, upper: 60deg}},
+        joint: { name: hinge, kind: revolute, axis: +Y, armature: 0.05kg*m2, damping: 0.2Nms/rad,
+            limits: { lower: -60deg, upper: 60deg, velocity: 2rad/s },
+            actuator: { mode: position, kp: 100Nm/rad, kd: 10Nms/rad, effort: 30Nm } },
         children: [place {
             source: slider, name: carriage, translate: [120mm, 0, 0],
             rigid_body: {kind: dynamic, mass_kg: 0.2}, collision: slider_proxy,
-            joint: {name: rail, kind: prismatic, axis: [1, 0, 0], limits: {lower: 0mm, upper: 40mm}}
+            joint: {name: rail, kind: prismatic, axis: +X, limits: {lower: 0mm, upper: 40mm}},
+            children: [node { name: tcp, site: true, translate: [0, 0, 50mm] }]
         }]
     }]
 }
 ```
 
 Run `baozi build arm.bzi --out arm.urdf --dry-run --lint --kinematic-sweep` to check for intersections at rest and at sampled joint positions. Mimic followers move with their leaders. With three or more independent joints, including six-axis arms, the default sweep samples each axis's limits and midpoint and covers combinations with a deterministic Halton sequence within the pose budget. Coverage is discrete. Use `baozi lint arm.urdf --kinematic-sweep` to check the exported asset and its companion meshes.
+
+### Parameterized assemblies
+
+An `assembly` declares an ordered placement tree with typed parameters. It can define local shapes and materials and nest other assemblies. Call it from a placement with `assembly: name(...)`. `prefix` namespaces placement and joint names and rewrites internal mimic and collision references. Omit it to get a generated prefix. A placement transform applies to the assembly root. Multiple roots get a parent pivot. Attachments and caller-supplied joints require one root.
+
+```bzi
+bzi 1
+assembly slide(travel: length = 40mm) {
+    let rail = box(80mm, 16mm, 8mm)
+    let carriage = box(16mm, 16mm, 8mm)
+    node { name: rail, source: rail, rigid_body: { kind: static }, children: [
+        node { name: carriage, source: carriage, translate: [0, 0, 8mm],
+            rigid_body: { kind: dynamic, mass: 100g },
+            joint: { name: drive, kind: prismatic, axis: +X,
+                limits: { lower: 0mm, upper: travel, velocity: 35mm/s } } },
+    ] }
+}
+node { assembly: slide(), prefix: "left_" }
+node { assembly: slide(travel = 30mm), prefix: "right_", translate: [0, 25mm, 0] }
+```
 
 ## Check, format, build, and checkout
 
@@ -410,4 +473,4 @@ Use `--fail-on warning` on `baozi build` to run lint and block publishing at the
 
 `session apply` saves the authored BZI source. `session edit --set` resolves physical units against the declaration and supports unsigned values such as `8` and `'uint(8)'`. A later `defs.NAME.FIELD` assignment in the same batch addresses the graph after earlier parameter assignments. Structural edits detach the parameter template.
 
-`session checkout --format bzi --template` preserves the authored template and writes explicit overrides. Use `--dry-run` to check the output paths before writing. Reapplying a checked-out BZI file reconstructs the same expanded recipe. When a float cannot be written exactly in the original or base units, checkout uses `float(...)` in base meters or degrees. JSON template checkout retains the BZI source as `template_bzi`. MCP `edit` accepts the BZI source as the `recipe` string of a `replace_recipe` operation. MCP `build` accepts `checkout_recipe` with `template: true` and `format: "bzi"`.
+`session checkout --format bzi --template` preserves the authored template and writes explicit overrides. Use `--dry-run` to check the output paths before writing. Reapplying a checked-out BZI file reconstructs the same expanded recipe. BZI checkout writes `option up_axis = +Y` for Y-up recipes, including recipes whose JSON omits the axis. When a float cannot be written exactly in the original or base units, checkout uses `float(...)` in base meters or degrees. JSON template checkout retains the BZI source as `template_bzi`. MCP `edit` accepts the BZI source as the `recipe` string of a `replace_recipe` operation. MCP `build` accepts `checkout_recipe` with `template: true` and `format: "bzi"`.

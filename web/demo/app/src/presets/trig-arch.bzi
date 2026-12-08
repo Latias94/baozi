@@ -1,4 +1,5 @@
 bzi 1
+option up_axis = +Y
 name = "Trigonometric Arch"
 
 param half_span: length = 120mm [100mm..145mm]

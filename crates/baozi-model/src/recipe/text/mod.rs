@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::params::Overrides;
-use super::{ParamValue, Recipe, ResolvedRecipe, TemplateBudget};
+use super::{ParamValue, Recipe, ResolvedRecipe, TemplateBudget, UpAxis};
 use crate::budget::{ModelBudget, ModelLedger, overflow, product};
 use crate::compile::{CompileOptions, CompiledModel};
 use crate::csg::CsgControl;
@@ -50,6 +50,7 @@ pub use modules::{
 };
 pub use override_patch::{
     patch_bzi_overrides, patch_bzi_overrides_with_control, patch_bzi_overrides_with_ledger,
+    patch_bzi_template_with_ledger,
 };
 pub(super) use parameters::material_slots::remap_material_slot;
 pub use parameters::{
@@ -314,12 +315,42 @@ pub fn parse_recipe_bzi_with_params_and_ledger(
     control: CsgControl<'_>,
     resolver: &dyn SourceResolver,
 ) -> Result<(ParsedBziRecipe, TextCheckStats), TextError> {
+    let options = lower::Options::new(
+        limits,
+        template_limits,
+        control,
+        Overrides::Typed(external_overrides),
+    );
+    parse_with_resolver(source, ledger, options, resolver)
+}
+
+/// Re-expands a stored BZI source under its previously resolved axis when the
+/// entry has no authored `up_axis` option. Uses the embedded modules.
+pub fn replay_recipe_bzi_with_ledger(
+    source: &str,
+    external_overrides: &BTreeMap<String, ParamValue>,
+    default_up_axis: UpAxis,
+    ledger: &mut ModelLedger,
+    limits: &TextParseBudget,
+    template_limits: &TemplateBudget,
+    control: CsgControl<'_>,
+) -> Result<(ParsedBziRecipe, TextCheckStats), TextError> {
     let options = lower::Options {
         limits,
         template_limits,
         control,
         external: Overrides::Typed(external_overrides),
+        default_up_axis,
     };
+    parse_with_resolver(source, ledger, options, &NullResolver)
+}
+
+fn parse_with_resolver(
+    source: &str,
+    ledger: &mut ModelLedger,
+    options: lower::Options<'_>,
+    resolver: &dyn SourceResolver,
+) -> Result<(ParsedBziRecipe, TextCheckStats), TextError> {
     parse_inner_with_stats(
         source,
         ledger,
@@ -381,12 +412,7 @@ pub(super) fn parse_with_ledger(
     template_limits: &TemplateBudget,
     source_already_charged: bool,
 ) -> Result<ParsedBziRecipe, TextError> {
-    let options = lower::Options {
-        limits,
-        template_limits,
-        control: CsgControl::default(),
-        external,
-    };
+    let options = lower::Options::new(limits, template_limits, CsgControl::default(), external);
     parse_inner_with_stats(
         source,
         ledger,
@@ -408,22 +434,8 @@ fn parse_inner(
     control: CsgControl<'_>,
     resolver: &dyn SourceResolver,
 ) -> Result<ParsedBziRecipe, TextError> {
-    let options = lower::Options {
-        limits,
-        template_limits,
-        control,
-        external,
-    };
-    parse_inner_with_stats(
-        source,
-        ledger,
-        options,
-        false,
-        resolver.entry_id(),
-        &mut modules::LegacyResolver(resolver),
-    )
-    .map(|(parsed, _)| parsed)
-    .map_err(|error| error.with_source(source))
+    let options = lower::Options::new(limits, template_limits, control, external);
+    parse_with_resolver(source, ledger, options, resolver).map(|(parsed, _)| parsed)
 }
 
 fn parse_inner_with_stats(

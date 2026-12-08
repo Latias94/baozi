@@ -43,12 +43,13 @@ pub fn parse_recipe_bzi_with_modules_at(
     template_limits: &TemplateBudget,
     resolver: &mut dyn ModuleResolver,
 ) -> Result<ParsedBziRecipe, TextError> {
-    let options = lower::Options {
+    let overrides = BTreeMap::new();
+    let options = lower::Options::new(
         limits,
         template_limits,
-        control: CsgControl::default(),
-        external: Overrides::Typed(&BTreeMap::new()),
-    };
+        CsgControl::default(),
+        Overrides::Typed(&overrides),
+    );
     super::parse_inner_with_stats(
         source,
         &mut ModelLedger::new(budget),
@@ -184,6 +185,15 @@ impl ModuleSite {
 }
 
 impl Namespaces {
+    pub(super) fn entry_statements<'a>(
+        &self,
+        statements: &'a [Item<Statement>],
+    ) -> &'a [Item<Statement>] {
+        self.files
+            .first()
+            .map_or(statements, |file| &statements[file.statements.clone()])
+    }
+
     pub(super) fn units<'a>(
         &'a self,
         statements: &'a [Item<Statement>],
@@ -417,11 +427,12 @@ impl Loader<'_, '_> {
                 name,
                 ..
             }) => (*name, Export::Texture),
+            Item::Entry(Statement::UpAxis(_)) => return Ok(()),
             _ => {
                 return Err(TextError::coded(
                     "bzi.module_forbidden_item",
                     super::check::statement_span(item),
-                    "imported modules may declare only `let`, `fn`, `part`, `assembly`, `material`, `texture`, and `use`",
+                    "imported modules may declare only `let`, `fn`, `part`, `assembly`, `material`, `texture`, `use`, and `option up_axis`",
                 ));
             }
         };

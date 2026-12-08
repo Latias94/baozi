@@ -103,6 +103,7 @@ miss = body | paint(tag("absent"), metal)
 fn decal_warnings_describe_the_authored_layers() {
     let model = compile(
         r#"bzi 1
+option up_axis = +Y
 body = box(120mm, 25mm, 80mm)
 bezel_miss = body | project_decal(top,
   planar { origin: [1m, 12.5mm, 1m], u_axis: [1, 0, 0], v_axis: [0, 0, -1],

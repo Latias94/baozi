@@ -2,7 +2,7 @@ use baozi_model::ModelBudget;
 use baozi_model::recipe::text::{
     ParsedBziRecipe, TextParseBudget, format_recipe_bzi, parse_recipe_bzi,
 };
-use baozi_model::recipe::{ParamValue, TemplateBudget};
+use baozi_model::recipe::{ParamValue, TemplateBudget, UpAxis};
 use baozi_session::{
     ArtifactRole, CheckoutRecipeFormat, CheckoutRecipeSpec, ExportSpec, MemoryStore, ObjectKind,
     RecipeRevision, Session, SessionBudget, SessionControl, SessionErrorKind, object_id,
@@ -86,12 +86,16 @@ fn bzi_checkout_round_trips_expanded_and_template_recipes_with_typed_overrides()
     let revision = commit(&session, TEMPLATE_EDIT);
 
     let expanded = checkout(&session, &revision, false);
-    assert!(expanded.starts_with(b"bzi 1\n"));
+    assert!(expanded.starts_with(b"bzi 1\noption up_axis = +Y\n"));
     let parsed = parse(&expanded, &revision);
     assert!(parsed.param_overrides.is_empty());
 
     let template = checkout(&session, &revision, true);
     let source = std::str::from_utf8(&template).unwrap();
+    assert!(
+        source.starts_with("bzi 1\noption up_axis = +Y\n"),
+        "{source}"
+    );
     assert!(source.contains("override width = uint(1)"), "{source}");
     assert!(source.contains("override offset = float(-0.0)"), "{source}");
     let parsed = parse(&template, &revision);
@@ -120,6 +124,45 @@ fn bzi_checkout_round_trips_expanded_and_template_recipes_with_typed_overrides()
     assert_eq!(
         legacy.artifacts[0].object_id,
         object_id(ObjectKind::Artifact, &json)
+    );
+}
+
+#[test]
+fn checkout_and_preview_keep_the_axis_of_a_legacy_bzi_template() {
+    let session = Session::new(MemoryStore::new());
+    let legacy = "\u{feff}bzi 1\r\nparam w: length = 2mm\r\nbody = box(w, 3mm, 4mm) # keep";
+    let explicit = format!("{legacy}\r\noption up_axis = +Y\r\n");
+    let mut revision = commit(
+        &session,
+        &json!({
+            "tool": "edit", "request_id": "legacy-bzi", "expected_head": "force_latest",
+            "ops": [{"op": "replace_recipe", "recipe": explicit}],
+        })
+        .to_string(),
+    );
+    revision.template_bzi_source = Some(legacy.into());
+    let exported = revision
+        .checkout_with_format(
+            true,
+            CheckoutRecipeFormat::Bzi,
+            &ModelBudget::default(),
+            usize::MAX,
+        )
+        .unwrap();
+    assert_eq!(exported, explicit.as_bytes());
+    assert_eq!(parse(&exported, &revision).recipe().up_axis, UpAxis::PosY);
+
+    let parsed = revision
+        .preview_bzi_expansion(
+            &[("w".into(), ParamValue::Float(0.005))].into(),
+            &SessionBudget::default(),
+            &SessionControl::default(),
+        )
+        .unwrap();
+    assert_eq!(parsed.recipe().up_axis, UpAxis::PosY);
+    assert_eq!(
+        parsed.resolved.resolved_params["w"],
+        ParamValue::Float(0.005)
     );
 }
 
@@ -360,7 +403,7 @@ fn bzi_template_checkout_enforces_stricter_session_template_limits() {
 }
 
 #[test]
-fn cst_checkout_budgets_canonical_json_after_readback() {
+fn cst_checkout_budgets_canonical_json() {
     let session = Session::new(MemoryStore::new());
     let revision = commit(
         &session,

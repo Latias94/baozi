@@ -365,7 +365,7 @@ pub struct InstanceNode {
     /// Transform relative to the parent placement or scene root.
     #[serde(default)]
     pub transform: TransformDef,
-    /// Places the bottom of the transformed bounds, including children, on the parent's `Y = 0` plane.
+    /// Seats the transformed bounds, including children, at zero along the scene's up axis.
     #[serde(default)]
     pub ground: bool,
     /// Optional material applied to this placement. Requires a source definition.

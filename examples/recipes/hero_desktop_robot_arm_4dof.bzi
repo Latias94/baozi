@@ -1,4 +1,5 @@
 bzi 1
+option up_axis = +Y
 name = "Baozi R4 Desktop Manipulator"
 
 param upper_arm_len: length = 165mm [135mm..215mm]

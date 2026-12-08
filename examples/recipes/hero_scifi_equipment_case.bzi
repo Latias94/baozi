@@ -1,4 +1,5 @@
 bzi 1
+option up_axis = +Y
 name = "Field Telemetry Case OPS-07"
 
 param case_width: length = 240mm [200mm..300mm]

@@ -1,5 +1,6 @@
 use crate::recipe::metadata::{RecordKind, SlotDescriptor};
 use crate::recipe::text::parser::Conditional;
+use crate::recipe::text::sugar::Rule;
 
 use super::records::{RecordStack, RecordTask};
 use super::*;
@@ -108,7 +109,9 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     self.queue_splice(stack, SpliceTask::Items(rest, element, sum))?;
                     let task = match element {
                         Element::Slot(slot) => RecordTask::Slot(value, *slot, slot.dimension),
-                        Element::Placement => RecordTask::Value(value, RecordKind::Placement),
+                        Element::Placement => {
+                            RecordTask::Value(value, Rule::Record(RecordKind::Placement))
+                        }
                         Element::Dynamic => RecordTask::Dynamic(value),
                     };
                     return self.queue(stack, task);

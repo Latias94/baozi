@@ -421,6 +421,7 @@ fn mcp_accepts_bzi_strings_and_checks_out_toggled_topology() {
 }
 
 const FLANGE: &str = r#"bzi 1
+option up_axis = +Y
 # Machine the flange and its optional boss.
 param bolt_count: uint = 6 [4..12]
 param with_boss: bool = true
@@ -638,7 +639,7 @@ fn documented_bzi_examples_check_and_compile() {
     let examples = include_str!("../../../docs/bzi-language.md")
         .split("```bzi\n")
         .skip(1);
-    assert_eq!(examples.clone().count(), 10);
+    assert_eq!(examples.clone().count(), 12);
     for (index, block) in examples.enumerate() {
         let file = format!("example-{index}.bzi");
         let (source, _) = block.split_once("\n```").unwrap();

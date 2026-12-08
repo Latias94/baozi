@@ -1,6 +1,6 @@
 use crate::recipe::metadata::{
-    BareNameRule, FieldShape, MarkerPermission, RecordKind, ScalarWidth, SlotDescriptor,
-    ValueDimension,
+    BareNameRule, FieldDescriptor, FieldShape, MarkerPermission, RecordKind, ScalarWidth,
+    SlotDescriptor, ValueDimension,
 };
 use crate::recipe::text::sugar::Rule;
 
@@ -10,6 +10,35 @@ use super::records::{RecordStack, RecordTask};
 use super::*;
 
 impl<'ast> Analyzer<'ast, '_, '_, '_> {
+    pub(super) fn queue_field(
+        &mut self,
+        fields: &[Field],
+        keys: &[Cow<'ast, str>],
+        value: &'ast Value,
+        field: &'static FieldDescriptor,
+        (parent, variant): (Rule, Option<&str>),
+        stack: &mut RecordStack<'ast>,
+    ) -> Result<(), TextError> {
+        if field.nullable && self.is_null(value) {
+            return Ok(());
+        }
+        let sibling = match field.dimension_dispatch {
+            Some(rule) => self.field_at(fields, keys, rule.sibling_path)?,
+            None => None,
+        };
+        let rule = Rule::from_field(field, sibling.as_deref()).in_record(parent, variant);
+        let slot = rule.slot().expect("field slot");
+        if let Some(dim) = rule.physical_dim() {
+            self.physical_slot(value, slot, dim)
+        } else if matches!(rule, Rule::Actuator(..)) {
+            self.nested(value.span, |this| {
+                this.queue(stack, RecordTask::Value(value, rule))
+            })
+        } else {
+            self.queue(stack, RecordTask::Slot(value, slot, slot.dimension))
+        }
+    }
+
     pub(super) fn apply_rule(&mut self, value: &'ast Value, rule: Rule) -> Result<(), TextError> {
         if let Some(slot) = rule.slot() {
             if !self.is_null(value)
@@ -90,7 +119,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 return self.queue_splice(stack, SpliceTask::Scoped(items, element));
             }
             (FieldShape::Record(kind), _) => {
-                return self.queue(stack, RecordTask::Value(value, kind));
+                return self.queue(stack, RecordTask::Value(value, Rule::Record(kind)));
             }
             (FieldShape::Map(element), Form::Record(fields)) => {
                 for field in fields.iter().rev() {

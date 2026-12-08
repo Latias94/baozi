@@ -1,4 +1,5 @@
 bzi 1
+option up_axis = +Y
 name = "Windmill"
 
 param tower_height: length = 340mm [290mm..420mm]

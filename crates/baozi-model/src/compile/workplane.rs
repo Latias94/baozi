@@ -28,6 +28,7 @@ impl Evaluator<'_, '_> {
         let NodeDef::FaceFeature {
             source,
             selector,
+            allow_multi_region,
             up,
             origin,
             operation,
@@ -81,6 +82,16 @@ impl Evaluator<'_, '_> {
                     &mut self.ledger,
                     self.control,
                 )?;
+                if !allow_multi_region {
+                    require_single_region(
+                        &mesh,
+                        &faces,
+                        frame.z_axis,
+                        "face_feature",
+                        &mut self.ledger,
+                        self.control,
+                    )?;
+                }
                 (frame, sockets, operation)
             }
         };
@@ -154,7 +165,14 @@ impl Evaluator<'_, '_> {
                 let [_, y] = plane_axes(z, hint, self.recipe.up_axis)?;
                 let origin = face_centroid(&mesh, &faces, z, &mut self.ledger, self.control)?;
                 if !allow_multi_region {
-                    require_single_region(&mesh, &faces, z, &mut self.ledger, self.control)?;
+                    require_single_region(
+                        &mesh,
+                        &faces,
+                        z,
+                        "face_frame",
+                        &mut self.ledger,
+                        self.control,
+                    )?;
                 }
                 SocketFrame::new(origin, y, z)
             }
@@ -188,6 +206,7 @@ fn require_single_region(
     mesh: &PolyMesh,
     faces: &[FaceId],
     normal: Vec3D,
+    operation: &str,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<(), ModelError> {
@@ -216,7 +235,7 @@ fn require_single_region(
         centers.push(face_centroid(mesh, &region, normal, ledger, control)?);
     }
     Err(invalid(format!(
-        "face_frame matched {} disconnected regions (centers: {centers:.6?}); narrow the selector or set allow_multi_region: true",
+        "{operation} matched {} disconnected regions (centers: {centers:.6?}); narrow the selector or set allow_multi_region: true",
         centers.len()
     )))
 }

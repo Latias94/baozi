@@ -611,6 +611,7 @@ fn ribbed_housing_asset(outer: Vec<[f64; 2]>) -> Scene {
 #[test]
 fn bzi_badge_accepts_optional_stroke_width() {
     let source = r#"bzi 1
+option up_axis = +Y
 material panel { base_color: [0.1, 0.1, 0.12, 1.0] }
 body = box(60mm, 20mm, 20mm) | paint(all, panel)
 labeled = body | project_decal(top, planar { origin: [0mm, 10mm, 0mm], u_axis: [1, 0, 0], v_axis: [0, 0, -1], width_m: 50mm, height_m: 12mm, max_depth_m: 2mm, front_facing_only: true }, badge { border_color: [1, 1, 1, 1], fill_color: [0.05, 0.05, 0.08, 1], text: "CH1 1MΩ", text_color: [1, 1, 1, 1], stroke_width: 0.06 }, 256, 4)

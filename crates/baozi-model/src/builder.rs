@@ -184,6 +184,7 @@ impl RecipeBuilder {
             NodeDef::FaceFeature {
                 source: source.into(),
                 selector,
+                allow_multi_region: false,
                 up: None,
                 origin: Default::default(),
                 operation,

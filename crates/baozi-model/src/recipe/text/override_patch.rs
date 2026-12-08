@@ -6,7 +6,7 @@ use std::fmt::{self, Write};
 use crate::budget::{ModelBudget, ModelLedger, overflow};
 use crate::csg::CsgControl;
 use crate::error::ModelErrorKind;
-use crate::recipe::ParamKind;
+use crate::recipe::{ParamKind, UpAxis};
 
 use super::cst::{CstDocument, CstKind, OverrideSpan, Trivia};
 use super::fmt_doc::{Output, document_eol, rewrite};
@@ -72,8 +72,37 @@ pub fn patch_bzi_overrides_with_ledger(
     template_limits: &TemplateBudget,
     control: CsgControl<'_>,
 ) -> Result<String, TextError> {
+    patch_bzi_template_with_ledger(
+        source,
+        overrides,
+        UpAxis::PosZ,
+        ledger,
+        limits,
+        template_limits,
+        control,
+    )
+}
+
+/// Patches a checked-out template's overrides and makes a previously implicit
+/// +Y axis explicit. Existing options and authored text are preserved.
+pub fn patch_bzi_template_with_ledger(
+    source: &str,
+    overrides: &BTreeMap<String, ParamValue>,
+    default_up_axis: UpAxis,
+    ledger: &mut ModelLedger,
+    limits: &TextParseBudget,
+    template_limits: &TemplateBudget,
+    control: CsgControl<'_>,
+) -> Result<String, TextError> {
     rewrite(source, ledger, limits, control, |doc, output| {
-        patch(source, doc, overrides, template_limits, output)
+        patch(
+            source,
+            doc,
+            overrides,
+            default_up_axis,
+            template_limits,
+            output,
+        )
     })
 }
 
@@ -81,6 +110,7 @@ fn patch(
     source: &str,
     doc: &CstDocument,
     overrides: &BTreeMap<String, ParamValue>,
+    default_up_axis: UpAxis,
     limits: &TemplateBudget,
     output: &mut Output<'_>,
 ) -> Result<(), TextError> {
@@ -155,6 +185,19 @@ fn patch(
     output.append(&source[offset..])?;
     let mut needs_eol = !source.ends_with(['\r', '\n']);
     let eol = document_eol(source, doc, output.control, false)?;
+    if default_up_axis == UpAxis::PosY
+        && !doc
+            .statements
+            .iter()
+            .any(|item| matches!(item, Item::Entry(Statement::UpAxis(_))))
+    {
+        if needs_eol {
+            output.append(eol)?;
+            needs_eol = false;
+        }
+        output.append("option up_axis = +Y")?;
+        output.append(eol)?;
+    }
     for (name, value) in overrides {
         output.step()?;
         let (decl, embedded) = &declarations[name.as_str()];

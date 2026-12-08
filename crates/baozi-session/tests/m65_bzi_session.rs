@@ -138,6 +138,7 @@ impl SessionHost for SceneProbe {
 // An extruded profile exercises the through-hole geometry with the default
 // session features, which do not include a CSG backend.
 const FLANGE: &str = r#"bzi 1
+option up_axis = +Y
 # Machine the flange and its optional boss.
 param bolt_count: uint = 6 [4..12]
 param with_boss: bool = true

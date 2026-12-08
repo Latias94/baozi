@@ -36,12 +36,19 @@ impl Dimension {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(in crate::recipe::text) enum JointMotion {
+    Angular,
+    Linear,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(in crate::recipe::text) enum Rule {
     Value(Dimension),
     Record(Record),
     Parameter(Dim),
     Item(&'static SlotDescriptor),
     Field(&'static FieldDescriptor, ValueDimension),
+    Actuator(&'static FieldDescriptor, JointMotion),
     Physical(&'static FieldDescriptor, Dim),
     ParameterQuantity(&'static FieldDescriptor, Dim),
 }
@@ -72,24 +79,36 @@ impl Rule {
         }
     }
 
-    pub(in crate::recipe::text) fn in_record(self, record: Record, variant: Option<&str>) -> Self {
+    pub(in crate::recipe::text) fn in_record(self, parent: Self, variant: Option<&str>) -> Self {
         let Self::Field(field, _) = self else {
             return self;
         };
-        let dimension = match (record, variant, field.name) {
-            (Record::RevoluteLimits, _, "effort") => Dim::TORQUE,
-            (Record::RevoluteLimits, _, "velocity") => Dim::ANGULAR_SPEED,
-            (Record::PrismaticLimits, _, "effort") => Dim::FORCE,
-            (Record::PrismaticLimits, _, "velocity") => Dim::SPEED,
-            (Record::KinematicJoint, Some("revolute" | "continuous"), "stiffness") => {
-                Dim::ROTATIONAL_STIFFNESS
+        let record = parent.record_kind();
+        let motion = match (parent, record, variant) {
+            (Self::Actuator(_, motion), _, _) => Some(motion),
+            (_, Some(Record::KinematicJoint), Some("revolute" | "continuous")) => {
+                Some(JointMotion::Angular)
             }
-            (Record::KinematicJoint, Some("revolute" | "continuous"), "damping") => {
-                Dim::ROTATIONAL_DAMPING
-            }
-            (Record::KinematicJoint, Some("prismatic"), "stiffness") => Dim::STIFFNESS,
-            (Record::KinematicJoint, Some("prismatic"), "damping") => Dim::DAMPING,
-            _ => return self,
+            (_, Some(Record::KinematicJoint), Some("prismatic")) => Some(JointMotion::Linear),
+            _ => None,
+        };
+        let dimension = match (record, field.name) {
+            (Some(Record::RevoluteLimits), "effort") => Dim::TORQUE,
+            (Some(Record::RevoluteLimits), "velocity") => Dim::ANGULAR_SPEED,
+            (Some(Record::PrismaticLimits), "effort") => Dim::FORCE,
+            (Some(Record::PrismaticLimits), "velocity") => Dim::SPEED,
+            _ => match (motion, field.name) {
+                (Some(motion), "actuator") => return Self::Actuator(field, motion),
+                (Some(JointMotion::Angular), "armature") => Dim::INERTIA,
+                (Some(JointMotion::Angular), "stiffness" | "kp") => Dim::ROTATIONAL_STIFFNESS,
+                (Some(JointMotion::Angular), "damping" | "kd") => Dim::ROTATIONAL_DAMPING,
+                (Some(JointMotion::Angular), "effort") => Dim::TORQUE,
+                (Some(JointMotion::Linear), "armature") => Dim::MASS,
+                (Some(JointMotion::Linear), "stiffness" | "kp") => Dim::STIFFNESS,
+                (Some(JointMotion::Linear), "damping" | "kd") => Dim::DAMPING,
+                (Some(JointMotion::Linear), "effort") => Dim::FORCE,
+                _ => return self,
+            },
         };
         Self::Physical(field, dimension)
     }
@@ -107,7 +126,9 @@ impl Rule {
             Self::Record(kind) => Some(SlotDescriptor::for_record(kind)),
             Self::Parameter(_) => Some(SlotDescriptor::for_record(Record::Parameter)),
             Self::Item(slot) => Some(*slot),
-            Self::Physical(field, _) | Self::ParameterQuantity(field, _) => Some(field.slot),
+            Self::Actuator(field, _)
+            | Self::Physical(field, _)
+            | Self::ParameterQuantity(field, _) => Some(field.slot),
             Self::Field(field, dimension) => {
                 let mut slot = field.slot;
                 slot.dimension = dimension;
@@ -126,6 +147,7 @@ impl Rule {
     pub(in crate::recipe::text) fn descriptor(self) -> Option<&'static FieldDescriptor> {
         match self {
             Self::Field(field, _)
+            | Self::Actuator(field, _)
             | Self::Physical(field, _)
             | Self::ParameterQuantity(field, _) => Some(field),
             _ => None,
@@ -255,10 +277,7 @@ impl Rule {
         let sibling_value = field
             .dimension_dispatch
             .and_then(|dispatch| sibling(dispatch.sibling_path));
-        let rule = Self::from_field(field, sibling_value);
-        let rule = self
-            .record_kind()
-            .map_or(rule, |record| rule.in_record(record, variant));
+        let rule = Self::from_field(field, sibling_value).in_record(self, variant);
         self.with_parameter_dimension(rule)
     }
 
@@ -291,9 +310,7 @@ impl Rule {
             Self::Field(..) => Self::Field(field, dimension),
             rule => rule,
         };
-        let rule = self
-            .record_kind()
-            .map_or(rule, |record| rule.in_record(record, variant));
+        let rule = rule.in_record(self, variant);
         self.with_parameter_dimension(rule)
     }
 

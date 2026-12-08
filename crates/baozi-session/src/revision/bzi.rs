@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 
 use baozi_model::csg::CsgControl;
 use baozi_model::recipe::text::{
-    NullResolver, ParsedBziRecipe, TextError, TextParseBudget, format_recipe_bzi_with_ledger,
-    parse_recipe_bzi_with_params_and_ledger, patch_bzi_overrides_with_ledger,
+    ParsedBziRecipe, TextError, TextParseBudget, format_recipe_bzi_with_ledger,
+    patch_bzi_template_with_ledger, replay_recipe_bzi_with_ledger,
 };
-use baozi_model::recipe::{ParamKind, ParamValue, ResolvedRecipe, TemplateBudget};
+use baozi_model::recipe::{ParamKind, ParamValue, ResolvedRecipe, TemplateBudget, UpAxis};
 use baozi_model::{ModelBudget, ModelLedger, Recipe};
 
 use crate::{RecipeRevision, SessionControl, SessionError, SessionErrorKind};
@@ -46,17 +46,18 @@ impl BziBudget {
         &mut self,
         source: &str,
         overrides: &BTreeMap<String, ParamValue>,
+        default_up_axis: UpAxis,
         templates: &TemplateBudget,
         control: CsgControl<'_>,
     ) -> Result<ParsedBziRecipe, SessionError> {
-        let (parsed, stats) = parse_recipe_bzi_with_params_and_ledger(
+        let (parsed, stats) = replay_recipe_bzi_with_ledger(
             source,
             overrides,
+            default_up_axis,
             &mut self.ledger,
             &self.limits,
             templates,
             control,
-            &NullResolver,
         )
         .map_err(invalid_text)?;
         for (name, value) in &parsed.param_overrides {
@@ -114,16 +115,25 @@ impl BziBudget {
     ) -> Result<Vec<u8>, SessionError> {
         let mut limits = self.limits.clone();
         limits.max_formatted_bytes = limits.max_formatted_bytes.min(max_artifact_bytes);
-        let text = patch_bzi_overrides_with_ledger(
+        let model = self.ledger.budget();
+        if revision.recipe_canonical_json.len() > model.max_recipe_bytes {
+            return Err(SessionError::new(
+                SessionErrorKind::BudgetExceeded,
+                "canonical recipe exceeds byte budget",
+            ));
+        }
+        let up_axis = revision.recipe(model)?.up_axis;
+        let text = patch_bzi_template_with_ledger(
             source,
             &revision.param_overrides,
+            up_axis,
             &mut self.ledger,
             &limits,
             templates,
             control,
         )
         .map_err(invalid_text)?;
-        let parsed = self.expand(&text, &BTreeMap::new(), templates, control)?;
+        let parsed = self.expand(&text, &BTreeMap::new(), UpAxis::PosZ, templates, control)?;
         let canonical = parsed
             .recipe()
             .canonical_json_with_ledger(&mut self.ledger)

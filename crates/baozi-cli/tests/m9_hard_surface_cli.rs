@@ -7,6 +7,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 const HOUSING: &str = r#"bzi 1
+option up_axis = +Y
 body = cylinder(72mm, 80mm, 8)
 tool = box(200mm, 30mm, 200mm) | translate(0, -40mm, 0)
 cut = body | difference(tool)

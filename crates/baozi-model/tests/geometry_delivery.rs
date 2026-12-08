@@ -85,6 +85,7 @@ root {source: body}
 #[test]
 fn oblique_cylinder_seam_bevel_heals_for_f32_delivery() {
     let source = r#"bzi 1
+option up_axis = +Y
 stock = chamfered_box(60mm, 30mm, 42mm, 3mm)
 rib = box(44mm, 8mm, 5mm) | rotate_y(11deg) | translate(5mm, 17.75mm, 14mm)
 joined = union(stock, rib)

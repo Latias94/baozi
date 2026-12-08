@@ -15,7 +15,7 @@ use super::{Origin, child, metadata, required};
 use crate::{
     Build, copy_text, invalid,
     numbers::{floats, floats64, nonnegative, scalar, scalar64},
-    physics::{rigid_body, unit_axis},
+    physics::{rigid_body, static_body, unit_axis},
     push,
     xml::Element,
 };
@@ -46,7 +46,7 @@ pub(super) fn add_links<'a>(
     let links = read_links(robot, build)?;
     let order = tree_order(&links, build)?;
     let mut placements: Vec<LinkNode<'_>> = build.budget.array(links.len(), "URDF link nodes")?;
-    for entry in order {
+    for entry in &order {
         build.ctx.check_cancelled()?;
         let link = &links[entry.index];
         let mut node = Node::new();
@@ -58,6 +58,16 @@ pub(super) fn add_links<'a>(
             read_inertial(&mut node, inertial, &build.budget)?;
         }
         let parent = entry.parent.map(|parent| placements[parent].node);
+        if node
+            .joint
+            .as_ref()
+            .is_some_and(|joint| joint.kind != KinematicJointKind::Fixed)
+            && let Some(index) = entry.parent
+            && order[index].fixed_to_base
+            && build.scene[placements[index].node].rigid_body.is_none()
+        {
+            build.scene[placements[index].node].rigid_body = Some(static_body());
+        }
         let node = build.node(parent, node)?;
         placements.push(LinkNode {
             element: link.element,
@@ -161,6 +171,7 @@ struct Entry {
     index: usize,
     parent: Option<usize>,
     depth: usize,
+    fixed_to_base: bool,
 }
 
 fn tree_order(links: &[Link<'_>], build: &Build<'_, '_>) -> Result<Vec<Entry>, ImportError> {
@@ -179,6 +190,7 @@ fn tree_order(links: &[Link<'_>], build: &Build<'_, '_>) -> Result<Vec<Entry>, I
         index: root,
         parent: None,
         depth: 1,
+        fixed_to_base: true,
     });
     let mut cursor = 0;
     while let Some(&entry) = order.get(cursor) {
@@ -190,6 +202,11 @@ fn tree_order(links: &[Link<'_>], build: &Build<'_, '_>) -> Result<Vec<Entry>, I
                 index,
                 parent: Some(cursor),
                 depth: entry.depth.saturating_add(1),
+                fixed_to_base: entry.fixed_to_base
+                    && links[index]
+                        .joint
+                        .as_ref()
+                        .is_some_and(|joint| joint.kind == "fixed"),
             });
         }
         cursor += 1;
