@@ -63,7 +63,11 @@ impl Scene {
                 )
                 .ok()?;
             }
-        } else if self.nodes.iter().any(|node| node.transform_f64.is_some()) {
+        } else if self
+            .nodes
+            .iter()
+            .any(|node| node.exact_transform_f64().is_some())
+        {
             let worlds = self.compute_world_transforms_f64();
             for (id, instance) in self.mesh_instances_iter() {
                 for columns in self.instance_transforms_f64(id, &worlds) {

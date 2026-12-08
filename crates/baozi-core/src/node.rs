@@ -117,9 +117,18 @@ impl Node {
         self.transform_f64 = Some(exact);
     }
 
-    /// Returns the exact local transform, or widens the single-precision authoring.
+    /// Returns the exact double-precision local transform if present and still consistent with
+    /// [`Self::transform`], or `None` when [`Self::transform`] was modified directly.
+    pub fn exact_transform_f64(&self) -> Option<AuthoredTransform64> {
+        self.transform_f64
+            .filter(|exact| exact.to_f32() == self.transform)
+    }
+
+    /// Returns the exact local transform when it still matches `self.transform`, or widens the
+    /// single-precision authoring if `self.transform` was modified directly.
     pub fn local_transform_f64(&self) -> AuthoredTransform64 {
-        self.transform_f64.unwrap_or_else(|| self.transform.into())
+        self.exact_transform_f64()
+            .unwrap_or_else(|| self.transform.into())
     }
 }
 

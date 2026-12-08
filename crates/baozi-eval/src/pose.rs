@@ -74,7 +74,7 @@ impl ScenePose {
         {
             return Some(AuthoredTransform64::Matrix(self.joint_locals[row].1));
         }
-        let exact = node.transform_f64?;
+        let exact = node.exact_transform_f64()?;
         let local = self.locals[index];
         if local == node.transform {
             return Some(exact);

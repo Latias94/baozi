@@ -124,9 +124,10 @@ impl ConvertSpace {
         if spatial {
             for node in &mut scene.nodes {
                 ctx.check_cancelled()?;
-                if let Some(exact) = node.transform_f64 {
+                if let Some(exact) = node.exact_transform_f64() {
                     node.set_transform_f64(map.transform_f64(exact)?);
                 } else {
+                    node.transform_f64 = None;
                     node.transform = map.transform(node.transform)?;
                 }
             }

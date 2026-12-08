@@ -22,6 +22,9 @@ pub(crate) use accounting::{bill_material_clone, bill_scene_clone};
 
 impl SceneLowerer<'_> {
     pub(crate) fn prune_appearance(&mut self, generated_images: usize) -> Result<(), ModelError> {
+        if self.scene.meshes.is_empty() && self.scene.nodes.is_empty() {
+            return Ok(());
+        }
         let scene = &mut self.scene;
         let ledger = &mut self.ledger;
         let control = self.control;
