@@ -15,14 +15,32 @@ pub(super) fn principal(inertia: [f64; 6]) -> Result<([f32; 3], [f32; 4]), Expor
     let [xx, yy, zz, xy, xz, yz] = inertia.map(|value| value / scale);
     let tensor = [[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]];
     let trace = xx + yy + zz;
-    let (values, vectors) = jacobi(tensor)?;
+    let (mut values, vectors) = jacobi(tensor)?;
     if values[2] < 0.0 || trace <= 0.0 {
         return Err(ExportError::invalid_data(
             "OpenUSD inertia has a negative principal moment",
         ));
     }
-    let axes = canonical_frame(values, vectors, 1e-10 * trace);
-    let diagonal = narrow_vec3("physics:diagonalInertia", values.map(|value| value * scale))?;
+    let tolerance = 1e-10 * trace;
+    let bound = values[1] + values[2];
+    if values[0] - bound > tolerance {
+        return Err(ExportError::invalid_data(
+            "OpenUSD principal moments violate the inertia triangle inequality",
+        ));
+    }
+    let axes = canonical_frame(values, vectors, tolerance);
+    values[0] = values[0].min(bound);
+    let mut diagonal = narrow_vec3("physics:diagonalInertia", values.map(|value| value * scale))?;
+    // Independent float rounding can move a boundary tensor outside the physical range.
+    let bound = f64::from(diagonal[1]) + f64::from(diagonal[2]);
+    if f64::from(diagonal[0]) > bound {
+        let rounded = bound as f32;
+        diagonal[0] = if f64::from(rounded) > bound {
+            rounded.next_down()
+        } else {
+            rounded
+        };
+    }
     let orientation = quaternion(DQuat::from_mat3(&axes));
     verify_reconstruction(tensor, trace, scale, diagonal, orientation)?;
     Ok((diagonal, orientation))

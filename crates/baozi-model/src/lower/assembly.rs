@@ -1,7 +1,7 @@
 use baozi_core::{
-    AnimationTarget, AuthoredTransform, FrontFaceWinding, GltfAnimationPointer, GltfPointerHost,
-    Handedness, ImageData, ImageId, MaterialId, MetadataValue, Node, NodeId, Positions, SamplerId,
-    Scene, TextureId,
+    AnimationTarget, AuthoredTransform, FrontFaceWinding, GeometryRoleFlags, GltfAnimationPointer,
+    GltfPointerHost, Handedness, ImageData, ImageId, MaterialId, MetadataValue, Node, NodeId,
+    Positions, SamplerId, Scene, TextureId,
 };
 
 use super::placement::LinkGeometryRole;
@@ -204,8 +204,15 @@ impl SceneLowerer<'_> {
         parent: NodeId,
         residual: &Mat4D,
         material: Option<MaterialSlotId>,
+        has_collision_proxy: bool,
     ) -> Result<(), ModelError> {
         let mut source = prepare_external(source, &mut self.ledger, self.control)?;
+        if has_collision_proxy {
+            for instance in &mut source.mesh_instances {
+                self.control.check()?;
+                instance.collision_role = instance.collision_role & !GeometryRoleFlags::COLLIDER;
+            }
+        }
         let mat = mul(residual, &scene_space_matrix(source.space)?);
         let mut placement = Node::new();
         placement.name = source.name.take();

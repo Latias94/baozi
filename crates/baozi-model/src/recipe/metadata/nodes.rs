@@ -45,6 +45,7 @@ nodes! {
         req("radius_top", METERS),
         req("height", METERS),
         SEGMENTS,
+        opt("circumscribed", BOOL, Bool(false)),
     ],
     Cone, "cone" => &[req("radius", METERS), req("height", METERS), SEGMENTS],
     Sphere, "sphere" => &[req("radius", METERS), req("segments_u", U32), req("segments_v", U32)],

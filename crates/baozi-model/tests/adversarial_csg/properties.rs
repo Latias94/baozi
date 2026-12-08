@@ -399,6 +399,7 @@ fn rotated_grounding_of_nested_socket_and_stack_assemblies() {
             radius_top: 0.4,
             height: 1.1,
             segments: 13,
+            circumscribed: false,
         },
         NodeDef::Torus {
             major_radius: 0.8,

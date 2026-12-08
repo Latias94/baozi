@@ -1,5 +1,5 @@
 use crate::{
-    Aabb, AttributeDomain, AuthoredTransform, CollisionRole, ColorChannel, CustomAttribute,
+    Aabb, AttributeDomain, AuthoredTransform, ColorChannel, CustomAttribute, GeometryRoleFlags,
     InfluenceRows, MaterialId, MaterialVariantId, MeshId, MetadataMap, MorphTargetDeltas,
     MorphTargetInfo, NodeId, SkinId, TangentAttribute, TexcoordChannel, TypedAttribute,
 };
@@ -397,12 +397,12 @@ pub struct MeshInstance {
     pub morph_weights: Option<Vec<f32>>,
     /// Application or source metadata attached to the instance.
     pub metadata: MetadataMap,
-    /// Whether the placed geometry is used for rendering, collisions, or both.
+    /// Roles for rendering, collisions, structural mass, and manufacturing.
     #[cfg_attr(
         feature = "serde",
-        serde(default, skip_serializing_if = "CollisionRole::is_default")
+        serde(default, skip_serializing_if = "GeometryRoleFlags::is_default")
     )]
-    pub collision_role: CollisionRole,
+    pub collision_role: GeometryRoleFlags,
 }
 
 impl MeshInstance {
@@ -415,7 +415,7 @@ impl MeshInstance {
             skin: None,
             morph_weights: None,
             metadata: MetadataMap::new(),
-            collision_role: CollisionRole::default(),
+            collision_role: GeometryRoleFlags::default(),
         }
     }
 }

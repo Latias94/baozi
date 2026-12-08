@@ -35,7 +35,23 @@ pub(crate) fn make_cylinder_with_budget(
     segments: u32,
     budget: &ModelBudget,
 ) -> Result<PolyMesh, ModelError> {
+    make_cylinder_envelope([radius_bottom, radius_top], height, segments, false, budget)
+}
+
+pub(crate) fn make_cylinder_envelope(
+    radii: [f64; 2],
+    height: f64,
+    segments: u32,
+    circumscribed: bool,
+    budget: &ModelBudget,
+) -> Result<PolyMesh, ModelError> {
     let count = segments_count(segments, 3, budget)?;
+    let [radius_bottom, radius_top] = if circumscribed {
+        let factor = (PI / f64::from(segments)).cos().recip();
+        radii.map(|radius| radius * factor)
+    } else {
+        radii
+    };
     if !positive_finite(height)
         || !valid_radius(radius_bottom)
         || !valid_radius(radius_top)

@@ -28,7 +28,7 @@ const GEOM_RGBA: [f32; 4] = [0.5, 0.5, 0.5, 1.0];
 struct MaterialKey<'a> {
     name: Option<&'a str>,
     rgba: Option<[u32; 4]>,
-    sliding_friction: Option<u64>,
+    friction: Option<[u64; 3]>,
 }
 
 #[derive(Default)]
@@ -195,13 +195,13 @@ impl<'a> Assets<'a> {
         &mut self,
         geom: Attributes<'a>,
         primitive: bool,
-        sliding_friction: Option<f64>,
+        friction: Option<[f64; 3]>,
         compiler: Compiler<'a>,
         build: &mut Build<'_, '_>,
     ) -> Result<Option<MaterialId>, ImportError> {
         let name = geom.attr("material").filter(|name| !name.is_empty());
         let color = geom.parse("rgba", rgba)?;
-        if name.is_none() && color.is_none() && sliding_friction.is_none() && !primitive {
+        if name.is_none() && color.is_none() && friction.is_none() && !primitive {
             return Ok(None);
         }
         let color = if name.is_some() {
@@ -213,7 +213,7 @@ impl<'a> Assets<'a> {
         let key = MaterialKey {
             name,
             rgba: color.map(|color| color.map(f32::to_bits)),
-            sliding_friction: sliding_friction.map(f64::to_bits),
+            friction: friction.map(|coefficients| coefficients.map(f64::to_bits)),
         };
         if let Some(&id) = self.material_ids.get(&key) {
             return Ok(Some(id));
@@ -236,10 +236,12 @@ impl<'a> Assets<'a> {
         if let Some(name) = name {
             material.name = Some(copy_text(name, build.ctx)?);
         }
-        if let Some(sliding) = sliding_friction {
+        if let Some([sliding, torsion, rolling]) = friction {
             let physics = material.physics.get_or_insert_default();
             physics.static_friction = Some(sliding);
             physics.dynamic_friction = Some(sliding);
+            physics.torsional_friction = Some(torsion);
+            physics.rolling_friction = Some(rolling);
         }
         let id = build.material(material)?;
         reserve_map(&mut self.material_ids, build.ctx)?;

@@ -17,9 +17,10 @@ mod surface;
 pub use crate::pose::evaluate_joint_pose;
 pub use config::{AuditConfig, AuditSourceFormat, AuditTarget};
 pub use contact::{
-    ContactAnalysis, ContactAuditConfig, ContactAuditReport, ContactBody, ContactClassification,
-    ContactDiagnostics, ContactMatingExemption, ContactPairReport, ContactStatusCounts,
-    ContactTriangleRef, ContactUnknownReason, analyze_pose_contacts, analyze_scene_contacts,
+    ColliderProxySealsCavity, ContactAnalysis, ContactAuditConfig, ContactAuditReport, ContactBody,
+    ContactClassification, ContactDiagnostics, ContactMatingExemption, ContactPairReport,
+    ContactStatusCounts, ContactTriangleRef, ContactUnknownReason, analyze_pose_contacts,
+    analyze_scene_contacts,
 };
 pub use images::ImageAuditInput;
 pub use kinematic_sweep::{
@@ -155,7 +156,7 @@ fn audit(
                 } else {
                     analyze_scene_contacts(scene, &config.contacts, cancellation)?.report
                 };
-                contact::findings(&mut report, contacts, &config.contacts);
+                contact::findings(scene, &mut report, contacts, &config.contacts);
             }
         }
         Err(EvalError::Validation(error)) => {

@@ -57,14 +57,13 @@ fn run(
     report: &mut AuditReport,
     work: &mut Work<'_>,
 ) -> WorkResult<()> {
-    let sources = MeshSources::filtered(
-        scene,
-        pose,
-        GeometryRoleFilter::VisualOnly,
-        work.cancellation,
-    );
+    let sources = MeshSources::filtered(scene, pose, GeometryRoleFilter::All, work.cancellation);
+    let structural = sources.selected().filter(|source| match source {
+        Ok(source) => source.role().is_structural_mass(),
+        Err(_) => true,
+    });
     let mut entries = Vec::new();
-    extract::visit_placements(scene, sources.selected(), work, |source, work| {
+    extract::visit_placements(scene, structural, work, |source, work| {
         if let Some(link) = source.link.filter(|&id| scene[id].rigid_body.is_some()) {
             work.reserve(&mut entries, 1)?;
             entries.push((link, entries.len(), source));

@@ -1,5 +1,6 @@
 //! MuJoCo XML Format scene import.
 
+mod actuators;
 mod assets;
 mod constraints;
 mod defaults;
@@ -121,6 +122,7 @@ impl FormatImporter for MjcfImporter {
             .map(|name| copy_text(name, build.ctx))
             .transpose()?;
         visuals::read(&model, compiler, &defaults, assets, &options, &mut build)?;
+        actuators::read(&model, &defaults, &mut build)?;
         Ok(build.scene)
     }
 

@@ -405,9 +405,15 @@ fn compound_link_uses_parallel_axis_and_mass_override_precedence() {
     );
 
     doc["materials"]["other"]["density_kg_m3"] = json!(20);
-    let error = compile_json(&doc).unwrap_err();
-    assert_eq!(error.kind, ModelErrorKind::InvalidRecipe);
-    assert!(error.message.contains("ambiguous material densities"));
+    let scene = compile_json(&doc).unwrap();
+    let body = scene[scene.roots[0]].rigid_body.unwrap();
+    relative(body.mass_kg, 180.0, 1e-9);
+    close(body.center_of_mass, [2.0 / 3.0, 0.0, 0.0], 1e-12);
+    close(
+        body.inertia_tensor,
+        [195.0, 790.0, 715.0, 0.0, 0.0, 0.0],
+        1e-9,
+    );
     doc["roots"][0]["rigid_body"]["density_kg_m3"] = json!(5);
     let scene = compile_json(&doc).unwrap();
     let body = scene[scene.roots[0]].rigid_body.unwrap();

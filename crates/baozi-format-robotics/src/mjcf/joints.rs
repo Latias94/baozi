@@ -249,6 +249,10 @@ impl<'a> JointSource<'a> {
         joint.damping = self.attributes.attr("damping").and_then(nonnegative);
         joint.friction = self.attributes.attr("frictionloss").and_then(nonnegative);
         joint.stiffness = self.attributes.attr("stiffness").and_then(nonnegative);
+        joint.armature = self.attributes.parse("armature", |value| {
+            nonnegative(value)
+                .ok_or_else(|| crate::invalid("MJCF armature must be finite and nonnegative"))
+        })?;
         Ok(Some(joint))
     }
 }

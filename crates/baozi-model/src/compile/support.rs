@@ -69,7 +69,9 @@ impl Evaluator<'_, '_> {
                 self.ledger.charge_work(scene.mesh_instances.len())?;
                 for (id, instance) in scene.mesh_instances_iter() {
                     self.control.check()?;
-                    if !active_instance(instance, &visible) {
+                    if !instance.collision_role.is_structural_mass()
+                        || !active_instance(instance, &visible)
+                    {
                         continue;
                     }
                     for placement in scene.instance_transforms_f64(id, &world) {

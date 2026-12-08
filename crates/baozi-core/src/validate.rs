@@ -184,6 +184,14 @@ impl Scene {
             {
                 return Err(ValidationError::InvalidTransform(id));
             }
+            if node.is_site
+                && (node.name.as_deref().is_none_or(str::is_empty)
+                    || node.rigid_body.is_some()
+                    || node.joint.is_some()
+                    || !node.mesh_instances.is_empty())
+            {
+                return Err(ValidationError::InvalidSite(id));
+            }
             if let Some(body) = &node.rigid_body {
                 has_rigid_bodies = true;
                 if !body.is_valid() {

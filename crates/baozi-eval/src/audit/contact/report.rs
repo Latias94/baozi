@@ -1,5 +1,7 @@
 use baozi_core::{MeshId, MeshInstanceId, NodeId};
 
+use super::ColliderProxySealsCavity;
+
 /// Physical result of a two-body query, ordered from least to most severe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -213,6 +215,9 @@ pub struct ContactAuditReport {
     pub budget_incomplete: bool,
     /// Reasons that mating declarations could not be applied.
     pub diagnostics: ContactDiagnostics,
+    /// One confirmed proxy-only intersection, when the structural comparison could prove it.
+    /// Independent of the pair-example limit. The physical intersection still counts.
+    pub collider_proxy_seals_cavity: Option<ColliderProxySealsCavity>,
     pub(super) body_labels: Vec<String>,
 }
 

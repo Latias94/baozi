@@ -49,54 +49,18 @@ pub(super) fn pair(
         analysis.report.bodies[report.body_a],
         analysis.report.bodies[report.body_b],
     ];
-    let bounds = a.bounds.into_iter().chain(b.bounds).reduce(Bounds::union);
-    report.error_bound_m = bounds.map_or(0.0, Bounds::error_bound);
-    let flush_epsilon = if a.has_f32_positions || b.has_f32_positions {
-        let max_abs_coord = bounds.map_or(1.0, Bounds::max_abs_coord).max(1.0);
-        let vertex_roundoff = f64::from(f32::EPSILON) * max_abs_coord;
-        let base_allowance = (8.0 * vertex_roundoff).clamp(2e-6, 1e-5);
-        let quantized_surface = [a, b]
-            .into_iter()
-            .zip(identities)
-            .any(|(body, identity)| body.has_f32_positions && !identity.deformed);
-        if quantized_surface {
-            base_allowance.max(4.0 * vertex_roundoff)
-        } else {
-            // Wide interpolation can move by less than a base vertex's ULP.
-            base_allowance
-        }
-    } else {
-        (8.0 * report.error_bound_m).clamp(1e-8, 1e-6)
-    };
-    let [a_components, b_components] = [observations(a, work)?, observations(b, work)?];
-    let mut query = Query {
+    let surface = penetration(
         report,
-        bodies: [a, b],
-        components: [a_components, b_components],
-        analysis,
-        surface_witness: None,
-        crossing_witness: None,
-        flush_epsilon,
-    };
-    query.surfaces(config.contact_tolerance_meters, work)?;
-    if query.report.classification != Intersecting {
-        query.occupancy(work)?;
-    }
-    let report = query.report;
-    let analysis = query.analysis;
-    for buffer in query.components {
-        work.release(buffer);
-    }
-    if report.classification == Intersecting {
+        [a, b],
+        identities.map(|identity| identity.deformed),
+        config.contact_tolerance_meters,
+        Some(analysis),
+        work,
+    )?;
+    if matches!(report.classification, Intersecting | Unknown) {
         return Ok(());
     }
-    if let Some(reason) = a.problem.or(b.problem) {
-        report.unknown(reason);
-    }
-    if report.classification == Unknown {
-        return Ok(());
-    }
-    if let Some((_, point)) = query.surface_witness {
+    if let Some(point) = surface {
         record(
             report,
             Witness {
@@ -168,6 +132,72 @@ pub(super) fn pair(
     attribute_zones(report, [a, b], limit, analysis, &mut active, work)
 }
 
+pub(super) fn penetration_free(
+    [(a, deformed_a), (b, deformed_b)]: [(&Body, bool); 2],
+    tolerance: f64,
+    work: &mut Work<'_>,
+) -> WorkResult<bool> {
+    let mut report = ContactPairReport::new(0, 1);
+    penetration(
+        &mut report,
+        [a, b],
+        [deformed_a, deformed_b],
+        tolerance,
+        None,
+        work,
+    )?;
+    Ok(report.classification == ContactClassification::Disjoint)
+}
+
+fn penetration(
+    report: &mut ContactPairReport,
+    [a, b]: [&Body; 2],
+    deformed: [bool; 2],
+    tolerance: f64,
+    analysis: Option<&mut ContactAnalysis>,
+    work: &mut Work<'_>,
+) -> WorkResult<Option<Point>> {
+    let bounds = a.bounds.into_iter().chain(b.bounds).reduce(Bounds::union);
+    report.error_bound_m = bounds.map_or(0.0, Bounds::error_bound);
+    let flush_epsilon = if a.has_f32_positions || b.has_f32_positions {
+        let max_abs_coord = bounds.map_or(1.0, Bounds::max_abs_coord).max(1.0);
+        let vertex_roundoff = f64::from(f32::EPSILON) * max_abs_coord;
+        let base_allowance = (8.0 * vertex_roundoff).clamp(2e-6, 1e-5);
+        let quantized_surface = [a, b]
+            .into_iter()
+            .zip(deformed)
+            .any(|(body, deformed)| body.has_f32_positions && !deformed);
+        if quantized_surface {
+            base_allowance.max(4.0 * vertex_roundoff)
+        } else {
+            // Wide interpolation can move by less than a base vertex's ULP.
+            base_allowance
+        }
+    } else {
+        (8.0 * report.error_bound_m).clamp(1e-8, 1e-6)
+    };
+    let mut query = Query {
+        report,
+        bodies: [a, b],
+        components: [observations(a, work)?, observations(b, work)?],
+        analysis,
+        surface_witness: None,
+        crossing_witness: None,
+        flush_epsilon,
+    };
+    query.surfaces(tolerance, work)?;
+    if query.report.classification != Intersecting {
+        query.occupancy(work)?;
+    }
+    if let Some(reason) = a.problem.or(b.problem) {
+        query.report.unknown(reason);
+    }
+    for buffer in query.components {
+        work.release(buffer);
+    }
+    Ok(query.surface_witness.map(|(_, point)| point))
+}
+
 fn within_threshold(lower: f64, upper: f64, distance: f64, threshold: f64) -> Option<bool> {
     if upper <= threshold {
         Some(true)
@@ -193,7 +223,7 @@ struct Query<'a> {
     report: &'a mut ContactPairReport,
     bodies: [&'a Body; 2],
     components: [Vec<Observation>; 2],
-    analysis: &'a mut ContactAnalysis,
+    analysis: Option<&'a mut ContactAnalysis>,
     surface_witness: Option<([usize; 2], Point)>,
     crossing_witness: Option<[usize; 2]>,
     flush_epsilon: f64,
@@ -268,8 +298,10 @@ impl Query<'_> {
                         self.report.unknown_reason = None;
                         self.report.classification = Intersecting;
                     }
-                    for id in ids {
-                        self.analysis.mark_triangle(id, Intersecting);
+                    if let Some(analysis) = self.analysis.as_deref_mut() {
+                        for id in ids {
+                            analysis.mark_triangle(id, Intersecting);
+                        }
                     }
                 } else if !closed_pair {
                     self.report.unknown(DegenerateGeometry);
@@ -356,19 +388,20 @@ impl Query<'_> {
                         let witness = if side == 0 { witness } else { witness.flip() };
                         self.report.witness_a = Some(witness.a);
                         self.report.witness_b = Some(witness.b);
-                        if self.surface_witness.is_none() {
-                            self.analysis.mark_body(self.report.body_a, Intersecting);
-                            self.analysis.mark_body(self.report.body_b, Intersecting);
-                        } else {
-                            for triangle in &source.triangles[component.triangles.clone()] {
-                                work.step()?;
-                                self.analysis
-                                    .mark_triangle(triangle.attribution, Intersecting);
+                        if let Some(analysis) = self.analysis.as_deref_mut() {
+                            if self.surface_witness.is_none() {
+                                analysis.mark_body(self.report.body_a, Intersecting);
+                                analysis.mark_body(self.report.body_b, Intersecting);
+                            } else {
+                                for triangle in &source.triangles[component.triangles.clone()] {
+                                    work.step()?;
+                                    analysis.mark_triangle(triangle.attribution, Intersecting);
+                                }
+                                analysis.mark_body(
+                                    [self.report.body_b, self.report.body_a][side],
+                                    Intersecting,
+                                );
                             }
-                            self.analysis.mark_body(
-                                [self.report.body_b, self.report.body_a][side],
-                                Intersecting,
-                            );
                         }
                         return Ok(());
                     }

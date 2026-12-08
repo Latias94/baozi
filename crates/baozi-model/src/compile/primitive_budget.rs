@@ -25,6 +25,7 @@ pub(super) fn build(
             radius_top,
             height,
             segments,
+            circumscribed,
         } => {
             let count = segments_checked(ledger, *segments)?;
             let vertices = if *radius_bottom == 0.0 || *radius_top == 0.0 {
@@ -33,11 +34,11 @@ pub(super) fn build(
                 product(count, 2)?
             };
             reserve(ledger, vertices, triangle_estimate(vertices, 4)?)?;
-            make_cylinder_with_budget(
-                *radius_bottom,
-                *radius_top,
+            make_cylinder_envelope(
+                [*radius_bottom, *radius_top],
                 *height,
                 *segments,
+                *circumscribed,
                 ledger.budget(),
             )
         }

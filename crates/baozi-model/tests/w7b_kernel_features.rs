@@ -448,7 +448,7 @@ fn mesh_card_has_dedicated_high_density_alpha_and_preserves_the_rigid_body() {
     );
     assert_eq!(
         scene.mesh_instances[1].collision_role,
-        CollisionRole::Visual
+        CollisionRole::DECAL_OVERLAY
     );
     assert_eq!(scene.mesh_instances[0].node, scene.mesh_instances[1].node);
     assert!(

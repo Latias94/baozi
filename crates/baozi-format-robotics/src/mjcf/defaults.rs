@@ -15,8 +15,9 @@ use crate::{
 
 use super::{at, document::Compiler, location};
 
-const TEMPLATE_NAMES: [&str; 9] = [
-    "body", "geom", "joint", "site", "camera", "light", "mesh", "material", "texture",
+const TEMPLATE_NAMES: [&str; 12] = [
+    "body", "geom", "joint", "site", "camera", "light", "mesh", "material", "texture", "position",
+    "velocity", "motor",
 ];
 
 struct Class<'a> {

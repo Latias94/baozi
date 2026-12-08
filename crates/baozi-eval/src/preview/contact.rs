@@ -1,4 +1,4 @@
-use baozi_core::{CollisionRole, LogicalMesh, NodeId, TopologyKind};
+use baozi_core::{GeometryRoleFilter, LogicalMesh, NodeId, TopologyKind};
 
 use crate::audit::{ContactAnalysis, ContactClassification, ContactTriangleRef};
 use crate::occurrence::{MeshPlacements, contact_owner};
@@ -26,10 +26,13 @@ impl<'a> ContactPaints<'a> {
         let mut links = Vec::new();
         for (index, body) in analysis.report.bodies.iter().enumerate() {
             checkpoint(input.cancellation, index)?;
-            let Some(instance) = body
-                .instance
-                .and_then(|id| scene.mesh_instance(id))
-                .filter(|instance| instance.collision_role == CollisionRole::Collision)
+            let Some(instance) =
+                body.instance
+                    .and_then(|id| scene.mesh_instance(id))
+                    .filter(|instance| {
+                        let role = instance.collision_role;
+                        role.is_collision() && !role.is_visual()
+                    })
             else {
                 continue;
             };
@@ -69,9 +72,14 @@ impl<'a> ContactPaints<'a> {
         input: &SceneInput<'_>,
         source: MeshPlacements<'_>,
     ) -> Result<Option<ContactPaint>, EvalError> {
-        let Some((_, instance)) = source.instance.filter(|(_, instance)| {
-            !self.links.is_empty() && instance.collision_role == CollisionRole::Visual
-        }) else {
+        let role = source.role();
+        if self.links.is_empty()
+            || role.is_collision()
+            || !role.matches(GeometryRoleFilter::StructuralVisual)
+        {
+            return Ok(None);
+        }
+        let Some((_, instance)) = source.instance else {
             return Ok(None);
         };
         let Some(owner) = link_owner(input, instance.node)? else {
@@ -91,6 +99,10 @@ impl<'a> ContactPaints<'a> {
         placement: usize,
         link: Option<ContactPaint>,
     ) -> PlacementContact<'a> {
+        let role = source.role();
+        if !role.is_collision() && !role.matches(GeometryRoleFilter::StructuralVisual) {
+            return PlacementContact::Link(ContactPaint::Neutral);
+        }
         let body = body_index(self.analysis, source, placement);
         if body == self.analysis.report.bodies.len()
             && let Some(paint) = link

@@ -149,6 +149,7 @@ impl Evaluator<'_, '_> {
 
     pub(super) fn collision_proxy(
         &mut self,
+        name: &str,
         source: &str,
         kind: CollisionProxyKind,
         margin_m: f64,
@@ -168,7 +169,7 @@ impl Evaluator<'_, '_> {
             CollisionProxyKind::ConvexHull { .. } | CollisionProxyKind::ConvexDecomposition { .. }
         ) {
             let source = self.eval(source)?;
-            return self.convex_proxy(&source, kind, margin_m);
+            return self.convex_proxy(name, &source, kind, margin_m);
         }
         let (_, bounds) = self.required_source_bounds(source, "collision_proxy")?;
         let min = bounds.min.map(|value| value - margin_m);

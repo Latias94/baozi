@@ -120,7 +120,9 @@ impl<'a> World<'a, '_, '_, '_> {
                         "geom" => self.geom(attributes, scope)?,
                         "site" => {
                             let pose = Pose::read(attributes, self.compiler)?;
-                            let marker = scope.node(child, pose.rigid, self.build.ctx)?;
+                            let mut marker = scope.node(child, pose.rigid, self.build.ctx)?;
+                            marker.is_site =
+                                marker.name.as_deref().is_some_and(|name| !name.is_empty());
                             self.build.node(scope.parent, marker)?;
                         }
                         "camera" => camera(attributes, scope, self.compiler, self.build)?,
@@ -405,7 +407,7 @@ impl<'a> World<'a, '_, '_, '_> {
         let material = self.assets.material(
             attributes,
             shape.is_some(),
-            friction.map(|[sliding, ..]| sliding),
+            friction,
             self.compiler,
             self.build,
         )?;

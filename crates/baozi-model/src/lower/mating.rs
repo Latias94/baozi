@@ -229,7 +229,8 @@ fn mesh_nodes(
     let has_active_mesh = |index: usize| {
         visible[index]
             && scene.nodes[index].mesh_instances.iter().any(|&id| {
-                scene[id].collision_role.is_visual() && active_instance(&scene[id], visible)
+                scene[id].collision_role.is_structural_mass()
+                    && active_instance(&scene[id], visible)
             })
     };
     let count = range.clone().try_fold(0, |count, index| {
@@ -297,7 +298,7 @@ impl FrameWalk<'_, '_> {
             for &id in &self.scene[node].mesh_instances {
                 self.control.check()?;
                 let instance = &self.scene[id];
-                if !instance.collision_role.is_visual() {
+                if !instance.collision_role.is_structural_mass() {
                     continue;
                 }
                 for transform in instance_transforms(instance) {

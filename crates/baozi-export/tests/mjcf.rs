@@ -143,7 +143,7 @@ fn exports_articulated_bodies_and_meter_space_sidecars() {
         assert_eq!(report.format.id, "mjcf");
         assert_eq!(report.diagnostics.len(), 1);
         assert_eq!(report.diagnostics[0].code, "mjcf.joint_actuator_limits");
-        assert!(report.diagnostics[0].message.contains("extension"));
+        assert!(report.diagnostics[0].message.contains("extension\""));
         assert_eq!(
             report.written_sidecars,
             assets
@@ -399,6 +399,12 @@ fn moving_body(kind: KinematicJointKind) -> (Scene, NodeId) {
     let mut scene = Scene::new();
     scene.space = SceneSpace::BLENDER;
     let root = scene.add_root_node(common::named_node("base"));
+    scene[root].rigid_body = Some(RigidBodyPhysics::new(
+        RigidBodyKind::Static,
+        0.0,
+        [0.0; 3],
+        [0.0; 6],
+    ));
     let mut moving = common::named_node("moving_body");
     moving.joint = Some(KinematicJoint::new("drive", kind, [1.0, 0.0, 0.0]));
     moving.rigid_body = Some(RigidBodyPhysics::new(
@@ -514,6 +520,7 @@ fn preserves_contact_masks_without_duplicating_active_geoms() {
     let first = scene.add_mesh_instance(visible, mesh).unwrap();
     scene[first].collision_role = CollisionRole::VisualAndCollision;
     let second = scene.add_mesh_instance(visible, mesh).unwrap();
+    scene[second].collision_role = CollisionRole::VisualAndCollision;
     scene[second]
         .metadata
         .insert("mjcf.geom.contype".into(), MetadataValue::Int(8));
@@ -611,6 +618,12 @@ fn moving_bodies_require_a_mass_source_in_their_welded_subtree() {
     let mut scene = Scene::new();
     scene.space = SceneSpace::GLTF;
     let root = scene.add_root_node(Node::new());
+    scene[root].rigid_body = Some(RigidBodyPhysics::new(
+        RigidBodyKind::Static,
+        0.0,
+        [0.0; 3],
+        [0.0; 6],
+    ));
     let mut moving = common::named_node("moving");
     moving.joint = Some(KinematicJoint::new(
         "hinge",
@@ -619,6 +632,19 @@ fn moving_bodies_require_a_mass_source_in_their_welded_subtree() {
     ));
     let moving = scene.add_child_node(root, moving).unwrap();
     let exporter = Exporter::default();
+    assert_eq!(
+        exporter
+            .export_to_bytes("robot.mjcf", &scene)
+            .unwrap_err()
+            .code(),
+        "physics.joint_on_non_rigid_pivot"
+    );
+    scene[moving].rigid_body = Some(RigidBodyPhysics::new(
+        RigidBodyKind::Kinematic,
+        0.0,
+        [0.0; 3],
+        [0.0; 6],
+    ));
     let rejects_massless = |scene: &Scene| {
         let error = exporter.export_to_bytes("robot.mjcf", scene).unwrap_err();
         assert!(

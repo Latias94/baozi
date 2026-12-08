@@ -3,11 +3,15 @@
 use crate::{Mat4, MetadataValue, Node, NodeId};
 
 mod inertia;
+mod roles;
+
+pub use roles::{CollisionRole, GeometryRoleFilter, GeometryRoleFlags};
 
 /// Returns the link that owns a leaf geometry node from a URDF or MJCF import.
 /// Robotics importers retain these nodes for their local poses, names, and metadata.
 pub fn robotics_geometry_parent(node: &Node) -> Option<NodeId> {
     if node.children.is_empty()
+        && !node.is_site
         && node.joint.is_none()
         && node.rigid_body.is_none()
         && (matches!(
@@ -35,6 +39,18 @@ pub struct PhysicsMaterial {
     pub static_friction: Option<f64>,
     /// Finite nonnegative coefficient of dynamic friction.
     pub dynamic_friction: Option<f64>,
+    /// Finite nonnegative resistance to twisting about the contact normal.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub torsional_friction: Option<f64>,
+    /// Finite nonnegative resistance to rolling about the contact tangent axes.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub rolling_friction: Option<f64>,
     /// Finite coefficient of restitution in `[0, 1]`.
     pub restitution: Option<f64>,
 }
@@ -46,6 +62,8 @@ impl PhysicsMaterial {
             .is_none_or(|value| value.is_finite() && value > 0.0)
             && self.static_friction.is_none_or(nonnegative_finite)
             && self.dynamic_friction.is_none_or(nonnegative_finite)
+            && self.torsional_friction.is_none_or(nonnegative_finite)
+            && self.rolling_friction.is_none_or(nonnegative_finite)
             && self
                 .restitution
                 .is_none_or(|value| (0.0..=1.0).contains(&value))
@@ -56,6 +74,8 @@ impl PhysicsMaterial {
         self.density_kg_m3.is_none()
             && self.static_friction.is_none()
             && self.dynamic_friction.is_none()
+            && self.torsional_friction.is_none()
+            && self.rolling_friction.is_none()
             && self.restitution.is_none()
     }
 }
@@ -202,6 +222,78 @@ pub struct JointMimic {
     pub offset: f64,
 }
 
+/// Determines the command accepted by a joint actuator.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
+pub enum JointActuatorMode {
+    /// No independent command is applied.
+    #[default]
+    Passive,
+    /// Drives towards a target position or angle.
+    Position,
+    /// Drives towards a target linear or angular velocity.
+    Velocity,
+    /// Applies a commanded force or torque.
+    Torque,
+}
+
+/// Actuator gains, transmission, and effort bound for a joint.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
+#[non_exhaustive]
+pub struct JointActuator {
+    /// Determines the commanded quantity.
+    pub mode: JointActuatorMode,
+    /// Finite nonnegative proportional gain.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub kp: Option<f64>,
+    /// Finite nonnegative velocity feedback or damping gain.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub kd: Option<f64>,
+    /// Finite nonzero signed transmission ratio.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub gear: Option<f64>,
+    /// Finite nonnegative maximum actuator effort in newtons or newton-meters.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub effort: Option<f64>,
+}
+
+impl JointActuator {
+    /// Creates an actuator with the given command mode and no overrides.
+    pub const fn new(mode: JointActuatorMode) -> Self {
+        Self {
+            mode,
+            kp: None,
+            kd: None,
+            gear: None,
+            effort: None,
+        }
+    }
+
+    /// Checks the actuator gains, transmission ratio, and effort limit.
+    pub fn is_valid(&self) -> bool {
+        self.kp.is_none_or(nonnegative_finite)
+            && self.kd.is_none_or(nonnegative_finite)
+            && self.gear.is_none_or(|gear| gear.is_finite() && gear != 0.0)
+            && self.effort.is_none_or(nonnegative_finite)
+    }
+}
+
 /// A joint connecting the owning child node directly to its parent link.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -221,6 +313,18 @@ pub struct KinematicJoint {
     pub friction: Option<f64>,
     /// Finite nonnegative spring stiffness.
     pub stiffness: Option<f64>,
+    /// Finite nonnegative reflected inertia in the joint coordinate.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub armature: Option<f64>,
+    /// Optional actuator. Mimic followers obtain motion from their leader.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub actuator: Option<JointActuator>,
     /// Optional coupling to another joint in the scene.
     #[cfg_attr(
         feature = "serde",
@@ -240,6 +344,8 @@ impl KinematicJoint {
             damping: None,
             friction: None,
             stiffness: None,
+            armature: None,
+            actuator: None,
             mimic: None,
         }
     }
@@ -260,65 +366,17 @@ impl KinematicJoint {
             && self.damping.is_none_or(nonnegative_finite)
             && self.friction.is_none_or(nonnegative_finite)
             && self.stiffness.is_none_or(nonnegative_finite)
+            && self.armature.is_none_or(nonnegative_finite)
+            && self.actuator.as_ref().is_none_or(|actuator| {
+                (self.kind != KinematicJointKind::Fixed
+                    || actuator.mode == JointActuatorMode::Passive)
+                    && actuator.is_valid()
+            })
             && self
                 .mimic
                 .as_ref()
                 .is_none_or(|mimic| mimic.multiplier.is_finite() && mimic.offset.is_finite())
     }
-}
-
-/// Whether a mesh instance provides visible geometry, collision geometry, or both.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[non_exhaustive]
-pub enum CollisionRole {
-    /// Visible geometry with no explicit collision role.
-    #[default]
-    Visual,
-    /// Collision geometry excluded from visual rendering.
-    Collision,
-    /// Geometry used for both rendering and collisions.
-    VisualAndCollision,
-}
-
-impl CollisionRole {
-    /// Returns whether the instance has the default visual-only role.
-    pub fn is_default(&self) -> bool {
-        matches!(self, Self::Visual)
-    }
-
-    /// Returns whether this role includes visible geometry.
-    pub fn is_visual(self) -> bool {
-        matches!(self, Self::Visual | Self::VisualAndCollision)
-    }
-
-    /// Returns whether this role includes collision geometry.
-    pub fn is_collision(self) -> bool {
-        matches!(self, Self::Collision | Self::VisualAndCollision)
-    }
-
-    /// Returns whether this role is included by the given geometry filter.
-    pub fn matches(self, filter: GeometryRoleFilter) -> bool {
-        match filter {
-            GeometryRoleFilter::VisualOnly => self.is_visual(),
-            GeometryRoleFilter::CollisionOnly => self.is_collision(),
-            GeometryRoleFilter::All => true,
-        }
-    }
-}
-
-/// Selects mesh instances by the geometry roles they provide.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[non_exhaustive]
-pub enum GeometryRoleFilter {
-    /// Includes instances with a visible role.
-    #[default]
-    VisualOnly,
-    /// Includes instances with an explicit collision role.
-    CollisionOnly,
-    /// Includes every instance.
-    All,
 }
 
 fn nonnegative_finite(value: f64) -> bool {

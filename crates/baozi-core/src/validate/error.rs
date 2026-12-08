@@ -21,6 +21,9 @@ pub enum ValidationError {
     /// The node's authored local transform fails [`AuthoredTransform::is_valid`](crate::AuthoredTransform::is_valid).
     #[error("invalid local transform for {0:?}")]
     InvalidTransform(NodeId),
+    /// A site must have a name and cannot own geometry, a rigid body, or a joint.
+    #[error("site at {0:?} must be a named massless reference frame")]
+    InvalidSite(NodeId),
     /// The node's rigid-body mass properties are invalid.
     #[error("invalid rigid-body mass properties for {0:?}")]
     InvalidRigidBody(NodeId),

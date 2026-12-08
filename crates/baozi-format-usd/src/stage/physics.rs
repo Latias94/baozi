@@ -1,6 +1,6 @@
 use baozi_core::{
-    CollisionRole, MeshInstanceId, MetadataValue, PhysicsMaterial, RigidBodyKind, RigidBodyPhysics,
-    Scene,
+    CollisionRole, GeometryRoleFlags, MeshInstanceId, MetadataValue, PhysicsMaterial,
+    RigidBodyKind, RigidBodyPhysics, Scene,
 };
 use baozi_import::{ImportContext, ImportError};
 use glam::{DMat3, DQuat, DVec3};
@@ -159,6 +159,13 @@ pub(super) fn apply_collider(
     } else {
         CollisionRole::Visual
     };
+    if let Some(roles) = authored(prim, "baozi:geometryRoles") {
+        scene[instance].collision_role = roles
+            .integer()
+            .and_then(|bits| u8::try_from(bits).ok())
+            .and_then(GeometryRoleFlags::from_bits)
+            .ok_or_else(|| invalid("invalid baozi:geometryRoles mask"))?;
+    }
     Ok(())
 }
 

@@ -59,7 +59,7 @@ pub fn analyze_mesh_quality(mesh: &LogicalMesh) -> Result<MeshQualityReport, Eva
     analyze(mesh, Mat4::IDENTITY, None)
 }
 
-/// Analyzes the scene's base-pose mesh placements and includes unplaced meshes at identity.
+/// Analyzes manufacturable mesh placements in the base pose and unplaced meshes at identity.
 ///
 /// Topology is accumulated per placement. Coincident instances retain separate surfaces.
 /// Area and volume use the linear part of each placement in scene units. Known scene winding
@@ -85,7 +85,14 @@ pub fn analyze_scene_quality_with_cancellation(
     let mut volume = measure::Sum::default();
     let reverse = (scene.space.handedness == Some(Handedness::LeftHanded))
         ^ (scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise));
-    for placement in scene.placements_with_unplaced(&worlds) {
+    for (index, placement) in scene.placements_with_unplaced(&worlds).enumerate() {
+        checkpoint(cancellation, index)?;
+        if placement
+            .instance
+            .is_some_and(|id| !scene[id].collision_role.is_manufacturable())
+        {
+            continue;
+        }
         let entry = analyze(&scene[placement.mesh], placement.transform, cancellation)?;
         if entry.triangle_count != 0 {
             watertight &= entry.is_watertight;

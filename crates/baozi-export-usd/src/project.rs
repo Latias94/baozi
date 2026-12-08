@@ -30,6 +30,11 @@ pub(super) fn build(
     ctx: &mut ExportContext<'_>,
 ) -> Result<Stage, ExportError> {
     let write_physics = include_physics && physics::has_data(scene, ctx)?;
+    let grouped = if write_physics {
+        physics::articulation_roots(scene, ctx)?
+    } else {
+        Vec::new()
+    };
     let uses = warn_source_losses(scene, write_physics, ctx)?;
     let adapted = adapt(scene, ctx)?;
     let scene = adapted.as_ref();
@@ -118,7 +123,7 @@ pub(super) fn build(
             Vec::new()
         },
     };
-    project.write(ctx)?;
+    project.write(&grouped, ctx)?;
     Ok(Stage {
         layer: project.layer,
         images: materials.images,
@@ -146,14 +151,9 @@ struct Visit {
 }
 
 impl Projection<'_> {
-    fn write(&mut self, ctx: &mut ExportContext<'_>) -> Result<(), ExportError> {
+    fn write(&mut self, grouped: &[bool], ctx: &mut ExportContext<'_>) -> Result<(), ExportError> {
         let scene = self.scene;
         let mut joints = Vec::new();
-        let grouped = if self.write_physics {
-            physics::articulation_roots(scene, ctx)?
-        } else {
-            Vec::new()
-        };
         let mut prims = vec![0; scene.nodes.len()];
         let mut nodes = scene
             .roots
@@ -207,6 +207,9 @@ impl Projection<'_> {
             let kinematic_parent = lifted.map(|_| self.layer.path(parent));
             let xform = &mut self.layer.prims[prim];
             xform.display_name(node.name.as_deref());
+            if node.is_site {
+                xform.custom_attribute("baozi:isSite", "bool", Value::Bool(true));
+            }
             let visible = inherited_visible && node.visible;
             if !node.visible || lifted.is_some() && !visible {
                 xform.attribute("visibility", "token", Value::Token("invisible".into()));
@@ -232,7 +235,7 @@ impl Projection<'_> {
                     .node(id, node.local_transform_f64(), xform, ctx)?;
             }
             let body = if let Some(body) = rigid_body {
-                physics::rigid_body(xform, body)?;
+                physics::rigid_body(xform, body, scene.space)?;
                 Some(physics::BodyEndpoint { node: id, prim })
             } else {
                 parent_body
@@ -349,7 +352,15 @@ impl Projection<'_> {
             self.layer.prims[prim].schema = "Xform";
             return Ok(());
         }
-        if self.write_physics && (value.collision_role.is_collision() || fallback) {
+        let role = value.collision_role;
+        if role != baozi_core::GeometryRoleFlags::STRUCTURAL_VISUAL {
+            self.layer.prims[prim].custom_attribute(
+                "baozi:geometryRoles",
+                "int",
+                Value::Int(i32::from(role.bits())),
+            );
+        }
+        if self.write_physics && (role.is_collision() || fallback && role.is_structural_mass()) {
             physics::collider(
                 &mut self.layer.prims[prim..],
                 value.collision_role,

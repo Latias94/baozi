@@ -88,6 +88,7 @@ fn cylinder_compiles_with_raised_segment_budget() {
             radius_top: 1.0,
             height: 2.0,
             segments,
+            circumscribed: false,
         },
         &budget,
     )

@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use baozi_core::{
-    Axis, CollisionRole, KinematicJoint, KinematicJointKind, MetadataValue, NodeId,
-    PhysicsMaterial, RigidBodyKind, RigidBodyPhysics, Scene, SceneSpace,
+    Axis, CollisionRole, JointActuatorMode, KinematicJoint, KinematicJointKind, MetadataValue,
+    NodeId, PhysicsMaterial, RigidBodyKind, RigidBodyPhysics, Scene, SceneSpace,
 };
 use baozi_export::{ExportContext, ExportError};
 use glam::{DMat3, DMat4, DQuat, DVec3};
@@ -46,7 +46,7 @@ pub(super) fn has_data(scene: &Scene, ctx: &ExportContext<'_>) -> Result<bool, E
                 scene
                     .mesh_instances
                     .iter()
-                    .map(|instance| instance.collision_role != CollisionRole::Visual),
+                    .map(|instance| instance.collision_role.is_collision()),
             ),
     );
     for present in authored {
@@ -103,11 +103,28 @@ pub(super) fn material(
     Ok(())
 }
 
-pub(super) fn rigid_body(prim: &mut Prim, body: RigidBodyPhysics) -> Result<(), ExportError> {
+pub(super) fn rigid_body(
+    prim: &mut Prim,
+    mut body: RigidBodyPhysics,
+    space: SceneSpace,
+) -> Result<(), ExportError> {
     prim.apply_schema("PhysicsRigidBodyAPI");
     prim.apply_schema("PhysicsMassAPI");
     if body.virtual_inertia {
         prim.custom_attribute("baozi:virtualInertia", "bool", Value::Bool(true));
+        if body.kind == RigidBodyKind::Dynamic && body.mass_kg == 0.0 {
+            let units = meters_per_unit(space);
+            body.mass_kg = 1e-4;
+            body.center_of_mass = [0.0; 3];
+            body.inertia_tensor = [
+                1e-8 / units / units,
+                1e-8 / units / units,
+                1e-8 / units / units,
+                0.0,
+                0.0,
+                0.0,
+            ];
+        }
     }
     match body.kind {
         RigidBodyKind::Dynamic => {}
@@ -261,6 +278,17 @@ fn write_joint(
     let prim = layer.add_prim(Some(scope), name, schema);
     let prim = &mut layer.prims[prim];
     prim.display_name(Some(&joint.name));
+    if let Some(armature) = joint.armature {
+        prim.apply_schema("PhysxJointAPI");
+        let units = meters_per_unit(scene.space);
+        let stage_armature = if drive_kind == Some("angular") {
+            armature / units / units
+        } else {
+            armature
+        };
+        float(prim, "physxJoint:armature", stage_armature)?;
+        prim.custom_attribute("baozi:jointArmature", "double", Value::Double(armature));
+    }
     if let Some(mimic) = &joint.mimic {
         if exported_names.contains(mimic.joint.as_str()) {
             prim.custom_attribute(
@@ -406,6 +434,9 @@ fn drive(
             ),
         )?;
     }
+    if joint.actuator.is_some() || joint.mimic.is_some() {
+        return actuator_drive(prim, joint, kind, space);
+    }
     let units = meters_per_unit(space);
     let angular = kind == "angular";
     let max_force = if let Some(effort) = joint.limits.and_then(|limits| limits.effort) {
@@ -430,6 +461,7 @@ fn drive(
         return Ok(());
     }
     prim.apply_schema(&format!("PhysicsDriveAPI:{kind}"));
+    prim.custom_attribute("baozi:passiveJointDrive", "bool", Value::Bool(true));
     for (name, value) in [("damping", joint.damping), ("stiffness", joint.stiffness)] {
         if let Some(value) = value {
             let value = if angular {
@@ -446,6 +478,87 @@ fn drive(
             "float",
             Value::Float(max_force),
         );
+    }
+    Ok(())
+}
+
+fn actuator_drive(
+    prim: &mut Prim,
+    joint: &KinematicJoint,
+    kind: &str,
+    space: SceneSpace,
+) -> Result<(), ExportError> {
+    for (field, value) in [
+        ("baozi:jointDamping", joint.damping),
+        ("baozi:jointStiffness", joint.stiffness),
+        (
+            "baozi:jointEffort",
+            joint.limits.and_then(|limits| limits.effort),
+        ),
+    ] {
+        if let Some(value) = value {
+            prim.custom_attribute(field, "double", Value::Double(value));
+        }
+    }
+    let Some(actuator) = joint.actuator.filter(|_| joint.mimic.is_none()) else {
+        return Ok(());
+    };
+    let mode = match actuator.mode {
+        JointActuatorMode::Passive => "passive",
+        JointActuatorMode::Position => "position",
+        JointActuatorMode::Velocity => "velocity",
+        JointActuatorMode::Torque => "torque",
+        _ => {
+            return Err(ExportError::invalid_data(
+                "unsupported OpenUSD actuator mode",
+            ));
+        }
+    };
+    prim.custom_attribute("baozi:actuatorMode", "token", Value::Token(mode.into()));
+    for (attribute, value) in [
+        ("baozi:actuatorKp", actuator.kp),
+        ("baozi:actuatorKd", actuator.kd),
+        ("baozi:actuatorGear", actuator.gear),
+        ("baozi:actuatorEffort", actuator.effort),
+    ] {
+        if let Some(value) = value {
+            prim.custom_attribute(attribute, "double", Value::Double(value));
+        }
+    }
+    if actuator.mode == JointActuatorMode::Passive {
+        return Ok(());
+    }
+    let [stiffness, damping] = match actuator.mode {
+        JointActuatorMode::Position => [actuator.kp.unwrap_or(1.0), actuator.kd.unwrap_or(0.0)],
+        JointActuatorMode::Velocity => [0.0, actuator.kd.or(actuator.kp).unwrap_or(1.0)],
+        _ => [0.0, 0.0],
+    };
+    let angular = kind == "angular";
+    let units = meters_per_unit(space);
+    let gain = |value: f64| {
+        if angular {
+            value.to_radians() / units / units
+        } else {
+            value
+        }
+    };
+    prim.apply_schema(&format!("PhysicsDriveAPI:{kind}"));
+    float(
+        prim,
+        &format!("drive:{kind}:physics:stiffness"),
+        gain(stiffness),
+    )?;
+    float(
+        prim,
+        &format!("drive:{kind}:physics:damping"),
+        gain(damping),
+    )?;
+    if let Some(effort) = actuator.effort.or(joint.limits.and_then(|l| l.effort)) {
+        float(
+            prim,
+            &format!("drive:{kind}:physics:maxForce"),
+            effort / if angular { units * units } else { units },
+        )?;
     }
     Ok(())
 }

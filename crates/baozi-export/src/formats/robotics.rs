@@ -8,6 +8,9 @@ use baozi_core::{
     Scene, SceneSpace,
 };
 
+#[cfg(feature = "format-mjcf")]
+use baozi_core::PhysicsMaterial;
+
 use crate::{ExportContext, ExportError};
 
 mod geometry;
@@ -179,7 +182,13 @@ impl RoboticsSpaceMap {
             .map(|value| value * value)
             .sum::<f64>()
             .sqrt();
-        let mut rotation = quat.map(|value| snap_zero(value / length));
+        let mut rotation = quat.map(|value| {
+            if exact {
+                value / length
+            } else {
+                snap_zero(value / length)
+            }
+        });
         if rotation
             .into_iter()
             .find(|&value| value != 0.0)
@@ -342,14 +351,28 @@ impl<'a> Joint<'a> {
             .and_then(|joint| joint.limits)
             .map(|limits| map.limits(limits, kind))
             .transpose()?;
-        let (effort, velocity) = if kind == KinematicJointKind::Continuous {
-            // URDF stores these independently of motion bounds on continuous joints.
-            (
-                metadata_float(&node.metadata, "urdf.joint.limit.effort"),
-                metadata_float(&node.metadata, "urdf.joint.limit.velocity"),
-            )
+        let (effort, velocity) = if let Some(limits) = limits {
+            (limits.effort, limits.velocity)
+        } else if kind != KinematicJointKind::Fixed {
+            // Unbounded joints can still have effort and speed limits.
+            let limit = |mjcf, urdf| {
+                metadata_float(&node.metadata, mjcf)
+                    .or_else(|| metadata_float(&node.metadata, urdf))
+                    .filter(|&value| value >= 0.0)
+            };
+            let effort = limit("mjcf.joint.effort", "urdf.joint.limit.effort");
+            let mut velocity = limit("mjcf.joint.velocity", "urdf.joint.limit.velocity");
+            if kind == KinematicJointKind::Prismatic {
+                velocity = velocity.map(|value| value * map.units);
+                if velocity.is_some_and(|value| !value.is_finite()) {
+                    return Err(ExportError::invalid_data(
+                        "robotics joint speed exceeds the finite range in meters per second",
+                    ));
+                }
+            }
+            (effort, velocity)
         } else {
-            limits.map_or((None, None), |limits| (limits.effort, limits.velocity))
+            (None, None)
         };
         Ok(Self {
             name,
@@ -410,19 +433,37 @@ pub(super) fn geom_metadata<'a>(
 }
 
 #[cfg(feature = "format-mjcf")]
-pub(super) fn geom_friction(scene: &Scene, instance: MeshInstanceId) -> Option<[f32; 3]> {
-    geom_metadata(scene, &scene[instance]).find_map(|metadata| {
+pub(super) fn geom_friction(
+    scene: &Scene,
+    instance: MeshInstanceId,
+    physics: PhysicsMaterial,
+    massless: bool,
+) -> Option<[f64; 3]> {
+    let source = geom_metadata(scene, &scene[instance]).find_map(|metadata| {
         match metadata.get("mjcf.geom.friction") {
             Some(MetadataValue::Vec3(values))
                 if values
                     .iter()
                     .all(|&value| value.is_finite() && value >= 0.0) =>
             {
-                Some(*values)
+                Some(values.map(f64::from))
             }
             _ => None,
         }
-    })
+    });
+    let sliding = physics.dynamic_friction.or(physics.static_friction);
+    let authored = [
+        sliding,
+        physics.torsional_friction,
+        physics.rolling_friction,
+    ];
+    if source.is_none() && (massless || authored.iter().all(Option::is_none)) {
+        return None;
+    }
+    let source = source.unwrap_or([1.0, 0.005, 0.0001]);
+    Some(std::array::from_fn(|index| {
+        authored[index].unwrap_or(source[index])
+    }))
 }
 
 fn warn_joint_loss(
@@ -499,6 +540,7 @@ pub(super) struct MeshAsset {
 pub(super) struct Link<'a> {
     pub(super) source: NodeId,
     pub(super) name: String,
+    pub(super) is_site: bool,
     pub(super) parent: Option<usize>,
     pub(super) pose: Pose,
     pub(super) inertial: Option<RigidBodyPhysics>,

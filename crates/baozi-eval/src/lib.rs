@@ -26,11 +26,11 @@ mod spring_bone;
 mod winding;
 
 pub use audit::{
-    ContactAnalysis, ContactAuditConfig, ContactAuditReport, ContactBody, ContactClassification,
-    ContactDiagnostics, ContactMatingExemption, ContactPairReport, ContactStatusCounts,
-    ContactTriangleRef, ContactUnknownReason, KinematicSweepCollision, KinematicSweepConfig,
-    KinematicSweepReport, SweepCoverage, analyze_kinematic_sweep, analyze_pose_contacts,
-    analyze_scene_contacts, evaluate_joint_pose,
+    ColliderProxySealsCavity, ContactAnalysis, ContactAuditConfig, ContactAuditReport, ContactBody,
+    ContactClassification, ContactDiagnostics, ContactMatingExemption, ContactPairReport,
+    ContactStatusCounts, ContactTriangleRef, ContactUnknownReason, KinematicSweepCollision,
+    KinematicSweepConfig, KinematicSweepReport, SweepCoverage, analyze_kinematic_sweep,
+    analyze_pose_contacts, analyze_scene_contacts, evaluate_joint_pose,
 };
 pub use bake::{BakeErrorDetail, BakeOptions, bake_frame};
 pub use baozi_core::{AnimationPointerValue, GltfAnimationPointer};

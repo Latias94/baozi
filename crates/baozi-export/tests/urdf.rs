@@ -26,6 +26,21 @@ fn exports_a_single_root_link_by_extension() {
 #[test]
 fn unpainted_proxy_inherits_surface_properties_in_urdf_extensions() {
     let mut scene = robot(1.0);
+    let limits = scene.nodes[1]
+        .joint
+        .as_mut()
+        .unwrap()
+        .limits
+        .as_mut()
+        .unwrap();
+    limits.effort = Some(100.0);
+    limits.velocity = Some(10.0);
+    for (name, value) in [("effort", 100.0), ("velocity", 10.0)] {
+        scene.nodes[4].metadata.insert(
+            format!("urdf.joint.limit.{name}"),
+            MetadataValue::Float(value),
+        );
+    }
     let proxy = scene.nodes[1].mesh_instances[2];
     let mesh = scene[proxy].mesh;
     let material = scene[mesh].primitives[0].material.take().unwrap();
@@ -78,7 +93,13 @@ fn exports_articulated_links_and_meter_space_sidecars() {
         assert_eq!(xml.matches("<joint ").count(), 5);
         assert!(xml.ends_with("</robot>\n"));
         assert_eq!(report.format.id, "urdf");
-        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        assert_eq!(report.diagnostics.len(), 2, "{:?}", report.diagnostics);
+        assert!(report.diagnostics.iter().all(|diagnostic| {
+            diagnostic.code == "urdf.joint_actuator_limits"
+                && ["shoulder", "spin"]
+                    .iter()
+                    .any(|name| diagnostic.message.contains(name))
+        }));
         assert_eq!(
             report.written_sidecars,
             assets
@@ -157,7 +178,7 @@ fn exports_articulated_links_and_meter_space_sidecars() {
 
         let spin = joint(xml, "spin");
         assert_eq!(attr(spin, "type"), "continuous");
-        assert!(!spin.contains("<limit "));
+        assert!(spin.contains("<limit effort=\"100.0\" velocity=\"10.0\"/>"));
         assert_close(values(find(spin, "<axis "), "xyz"), [0.0, -1.0, 0.0]);
         for (name, parent, child) in [
             ("mount", "slider", "tool"),
@@ -316,7 +337,7 @@ fn emits_continuous_actuator_limits_without_motion_bounds() {
         );
     }
     let rotor = scene.add_child_node(base, rotor).unwrap();
-    let exporter = Exporter::default().with_mode(ExportMode::Strict);
+    let exporter = Exporter::default();
     for (velocity, expected) in [(Some(0.0), "0"), (None, "10.0")] {
         if let Some(velocity) = velocity {
             scene[rotor].metadata.insert(
@@ -336,7 +357,16 @@ fn emits_continuous_actuator_limits_without_motion_bounds() {
         );
         assert_eq!(attr(limits, "velocity"), expected);
         assert!(!limits.contains("lower=") && !limits.contains("upper="));
-        assert!(report.diagnostics.is_empty());
+        if velocity.is_some() {
+            assert!(report.diagnostics.is_empty());
+        } else {
+            assert_eq!(report.diagnostics[0].code, "urdf.joint_actuator_limits");
+            let error = Exporter::default()
+                .with_mode(ExportMode::Strict)
+                .export_to_bytes("robot.urdf", &scene)
+                .unwrap_err();
+            assert_eq!(error.code(), "urdf.joint_actuator_limits");
+        }
     }
 }
 

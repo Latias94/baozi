@@ -332,6 +332,55 @@ fn selects_roles_and_rejects_invalid_physical_materials() {
     assert_eq!(scene.validate(), Err(ValidationError::InvalidMaterial(0)));
 }
 
+#[test]
+fn geometry_roles_are_independent() {
+    use baozi_core::GeometryRoleFlags as Roles;
+
+    assert_eq!(Roles::SOLID_DEFAULT.bits(), 0b1111);
+    assert_eq!(
+        Roles::STRUCTURAL_VISUAL,
+        Roles::SOLID_DEFAULT & !Roles::COLLIDER
+    );
+    assert_eq!(
+        Roles::COLLIDER_ONLY | Roles::DECAL_OVERLAY,
+        Roles::COLLIDER | Roles::VISUAL
+    );
+    assert!(Roles::DECAL_OVERLAY.is_visual());
+    assert!(!Roles::DECAL_OVERLAY.is_structural_mass());
+    assert!(!Roles::DECAL_OVERLAY.is_manufacturable());
+    assert!(!Roles::DECAL_OVERLAY.matches(GeometryRoleFilter::StructuralVisual));
+    assert!(Roles::STRUCTURAL_VISUAL.matches(GeometryRoleFilter::Manufacturable));
+    assert_eq!(Roles::from_bits(0b1_0000), None);
+}
+
+#[test]
+fn validates_joint_actuator_and_armature_and_surface_friction() {
+    use baozi_core::{JointActuator, JointActuatorMode, PhysicsMaterial};
+
+    let mut drive = JointActuator::new(JointActuatorMode::Position);
+    drive.kp = Some(40.0);
+    drive.kd = Some(1.0);
+    drive.gear = Some(-2.0);
+    drive.effort = Some(5.0);
+    let mut joint = KinematicJoint::new("hinge", KinematicJointKind::Revolute, [0.0, 0.0, 1.0]);
+    joint.actuator = Some(drive);
+    joint.armature = Some(0.002);
+    assert!(joint.is_valid());
+    joint.armature = Some(-0.002);
+    assert!(!joint.is_valid());
+    joint.armature = None;
+    joint.actuator.as_mut().unwrap().kd = Some(f64::INFINITY);
+    assert!(!joint.is_valid());
+
+    let mut material = PhysicsMaterial::default();
+    material.torsional_friction = Some(0.04);
+    material.rolling_friction = Some(0.01);
+    assert!(material.is_valid());
+    assert!(!material.is_empty());
+    material.rolling_friction = Some(-0.01);
+    assert!(!material.is_valid());
+}
+
 #[cfg(feature = "serde")]
 #[test]
 fn serializes_authored_physics_and_round_trips() {
@@ -342,4 +391,38 @@ fn serializes_authored_physics_and_round_trips() {
     assert_eq!(encoded["nodes"][2]["rigid_body"]["mass_kg"], 3.0);
     assert_eq!(encoded["mesh_instances"][0]["collision_role"], "Collision");
     assert_eq!(serde_json::from_value::<Scene>(encoded).unwrap(), scene);
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn serializes_sites_and_overlay_roles_without_losing_legacy_defaults() {
+    use baozi_core::GeometryRoleFlags as Roles;
+
+    let mut scene = articulated_scene();
+    scene.mesh_instances[0].collision_role = Roles::DECAL_OVERLAY;
+    let mut site = Node::new();
+    site.name = Some("tcp".to_owned());
+    site.is_site = true;
+    let site = scene
+        .add_child_node(baozi_core::NodeId::new(2), site)
+        .unwrap();
+    let mut encoded = serde_json::to_value(&scene).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Scene>(encoded.clone()).unwrap(),
+        scene
+    );
+    encoded["nodes"][site.index()]
+        .as_object_mut()
+        .unwrap()
+        .remove("is_site");
+    encoded["mesh_instances"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("collision_role");
+    let legacy: Scene = serde_json::from_value(encoded).unwrap();
+    assert!(!legacy[site].is_site);
+    assert_eq!(
+        legacy.mesh_instances[0].collision_role,
+        Roles::STRUCTURAL_VISUAL
+    );
 }
