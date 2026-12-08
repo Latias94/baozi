@@ -292,7 +292,7 @@ fn assert_usd_physics(text: &str) {
         "physics:diagonalInertia",
         "physics:principalAxes",
         "purpose = \"guide\"",
-        "!resetXformStack!",
+        "PhysicsArticulationRootAPI",
     ] {
         assert!(text.contains(expected), "missing {expected}");
     }
