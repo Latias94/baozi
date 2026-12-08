@@ -47,6 +47,16 @@ impl Evaluation<'_, '_> {
             .map_err(eval_error)?;
 
         let findings = &mut prepared.build.findings;
+        if verify.kinematic_sweep.is_some()
+            && let Some(warning) = report.no_joints_warning()
+        {
+            findings.push(
+                warning.code,
+                FindingSeverity::Warning,
+                DiagnosticSubject::Scene,
+                warning.message.as_str(),
+            );
+        }
         if let Some(reason) = &report.incomplete_reason {
             findings.incomplete();
             findings.push(

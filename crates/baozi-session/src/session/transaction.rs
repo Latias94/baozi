@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+use crate::EditOp;
 use crate::audit::Evaluation;
 use crate::build::{MaterializeFiles, RunOptions, deliver, preflight};
 use crate::diagnostics::AuditSnapshot;
@@ -19,10 +21,10 @@ use crate::request::validate_render_outputs;
 use crate::revision::{BziBudget, bzi_control};
 use crate::store::{Maintenance, ObjectKind, object_id};
 use crate::{
-    ChangedParts, CheckpointRecord, CommitAction, CommitRecord, DiskRecipeBinding, EditOp,
-    EditRequest, GltfStrictPresetRecord, HistoryRequest, ImportPolicyRecord, MaterializeSpec,
-    RecipeRevision, SessionControl, SessionError, SessionErrorKind, SessionHead, SessionReceipt,
-    SessionRequest, UndoTarget,
+    ChangedParts, CheckpointRecord, CommitAction, CommitRecord, DiskRecipeBinding, EditRequest,
+    GltfStrictPresetRecord, HistoryRequest, ImportPolicyRecord, MaterializeSpec, RecipeRevision,
+    SessionControl, SessionError, SessionErrorKind, SessionHead, SessionReceipt, SessionRequest,
+    UndoTarget,
 };
 
 use super::{BaselineEditPlan, RecipeErrorFormatter, Session};

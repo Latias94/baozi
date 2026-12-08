@@ -46,6 +46,16 @@ pub(super) fn run(
         }
     }
     let report = analyze_kinematic_sweep(scene, &config, Some(cancellation))?;
+    if let Some(warning) = report.no_joints_warning() {
+        findings.push(Finding {
+            severity: warning.severity,
+            code: warning.code.into(),
+            message: warning.message,
+            metric: warning.metric,
+            hint: warning.hint,
+            suggested_render_args: None,
+        });
+    }
     if !report.passed {
         let (code, message) = match &report.incomplete_reason {
             Some(reason) => ("kinematic_sweep.incomplete", reason.clone()),

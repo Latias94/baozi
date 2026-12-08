@@ -363,12 +363,22 @@ fn mating_only_exempts_physical_contacts_and_round_trips_through_glb() {
     );
     assert_eq!(lint["contacts"]["pairs"][0]["exempted_mating"], true);
 
-    // The full near-gap region of a smaller pin extends beyond its mating footprint.
+    // Intentional place_on_top gaps exempt the matching mated near_gap.
     let mut smaller = mating_boxes(0.001, false);
     smaller["defs"]["pin"]["size"] = json!([0.5, 1, 0.5]);
     recipe(dir, &smaller);
     let outside = report(
-        &build(dir, "smaller.glb", &["--lint", "--check-contacts"]),
+        &build(
+            dir,
+            "smaller.glb",
+            &[
+                "--lint",
+                "--check-contacts",
+                "--warn-on-near-gap",
+                "--fail-on",
+                "warning",
+            ],
+        ),
         0,
     );
     assert_eq!(
@@ -377,8 +387,22 @@ fn mating_only_exempts_physical_contacts_and_round_trips_through_glb() {
     );
     assert_eq!(
         outside["lint"]["contacts"]["pairs"][0]["exempted_mating"],
-        false
+        true
     );
+
+    // An unmated near_gap still warns and fails --warn-on-near-gap --fail-on warning.
+    let unmated = json!({
+        "schema_version": 1,
+        "defs": {
+            "base": {"op": "box", "size": [1, 1, 1]},
+            "pin": {"op": "box", "size": [0.5, 1, 0.5]}
+        },
+        "roots": [
+            {"name": "base", "source": "base"},
+            {"name": "pin", "source": "pin", "transform": {"translate": [0, 1.001, 0]}}
+        ]
+    });
+    recipe(dir, &unmated);
     let warned = report(
         &build(
             dir,
@@ -394,6 +418,10 @@ fn mating_only_exempts_physical_contacts_and_round_trips_through_glb() {
         1,
     );
     assert_eq!(warned["lint"]["passed"], false);
+    assert_eq!(
+        warned["lint"]["contacts"]["pairs"][0]["exempted_mating"],
+        false
+    );
     assert!(!dir.join("warning.glb").exists());
 
     recipe(dir, &mating_boxes(0.0, true));

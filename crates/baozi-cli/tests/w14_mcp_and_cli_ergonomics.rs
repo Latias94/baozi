@@ -389,18 +389,21 @@ fn cli_recipes_render_lint_diff_and_sweep_directly() {
         run(dir, &["inspect", "arm.bzi", "--scenes"], 0)[0]["index"],
         0
     );
+    let sweep = run(
+        dir,
+        &[
+            "lint",
+            "arm.bzi",
+            "--kinematic-sweep",
+            "--fail-on",
+            "warning",
+        ],
+        1,
+    );
+    assert_eq!(sweep["passed"], false);
+    assert_eq!(sweep["findings"][0]["code"], "kinematic_sweep.no_joints");
     assert_eq!(
-        run(
-            dir,
-            &[
-                "lint",
-                "arm.bzi",
-                "--kinematic-sweep",
-                "--fail-on",
-                "warning"
-            ],
-            0
-        )["passed"],
+        run(dir, &["lint", "arm.bzi", "--kinematic-sweep"], 0)["passed"],
         true
     );
 
