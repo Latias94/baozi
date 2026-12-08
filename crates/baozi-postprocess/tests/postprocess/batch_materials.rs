@@ -297,7 +297,15 @@ fn colors_face_edge_and_corner_touching_boxes_into_vertex_disjoint_batches() {
                 .map(|point| point.map(|v| if v == 0.0 { 0 } else { v.to_bits() }))
                 .collect();
             assert_eq!(unique.len(), vertices.len());
-            for (index, corners) in draw.indices.as_ref().unwrap().chunks_exact(36).enumerate() {
+            for (index, corners) in draw
+                .indices
+                .as_ref()
+                .unwrap()
+                .as_chunks::<36>()
+                .0
+                .iter()
+                .enumerate()
+            {
                 assert!(
                     corners.iter().copied().eq(cube
                         .indices
