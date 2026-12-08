@@ -579,3 +579,43 @@ fn mating_observation_budget_only_visits_active_pair_candidates() {
         }
     }
 }
+
+#[test]
+fn f32_perturbed_vertical_skirts_preserve_positive_gap_mating_exemption() {
+    let gap = 0.00025;
+    for (label, bottom_x_shift, expected_exempted) in [
+        // ~1e-4 rad skirt tilt from CSG/f32 quantization remains a vertical skirt.
+        ("f32 quantized vertical skirt", 1e-6, true),
+        // A deliberate ~6 deg sloped side wall extending past the plane band is rejected.
+        ("sloped non-mating wall", 0.001, false),
+    ] {
+        let mut target_corners = box_corners([-0.043, -0.043, -0.01], [0.043, 0.043, 0.0]);
+        for corner in &mut target_corners {
+            if corner[2] < 0.0 && corner[0] > 0.0 {
+                corner[0] += bottom_x_shift;
+            }
+        }
+        let child_corners = box_corners([-0.043, -0.043, gap], [0.043, 0.043, gap + 0.007]);
+        let scene = crate::instanced_pair(
+            vec![box_primitive(target_corners, false)],
+            vec![box_primitive(child_corners, false)],
+        );
+        let mut patch = mating_patch(
+            scene.mesh_instances[0].node,
+            scene.mesh_instances[1].node,
+            gap,
+        );
+        patch.footprint_min_uv = [-0.043, -0.043];
+        patch.footprint_max_uv = [0.043, 0.043];
+        let mut config = mating_config(patch);
+        config.contacts.warn_on_near_gap = true;
+        let audit = audit_scene(&scene, &config, None, None).unwrap();
+        let pair = only_pair(audit.contacts.as_ref().unwrap());
+        assert_eq!(
+            pair.classification,
+            ContactClassification::NearGap,
+            "{label}"
+        );
+        assert_eq!(pair.exempted_mating, expected_exempted, "{label}");
+    }
+}

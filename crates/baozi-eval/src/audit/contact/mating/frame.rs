@@ -8,6 +8,9 @@ use super::super::report::ContactClassification;
 use super::ContactMatingExemption;
 
 const FRAME_TOLERANCE: f64 = 1e-6;
+// Vertical skirts quantized through CSG booleans or f32 glTF export can tilt
+// by ~1e-5..1e-4 rad (~0.005 deg) without ceasing to be vertical walls.
+const SKIRT_COS_TOLERANCE: f64 = 1e-3;
 
 pub(super) struct LocalFrame {
     pub(super) node: NodeId,
@@ -274,12 +277,17 @@ impl WorldFrame {
             }
             // A skirt parallel to the transformed local normal collapses to an edge
             // in the authored UV plane even if nonuniform scaling skews it in world
-            // space. Feature witnesses check its plane band.
+            // space. Allow CSG / f32 rounding within SKIRT_COS_TOLERANCE of parallel so
+            // drilled bores and cavities are not mistaken for horizontal mating faces;
+            // feature witnesses still check every plane and gap band.
             let [a, b, c] = triangles[side];
-            let Ok(area) = orient3d(sub(b, a), sub(c, a), self.extrusion, [0.0; 3]) else {
+            let ab = sub(b, a);
+            let ac = sub(c, a);
+            let Ok(area) = orient3d(ab, ac, self.extrusion, [0.0; 3]) else {
                 return false;
             };
-            facing[side] = area != 0.0;
+            let skirt_limit = norm(cross(ab, ac)) * norm(self.extrusion) * SKIRT_COS_TOLERANCE;
+            facing[side] = !skirt_limit.is_finite() || area.abs() > skirt_limit;
             let expected = [0.0, self.gap][side];
             if facing[side]
                 && [region.min[2], region.max[2]]
