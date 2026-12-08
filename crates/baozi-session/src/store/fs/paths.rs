@@ -282,6 +282,10 @@ impl TempFile {
         Ok(())
     }
 
+    pub(crate) fn link_new(self, destination: &Path) -> Result<(), SessionError> {
+        fs::hard_link(&self.path, destination).map_err(|error| io_error(destination, error))
+    }
+
     pub(super) fn remove(mut self) -> Result<(), SessionError> {
         fs::remove_file(&self.path).map_err(|error| io_error(&self.path, error))?;
         self.pending = false;

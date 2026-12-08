@@ -12,8 +12,8 @@ use clap::{Arg, ArgAction, ArgMatches, Args, FromArgMatches, ValueEnum};
 use super::asset_render::RenderLayout;
 use super::delivery::{InspectionArgs, NormalWeightingArg, RenderArgs};
 use super::{
-    EngineTarget, FailOn, GltfStrictPresetArg, NormalHandedness, RenderMode, RenderView,
-    finite_seconds,
+    EngineTarget, ExportFormatArg, FailOn, GltfStrictPresetArg, NormalHandedness, RenderMode,
+    RenderView, finite_seconds,
 };
 
 const SECTION_PLANE_HELP: &str =
@@ -65,6 +65,9 @@ pub(crate) struct BuildArgs {
     /// Asset output path, as an alternative to the positional output.
     #[arg(short, long, value_name = "OUTPUT", conflicts_with = "output")]
     out: Option<PathBuf>,
+    /// Asset encoding. Defaults to the output filename extension.
+    #[arg(long, value_enum, value_name = "FORMAT")]
+    pub(crate) format: Option<ExportFormatArg>,
     /// Override a declared recipe parameter. Repeat once per key.
     #[arg(short = 'P', long = "param", value_name = "KEY=VALUE")]
     pub(crate) params: Vec<String>,
@@ -191,6 +194,9 @@ pub(crate) struct BuildArgs {
 
 impl BuildArgs {
     pub(crate) fn check_flags(&self) -> Result<(), &'static str> {
+        if self.format.is_some() && self.out().is_none() {
+            return Err("--format requires an asset output path.");
+        }
         self.contacts
             .check_flags(self.contact_preview() || self.sweep.kinematic_sweep)?;
         self.inspection
@@ -222,9 +228,14 @@ impl BuildArgs {
     }
 
     pub(crate) fn is_gltf_output(&self) -> bool {
-        self.out()
-            .and_then(Path::extension)
+        self.output_extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("gltf") || ext.eq_ignore_ascii_case("glb"))
+    }
+
+    pub(crate) fn output_extension(&self) -> Option<&str> {
+        self.format
+            .map(ExportFormatArg::extension)
+            .or_else(|| self.out()?.extension()?.to_str())
     }
 
     pub(crate) fn contact_preview(&self) -> bool {

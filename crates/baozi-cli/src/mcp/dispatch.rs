@@ -376,8 +376,14 @@ fn compact_property(schema: &Value) -> Value {
                     options.push(option);
                 }
             }
-            // Dropping nested keys can make alternatives overlap.
-            compact.insert("anyOf".into(), json!(options));
+            // Dropping nested keys can make alternatives identical or overlap.
+            if let [Value::Object(option)] = options.as_slice()
+                && option.keys().all(|key| !compact.contains_key(key))
+            {
+                compact.extend(option.clone());
+            } else {
+                compact.insert("anyOf".into(), json!(options));
+            }
         }
     }
     Value::Object(compact)

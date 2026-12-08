@@ -7,6 +7,42 @@ use baozi::scene::{
 use baozi::{ExportMode, Exporter, ImportMode, Importer, Scene, SceneSpace};
 
 #[test]
+fn build_can_select_mjcf_for_a_generic_xml_output() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("robot.bzi"),
+        "bzi 1\nbody = box(10mm, 10mm, 10mm)\nnode { name: base, source: body }\n",
+    )
+    .unwrap();
+    let build = |options: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_baozi"))
+            .current_dir(temp.path())
+            .args(["build", "robot.bzi", "robot.xml"])
+            .args(options)
+            .output()
+            .unwrap()
+    };
+    let ambiguous = build(&[]);
+    assert!(!ambiguous.status.success());
+    let hint = String::from_utf8_lossy(&ambiguous.stderr);
+    assert!(
+        hint.contains("--format mjcf") && hint.contains(".mjcf"),
+        "{hint}"
+    );
+    let explicit = build(&["--format", "mjcf"]);
+    assert!(
+        explicit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&explicit.stderr)
+    );
+    let xml = fs::read_to_string(temp.path().join("robot.xml")).unwrap();
+    assert!(
+        xml.contains("<mujoco") && xml.contains("</mujoco>"),
+        "{xml}"
+    );
+}
+
+#[test]
 fn urdf_and_mjcf_round_trip_couplings_and_positive_virtual_inertia() {
     let mut scene = Scene::new();
     scene.space = SceneSpace {

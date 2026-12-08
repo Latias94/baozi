@@ -234,6 +234,7 @@ impl RecipeRevision {
             self.recipe(&budget.model)?.up_axis,
             &budget.templates,
             bzi_control(control),
+            None,
         )
     }
 

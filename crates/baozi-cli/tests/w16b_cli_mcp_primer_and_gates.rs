@@ -157,14 +157,18 @@ fn broken_disk_module_keeps_mcp_reachable_and_accepts_a_verified_repair() {
     let log = server.call("history", json!({"action":"log", "limit":1}), false);
     assert_eq!(log["data"]["commits"][0]["action"], "undo");
     assert_eq!(log["head"], undo["head"]);
-    let status = server.call("query", json!({"action":"status"}), false);
+    let status = server.call("query", json!({"action":"status"}), true);
     assert_eq!(status["head"], undo["head"]);
+    assert_eq!(
+        status["data"]["diagnostics"],
+        observed["data"]["diagnostics"]
+    );
     assert_eq!(fs::read_to_string(&module).unwrap(), broken);
     server.finish(0);
 
     let mut server = mcp_stdio::Server::start(dir, &["--recipe", "main.bzi"]);
     server.init("2025-03-26");
-    let status = server.call("query", json!({"action":"status"}), false);
+    let status = server.call("query", json!({"action":"status"}), true);
     assert_eq!(status["head"], undo["head"]);
     let redo = server.call(
         "history",

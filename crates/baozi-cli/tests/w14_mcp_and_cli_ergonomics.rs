@@ -636,6 +636,41 @@ fn parameter_sweep_retains_caller_overrides_on_other_parameters() {
 }
 
 #[test]
+fn parameter_sweep_stops_on_static_errors_but_checks_value_failures() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let entry = dir.join("sweep.bzi");
+    let args = ["check", "sweep.bzi", "--sweep-params"];
+    let prefix = "bzi 1\nparam h: length = 20mm [10mm..=30mm]\n";
+    for body in [
+        "@\n",
+        "body = box(true, 10mm, h)\nnode { source: body }\n",
+        "body = group { children: [{ source: body }] }\nnode { source: body }\n",
+        "option up_axis = agnostic\nbody = box(10mm, 10mm, h)\nnode { source: body }\n",
+    ] {
+        fs::write(&entry, format!("{prefix}{body}")).unwrap();
+        let invalid = run(dir, &args, 1);
+        assert_eq!(invalid["param_sweep"], json!([]), "{body}");
+        assert!(
+            invalid["files"][0]["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|diagnostic| diagnostic["severity"] == "error")
+        );
+    }
+
+    fs::write(&entry, format!("{prefix}body = box(10mm, 10mm, h)\nnode {{ source: body }}\nassert h < 20mm, \"too tall\"\n")).unwrap();
+    let value_failure = run(dir, &args, 1);
+    assert_eq!(value_failure["param_sweep"][0]["passed"], true);
+    assert_eq!(
+        value_failure["param_sweep"][1]["diagnostics"][0]["code"],
+        "bzi.assertion_failed"
+    );
+    assert_eq!(value_failure["param_sweep"][2]["passed"], false);
+}
+
+#[test]
 fn section_warning_and_witness_flags_are_machine_readable() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();

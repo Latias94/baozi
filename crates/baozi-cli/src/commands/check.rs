@@ -80,7 +80,10 @@ fn run_recipes(
                     .unwrap_or_else(|error| {
                         failure("check.input_error", error, limits.max_diagnostics)
                     });
-                let sweep_passed = if args.sweep_params && !cancellation.is_cancelled() {
+                let sweep_passed = if args.sweep_params
+                    && !cancellation.is_cancelled()
+                    && !param_sweep::has_static_errors(&report)
+                {
                     match param_sweep::run(
                         file, format, &bytes, &pairs, &options, output, &mut cases,
                     ) {

@@ -363,6 +363,14 @@ fn visual_heatmaps_use_the_requested_layout_and_publish_without_clobbering() {
 }
 
 fn assert_heatmap(dir: &Path, visual: &Value, path: &Path, size: (u32, u32)) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+    }
     let reported_path = Path::new(
         visual["output_path"]
             .as_str()

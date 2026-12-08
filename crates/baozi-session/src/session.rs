@@ -17,6 +17,8 @@ use crate::{
 };
 
 mod transaction;
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+mod workspace;
 
 pub(crate) type RecipeErrorFormatter<'a> = dyn Fn(&ModelError) -> String + 'a;
 
@@ -268,6 +270,9 @@ impl Session {
         authorized_entry: &Path,
         control: &SessionControl,
     ) -> Result<SessionReceipt, SessionError> {
+        if !matches!(request.ops.as_slice(), [EditOp::WriteModule { .. }]) {
+            return Err(invalid("write_module must be the only edit operation"));
+        }
         self.mutate(
             SessionRequest::Edit(request),
             None,

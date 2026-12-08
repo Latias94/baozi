@@ -23,6 +23,29 @@ fn orbit_and_clip_plane_require_objects_with_named_fields() {
 }
 
 #[test]
+fn render_spec_round_trips_shading_with_strict_fields() {
+    let render: RenderSpec = serde_json::from_value(json!({
+        "filename":"preview.png", "shading":"toon",
+    }))
+    .unwrap();
+    let wire = serde_json::to_value(&render).unwrap();
+    assert_eq!(wire["mode"], "shaded");
+    assert_eq!(wire["shading"], "toon");
+    assert_eq!(serde_json::from_value::<RenderSpec>(wire).unwrap(), render);
+    for bad in [
+        json!({"shading":"metal"}),
+        json!({"unused":true}),
+        json!({"mode":null}),
+    ] {
+        let mut wire = json!({"filename":"preview.png"});
+        wire.as_object_mut()
+            .unwrap()
+            .extend(bad.as_object().unwrap().clone());
+        assert!(serde_json::from_value::<RenderSpec>(wire).is_err());
+    }
+}
+
+#[test]
 fn visual_comparison_rejects_preview_options_in_json_and_rust_requests() {
     let session = Session::new(MemoryStore::new());
     let control = SessionControl::default();

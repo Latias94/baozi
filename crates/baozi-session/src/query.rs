@@ -12,9 +12,8 @@ use crate::history::{
 };
 use crate::store::{Maintenance, valid_id};
 use crate::{
-    ArtifactRole, BuildOutputs, ChangedParts, PoseRequest, QueryKind, RenderQuery,
-    SessionArtifactRef, SessionControl, SessionError, SessionErrorKind, SessionReceipt,
-    audit::PreparedScene, registry,
+    ArtifactRole, BuildOutputs, ChangedParts, QueryKind, RenderQuery, SessionArtifactRef,
+    SessionControl, SessionError, SessionErrorKind, SessionReceipt, audit::PreparedScene, registry,
 };
 
 impl Evaluation<'_, '_> {
@@ -148,6 +147,7 @@ impl Evaluation<'_, '_> {
         mut receipt: SessionReceipt,
     ) -> Result<SessionReceipt, SessionError> {
         let (config, inspection) = request.preview_options()?;
+        let pose = request.pose_request()?;
         let selected = find_revision(self.store, self.head, &request.revision)?;
         let id = selected
             .revision_id()
@@ -157,7 +157,7 @@ impl Evaluation<'_, '_> {
         let result = (|| {
             let build = self.compile_locked(&revision, false)?;
             let mut prepared = PreparedScene::new(build, Default::default());
-            self.prepare_scene(&mut prepared, &PoseRequest::default(), false)?;
+            self.prepare_scene(&mut prepared, &pose, false)?;
             if config.mode == PreviewMode::Contact || config.show_vlm_hud {
                 self.contacts(&mut prepared, &Default::default())?;
             }

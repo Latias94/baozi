@@ -56,6 +56,12 @@ impl<'a> Destination<'a> {
             file.write_all(chunk)?;
         }
         file.flush()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o644))?;
+        }
         let target = self.revalidate()?;
         check_cancelled(cancellation)?;
         persist(file, &target)?;

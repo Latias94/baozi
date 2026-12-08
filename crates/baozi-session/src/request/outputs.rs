@@ -9,7 +9,11 @@ use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{RevisionTarget, VerifySpec};
-use crate::{DeliverySpec, ExportSpec, MaterializeSpec, SessionError, error::invalid};
+use crate::{
+    DeliverySpec, ExportSpec, MaterializeSpec, RenderShading, SessionError, error::invalid,
+};
+
+mod render_style;
 
 /// Color and surface mode for a recipe preview.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +32,9 @@ pub enum RenderMode {
     Albedo,
     /// Studio lighting and physically based materials.
     Shaded,
+    /// Shaded preview with an explicit lighting style, encoded in `RenderSpec` as `shading`.
+    #[serde(skip)]
+    ShadedWith(RenderShading),
     /// Physical contact and clearance.
     Contact,
     /// Deterministic flat colors identifying individual visible mesh occurrences.
@@ -42,7 +49,7 @@ impl From<RenderMode> for PreviewMode {
             RenderMode::Wireframe => Self::Wireframe,
             RenderMode::Meshlets => Self::Meshlets,
             RenderMode::Albedo => Self::Albedo,
-            RenderMode::Shaded => Self::Shaded,
+            RenderMode::Shaded | RenderMode::ShadedWith(_) => Self::Shaded,
             RenderMode::Contact => Self::Contact,
             RenderMode::PartId => Self::PartId,
         }
@@ -159,7 +166,7 @@ pub struct RenderSpec {
     /// Logical PNG filename.
     pub filename: String,
     /// Surface rendering mode.
-    #[serde(default)]
+    #[serde(flatten, with = "render_style")]
     pub mode: RenderMode,
     /// If present, render one panel instead of four.
     #[serde(default)]
@@ -217,6 +224,9 @@ impl RenderSpec {
         config.show_dimensions = self.show_dimensions.unwrap_or_default();
         config.studio_ibl = self.studio_ibl.unwrap_or_default();
         config.mode = self.mode.into();
+        if let RenderMode::ShadedWith(shading) = self.mode {
+            config.shading_style = shading.into();
+        }
         Ok(config)
     }
 

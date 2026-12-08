@@ -41,6 +41,9 @@ pub struct SessionReceipt {
     pub resolved_count: usize,
     /// Every known blocking verification condition, including preexisting ones.
     pub gate_failures: Vec<GateFailure>,
+    /// Stable code when a single BZI source diagnostic rejected the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
     /// Output handles for a build, edit, or explicit materialization.
     pub artifacts: Vec<SessionArtifactRef>,
     /// Live delivery outcome, present only when this call attempted materialization.
@@ -73,6 +76,7 @@ impl SessionReceipt {
             changed_findings: Vec::new(),
             resolved_count: 0,
             gate_failures: Vec::new(),
+            code: None,
             artifacts: Vec::new(),
             materialization: None,
             artifact_chunk: None,

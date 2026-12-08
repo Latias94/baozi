@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
 #[path = "support/m5_assets.rs"]
@@ -82,11 +83,270 @@ fn negotiates_both_versions_and_enforces_lifecycle() {
                 .all(|tool| tool["inputSchema"]["type"] == "object")
         );
         assert_eq!(
+            tools[3]["inputSchema"]["properties"]["pose"],
+            json!({"type": "object"})
+        );
+        assert_eq!(
             server.call("history", json!({"action": "status"}), false)["head"]["commit_seq"],
             0
         );
         server.finish(0);
     }
+}
+
+const ENTRY: &str = "bzi 1\nbody = box(10mm, 10mm, 10mm)\nnode { source: body }\n";
+const HELPER: &str =
+    "bzi 1\noption up_axis = agnostic\npart make() -> shape { box(10mm, 10mm, 20mm) }\n";
+const IMPORTING_ENTRY: &str =
+    "bzi 1\nuse \"./helper.bzi\" as helper\nbody = helper.make()\nnode { source: body }\n";
+const SKINNED_CARD: &str = r#"bzi 1
+option up_axis = +Y
+skeleton rig { joints: [{ name: base }] }
+body = box(20mm, 2mm, 20mm)
+card = body | project_decal(
+    top,
+    planar { origin: [0mm, 1mm, 0mm], u_axis: [1, 0, 0], v_axis: [0, 0, -1],
+        width: 20mm, height: 20mm, max_depth: 1mm, front_facing_only: true },
+    text { text: "OK" }, 64, 2, mode = mesh_card
+)
+node { name: panel, source: card, skin: { skeleton: rig, weights: { kind: rigid, joint: base } } }
+"#;
+
+fn write_module(id: &str, path: &str, content: &str) -> Value {
+    json!({"request_id":id, "expected_head":"force_latest",
+        "ops":[{"op":"write_module", "path":path, "content":content}]})
+}
+
+#[test]
+fn mcp_authors_a_helper_and_an_entry_without_external_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let entry = dir.join("entry.bzi");
+    fs::write(&entry, ENTRY).unwrap();
+    let mut server = Server::start(dir, &["--init", "--recipe", "entry.bzi"]);
+    server.init("2025-03-26");
+    let before = server.call("query", json!({"action":"summary"}), false);
+    let create = write_module("helper", "./helper.bzi", HELPER);
+    let helper = server.call("edit", create.clone(), false);
+    assert_eq!(helper["committed"], true);
+    assert_eq!(helper["head"]["recipe_rev"], before["head"]["recipe_rev"]);
+    assert_eq!(fs::read_to_string(dir.join("helper.bzi")).unwrap(), HELPER);
+    assert_eq!(fs::read_to_string(&entry).unwrap(), ENTRY);
+    assert_eq!(server.call("edit", create, false)["replayed"], true);
+
+    let updated_source = HELPER.replace("20mm", "30mm");
+    let updated = server.call(
+        "edit",
+        write_module("update-helper", "helper.bzi", &updated_source),
+        false,
+    );
+    assert_eq!(updated["committed"], true);
+    assert_eq!(updated["head"]["recipe_rev"], before["head"]["recipe_rev"]);
+    assert_eq!(
+        fs::read_to_string(dir.join("helper.bzi")).unwrap(),
+        updated_source
+    );
+
+    let written = server.call(
+        "edit",
+        write_module("entry", "entry.bzi", IMPORTING_ENTRY),
+        false,
+    );
+    assert_eq!(written["committed"], true);
+    assert_ne!(written["head"]["recipe_rev"], helper["head"]["recipe_rev"]);
+    assert_eq!(fs::read_to_string(&entry).unwrap(), IMPORTING_ENTRY);
+    for path in ["../escape.bzi", "./evil.txt", "./sub/../escape.bzi"] {
+        let error = server.call("edit", write_module(path, path, HELPER), true);
+        assert_eq!(error["code"], "path_excluded", "{path}: {error}");
+        assert_eq!(error["head"], written["head"]);
+    }
+    let unknown = server.call(
+        "query",
+        json!({"action":"describe", "topic":"unknown"}),
+        true,
+    );
+    assert!(
+        unknown["message"]
+            .as_str()
+            .unwrap()
+            .contains("unknown topic")
+    );
+    server.finish(0);
+}
+
+#[test]
+fn mcp_recovers_the_entry_live_and_at_startup() {
+    for fresh in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let entry = dir.join("entry.bzi");
+        let broken = "bzi 1\n@\n";
+        fs::write(&entry, if fresh { broken } else { ENTRY }).unwrap();
+        fs::write(dir.join("helper.bzi"), HELPER).unwrap();
+        let mut server = Server::start(dir, &["--init", "--recipe", "entry.bzi"]);
+        server.init("2025-03-26");
+        if !fresh {
+            server.call("query", json!({"action":"status"}), false);
+            fs::write(&entry, broken).unwrap();
+        }
+        let status = server.call("query", json!({"action":"status"}), true);
+        assert_eq!(status["head"]["commit_seq"], u64::from(!fresh));
+        let summary = server.call("query", json!({"action":"summary"}), true);
+        assert_eq!(summary["data"], status["data"]);
+        if !fresh {
+            let mut reader = Server::start(dir, &["--read-only", "--recipe", "entry.bzi"]);
+            reader.init("2025-03-26");
+            let read_only = reader.call("query", json!({"action":"status"}), true);
+            assert_eq!(read_only["head"], status["head"]);
+            assert_eq!(read_only["data"], status["data"]);
+            reader.finish(0);
+        }
+        let rejected = server.call(
+            "edit",
+            write_module("invalid-entry", "./entry.bzi", broken),
+            true,
+        );
+        assert_eq!(
+            rejected["data"]["diagnostics"],
+            status["data"]["diagnostics"]
+        );
+        assert_eq!(rejected["data"]["diagnostics"][0]["file"], "entry.bzi");
+        assert_eq!(rejected["data"]["diagnostics"][0]["line"], 2);
+        assert_eq!(rejected["data"]["diagnostics"][0]["column"], 1);
+        assert_eq!(rejected["head"], status["head"]);
+        assert_eq!(fs::read_to_string(&entry).unwrap(), broken);
+
+        let fixed = server.call(
+            "edit",
+            write_module("repair", "./entry.bzi", IMPORTING_ENTRY),
+            false,
+        );
+        assert_eq!(fixed["committed"], true);
+        assert_eq!(fs::read_to_string(&entry).unwrap(), IMPORTING_ENTRY);
+        let status = server.call("query", json!({"action":"status"}), false);
+        assert_eq!(status["head"], fixed["head"]);
+        server.finish(0);
+    }
+}
+
+#[test]
+fn mcp_bzi_replacement_resolves_disk_imports_and_reports_exact_diagnostics() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join("entry.bzi"), ENTRY).unwrap();
+    fs::write(dir.join("helper.bzi"), HELPER).unwrap();
+    let mut server = Server::start(dir, &["--init", "--recipe", "entry.bzi"]);
+    server.init("2025-03-26");
+    let replace = |id: &str, source: &str| {
+        json!({"request_id":id, "expected_head":"force_latest",
+        "ops":[{"op":"replace_recipe", "recipe":source}]})
+    };
+    let rejected = server.call("edit", replace("invalid", SKINNED_CARD), true);
+    let diagnostic = &rejected["data"]["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "bzi.skinned_mesh_card", "{rejected}");
+    assert_eq!(rejected["code"], diagnostic["code"]);
+    assert_eq!(diagnostic["file"], "entry.bzi");
+    assert_eq!(diagnostic["line"], 11);
+    assert!(diagnostic["column"].as_u64().unwrap() > 1);
+    assert_eq!(rejected["gate_failures"][0]["code"], diagnostic["code"]);
+    let written = server.call("edit", replace("imports", IMPORTING_ENTRY), false);
+    assert_eq!(written["committed"], true);
+    assert_ne!(
+        written["head"]["recipe_rev"],
+        rejected["head"]["recipe_rev"]
+    );
+    assert_eq!(fs::read_to_string(dir.join("entry.bzi")).unwrap(), ENTRY);
+
+    let broken = "bzi 1\n@\n";
+    fs::write(dir.join("entry.bzi"), broken).unwrap();
+    let rejected_while_broken = server.call("edit", replace("invalid-live", SKINNED_CARD), true);
+    assert_eq!(rejected_while_broken["data"]["diagnostics"][0], *diagnostic);
+    let live = server.call(
+        "edit",
+        replace(
+            "replace-live",
+            &IMPORTING_ENTRY.replace("node {", "node { name: rescued,"),
+        ),
+        false,
+    );
+    assert_eq!(live["committed"], true);
+    assert_eq!(fs::read_to_string(dir.join("entry.bzi")).unwrap(), broken);
+    server.finish(0);
+}
+
+#[test]
+fn mcp_query_and_build_render_the_same_shaded_pose() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut server = Server::start(temp.path(), &["--init"]);
+    server.init("2025-03-26");
+    let recipe = concat!(
+        "bzi 1\nbody = box(10mm, 20mm, 30mm)\n",
+        "node { name: moving, source: body }\n",
+        "animation { clip: travel, target: moving, timestamps: [0s, 1s], ",
+        "values: { translation: [[0, 0, 0], [40mm, 0, 0]] } }\n",
+    );
+    server.call(
+        "edit",
+        json!({"request_id":"animated", "expected_head":"force_latest",
+        "ops":[{"op":"replace_recipe", "recipe":recipe}]}),
+        false,
+    );
+
+    let rest = server.call(
+        "query",
+        json!({"action":"render", "size":64, "shading":"matcap"}),
+        false,
+    );
+    let posed = server.request(
+        json!("pose"),
+        "tools/call",
+        json!({"name":"query", "arguments":{
+            "action":"render", "shading":"matcap", "pose_at":0.5, "clip":"travel",
+            "size":64, "layout":"single", "view":"iso", "no_grid":true, "no_overlay":true
+        }}),
+    );
+    let receipt = tool_result(&posed, false);
+    assert_eq!(receipt["data"]["shading"], "matcap");
+    let min_x = |data: &Value| data["bounds"]["min_mm"][0].as_f64().unwrap();
+    assert!((min_x(&receipt["data"]) - min_x(&rest["data"]) - 20.0).abs() < 1e-3);
+    let image = &posed["result"]["content"][1];
+    let png = STANDARD.decode(image["data"].as_str().unwrap()).unwrap();
+    let image = baozi::scene::Image::new(baozi::scene::ImageData::Encoded {
+        bytes: png.into(),
+        media_type: Some("image/png".into()),
+        uri: None,
+    });
+    let decoded =
+        baozi::image_codec::decode_image_rgba8(&image, Default::default(), &Default::default())
+            .unwrap();
+    assert_eq!((decoded.width, decoded.height), (64, 64));
+
+    let build = server.request(
+        json!("build"),
+        "tools/call",
+        json!({"name":"build", "arguments":{
+            "pose":{"kind":"at_time", "time_seconds":0.5, "clip":{"name":"travel"}},
+            "renders":[{"filename":"pose.png", "shading":"matcap", "view":"iso", "size":64,
+                 "show_grid":false, "show_overlay":false}]
+        }}),
+    );
+    tool_result(&build, false);
+    assert_eq!(build["result"]["content"][1], posed["result"]["content"][1]);
+    server.finish(0);
+}
+
+#[test]
+fn mcp_missing_recipe_names_the_requested_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let missing = "missing/entry.bzi";
+    let output = Command::new(env!("CARGO_BIN_EXE_baozi"))
+        .current_dir(temp.path())
+        .args(["mcp", "--session", "work", "--init", "--recipe", missing])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(missing), "{stderr}");
 }
 
 fn request(id: Value, method: &str, params: Value) -> Value {

@@ -7,6 +7,7 @@ mod preview;
 mod publish;
 pub(super) mod quality;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
@@ -193,7 +194,10 @@ fn build(
     output: &mut OutputContext,
     report: &mut BuildReport,
 ) -> Result<Outcome, Box<dyn Error>> {
-    let asset = args.out().map(output_format).transpose()?;
+    let asset = args
+        .out()
+        .map(|path| output_format(path, args))
+        .transpose()?;
     let extension = asset.as_ref().map(|(_, _, extension)| extension.as_str());
     let recipe_path = (!recipe_input::is_stdin(&args.recipe))
         .then(|| fs::canonicalize(&args.recipe))
@@ -440,7 +444,7 @@ fn build(
             .with_option(GltfImageLayout::EmbeddedInBuffer)
             .with_option(compression);
         let (exported, export_report) = exporter
-            .export_to_memory(filename, scene)
+            .export_to_memory(&filename, scene)
             .map_err(|error| format!("export {}: {error}", path.display()))?;
         for diagnostic in &export_report.diagnostics {
             let severity = super::convert::export_severity(diagnostic);
@@ -549,22 +553,45 @@ fn packing_key_options(pack: PackUvs) -> Result<Value, &'static str> {
     }))
 }
 
-fn output_format(path: &Path) -> Result<(&Path, &str, String), Box<dyn Error>> {
+fn output_format<'a>(
+    path: &'a Path,
+    args: &BuildArgs,
+) -> Result<(&'a Path, Cow<'a, str>, String), Box<dyn Error>> {
     let filename = path
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or("expected a UTF-8 output filename")?;
-    let extension = path
-        .extension()
-        .and_then(|ext| ext.to_str())
+    let extension = args
+        .output_extension()
         .unwrap_or_default()
         .to_ascii_lowercase();
     if !matches!(
         extension.as_str(),
         "glb" | "gltf" | "obj" | "stl" | "ply" | "3mf" | "usdz" | "usda" | "usdc" | "urdf" | "mjcf"
     ) {
-        return Err(format!("unsupported build output format: {}", path.display()).into());
+        let hint = if extension == "xml" {
+            " (use --format mjcf or the .mjcf extension for MuJoCo)"
+        } else {
+            ""
+        };
+        return Err(format!("unsupported build output format: {}{hint}", path.display()).into());
     }
+    // Multi-encoding exporters such as glTF select the encoding from this name.
+    let filename = if args.format.is_some()
+        && !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(&extension))
+    {
+        let mut name = PathBuf::from(filename);
+        name.set_extension(&extension);
+        Cow::Owned(
+            name.into_os_string()
+                .into_string()
+                .expect("UTF-8 export name"),
+        )
+    } else {
+        Cow::Borrowed(filename)
+    };
     Ok((path, filename, extension))
 }
 

@@ -185,6 +185,8 @@ fn query() -> Operation {
                 true,
                 crate::RenderShading::NAMES,
             ),
+            field("pose_at", Dimension::Other, false, true, &[]),
+            field("clip", Dimension::Text, false, true, &[]),
             field("layout", Dimension::Text, false, true, &[]),
             field("view", Dimension::Other, false, true, &[]),
             field("size", Dimension::Count, false, true, &[]),
