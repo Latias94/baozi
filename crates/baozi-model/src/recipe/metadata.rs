@@ -361,6 +361,8 @@ records! {
     RigidBody => physics::RIGID_BODY,
     /// Connection to a parent link, selected by motion kind.
     KinematicJoint => physics::KINEMATIC_JOINT,
+    /// Actuator command, gains, and limits.
+    JointActuator => physics::JOINT_ACTUATOR,
     /// Revolute bounds authored in degrees.
     RevoluteLimits => physics::REVOLUTE_LIMITS,
     /// Prismatic bounds authored in meters.

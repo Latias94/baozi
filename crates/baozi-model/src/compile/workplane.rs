@@ -100,6 +100,7 @@ impl Evaluator<'_, '_> {
             &mut self.ledger,
             self.control,
         )?;
+        self.diagnose_boolean(name, &source_solid, &solid, extrusion.boolean)?;
         let bounds = solid.bounds();
         Ok(Evaluated {
             sockets,
@@ -142,6 +143,7 @@ impl Evaluator<'_, '_> {
                 source,
                 selector,
                 up,
+                allow_multi_region,
             } => {
                 let (mesh, _) = self.modifier_input(source, None)?;
                 let faces =
@@ -151,6 +153,9 @@ impl Evaluator<'_, '_> {
                 let hint = up.or_else(|| (length(cross(default, z)) > 1e-12).then_some(default));
                 let [_, y] = plane_axes(z, hint, self.recipe.up_axis)?;
                 let origin = face_centroid(&mesh, &faces, z, &mut self.ledger, self.control)?;
+                if !allow_multi_region {
+                    require_single_region(&mesh, &faces, z, &mut self.ledger, self.control)?;
+                }
                 SocketFrame::new(origin, y, z)
             }
             FrameSpec::Socket { source, socket } => {
@@ -177,6 +182,43 @@ impl Evaluator<'_, '_> {
             }
         }
     }
+}
+
+fn require_single_region(
+    mesh: &PolyMesh,
+    faces: &[FaceId],
+    normal: Vec3D,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<(), ModelError> {
+    let labels = super::components::labels(faces.len(), ledger, control, |i| {
+        mesh.faces[faces[i].0 as usize]
+            .corners
+            .iter()
+            .map(|corner| corner.vertex)
+    })?;
+    if labels.iter().all(|label| *label == labels[0]) {
+        return Ok(());
+    }
+    ledger.charge_buffer(
+        faces.len(),
+        size_of::<(usize, FaceId)>() + size_of::<Vec3D>(),
+    )?;
+    let mut labeled: Vec<_> = labels.into_iter().zip(faces.iter().copied()).collect();
+    ledger.charge_work(product(labeled.len(), 1 + labeled.len().ilog2() as usize)?)?;
+    labeled.sort_unstable_by_key(|&(label, face)| (label, face));
+    let mut centers = Vec::new();
+    let mut region = Vec::new();
+    for group in labeled.chunk_by(|a, b| a.0 == b.0) {
+        control.check()?;
+        region.clear();
+        region.extend(group.iter().map(|&(_, face)| face));
+        centers.push(face_centroid(mesh, &region, normal, ledger, control)?);
+    }
+    Err(invalid(format!(
+        "face_frame matched {} disconnected regions (centers: {centers:.6?}); narrow the selector or set allow_multi_region: true",
+        centers.len()
+    )))
 }
 
 struct Workplane {

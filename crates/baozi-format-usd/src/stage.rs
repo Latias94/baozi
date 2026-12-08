@@ -396,6 +396,8 @@ impl Projection<'_> {
                 }
             }
             let node = parent.ok_or_else(|| invalid("expected a projected node"))?;
+            self.scene[node].is_site = prim_type == "Xform"
+                && matches!(prim.value("baozi:isSite"), Some(Value::Bool(true)));
             self.scene[node].visible = authored_visible
                 || rigid
                     && matches!(

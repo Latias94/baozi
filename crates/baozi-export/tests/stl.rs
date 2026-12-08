@@ -19,6 +19,28 @@ fn triangle() -> Primitive {
     Primitive::new(TopologyKind::Triangles, TRIANGLE.to_vec().into())
 }
 
+#[test]
+fn stl_writes_only_unplaced_and_manufacturable_geometry() {
+    use baozi_core::GeometryRoleFlags as Roles;
+
+    let mut scene = scene_with(vec![triangle()]);
+    let node = scene.add_root_node(Node::new());
+    for role in [
+        Roles::STRUCTURAL_VISUAL,
+        Roles::DECAL_OVERLAY,
+        Roles::COLLIDER_ONLY,
+    ] {
+        let mesh = MeshId(scene.meshes.len() as u32);
+        scene.meshes.push(LogicalMesh::new(vec![triangle()]));
+        let instance = scene.add_mesh_instance(node, mesh).unwrap();
+        scene[instance].collision_role = role;
+    }
+    let (bytes, _) = Exporter::default()
+        .export_to_bytes("part.stl", &scene)
+        .unwrap();
+    assert_eq!(binary_facets(&bytes).len(), 2);
+}
+
 fn affine(scale: [f32; 3], offset: [f32; 3]) -> AuthoredTransform {
     let [x, y, z] = scale;
     let [tx, ty, tz] = offset;

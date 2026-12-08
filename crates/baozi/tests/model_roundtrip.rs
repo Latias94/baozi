@@ -443,6 +443,7 @@ fn cylinder_cut_across_wrap_keeps_uv_branches_through_glb() {
                 radius_top: 1.0,
                 height: 3.0,
                 segments: 24,
+                circumscribed: false,
             },
         )
         .define(

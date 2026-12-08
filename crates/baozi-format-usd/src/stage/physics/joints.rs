@@ -1,5 +1,6 @@
 use baozi_core::{
-    AuthoredTransform64, JointLimits, JointMimic, KinematicJoint, KinematicJointKind, NodeId, Scene,
+    AuthoredTransform64, JointActuator, JointActuatorMode, JointLimits, JointMimic, KinematicJoint,
+    KinematicJointKind, NodeId, Scene,
 };
 use baozi_import::{DecodeBudget, ImportContext, ImportError};
 use glam::{DMat4, DVec3};
@@ -121,6 +122,16 @@ fn read(prim: &Prim<'_>, units: Units) -> Result<Option<KinematicJoint>, ImportE
         _ => return Err(invalid("unsupported joint schema")),
     };
     let mut joint = KinematicJoint::new(prim.name.as_ref(), kind, [0.0; 3]);
+    joint.armature = scalar(prim, "baozi:jointArmature")?.or(scalar(prim, "physxJoint:armature")?
+        .map(|value| {
+            value
+                * units.kilograms
+                * if kind == KinematicJointKind::Revolute {
+                    units.meters.powi(2)
+                } else {
+                    1.0
+                }
+        }));
     if kind == KinematicJointKind::Fixed {
         joint.axis = tuple(prim, "baozi:jointAxis", joint.axis)?;
         return Ok(Some(joint));
@@ -182,6 +193,28 @@ fn drive(
     units: Units,
 ) -> Result<(), ImportError> {
     let name = if angular { "angular" } else { "linear" };
+    joint.damping = scalar(prim, "baozi:jointDamping")?;
+    joint.stiffness = scalar(prim, "baozi:jointStiffness")?;
+    if let Some(limits) = &mut joint.limits {
+        limits.effort = scalar(prim, "baozi:jointEffort")?;
+    }
+    let mode = match authored(prim, "baozi:actuatorMode").map(Value::text) {
+        None => None,
+        Some(Some("passive")) => Some(JointActuatorMode::Passive),
+        Some(Some("position")) => Some(JointActuatorMode::Position),
+        Some(Some("velocity")) => Some(JointActuatorMode::Velocity),
+        Some(Some("torque")) => Some(JointActuatorMode::Torque),
+        _ => return Err(invalid("invalid baozi:actuatorMode")),
+    };
+    if let Some(mode) = mode {
+        let mut actuator = JointActuator::new(mode);
+        actuator.kp = scalar(prim, "baozi:actuatorKp")?;
+        actuator.kd = scalar(prim, "baozi:actuatorKd")?;
+        actuator.gear = scalar(prim, "baozi:actuatorGear")?;
+        actuator.effort = scalar(prim, "baozi:actuatorEffort")?;
+        joint.actuator = Some(actuator);
+        return Ok(());
+    }
     if !has_schema(prim, &format!("PhysicsDriveAPI:{name}")) {
         return Ok(());
     }
@@ -199,21 +232,37 @@ fn drive(
             value * units.kilograms
         }
     };
-    joint.damping = scalar(prim, &field("damping"))?.map(convert);
-    joint.stiffness = scalar(prim, &field("stiffness"))?.map(convert);
-    if let Some(value) = authored(prim, &field("maxForce")) {
+    let damping = scalar(prim, &field("damping"))?.map(convert);
+    let stiffness = scalar(prim, &field("stiffness"))?.map(convert);
+    let effort = if let Some(value) = authored(prim, &field("maxForce")) {
         let force = value
             .number()
             .filter(|&value| value >= 0.0)
             .ok_or_else(|| invalid("invalid joint drive maxForce"))?;
-        if force.is_finite() {
-            let limits = joint
-                .limits
-                .as_mut()
-                .ok_or_else(|| invalid("effort limit requires bounded joint motion"))?;
-            limits.effort =
-                Some(force * units.kilograms * units.meters.powi(if angular { 2 } else { 1 }));
+        force
+            .is_finite()
+            .then(|| force * units.kilograms * units.meters.powi(if angular { 2 } else { 1 }))
+    } else {
+        None
+    };
+    if boolean(prim, "baozi:passiveJointDrive", false)? {
+        joint.damping = damping;
+        joint.stiffness = stiffness;
+        if let Some(limits) = &mut joint.limits {
+            limits.effort = effort;
         }
+    } else {
+        let mut actuator = JointActuator::new(if stiffness.is_some_and(|kp| kp > 0.0) {
+            JointActuatorMode::Position
+        } else if damping.is_some_and(|kd| kd > 0.0) {
+            JointActuatorMode::Velocity
+        } else {
+            JointActuatorMode::Torque
+        });
+        actuator.kp = stiffness;
+        actuator.kd = damping;
+        actuator.effort = effort;
+        joint.actuator = Some(actuator);
     }
     Ok(())
 }

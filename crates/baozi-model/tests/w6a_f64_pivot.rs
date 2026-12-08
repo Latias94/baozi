@@ -133,7 +133,8 @@ fn link_local_offsets_keep_all_digits_under_a_distant_rotated_parent() {
     let scene = build(&json!({
         "schema_version": 1,
         "defs": {"solid": {"op": "box", "size": [1, 1, 1]}},
-        "roots": [{"name": "pivot", "transform": {"translate": [10000000, 0, 0], "rotate_deg": [0, 0, 90]},
+        "roots": [{"name": "pivot", "rigid_body": {"kind": "static"},
+            "transform": {"translate": [10000000, 0, 0], "rotate_deg": [0, 0, 90]},
             "children": [
                 {"name": "carriage", "source": "solid", "transform": {"translate": [0, 0.027, 0]},
                  "rigid_body": {"kind": "dynamic", "mass_kg": 1}, "joint": {"name": "travel", "kind": "prismatic"},

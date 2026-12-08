@@ -51,6 +51,9 @@ pub struct Node {
     /// fold its frame into its children when the node has no physics or mesh bindings.
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_false"))]
     pub transform_pivot: bool,
+    /// Identifies a named, massless reference frame, such as a tool center point.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "is_false"))]
+    pub is_site: bool,
     /// Mesh instances owned by this node. Each instance points back to this node.
     pub mesh_instances: Vec<MeshInstanceId>,
     /// Cameras placed by this node. A camera ID may appear once here and on other nodes.
@@ -88,6 +91,7 @@ impl Default for Node {
             transform: AuthoredTransform::default(),
             transform_f64: None,
             transform_pivot: false,
+            is_site: false,
             mesh_instances: Vec::new(),
             cameras: Vec::new(),
             lights: Vec::new(),

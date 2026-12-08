@@ -91,6 +91,7 @@ fn external_link() -> (Value, MemoryAssetResolver) {
         &mut NoopAssetResolver,
     )
     .unwrap();
+    external.mesh_instances[0].collision_role = CollisionRole::Visual;
     external.mesh_instances[1].collision_role = CollisionRole::Collision;
     external.mesh_instances[2].collision_role = CollisionRole::VisualAndCollision;
     let mut resolver = MemoryAssetResolver::new();
@@ -328,15 +329,17 @@ fn metric_inertia_follows_the_delivered_axes_under_a_rotated_parent() {
 }
 
 #[test]
-fn joint_only_trs_preserves_a_small_offset_under_a_distant_parent() {
+fn joint_trs_preserves_a_small_offset_under_a_distant_parent() {
     let scene = compile(
         &json!({
             "schema_version": 1,
             "defs": {"unit": {"op": "box", "size": [1, 1, 1]}},
             "roots": [{
                 "source": "unit", "transform": {"translate": [16_777_217, 0, 0]},
+                "rigid_body": {"kind": "static"},
                 "children": [{
                     "source": "unit", "name": "hinge", "transform": {"translate": [0.25, 0, 0]},
+                    "rigid_body": {"kind": "dynamic", "mass_kg": 1},
                     "joint": {"name": "hinge", "kind": "revolute"}
                 }]
             }]
@@ -413,15 +416,16 @@ fn reflected_prismatic_joint_retains_its_authored_world_direction() {
     let mut document = json!({
         "schema_version": 1,
         "defs": {"unit": {"op": "box", "size": [1, 1, 1]}},
-        "roots": [{"source": "unit", "children": [{
+        "roots": [{"source": "unit", "rigid_body": {"kind": "static"}, "children": [{
             "source": "unit", "name": "moving", "transform": {"scale": [-1, 1, 1]},
             "joint": {"name": "slider", "kind": "prismatic", "axis": [1, 0, 0]}
         }]}]
     });
-    for rigid in [false, true] {
-        if rigid {
-            document["roots"][0]["children"][0]["rigid_body"] = json!({"kind": "static"});
-        }
+    for body in [
+        json!({"kind": "static"}),
+        json!({"kind": "dynamic", "mass_kg": 1}),
+    ] {
+        document["roots"][0]["children"][0]["rigid_body"] = body;
         let scene = compile(&document, &mut NoopAssetResolver).unwrap();
         let moving = named(&scene, "moving");
         let rest = world_frame(&scene, moving);
@@ -445,21 +449,18 @@ fn reflected_angular_joints_preserve_the_authored_rotation_sense() {
             "unit": {"op": "box", "size": [1, 1, 1]},
             "shifted": {"op": "transform", "source": "unit", "transform": {"translate": [1, 0, 0]}}
         },
-        "roots": [{"source": "unit", "children": [{
+        "roots": [{"source": "unit", "rigid_body": {"kind": "static"}, "children": [{
             "source": "shifted", "name": "moving", "transform": {"scale": [-1, 1, 1]},
             "joint": {"name": "hinge", "kind": "revolute", "axis": [0, 0, 1]}
         }]}]
     });
     for kind in ["revolute", "continuous"] {
         document["roots"][0]["children"][0]["joint"]["kind"] = json!(kind);
-        document["roots"][0]["children"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("rigid_body");
-        for rigid in [false, true] {
-            if rigid {
-                document["roots"][0]["children"][0]["rigid_body"] = json!({"kind": "static"});
-            }
+        for body in [
+            json!({"kind": "static"}),
+            json!({"kind": "dynamic", "mass_kg": 1}),
+        ] {
+            document["roots"][0]["children"][0]["rigid_body"] = body;
             let scene = compile(&document, &mut NoopAssetResolver).unwrap();
             let moving = named(&scene, "moving");
             let rest = world_frame(&scene, moving);

@@ -238,7 +238,7 @@ impl Evaluator<'_, '_> {
                 kind,
                 margin_m,
                 segments,
-            } => self.collision_proxy(source, *kind, *margin_m, *segments),
+            } => self.collision_proxy(name, source, *kind, *margin_m, *segments),
             NodeDef::ExternalSolid {
                 logical_ref,
                 node_filter,
@@ -292,19 +292,13 @@ impl Evaluator<'_, '_> {
                 let engine = engine.unwrap_or(self.options.default_engine);
                 let left_value = self.eval(left)?;
                 let right_value = self.eval(right)?;
-                let mut placed_left = self.boolean_operand(&left_value, engine)?;
-                let mut placed_right = self.boolean_operand(&right_value, engine)?;
-                placed_left.stamp_origin(left, &mut self.ledger, self.control)?;
-                placed_right.stamp_origin(right, &mut self.ledger, self.control)?;
-                let solid = placed_left.boolean(
-                    &placed_right,
+                self.evaluate_boolean(
+                    [left, right],
+                    [&left_value, &right_value],
                     *op,
                     engine,
-                    &mut self.ledger,
-                    self.control,
-                )?;
-                let bounds = solid.bounds();
-                Ok(Evaluated::new(Shape::Solid(Arc::new(solid)), bounds))
+                    name,
+                )
             }
             _ => unreachable!("primitive operations are handled before graph operations"),
         }
@@ -372,7 +366,7 @@ impl Evaluator<'_, '_> {
         Ok(group(children))
     }
 
-    fn boolean_operand(
+    pub(super) fn boolean_operand(
         &mut self,
         value: &Evaluated,
         engine: CsgEngineKind,

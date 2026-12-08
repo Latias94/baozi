@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write;
 
-use baozi_core::{KinematicJointKind, Scene};
+use baozi_core::{JointActuatorMode, KinematicJointKind, Scene};
 
 use super::robotics::{self, Joint, Link, MeshAsset, Numbers, Target, XmlAttr};
 use crate::{ExportContext, ExportError, ExportFormatInfo, FormatExporter};
@@ -27,6 +27,7 @@ impl FormatExporter for MjcfExporter {
                 "MJCF requires at least one root body",
             ));
         }
+        validate_joint_endpoints(scene, ctx)?;
         let links = robotics::project(scene, Target::Mjcf, ctx)?;
         validate_links(&links, ctx)?;
         writeln!(writer, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")?;
@@ -45,6 +46,18 @@ impl FormatExporter for MjcfExporter {
                 ctx.check_cancelled()?;
                 close_body(&mut open, writer)?;
             }
+            if link.is_site {
+                writeln!(
+                    writer,
+                    "{:indent$}<site name=\"{}\" pos=\"{}\" quat=\"{}\"/>",
+                    "",
+                    XmlAttr(&link.name),
+                    Numbers(link.pose.translation),
+                    Numbers(link.pose.rotation),
+                    indent = 4 + 2 * open.len(),
+                )?;
+                continue;
+            }
             write_body(scene, link, 4 + 2 * open.len(), ctx, writer)?;
             open.push(index);
         }
@@ -53,11 +66,126 @@ impl FormatExporter for MjcfExporter {
             close_body(&mut open, writer)?;
         }
         writeln!(writer, "  </worldbody>")?;
+        write_actuators(&links, ctx, writer)?;
         write_couplings(&links, ctx, writer)?;
         write_exclusions(scene, &links, ctx, writer)?;
         writeln!(writer, "</mujoco>")?;
         Ok(())
     }
+}
+
+fn validate_joint_endpoints(scene: &Scene, ctx: &ExportContext<'_>) -> Result<(), ExportError> {
+    let mut site_names = HashSet::new();
+    for node in &scene.nodes {
+        ctx.check_cancelled()?;
+        if node.is_site && !site_names.insert(node.name.as_deref()) {
+            return Err(ExportError::invalid_data("MJCF requires unique site names"));
+        }
+        let Some(joint) = node
+            .joint
+            .as_ref()
+            .filter(|joint| joint.kind != KinematicJointKind::Fixed)
+        else {
+            continue;
+        };
+        for (side, link) in [
+            ("parent", node.parent.map(|id| &scene[id])),
+            ("child", Some(node)),
+        ] {
+            if !link
+                .and_then(|node| node.rigid_body)
+                .is_some_and(|body| body.is_valid())
+            {
+                return Err(ExportError::unsupported(
+                    "physics.joint_on_non_rigid_pivot",
+                    format!(
+                        "MJCF movable joint {:?} requires a valid rigid body on its {side} link. Set virtual_inertia for a massless pivot",
+                        joint.name
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_actuators(
+    links: &[Link<'_>],
+    ctx: &mut ExportContext<'_>,
+    writer: &mut dyn Write,
+) -> Result<(), ExportError> {
+    let mut open = false;
+    for joint in links.iter().filter_map(|link| link.joint.as_ref()) {
+        ctx.check_cancelled()?;
+        let Some(authored) = joint.authored.filter(|j| j.mimic.is_none()) else {
+            continue;
+        };
+        let Some(actuator) = authored.actuator else {
+            continue;
+        };
+        let kind = match actuator.mode {
+            JointActuatorMode::Position => "position",
+            JointActuatorMode::Velocity => "velocity",
+            JointActuatorMode::Torque => "motor",
+            JointActuatorMode::Passive => continue,
+            _ => return Err(ExportError::invalid_data("unsupported MJCF actuator mode")),
+        };
+        let effort = actuator.effort.or(joint.effort);
+        if effort == Some(0.0) {
+            ctx.warn_loss(
+                "mjcf.zero_actuator_effort",
+                format!(
+                    "MJCF omits the zero-effort actuator on joint {:?}",
+                    joint.name
+                ),
+            )?;
+            continue;
+        }
+        if !open {
+            writeln!(writer, "  <actuator>")?;
+            open = true;
+        }
+        write!(writer, "    <{kind} joint=\"{}\"", XmlAttr(&joint.name))?;
+        let kp = (kind == "position").then_some(actuator.kp).flatten();
+        let kv = match actuator.mode {
+            JointActuatorMode::Position => actuator.kd,
+            JointActuatorMode::Velocity => actuator.kd.or(actuator.kp),
+            _ => None,
+        };
+        for (attribute, value) in [("kp", kp), ("kv", kv), ("gear", actuator.gear)] {
+            if let Some(value) = value {
+                write!(writer, " {attribute}=\"{value}\"")?;
+            }
+        }
+        if let Some(effort) = effort {
+            write!(writer, " forcerange=\"{}\"", Numbers([-effort, effort]))?;
+        }
+        let gear = actuator.gear.unwrap_or(1.0);
+        let control = match actuator.mode {
+            JointActuatorMode::Position => joint.limits.map(|l| [l.lower * gear, l.upper * gear]),
+            JointActuatorMode::Velocity => joint
+                .velocity
+                .filter(|&v| v > 0.0)
+                .map(|v| [-v * gear, v * gear]),
+            JointActuatorMode::Torque => effort.map(|f| [-f, f]),
+            _ => None,
+        };
+        if let Some(mut range) = control {
+            range.sort_by(f64::total_cmp);
+            if !range.iter().all(|v| v.is_finite()) || range[0] >= range[1] {
+                return Err(ExportError::invalid_data(format!(
+                    "MJCF actuator control range for joint {:?} must have finite increasing bounds",
+                    joint.name
+                )));
+            }
+            write!(writer, " ctrlrange=\"{}\"", Numbers(range))?;
+        }
+        writeln!(writer, "/>")?;
+    }
+    if open {
+        writeln!(writer, "  </actuator>")?;
+    }
+    Ok(())
 }
 
 fn write_couplings(
@@ -175,11 +303,20 @@ fn validate_links(links: &[Link<'_>], ctx: &mut ExportContext<'_>) -> Result<(),
                     link.name
                 )));
             }
-            if joint.effort.is_some() || joint.velocity.is_some() {
+            let active = joint
+                .authored
+                .filter(|j| j.mimic.is_none())
+                .and_then(|j| j.actuator)
+                .filter(|a| a.mode != JointActuatorMode::Passive);
+            if joint.effort.is_some_and(|effort| {
+                active.is_none_or(|a| a.effort.is_some_and(|value| value != effort))
+            }) || joint.velocity.is_some()
+                && !active.is_some_and(|a| a.mode == JointActuatorMode::Velocity)
+            {
                 ctx.warn_loss(
                     "mjcf.joint_actuator_limits",
                     format!(
-                        "MJCF export omits effort or velocity limits for joint {:?}",
+                        "MJCF requires a compatible actuator to express effort or velocity limits for joint {:?}",
                         joint.name
                     ),
                 )?;
@@ -331,15 +468,10 @@ fn write_body(
             }
             let massless = group == 0 && mesh.contact == [0, 0];
             let physics = mesh.material.and_then(|id| scene[id].physics);
-            let sliding =
-                physics.and_then(|physics| physics.dynamic_friction.or(physics.static_friction));
-            if let Some([source_sliding, torsion, rolling]) =
-                robotics::geom_friction(scene, mesh.instance)
+            if let Some([sliding, torsion, rolling]) =
+                robotics::geom_friction(scene, mesh.instance, physics.unwrap_or_default(), massless)
             {
-                let sliding = sliding.unwrap_or(f64::from(source_sliding));
                 write!(writer, " friction=\"{sliding} {torsion} {rolling}\"")?;
-            } else if !massless && let Some(sliding) = sliding {
-                write!(writer, " friction=\"{sliding} 0.005 0.0001\"")?;
             }
             if !massless && let Some(restitution) = physics.and_then(|physics| physics.restitution)
             {
@@ -391,6 +523,7 @@ fn write_joint(
             ("damping", authored.damping),
             ("frictionloss", authored.friction),
             ("stiffness", authored.stiffness),
+            ("armature", authored.armature),
         ] {
             if let Some(value) = value {
                 write!(writer, " {attribute}=\"{value}\"")?;

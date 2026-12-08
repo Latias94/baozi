@@ -60,6 +60,40 @@ fn triangle() -> Primitive {
     Primitive::new(TopologyKind::Triangles, TRIANGLE.to_vec().into())
 }
 
+#[test]
+fn manufacturing_build_omits_overlays_and_collision_proxies() {
+    use baozi_core::GeometryRoleFlags as Roles;
+
+    let mut solid = Primitive::new(
+        TopologyKind::Triangles,
+        vec![
+            [0.0_f64, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ]
+        .into(),
+    );
+    solid.indices = Some(vec![0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3]);
+    let mut scene = native(vec![solid.clone()]);
+    let root = scene.add_root_node(Node::new());
+    let mesh = scene.meshes_iter().next().unwrap().0;
+    scene.add_mesh_instance(root, mesh).unwrap();
+    let card = scene.add_mesh(LogicalMesh::new(vec![triangle()]));
+    let proxy = scene.add_mesh(LogicalMesh::new(vec![solid]));
+    for (mesh, role) in [(card, Roles::DECAL_OVERLAY), (proxy, Roles::COLLIDER_ONLY)] {
+        let instance = scene.add_mesh_instance(root, mesh).unwrap();
+        scene[instance].collision_role = role;
+    }
+
+    let (package, _) = exporter(ExportMode::Lenient)
+        .export_to_bytes("part.3mf", &scene)
+        .unwrap();
+    let imported = import(&package);
+    assert_eq!(imported.meshes.len(), 1);
+    assert_eq!(imported.meshes[0].primitives[0].face_count(), 4);
+}
+
 fn native(primitives: Vec<Primitive>) -> Scene {
     let mut scene = Scene::new();
     scene.space = SceneSpace::BLENDER;

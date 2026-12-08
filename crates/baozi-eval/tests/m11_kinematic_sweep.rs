@@ -779,7 +779,7 @@ fn sweep_validates_config_and_reports_linear_steps_in_meters() {
     let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();
     assert_eq!(report.max_step_m, Some(0.005));
 
-    for invalid in [1, 34] {
+    for invalid in [1, 257] {
         config.samples_per_joint = invalid;
         assert!(matches!(
             analyze_kinematic_sweep(&scene, &config, None),

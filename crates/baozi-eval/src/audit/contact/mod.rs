@@ -8,6 +8,7 @@ use crate::{EvalError, ScenePose, WidePose, check_cancelled, checkpoint};
 use super::{AuditReport, AuditSeverity};
 
 mod bvh;
+mod cavity;
 mod classify;
 mod collect;
 mod control;
@@ -22,6 +23,7 @@ mod report;
 mod shells;
 mod tri_tri;
 
+pub use cavity::ColliderProxySealsCavity;
 pub use mating::ContactMatingExemption;
 pub use report::{
     ContactAnalysis, ContactAuditReport, ContactBody, ContactClassification, ContactDiagnostics,
@@ -88,8 +90,8 @@ impl Default for ContactAuditConfig {
 
 /// Analyzes contacts at the authored rest pose, irrespective of the audit opt-in flag.
 ///
-/// Each link contributes its explicit collision instances when it has any, or its visual
-/// instances otherwise. The selected instances use inherited visibility. The audit compares
+/// Each link contributes its explicit collision instances when it has any, or its structural
+/// visual instances otherwise. The selected instances use inherited visibility. The audit compares
 /// distinct links, so overlapping pieces of one rigid link's collision shape are allowed.
 ///
 /// Returns an error for cancellation, invalid thresholds, or incompatible scene data. The report
@@ -101,11 +103,11 @@ pub fn analyze_scene_contacts(
 ) -> Result<ContactAnalysis, EvalError> {
     analyze(
         scene,
-        None,
-        None,
+        (None, None),
         config,
         config.max_memory_bytes,
         None,
+        true,
         cancellation,
     )
 }
@@ -126,6 +128,7 @@ pub fn analyze_pose_contacts(
         config,
         config.max_memory_bytes,
         None,
+        true,
         cancellation,
     )
 }
@@ -136,26 +139,27 @@ pub(super) fn analyze_pose_contacts_with_memory(
     config: &ContactAuditConfig,
     memory_limit: usize,
     observer: Option<&mut IntersectionObserver<'_>>,
+    check_cavity: bool,
     cancellation: Option<&CancellationToken>,
 ) -> Result<ContactAnalysis, EvalError> {
     analyze(
         scene,
-        Some(pose),
-        None,
+        (Some(pose), None),
         config,
         memory_limit,
         observer,
+        check_cavity,
         cancellation,
     )
 }
 
 fn analyze(
     scene: &Scene,
-    pose: Option<&ScenePose>,
-    wide: Option<&WidePose<'_>>,
+    (pose, wide): (Option<&ScenePose>, Option<&WidePose<'_>>),
     config: &ContactAuditConfig,
     memory_limit: usize,
-    observer: Option<&mut IntersectionObserver<'_>>,
+    mut observer: Option<&mut IntersectionObserver<'_>>,
+    check_cavity: bool,
     cancellation: Option<&CancellationToken>,
 ) -> Result<ContactAnalysis, EvalError> {
     check_cancelled(cancellation)?;
@@ -200,19 +204,41 @@ fn analyze(
             .transpose()?;
         let wide = wide.or(built.as_ref()).expect("wide pose is available");
         let pose_bytes = work.bytes;
+        let mut candidates = cavity::Candidates::default();
         collect::run(
             sources,
             (sampled, wide),
             units,
             config,
             &mut analysis,
-            observer,
+            &mut |pair, owners, bodies, work| {
+                if let Some(observer) = observer.as_deref_mut() {
+                    observer(pair, owners).map_err(Stop::occurrence)?;
+                }
+                if check_cavity {
+                    candidates.record(scene, pair, owners, bodies, work);
+                }
+                Ok(())
+            },
             &mut work,
         )
         .map_err(Stop::into_eval)?;
-        // Extraction and pair work have released their geometry and scratch buffers.
-        // Labels share only the remaining budget with the retained report and the pose.
-        work.bytes = pose_bytes + analysis.bytes().expect("retained bytes were charged");
+        let report_bytes = analysis.bytes().expect("retained bytes were charged");
+        work.bytes = pose_bytes + report_bytes + candidates.bytes();
+        let remaining_pairs = config.max_candidate_pairs - analysis.report.candidate_pairs;
+        match candidates.first_proven(
+            scene,
+            (sampled, wide, units),
+            config,
+            remaining_pairs,
+            &mut work,
+        ) {
+            Ok(cavity) => analysis.report.collider_proxy_seals_cavity = cavity,
+            Err(Stop::Budget | Stop::TriangleChecks | Stop::Invalid(_)) => (),
+            Err(stop) => return Err(stop.into_eval()),
+        }
+        // All geometry and scratch storage have been released before retaining labels.
+        work.bytes = pose_bytes + report_bytes;
         match retain_body_labels(sources, &mut analysis.report, &mut work) {
             Ok(()) | Err(Stop::Budget) => (),
             Err(stop) => return Err(stop.into_eval()),
@@ -389,11 +415,11 @@ pub(crate) fn analyze_wide_contacts(
 ) -> Result<ContactAnalysis, EvalError> {
     analyze(
         scene,
-        Some(pose),
-        Some(wide),
+        (Some(pose), Some(wide)),
         config,
         preview_memory_bytes.min(config.max_memory_bytes),
         None,
+        true,
         cancellation,
     )
 }
@@ -431,6 +457,7 @@ fn count_bodies(sources: MeshSources<'_>, work: &mut Work<'_>) -> WorkResult<Con
 }
 
 pub(super) fn findings(
+    scene: &Scene,
     report: &mut AuditReport,
     contact: ContactAuditReport,
     config: &ContactAuditConfig,
@@ -454,6 +481,24 @@ pub(super) fn findings(
             message,
             None,
             None,
+        );
+    }
+    if let Some(cavity) = &contact.collider_proxy_seals_cavity {
+        let [a, b] = cavity.links.map(|id| {
+            let node = scene.node(id);
+            DiagnosticLabel(
+                node.and_then(|node| node.name.as_deref())
+                    .unwrap_or("unnamed link"),
+                128,
+            )
+        });
+        let [x, y, z] = cavity.witness_m;
+        report.push_finding(
+            AuditSeverity::Warning,
+            ColliderProxySealsCavity::CODE,
+            format!("Collision proxy geometry intersects between {a} and {b} near world ({x:.6}, {y:.6}, {z:.6}) m even though their structural surfaces have clearance."),
+            None,
+            Some(cavity.hint.to_string()),
         );
     }
     let budget_incomplete = contact.budget_incomplete || contact.unexamined_pairs != 0;

@@ -1,4 +1,4 @@
-use baozi_core::{JointLimits, JointMimic, KinematicJoint};
+use baozi_core::{JointActuator, JointLimits, JointMimic, KinematicJoint};
 use serde::{Deserialize, Serialize};
 
 use super::{InstanceNode, NodeDef, Recipe, is_default};
@@ -8,7 +8,7 @@ use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::math::normalize;
 
-pub use baozi_core::{KinematicJointKind, RigidBodyKind};
+pub use baozi_core::{JointActuatorMode, KinematicJointKind, RigidBodyKind};
 
 /// Rigid-body mode and optional mass properties authored for a link.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -87,6 +87,48 @@ impl JointMimicDef {
     }
 }
 
+/// Actuator settings for a movable joint.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JointActuatorDef {
+    /// The quantity commanded by the actuator.
+    #[serde(with = "actuator_mode")]
+    pub mode: JointActuatorMode,
+    /// Finite nonnegative proportional gain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kp: Option<f64>,
+    /// Finite nonnegative velocity feedback or damping gain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kd: Option<f64>,
+    /// Finite nonzero signed transmission ratio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gear: Option<f64>,
+    /// Finite nonnegative effort limit, in newtons or newton-meters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<f64>,
+}
+
+impl JointActuatorDef {
+    fn lower(self) -> JointActuator {
+        let mut actuator = JointActuator::new(self.mode);
+        actuator.kp = self.kp;
+        actuator.kd = self.kd;
+        actuator.gear = self.gear;
+        actuator.effort = self.effort;
+        actuator
+    }
+
+    fn normalize(&mut self) -> Result<(), ModelError> {
+        normalize_numbers(
+            self.kp
+                .iter_mut()
+                .chain(&mut self.kd)
+                .chain(&mut self.gear)
+                .chain(&mut self.effort),
+        )
+    }
+}
+
 /// A joint connecting a placement to its parent link.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -111,6 +153,12 @@ pub struct JointAuthoringDef {
     /// Optional finite nonnegative spring stiffness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stiffness: Option<f64>,
+    /// Optional finite nonnegative reflected joint inertia.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub armature: Option<f64>,
+    /// Optional actuator settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actuator: Option<Box<JointActuatorDef>>,
     /// Optional coupling that drives this joint from a leader joint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mimic: Option<JointMimicDef>,
@@ -129,6 +177,12 @@ impl JointAuthoringDef {
         joint.damping = self.damping;
         joint.friction = self.friction;
         joint.stiffness = self.stiffness;
+        joint.armature = self.armature;
+        joint.actuator = self
+            .actuator
+            .as_deref()
+            .copied()
+            .map(JointActuatorDef::lower);
         joint.mimic = self
             .mimic
             .as_ref()
@@ -136,7 +190,7 @@ impl JointAuthoringDef {
             .transpose()?;
         if !joint.is_valid() {
             return Err(invalid(
-                "joint requires a name, finite axis, ordered bounds and nonnegative dynamics",
+                "joint requires a name, finite axis, ordered bounds, nonnegative dynamics and valid actuator settings",
             ));
         }
         Ok(joint)
@@ -148,13 +202,17 @@ impl JointAuthoringDef {
                 .iter_mut()
                 .chain(&mut self.damping)
                 .chain(&mut self.friction)
-                .chain(&mut self.stiffness),
+                .chain(&mut self.stiffness)
+                .chain(&mut self.armature),
         )?;
         if let Some(limits) = &mut self.limits {
             limits.normalize()?;
         }
         if let Some(mimic) = &mut self.mimic {
             normalize_numbers([&mut mimic.multiplier, &mut mimic.offset])?;
+        }
+        if let Some(actuator) = &mut self.actuator {
+            actuator.normalize()?;
         }
         self.lower().map(|_| ())
     }
@@ -350,3 +408,4 @@ macro_rules! kind_tokens {
 
 kind_tokens!(rigid_kind, RigidBodyKind, Dynamic => "dynamic", Kinematic => "kinematic", Static => "static");
 kind_tokens!(joint_kind, KinematicJointKind, Fixed => "fixed", Revolute => "revolute", Continuous => "continuous", Prismatic => "prismatic");
+kind_tokens!(actuator_mode, JointActuatorMode, Passive => "passive", Position => "position", Velocity => "velocity", Torque => "torque");

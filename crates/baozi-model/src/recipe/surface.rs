@@ -25,6 +25,9 @@ pub enum FrameSpec {
         /// Local +Y hint. Defaults to the recipe's up axis.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         up: Option<Vec3D>,
+        /// Allow one frame to span disconnected coplanar regions.
+        #[serde(default, skip_serializing_if = "super::is_default")]
+        allow_multi_region: bool,
     },
     /// Reuses a named socket's position and axes.
     Socket {

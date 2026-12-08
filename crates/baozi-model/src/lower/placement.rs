@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use baozi_core::{CollisionRole, MeshInstanceId, Node, NodeId, SceneSpace};
+use baozi_core::{GeometryRoleFlags, MeshInstanceId, Node, NodeId, SceneSpace};
 
 use super::{SceneLowerer, core_matrix, core_trs, geometry, node_matrix, scene_error};
 use crate::budget::overflow;
@@ -14,7 +14,6 @@ use crate::external::{
 use crate::material::MaterialSlotId;
 use crate::math::{IDENTITY, Mat4D, det3, dot, invert_affine, mul};
 use crate::ops::decal::card::DecalCard;
-use crate::ops::surface_atlas::buffer;
 use crate::socket::Socket;
 
 mod link;
@@ -27,6 +26,7 @@ struct Context<'a> {
     pending: Mat4D,
     inherited_material: Option<MaterialSlotId>,
     explicit_material: bool,
+    has_collision_proxy: bool,
     reconcile_mating: bool,
     scaled_ancestor: bool,
     path: &'a str,
@@ -70,11 +70,16 @@ pub(super) enum LinkGeometryRole {
 }
 
 impl LinkGeometryRole {
-    pub(super) fn map_role(self, source: CollisionRole) -> Option<CollisionRole> {
+    pub(super) fn map_role(self, source: GeometryRoleFlags) -> Option<GeometryRoleFlags> {
         match self {
             Self::Preserve => Some(source),
-            Self::Visual => source.is_visual().then_some(CollisionRole::Visual),
-            Self::Collision => Some(CollisionRole::Collision),
+            Self::Visual => source
+                .is_visual()
+                .then_some(source & !GeometryRoleFlags::COLLIDER),
+            Self::Collision => {
+                (source.is_collision() || source.is_structural_mass() || source.is_manufacturable())
+                    .then_some(GeometryRoleFlags::COLLIDER_ONLY)
+            }
         }
     }
 }
@@ -120,64 +125,14 @@ impl SceneLowerer<'_> {
     }
 
     fn emit_decal_cards(&mut self) -> Result<(), ModelError> {
-        if self.decal_cards.is_empty() {
-            return Ok(());
-        }
-        let count = self.scene.nodes.len();
-        self.ledger.charge_work(count)?;
-        self.ledger
-            .charge_work(crate::budget::product(self.scene.mesh_instances.len(), 2)?)?;
         self.ledger.charge_work(self.decal_cards.len())?;
-        let mut links = buffer(count, &mut self.ledger)?;
-        links.resize(count, None);
-        let mut owners = buffer(count, &mut self.ledger)?;
-        owners.resize(count, NodeId::new(0));
-        let mut order = buffer(count, &mut self.ledger)?;
-        order.extend_from_slice(&self.scene.roots);
-        let mut next = 0;
-        while let Some(&id) = order.get(next) {
-            self.control.check()?;
-            next += 1;
-            let node = &self.scene[id];
-            let owner = baozi_core::physics::robotics_geometry_parent(node).unwrap_or(id);
-            links[id.index()] = if node.rigid_body.is_some() || node.joint.is_some() {
-                Some(id)
-            } else {
-                node.parent.and_then(|parent| links[parent.index()])
-            };
-            owners[id.index()] = links[id.index()].unwrap_or(owner);
-            order.extend_from_slice(&node.children);
-        }
-        let mut has_collision = buffer(count, &mut self.ledger)?;
-        has_collision.resize(count, false);
-        for instance in &self.scene.mesh_instances {
-            self.control.check()?;
-            has_collision[owners[instance.node.index()].index()] |=
-                instance.collision_role.is_collision();
-        }
-        let mut promote = buffer(count, &mut self.ledger)?;
-        promote.resize(count, false);
-        for card in &self.decal_cards {
-            self.control.check()?;
-            let owner = owners[card.node.index()].index();
-            promote[owner] = !has_collision[owner];
-        }
-        // Contact analysis falls back to visual geometry for owners with no collider.
-        // Make that same physical geometry explicit before attaching visual cards.
-        for instance in &mut self.scene.mesh_instances {
-            self.control.check()?;
-            if promote[owners[instance.node.index()].index()]
-                && instance.collision_role == CollisionRole::Visual
-            {
-                instance.collision_role = CollisionRole::VisualAndCollision;
-            }
-        }
         for card in std::mem::take(&mut self.decal_cards) {
             self.control.check()?;
             let triangles = card.card.triangles.len();
             self.bill_surface((crate::budget::product(triangles, 3)?, triangles))?;
             let mesh = geometry::decal_mesh(&card.card, &card.mat, &mut self.ledger, self.control)?;
-            self.add_mesh(card.node, mesh)?;
+            let instance = self.add_mesh(card.node, mesh)?;
+            self.scene[instance].collision_role = GeometryRoleFlags::DECAL_OVERLAY;
         }
         Ok(())
     }
@@ -193,6 +148,7 @@ impl SceneLowerer<'_> {
                 pending: IDENTITY,
                 inherited_material: None,
                 explicit_material: false,
+                has_collision_proxy: false,
                 reconcile_mating: false,
                 scaled_ancestor: false,
                 path: &path,
@@ -219,6 +175,11 @@ impl SceneLowerer<'_> {
             }
         })?;
         content = content.with_material(placement);
+        if let Some(link) = &placement.link
+            && !link.is_site
+        {
+            content.has_collision_proxy = link.collision.is_some();
+        }
         if !content.explicit_material
             && content.inherited_material.is_some()
             && let Some(link) = &placement.link
@@ -433,6 +394,14 @@ impl SceneLowerer<'_> {
             _ => false,
         };
         let node = context.parent.expect("placement has a scene node");
+        let solid_role = link_role
+            .unwrap_or(if context.has_collision_proxy {
+                LinkGeometryRole::Visual
+            } else {
+                LinkGeometryRole::Preserve
+            })
+            .map_role(GeometryRoleFlags::SOLID_DEFAULT)
+            .expect("procedural solid geometry is retained");
         let actual = &context.exact_node_frame;
         let mut geometry_actual = if link_role.is_some() {
             IDENTITY
@@ -491,11 +460,12 @@ impl SceneLowerer<'_> {
             None
         };
         if let Some(mesh) = key.as_ref().and_then(|key| self.meshes_by_source.get(key)) {
-            return self
+            let instance = self
                 .scene
                 .add_mesh_instance(node, mesh)
-                .map(Some)
-                .map_err(scene_error);
+                .map_err(scene_error)?;
+            self.scene[instance].collision_role = solid_role;
+            return Ok(Some(instance));
         }
         let skin = if let Some(bind) = &placement.skin {
             let skeletons = Arc::clone(&self.skeletons);
@@ -582,7 +552,13 @@ impl SceneLowerer<'_> {
                 if let Some(role) = link_role {
                     self.external_on_link(&external.scene, node, &residual, material, role)?;
                 } else {
-                    self.external(&external.scene, node, &residual, material)?;
+                    self.external(
+                        &external.scene,
+                        node,
+                        &residual,
+                        material,
+                        context.has_collision_proxy,
+                    )?;
                 }
                 return Ok(None);
             }
@@ -601,11 +577,7 @@ impl SceneLowerer<'_> {
                 .insert(key, self.scene[instance].mesh, &mut self.ledger)?;
         }
         self.scene[instance].skin = skin.map(|(id, _)| id);
-        if let Some(role) = link_role {
-            self.scene[instance].collision_role = role
-                .map_role(CollisionRole::Visual)
-                .expect("generated link geometry is retained");
-        }
+        self.scene[instance].collision_role = solid_role;
         Ok(Some(instance))
     }
 

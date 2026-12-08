@@ -360,6 +360,7 @@ pub(super) fn protected_nodes(
         if !node.visible
             || node.rigid_body.is_some()
             || node.joint.is_some()
+            || node.is_site
             || node.transform_pivot
             || is_pinned(&node.metadata)
         {

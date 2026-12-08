@@ -85,11 +85,11 @@ fn gripper(kind: &str, mimic: Value) -> Value {
     json!({
         "schema_version": 1,
         "defs": { "jaw": { "op": "box", "size": [0.02, 0.02, 0.04] } },
-        "roots": [{ "name": "base", "children": [
-            { "name": "right_jaw", "source": "jaw", "joint": {
+        "roots": [{ "name": "base", "rigid_body": {"kind": "static", "virtual_inertia": true}, "children": [
+            { "name": "right_jaw", "source": "jaw", "rigid_body": {"kind": "dynamic", "mass_kg": 1}, "joint": {
                 "name": "right_jaw_joint", "kind": kind, "mimic": mimic
             } },
-            { "name": "left_jaw", "source": "jaw", "joint": {
+            { "name": "left_jaw", "source": "jaw", "rigid_body": {"kind": "dynamic", "mass_kg": 1}, "joint": {
                 "name": "left_jaw_joint", "kind": kind
             } }
         ] }]
@@ -161,9 +161,9 @@ fn bzi_mimic_preserves_units_through_canonical_formatting() {
     ] {
         let source = format!(
             r#"bzi 1
-node {{ name: base, children: [
-    node {{ name: follower, joint: {{ name: coupled, kind: {kind}, mimic: {{ joint: "drive", offset: {units} }} }} }},
-    node {{ name: leader, joint: {{ name: drive, kind: {kind} }} }}
+node {{ name: base, rigid_body: {{ kind: static, virtual_inertia: true }}, children: [
+    node {{ name: follower, rigid_body: {{ kind: dynamic, virtual_inertia: true }}, joint: {{ name: coupled, kind: {kind}, mimic: {{ joint: "drive", offset: {units} }} }} }},
+    node {{ name: leader, rigid_body: {{ kind: dynamic, virtual_inertia: true }}, joint: {{ name: drive, kind: {kind} }} }}
 ] }}
 "#,
         );

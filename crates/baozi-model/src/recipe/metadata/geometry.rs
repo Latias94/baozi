@@ -22,6 +22,7 @@ pub(super) static PLACEMENT: RecordDescriptor = RecordDescriptor::plain(&[
     nullable("rigid_body", rec(R::RigidBody)),
     nullable("joint", rec(R::KinematicJoint)),
     nullable("collision", DEF_REF),
+    opt("site", BOOL, Bool(false)),
 ]);
 
 pub(super) static TRANSFORM: RecordDescriptor = RecordDescriptor::plain(&[

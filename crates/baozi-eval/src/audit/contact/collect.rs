@@ -5,14 +5,22 @@ use baozi_core::NodeId;
 use crate::occurrence::MeshSources;
 use crate::{ScenePose, WidePose};
 
+use super::ContactAuditConfig;
 use super::classify;
 use super::control::{self, Stop, Work, WorkResult};
 use super::extract::{self, Body};
 use super::mating::Relations;
 use super::report::{
-    ContactAnalysis, ContactClassification, ContactPairReport, ContactUnknownReason,
+    ContactAnalysis, ContactBody, ContactClassification, ContactPairReport, ContactUnknownReason,
 };
-use super::{ContactAuditConfig, IntersectionObserver};
+
+pub(super) type PairObserver<'a> = dyn FnMut(
+        &ContactPairReport,
+        [Option<NodeId>; 2],
+        [ContactBody; 2],
+        &mut Work<'_>,
+    ) -> WorkResult<()>
+    + 'a;
 
 pub(super) fn run(
     sources: MeshSources<'_>,
@@ -20,7 +28,7 @@ pub(super) fn run(
     units: f64,
     config: &ContactAuditConfig,
     analysis: &mut ContactAnalysis,
-    observer: Option<&mut IntersectionObserver<'_>>,
+    observer: &mut PairObserver<'_>,
     work: &mut Work<'_>,
 ) -> WorkResult<()> {
     let total = analysis.report.body_count;
@@ -99,7 +107,7 @@ pub(super) fn run(
         config,
         analysis,
         &mut relations,
-        (capacity, &filters),
+        (capacity, &filters, reserve),
         observer,
         work,
     );
@@ -140,8 +148,8 @@ fn classify_pairs(
     config: &ContactAuditConfig,
     analysis: &mut ContactAnalysis,
     relations: &mut Relations,
-    (capacity, filters): (usize, &[[NodeId; 2]]),
-    mut observer: Option<&mut IntersectionObserver<'_>>,
+    (capacity, filters, reserve): (usize, &[[NodeId; 2]], usize),
+    observer: &mut PairObserver<'_>,
     work: &mut Work<'_>,
 ) -> WorkResult<()> {
     let mut checks_exhausted = false;
@@ -195,10 +203,9 @@ fn classify_pairs(
             let links = [body_a.link, body_b.link];
             analysis.record_pair(&report, links);
             analysis.report.status_counts.record(report.classification);
-            if report.classification == ContactClassification::Intersecting
-                && let Some(observer) = observer.as_deref_mut()
-            {
-                observer(&report, owners).map_err(Stop::occurrence)?;
+            if report.classification == ContactClassification::Intersecting {
+                let identities = [left, right].map(|index| analysis.report.bodies[index]);
+                work.leave_available(reserve, |work| observer(&report, owners, identities, work))?;
             }
             retain(&mut analysis.report.pairs, capacity, report);
         }
@@ -477,8 +484,8 @@ mod tests {
                 &ContactAuditConfig::default(),
                 &mut analysis,
                 &mut Relations::default(),
-                (0, &[]),
-                None,
+                (0, &[], 0),
+                &mut |_, _, _, _| Ok(()),
                 &mut pair_work
             )
             .is_ok()

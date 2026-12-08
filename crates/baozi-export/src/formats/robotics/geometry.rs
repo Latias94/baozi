@@ -74,7 +74,8 @@ impl<'a> Projection<'a> {
                 let role = instance.collision_role;
                 let (contact, from_mjcf) = contact_masks(scene, instance);
                 // A visible MJCF geom carries its own contact masks and can supply mass.
-                let combined = self.target.is_mjcf() && from_mjcf && role.is_visual();
+                let combined =
+                    self.target.is_mjcf() && from_mjcf && role.is_visual() && role.is_collision();
                 let collision_only =
                     self.target.is_mjcf() && !role.is_visual() && role.is_collision();
                 let transforms = instance
@@ -108,7 +109,7 @@ impl<'a> Projection<'a> {
                             instance: id,
                             placement_index,
                             contact,
-                            can_fallback: !from_mjcf,
+                            can_fallback: !from_mjcf && role.is_structural_mass(),
                         };
                         let active = surface.contact != [0, 0];
                         if role.is_visual() {
@@ -270,8 +271,7 @@ impl<'a> Projection<'a> {
         let material = dominant.1.map(|Reverse(id)| id);
         let visual = matches!(role, GeometryRole::Visual);
         #[cfg(feature = "format-mjcf")]
-        let source_sliding = geom_friction(self.scene, placement[0].instance)
-            .map(|[sliding, ..]| f64::from(sliding));
+        let geometry_instance = placement[0].instance;
         let settings = |id: Option<MaterialId>| {
             let material = id.map(|id| &self.scene[id]);
             let color = material.filter(|_| visual).and_then(base_color);
@@ -284,13 +284,11 @@ impl<'a> Projection<'a> {
                 #[cfg(feature = "format-mjcf")]
                 Target::Mjcf => {
                     let massless = visual && placement[0].contact == [0, 0];
-                    let sliding = physics.dynamic_friction.or(physics.static_friction);
-                    physics.dynamic_friction = if !massless || source_sliding.is_some() {
-                        sliding.or(source_sliding)
-                    } else {
-                        None
-                    };
+                    let friction = geom_friction(self.scene, geometry_instance, physics, massless);
                     physics.static_friction = None;
+                    physics.dynamic_friction = friction.map(|values| values[0]);
+                    physics.torsional_friction = friction.map(|values| values[1]);
+                    physics.rolling_friction = friction.map(|values| values[2]);
                     if massless {
                         physics.density_kg_m3 = None;
                         physics.restitution = None;
@@ -383,5 +381,8 @@ fn contact_masks(scene: &Scene, instance: &MeshInstance) -> ([i64; 2], bool) {
         || metadata
             .any(|metadata| matches!(metadata.get("mjcf.geom.group"), Some(MetadataValue::Int(_))));
     let default = i64::from(instance.collision_role.is_collision());
+    if default == 0 {
+        return ([0, 0], from_mjcf);
+    }
     (values.map(|value| value.unwrap_or(default)), from_mjcf)
 }

@@ -128,15 +128,19 @@ impl<'a> Model<'a> {
         let mut ids = ResourceIds(3);
         let mut appearance = Appearance::new(scene);
         let mut meshes = Vec::with_capacity(scene.meshes.len());
+        let mut manufacture = vec![None; scene.meshes.len()];
+        for instance in &scene.mesh_instances {
+            ctx.check_cancelled()?;
+            *manufacture[instance.mesh.index()].get_or_insert(false) |=
+                instance.collision_role.is_manufacturable();
+        }
         for (id, mesh) in scene.meshes_iter() {
-            meshes.push(Mesh::plan(
-                id,
-                mesh,
-                &space,
-                &mut appearance,
-                &mut ids,
-                ctx,
-            )?);
+            ctx.check_cancelled()?;
+            meshes.push(if manufacture[id.index()] == Some(false) {
+                Mesh::default()
+            } else {
+                Mesh::plan(id, mesh, &space, &mut appearance, &mut ids, ctx)?
+            });
         }
         let graph = Graph::plan(scene, &meshes, &space, &mut ids, ctx)?;
         appearance.finish(ctx)?;

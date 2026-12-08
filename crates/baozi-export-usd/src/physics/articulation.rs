@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use baozi_core::{NodeId, Scene};
+use baozi_core::{KinematicJointKind, NodeId, Scene};
 use baozi_export::{ExportContext, ExportError};
 
 use crate::layer::{Layer, Value};
@@ -11,13 +11,29 @@ pub(crate) fn roots(scene: &Scene, ctx: &ExportContext<'_>) -> Result<Vec<bool>,
     while let Some((id, first_body)) = pending.pop() {
         ctx.check_cancelled()?;
         let node = &scene[id];
+        let has_body = node.rigid_body.is_some_and(|body| body.is_valid());
+        // Intervening Xforms are folded into the joint frame. The resolved
+        // endpoints must both carry rigid body schemas for movable joints.
+        if let Some(joint) = &node.joint
+            && joint.kind != KinematicJointKind::Fixed
+            && (first_body.is_none() || !has_body)
+        {
+            let side = if has_body { "parent" } else { "child" };
+            return Err(ExportError::unsupported(
+                "physics.joint_on_non_rigid_pivot",
+                format!(
+                    "OpenUSD movable joint {:?} requires a valid rigid body on its {side} link. Set virtual_inertia for a massless pivot",
+                    joint.name
+                ),
+            ));
+        }
         if let Some(root) = first_body
-            && node.rigid_body.is_some()
+            && has_body
             && node.joint.is_some()
         {
             grouped[root.index()] = true;
         }
-        let first_body = first_body.or_else(|| node.rigid_body.map(|_| id));
+        let first_body = first_body.or(has_body.then_some(id));
         pending.extend(node.children.iter().map(|&child| (child, first_body)));
     }
     Ok(grouped)

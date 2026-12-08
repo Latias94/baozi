@@ -115,6 +115,9 @@ impl<'a> Graph<'a> {
             for &instance in &node.mesh_instances {
                 ctx.check_cancelled()?;
                 let item = &scene[instance];
+                if !item.collision_role.is_manufacturable() {
+                    continue;
+                }
                 if !item.metadata.is_empty() {
                     ctx.warn_loss(
                         "3mf.metadata",

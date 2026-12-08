@@ -1417,6 +1417,7 @@ fn randomized_csg_recipe(seed: u64) -> baozi_model::Recipe {
             radius_top: z / 2.,
             height: y,
             segments: 12,
+            circumscribed: false,
         },
     };
     let paint = |source: &str, material: &str| NodeDef::PaintMaterial {

@@ -13,6 +13,7 @@ use super::{
     xml::checked_attribute,
 };
 
+#[derive(Default)]
 pub(super) struct Mesh<'a> {
     pub(super) name: Option<&'a str>,
     pub(super) surfaces: Vec<Surface<'a>>,

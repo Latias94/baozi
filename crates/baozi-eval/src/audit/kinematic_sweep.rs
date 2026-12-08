@@ -6,7 +6,8 @@ use crate::pose::{JointCouplings, evaluate_joint_pose_into, prismatic_axis, vali
 use crate::{EvalError, ScenePose, check_cancelled, checkpoint};
 
 use super::{
-    ContactAuditConfig, ContactAuditReport, ContactClassification, ContactPairReport, contact,
+    ColliderProxySealsCavity, ContactAuditConfig, ContactAuditReport, ContactClassification,
+    ContactPairReport, contact,
 };
 
 const DIAGNOSTIC_LABEL_BYTES: usize = 128;
@@ -31,7 +32,7 @@ pub enum SweepCoverage {
 /// Sampling and contact limits for a kinematic sweep.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KinematicSweepConfig {
-    /// Number of samples per movable joint in Cartesian grids, in `2..=33`. Defaults to nine.
+    /// Number of samples per movable joint in Cartesian grids, in `2..=256`. Defaults to nine.
     pub samples_per_joint: usize,
     /// Samples joint combinations, using pair grids for two axes and Halton sampling for more.
     /// Enabled by default.
@@ -124,6 +125,12 @@ pub struct KinematicSweepReport {
     pub filtered_pairs: u64,
     /// Intersections retained by contact analysis, including exempted joint neighbors.
     pub collisions: Vec<KinematicSweepCollision>,
+    /// The first sampled pose with a confirmed proxy-only intersection and its witness.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub collider_proxy_seals_cavity: Option<ColliderProxySealsCavity>,
 }
 
 /// Checks the authored rest pose and discrete samples of movable joints for intersections.
@@ -150,9 +157,9 @@ pub fn analyze_kinematic_sweep<'scene>(
 ) -> Result<KinematicSweepReport, EvalError> {
     check_cancelled(cancellation)?;
     let samples = config.samples_per_joint;
-    if !(2..=33).contains(&samples) || config.max_pose_evaluations == 0 {
+    if !(2..=256).contains(&samples) || config.max_pose_evaluations == 0 {
         return Err(EvalError::InvalidData(
-            "kinematic sweep requires 2..=33 samples per joint and at least one pose evaluation",
+            "kinematic sweep requires 2..=256 samples per joint and at least one pose evaluation",
         ));
     }
     let meters_per_unit = contact::validate(scene, &config.contacts)?;
@@ -171,6 +178,7 @@ pub fn analyze_kinematic_sweep<'scene>(
         pose_evaluations: 0,
         filtered_pairs: 0,
         collisions: Vec::new(),
+        collider_proxy_seals_cavity: None,
     };
     for (key, reason) in [
         (
@@ -308,14 +316,19 @@ pub fn analyze_kinematic_sweep<'scene>(
             .intersection_message
             .is_none()
             .then_some(&mut observe as &mut contact::IntersectionObserver<'_>);
-        let analysis = contact::analyze_pose_contacts_with_memory(
+        let mut analysis = contact::analyze_pose_contacts_with_memory(
             scene,
             &pose,
             &config.contacts,
             contact_bytes,
             observer,
+            report.collider_proxy_seals_cavity.is_none(),
             cancellation,
         )?;
+        if let Some(mut cavity) = analysis.report.collider_proxy_seals_cavity.take() {
+            cavity.pose_index = Some(report.pose_evaluations);
+            report.collider_proxy_seals_cavity = Some(cavity);
+        }
         report.pose_evaluations += 1;
         report.filtered_pairs = report
             .filtered_pairs

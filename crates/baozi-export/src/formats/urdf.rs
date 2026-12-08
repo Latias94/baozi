@@ -85,6 +85,10 @@ fn write_link(
     ctx: &ExportContext<'_>,
     writer: &mut dyn Write,
 ) -> Result<(), ExportError> {
+    if link.is_site {
+        writeln!(writer, "  <link name=\"{}\"/>", XmlAttr(&link.name))?;
+        return Ok(());
+    }
     writeln!(writer, "  <link name=\"{}\">", XmlAttr(&link.name))?;
     if let Some(body) = &link.inertial {
         let [xx, yy, zz, xy, xz, yz] = body.inertia_tensor;
@@ -259,7 +263,13 @@ fn write_joint(
         } else {
             None
         };
-        if bounds.is_some() || joint.effort.is_some() || joint.velocity.is_some() {
+        if joint.effort.is_none() || joint.velocity.is_none() {
+            ctx.warn_loss(
+                "urdf.joint_actuator_limits",
+                format!("URDF joint {:?} is missing an effort or velocity limit; defaults are 100 and 10 respectively", joint.name),
+            )?;
+        }
+        {
             let effort = joint
                 .effort
                 .map_or_else(|| "100.0".to_owned(), |value| value.to_string());

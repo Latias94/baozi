@@ -52,6 +52,7 @@ pub(in crate::formats) fn project<'a>(
         let physical = node.joint.is_some() || node.rigid_body.is_some();
         if node.transform_pivot
             && !physical
+            && !node.is_site
             && node.mesh_instances.is_empty()
             && !filter_endpoints.contains(&id)
         {
@@ -63,7 +64,11 @@ pub(in crate::formats) fn project<'a>(
             continue;
         }
 
-        let name = link_names.allocate(node.name.as_deref(), "link");
+        let name = if target.is_mjcf() && node.is_site {
+            node.name.clone().expect("validated named site")
+        } else {
+            link_names.allocate(node.name.as_deref(), "link")
+        };
         warn_joint_loss(node, &name, ctx)?;
         let rebase_urdf_root = !target.is_mjcf() && parent.is_none() && inherited.is_some();
         let (pose, residual) = if rebase_urdf_root && links.is_empty() && !physical {
@@ -77,6 +82,7 @@ pub(in crate::formats) fn project<'a>(
                     links.push(Link {
                         source: scene.roots[0],
                         name: link_names.allocate(None, "world"),
+                        is_site: false,
                         parent: None,
                         pose: identity_pose(),
                         inertial: None,
@@ -87,7 +93,7 @@ pub(in crate::formats) fn project<'a>(
                 }
                 parent = Some(0);
             }
-            let exact = inherited.is_some() || node.transform_f64.is_some();
+            let exact = node.is_site || inherited.is_some() || node.transform_f64.is_some();
             match map.pose(local, exact, &name) {
                 Ok(pose) => (pose, None),
                 Err(_) if inherited.is_some() && !physical => {
@@ -114,6 +120,7 @@ pub(in crate::formats) fn project<'a>(
         links.push(Link {
             source: id,
             name,
+            is_site: node.is_site,
             parent,
             pose,
             inertial,
@@ -129,8 +136,16 @@ pub(in crate::formats) fn project<'a>(
                 .filter(|&child| robotics_geometry_parent(&scene[child]).is_none())
                 .map(|id| Visit {
                     id,
-                    parent: Some(index),
-                    inherited: residual,
+                    parent: if target.is_mjcf() && node.is_site {
+                        parent
+                    } else {
+                        Some(index)
+                    },
+                    inherited: if target.is_mjcf() && node.is_site {
+                        Some(local)
+                    } else {
+                        residual
+                    },
                 }),
         );
     }

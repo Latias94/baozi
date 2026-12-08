@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use std::fmt::Write;
 
 use baozi_core::{
-    CancellationToken, CollisionRole, GeometryRoleFilter, MeshId, MeshInstance, MeshInstanceId,
+    CancellationToken, GeometryRoleFilter, GeometryRoleFlags, MeshId, MeshInstance, MeshInstanceId,
     NodeId, Scene, physics::robotics_geometry_parent,
 };
 
@@ -104,16 +104,11 @@ impl<'a> MeshSources<'a> {
                         }) {
                             GeometryRoleFilter::CollisionOnly
                         } else {
-                            GeometryRoleFilter::VisualOnly
+                            GeometryRoleFilter::StructuralVisual
                         }
                     }
                 };
-                let role = source
-                    .instance
-                    .map_or(CollisionRole::Visual, |(_, instance)| {
-                        instance.collision_role
-                    });
-                role.matches(filter).then_some(Ok(source))
+                source.role().matches(filter).then_some(Ok(source))
             })
     }
 
@@ -205,6 +200,13 @@ pub fn visible_occurrence_labels(
 }
 
 impl MeshPlacements<'_> {
+    pub(crate) fn role(self) -> GeometryRoleFlags {
+        self.instance
+            .map_or_else(GeometryRoleFlags::default, |(_, instance)| {
+                instance.collision_role
+            })
+    }
+
     pub(crate) fn count(self) -> usize {
         self.instance
             .and_then(|(_, instance)| instance.instance_transforms.as_ref())

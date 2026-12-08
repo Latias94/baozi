@@ -152,16 +152,25 @@ fn proxy_materials(scene: &Scene, name: &str) -> Vec<MaterialId> {
 }
 
 fn assert_recipe_material(scene: &Scene, expected: &str, physics: Option<PhysicsMaterial>) {
+    for (name, _) in KINDS {
+        assert_proxy_material(scene, name, expected, physics);
+    }
+}
+
+fn assert_proxy_material(
+    scene: &Scene,
+    proxy: &str,
+    expected: &str,
+    physics: Option<PhysicsMaterial>,
+) {
     let slot = scene
         .materials
         .iter()
         .position(|material| material.name.as_deref() == Some(expected))
         .unwrap();
     assert_eq!(scene.materials[slot].physics, physics);
-    for (name, _) in KINDS {
-        for id in proxy_materials(scene, name) {
-            assert_eq!(id, MaterialId::new(slot as u32), "{name}");
-        }
+    for id in proxy_materials(scene, proxy) {
+        assert_eq!(id, MaterialId::new(slot as u32), "{proxy}");
     }
 }
 
@@ -173,12 +182,13 @@ fn cylinder_builder() -> RecipeBuilder {
             radius_top: 1.0,
             height: 2.0,
             segments: 32,
+            circumscribed: false,
         },
     )
 }
 
 #[test]
-fn proxies_prefer_physics_and_count_authored_faces_before_triangulating() {
+fn hull_prefers_authored_physics_and_decomposition_uses_supporting_area() {
     let builder = cylinder_builder()
         .material("visual_finish", MaterialDef::default())
         .material("a_cap", contact())
@@ -201,11 +211,12 @@ fn proxies_prefer_physics_and_count_authored_faces_before_triangulating() {
         );
     // The two contact quads beat one 32-gon cap and thirty-one visual faces.
     let scene = compile_proxies(builder, "source", &mut NoopAssetResolver, None);
-    assert_recipe_material(&scene, "z_contact", Some(contact_physics()));
+    assert_proxy_material(&scene, "hull", "z_contact", Some(contact_physics()));
+    assert_proxy_material(&scene, "decomposition", "visual_finish", None);
 }
 
 #[test]
-fn equal_physics_face_counts_use_the_lower_material_slot() {
+fn equal_physics_face_counts_use_the_lower_material_slot_for_a_single_hull() {
     let builder = cylinder_builder()
         .material("a_contact", contact())
         .material("z_contact", contact())
@@ -215,7 +226,12 @@ fn equal_physics_face_counts_use_the_lower_material_slot() {
         )
         .define("source", paint("bottom", "a_contact", FaceSelector::Top));
     let scene = compile_proxies(builder, "source", &mut NoopAssetResolver, None);
-    assert_recipe_material(&scene, "a_contact", Some(contact_physics()));
+    assert_proxy_material(&scene, "hull", "a_contact", Some(contact_physics()));
+    assert!(
+        proxy_materials(&scene, "decomposition")
+            .into_iter()
+            .all(|id| scene[id].name.is_none())
+    );
 }
 
 #[test]
@@ -257,7 +273,7 @@ fn external_proxies_remap_asset_local_material_ids() {
     material.physics = Some(contact_physics());
     external.materials.extend([material, Material::default()]);
     let mut primitives = Vec::new();
-    for (slot, faces) in [&cube.faces[..1], &cube.faces[1..]].into_iter().enumerate() {
+    for (slot, faces) in [&cube.faces[..5], &cube.faces[5..]].into_iter().enumerate() {
         let mut primitive = Primitive::new(TopologyKind::Polygons, cube.positions.clone().into());
         primitive.material = Some(MaterialId::new(slot as u32));
         primitive.indices = Some(

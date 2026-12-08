@@ -120,6 +120,7 @@ fn protected_nodes(
             || !node.lights.is_empty()
             || node.rigid_body.is_some()
             || node.joint.is_some()
+            || node.is_site
             || node.transform_pivot
             || is_pinned(&node.metadata)
         {

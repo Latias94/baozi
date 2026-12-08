@@ -194,6 +194,9 @@ pub enum NodeDef {
         height: f64,
         /// Number of circumferential subdivisions.
         segments: u32,
+        /// Treats the authored radii as apothems when true.
+        #[serde(default, skip_serializing_if = "super::is_default")]
+        circumscribed: bool,
     },
     /// A cone along Y with the apex at the top.
     Cone {

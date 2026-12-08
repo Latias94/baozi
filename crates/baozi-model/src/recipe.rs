@@ -34,8 +34,8 @@ pub use node::{FaceFeatureOp, FaceFrameOrigin, NodeDef};
 pub use params::{ParamDecl, ParamKind, ParamValue, ResolvedRecipe, TemplateBudget};
 pub use path::PathSpec;
 pub use physics::{
-    JointAuthoringDef, JointLimitsDef, JointMimicDef, KinematicJointKind, RigidBodyDef,
-    RigidBodyKind,
+    JointActuatorDef, JointActuatorMode, JointAuthoringDef, JointLimitsDef, JointMimicDef,
+    KinematicJointKind, RigidBodyDef, RigidBodyKind,
 };
 pub use surface::{
     CavityAoSpec, DecalMode, DecalPattern, DecalProjection, EdgeWearSpec, FrameSpec,
@@ -390,6 +390,9 @@ pub struct InstanceNode {
     /// Optional definition providing collision-only geometry in this link's frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collision: Option<String>,
+    /// Marks a named placement as a massless reference frame.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub site: bool,
 }
 
 impl InstanceNode {
@@ -415,6 +418,7 @@ impl InstanceNode {
             rigid_body: None,
             joint: None,
             collision: None,
+            site: false,
         }
     }
 
@@ -426,6 +430,18 @@ impl InstanceNode {
     }
 
     pub(crate) fn validate_pivot(&self) -> Result<(), ModelError> {
+        if self.site
+            && (self.name.as_deref().is_none_or(str::is_empty)
+                || self.source.is_some()
+                || self.rigid_body.is_some()
+                || self.joint.is_some()
+                || self.collision.is_some())
+        {
+            return Err(ModelError::new(
+                crate::ModelErrorKind::InvalidRecipe,
+                "site requires a name and a transform-only placement without link physics",
+            ));
+        }
         if self.source.is_some() {
             return Ok(());
         }

@@ -991,21 +991,23 @@ fn export_with_loss(scene: &Scene, code: &str) -> (String, String) {
 }
 
 #[test]
-fn joints_without_two_distinct_endpoints_report_loss_and_are_omitted() {
+fn movable_joints_without_two_rigid_endpoints_are_rejected_in_both_modes() {
     let mut scene = nested_bodies();
     scene.animations.clear();
     scene[NodeId(1)].joint = None;
     scene[NodeId(3)].rigid_body = None;
-    for (has_body, reason) in [(true, "same rigid body"), (false, "no rigid body")] {
+    for has_body in [true, false] {
         if !has_body {
             scene[NodeId(1)].rigid_body = None;
         }
-        let (text, message) = export_with_loss(&scene, "usd.joint_endpoints");
-        assert!(
-            message.contains("Slider") && message.contains(reason),
-            "{message}"
-        );
-        assert!(!text.contains("PhysicsPrismaticJoint"));
+        for mode in [ExportMode::Strict, ExportMode::Lenient] {
+            let error = exporter()
+                .with_mode(mode)
+                .export_to_memory("robot.usdz", &scene)
+                .unwrap_err();
+            assert_eq!(error.code(), "physics.joint_on_non_rigid_pivot");
+            assert!(error.to_string().contains("Slider"));
+        }
     }
 }
 

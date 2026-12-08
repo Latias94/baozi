@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use baozi_core::{
-    KinematicJointKind, Material, MaterialId, MeshInstanceId, Node, NodeId, RigidBodyKind,
-    RigidBodyPhysics, Scene,
+    GeometryRoleFlags, KinematicJointKind, Material, MaterialId, MeshInstanceId, Node, NodeId,
+    RigidBodyKind, RigidBodyPhysics, Scene,
 };
 
 use super::{
@@ -23,6 +23,36 @@ use crate::physics::inertia::{self, MassProperties};
 use crate::recipe::{RigidBodyDef, validate_rigid_body_scale};
 
 impl SceneLowerer<'_> {
+    pub(crate) fn validate_joint_bodies(&mut self) -> Result<(), ModelError> {
+        self.ledger.charge_work(self.scene.nodes.len())?;
+        for node in &self.scene.nodes {
+            self.control.check()?;
+            let Some(joint) = node
+                .joint
+                .as_ref()
+                .filter(|joint| joint.kind != KinematicJointKind::Fixed)
+            else {
+                continue;
+            };
+            let parent = node.parent.and_then(|id| self.scene.node(id));
+            for (side, body_node) in [("parent", parent), ("child", Some(node))] {
+                if !body_node
+                    .and_then(|node| node.rigid_body)
+                    .is_some_and(|body| body.is_valid())
+                {
+                    let label = body_node
+                        .and_then(|node| node.name.as_deref())
+                        .unwrap_or("unnamed");
+                    return Err(invalid(format!(
+                        "physics.joint_on_non_rigid_pivot: movable joint {:?} requires valid rigid_body on its {side} link {label:?}. Set rigid_body.virtual_inertia for a massless pivot",
+                        joint.name,
+                    )).at_node(node.name.as_deref().unwrap_or(&joint.name)));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn link_uses_authored_material(
         &mut self,
         placement: &Placement,
@@ -112,8 +142,15 @@ impl SceneLowerer<'_> {
         let mut node = Node::new();
         node.name.clone_from(&placement.name);
         node.transform_pivot = placement.pivot;
+        node.is_site = link.is_site;
         if let Some(joint) = &link.joint {
             if context.parent.is_none() {
+                if joint.kind != KinematicJointKind::Fixed {
+                    return Err(invalid(format!(
+                        "physics.joint_on_non_rigid_pivot: movable joint {:?} requires a rigid parent link",
+                        joint.name
+                    )));
+                }
                 return Err(invalid(format!(
                     "joint {:?} requires a parent link",
                     joint.name
@@ -413,9 +450,13 @@ impl SceneLowerer<'_> {
         material: Option<MaterialSlotId>,
     ) -> Result<(), ModelError> {
         let metric = mul(&mass.metric_from_local, local);
-        let delivered = instance.map(|id| &self.scene[self.scene[id].mesh]);
-        if let Some(mesh) = delivered {
-            mass.read_densities(
+        let delivered = instance.map(|id| &self.scene[id]);
+        if delivered.is_some_and(|instance| !instance.collision_role.is_structural_mass()) {
+            return Ok(());
+        }
+        let delivered = delivered.map(|instance| &self.scene[instance.mesh]);
+        let mut density = if let Some(mesh) = delivered {
+            mass.part_density(
                 mesh.primitives.iter().map(|primitive| {
                     self.scene
                         .material(primitive.material?)?
@@ -424,16 +465,44 @@ impl SceneLowerer<'_> {
                 }),
                 &mut self.ledger,
                 self.control,
-            )?;
-        }
+            )?
+        } else {
+            None
+        };
         let result = match shape {
             Shape::Polygon(mesh, _) => {
                 inertia::from_poly_mesh(mesh, &metric, &mut self.ledger, self.control)?
             }
             Shape::External(external) => {
-                let mesh = extract_link_solid(&external.scene, &mut self.ledger, self.control)
-                    .map_err(inertia::solid_error)?;
-                mass.read_densities(
+                let mut structural = None;
+                if external.scene.mesh_instances.iter().any(|instance| {
+                    instance.collision_role.is_visual()
+                        != instance.collision_role.is_structural_mass()
+                }) {
+                    super::super::bill_scene_clone(
+                        &external.scene,
+                        &mut self.ledger,
+                        self.control,
+                    )?;
+                    let mut scene = external.scene.clone();
+                    for instance in &mut scene.mesh_instances {
+                        self.control.check()?;
+                        let role = instance.collision_role;
+                        instance.collision_role = if role.is_structural_mass() {
+                            role | GeometryRoleFlags::VISUAL
+                        } else {
+                            role & !GeometryRoleFlags::VISUAL
+                        };
+                    }
+                    structural = Some(scene);
+                }
+                let mesh = extract_link_solid(
+                    structural.as_ref().unwrap_or(&external.scene),
+                    &mut self.ledger,
+                    self.control,
+                )
+                .map_err(inertia::solid_error)?;
+                density = mass.part_density(
                     mesh.faces.iter().map(|face| {
                         material.map_or_else(
                             || material_density(&external.scene.materials, face.meta.material),
@@ -455,7 +524,7 @@ impl SceneLowerer<'_> {
                 )?
             }
         };
-        mass.push(result, &mut self.ledger)
+        mass.push(result, density, &mut self.ledger)
     }
 }
 
@@ -506,7 +575,6 @@ fn unit_at_roundoff(value: f64) -> f64 {
 
 pub(super) struct LinkMass<'a> {
     body: &'a RigidBodyDef,
-    density: Option<f64>,
     parts: Vec<MassProperties>,
     metric_from_local: Mat4D,
 }
@@ -523,35 +591,38 @@ impl<'a> LinkMass<'a> {
         }
         Ok(Self {
             body,
-            density: body.density_kg_m3,
             parts: Vec::new(),
             metric_from_local: relative_frame(&metric, world)?,
         })
     }
 
-    fn read_densities(
-        &mut self,
+    fn part_density(
+        &self,
         densities: impl ExactSizeIterator<Item = Option<f64>>,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
-    ) -> Result<(), ModelError> {
-        if self.body.mass_kg.is_some() || self.body.density_kg_m3.is_some() {
-            return Ok(());
+    ) -> Result<Option<f64>, ModelError> {
+        if self.body.mass_kg.is_some() {
+            return Ok(None);
+        }
+        if let Some(density) = self.body.density_kg_m3 {
+            return Ok(Some(density));
         }
         ledger.charge_work(densities.len())?;
+        let mut previous = None;
         for density in densities {
             control.check()?;
             let density = density.ok_or_else(|| invalid(
                 "dynamic link has a visual material without density_kg_m3; specify rigid_body.mass_kg or rigid_body.density_kg_m3"
             ))?;
-            if self.density.is_some_and(|previous| previous != density) {
+            if previous.is_some_and(|previous| previous != density) {
                 return Err(invalid(
-                    "dynamic link has ambiguous material densities; specify rigid_body.mass_kg or rigid_body.density_kg_m3",
+                    "a solid in the dynamic link has ambiguous material densities; specify rigid_body.mass_kg or rigid_body.density_kg_m3",
                 ));
             }
-            self.density = Some(density);
+            previous = Some(density);
         }
-        Ok(())
+        Ok(previous)
     }
 
     fn collect_parts(
@@ -575,7 +646,7 @@ impl<'a> LinkMass<'a> {
         for &id in &node.mesh_instances {
             let instance = &scene[id];
             let mesh = &scene[instance.mesh];
-            if !instance.collision_role.is_visual() || mesh.primitives.is_empty() {
+            if !instance.collision_role.is_structural_mass() || mesh.primitives.is_empty() {
                 continue;
             }
             let locals = instance
@@ -585,7 +656,7 @@ impl<'a> LinkMass<'a> {
             if locals.is_empty() {
                 continue;
             }
-            self.read_densities(
+            let density = self.part_density(
                 mesh.primitives
                     .iter()
                     .map(|primitive| scene.material(primitive.material?)?.physics?.density_kg_m3),
@@ -597,7 +668,7 @@ impl<'a> LinkMass<'a> {
                     &baozi_core::AuthoredTransform64::from(local).to_matrix_f64(),
                 );
                 let properties = inertia::from_mesh(mesh, &mul(&metric, &local), ledger, control)?;
-                self.push(properties, ledger)?;
+                self.push(properties, density, ledger)?;
             }
         }
         for &child in &node.children {
@@ -608,9 +679,18 @@ impl<'a> LinkMass<'a> {
 
     fn push(
         &mut self,
-        properties: MassProperties,
+        mut properties: MassProperties,
+        density: Option<f64>,
         ledger: &mut ModelLedger,
     ) -> Result<(), ModelError> {
+        if self.body.mass_kg.is_none() {
+            let density = density.ok_or_else(|| {
+                invalid("dynamic link requires a material density or mass override")
+            })?;
+            // The parallel-axis calculation uses the same moments with mass in place of volume.
+            properties.volume *= density;
+            properties.inertia_tensor = properties.inertia_tensor.map(|inertia| inertia * density);
+        }
         if self.parts.len() == self.parts.capacity() {
             let count = self.parts.len().max(4);
             ledger.charge_buffer(count, size_of::<MassProperties>())?;
@@ -628,14 +708,11 @@ impl<'a> LinkMass<'a> {
         control: CsgControl<'_>,
     ) -> Result<RigidBodyPhysics, ModelError> {
         let properties = inertia::combine(&self.parts, ledger, control)?;
-        let (mass, density) = if let Some(mass) = self.body.mass_kg {
-            (mass, mass / properties.volume)
-        } else {
-            let density = self.density.ok_or_else(|| {
-                invalid("dynamic link requires a material density or mass override")
-            })?;
-            (density * properties.volume, density)
-        };
+        let mass = self.body.mass_kg.unwrap_or(properties.volume);
+        let density = self
+            .body
+            .mass_kg
+            .map_or(1.0, |mass| mass / properties.volume);
         if !mass.is_finite() || mass <= 0.0 || !density.is_finite() || density <= 0.0 {
             return Err(invalid(
                 "link mass or density exceeds the precision of the model",

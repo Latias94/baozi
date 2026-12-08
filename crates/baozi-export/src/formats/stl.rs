@@ -59,6 +59,12 @@ impl FormatExporter for StlExporter {
         let worlds = scene.compute_world_transforms();
         for placement in placements(scene, &worlds) {
             ctx.check_cancelled()?;
+            if placement
+                .instance
+                .is_some_and(|id| !scene[id].collision_role.is_manufacturable())
+            {
+                continue;
+            }
             let mesh = &scene[placement.mesh];
             if !losses.inspect(mesh) {
                 continue;

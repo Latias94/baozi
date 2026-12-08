@@ -21,7 +21,9 @@ use crate::rig::SkinBindDef;
 use crate::socket::{Aabb64, Socket};
 use crate::texture::baked::GeneratedTextures;
 
+mod boolean;
 mod bounds;
+mod components;
 mod conditioning;
 mod convex;
 mod evaluate;
@@ -205,6 +207,7 @@ pub(crate) struct Link {
     pub(crate) rigid_body: Option<RigidBodyDef>,
     pub(crate) joint: Option<KinematicJoint>,
     pub(crate) collision: Option<Arc<Evaluated>>,
+    pub(crate) is_site: bool,
 }
 
 #[derive(Clone)]
@@ -314,6 +317,7 @@ pub fn compile_recipe(
     for (index, root) in roots.iter().enumerate() {
         lowerer.root(root, index)?;
     }
+    lowerer.validate_joint_bodies()?;
     lowerer.finish_collision_filters()?;
     lowerer.animations(&recipe.animations, &recipe.motions, &mut diagnostics)?;
     lowerer.validate_skin_animation_budget()?;
@@ -548,7 +552,7 @@ impl Evaluator<'_, '_> {
         let rigid_body = instance.rigid_body.as_ref();
         let joint = instance.joint.as_ref();
         let collision = instance.collision.as_deref();
-        if rigid_body.is_none() && joint.is_none() && collision.is_none() {
+        if rigid_body.is_none() && joint.is_none() && collision.is_none() && !instance.site {
             return Ok(None);
         }
         if let Some(body) = rigid_body {
@@ -569,6 +573,7 @@ impl Evaluator<'_, '_> {
             rigid_body: rigid_body.cloned(),
             joint: joint.map(|joint| joint.lower()).transpose()?,
             collision: collision.map(|source| self.eval(source)).transpose()?,
+            is_site: instance.site,
         })))
     }
 

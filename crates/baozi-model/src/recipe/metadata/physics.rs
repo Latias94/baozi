@@ -24,12 +24,25 @@ pub(super) static KINEMATIC_JOINT: RecordDescriptor = tagged!(
         nullable("damping", NONNEGATIVE),
         nullable("friction", NONNEGATIVE),
         nullable("stiffness", NONNEGATIVE),
+        nullable("armature", NONNEGATIVE),
+        nullable("actuator", rec(R::JointActuator)),
     ],
     "fixed" => &[nullable("limits", NULL), nullable("mimic", NULL)],
     "revolute" => &[nullable("limits", rec(R::RevoluteLimits)), nullable("mimic", rec(R::RevoluteMimic))],
     "continuous" => &[nullable("limits", NULL), nullable("mimic", rec(R::RevoluteMimic))],
     "prismatic" => &[nullable("limits", rec(R::PrismaticLimits)), nullable("mimic", rec(R::PrismaticMimic))],
 );
+
+pub(super) static JOINT_ACTUATOR: RecordDescriptor = RecordDescriptor::plain(&[
+    req(
+        "mode",
+        tokens(&["passive", "position", "velocity", "torque"]),
+    ),
+    nullable("kp", NONNEGATIVE),
+    nullable("kd", NONNEGATIVE),
+    nullable("gear", F64),
+    nullable("effort", NONNEGATIVE),
+]);
 
 const MIMIC_JOINT: super::FieldDescriptor = req("joint", STRING);
 const MIMIC_MULTIPLIER: super::FieldDescriptor = opt("multiplier", F64, Float(1.0));

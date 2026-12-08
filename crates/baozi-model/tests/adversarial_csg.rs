@@ -52,6 +52,7 @@ mod csg_recipes {
                     radius_top: rng.range(0.65, 1.1) * radius,
                     height,
                     segments,
+                    circumscribed: false,
                 },
                 Some(FaceSelector::Not(Box::new(caps))),
             ),

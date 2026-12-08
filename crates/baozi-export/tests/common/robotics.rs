@@ -68,6 +68,12 @@ pub fn robot(units: f64) -> Scene {
     let rubber = scene.add_material(rubber);
 
     let base = scene.add_root_node(named_node("base"));
+    scene[base].rigid_body = Some(RigidBodyPhysics::new(
+        RigidBodyKind::Static,
+        0.0,
+        [0.0; 3],
+        [0.0; 6],
+    ));
     let base_mesh = scene.add_mesh(LogicalMesh::new(vec![tetrahedron(1.0)]));
     scene.add_mesh_instance(base, base_mesh).unwrap();
 
@@ -394,7 +400,14 @@ pub fn duplicate_names() -> Scene {
     let mut scene = Scene::new();
     scene.space = SceneSpace::GLTF;
     let root = scene.add_root_node(named_node("base & / <fixture>"));
+    scene[root].rigid_body = Some(RigidBodyPhysics::new(
+        RigidBodyKind::Static,
+        0.0,
+        [0.0; 3],
+        [0.0; 6],
+    ));
     let mut first = named_node("arm?");
+    first.rigid_body = Some(dynamic_body());
     first.joint = Some(KinematicJoint::new(
         "joint/ & \"轴\"",
         KinematicJointKind::Continuous,
@@ -402,6 +415,7 @@ pub fn duplicate_names() -> Scene {
     ));
     let first = scene.add_child_node(root, first).unwrap();
     let mut second = named_node("ARM*");
+    second.rigid_body = Some(dynamic_body());
     second.joint = Some(KinematicJoint::new(
         "joint?",
         KinematicJointKind::Continuous,
@@ -468,6 +482,12 @@ pub fn assert_explicit_sidecar_winding(filename: &str) {
         ..SceneSpace::BLENDER
     };
     let root = scene.add_root_node(named_node("base"));
+    scene[root].rigid_body = Some(RigidBodyPhysics::new(
+        RigidBodyKind::Static,
+        0.0,
+        [0.0; 3],
+        [0.0; 6],
+    ));
     let mesh = scene.add_mesh(LogicalMesh::new(vec![tetrahedron(1.0)]));
     let instance = scene.add_mesh_instance(root, mesh).unwrap();
     let exporter = Exporter::default().with_mode(ExportMode::Strict);
@@ -572,9 +592,20 @@ pub fn assert_mjcf_joint_reference_loss(filename: &str) {
     let mut scene = Scene::new();
     scene.space = SceneSpace::BLENDER;
     let root = scene.add_root_node(named_node("base"));
+    scene[root].rigid_body = Some(RigidBodyPhysics::new(
+        RigidBodyKind::Static,
+        0.0,
+        [0.0; 3],
+        [0.0; 6],
+    ));
     let mut link = named_node("moving");
     let mut pivot = KinematicJoint::new("pivot", KinematicJointKind::Revolute, [0.0, 0.0, 1.0]);
-    pivot.limits = Some(JointLimits::new(-1.0, 1.0));
+    let mut limits = JointLimits::new(-1.0, 1.0);
+    if filename.ends_with(".urdf") {
+        limits.effort = Some(100.0);
+        limits.velocity = Some(10.0);
+    }
+    pivot.limits = Some(limits);
     link.joint = Some(pivot);
     link.rigid_body = Some(dynamic_body());
     let moving = scene.add_child_node(root, link).unwrap();

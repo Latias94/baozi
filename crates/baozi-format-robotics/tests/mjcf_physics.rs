@@ -401,13 +401,14 @@ fn diagnoses_unavailable_inertia_and_honors_explicit_or_massless_geometry() {
 }
 
 #[test]
-fn projects_geom_friction_and_deduplicates_by_sliding_coefficient() {
+fn projects_geom_friction_and_deduplicates_identical_tuples() {
     let xml = br#"
       <mujoco>
         <default><geom size="1" friction="0.7 0.01 0.02" material="coat"/></default>
         <asset><material name="coat"/></asset>
         <worldbody>
           <geom name="inherited"/>
+          <geom name="same_tuple" friction="0.7 0.01 0.02"/>
           <geom name="different_torsion" friction="0.7 0.2 0.3"/>
           <geom name="different_slide" friction="0.9"/>
           <geom name="hidden_visual" group="3" contype="0" conaffinity="0"/>
@@ -419,7 +420,8 @@ fn projects_geom_friction_and_deduplicates_by_sliding_coefficient() {
         let mesh = scene[geom.mesh_instances[0]].mesh;
         scene[mesh].primitives[0].material.unwrap()
     };
-    assert_eq!(material("inherited"), material("different_torsion"));
+    assert_eq!(material("inherited"), material("same_tuple"));
+    assert_ne!(material("inherited"), material("different_torsion"));
     assert_ne!(material("inherited"), material("different_slide"));
     for (name, sliding, raw) in [
         ("inherited", 0.7, [0.7, 0.01, 0.02]),
@@ -429,10 +431,12 @@ fn projects_geom_friction_and_deduplicates_by_sliding_coefficient() {
         let physics = scene[material(name)].physics.unwrap();
         assert_eq!(physics.static_friction, Some(sliding));
         assert_eq!(physics.dynamic_friction, Some(sliding));
+        assert_eq!(physics.torsional_friction, Some(raw[1]));
+        assert_eq!(physics.rolling_friction, Some(raw[2]));
         let geom = &scene[node(&scene, name)];
         assert_eq!(
             geom.metadata["mjcf.geom.friction"],
-            MetadataValue::Vec3(raw)
+            MetadataValue::Vec3(raw.map(|value| value as f32))
         );
         assert_eq!(geom.metadata["mjcf.geom.contype"], MetadataValue::Int(1));
     }
