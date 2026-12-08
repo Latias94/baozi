@@ -268,6 +268,44 @@ root { source: joined }
 
 #[test]
 #[cfg(feature = "csg")]
+fn disconnected_union_warns_only_when_it_has_a_non_cutter_use() {
+    let defs = r#"bzi 1
+plate = box(40mm, 30mm, 4mm)
+hole1 = box(4mm, 4mm, 6mm) | translate([-8mm, 0, 0])
+hole2 = box(4mm, 4mm, 6mm) | translate([8mm, 0, 0])
+holes = union([hole1, hole2])
+shifted = holes | translate([0, 2mm, 0])
+"#;
+    for (cutter, extra_root, expected) in [
+        ("union([hole1, hole2])", "", 0),
+        ("shifted", "", 0),
+        ("holes", "node { source: holes }", 1),
+        ("shifted", "node { source: shifted }", 1),
+    ] {
+        let parsed = baozi_model::recipe::text::parse_recipe_bzi(
+            &format!(
+                "{defs}part = plate | difference({cutter})\nnode {{ source: part }}\n{extra_root}\n"
+            ),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        )
+        .unwrap();
+        let model = build(parsed.recipe()).unwrap();
+        let warnings: Vec<_> = model
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "geometry.disconnected_solid_islands")
+            .collect();
+        assert_eq!(warnings.len(), expected, "{warnings:?}");
+        if let Some(warning) = warnings.first() {
+            assert_eq!(warning.node.as_deref(), Some("holes"));
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "csg")]
 fn an_unpainted_cutter_inherits_the_stock_material_and_mass() {
     let model = build_json(&json!({"schema_version":1, "materials":{"metal":{"density_kg_m3":1000}}, "defs":{
         "stock":{"op":"box", "size":[0.02,0.02,0.02]},

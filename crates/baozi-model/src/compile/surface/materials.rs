@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
+
 use baozi_core::{
     AlphaMode, Material, PbrMetallicRoughness, Scene, ShadingModel, TextureBinding, TextureBlendOp,
     TextureId, TextureRole,
 };
 
-use super::invalid;
+use super::{invalid, surface_name};
 use crate::ModelLedger;
 use crate::budget::{overflow, product};
 use crate::csg::CsgControl;
@@ -248,6 +250,7 @@ pub(super) struct Rebind<'a> {
     pub(super) orm: Option<TextureId>,
     pub(super) painted: &'a [bool],
     pub(super) needs_orm: &'a [bool],
+    pub(super) name_suffix: &'static str,
 }
 
 pub(super) fn rebind(
@@ -271,7 +274,15 @@ pub(super) fn rebind(
             Some(material) => material,
             None => {
                 let orm = rebind.orm.filter(|_| rebind.needs_orm[index]);
-                let id = clone_baked_material(scene, index, rebind.base, orm, ledger, control)?;
+                let id = clone_baked_material(
+                    scene,
+                    index,
+                    rebind.base,
+                    orm,
+                    rebind.name_suffix,
+                    ledger,
+                    control,
+                )?;
                 *slot = Some(id);
                 id
             }
@@ -289,6 +300,7 @@ fn clone_baked_material(
     index: usize,
     base: TextureId,
     orm: Option<TextureId>,
+    name_suffix: &str,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<MaterialSlotId, ModelError> {
@@ -296,6 +308,13 @@ fn clone_baked_material(
     let id = MaterialSlotId(u32::try_from(scene.materials.len()).map_err(|_| overflow())?);
     bill_material_clone(source, ledger, control)?;
     let mut material = source.clone();
+    let base_name = source
+        .name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .unwrap_or("material");
+    material.name = Some(surface_name(base_name, name_suffix, ledger)?);
+    ledger.release_memory(source.name.as_ref().map_or(0, String::len));
     material.source_index = None;
     material
         .bindings
@@ -328,6 +347,55 @@ fn clone_baked_material(
     scene.materials.try_reserve_exact(1).map_err(allocation)?;
     scene.add_material(material);
     Ok(id)
+}
+
+pub(in crate::compile) fn disambiguate_material_names(
+    scene: &mut Scene,
+    slots: Vec<usize>,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<(), ModelError> {
+    if slots.is_empty() {
+        return Ok(());
+    }
+    let map_bytes = product(scene.materials.len(), size_of::<(&str, usize)>() + 32)?;
+    ledger.charge_memory(map_bytes)?;
+    ledger.charge_work(scene.materials.len())?;
+    let slot_count = slots.len();
+    let mut pending = buffer(slot_count, ledger)?;
+    let mut names = BTreeMap::<&str, usize>::new();
+    let mut slots = slots.into_iter().peekable();
+    // Imported materials may be appended after the surface stacks are evaluated.
+    for (index, material) in scene.materials.iter_mut().enumerate() {
+        control.check()?;
+        if slots.next_if_eq(&index).is_some() {
+            pending.push(material.name.as_mut().expect("named surface material"));
+        } else if let Some(name) = material.name.as_deref() {
+            names.insert(name, 1);
+        }
+    }
+    for name in pending {
+        control.check()?;
+        if let Some(&first) = names.get(name.as_str()) {
+            for index in first.. {
+                control.check()?;
+                ledger.charge_work(1)?;
+                let candidate = surface_name(name, &format!("_{index}"), ledger)?;
+                if !names.contains_key(candidate.as_str()) {
+                    *names.get_mut(name.as_str()).expect("reserved name") = index + 1;
+                    ledger.release_memory(name.len());
+                    *name = candidate;
+                    break;
+                }
+                ledger.release_memory(candidate.len());
+            }
+        }
+        names.insert(name, 1);
+    }
+    drop(names);
+    drop(slots);
+    ledger.release_memory(map_bytes + slot_count * (size_of::<usize>() + size_of::<&mut String>()));
+    Ok(())
 }
 
 fn allocation(err: std::collections::TryReserveError) -> ModelError {

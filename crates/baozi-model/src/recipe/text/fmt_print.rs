@@ -3,7 +3,7 @@
 use crate::budget::{ModelBudget, ModelLedger};
 use crate::csg::CsgControl;
 
-use super::cst::{CstDocument, CstKind, CstToken, Trivia};
+use super::cst::{CstDocument, CstKind, CstToken, LayoutRoleKind, Trivia};
 use super::fmt_doc::{Break, Group, Layout, Output, document_eol, rewrite};
 use super::lexer::Kind;
 use super::parser::{Conditional, Form, Item, Statement, Value};
@@ -52,6 +52,7 @@ struct Atom<'source> {
     kind: Kind,
     text: &'source str,
     unary: bool,
+    quantity_angle: bool,
     leading_pipe: bool,
 }
 
@@ -141,12 +142,14 @@ impl<'source> Printer<'source> {
                                 &source[token.span.start..tokens[last].span.end],
                             )
                         };
+                    let role = role.map(|role| role.kind);
                     let current = Atom {
                         kind,
                         text,
-                        unary: role.is_some_and(|role| role.unary)
+                        unary: role == Some(LayoutRoleKind::UnarySign)
                             || kind == Kind::Minus
                                 && self.previous.is_some_and(|atom| atom.kind == Kind::Caret),
+                        quantity_angle: role == Some(LayoutRoleKind::QuantityAngle),
                         leading_pipe: kind == Kind::Pipe && start >= *condition_end,
                     };
                     index = last;
@@ -200,7 +203,7 @@ impl<'source> Printer<'source> {
         output: &mut Output<'_>,
     ) -> Result<(), TextError> {
         let Atom { kind, text, .. } = current;
-        let close = is_close(kind);
+        let close = is_close(kind) || (current.quantity_angle && kind == Kind::Greater);
         let base = self.body_indent();
         let stage_indent = self.after_pipe().then_some(
             base + if self.paragraph.lines > 0 || self.paragraph.comment {
@@ -231,7 +234,7 @@ impl<'source> Printer<'source> {
         if self.statement.is_none() {
             self.statement = Some(self.layout.group(output.ledger)?);
         }
-        if is_open(kind) {
+        if is_open(kind) || (current.quantity_angle && kind == Kind::Less) {
             let indent = stage_indent.or(self.stage_head_indent).unwrap_or(base);
             let group = self.layout.group(output.ledger)?;
             push(
@@ -265,6 +268,14 @@ impl<'source> Printer<'source> {
         output: &mut Output<'_>,
     ) -> Result<(), TextError> {
         let Gap { lines, comment } = self.paragraph;
+        if !comment
+            && (right.quantity_angle
+                || self
+                    .previous
+                    .is_some_and(|left| left.quantity_angle && left.kind == Kind::Less))
+        {
+            return Ok(());
+        }
         if comment || lines == 2 || (lines > 0 && right.leading_pipe) {
             return self
                 .layout
@@ -471,6 +482,7 @@ fn same_delimiter(open: Kind, close: Kind) -> bool {
         (Kind::OpenBrace, Kind::CloseBrace)
             | (Kind::OpenBracket, Kind::CloseBracket)
             | (Kind::OpenParen, Kind::CloseParen)
+            | (Kind::Less, Kind::Greater)
     )
 }
 
@@ -480,6 +492,7 @@ fn is_separator(kind: Kind) -> bool {
 
 fn break_after(atom: Atom<'_>) -> bool {
     !atom.unary
+        && !atom.quantity_angle
         && matches!(
             atom.kind,
             Kind::Pipe

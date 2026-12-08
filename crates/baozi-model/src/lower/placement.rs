@@ -30,6 +30,7 @@ struct Context<'a> {
     has_collision_proxy: bool,
     reconcile_mating: bool,
     scaled_ancestor: bool,
+    track_mass_sources: bool,
     skin: Option<&'a SkinBinding>,
     skin_can_end_at_link: bool,
     path: &'a str,
@@ -156,6 +157,7 @@ impl SceneLowerer<'_> {
                     has_collision_proxy: false,
                     reconcile_mating: false,
                     scaled_ancestor: false,
+                    track_mass_sources: false,
                     skin: None,
                     skin_can_end_at_link: false,
                     path: &path,
@@ -277,6 +279,8 @@ impl SceneLowerer<'_> {
                 // Explicit children can own an independent rigid link. A skin
                 // bound to the source group still covers its generated members.
                 skin_can_end_at_link: skin.is_some() || content.skin_can_end_at_link,
+                track_mass_sources: content.track_mass_sources
+                    || (placement.pivot && mass.is_some()),
                 ..shape_context
             },
             &mut anonymous_index,
@@ -425,7 +429,7 @@ impl SceneLowerer<'_> {
         Ok(())
     }
 
-    fn emit_shape(
+    fn emit_geometry(
         &mut self,
         placement: &Placement,
         context: &Context<'_>,

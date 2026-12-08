@@ -316,6 +316,59 @@ fn named_operators_mount_real_children_and_preserve_anonymous_siblings() {
 }
 
 #[test]
+#[cfg(feature = "csg")]
+fn place_on_top_intersects_the_planar_footprint_of_a_bored_housing() {
+    let mut recipe = json!({
+        "schema_version": 1,
+        "up_axis": "pos_z",
+        "defs": {
+            "blank": {"op": "cylinder", "radius_bottom": 0.035, "radius_top": 0.035, "height": 0.01, "segments": 64},
+            "bore": {"op": "cylinder", "radius_bottom": 0.012, "radius_top": 0.012, "height": 0.02, "segments": 32},
+            "housing": {"op": "boolean", "operation": "difference", "left": "blank", "right": "bore"},
+            "lid": {"op": "cylinder", "radius_bottom": 0.0315, "radius_top": 0.0315, "height": 0.004, "segments": 64},
+            "shifted_lid": {"op": "transform", "source": "lid", "transform": {"translate": [0, 0, 0.04]}},
+            "stack": {"op": "place_on_top", "target": "housing", "child": "shifted_lid",
+                      "target_name": "lower_housing", "child_name": "top_lid", "gap": 0.0005}
+        },
+        "roots": [{"source": "stack"}]
+    });
+    for gap in [0.0005, 0.0] {
+        recipe["defs"]["stack"]["gap"] = json!(gap);
+        let model = build(&recipe, true).unwrap();
+        let [relation] = model.mating_relations.as_slice() else {
+            panic!("expected a mating relation");
+        };
+        assert_eq!(relation.label, "lower_housing -> top_lid");
+        assert_eq!(relation.expected_gap_meters, gap);
+        check(relation.footprint_min_uv, [-0.0315; 2]);
+        check(relation.footprint_max_uv, [0.0315; 2]);
+        let MetadataValue::Array(rows) = &model.scene.metadata["baozi_mating_relations_v1"] else {
+            panic!("expected embedded mating relations");
+        };
+        let MetadataValue::Map(row) = &rows[0] else {
+            panic!("expected embedded mating relation");
+        };
+        for (field, bounds) in [
+            ("footprint_min_uv", relation.footprint_min_uv),
+            ("footprint_max_uv", relation.footprint_max_uv),
+        ] {
+            assert_eq!(
+                row[field],
+                MetadataValue::Array(bounds.into_iter().map(MetadataValue::Float).collect())
+            );
+        }
+    }
+
+    // The projected bounds overlap even when the lid is entirely inside the bore.
+    recipe["defs"]["lid"]["radius_bottom"] = json!(0.006);
+    recipe["defs"]["lid"]["radius_top"] = json!(0.006);
+    let model = build(&recipe, false).unwrap();
+    let relation = &model.mating_relations[0];
+    assert_eq!(relation.footprint_min_uv, [0.0; 2]);
+    assert_eq!(relation.footprint_max_uv, [0.0; 2]);
+}
+
+#[test]
 fn attach_requires_a_parent_and_cannot_be_combined_with_grounding() {
     for roots in [
         json!([{"source":"box","attach":{"kind":"on_top"}}]),
