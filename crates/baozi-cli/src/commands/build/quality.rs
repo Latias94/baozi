@@ -5,7 +5,6 @@ use std::error::Error;
 use std::path::Path;
 
 use baozi::CancellationToken;
-use baozi::model::external::ExternalAssetResolver;
 use baozi::model::recipe::text::{
     RecipeFormat, compile_recipe_with_conditioned_imports, recipe_source_payload,
 };
@@ -13,7 +12,7 @@ use baozi::model::recipe::{NodeDef, ParamValue, TemplateBudget};
 use baozi::model::texture::TextureDef;
 use baozi::model::{CompileOptions, CompiledModel, ModelBudget, Recipe};
 
-use super::recipe_input;
+use super::{assets::Resolver, recipe_input};
 use crate::cli::BuildQuality;
 
 const MAX_RESOLUTION: u32 = 256;
@@ -22,7 +21,7 @@ pub(in crate::commands) fn compile_file(
     path: &Path,
     pairs: &[(String, String)],
     options: &CompileOptions,
-    resolver: &mut dyn ExternalAssetResolver,
+    resolver: &mut Resolver<'_>,
     cancellation: &CancellationToken,
     resolved_params: &mut BTreeMap<String, ParamValue>,
     quality: BuildQuality,
@@ -77,8 +76,16 @@ pub(in crate::commands) fn compile_file(
             Ok((compiled, has_cleanup(&resolved.recipe)))
         }
         RecipeFormat::BziText => {
-            let (source, mut parsed) =
-                recipe_input::parse_bzi(&bytes, pairs, &budget, &templates, cancellation)?;
+            let modules = recipe_input::BziModules::for_input(path)?;
+            let (source, mut parsed) = recipe_input::parse_bzi(
+                &bytes,
+                pairs,
+                &budget,
+                &templates,
+                cancellation,
+                &modules,
+            )?;
+            resolver.protect_inputs(modules.into_inputs());
             apply_draft_quality(&mut parsed.resolved.recipe);
             let uses_cleanup = has_cleanup(parsed.recipe());
             let compiled = parsed.compile(source, &budget, options, resolver, control);

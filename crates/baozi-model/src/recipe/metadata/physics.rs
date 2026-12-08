@@ -1,6 +1,6 @@
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
-use super::DefaultHint::Vector;
+use super::DefaultHint::{Bool, Vector};
 use super::RecordKind as R;
 use super::slots::*;
 use super::{RecordDescriptor, SlotDescriptor, VariantDescriptor};
@@ -13,6 +13,7 @@ pub(super) static RIGID_BODY: RecordDescriptor = RecordDescriptor::plain(&[
     req("kind", tokens(&["dynamic", "kinematic", "static"])),
     nullable("mass_kg", POSITIVE),
     nullable("density_kg_m3", POSITIVE),
+    opt("virtual_inertia", BOOL, Bool(false)),
 ]);
 
 pub(super) static KINEMATIC_JOINT: RecordDescriptor = tagged!(

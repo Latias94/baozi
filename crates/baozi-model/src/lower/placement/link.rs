@@ -46,6 +46,9 @@ impl SceneLowerer<'_> {
             }
             self.ledger.charge_buffer(1, size_of::<String>() + 32)?;
             self.ledger.charge_memory(joint.name.len())?;
+            if let Some(mimic) = &joint.mimic {
+                self.ledger.charge_memory(mimic.joint.len())?;
+            }
             if !self.joint_names.insert(joint.name.clone()) {
                 return Err(ModelError::new(
                     ModelErrorKind::DuplicateName,
@@ -132,9 +135,10 @@ impl SceneLowerer<'_> {
         let mut mass = link
             .rigid_body
             .filter(|body| {
-                body.kind == RigidBodyKind::Dynamic
-                    || body.mass_kg.is_some()
-                    || body.density_kg_m3.is_some()
+                !body.virtual_inertia
+                    && (body.kind == RigidBodyKind::Dynamic
+                        || body.mass_kg.is_some()
+                        || body.density_kg_m3.is_some())
             })
             .map(|body| LinkMass::new(body, &context.exact_node_frame))
             .transpose()?;
@@ -170,7 +174,12 @@ impl SceneLowerer<'_> {
         mass: Option<LinkMass>,
     ) -> Result<(), ModelError> {
         let node = context.parent.expect("link node");
-        let physics = if let Some(mut mass) = mass {
+        let physics = if body.virtual_inertia {
+            let mut physics =
+                RigidBodyPhysics::new(body.kind, 1e-4, [0.0; 3], [1e-8, 1e-8, 1e-8, 0.0, 0.0, 0.0]);
+            physics.virtual_inertia = true;
+            physics
+        } else if let Some(mut mass) = mass {
             if pivot {
                 for &child in &self.scene[node].children {
                     mass.collect_parts(
