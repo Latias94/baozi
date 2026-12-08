@@ -158,6 +158,7 @@ pub(crate) fn make_shell_with_control(
         layers.positions[i + width] = inner;
     }
     let arcs = opening.arcs(source, &layers, ledger, control)?;
+    let fillet_triangles = surfaces.fillet_triangles(source, &layers, ledger, control)?;
     let mut tags = source.tags.clone();
     let inner_tag = intern_tag(&mut tags, "shell_inner", ledger)?;
     let rim_tag = (opening.edges != 0)
@@ -200,9 +201,34 @@ pub(crate) fn make_shell_with_control(
             ledger.charge_buffer(face.meta.tags.len() + 1, 16)?;
             // The source tag charge covers one origin copy per source face.
             ledger.charge_buffer(face.meta.origins.len(), size_of::<TagId>())?;
+            let vertices = fillet_triangles.get(i).copied().flatten();
+            let replacement = vertices.map(|vertices| {
+                let [a, b, c] = vertices.map(|v| source.positions[v.0 as usize]);
+                surface::Triangle {
+                    corners: [0, 1, 2],
+                    normal: normalize(cross(sub(b, a), sub(c, a))).expect("valid fillet triangle"),
+                }
+            });
+            let tessellation = if replacement.is_some() {
+                replacement.as_slice()
+            } else {
+                surfaces.faces[i].as_slice()
+            };
             let last = face.corners.len() as u32 - 1;
             for inner in [false, true] {
                 let mut wall = face.clone();
+                if let Some(vertices) = vertices {
+                    let basis = wall
+                        .meta
+                        .uv_basis
+                        .expect("fillet face has a planar projection");
+                    for (corner, vertex) in wall.corners.iter_mut().zip(vertices) {
+                        *corner = Corner {
+                            vertex,
+                            uv0: basis.project(source.positions[vertex.0 as usize]),
+                        };
+                    }
+                }
                 if inner {
                     wall.corners.reverse();
                     tag(&mut wall, inner_tag);
@@ -217,7 +243,7 @@ pub(crate) fn make_shell_with_control(
                         c.uv0 = basis.project(layers.point(c.vertex));
                     }
                 }
-                let triangles = surfaces.faces[i].iter().map(|tri| {
+                let triangles = tessellation.iter().map(|tri| {
                     let [a, b, c] = tri.corners;
                     if inner {
                         ([last - a, last - c, last - b], mul_scalar(tri.normal, -1.))

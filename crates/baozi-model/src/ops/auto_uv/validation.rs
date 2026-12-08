@@ -1,4 +1,5 @@
 use crate::ModelError;
+use crate::budget::overflow;
 use crate::mesh::VertId;
 
 use super::contact::{ProjectedTriangle, conflicts, interiors_overlap};
@@ -36,12 +37,37 @@ impl Bounds {
     pub(super) fn intersects(self, other: Self) -> bool {
         (0..2).all(|i| self.min[i] <= other.max[i] && other.min[i] <= self.max[i])
     }
+
+    fn expanded(self, gap: f64) -> Self {
+        Self {
+            min: self.min.map(|v| (v - gap).next_down()),
+            max: self.max.map(|v| (v + gap).next_up()),
+        }
+    }
+
+    fn spatial_key(self) -> u32 {
+        let spread = |mut bits: u32| {
+            bits = (bits | bits << 8) & 0x00ff_00ff;
+            bits = (bits | bits << 4) & 0x0f0f_0f0f;
+            bits = (bits | bits << 2) & 0x3333_3333;
+            (bits | bits << 1) & 0x5555_5555
+        };
+        let [x, y] =
+            std::array::from_fn(|i| spread(((self.min[i] + self.max[i]) * 32_767.5) as u32));
+        x | y << 1
+    }
 }
 
 pub(super) enum Invalid {
-    Degenerate,
-    Overlap(usize, usize),
+    Triangles,
     Atlas,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Repair {
+    Keep,
+    Isolate,
+    Stabilize,
 }
 
 #[derive(Clone, Copy)]
@@ -49,6 +75,7 @@ struct Triangle {
     geometry: ProjectedTriangle,
     bounds: Bounds,
     island: usize,
+    spatial_key: u32,
 }
 
 impl Triangle {
@@ -63,7 +90,8 @@ pub(super) struct Validator {
     ordered: Vec<Triangle>,
     sort_scratch: Vec<Triangle>,
     winding: Vec<Option<bool>>,
-    pub(super) degenerate: Vec<usize>,
+    index: BoundsIndex,
+    pub(super) repairs: Vec<Repair>,
 }
 
 impl Validator {
@@ -72,7 +100,8 @@ impl Validator {
             ordered: work.vec(count)?,
             sort_scratch: Vec::new(),
             winding: work.filled(count, None)?,
-            degenerate: Vec::new(),
+            index: BoundsIndex::new(),
+            repairs: work.filled(count, Repair::Keep)?,
         })
     }
 
@@ -86,13 +115,15 @@ impl Validator {
         work: &mut Work<'_>,
     ) -> Result<Result<(), Invalid>, ModelError> {
         self.ordered.clear();
-        self.degenerate.clear();
+        self.index.clear();
         for chunk in self.winding.chunks_mut(256) {
             work.step(chunk.len())?;
             chunk.fill(None);
         }
+        let mut broken = false;
         for (index, (&uv, &island)) in uvs.iter().zip(islands).enumerate() {
             work.step(1)?;
+            self.repairs[index] = Repair::Keep;
             if !uv.into_iter().flatten().all(|v| (0.0..=1.0).contains(&v)) {
                 return Ok(Err(Invalid::Atlas));
             }
@@ -112,9 +143,10 @@ impl Validator {
                 || self.winding[island].is_some_and(|sign| sign != positive)
             {
                 if !require_positive {
-                    return Ok(Err(Invalid::Degenerate));
+                    return Ok(Err(Invalid::Triangles));
                 }
-                work.push(&mut self.degenerate, index)?;
+                self.repairs[index] = Repair::Stabilize;
+                broken = true;
                 continue;
             }
             self.winding[island] = Some(positive);
@@ -122,10 +154,8 @@ impl Validator {
                 geometry: ProjectedTriangle::new(surface, index, points, !positive),
                 bounds,
                 island,
+                spatial_key: bounds.spatial_key(),
             });
-        }
-        if !self.degenerate.is_empty() {
-            return Ok(Err(Invalid::Degenerate));
         }
         // Authored UVs may place duplicate surface triangles in different
         // locations within the same connected island. Check vertex identities
@@ -137,49 +167,141 @@ impl Validator {
             for pair in self.ordered.windows(2) {
                 work.step(1)?;
                 if pair[0].topology() == pair[1].topology() {
-                    return Ok(Err(Invalid::Overlap(
-                        pair[0].geometry.index,
-                        pair[1].geometry.index,
-                    )));
+                    return Ok(Err(Invalid::Triangles));
                 }
             }
         }
+        // Interleave both coordinate axes so the bounding tree prunes pairs
+        // even when a large set of narrow or stacked islands shares one axis.
         work.sort(&mut self.ordered, &mut self.sort_scratch, |a, b| {
-            a.bounds.min[0]
-                .total_cmp(&b.bounds.min[0])
-                .then(a.geometry.index.cmp(&b.geometry.index))
+            (a.spatial_key, a.geometry.index).cmp(&(b.spatial_key, b.geometry.index))
         })?;
-        let spacing = atlas.spacing;
-        for (i, a) in self.ordered.iter().enumerate() {
+        let gap = f64::from(atlas.spacing) / f64::from(atlas.resolution);
+        for (i, &a) in self.ordered.iter().enumerate() {
             work.step(1)?;
-            for b in &self.ordered[i + 1..] {
+            if self.index.any(a.bounds.expanded(gap), work, |j, work| {
                 work.step(1)?;
-                if a.bounds.max[0] < b.bounds.min[0]
-                    && pixel_gap(a.bounds.max[0], b.bounds.min[0], atlas.resolution, spacing)
-                {
-                    break;
-                }
-                if a.bounds.intersects(b.bounds) {
-                    work.step(1)?;
-                    if a.island == b.island {
-                        if conflicts(surface, a.geometry, b.geometry) {
-                            return Ok(Err(Invalid::Overlap(a.geometry.index, b.geometry.index)));
+                let b = self.ordered[j];
+                let bounds_touch = a.bounds.intersects(b.bounds);
+                if a.island == b.island {
+                    if bounds_touch && conflicts(surface, a.geometry, b.geometry) {
+                        if !require_positive {
+                            return Ok(true);
                         }
-                    } else if interiors_overlap(a.geometry.points, b.geometry.points) {
-                        return Ok(Err(Invalid::Atlas));
+                        // Cutting one endpoint of every conflicting pair resolves
+                        // all observed overlaps while retaining earlier triangles.
+                        self.repairs[a.geometry.index.max(b.geometry.index)] = Repair::Isolate;
+                        broken = true;
                     }
+                    return Ok(false);
                 }
-                if a.island != b.island && spacing != 0 {
-                    let low = a.bounds.max[1].min(b.bounds.max[1]);
-                    let high = a.bounds.min[1].max(b.bounds.min[1]);
-                    if !pixel_gap(low, high, atlas.resolution, spacing)
-                        && !separated_by_gap(a.geometry.points, b.geometry.points, atlas, work)?
-                    {
-                        return Ok(Err(Invalid::Atlas));
-                    }
+                if bounds_touch && interiors_overlap(a.geometry.points, b.geometry.points) {
+                    return Ok(true);
                 }
+                let separated = (0..2).any(|axis| {
+                    let low = a.bounds.max[axis].min(b.bounds.max[axis]);
+                    let high = a.bounds.min[axis].max(b.bounds.min[axis]);
+                    pixel_gap(low, high, atlas.resolution, atlas.spacing)
+                });
+                Ok(atlas.spacing != 0
+                    && !separated
+                    && !separated_by_gap(a.geometry.points, b.geometry.points, atlas, work)?)
+            })? {
+                return Ok(Err(Invalid::Atlas));
+            }
+            self.index.insert(i, a.bounds, work)?;
+        }
+        Ok(if broken {
+            Err(Invalid::Triangles)
+        } else {
+            Ok(())
+        })
+    }
+}
+
+// Append leaves to balanced bounding-box trees. Equal-sized trees are merged
+// on insertion, so growth and validation can query accepted triangles in place.
+pub(super) struct BoundsIndex {
+    nodes: Vec<Node>,
+    roots: [Option<usize>; usize::BITS as usize],
+}
+
+struct Node {
+    bounds: Bounds,
+    contents: Contents,
+}
+
+enum Contents {
+    Leaf(usize),
+    Branch(usize, usize),
+}
+
+impl BoundsIndex {
+    pub(super) fn new() -> Self {
+        Self {
+            nodes: Vec::new(),
+            roots: [None; usize::BITS as usize],
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.nodes.clear();
+        self.roots.fill(None);
+    }
+
+    pub(super) fn insert(
+        &mut self,
+        triangle: usize,
+        mut bounds: Bounds,
+        work: &mut Work<'_>,
+    ) -> Result<(), ModelError> {
+        let mut contents = Contents::Leaf(triangle);
+        for slot in &mut self.roots {
+            work.step(1)?;
+            let root = self.nodes.len();
+            work.push(&mut self.nodes, Node { bounds, contents })?;
+            let Some(left) = slot.take() else {
+                *slot = Some(root);
+                return Ok(());
+            };
+            bounds.include(self.nodes[left].bounds);
+            contents = Contents::Branch(left, root);
+        }
+        Err(overflow())
+    }
+
+    pub(super) fn any(
+        &self,
+        bounds: Bounds,
+        work: &mut Work<'_>,
+        mut test: impl FnMut(usize, &mut Work<'_>) -> Result<bool, ModelError>,
+    ) -> Result<bool, ModelError> {
+        for &root in self.roots.iter().flatten() {
+            if self.visit(root, bounds, work, &mut test)? {
+                return Ok(true);
             }
         }
-        Ok(Ok(()))
+        Ok(false)
+    }
+
+    fn visit(
+        &self,
+        index: usize,
+        bounds: Bounds,
+        work: &mut Work<'_>,
+        test: &mut impl FnMut(usize, &mut Work<'_>) -> Result<bool, ModelError>,
+    ) -> Result<bool, ModelError> {
+        work.step(1)?;
+        let node = &self.nodes[index];
+        if !node.bounds.intersects(bounds) {
+            return Ok(false);
+        }
+        match node.contents {
+            Contents::Leaf(index) => test(index, work),
+            Contents::Branch(left, right) => {
+                Ok(self.visit(left, bounds, work, test)?
+                    || self.visit(right, bounds, work, test)?)
+            }
+        }
     }
 }

@@ -9,7 +9,7 @@ pub(super) const ADVANCE: f64 = 7.0;
 pub(super) type GridStroke = [[i8; 2]; 2];
 
 pub(crate) fn supports_char(scalar: char) -> bool {
-    scalar == ' ' || !glyph(scalar).is_empty()
+    matches!(scalar, ' ' | '\n') || !glyph(scalar).is_empty()
 }
 
 // Keep consecutive strokes on the same line where they fit.

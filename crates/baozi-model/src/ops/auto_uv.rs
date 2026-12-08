@@ -101,16 +101,8 @@ pub(crate) fn auto_uv_weighted(
             }
             let split = match validator.check(&uvs, &charts.islands, &surface, atlas, true, work)? {
                 Ok(()) => return Ok(charts),
-                Err(validation::Invalid::Degenerate) => {
-                    // Repair all winding losses seen in this packing pass before repacking.
-                    let mut changed = false;
-                    for &triangle in &validator.degenerate {
-                        changed |= charts.preserve_area(triangle, mesh, &surface, work)?;
-                    }
-                    changed
-                }
-                Err(validation::Invalid::Overlap(first, second)) => {
-                    charts.split(first.max(second), mesh, &surface, work)?
+                Err(validation::Invalid::Triangles) => {
+                    charts.repair(&validator.repairs, mesh, &surface, work)?
                 }
                 Err(validation::Invalid::Atlas) => false,
             };

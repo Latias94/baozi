@@ -3,7 +3,7 @@ use earcut::Earcut;
 use crate::budget::{ModelLedger, overflow};
 use crate::csg::CsgControl;
 use crate::error::ModelError;
-use crate::math::Vec3D;
+use crate::math::{Vec3D, is_finite};
 use crate::mesh::{PolyMesh, VertId};
 use crate::socket::Aabb64;
 
@@ -42,41 +42,51 @@ pub(super) fn stabilizes_fan(
     Ok(improved)
 }
 
-pub(super) fn rounded_fan_is_clear(
-    fan: impl Iterator<Item = [VertId; 3]>,
+pub(super) fn fan_is_clear(
+    fan: impl Iterator<Item = [VertId; 3]> + Clone,
     surface: impl Iterator<Item = [VertId; 3]> + Clone,
     positions: &[Vec3D],
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<bool, ModelError> {
-    let points = |ids: [VertId; 3]| ids.map(|id| rounded(positions[id.0 as usize]));
-    for ids in fan {
-        let triangle = points(ids);
-        if triangle_normal(triangle).is_none() {
-            continue;
-        }
-        let bounds = triangle_bounds(triangle);
-        for (index, other) in surface.clone().enumerate() {
-            checkpoint(control, index)?;
-            ledger.charge_work(1)?;
-            if other == ids {
-                continue;
-            }
-            let candidate = points(other);
-            let aabb = triangle_bounds(candidate);
-            if (0..3).any(|i| bounds.max[i] < aabb.min[i] || aabb.max[i] < bounds.min[i])
-                || triangle_normal(candidate).is_none()
+    for quantize in [false, true] {
+        let points = |ids: [VertId; 3]| {
+            ids.map(|id| {
+                let point = positions[id.0 as usize];
+                if quantize { rounded(point) } else { point }
+            })
+        };
+        for ids in fan.clone() {
+            let triangle = points(ids);
+            if !triangle.into_iter().all(is_finite)
+                || PolyMesh::sweep_projection(triangle).is_none()
             {
                 continue;
             }
-            let mask = |from: [VertId; 3], against: [VertId; 3]| {
-                (0..3).fold(0, |mask, i| {
-                    mask | (u8::from(against.contains(&from[i])) << i)
-                })
-            };
-            let shared = [mask(ids, other), mask(other, ids)];
-            if PolyMesh::simplex_collision(&triangle, &candidate, Some(shared)) {
-                return Ok(false);
+            let bounds = triangle_bounds(triangle);
+            for (index, other) in surface.clone().enumerate() {
+                checkpoint(control, index)?;
+                ledger.charge_work(1)?;
+                if other == ids {
+                    continue;
+                }
+                let candidate = points(other);
+                let aabb = triangle_bounds(candidate);
+                if (0..3).any(|i| bounds.max[i] < aabb.min[i] || aabb.max[i] < bounds.min[i])
+                    || !candidate.into_iter().all(is_finite)
+                    || PolyMesh::sweep_projection(candidate).is_none()
+                {
+                    continue;
+                }
+                let mask = |from: [VertId; 3], against: [VertId; 3]| {
+                    (0..3).fold(0, |mask, i| {
+                        mask | (u8::from(against.contains(&from[i])) << i)
+                    })
+                };
+                let shared = [mask(ids, other), mask(other, ids)];
+                if PolyMesh::simplex_collision(&triangle, &candidate, Some(shared)) {
+                    return Ok(false);
+                }
             }
         }
     }

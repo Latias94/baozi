@@ -8,7 +8,7 @@ use crate::csg::CsgControl;
 use crate::error::{DiagnosticSeverity, ModelDiagnostic, ModelError};
 use crate::material::MaterialSlotId;
 use crate::math::{IDENTITY, invert_affine, mul};
-use crate::ops::decal::card::{CARD_ALPHA_CUTOFF, DecalCard, PlacedDecalCard, hits_ink};
+use crate::ops::decal::card::{CARD_ALPHA_CUTOFF, DecalCard, PlacedDecalCard};
 use crate::recipe::NodeDef;
 use crate::recipe::surface::MAX_BAKE_RESOLUTION;
 
@@ -77,7 +77,8 @@ impl Evaluator<'_, '_> {
         for face in faces {
             selected[face.0 as usize] = true;
         }
-        let triangles = decal.clip_card(&mesh, &selected, lift, &mut self.ledger, self.control)?;
+        let mut triangles =
+            decal.clip_card(&mesh, &selected, lift, &mut self.ledger, self.control)?;
         if triangles.is_empty() {
             self.card_diagnostic(
                 name,
@@ -86,14 +87,14 @@ impl Evaluator<'_, '_> {
             );
             return Ok(value);
         }
-        let (pixels, size) = decal.card_pixels(*resolution, &mut self.ledger, self.control)?;
-        if !hits_ink(&triangles, &pixels, size, &mut self.ledger, self.control)? {
-            pixels.discard(&mut self.ledger);
+        let raster = decal.card_pixels(*resolution, &mut self.ledger, self.control)?;
+        if !raster.hits_ink(&triangles, &mut self.ledger, self.control)? {
+            raster.pixels.discard(&mut self.ledger);
             self.card_diagnostic(name, "model.decal_zero_hit", "painted zero mesh-card texels. Check projection coverage and pattern opacity or increase the card resolution");
             return Ok(value);
         }
         if let Some(height) = decal
-            .card_glyph_height(size[1])
+            .card_glyph_height(raster.content[1])
             .filter(|height| *height < 6.0)
         {
             self.card_diagnostic(
@@ -103,10 +104,11 @@ impl Evaluator<'_, '_> {
             );
         }
 
+        raster.scale_uvs(&mut triangles, &mut self.ledger, self.control)?;
         let texture_name = surface_name(name, ".mesh_card", &mut self.ledger)?;
         let texture = self.generated_textures.register(
             &mut self.scene,
-            pixels,
+            raster.pixels,
             texture_name,
             &mut self.ledger,
             self.control,

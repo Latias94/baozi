@@ -1,11 +1,13 @@
 //! Procedural fills and round-ended vector strokes in normalized projector coordinates.
 
 use std::f64::consts::TAU;
+use std::ops::Range;
 
 use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::ops::invalid;
+use crate::ops::surface_atlas::buffer;
 use crate::recipe::DecalPattern;
 
 use super::{font, supports_char};
@@ -16,6 +18,7 @@ const TEXT_MARGIN: f64 = 0.1;
 const BADGE_BORDER: f64 = 0.06;
 const BADGE_TEXT_MARGIN: f64 = 0.16;
 const BADGE_STROKE_RADIUS_GRID: f64 = 0.35;
+const LINE_SPACING: f64 = 1.35;
 
 type Point = [f64; 2];
 type Segment = [Point; 2];
@@ -351,10 +354,17 @@ fn over_background(foreground: Color, background: Option<Color>) -> Color {
 
 pub(super) struct TextStrokes {
     glyphs: Vec<&'static [font::GridStroke]>,
+    lines: Vec<TextLine>,
     uv_to_grid: Point,
-    center: Point,
-    descent: f64,
+    center_y: f64,
+    pitch: f64,
     radius: f64,
+}
+
+struct TextLine {
+    glyphs: Range<usize>,
+    width: f64,
+    descent: f64,
 }
 
 impl TextStrokes {
@@ -368,6 +378,7 @@ impl TextStrokes {
     ) -> Result<Option<Self>, ModelError> {
         let mut glyph_count = 0;
         let mut segment_count = 0;
+        let mut line_count = 1;
         for scalar in text.chars() {
             control.check()?;
             ledger.charge_work(1)?;
@@ -384,6 +395,7 @@ impl TextStrokes {
                     u32::from(scalar),
                 )));
             }
+            line_count += usize::from(scalar == '\n');
             segment_count += font::glyph(scalar).len();
             check_segment_limit(segment_count)?;
         }
@@ -392,47 +404,78 @@ impl TextStrokes {
             return Ok(None);
         }
         ledger.charge_work(glyph_count + segment_count)?;
-        ledger.charge_buffer(glyph_count, size_of::<&[font::GridStroke]>())?;
-        let mut glyphs = Vec::new();
-        glyphs
-            .try_reserve_exact(glyph_count)
-            .map_err(|error| ModelError::new(ModelErrorKind::BudgetExceeded, error.to_string()))?;
-        glyphs.extend(text.chars().map(font::glyph));
-
-        let descent = f64::from(
-            glyphs
-                .iter()
-                .flat_map(|glyph| glyph.iter().flatten())
-                .fold(0_i8, |lowest, point| lowest.min(point[1])),
-        );
-        let width = (glyph_count - 1) as f64 * font::ADVANCE + font::WIDTH;
-        let height = font::HEIGHT - descent;
+        let mut glyphs = buffer(glyph_count + 1 - line_count, ledger)?;
+        let mut lines = buffer(line_count, ledger)?;
+        let mut width: f64 = 0.0;
+        let mut descent: f64 = 0.0;
+        for line in text.split('\n') {
+            control.check()?;
+            let first = glyphs.len();
+            glyphs.extend(line.chars().map(font::glyph));
+            let range = first..glyphs.len();
+            let line_descent = f64::from(
+                glyphs[range.clone()]
+                    .iter()
+                    .flat_map(|glyph| glyph.iter().flatten())
+                    .fold(0_i8, |lowest, point| lowest.min(point[1])),
+            );
+            let line_width = if range.is_empty() {
+                0.0
+            } else {
+                (range.len() - 1) as f64 * font::ADVANCE + font::WIDTH
+            };
+            width = width.max(line_width);
+            descent = descent.min(line_descent);
+            lines.push(TextLine {
+                glyphs: range,
+                width: line_width,
+                descent: line_descent,
+            });
+        }
+        let pitch = LINE_SPACING * (font::HEIGHT - descent);
+        let bottom = lines[line_count - 1].descent - (line_count - 1) as f64 * pitch;
+        let height = font::HEIGHT - bottom;
         let size = (1.0 - 2.0 * margin) / (width * short_side_uv[0]).max(height * short_side_uv[1]);
         Ok(Some(Self {
             glyphs,
+            lines,
             // Keep the reciprocal finite even for extreme projector aspect ratios.
             uv_to_grid: short_side_uv.map(|scale| (scale * size).max(f64::MIN_POSITIVE).recip()),
-            center: [width * 0.5, (font::HEIGHT + descent) * 0.5],
-            descent,
+            center_y: (font::HEIGHT + bottom) * 0.5,
+            pitch,
             radius: radius.map_or(BADGE_STROKE_RADIUS_GRID, |radius| radius / size),
         }))
     }
 
-    fn hits(&self, uv: Point, ledger: &mut ModelLedger) -> Result<bool, ModelError> {
-        let [x, y] = std::array::from_fn(|axis| {
-            (uv[axis] - 0.5) * self.uv_to_grid[axis] + self.center[axis]
-        });
+    fn hits(&self, [u, v]: Point, ledger: &mut ModelLedger) -> Result<bool, ModelError> {
+        let x = (u - 0.5) * self.uv_to_grid[0];
+        let y = (v - 0.5) * self.uv_to_grid[1] + self.center_y;
+        ledger.charge_bake_work(self.lines.len() - 1)?;
+        for (index, line) in self.lines.iter().enumerate() {
+            let point = [x + line.width * 0.5, y + index as f64 * self.pitch];
+            if self.hits_line(line, point, ledger)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn hits_line(
+        &self,
+        line: &TextLine,
+        [x, y]: Point,
+        ledger: &mut ModelLedger,
+    ) -> Result<bool, ModelError> {
         let radius = self.radius;
-        if !(self.descent - radius..=font::HEIGHT + radius).contains(&y) {
+        if !(line.descent - radius..=font::HEIGHT + radius).contains(&y) {
             return Ok(false);
         }
         // Glyph cells start at multiples of ADVANCE. Include neighbors whose
         // strokes could reach this sample, even when the stroke spans cells.
         let first = ((x - radius - font::WIDTH) / font::ADVANCE).ceil() as usize;
         let end = ((x + radius) / font::ADVANCE).floor() + 1.0;
-        let Some(glyphs) = self
-            .glyphs
-            .get(first..(end as usize).min(self.glyphs.len()))
+        let Some(glyphs) =
+            self.glyphs[line.glyphs.clone()].get(first..(end as usize).min(line.glyphs.len()))
         else {
             return Ok(false);
         };

@@ -8,7 +8,7 @@ use crate::{ModelError, ModelLedger};
 const RANK_EPS: f64 = 1e-10;
 const EXACT_EPS: f64 = 1e-9;
 const REALIZED_EPS: f64 = 1e-8;
-const QEF_EPS: f64 = 0.05;
+const QEF_EPS: f64 = 0.15;
 const MITER_LIMIT: f64 = 3.;
 
 pub(super) fn positions(

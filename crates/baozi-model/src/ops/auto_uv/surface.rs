@@ -35,6 +35,7 @@ impl Triangle {
 pub(super) struct Neighbor {
     pub(super) triangle: usize,
     pub(super) uv_seam: bool,
+    pub(super) face_local_uvs: bool,
     pub(super) boolean_seam: bool,
     pub(super) material_seam: bool,
 }
@@ -280,16 +281,17 @@ fn neighbors(
             || ac[(a.side + 1) % 3].uv0 != bc[b.side].uv0;
         work.step(seam_search)?;
         let boolean_seam = mesh.boolean_seam_edges().contains(&a.key.vertices);
-        let material = |edge: &Incidence| {
-            mesh.faces[triangles[edge.triangle].face.0 as usize]
-                .meta
-                .material
-        };
-        let material_seam = material(a) != material(b);
+        let [meta_a, meta_b] =
+            [a, b].map(|edge| &mesh.faces[triangles[edge.triangle].face.0 as usize].meta);
+        let material_seam = meta_a.material != meta_b.material;
+        // Each generated planar face can start its own coordinate frame. Its
+        // discontinuity is irrelevant when rebuilding UVs from geometry.
+        let face_local_uvs = meta_a.uv_basis.is_some() && meta_b.uv_basis.is_some();
         for (from, to) in [(a, b), (b, a)] {
             neighbors[from.triangle][from.side] = Some(Neighbor {
                 triangle: to.triangle,
                 uv_seam,
+                face_local_uvs,
                 boolean_seam,
                 material_seam,
             });

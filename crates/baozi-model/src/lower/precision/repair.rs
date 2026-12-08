@@ -281,6 +281,7 @@ impl Repair {
         });
         let remove_ring = &topology.fans[remove.0 as usize];
         let keep_ring = &topology.fans[keep.0 as usize];
+        let update = |facet: Facet| replace_vertex(facet, remove, replacement);
         let lookup = topology.edges.len().checked_ilog2().unwrap_or(0) as usize + 1;
         ledger.charge_work(product(remove_ring.len(), 5 * lookup)?)?;
         for &index in remove_ring {
@@ -319,7 +320,7 @@ impl Repair {
                     }
                 }
             }
-            let changed = replace_vertex(facet, remove, replacement);
+            let changed = update(facet);
             let winding = facet.uv_winding();
             if !preserves_orientation(facet, changed, positions)
                 || !stable(changed.points(positions))
@@ -328,11 +329,27 @@ impl Repair {
                 return Ok(false);
             }
         }
+        // Check the prospective surface with its new vertex IDs before editing it.
+        let removed = |index| index == left || index == right;
+        let fan = remove_ring
+            .iter()
+            .filter(|&&index| !removed(index))
+            .map(|&index| update(self.facets[index].expect("active fan")).ids());
+        let surface = self.facets.iter().enumerate().filter_map(|(index, facet)| {
+            if removed(index) {
+                None
+            } else {
+                facet.map(|facet| update(facet).ids())
+            }
+        });
+        if !polygon::fan_is_clear(fan, surface, positions, ledger, control)? {
+            return Ok(false);
+        }
         for &index in remove_ring {
             if [left, right].contains(&index) {
                 self.facets[index] = None;
             } else if let Some(facet) = self.facets[index] {
-                self.facets[index] = Some(replace_vertex(facet, remove, replacement));
+                self.facets[index] = Some(update(facet));
             }
         }
         ledger.charge_work(self.merged.len())?;
@@ -472,7 +489,7 @@ impl Repair {
                         if unique {
                             let previous = std::mem::replace(&mut positions[index], candidate);
                             let surface = self.facets.iter().flatten().copied().map(Facet::ids);
-                            if polygon::rounded_fan_is_clear(
+                            if polygon::fan_is_clear(
                                 triangles(),
                                 surface,
                                 positions,

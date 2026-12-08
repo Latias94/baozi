@@ -1,4 +1,5 @@
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 
 use crate::ModelError;
 
@@ -11,7 +12,8 @@ pub(super) struct Packer {
     atlas: Atlas,
     items: Vec<Item>,
     sort_scratch: Vec<Item>,
-    free: Vec<Rect>,
+    shelves: Vec<u32>,
+    available: BTreeSet<(u32, usize)>,
     trial: Vec<Placement>,
     best: Vec<Placement>,
 }
@@ -37,7 +39,7 @@ impl Layout<'_> {
             density,
             protect_extent,
         } = chart_bounds;
-        let Placement { rect, rotated } = self.placements[chart];
+        let Placement { origin, rotated } = self.placements[chart];
         let extent = bounds.extent();
         let pixels = pixel_extent(chart_bounds, self.largest, self.scale, self.guard);
         projection.map(|[u, v]| {
@@ -46,7 +48,6 @@ impl Layout<'_> {
             } else {
                 [u - bounds.min[0], v - bounds.min[1]]
             };
-            let origin = [rect.x, rect.y];
             std::array::from_fn(|i| {
                 let axis = if rotated { 1 - i } else { i };
                 let offset = if protect_extent {
@@ -67,7 +68,8 @@ impl Packer {
             atlas,
             items: Vec::new(),
             sort_scratch: Vec::new(),
-            free: Vec::new(),
+            shelves: Vec::new(),
+            available: BTreeSet::new(),
             trial: Vec::new(),
             best: Vec::new(),
         }
@@ -92,6 +94,9 @@ impl Packer {
         if charts.len() as u64 > across * across {
             return Err(no_layout());
         }
+        // At most one width-index entry per shelf, reused by all scale trials.
+        work.ledger
+            .charge_buffer(charts.len(), size_of::<(u32, usize)>() + 32)?;
         let mut largest: f64 = 0.0;
         for chart in charts {
             work.step(1)?;
@@ -117,7 +122,7 @@ impl Packer {
             let scale = match step {
                 0 => limit,
                 1 => (limit * 0.5).min(0.5),
-                // MaxRects feasibility can change in either direction. Revisit
+                // Rounded footprints can change shelf assignments. Revisit
                 // the full range above the best layout at dyadic fractions.
                 _ if step % 3 == 2 => {
                     exploration += 1;
@@ -181,34 +186,51 @@ impl Packer {
             area_left -= area;
             work.push(&mut self.items, Item { id, size })?;
         }
-        for longest_first in [false, true] {
+        for wide in [Some(true), Some(false), None] {
             work.sort(&mut self.items, &mut self.sort_scratch, |a, b| {
-                a.order(longest_first).cmp(&b.order(longest_first))
+                a.order(wide).cmp(&b.order(wide))
             })?;
-            if self.place(work)? {
+            if self.place(wide, work)? {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    fn place(&mut self, work: &mut Work<'_>) -> Result<bool, ModelError> {
+    fn place(&mut self, wide: Option<bool>, work: &mut Work<'_>) -> Result<bool, ModelError> {
         self.trial.clear();
         for _ in 0..self.items.len() {
             work.step(1)?;
             work.push(&mut self.trial, Placement::default())?;
         }
-        self.free.clear();
+        self.shelves.clear();
+        self.available.clear();
         let side = self.atlas.packing_side();
-        work.push(&mut self.free, Rect::new(0, 0, side, side))?;
-        for (i, item) in self.items.iter().enumerate() {
-            work.step(1)?;
-            let Some(placement) = choose(&self.free, item.size, work)? else {
-                return Ok(false);
+        let mut used_height = 0;
+        // Items arrive by decreasing height, so every open shelf already has
+        // sufficient height. Best-fit placement only needs a width lookup.
+        for item in &self.items {
+            let ([width, height], rotated) = item.oriented(wide);
+            work.step(3 * (1 + self.available.len().checked_ilog2().unwrap_or(0) as usize))?;
+            let (remaining, shelf) = if let Some(&entry) = self.available.range((width, 0)..).next()
+            {
+                self.available.remove(&entry);
+                entry
+            } else {
+                if height > side - used_height {
+                    return Ok(false);
+                }
+                let shelf = self.shelves.len();
+                work.push(&mut self.shelves, used_height)?;
+                used_height += height;
+                (side, shelf)
             };
-            self.trial[item.id] = placement;
-            if i + 1 < self.items.len() {
-                occupy(&mut self.free, placement.rect, work)?;
+            self.trial[item.id] = Placement {
+                origin: [side - remaining, self.shelves[shelf]],
+                rotated,
+            };
+            if remaining > width {
+                self.available.insert((remaining - width, shelf));
             }
         }
         Ok(true)
@@ -233,150 +255,22 @@ struct Item {
 }
 
 impl Item {
-    fn order(&self, longest_first: bool) -> (Reverse<[u64; 2]>, usize) {
-        let [w, h] = self.size.map(u64::from);
-        let area = w * h;
-        let longest = w.max(h);
-        let key = if longest_first {
-            [longest, area]
-        } else {
-            [area, longest]
-        };
-        (Reverse(key), self.id)
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-struct Rect {
-    x: u32,
-    y: u32,
-    width: u32,
-    height: u32,
-}
-
-impl Rect {
-    fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
-        Self {
-            x,
-            y,
-            width,
-            height,
-        }
+    fn oriented(self, wide: Option<bool>) -> ([u32; 2], bool) {
+        let [w, h] = self.size;
+        let rotated = wide.is_some_and(|wide| if wide { w < h } else { w > h });
+        (if rotated { [h, w] } else { [w, h] }, rotated)
     }
 
-    fn right(self) -> u32 {
-        self.x + self.width
-    }
-
-    fn bottom(self) -> u32 {
-        self.y + self.height
-    }
-
-    fn intersects(self, other: Self) -> bool {
-        self.x < other.right()
-            && other.x < self.right()
-            && self.y < other.bottom()
-            && other.y < self.bottom()
-    }
-
-    fn contains(self, other: Self) -> bool {
-        self.x <= other.x
-            && self.y <= other.y
-            && self.right() >= other.right()
-            && self.bottom() >= other.bottom()
-    }
-
-    fn split(self, used: Self) -> [Option<Self>; 4] {
-        [
-            (self.x < used.x).then(|| Self::new(self.x, self.y, used.x - self.x, self.height)),
-            (self.y < used.y).then(|| Self::new(self.x, self.y, self.width, used.y - self.y)),
-            (used.right() < self.right()).then(|| {
-                Self::new(
-                    used.right(),
-                    self.y,
-                    self.right() - used.right(),
-                    self.height,
-                )
-            }),
-            (used.bottom() < self.bottom()).then(|| {
-                Self::new(
-                    self.x,
-                    used.bottom(),
-                    self.width,
-                    self.bottom() - used.bottom(),
-                )
-            }),
-        ]
+    fn order(self, wide: Option<bool>) -> (Reverse<[u32; 2]>, usize) {
+        let ([w, h], _) = self.oriented(wide);
+        (Reverse([h, w]), self.id)
     }
 }
 
 #[derive(Clone, Copy, Default)]
 struct Placement {
-    rect: Rect,
+    origin: [u32; 2],
     rotated: bool,
-}
-
-fn choose(
-    free: &[Rect],
-    [w, h]: [u32; 2],
-    work: &mut Work<'_>,
-) -> Result<Option<Placement>, ModelError> {
-    let mut best = None;
-    for &rect in free {
-        for (rotated, [width, height]) in [(false, [w, h]), (true, [h, w])] {
-            work.step(1)?;
-            if width <= rect.width && height <= rect.height {
-                let [dx, dy] = [rect.width - width, rect.height - height];
-                let score = (dx.min(dy), dx.max(dy), rotated, rect.y, rect.x);
-                if best.as_ref().is_none_or(|(current, _)| score < *current) {
-                    best = Some((
-                        score,
-                        Placement {
-                            rect: Rect::new(rect.x, rect.y, width, height),
-                            rotated,
-                        },
-                    ));
-                }
-            }
-        }
-    }
-    Ok(best.map(|(_, placement)| placement))
-}
-
-fn occupy(free: &mut Vec<Rect>, used: Rect, work: &mut Work<'_>) -> Result<(), ModelError> {
-    for i in (0..free.len()).rev() {
-        work.step(1)?;
-        if free[i].intersects(used) {
-            let rect = free.swap_remove(i);
-            for piece in rect.split(used).into_iter().flatten() {
-                work.step(1)?;
-                work.push(free, piece)?;
-            }
-        }
-    }
-    let mut i = 0;
-    while i < free.len() {
-        work.step(1)?;
-        let mut j = i + 1;
-        let mut contained = false;
-        while j < free.len() {
-            work.step(1)?;
-            if free[i].contains(free[j]) {
-                free.swap_remove(j);
-            } else if free[j].contains(free[i]) {
-                contained = true;
-                break;
-            } else {
-                j += 1;
-            }
-        }
-        if contained {
-            free.swap_remove(i);
-        } else {
-            i += 1;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -385,24 +279,23 @@ mod tests {
     use crate::ModelLedger;
 
     #[test]
-    fn short_side_fit_can_fail_when_a_bin_grows() {
-        let fits = |side| {
-            let mut ledger = ModelLedger::new(&Default::default());
-            let mut work = Work {
-                ledger: &mut ledger,
-                control: Default::default(),
-                until_poll: 0,
-            };
-            let mut free = vec![Rect::new(0, 0, side, side)];
-            for size in [[10, 6], [3, 12], [2, 12]] {
-                let Some(placement) = choose(&free, size, &mut work).unwrap() else {
-                    return false;
-                };
-                occupy(&mut free, placement.rect, &mut work).unwrap();
-            }
-            true
+    fn smaller_islands_fill_space_on_earlier_shelves() {
+        let mut ledger = ModelLedger::new(&Default::default());
+        let mut work = Work {
+            ledger: &mut ledger,
+            control: Default::default(),
+            until_poll: 0,
         };
-        assert!(fits(12));
-        assert!(!fits(13));
+        let mut packer = Packer::new(Atlas::new(12, 0).unwrap());
+        packer.items = [[7, 6], [8, 5], [5, 4], [4, 3]]
+            .into_iter()
+            .enumerate()
+            .map(|(id, size)| Item { id, size })
+            .collect();
+        assert!(packer.place(None, &mut work).unwrap());
+        assert_eq!(
+            packer.trial.iter().map(|p| p.origin).collect::<Vec<_>>(),
+            [[0, 0], [0, 6], [7, 0], [8, 6]],
+        );
     }
 }
