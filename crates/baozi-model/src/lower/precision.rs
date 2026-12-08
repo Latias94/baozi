@@ -3,12 +3,12 @@ use std::collections::{HashMap, TryReserveError, hash_map::Entry};
 use baozi_core::{AuthoredTransform, LogicalMesh, Mat4, NodeId, Primitive, Scene, TopologyKind};
 use earcut::Earcut;
 
-use crate::budget::ModelLedger;
+use crate::budget::{ModelLedger, product};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::external::core_affine_to_row_major;
 use crate::math::{
-    IDENTITY, Mat4D, Vec3D, cross, dot, is_finite, mul, normalize, position_key, sub,
+    IDENTITY, Mat4D, Vec3D, cross, dot, is_finite, length, mul, normalize, position_key, sub,
     transform_point,
 };
 use crate::mesh::PolyMesh;
@@ -332,6 +332,134 @@ fn same_winding(a: Option<Vec3D>, b: Option<Vec3D>) -> bool {
     a.zip(b).is_some_and(|(a, b)| dot(a, b) > 0.0)
 }
 
+fn check_delivery(
+    mesh: &mut PolyMesh,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<(), ModelError> {
+    ledger.charge_buffer(mesh.positions.len(), 144)?;
+    ledger.charge_buffer(mesh.faces.len(), 256)?;
+    ledger.charge_work(mesh.positions.len() + mesh.faces.len())?;
+    let mut vertices = Vec::with_capacity(mesh.positions.len());
+    for (index, &local) in mesh.positions.iter().enumerate() {
+        checkpoint(control, index)?;
+        vertices.push(Vertex {
+            local,
+            primitive: 0,
+            index,
+        });
+    }
+    let mut triangles = Vec::with_capacity(mesh.faces.len());
+    for (index, face) in mesh.faces.iter().enumerate() {
+        checkpoint(control, index)?;
+        triangles.push(Triangle {
+            vertices: std::array::from_fn(|i| face.corners[i].vertex.0 as usize),
+            face: Face {
+                primitive: 0,
+                index,
+            },
+        });
+    }
+    let shells = volume::ClosedShells::new(&triangles, control)?;
+    MeshSurface {
+        vertices,
+        triangles,
+        shells,
+    }
+    .check(&IDENTITY, Mat4::IDENTITY, control)?;
+
+    // Local winding and welding checks alone cannot detect intersecting faces.
+    let bytes = product(mesh.positions.len(), size_of::<Vec3D>())?;
+    ledger.charge_memory(bytes)?;
+    let mut quantized = Vec::with_capacity(mesh.positions.len());
+    for (index, &point) in mesh.positions.iter().enumerate() {
+        checkpoint(control, index)?;
+        quantized.push(rounded(point));
+    }
+    let original = std::mem::replace(&mut mesh.positions, quantized);
+    let result = mesh.validate_surface_mesh_with_control(ledger, control);
+    mesh.positions = original;
+    ledger.release_memory(bytes);
+    result.map(|_| ()).map_err(|error| {
+        if error.kind == ModelErrorKind::NonManifoldInput {
+            collapse(format!(
+                "f32 repair would deliver an invalid surface: {}",
+                error.message
+            ))
+        } else {
+            error
+        }
+    })
+}
+
+fn rounded(point: Vec3D) -> Vec3D {
+    point.map(|v| f64::from(v as f32))
+}
+
+fn stable(points: [Vec3D; 3]) -> bool {
+    let after = points.map(rounded);
+    after.into_iter().all(is_finite)
+        && same_winding(triangle_normal(points), triangle_normal(after))
+}
+
+fn quantum(triangle: [Vec3D; 3], axis: usize) -> f64 {
+    let magnitude = triangle.iter().map(|p| p[axis].abs()).fold(0.0, f64::max) as f32;
+    f64::from(magnitude.next_up()) - f64::from(magnitude)
+}
+
+fn within_quantum(a: Vec3D, b: Vec3D, triangle: [Vec3D; 3]) -> bool {
+    (0..3).all(|axis| {
+        let quantum = quantum(triangle, axis);
+        quantum.is_finite() && (a[axis] - b[axis]).abs() <= quantum
+    })
+}
+
+fn needle_tip([a, b, tip]: [Vec3D; 3]) -> bool {
+    // Intersect the edge with the tip's f32 rounding allowance. In an oblique
+    // needle the nearest Euclidean point may exceed one coordinate's quantum.
+    let [mut low, mut high] = [0.0_f64, 1.0_f64];
+    for axis in 0..3 {
+        let direction = b[axis] - a[axis];
+        let distance = tip[axis] - a[axis];
+        let quantum = quantum([a, b, tip], axis);
+        if !quantum.is_finite() {
+            return false;
+        }
+        if direction == 0.0 {
+            if distance.abs() > quantum {
+                return false;
+            }
+        } else {
+            let enter = (distance - quantum) / direction;
+            let exit = (distance + quantum) / direction;
+            low = low.max(enter.min(exit));
+            high = high.min(enter.max(exit));
+        }
+    }
+    low <= high && low < 1.0 && high > 0.0
+}
+
+fn nearby_f32(point: Vec3D) -> [Vec3D; 27] {
+    // Keep the original f64 offset within each candidate rounding cell.
+    let neighbors = point.map(|value| {
+        let q = value as f32;
+        [
+            value,
+            value + (f64::from(q.next_down()) - f64::from(q)),
+            value + (f64::from(q.next_up()) - f64::from(q)),
+        ]
+    });
+    let mut candidates = std::array::from_fn(|i| {
+        [
+            neighbors[0][i / 9],
+            neighbors[1][i / 3 % 3],
+            neighbors[2][i % 3],
+        ]
+    });
+    candidates.sort_unstable_by(|&a, &b| length(sub(a, point)).total_cmp(&length(sub(b, point))));
+    candidates
+}
+
 fn collect_corners(
     primitive: &Primitive,
     primitive_id: usize,
@@ -451,4 +579,147 @@ fn checkpoint(control: CsgControl<'_>, index: usize) -> Result<(), ModelError> {
 
 fn collapse(message: String) -> ModelError {
     ModelError::new(ModelErrorKind::PrecisionCollapse, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::material::MaterialSlotId;
+    use crate::mesh::{Corner, EdgeMarks, Face, VertId};
+
+    #[test]
+    fn heals_more_than_sixty_four_coplanar_slivers() {
+        let mut positions = Vec::new();
+        let mut faces = Vec::new();
+        for shell in 0..70 {
+            let x = f64::from(shell) * 2.0;
+            let base = positions.len() as u32;
+            positions.extend([
+                [x, 0.0, 0.0],
+                [x + 1.0, 0.0, 0.0],
+                [x + 1.0, 1.0, 0.0],
+                [x, 1.0, 0.0],
+                [x, 0.0, 1.0],
+                [x + 1.0, 0.0, 1.0],
+                [x + 1.0, 1.0, 1.0],
+                [x, 1.0, 1.0],
+                [x + 0.5, 0.5 + 2.0_f64.powi(-26), 1.0],
+            ]);
+            for ids in [
+                &[0, 3, 2, 1][..],
+                &[0, 1, 5, 4],
+                &[1, 2, 6, 5],
+                &[2, 3, 7, 6],
+                &[3, 0, 4, 7],
+                &[4, 5, 6],
+                &[4, 6, 8],
+                &[6, 7, 8],
+                &[7, 4, 8],
+            ] {
+                faces.push(Face {
+                    corners: ids
+                        .iter()
+                        .map(|id| Corner {
+                            vertex: VertId(base + id),
+                            uv0: [0.0; 2],
+                        })
+                        .collect(),
+                    meta: Default::default(),
+                });
+            }
+        }
+        let source = PolyMesh::new(positions, faces, Default::default()).unwrap();
+        let mut ledger = ModelLedger::new(&Default::default());
+        let control = CsgControl::default();
+        let healed = quantize_and_heal_f32_if_needed(&source, &mut ledger, control)
+            .unwrap()
+            .expect("each cap contains a sliver requiring repair");
+        assert_eq!(healed.positions.len(), source.positions.len());
+        let (_, shells) = healed
+            .validate_surface_mesh_with_scratch(&mut ledger, control, 0)
+            .unwrap();
+        assert_eq!(shells, 70);
+    }
+
+    #[test]
+    fn contraction_respects_feature_vertices() {
+        let positions = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [0.5, 0.5, 1.0],
+            [0.5 + 2.0_f64.powi(-26), 0.5, 1.0],
+        ];
+        let faces = [
+            &[0, 3, 2, 1][..],
+            &[0, 1, 5, 4],
+            &[1, 2, 6, 5],
+            &[2, 3, 7, 6],
+            &[3, 0, 4, 7],
+            &[4, 5, 8],
+            &[5, 9, 8],
+            &[5, 6, 9],
+            &[6, 7, 9],
+            &[7, 8, 9],
+            &[7, 4, 8],
+        ]
+        .map(|ids| Face {
+            corners: ids
+                .iter()
+                .map(|&id| Corner {
+                    vertex: VertId(id),
+                    uv0: [0.0; 2],
+                })
+                .collect(),
+            meta: Default::default(),
+        });
+        let mesh = PolyMesh::new(positions, faces.to_vec(), Default::default()).unwrap();
+        let heal = |mesh: &PolyMesh| {
+            quantize_and_heal_f32_if_needed(
+                mesh,
+                &mut ModelLedger::new(&Default::default()),
+                CsgControl::default(),
+            )
+        };
+        assert_eq!(heal(&mesh).unwrap().unwrap().positions.len(), 9);
+
+        for feature in ["tag", "material", "sharp", "boolean", "uv"] {
+            let mut mesh = mesh.clone();
+            match feature {
+                "tag" => mesh.faces[6].meta.tags.push(mesh.tags.intern("keep")),
+                "material" => mesh.faces[6].meta.material = MaterialSlotId(1),
+                "sharp" => mesh.mark_edge_categories(VertId(8), VertId(9), EdgeMarks::HARD),
+                "boolean" => {
+                    mesh.mark_edge_categories(VertId(8), VertId(9), EdgeMarks::BOOLEAN_SEAM)
+                }
+                "uv" => mesh.faces[6]
+                    .corners
+                    .iter_mut()
+                    .for_each(|corner| corner.uv0[0] = 1.0),
+                _ => unreachable!(),
+            }
+            match heal(&mesh) {
+                Ok(Some(healed)) => {
+                    assert_eq!(healed.positions.len(), 10, "{feature}");
+                    let mut caps: Vec<_> =
+                        healed.faces.iter().map(|face| face.meta.clone()).collect();
+                    for face in &mesh.faces[5..] {
+                        let index = caps.iter().position(|meta| meta == &face.meta).unwrap();
+                        caps.swap_remove(index);
+                    }
+                }
+                Err(error) => assert_eq!(
+                    error.kind,
+                    ModelErrorKind::PrecisionCollapse,
+                    "{feature}: {error}"
+                ),
+                Ok(None) => panic!("expected {feature} sliver to require repair"),
+            }
+        }
+    }
 }

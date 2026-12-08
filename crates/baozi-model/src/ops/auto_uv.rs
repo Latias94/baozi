@@ -26,8 +26,9 @@ const UNASSIGNED: usize = usize::MAX;
 /// Projects the mesh's delivered triangles into deterministic, padded UV0 islands.
 ///
 /// Each chart uses an orthonormal projection in mesh-local meters, and the atlas
-/// applies one uniform scale to all charts. UVs are attached to the local geometry
-/// and include `gutter_px` of padding on each side of each island at `resolution`.
+/// applies one uniform scale to the charts. An isolated triangle may stretch
+/// by the rounding allowance if it would otherwise collapse in the atlas.
+/// UVs include `gutter_px` of padding on each side of each island at `resolution`.
 /// At supported bake resolutions, island spacing also accounts for bilinear mip 2.
 /// The angle limit in `0..=180` degrees applies to both the seed and neighboring
 /// normals. Material boundaries are always chart seams. The resolution must
@@ -100,8 +101,13 @@ pub(crate) fn auto_uv_weighted(
             }
             let split = match validator.check(&uvs, &charts.islands, &surface, atlas, true, work)? {
                 Ok(()) => return Ok(charts),
-                Err(validation::Invalid::Degenerate(triangle)) => {
-                    charts.split(triangle, mesh, &surface, work)?
+                Err(validation::Invalid::Degenerate) => {
+                    // Repair all winding losses seen in this packing pass before repacking.
+                    let mut changed = false;
+                    for &triangle in &validator.degenerate {
+                        changed |= charts.preserve_area(triangle, mesh, &surface, work)?;
+                    }
+                    changed
                 }
                 Err(validation::Invalid::Overlap(first, second)) => {
                     charts.split(first.max(second), mesh, &surface, work)?

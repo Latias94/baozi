@@ -3,14 +3,16 @@ use std::collections::BTreeMap;
 use crate::budget::{ModelLedger, overflow, product};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
-use crate::math::{IDENTITY, Vec3D, add, dot, is_finite, length, mul_scalar, sub};
+use crate::math::{Vec3D, dot, is_finite, length, sub};
 use crate::mesh::{
     Corner, EdgeMarks, Face, FaceId, ManifoldSummary, PolyMesh, VertId, canonical_edge,
 };
+use crate::ops::auto_uv::orient_robust;
 
-use super::{MeshSurface, Triangle, Vertex, collapse, same_winding, triangle_normal, volume};
-
-const MAX_REPAIRS: usize = 64;
+use super::{
+    check_delivery, collapse, nearby_f32, needle_tip, polygon, rounded, same_winding, stable,
+    triangle_normal, within_quantum,
+};
 
 pub(super) fn heal_if_needed(
     source: &PolyMesh,
@@ -20,7 +22,6 @@ pub(super) fn heal_if_needed(
     let Some(failure) = first_collapsing_face(source, ledger, control)? else {
         return Ok(None);
     };
-    let source = source.clone();
     let failure = || {
         collapse(format!(
             "face {}: triangle area or winding would change under f32 quantization",
@@ -28,14 +29,18 @@ pub(super) fn heal_if_needed(
         ))
     };
     let (original, shells) = source.validate_surface_mesh_with_scratch(ledger, control, 0)?;
-    let mut repair = Repair::new(&source, ledger, control)?;
-    for _ in 0..MAX_REPAIRS {
+    let mut repair = Repair::new(source, ledger, control)?;
+    ledger.charge_buffer(source.positions.len(), size_of::<Vec3D>())?;
+    let mut positions = source.positions.clone();
+    // Each edit removes or improves a sliver. The ledger bounds the scans and
+    // local topology work, including long strips of nearly collinear triangles.
+    loop {
         control.check()?;
-        match repair.step(&source.positions, ledger, control)? {
+        match repair.step(source, &mut positions, ledger, control)? {
             Progress::Edited => (),
             Progress::Stalled => return Err(failure()),
             Progress::Complete => {
-                let healed = repair.finish(source, ledger, control)?;
+                let mut healed = repair.finish(source, &positions, ledger, control)?;
                 let (summary, healed_shells) = healed
                     .validate_surface_mesh_with_scratch(ledger, control, 0)
                     .map_err(|error| {
@@ -51,12 +56,11 @@ pub(super) fn heal_if_needed(
                 if euler(original) != euler(summary) || shells != healed_shells {
                     return Err(failure());
                 }
-                check_delivery(&healed, ledger, control)?;
+                check_delivery(&mut healed, ledger, control)?;
                 return Ok(Some(healed));
             }
         }
     }
-    Err(failure())
 }
 
 fn euler(summary: ManifoldSummary) -> i64 {
@@ -80,7 +84,12 @@ fn first_collapsing_face(
                 return Ok(Some(id));
             }
         } else {
-            ledger.charge_work(product(face.corners.len(), face.corners.len())?)?;
+            let count = face.corners.len();
+            ledger.charge_work(if mesh.has_tessellation(id) {
+                count
+            } else {
+                product(count, count)?
+            })?;
             for triangle in mesh.triangulate_face_with_control(id, control)? {
                 control.check()?;
                 if test(triangle.map(|i| face.corners[i])) {
@@ -105,6 +114,19 @@ impl Facet {
 
     fn points(self, positions: &[Vec3D]) -> [Vec3D; 3] {
         self.ids().map(|id| positions[id.0 as usize])
+    }
+
+    fn corner(self, vertex: VertId) -> Corner {
+        self.corners
+            .into_iter()
+            .find(|c| c.vertex == vertex)
+            .expect("facet vertex")
+    }
+
+    fn uv_winding(self) -> Option<bool> {
+        let [a, b, c] = self.corners.map(|corner| corner.uv0.map(f64::from));
+        let area = orient_robust(a, b, c);
+        (area != 0.0).then_some(area > 0.0)
     }
 }
 
@@ -133,7 +155,11 @@ impl Repair {
             control.check()?;
             let id = FaceId(index as u32);
             let count = face.corners.len();
-            ledger.charge_work(product(count, count)?)?;
+            ledger.charge_work(if source.has_tessellation(id) {
+                count
+            } else {
+                product(count, count)?
+            })?;
             for tri in source.triangulate_face_with_control(id, control)? {
                 control.check()?;
                 facets.push(Some(Facet {
@@ -150,7 +176,8 @@ impl Repair {
 
     fn step(
         &mut self,
-        positions: &[Vec3D],
+        source: &PolyMesh,
+        positions: &mut [Vec3D],
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Progress, ModelError> {
@@ -169,19 +196,24 @@ impl Repair {
                 Some(topology) => topology,
                 slot => slot.insert(Topology::new(
                     &self.facets,
-                    positions.len(),
+                    source.positions.len(),
                     ledger,
                     control,
                 )?),
             };
-            if self.repair_facet(index, facet, positions, topology, ledger, control)? {
+            if self.repair_facet(index, facet, (source, positions), topology, ledger, control)? {
                 ledger.release_memory(*scratch);
                 return Ok(Progress::Edited);
             }
         }
-        if let Some((_, scratch)) = topology {
+        if let Some((topology, scratch)) = topology {
+            let edited = self.nudge_sliver(source, positions, &topology, ledger, control)?;
             ledger.release_memory(scratch);
-            Ok(Progress::Stalled)
+            Ok(if edited {
+                Progress::Edited
+            } else {
+                Progress::Stalled
+            })
         } else {
             Ok(Progress::Complete)
         }
@@ -191,7 +223,7 @@ impl Repair {
         &mut self,
         index: usize,
         facet: Facet,
-        positions: &[Vec3D],
+        (source, positions): (&PolyMesh, &[Vec3D]),
         topology: &Topology,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
@@ -205,26 +237,30 @@ impl Repair {
             let a = edge;
             let b = (edge + 1) % 3;
             if within_quantum(points[a], points[b], points)
-                && (self.contract_edge([ids[a], ids[b]], positions, topology, ledger, control)?
-                    || self.contract_edge(
-                        [ids[b], ids[a]],
-                        positions,
-                        topology,
-                        ledger,
-                        control,
-                    )?)
+                && (self.contract_edge(
+                    [ids[a], ids[b]],
+                    (source, positions),
+                    topology,
+                    ledger,
+                    control,
+                )? || self.contract_edge(
+                    [ids[b], ids[a]],
+                    (source, positions),
+                    topology,
+                    ledger,
+                    control,
+                )?)
             {
                 return Ok(true);
             }
         }
-        let longest = edges[2];
-        Ok(self.split_cap_edge(index, longest, facet, positions, topology))
+        Ok(self.flip_sliver_edge(index, edges[2], facet, source, positions, topology))
     }
 
     fn contract_edge(
         &mut self,
         [keep, remove]: [VertId; 2],
-        positions: &[Vec3D],
+        (source, positions): (&PolyMesh, &[Vec3D]),
         topology: &Topology,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
@@ -235,6 +271,7 @@ impl Repair {
         let [Some(left_face), Some(right_face)] = [self.facets[left], self.facets[right]] else {
             return Ok(false);
         };
+        let replacement = left_face.corner(keep);
         let opposite = [left_face, right_face].map(|facet| {
             facet
                 .ids()
@@ -245,15 +282,26 @@ impl Repair {
         let remove_ring = &topology.fans[remove.0 as usize];
         let keep_ring = &topology.fans[keep.0 as usize];
         let lookup = topology.edges.len().checked_ilog2().unwrap_or(0) as usize + 1;
-        ledger.charge_work(product(remove_ring.len(), 3 * lookup)?)?;
+        ledger.charge_work(product(remove_ring.len(), 5 * lookup)?)?;
         for &index in remove_ring {
             control.check()?;
-            if [left, right].contains(&index) {
-                continue;
-            }
             let facet = self.facets[index].expect("fan references an active facet");
             let mut others = facet.ids().into_iter().filter(|&v| v != remove);
             let [a, b] = std::array::from_fn(|_| others.next().expect("triangle neighbor"));
+            // Lock vertices incident to a feature. The retained end can lie
+            // on a feature because its position and corner UVs stay fixed.
+            for neighbor in [a, b] {
+                let edge = [remove, neighbor];
+                let adjacent = topology.other(edge, index, &self.facets);
+                let meta = &source.faces[facet.face.0 as usize].meta;
+                ledger.charge_work(meta.tags.len() + meta.origins.len())?;
+                if feature_edge(source, edge, facet, adjacent, positions) {
+                    return Ok(false);
+                }
+            }
+            if [left, right].contains(&index) {
+                continue;
+            }
             // The intersection of the vertex links may contain only the two
             // opposite vertices. A shared link edge would duplicate a face.
             if [a, b].into_iter().any(|v| {
@@ -271,8 +319,12 @@ impl Repair {
                     }
                 }
             }
-            let changed = replace_vertex(facet, remove, keep);
-            if !preserves_orientation(facet, changed, positions) {
+            let changed = replace_vertex(facet, remove, replacement);
+            let winding = facet.uv_winding();
+            if !preserves_orientation(facet, changed, positions)
+                || !stable(changed.points(positions))
+                || (winding.is_some() && winding != changed.uv_winding())
+            {
                 return Ok(false);
             }
         }
@@ -280,7 +332,7 @@ impl Repair {
             if [left, right].contains(&index) {
                 self.facets[index] = None;
             } else if let Some(facet) = self.facets[index] {
-                self.facets[index] = Some(replace_vertex(facet, remove, keep));
+                self.facets[index] = Some(replace_vertex(facet, remove, replacement));
             }
         }
         ledger.charge_work(self.merged.len())?;
@@ -293,22 +345,18 @@ impl Repair {
         Ok(true)
     }
 
-    fn split_cap_edge(
+    fn flip_sliver_edge(
         &mut self,
         index: usize,
         edge: usize,
         sliver: Facet,
+        source: &PolyMesh,
         positions: &[Vec3D],
         topology: &Topology,
     ) -> bool {
         let [a, b, apex] = std::array::from_fn(|i| sliver.ids()[(edge + i) % 3]);
         let [from, to, tip] = [a, b, apex].map(|v| positions[v.0 as usize]);
-        let direction = sub(to, from);
-        let t = dot(sub(tip, from), direction) / dot(direction, direction);
-        if !(0.0 < t
-            && t < 1.0
-            && within_quantum(tip, add(from, mul_scalar(direction, t)), [from, to, tip]))
-        {
+        if !needle_tip([from, to, tip]) || marked_feature(source, [a, b]) {
             return false;
         }
         let Some([left, right]) = topology.pair(a, b) else {
@@ -316,6 +364,11 @@ impl Repair {
         };
         let neighbor = if left == index { right } else { left };
         let adjacent = self.facets[neighbor].expect("edge references an active facet");
+        if source.faces[sliver.face.0 as usize].meta != source.faces[adjacent.face.0 as usize].meta
+            || uv_seam([a, b], sliver, adjacent)
+        {
+            return false;
+        }
         let Some(start) = (0..3).find(|&i| {
             adjacent.corners[i].vertex == b && adjacent.corners[(i + 1) % 3].vertex == a
         }) else {
@@ -328,23 +381,29 @@ impl Repair {
         {
             return false;
         }
-        let midpoint = Corner {
-            vertex: apex,
-            uv0: std::array::from_fn(|i| {
-                let [a, b] = [start.uv0[i], end.uv0[i]].map(f64::from);
-                (a + (b - a) * t) as f32
-            }),
+        let apex = sliver.corner(apex);
+        let first = Facet {
+            corners: [end, apex, opposite],
+            ..adjacent
         };
-        // Split the shared edge at the foot, then contract the two new sliver
-        // triangles onto the apex. The operation replaces exactly two faces.
-        let [first, second] =
-            [[end, midpoint, opposite], [midpoint, start, opposite]].map(|corners| Facet {
-                corners,
-                ..adjacent
-            });
-        if ![first, second]
+        let second = Facet {
+            corners: [apex, start, opposite],
+            ..sliver
+        };
+        let replacement = [first, second];
+        if !replacement
             .into_iter()
             .all(|changed| preserves_orientation(adjacent, changed, positions))
+            || !advances_repair([sliver, adjacent], replacement, positions)
+        {
+            return false;
+        }
+        let winding = sliver.uv_winding();
+        if winding.is_some()
+            && winding == adjacent.uv_winding()
+            && replacement
+                .into_iter()
+                .any(|facet| facet.uv_winding() != winding)
         {
             return false;
         }
@@ -353,9 +412,90 @@ impl Repair {
         true
     }
 
+    fn nudge_sliver(
+        &self,
+        source: &PolyMesh,
+        positions: &mut [Vec3D],
+        topology: &Topology,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<bool, ModelError> {
+        // Feature junctions can share a rounding cell while remaining distinct
+        // in f64. Keep their connectivity and UVs and try adjacent f32 cells.
+        ledger.charge_buffer(positions.len(), size_of::<bool>())?;
+        let mut tried = vec![false; positions.len()];
+        let result = (|| {
+            for facet in self.facets.iter().flatten() {
+                control.check()?;
+                ledger.charge_work(1)?;
+                if stable(facet.points(positions)) {
+                    continue;
+                }
+                for vertex in facet.ids() {
+                    let index = vertex.0 as usize;
+                    if std::mem::replace(&mut tried[index], true) {
+                        continue;
+                    }
+                    let fan = &topology.fans[index];
+                    let triangles = || {
+                        fan.iter()
+                            .map(|&id| self.facets[id].expect("active vertex fan").ids())
+                    };
+                    ledger.charge_work(27)?;
+                    for candidate in nearby_f32(source.positions[index]) {
+                        let grid_point = rounded(candidate);
+                        if grid_point == rounded(positions[index]) || !is_finite(grid_point) {
+                            continue;
+                        }
+                        ledger.charge_work(fan.len())?;
+                        if !polygon::stabilizes_fan(
+                            vertex,
+                            candidate,
+                            triangles(),
+                            positions,
+                            control,
+                        )? {
+                            continue;
+                        }
+                        ledger.charge_work(positions.len())?;
+                        let mut unique = true;
+                        for (other, &p) in positions.iter().enumerate() {
+                            super::checkpoint(control, other)?;
+                            if index != other
+                                && !topology.fans[other].is_empty()
+                                && rounded(p) == grid_point
+                            {
+                                unique = false;
+                                break;
+                            }
+                        }
+                        if unique {
+                            let previous = std::mem::replace(&mut positions[index], candidate);
+                            let surface = self.facets.iter().flatten().copied().map(Facet::ids);
+                            if polygon::rounded_fan_is_clear(
+                                triangles(),
+                                surface,
+                                positions,
+                                ledger,
+                                control,
+                            )? {
+                                return Ok(true);
+                            }
+                            positions[index] = previous;
+                        }
+                    }
+                }
+            }
+            Ok(false)
+        })();
+        ledger.release_memory(tried.len());
+        result
+    }
+
     fn finish(
         self,
-        source: PolyMesh,
+        source: &PolyMesh,
+        repaired_positions: &[Vec3D],
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<PolyMesh, ModelError> {
@@ -381,7 +521,7 @@ impl Repair {
                 let index = corner.vertex.0 as usize;
                 corner.vertex = *packed[index].get_or_insert_with(|| {
                     let id = VertId(positions.len() as u32);
-                    positions.push(source.positions[index]);
+                    positions.push(repaired_positions[index]);
                     id
                 });
             }
@@ -510,74 +650,78 @@ impl Topology {
         };
         Some([left, right])
     }
+
+    fn other(&self, [a, b]: [VertId; 2], index: usize, facets: &[Option<Facet>]) -> Facet {
+        let [left, right] = self.pair(a, b).expect("validated closed surface");
+        facets[if left == index { right } else { left }].expect("active adjacent facet")
+    }
 }
 
-fn replace_vertex(mut facet: Facet, remove: VertId, keep: VertId) -> Facet {
+fn feature_edge(
+    source: &PolyMesh,
+    edge: [VertId; 2],
+    left: Facet,
+    right: Facet,
+    positions: &[Vec3D],
+) -> bool {
+    let [first, second] = [left, right].map(|facet| &source.faces[facet.face.0 as usize].meta);
+    let [a, b] = [left, right].map(|facet| triangle_normal(facet.points(positions)));
+    marked_feature(source, edge)
+        || first != second
+        || uv_seam(edge, left, right)
+        || a.zip(b)
+            .is_none_or(|(a, b)| dot(a, b) < std::f64::consts::FRAC_1_SQRT_2)
+}
+
+fn marked_feature(mesh: &PolyMesh, edge: [VertId; 2]) -> bool {
+    let marks = mesh.edge_marks(edge);
+    marks.contains(EdgeMarks::HARD)
+        || marks.contains(EdgeMarks::BOOLEAN_SEAM)
+        || marks.contains(EdgeMarks::CONSTRUCTION)
+}
+
+fn uv_seam(edge: [VertId; 2], left: Facet, right: Facet) -> bool {
+    edge.into_iter()
+        .any(|vertex| left.corner(vertex).uv0 != right.corner(vertex).uv0)
+}
+
+fn replace_vertex(mut facet: Facet, remove: VertId, keep: Corner) -> Facet {
     for corner in &mut facet.corners {
         if corner.vertex == remove {
-            corner.vertex = keep;
+            *corner = keep;
         }
     }
     facet
 }
 
 fn preserves_orientation(before: Facet, after: Facet, positions: &[Vec3D]) -> bool {
-    let points = after.points(positions);
     same_winding(
         triangle_normal(before.points(positions)),
-        triangle_normal(points),
-    ) && stable(points)
+        triangle_normal(after.points(positions)),
+    )
 }
 
-fn within_quantum(a: Vec3D, b: Vec3D, triangle: [Vec3D; 3]) -> bool {
-    (0..3).all(|axis| {
-        let magnitude = triangle.iter().map(|p| p[axis].abs()).fold(0.0, f64::max) as f32;
-        let quantum = f64::from(magnitude.next_up()) - f64::from(magnitude);
-        quantum.is_finite() && (a[axis] - b[axis]).abs() <= quantum
-    })
-}
-
-fn stable(points: [Vec3D; 3]) -> bool {
-    let after = points.map(|p| p.map(|v| f64::from(v as f32)));
-    after.into_iter().all(is_finite)
-        && same_winding(triangle_normal(points), triangle_normal(after))
-}
-
-fn check_delivery(
-    mesh: &PolyMesh,
-    ledger: &mut ModelLedger,
-    control: CsgControl<'_>,
-) -> Result<(), ModelError> {
-    ledger.charge_buffer(mesh.positions.len(), 144)?;
-    ledger.charge_buffer(mesh.faces.len(), 256)?;
-    ledger.charge_work(mesh.positions.len() + mesh.faces.len())?;
-    let vertices = mesh
-        .positions
-        .iter()
-        .enumerate()
-        .map(|(index, &local)| Vertex {
-            local,
-            primitive: 0,
-            index,
-        })
-        .collect();
-    let triangles: Vec<_> = mesh
-        .faces
-        .iter()
-        .enumerate()
-        .map(|(index, face)| Triangle {
-            vertices: std::array::from_fn(|i| face.corners[i].vertex.0 as usize),
-            face: super::Face {
-                primitive: 0,
-                index,
-            },
-        })
-        .collect();
-    let shells = volume::ClosedShells::new(&triangles, control)?;
-    MeshSurface {
-        vertices,
-        triangles,
-        shells,
-    }
-    .check(&IDENTITY, baozi_core::Mat4::IDENTITY, control)
+fn advances_repair(before: [Facet; 2], after: [Facet; 2], positions: &[Vec3D]) -> bool {
+    let score = |facets: [Facet; 2]| {
+        let mut lengths = facets.map(|facet| {
+            let points = facet.points(positions);
+            if stable(points) {
+                return 0.0;
+            }
+            let [a, b, c] = points;
+            length(sub(a, b))
+                .max(length(sub(b, c)))
+                .max(length(sub(c, a)))
+        });
+        lengths.sort_by(|a, b| b.total_cmp(a));
+        (
+            lengths.iter().filter(|&&length| length > 0.0).count(),
+            lengths,
+        )
+    };
+    let (before_count, before_lengths) = score(before);
+    let (after_count, after_lengths) = score(after);
+    // A diagonal may span several collinear ears. Let an unstable triangle
+    // progress along that strip until a wider neighboring face can absorb it.
+    after_count < before_count || (after_count == before_count && after_lengths > before_lengths)
 }

@@ -13,7 +13,7 @@ pub(super) struct Layers<'a> {
     pub(super) bake: bool,
     pub(super) selected: Vec<bool>,
     pub(super) priorities: Vec<f64>,
-    resolution: u32,
+    authored_resolution: u32,
 }
 
 struct Layer<'a> {
@@ -30,7 +30,8 @@ impl<'a> Layers<'a> {
         recipe: &'a Recipe,
         names: &[&str],
         mesh: &PolyMesh,
-        (triangles, resolution): (&[SurfaceTriangle], u32),
+        triangles: &[SurfaceTriangle],
+        authored_resolution: u32,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Self, ModelError> {
@@ -70,7 +71,7 @@ impl<'a> Layers<'a> {
             bake,
             selected,
             priorities,
-            resolution,
+            authored_resolution,
         })
     }
 
@@ -107,7 +108,8 @@ impl<'a> Layers<'a> {
                     && layer.last_measured_triangle != Some(texel.triangle)
                 {
                     layer.last_measured_triangle = Some(texel.triangle);
-                    if let Some(height) = decal.glyph_height_pixels(to, self.resolution) {
+                    // Measure the draft layout at the authored pixel scale.
+                    if let Some(height) = decal.glyph_height_pixels(to, self.authored_resolution) {
                         layer.glyph_height =
                             Some(layer.glyph_height.map_or(height, |old| old.min(height)));
                     }
@@ -121,6 +123,7 @@ impl<'a> Layers<'a> {
     }
 
     pub(super) fn diagnose(&self, diagnostics: &mut Vec<ModelDiagnostic>) {
+        const MIN_GLYPH_HEIGHT: f64 = 6.0;
         for layer in &self.ordered {
             let Style::Decal { pattern, .. } = &layer.style else {
                 continue;
@@ -130,11 +133,14 @@ impl<'a> Layers<'a> {
                     "model.decal_zero_hit",
                     "painted zero texels. Check the face selector, projection bounds and opacity or increase the atlas resolution".to_owned(),
                 )
-            } else if let Some(height) = layer.glyph_height.filter(|height| *height < 6.0) {
+            } else if let Some(height) = layer
+                .glyph_height
+                .filter(|height| *height < MIN_GLYPH_HEIGHT)
+            {
                 (
                     "model.decal_glyph_too_small",
                     format!(
-                        "has a glyph height of {height:.1} px on the atlas (minimum 6 px). Enlarge the label or raise its atlas resolution"
+                        "has a glyph height of {height:.1} px at the authored atlas resolution (minimum {MIN_GLYPH_HEIGHT} px). Enlarge the label or raise its atlas resolution"
                     ),
                 )
             } else {

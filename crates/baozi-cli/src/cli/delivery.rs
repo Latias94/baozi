@@ -256,6 +256,11 @@ pub(crate) struct LintArgs {
 
 #[derive(Clone, Copy, ValueEnum)]
 pub(crate) enum RenderLayout {
+    #[value(
+        alias = "ortho-quad",
+        alias = "ortho_quad",
+        help = "Four orthographic views. Also accepts ortho-quad"
+    )]
     Quad,
     Single,
 }

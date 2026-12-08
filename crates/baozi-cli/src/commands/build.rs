@@ -3,7 +3,7 @@
 pub(super) mod assets;
 mod cleanup;
 mod publish;
-mod quality;
+pub(super) mod quality;
 
 use std::collections::BTreeMap;
 use std::error::Error;

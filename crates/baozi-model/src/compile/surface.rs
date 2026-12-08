@@ -5,6 +5,7 @@ use super::{Evaluated, Evaluator, Shape};
 use crate::ModelLedger;
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
+use crate::lower::quantize_and_heal_f32_if_needed;
 use crate::material::{OriginSet, TagId};
 use crate::mesh::PolyMesh;
 use crate::ops::auto_uv::{auto_uv_weighted, dilation_px, existing_islands};
@@ -12,7 +13,7 @@ use crate::ops::bake_surface::SurfaceBaker;
 use crate::ops::decal::Decal;
 use crate::ops::surface_atlas::{Atlas, RasterMaps, buffer, delivered_triangles, interpolate_uv};
 use crate::recipe::NodeDef;
-use crate::recipe::surface::{MAX_BAKE_RESOLUTION, default_chart_angle};
+use crate::recipe::surface::{MAX_BAKE_RESOLUTION, default_chart_angle, default_gutter};
 
 mod compose;
 mod layers;
@@ -27,6 +28,7 @@ pub(super) struct SurfaceStack {
     previous: Option<Arc<Self>>,
     name: String,
     resolution: u32,
+    authored_resolution: u32,
     gutter_px: u32,
     angle: Option<f64>,
     has_layers: bool,
@@ -52,32 +54,47 @@ impl Evaluator<'_, '_> {
         op: &NodeDef,
         name: &str,
     ) -> Result<Evaluated, ModelError> {
-        let (source, resolution, gutter_px, angle) = match op {
+        let (source, resolution, authored_resolution, gutter_px, angle) = match op {
             NodeDef::AutoUv {
                 source,
                 angle_threshold_deg,
                 resolution,
                 gutter_px,
+                draft_from_resolution,
             } => {
                 if !(0.0..=180.0).contains(angle_threshold_deg) {
                     return Err(invalid(
                         "auto_uv angle_threshold_deg must be within 0..=180",
                     ));
                 }
-                (source, *resolution, *gutter_px, Some(*angle_threshold_deg))
+                (
+                    source,
+                    *resolution,
+                    draft_from_resolution.unwrap_or(*resolution),
+                    Some(*gutter_px),
+                    Some(*angle_threshold_deg),
+                )
             }
             NodeDef::BakeSurfaceMaps {
                 source,
                 resolution,
                 gutter_px,
+                draft_from_resolution,
                 ..
             }
             | NodeDef::ProjectDecal {
                 source,
                 resolution,
                 gutter_px,
+                draft_from_resolution,
                 ..
-            } => (source, *resolution, *gutter_px, None),
+            } => (
+                source,
+                *resolution,
+                draft_from_resolution.unwrap_or(*resolution),
+                *gutter_px,
+                None,
+            ),
             _ => unreachable!("surface operator dispatch"),
         };
         if angle.is_none() && !(64..=MAX_BAKE_RESOLUTION).contains(&resolution) {
@@ -87,7 +104,7 @@ impl Evaluator<'_, '_> {
         }
         self.ledger
             .check_texture_dimensions(resolution, resolution)?;
-        if gutter_px >= resolution.div_ceil(2) {
+        if gutter_px.is_some_and(|gutter| gutter >= resolution.div_ceil(2)) {
             return Err(invalid("surface gutter_px leaves no atlas interior"));
         }
 
@@ -109,9 +126,16 @@ impl Evaluator<'_, '_> {
         let resolution = previous
             .as_ref()
             .map_or(resolution, |stack| stack.resolution.max(resolution));
-        let gutter_px = previous
+        let authored_resolution = previous
             .as_ref()
-            .map_or(gutter_px, |stack| stack.gutter_px.max(gutter_px));
+            .map_or(authored_resolution, |stack| {
+                stack.authored_resolution.max(authored_resolution)
+            })
+            .max(resolution);
+        let inherited_gutter = previous.as_ref().map(|stack| stack.gutter_px);
+        let gutter_px = inherited_gutter
+            .max(gutter_px)
+            .unwrap_or_else(default_gutter);
         let has_layers = angle.is_none() || previous.as_ref().is_some_and(|stack| stack.has_layers);
         let sample_packed = previous
             .as_ref()
@@ -124,6 +148,7 @@ impl Evaluator<'_, '_> {
             previous,
             name: name.to_owned(),
             resolution,
+            authored_resolution,
             gutter_px,
             angle,
             has_layers,
@@ -144,6 +169,14 @@ impl Evaluator<'_, '_> {
         };
         let mut value = pending.clone();
         value.surface = None;
+        if original.edges().len().saturating_mul(2) == original.half_edges().len()
+            && let Some(healed) =
+                quantize_and_heal_f32_if_needed(original, &mut self.ledger, self.control)?
+        {
+            let repaired = polygon_arc(Arc::new(healed));
+            value.shape = repaired.shape;
+            value.bounds = repaired.bounds;
+        }
         let resolution = stack.resolution;
         let gutter_px = stack.gutter_px;
         let explicit_uv = stack.angle.is_some();
@@ -166,12 +199,16 @@ impl Evaluator<'_, '_> {
                 "surface texture resolution must be in 64..={MAX_BAKE_RESOLUTION}"
             )));
         }
+        let Shape::Polygon(original, _) = &value.shape else {
+            unreachable!("surface repair emits a polygon mesh")
+        };
         let old = delivered_triangles(original, &mut self.ledger, self.control)?;
         let mut layers = Layers::prepare(
             self.recipe,
             &stack.names(&mut self.ledger)?,
             original,
-            (&old, resolution),
+            &old,
+            stack.authored_resolution,
             &mut self.ledger,
             self.control,
         )?;
@@ -193,6 +230,7 @@ impl Evaluator<'_, '_> {
         };
         let changed_uv = islands.is_none();
         let reproject = changed_uv && !stack.sample_packed;
+        let original_shape = (!explicit_uv).then(|| value.shape.clone());
         let mesh = self.edit_polygon(&mut value)?;
         let mut new = Vec::new();
         if changed_uv {
@@ -267,7 +305,7 @@ impl Evaluator<'_, '_> {
             triangles: delivered,
             islands,
             resolution,
-            dilation_px: dilation_px(resolution, gutter_px),
+            dilation_px: surface_dilation(resolution, gutter_px, &active),
             active_faces: Some(&active),
         };
         let control = self.control;
@@ -299,8 +337,8 @@ impl Evaluator<'_, '_> {
             if let Some(orm) = maps.orm {
                 orm.discard(&mut self.ledger);
             }
-            if !explicit_uv {
-                value.shape = pending.shape.clone();
+            if let Some(shape) = original_shape {
+                value.shape = shape;
             }
             value.packed_uv |= explicit_uv;
             return Ok(value);
@@ -375,6 +413,17 @@ impl Evaluator<'_, '_> {
     }
 }
 
+fn surface_dilation(resolution: u32, gutter_px: u32, active: &[bool]) -> u32 {
+    let dilation = dilation_px(resolution, gutter_px);
+    // An unshaded island has no Voronoi seeds. Allow two pixels for
+    // the combined half-diagonals of conservative raster cells.
+    if active.contains(&false) {
+        dilation.saturating_sub(2_u32.saturating_sub(gutter_px))
+    } else {
+        dilation
+    }
+}
+
 fn materialize_origins(
     mesh: &mut PolyMesh,
     source: &str,
@@ -419,4 +468,63 @@ fn surface_name(
 
 fn invalid(message: impl Into<String>) -> ModelError {
     ModelError::new(ModelErrorKind::InvalidRecipe, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::surface_atlas::{SurfaceColor, SurfaceTriangle};
+
+    #[test]
+    fn one_pixel_draft_gutter_keeps_adjacent_islands_separate() {
+        const SIDE: u32 = 256;
+        let triangle = |face, uv: [[f32; 2]; 3]| SurfaceTriangle {
+            face,
+            positions: [[0.0; 3]; 3],
+            normal: [0.0, 0.0, 1.0],
+            uv0: uv.map(|p| p.map(|x| x / SIDE as f32)),
+            material: Default::default(),
+        };
+        // A geometric gap of over 9 pixels, with conservative texel centers
+        // less than 8 pixels apart on the diagonal.
+        let triangles = [
+            triangle(0, [[80.01, 100.01], [80.05, 100.01], [80.01, 100.05]]),
+            triangle(1, [[86.95, 105.99], [86.99, 105.95], [86.99, 105.99]]),
+        ];
+        for active in [[true, true], [true, false]] {
+            let mut ledger = ModelLedger::new(&Default::default());
+            let control = CsgControl::default();
+            let mut maps = RasterMaps::new(SIDE, false, &mut ledger, control).unwrap();
+            maps.render(
+                Atlas {
+                    triangles: &triangles,
+                    islands: &[0, 1],
+                    resolution: SIDE,
+                    dilation_px: surface_dilation(SIDE, 1, &active),
+                    active_faces: Some(&active),
+                },
+                &mut ledger,
+                control,
+                |texel, _| {
+                    Ok(SurfaceColor {
+                        base: [[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]][texel.triangle],
+                        orm: [1.0; 3],
+                    })
+                },
+            )
+            .unwrap();
+            let pixel = |x, y| maps.base.data[y * SIDE as usize + x];
+            let red = [255, 0, 0, 255];
+            let blue = [0, 0, 255, 255];
+            assert_eq!(pixel(80, 100), red);
+            assert_eq!(pixel(83, 102), red);
+            if active[1] {
+                assert_eq!(pixel(84, 103), blue);
+                assert_eq!(pixel(86, 105), blue);
+            } else {
+                assert_eq!(pixel(84, 103), red);
+                assert_eq!(pixel(86, 105), [0; 4]);
+            }
+        }
+    }
 }

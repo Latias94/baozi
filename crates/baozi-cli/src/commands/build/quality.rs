@@ -16,7 +16,9 @@ use baozi::model::{CompileOptions, CompiledModel, ModelBudget, Recipe};
 use super::recipe_input;
 use crate::cli::BuildQuality;
 
-pub(super) fn compile_file(
+const MAX_RESOLUTION: u32 = 256;
+
+pub(in crate::commands) fn compile_file(
     path: &Path,
     pairs: &[(String, String)],
     options: &CompileOptions,
@@ -87,36 +89,66 @@ pub(super) fn compile_file(
 }
 
 fn apply_draft_quality(recipe: &mut Recipe) {
-    const MAX_RESOLUTION: u32 = 256;
-    for def in recipe.defs.values_mut() {
-        let (resolution, gutter_px) = match def {
+    let inherits_gutter: Vec<_> = recipe
+        .defs
+        .values()
+        .map(|def| {
+            let (NodeDef::BakeSurfaceMaps { source, .. } | NodeDef::ProjectDecal { source, .. }) =
+                def
+            else {
+                return false;
+            };
+            matches!(
+                recipe.defs.get(source),
+                Some(
+                    NodeDef::AutoUv { .. }
+                        | NodeDef::BakeSurfaceMaps { .. }
+                        | NodeDef::ProjectDecal { .. }
+                )
+            )
+        })
+        .collect();
+    for (def, inherits_gutter) in recipe.defs.values_mut().zip(inherits_gutter) {
+        if let NodeDef::BakeSurfaceMaps {
+            cavity_ao: Some(ao),
+            ..
+        } = def
+        {
+            ao.ray_samples = ao.ray_samples.min(4);
+        }
+        let (resolution, gutter_px, draft_from_resolution) = match def {
             NodeDef::AutoUv {
                 resolution,
                 gutter_px,
+                draft_from_resolution,
+                ..
+            } => (resolution, Some(gutter_px), draft_from_resolution),
+            NodeDef::BakeSurfaceMaps {
+                resolution,
+                gutter_px,
+                draft_from_resolution,
                 ..
             }
             | NodeDef::ProjectDecal {
                 resolution,
                 gutter_px,
-                ..
-            } => (resolution, gutter_px),
-            NodeDef::BakeSurfaceMaps {
-                resolution,
-                gutter_px,
-                cavity_ao,
+                draft_from_resolution,
                 ..
             } => {
-                if let Some(ao) = cavity_ao {
-                    ao.ray_samples = ao.ray_samples.min(4);
+                if !inherits_gutter && *resolution > MAX_RESOLUTION {
+                    gutter_px.get_or_insert(4);
                 }
-                (resolution, gutter_px)
+                (resolution, gutter_px.as_mut(), draft_from_resolution)
             }
             _ => continue,
         };
         if *resolution > MAX_RESOLUTION {
-            *gutter_px = ((u64::from(*gutter_px) * u64::from(MAX_RESOLUTION))
-                / u64::from(*resolution))
-            .max(1) as u32;
+            if let Some(gutter) = gutter_px {
+                *gutter = ((u64::from(*gutter) * u64::from(MAX_RESOLUTION))
+                    / u64::from(*resolution))
+                .max(u64::from(*gutter > 0)) as u32;
+            }
+            *draft_from_resolution = Some(*resolution);
             *resolution = MAX_RESOLUTION;
         }
     }
@@ -153,7 +185,7 @@ mod tests {
                     "baked": {"op": "bake_surface_maps", "source": "uv", "resolution": 512, "gutter_px": 12},
                     "small": {"op": "auto_uv", "source": "box", "resolution": 128, "gutter_px": 4},
                     "decal": {
-                        "op": "project_decal", "source": "baked", "resolution": 1024, "gutter_px": 4,
+                        "op": "project_decal", "source": "baked", "resolution": 1024,
                         "face_selector": "top",
                         "projection": {"kind": "planar", "origin": [0, 0.5, 0], "u_axis": [1, 0, 0],
                             "v_axis": [0, 0, -1], "width_m": 0.5, "height_m": 0.5, "max_depth_m": 0.01,
@@ -170,30 +202,33 @@ mod tests {
         apply_draft_quality(&mut recipe);
 
         for (name, expected) in [
-            ("uv", (256, 1)),
-            ("baked", (256, 6)),
-            ("decal", (256, 1)),
-            ("small", (128, 4)),
+            ("uv", (256, Some(1), Some(1024))),
+            ("baked", (256, Some(6), Some(512))),
+            ("decal", (256, None, Some(1024))),
+            ("small", (128, Some(4), None)),
         ] {
-            let (resolution, gutter) = match recipe.defs[name] {
+            let settings = match recipe.defs[name] {
                 NodeDef::AutoUv {
                     resolution,
                     gutter_px,
+                    draft_from_resolution,
                     ..
-                }
-                | NodeDef::BakeSurfaceMaps {
+                } => (resolution, Some(gutter_px), draft_from_resolution),
+                NodeDef::BakeSurfaceMaps {
                     resolution,
                     gutter_px,
+                    draft_from_resolution,
                     ..
                 }
                 | NodeDef::ProjectDecal {
                     resolution,
                     gutter_px,
+                    draft_from_resolution,
                     ..
-                } => (resolution, gutter_px),
+                } => (resolution, gutter_px, draft_from_resolution),
                 _ => unreachable!(),
             };
-            assert_eq!((resolution, gutter), expected, "{name}");
+            assert_eq!(settings, expected, "{name}");
         }
     }
 }

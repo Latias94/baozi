@@ -356,6 +356,9 @@ pub enum NodeDef {
         /// Padding around each island in pixels. Defaults to 4.
         #[serde(default = "surface::default_gutter")]
         gutter_px: u32,
+        /// Authored atlas resolution retained for diagnostics in downsampled previews.
+        #[serde(skip)]
+        draft_from_resolution: Option<u32>,
     },
     /// Bakes mesh-derived base color and packed occlusion, roughness, and metallic maps.
     BakeSurfaceMaps {
@@ -364,9 +367,12 @@ pub enum NodeDef {
         /// Square texture size in pixels. Defaults to 256.
         #[serde(default = "surface::default_bake_resolution")]
         resolution: u32,
-        /// Padding around each island in pixels. Defaults to 4.
-        #[serde(default = "surface::default_gutter")]
-        gutter_px: u32,
+        /// Padding in pixels. Inherits the source stack's gutter, or defaults to 4.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gutter_px: Option<u32>,
+        /// Authored atlas resolution retained for diagnostics in downsampled previews.
+        #[serde(skip)]
+        draft_from_resolution: Option<u32>,
         /// Optional treatment of the convex edges.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         edge_wear: Option<EdgeWearSpec>,
@@ -384,9 +390,12 @@ pub enum NodeDef {
         /// Square texture size in pixels. Defaults to 256.
         #[serde(default = "surface::default_bake_resolution")]
         resolution: u32,
-        /// Padding around each island in pixels. Defaults to 4.
-        #[serde(default = "surface::default_gutter")]
-        gutter_px: u32,
+        /// Padding in pixels. Inherits the source stack's gutter, or defaults to 4.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gutter_px: Option<u32>,
+        /// Authored atlas resolution retained for diagnostics in downsampled previews.
+        #[serde(skip)]
+        draft_from_resolution: Option<u32>,
         /// Logical faces eligible to receive the decal.
         face_selector: FaceSelector,
         /// Projector geometry and facing constraint.

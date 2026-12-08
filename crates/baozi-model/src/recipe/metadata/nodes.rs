@@ -12,7 +12,7 @@ const SEGMENTS: super::FieldDescriptor = req("segments", U32);
 const ASSERTION: super::FieldDescriptor = opt("assertion", rec(R::Assertion), String("none"));
 const FACE_SELECTION: super::FieldDescriptor = req("selector", rec(R::FaceSelector));
 const POSITIVE_METERS: SlotDescriptor = METERS.number_range(Excluded(0.0), Unbounded);
-const GUTTER_PX: super::FieldDescriptor = opt("gutter_px", U32, Unsigned(4));
+const INHERITED_GUTTER_PX: super::FieldDescriptor = nullable("gutter_px", U32);
 const BAKE_RESOLUTION: super::FieldDescriptor = opt(
     "resolution",
     U32.number_range(
@@ -203,12 +203,12 @@ nodes! {
         SOURCE,
         opt("angle_threshold_deg", DEGREES.number_range(Included(0.0), Included(180.0)), Float(45.0)),
         opt("resolution", U32, Unsigned(1024)),
-        GUTTER_PX,
+        opt("gutter_px", U32, Unsigned(4)),
     ],
     BakeSurfaceMaps, "bake_surface_maps" => &[
         SOURCE,
         BAKE_RESOLUTION,
-        GUTTER_PX,
+        INHERITED_GUTTER_PX,
         nullable("edge_wear", rec(R::EdgeWear)),
         nullable("cavity_ao", rec(R::CavityAo)),
         nullable("micro_roughness_noise", rec(R::RoughnessNoise)),
@@ -216,7 +216,7 @@ nodes! {
     ProjectDecal, "project_decal" => &[
         SOURCE,
         BAKE_RESOLUTION,
-        GUTTER_PX,
+        INHERITED_GUTTER_PX,
         req("face_selector", rec(R::FaceSelector)),
         req("projection", rec(R::DecalProjection)),
         req("pattern", rec(R::DecalPattern)),

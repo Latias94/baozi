@@ -39,7 +39,7 @@ impl Bounds {
 }
 
 pub(super) enum Invalid {
-    Degenerate(usize),
+    Degenerate,
     Overlap(usize, usize),
     Atlas,
 }
@@ -63,6 +63,7 @@ pub(super) struct Validator {
     ordered: Vec<Triangle>,
     sort_scratch: Vec<Triangle>,
     winding: Vec<Option<bool>>,
+    pub(super) degenerate: Vec<usize>,
 }
 
 impl Validator {
@@ -71,6 +72,7 @@ impl Validator {
             ordered: work.vec(count)?,
             sort_scratch: Vec::new(),
             winding: work.filled(count, None)?,
+            degenerate: Vec::new(),
         })
     }
 
@@ -84,6 +86,7 @@ impl Validator {
         work: &mut Work<'_>,
     ) -> Result<Result<(), Invalid>, ModelError> {
         self.ordered.clear();
+        self.degenerate.clear();
         for chunk in self.winding.chunks_mut(256) {
             work.step(chunk.len())?;
             chunk.fill(None);
@@ -108,7 +111,11 @@ impl Validator {
                 || require_positive && !positive
                 || self.winding[island].is_some_and(|sign| sign != positive)
             {
-                return Ok(Err(Invalid::Degenerate(index)));
+                if !require_positive {
+                    return Ok(Err(Invalid::Degenerate));
+                }
+                work.push(&mut self.degenerate, index)?;
+                continue;
             }
             self.winding[island] = Some(positive);
             self.ordered.push(Triangle {
@@ -116,6 +123,9 @@ impl Validator {
                 bounds,
                 island,
             });
+        }
+        if !self.degenerate.is_empty() {
+            return Ok(Err(Invalid::Degenerate));
         }
         // Authored UVs may place duplicate surface triangles in different
         // locations within the same connected island. Check vertex identities

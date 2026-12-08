@@ -302,7 +302,7 @@ pub(crate) struct RollbackArgs {
     #[arg(long, value_name = "NAME")]
     pub(crate) checkpoint: Option<String>,
     /// Restore the revision at this sequence or commit ID.
-    #[arg(long, value_name = "SEQ|ID")]
+    #[arg(long, alias = "to", value_name = "SEQ|ID")]
     pub(crate) commit: Option<String>,
     /// Restore the empty session state.
     #[arg(long)]
@@ -311,7 +311,7 @@ pub(crate) struct RollbackArgs {
 
 #[derive(Args)]
 pub(crate) struct DescribeArgs {
-    /// Describe one operation by exact name.
+    /// Operation name or topic such as material, placement, decal, or uv.
     #[arg(value_name = "OP")]
     pub(crate) op: Option<String>,
     /// Limit results to a registry category.

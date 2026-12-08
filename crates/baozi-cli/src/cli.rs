@@ -230,11 +230,17 @@ impl Command {
 }
 
 fn described_operation(name: String) -> String {
-    // The text grammar lowers these positional shortcuts to Recipe v1 operations.
     match name.as_str() {
         "paint" => "paint_material",
         "translate" | "rotate" | "rotate_x" | "rotate_y" | "rotate_z" | "scale" => "transform",
         "union" | "difference" | "intersect" => "boolean",
+        "material" => "set_material",
+        "texture" => "set_texture",
+        "mating" => "add_mating",
+        "node" | "placement" | "root" | "joint" | "rigid_body" => "add_root",
+        "decal" | "radial_dial" | "badge" => "project_decal",
+        "bake" => "bake_surface_maps",
+        "uv" => "auto_uv",
         _ => return name,
     }
     .into()
