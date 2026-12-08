@@ -349,6 +349,14 @@ impl TextError {
         *self.error
     }
 
+    pub(super) fn non_shape_definition(span: TextSpan, name: &str, ty: &super::types::Ty) -> Self {
+        Self::coded(
+            "bzi.type_mismatch",
+            span,
+            format!("expected shape, found {ty} (use 'let {name} = ...' for non-shape bindings)"),
+        )
+    }
+
     pub(super) fn at(error: ModelError, span: TextSpan) -> Self {
         Self {
             span: Some(span),
@@ -374,7 +382,7 @@ impl TextError {
     }
 
     pub(super) fn with_source(mut self, source: &str) -> Self {
-        if self.position.is_none() {
+        if self.position.is_none() && self.module_id().is_none() {
             self.position = self.span.and_then(|span| span.start_position(source));
         }
         self

@@ -180,9 +180,9 @@ impl<'recipe> Graph<'recipe, '_, '_> {
         };
         for scalar in text.chars() {
             self.step()?;
-            if !crate::ops::decal::supports_char(scalar) {
+            if scalar != '\n' && !crate::ops::decal::supports_char(scalar) {
                 return Err(invalid(format!(
-                    "unsupported decal text character {scalar:?} (U+{:04X}). Supported characters are printable ASCII (U+0020–U+007E), Ω, μ, ±, °, ⌀, and ×",
+                    "unsupported decal text character {scalar:?} (U+{:04X}). Supported characters are printable ASCII (U+0020–U+007E), newline, Ω, μ, ±, °, ⌀, and ×",
                     u32::from(scalar),
                 )));
             }

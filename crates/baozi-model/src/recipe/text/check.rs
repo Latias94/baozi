@@ -62,9 +62,9 @@ pub struct TextDiagnostic {
     pub severity: TextDiagnosticSeverity,
     /// Human-readable explanation.
     pub message: String,
-    /// Half-open byte range in the input, when attributable to source.
+    /// Half-open byte range in the entry source, when attributable there.
     pub span: Option<TextSpan>,
-    /// Original source line and column.
+    /// Entry source line and column. Imported locations appear in the message.
     pub location: Option<TextPosition>,
     /// Active loop names and values, outermost to innermost.
     pub loop_iterations: Vec<(String, LoopIterValue)>,
@@ -195,13 +195,23 @@ fn check(
         )?;
         let syntax_bytes = ledger.usage().memory_bytes - before_syntax;
         let lowered = lower::lower(&program, &mut ledger, options, Some(&mut diagnostics));
-        for diagnostic in &mut diagnostics.report.diagnostics {
-            if let Some((id, span, position)) = program.modules.source_location(diagnostic.span) {
-                diagnostic.span = Some(span);
-                diagnostic.location = position;
-                diagnostic.message = format!("{id}: {}", diagnostic.message);
-            }
-        }
+        let module_location_bytes = diagnostics
+            .report
+            .diagnostics
+            .iter_mut()
+            .filter_map(|item| {
+                let (id, _, position) = program
+                    .modules
+                    .source_location(&program.source, item.span?)?;
+                let message = module_message(id, position, &item.message);
+                let extra_bytes = message.len() - item.message.len();
+                item.message = message;
+                item.span = None;
+                item.location = None;
+                Some(extra_bytes)
+            })
+            .sum();
+        ledger.charge_memory(module_location_bytes)?;
         let lowered =
             lowered.map_err(|error| program.modules.locate_error(&program.source, error))?;
         let Some(mut lowered) = lowered else {
@@ -364,20 +374,23 @@ impl<'a> Diagnostics<'a> {
             _ if error.error.message.contains("division by zero") => "bzi.math_domain_error",
             _ => "bzi.invalid_recipe",
         });
-        let location = error
-            .position
-            .or_else(|| error.span.and_then(|span| self.location(span)));
+        let (message, span, location) = if let Some(module) = &details.module {
+            let message = module_message(module, error.position, &error.error.message);
+            ledger.charge_memory(message.len() - error.error.message.len())?;
+            (message, None, None)
+        } else {
+            let location = error
+                .position
+                .or_else(|| error.span.and_then(|span| self.location(span)));
+            (error.error.message, error.span, location)
+        };
         push(
             &mut self.report.diagnostics,
             TextDiagnostic {
                 code,
                 severity,
-                message: if let Some(module) = &details.module {
-                    format!("{module}: {}", error.error.message)
-                } else {
-                    error.error.message
-                },
-                span: error.span,
+                message,
+                span,
                 location,
                 loop_iterations: details.iteration_context,
                 hint: None,
@@ -399,5 +412,13 @@ impl<'a> Diagnostics<'a> {
             &self.line_offsets,
             &self.continuation_offsets,
         )
+    }
+}
+
+fn module_message(id: &str, position: Option<TextPosition>, message: &str) -> String {
+    if let Some(TextPosition { line, column }) = position {
+        format!("{id}:{line}:{column}: {message}")
+    } else {
+        format!("{id}: {message}")
     }
 }

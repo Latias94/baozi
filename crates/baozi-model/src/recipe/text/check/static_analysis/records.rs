@@ -6,7 +6,7 @@ use crate::recipe::metadata::{
 use crate::recipe::text::sugar::{
     ALIGN_AXES, Selector, accepts_inline_shape, accepts_literal_tag, bzi_record as record,
     field_alias, flattened_record, inferred_segments, record_literal_tag, selector_expression,
-    uniform_radius, value_layouts,
+    socket_gap_field, uniform_radius, value_layouts,
 };
 
 use crate::recipe::text::sugar::Rule;
@@ -410,13 +410,17 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 self.error("bzi.invalid_number", field.value.span, error.message)?;
                 continue;
             }
-            if let Some(metadata) = descriptor.field(variant, name).or_else(|| {
-                descriptor
-                    .untagged_fields
-                    .is_none()
-                    .then(|| descriptor.field(None, name))
-                    .flatten()
-            }) {
+            if let Some(metadata) = descriptor
+                .field(variant, name)
+                .or_else(|| socket_gap_field(kind, variant, name))
+                .or_else(|| {
+                    descriptor
+                        .untagged_fields
+                        .is_none()
+                        .then(|| descriptor.field(None, name))
+                        .flatten()
+                })
+            {
                 if metadata.slot.bare_name == BareNameRule::DefRef
                     && !accepts_inline_shape(kind, variant, name)
                     && !matches!(field.value.kind, Form::Scalar(_) | Form::Param(_))

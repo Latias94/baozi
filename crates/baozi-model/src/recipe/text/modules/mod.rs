@@ -232,23 +232,24 @@ impl Namespaces {
     }
 
     pub(super) fn locate_error(&self, source: &str, mut error: TextError) -> TextError {
-        if let Some(span) = error.span
-            && let Some(file) = self.files.get(self.file_at(span))
-            && let Some((id, local, position)) = file.site.location(span)
+        if error.module_id().is_none()
+            && let Some(span) = error.span
+            && let Some((id, local, position)) = self.source_location(source, span)
         {
-            let position =
-                position.or_else(|| local.start_position(&source[file.site.source.clone()]));
             error = error.in_module(id, local, position);
         }
         error
     }
 
-    pub(super) fn source_location(
-        &self,
-        span: Option<TextSpan>,
-    ) -> Option<(&str, TextSpan, Option<TextPosition>)> {
-        let span = span?;
-        self.files.get(self.file_at(span))?.site.location(span)
+    pub(super) fn source_location<'a>(
+        &'a self,
+        source: &str,
+        span: TextSpan,
+    ) -> Option<(&'a str, TextSpan, Option<TextPosition>)> {
+        let site = &self.files.get(self.file_at(span))?.site;
+        let (id, local, position) = site.location(span)?;
+        let position = position.or_else(|| local.start_position(&source[site.source.clone()]));
+        Some((id, local, position))
     }
 
     pub(super) fn entry_len(&self, linked_len: usize) -> usize {

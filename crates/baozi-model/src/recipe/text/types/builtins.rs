@@ -359,6 +359,8 @@ enum Builtin {
     Min,
     Max,
     Clamp,
+    Uint,
+    Float,
 }
 
 impl Builtin {
@@ -382,6 +384,8 @@ impl Builtin {
             "min" => Self::Min,
             "max" => Self::Max,
             "clamp" => Self::Clamp,
+            "uint" => Self::Uint,
+            "float" => Self::Float,
             _ => return None,
         })
     }
@@ -461,6 +465,14 @@ impl Builtin {
             },
             (Self::Min | Self::Max, Some(a), Some(b), None) => Ok(common_number(a, b)?.collapse()),
             (Self::Clamp, Some(a), Some(lo), Some(hi)) => Ok(common_three(a, lo, hi)?.collapse()),
+            (Self::Uint | Self::Float, Some(a), None, None) => {
+                require(&FLOAT, a)?;
+                Ok(if matches!(self, Self::Uint) {
+                    Ty::Uint
+                } else {
+                    FLOAT
+                })
+            }
             _ => Err(TypeError::invalid_value()),
         }
     }
@@ -558,9 +570,29 @@ pub(in crate::recipe::text) fn eval_builtin(
             lo.coerce(&ty)?.value,
             hi.coerce(&ty)?.value,
         )?,
+        (B::Uint, Some(a), None, None) => Val::Uint(to_uint(a.value)?),
+        (B::Float, Some(a), None, None) => Val::Number(a.value.number()?),
         _ => return Err(TypeError::invalid_value()),
     };
     Ok(Typed { ty, value })
+}
+
+fn to_uint(value: Val) -> Result<u64, TypeError> {
+    let converted = match value {
+        Val::Uint(value) => Some(value),
+        Val::Int(value) => u64::try_from(value).ok(),
+        // u64::MAX rounds up to 2^64 in f64, which is the exclusive upper bound.
+        Val::Number(value) if (0.0..u64::MAX as f64).contains(&value) && value.fract() == 0.0 => {
+            Some(value as u64)
+        }
+        _ => None,
+    };
+    converted.ok_or_else(|| {
+        TypeError::new(
+            "bzi.invalid_cast",
+            "`uint` requires an exact nonnegative integer in the uint range",
+        )
+    })
 }
 
 fn builtin(name: &str) -> Result<Builtin, TypeError> {

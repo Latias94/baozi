@@ -37,7 +37,7 @@ impl<'a> Lowerer<'a, '_> {
             let owner = self.copy_string(&key)?;
             self.owner.replace(owner)
         };
-        let result = self.named_chain(&key, token.span, stages, local);
+        let result = self.named_chain(&key, token, stages, local);
         if !local {
             self.owner = saved;
         }
@@ -61,10 +61,11 @@ impl<'a> Lowerer<'a, '_> {
     fn named_chain(
         &mut self,
         key: &str,
-        span: TextSpan,
+        token: Token,
         stages: &[Value],
         local: bool,
     ) -> Result<String, TextError> {
+        let span = token.span;
         let result = self.lower_pipeline(stages, span, |this, index, stage| {
             let last = index + 1 == stages.len();
             Ok(if last {
@@ -91,7 +92,13 @@ impl<'a> Lowerer<'a, '_> {
             })
         })?;
         let last = stages.last().map_or(span, |stage| stage.span);
-        let name = shape_name(result, last)?;
+        let Val::Shape(name) = result.value else {
+            return Err(TextError::non_shape_definition(
+                last,
+                token.text(self.source),
+                &result.ty,
+            ));
+        };
         if self.defs.contains_key(key) {
             Ok(name)
         } else {
@@ -289,13 +296,19 @@ impl<'a> Lowerer<'a, '_> {
                 let destination = self.destination(destination, span, raw)?;
                 let id = self.begin_definition(&destination, span)?;
                 let bytes = self.json_bytes.len;
-                let mut json = self.record(
-                    fields,
-                    Rule::Record(Record::Node),
-                    id,
-                    Some(*head),
-                    upstream,
-                )?;
+                let mut json = if raw == "attach_socket"
+                    && let Some(group) = self.socket_gap_group(fields, id, span, upstream)?
+                {
+                    group
+                } else {
+                    self.record(
+                        fields,
+                        Rule::Record(Record::Node),
+                        id,
+                        Some(*head),
+                        upstream,
+                    )?
+                };
                 self.lower_frame_operation(&mut json, bytes, span)?;
                 if raw == "align"
                     && !variant.fields.iter().any(|field| {
