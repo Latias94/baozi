@@ -98,6 +98,7 @@ pub(super) fn run_with_contacts(
             );
             if args.sweep.kinematic_sweep
                 || args.for_export.is_some_and(format_preserves_physics)
+                || (contacts.enabled && contacts.role_filter.is_none())
                 || matches!(
                     contacts.role_filter,
                     Some(

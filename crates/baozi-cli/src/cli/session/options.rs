@@ -32,7 +32,7 @@ pub(crate) struct VerifyArgs {
     /// Return status 1 when a finding reaches this severity [default: error].
     #[arg(long, value_enum)]
     pub(crate) fail_on: Option<FailOn>,
-    /// Reject export losses, truncated diagnostics, and exhausted preview texture budgets (default for verification).
+    /// Reject export losses, truncated diagnostics, and exhausted preview texture budgets.
     #[arg(long)]
     pub(crate) strict: bool,
     /// Allow export losses and disable strict handling of truncated diagnostics and preview texture budgets.

@@ -136,8 +136,15 @@ fn imported_robotics_colliders_are_audited_even_when_their_attachments_are_hidde
             assert_eq!(report.body_count, 2, "{file}");
             assert_eq!(report.status_counts.intersecting, 1, "{file}");
         }
-        let report = run(
-            dir,
+        for cli_args in [
+            &[
+                "lint",
+                file,
+                "--check-contacts",
+                "--fail-on",
+                "error",
+                "--json",
+            ][..],
             &[
                 "lint",
                 file,
@@ -146,14 +153,15 @@ fn imported_robotics_colliders_are_audited_even_when_their_attachments_are_hidde
                 "--fail-on",
                 "error",
                 "--json",
-            ],
-            1,
-        );
-        assert_eq!(report["contacts"]["body_count"], 2, "{file}");
-        assert_eq!(
-            report["contacts"]["status_counts"]["intersecting"], 1,
-            "{file}"
-        );
+            ][..],
+        ] {
+            let report = run(dir, cli_args, 1);
+            assert_eq!(report["contacts"]["body_count"], 2, "{file}: {cli_args:?}");
+            assert_eq!(
+                report["contacts"]["status_counts"]["intersecting"], 1,
+                "{file}: {cli_args:?}"
+            );
+        }
     }
 }
 
