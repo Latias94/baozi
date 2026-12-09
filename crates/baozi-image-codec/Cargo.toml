@@ -24,7 +24,7 @@ baozi-core.workspace = true
 baozi-import.workspace = true
 baozi-postprocess.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["bmp", "jpeg", "tga", "webp"] }
-image-webp = "0.2.4"
+image-webp = "0.2.5"
 png = { version = "0.18", default-features = false }
 rusty_dds = { version = "0.11.6", default-features = false, features = ["decode"] }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }

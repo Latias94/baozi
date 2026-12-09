@@ -10,7 +10,7 @@ license.workspace = true
 name = "semantic_oracle"
 
 [dependencies]
-arbitrary = { version = "1.4", default-features = false }
+arbitrary = { version = "1.5", default-features = false }
 baozi = { workspace = true, features = [
     "format-gltf", "format-obj", "format-ply", "format-stl", "format-usd", "format-3mf",
     "export-gltf", "export-usd", "export-3mf", "export-obj", "export-ply", "export-stl",

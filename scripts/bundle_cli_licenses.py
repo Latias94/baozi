@@ -218,7 +218,7 @@ def package_notices(package: dict) -> str:
         sections.append(f"Cargo license-file: {relative}\n")
         files.add(relative)
         has_license = True
-    if (name, version, package["source"]) == ("r-efi", "6.0.0", CRATES_IO):
+    if (name, package["source"]) == ("r-efi", CRATES_IO) and version in {"6.0.0", "7.2.0"}:
         # This package puts the full MIT terms and attribution in AUTHORS.
         files.add("AUTHORS")
         has_license = True

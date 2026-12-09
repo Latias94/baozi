@@ -374,10 +374,10 @@ fn offsets_and_fillets_have_the_expected_geometry() {
     let source = extrusion_source("offset_2d(annulus(15mm, 5mm), -2mm)");
     let parsed = parse(&source).unwrap();
     let profile = profile(&parsed);
-    // A mitered offset moves the original polygon edges by exactly the offset distance.
+    // A mitered offset moves the original polygon edges by the offset distance on the 1 um grid.
     let corner_offset = 0.002 / (PI / 32.0).cos();
-    near(bounds(&profile.outer)[2], 0.015 - corner_offset, 5e-7);
-    near(bounds(&profile.holes[0])[2], 0.005 + corner_offset, 5e-7);
+    near(bounds(&profile.outer)[2], 0.015 - corner_offset, 1e-6);
+    near(bounds(&profile.holes[0])[2], 0.005 + corner_offset, 1e-6);
 }
 
 #[test]

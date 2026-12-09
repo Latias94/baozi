@@ -11,7 +11,7 @@ description = "Native headless indexed rendering and readback for Baozi scenes"
 baozi = { workspace = true, features = ["fs", "all-formats", "postprocess", "eval-derive", "image-codec"] }
 baozi-asset-consumer = { path = "../assets", version = "0.0.0" }
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "metal"] }
-image = { version = "0.25.8", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 bytemuck.workspace = true
 glam.workspace = true
 pollster = "1.0"
