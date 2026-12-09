@@ -56,6 +56,12 @@ pub fn normalize(v: Vec3D) -> Option<Vec3D> {
 pub fn is_finite(v: Vec3D) -> bool {
     v.into_iter().all(f64::is_finite)
 }
+
+pub(crate) fn transform_normal_from_inverse(inverse: &Mat4D, normal: Vec3D) -> Option<Vec3D> {
+    normalize(std::array::from_fn(|axis| {
+        dot(std::array::from_fn(|row| inverse[row][axis]), normal)
+    }))
+}
 /// Converts negative zero to positive zero for stable serialization and geometric keys.
 pub fn canonical_float(value: f64) -> f64 {
     if value == 0.0 { 0.0 } else { value }

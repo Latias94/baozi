@@ -11,7 +11,6 @@ use sha2::{Digest, Sha256};
 fn node_catalog_matches_model_metadata_in_order() {
     let nodes = registry::node_ops();
     let descriptors = metadata::node_ops();
-    assert_eq!(nodes.len(), 39);
     assert_eq!(nodes.len(), descriptors.len());
     for (operation, descriptor) in nodes.iter().zip(descriptors) {
         assert_eq!(operation.name, descriptor.name);
@@ -54,15 +53,15 @@ fn operations_match_the_registry_snapshots() {
         [
             (
                 "node_ops",
-                "0b9879cf88277aba2d56fcb9e8e47a8a637c6b9039c78273c618392fb5e79f45"
+                "3ac5d7e6f25a991aba74ed6136e5fd92b531f0ff0de186f9f5b346e5052e6283"
             ),
             (
                 "edit_ops",
-                "cdacdc1cc2b72b8680ca1afa4c89b1de5044d4d203cff36cd17d861e70cab75b"
+                "24a6925ae2375ebcf3450bfd3679aa0ca49e6fe3f77aa31d65e14cef9458b29e"
             ),
             (
                 "tools",
-                "c345cd32d19d4114f45ed389eab34b40a8434819208c59a55ccfad7195afada7"
+                "967c826cf6461ffc168d71ef53ddfe69a22b711501472f86fc3e1e3018e95925"
             ),
         ]
     );

@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use crate::budget::product;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::math::{Vec3D, dot, length, normalize, sub};
-use crate::mesh::{Corner, EdgeMarks, Face, PolyMesh, VertId, canonical_edge};
+use crate::mesh::{
+    Corner, CornerNormalEdits, EdgeMarks, Face, FaceId, PolyMesh, VertId, canonical_edge,
+};
 use crate::socket::Aabb64;
 
 use super::super::provenance::charge_interner;
@@ -213,6 +215,16 @@ impl<'a> LocalMesh<'a> {
         } else {
             (a, b, &b_link)
         };
+        if self.source.has_corner_normals() {
+            // Collapsing a vertex removes its source barycentric sample. Keep
+            // the cut intact where the moved fan carries projected normals.
+            for &face in &self.fans[moved.0 as usize] {
+                work.step(1)?;
+                if self.source.face_has_corner_normals(FaceId(face as u32)) {
+                    return Ok(false);
+                }
+            }
+        }
         let Some(uv0) = self.homogeneous_uv([a, b], keep, work)? else {
             return Ok(false);
         };
@@ -422,10 +434,19 @@ impl<'a> LocalMesh<'a> {
         charge_interner(work.ledger, &self.source.tags, work.control)?;
         charge_interner(work.ledger, &self.source.origins, work.control)?;
         let mut faces = Vec::with_capacity(count);
+        let mut normals = CornerNormalEdits::default();
         let mut keys = work.vec(count)?;
         for (id, triangle) in self.triangles.iter().enumerate() {
             work.step(1)?;
             let Some(triangle) = triangle else { continue };
+            for (corner, normal) in self.source.face_corner_normals(FaceId(id as u32)) {
+                normals.push(
+                    FaceId(faces.len() as u32),
+                    corner,
+                    Some(normal),
+                    work.ledger,
+                )?;
+            }
             faces.push(Face {
                 corners: triangle.corners.to_vec(),
                 meta: work.clone_meta(&self.source.faces[id].meta)?,
@@ -437,6 +458,7 @@ impl<'a> LocalMesh<'a> {
         let mut candidate =
             PolyMesh::new_with_control(positions, faces, self.source.tags.clone(), work.control)?;
         candidate.origins = self.source.origins.clone();
+        normals.apply(&mut candidate, work.ledger, work.control)?;
         for (id, triangle) in self.triangles.iter().flatten().enumerate() {
             work.step(3)?;
             let corners = triangle_corners(&candidate, id);

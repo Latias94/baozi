@@ -7,7 +7,7 @@ use crate::builder::normalize_numbers;
 use crate::csg::{BooleanOp, CsgEngineKind};
 use crate::error::ModelError;
 use crate::ops::subdivide::{CreaseRule, SubdivisionScheme};
-use crate::ops::{DeformKind, ShellDirection};
+use crate::ops::{DeformKind, NormalTransferMode, ShellDirection};
 use crate::profile::Profile2D;
 use crate::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
 use crate::socket::{Socket, SocketRef};
@@ -385,6 +385,30 @@ pub enum NodeDef {
         /// Optional number of longitudinal slabs to insert before deformation.
         #[serde(default)]
         segments: Option<u32>,
+    },
+    /// Applies a three-dimensional Bernstein displacement field over the source bounds.
+    LatticeDeform {
+        /// Polygon or Boolean solid to deform.
+        source: String,
+        /// Number of control points per axis, each in `2..=6`.
+        dims: [u32; 3],
+        /// Meter offsets in X-fastest order: `ix + dims[0] * (iy + dims[1] * iz)`.
+        offsets: Vec<[f64; 3]>,
+        /// Requires mirrored X offset pairs and zero X offset on a center column.
+        #[serde(default)]
+        mirror_x: bool,
+    },
+    /// Projects shading normals without changing the mesh surface.
+    TransferNormals {
+        /// Polygon or Boolean solid whose shading normals are edited.
+        source: String,
+        /// Analytical or surface projection in the source coordinate frame.
+        mode: NormalTransferMode,
+        /// Linear blend before normalization, from zero to one inclusive.
+        blend: f64,
+        /// Faces receiving overrides. Omission selects all faces.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        face_selector: Option<FaceSelector>,
     },
     /// Bevels selected convex or concave logical edges on a closed polygon solid.
     BevelEdges {

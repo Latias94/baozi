@@ -68,6 +68,16 @@ pub(super) fn documentation(name: &str) -> (&'static str, Value) {
             "Bend, twist, or taper a polygon solid",
             json!({"source": "body", "deform": {"kind": "twist", "axis": "y", "angle_deg": 30}}),
         ),
+        "lattice_deform" => (
+            "Displace a solid and its sockets with a Bernstein lattice. Offsets use X-fastest order, ix + dims[0] * (iy + dims[1] * iz).",
+            json!({"source": "body", "dims": [2, 2, 2], "offsets": [
+                [0,0,0], [0,0,0], [0,0,0], [0,0,0], [0,0,0], [0,0,0], [0,0.1,0], [0,0.1,0]
+            ], "mirror_x": true}),
+        ),
+        "transfer_normals" => (
+            "Project shading normals from a sphere, ellipsoid, or proxy surface onto selected faces.",
+            json!({"source": "body", "mode": {"kind": "sphere", "center": [0, 0, 0], "radii": [1, 2, 1]}, "blend": 1.0}),
+        ),
         "bevel_edges" => (
             concat!(
                 "Bevel selected convex or concave edges on a closed polygon solid. ",

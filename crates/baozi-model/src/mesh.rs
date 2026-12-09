@@ -13,6 +13,7 @@ use crate::math::{
 use crate::socket::Aabb64;
 
 mod adjacency;
+mod corner_normals;
 mod edge_marks;
 mod face_surface;
 mod logical_faces;
@@ -20,6 +21,8 @@ mod uv_atlas;
 mod validation;
 pub(crate) use validation::SolidShell;
 
+pub(crate) use corner_normals::CornerNormalEdits;
+use corner_normals::CornerNormals;
 pub use edge_marks::EdgeMarks;
 use face_surface::FaceSurface;
 pub(crate) use face_surface::{BoundaryNormals, FaceTriangulationScratch};
@@ -121,6 +124,7 @@ pub struct PolyMesh {
     pub origins: TagInterner,
     adjacency: Adjacency,
     face_surfaces: Vec<FaceSurface>,
+    corner_normals: CornerNormals,
     logical_face_groups: Vec<FaceId>,
     construction_edges: BTreeSet<[VertId; 2]>,
     hard_edges: BTreeSet<[VertId; 2]>,
@@ -162,6 +166,7 @@ impl PolyMesh {
             origins: TagInterner::default(),
             adjacency,
             face_surfaces,
+            corner_normals: CornerNormals::new(),
             logical_face_groups: Vec::new(),
             construction_edges: BTreeSet::new(),
             hard_edges: BTreeSet::new(),
@@ -171,9 +176,12 @@ impl PolyMesh {
     }
 
     /// Rebuilds the topology after a face boundary or vertex count changes.
-    /// A face with a stored tessellation must retain its ordered boundary vertex IDs.
+    /// Faces with a stored tessellation or corner normals must retain their ordered
+    /// boundary vertex IDs. Use [`Self::clear_corner_normals`] to clear overrides
+    /// before changing an overridden boundary.
     pub fn rebuild_adjacency(&mut self) -> Result<(), ModelError> {
         self.ensure_tessellation_boundaries()?;
+        self.ensure_corner_normal_boundaries()?;
         self.adjacency = Adjacency::build(self.positions.len(), &self.faces)?;
         let mut delivered = BTreeSet::new();
         if !(self.hard_edges.is_empty()
@@ -181,7 +189,7 @@ impl PolyMesh {
             && self.triangulation_diagonals.is_empty())
         {
             for (face, surface) in self.faces.iter().zip(&self.face_surfaces) {
-                if let FaceSurface::Tessellated { local_tris } = surface {
+                if let FaceSurface::Tessellated { local_tris, .. } = surface {
                     for triangle in local_tris {
                         let vertices = triangle.map(|i| face.corners[i as usize].vertex);
                         delivered.extend(
@@ -368,7 +376,7 @@ impl PolyMesh {
         Ok(())
     }
 
-    /// Transforms positions and planar projections, reversing polygon winding on reflection.
+    /// Transforms positions, planar projections and corner normals, reversing polygon winding on reflection.
     pub fn transform(&mut self, mat: &Mat4D) -> Result<(), ModelError> {
         let inverse = invert_affine(mat)?;
         let positions: Vec<_> = self
@@ -383,6 +391,8 @@ impl PolyMesh {
         }
         let reflected = det3(mat) < 0.0;
         self.ensure_tessellation_boundaries()?;
+        self.ensure_adjacency()?;
+        let corner_normals = self.placed_corner_normals(&inverse, reflected)?;
         let mut faces = self.faces.clone();
         for face in &mut faces {
             face.meta.place_uv_basis(mat, &inverse)?;
@@ -407,11 +417,10 @@ impl PolyMesh {
             self.adjacency = Adjacency::build(positions.len(), &faces)?;
             self.reflect_tessellations();
             self.face_surfaces.resize(faces.len(), FaceSurface::Planar);
-        } else {
-            self.ensure_adjacency()?;
         }
         self.positions = positions;
         self.faces = faces;
+        self.corner_normals = corner_normals;
         Ok(())
     }
 

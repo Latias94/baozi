@@ -143,6 +143,12 @@ pub(super) static DEFORM: RecordDescriptor = tagged!(
     "taper" => &[req("scale_start", fixed(2, &F64)), req("scale_end", fixed(2, &F64))],
 );
 
+pub(super) static NORMAL_TRANSFER_MODE: RecordDescriptor = tagged!(
+    "kind", &[],
+    "sphere" => &[req("center", LENGTH3), nullable("radii", fixed(3, &FEATURE_LENGTH).with_description("Positive ellipsoid radii in meters. Omission uses a unit sphere"))],
+    "from_surface" => &[req("proxy", DEF_REF.with_description("Nearest-triangle shading normals in the shared frame. Ties use the lowest face ID"))],
+);
+
 const SELECTOR_SHAPE_NAME: SlotDescriptor = SlotDescriptor {
     resolve_part_shape_name: true,
     ..STRING

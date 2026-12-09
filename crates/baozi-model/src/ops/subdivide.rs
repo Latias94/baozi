@@ -10,6 +10,7 @@ use crate::mesh::{Corner, EdgeId, EdgeMarks, Face, FaceId, PolyMesh, VertId, can
 use crate::selector::{EdgeSelector, SelectorAssertion};
 use crate::{ModelError, ModelLedger};
 
+mod normals;
 mod prepare;
 mod stencil;
 
@@ -41,9 +42,9 @@ pub struct CreaseRule {
 /// Refines a closed embedded surface by one to five levels.
 ///
 /// Loop splits polygons into their delivered triangles before refining. Catmull–Clark
-/// does this for input faces with explicit tessellations or whose mean lies outside
+/// does this for explicitly split control faces or faces whose mean lies outside
 /// the strict kernel of the face. These diagonals are smooth construction edges.
-/// Each child face interpolates its source face's UVs independently. With
+/// Each child face interpolates its source face's UVs and custom corner normals independently. With
 /// `smooth_normals`, nonzero smoothing groups are preserved and zero becomes one.
 /// Otherwise all child faces use flat shading. Incoming hard edges continue to split
 /// normals on their descendants. Geometric sharpness comes from this call's rules.
@@ -61,7 +62,10 @@ pub fn subdivide_with_control(
         levels,
         scheme,
         creases,
-        smooth_normals,
+        (
+            smooth_normals,
+            crate::CompileOptions::default().normal_shading(),
+        ),
         None,
         ledger,
         control,
@@ -74,7 +78,7 @@ pub(crate) fn subdivide_with_origin(
     levels: u32,
     scheme: SubdivisionScheme,
     creases: &[CreaseRule],
-    smooth_normals: bool,
+    (smooth_normals, shading): (bool, (f64, crate::NormalWeighting)),
     implicit_origin: Option<&str>,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
@@ -94,6 +98,7 @@ pub(crate) fn subdivide_with_origin(
         let counts = Counts::refined(source, scheme)?;
         let scratch = charge_level(source, counts, scheme, component_count, ledger, control)?;
         let mut next = refine(source, counts, scheme, &sharpness, smooth_normals, control)?;
+        normals::propagate(source, &mut next, scheme, shading, ledger, control)?;
         sharpness = mark_child_edges(source, &mut next, &sharpness, level == levels, control)?;
         next.validate_surface_mesh_with_scratch(ledger, control, scratch)?;
         result = Some(next);
@@ -269,7 +274,7 @@ fn refine(
             let id = FaceId(i as u32);
             if planar_face(&mesh, id, control)?.is_none() {
                 let triangles = stencil::quad_triangles(&mesh, id)?;
-                mesh.set_face_tessellation(id, triangles.into())?;
+                mesh.set_render_tessellation(id, triangles.into())?;
             }
         }
     }

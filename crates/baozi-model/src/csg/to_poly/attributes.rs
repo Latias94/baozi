@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use crate::budget::{overflow, product};
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::{FaceMeta, OriginSet, TagId, TagInterner};
-use crate::mesh::{Corner, Face, PolyMesh, VertId};
+use crate::mesh::{Corner, Face, FaceId, PolyMesh, VertId};
 
 use super::super::provenance::charge_name;
 use super::super::surface::{RawRun, RawSurface, RawTriangle};
@@ -96,8 +96,13 @@ pub(super) fn triangulated_mesh(
     }
     let mut mesh = PolyMesh::new_with_control(positions, faces, tags, work.control)?;
     mesh.origins = origins;
-    for triangle in triangles {
+    for (index, triangle) in triangles.into_iter().enumerate() {
         work.step(3)?;
+        for (corner, normal) in triangle.normals.into_iter().enumerate() {
+            if let Some(normal) = normal {
+                mesh.insert_corner_normal(FaceId(index as u32), corner, normal, work.ledger)?;
+            }
+        }
         for (side, marks) in triangle.marks.into_iter().enumerate() {
             if !marks.is_empty() {
                 mesh.mark_edge_categories(

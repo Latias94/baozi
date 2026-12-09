@@ -71,9 +71,9 @@ struct Mapping {
     span: f64,
 }
 
-struct Sample {
-    point: Vec3D,
-    columns: [Vec3D; 3],
+pub(super) struct Sample {
+    pub(super) point: Vec3D,
+    pub(super) columns: [Vec3D; 3],
 }
 impl Sample {
     fn tangent(&self, v: Vec3D) -> Vec3D {
@@ -81,8 +81,32 @@ impl Sample {
             self.columns[0][i] * v[0] + self.columns[1][i] * v[1] + self.columns[2][i] * v[2]
         })
     }
+
+    pub(super) fn normal(&self, normal: [f32; 3]) -> Result<[f32; 3], ModelError> {
+        // The cofactor matrix is det(J) J^-T. Both mappings have positive
+        // determinants at accepted samples, so normalization removes that factor.
+        let [a, b, c] = self.columns;
+        let [x, y, z] = normal.map(f64::from);
+        let direction = add(
+            add(mul_scalar(cross(b, c), x), mul_scalar(cross(c, a), y)),
+            mul_scalar(cross(a, b), z),
+        );
+        normalize(direction)
+            .map(|n| n.map(|v| v as f32))
+            .ok_or_else(|| invalid("deformation produced an invalid transformed corner normal"))
+    }
+
+    pub(super) fn socket(&self, socket: &Socket) -> Result<Socket, ModelError> {
+        let frame = SocketFrame::new(
+            self.point,
+            self.tangent(socket.up),
+            self.tangent(socket.forward),
+        )
+        .map_err(|err| err.at_node(&socket.name))?;
+        Ok(frame.to_socket(socket.name.clone()))
+    }
 }
-const UNIT: [Vec3D; 3] = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+pub(super) const UNIT: [Vec3D; 3] = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
 impl Mapping {
     fn new(bounds: Aabb64, kind: DeformKind) -> Result<Self, ModelError> {
         let axis = match kind {
@@ -314,21 +338,7 @@ pub(crate) fn make_deform_with_control(
             check_slice_segments(n, ledger)?;
         }
         source.validate_surface_mesh_with_control(ledger, control)?;
-        charge_mesh(
-            ledger,
-            source.positions.len(),
-            source.faces.len(),
-            source.half_edges().len(),
-        )?;
-        charge_tags(source, ledger, control)?;
-        ledger.charge_buffer(source.hard_edges().len(), 64)?;
-        ledger.charge_buffer(source.boolean_seam_edges().len(), 64)?;
-        ledger.charge_buffer(source.triangulation_diagonals().len(), 64)?;
-        for face in &source.faces {
-            control.check()?;
-            ledger.charge_buffer(face.meta.tags.len(), 4)?;
-        }
-        source.clone()
+        clone_mesh(source, ledger, control)?
     };
     control.check()?;
     if identity {
@@ -339,6 +349,15 @@ pub(crate) fn make_deform_with_control(
     for &p in &mesh.positions {
         control.check()?;
         positions.push(map.sample(p)?.point);
+    }
+    if mesh.has_corner_normals() {
+        // The source coordinates stay available until all positions and normals
+        // have been mapped. Clipping inserts vertices in source coordinates.
+        let old_positions = std::mem::take(&mut mesh.positions);
+        mesh.map_corner_normals(ledger, control, |vertex, normal| {
+            map.sample(old_positions[vertex.0 as usize])?.normal(normal)
+        })?;
+        mesh.positions = old_positions;
     }
     let a = map.axis.index();
     for i in 0..mesh.faces.len() {
@@ -373,19 +392,59 @@ pub(crate) fn make_deform_with_control(
                 return Err(invalid(format!("deform inverts a triangle of face {i}")));
             }
         }
-        mesh.set_face_tessellation(
-            id,
-            triangles
-                .into_iter()
-                .map(|tri| tri.map(|v| v as u32))
-                .collect(),
-        )?;
-        mesh.faces[i].meta.uv_basis = None;
-        mesh.faces[i].meta.uv_metric_tangents = None;
+        retain_surface(&mut mesh, id, triangles)?;
     }
     mesh.positions = positions;
     mesh.validate_surface_mesh_with_control(ledger, control)?;
     Ok(mesh)
+}
+
+pub(super) fn clone_mesh(
+    source: &PolyMesh,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<PolyMesh, ModelError> {
+    charge_mesh(
+        ledger,
+        source.positions.len(),
+        source.faces.len(),
+        source.half_edges().len(),
+    )?;
+    charge_tags(source, ledger, control)?;
+    for edges in [
+        source.construction_edges(),
+        source.hard_edges(),
+        source.boolean_seam_edges(),
+        source.triangulation_diagonals(),
+    ] {
+        ledger.charge_buffer(edges.len(), 64)?;
+    }
+    for face in &source.faces {
+        control.check()?;
+        ledger.charge_buffer(face.meta.tags.len(), 4)?;
+    }
+    source.charge_corner_normal_copy(ledger)?;
+    Ok(source.clone())
+}
+
+pub(super) fn retain_surface(
+    mesh: &mut PolyMesh,
+    id: FaceId,
+    triangles: Vec<[usize; 3]>,
+) -> Result<(), ModelError> {
+    let triangles = triangles
+        .into_iter()
+        .map(|tri| tri.map(|v| v as u32))
+        .collect();
+    if mesh.requires_control_split(id) {
+        mesh.set_face_tessellation(id, triangles)?;
+    } else {
+        mesh.set_render_tessellation(id, triangles)?;
+    }
+    let meta = &mut mesh.faces[id.0 as usize].meta;
+    meta.uv_basis = None;
+    meta.uv_metric_tangents = None;
+    Ok(())
 }
 
 /// Maps socket origins and pushes their axes through the analytical Jacobian at each
@@ -413,13 +472,7 @@ pub(crate) fn deform_sockets_with_control(
             let sample = map
                 .sample(socket.origin)
                 .map_err(|err| err.at_node(&socket.name))?;
-            let frame = SocketFrame::new(
-                sample.point,
-                sample.tangent(socket.up),
-                sample.tangent(socket.forward),
-            )
-            .map_err(|err| err.at_node(&socket.name))?;
-            Ok(frame.to_socket(socket.name.clone()))
+            sample.socket(socket)
         })
         .collect()
 }

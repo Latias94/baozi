@@ -208,6 +208,41 @@ select `scheme: loop` for triangle subdivision. `creases` controls sharpness on 
 selected axis. Use `bend` or `taper` for the corresponding deformations and optional `segments`
 to refine geometry before deforming. `shell` adds thickness and can remove selected `open_faces`.
 
+`lattice_deform` displaces a solid and its sockets using a Bernstein lattice over the source
+bounding box. Each axis of `dims` accepts 2 through 6 control points. Supply exactly
+`dims[0] * dims[1] * dims[2]` meter offsets at indices `ix + dims[0] * (iy + dims[1] * iz)`.
+X varies fastest. With `mirror_x: true`, a pair across the center plane must have offsets
+`[dx, dy, dz]` and `[-dx, dy, dz]`. The center column of an odd X dimension requires `dx = 0`.
+Zero offsets preserve the source exactly. The operation checks the Jacobian at vertices and
+sockets and verifies the resulting discrete surface. Catmull–Clark uses the logical polygon
+boundaries of a deformed cage where the face mean remains inside its strict kernel.
+
+```bzi
+bzi 1
+option up_axis = +Y
+body = box(2m, 2.4m, 2m)
+warped = body | lattice_deform {
+  dims: [2, 2, 2], mirror_x: true,
+  offsets: [[0m, 0m, 0m], [0m, 0m, 0m], [0m, 0m, 0m], [0m, 0m, 0m],
+            [0m, 0m, 0m], [0m, 0m, 0m], [0m, 5mm, 0m], [0m, 5mm, 0m]],
+}
+shaded = warped | transfer_normals {
+  mode: { kind: sphere, center: [0m, 0m, 0m], radii: [1m, 1.2m, 1m] },
+  blend: 1.0,
+}
+node { source: shaded }
+```
+
+`transfer_normals` changes shading on every face by default. Use `face_selector` to restrict the
+edit. The `sphere` mode evaluates the normalized ellipsoid gradient `(position - center) / radii²`.
+Omit `radii` for a unit sphere. Use `mode: { kind: from_surface, proxy: smooth_handle }` to
+interpolate the shading normals of the proxy's nearest triangle in the shared coordinate frame.
+Equal distances resolve to the lowest proxy face ID, then the first delivered triangle of that
+face. `blend` linearly interpolates the existing and projected unit normals before normalization.
+At zero the existing shading is preserved, and at one the projected normal is used. When a
+warped face delivers several normals at one logical corner, blending uses the first delivered
+incidence. Geometric selection and surface baking use the geometric surface.
+
 A definition is `name = operation` and a placement is `node {source: name}` (or legacy `root {source: name}` / `place {source: name}`). Use `|` to pass geometry to the next operation. Parenthesized calls accept positional arguments, `key = value` keyword arguments (e.g., `cylinder(r = 6mm, h = 20mm)`, `extrude(p, 10mm, top_chamfer = 1mm)`), or brace records. Mass literals `g` and `kg` (e.g., `250g`, `0.5kg`) and unit-clean field aliases (`mass`, `angle`, `rotate`, `margin`, `max_distance`, `width`, `height`, `max_depth`, `lower`, `upper`, `angle_tol`) are accepted alongside canonical suffixed names.
 
 `.bzi 1` defaults to a right-handed `+Z`-up scene in meters. To preserve the axes of a legacy Y-up source, add `option up_axis = +Y` after `bzi 1`. Serialized Recipe v1 JSON always includes `"up_axis": "pos_y"` or `"up_axis": "pos_z"`. A legacy JSON document without `up_axis` still reads as `+Y`. Z-up recipes use the same axis and meter basis as URDF and MJCF. `ground: true` seats the placement's minimum on the selected up axis at zero.

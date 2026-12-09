@@ -6,17 +6,21 @@ pub mod bevel_edges;
 pub(crate) mod decal;
 pub mod deform;
 pub mod face_ops;
+pub mod lattice;
 pub(crate) mod motion_swept;
 pub mod shell;
 pub mod slice;
 pub mod subdivide;
 pub(crate) mod surface_atlas;
+pub mod transfer_normals;
 
 pub use bevel_edges::make_bevel_edges;
 pub use deform::{Axis, DeformKind, deform_sockets, make_deform};
 pub use face_ops::{extrude_faces, inset_faces};
+pub use lattice::{lattice_deform, lattice_deform_sockets};
 pub use shell::{ShellDirection, make_shell};
 pub use slice::slice_along_axis;
+pub use transfer_normals::NormalTransferMode;
 
 use crate::budget::{overflow, product};
 use crate::csg::CsgControl;

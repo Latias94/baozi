@@ -376,7 +376,11 @@ pub(super) fn face_selector_mut(def: &mut NodeDef) -> Option<(&'static str, &mut
             open_faces: Some(selector),
             ..
         } => Some(("/open_faces", selector)),
-        NodeDef::ProjectDecal { face_selector, .. } => Some(("/face_selector", face_selector)),
+        NodeDef::ProjectDecal { face_selector, .. }
+        | NodeDef::TransferNormals {
+            face_selector: Some(face_selector),
+            ..
+        } => Some(("/face_selector", face_selector)),
         _ => None,
     }
 }

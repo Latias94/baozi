@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::mem::size_of;
+use std::sync::Arc;
 
 use manifold_rust::types::MeshGLP;
 
@@ -30,7 +31,17 @@ pub(super) struct RawTriangle<'a> {
     pub source: &'a SourceTriangle,
     pub run: usize,
     pub uv0: [[f32; 2]; 3],
+    pub normals: TriangleNormals,
     pub marks: [EdgeMarks; 3],
+}
+
+pub(super) type TriangleNormals = [Option<[f32; 3]>; 3];
+pub(super) type NormalRuns = BTreeMap<u32, Arc<BTreeMap<u32, SourceNormals>>>;
+
+#[derive(Clone, Copy)]
+pub(super) struct SourceNormals {
+    pub authored: [bool; 3],
+    pub shading: [[f32; 3]; 3],
 }
 
 pub(super) struct RawRun<'a> {
@@ -43,6 +54,7 @@ pub(super) struct RawRun<'a> {
 pub(super) fn raw<'a>(
     mesh: &MeshGLP<f64, u32>,
     provenance: &'a ProvenanceTable,
+    normals: &NormalRuns,
     external_mat: &Mat4D,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
@@ -73,6 +85,9 @@ pub(super) fn raw<'a>(
             continue;
         }
         let original_id = mesh.run_original_id[run];
+        let corner_normals = normals.get(&original_id);
+        // MeshGL run flag bit zero denotes a backside, including subtraction walls.
+        let backside = mesh.run_flags.get(run).is_some_and(|flags| flags & 1 != 0);
         let record = provenance
             .runs
             .get(&original_id)
@@ -123,11 +138,29 @@ pub(super) fn raw<'a>(
                     ),
                 ));
             }
+            let mut normals = [None; 3];
+            if let Some(overrides) = corner_normals {
+                ledger.charge_work(super::provenance::search_cost(overrides.len()))?;
+                if let Some(&authored) = overrides.get(&source_id) {
+                    ledger.charge_work(3)?;
+                    for i in 0..3 {
+                        normals[i] = mapping.normal(
+                            authored,
+                            locations[i],
+                            points[i],
+                            &runs[run],
+                            &world_to_local,
+                            backside,
+                        )?;
+                    }
+                }
+            }
             triangles.push(RawTriangle {
                 vertices,
                 source,
                 run,
                 uv0,
+                normals,
                 marks: mapping.side_marks(locations),
             });
         }
@@ -218,7 +251,7 @@ pub(super) fn reconstruct(
         let source = raw.source;
         triangles.push(SurfaceTriangle {
             vertices: raw.vertices,
-            normals: [[0.0; 3]; 3],
+            normals: raw.normals.map(|normal| normal.unwrap_or([0.0; 3])),
             uv0: raw.uv0,
             material: run.record.material_override.unwrap_or(source.meta.material),
             run_original_id: run.original_id,
@@ -251,7 +284,11 @@ pub(super) fn reconstruct(
         control,
     )?;
     for (triangle, normals) in triangles.iter_mut().zip(normals) {
-        triangle.normals = normals;
+        for (out, geometric) in triangle.normals.iter_mut().zip(normals) {
+            if *out == [0.0; 3] {
+                *out = geometric;
+            }
+        }
     }
     Ok(Surface {
         positions,

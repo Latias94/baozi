@@ -128,7 +128,9 @@ pub(super) fn validate(
                     (child.as_str(), child_socket),
                 ]);
             }
-            NodeDef::ExternalPart { .. } => needs_model_graph = true,
+            NodeDef::ExternalPart { .. }
+            | NodeDef::LatticeDeform { .. }
+            | NodeDef::TransferNormals { .. } => needs_model_graph = true,
             _ => {}
         }
         for needed in &dependencies {
@@ -170,6 +172,7 @@ macro_rules! def_edges {
             | NodeDef::ExtrudeFaces { source, .. }
             | NodeDef::FaceFeature { source, .. }
             | NodeDef::Deform { source, .. }
+            | NodeDef::LatticeDeform { source, .. }
             | NodeDef::BevelEdges { source, .. }
             | NodeDef::Subdivide { source, .. }
             | NodeDef::PaintMaterial { source, .. }
@@ -184,6 +187,13 @@ macro_rules! def_edges {
             | NodeDef::ConditionExternal { source, .. }
             | NodeDef::FitBounds { source, .. }
             | NodeDef::CollisionProxy { source, .. } => [Some(source), None],
+            NodeDef::TransferNormals { source, mode, .. } => [
+                Some(source),
+                match mode {
+                    baozi_model::NormalTransferMode::FromSurface { proxy } => Some(proxy),
+                    _ => None,
+                },
+            ],
             NodeDef::Boolean { left, right, .. }
             | NodeDef::Align {
                 source: left,

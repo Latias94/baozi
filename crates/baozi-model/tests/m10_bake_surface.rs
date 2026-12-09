@@ -159,6 +159,19 @@ fn concave_crease_occludes_rays_and_stays_unworn() {
 
     let repeat = build(&input);
     assert!(orm.bytes == BakedMap::orm(&repeat.scene, "finished").bytes);
+
+    let mut projected = input;
+    projected["defs"]["projected"] = json!({
+        "op": "transfer_normals", "source": "painted",
+        "mode": {"kind": "sphere", "center": [0.4, 0.2, -0.5]}, "blend": 1
+    });
+    projected["defs"]["baked"]["source"] = json!("projected");
+    let projected = build(&projected);
+    assert_ne!(
+        primitive(&model.scene, "finished").normals,
+        primitive(&projected.scene, "finished").normals
+    );
+    assert_eq!(orm.bytes, BakedMap::orm(&projected.scene, "finished").bytes);
 }
 
 #[test]

@@ -316,6 +316,27 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             | NodeDef::Subdivide { source, .. } => {
                 self.mesh_modifier(source, depth, ShapeKind::Polygon)?
             }
+            NodeDef::LatticeDeform {
+                source,
+                dims,
+                offsets,
+                mirror_x,
+            } => {
+                crate::ops::lattice::validate_offsets(*dims, offsets, *mirror_x, self.ledger)?;
+                self.mesh_modifier(source, depth, ShapeKind::Polygon)?
+            }
+            NodeDef::TransferNormals {
+                source,
+                mode,
+                blend,
+                ..
+            } => {
+                mode.validate(*blend)?;
+                if let crate::NormalTransferMode::FromSurface { proxy } = mode {
+                    self.mesh_modifier(proxy, depth, ShapeKind::Polygon)?;
+                }
+                self.mesh_modifier(source, depth, ShapeKind::Polygon)?
+            }
             NodeDef::AutoUv { source, .. } | NodeDef::BakeSurfaceMaps { source, .. } => {
                 let shape = self.deferred_definition(source, depth)?;
                 modifiers::mesh_shape(shape, ShapeKind::Polygon)?

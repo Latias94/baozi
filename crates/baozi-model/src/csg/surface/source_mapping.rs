@@ -1,8 +1,12 @@
 use crate::material::UvScaleMode;
-use crate::math::{Mat4D, Vec3D, cross, position_key, sub, transform_point};
+use crate::math::{
+    Mat4D, Vec3D, add, cross, dot, length, mul_scalar, normalize, position_key, sub,
+    transform_normal_from_inverse, transform_point,
+};
 use crate::mesh::EdgeMarks;
+use crate::{ModelError, ModelErrorKind};
 
-use super::SourceTriangle;
+use super::{RawRun, SourceNormals, SourceTriangle};
 
 #[derive(Clone, Copy)]
 pub(super) enum Location {
@@ -163,6 +167,68 @@ impl<'a> SourceMapping<'a> {
             Location::Interior => interpolate_uv(source, transform_point(world_to_local, point)),
         }
     }
+
+    pub(super) fn normal(
+        &self,
+        normals: SourceNormals,
+        location: Location,
+        point: Vec3D,
+        run: &RawRun<'_>,
+        world_to_local: &Mat4D,
+        backside: bool,
+    ) -> Result<Option<[f32; 3]>, ModelError> {
+        let [a, b, c] = self.source.local_positions;
+        let area = cross(sub(b, a), sub(c, a));
+        let geometric = normalize(area).expect("validated source triangle");
+        let weights = match location {
+            Location::Corner(i) => std::array::from_fn(|j| f64::from(j == i)),
+            Location::Edge(side, t) => {
+                let [a, b] = self.edges[side];
+                let mut weights = [0.0; 3];
+                weights[a] = 1.0 - t;
+                weights[b] = t;
+                weights
+            }
+            Location::Interior => {
+                let local = transform_point(world_to_local, point);
+                let [s, t] = triangle_coordinates(self.source, local);
+                let weights = [1.0 - s - t, s, t];
+                let extent = length(sub(b, a)).max(length(sub(c, a)));
+                if !weights
+                    .into_iter()
+                    .all(|w| (-1e-8..=1.0 + 1e-8).contains(&w))
+                    || dot(geometric, sub(local, a)).abs() > 1e-8 * extent
+                {
+                    return Ok(None);
+                }
+                weights.map(|w| w.clamp(0.0, 1.0))
+            }
+        };
+        if !normals
+            .authored
+            .into_iter()
+            .zip(weights)
+            .any(|(authored, w)| authored && w > 0.0)
+        {
+            return Ok(None);
+        }
+        let direction = normals
+            .shading
+            .into_iter()
+            .zip(weights)
+            .fold([0.0; 3], |sum, (normal, weight)| {
+                add(sum, mul_scalar(normal.map(f64::from), weight))
+            });
+        let normal =
+            transform_normal_from_inverse(&run.effective_inverse, direction).ok_or_else(|| {
+                ModelError::new(
+                    ModelErrorKind::CsgError,
+                    "Boolean interpolation produced an invalid corner normal",
+                )
+            })?;
+        let sign = if backside { -1.0 } else { 1.0 };
+        Ok(Some(normal.map(|v| (sign * v) as f32)))
+    }
 }
 
 fn dominant_axis(v: Vec3D) -> usize {
@@ -172,18 +238,24 @@ fn dominant_axis(v: Vec3D) -> usize {
 }
 
 fn interpolate_uv(source: &SourceTriangle, local: Vec3D) -> [f32; 2] {
+    let [s, t] = triangle_coordinates(source, local);
+    std::array::from_fn(|i| {
+        let [a, b, c] = source.local_uvs.map(|uv| f64::from(uv[i]));
+        (a + s * (b - a) + t * (c - a)) as f32
+    })
+}
+
+fn triangle_coordinates(source: &SourceTriangle, local: Vec3D) -> [f64; 2] {
     let [origin, second, third] = source.local_positions;
     let b = sub(second, origin);
     let c = sub(third, origin);
     let offset = sub(local, origin);
     let area = cross(b, c);
     let axis = dominant_axis(area);
-    let s = cross(offset, c)[axis] / area[axis];
-    let t = cross(b, offset)[axis] / area[axis];
-    std::array::from_fn(|i| {
-        let [a, b, c] = source.local_uvs.map(|uv| f64::from(uv[i]));
-        (a + s * (b - a) + t * (c - a)) as f32
-    })
+    [
+        cross(offset, c)[axis] / area[axis],
+        cross(b, offset)[axis] / area[axis],
+    ]
 }
 
 #[cfg(test)]

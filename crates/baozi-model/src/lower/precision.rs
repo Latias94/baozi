@@ -597,7 +597,7 @@ fn collapse(message: String) -> ModelError {
 mod tests {
     use super::*;
     use crate::material::MaterialSlotId;
-    use crate::mesh::{Corner, EdgeMarks, Face, VertId};
+    use crate::mesh::{Corner, EdgeMarks, Face, FaceId, VertId};
 
     #[test]
     fn heals_more_than_sixty_four_coplanar_slivers() {
@@ -699,6 +699,15 @@ mod tests {
             )
         };
         assert_eq!(heal(&mesh).unwrap().unwrap().positions.len(), 9);
+
+        let mut shaded = mesh.clone();
+        shaded
+            .set_corner_normal(FaceId(5), 0, [0.2, 0.1, 1.0])
+            .unwrap();
+        let authored = shaded.corner_normal(FaceId(5), 0);
+        let healed = heal(&shaded).unwrap().unwrap();
+        assert_eq!(healed.positions.len(), 9);
+        assert_eq!(healed.corner_normal(FaceId(10), 0), authored);
 
         for feature in ["tag", "material", "sharp", "boolean", "uv"] {
             let mut mesh = mesh.clone();

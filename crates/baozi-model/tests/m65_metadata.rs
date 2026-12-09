@@ -357,8 +357,8 @@ fn check_wire(kind: R, roundtrip: impl Fn(Value) -> serde_json::Result<Value>) {
 #[test]
 fn node_ops_are_a_bijection_and_decode_minimal_and_maximal_json() {
     let names: BTreeSet<_> = node_ops().iter().map(|op| op.name).collect();
-    assert_eq!(node_ops().len(), 39);
-    assert_eq!(names.len(), 39);
+    assert_eq!(node_ops().len(), 41);
+    assert_eq!(names.len(), node_ops().len());
     let Discriminator::Internal(tag) = record(R::Node).discriminator else {
         panic!("missing op tag")
     };
@@ -380,7 +380,7 @@ fn node_ops_are_a_bijection_and_decode_minimal_and_maximal_json() {
 #[test]
 fn record_descriptors_match_the_wire_fields() {
     let kinds: BTreeSet<_> = record_kinds().iter().collect();
-    assert_eq!(kinds.len(), 61);
+    assert_eq!(kinds.len(), 62);
     for &kind in record_kinds() {
         match kind {
             R::Node => (), // Covered with the operation identity assertions.
@@ -404,6 +404,7 @@ fn record_descriptors_match_the_wire_fields() {
             R::Path => check_wire(kind, roundtrip::<PathSpec>),
             R::LoftSection => check_wire(kind, roundtrip::<LoftSection>),
             R::Deform => check_wire(kind, roundtrip::<DeformKind>),
+            R::NormalTransferMode => check_wire(kind, roundtrip::<baozi_model::NormalTransferMode>),
             R::FaceSelector => check_wire(kind, roundtrip::<FaceSelector>),
             R::EdgeSelector => check_wire(kind, roundtrip::<EdgeSelector>),
             R::SelectorBox => check_wire(kind, |value| payload::<FaceSelector>("in_box", value)),

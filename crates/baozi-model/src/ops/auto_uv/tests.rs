@@ -335,7 +335,7 @@ fn sampling_clearance_increases_island_spacing_without_changing_the_outer_gutter
 }
 
 #[test]
-fn split_warped_face_keeps_one_logical_group() {
+fn split_warped_face_keeps_its_logical_group_and_corner_normals() {
     let mut mesh = atlas(&[[[0.; 2]; 3], [[0.; 2]; 3]]);
     mesh.positions[2] = [1., 1., 2.];
     let corner = VertId(mesh.positions.len() as u32);
@@ -347,6 +347,12 @@ fn split_warped_face_keeps_one_logical_group() {
     mesh.rebuild_adjacency().unwrap();
     mesh.set_face_tessellation(FaceId(0), vec![[1, 2, 3], [0, 1, 3]])
         .unwrap();
+    mesh.set_corner_normal(FaceId(0), 1, [0.4, 0.2, 1.0])
+        .unwrap();
+    mesh.set_corner_normal(FaceId(1), 0, [-0.4, 0.2, 1.0])
+        .unwrap();
+    let warped = mesh.corner_normal(FaceId(0), 1).unwrap();
+    let neighbor = mesh.corner_normal(FaceId(1), 0).unwrap();
     let mut ledger = ModelLedger::new(&Default::default());
     let control = CsgControl::default();
     assert_eq!(
@@ -358,6 +364,11 @@ fn split_warped_face_keeps_one_logical_group() {
         [FaceId(0), FaceId(0), FaceId(2)]
     );
     assert_eq!(existing(&mesh, 4), Some(vec![0, 1, 2]));
+    assert_eq!(mesh.corner_normal(FaceId(0), 0), Some(warped));
+    assert_eq!(mesh.corner_normal(FaceId(1), 1), Some(warped));
+    assert_eq!(mesh.corner_normal(FaceId(1), 0), None);
+    assert_eq!(mesh.corner_normal(FaceId(2), 0), Some(neighbor));
+    mesh.rebuild_adjacency().unwrap();
 }
 
 #[test]

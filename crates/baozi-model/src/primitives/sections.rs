@@ -165,7 +165,7 @@ impl SectionMesh {
         for i in 0..mesh.faces.len() {
             control.check()?;
             if mesh.faces[i].corners.len() == 4 {
-                mesh.set_face_tessellation(FaceId(i as u32), vec![[0, 1, 2], [0, 2, 3]])?;
+                mesh.set_render_tessellation(FaceId(i as u32), vec![[0, 1, 2], [0, 2, 3]])?;
             }
         }
         for i in 0..mesh.edges().len() {

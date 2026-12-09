@@ -2,8 +2,8 @@ use super::{Counts, SubdivisionScheme, charge_tags, invalid, stencil};
 use crate::budget::{overflow, product};
 use crate::csg::CsgControl;
 use crate::material::TagId;
-use crate::math::{cross, dot, sub};
-use crate::mesh::{EdgeMarks, Face, FaceId, PolyMesh};
+use crate::math::{cross, dot, normalize, sub};
+use crate::mesh::{CornerNormalEdits, EdgeMarks, Face, FaceId, PolyMesh};
 use crate::{ModelError, ModelLedger};
 
 pub(super) fn check_valence(mesh: &PolyMesh, control: CsgControl<'_>) -> Result<(), ModelError> {
@@ -73,7 +73,7 @@ pub(super) fn split_input(
         let id = FaceId(i as u32);
         let split = n > 3
             && (scheme == SubdivisionScheme::Loop
-                || source.has_tessellation(id)
+                || source.requires_control_split(id)
                 || !center_in_kernel(source, id, face, control)?);
         if split {
             extra_faces = extra_faces.checked_add(n - 3).ok_or_else(overflow)?;
@@ -121,17 +121,40 @@ pub(super) fn split_input(
     }
 
     let mut faces = Vec::with_capacity(counts.faces);
+    let mut tessellations = Vec::new();
+    let mut overrides = CornerNormalEdits::default();
     for (i, (face, split)) in source.faces.iter().zip(plan).enumerate() {
         control.check()?;
+        let id = FaceId(i as u32);
         if split {
-            for triangle in source.triangulate_face_with_control(FaceId(i as u32), control)? {
+            for triangle in source.triangulate_face_with_control(id, control)? {
                 control.check()?;
+                for (corner, local) in triangle.into_iter().enumerate() {
+                    overrides.push(
+                        FaceId(faces.len() as u32),
+                        corner,
+                        source.corner_normal(id, local),
+                        ledger,
+                    )?;
+                }
                 faces.push(Face {
                     corners: triangle.map(|corner| face.corners[corner]).into(),
                     meta: face.meta.clone(),
                 });
             }
         } else {
+            if source.has_tessellation(id) {
+                ledger.charge_work(face.corners.len())?;
+                ledger.charge_buffer(face.corners.len(), 2 * size_of::<[u32; 3]>())?;
+                let triangles = source
+                    .tessellated_face_with(id, &mut || control.check())?
+                    .expect("stored triangles");
+                tessellations.push((FaceId(faces.len() as u32), triangles.to_vec()));
+            }
+            for (corner, normal) in source.face_corner_normals(id) {
+                control.check()?;
+                overrides.push(FaceId(faces.len() as u32), corner, Some(normal), ledger)?;
+            }
             faces.push(face.clone());
         }
     }
@@ -142,6 +165,11 @@ pub(super) fn split_input(
         control,
     )?;
     mesh.origins = source.origins.clone();
+    for (id, triangles) in tessellations {
+        control.check()?;
+        mesh.set_render_tessellation(id, triangles)?;
+    }
+    overrides.apply(&mut mesh, ledger, control)?;
     let mut remapped = vec![0.0; mesh.edges().len()];
     for (index, weight) in remapped.iter_mut().enumerate() {
         control.check()?;
@@ -165,7 +193,9 @@ fn center_in_kernel(
     control: CsgControl<'_>,
 ) -> Result<bool, ModelError> {
     let center = stencil::face_point(mesh, face, control)?;
-    let normal = mesh.face_normal_with(id, &mut || control.check())?;
+    let Some(normal) = normalize(mesh.face_area_vector_with(id, &mut || control.check())?) else {
+        return Ok(false);
+    };
     for i in 0..face.corners.len() {
         control.check()?;
         let [a, b] = [i, (i + 1) % face.corners.len()]

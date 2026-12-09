@@ -137,7 +137,7 @@ impl SceneLowerer<'_> {
             let triangles = card.card.triangles.len();
             self.bill_surface((crate::budget::product(triangles, 3)?, triangles))?;
             let mesh = geometry::decal_mesh(&card.card, &card.mat, &mut self.ledger, self.control)?;
-            let instance = self.add_mesh(card.node, mesh)?;
+            let instance = self.add_mesh(card.node, mesh, false)?;
             self.scene[instance].collision_role = GeometryRoleFlags::DECAL_OVERLAY;
         }
         Ok(())

@@ -140,6 +140,8 @@ impl<'a> Targets<'a> {
             | NodeDef::ExtrudeFaces { .. }
             | NodeDef::FaceFeature { .. }
             | NodeDef::Deform { .. }
+            | NodeDef::LatticeDeform { .. }
+            | NodeDef::TransferNormals { .. }
             | NodeDef::BevelEdges { .. }
             | NodeDef::Subdivide { .. }
             | NodeDef::PaintMaterial { .. }

@@ -401,6 +401,8 @@ records! {
     LoftSection => geometry::LOFT_SECTION,
     /// Spatial deformation selected by `kind`.
     Deform => geometry::DEFORM,
+    /// Analytical or mesh shading normal projection selected by `kind`.
+    NormalTransferMode => geometry::NORMAL_TRANSFER_MODE,
     /// Recursive predicate over logical faces.
     FaceSelector => geometry::FACE_SELECTOR,
     /// Recursive predicate over logical edges.

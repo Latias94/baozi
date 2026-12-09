@@ -90,6 +90,7 @@ pub(crate) fn placed_definitions<'a, T>(
             | NodeDef::ExtrudeFaces { source, .. }
             | NodeDef::FaceFeature { source, .. }
             | NodeDef::Deform { source, .. }
+            | NodeDef::LatticeDeform { source, .. }
             | NodeDef::BevelEdges { source, .. }
             | NodeDef::Subdivide { source, .. }
             | NodeDef::PaintMaterial { source, .. }
@@ -104,6 +105,12 @@ pub(crate) fn placed_definitions<'a, T>(
             | NodeDef::ConditionExternal { source, .. }
             | NodeDef::FitBounds { source, .. }
             | NodeDef::CollisionProxy { source, .. } => {
+                push(&mut pending, Visit::Definition(source), ledger)?;
+            }
+            NodeDef::TransferNormals { source, mode, .. } => {
+                if let baozi_model::NormalTransferMode::FromSurface { proxy } = mode {
+                    push(&mut pending, Visit::Definition(proxy), ledger)?;
+                }
                 push(&mut pending, Visit::Definition(source), ledger)?;
             }
             NodeDef::Boolean { left, right, .. }

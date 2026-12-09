@@ -5,7 +5,7 @@ use crate::budget::product;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::TagInterner;
 use crate::math::{Vec3D, length};
-use crate::mesh::{Corner, EdgeId, EdgeMarks, Face, FaceId, HalfEdge, PolyMesh};
+use crate::mesh::{Corner, CornerNormalEdits, EdgeId, EdgeMarks, Face, FaceId, HalfEdge, PolyMesh};
 
 use super::patch::{AffineUv, Plane, area_vector};
 use super::{
@@ -49,6 +49,7 @@ pub(super) fn coplanar_faces(
 struct Boundary {
     corners: Vec<Corner>,
     triangles: Option<Vec<[u32; 3]>>,
+    normals: Option<Vec<Option<[f32; 3]>>>,
     inherited_diagonal: bool,
 }
 
@@ -135,7 +136,10 @@ fn mergeable_boundary(
 ) -> Result<Option<Boundary>, ModelError> {
     let mut outgoing = BTreeMap::new();
     let mut inherited_diagonal = false;
+    let mut has_normals = false;
     for &face in faces {
+        work.step(1)?;
+        has_normals |= mesh.face_has_corner_normals(FaceId(face as u32));
         for (side, half) in half_edges(mesh, face).iter().enumerate() {
             work.step(search_cost(outgoing.len()))?;
             if groups[twin_face(mesh, half)] == seed {
@@ -151,7 +155,7 @@ fn mergeable_boundary(
             work.ledger.charge_memory(64)?;
             let corner = mesh.faces[face].corners[side];
             if outgoing
-                .insert(half.origin, (corner, half.destination))
+                .insert(half.origin, (corner, half.destination, face, side))
                 .is_some()
             {
                 return Ok(None);
@@ -164,10 +168,14 @@ fn mergeable_boundary(
     }
     let start = *outgoing.first_key_value().expect("nonempty boundary").0;
     let mut corners = work.vec(count)?;
+    let mut normals = has_normals.then(|| work.vec(count)).transpose()?;
     let mut current = start;
-    while let Some((corner, next)) = outgoing.remove(&current) {
+    while let Some((corner, next, face, side)) = outgoing.remove(&current) {
         work.step(search_cost(outgoing.len()))?;
         corners.push(corner);
+        if let Some(normals) = &mut normals {
+            normals.push(mesh.corner_normal(FaceId(face as u32), side));
+        }
         current = next;
         if current == start {
             // More than one cycle means the region has a hole.
@@ -175,14 +183,15 @@ fn mergeable_boundary(
                 return Ok(None);
             }
             let triangles = boundary_triangles(mesh, faces, &corners, work)?;
-            // Retriangulating after removing interior vertices could erase a
-            // source diagonal. Leave that region in its original triangles.
-            if inherited_diagonal && triangles.is_none() {
+            // Retriangulation can erase a marked diagonal or an interior
+            // barycentric normal sample. Keep the recovered triangles in either case.
+            if (inherited_diagonal || has_normals) && triangles.is_none() {
                 return Ok(None);
             }
             return Ok(Some(Boundary {
                 corners,
                 triangles,
+                normals,
                 inherited_diagonal,
             }));
         }
@@ -248,19 +257,31 @@ fn assemble(
     let mut faces = work.vec(mesh.faces.len())?;
     let mut out_keys = work.vec(mesh.faces.len())?;
     let mut tessellations = work.vec(loops.len())?;
+    let mut normals = CornerNormalEdits::default();
     let mut corner_count = 0;
     for (index, source) in mesh.faces.iter().enumerate() {
         work.step(search_cost(loops.len()))?;
         let seed = groups[index];
+        let out_id = FaceId(faces.len() as u32);
         let corners = if let Some(boundary) = loops.get_mut(&seed) {
             if index != seed {
                 continue;
             }
             if let Some(triangles) = boundary.triangles.take() {
-                tessellations.push((FaceId(faces.len() as u32), triangles));
+                tessellations.push((out_id, triangles));
+            }
+            if let Some(values) = boundary.normals.take() {
+                for (corner, normal) in values.into_iter().enumerate() {
+                    work.step(1)?;
+                    normals.push(out_id, corner, normal, work.ledger)?;
+                }
             }
             std::mem::take(&mut boundary.corners)
         } else {
+            for (corner, normal) in mesh.face_corner_normals(FaceId(index as u32)) {
+                work.step(1)?;
+                normals.push(out_id, corner, Some(normal), work.ledger)?;
+            }
             let mut corners = work.vec(source.corners.len())?;
             corners.extend_from_slice(&source.corners);
             corners
@@ -279,6 +300,7 @@ fn assemble(
     work.charge_mesh(positions.len(), faces.len(), corner_count)?;
     let mut result =
         PolyMesh::new_with_control(positions, faces, TagInterner::default(), work.control)?;
+    normals.apply(&mut result, work.ledger, work.control)?;
     for (index, edge) in mesh.edges().iter().enumerate() {
         work.step(1)?;
         if edge.vertices.into_iter().any(|v| trim.removed(v)) {
@@ -347,11 +369,14 @@ fn protected(mesh: &PolyMesh, half: &HalfEdge) -> bool {
     let [a, b] = [half.face.0 as usize, twin_face(mesh, half)].map(|face| {
         let corners = triangle_corners(mesh, face);
         edge.map(|v| {
-            corners
+            let corner = corners
                 .iter()
-                .find(|c| c.vertex == v)
-                .expect("corner on shared edge")
-                .uv0
+                .position(|c| c.vertex == v)
+                .expect("corner on shared edge");
+            (
+                corners[corner].uv0,
+                mesh.corner_normal(FaceId(face as u32), corner),
+            )
         })
     });
     a != b

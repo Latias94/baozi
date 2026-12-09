@@ -29,6 +29,7 @@ fn definition_name(kind: RecordKind) -> Option<&'static str> {
         Path => "path",
         LoftSection => "loft_section",
         Deform => "deform",
+        NormalTransferMode => "normal_transfer_mode",
         FaceSelector => "face_selector",
         EdgeSelector => "edge_selector",
         Crease => "crease",

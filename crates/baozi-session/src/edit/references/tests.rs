@@ -4,6 +4,37 @@ use crate::SessionErrorKind;
 use crate::edit::tests::{revision, run};
 
 #[test]
+fn normal_projection_proxy_is_a_definition_reference() {
+    let baseline = revision(json!([{"op": "replace_recipe", "recipe": {
+        "schema_version": 1,
+        "defs": {
+            "stock": {"op": "box", "size": [1, 1, 1]},
+            "proxy": {"op": "box", "size": [2, 2, 2]},
+            "projected": {"op": "transfer_normals", "source": "stock",
+                          "mode": {"kind": "from_surface", "proxy": "proxy"}, "blend": 1}
+        },
+        "roots": [{"source": "projected"}]
+    }}]));
+    let rename = |rewrite_refs| {
+        run(
+            json!([{"op": "rename_def", "from": "proxy", "to": "guide", "rewrite_refs": rewrite_refs}]),
+            Some(&baseline),
+        )
+    };
+    let error = rename(false).unwrap_err();
+    assert_eq!(error.kind, SessionErrorKind::InvalidRecipe);
+    assert!(
+        error.message.contains("unknown definition \"proxy\""),
+        "{error}"
+    );
+    let renamed = rename(true).unwrap().recipe;
+    assert_eq!(
+        serde_json::to_value(&renamed.defs["projected"]).unwrap()["mode"]["proxy"],
+        "guide"
+    );
+}
+
+#[test]
 fn kitbash_sources_are_checked_and_rewritten_by_definition_edits() {
     for definition in [
         json!({"op": "condition_external", "source": "part", "steps": [{"step": "weld_vertices"}]}),
