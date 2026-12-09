@@ -9,6 +9,7 @@ use crate::recipe::text::parser::{
     Callable, CallableKind, Field, Form, Item, Key, Repeat, RepeatInput, Statement, TypeExpr,
     TypeForm, Value,
 };
+use crate::recipe::text::sugar::is_agnostic_axis;
 use crate::recipe::text::types::{
     Dim, Ty, TypeError, is_builtin, type_binary, type_builtin, type_unary,
 };
@@ -44,6 +45,8 @@ struct Symbol {
     ty: Ty,
     constant: Option<Constant>,
     inexact_integer: bool,
+    collapsed_zero_vector: bool,
+    dimensional_divisor: bool,
 }
 
 impl Symbol {
@@ -56,6 +59,8 @@ impl Symbol {
             ty,
             constant,
             inexact_integer: constant.is_some_and(Constant::inexact_integer),
+            collapsed_zero_vector: false,
+            dimensional_divisor: false,
         })
     }
 }
@@ -64,6 +69,7 @@ struct Analyzer<'ast, 'run, 'report, 'diagnostic> {
     source: &'ast str,
     modules: &'ast Namespaces,
     file: usize,
+    agnostic_axis: bool,
     parameters: &'run BTreeMap<String, Ty>,
     limits: &'run TextParseBudget,
     ledger: &'run mut ModelLedger,
@@ -94,6 +100,7 @@ pub(in crate::recipe::text) fn analyze(
         source: &program.source,
         modules: &program.modules,
         file: 0,
+        agnostic_axis: false,
         parameters,
         limits,
         ledger,
@@ -116,6 +123,9 @@ pub(in crate::recipe::text) fn analyze(
     analysis.collect(statements)?;
     for (file, unit) in program.modules.units(statements) {
         analysis.file = file;
+        analysis.agnostic_axis = file != 0 && unit.iter().any(|item| {
+            matches!(item, Item::Entry(Statement::UpAxis(value)) if is_agnostic_axis(value, analysis.source))
+        });
         analysis.open_scope()?;
         analysis.statements(unit)?;
         if file == 0 {
@@ -285,6 +295,21 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         if let Some(actual) = fact
             && !expected.accepts(&actual.ty)
         {
+            if actual.collapsed_zero_vector
+                && let (Ty::Array(element, length), Ty::Array(_, actual_length)) =
+                    (expected, &actual.ty)
+                && **element == Ty::Number(Dim::LENGTH)
+                && (length.is_none() || length == actual_length)
+            {
+                return self.out.emit(
+                    "bzi.type_mismatch",
+                    Severity::Error,
+                    span,
+                    format!("expected {expected}, found {}", actual.ty),
+                    Some("Bare zero literals in this binding became unitless. Add length units such as `[0mm, 0mm, 0mm]`.".into()),
+                    self.ledger,
+                );
+            }
             let error = TypeError::mismatch(expected, &actual.ty);
             self.error(error.code, span, error.message)?;
         } else if let Some(actual) = fact

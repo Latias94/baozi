@@ -37,6 +37,10 @@ Angles carry their own dimension. Write `I * (alpha / 1rad)` for torque from ine
 
 Addition, subtraction, and comparisons require equal dimensions. Multiplication adds exponents and division subtracts them. `sqrt` halves even length, mass, and time exponents and requires zero angle exponent. `hypot` and `atan2` take two values of the same angle-free dimension. `hypot` preserves that dimension and `atan2` returns an `angle`. Use `arc_length(10mm, 90deg)` to compute the length of a circular arc. A bare zero, `0` or `0.0`, can take its physical dimension from a signature, a field, or the other operand in either position, as in `0 + 5mm` and `5mm + 0`. An unannotated `let` binds otherwise unconstrained integer literals as `int`. Write `10mm` for a length even when its numeric value is a whole number.
 
+Use `let offset = [0mm, 0mm, 0mm]` when a bound zero vector will be used as a length vector. An unannotated `[0, 0, 0]` binding has unitless elements.
+
+In value expressions, `10kg / 2m * 3m` evaluates from left to right and produces a `bzi.ambiguous_division_chain` warning. Write `(10kg / 2m) * 3m` or `10kg / (2m * 3m)` to make the intended grouping explicit. The warning applies when the divisor or the following multiplier has a physical dimension.
+
 Arithmetic checks integer overflow, finite results, division by zero, and function domains. Integer promotion to floating point requires an exact conversion. `&&` and `||` short-circuit. Write separate comparisons for range checks. Built-in trigonometry uses deterministic degree reduction, so `sin(30deg)` equals `0.5` and `cos(90deg)` equals `0` exactly. `tan(90deg)` raises a domain error. `asin` and `acos` require inputs from −1 through 1. `atan2(0, 0)` returns `0deg`. `floor`, `ceil`, and `round` return `int` for dimensionless floats and preserve length or angle when applied to physical values, rounding in meters or degrees. Use `round(width / 1mm) * 1mm` for millimeter rounding. `clamp` requires ordered bounds and `approx_eq` requires a nonnegative tolerance.
 
 `%` takes the remainder of dimensionless `int`, `uint`, or `float` operands. It has the same precedence as `*` and `/`. The result follows the dividend's sign, so `-7 % 3` is `-1`. A zero divisor raises an error.
@@ -97,7 +101,7 @@ Import filesystem modules with `use "./foo.bzi" as foo`, then call `foo.mount(..
 
 When an imported module is already broken at startup with `--init --recipe`, the session starts at sequence zero. `query` with `action: "inspect"` reports the module's location and diagnostic code. A successful `write_module` repair publishes the first revision and binds the entry. An invalid replacement reports the same diagnostic fields under `data.diagnostics` and leaves the files and session head intact.
 
-A module can declare `option up_axis = +Y` or `option up_axis = +Z` to require that axis. The entry document sets the axis for the whole import graph, including transitive imports. A conflicting declaration raises `bzi.module_up_axis_mismatch` at the imported value's file, line, and column. Use `option up_axis = agnostic` in a reusable module to inherit the entry's axis explicitly. Omitting the option also inherits that axis in a module. Entry documents select a concrete axis and default to `+Z`. `std/fasteners` and `std/profiles` work in both orientations.
+A module can declare `option up_axis = +Y` or `option up_axis = +Z` to require that axis. The entry document sets the axis for the whole import graph, including transitive imports. A conflicting declaration raises `bzi.module_up_axis_mismatch` at the imported value's file, line, and column. Use `option up_axis = agnostic` to declare a module that works with either host orientation. An agnostic module that calls `place_on_top` raises `bzi.agnostic_world_axis_op` because the operation depends on the host's world up axis. Use `attach_socket` or explicit local transforms in portable modules, or declare a concrete axis for world-axis placement. Omitting the option also inherits the entry axis. Entry documents select a concrete axis and default to `+Z`.
 
 ```bzi
 bzi 1
@@ -110,15 +114,16 @@ root { source: tab }
 
 Run `baozi describe std` to list the embedded modules' exports, or `baozi describe fasteners` and `baozi describe profiles` to look up one module.
 
-`std/fasteners` takes a dimensionless nominal size `m` such as `4` for M4. It supports M2, M2.5, M3, M4, M5, M6, M8, M10, and M12.
+`std/fasteners` and `std/profiles` declare `option up_axis = agnostic`. Fastener heights and depths follow the host's up axis. The bolt head's seating plane and the counterbore shoulder sit at `Z=0` in Z-up or `Y=0` in Y-up. `std/fasteners` takes a dimensionless nominal size `m` such as `4` for M4. It supports M2, M2.5, M3, M4, M5, M6, M8, M10, and M12.
 
 | Callable | Result and datum |
 | --- | --- |
 | `bolt_clearance(m: float)` | ISO 273 medium clearance hole diameter as a `length`. |
 | `shcs_head_d(m: float)`, `shcs_head_h(m: float)` | ISO 4762 socket head diameter and height as lengths. |
-| `shcs_bolt(m: float, shank_len: length)` | Bolt shape with its head seating plane at the origin and an unthreaded shank on the negative side. |
-| `hex_nut(m: float)`, `washer(m: float)` | Shapes centered at the origin, including across their thickness. |
-| `counterbore_cutter(m: float, through_depth: length, head_extra: length)` | Cutter shape with the shoulder at `Z=0` in a Z-up recipe (`Y=0` in Y-up). The clearance bore extends `through_depth` below it. The head pocket extends `shcs_head_h(m) + head_extra` above it. |
+| `shcs_bolt(m: float, shank_len: length)` | Bolt with its head seating plane at the origin and an unthreaded shank on the negative side. The centered hex socket opens on top of the head. |
+| `hex_nut(m: float, bore_clearance: length = 0mm)` | Nut centered at the origin, including across its thickness. `bore_clearance` adds to the nominal bore radius. |
+| `washer(m: float)` | Washer centered at the origin, including across its thickness. |
+| `counterbore_cutter(m: float, through_depth: length, head_extra: length, radial_clearance: length = 0.3mm)` | Cutter with the shoulder at `up = 0`. The clearance bore extends `through_depth` below it. The head pocket extends `shcs_head_h(m) + head_extra` above it and adds `radial_clearance` to the nominal head radius. |
 | `metric(m: float)` | Row of 11 lengths for the given size from the `dimensions` constant. |
 
 `std/profiles` returns 2D profiles in sketch coordinates. Extrusion maps them into the plane perpendicular to the recipe's up axis.
@@ -126,7 +131,7 @@ Run `baozi describe std` to list the embedded modules' exports, or `baozi descri
 | Callable | Profile and datum |
 | --- | --- |
 | `mounting_tab(w: length, h: length, hole_r: length)` | Rectangle and through hole centered at `(0, 0)`. |
-| `iso9409_flange(pcd: length, bolt_r: length, count: uint, outer_r: length, pilot_r: length)` | Flange centered at `(0, 0)`. `pcd` is the bolt-circle diameter. The first bolt-hole center is `(pcd / 2, 0)` at 0° on `+X`. The remaining centers are spaced by `360deg / count`. Set `pilot_r` to `0mm` to omit the pilot hole. |
+| `iso9409_flange(pcd: length, bolt_r: length, count: uint, outer_r: length, pilot_r: length)` | Flange centered at `(0, 0)`. `pcd` is the bolt-circle diameter. The first bolt-hole center is `(pcd / 2, 0)` at `0deg` on `+X`. The remaining centers advance by `360deg / count` counterclockwise about the local up axis (`+Z` in Z-up, `+Y` in Y-up). Set `pilot_r` to `0mm` to omit the pilot hole. |
 | `keyed_bore(bore_r: length, key_w: length, key_h: length)` | Bore centered at `(0, 0)` with a keyway toward `+X` that reaches `bore_r + key_h`. |
 
 ## Profiles, 2D sketch algebra, paths, and geometry
@@ -205,7 +210,7 @@ to refine geometry before deforming. `shell` adds thickness and can remove selec
 
 A definition is `name = operation` and a placement is `node {source: name}` (or legacy `root {source: name}` / `place {source: name}`). Use `|` to pass geometry to the next operation. Parenthesized calls accept positional arguments, `key = value` keyword arguments (e.g., `cylinder(r = 6mm, h = 20mm)`, `extrude(p, 10mm, top_chamfer = 1mm)`), or brace records. Mass literals `g` and `kg` (e.g., `250g`, `0.5kg`) and unit-clean field aliases (`mass`, `angle`, `rotate`, `margin`, `max_distance`, `width`, `height`, `max_depth`, `lower`, `upper`, `angle_tol`) are accepted alongside canonical suffixed names.
 
-`.bzi 1` defaults to a right-handed `+Z`-up scene in meters. To preserve the axes of a legacy Y-up source, add `option up_axis = +Y` after `bzi 1`. A Recipe v1 JSON document without `up_axis` defaults to `+Y`. Z-up recipes use the same axis and meter basis as URDF and MJCF. `ground: true` seats the placement's minimum on the selected up axis at zero.
+`.bzi 1` defaults to a right-handed `+Z`-up scene in meters. To preserve the axes of a legacy Y-up source, add `option up_axis = +Y` after `bzi 1`. Serialized Recipe v1 JSON always includes `"up_axis": "pos_y"` or `"up_axis": "pos_z"`. A legacy JSON document without `up_axis` still reads as `+Y`. Z-up recipes use the same axis and meter basis as URDF and MJCF. `ground: true` seats the placement's minimum on the selected up axis at zero.
 
 Curved primitives (`cylinder`, `cone`, `sphere`, `capsule`, `torus`, `revolve`) infer omitted subdivisions from the document's `chord_tol`, which defaults to `0.05mm`. Full turns use the first adequate count on the strictly divisible ladder `[12, 24, 48, 96, 192, 384, 768]`, doubling further when the segment budget allows. If the budget prevents reaching the desired count, inference uses the largest allowed step. Partial turns and latitude subdivisions use aligned counts. Explicit counts take precedence.
 
@@ -387,7 +392,10 @@ Build the rangefinder to GLB or USDZ and preserve its UV0 layout when authoring 
 Declare `skeleton` with ordered joints. Each joint has a `name` and may name a `parent` and a
 rest `transform`. Set `skin` on a mesh placement or on a `group` placement. Group skinning shares
 one skeleton instance across the group's meshes. Use `weights: { kind: bone_proximity, falloff: 2.0,
-max_influences: 2 }` to generate weights by distance to bones.
+max_influences: 2 }` to generate weights by distance to bones. Add `allowed_bones: [upper_arm,
+forearm]` to weight a placement using only the segments owned by those joints. A joint owns its
+outgoing segments, and a leaf owns its terminal continuation. Every listed name must exist in
+the skeleton. An omitted or empty list allows all joints.
 
 ```bzi
 bzi 1
@@ -446,6 +454,10 @@ Write revolute limits with angle units such as `-60deg` and prismatic limits wit
 
 These fields lower to SI numbers in Recipe v1 JSON and the compiled scene. Bare numbers in these fields are already in SI. Revolute `limits.lower_deg` and `limits.upper_deg` are an exception in Recipe JSON. They store degrees and compile to radians. Continuous joints omit `limits`.
 
+In MJCF with `actuator.gear` other than `1`, MuJoCo's `data.ctrl` uses motor or actuator space.
+For a position actuator, set `data.ctrl[i] = gear * q_des`, with `q_des` in radians or meters.
+BZI `actuator.kp`, `actuator.kd`, and `actuator.effort` are always specified in joint output space.
+
 `qpos0` sets the joint's reference coordinate. Use a length such as `qpos0: 5mm` on a prismatic
 joint or an angle such as `qpos0: 15deg` on a revolute or continuous joint.
 
@@ -493,6 +505,8 @@ Run `baozi build arm.bzi --out arm.urdf --dry-run --lint --kinematic-sweep` to c
 ### Parameterized assemblies
 
 An `assembly` declares an ordered placement tree with typed parameters. It can define local shapes and materials and nest other assemblies. Call it from a placement with `assembly: name(...)`. `prefix` namespaces placement and joint names and rewrites internal mimic and collision references. Omit it to get a generated prefix. A placement transform applies to the assembly root. Multiple roots get a parent pivot. Attachments and caller-supplied joints require one root.
+
+Explicit placement and joint names must be nonempty after interpolation. The expanded names must match `[A-Za-z_][A-Za-z0-9_]*` for use as OpenUSD identifiers. Placement names must be unique across the recipe, and joint names must be unique across the recipe's joints.
 
 ```bzi
 bzi 1

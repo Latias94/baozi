@@ -1,7 +1,7 @@
 use std::ops::Bound::Included;
 
 use super::BareNameRule::{SkeletonRef, TextureRef};
-use super::DefaultHint::{Bool, EmptyObject, Float, String, Unsigned, Vector};
+use super::DefaultHint::{Bool, EmptyArray, EmptyObject, Float, String, Unsigned, Vector};
 use super::RecordKind as R;
 use super::ValueDimension::AngleDegrees;
 use super::physics::{NONNEGATIVE, POSITIVE, RESTITUTION};
@@ -130,7 +130,11 @@ pub(super) static WEIGHTS: RecordDescriptor = tagged!(
         req("stops", array(&rec(R::WeightStop))),
         opt("smoothstep", BOOL, Bool(false)),
     ],
-    "bone_proximity" => &[req("falloff", F64), req("max_influences", USIZE)],
+    "bone_proximity" => &[
+        req("falloff", F64),
+        req("max_influences", USIZE),
+        opt("allowed_bones", array(&STRING), EmptyArray),
+    ],
     "by_face_tag" => &[req("rules", map(&STRING)), req("fallback_joint", STRING)],
 );
 

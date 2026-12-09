@@ -19,7 +19,7 @@ fn canonical_float_spelling_and_exact_byte_budget() {
         concat!(
             r#"{"animations":[],"defs":{},"materials":{"paint":{"base_color":[1.0,1.0,1.0,1.0],"#,
             r#""double_sided":false,"emissive":[0.0,0.0,0.0],"metallic":0.0,"roughness":0.10000000149011612}},"#,
-            r#""name":null,"roots":[],"schema_version":1}"#,
+            r#""name":null,"roots":[],"schema_version":1,"up_axis":"pos_y"}"#,
         )
     );
     let canonical_len = canonical.len();

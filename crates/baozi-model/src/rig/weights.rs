@@ -37,10 +37,11 @@ impl WeightRow {
         let total = retained.iter().map(|(_, weight)| weight).sum::<f64>();
         let mut row = retained.map(|(joint, weight)| (joint, (weight / total) as f32));
         let count = row.iter().take_while(|(_, weight)| *weight > 0.0).count();
-        let last = count - 1;
+        let (last, leading) = row[..count].split_last_mut().expect("positive weight");
+        let prefix = leading.iter().map(|(_, weight)| weight).sum::<f32>();
         // Correct the final stored lane for rounding in vertex-major f32 accumulation.
-        if row.iter().map(|(_, weight)| weight).sum::<f32>() != 1.0 {
-            row[last].1 = 1.0 - row[..last].iter().map(|(_, weight)| weight).sum::<f32>();
+        if prefix + last.1 != 1.0 {
+            last.1 = 1.0 - prefix;
         }
         Self(row.map(|(joint, weight)| {
             if weight > 0.0 {
@@ -130,6 +131,7 @@ impl PreparedWeights {
             WeightStrategy::BoneProximity {
                 falloff,
                 max_influences,
+                allowed_bones,
             } => {
                 if !falloff.is_finite()
                     || *falloff < 1.0
@@ -139,8 +141,14 @@ impl PreparedWeights {
                         "bone_proximity needs finite falloff >= 1 and max_influences in 1..=4",
                     ));
                 }
+                let mut allowed = [allowed_bones.is_empty(); MAX_JOINTS];
+                ledger.charge_work(allowed_bones.len())?;
+                for name in allowed_bones {
+                    control.check()?;
+                    allowed[resolve(name)? as usize] = true;
+                }
                 Self::BoneProximity {
-                    segments: prepare_bone_segments(skeleton, binds, ledger, control)?,
+                    segments: prepare_bone_segments(skeleton, binds, &allowed, ledger, control)?,
                     joint_count: joints.len(),
                     falloff: *falloff,
                     limit: *max_influences,
@@ -250,6 +258,7 @@ impl PreparedWeights {
 fn prepare_bone_segments(
     skeleton: &ValidatedSkeleton,
     binds: &[Mat4D],
+    allowed: &[bool; MAX_JOINTS],
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<Vec<BoneSegment>, ModelError> {
@@ -260,10 +269,10 @@ fn prepare_bone_segments(
     for joint in &skeleton.joints {
         if let Some(parent) = joint.parent {
             leaves[parent] = false;
-            edges += 1;
+            edges += usize::from(allowed[parent]);
         }
     }
-    let segment_count = edges + leaves[..count].iter().filter(|&&leaf| leaf).count();
+    let segment_count = edges + (0..count).filter(|&i| leaves[i] && allowed[i]).count();
     ledger.charge_buffer(segment_count, size_of::<BoneSegment>())?;
     let mut segments = Vec::with_capacity(segment_count);
     for (index, joint) in skeleton.joints.iter().enumerate() {
@@ -272,12 +281,14 @@ fn prepare_bone_segments(
         let mut terminal = start;
         if let Some(parent) = joint.parent {
             let parent_pos = transform_point(&binds[parent], [0.0; 3]);
-            segments.push((parent as u32, [parent_pos, start]));
-            if leaves[index] {
+            if allowed[parent] {
+                segments.push((parent as u32, [parent_pos, start]));
+            }
+            if leaves[index] && allowed[index] {
                 terminal = add(start, sub(start, parent_pos));
             }
         }
-        if leaves[index] {
+        if leaves[index] && allowed[index] {
             segments.push((index as u32, [start, terminal]));
         }
     }
@@ -339,13 +350,13 @@ fn bone_row(
                 "non-finite bone proximity displacement",
             ));
         }
-        let distance = normalize(delta).map_or_else(
-            || length(offset),
-            |direction| {
-                let along = dot(offset, direction).clamp(0.0, length(delta));
-                length(sub(offset, mul_scalar(direction, along)))
-            },
-        );
+        let distance = if dot(delta, delta) <= DISTANCE_EPSILON * DISTANCE_EPSILON {
+            length(offset)
+        } else {
+            let direction = normalize(delta).expect("finite nonzero bone segment");
+            let along = dot(offset, direction).clamp(0.0, length(delta));
+            length(sub(offset, mul_scalar(direction, along)))
+        };
         if !distance.is_finite() {
             return Err(ModelError::singular_transform(
                 "non-finite bone proximity distance",
@@ -381,4 +392,35 @@ fn by_strength(left: &(u32, f64), right: &(u32, f64)) -> std::cmp::Ordering {
         .1
         .total_cmp(&left.1)
         .then_with(|| left.0.cmp(&right.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn near_zero_length_bones_use_the_head_distance() {
+        for length in [0.0, 1e-12] {
+            let segments = [
+                (0, [[0.0; 3], [length, 0.0, 0.0]]),
+                (1, [[4e-12, 0.0, 0.0]; 2]),
+            ];
+            let row = bone_row([2e-12, 0.0, 0.0], &segments, 2, 2.0, 4).unwrap();
+            assert!(row.entries().eq([(0, 0.5), (1, 0.5)]));
+        }
+    }
+
+    #[test]
+    fn normalized_weights_sum_exactly_and_clear_unused_slots() {
+        let full = WeightRow::normalized([(3, 1.0), (1, 1.0), (2, 1.0), (4, 8.0)], MIN_BONE_WEIGHT);
+        assert_eq!(full.entries().map(|(_, weight)| weight).sum::<f32>(), 1.0);
+        assert_eq!(full.entries().count(), 4);
+
+        let sparse =
+            WeightRow::normalized([(2, 1.0), (1, 1e-8), (3, 0.0), (4, 0.0)], MIN_BONE_WEIGHT);
+        assert_eq!(
+            sparse,
+            WeightRow([(2, 1.0f32.to_bits()), (0, 0), (0, 0), (0, 0)])
+        );
+    }
 }

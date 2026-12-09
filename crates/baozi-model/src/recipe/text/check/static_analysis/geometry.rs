@@ -13,6 +13,17 @@ use super::expressions::named_argument;
 use super::*;
 
 impl<'ast> Analyzer<'ast, '_, '_, '_> {
+    pub(super) fn check_node_axis(&mut self, op: &str, span: TextSpan) -> Result<(), TextError> {
+        if self.agnostic_axis && op == "place_on_top" {
+            self.error(
+                "bzi.agnostic_world_axis_op",
+                span,
+                "place_on_top depends on the host's world up_axis. Use attach_socket or explicit local transforms, or declare option up_axis = +Z or +Y.",
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn definition_pipeline(
         &mut self,
         name: Token,
@@ -369,6 +380,9 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         layout: NamedCall,
         piped: Option<&str>,
     ) -> Result<(), TextError> {
+        if layout.record == RecordKind::Node {
+            self.check_node_axis(layout.variant, token.span)?;
+        }
         let bound = match layout.bind(token, args, piped, self.source, self.ledger, self.control) {
             Ok(bound) => bound,
             Err(error) if error.error.kind == crate::error::ModelErrorKind::InvalidRecipe => {

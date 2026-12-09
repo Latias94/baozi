@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 
+use crate::recipe::text::lexer::{ident_continue, plain_ident};
+
 use super::*;
 
 const PAIR_NAMES: [&str; 2] = ["target_name", "child_name"];
@@ -52,6 +54,21 @@ impl Lowerer<'_, '_> {
             names, postorder, ..
         } = scan;
         let scan_bytes = self.ledger.usage().memory_bytes - before;
+        for (kind, names) in [("node", &names.nodes), ("joint", &names.joints)] {
+            for name in names {
+                self.control.check()?;
+                self.ledger.charge_work(1)?;
+                validate_name(name, kind, prefix, span)?;
+            }
+        }
+        if skip_root_joint && let Some(name) = root["joint"]["name"].as_str() {
+            validate_name(name, "joint", "", span)?;
+        }
+        if prefix.is_empty() {
+            drop((names, postorder));
+            self.ledger.release_memory(scan_bytes);
+            return Ok(());
+        }
         let mut renamer = Renamer {
             prefix,
             names,
@@ -83,6 +100,24 @@ impl Lowerer<'_, '_> {
         self.ledger.release_memory(scan_bytes + alias_bytes);
         Ok(())
     }
+}
+
+fn validate_name(name: &str, kind: &str, prefix: &str, span: TextSpan) -> Result<(), TextError> {
+    let valid = if prefix.is_empty() {
+        plain_ident(name)
+    } else {
+        !name.is_empty() && name.bytes().all(ident_continue)
+    };
+    if !valid {
+        return Err(TextError::coded(
+            "bzi.invalid_assembly_name",
+            span,
+            format!(
+                "assembly {kind} name {name:?} must be non-empty and match [A-Za-z_][A-Za-z0-9_]* after prefixing"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Default)]

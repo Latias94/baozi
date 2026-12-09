@@ -315,6 +315,11 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             Discriminator::External => unreachable!("handled above"),
         };
         let variant = variant.as_deref();
+        if kind == RecordKind::Node
+            && let Some(op) = variant
+        {
+            self.check_node_axis(op, tag.map_or(span, |token| token.span))?;
+        }
         let align = kind == RecordKind::Node && variant == Some("align");
         if let Some(variant) = variant
             && descriptor.variant(variant).is_none()

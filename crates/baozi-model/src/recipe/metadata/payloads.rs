@@ -6,13 +6,18 @@ use super::{
     ValueDimension, VariantDescriptor,
 };
 
-const RECIPE_FIELDS: [FieldDescriptor; 9] = [
+const RECIPE_FIELDS: [FieldDescriptor; 10] = [
     req(
         "schema_version",
         U32.literal()
             .with_constraint(ValueConstraint::UnsignedConstant(
                 crate::RECIPE_SCHEMA_VERSION as u64,
             )),
+    ),
+    opt(
+        "up_axis",
+        tokens(&["pos_y", "pos_z", "y", "z"]).literal(),
+        String("pos_y"),
     ),
     nullable("name", STRING),
     opt("materials", map(&rec(R::Material)), EmptyObject),

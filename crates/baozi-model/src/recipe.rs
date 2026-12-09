@@ -102,8 +102,8 @@ impl UpAxis {
 pub struct Recipe {
     /// Version of the JSON operation graph.
     pub schema_version: u32,
-    /// Positive vertical axis. Defaults to +Y for existing recipes.
-    #[serde(default, skip_serializing_if = "is_default")]
+    /// Positive vertical axis. Legacy JSON without this field defaults to +Y.
+    #[serde(default)]
     pub up_axis: UpAxis,
     /// Optional display name for the assembled model.
     #[serde(default)]
@@ -281,7 +281,7 @@ impl Recipe {
         canonical::json_bounded(self, ledger, usize::MAX)
     }
 
-    /// Serializes v1 JSON with sorted keys, frozen legacy defaults, and canonical floats.
+    /// Serializes v1 JSON with sorted keys, an explicit up axis, and canonical floats.
     pub fn to_canonical_json(&self) -> Result<String, ModelError> {
         canonical::json(self)
     }

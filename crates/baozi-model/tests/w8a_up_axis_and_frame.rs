@@ -193,6 +193,30 @@ fn up_axis_default_and_diagnostics() {
 }
 
 #[test]
+fn canonical_recipe_json_expresses_both_up_axes() {
+    let legacy =
+        Recipe::from_json_bounded(br#"{"schema_version":1}"#, &Default::default()).unwrap();
+    assert_eq!(legacy.up_axis, baozi_model::recipe::UpAxis::PosY);
+    assert!(
+        legacy
+            .to_canonical_json()
+            .unwrap()
+            .contains(r#""up_axis":"pos_y""#)
+    );
+    for (axis, json_axis) in [("+Y", "pos_y"), ("+Z", "pos_z")] {
+        let parsed = roundtrip(&format!("bzi 1\noption up_axis = {axis}\n"));
+        let json = parsed.recipe().to_canonical_json().unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap()["up_axis"],
+            json_axis
+        );
+        let restored = Recipe::from_json_bounded(json.as_bytes(), &Default::default()).unwrap();
+        assert_eq!(restored.up_axis, parsed.recipe().up_axis);
+        canonical_roundtrip(&restored);
+    }
+}
+
+#[test]
 fn native_empty_recipe_reports_z_up_space() {
     let recipe = Recipe {
         up_axis: baozi_model::recipe::UpAxis::PosZ,

@@ -250,6 +250,133 @@ node { source: keyed }
     );
 }
 
+#[cfg(feature = "csg")]
+const M6_FASTENERS: &str = r#"use "std/fasteners" as iso
+node { name: bolt, source: iso.shcs_bolt(6.0, 20mm) }
+node { name: nut, source: iso.hex_nut(6.0) }
+node { name: washer, source: iso.washer(6.0) }
+node { name: counterbore, source: iso.counterbore_cutter(6.0, 10mm, 2mm) }
+node { name: wide_cutter, source: iso.counterbore_cutter(6.0, 10mm, 2mm, radial_clearance = 0.5mm) }
+node { name: wide_nut, source: iso.hex_nut(6.0, bore_clearance = 0.5mm) }
+"#;
+
+#[cfg(feature = "csg")]
+fn fastener_mesh<'a>(scene: &'a Scene, name: &str) -> &'a LogicalMesh {
+    let node = scene
+        .nodes
+        .iter()
+        .find(|node| node.name.as_deref() == Some(name))
+        .unwrap();
+    let [instance] = node.mesh_instances.as_slice() else {
+        panic!("expected one mesh instance for {name}");
+    };
+    &scene[scene[*instance].mesh]
+}
+
+#[cfg(feature = "csg")]
+fn fastener_point(primitive: &Primitive, vertex: usize, y_up: bool) -> [f64; 3] {
+    let [x, y, z] = primitive.positions.get_f64(vertex);
+    if y_up { [x, -z, y] } else { [x, y, z] }
+}
+
+#[cfg(feature = "csg")]
+fn upper_surface(mesh: &LogicalMesh, y_up: bool, [x, y]: [f64; 2]) -> Option<f64> {
+    use baozi_model::math::{cross, sub};
+
+    mesh.primitives
+        .iter()
+        .flat_map(|primitive| {
+            assert_eq!(primitive.topology, TopologyKind::Triangles);
+            (0..primitive.face_count()).filter_map(move |face| {
+                let [a, b, c] = [0, 1, 2].map(|corner| {
+                    let vertex = primitive.try_vertex_index(face * 3 + corner).unwrap();
+                    fastener_point(primitive, vertex, y_up)
+                });
+                let normal = cross(sub(b, a), sub(c, a));
+                if normal[2].abs() <= 1e-18 {
+                    return None;
+                }
+                let sample = [x, y, 0.0];
+                let inside = [(a, b), (b, c), (c, a)].into_iter().all(|(start, end)| {
+                    let side = cross(sub(end, start), sub(sample, start))[2];
+                    side * normal[2].signum() >= -1e-18
+                });
+                inside.then(|| a[2] - (normal[0] * (x - a[0]) + normal[1] * (y - a[1])) / normal[2])
+            })
+        })
+        .max_by(f64::total_cmp)
+}
+
+#[cfg(feature = "csg")]
+fn assert_fastener_dimension(actual: f64, expected: f64) {
+    assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+}
+
+#[test]
+#[cfg(feature = "csg")]
+fn standard_fasteners_have_matching_geometry_and_a_centered_socket_in_both_axes() {
+    let scenes = ["+Z", "+Y"]
+        .map(|axis| compile(&format!("bzi 1\noption up_axis = {axis}\n{M6_FASTENERS}")).scene);
+    for name in [
+        "bolt",
+        "nut",
+        "washer",
+        "counterbore",
+        "wide_cutter",
+        "wide_nut",
+    ] {
+        let summary = |y_up: bool| {
+            let mesh = fastener_mesh(&scenes[usize::from(y_up)], name);
+            let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+            let mut counts = [0; 2];
+            for primitive in &mesh.primitives {
+                counts[0] += primitive.positions.len();
+                counts[1] += primitive.face_count();
+                for vertex in 0..primitive.positions.len() {
+                    for (axis, value) in fastener_point(primitive, vertex, y_up)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        bounds[0][axis] = bounds[0][axis].min(value);
+                        bounds[1][axis] = bounds[1][axis].max(value);
+                    }
+                }
+            }
+            (counts, bounds)
+        };
+        let (z_counts, z_bounds) = summary(false);
+        let (y_counts, y_bounds) = summary(true);
+        assert_eq!(z_counts, y_counts, "{name}");
+        for (z, y) in z_bounds
+            .into_iter()
+            .flatten()
+            .zip(y_bounds.into_iter().flatten())
+        {
+            assert_fastener_dimension(z, y);
+        }
+    }
+
+    for (index, scene) in scenes.iter().enumerate() {
+        let y_up = index == 1;
+        let bolt = fastener_mesh(scene, "bolt");
+        let height = |point| upper_surface(bolt, y_up, point).unwrap();
+        assert_fastener_dimension(height([0.0, 0.0]), 0.003);
+        for step in 0..12 {
+            let (sin, cos) = (f64::from(step) * std::f64::consts::PI / 6.0).sin_cos();
+            // A radius between the hexagon's apothem and circumradius alternates between the
+            // floor at each corner and the uncut top over the midpoint of each side.
+            let expected = if step % 2 == 0 { 0.003 } else { 0.006 };
+            assert_fastener_dimension(height([0.0027 * cos, 0.0027 * sin]), expected);
+            assert_fastener_dimension(height([0.004 * cos, 0.004 * sin]), 0.006);
+        }
+        let height = |name, x| upper_surface(fastener_mesh(scene, name), y_up, [x, 0.0]);
+        assert_eq!(height("counterbore", 0.0054), None);
+        assert_fastener_dimension(height("wide_cutter", 0.0054).unwrap(), 0.008);
+        assert_fastener_dimension(height("nut", 0.0034).unwrap(), 0.0025);
+        assert_eq!(height("wide_nut", 0.0034), None);
+    }
+}
+
 #[test]
 #[cfg(feature = "csg")]
 fn standard_fasteners_clear_the_coaxial_nut_washer_and_counterbore() {
@@ -343,7 +470,7 @@ fn module_diagnostics_keep_module_coordinates_out_of_entry_spans() {
         .find(|item| item.severity == TextDiagnosticSeverity::Error)
         .expect("invalid fastener size");
     assert_eq!(item.code, "bzi.assertion_failed");
-    assert!(item.message.starts_with("std/fasteners:21:12:"), "{item:?}");
+    assert!(item.message.starts_with("std/fasteners:22:12:"), "{item:?}");
     assert_eq!((item.span, item.location), (None, None));
 
     let report = check("bzi 1\nlet a = unknown_here()\n", &NullResolver);
