@@ -98,6 +98,7 @@ fn stl_charges_decoded_geometry_in_ascii_and_binary() {
         )
         .read_bytes("painted.stl", &binary)
         .unwrap();
+    assert_eq!(report.scene.space, baozi_core::SceneSpace::UNKNOWN);
     assert_eq!(
         report.scene.meshes[0].primitives[0].colors[0].values.len(),
         1

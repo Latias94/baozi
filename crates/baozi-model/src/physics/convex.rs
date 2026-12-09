@@ -15,6 +15,7 @@ use crate::socket::Aabb64;
 
 mod clip;
 mod decomposition;
+mod precision;
 mod simplify;
 
 pub use decomposition::convex_decomposition;
@@ -25,6 +26,7 @@ const TOLERANCE: f64 = 128.0 * f64::EPSILON;
 /// Builds a closed, outward-wound convex hull of the supplied finite positions.
 /// A vertex cap can select a conservative outer approximation. The returned face
 /// planes are checked against every source vertex, including vertices removed by simplification.
+/// An outer approximation preserves containment and nondegenerate triangles after single-precision rounding.
 pub fn convex_hull(
     points: &[Vec3D],
     max_vertices: Option<u32>,
@@ -35,20 +37,26 @@ pub fn convex_hull(
     if max_vertices.is_some_and(|limit| limit < 4) {
         return Err(invalid("convex_hull max_vertices must be at least 4"));
     }
-    let hull = Hull::build(points.iter().copied(), ledger, control)?;
-    if let Some(limit) = max_vertices
-        && hull.vertices.len() > limit as usize
-    {
+    let mut hull = Hull::build(points.iter().copied(), ledger, control)?;
+    let limit = max_vertices.map_or(usize::MAX, |limit| limit as usize);
+    if hull.vertices.len() > limit {
         if limit >= 8 {
-            if let Some(mesh) = clip::outer_mesh(&hull, points, limit as usize, ledger, control)? {
+            if let Some(mesh) = clip::outer_mesh(&hull, points, limit, ledger, control)? {
                 return Ok(mesh);
             }
             return simplify::bounds_hull(points, ledger, control)?.into_mesh(ledger, control);
         }
-        return simplify::outer_hull(&hull, points, limit, ledger, control)?
-            .into_mesh(ledger, control);
+        hull = simplify::outer_hull(&hull, points, limit, ledger, control)?;
+    } else {
+        hull.verify(points.iter().copied(), ledger, control)?;
     }
-    hull.verify(points.iter().copied(), ledger, control)?;
+    if !precision::stable_in_f32(&hull, ledger, control)? {
+        hull = match precision::outer_f32_hull(&hull, points, ledger, control)? {
+            Some(repaired) => repaired,
+            None if limit >= 8 => simplify::bounds_hull(points, ledger, control)?,
+            None => return Err(precision::unrepresentable()),
+        };
+    }
     hull.into_mesh(ledger, control)
 }
 
@@ -245,10 +253,21 @@ fn encloses(
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<bool, ModelError> {
+    encloses_with(vertices, faces, source, ledger, control, |point| point)
+}
+
+fn encloses_with(
+    vertices: &[Vec3D],
+    faces: &[[usize; 3]],
+    source: impl ExactSizeIterator<Item = Vec3D> + Clone,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+    map_vertex: impl Fn(Vec3D) -> Vec3D,
+) -> Result<bool, ModelError> {
     ledger.charge_work(product(faces.len(), source.len())?)?;
     for &face in faces {
         control.check()?;
-        let triangle = face.map(|i| vertices[i]);
+        let triangle = face.map(|i| map_vertex(vertices[i]));
         for point in source.clone() {
             control.check()?;
             // The predicate filters on original coordinates and falls back to exact dyadics.

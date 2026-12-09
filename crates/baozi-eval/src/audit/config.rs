@@ -35,7 +35,7 @@ impl AuditTarget {
     }
 }
 
-/// Source formats with special rules for missing geometry attributes.
+/// Source formats with specific scene audit conventions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 #[non_exhaustive]
 pub enum AuditSourceFormat {
@@ -44,7 +44,7 @@ pub enum AuditSourceFormat {
     Other,
     /// 3MF derives normals from triangle winding.
     ThreeMf,
-    /// STL stores facet normals and can derive them from triangle winding.
+    /// STL stores facet normals and defaults to `+Z` for bounds audits when up is unspecified.
     Stl,
     /// OpenUSD can carry tangent frames in `primvars:tangents`.
     Usd,
@@ -114,7 +114,7 @@ impl AuditConfig {
         self
     }
 
-    /// Sets the source format used to interpret missing geometry attributes.
+    /// Sets the source format used to interpret missing geometry attributes and bounds conventions.
     #[must_use]
     pub fn with_source_format(mut self, format: AuditSourceFormat) -> Self {
         self.source_format = format;

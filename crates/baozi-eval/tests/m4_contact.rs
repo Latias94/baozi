@@ -10,6 +10,7 @@ use baozi_eval::{
 };
 
 mod m4_contact {
+    mod counterbore;
     mod mating;
     mod mating_regions;
     mod occupancy;

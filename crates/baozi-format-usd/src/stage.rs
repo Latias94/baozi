@@ -235,7 +235,9 @@ pub(crate) fn project(
         budget,
     };
     projection.project_layer(&index, files, context)?;
-    projection.timeline.finish(&mut projection.scene, budget)?;
+    projection
+        .timeline
+        .finish(&mut projection.scene, layer, budget, context)?;
     Ok(projection.scene)
 }
 

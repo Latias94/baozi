@@ -1,7 +1,7 @@
 use super::control::{Work, WorkResult};
 use super::distance::Witness;
 use super::extract::Body;
-use super::math::{Bounds, Point, add_scaled, max_abs, midpoint, sub};
+use super::math::{Bounds, Point, Segment, add_scaled, max_abs, midpoint, sub};
 use super::predicates::Indeterminate;
 use super::report::ContactUnknownReason::{self, DegenerateGeometry, NumericIndeterminate};
 use super::shells::Component;
@@ -177,9 +177,10 @@ fn separated_shells(body: &Body, work: &mut Work<'_>) -> WorkResult<Result<bool,
     for (index, triangle) in body.triangles.iter().enumerate() {
         work.step()?;
         let mut separated = Ok(true);
-        let clear = body
-            .tree
-            .visit_segment(triangle.bounds, work, |other, work| {
+        let clear = body.tree.visit_region(
+            |bounds| triangle.bounds.overlaps(bounds),
+            work,
+            |other, work| {
                 work.step()?;
                 let other_triangle = &body.triangles[other];
                 if other <= index
@@ -192,7 +193,8 @@ fn separated_shells(body: &Body, work: &mut Work<'_>) -> WorkResult<Result<bool,
                 separated =
                     tri_tri::intersect(triangle, other_triangle, 0.0).map(|hit| hit.is_none());
                 Ok(matches!(separated, Ok(true)))
-            })?;
+            },
+        )?;
         if !clear {
             return Ok(separated);
         }
@@ -246,23 +248,26 @@ fn test_shells(
     work: &mut Work<'_>,
 ) -> WorkResult<Result<Option<Witness>, ContactUnknownReason>> {
     if surface_epsilon > 0.0 {
-        let bounds = Bounds::of([point]);
         let mut uncertain = false;
-        let clear = target.tree.visit_segment(bounds, work, |index, work| {
-            work.step()?;
-            let triangle = &target.triangles[index];
-            if !shells.includes(triangle.component) || !triangle.bounds.contains_point(point) {
-                return Ok(true);
-            }
-            work.check_triangle()?;
-            match triangle.contains_point(point) {
-                Ok(on_surface) => Ok(!on_surface),
-                Err(_) => {
-                    uncertain = true;
-                    Ok(true)
+        let clear = target.tree.visit_region(
+            |bounds| bounds.contains_point(point),
+            work,
+            |index, work| {
+                work.step()?;
+                let triangle = &target.triangles[index];
+                if !shells.includes(triangle.component) || !triangle.bounds.contains_point(point) {
+                    return Ok(true);
                 }
-            }
-        })?;
+                work.check_triangle()?;
+                match triangle.contains_point(point) {
+                    Ok(on_surface) => Ok(!on_surface),
+                    Err(_) => {
+                        uncertain = true;
+                        Ok(true)
+                    }
+                }
+            },
+        )?;
         if !clear {
             return Ok(Ok(None));
         }
@@ -323,23 +328,27 @@ fn parity(
             if !end.into_iter().all(f64::is_finite) {
                 continue;
             }
-            let ray_bounds = Bounds::of([point, end]);
+            let ray = Segment::new(point, end);
             let mut odd = false;
-            let clear_ray = body.tree.visit_segment(ray_bounds, work, |index, work| {
-                work.step()?;
-                let triangle = &body.triangles[index];
-                if !shells.includes(triangle.component) || !ray_bounds.overlaps(triangle.bounds) {
-                    return Ok(true);
-                }
-                work.check_triangle()?;
-                match ray_triangle(point, end, triangle) {
-                    Ok(hit) => {
-                        odd ^= hit;
-                        Ok(true)
+            let clear_ray = body.tree.visit_region(
+                |bounds| ray.overlaps(bounds),
+                work,
+                |index, work| {
+                    work.step()?;
+                    let triangle = &body.triangles[index];
+                    if !shells.includes(triangle.component) || !ray.overlaps(triangle.bounds) {
+                        return Ok(true);
                     }
-                    Err(_) => Ok(false),
-                }
-            })?;
+                    work.check_triangle()?;
+                    match ray_triangle(point, end, triangle) {
+                        Ok(hit) => {
+                            odd ^= hit;
+                            Ok(true)
+                        }
+                        Err(_) => Ok(false),
+                    }
+                },
+            )?;
             if clear_ray {
                 if let Some(previous) = certified {
                     return Ok(if previous == odd {

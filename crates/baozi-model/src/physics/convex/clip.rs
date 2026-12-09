@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, btree_map::Entry};
 
-use super::{Frame, Hull, NONE, TOLERANCE, encloses, sort_factor};
+use super::{Frame, Hull, NONE, TOLERANCE, precision, sort_factor};
 use crate::budget::{ModelLedger, overflow};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
@@ -59,22 +59,14 @@ pub(super) fn outer_mesh(
         .vertices
         .iter()
         .map(|&point| frame.source(point).map(canonical_float));
-    let hull = match Hull::build(positions.clone(), ledger, control) {
+    let hull = match Hull::build(positions, ledger, control) {
         Ok(hull) => hull,
         Err(error) if error.kind == ModelErrorKind::InvalidRecipe => return Ok(None),
         Err(error) => return Err(error),
     };
-    if !encloses(&hull.vertices, &hull.faces, positions, ledger, control)?
-        || !encloses(
-            &hull.vertices,
-            &hull.faces,
-            source.iter().copied(),
-            ledger,
-            control,
-        )?
-    {
+    let Some(hull) = precision::outer_f32_hull(&hull, source, ledger, control)? else {
         return Ok(None);
-    }
+    };
     match hull.into_mesh(ledger, control) {
         Ok(mesh) => Ok(Some(mesh)),
         Err(error) if error.kind == ModelErrorKind::InvalidRecipe => Ok(None),

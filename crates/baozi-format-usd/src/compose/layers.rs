@@ -308,7 +308,12 @@ pub(super) fn stage_fields<'a>(
     for (strength, &id) in ids.iter().enumerate() {
         for field in &trees[id].layer.fields {
             copy.ctx.check_cancelled()?;
-            if strength != 0 && matches!(field.name.as_ref(), "metersPerUnit" | "upAxis") {
+            if strength != 0
+                && matches!(
+                    field.name.as_ref(),
+                    "metersPerUnit" | "upAxis" | "documentation"
+                )
+            {
                 continue;
             }
             if field.name != "subLayers"

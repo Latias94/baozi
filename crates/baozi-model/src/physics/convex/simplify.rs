@@ -1,4 +1,6 @@
-use super::{Frame, Hull, Plane, TOLERANCE, bounds, encloses, invalid, tetrahedron_faces};
+use super::{
+    Frame, Hull, Plane, TOLERANCE, bounds, encloses, invalid, precision, tetrahedron_faces,
+};
 use crate::budget::{ModelLedger, product};
 use crate::csg::CsgControl;
 use crate::error::ModelError;
@@ -10,16 +12,38 @@ pub(super) fn bounds_hull(
     control: CsgControl<'_>,
 ) -> Result<Hull, ModelError> {
     let bounds = bounds(points, ledger, control)?;
+    let min = bounds.min.map(|value| {
+        let rounded = value as f32;
+        f64::from(if f64::from(rounded) > value {
+            rounded.next_down()
+        } else {
+            rounded
+        })
+    });
+    let max = bounds.max.map(|value| {
+        let rounded = value as f32;
+        f64::from(if f64::from(rounded) < value {
+            rounded.next_up()
+        } else {
+            rounded
+        })
+    });
+    if !is_finite(min) || !is_finite(max) {
+        return Err(precision::unrepresentable());
+    }
     let corners = (0..8).map(|bits| {
         std::array::from_fn(|axis| {
             if bits & (1 << axis) == 0 {
-                bounds.min[axis]
+                min[axis]
             } else {
-                bounds.max[axis]
+                max[axis]
             }
         })
     });
     let hull = Hull::build(corners, ledger, control)?;
+    if !precision::stable_in_f32(&hull, ledger, control)? {
+        return Err(precision::unrepresentable());
+    }
     hull.verify(points.iter().copied(), ledger, control)?;
     Ok(hull)
 }
@@ -27,7 +51,7 @@ pub(super) fn bounds_hull(
 pub(super) fn outer_hull(
     hull: &Hull,
     points: &[Vec3D],
-    limit: u32,
+    limit: usize,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<Hull, ModelError> {
