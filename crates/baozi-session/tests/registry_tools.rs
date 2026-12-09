@@ -222,8 +222,8 @@ fn contact_role_filters_accept_aliases_and_serialize_canonical_names() {
 }
 
 #[test]
-fn describe_and_parse_tool_agree_on_checkout_format_and_export_compression() {
-    use baozi_session::{CheckoutRecipeFormat, DeliveryCompression};
+fn describe_and_parse_tool_agree_on_checkout_format_and_export_options() {
+    use baozi_session::{CheckoutRecipeFormat, DeliveryCompression, ExportSpec};
 
     let described = registry::describe(Some("build")).unwrap();
     let outputs = &described["tools"][0]["schema"]["oneOf"][0]["properties"];
@@ -232,19 +232,26 @@ fn describe_and_parse_tool_agree_on_checkout_format_and_export_compression() {
         json!(["none", "quantize", "meshopt"])
     );
     assert_eq!(
+        outputs["exports"]["items"]["properties"]["clip"]["anyOf"][0]["type"],
+        "string"
+    );
+    assert_eq!(
         outputs["checkout_recipe"]["anyOf"][0]["properties"]["format"]["enum"],
         json!(["json", "bzi"])
     );
 
     let payload = to_raw_value(&json!({
-        "exports": [{"filename":"model.usdz", "compress":"none"}, {"filename":"model.glb", "compress":null}],
+        "exports": [{"filename":"model.usdz", "compress":"none", "clip":"action_pose"}, {"filename":"model.glb", "compress":null}],
         "checkout_recipe": {"filename":"model.bzi", "format":"bzi"},
     })).unwrap();
     let SessionRequest::Build(request) = registry::parse_tool("build", &payload).unwrap() else {
         panic!("expected a build request");
     };
-    assert_eq!(request.exports[0].compress, Some(DeliveryCompression::None));
+    let mut selected = ExportSpec::new("model.usdz").with_clip("action_pose");
+    selected.compress = Some(DeliveryCompression::None);
+    assert_eq!(request.exports[0], selected);
     assert_eq!(request.exports[1].compress, None);
+    assert_eq!(request.exports[1].clip, None);
     assert_eq!(
         request.checkout_recipe.unwrap().format,
         CheckoutRecipeFormat::Bzi

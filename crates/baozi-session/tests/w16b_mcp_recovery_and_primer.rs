@@ -30,11 +30,16 @@ fn describe_index_and_model_metadata_are_bijective() {
     ] {
         assert!(described.contains(op), "missing {op}");
     }
-    assert!(
-        description["topics"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("primer"))
+    assert_eq!(
+        description["topics"],
+        json!([
+            "primer",
+            "formats",
+            "std",
+            "std/fasteners",
+            "std/humanoid",
+            "std/profiles"
+        ])
     );
 }
 

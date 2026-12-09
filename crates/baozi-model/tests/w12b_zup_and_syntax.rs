@@ -307,7 +307,7 @@ fn check_rejects_wrong_joint_units_even_on_an_inactive_path() {
 }
 
 #[test]
-fn material_friction_is_finite_and_nonnegative_and_actuator_gear_is_nonzero() {
+fn material_friction_is_finite_and_nonnegative() {
     use baozi_model::material::MaterialDef;
 
     for invalid in [-0.1, f64::NAN, f64::INFINITY] {
@@ -319,17 +319,91 @@ fn material_friction_is_finite_and_nonnegative_and_actuator_gear_is_nonzero() {
         rolling.rolling_friction = Some(invalid);
         assert!(rolling.validate().is_err());
     }
-    let source = "bzi 1\nnode { children: [node { joint: { name: spin, kind: continuous, actuator: { mode: passive, gear: 0 } } }] }";
+}
+
+#[test]
+fn invalid_joint_actuator_settings_point_to_the_joint() {
+    for (kind, actuator, message) in [
+        (
+            "revolute",
+            "mode: position, kp: 50 Nm/rad, kd: 5 Nms/rad, effort: 10 Nm, gear: 0",
+            "gear must be finite and nonzero",
+        ),
+        (
+            "revolute",
+            "mode: position, kp: -50 Nm/rad",
+            "kp must be finite and nonnegative",
+        ),
+        (
+            "revolute",
+            "mode: position, kd: -5 Nms/rad",
+            "kd must be finite and nonnegative",
+        ),
+        (
+            "revolute",
+            "mode: torque, effort: -10 Nm",
+            "effort must be finite and nonnegative",
+        ),
+        (
+            "fixed",
+            "mode: torque",
+            "mode must be passive for a fixed joint",
+        ),
+    ] {
+        let source = format!(
+            r#"bzi 1
+node {{ name: base, children: [
+    {{ name: arm,
+        joint: {{ name: hinge, kind: {kind},
+            actuator: {{ {actuator} }},
+        }},
+    }},
+] }}
+"#
+        );
+        let report = check(&source, &NullResolver);
+        assert!(!report.passed());
+        let [diagnostic] = report.diagnostics.as_slice() else {
+            panic!("{report:?}");
+        };
+        assert!(diagnostic.message.contains(message), "{diagnostic:?}");
+        let span = diagnostic
+            .span
+            .expect("actuator error must have a source span");
+        assert!(
+            source[span.start..span.end].contains("name: hinge"),
+            "{diagnostic:?}"
+        );
+        assert_eq!(diagnostic.location.unwrap().line, 4, "{diagnostic:?}");
+        let error = parse(&source, &NullResolver).unwrap_err();
+        assert_eq!(error.span, Some(span));
+    }
+}
+
+#[test]
+fn resolved_actuator_parameter_points_to_the_joint_in_a_group() {
+    let source = r#"bzi 1
+param ratio: float = 0.0
+arm = group {children: [
+    { name: link,
+        joint: { name: hinge, kind: continuous, actuator: { mode: torque, gear: $ratio } } },
+]}
+node { source: arm }
+"#;
     let report = check(source, &NullResolver);
     assert!(!report.passed());
+    let [diagnostic] = report.diagnostics.as_slice() else {
+        panic!("{report:?}");
+    };
     assert!(
-        report
-            .diagnostics
-            .iter()
-            .any(|d| d.message.contains("valid actuator settings")),
-        "{:?}",
-        report.diagnostics
+        diagnostic
+            .message
+            .contains("gear must be finite and nonzero")
     );
+    let span = diagnostic.span.unwrap();
+    assert!(source[span.start..span.end].contains("name: hinge"));
+    assert_eq!(diagnostic.location.unwrap().line, 5);
+    assert_eq!(parse(source, &NullResolver).unwrap_err().span, Some(span));
 }
 
 #[cfg(feature = "csg")]

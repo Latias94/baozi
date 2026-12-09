@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::Deserialize;
 use serde_json::{Number, Value};
 
 use super::expression::{Numeric, evaluate_located};
@@ -8,11 +9,11 @@ use super::{ParamDecl, ParamValue, ResolvedRecipe, TemplateBudget, charge, inval
 use crate::budget::ModelLedger;
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
-use crate::recipe::canonical;
 use crate::recipe::metadata::RecordKind;
 use crate::recipe::text::{
     PathSegment, TextError, TextResolveContext, TextSourceMap, decode, remap_material_slot,
 };
+use crate::recipe::{JointAuthoringDef, canonical};
 
 #[derive(Clone, Copy)]
 pub(in crate::recipe) enum Overrides<'a> {
@@ -445,6 +446,16 @@ impl Resolver<'_> {
             Value::Number(number) => self.bytes(number.to_string().len())?,
             Value::Bool(flag) => self.bytes(if *flag { 4 } else { 5 })?,
             Value::Null => self.bytes(4)?,
+        }
+        if self.account_work
+            && shape == Shape::Record(RecordKind::KinematicJoint)
+            && value.get("actuator").is_some_and(Value::is_object)
+        {
+            // Validate resolved settings while the joint's source path is still available.
+            decode::charge_decode(self.ledger, value)?;
+            if let Ok(joint) = JointAuthoringDef::deserialize(&*value) {
+                joint.validate_actuator()?;
+            }
         }
         Ok(())
     }

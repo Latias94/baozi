@@ -329,6 +329,13 @@ impl Evaluation<'_, '_> {
         strict: bool,
     ) -> Result<(baozi_export::ExportedAssets, bool), SessionError> {
         crate::artifact::check_filename(&spec.filename)?;
+        spec.validate_clip(delivery)?;
+        if spec.clip.is_some() && !self.host.supports_usd_clip_selection() {
+            return Err(SessionError::new(
+                SessionErrorKind::UnsupportedFeature,
+                "OpenUSD clip selection is unavailable in this session host",
+            ));
+        }
         let baked = if let Some(request) = &spec.bake_at {
             let (pose, _) = self.sample(scene, request)?;
             let context = PassContext::new().with_cancellation(self.control.cancellation.clone());

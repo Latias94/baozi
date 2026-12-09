@@ -33,6 +33,10 @@ fn cli_and_mcp_resolve_describe_aliases_to_canonical_operations() {
         ("caution_stripes", "node_ops", "project_decal"),
         ("radial_dial", "node_ops", "project_decal"),
         ("badge", "node_ops", "project_decal"),
+        ("translate", "node_ops", "transform"),
+        ("paint", "node_ops", "paint_material"),
+        ("joint", "edit_ops", "upsert_root"),
+        ("set_texture", "edit_ops", "upsert_texture"),
     ] {
         let description = cli(dir, &["describe", alias], 0);
         assert_eq!(description[category][0]["name"], canonical);

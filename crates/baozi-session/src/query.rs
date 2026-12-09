@@ -20,7 +20,7 @@ impl Evaluation<'_, '_> {
     pub(crate) fn query(&self, request: QueryKind) -> Result<SessionReceipt, SessionError> {
         let mut receipt = SessionReceipt::new(self.head.public.clone());
         receipt.data = match request {
-            QueryKind::Describe { op } => registry::describe(op.as_deref())?,
+            QueryKind::Describe { op } => registry::describe_with_host(op.as_deref(), self.host)?,
             QueryKind::Summary { revision } => {
                 let selected = find_revision(self.store, self.head, &revision)?;
                 let recipe_rev = selected.revision_id();

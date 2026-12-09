@@ -2,9 +2,8 @@ bzi 1
 option up_axis = agnostic
 
 # Character space is +Z up, -Y front, +X character-left (viewer-right).
-# z = 0 is the nominal sole plane and z = height is the crown. The head starts at
+# z = 0 is the sole plane and z = height is the crown. The head starts at
 # its chin; each hand starts at its wrist and follows the matching A-pose arm.
-# In a +Y host, give stylized_head section_pitch = 90deg to keep its rings in XY.
 use "std/profiles" as prof
 
 fn proportions(height: length, head_ratio: float) -> {
@@ -94,9 +93,9 @@ part stylized_body(height: length, head_ratio: float, shoulder_scale: float = 1.
     let body = skeleton_hull {
         segments: 8, cap_style: flat,
         nodes: [
-            { id: pelvis, position: joints[0].pos, radius: [hip_r, 0.36 * p.chest_d] },
-            { id: spine, parent: pelvis, position: joints[1].pos, radius: [0.39 * p.waist_w * waist_scale, 0.34 * p.chest_d] },
-            { id: chest, parent: spine, position: joints[2].pos, radius: [0.27 * p.shoulder_w * shoulder_scale, 0.44 * p.chest_d] },
+            { id: pelvis, position: joints[0].pos, radius: [hip_r, 0.38 * p.chest_d] },
+            { id: spine, parent: pelvis, position: joints[1].pos, radius: [0.39 * p.waist_w * waist_scale, 0.35 * p.chest_d] },
+            { id: chest, parent: spine, position: joints[2].pos, radius: [0.27 * p.shoulder_w * shoulder_scale, 0.48 * p.chest_d] },
             { id: neck, parent: chest, position: [0mm, 0mm, p.chin_z + 0.14 * p.head_h], radius: [neck_r, 0.90 * neck_r] },
             for i, suffix in ["l", "r"] {
                 let base = 5 + i * 8
@@ -107,18 +106,20 @@ part stylized_body(height: length, head_ratio: float, shoulder_scale: float = 1.
                 let knee = joints[base + 5].pos
                 let ankle = joints[base + 6].pos
                 let toe = joints[base + 7].pos
-                { id: "upper_arm_{suffix}", parent: chest, position: upper, radius: [0.043 * b, 0.038 * b] }
-                { id: "bicep_{suffix}", parent: "upper_arm_{suffix}", position: between(upper, elbow, 0.38), radius: [0.040 * b, 0.037 * b] }
+                # Lower the foot cage relative to the rig to account for subdivision at the sole.
+                let toe_tip = [toe[0], toe[1], toe[2] - 0.002 * b]
+                { id: "upper_arm_{suffix}", parent: chest, position: upper, radius: [0.043 * b, 0.040 * b] }
+                { id: "bicep_{suffix}", parent: "upper_arm_{suffix}", position: between(upper, elbow, 0.38), radius: [0.040 * b, 0.039 * b] }
                 { id: "forearm_{suffix}", parent: "bicep_{suffix}", position: elbow, radius: [0.027 * b, 0.026 * b] }
-                { id: "forearm_belly_{suffix}", parent: "forearm_{suffix}", position: between(elbow, wrist, 0.29), radius: [0.030 * b, 0.027 * b] }
+                { id: "forearm_belly_{suffix}", parent: "forearm_{suffix}", position: between(elbow, wrist, 0.29), radius: [0.030 * b, 0.029 * b] }
                 { id: "wrist_{suffix}", parent: "forearm_belly_{suffix}", position: wrist, radius: [0.019 * b, 0.016 * b] }
-                { id: "thigh_{suffix}", parent: pelvis, position: hip, radius: [hip_r, 0.047 * b] }
-                { id: "thigh_belly_{suffix}", parent: "thigh_{suffix}", position: between(hip, knee, 0.32), radius: [0.89 * hip_r, 0.046 * b] }
+                { id: "thigh_{suffix}", parent: pelvis, position: hip, radius: [hip_r, 0.049 * b] }
+                { id: "thigh_belly_{suffix}", parent: "thigh_{suffix}", position: between(hip, knee, 0.32), radius: [0.89 * hip_r, 0.048 * b] }
                 { id: "shin_{suffix}", parent: "thigh_belly_{suffix}", position: knee, radius: [0.030 * b, 0.029 * b] }
-                { id: "calf_{suffix}", parent: "shin_{suffix}", position: between(knee, ankle, 0.33), radius: [0.037 * b, 0.034 * b] }
+                { id: "calf_{suffix}", parent: "shin_{suffix}", position: between(knee, ankle, 0.33), radius: [0.037 * b, 0.036 * b] }
                 { id: "ankle_{suffix}", parent: "calf_{suffix}", position: ankle, radius: [0.025 * b, 0.023 * b] }
-                { id: "ball_{suffix}", parent: "ankle_{suffix}", position: between(ankle, toe, 0.67), radius: [0.032 * b, 0.023 * b] }
-                { id: "toe_{suffix}", parent: "ball_{suffix}", position: toe, radius: [0.028 * b, 0.018 * b] }
+                { id: "ball_{suffix}", parent: "ankle_{suffix}", position: between(ankle, toe_tip, 0.67), radius: [0.032 * b, 0.023 * b] }
+                { id: "toe_{suffix}", parent: "ball_{suffix}", position: toe_tip, radius: [0.028 * b, 0.018 * b] }
             },
         ],
     }
@@ -158,24 +159,25 @@ part hand_hull(side: float, scale: length) -> shape {
     } | subdivide { scheme: catmull_clark, levels: 1 }
 }
 
-# A closed loft with a rounded cranium, a narrow chin, and projected face normals.
+# A closed head with a rounded cranium, a narrow chin, and projected face normals.
+# section_pitch is retained for existing callers. The cage follows character +Z in every host.
 part stylized_head(head_h: length, jaw_taper: float, chin_len: length, section_pitch: angle = 0deg) -> shape {
+    let _section_pitch = section_pitch
     assert head_h > 0mm, "stylized_head requires a positive head_h"
     assert jaw_taper >= 0.35 && jaw_taper <= 1.0, "jaw_taper must be in 0.35..=1.0"
     assert chin_len > 0mm && chin_len < 0.40 * head_h, "chin_len must be positive and less than 40% of head_h"
-    let rings = [
-        [0.135 * jaw_taper, 0.105, -0.095, 0.0],
-        [0.335 * jaw_taper, 0.245, -0.055, chin_len / head_h],
-        [0.378, 0.305, -0.012, 0.42],
-        [0.398, 0.352, 0.012, 0.61],
-        [0.352, 0.318, 0.025, 0.81],
-        [0.240, 0.222, 0.030, 0.94],
-        [0.045, 0.044, 0.030, 1.0],
-    ]
-    let head = loft { sections: [for ring in rings {
-        { profile: prof.ellipse(ring[0] * head_h, ring[1] * head_h, 20), seam_index: 0,
-          transform: { translate: [0mm, ring[2] * head_h, ring[3] * head_h], rotate: [section_pitch, 0deg, 0deg] } }
-    }] }
+    let head = skeleton_hull {
+        segments: 20, cap_style: flat,
+        nodes: [
+            { id: chin, position: [0mm, 0mm, 0mm], radius: [0.135 * jaw_taper * head_h, 0.105 * head_h] },
+            { id: jaw, parent: chin, position: [0mm, 0mm, chin_len], radius: [0.335 * jaw_taper * head_h, 0.245 * head_h] },
+            { id: cheeks, parent: jaw, position: [0mm, 0mm, 0.42 * head_h], radius: [0.378 * head_h, 0.305 * head_h] },
+            { id: temples, parent: cheeks, position: [0mm, 0mm, 0.61 * head_h], radius: [0.398 * head_h, 0.352 * head_h] },
+            { id: cranium, parent: temples, position: [0mm, 0mm, 0.81 * head_h], radius: [0.352 * head_h, 0.318 * head_h] },
+            { id: upper_crown, parent: cranium, position: [0mm, 0mm, 0.94 * head_h], radius: [0.240 * head_h, 0.222 * head_h] },
+            { id: crown, parent: upper_crown, position: [0mm, 0mm, head_h], radius: [0.045 * head_h, 0.044 * head_h] },
+        ],
+    }
     head | lattice_deform {
         dims: [2, 2, 3], mirror_x: true,
         offsets: [

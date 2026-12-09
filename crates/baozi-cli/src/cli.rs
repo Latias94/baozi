@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use baozi::ImportLimits;
 use baozi::formats::gltf::GltfStrictPreset;
 use baozi::session::GltfStrictPresetRecord;
-use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum, builder::TypedValueParser as _};
+use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
 
 pub(crate) use build::{
     AssetRenderArgs, BuildArgs, BuildQuality, RenderModeArg, RenderViewArg, cli_model_budget,
@@ -143,9 +143,6 @@ pub(crate) enum Command {
     /// Serve a session over newline-delimited MCP on stdin and stdout.
     Mcp(McpArgs),
     /// Look up modeling and edit operations, standard BZI modules, and supported formats.
-    #[command(mut_arg("topic", |arg| arg.value_parser(
-        clap::builder::StringValueParser::new().map(described_operation)
-    )))]
     Describe(DescribeArgs),
     /// Generate a shell completion script for baozi.
     #[command(
@@ -263,39 +260,6 @@ impl RegistryCategory {
             Self::NodeOps => "node_ops",
         }
     }
-}
-
-fn described_operation(name: String) -> String {
-    match name.as_str() {
-        "paint" => "paint_material",
-        "translate" | "rotate" | "rotate_x" | "rotate_y" | "rotate_z" | "scale" => "transform",
-        "union" | "difference" | "intersect" => "boolean",
-        "set_material" => "upsert_material",
-        "set_texture" => "upsert_texture",
-        "mating"
-        | "add_mating"
-        | "add_root"
-        | "node"
-        | "placement"
-        | "root"
-        | "joint"
-        | "rigid_body"
-        | "mimic"
-        | "virtual_inertia"
-        | "disable_collision_with" => "upsert_root",
-        "cut_on" | "boss_on" | "face_frame" => "face_feature",
-        "polyline_3d" => "sweep",
-        "mesh_card" => "project_decal",
-        "top_fillet" | "bottom_fillet" => "extrude",
-        "fasteners" => "std/fasteners",
-        "humanoid" => "std/humanoid",
-        "profiles" => "std/profiles",
-        "bake" => "bake_surface_maps",
-        "uv" => "auto_uv",
-        "in_box" => "tag_faces",
-        _ => return name,
-    }
-    .into()
 }
 
 #[derive(Clone, Copy, ValueEnum)]

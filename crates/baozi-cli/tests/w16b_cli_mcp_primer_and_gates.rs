@@ -360,6 +360,112 @@ fn cli_and_mcp_share_the_primer_and_keep_tool_discovery_compact() {
     server.finish(0);
 }
 
+#[test]
+fn mcp_describe_matches_cli_topics_and_resolves_module_aliases() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut server = mcp_stdio::Server::start(dir, &["--init"]);
+    server.init("2025-03-26");
+
+    let std = server.call("query", json!({"action":"describe", "op":"std"}), false);
+    assert_eq!(std["data"], report(dir, &["describe", "std", "--json"]));
+    let modules = std["data"]["modules"].as_array().unwrap();
+    assert_eq!(modules.len(), 3);
+    for (module, alias) in modules.iter().zip(["fasteners", "humanoid", "profiles"]) {
+        let topic = format!("std/{alias}");
+        assert_eq!(module["name"], topic);
+        assert!(!module["exports"].as_array().unwrap().is_empty());
+        let cli = report(dir, &["describe", &topic, "--json"]);
+        assert_eq!(cli, json!({"modules": [module]}));
+        for op in [topic.as_str(), alias] {
+            let mcp = server.call("query", json!({"action":"describe", "op":op}), false);
+            assert_eq!(mcp["data"], cli, "{op}");
+        }
+    }
+
+    let formats = server.call("query", json!({"action":"describe", "op":"formats"}), false);
+    assert_eq!(
+        formats["data"],
+        report(dir, &["describe", "formats", "--json"])
+    );
+    for direction in ["importers", "exporters"] {
+        assert!(
+            formats["data"][direction]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|format| {
+                    format["id"] == "usd"
+                        && format["extensions"]
+                            .as_array()
+                            .unwrap()
+                            .contains(&json!("usdz"))
+                })
+        );
+    }
+    server.finish(0);
+}
+
+#[test]
+fn mcp_build_selects_an_openusd_clip_and_hashes_the_selection() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().canonicalize().unwrap();
+    let out = dir.join("exports");
+    fs::create_dir(&out).unwrap();
+    let mut server = mcp_stdio::Server::start(&dir, &["--init", "--export-root", "exports"]);
+    server.init("2025-03-26");
+    let recipe = r#"bzi 1
+body = box(10mm, 20mm, 30mm)
+node { name: moving, source: body }
+animation { clip: a_idle, target: moving, timestamps: [0s, 1s],
+    values: { translation: [[0mm, 0mm, 0mm], [10mm, 0mm, 0mm]] } }
+animation { clip: action_pose, target: moving, timestamps: [0s, 2s],
+    values: { translation: [[0mm, 0mm, 0mm], [40mm, 0mm, 0mm]] } }
+"#;
+    server.call(
+        "edit",
+        json!({"request_id":"animated", "expected_head":"force_latest",
+            "ops":[{"op":"replace_recipe", "recipe":recipe}]}),
+        false,
+    );
+
+    let mut build = |clip, duration| {
+        let receipt = server.call(
+            "build",
+            json!({
+                "exports": [{"filename":"model.usdz", "clip":clip}],
+                "materialize": {"output_dir":out, "overwrite":true},
+            }),
+            false,
+        );
+        let imported = baozi::Importer::default()
+            .read_file(out.join("model.usdz"))
+            .unwrap();
+        let [animation] = imported.scene.animations.as_slice() else {
+            panic!("expected one OpenUSD timeline");
+        };
+        assert_eq!(animation.duration, duration);
+        receipt["build_key"].as_str().unwrap().to_owned()
+    };
+    let action_key = build("action_pose", 2.0);
+    assert_eq!(build("action_pose", 2.0), action_key);
+    build("1", 2.0);
+    assert_ne!(build("a_idle", 1.0), action_key);
+
+    let rejected = server.call(
+        "build",
+        json!({
+            "exports": [{"filename":"model.glb", "clip":"action_pose"}],
+            "materialize": {"output_dir":out},
+        }),
+        true,
+    );
+    assert_eq!(rejected["code"], "invalid_request");
+    assert!(rejected["message"].as_str().unwrap().contains("OpenUSD"));
+    assert!(!out.join("model.glb").exists());
+    server.finish(0);
+}
+
 fn assert_unique_alternatives(schema: &Value) {
     match schema {
         Value::Object(fields) => {

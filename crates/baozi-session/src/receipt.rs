@@ -23,7 +23,7 @@ pub struct SessionReceipt {
     pub durability_warning: Option<String>,
     /// Typed changes to recipe state.
     pub changed_parts: Option<ChangedParts>,
-    /// Legacy build identity of the compiled recipe and assets.
+    /// Build identity of the compiled recipe and assets, including export options for clip selection.
     pub build_key: Option<String>,
     /// Identity of the verification configuration and host capabilities.
     pub audit_profile_key: Option<String>,

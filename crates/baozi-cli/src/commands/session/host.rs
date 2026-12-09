@@ -2,14 +2,21 @@ use std::sync::{Arc, Mutex};
 
 use baozi::eval::preview::{PreviewImage, PreviewMode};
 use baozi::eval::{ContactMatingExemption, audit::ImageAuditInput};
+use baozi::export::{ExportErrorKind, ExportOptions, UsdExportOptions};
 use baozi::model::{
     ExternalCleanupControl, ExternalCleanupReport, ExternalCleanupStep, ModelError, ModelLedger,
 };
 use baozi::session::{
     BaoziSessionHost, DeliverySpec, ExportSpec, HostDiagnostics, HostExport, HostImport,
-    HostPreviewTextures, SessionControl, SessionError, SessionHost,
+    HostPreviewTextures, SessionControl, SessionError, SessionErrorKind, SessionHost,
+    registry::FormatCapabilities,
 };
-use baozi::{AssetIo, AssetPath, ImportError, ImportOptions, Scene};
+use baozi::{
+    AssetIo, AssetPath, Diagnostic, ExportMode, Exporter, ImportError, ImportOptions, Scene,
+    Severity,
+};
+
+use crate::commands::{formats, pose};
 
 /// Extend the facade host with CLI output paths and optional scene observation.
 #[derive(Default)]
@@ -20,6 +27,14 @@ pub(crate) struct CliHost {
 impl SessionHost for CliHost {
     fn capabilities_tag(&self) -> String {
         BaoziSessionHost.capabilities_tag()
+    }
+
+    fn format_capabilities(&self) -> FormatCapabilities {
+        formats::capabilities()
+    }
+
+    fn supports_usd_clip_selection(&self) -> bool {
+        true
     }
 
     fn supports_import_format(&self, id: &str) -> bool {
@@ -72,13 +87,12 @@ impl SessionHost for CliHost {
         control: &SessionControl,
     ) -> Result<HostExport, SessionError> {
         let Some((parent, name)) = spec.filename.rsplit_once('/') else {
-            return BaoziSessionHost.export_scene(scene, spec, delivery, strict, control);
+            return export_sibling(scene, spec, delivery, strict, control);
         };
         // Preserve the exporter's sibling references, and move its entire bundle together.
         let mut sibling = spec.clone();
         sibling.filename = name.into();
-        let mut output =
-            BaoziSessionHost.export_scene(scene, &sibling, delivery, strict, control)?;
+        let mut output = export_sibling(scene, &sibling, delivery, strict, control)?;
         output.assets.primary_name = format!("{parent}/{}", output.assets.primary_name);
         for (name, _) in &mut output.assets.sidecars {
             *name = format!("{parent}/{name}");
@@ -104,4 +118,55 @@ impl SessionHost for CliHost {
     fn image_metadata(&self, scene: &Scene) -> Vec<ImageAuditInput> {
         BaoziSessionHost.image_metadata(scene)
     }
+}
+
+fn export_sibling(
+    scene: &Scene,
+    spec: &ExportSpec,
+    delivery: &DeliverySpec,
+    strict: bool,
+    control: &SessionControl,
+) -> Result<HostExport, SessionError> {
+    let Some(selector) = spec.clip.as_deref() else {
+        return BaoziSessionHost.export_scene(scene, spec, delivery, strict, control);
+    };
+    control.check()?;
+    let clip = pose::resolve_usd_clip_name(scene, selector)
+        .map_err(|error| SessionError::new(SessionErrorKind::InvalidRequest, error))?;
+    let options = ExportOptions::new()
+        .with_cancellation(control.cancellation.clone())
+        .with_format_id("usd")
+        .with_mode(if strict {
+            ExportMode::Strict
+        } else {
+            ExportMode::Lenient
+        })
+        .with_option(UsdExportOptions::default().with_physics_dialect(spec.usd_physics_dialect))
+        .with_animation_clip(clip);
+    let (assets, report) = Exporter::default()
+        .export_to_memory_with(&spec.filename, scene, &options)
+        .map_err(|error| {
+            let kind = match error.kind() {
+                ExportErrorKind::Cancelled => SessionErrorKind::Cancelled,
+                ExportErrorKind::Validation(_) => SessionErrorKind::ValidationFailed,
+                _ => SessionErrorKind::ExportFailed,
+            };
+            SessionError::new(kind, error)
+        })?;
+    control.check()?;
+    let loss_occurred = report.loss_occurred();
+    let diagnostics_truncated = report.diagnostics_truncated();
+    Ok(HostExport {
+        assets,
+        loss_occurred,
+        diagnostics: HostDiagnostics {
+            diagnostics: report
+                .diagnostics
+                .into_iter()
+                .map(|diagnostic| Diagnostic::warning(diagnostic.code, diagnostic.message))
+                .collect(),
+            diagnostics_truncated,
+            max_dropped_diagnostic_severity: diagnostics_truncated.then_some(Severity::Warning),
+        },
+    })
 }

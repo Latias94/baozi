@@ -4,9 +4,7 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::io::{self, Write};
 
-use baozi::model::recipe::text::BuiltinModuleResolver;
 use baozi::session::{SessionError, SessionErrorKind, registry};
-use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{Outcome, formats};
@@ -18,9 +16,6 @@ pub(super) fn run(
     args: DescribeArgs,
     output: &mut OutputContext,
 ) -> Result<Outcome, Box<dyn Error>> {
-    const FASTENERS: (&str, &str) = ("std/fasteners", "iso");
-    const HUMANOID: (&str, &str) = ("std/humanoid", "h");
-    const PROFILES: (&str, &str) = ("std/profiles", "prof");
     match args.topic.as_deref() {
         Some("primer") if args.category.is_some() => {
             output.error("--category cannot be used with describe primer");
@@ -34,10 +29,6 @@ pub(super) fn run(
             formats::run(args.json, output)?;
             return Ok(Outcome::Success);
         }
-        Some("std") => return describe_modules(&[FASTENERS, HUMANOID, PROFILES], &args, output),
-        Some("std/fasteners") => return describe_modules(&[FASTENERS], &args, output),
-        Some("std/humanoid") => return describe_modules(&[HUMANOID], &args, output),
-        Some("std/profiles") => return describe_modules(&[PROFILES], &args, output),
         _ => {}
     }
 
@@ -59,6 +50,12 @@ fn describe_registry(
 ) -> Result<Value, SessionError> {
     let mut description = registry::describe(topic)?;
     if let Some(category) = category {
+        if description.get("modules").is_some() {
+            return Err(SessionError::new(
+                SessionErrorKind::InvalidRequest,
+                "--category applies to registry topics",
+            ));
+        }
         let key = category.key();
         let operations = description[key].take();
         if topic.is_some() && operations.as_array().is_some_and(Vec::is_empty) {
@@ -79,6 +76,9 @@ fn write_registry(
 ) -> io::Result<()> {
     if let Some(primer) = description["primer"].as_str() {
         return output.stdout().write_all(primer.as_bytes());
+    }
+    if let Some(modules) = description["modules"].as_array() {
+        return write_modules(modules, output);
     }
     let index = args.topic.is_none();
     let mut wrote_section = false;
@@ -257,61 +257,26 @@ fn collect_types<'a>(schema: &'a Value, types: &mut BTreeSet<&'a str>) {
     }
 }
 
-fn describe_modules(
-    topics: &[(&str, &str)],
-    args: &DescribeArgs,
-    output: &mut OutputContext,
-) -> Result<Outcome, Box<dyn Error>> {
-    if args.category.is_some() {
-        let error = SessionError::new(
-            SessionErrorKind::InvalidRequest,
-            "--category applies to registry topics",
-        );
-        return report_error(&error, args.json, output);
-    }
-    let modules = topics
-        .iter()
-        .map(|&(name, alias)| StandardModule::load(name, alias))
-        .collect::<Result<Vec<_>, _>>();
-    let modules = match modules {
-        Ok(modules) => modules,
-        Err(error) => return report_error(&error, args.json, output),
-    };
-    if args.json {
-        output.json(&json!({ "modules": modules }))?;
-    } else if !output.quiet() {
-        for (index, module) in modules.iter().enumerate() {
-            if index != 0 {
-                writeln!(output.stdout())?;
-            }
-            output.heading(module.name, "")?;
-            writeln!(output.stdout(), "  {}", module.import)?;
-            for line in module.exports.iter().flat_map(|export| export.lines()) {
-                writeln!(output.stdout(), "  {line}")?;
-            }
+fn write_modules(modules: &[Value], output: &mut OutputContext) -> io::Result<()> {
+    for (index, module) in modules.iter().enumerate() {
+        if index != 0 {
+            writeln!(output.stdout())?;
+        }
+        output.heading(module["name"].as_str().expect("standard module name"), "")?;
+        let import = module["import"].as_str().expect("standard module import");
+        writeln!(output.stdout(), "  {import}")?;
+        let exports = module["exports"]
+            .as_array()
+            .expect("standard module exports");
+        for line in exports
+            .iter()
+            .filter_map(Value::as_str)
+            .flat_map(str::lines)
+        {
+            writeln!(output.stdout(), "  {line}")?;
         }
     }
-    Ok(Outcome::Success)
-}
-
-#[derive(Serialize)]
-struct StandardModule<'a> {
-    name: &'a str,
-    import: String,
-    exports: Vec<&'static str>,
-}
-
-impl<'a> StandardModule<'a> {
-    fn load(name: &'a str, alias: &str) -> Result<Self, SessionError> {
-        let exports = BuiltinModuleResolver
-            .export_signatures(name)
-            .map_err(|error| SessionError::new(SessionErrorKind::InvalidRequest, error))?;
-        Ok(Self {
-            name,
-            import: format!("use \"{name}\" as {alias}"),
-            exports,
-        })
-    }
+    Ok(())
 }
 
 fn report_error(

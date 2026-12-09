@@ -290,9 +290,9 @@ fn default_log_limit() -> usize {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 #[non_exhaustive]
 pub enum QueryKind {
-    /// Read the operation registry, with an optional exact name filter.
+    /// Read the operation registry or describe a topic.
     Describe {
-        /// Exact registry name to describe, or all operations when absent.
+        /// Topic or operation name or alias. Lists all operations and topics when absent.
         #[serde(default, alias = "topic")]
         op: Option<String>,
     },
