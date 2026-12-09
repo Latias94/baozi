@@ -59,7 +59,7 @@ pub(super) fn parse_raw_unbilled(
 }
 
 pub(super) fn finish(value: Value) -> Result<Recipe, ModelError> {
-    normalize(serde_json::from_value(value).map_err(invalid_json)?)
+    normalize(serde::Deserialize::deserialize(&value).map_err(invalid_json)?)
 }
 
 fn invalid_json(error: serde_json::Error) -> ModelError {
