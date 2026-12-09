@@ -27,7 +27,7 @@ fn edit() -> Operation {
     schema["$defs"] = Value::Object(defs);
     Operation {
         name: "edit",
-        description: "Apply a batch against an expected head and commit only if verification succeeds.",
+        description: "Commit verified edits. Batch write_module ops for atomic write-through in bound --recipe workspaces.",
         schema,
         fields: vec![
             field("request_id", Dimension::Text, true, false, &[]),
@@ -46,8 +46,9 @@ fn edit() -> Operation {
             field("materialize", Dimension::Other, false, true, &[]),
             field("message", Dimension::Text, false, true, &[]),
         ],
-        example: json!({ "request_id": "apply-template", "expected_head": "force_latest", "ops": [
-            { "op": "replace_recipe", "recipe": { "schema_version": 1 } }
+        example: json!({ "request_id": "add-part", "expected_head": "force_latest", "ops": [
+            { "op": "write_module", "path": "main.bzi", "content": "bzi 1\nuse \"./part.bzi\" as parts\nbody = parts.block()\nnode { source: body }\n" },
+            { "op": "write_module", "path": "part.bzi", "content": "bzi 1\npart block() -> shape { box(10mm, 10mm, 20mm) }\n" }
         ] }),
     }
 }

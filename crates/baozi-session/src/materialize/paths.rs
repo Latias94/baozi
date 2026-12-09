@@ -112,7 +112,7 @@ impl NativeRoot {
     }
 }
 
-pub(super) fn validate_components(path: &Path) -> Result<(), SessionError> {
+pub(crate) fn validate_components(path: &Path) -> Result<(), SessionError> {
     for component in path.components() {
         match component {
             Component::Normal(name) if valid_component(name) => (),
@@ -157,7 +157,7 @@ fn valid_component(name: &OsStr) -> bool {
     true
 }
 
-pub(super) fn link_metadata(path: &Path) -> io::Result<Option<Metadata>> {
+pub(crate) fn link_metadata(path: &Path) -> io::Result<Option<Metadata>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Some(metadata)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -165,7 +165,7 @@ pub(super) fn link_metadata(path: &Path) -> io::Result<Option<Metadata>> {
     }
 }
 
-pub(super) fn is_link(metadata: &Metadata) -> bool {
+pub(crate) fn is_link(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -213,7 +213,7 @@ pub(super) fn has_multiple_links(metadata: &Metadata) -> bool {
     }
 }
 
-pub(super) fn path_key(path: &Path) -> PathBuf {
+pub(crate) fn path_key(path: &Path) -> PathBuf {
     if cfg!(any(windows, target_os = "macos")) {
         return path.to_str().map_or_else(
             || path.as_os_str().to_ascii_lowercase().into(),
@@ -224,7 +224,7 @@ pub(super) fn path_key(path: &Path) -> PathBuf {
 }
 
 // Resolve existing components, including a dangling symlink's target, before appending missing names.
-pub(super) fn canonical_destination(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn canonical_destination(path: &Path) -> io::Result<PathBuf> {
     fn resolve(path: &Path, remaining: usize) -> io::Result<PathBuf> {
         if remaining == 0 {
             return Err(io::Error::other("too many symbolic links"));

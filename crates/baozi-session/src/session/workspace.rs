@@ -10,8 +10,9 @@ use crate::{
 impl Session {
     /// Runs a session request against a host-authorized canonical BZI entry and its directory.
     /// Writable sessions absorb disk edits before serving the request. Status and summary also
-    /// report invalid sources in read-only sessions. History remains accessible during source
-    /// failures, and `write_module` validates its overlay before any synchronization.
+    /// report invalid sources in read-only sessions. Edits publish verified source snapshots
+    /// to disk with the new head. History navigation restores the selected committed sources.
+    /// The host must keep the authorized directory and its ancestors stable during publication.
     pub fn execute_workspace(
         &self,
         request: SessionRequest,
@@ -19,12 +20,21 @@ impl Session {
         control: &SessionControl,
     ) -> Result<SessionReceipt, SessionError> {
         let read_only = control.read_only || self.store.is_read_only();
-        if matches!(request, SessionRequest::Query(QueryKind::Describe { .. }))
-            || (read_only && !matches!(request, SessionRequest::Query(QueryKind::Summary { .. })))
-        {
-            return self.execute(request, control);
-        }
         let request = match request {
+            SessionRequest::Query(QueryKind::Describe { .. })
+            | SessionRequest::History(
+                HistoryRequest::Status { .. }
+                | HistoryRequest::Log { .. }
+                | HistoryRequest::CheckpointList { .. },
+            ) => {
+                return self.execute(request, control);
+            }
+            request
+                if read_only
+                    && !matches!(request, SessionRequest::Query(QueryKind::Summary { .. })) =>
+            {
+                return self.execute(request, control);
+            }
             SessionRequest::Edit(edit)
                 if edit
                     .ops
@@ -34,20 +44,23 @@ impl Session {
                 let module_control = capture_control(entry, control);
                 return self.execute_module_edit(edit, entry, &module_control);
             }
-            request => request,
-        };
-        let rejected = self.refresh_disk_recipe(entry, control)?;
-        match &request {
             SessionRequest::History(
                 HistoryRequest::Undo { .. }
                 | HistoryRequest::Redo { .. }
                 | HistoryRequest::Rollback { .. },
-            ) if rejected.is_some() => {
-                // Publish the invalidation with history, preserving the entry and bound overrides.
-                self.mutate(request, None, control, false, Some(entry))
-            }
+            ) => return self.mutate(request, None, control, false, Some(entry)),
+            request => request,
+        };
+        let rejected = self.refresh_disk_recipe(entry, control)?;
+        match &request {
             SessionRequest::History(_) => self.execute(request, control),
-            SessionRequest::Edit(edit) if edit.ops.iter().any(EditOp::has_bzi_payload) => {
+            SessionRequest::Edit(edit)
+                if rejected.is_none()
+                    || edit
+                        .ops
+                        .iter()
+                        .any(|op| matches!(op, EditOp::ReplaceRecipe { .. })) =>
+            {
                 self.mutate(request, None, control, false, Some(entry))
             }
             _ => match rejected {
@@ -65,18 +78,30 @@ impl Session {
         entry: &Path,
         control: &SessionControl,
     ) -> Result<Option<SessionReceipt>, SessionError> {
-        let (head, binding) = self.disk_recipe_state(control)?;
-        let snapshot =
-            match DiskRecipeSnapshot::observe(entry, binding.as_ref(), self.budget(), control)? {
-                DiskRecipeObservation::Unchanged => return Ok(None),
-                DiskRecipeObservation::Invalid {
-                    fingerprint,
-                    diagnostic,
-                } => {
-                    return Ok(Some(diagnostic.into_receipt(head, &fingerprint)));
-                }
-                DiskRecipeObservation::Changed(snapshot) => snapshot,
-            };
+        let (head, observation) = {
+            // Observe under the same lock that publishes a tree, so a reader cannot see
+            // an intermediate mix of old and new modules during a session write.
+            let maint = self.store.maint(false, control)?;
+            let guard = maint.commit(false, control)?;
+            let head = guard.read_head()?;
+            let observation = DiskRecipeSnapshot::observe(
+                entry,
+                head.disk_recipe.as_ref(),
+                self.budget(),
+                control,
+            )?;
+            (head.public, observation)
+        };
+        let snapshot = match observation {
+            DiskRecipeObservation::Unchanged => return Ok(None),
+            DiskRecipeObservation::Invalid {
+                fingerprint,
+                diagnostic,
+            } => {
+                return Ok(Some(diagnostic.into_receipt(head, &fingerprint)));
+            }
+            DiskRecipeObservation::Changed(snapshot) => snapshot,
+        };
         if control.read_only || self.store.is_read_only() {
             return Ok(None);
         }

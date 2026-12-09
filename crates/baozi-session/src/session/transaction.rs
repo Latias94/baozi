@@ -1,15 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-#[cfg(all(feature = "fs", not(target_family = "wasm")))]
-use crate::EditOp;
 use crate::audit::Evaluation;
 use crate::build::{MaterializeFiles, RunOptions, deliver, preflight};
 use crate::diagnostics::AuditSnapshot;
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-use crate::disk_recipe::{Capture, ModulePreparation, ModuleWrite, entry_name, workspace};
-#[cfg(all(feature = "fs", not(target_family = "wasm")))]
-use crate::edit::WorkspaceSource;
+use crate::disk_recipe::DiskWrite;
+use crate::disk_recipe::SavedWorkspace;
 use crate::edit::{apply_ops_with_control, locate_bzi_error};
 use crate::error::{corrupt, invalid};
 use crate::history::{
@@ -30,6 +27,8 @@ use crate::{
 use super::{BaselineEditPlan, RecipeErrorFormatter, Session};
 
 mod history_edit;
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+mod workspace;
 
 type EditResolver<'a, 'plan> =
     dyn Fn(Option<&RecipeRevision>) -> Result<BaselineEditPlan<'plan>, SessionError> + 'a;
@@ -49,6 +48,9 @@ struct Candidate {
     audit: Option<AuditSnapshot>,
     checkpoints: BTreeMap<String, CheckpointRecord>,
     delivery: Option<Delivery>,
+    workspace: Option<SavedWorkspace>,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    disk_write: Option<DiskWrite>,
 }
 
 struct Delivery {
@@ -95,7 +97,7 @@ impl Session {
             return self.replay_resolved(&maint, &baseline, &index, request, resolve);
         }
         check_expected(expected, &baseline.public)?;
-        let (digest, mut annotations) = if let Some(digest) = digest {
+        let (digest, annotations) = if let Some(digest) = digest {
             (digest, EditAnnotations::default())
         } else {
             let revision = read_revision(&maint, baseline.public.recipe_rev.as_deref())?;
@@ -108,59 +110,13 @@ impl Session {
         };
         let mut receipt = SessionReceipt::new(baseline.public.clone());
         receipt.baseline_head = Some(baseline.public.clone());
-        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-        let mut module_control = None;
-        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-        let mut module_write = None;
-        let mut file_only = false;
-        if let SessionRequest::Edit(edit) = &mut request {
-            if edit.ops.is_empty() || edit.ops.len() > self.budget.max_edit_ops {
-                return Err(invalid(
-                    "edit batch must contain operations within the session budget",
-                ));
-            }
-            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            if let (Some(entry), [EditOp::WriteModule { path, content }]) =
-                (authorized_entry, edit.ops.as_slice())
-            {
-                let (revision, write) = match ModuleWrite::prepare(
-                    entry,
-                    baseline.disk_recipe.as_ref(),
-                    path,
-                    content,
-                    &self.budget,
-                    control,
-                )? {
-                    ModulePreparation::Ready { revision, write } => (revision, write),
-                    ModulePreparation::Invalid(diagnostic) => {
-                        diagnostic.reject(&mut receipt);
-                        return Ok(receipt);
-                    }
-                };
-                let mut local = control.clone();
-                if let Some(revision) = revision {
-                    edit.ops = vec![revision.replacement];
-                    local.input_paths.extend(revision.inputs);
-                    annotations.disk_recipe = Some(Some(revision.binding));
-                    use_workspace_asset_root(edit, control);
-                } else {
-                    edit.ops.clear();
-                    local.input_paths.push(write.path().to_owned());
-                    file_only = !edit.outputs.has_artifacts()
-                        && edit.materialize.is_none()
-                        && edit.verify == Default::default()
-                        && edit.outputs.delivery == Default::default()
-                        && edit.import_policy.is_none()
-                        && edit.asset_ingest.is_none();
-                }
-                module_control = Some(local);
-                module_write = Some(write);
-            }
+        if let SessionRequest::Edit(edit) = &request
+            && (edit.ops.is_empty() || edit.ops.len() > self.budget.max_edit_ops)
+        {
+            return Err(invalid(
+                "edit batch must contain operations within the session budget",
+            ));
         }
-        #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
-        let _ = (&mut annotations, &mut file_only);
-        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-        let control = module_control.as_ref().unwrap_or(control);
         let (request_id, _) = request.mutation().expect("mutation request");
         let commit_seq = baseline.public.commit_seq.checked_add(1).ok_or_else(|| {
             SessionError::new(
@@ -178,25 +134,12 @@ impl Session {
         };
         let previous = baseline.commit(&maint)?;
         let candidate = match &request {
-            SessionRequest::Edit(_) if file_only => {
-                let previous = previous.as_ref();
-                receipt.build_key = previous.and_then(|commit| commit.build_key.clone());
-                Ok(Some(Candidate {
-                    action: CommitAction::Edit,
-                    recipe_rev: baseline.public.recipe_rev.clone(),
-                    input_protection: previous.and_then(|commit| commit.input_protection.clone()),
-                    undo_target: previous.and_then(|commit| commit.undo_target.clone()),
-                    audit: previous.and_then(|commit| commit.audit.clone()),
-                    checkpoints: baseline.checkpoints.clone(),
-                    delivery: None,
-                }))
-            }
             SessionRequest::Edit(edit) => self.edit(
                 &evaluation,
                 edit,
                 previous.as_ref(),
                 &mut receipt,
-                annotations.format_recipe_error,
+                &annotations,
                 authorized_entry,
             ),
             SessionRequest::History(action) => evaluation
@@ -225,6 +168,52 @@ impl Session {
             control.check()?;
             return Ok(receipt);
         }
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        let candidate = {
+            let mut candidate = candidate;
+            if let Some(entry) = authorized_entry
+                && matches!(
+                    candidate.action,
+                    CommitAction::Undo | CommitAction::Rollback
+                )
+            {
+                let publication = workspace::restore_workspace(
+                    &evaluation,
+                    entry,
+                    previous.as_ref(),
+                    &candidate,
+                )?;
+                candidate.workspace = Some(match candidate.workspace.take() {
+                    Some(saved) if saved.binding == publication.tree.binding => saved,
+                    _ => publication.tree.save(&maint)?,
+                });
+                candidate.disk_write = Some(publication.write);
+            }
+            candidate
+        };
+        let disk_recipe = annotations
+            .disk_recipe
+            .unwrap_or_else(|| baseline.disk_recipe.clone());
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        let disk_recipe = match candidate
+            .disk_write
+            .as_ref()
+            .and(candidate.workspace.as_ref())
+        {
+            Some(tree) if !tree.binding.fingerprint.is_empty() => Some(tree.binding.clone()),
+            Some(_)
+                if matches!(
+                    candidate.action,
+                    CommitAction::Undo | CommitAction::Rollback
+                ) =>
+            {
+                disk_recipe.map(|mut binding| {
+                    binding.fingerprint.clear();
+                    binding
+                })
+            }
+            _ => disk_recipe,
+        };
         let record = CommitRecord {
             store_instance_id: baseline.public.store_instance_id.clone(),
             commit_seq,
@@ -232,6 +221,7 @@ impl Session {
             undo_target: candidate.undo_target,
             recipe_rev: candidate.recipe_rev,
             input_protection: candidate.input_protection,
+            workspace: candidate.workspace,
             action: candidate.action,
             artifacts: receipt.artifacts.clone(),
             build_key: receipt.build_key.clone(),
@@ -242,16 +232,8 @@ impl Session {
             public: baseline.public.clone(),
             checkpoints: candidate.checkpoints,
             receipt_index_object: None,
-            disk_recipe: annotations
-                .disk_recipe
-                .unwrap_or_else(|| baseline.disk_recipe.clone()),
+            disk_recipe,
         };
-        if matches!(record.action, CommitAction::Undo | CommitAction::Rollback)
-            && let Some(binding) = &mut next.disk_recipe
-            && authorized_entry == Some(binding.entry.as_path())
-        {
-            binding.fingerprint.clear();
-        }
         next.public.commit_seq = commit_seq;
         next.public.recipe_rev.clone_from(&record.recipe_rev);
         {
@@ -287,7 +269,7 @@ impl Session {
             control.check()?;
             let publish_head = || guard.write_head(&next);
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            let publish_head = || match module_write {
+            let publish_head = || match candidate.disk_write {
                 Some(write) => write.publish(control, publish_head),
                 None => publish_head(),
             };
@@ -388,12 +370,104 @@ impl Session {
         request: &EditRequest,
         previous: Option<&CommitRecord>,
         receipt: &mut SessionReceipt,
-        format_recipe_error: Option<&RecipeErrorFormatter<'_>>,
+        annotations: &EditAnnotations<'_>,
         authorized_entry: Option<&Path>,
     ) -> Result<Option<Candidate>, SessionError> {
         request.verify.validate()?;
         let prior = read_commit_revision(eval.store, previous)?;
         let prior_revision = prior.as_ref().map(|(revision, _)| revision);
+        let format_recipe_error = annotations.format_recipe_error;
+        let mut bzi_budget = BziBudget::new(&self.budget.model);
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        let (request, publication, prepared) = {
+            use crate::EditOp;
+            let bind = annotations
+                .disk_recipe
+                .as_ref()
+                .and_then(Option::as_ref)
+                .filter(|_| matches!(request.ops.as_slice(), [EditOp::ReplaceRecipe { .. }]));
+            let workspace = authorized_entry
+                .or_else(|| bind.map(|binding| binding.entry.as_path()))
+                .map(|entry| workspace::WorkspaceEdit {
+                    entry,
+                    binding: bind.or(eval
+                        .head
+                        .disk_recipe
+                        .as_ref()
+                        .filter(|binding| binding.entry == entry)),
+                    capture_disk: bind.is_some(),
+                });
+            let mut edit = std::borrow::Cow::Borrowed(request);
+            if let Some(workspace) = workspace {
+                // Capture source bytes and the disk write plan under the same lock used to
+                // publish them. Release it before compiling and let the final CAS arbitrate.
+                let guard = eval.store.commit(false, eval.control)?;
+                let result = workspace.apply(
+                    eval,
+                    request,
+                    previous,
+                    prior_revision,
+                    &mut bzi_budget,
+                    format_recipe_error,
+                );
+                drop(guard);
+                let (prepared, publication) = result?;
+                if prepared.is_none() {
+                    let prior_only = !request.outputs.has_artifacts()
+                        && request.materialize.is_none()
+                        && request.verify == Default::default()
+                        && request.outputs.delivery == Default::default()
+                        && request.import_policy.is_none()
+                        && request.asset_ingest.is_none();
+                    if prior_only {
+                        receipt.build_key = previous.and_then(|commit| commit.build_key.clone());
+                        return Ok(Some(Candidate {
+                            action: CommitAction::Edit,
+                            recipe_rev: eval.head.public.recipe_rev.clone(),
+                            input_protection: previous
+                                .and_then(|commit| commit.input_protection.clone()),
+                            undo_target: Some(previous_content(eval.store, eval.head)?),
+                            audit: previous.and_then(|commit| commit.audit.clone()),
+                            checkpoints: eval.head.checkpoints.clone(),
+                            delivery: None,
+                            workspace: (!eval.dry_run)
+                                .then(|| publication.tree.save(eval.store))
+                                .transpose()?,
+                            disk_write: Some(publication.write),
+                        }));
+                    }
+                    edit.to_mut().ops.clear();
+                } else if request
+                    .ops
+                    .iter()
+                    .any(|op| matches!(op, EditOp::WriteModule { .. }))
+                {
+                    use_workspace_asset_root(edit.to_mut(), eval.control);
+                }
+                (edit, Some(publication), prepared)
+            } else {
+                (edit, None, None)
+            }
+        };
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        let request = request.as_ref();
+        #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
+        let prepared: Option<crate::edit::EditCandidate> = {
+            let _ = authorized_entry;
+            None
+        };
+        let mut candidate = match prepared {
+            Some(candidate) => candidate,
+            None => apply_ops_with_control(
+                prior_revision,
+                &request.ops,
+                &self.budget,
+                format_recipe_error,
+                &mut bzi_budget,
+                bzi_control(eval.control),
+                None,
+            )?,
+        };
         let mut policy = match &request.import_policy {
             Some(policy) => {
                 let mut policy = policy.clone();
@@ -411,41 +485,6 @@ impl Session {
                 .map(RecipeRevision::import_policy_for_edit)
                 .unwrap_or_default(),
         };
-        let mut bzi_budget = BziBudget::new(&self.budget.model);
-        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-        let workspace_entry =
-            authorized_entry.filter(|_| request.ops.iter().any(EditOp::has_bzi_payload));
-        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-        let resolver = workspace_entry.map(workspace).transpose()?;
-        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-        let capture = resolver
-            .as_ref()
-            .map(|resolver| Capture::new(resolver, &self.budget, eval.control));
-        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-        let file = workspace_entry.map(entry_name);
-        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-        let source = file
-            .as_deref()
-            .zip(capture.as_ref())
-            .map(|(file, capture)| WorkspaceSource {
-                file,
-                loaded_import: Default::default(),
-                resolver: capture,
-            });
-        #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
-        let source = {
-            let _ = authorized_entry;
-            None
-        };
-        let mut candidate = apply_ops_with_control(
-            prior_revision,
-            &request.ops,
-            &self.budget,
-            format_recipe_error,
-            &mut bzi_budget,
-            bzi_control(eval.control),
-            source.as_ref(),
-        )?;
         if request.asset_ingest.is_none() {
             candidate.check_bzi_asset_capture(prior_revision)?;
         }
@@ -467,10 +506,11 @@ impl Session {
         }
         inputs.add_paths(&eval.control.input_paths, eval.control)?;
         #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-        if let Some(capture) = capture {
-            let mut paths = capture.verified_inputs()?;
-            paths.extend(workspace_entry.map(Path::to_owned));
-            inputs.add_paths(&paths, eval.control)?;
+        if let Some(publication) = &publication {
+            inputs.add_paths(
+                &publication.tree.input_paths().collect::<Vec<_>>(),
+                eval.control,
+            )?;
         }
         let mut recipe = std::mem::take(&mut candidate.recipe);
         let bzi_expansion = candidate.bzi_expansion.take().map(|mut parsed| {
@@ -490,13 +530,39 @@ impl Session {
             .as_ref()
             .zip(revision.template_bzi_source.as_deref())
         {
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            let entry_file = publication
+                .as_ref()
+                .map(|p| crate::disk_recipe::entry_name(&p.tree.binding.entry));
+            #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
+            let entry_file: Option<String> = None;
+            let diagnostic = std::cell::RefCell::new(None);
             eval.compile(
                 parsed.recipe(),
                 &revision,
                 assets,
                 request.verify.strict,
-                Some(&|error| locate_bzi_error(parsed, source, error)),
+                Some(&|error| {
+                    let located = locate_bzi_error(parsed, source, error);
+                    let message = located.to_string();
+                    if entry_file.is_some() {
+                        *diagnostic.borrow_mut() = Some(located);
+                    }
+                    message
+                }),
             )
+            .map_err(|mut error| {
+                if error.kind == SessionErrorKind::CompileFailed
+                    && let Some((file, located)) = entry_file.zip(diagnostic.into_inner())
+                {
+                    let code = located.code().unwrap_or(error.code());
+                    let mut diagnostic =
+                        crate::DiskRecipeDiagnostic::from_text_error(&file, located);
+                    diagnostic.code = code;
+                    error.bzi_diagnostic = Some(Box::new(diagnostic));
+                }
+                error
+            })
         } else {
             eval.compile(
                 &recipe,
@@ -571,10 +637,20 @@ impl Session {
             &inputs,
             eval.dry_run,
         )?;
-        let undo_target = if eval.head.public.recipe_rev.is_some() {
+        let undo_target = if eval.head.public.recipe_rev.is_some()
+            || previous.is_some_and(|commit| commit.workspace.is_some())
+        {
             previous_content(eval.store, eval.head)?
         } else {
             UndoTarget::Genesis
+        };
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        let (workspace, disk_write) = match publication {
+            Some(publication) if !eval.dry_run => (
+                Some(publication.tree.save(eval.store)?),
+                Some(publication.write),
+            ),
+            _ => (None, None),
         };
         Ok(Some(Candidate {
             action: CommitAction::Edit,
@@ -584,6 +660,12 @@ impl Session {
             audit: Some(run.audit),
             checkpoints: eval.head.checkpoints.clone(),
             delivery,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            workspace,
+            #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
+            workspace: None,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            disk_write,
         }))
     }
 }

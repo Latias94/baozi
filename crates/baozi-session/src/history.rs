@@ -71,6 +71,8 @@ pub struct CommitRecord {
     // Filesystem provenance belongs to each commit that observed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) input_protection: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) workspace: Option<crate::disk_recipe::SavedWorkspace>,
     /// Operation that created this commit.
     pub action: CommitAction,
     /// Artifacts produced by this commit.

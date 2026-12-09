@@ -9,19 +9,19 @@ use crate::{SessionControl, SessionError};
 
 use super::{Sources, confined_path, read_bytes};
 
-pub(super) fn discover(
+pub(super) fn discover<'a>(
     sources: &mut Sources,
     resolver: &FsModuleResolver,
     entry: &Path,
-    known: &[String],
+    known: impl IntoIterator<Item = &'a String>,
     limit: usize,
     control: &SessionControl,
-) -> Result<(), SessionError> {
+) -> Result<BTreeSet<String>, SessionError> {
     let mut seen = BTreeSet::new();
     let mut pending: BTreeSet<_> = known
-        .iter()
-        .chain(sources.imports.keys())
+        .into_iter()
         .cloned()
+        .chain(sources.imports.keys().cloned())
         .collect();
     let entry_bytes = &sources.files[entry];
     let mut remaining = limit.saturating_sub(entry_bytes.len());
@@ -50,10 +50,10 @@ pub(super) fn discover(
             extend(&mut pending, &id, bytes, control)?;
         }
     }
-    Ok(())
+    Ok(seen)
 }
 
-fn extend(
+pub(super) fn extend(
     pending: &mut BTreeSet<String>,
     importer: &str,
     bytes: &[u8],

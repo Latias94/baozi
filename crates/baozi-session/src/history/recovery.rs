@@ -68,6 +68,7 @@ fn mark_history(
             && child.action.is_checkpoint()
             && (child.recipe_rev != commit.recipe_rev
                 || child.input_protection != commit.input_protection
+                || child.workspace != commit.workspace
                 || child.undo_target != commit.undo_target)
         {
             return Err(corrupt("checkpoint commit altered content history"));
@@ -80,6 +81,9 @@ fn mark_history(
             ));
         }
         reachable.objects.insert(id.clone());
+        if let Some(workspace) = &commit.workspace {
+            workspace.mark(store, &mut reachable.objects, control)?;
+        }
         if let Some(id) = &commit.input_protection
             && reachable.objects.insert(id.clone())
         {

@@ -130,8 +130,8 @@ impl Evaluation<'_, '_> {
             )?);
         }
         receipt.build_key = restore.as_ref().and_then(|commit| commit.build_key.clone());
-        let (input_protection, audit) = restore
-            .map(|commit| (commit.input_protection, commit.audit))
+        let (input_protection, audit, workspace) = restore
+            .map(|commit| (commit.input_protection, commit.audit, commit.workspace))
             .unwrap_or_default();
         if let Some(audit) = &audit {
             audit.list_in(
@@ -148,6 +148,9 @@ impl Evaluation<'_, '_> {
             audit,
             checkpoints,
             delivery: None,
+            workspace,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            disk_write: None,
         })
     }
 }

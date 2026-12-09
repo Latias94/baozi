@@ -71,6 +71,7 @@ fn seed_legacy_strict_revision(
         undo_target: Some(UndoTarget::Genesis),
         recipe_rev: head.public.recipe_rev.clone(),
         input_protection: None,
+        workspace: None,
         action: CommitAction::Edit,
         artifacts: Vec::new(),
         build_key: None,

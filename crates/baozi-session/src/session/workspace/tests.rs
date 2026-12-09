@@ -47,6 +47,10 @@ impl Workspace {
             .unwrap()
     }
 
+    fn json(&self, request: serde_json::Value) -> SessionReceipt {
+        self.call(serde_json::from_value(request).unwrap())
+    }
+
     fn summary(&self) -> SessionReceipt {
         self.call(SessionRequest::Query(QueryKind::Summary {
             revision: Default::default(),
@@ -89,6 +93,40 @@ fn entry_can_import_a_helper_created_while_the_workspace_is_broken() {
 }
 
 #[test]
+fn external_repair_binds_modules_written_before_the_first_valid_recipe() {
+    let ws = Workspace::new(BROKEN);
+    let helper = ws.entry.with_file_name("helper.bzi");
+    // The cold snapshot also preserves entry bytes that cannot be parsed as UTF-8.
+    let broken = b"bzi 1\n# \xff\n";
+    fs::write(&ws.entry, broken).unwrap();
+    let created = ws.write("helper.bzi", HELPER).unwrap();
+    assert!(created.committed && created.head.recipe_rev.is_none());
+    fs::write(&ws.entry, ENTRY).unwrap();
+    let repaired = ws.summary();
+    assert_eq!(repaired.head.commit_seq, created.head.commit_seq + 1);
+    assert!(repaired.head.recipe_rev.is_some());
+    assert_eq!(ws.summary().head, repaired.head);
+
+    let undo = ws.json(json!({
+        "tool":"history", "action":"undo", "request_id":"undo-manual-repair",
+        "expected_head":repaired.head.expected(),
+    }));
+    assert!(undo.committed && undo.head.recipe_rev.is_none());
+    assert_eq!(fs::read(&ws.entry).unwrap(), broken);
+    assert_eq!(fs::read_to_string(helper).unwrap(), HELPER);
+    let observed = ws.summary();
+    assert!(observed.rejected());
+    assert_eq!(observed.head, undo.head);
+    let redo = ws.json(json!({
+        "tool":"history", "action":"redo", "request_id":"redo-manual-repair",
+        "expected_head":undo.head.expected(),
+    }));
+    assert_eq!(redo.head.recipe_rev, repaired.head.recipe_rev);
+    assert_eq!(fs::read_to_string(&ws.entry).unwrap(), ENTRY);
+    assert_eq!(ws.summary().head, redo.head);
+}
+
+#[test]
 fn summaries_detect_a_broken_entry_and_a_broken_import() {
     let ws = Workspace::new(USE_HELPER);
     let helper = ws.entry.with_file_name("helper.bzi");
@@ -117,7 +155,7 @@ fn summaries_detect_a_broken_entry_and_a_broken_import() {
 }
 
 #[test]
-fn history_navigation_while_broken_resyncs_unchanged_restored_bytes() {
+fn history_navigation_replaces_broken_disk_bytes_with_the_target() {
     for rollback in [true, false] {
         let ws = Workspace::new(ENTRY);
         let first = ws.summary().head;
@@ -144,8 +182,10 @@ fn history_navigation_while_broken_resyncs_unchanged_restored_bytes() {
         assert!(moved.committed);
         assert_eq!(moved.head.recipe_rev, first.recipe_rev);
         let (_, binding) = ws.session.disk_recipe_state(&ws.control).unwrap();
-        assert!(binding.unwrap().fingerprint.is_empty());
-        assert!(ws.summary().rejected());
+        // History now repairs the workspace itself, so status has nothing to resync.
+        assert!(!binding.unwrap().fingerprint.is_empty());
+        assert_eq!(fs::read_to_string(&ws.entry).unwrap(), ENTRY);
+        assert_eq!(ws.summary().head, moved.head);
 
         fs::write(&ws.entry, newer).unwrap();
         let synced = ws.summary();
@@ -154,6 +194,369 @@ fn history_navigation_while_broken_resyncs_unchanged_restored_bytes() {
         assert_eq!(synced.head.commit_seq, moved.head.commit_seq + 1);
         assert_eq!(ws.summary().head, synced.head);
     }
+}
+
+#[test]
+fn module_batch_updates_a_part_signature_and_its_call_site_together() {
+    let mut ws = Workspace::new(USE_HELPER);
+    let helper = ws.entry.with_file_name("helper.bzi");
+    fs::write(&helper, HELPER).unwrap();
+    let before = ws.summary().head;
+    let entry = USE_HELPER.replace("helper.make()", "helper.make(30mm)");
+    let module = HELPER
+        .replace("make()", "make(h: length)")
+        .replace("20mm", "h");
+    let edit = ws.call(
+        serde_json::from_value(json!({
+            "tool": "edit", "request_id": "change-signature", "expected_head": before.expected(),
+            "ops": [
+                {"op": "write_module", "path": "entry.bzi", "content": entry},
+                {"op": "write_module", "path": "helper.bzi", "content": module},
+            ]
+        }))
+        .unwrap(),
+    );
+    assert!(edit.committed, "{:?}", edit.gate_failures);
+    assert_eq!(edit.head.commit_seq, before.commit_seq + 1);
+    assert_eq!(fs::read_to_string(&ws.entry).unwrap(), entry);
+    assert_eq!(fs::read_to_string(&helper).unwrap(), module);
+    assert_eq!(ws.summary().head, edit.head);
+
+    ws.session.gc(&ws.control).unwrap();
+    ws.session = Session::new(FsStore::open(ws.entry.with_file_name("session")).unwrap());
+    // Undo reads committed source bytes even when an imported file disappeared.
+    fs::remove_file(&helper).unwrap();
+    fs::remove_file(&ws.entry).unwrap();
+    let undo = ws.json(json!({
+        "tool": "history", "action": "undo", "request_id": "undo-signature", "expected_head": edit.head.expected()
+    }));
+    assert_eq!(undo.head.recipe_rev, before.recipe_rev);
+    assert_eq!(fs::read_to_string(&ws.entry).unwrap(), USE_HELPER);
+    assert_eq!(fs::read_to_string(&helper).unwrap(), HELPER);
+    assert_eq!(ws.summary().head, undo.head);
+
+    let redo = ws.json(json!({
+        "tool": "history", "action": "redo", "request_id": "redo-signature", "expected_head": undo.head.expected()
+    }));
+    assert_eq!(redo.head.recipe_rev, edit.head.recipe_rev);
+    assert_eq!(fs::read_to_string(&ws.entry).unwrap(), entry);
+    assert_eq!(fs::read_to_string(&helper).unwrap(), module);
+    assert_eq!(ws.summary().head, redo.head);
+}
+
+#[test]
+fn set_param_keeps_the_root_template_and_writes_the_effective_value() {
+    let source = USE_HELPER.replace(
+        "body = helper.make()",
+        "param h: length = 10mm\nbody = helper.make(h)",
+    );
+    let module = HELPER
+        .replace("make()", "make(h: length)")
+        .replace("20mm", "h");
+    let ws = Workspace::new(&source);
+    let helper = ws.entry.with_file_name("helper.bzi");
+    fs::write(&helper, &module).unwrap();
+    let before = ws.summary();
+    assert_eq!(before.data["template_attached"], true);
+    let edit = ws.call(
+        serde_json::from_value(json!({
+            "tool": "edit", "request_id": "width", "expected_head": before.head.expected(),
+            "ops": [{"op": "set_param", "name": "h", "value": 0.025}]
+        }))
+        .unwrap(),
+    );
+    assert!(edit.committed, "{:?}", edit.gate_failures);
+    assert!(
+        fs::read_to_string(&ws.entry)
+            .unwrap()
+            .contains("override h = 25mm")
+    );
+    assert_eq!(fs::read_to_string(&helper).unwrap(), module);
+    assert_eq!(ws.summary().head, edit.head);
+    let inspect = ws.json(json!({"tool":"query", "action":"inspect"}));
+    let defs = inspect.data["recipe"]["defs"].as_object().unwrap();
+    assert!(
+        defs.values()
+            .any(|def| def["size"] == json!([0.01, 0.01, 0.025]))
+    );
+
+    // Checkout and parameter previews use the pinned module sources after the workspace changes.
+    let revision: crate::RecipeRevision =
+        serde_json::from_value(inspect.data["revision"].clone()).unwrap();
+    fs::remove_file(helper).unwrap();
+    let preview = revision
+        .preview_bzi_expansion(&Default::default(), ws.session.budget(), &ws.control)
+        .unwrap();
+    assert_eq!(preview.recipe().defs.len(), defs.len());
+    let checked_out = revision
+        .checkout_with_format(
+            true,
+            crate::CheckoutRecipeFormat::Bzi,
+            &ws.session.budget().model,
+            4096,
+        )
+        .unwrap();
+    assert_eq!(checked_out, fs::read(&ws.entry).unwrap());
+}
+
+#[test]
+fn malformed_batches_leave_every_source_and_head_untouched() {
+    let ws = Workspace::new(USE_HELPER);
+    let helper = ws.entry.with_file_name("helper.bzi");
+    let new = ws.entry.with_file_name("new.bzi");
+    fs::write(&helper, HELPER).unwrap();
+    let head = ws.summary().head;
+    for module in [
+        BROKEN,
+        "bzi 1\npart make() -> shape { box(false, 10mm, 20mm) }\n",
+        "bzi 1\npart make() -> shape { box(0mm, 10mm, 20mm) }\n",
+    ] {
+        let rejected = ws.json(json!({
+            "tool": "edit", "request_id": "invalid-batch", "expected_head": head.expected(),
+            "ops": [
+                {"op": "write_module", "path": "entry.bzi", "content": format!("{USE_HELPER}# edit\n")},
+                {"op": "write_module", "path": "new.bzi", "content": HELPER},
+                {"op": "write_module", "path": "helper.bzi", "content": module},
+            ]
+        }));
+        assert!(rejected.rejected() && !rejected.committed);
+        assert_eq!(rejected.head, head);
+        assert_eq!(rejected.data["diagnostics"][0]["file"], "helper.bzi");
+        assert_eq!(fs::read_to_string(&ws.entry).unwrap(), USE_HELPER);
+        assert_eq!(fs::read_to_string(&helper).unwrap(), HELPER);
+        assert!(!new.exists());
+    }
+}
+
+#[test]
+fn module_edit_preserves_pending_valid_disk_changes() {
+    let ws = Workspace::new(USE_HELPER);
+    let helper = ws.entry.with_file_name("helper.bzi");
+    fs::write(&helper, HELPER).unwrap();
+    let head = ws.summary().head;
+    let external = HELPER.replace("20mm", "25mm");
+    fs::write(&helper, &external).unwrap();
+    let error = ws
+        .write("helper.bzi", &HELPER.replace("20mm", "30mm"))
+        .unwrap_err();
+    assert_eq!(error.kind, SessionErrorKind::HeadConflict);
+    assert_eq!(ws.session.head(&ws.control).unwrap(), head);
+    assert_eq!(fs::read_to_string(helper).unwrap(), external);
+    assert_eq!(ws.summary().head.commit_seq, head.commit_seq + 1);
+}
+
+#[test]
+fn set_param_preserves_a_save_between_refresh_and_mutation() {
+    let source = ENTRY.replace("body = box(10mm", "param w: length = 10mm\nbody = box(w");
+    let ws = Workspace::new(&source);
+    let head = ws.summary().head;
+    let external = format!("{source}# saved after refresh\n");
+    fs::write(&ws.entry, &external).unwrap();
+    let request = serde_json::from_value(json!({
+        "tool":"edit", "request_id":"width", "expected_head":head.expected(),
+        "ops":[{"op":"set_param", "name":"w", "value":0.025}],
+    }))
+    .unwrap();
+    let error = ws
+        .session
+        .mutate(request, None, &ws.control, false, Some(&ws.entry))
+        .unwrap_err();
+    assert_eq!(error.kind, SessionErrorKind::HeadConflict);
+    assert_eq!(ws.session.head(&ws.control).unwrap(), head);
+    assert_eq!(fs::read_to_string(&ws.entry).unwrap(), external);
+}
+
+#[test]
+fn duplicate_module_destinations_are_rejected_before_any_write() {
+    let ws = Workspace::new(ENTRY);
+    let head = ws.summary().head;
+    let duplicate = EditRequest::new(
+        "duplicate-module",
+        head.expected(),
+        ["helper.bzi", "./helper.bzi"]
+            .map(|path| EditOp::WriteModule {
+                path: path.into(),
+                content: HELPER.into(),
+            })
+            .into(),
+    );
+    let error = ws
+        .session
+        .execute_module_edit(duplicate, &ws.entry, &ws.control)
+        .unwrap_err();
+    assert_eq!(error.code(), "invalid_request");
+    assert!(error.message.contains("duplicate"));
+    assert!(!ws.entry.with_file_name("helper.bzi").exists());
+    assert_eq!(ws.summary().head, head);
+}
+
+#[test]
+fn undo_to_genesis_and_redo_do_not_trigger_external_sync() {
+    let ws = Workspace::new(ENTRY);
+    let first = ws.summary().head;
+    let undo = ws.json(json!({
+        "tool": "history", "action": "undo", "request_id": "undo-first", "expected_head": first.expected(),
+    }));
+    assert!(undo.committed && undo.head.recipe_rev.is_none());
+    assert_eq!(ws.summary().head, undo.head);
+    let redo = ws.json(json!({
+        "tool": "history", "action": "redo", "request_id": "redo-first", "expected_head": undo.head.expected(),
+    }));
+    assert!(redo.committed);
+    assert_eq!(redo.head.recipe_rev, first.recipe_rev);
+    assert_eq!(ws.summary().head, redo.head);
+    assert_eq!(fs::read_to_string(&ws.entry).unwrap(), ENTRY);
+}
+
+#[test]
+fn workspace_history_can_restore_a_legacy_single_file_commit() {
+    let ws = Workspace::new(ENTRY);
+    let first = ws
+        .session
+        .execute_json(
+            &json!({
+                "tool":"edit", "request_id":"legacy", "expected_head":"force_latest",
+                "ops":[{"op":"replace_recipe", "recipe":ENTRY}]
+            })
+            .to_string(),
+            &ws.control,
+        )
+        .unwrap();
+    assert!(first.committed);
+    fs::write(&ws.entry, ENTRY.replace("10mm", "20mm")).unwrap();
+    let synced = ws.summary();
+    assert_ne!(synced.head.recipe_rev, first.head.recipe_rev);
+    let restored = ws.json(json!({
+        "tool":"history", "action":"rollback", "request_id":"legacy-rollback", "expected_head":synced.head.expected(),
+        "target": {"commit":first.head.head_commit}
+    }));
+    assert_eq!(restored.head.recipe_rev, first.head.recipe_rev);
+    assert_eq!(fs::read_to_string(&ws.entry).unwrap(), ENTRY);
+    assert_eq!(ws.summary().head, restored.head);
+}
+
+#[test]
+fn rollback_restores_a_full_tree_and_removes_only_session_created_modules() {
+    let ws = Workspace::new(USE_HELPER);
+    let helper = ws.entry.with_file_name("helper.bzi");
+    let unused = ws.entry.with_file_name("unused.bzi");
+    let created = ws.entry.with_file_name("created.bzi");
+    let user = ws.entry.with_file_name("user.bzi");
+    fs::write(&helper, HELPER).unwrap();
+    fs::write(&unused, "bzi 1\n# existing unused module\n").unwrap();
+    let first = ws.summary().head;
+    let edit = ws.json(json!({
+        "tool": "edit", "request_id": "create-module", "expected_head": first.expected(),
+        "ops": [
+            {"op": "write_module", "path": "entry.bzi", "content": format!("{USE_HELPER}# edited\n")},
+            {"op": "write_module", "path": "helper.bzi", "content": HELPER.replace("20mm", "40mm")},
+            {"op": "write_module", "path": "unused.bzi", "content": HELPER},
+            {"op": "write_module", "path": "created.bzi", "content": HELPER},
+        ]
+    }));
+    assert!(edit.committed && created.is_file());
+    assert_eq!(ws.summary().head, edit.head);
+    fs::write(&user, HELPER).unwrap();
+    let rolled_back = ws.json(json!({
+        "tool": "history", "action": "rollback", "request_id": "restore-initial", "expected_head": edit.head.expected(),
+        "target": {"commit": first.head_commit},
+    }));
+    assert_eq!(rolled_back.head.recipe_rev, first.recipe_rev);
+    assert!(!created.exists());
+    assert_eq!(fs::read_to_string(user).unwrap(), HELPER);
+    assert_eq!(
+        fs::read_to_string(unused).unwrap(),
+        "bzi 1\n# existing unused module\n"
+    );
+    assert_eq!(fs::read_to_string(helper).unwrap(), HELPER);
+    assert_eq!(fs::read_to_string(&ws.entry).unwrap(), USE_HELPER);
+    assert_eq!(ws.summary().head, rolled_back.head);
+}
+
+#[test]
+fn redo_rejects_an_untracked_replacement_and_restores_a_tracked_deletion() {
+    let ws = Workspace::new(ENTRY);
+    let helper = ws.entry.with_file_name("helper.bzi");
+    ws.summary();
+    let written = ws.write("helper.bzi", HELPER).unwrap();
+    let undo = ws.json(json!({
+        "tool":"history", "action":"undo", "request_id":"undo-create",
+        "expected_head":written.head.expected(),
+    }));
+    assert!(!helper.exists());
+
+    let redo = json!({
+        "tool":"history", "action":"redo", "request_id":"redo-create",
+        "expected_head":undo.head.expected(),
+    });
+    let external = "bzi 1\n# user file\n";
+    fs::write(&helper, external).unwrap();
+    let error = ws
+        .session
+        .execute_workspace(
+            serde_json::from_value(redo.clone()).unwrap(),
+            &ws.entry,
+            &ws.control,
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, SessionErrorKind::HeadConflict);
+    assert_eq!(fs::read_to_string(&helper).unwrap(), external);
+    assert_eq!(ws.session.head(&ws.control).unwrap(), undo.head);
+    fs::remove_file(&helper).unwrap();
+    let recreated = ws.json(redo);
+    assert!(recreated.committed);
+    assert_eq!(fs::read_to_string(&helper).unwrap(), HELPER);
+
+    fs::remove_file(&helper).unwrap();
+    let synced = ws.summary();
+    assert_eq!(synced.head.commit_seq, recreated.head.commit_seq + 1);
+    let undo = ws.json(json!({
+        "tool":"history", "action":"undo", "request_id":"undo-deletion",
+        "expected_head":synced.head.expected(),
+    }));
+    assert_eq!(fs::read_to_string(&helper).unwrap(), HELPER);
+    let redo = ws.json(json!({
+        "tool":"history", "action":"redo", "request_id":"redo-deletion",
+        "expected_head":undo.head.expected(),
+    }));
+    assert!(redo.committed);
+    assert!(!helper.exists());
+    assert_eq!(ws.summary().head, redo.head);
+}
+
+#[test]
+fn replace_recipe_writes_through_and_reports_why_a_json_edit_detached_the_template() {
+    let ws = Workspace::new(ENTRY);
+    let helper = ws.entry.with_file_name("helper.bzi");
+    fs::write(&helper, HELPER).unwrap();
+    let before = ws.summary().head;
+    fs::write(&ws.entry, BROKEN).unwrap();
+    let replaced = ws.json(json!({
+        "tool":"edit", "request_id":"replace", "expected_head":before.expected(),
+        "ops":[{"op":"replace_recipe", "recipe":USE_HELPER}]
+    }));
+    assert!(replaced.committed);
+    assert_eq!(fs::read_to_string(&ws.entry).unwrap(), USE_HELPER);
+    assert_eq!(ws.summary().head, replaced.head);
+    let renamed = ws.json(json!({
+        "tool":"edit", "request_id":"raw-edit", "expected_head":replaced.head.expected(),
+        "ops":[{"op":"set_name", "name":"detached"}]
+    }));
+    let summary = ws.summary();
+    assert_eq!(summary.head, renamed.head);
+    assert_eq!(summary.data["template_attached"], false);
+    assert_eq!(summary.data["template_detach_reason"], "structural_edit");
+    let projected =
+        DiskRecipeSnapshot::load(&ws.entry, &[], ws.session.budget(), &ws.control).unwrap();
+    let (_, binding) = ws.session.disk_recipe_state(&ws.control).unwrap();
+    assert_eq!(binding.unwrap().fingerprint, projected.binding.fingerprint);
+
+    let error = ws.session.execute_workspace(serde_json::from_value(json!({
+        "tool":"edit", "request_id":"detached-param", "expected_head":renamed.head.expected(),
+        "ops":[{"op":"set_param", "name":"width", "value":1.0}]
+    })).unwrap(), &ws.entry, &ws.control).unwrap_err();
+    assert_eq!(error.code(), "template_detached");
+    assert!(error.message.contains("replace_recipe"));
 }
 
 #[cfg(unix)]
@@ -212,13 +615,28 @@ fn head_publication_failure_restores_existing_source_and_removes_new_source() {
         Ok(())
     }));
     let newer = ENTRY.replace("10mm", "20mm");
-    for (path, content) in [("entry.bzi", newer.as_str()), ("helper.bzi", HELPER)] {
-        assert_eq!(
-            ws.write(path, content).unwrap_err().kind,
-            SessionErrorKind::Io
-        );
-        assert_eq!(ws.session.head(&ws.control).unwrap(), baseline);
-        assert_eq!(fs::read_to_string(&ws.entry).unwrap(), ENTRY);
-        assert!(!ws.entry.with_file_name("helper.bzi").exists());
-    }
+    let batch = EditRequest::new(
+        "broken-publish",
+        baseline.expected(),
+        vec![
+            EditOp::WriteModule {
+                path: "entry.bzi".into(),
+                content: newer,
+            },
+            EditOp::WriteModule {
+                path: "helper.bzi".into(),
+                content: HELPER.into(),
+            },
+        ],
+    );
+    assert_eq!(
+        ws.session
+            .execute_module_edit(batch, &ws.entry, &ws.control)
+            .unwrap_err()
+            .kind,
+        SessionErrorKind::Io
+    );
+    assert_eq!(ws.session.head(&ws.control).unwrap(), baseline);
+    assert_eq!(fs::read_to_string(&ws.entry).unwrap(), ENTRY);
+    assert!(!ws.entry.with_file_name("helper.bzi").exists());
 }

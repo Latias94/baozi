@@ -39,10 +39,11 @@ impl Evaluation<'_, '_> {
                         "animations": recipe.animations.len(),
                         "motions": recipe.motions.len(),
                         "template_attached": revision.template_attached(),
+                        "template_detach_reason": revision.template_detach_reason(),
                         "locked_file_count": revision.asset_lock.relative_paths().count(),
                     })
                 } else {
-                    serde_json::json!({ "recipe_rev": null })
+                    serde_json::json!({ "recipe_rev": null, "template_attached": false, "template_detach_reason": "no_recipe" })
                 }
             }
             QueryKind::Inspect { revision, def } => {

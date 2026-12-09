@@ -191,7 +191,7 @@ pub(super) fn read_stream(
     Ok(())
 }
 
-pub(super) fn sync_dir(path: &Path) -> Result<(), SessionError> {
+pub(crate) fn sync_dir(path: &Path) -> Result<(), SessionError> {
     #[cfg(unix)]
     {
         require_dir(path)?;

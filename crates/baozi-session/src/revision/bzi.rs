@@ -2,14 +2,13 @@ use std::collections::BTreeMap;
 
 use baozi_model::csg::CsgControl;
 use baozi_model::recipe::text::{
-    ParsedBziRecipe, TextError, TextParseBudget, format_recipe_bzi_with_ledger,
+    ParsedBziRecipe, SourceResolver, TextError, TextParseBudget, format_recipe_bzi_with_ledger,
     parse_recipe_bzi_with_params_and_ledger, patch_bzi_template_with_ledger,
     replay_recipe_bzi_with_ledger,
 };
 use baozi_model::recipe::{ParamKind, ParamValue, ResolvedRecipe, TemplateBudget, UpAxis};
 use baozi_model::{ModelBudget, ModelLedger, Recipe};
 
-use crate::edit::WorkspaceSource;
 use crate::{DiskRecipeDiagnostic, RecipeRevision, SessionControl, SessionError, SessionErrorKind};
 
 use super::{digest_recipe_json, invalid_model, params::same_values};
@@ -51,10 +50,9 @@ impl BziBudget {
         default_up_axis: UpAxis,
         templates: &TemplateBudget,
         control: CsgControl<'_>,
-        workspace: Option<&WorkspaceSource<'_>>,
+        resolver: Option<&dyn SourceResolver>,
     ) -> Result<ParsedBziRecipe, SessionError> {
-        let (parsed, stats) = if let Some(workspace) = workspace {
-            workspace.loaded_import.set(false);
+        let (parsed, stats) = if let Some(resolver) = resolver {
             parse_recipe_bzi_with_params_and_ledger(
                 source,
                 overrides,
@@ -62,7 +60,7 @@ impl BziBudget {
                 &self.limits,
                 templates,
                 control,
-                workspace,
+                resolver,
             )
         } else {
             replay_recipe_bzi_with_ledger(
@@ -78,7 +76,9 @@ impl BziBudget {
         .map_err(|error| {
             let mut failure = invalid_text(error.clone());
             if failure.kind == SessionErrorKind::InvalidRecipe {
-                let file = workspace.map_or("<recipe>", |workspace| workspace.file);
+                let file = resolver
+                    .and_then(SourceResolver::entry_id)
+                    .unwrap_or("<recipe>");
                 failure.bzi_diagnostic =
                     Some(Box::new(DiskRecipeDiagnostic::from_text_error(file, error)));
             }
@@ -113,7 +113,27 @@ impl BziBudget {
         Ok(parsed)
     }
 
-    pub(super) fn format_expanded(
+    pub(crate) fn patch(
+        &mut self,
+        source: &str,
+        overrides: &BTreeMap<String, ParamValue>,
+        up_axis: UpAxis,
+        templates: &TemplateBudget,
+        control: CsgControl<'_>,
+    ) -> Result<String, SessionError> {
+        patch_bzi_template_with_ledger(
+            source,
+            overrides,
+            up_axis,
+            &mut self.ledger,
+            &self.limits,
+            templates,
+            control,
+        )
+        .map_err(invalid_text)
+    }
+
+    pub(crate) fn format_expanded(
         &mut self,
         recipe: &Recipe,
         limits: &TextParseBudget,
@@ -163,7 +183,10 @@ impl BziBudget {
             UpAxis::PosZ,
             templates,
             control,
-            None,
+            revision
+                .bzi_modules
+                .as_ref()
+                .map(|modules| modules as &dyn SourceResolver),
         )?;
         let canonical = parsed
             .recipe()

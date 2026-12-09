@@ -106,4 +106,6 @@ baozi mcp --session work --init --recipe model.bzi
 for fields and examples. In MCP, use `query` (`describe`, `inspect`, `lint`, `render`) to discover
 and read, `edit` with `request_id`, `expected_head`, and `ops` to commit a verified change,
 `history` (`status`, `log`, `undo`, `redo`, `rollback`) to navigate, and `build` to create artifacts.
+With `--recipe`, batch `write_module` ops to verify and publish module changes together. Recipe
+edits and history write through to disk. `set_param` writes an override to the root BZI file.
 `query` with `{"action":"describe","op":"primer"}` returns this primer.

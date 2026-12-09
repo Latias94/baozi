@@ -259,7 +259,7 @@ impl Session {
         )
     }
 
-    /// Executes a `write_module` edit through an authorized native workspace.
+    /// Executes a batch of `write_module` operations through an authorized native workspace.
     /// The host must authorize the canonical entry directory before calling this method.
     /// The entry must match any existing disk binding. If the store has no binding,
     /// a verified repair binds the entry at publication.
@@ -270,8 +270,13 @@ impl Session {
         authorized_entry: &Path,
         control: &SessionControl,
     ) -> Result<SessionReceipt, SessionError> {
-        if !matches!(request.ops.as_slice(), [EditOp::WriteModule { .. }]) {
-            return Err(invalid("write_module must be the only edit operation"));
+        if request.ops.is_empty()
+            || !request
+                .ops
+                .iter()
+                .all(|op| matches!(op, EditOp::WriteModule { .. }))
+        {
+            return Err(invalid("batch write_module operations together"));
         }
         self.mutate(
             SessionRequest::Edit(request),

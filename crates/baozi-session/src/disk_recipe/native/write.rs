@@ -1,49 +1,71 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use baozi_model::recipe::text::{
-    FsModuleResolver, TextParseBudget, format_source_bzi_with_control,
+use baozi_model::recipe::text::FsModuleResolver;
+
+use super::{WorkspaceTree, disk_changed, read_bytes, relative_path};
+use crate::materialize::paths::{
+    NativeRoot, canonical_destination, is_link, link_metadata, path_key, same_identity,
+    validate_components,
 };
+use crate::store::disk_paths::{TempFile, sync_dir};
+use crate::{EditOp, SessionControl, SessionError, SessionErrorKind, error::invalid};
 
-use super::{Capture, Sources, confined_path, disk_changed, entry_name, read_bytes, workspace};
-use crate::revision::bzi_control;
-use crate::store::disk_paths::TempFile;
-use crate::{
-    DiskRecipeBinding, DiskRecipeDiagnostic, DiskRecipeObservation, DiskRecipeSnapshot, EditOp,
-    SessionBudget, SessionControl, SessionError, SessionErrorKind, error::invalid,
-};
-
-pub(crate) struct ModuleWrite {
-    target: Target,
-    sources: Sources,
-    resolver: FsModuleResolver,
-    original: Option<Vec<u8>>,
-    replacement: Vec<u8>,
+pub(crate) struct SourceBatch {
+    pub(crate) overlay: BTreeMap<PathBuf, String>,
+    pub(crate) written: BTreeSet<String>,
+    pub(crate) write: DiskWrite,
 }
 
-pub(crate) enum ModulePreparation {
-    Ready {
-        revision: Option<Box<ModuleRevision>>,
-        write: Box<ModuleWrite>,
-    },
-    Invalid(DiskRecipeDiagnostic),
+impl SourceBatch {
+    pub(crate) fn new(
+        files: &FsModuleResolver,
+        ops: &[EditOp],
+        limit: usize,
+        control: &SessionControl,
+    ) -> Result<Self, SessionError> {
+        let mut batch = Self {
+            overlay: BTreeMap::new(),
+            written: BTreeSet::new(),
+            write: DiskWrite::new(files, limit)?,
+        };
+        let mut destinations = BTreeSet::new();
+        let mut remaining = limit;
+        for op in ops {
+            let EditOp::WriteModule { path, content } = op else {
+                return Err(invalid("batch write_module operations together"));
+            };
+            let target = Target::resolve(files, path.strip_prefix("./").unwrap_or(path))?;
+            if !destinations.insert(path_key(&target.path)) {
+                return Err(invalid(format!("duplicate write_module target {path:?}")));
+            }
+            remaining = remaining.checked_sub(content.len()).ok_or_else(|| {
+                SessionError::new(
+                    SessionErrorKind::BudgetExceeded,
+                    "module batch exceeds the recipe source budget",
+                )
+            })?;
+            batch
+                .written
+                .insert(relative_path(files.root_dir(), &target.path)?);
+            batch.overlay.insert(target.path.clone(), content.clone());
+            batch
+                .write
+                .add(target, Some(content.as_bytes()), true, control)?;
+        }
+        Ok(batch)
+    }
 }
 
-pub(crate) struct ModuleRevision {
-    pub(crate) binding: DiskRecipeBinding,
-    pub(crate) replacement: EditOp,
-    pub(crate) inputs: Vec<PathBuf>,
-}
-
-struct Target {
+pub(super) struct Target {
     id: String,
     path: PathBuf,
-    exists: bool,
+    metadata: Option<fs::Metadata>,
 }
 
 impl Target {
-    fn resolve(resolver: &FsModuleResolver, id: &str) -> Result<Self, SessionError> {
+    pub(super) fn resolve(files: &FsModuleResolver, id: &str) -> Result<Self, SessionError> {
         let excluded = |message: &str| {
             SessionError::new(SessionErrorKind::PathExcluded, format!("{id}: {message}"))
         };
@@ -56,43 +78,52 @@ impl Target {
                 "expected a relative .bzi file inside the recipe directory",
             ));
         }
-        let root = resolver.root_dir();
+        validate_components(Path::new(id))?;
+        let root = files.root_dir();
+        if fs::canonicalize(root)? != root {
+            return Err(excluded("recipe directory changed"));
+        }
         let requested = root.join(id);
-        let (path, exists) = match fs::symlink_metadata(&requested) {
-            Ok(_) => (
-                confined_path(resolver, id).map_err(|message| excluded(&message))?,
-                true,
-            ),
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                let parent = requested.parent().expect("relative module parent");
-                let canonical =
-                    fs::canonicalize(parent).map_err(|err| excluded(&err.to_string()))?;
-                if !canonical.starts_with(root) || !canonical.is_dir() {
-                    return Err(excluded("module parent escapes the recipe directory"));
-                }
-                (
-                    canonical.join(requested.file_name().expect("module filename")),
-                    false,
-                )
-            }
-            Err(error) => return Err(excluded(&error.to_string())),
-        };
-        if !is_bzi(&path) {
-            return Err(excluded("module must resolve to a .bzi file"));
+        let path = canonical_destination(&requested).map_err(|err| excluded(&err.to_string()))?;
+        if !path.starts_with(root) || !is_bzi(&path) {
+            return Err(excluded(
+                "module must resolve to a .bzi file inside the recipe directory",
+            ));
+        }
+        let parent = path.parent().expect("module parent");
+        if fs::canonicalize(parent).as_deref().ok() != Some(parent) || !parent.is_dir() {
+            return Err(excluded("module parent must be a canonical directory"));
+        }
+        let metadata = link_metadata(&path).map_err(|error| excluded(&error.to_string()))?;
+        if metadata
+            .as_ref()
+            .is_some_and(|metadata| is_link(metadata) || !metadata.is_file())
+        {
+            return Err(excluded("module target is not a regular file"));
         }
         Ok(Self {
             id: id.into(),
             path,
-            exists,
+            metadata,
         })
     }
 
-    fn recheck(&self, resolver: &FsModuleResolver) -> Result<(), SessionError> {
-        let current = Self::resolve(resolver, &self.id)?;
-        if current.path != self.path || current.exists != self.exists {
-            return Err(disk_changed());
+    pub(super) fn canonical(files: &FsModuleResolver, id: &str) -> Result<Self, SessionError> {
+        let target = Self::resolve(files, id)?;
+        if target.path != files.root_dir().join(id) {
+            return Err(SessionError::new(
+                SessionErrorKind::PathExcluded,
+                format!("{id}: saved module path now redirects to another file"),
+            ));
         }
-        Ok(())
+        Ok(target)
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+    pub(super) fn exists(&self) -> bool {
+        self.metadata.is_some()
     }
 }
 
@@ -101,113 +132,215 @@ fn is_bzi(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("bzi"))
 }
 
-impl ModuleWrite {
-    pub(crate) fn path(&self) -> &Path {
-        &self.target.path
+pub(crate) struct DiskWrite {
+    files: FsModuleResolver,
+    root: NativeRoot,
+    changes: BTreeMap<PathBuf, Change>,
+    before_bytes: usize,
+    aliases: BTreeMap<String, String>,
+    limit: usize,
+}
+
+struct Change {
+    target: Target,
+    before: Option<Vec<u8>>,
+    after: Option<Vec<u8>>,
+}
+
+pub(crate) enum TreeBase<'a> {
+    Edit(&'a [u8]),
+    History(Option<&'a WorkspaceTree>),
+}
+
+impl DiskWrite {
+    pub(crate) fn new(files: &FsModuleResolver, limit: usize) -> Result<Self, SessionError> {
+        Ok(Self {
+            files: files.clone(),
+            root: NativeRoot::new(files.root_dir())?,
+            changes: BTreeMap::new(),
+            before_bytes: 0,
+            aliases: BTreeMap::new(),
+            limit,
+        })
     }
 
-    pub(crate) fn prepare(
-        entry: &Path,
-        binding: Option<&DiskRecipeBinding>,
-        path: &str,
-        content: &str,
-        budget: &SessionBudget,
+    fn add(
+        &mut self,
+        target: Target,
+        after: Option<&[u8]>,
+        allow_change: bool,
         control: &SessionControl,
-    ) -> Result<ModulePreparation, SessionError> {
-        if binding.is_some_and(|binding| binding.entry != entry) {
-            return Err(invalid(
-                "write_module requires the authorized entry to match its disk binding",
-            ));
+    ) -> Result<(), SessionError> {
+        let before = target
+            .exists()
+            .then(|| {
+                read_bytes(
+                    &target.path,
+                    self.limit.saturating_sub(self.before_bytes),
+                    control,
+                )
+            })
+            .transpose()?;
+        if !allow_change && before.as_deref() != after {
+            return Err(disk_changed());
         }
-        let params = binding.map_or(&[][..], |binding| binding.params.as_slice());
-        let resolver = workspace(entry)?;
-        let target = Target::resolve(&resolver, path.strip_prefix("./").unwrap_or(path))?;
-        let mut capture = Capture::new(&resolver, budget, control);
-        capture.overlay = Some((&target.id, &target.path, content));
-        let original = target
-            .exists
-            .then(|| read_bytes(&target.path, capture.limit, control))
-            .transpose()?;
-        let entry_bytes = (target.path != entry)
-            .then(|| read_bytes(entry, capture.limit, control))
-            .transpose()?;
-        let source = entry_bytes
-            .as_deref()
-            .map_or(Ok(content), std::str::from_utf8);
-        let parsed = match source {
-            Ok(text) => capture
-                .parse(text, params, budget)
-                .map(|parsed| (text, parsed))
-                .map_err(|error| {
-                    DiskRecipeDiagnostic::from_disk_error(&entry_name(entry), error, control)
-                }),
-            Err(error) => Err(Ok(DiskRecipeDiagnostic::invalid_utf8(entry, error))),
-        };
-        let tracked =
-            target.path == entry || capture.sources.borrow().files.contains_key(&target.path);
-        let (revision, mut sources) = if tracked {
-            let (text, parsed) = match parsed {
-                Ok(parsed) => parsed,
-                Err(error) => return Ok(ModulePreparation::Invalid(error?)),
-            };
-            let snapshot = capture.snapshot(entry, text, params, budget, parsed)?;
-            if matches!(
-                DiskRecipeSnapshot::observe(entry, binding, budget, control)?,
-                DiskRecipeObservation::Changed(_)
-            ) {
+        self.before_bytes += before.as_ref().map_or(0, Vec::len);
+        self.changes.insert(
+            target.path.clone(),
+            Change {
+                target,
+                before,
+                after: after.map(<[u8]>::to_vec),
+            },
+        );
+        Ok(())
+    }
+
+    pub(crate) fn include_tree(
+        &mut self,
+        tree: &WorkspaceTree,
+        base: TreeBase<'_>,
+        control: &SessionControl,
+    ) -> Result<(), SessionError> {
+        let entry = &tree.binding.entry;
+        self.aliases.clone_from(&tree.aliases);
+        for (path, bytes) in &tree.sources {
+            let target = Target::canonical(&self.files, path)?;
+            if let Some(change) = self.changes.get_mut(&target.path) {
+                if change.after.as_deref() != Some(bytes) {
+                    return Err(disk_changed());
+                }
+                continue;
+            }
+            let is_entry = target.path == *entry;
+            let destination = target.path.clone();
+            self.add(
+                target,
+                Some(bytes),
+                is_entry || matches!(base, TreeBase::History(_)),
+                control,
+            )?;
+            let before = self.changes[&destination].before.as_deref();
+            match base {
+                TreeBase::Edit(entry_before) if is_entry && before != Some(entry_before) => {
+                    return Err(disk_changed());
+                }
+                TreeBase::History(current)
+                    if !is_entry
+                        && current.is_none_or(|tree| !tree.sources.contains_key(path))
+                        && before.is_some()
+                        && before != Some(bytes)
+                        && before
+                            != tree.originals.get(path).and_then(|bytes| bytes.as_deref()) =>
+                {
+                    return Err(disk_changed());
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn watch_entry(
+        &mut self,
+        entry: &Path,
+        before: &[u8],
+        control: &SessionControl,
+    ) -> Result<(), SessionError> {
+        let name = relative_path(self.files.root_dir(), entry)?;
+        self.add(
+            Target::canonical(&self.files, &name)?,
+            Some(before),
+            false,
+            control,
+        )
+    }
+
+    pub(crate) fn preserve_originals(&self, tree: &mut WorkspaceTree) -> Result<(), SessionError> {
+        let mut remaining = self.limit;
+        for before in tree.originals.values().flatten() {
+            remaining = remaining
+                .checked_sub(before.len())
+                .ok_or_else(originals_budget)?;
+        }
+        for change in self
+            .changes
+            .values()
+            .filter(|change| change.before != change.after)
+        {
+            let id = relative_path(self.files.root_dir(), &change.target.path)?;
+            if let std::collections::btree_map::Entry::Vacant(entry) = tree.originals.entry(id) {
+                remaining = remaining
+                    .checked_sub(change.before.as_ref().map_or(0, Vec::len))
+                    .ok_or_else(originals_budget)?;
+                entry.insert(change.before.clone());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn restore_extras(
+        &mut self,
+        current: Option<&WorkspaceTree>,
+        wanted: &WorkspaceTree,
+        control: &SessionControl,
+    ) -> Result<(), SessionError> {
+        let absent: BTreeSet<_> = wanted
+            .binding
+            .written_paths
+            .iter()
+            .filter(|path| !wanted.sources.contains_key(*path))
+            .collect();
+        let paths: BTreeSet<_> = current
+            .into_iter()
+            .flat_map(|tree| tree.originals.keys())
+            .chain(absent.iter().copied())
+            .filter(|path| !wanted.sources.contains_key(*path))
+            .collect();
+        for id in paths {
+            if !self
+                .files
+                .root_dir()
+                .join(id)
+                .parent()
+                .is_some_and(Path::exists)
+            {
+                continue;
+            }
+            let target = Target::canonical(&self.files, id)?;
+            let must_be_absent = absent.contains(id);
+            let known = current.and_then(|tree| tree.sources.get(id));
+            if !target.exists() || known.is_none() {
+                if must_be_absent {
+                    self.add(target, None, false, control)?;
+                }
+                continue;
+            }
+            let current_bytes = read_bytes(
+                &target.path,
+                self.limit.saturating_sub(self.before_bytes),
+                control,
+            )?;
+            if known == Some(&current_bytes) {
+                let after = if must_be_absent {
+                    None
+                } else {
+                    current.and_then(|tree| tree.originals[id].clone())
+                };
+                self.before_bytes += current_bytes.len();
+                self.changes.insert(
+                    target.path.clone(),
+                    Change {
+                        target,
+                        before: Some(current_bytes),
+                        after,
+                    },
+                );
+            } else if must_be_absent {
                 return Err(disk_changed());
             }
-            let inputs = snapshot.input_paths().map(Path::to_owned).collect();
-            let revision = ModuleRevision {
-                binding: snapshot.binding,
-                replacement: snapshot.replacement,
-                inputs,
-            };
-            (Some(Box::new(revision)), snapshot.sources)
-        } else {
-            if let Err(error) = parsed {
-                let diagnostic = error?;
-                if binding.is_some_and(|binding| {
-                    binding.module_paths.iter().any(|id| {
-                        id == &target.id
-                            || confined_path(&resolver, id).is_ok_and(|path| path == target.path)
-                    })
-                }) {
-                    return Ok(ModulePreparation::Invalid(diagnostic));
-                }
-            }
-            if let Err(error) = format_source_bzi_with_control(
-                content,
-                &budget.model,
-                &TextParseBudget::for_model(&budget.model),
-                bzi_control(control),
-            ) {
-                return Ok(ModulePreparation::Invalid(
-                    DiskRecipeDiagnostic::from_disk_error(&target.id, error, control)?,
-                ));
-            }
-            let mut sources = capture.sources.into_inner();
-            sources.files.insert(
-                entry.to_owned(),
-                entry_bytes.expect("untracked module uses the disk entry"),
-            );
-            (None, sources)
-        };
-        // A not-yet-created import is revalidated by the target itself.
-        if !target.exists {
-            sources.imports.remove(&target.id);
         }
-        sources.files.remove(&target.path);
-        Ok(ModulePreparation::Ready {
-            revision,
-            write: Box::new(Self {
-                target,
-                sources,
-                resolver,
-                original,
-                replacement: content.as_bytes().to_vec(),
-            }),
-        })
+        Ok(())
     }
 
     pub(crate) fn publish(
@@ -215,16 +348,118 @@ impl ModuleWrite {
         control: &SessionControl,
         publish_head: impl FnOnce() -> Result<Option<String>, SessionError>,
     ) -> Result<Option<String>, SessionError> {
-        self.target.recheck(&self.resolver)?;
+        self.check_paths()?;
+        let mut staged = Vec::new();
+        for change in self
+            .changes
+            .values()
+            .filter(|change| change.before != change.after)
+        {
+            self.root.metadata(self.root.path())?;
+            change.check(&self.files, control)?;
+            staged.push((change, change.stage(control)?));
+        }
+        let mut installed = Vec::new();
+        let result = (|| {
+            for (change, (next, backup)) in staged {
+                self.root.metadata(self.root.path())?;
+                change.check(&self.files, control)?;
+                match (next, &backup) {
+                    (Some(next), Some(_)) => next.rename(&change.target.path)?,
+                    (Some(next), None) => next.link_new(&change.target.path)?,
+                    (None, _) => fs::remove_file(&change.target.path)?,
+                }
+                installed.push((change, backup));
+            }
+            self.check_paths()?;
+            for change in self.changes.values() {
+                if change.before == change.after {
+                    change.check(&self.files, control)?;
+                } else {
+                    change.installed_target(&self.files, control)?;
+                }
+            }
+            let parents: BTreeSet<_> = installed
+                .iter()
+                .map(|(change, _)| change.target.path.parent().expect("module parent"))
+                .collect();
+            for parent in parents {
+                sync_dir(parent)?;
+            }
+            control.check()?;
+            publish_head()
+        })();
+        if let Err(mut error) = result {
+            for (change, backup) in installed.into_iter().rev() {
+                if let Err(restore) = self
+                    .root
+                    .metadata(self.root.path())
+                    .and_then(|_| change.restore(&self.files, backup))
+                {
+                    error.message.push_str(&format!(
+                        "; restoring {} failed: {restore}",
+                        change.target.id
+                    ));
+                }
+            }
+            return Err(error);
+        }
+        result
+    }
+
+    fn check_paths(&self) -> Result<(), SessionError> {
+        self.root.metadata(self.root.path())?;
+        for (id, path) in &self.aliases {
+            if Target::resolve(&self.files, id)?.path != self.files.root_dir().join(path) {
+                return Err(disk_changed());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn originals_budget() -> SessionError {
+    SessionError::new(
+        SessionErrorKind::BudgetExceeded,
+        "original workspace bytes exceed the recipe budget",
+    )
+}
+
+impl Change {
+    fn check(
+        &self,
+        files: &FsModuleResolver,
+        control: &SessionControl,
+    ) -> Result<(), SessionError> {
+        control.check()?;
+        let current = Target::resolve(files, &self.target.id)?;
+        let same_target = match (&current.metadata, &self.target.metadata) {
+            (None, None) => true,
+            (Some(current), Some(before)) => {
+                same_identity(current, before) && current.permissions() == before.permissions()
+            }
+            _ => false,
+        };
+        if current.path != self.target.path || !same_target {
+            return Err(disk_changed());
+        }
+        if let Some(before) = &self.before
+            && read_bytes(&current.path, before.len(), control)? != *before
+        {
+            return Err(disk_changed());
+        }
+        Ok(())
+    }
+
+    fn stage(
+        &self,
+        control: &SessionControl,
+    ) -> Result<(Option<TempFile>, Option<TempFile>), SessionError> {
         let path = &self.target.path;
-        let dir = path.parent().expect("module parent");
-        let permissions = self
-            .target
-            .exists
-            .then(|| fs::metadata(path).map(|metadata| metadata.permissions()))
-            .transpose()?;
+        let parent = path.parent().expect("module parent");
+        let permissions = self.target.metadata.as_ref().map(fs::Metadata::permissions);
         let stage = |source: &[u8]| -> Result<TempFile, SessionError> {
-            let (temp, mut file) = TempFile::unique(dir, "baozi-module")?;
+            let (temp, mut file) = TempFile::unique(parent, "baozi-module")?;
             if let Some(permissions) = &permissions {
                 file.set_permissions(permissions.clone())?;
             }
@@ -232,41 +467,45 @@ impl ModuleWrite {
             temp.sync(&file)?;
             Ok(temp)
         };
-        let next = stage(&self.replacement)?;
-        let backup = self.original.as_deref().map(stage).transpose()?;
-        self.sources.check_current(&self.resolver, control)?;
-        self.target.recheck(&self.resolver)?;
-        if let Some(original) = &self.original
-            && read_bytes(path, original.len(), control)? != *original
+        Ok((
+            self.after.as_deref().map(stage).transpose()?,
+            self.before.as_deref().map(stage).transpose()?,
+        ))
+    }
+
+    fn installed_target(
+        &self,
+        files: &FsModuleResolver,
+        control: &SessionControl,
+    ) -> Result<Target, SessionError> {
+        let path = &self.target.path;
+        let id = relative_path(files.root_dir(), path)?;
+        let target = Target::canonical(files, &id)?;
+        if target.exists() != self.after.is_some() {
+            return Err(disk_changed());
+        }
+        if let Some(after) = &self.after
+            && read_bytes(path, after.len(), control)? != *after
         {
             return Err(disk_changed());
         }
-        control.check()?;
-        if backup.is_some() {
-            next.rename(path)?;
-        } else {
-            next.link_new(path)?;
-        }
-        match publish_head() {
-            Ok(warning) => Ok(warning),
-            Err(error) => {
-                // Avoid undoing a distinct disk edit that arrived after publication.
-                if read_bytes(path, self.replacement.len(), &SessionControl::default())
-                    .is_ok_and(|current| current == self.replacement)
-                {
-                    let restored = match backup {
-                        Some(backup) => backup.rename(path),
-                        None => fs::remove_file(path).map_err(SessionError::from),
-                    };
-                    restored.map_err(|restore| {
-                        SessionError::new(
-                            restore.kind,
-                            format!("{error}; restoring the module failed: {restore}"),
-                        )
-                    })?;
-                }
-                Err(error)
-            }
-        }
+        Ok(target)
+    }
+
+    fn restore(
+        &self,
+        files: &FsModuleResolver,
+        backup: Option<TempFile>,
+    ) -> Result<(), SessionError> {
+        // Preserve an intervening edit by a separate disk writer.
+        let target = self.installed_target(files, &SessionControl::default())?;
+        let path = &target.path;
+        match (backup, target.exists()) {
+            (Some(backup), true) => backup.rename(path),
+            (Some(backup), false) => backup.link_new(path),
+            (None, true) => fs::remove_file(path).map_err(SessionError::from),
+            (None, false) => Ok(()),
+        }?;
+        sync_dir(path.parent().expect("module parent"))
     }
 }

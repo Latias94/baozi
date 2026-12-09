@@ -8,13 +8,18 @@ use crate::{GateFailure, SessionHead, SessionReceipt};
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 mod native;
+mod tree;
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-pub(crate) use native::{Capture, ModulePreparation, ModuleWrite, entry_name, workspace};
+pub(crate) use native::{
+    Capture, DiskWrite, SourceBatch, TreeBase, disk_changed, entry_name, relative_path, workspace,
+};
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub use native::{DiskRecipeObservation, DiskRecipeSnapshot};
+pub(crate) use tree::SavedWorkspace;
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+pub(crate) use tree::WorkspaceTree;
 
-/// Local recipe entry and most recently absorbed disk contents for an attached store.
-/// History navigation while the disk is broken invalidates the verified fingerprint.
+/// Local recipe entry and most recently verified disk contents for an attached store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiskRecipeBinding {
@@ -27,6 +32,9 @@ pub struct DiskRecipeBinding {
     /// Root-relative import IDs from the last verified graph, with `/` separators.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub module_paths: Vec<String>,
+    /// Canonical relative paths explicitly authored by module edits, including unused modules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub written_paths: Vec<String>,
 }
 
 /// A located failure in BZI source submitted to a session or observed on disk.

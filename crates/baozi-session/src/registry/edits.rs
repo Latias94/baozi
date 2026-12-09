@@ -31,13 +31,13 @@ pub(crate) fn entries() -> Vec<Operation> {
         ),
         make(
             "write_module",
-            "Write the bound entry or a local .bzi module atomically. Unused modules are syntax-checked and other writes verify the full recipe. Use as the only edit operation",
+            "Write a relative .bzi file in a bound --recipe workspace. Batch module writes for joint validation and atomic write-through. Unused modules are syntax-checked",
             vec![req("path", text()), req("content", text())],
             json!({"path": "./part.bzi", "content": "bzi 1\npart block() -> shape { box(10mm, 10mm, 20mm) }\n"}),
         ),
         make(
             "set_param",
-            "Change one explicit override on the attached template",
+            "Change one explicit override on the attached template, including the root of a multi-module BZI recipe",
             vec![name(), req("value", payloads::param_value())],
             json!({"name": "width", "value": 1.25}),
         ),

@@ -52,6 +52,8 @@ impl ReadLength {
 pub enum ObjectKind {
     /// Captured recipe source, parameters, and asset lock.
     RecipeRev,
+    /// Raw bytes of a module captured by a workspace commit.
+    RecipeSource,
     /// Record on the committed history chain.
     Commit,
     /// Captured asset dependency bytes.
@@ -70,6 +72,7 @@ impl ObjectKind {
     fn tag(self) -> &'static [u8] {
         match self {
             Self::RecipeRev => b"recipe_rev",
+            Self::RecipeSource => b"recipe_source",
             Self::Commit => b"commit",
             Self::Asset => b"asset",
             Self::Artifact => b"artifact",

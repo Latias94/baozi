@@ -7,7 +7,6 @@ use baozi_model::material::MaterialDef;
 use baozi_model::recipe::text::{ParsedBziRecipe, TextError};
 use baozi_model::recipe::{
     AnimationTrackDef, InstanceNode, MotionDef, NodeDef, ParamValue, TemplateBudget, TransformDef,
-    UpAxis,
 };
 use baozi_model::rig::SkeletonDef;
 use baozi_model::texture::TextureDef;
@@ -34,7 +33,7 @@ mod slots;
 pub(crate) mod tests;
 
 pub use patch::apply_patch_def_field;
-pub(crate) use recipe_source::{WorkspaceSource, decode_bzi_source};
+pub(crate) use recipe_source::{BziModules, WorkspaceSource, decode_bzi_source};
 use slots::MaterialSlots;
 
 /// Selects a root in the ordered list before the operation runs.
@@ -317,7 +316,9 @@ pub(crate) struct EditCandidate {
     pub(crate) refresh_assets: bool,
     pub(crate) compile_profile: CompileProfile,
     template_source_json: Option<String>,
-    template_bzi_source: Option<String>,
+    pub(crate) template_bzi_source: Option<String>,
+    pub(crate) bzi_modules: Option<BziModules>,
+    template_detach_reason: Option<String>,
     pub(crate) bzi_expansion: Option<ParsedBziRecipe>,
     bzi_activated_refs: BTreeSet<String>,
     param_overrides: BTreeMap<String, ParamValue>,
@@ -336,6 +337,8 @@ impl EditCandidate {
             recipe_canonical_json: self.recipe_canonical_json,
             template_source_json: self.template_source_json,
             template_bzi_source: self.template_bzi_source,
+            bzi_modules: self.bzi_modules,
+            template_detach_reason: self.template_detach_reason,
             param_overrides: self.param_overrides,
             resolved_params: self.resolved_params,
             asset_lock,
@@ -357,26 +360,22 @@ impl EditCandidate {
         self.recipe = resolved.recipe;
         self.template_source_json = resolved.had_template_markers.then(|| source.into_owned());
         self.template_bzi_source = None;
+        self.bzi_modules = None;
+        self.template_detach_reason = None;
         self.bzi_expansion = None;
         self.param_overrides.clone_from(overrides);
         self.resolved_params = resolved.resolved_params;
         Ok(())
     }
 
-    fn install_bzi(&mut self, mut parsed: ParsedBziRecipe) {
-        self.recipe = std::mem::take(&mut parsed.resolved.recipe);
-        self.param_overrides = std::mem::take(&mut parsed.param_overrides);
-        self.resolved_params = std::mem::take(&mut parsed.resolved.resolved_params);
-        self.template_source_json = None;
-        self.bzi_expansion = Some(parsed);
-    }
-
     fn detach_template(&mut self) {
         const CODE: &str = "session.template_detached";
         let json = self.template_source_json.take();
         let bzi = self.template_bzi_source.take();
+        self.bzi_modules = None;
         self.bzi_expansion = None;
         if json.is_some() || bzi.is_some() {
+            self.template_detach_reason = Some("structural_edit".into());
             self.param_overrides.clear();
             self.resolved_params.clear();
             if !self
@@ -397,10 +396,12 @@ pub(crate) fn locate_bzi_error(
     parsed: &ParsedBziRecipe,
     source: &str,
     error: &ModelError,
-) -> String {
-    let mut error: TextError = parsed.annotate_error(error.clone());
-    error.position = error.span.and_then(|span| span.start_position(source));
-    error.to_string()
+) -> TextError {
+    let mut error = parsed.annotate_error(error.clone());
+    if error.position.is_none() && error.module_id().is_none() {
+        error.position = error.span.and_then(|span| span.start_position(source));
+    }
+    error
 }
 
 #[cfg(test)]
@@ -438,6 +439,8 @@ pub(crate) fn apply_ops_with_control(
         compile_profile: baseline.map_or_else(CompileProfile::default, |rev| rev.compile_profile),
         template_source_json: baseline.and_then(|rev| rev.template_source_json.clone()),
         template_bzi_source: baseline.and_then(|rev| rev.template_bzi_source.clone()),
+        bzi_modules: baseline.and_then(|rev| rev.bzi_modules.clone()),
+        template_detach_reason: baseline.and_then(|rev| rev.template_detach_reason.clone()),
         bzi_expansion: None,
         bzi_activated_refs: BTreeSet::new(),
         param_overrides: baseline.map_or_else(BTreeMap::new, |rev| rev.param_overrides.clone()),
@@ -462,24 +465,14 @@ pub(crate) fn apply_ops_with_control(
                     }
                     Some(b'"') => {
                         let source = decode_bzi_source(recipe, budget.model.max_recipe_bytes)?;
-                        let parsed = bzi_budget.expand(
-                            &source,
+                        candidate.replace_bzi(
+                            source,
                             params,
-                            UpAxis::PosZ,
                             &budget.templates,
+                            bzi_budget,
                             control,
                             workspace,
                         )?;
-                        candidate.install_bzi(parsed);
-                        if workspace.is_some_and(|workspace| workspace.loaded_import.get()) {
-                            // Keep revisions rebuildable without the workspace files.
-                            candidate.template_bzi_source = None;
-                            candidate.bzi_expansion = None;
-                            candidate.param_overrides.clear();
-                            candidate.resolved_params.clear();
-                        } else {
-                            candidate.template_bzi_source = Some(source);
-                        }
                     }
                     _ => {
                         return Err(invalid_edit(
@@ -493,19 +486,23 @@ pub(crate) fn apply_ops_with_control(
             EditOp::SetParam { name, value } => {
                 let mut overrides = candidate.param_overrides.clone();
                 overrides.insert(name.clone(), value.clone());
-                if let Some(source) = &candidate.template_bzi_source {
-                    let parsed = bzi_budget.expand(
-                        source,
+                if candidate.template_bzi_source.is_some() {
+                    candidate.set_bzi_params(
                         &overrides,
-                        candidate.recipe.up_axis,
                         &budget.templates,
+                        bzi_budget,
                         control,
-                        None,
+                        workspace,
                     )?;
-                    candidate.track_bzi_asset_activations(parsed.recipe());
-                    candidate.install_bzi(parsed);
                 } else {
-                    let source = candidate.template_source_json.take().ok_or_else(detached)?;
+                    let source = candidate.template_source_json.take().ok_or_else(|| {
+                        detached_with_reason(
+                            candidate
+                                .template_detach_reason
+                                .as_deref()
+                                .unwrap_or(NO_TEMPLATE),
+                        )
+                    })?;
                     candidate.resolve_json(
                         source.into(),
                         &overrides,
@@ -562,7 +559,7 @@ pub(crate) fn apply_ops_with_control(
         references::validate(
             &candidate.recipe,
             &budget.model,
-            Some(&|error| locate_bzi_error(parsed, source, error)),
+            Some(&|error| locate_bzi_error(parsed, source, error).to_string()),
         )?;
     } else {
         references::validate(&candidate.recipe, &budget.model, format_recipe_error)?;
@@ -731,8 +728,20 @@ fn invalid_edit(message: impl std::fmt::Display) -> SessionError {
 }
 
 pub(crate) fn detached() -> SessionError {
+    detached_with_reason(NO_TEMPLATE)
+}
+
+pub(crate) const NO_TEMPLATE: &str = "no_authored_template";
+
+fn detached_with_reason(reason: &str) -> SessionError {
+    let cause = match reason {
+        "structural_edit" => "Structural edits detached the recipe template.",
+        _ => "The recipe has no authored template.",
+    };
     SessionError::new(
         SessionErrorKind::TemplateDetached,
-        "recipe has no attached template",
+        format!(
+            "{cause} Use replace_recipe with a BZI source or JSON template declaring the parameter, then retry."
+        ),
     )
 }

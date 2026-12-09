@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::bounded_bytes::BoundedBytes;
+use crate::edit::BziModules;
 use crate::{
     AssetLockManifest, CheckoutRecipeFormat, ImportPolicyRecord, SessionBudget, SessionControl,
     SessionError, SessionErrorKind,
@@ -137,6 +138,9 @@ pub struct RecipeRevision {
     pub template_source_json: Option<String>,
     /// Exact attached BZI document, including trivia and embedded overrides.
     pub template_bzi_source: Option<String>,
+    pub(crate) bzi_modules: Option<BziModules>,
+    /// Reason recorded when an edit detached the authored template.
+    pub template_detach_reason: Option<String>,
     /// Explicit overrides with the caller's original types and values.
     pub param_overrides: BTreeMap<String, ParamValue>,
     /// Effective values for all declared parameters, including unused defaults.
@@ -165,6 +169,10 @@ struct RecipeRevisionWire {
     template_source_json: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     template_bzi_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bzi_modules: Option<BziModules>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    template_detach_reason: Option<String>,
     #[serde(with = "params::map")]
     param_overrides: BTreeMap<String, ParamValue>,
     #[serde(with = "params::map")]
@@ -201,12 +209,26 @@ impl RecipeRevision {
                 "recipe revision has both JSON and BZI templates",
             ));
         }
+        if self.bzi_modules.is_some() && self.template_bzi_source.is_none() {
+            return Err(crate::error::corrupt(
+                "recipe revision has modules without a BZI template",
+            ));
+        }
         Ok(())
     }
 
     /// Returns whether an authored template is available for checkout or parameter edits.
     pub fn template_attached(&self) -> bool {
         self.template_source_json.is_some() || self.template_bzi_source.is_some()
+    }
+
+    /// Explains why the revision has no editable template, including legacy revisions.
+    pub fn template_detach_reason(&self) -> Option<&str> {
+        (!self.template_attached()).then(|| {
+            self.template_detach_reason
+                .as_deref()
+                .unwrap_or(crate::edit::NO_TEMPLATE)
+        })
     }
 
     /// Preview BZI re-expansion after applying explicit overrides to this revision's map.
@@ -234,7 +256,9 @@ impl RecipeRevision {
             self.recipe(&budget.model)?.up_axis,
             &budget.templates,
             bzi_control(control),
-            None,
+            self.bzi_modules
+                .as_ref()
+                .map(|modules| modules as &dyn baozi_model::recipe::text::SourceResolver),
         )
     }
 
