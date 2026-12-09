@@ -70,38 +70,99 @@ pub(super) fn for_delivery(
         .chain(source_bounds.max)
         .map(f64::abs)
         .fold(0.0, f64::max) as f32;
-    let step = f64::from(magnitude.next_up()) - f64::from(magnitude);
-    if step.is_finite() && step > 0.0 {
+    let base_step = f64::from(magnitude.next_up()) - f64::from(magnitude);
+    if base_step.is_finite() && base_step > 0.0 {
         let candidates = if contains_source {
             points(&[], &hull.vertices)
         } else {
             source.clone()
         };
-        let step = 8.0 * step;
-        let corners = (0..product(candidates.len(), 8)?).map(|i| {
-            let origin = candidates.clone().nth(i / 8).expect("valid lattice cell");
-            std::array::from_fn(|axis| {
-                let value = origin[axis] / step;
-                let bound = if i & (1 << axis) == 0 {
-                    value.floor()
-                } else {
-                    value.ceil()
-                };
-                bound * step
-            })
-        });
-        let repaired = build(corners, ledger, control)?;
-        let bytes = bytes(&repaired);
-        ledger.charge_memory(bytes)?;
-        repaired.verify(source.clone(), ledger, control)?;
-        let stable = stable_in_f32(&repaired, ledger, control)?;
-        ledger.release_memory(bytes);
-        if stable {
-            return Ok(repaired);
+        for scale in [8.0, 64.0, 512.0] {
+            let step = scale * base_step;
+            let corners = (0..product(candidates.len(), 8)?).map(|i| {
+                let origin = candidates.clone().nth(i / 8).expect("valid lattice cell");
+                std::array::from_fn(|axis| {
+                    let value = origin[axis] / step;
+                    let bound = if i & (1 << axis) == 0 {
+                        value.floor()
+                    } else {
+                        value.ceil()
+                    };
+                    bound * step
+                })
+            });
+            let repaired = match build(corners, ledger, control) {
+                Ok(repaired) => repaired,
+                Err(error) if error.kind == ModelErrorKind::InvalidRecipe => continue,
+                Err(error) => return Err(error),
+            };
+            let bytes = bytes(&repaired);
+            ledger.charge_memory(bytes)?;
+            let ok = encloses(
+                &repaired.vertices,
+                &repaired.faces,
+                source.clone(),
+                ledger,
+                control,
+            )? && stable_in_f32(&repaired, ledger, control)?;
+            ledger.release_memory(bytes);
+            if ok {
+                return Ok(repaired);
+            }
         }
+    }
+    if let Some(boxed) = bounds_fallback(source_bounds, source.clone(), ledger, control)? {
+        return Ok(boxed);
     }
     hull.verify(source, ledger, control)?;
     Ok(hull)
+}
+
+fn bounds_fallback(
+    bounds: Aabb64,
+    source: impl ExactSizeIterator<Item = Vec3D> + Clone,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<Option<Hull>, ModelError> {
+    let min = bounds.min.map(|value| {
+        let rounded = value as f32;
+        f64::from(if f64::from(rounded) > value {
+            rounded.next_down()
+        } else {
+            rounded
+        })
+    });
+    let max = bounds.max.map(|value| {
+        let rounded = value as f32;
+        f64::from(if f64::from(rounded) < value {
+            rounded.next_up()
+        } else {
+            rounded
+        })
+    });
+    if !min.into_iter().chain(max).all(f64::is_finite) {
+        return Ok(None);
+    }
+    let corners = (0..8).map(|bits| {
+        std::array::from_fn(|axis| {
+            if bits & (1 << axis) == 0 {
+                min[axis]
+            } else {
+                max[axis]
+            }
+        })
+    });
+    let hull = match build(corners, ledger, control) {
+        Ok(hull) => hull,
+        Err(error) if error.kind == ModelErrorKind::InvalidRecipe => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let bytes = bytes(&hull);
+    ledger.charge_memory(bytes)?;
+    let ok = encloses(&hull.vertices, &hull.faces, source, ledger, control)?
+        && stable_in_f32(&hull, ledger, control)?;
+    ledger.release_memory(bytes);
+    Ok(ok.then_some(hull))
 }
 
 fn point_bounds(

@@ -1,4 +1,7 @@
-use std::fs::{self, File, TryLockError};
+#[cfg(unix)]
+use std::fs::File;
+use std::fs::{self, TryLockError};
+#[cfg(unix)]
 use std::io;
 use std::sync::mpsc;
 use std::thread;

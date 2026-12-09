@@ -1,5 +1,5 @@
 use std::fs::{File, Metadata, OpenOptions, TryLockError};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -9,10 +9,18 @@ use super::super::paths::{NativeRoot, excluded, has_multiple_links, same_identit
 use super::{Guard, conflict};
 
 pub(super) const DIRECTORY_LOCK: &str = ".baozi-materialize.lock";
+const SESSION_LOCK_MARKER: &[u8] = b"baozi-session-materialize-lock\n";
+#[cfg(not(unix))]
+const DIRECTORY_LOCK_MARKER: &[u8] = b"baozi-directory-materialize-lock\n";
 
 pub(super) fn acquire_lock(session: &Path, control: &SessionControl) -> Result<File, SessionError> {
     let root = NativeRoot::new(session)?;
-    lock_regular_file(&root, &root.path().join("MATERIALIZE.lock"), control)
+    lock_regular_file(
+        &root,
+        &root.path().join("MATERIALIZE.lock"),
+        SESSION_LOCK_MARKER,
+        control,
+    )
 }
 
 pub(super) fn lock_directory(
@@ -40,7 +48,7 @@ pub(super) fn lock_directory(
     let file = {
         let lock = path.join(DIRECTORY_LOCK);
         guard.inspect(&lock)?;
-        lock_regular_file(&guard.root, &lock, control)?
+        lock_regular_file(&guard.root, &lock, DIRECTORY_LOCK_MARKER, control)?
     };
     if !guard
         .inspect(path)?
@@ -57,6 +65,7 @@ pub(super) fn lock_directory(
 fn lock_regular_file(
     root: &NativeRoot,
     path: &Path,
+    marker: &[u8],
     control: &SessionControl,
 ) -> Result<File, SessionError> {
     let inspect = || {
@@ -67,7 +76,10 @@ fn lock_regular_file(
     let mut options = OpenOptions::new();
     options.read(true).write(true);
     let file = match options.clone().create_new(true).open(path) {
-        Ok(file) => file,
+        Ok(mut file) => {
+            file.write_all(marker)?;
+            file
+        }
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {
             inspect()?;
             options.open(path)?

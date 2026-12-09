@@ -195,7 +195,7 @@ def verify_tools_frame(frame: bytes) -> None:
     actions = (
         None,
         ["status", "log", "checkpoint_create", "checkpoint_list", "checkpoint_delete", "undo", "redo", "rollback"],
-        ["describe", "summary", "inspect", "lint", "diff", "read_artifact", "render"],
+        ["describe", "summary", "status", "inspect", "lint", "validate", "diff", "read_artifact", "render"],
         ["build", "materialize"],
     )
     for tool, name, expected in zip(tools, names, actions):

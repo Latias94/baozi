@@ -204,23 +204,30 @@ def test_bzi_exception_retains_signed_loop_indices(entry):
 
 
 def test_compile_bzi_can_cancel_active_expansion():
-    # Keep optimized lowering active long enough for the cancellation thread to run.
+    # Keep optimized lowering active long enough for the cancellation thread to run even on fast CPUs.
     definitions = "\n".join(f"        piece_{kind}_{{i}}_{{j}} = box(size, 1m, 1m)" for kind in range(8))
-    source = f"""bzi 1
+    cols = 16
+    while True:
+        source = f"""bzi 1
 param size: length = 1m
 for i in 0..240 {{
-    for j in 0..16 {{
+    for j in 0..{cols} {{
 {definitions}
     }}
 }}
 assert false, "expansion reached the end"
 """
-    budget = {"max_nodes": 32_768, "max_recipe_bytes": 8 << 20}
-    started = time.perf_counter()
-    with pytest.raises(BaoziModelError, match="expansion reached the end"):
-        model.compile_recipe_text(source, budget=budget)
-    baseline = time.perf_counter() - started
-    delay = max(0.005, min(0.2, baseline * 0.35))
+        nodes = 240 * cols * 8
+        budget = {"max_nodes": nodes + 2048, "max_recipe_bytes": max(8 << 20, nodes * 512)}
+        text_budget = {"max_eval_steps": max(262_144, nodes * 16)}
+        started = time.perf_counter()
+        with pytest.raises(BaoziModelError, match="expansion reached the end"):
+            model.compile_recipe_text(source, budget=budget, text_budget=text_budget)
+        baseline = time.perf_counter() - started
+        if baseline >= 0.08 or cols >= 128:
+            break
+        cols *= 2
+    delay = max(0.002, min(0.15, baseline * 0.25))
 
     token = CancellationToken()
     ready = threading.Event()
@@ -240,7 +247,13 @@ assert false, "expansion reached the end"
     worker.start()
     try:
         with pytest.raises(BaoziCancelledError) as failure:
-            model.compile_recipe_text(source, params=Overrides(size=1.0), budget=budget, cancellation=token)
+            model.compile_recipe_text(
+                source,
+                params=Overrides(size=1.0),
+                budget=budget,
+                text_budget=text_budget,
+                cancellation=token,
+            )
         assert failure.value.code == "model.cancelled"
     finally:
         ready.set()

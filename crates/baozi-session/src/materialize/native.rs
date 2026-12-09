@@ -526,7 +526,7 @@ fn protect_session(
     }
     #[cfg(not(unix))]
     if let Some(metadata) = metadata.filter(|metadata| metadata.is_file())
-        && session_file_may_alias(session, metadata)?
+        && session_file_may_alias(session, destination, metadata)?
     {
         return Err(excluded(
             destination,
@@ -537,9 +537,14 @@ fn protect_session(
 }
 
 #[cfg(not(unix))]
-fn session_file_may_alias(session: &Path, destination: &Metadata) -> Result<bool, SessionError> {
+fn session_file_may_alias(
+    session: &Path,
+    destination_path: &Path,
+    destination: &Metadata,
+) -> Result<bool, SessionError> {
     // Stable std does not expose Windows file indices or hard-link counts. A matching
-    // metadata signature in the protected tree is sufficient to exclude a destination.
+    // metadata signature in the protected tree is sufficient to exclude a destination,
+    // except when small readable files prove distinct contents.
     if !link_metadata(session)?.is_some_and(|metadata| metadata.is_dir()) {
         return Ok(false);
     }
@@ -554,6 +559,17 @@ fn session_file_may_alias(session: &Path, destination: &Metadata) -> Result<bool
             if metadata.is_dir() {
                 pending.push(entry.path());
             } else if metadata.is_file() && same_version(destination, &metadata) {
+                if destination.len() > 0 && destination.len() <= 4096 {
+                    let Ok(dest_bytes) = fs::read(destination_path) else {
+                        return Ok(true);
+                    };
+                    let Ok(entry_bytes) = fs::read(entry.path()) else {
+                        return Ok(true);
+                    };
+                    if dest_bytes != entry_bytes {
+                        continue;
+                    }
+                }
                 return Ok(true);
             }
         }
