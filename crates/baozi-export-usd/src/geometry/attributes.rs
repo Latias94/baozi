@@ -1,11 +1,13 @@
 use std::ops::Range;
 
-use baozi_core::{AttributeDomain, ColorInterpretation, Primitive, TexcoordValues};
+use baozi_core::{AttributeDomain, ColorInterpretation, Primitive, TangentBasis, TexcoordValues};
 
 use baozi_export::{ExportContext, ExportError};
 
 use super::super::layer::{Field, Prim, Value};
-use super::{Part, UvWidth, checkpoint, face_sizes, uv_primvar_name, uv_widths};
+use super::{
+    Part, UvWidth, checkpoint, face_sizes, supported_tangents, uv_primvar_name, uv_widths,
+};
 
 mod normals;
 
@@ -17,8 +19,55 @@ pub(super) fn write(
     ctx: &mut ExportContext<'_>,
 ) -> Result<(), ExportError> {
     normals::write(prim, parts, points, ctx)?;
+    write_tangents(prim, parts, ctx)?;
     write_uvs(prim, parts, flip_v, ctx)?;
     write_colors(prim, parts, ctx)
+}
+
+fn write_tangents(
+    prim: &mut Prim,
+    parts: &[Part<'_>],
+    ctx: &mut ExportContext<'_>,
+) -> Result<(), ExportError> {
+    const NAME: &str = "primvars:tangents";
+    let Some(domain) = layout(
+        parts,
+        NAME,
+        |part| supported_tangents(part).map(|stream| stream.domain),
+        false,
+        ctx,
+    )?
+    else {
+        return Ok(());
+    };
+
+    let mut bases = parts
+        .iter()
+        .filter_map(|part| supported_tangents(part.primitive).map(|stream| stream.basis));
+    let mut basis = bases.next().expect("layout found a tangent stream");
+    if bases.any(|other| other != basis) {
+        ctx.warn_loss("usd.attribute_basis", "OpenUSD uses one tangent basis per mesh; preserving the values with an unspecified basis")?;
+        basis = TangentBasis::Unknown;
+    }
+    let mut values = attribute_vec(parts, domain);
+    project(
+        parts,
+        domain,
+        |part| supported_tangents(part).map(|stream| (stream.domain, &stream.values)),
+        |values, row| values[row],
+        [0.0, 0.0, 0.0, 1.0],
+        |value| values.push(value),
+        ctx,
+    )?;
+    attribute(prim, NAME, "float4[]", Value::Vec4s(values), domain);
+    // A UV primvar name identifies the source set even if import remaps its index.
+    let basis = match basis {
+        TangentBasis::SignInW => return Ok(()),
+        TangentBasis::MikkTSpace(set) => uv_primvar_name(set as usize),
+        _ => "unknown".into(),
+    };
+    prim.custom_attribute("baozi:tangentBasis", "token", Value::Token(basis));
+    Ok(())
 }
 
 fn write_uvs<'a>(

@@ -75,7 +75,7 @@ pub(in crate::stage) fn collision_filters(
     Ok(())
 }
 
-fn relationship_targets<'a, 'data>(targets: &'a Value<'data>) -> &'a [Value<'data>] {
+pub(super) fn relationship_targets<'a, 'data>(targets: &'a Value<'data>) -> &'a [Value<'data>] {
     match targets {
         Value::Array(targets) => targets,
         target => std::slice::from_ref(target),

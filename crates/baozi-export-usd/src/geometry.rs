@@ -1,6 +1,9 @@
 use std::ops::Range;
 
-use baozi_core::{LogicalMesh, Positions, Primitive, TexcoordValues, TopologyKind};
+use baozi_core::{
+    AttributeDomain, LogicalMesh, Positions, Primitive, TangentAttribute, TexcoordValues,
+    TopologyKind,
+};
 
 use baozi_export::{ExportContext, ExportError};
 
@@ -231,15 +234,25 @@ fn face_sizes(primitive: &Primitive) -> impl Iterator<Item = usize> + '_ {
     })
 }
 
+fn supported_tangents(primitive: &Primitive) -> Option<&TangentAttribute> {
+    primitive.tangents.as_ref().filter(|tangent| {
+        matches!(
+            tangent.domain,
+            AttributeDomain::Vertex | AttributeDomain::Corner
+        )
+    })
+}
+
 fn warn_primitive_losses(
     primitive: &Primitive,
     ctx: &mut ExportContext<'_>,
 ) -> Result<(), ExportError> {
     for (present, code, message) in [
         (
-            primitive.tangents.is_some() || primitive.bitangents.is_some(),
+            (primitive.tangents.is_some() || primitive.bitangents.is_some())
+                && supported_tangents(primitive).is_none(),
             "usd.tangent_frame",
-            "the OpenUSD mesh profile omits authored tangents and bitangents",
+            "OpenUSD requires vertex or corner tangents to represent the authored tangent frame",
         ),
         (
             primitive.smoothing_groups.is_some(),

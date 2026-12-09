@@ -220,7 +220,9 @@ fn value(
         }
         Value::Vec2s(values) => array(writer, values, ctx, |writer, value| tuple(writer, value))?,
         Value::Vec3s(values) => array(writer, values, ctx, |writer, value| tuple(writer, value))?,
-        Value::Quats(values) => array(writer, values, ctx, |writer, value| tuple(writer, value))?,
+        Value::Vec4s(values) | Value::Quats(values) => {
+            array(writer, values, ctx, |writer, value| tuple(writer, value))?;
+        }
         Value::Half3s(values) => array(writer, values, ctx, |writer, value| {
             tuple(
                 writer,

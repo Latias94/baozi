@@ -2,11 +2,11 @@
 //! Constant data broadcasts, uniform data follows faces, and faceVarying data
 //! follows corners. Vertex and varying both address points on the control cage.
 
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use baozi_core::{
-    AttributeDomain, ColorChannel, ColorInterpretation, Primitive, TexcoordChannel, TexcoordValues,
-    TypedAttribute,
+    AttributeDomain, ColorChannel, ColorInterpretation, Primitive, TangentAttribute, TangentBasis,
+    TexcoordChannel, TexcoordValues, TypedAttribute,
 };
 use baozi_import::{CancellationToken, DecodeBudget, ImportContext, ImportError, ImportErrorKind};
 #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
@@ -77,17 +77,17 @@ impl Interpolation {
     }
 }
 
-struct Primvar<const N: usize> {
+struct Primvar<'a, const N: usize> {
     interpolation: Interpolation,
-    values: Vec<[f32; N]>,
+    values: Cow<'a, [[f32; N]]>,
     indices: Option<Vec<usize>>,
 }
 
-impl<const N: usize> Primvar<N> {
+impl<'a, const N: usize> Primvar<'a, N> {
     fn read<'data>(
         prim: &Prim<'data>,
-        opinion: &Opinion<'_, 'data>,
-        indices: Option<&Opinion<'_, 'data>>,
+        opinion: &Opinion<'a, 'data>,
+        indices: Option<&Opinion<'a, 'data>>,
         default: Interpolation,
         topology: &Topology<'_>,
         budget: &DecodeBudget,
@@ -148,23 +148,10 @@ impl<const N: usize> Primvar<N> {
                     )));
                 }
             };
-            let mut decoded = budget.array(values.len(), "OpenUSD primvar values")?;
-            for (row, value) in values.iter().enumerate() {
-                checkpoint(row, context)?;
-                let value = if N == 1 {
-                    scalar(value).map(|value| [value; N])
-                } else {
-                    tuple(value)
-                };
-                decoded.push(value.ok_or_else(|| {
-                    ImportError::invalid_data(format!(
-                        "value {row} needs {N} finite float components"
-                    ))
-                })?);
-            }
+            let values = Self::read_values(values, budget, context)?;
             Ok(Self {
                 interpolation,
-                values: decoded,
+                values,
                 indices,
             })
         })();
@@ -183,6 +170,44 @@ impl<const N: usize> Primvar<N> {
                 Ok(None)
             }
         }
+    }
+
+    fn read_values(
+        values: Array<'a, '_>,
+        budget: &DecodeBudget,
+        context: &ImportContext<'_>,
+    ) -> Result<Cow<'a, [[f32; N]]>, ImportError> {
+        let invalid_value = |row| {
+            ImportError::invalid_data(format!("value {row} needs {N} finite float components"))
+        };
+        let packed = match values {
+            Array::F32(rows) if N == 1 => Some(rows),
+            Array::Vec2f(rows) if N == 2 => Some(rows.as_flattened()),
+            Array::Vec3f(rows) if N == 3 => Some(rows.as_flattened()),
+            Array::Vec4f(rows) if N == 4 => Some(rows.as_flattened()),
+            _ => None,
+        };
+        if let Some(packed) = packed {
+            let (rows, _) = packed.as_chunks::<N>();
+            for (row, values) in rows.iter().enumerate() {
+                checkpoint(row, context)?;
+                if !values.iter().all(|value| value.is_finite()) {
+                    return Err(invalid_value(row));
+                }
+            }
+            return Ok(Cow::Borrowed(rows));
+        }
+        let mut decoded = budget.array(values.len(), "OpenUSD primvar values")?;
+        for (row, value) in values.iter().enumerate() {
+            checkpoint(row, context)?;
+            let value = if N == 1 {
+                scalar(value).map(|value| [value; N])
+            } else {
+                tuple(value)
+            };
+            decoded.push(value.ok_or_else(|| invalid_value(row))?);
+        }
+        Ok(Cow::Owned(decoded))
     }
 
     fn at(&self, site: &Site) -> [f32; N] {
@@ -213,17 +238,90 @@ impl<const N: usize> Primvar<N> {
     }
 }
 
-enum Uv {
-    Vec2(Primvar<2>),
-    Vec3(Primvar<3>),
+enum Uv<'a> {
+    Vec2(Primvar<'a, 2>),
+    Vec3(Primvar<'a, 3>),
+}
+
+enum Tangents<'a> {
+    Vector(Primvar<'a, 3>),
+    WithSign(Primvar<'a, 4>),
+}
+
+impl<'a> Tangents<'a> {
+    fn read<'data>(
+        prim: &Prim<'data>,
+        opinion: &PrimvarOpinions<'a, 'data>,
+        type_name: &str,
+        topology: &Topology<'_>,
+        budget: &DecodeBudget,
+        context: &mut ImportContext<'_>,
+    ) -> Result<Option<Self>, ImportError> {
+        let values = &opinion.value;
+        let indices = Some(&opinion.indices);
+        let default = Interpolation::Constant;
+        let tangents = match type_name {
+            "float4[]" => Primvar::read(prim, values, indices, default, topology, budget, context)?
+                .map(Self::WithSign),
+            "vector3f[]" => {
+                Primvar::read(prim, values, indices, default, topology, budget, context)?
+                    .map(Self::Vector)
+            }
+            _ => {
+                if values.value(prim, context)?.is_some() {
+                    recover(
+                        prim,
+                        "usd.primvar",
+                        "ignoring primvars:tangents with an unsupported type",
+                        context,
+                    )?;
+                }
+                None
+            }
+        };
+        if tangents.as_ref().is_some_and(|stream| {
+            !matches!(
+                stream.interpolation(),
+                Interpolation::Vertex | Interpolation::Corner
+            )
+        }) {
+            recover(
+                prim,
+                "usd.primvar",
+                "ignoring primvars:tangents with unsupported interpolation",
+                context,
+            )?;
+            return Ok(None);
+        }
+        Ok(tangents)
+    }
+
+    fn interpolation(&self) -> Interpolation {
+        match self {
+            Self::Vector(stream) => stream.interpolation,
+            Self::WithSign(stream) => stream.interpolation,
+        }
+    }
+
+    fn sample(&self, site: &Site) -> [f32; 4] {
+        match self {
+            Self::Vector(stream) => {
+                let [x, y, z] = stream.at(site);
+                [x, y, z, 1.0]
+            }
+            Self::WithSign(stream) => stream.at(site),
+        }
+    }
 }
 
 pub(crate) fn uses_primvar(name: &str, type_name: &str) -> bool {
-    matches!(name, "normals" | "displayColor" | "displayOpacity")
-        || Uv::width(name, type_name).is_some()
+    matches!(
+        name,
+        "normals" | "displayColor" | "displayOpacity" | "tangents"
+    ) || Uv::width(name, type_name).is_some()
 }
 
-impl Uv {
+impl Uv<'_> {
     fn width(name: &str, type_name: &str) -> Option<usize> {
         let type_name = type_name.strip_suffix("[]").unwrap_or(type_name);
         match type_name {
@@ -237,10 +335,12 @@ impl Uv {
 }
 
 pub(super) struct Primvars<'a> {
-    normal: Option<Primvar<3>>,
-    uv: Vec<(&'a str, Uv)>,
-    color: Option<Primvar<3>>,
-    opacity: Option<Primvar<1>>,
+    normal: Option<Primvar<'a, 3>>,
+    tangents: Option<Tangents<'a>>,
+    tangent_basis: Option<&'a str>,
+    uv: Vec<(&'a str, Uv<'a>)>,
+    color: Option<Primvar<'a, 3>>,
+    opacity: Option<Primvar<'a, 1>>,
     color_space: ColorInterpretation,
 }
 
@@ -289,6 +389,8 @@ impl<'a> Primvars<'a> {
 
         let mut result = Self {
             normal: None,
+            tangents: None,
+            tangent_basis: None,
             uv: Vec::new(),
             color: None,
             opacity: None,
@@ -307,6 +409,20 @@ impl<'a> Primvars<'a> {
                     result.normal = Primvar::read(
                         prim, attribute, indexed_by, default, topology, budget, context,
                     )?;
+                }
+                "tangents" => {
+                    result.tangents = Tangents::read(
+                        prim,
+                        &opinion,
+                        &property.type_name,
+                        topology,
+                        budget,
+                        context,
+                    )?;
+                    if result.tangents.is_some() {
+                        result.tangent_basis =
+                            prim.value("baozi:tangentBasis").and_then(Value::text);
+                    }
                 }
                 "displayColor" => {
                     result.color = Primvar::read(
@@ -421,6 +537,46 @@ impl<'a> Primvars<'a> {
         }
     }
 
+    fn project_tangents(
+        &self,
+        projection: &Projection<'_>,
+        budget: &DecodeBudget,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<TangentAttribute>, ImportError> {
+        let Some(tangents) = &self.tangents else {
+            return Ok(None);
+        };
+        let domain = tangents.interpolation().domain();
+        let mut values = projection.allocate(domain, budget)?;
+        let mut signed = true;
+        projection.sample(
+            domain,
+            &mut values,
+            |site| {
+                let tangent = tangents.sample(&site);
+                signed &= matches!(tangent[3], -1.0 | 1.0);
+                tangent
+            },
+            cancellation,
+        )?;
+        let basis = match (signed, self.tangent_basis) {
+            (false, _) | (_, Some("unknown")) => TangentBasis::Unknown,
+            (true, None) => TangentBasis::SignInW,
+            (true, Some(name)) => self
+                .uv
+                .iter()
+                .position(|&(uv, _)| uv == name)
+                .and_then(|set| u32::try_from(set).ok())
+                .or_else(|| match name.strip_prefix("st") {
+                    Some("") => Some(0),
+                    Some(index) => index.parse().ok(),
+                    None => None,
+                })
+                .map_or(TangentBasis::Unknown, TangentBasis::MikkTSpace),
+        };
+        Ok(Some(TangentAttribute::new(domain, values, basis)))
+    }
+
     pub(super) fn apply(
         &self,
         primitive: &mut Primitive,
@@ -434,6 +590,7 @@ impl<'a> Primvars<'a> {
         } else {
             None
         };
+        primitive.tangents = self.project_tangents(projection, budget, context.cancellation())?;
         primitive.texcoords = budget.array(self.uv.len(), "OpenUSD texture coordinate channels")?;
         for &(name, ref uv) in &self.uv {
             context.check_cancelled()?;
@@ -487,7 +644,7 @@ impl<'a> Primvars<'a> {
         let cancellation = context.cancellation();
         let texcoords = &mut primitive.texcoords;
         let project_normals = || self.project_normals(normals, projection, cancellation);
-        let project_uv = |((_, uv), channel): (&(_, Uv), &mut TexcoordChannel)| match (
+        let project_uv = |((_, uv), channel): (&(_, Uv<'_>), &mut TexcoordChannel)| match (
             uv,
             &mut channel.values,
         ) {

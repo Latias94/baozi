@@ -3,7 +3,7 @@ use std::f64::consts::FRAC_1_SQRT_2;
 use baozi_core::{
     AuthoredTransform, CollisionRole, JointActuator, JointActuatorMode, JointLimits, JointMimic,
     KinematicJoint, KinematicJointKind, LogicalMesh, MetadataValue, Node, NodeId, Primitive, Quat,
-    RigidBodyKind, RigidBodyPhysics, Scene, SceneSpace, TopologyKind, Vec3,
+    RigidBodyKind, RigidBodyPhysics, Scene, SceneSpace, TopologyKind, ValidationError, Vec3,
 };
 use baozi_export::{ExportErrorKind, ExportMode, Exporter};
 
@@ -533,6 +533,38 @@ fn keeps_legacy_mjcf_joint_references() {
 }
 
 #[test]
+fn negative_gear_scales_position_gains_and_joint_effort_and_zero_gear_is_rejected() {
+    let (mut scene, drive) = moving_body(KinematicJointKind::Revolute);
+    let joint = scene[drive].joint.as_mut().unwrap();
+    joint.limits = Some(JointLimits::new(-0.5, 1.2));
+    let mut actuator = JointActuator::new(JointActuatorMode::Position);
+    actuator.gear = Some(-10.0);
+    actuator.kp = Some(250.0);
+    actuator.kd = Some(50.0);
+    actuator.effort = Some(40.0);
+    joint.actuator = Some(actuator);
+
+    let exporter = Exporter::default().with_mode(ExportMode::Strict);
+    let (assets, report) = exporter.export_to_memory("robot.mjcf", &scene).unwrap();
+    assert!(report.is_lossless());
+    let position = find(text(&assets), "<position ");
+    assert_eq!(attr(position, "gear"), "-10");
+    assert_eq!(attr(position, "ctrlrange"), "-12 5");
+    assert_eq!(attr(position, "kp"), "2.5");
+    assert_eq!(attr(position, "kv"), "0.5");
+    assert_eq!(attr(position, "forcerange"), "-4 4");
+
+    actuator.gear = Some(0.0);
+    scene[drive].joint.as_mut().unwrap().actuator = Some(actuator);
+    for mode in [ExportMode::Lenient, ExportMode::Strict] {
+        assert!(matches!(
+            Exporter::default().with_mode(mode).export_to_memory("robot.mjcf", &scene).unwrap_err().kind(),
+            ExportErrorKind::Validation(ValidationError::InvalidJoint(id)) if *id == drive
+        ));
+    }
+}
+
+#[test]
 fn negative_gearing_uses_absolute_position_controls_and_rest_relative_mimic() {
     let (mut scene, drive) = moving_body(KinematicJointKind::Prismatic);
     scene.space.unit_scale_to_meters = Some(0.25);
@@ -564,6 +596,9 @@ fn negative_gearing_uses_absolute_position_controls_and_rest_relative_mimic() {
         .export_to_memory("robot.mjcf", &scene)
         .unwrap();
     assert!(report.is_lossless());
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "mjcf.mimic_rest_pose_mismatch");
+    assert!(report.diagnostics[0].informational);
     let xml = text(&assets);
     assert_eq!(attr(joint(xml, "drive"), "ref"), "0.75");
     assert_eq!(values(joint(xml, "drive"), "range"), [0.25, 1.75]);
@@ -608,6 +643,55 @@ fn negative_gearing_keeps_velocity_and_motor_controls_ordered() {
         assert_eq!(values(actuator, "forcerange"), [-4.0, 4.0]);
         assert_eq!(values(actuator, "ctrlrange"), control);
     }
+}
+
+#[test]
+fn mimic_follower_reports_omitted_actuation_and_retained_resistance() {
+    let (mut scene, drive) = moving_body(KinematicJointKind::Revolute);
+    let mut follower = common::named_node("follower_body");
+    follower.rigid_body = scene[drive].rigid_body;
+    let mut follower_joint =
+        KinematicJoint::new("follower", KinematicJointKind::Revolute, [1.0, 0.0, 0.0]);
+    follower_joint.mimic = Some(JointMimic {
+        joint: "drive".into(),
+        multiplier: 0.5,
+        offset: 0.0,
+    });
+    follower_joint.actuator = Some(JointActuator::new(JointActuatorMode::Position));
+    follower_joint.damping = Some(0.125);
+    follower_joint.friction = Some(0.25);
+    follower.joint = Some(follower_joint);
+    let follower = scene.add_child_node(drive, follower).unwrap();
+
+    let exporter = Exporter::default();
+    let (assets, report) = exporter.export_to_memory("robot.mjcf", &scene).unwrap();
+    assert_eq!(report.diagnostics.len(), 2);
+    assert!(report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.code == "mjcf.mimic_follower_actuator" && !diagnostic.informational
+    }));
+    assert!(report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.code == "mjcf.mimic_follower_resistance" && diagnostic.informational
+    }));
+    let xml = text(&assets);
+    assert!(!xml.contains("<actuator>"));
+    assert_eq!(attr(joint(xml, "follower"), "damping"), "0.125");
+    assert_eq!(attr(joint(xml, "follower"), "frictionloss"), "0.25");
+    assert!(xml.contains("<joint joint1=\"follower\" joint2=\"drive\""));
+
+    let strict = exporter.with_mode(ExportMode::Strict);
+    assert_eq!(
+        strict
+            .export_to_memory("robot.mjcf", &scene)
+            .unwrap_err()
+            .code(),
+        "mjcf.mimic_follower_actuator"
+    );
+    scene[follower].joint.as_mut().unwrap().actuator =
+        Some(JointActuator::new(JointActuatorMode::Passive));
+    let (_, report) = strict.export_to_memory("robot.mjcf", &scene).unwrap();
+    assert!(report.is_lossless());
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].code, "mjcf.mimic_follower_resistance");
 }
 
 fn geom_node(name: &str, [contype, conaffinity]: [i64; 2]) -> Node {

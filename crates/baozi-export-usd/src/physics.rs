@@ -9,12 +9,14 @@ use baozi_export::{ExportContext, ExportError};
 use glam::{DMat3, DMat4, DQuat, DVec3};
 
 use super::{
+    UsdPhysicsDialect,
     layer::{Layer, Prim, PropertyValue, Value},
     project::numbered_name,
 };
 
 mod articulation;
 mod inertia;
+mod mimic;
 
 pub(super) use articulation::Articulation;
 pub(super) use articulation::{filtered_pairs, roots as articulation_roots};
@@ -220,20 +222,12 @@ pub(super) fn joints(
     root: usize,
     scene: &Scene,
     joints: &[JointPlacement],
+    dialect: UsdPhysicsDialect,
     ctx: &mut ExportContext<'_>,
 ) -> Result<(), ExportError> {
     let mut scopes = BTreeMap::new();
     let mut exported_joints = HashMap::new();
-    for placement in joints {
-        ctx.check_cancelled()?;
-        if placement.bodies[0] != placement.bodies[1] {
-            let joint = scene[placement.id]
-                .joint
-                .as_ref()
-                .expect("collected an authored joint");
-            exported_joints.insert(joint.name.as_str(), joint);
-        }
-    }
+    let mut followers = Vec::new();
     for placement in joints {
         let JointPlacement {
             id,
@@ -261,7 +255,27 @@ pub(super) fn joints(
         let scope = *scopes
             .entry(root)
             .or_insert_with(|| layer.add_prim(Some(root), "Joints", "Scope"));
-        write_joint(layer, scope, scene, placement, joint, &exported_joints, ctx)?;
+        let prim = write_joint(layer, scope, scene, placement, joint, ctx)?;
+        let written = mimic::WrittenJoint { joint, prim };
+        exported_joints.insert(joint.name.as_str(), written);
+        if let Some(mimic) = &joint.mimic {
+            followers.push((written, mimic));
+        }
+    }
+    let units = meters_per_unit(scene.space);
+    for (follower, mimic) in followers {
+        ctx.check_cancelled()?;
+        if let Some(&leader) = exported_joints.get(mimic.joint.as_str()) {
+            mimic::write(layer, follower, leader, mimic, units, dialect, ctx)?;
+        } else {
+            ctx.warn_loss(
+                "usd.mimic_leader",
+                format!(
+                    "OpenUSD omits coupling to unexported joint {:?}",
+                    mimic.joint
+                ),
+            )?;
+        }
     }
     Ok(())
 }
@@ -278,9 +292,8 @@ fn write_joint(
     scene: &Scene,
     placement: &JointPlacement,
     joint: &KinematicJoint,
-    exported_joints: &HashMap<&str, &KinematicJoint>,
     ctx: &mut ExportContext<'_>,
-) -> Result<(), ExportError> {
+) -> Result<usize, ExportError> {
     let (schema, drive_kind) = match joint.kind {
         KinematicJointKind::Fixed => ("PhysicsFixedJoint", None),
         KinematicJointKind::Revolute | KinematicJointKind::Continuous => {
@@ -292,8 +305,8 @@ fn write_joint(
     let JointPlacement { id, bodies, .. } = *placement;
     let paths = bodies.map(|body| body.map(|body| layer.path(body.prim)));
     let name = numbered_name("Joint", id.index(), Some(&joint.name));
-    let prim = layer.add_prim(Some(scope), name, schema);
-    let prim = &mut layer.prims[prim];
+    let prim_index = layer.add_prim(Some(scope), name, schema);
+    let prim = &mut layer.prims[prim_index];
     prim.display_name(Some(&joint.name));
     if let Some(armature) = joint.armature {
         prim.apply_schema("PhysxJointAPI");
@@ -306,35 +319,8 @@ fn write_joint(
         float(prim, "physxJoint:armature", stage_armature)?;
         prim.custom_attribute("baozi:jointArmature", "double", Value::Double(armature));
     }
-    if let Some(mimic) = &joint.mimic {
-        if let Some(leader) = exported_joints.get(mimic.joint.as_str()) {
-            let offset = mimic.displacement_offset(leader, joint);
-            if !offset.is_finite() {
-                return Err(ExportError::invalid_data(format!(
-                    "OpenUSD mimic offset for joint {:?} exceeds the finite range",
-                    joint.name
-                )));
-            }
-            prim.custom_attribute(
-                "baozi:mimicJoint",
-                "string",
-                Value::String(mimic.joint.clone()),
-            );
-            prim.custom_attribute(
-                "baozi:mimicMultiplier",
-                "double",
-                Value::Double(mimic.multiplier),
-            );
-            prim.custom_attribute("baozi:mimicOffset", "double", Value::Double(offset));
-        } else {
-            ctx.warn_loss(
-                "usd.mimic_leader",
-                format!(
-                    "OpenUSD omits coupling to unexported joint {:?}",
-                    mimic.joint
-                ),
-            )?;
-        }
+    if let Some(reference) = joint.qpos0 {
+        prim.custom_attribute("baozi:jointQpos0", "double", Value::Double(reference));
     }
     // UsdPhysics frames and limits are float-valued. Keep the authored joint
     // coordinate system available to Baozi's double-precision sweep on import.
@@ -380,7 +366,7 @@ fn write_joint(
             Value::Quat(quaternion(rotation * axis_rotation)),
         );
     }
-    Ok(())
+    Ok(prim_index)
 }
 
 fn joint_rest_frame(
@@ -484,7 +470,7 @@ fn drive(
     if joint.damping.is_none() && joint.stiffness.is_none() && max_force.is_none() {
         return Ok(());
     }
-    prim.apply_schema(&format!("PhysicsDriveAPI:{kind}"));
+    apply_force_drive(prim, kind);
     prim.custom_attribute("baozi:passiveJointDrive", "bool", Value::Bool(true));
     for (name, value) in [("damping", joint.damping), ("stiffness", joint.stiffness)] {
         if let Some(value) = value {
@@ -554,7 +540,7 @@ fn actuator_drive(
     };
     let angular = kind == "angular";
     let units = meters_per_unit(space);
-    prim.apply_schema(&format!("PhysicsDriveAPI:{kind}"));
+    apply_force_drive(prim, kind);
     drive_gain(prim, kind, "stiffness", stiffness, units)?;
     drive_gain(prim, kind, "damping", damping, units)?;
     if let Some(effort) = actuator.effort.or(joint.limits.and_then(|l| l.effort)) {
@@ -565,6 +551,15 @@ fn actuator_drive(
         )?;
     }
     Ok(())
+}
+
+fn apply_force_drive(prim: &mut Prim, kind: &str) {
+    prim.apply_schema(&format!("PhysicsDriveAPI:{kind}"));
+    prim.uniform(
+        format!("drive:{kind}:physics:type"),
+        "token",
+        Value::Token("force".into()),
+    );
 }
 
 fn drive_gain(

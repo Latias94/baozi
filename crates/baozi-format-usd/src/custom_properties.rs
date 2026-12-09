@@ -101,6 +101,7 @@ fn consumed(prim: &Prim<'_>, property: &Property<'_>) -> bool {
                     | "faceVertexIndices"
                     | "faceVertexCounts"
                     | "normals"
+                    | "baozi:tangentBasis"
                     | "holeIndices"
                     | "orientation"
                     | "subdivisionScheme"

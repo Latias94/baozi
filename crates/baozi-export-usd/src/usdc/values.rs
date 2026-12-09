@@ -143,6 +143,7 @@ impl<'a> Body<'a> {
             Value::Floats(values) => self.array(FLOAT, values.len(), 4, value),
             Value::Vec2s(values) => self.array(VEC2F, values.len(), 8, value),
             Value::Vec3s(values) => self.array(VEC3F, values.len(), 12, value),
+            Value::Vec4s(values) => self.array(VEC4F, values.len(), 16, value),
             Value::Quats(values) => self.array(QUATF, values.len(), 16, value),
             Value::Half3s(values) => self.array(VEC3H, values.len(), 6, value),
             Value::Matrices(values) => self.array(MATRIX4D, values.len(), 128, value),
@@ -333,6 +334,14 @@ fn numeric(value: &Value, output: &mut Output<'_, '_>) -> Result<(), ExportError
         [x, y, z, real]
     }
 
+    fn vector_array<const N: usize>(
+        values: &[[f32; N]],
+        output: &mut Output<'_, '_>,
+    ) -> Result<(), ExportError> {
+        output.word(values.len() as u64)?;
+        output.words(values.iter().flatten().map(|lane| lane.to_le_bytes()))
+    }
+
     match value {
         Value::Double(number) => output.bytes(&number.to_le_bytes()),
         Value::Vec2(tuple) => output.words(tuple.iter().map(|lane| lane.to_le_bytes())),
@@ -350,14 +359,9 @@ fn numeric(value: &Value, output: &mut Output<'_, '_>) -> Result<(), ExportError
             output.word(values.len() as u64)?;
             output.words(values.iter().map(|lane| lane.to_le_bytes()))
         }
-        Value::Vec2s(values) => {
-            output.word(values.len() as u64)?;
-            output.words(values.iter().flatten().map(|lane| lane.to_le_bytes()))
-        }
-        Value::Vec3s(values) => {
-            output.word(values.len() as u64)?;
-            output.words(values.iter().flatten().map(|lane| lane.to_le_bytes()))
-        }
+        Value::Vec2s(values) => vector_array(values, output),
+        Value::Vec3s(values) => vector_array(values, output),
+        Value::Vec4s(values) => vector_array(values, output),
         Value::Quats(values) => {
             output.word(values.len() as u64)?;
             output.words(

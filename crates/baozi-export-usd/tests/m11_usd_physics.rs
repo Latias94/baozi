@@ -12,7 +12,7 @@ use baozi_eval::{
     audit::analyze_kinematic_sweep,
 };
 use baozi_export::{ExportErrorKind, ExportMode, ExportRegistry, ExportedAssets, Exporter};
-use baozi_export_usd::{UsdExportOptions, UsdExporter};
+use baozi_export_usd::{UsdExportOptions, UsdExporter, UsdPhysicsDialect};
 use baozi_format_usd::UsdImporter;
 use baozi_import::{AssetPath, ImportMode, Importer, MemoryAssetIo};
 use glam::{DMat3, DQuat, DVec3};
@@ -803,13 +803,22 @@ fn flattened_usd_rest_hierarchy_coupling_filters_and_sweep_round_trip_exactly() 
     assert_eq!(expected.filtered_pairs, 10);
     let worlds = source.compute_world_transforms_f64();
 
+    let error = exporter().export_to_memory("coupled.usda", &source).err();
+    assert_eq!(
+        error.as_ref().map(|error| error.code()),
+        Some("usd.mimic_no_core_schema")
+    );
     for encoding in ENCODINGS {
         let (assets, report) = exporter()
+            .with_mode(ExportMode::Lenient)
             .export_to_memory(&format!("coupled.{encoding}"), &source)
             .unwrap();
-        assert!(report.diagnostics.is_empty());
+        assert!(report.has_losses());
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "usd.mimic_no_core_schema");
         if encoding == "usda" {
             let text = std::str::from_utf8(&assets.primary).unwrap();
+            assert_eq!(text.matches("PhysicsArticulationRootAPI").count(), 1);
             assert_eq!(text.matches("PhysicsFilteredPairsAPI").count(), 2);
             assert!(
                 text.contains("rel physics:filteredPairs = [</Scene/Articulation0/Node2_Slide>]")
@@ -1032,22 +1041,170 @@ fn authored_effort_creates_a_drive_without_spring_coefficients() {
 }
 
 #[test]
-fn usda_preserves_the_angular_drive_conversion_for_passive_and_active_gains() {
+fn usda_applies_force_drives_with_linear_and_angular_stage_units() {
     let mut scene = articulated();
-    scene.space.unit_scale_to_meters = Some(1.0);
+    let hinge = NodeId(1);
+    let mut slider = Node::new();
+    slider.rigid_body = scene[hinge].rigid_body;
+    let mut joint = scene[hinge].joint.clone().unwrap();
+    joint.name = "Slider".into();
+    joint.kind = KinematicJointKind::Prismatic;
+    slider.joint = Some(joint);
+    let slider = scene.add_child_node(hinge, slider).unwrap();
     let mut actuator = JointActuator::new(JointActuatorMode::Position);
     actuator.kp = Some(50.0);
     actuator.kd = Some(5.0);
     actuator.gear = Some(-2.0);
     actuator.effort = Some(12.0);
-    for (drive, expected) in [(None, [2.0, 0.5]), (Some(actuator), [50.0, 5.0])] {
-        scene[NodeId(1)].joint.as_mut().unwrap().actuator = drive;
-        let text = usda(&exporter(), &scene);
-        for (axis, expected) in ["stiffness", "damping"].into_iter().zip(expected) {
-            let name = format!("drive:angular:physics:{axis}");
-            assert!(text.contains(&format!("float {name} =")));
-            let expected = expected * (PI / 180.0);
-            assert!((scalar(&text, &name) - expected).abs() / expected < 1e-12);
+    for units in [0.01_f64, 0.001, 1.0] {
+        scene.space.unit_scale_to_meters = Some(units);
+        for (actuator, [kp, kd, effort]) in [
+            (None, [2.0, 0.5, 0.125]),
+            (Some(actuator), [50.0, 5.0, 12.0]),
+        ] {
+            for id in [hinge, slider] {
+                scene[id].joint.as_mut().unwrap().actuator = actuator;
+            }
+            let text = usda(&exporter(), &scene);
+            for (drive, gain_scale, force_scale) in [
+                ("angular", (PI / 180.0) / units.powi(2), 1.0 / units.powi(2)),
+                ("linear", 1.0, 1.0 / units),
+            ] {
+                assert!(text.contains(&format!("token drive:{drive}:physics:type = \"force\"")));
+                for (field, expected) in [
+                    ("stiffness", kp * gain_scale),
+                    ("damping", kd * gain_scale),
+                    ("maxForce", effort * force_scale),
+                ] {
+                    let name = format!("drive:{drive}:physics:{field}");
+                    assert_eq!(scalar(&text, &name) as f32, expected as f32, "{name}");
+                }
+            }
+        }
+    }
+}
+
+fn mimic_pair(
+    leader_kind: KinematicJointKind,
+    follower_kind: KinematicJointKind,
+) -> (Scene, KinematicJoint) {
+    let mut scene = articulated();
+    let leader = NodeId(1);
+    let leader_joint = scene[leader].joint.as_mut().unwrap();
+    leader_joint.kind = leader_kind;
+    leader_joint.qpos0 = Some(0.5);
+
+    let mut follower_joint = KinematicJoint::new("Follower", follower_kind, [0.0, 1.0, 0.0]);
+    follower_joint.limits = Some(JointLimits::new(-1.0, 1.0));
+    follower_joint.qpos0 = Some(-0.125);
+    follower_joint.mimic = Some(JointMimic {
+        joint: "Shoulder hinge".into(),
+        multiplier: -0.75,
+        offset: 0.0625,
+    });
+    let mut follower = Node::new();
+    follower.rigid_body = scene[leader].rigid_body;
+    follower.joint = Some(follower_joint.clone());
+    scene.add_child_node(leader, follower).unwrap();
+    (scene, follower_joint)
+}
+
+fn check_native_mimic(text: &str, dialect: UsdPhysicsDialect, coef0: f64, coef1: f64) {
+    let (schema, relationship, coef0_attr, coef1_attr, sign) = match dialect {
+        UsdPhysicsDialect::Newton => (
+            "NewtonMimicAPI",
+            "newton:mimicJoint",
+            "newton:mimicCoef0",
+            "newton:mimicCoef1",
+            1.0,
+        ),
+        UsdPhysicsDialect::Physx => (
+            "PhysxMimicJointAPI:rotY",
+            "physxMimicJoint:rotY:referenceJoint",
+            "physxMimicJoint:rotY:offset",
+            "physxMimicJoint:rotY:gearing",
+            -1.0,
+        ),
+        _ => panic!("native mimic dialect required"),
+    };
+    assert!(text.contains(&format!("\"{schema}\"")));
+    assert_eq!(
+        property(text, relationship),
+        "</Robot/Articulation0/Joints/Joint1_Shoulder_hinge>"
+    );
+    assert_eq!(scalar(text, coef0_attr) as f32, (sign * coef0) as f32);
+    assert_eq!(scalar(text, coef1_attr) as f32, (sign * coef1) as f32);
+}
+
+#[test]
+fn native_mimic_dialects_write_joint_unit_coefficients_and_keep_baozi_references() {
+    let units = 0.01_f64;
+    let revolute = KinematicJointKind::Revolute;
+    let prismatic = KinematicJointKind::Prismatic;
+    let multiplier = -0.75;
+    // offset + multiplier * leader.qpos0 - follower.qpos0
+    let displacement = -0.1875_f64;
+    for (leader_kind, follower_kind, coef0, coef1) in [
+        (revolute, revolute, displacement.to_degrees(), multiplier),
+        (prismatic, prismatic, displacement / units, multiplier),
+        (
+            revolute,
+            prismatic,
+            displacement / units,
+            multiplier * (PI / 180.0) / units,
+        ),
+        (
+            prismatic,
+            revolute,
+            displacement.to_degrees(),
+            multiplier * (180.0 / PI) * units,
+        ),
+    ] {
+        let (scene, follower_joint) = mimic_pair(leader_kind, follower_kind);
+        for dialect in [UsdPhysicsDialect::Newton, UsdPhysicsDialect::Physx] {
+            let exporter =
+                exporter().with_option(UsdExportOptions::default().with_physics_dialect(dialect));
+            let mixed_newton = dialect == UsdPhysicsDialect::Newton && leader_kind != follower_kind;
+            let exporter = if mixed_newton {
+                assert_eq!(
+                    exporter
+                        .export_to_memory("robot.usda", &scene)
+                        .unwrap_err()
+                        .code(),
+                    "usd.newton_mimic_mixed_kind"
+                );
+                exporter.with_mode(ExportMode::Lenient)
+            } else {
+                exporter
+            };
+            for encoding in ENCODINGS {
+                let (assets, report) = exporter
+                    .export_to_memory(&format!("robot.{encoding}"), &scene)
+                    .unwrap();
+                if mixed_newton {
+                    assert_eq!(report.diagnostics.len(), 1);
+                    assert_eq!(report.diagnostics[0].code, "usd.newton_mimic_mixed_kind");
+                } else {
+                    assert!(report.diagnostics.is_empty());
+                }
+                if encoding == "usda" {
+                    let text = std::str::from_utf8(&assets.primary).unwrap();
+                    check_native_mimic(text, dialect, coef0, coef1);
+                }
+                let restored = read_physics(assets);
+                let mut joints = restored.nodes.iter().filter_map(|node| node.joint.as_ref());
+                assert_eq!(
+                    joints.clone().find(|joint| joint.name == "Follower"),
+                    Some(&follower_joint)
+                );
+                assert_eq!(
+                    joints
+                        .find(|joint| joint.name == "Shoulder hinge")
+                        .unwrap()
+                        .qpos0,
+                    Some(0.5)
+                );
+            }
         }
     }
 }
@@ -1111,20 +1268,31 @@ fn pixar_tools_validate_and_read_back_every_encoding() {
     let checker = executable("/usr/bin/usdchecker", "usdchecker");
     let cat = executable("/usr/bin/usdcat", "usdcat");
     let temporary = tempfile::tempdir().unwrap();
-    for (stem, scene, check) in [
-        ("robot", articulated(), check_articulated as fn(&str)),
-        ("chain", nested_bodies(), |text| {
+    let revolute = KinematicJointKind::Revolute;
+    let prismatic = KinematicJointKind::Prismatic;
+    use UsdPhysicsDialect::{Core, Newton, Physx};
+    for (stem, scene, dialect, check) in [
+        ("robot", articulated(), Core, check_articulated as fn(&str)),
+        ("chain", nested_bodies(), Core, |text| {
             check_joint_chain(text, 1.0)
         }),
-        ("sweep", sweep_scene(), |text| {
+        ("sweep", sweep_scene(), Core, |text| {
             assert_eq!(text.matches("PhysicsCollisionAPI").count(), 2);
             assert_eq!(text.matches("physics:approximation = \"none\"").count(), 2);
         }),
+        ("newton", mimic_pair(revolute, revolute).0, Newton, |text| {
+            check_native_mimic(text, Newton, (-0.1875_f64).to_degrees(), -0.75);
+        }),
+        ("physx", mimic_pair(revolute, prismatic).0, Physx, |text| {
+            check_native_mimic(text, Physx, -18.75, -0.75 * (PI / 180.0) / 0.01);
+        }),
     ] {
+        let exporter =
+            exporter().with_option(UsdExportOptions::default().with_physics_dialect(dialect));
         for extension in ENCODINGS {
             let filename = format!("{stem}.{extension}");
             let path = temporary.path().join(&filename);
-            let (assets, report) = exporter().export_to_memory(&filename, &scene).unwrap();
+            let (assets, report) = exporter.export_to_memory(&filename, &scene).unwrap();
             assert!(report.diagnostics.is_empty());
             std::fs::write(&path, assets.primary).unwrap();
 
