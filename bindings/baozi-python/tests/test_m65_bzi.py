@@ -206,28 +206,23 @@ def test_bzi_exception_retains_signed_loop_indices(entry):
 def test_compile_bzi_can_cancel_active_expansion():
     # Keep optimized lowering active long enough for the cancellation thread to run even on fast CPUs.
     definitions = "\n".join(f"        piece_{kind}_{{i}}_{{j}} = box(size, 1m, 1m)" for kind in range(8))
-    cols = 16
-    while True:
-        source = f"""bzi 1
+    source = f"""bzi 1
 param size: length = 1m
 for i in 0..240 {{
-    for j in 0..{cols} {{
+    for j in 0..16 {{
 {definitions}
     }}
 }}
 assert false, "expansion reached the end"
 """
-        nodes = 240 * cols * 8
-        budget = {"max_nodes": nodes + 2048, "max_recipe_bytes": max(8 << 20, nodes * 512)}
-        text_budget = {"max_eval_steps": max(262_144, nodes * 16)}
+    budget = {"max_nodes": 32_768, "max_recipe_bytes": 8 << 20}
+    baselines = []
+    for _ in range(2):
         started = time.perf_counter()
         with pytest.raises(BaoziModelError, match="expansion reached the end"):
-            model.compile_recipe_text(source, budget=budget, text_budget=text_budget)
-        baseline = time.perf_counter() - started
-        if baseline >= 0.08 or cols >= 128:
-            break
-        cols *= 2
-    delay = max(0.002, min(0.15, baseline * 0.25))
+            model.compile_recipe_text(source, budget=budget)
+        baselines.append(time.perf_counter() - started)
+    delay = max(0.001, min(0.02, min(baselines) * 0.1))
 
     token = CancellationToken()
     ready = threading.Event()
@@ -251,7 +246,6 @@ assert false, "expansion reached the end"
                 source,
                 params=Overrides(size=1.0),
                 budget=budget,
-                text_budget=text_budget,
                 cancellation=token,
             )
         assert failure.value.code == "model.cancelled"

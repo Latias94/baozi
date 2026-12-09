@@ -106,7 +106,7 @@ impl Hull {
         let mut faces = Vec::new();
         reserve_facets(&mut faces, 4, ledger)?;
         for ids in tetrahedron_faces(&vertices, seed).ok_or_else(degenerate)? {
-            faces.push(Facet::new(ids, &points));
+            faces.push(Facet::new(ids, &points)?);
         }
         let mut next = vec![NONE; count];
         let mut orphans = Vec::with_capacity(count);
@@ -149,22 +149,10 @@ impl Hull {
             reserve_facets(&mut faces, horizon.len(), ledger)?;
             for (a, b) in horizon.into_values() {
                 control.check()?;
-                let ids = [a, b, eye];
-                let facet = Facet::new(ids, &points);
+                let facet = Facet::new([a, b, eye], &points)?;
                 ledger.charge_work(seed.len())?;
-                let triangle = ids.map(|i| vertices[i]);
-                let mut has_strict_inside = false;
-                for &i in &seed {
-                    match PolyMesh::sweep_orientation(triangle, vertices[i]) {
-                        std::cmp::Ordering::Greater => {
-                            return Err(invalid("convex hull could not orient a horizon facet"));
-                        }
-                        std::cmp::Ordering::Less => has_strict_inside = true,
-                        std::cmp::Ordering::Equal => {}
-                    }
-                }
-                if !has_strict_inside {
-                    return Err(degenerate());
+                if seed.iter().any(|&i| facet.is_outside(i, &vertices)) {
+                    return Err(invalid("convex hull could not orient a horizon facet"));
                 }
                 faces.push(facet);
             }
@@ -359,13 +347,6 @@ impl Plane {
         Ok(Self { normal, origin: a })
     }
 
-    fn heuristic([a, b, c]: [Vec3D; 3]) -> Self {
-        // Facet::plane is only a distance heuristic for Quickhull eye selection;
-        // exact orientation comes from `PolyMesh::sweep_orientation` on source vertices.
-        let normal = normalize(cross(sub(b, a), sub(c, a))).unwrap_or([0.0; 3]);
-        Self { normal, origin: a }
-    }
-
     fn distance(&self, point: Vec3D) -> f64 {
         dot(self.normal, sub(point, self.origin))
     }
@@ -380,12 +361,12 @@ struct Facet {
 }
 
 impl Facet {
-    fn new(ids: [usize; 3], points: &[Vec3D]) -> Self {
-        Self {
+    fn new(ids: [usize; 3], points: &[Vec3D]) -> Result<Self, ModelError> {
+        Ok(Self {
             ids,
-            plane: Plane::heuristic(ids.map(|i| points[i])),
+            plane: Plane::new(ids.map(|i| points[i]))?,
             outside: NONE,
-        }
+        })
     }
 
     fn is_outside(&self, point: usize, vertices: &[Vec3D]) -> bool {
