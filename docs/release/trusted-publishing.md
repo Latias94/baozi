@@ -39,7 +39,7 @@ in `0.2.0`):
 
 ### Subsequent releases (`0.1.1+` / `0.2.0+`)
 Run **Actions -> Publish Rust Crates (OIDC)** on the release tag (`vX.Y.Z`) or `main`:
-- Use `publish_workspace` (default `true`) for the 24 Rust 1.95 lockstep crates, and toggle
+- Use `publish_workspace` (default `true`) for the 24 Rust 1.97 lockstep crates, and toggle
   `publish_bevy` (default `false`) to verify and publish standalone `baozi-bevy` on Rust 1.97.1
   (either alongside the workspace train after `baozi` is indexed, or standalone by setting
   `publish_workspace: false, publish_bevy: true`).

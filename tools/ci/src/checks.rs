@@ -14,7 +14,7 @@ use crate::{
     runner::{Scratch, Step, configured_path},
 };
 
-const MSRV: &str = "1.95.0";
+const MSRV: &str = "1.97.1";
 const BEVY_MSRV: &str = "1.97.1";
 const FUZZ_NIGHTLY: &str = "nightly-2026-10-28";
 const WASM: &str = "wasm32-unknown-unknown";

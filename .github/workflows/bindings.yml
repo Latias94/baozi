@@ -52,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        toolchain: ${{ fromJSON((github.event_name == 'pull_request' && '["stable"]') || '["1.95.0", "stable"]') }}
+        toolchain: ${{ fromJSON((github.event_name == 'pull_request' && '["stable"]') || '["1.97.1", "stable"]') }}
     defaults:
       run:
         working-directory: bindings/baozi-wasm
@@ -138,7 +138,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        entry: ${{ fromJSON((github.event_name == 'pull_request' && '[{"python":"3.13","toolchain":"stable"}]') || '[{"python":"3.13","toolchain":"stable"},{"python":"3.9","toolchain":"1.95.0"}]') }}
+        entry: ${{ fromJSON((github.event_name == 'pull_request' && '[{"python":"3.13","toolchain":"stable"}]') || '[{"python":"3.13","toolchain":"stable"},{"python":"3.9","toolchain":"1.97.1"}]') }}
     defaults:
       run:
         working-directory: bindings/baozi-python

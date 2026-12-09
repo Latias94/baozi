@@ -7,7 +7,7 @@ polygon's winding, connectivity, and corner positions at authored rest and at fr
 run does not need ufbx or a C compiler.
 
 ```sh
-cargo +1.95.0 nextest run --locked -p baozi-fbx-conformance-consumer
+cargo +1.97.1 nextest run --locked -p baozi-fbx-conformance-consumer
 ```
 
 [Fixture provenance, comparison, and regeneration](../../../docs/testing/fbx-oracle.md)

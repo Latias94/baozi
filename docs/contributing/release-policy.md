@@ -7,7 +7,7 @@ The release unit includes both derive crates (`baozi-eval-derive` and `baozi-bin
 the optional `baozi-draco` and `baozi-image-codec` codecs, `baozi-model`, `baozi-session`,
 and `baozi-cli`. Fuzz targets and workspace consumers are not published. The standalone
 `baozi-bevy` adapter (Bevy 0.20, MSRV 1.97.1) is published independently outside the 24-crate
-Rust 1.95 lockstep train.
+Rust 1.97 lockstep train.
 [Workspace manifest](../../Cargo.toml)
 
 ## Compatibility through `0.x`
@@ -37,18 +37,18 @@ examples against the candidate with separate feature sets.
 Minor releases use changelog and API review for intentional breaks. The `baozi 0.0.1` placeholder
 cannot be a baseline.
 
-## Rust 1.95 and local package verification
+## Rust 1.97 and local package verification
 
-The workspace uses the 2024 edition, Rust `1.95`, and `MIT OR Apache-2.0` licensing. Verify the
-minimum supported Rust version (MSRV) with `1.95.0` on a native target and
+The workspace uses the 2024 edition, Rust `1.97`, and `MIT OR Apache-2.0` licensing. Verify the
+minimum supported Rust version (MSRV) with `1.97.1` on a native target and
 `wasm32-unknown-unknown`. The CLI and native filesystem APIs are not WASM targets.
 
 ```sh
-cargo +1.95.0 check --locked --workspace --all-targets --all-features
-cargo +1.95.0 check --locked -p baozi --no-default-features \
+cargo +1.97.1 check --locked --workspace --all-targets --all-features
+cargo +1.97.1 check --locked -p baozi --no-default-features \
   --features all-formats,postprocess,archive,export,eval-derive,binary-derive,image-codec,draco,parallel \
   --target wasm32-unknown-unknown
-cargo +1.95.0 check --locked -p baozi --no-default-features \
+cargo +1.97.1 check --locked -p baozi --no-default-features \
   --features parallel --target wasm32-unknown-unknown
 ```
 

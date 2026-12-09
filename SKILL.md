@@ -27,7 +27,7 @@ baozi render --help
 Install the CLI using one of these channels.
 
 - Download a platform archive and verify it against `SHA256SUMS`. [GitHub Releases](https://github.com/Latias94/baozi/releases)
-- Run `cargo binstall baozi-cli`, or `cargo install --locked baozi-cli` with Rust 1.95 or later for a published version. Install from the current source checkout with `cargo install --locked --path crates/baozi-cli`.
+- Run `cargo binstall baozi-cli`, or `cargo install --locked baozi-cli` with Rust 1.97 or later for a published version. Install from the current source checkout with `cargo install --locked --path crates/baozi-cli`.
 - Run `nix run --no-write-lock-file github:Latias94/baozi#baozi -- describe formats` through Nix.
 - For scripting, install the Python binding with `pip install baozi3d` or the TypeScript binding with `npm install @baozi3d/wasm`.
 

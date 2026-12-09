@@ -3,7 +3,7 @@
 [![Crates.io](https://img.shields.io/crates/v/baozi.svg)](https://crates.io/crates/baozi)
 [![docs.rs](https://img.shields.io/docsrs/baozi)](https://docs.rs/baozi)
 [![CI](https://github.com/Latias94/baozi/actions/workflows/ci.yml/badge.svg)](https://github.com/Latias94/baozi/actions/workflows/ci.yml)
-[![MSRV 1.95](https://img.shields.io/badge/MSRV-1.95-blue?logo=rust)](https://github.com/Latias94/baozi/blob/main/Cargo.toml)
+[![MSRV 1.97](https://img.shields.io/badge/MSRV-1.97-blue?logo=rust)](https://github.com/Latias94/baozi/blob/main/Cargo.toml)
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-brightgreen)](https://github.com/Latias94/baozi/blob/main/crates/baozi/src/lib.rs)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](https://github.com/Latias94/baozi#license)
 

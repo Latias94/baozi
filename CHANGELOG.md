@@ -123,9 +123,10 @@ write-through multi-module sessions with a compact 4-tool MCP server, CPU VLM pr
   retains the `0.1.x` numeric rules).
 - **Facade Default Features (`baozi`):** Added `export-urdf` and `export-mjcf` to default facade
   features alongside opt-in `model`, `model-csg`, and `session` features.
-- **Dependencies:** Upgraded workspace dependencies to their latest Rust 1.95-compatible releases,
-  including `clipper2-rust` `2.0.2`, `rayon` `1.12`, `image-webp` `0.2.5`, `ctrlc` `3.5.4`,
-  `image` `0.25.10`, and `arbitrary` `1.5`.
+- **MSRV & Dependencies:** Raised the workspace MSRV from Rust `1.95` to **`1.97`** (Edition 2024)
+  and upgraded workspace and standalone binding dependencies to their latest Rust 1.97-compatible
+  releases, including `clipper2-rust` `2.0.2`, `rayon` `1.12`, `image-webp` `0.2.5`, `ctrlc`
+  `3.5.4`, `image` `0.25.10`, and `arbitrary` `1.5`.
 
 ## [0.1.1] - 2026-12-03
 

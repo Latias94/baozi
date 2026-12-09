@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! cp crates/baozi-eval/tests/pack_reuse/allocations.rs tools/consumers/assets/tests/pack_allocations.rs
-//! cargo +1.95.0 nextest run --locked -p baozi-asset-consumer --features allocation-metrics --test pack_allocations
+//! cargo +1.97.1 nextest run --locked -p baozi-asset-consumer --features allocation-metrics --test pack_allocations
 //! ```
 
 #![forbid(unsafe_code)]

@@ -75,7 +75,7 @@ def release_packages(root: Path, version: str) -> dict[str, set[str]]:
             f"extra {sorted(publishable.keys() - expected)}")
     for name, package in publishable.items():
         require(package["version"] == version, f"{name}: does not match the workspace version")
-        require(package["rust_version"] == "1.95", f"{name}: does not match the lockstep Rust 1.95 MSRV")
+        require(package["rust_version"] == "1.97", f"{name}: does not match the lockstep Rust 1.97 MSRV")
     return {
         name: {dep["name"] for dep in package["dependencies"] if dep["name"] in publishable}
         for name, package in publishable.items()

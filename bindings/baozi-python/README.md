@@ -5,7 +5,7 @@
 [![Bindings CI](https://github.com/Latias94/baozi/actions/workflows/bindings.yml/badge.svg)](https://github.com/Latias94/baozi/actions/workflows/bindings.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](https://github.com/Latias94/baozi#license)
 
-The `baozi3d` package imports, conditions, evaluates, and exports 3D scenes from Python. PyPI releases are wheel-only. The wheels target the CPython `abi3-py39` stable ABI and require CPython 3.9 or later and NumPy 1.26 or later. A local source build uses the full repository checkout for the Rust workspace dependencies and requires Rust 1.95 or later and maturin.
+The `baozi3d` package imports, conditions, evaluates, and exports 3D scenes from Python. PyPI releases are wheel-only. The wheels target the CPython `abi3-py39` stable ABI and require CPython 3.9 or later and NumPy 1.26 or later. A local source build uses the full repository checkout for the Rust workspace dependencies and requires Rust 1.97 or later and maturin.
 
 ```sh
 python -m pip install baozi3d

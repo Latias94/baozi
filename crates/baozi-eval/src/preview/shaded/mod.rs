@@ -339,9 +339,10 @@ impl ShadedTriangle<'_> {
             (base, 1.0)
         } else {
             let [metal, rough, ..] = sample(mr).unwrap_or([1.0; 4]);
-            let mapped = self
-                .normal_map
-                .and_then(|map| sample(normal).map(|sample| (map, sample)));
+            let mapped = match self.normal_map {
+                Some(map) => sample(normal).map(|sample| (map, sample)),
+                None => None,
+            };
             let normal = self.surface.normal(weights, mapped, backface);
             let occlusion = sample(ao).map_or(1.0, |sample| {
                 1.0 + material.occlusion_strength * (sample[0] - 1.0)

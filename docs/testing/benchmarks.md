@@ -3,7 +3,7 @@
 ## December 1 release candidate
 
 The profile ran against `0b713eb5` on an Apple M4 Pro with macOS 27.2.1 arm64 and
-Rust 1.95.0. The harness ran three fresh processes per mode across seven formats and
+Rust 1.97.1. The harness ran three fresh processes per mode across seven formats and
 three sizes (100,000, 500,000, and 1,000,000 triangles). The pooled path used eight
 threads. All 63 serial and pooled GLB pairs were byte-identical. The tables show medians.
 
@@ -331,7 +331,7 @@ For texture sizes, build the CLI and repeat these commands with the pinned
 The embedded image's `bufferView.byteLength` is the payload size.
 
 ```sh
-cargo +1.95.0 build --locked --release -p baozi-cli
+cargo +1.97.1 build --locked --release -p baozi-cli
 target/release/baozi convert "$SOURCE_GLTF" "$ARTIFACT_ROOT/uastc.glb" \
   --texture-format ktx2 --ktx2-supercompression none --mipmaps
 target/release/baozi convert "$SOURCE_GLTF" "$ARTIFACT_ROOT/uastc-zstd.glb" \

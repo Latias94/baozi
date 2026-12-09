@@ -1,6 +1,6 @@
 # Import and Conditioning Scale Profile
 
-Run the full scale profile from the workspace root with Rust 1.95.0, cargo-nextest, and Python
+Run the full scale profile from the workspace root with Rust 1.97.1, cargo-nextest, and Python
 3.11 or newer. Use `/opt/homebrew/bin/python3.13` for the Homebrew reproduction. No Python
 packages or USD/Pixar bindings are needed.
 

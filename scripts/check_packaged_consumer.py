@@ -1,4 +1,4 @@
-"""Build independent Rust 1.95 consumers from fresh Cargo package archives."""
+"""Build independent Rust 1.97 consumers from fresh Cargo package archives."""
 
 import argparse
 import json
@@ -13,7 +13,7 @@ from check_hygiene import license_errors
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_TOOLCHAIN = "+1.95.0"
+DEFAULT_TOOLCHAIN = "+1.97.1"
 EXAMPLES = ("engine_vertex_layout", "retro_archive", "wasm_memory_io")
 
 
@@ -106,7 +106,7 @@ def check(package_dir: Path, directory: Path, cargo: list[str]) -> None:
             if not (extracted / required).is_file():
                 raise SystemExit(f"{base}: missing archive member {required}")
         packaged = read_toml(extracted / "Cargo.toml")["package"]
-        if (packaged["name"], packaged["version"], packaged["rust-version"]) != (name, version, "1.95"):
+        if (packaged["name"], packaged["version"], packaged["rust-version"]) != (name, version, "1.97"):
             raise SystemExit(f"{base}: unexpected packaged name, version or MSRV")
         if packaged.get("metadata", {}).get("docs", {}).get("rs", {}).get("all-features") is not True:
             raise SystemExit(f"{base}: docs.rs must build with all features")
@@ -128,7 +128,7 @@ def check(package_dir: Path, directory: Path, cargo: list[str]) -> None:
         shutil.copyfile(facade / "examples" / name, examples / name)
     (consumer / "Cargo.toml").write_text(
         '[workspace]\n\n[package]\nname = "baozi-package-smoke"\nversion = "0.0.0"\n'
-        'edition = "2024"\nrust-version = "1.95"\npublish = false\n\n'
+        'edition = "2024"\nrust-version = "1.97"\npublish = false\n\n'
         f'[dependencies]\nbaozi = {{ version = "={version}", features = {json.dumps(features)} }}\n'
         f"{overrides}",
         encoding="utf-8",
@@ -168,7 +168,7 @@ def check(package_dir: Path, directory: Path, cargo: list[str]) -> None:
     session_name = "baozi-session-package-smoke"
     (session_consumer / "Cargo.toml").write_text(
         f'[workspace]\n\n[package]\nname = "{session_name}"\nversion = "0.0.0"\n'
-        'edition = "2024"\nrust-version = "1.95"\npublish = false\n\n'
+        'edition = "2024"\nrust-version = "1.97"\npublish = false\n\n'
         f'[dependencies]\nbaozi-session = {{ version = "={version}", default-features = false }}\n'
         f"{overrides}",
         encoding="utf-8",

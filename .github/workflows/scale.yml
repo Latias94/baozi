@@ -31,10 +31,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Rust 1.95, cache, and cargo-nextest
+      - name: Setup Rust 1.97, cache, and cargo-nextest
         uses: ./.github/actions/setup-rust
         with:
-          toolchain: 1.95.0
+          toolchain: 1.97.1
           cache-key: linux-msrv
           tools: cargo-nextest
 

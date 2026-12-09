@@ -5,11 +5,11 @@ fidelity manifest also requires selected assets to retain scene data and export 
 
 ## Run locally
 
-Build the CLI from this checkout with Rust 1.95.0. The harness uses only the standard
+Build the CLI from this checkout with Rust 1.97.1. The harness uses only the standard
 library and supports Python 3.9–3.13.
 
 ```sh
-cargo +1.95.0 build --locked --release -p baozi-cli
+cargo +1.97.1 build --locked --release -p baozi-cli
 python3 scripts/run_wild_corpus.py \
   --baozi target/release/baozi --report-dir "/path/to/corpus-report" -- \
   "/path/to/glTF-Sample-Assets/Models" "/path/to/assimp/test/models" "/path/to/DCC exports"
@@ -94,8 +94,8 @@ Run the cohort from the repository root using the fixture roots in this order. O
 validator_dir=/path/to/temporary/validator
 npm --prefix "$validator_dir" install --no-save gltf-validator@2.0.0-dev.3.10
 export BAOZI_GLTF_VALIDATOR="$validator_dir/node_modules/gltf-validator"
-cargo +1.95.0 build --locked -p baozi-cli
-cargo +1.95.0 nextest run --locked -p baozi --test gltf_export --all-features
+cargo +1.97.1 build --locked -p baozi-cli
+cargo +1.97.1 nextest run --locked -p baozi --test gltf_export --all-features
 python3 scripts/run_wild_corpus.py --baozi target/debug/baozi \
   --report-dir "$validator_dir/fidelity" --expect docs/testing/corpus-fidelity.json \
   --fidelity-only --gltf-validator "$BAOZI_GLTF_VALIDATOR" --require-gltf-validator -- \
@@ -125,5 +125,5 @@ corpora.
 
 ```sh
 python3 -B -m unittest discover -s scripts/tests -p test_wild_corpus.py
-cargo +1.95.0 nextest run --locked -p baozi-cli --test convert_units
+cargo +1.97.1 nextest run --locked -p baozi-cli --test convert_units
 ```

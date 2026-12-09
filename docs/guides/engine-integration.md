@@ -146,7 +146,7 @@ The standalone [`integrations/baozi-bevy`](../../integrations/baozi-bevy/README.
 `BaoziPlugin` with Bevy 0.18.1 and loads supported models as native Bevy `Scene` assets through
 `AssetServer`. It uses the GPU preset and raw image decoding, resolves sidecars in the same asset
 source, and projects a subset of materials, skinning, and animation. The adapter is an unpublished
-path dependency in its own workspace, outside Baozi's Rust 1.95 release train.
+path dependency in its own workspace, outside Baozi's Rust 1.97 release train.
 
 For a custom Bevy projection, use `Scene::canonical_node_paths()` to derive animation target
 identities. The returned keys are in `NodeId` order, escape `/`, `#`, and `%`, and distinguish

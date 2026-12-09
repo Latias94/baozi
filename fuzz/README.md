@@ -207,7 +207,7 @@ Refresh the standalone lockfile after dependency changes, then run the seed suit
 21 fuzz binaries from the repository root.
 
 ```text
-cargo +1.95.0 test --locked --manifest-path fuzz/Cargo.toml --features fuzzing
+cargo +1.97.1 test --locked --manifest-path fuzz/Cargo.toml --features fuzzing
 cargo +nightly-2026-10-28 fuzz check --features fuzzing
 ```
 

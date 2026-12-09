@@ -212,8 +212,8 @@ feature uses a serial fallback on `wasm32-unknown-unknown`. Use separate Web Wor
 you want concurrent viewer jobs. Check the combined CI compile profile from the Baozi checkout.
 
 ```sh
-rustup target add --toolchain 1.95.0 wasm32-unknown-unknown
-cargo +1.95.0 check --locked -p baozi --no-default-features \
+rustup target add --toolchain 1.97.1 wasm32-unknown-unknown
+cargo +1.97.1 check --locked -p baozi --no-default-features \
   --features all-formats,postprocess,archive,export,eval-derive,binary-derive,image-codec,draco,parallel \
   --target wasm32-unknown-unknown
 ```

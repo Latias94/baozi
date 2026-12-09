@@ -2,7 +2,7 @@
 
 [![Crates.io](https://img.shields.io/crates/v/baozi-cli.svg)](https://crates.io/crates/baozi-cli)
 [![CI](https://github.com/Latias94/baozi/actions/workflows/ci.yml/badge.svg)](https://github.com/Latias94/baozi/actions/workflows/ci.yml)
-[![MSRV 1.95](https://img.shields.io/badge/MSRV-1.95-blue?logo=rust)](https://github.com/Latias94/baozi/blob/main/Cargo.toml)
+[![MSRV 1.97](https://img.shields.io/badge/MSRV-1.97-blue?logo=rust)](https://github.com/Latias94/baozi/blob/main/Cargo.toml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](https://github.com/Latias94/baozi#license)
 
 `baozi` builds 3D assets from procedural recipes and inspects, audits, renders, compares, and
@@ -11,7 +11,7 @@ URDF, and MJCF assets.
 
 ## Install
 
-- **Cargo.** With Rust 1.95 or later, run `cargo install --locked baozi-cli` once the crate is
+- **Cargo.** With Rust 1.97 or later, run `cargo install --locked baozi-cli` once the crate is
   available on crates.io. From a source checkout, run `cargo install --locked --path crates/baozi-cli`.
 - **Cargo Binstall.** With `cargo-binstall` installed, run `cargo binstall baozi-cli` once the
   crate and matching GitHub Release archives are available.

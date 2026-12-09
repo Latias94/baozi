@@ -41,13 +41,13 @@ fn dry_run_uses_explicit_toolchain_and_libtest_fallback() {
         "--dry-run",
         "--no-nextest",
         "--toolchain",
-        "1.95.0",
+        "1.97.1",
     ]);
     assert!(output.status.success(), "{output:?}");
     let plan = String::from_utf8(output.stdout).unwrap();
-    assert!(plan.contains("cargo +1.95.0 test --locked -p baozi --no-default-features"));
-    assert!(plan.contains("cargo +1.95.0 test --locked --workspace --all-features"));
-    assert!(plan.contains("cargo +1.95.0 test --locked --doc --workspace --all-features"));
+    assert!(plan.contains("cargo +1.97.1 test --locked -p baozi --no-default-features"));
+    assert!(plan.contains("cargo +1.97.1 test --locked --workspace --all-features"));
+    assert!(plan.contains("cargo +1.97.1 test --locked --doc --workspace --all-features"));
     assert!(!plan.contains("nextest"));
 }
 

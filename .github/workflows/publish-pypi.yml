@@ -46,7 +46,7 @@ jobs:
           python-version: "3.13"
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain: 1.95.0
+          toolchain: 1.97.1
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
           working-directory: bindings/baozi-python
@@ -105,7 +105,7 @@ jobs:
           python-version: "3.13"
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain: 1.95.0
+          toolchain: 1.97.1
       - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
           working-directory: bindings/baozi-python

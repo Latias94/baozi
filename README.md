@@ -6,7 +6,7 @@
 [![docs.rs](https://img.shields.io/docsrs/baozi)](https://docs.rs/baozi)
 [![PyPI](https://img.shields.io/pypi/v/baozi3d.svg)](https://pypi.org/project/baozi3d/)
 [![npm](https://img.shields.io/npm/v/%40baozi3d%2Fwasm.svg)](https://www.npmjs.com/package/@baozi3d/wasm)
-[![MSRV 1.95](https://img.shields.io/badge/MSRV-1.95-blue?logo=rust)](Cargo.toml)
+[![MSRV 1.97](https://img.shields.io/badge/MSRV-1.97-blue?logo=rust)](Cargo.toml)
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-brightgreen)](crates/baozi/src/lib.rs)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
@@ -22,7 +22,7 @@ transcode, and export with structured diagnostics explaining every conversion, a
 - **Zero `unsafe`** across all 24 publishable crates, fuzz harnesses, WASM, Bevy adapter, and Workbench (`#![forbid(unsafe_code)]`)
 - **Headless procedural modeling, stylized characters & SimReady physics:** Declarative `.bzi 1` language (`baozi-model`) with a 4D dimensional unit system (`length`, `mass`, `time`, `angle`), built-in `std/fasteners`, `std/profiles`, and `std/humanoid` modules, Manifold CSG, 3D edge bevel, branching `skeleton_hull`, 3D Bernstein `lattice_deform`, `transfer_normals`, sparse Laplacian `bone_heat` and bind-space `transfer` skinning, live `external_part` avatar rigging & morphs, CPU PBR baking & decals (`sketch`, `svg`, `image`), exact tetrahedral inertia, conservative f32-safe convex collision proxies, kinematic sweep verification, CPU VLM previews (`pbr`, `toon`, `matcap`), transactional multi-module sessions (`baozi-session`), and a compact 4-tool MCP server (`baozi mcp`)
 - **Primary delivery & DCC paths:** glTF 2.0 / GLB (23 of 28 ratified Khronos extensions, `KHR_materials_unlit`, `--lightmap-uv`, spatial material batching, `extras.baozi` v1 role metadata, Meshopt, WebP, KTX2, and Draco 2.2), FBX 7.1–7.7 verified against a pinned `ufbx` oracle, OpenUSD (`UsdPhysics` Core/Newton/PhysX dialects, single `UsdSkelSkeleton` + `--clip` round-trip, USDA/USDC/USDZ), 3MF/STL, and round-trip URDF / MJCF robotics
-- **Multi-runtime:** Rust workspace (24 lockstep crates, MSRV 1.95), `baozi` CLI (including `FROM scratch` static `musl`, completions, man pages, and Nix flake), Python `baozi3d`, `@baozi3d/wasm` (browser, Node, Cloudflare `workerd`), Bevy 0.20 adapter, and an interactive Browser Workbench
+- **Multi-runtime:** Rust workspace (24 lockstep crates, MSRV 1.97), `baozi` CLI (including `FROM scratch` static `musl`, completions, man pages, and Nix flake), Python `baozi3d`, `@baozi3d/wasm` (browser, Node, Cloudflare `workerd`), Bevy 0.20 adapter, and an interactive Browser Workbench
 
 **[Open the Browser Workbench](https://frankorz.com/baozi/demo/)** |
 **[Documentation](https://frankorz.com/baozi/)** |
@@ -96,7 +96,7 @@ MJCF samples.
 
 ### Rust
 
-Add `baozi` from [crates.io](https://crates.io/crates/baozi) (requires Rust **1.95+**):
+Add `baozi` from [crates.io](https://crates.io/crates/baozi) (requires Rust **1.97+**):
 
 ```toml
 [dependencies]

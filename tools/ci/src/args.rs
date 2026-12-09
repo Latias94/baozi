@@ -30,7 +30,7 @@ Options:
                             to MSRV checks unless the check takes an explicit override)
   --all-workspaces          Also format-check the five standalone workspaces (lints)
   --no-nextest              Use cargo test instead of cargo nextest
-  --msrv                    Add the Rust 1.95.0 workspace and extra WASM checks (compile)
+  --msrv                    Add the Rust 1.97.1 workspace and extra WASM checks (compile)
   --shard K/N               Run one 1-based shard (features or fuzz --asan)
   --filter SUBSTR           Select facade feature profiles containing SUBSTR (features)
   --asan                    Run AddressSanitizer smoke tests (fuzz)

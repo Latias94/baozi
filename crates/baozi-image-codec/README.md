@@ -137,6 +137,6 @@ the per-mip Zstandard encoder under the remaining output budget without allocati
 mip buffer. Cancellation is polled at available stage, row, block, and output boundaries.
 Third-party pixel decode and WebP entropy encoding run synchronously before returning control.
 
-The crate targets Rust 1.95 and `wasm32-unknown-unknown`. It uses the Rust `image`, `image-webp`,
+The crate targets Rust 1.97 and `wasm32-unknown-unknown`. It uses the Rust `image`, `image-webp`,
 `png`, `zune-jpeg`, `rusty_dds`, and `ruzstd` dependencies without an external C/C++ encoder or
 decoder.

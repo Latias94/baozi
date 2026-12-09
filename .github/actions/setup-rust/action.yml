@@ -3,7 +3,7 @@ description: Install a pinned Rust toolchain, optionally restore/save Swatinem/r
 
 inputs:
   toolchain:
-    description: "Rust toolchain to install (e.g. stable, 1.95.0, 1.97.1, nightly-YYYY-MM-DD)."
+    description: "Rust toolchain to install (e.g. stable, 1.97.1, nightly-YYYY-MM-DD)."
     required: false
     default: "stable"
   components:

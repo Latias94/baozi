@@ -64,7 +64,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
         id: rust
         with:
-          toolchain: 1.95.0
+          toolchain: 1.97.1
           targets: wasm32-unknown-unknown
           cache-key: linux-msrv
           save-cache: "true"
@@ -128,7 +128,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        toolchain: ["1.95.0", stable]
+        toolchain: ["1.97.1", stable]
     defaults:
       run:
         working-directory: bindings/baozi-wasm
@@ -163,7 +163,7 @@ jobs:
           - python: "3.13"
             toolchain: stable
           - python: "3.9"
-            toolchain: "1.95.0"
+            toolchain: "1.97.1"
     defaults:
       run:
         working-directory: bindings/baozi-python

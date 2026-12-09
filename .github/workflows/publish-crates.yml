@@ -14,7 +14,7 @@ on:
         required: true
         default: true
       publish_workspace:
-        description: "Verify and publish the 22 lockstep workspace crates (Rust 1.95)"
+        description: "Verify and publish the 22 lockstep workspace crates (Rust 1.97)"
         type: boolean
         required: true
         default: true
@@ -50,7 +50,7 @@ jobs:
           python-version: "3.13"
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain: 1.95.0
+          toolchain: 1.97.1
           targets: wasm32-unknown-unknown
           cache-key: linux-msrv
       - name: Verify workspace hygiene and version alignment
@@ -58,7 +58,7 @@ jobs:
           python3 scripts/check_hygiene.py
           python3 scripts/check_registry_state.py --draft
       - name: Package all 22 lockstep crates and verify consumer readback
-        run: cargo run --locked -p ci -- package --toolchain 1.95.0
+        run: cargo run --locked -p ci -- package --toolchain 1.97.1
 
   publish:
     name: Publish 22 crates to crates.io via Trusted Publishing
@@ -81,7 +81,7 @@ jobs:
           python-version: "3.13"
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain: 1.95.0
+          toolchain: 1.97.1
           cache-key: linux-msrv
       - name: Check ref and release version
         id: meta

@@ -6,7 +6,7 @@ privately using [SECURITY.md](SECURITY.md).
 
 ## Set up your checkout
 
-- Use Rust 1.95 or newer with `rustfmt` and Clippy, and Python 3.11 or newer. Hosted CI uses
+- Use Rust 1.97 or newer with `rustfmt` and Clippy, and Python 3.11 or newer. Hosted CI uses
   Python 3.13. Set `BAOZI_PYTHON` if the correct interpreter is not your default.
 - Install `cargo-nextest` for the default test runner, or pass `--no-nextest` to `cargo ci`.
   Install `cargo-deny` for lints and `actionlint` when editing GitHub workflows. Portable compile
