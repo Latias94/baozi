@@ -162,10 +162,11 @@ impl Evaluator<'_, '_> {
                     face.meta.material = material;
                 }
             }
-            *tool = ManifoldSolid::from_mesh(
+            *tool = ManifoldSolid::from_mesh_with_shading(
                 &surface,
                 &IDENTITY,
                 None,
+                self.options.normal_shading(),
                 &mut self.ledger,
                 self.control,
             )?;

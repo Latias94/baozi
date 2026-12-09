@@ -21,12 +21,14 @@ use super::{
     BooleanOp, CsgControl, CsgEngineKind, InstanceRunRecord, ProvenanceTable, SourceLeaf,
     SourceTriangle, Surface, import, provenance, surface, to_poly,
 };
+use surface::{NormalRuns, SourceNormals};
 
 /// Closed solid in the double-precision Manifold backend.
 #[derive(Clone)]
 pub struct ManifoldSolid {
     manifold: Arc<Manifold>,
     provenance: ProvenanceTable,
+    corner_normals: NormalRuns,
     bounds: Option<Aabb64>,
 }
 
@@ -46,6 +48,24 @@ impl ManifoldSolid {
         mesh: &PolyMesh,
         local_to_world: &Mat4D,
         material_override: Option<MaterialSlotId>,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Self, ModelError> {
+        Self::from_mesh_with_shading(
+            mesh,
+            local_to_world,
+            material_override,
+            crate::CompileOptions::default().normal_shading(),
+            ledger,
+            control,
+        )
+    }
+
+    pub(crate) fn from_mesh_with_shading(
+        mesh: &PolyMesh,
+        local_to_world: &Mat4D,
+        material_override: Option<MaterialSlotId>,
+        shading: (f64, NormalWeighting),
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Self, ModelError> {
@@ -83,6 +103,13 @@ impl ManifoldSolid {
         provenance::charge_interner(ledger, &mesh.origins, control)?;
         mesh.validate_surface_mesh_with_control(ledger, control)?;
         let logical_faces = mesh.logical_face_ids(ledger, control)?;
+        let fallback = if mesh.has_partial_corner_normals(ledger, control)? {
+            Some(crate::lower::polygon_shading(
+                mesh, shading, ledger, control,
+            )?)
+        } else {
+            None
+        };
         control.check()?;
 
         let mut input = MeshGLP::<f64, u32> {
@@ -96,6 +123,7 @@ impl ManifoldSolid {
             .vert_properties
             .extend(mesh.positions.iter().flatten().copied());
         let mut triangles = Vec::with_capacity(triangle_count);
+        let mut normals = BTreeMap::new();
         for (index, face) in mesh.faces.iter().enumerate() {
             control.check()?;
             let face_id = FaceId(backend_index(index)?);
@@ -106,7 +134,25 @@ impl ManifoldSolid {
                 input
                     .tri_verts
                     .extend(corners.map(|corner| corner.vertex.0));
-                input.face_id.push(backend_index(triangles.len())?);
+                let triangle_id = backend_index(triangles.len())?;
+                input.face_id.push(triangle_id);
+                if mesh.has_corner_normals() {
+                    let overrides = local.map(|i| mesh.corner_normal(face_id, i));
+                    if overrides.iter().any(Option::is_some) {
+                        ledger.charge_buffer(1, size_of::<SourceNormals>() + 48)?;
+                        ledger.charge_work(provenance::search_cost(normals.len()))?;
+                        normals.insert(
+                            triangle_id,
+                            SourceNormals {
+                                authored: overrides.map(|n| n.is_some()),
+                                shading: fallback.as_ref().map_or_else(
+                                    || overrides.map(|n| n.expect("fully authored triangle")),
+                                    |triangles| triangles[triangle_id as usize].normals,
+                                ),
+                            },
+                        );
+                    }
+                }
                 triangles.push(SourceTriangle {
                     local_positions: corners.map(|corner| mesh.positions[corner.vertex.0 as usize]),
                     local_uvs: corners.map(|corner| corner.uv0),
@@ -165,11 +211,18 @@ impl ManifoldSolid {
             material_override,
             origin_names: Arc::default(),
         };
+        let corner_normals = if normals.is_empty() {
+            BTreeMap::new()
+        } else {
+            ledger.charge_memory(128)?;
+            BTreeMap::from([(original_id, Arc::new(normals))])
+        };
         Self::from_backend(
             manifold,
             ProvenanceTable {
                 runs: BTreeMap::from([(original_id, record)]),
             },
+            corner_normals,
         )
     }
 
@@ -186,10 +239,15 @@ impl ManifoldSolid {
             return Ok(Self {
                 manifold: self.manifold.clone(),
                 provenance,
+                corner_normals: self.corner_normals.clone(),
                 bounds: self.bounds,
             });
         }
-        Self::from_backend(self.manifold.transform(&kernel_matrix(mat)), provenance)
+        Self::from_backend(
+            self.manifold.transform(&kernel_matrix(mat)),
+            provenance,
+            self.corner_normals.clone(),
+        )
     }
 
     /// Evaluates a Boolean operation, preserving both operands' leaf provenance.
@@ -222,7 +280,7 @@ impl ManifoldSolid {
                 .checked_add(right.provenance.runs.len())
                 .ok_or_else(overflow)?,
         )?;
-        let (right_manifold, provenance) =
+        let (right_manifold, provenance, corner_normals) =
             self.distinct_operands(right, engine, ledger, control)?;
         let manifold = boolean_with_control(
             &self.manifold,
@@ -234,7 +292,7 @@ impl ManifoldSolid {
         check_status(&manifold, None)?;
         ledger.charge_geometry(manifold.num_vert(), manifold.num_tri())?;
         charge_backend_buffers(ledger, manifold.num_vert(), manifold.num_tri())?;
-        Self::from_backend(manifold, provenance)
+        Self::from_backend(manifold, provenance, corner_normals)
     }
 
     /// Returns the world-space bounds, or `None` for a valid empty result.
@@ -289,6 +347,10 @@ impl ManifoldSolid {
         &self.provenance
     }
 
+    pub(crate) fn has_corner_normals(&self) -> bool {
+        !self.corner_normals.is_empty()
+    }
+
     /// Applies a material to all runs, without mutating their shared source leaves.
     pub fn apply_material_override(&mut self, material: MaterialSlotId) {
         for record in self.provenance.runs.values_mut() {
@@ -321,7 +383,14 @@ impl ManifoldSolid {
             ));
         }
         let mesh = self.export_mesh(ledger)?;
-        let raw = surface::raw(&mesh, &self.provenance, external_mat, ledger, control)?;
+        let raw = surface::raw(
+            &mesh,
+            &self.provenance,
+            &self.corner_normals,
+            external_mat,
+            ledger,
+            control,
+        )?;
         to_poly::recover(raw, ledger, control)
     }
 
@@ -384,7 +453,14 @@ impl ManifoldSolid {
             return Ok(Surface::default());
         }
         let mesh = self.export_mesh(ledger)?;
-        let raw = surface::raw(&mesh, &self.provenance, &IDENTITY, ledger, control)?;
+        let raw = surface::raw(
+            &mesh,
+            &self.provenance,
+            &self.corner_normals,
+            &IDENTITY,
+            ledger,
+            control,
+        )?;
         surface::reconstruct(raw, smooth_angle_deg, weighting, ledger, control)
     }
 
@@ -395,7 +471,11 @@ impl ManifoldSolid {
         Ok(self.manifold.get_mesh_glp::<f64, u32>(-1))
     }
 
-    fn from_backend(manifold: Manifold, provenance: ProvenanceTable) -> Result<Self, ModelError> {
+    fn from_backend(
+        manifold: Manifold,
+        provenance: ProvenanceTable,
+        corner_normals: NormalRuns,
+    ) -> Result<Self, ModelError> {
         check_status(&manifold, None)?;
         backend_index(manifold.num_vert())?;
         backend_index(product(3, manifold.num_tri())?)?;
@@ -415,6 +495,7 @@ impl ManifoldSolid {
         Ok(Self {
             manifold: Arc::new(manifold),
             provenance,
+            corner_normals,
             bounds,
         })
     }
@@ -425,18 +506,24 @@ impl ManifoldSolid {
         engine: CsgEngineKind,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
-    ) -> Result<(Cow<'a, Manifold>, ProvenanceTable), ModelError> {
+    ) -> Result<(Cow<'a, Manifold>, ProvenanceTable, NormalRuns), ModelError> {
         let mut aliases = BTreeMap::new();
         for &id in right.provenance.runs.keys() {
             if self.provenance.runs.contains_key(&id) {
                 aliases.insert(id, reserve_original_id()?);
             }
         }
+        let mut corner_normals = self.corner_normals.clone();
+        for (&id, normals) in &right.corner_normals {
+            control.check()?;
+            corner_normals.insert(aliases.get(&id).copied().unwrap_or(id), Arc::clone(normals));
+        }
         let compact = engine != CsgEngineKind::Exact;
         if aliases.is_empty() && !compact {
             return Ok((
                 Cow::Borrowed(&right.manifold),
                 self.provenance.merge(&right.provenance)?,
+                corner_normals,
             ));
         }
         let mut implementation = right.manifold.as_impl().clone();
@@ -461,6 +548,7 @@ impl ManifoldSolid {
         Ok((
             Cow::Owned(Manifold::from_impl(implementation)),
             self.provenance.merge(&right_provenance)?,
+            corner_normals,
         ))
     }
 }

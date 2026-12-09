@@ -128,6 +128,19 @@ pub(super) fn normalize_node(node: &mut NodeDef) -> Result<(), ModelError> {
                 ..
             } => normalize_numbers(scale_start.iter_mut().chain(scale_end)),
         },
+        NodeDef::LatticeDeform { offsets, .. } => normalize_numbers(offsets.iter_mut().flatten()),
+        NodeDef::TransferNormals {
+            mode,
+            blend,
+            face_selector,
+            ..
+        } => {
+            normalize_numbers([blend])?;
+            if let crate::NormalTransferMode::Sphere { center, radii } = mode {
+                normalize_numbers(center.iter_mut().chain(radii.iter_mut().flatten()))?;
+            }
+            face_selector.iter_mut().try_for_each(normalize_selector)
+        }
         NodeDef::BevelEdges {
             selector, width, ..
         } => {

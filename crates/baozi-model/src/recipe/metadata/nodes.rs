@@ -98,6 +98,20 @@ nodes! {
         ASSERTION,
     ],
     Deform, "deform" => &[SOURCE, req("deform", rec(R::Deform)), nullable("segments", U32)],
+    LatticeDeform, "lattice_deform" => &[
+        SOURCE,
+        req("dims", fixed(3, &U32.number_range(Included(2.0), Included(6.0)))),
+        req("offsets", array(&LENGTH3)
+            .with_constraint(ValueConstraint::ArrayLength { min: 8, max: 216 })
+            .with_description("Meter offsets indexed by ix + dims[0] * (iy + dims[1] * iz), with exactly dims[0] * dims[1] * dims[2] entries")),
+        opt("mirror_x", BOOL.with_description("Require mirrored X offset pairs about the lattice center; center-column dx must be zero"), Bool(false)),
+    ],
+    TransferNormals, "transfer_normals" => &[
+        SOURCE,
+        req("mode", rec(R::NormalTransferMode)),
+        req("blend", F64.number_range(Included(0.0), Included(1.0))),
+        nullable("face_selector", rec(R::FaceSelector)),
+    ],
     BevelEdges, "bevel_edges" => &[
         SOURCE,
         req("selector", rec(R::EdgeSelector)),

@@ -89,6 +89,7 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             | NodeDef::ExtrudeFaces { source, .. }
             | NodeDef::FaceFeature { source, .. }
             | NodeDef::Deform { source, .. }
+            | NodeDef::LatticeDeform { source, .. }
             | NodeDef::BevelEdges { source, .. }
             | NodeDef::Subdivide { source, .. }
             | NodeDef::PaintMaterial { source, .. }
@@ -102,6 +103,13 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             | NodeDef::ConditionExternal { source, .. }
             | NodeDef::FitBounds { source, .. }
             | NodeDef::DefineSockets { source, .. } => self.visit(source),
+            NodeDef::TransferNormals { source, mode, .. } => {
+                self.visit(source)?;
+                if let crate::NormalTransferMode::FromSurface { proxy } = mode {
+                    self.visit(proxy)?;
+                }
+                Ok(())
+            }
             NodeDef::CollisionProxy { source, kind, .. } => {
                 kind.validate()?;
                 self.visit(source)

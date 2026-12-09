@@ -70,6 +70,8 @@ impl<'a> SocketLookup<'a> {
             | NodeDef::ExtrudeFaces { source, .. }
             | NodeDef::FaceFeature { source, .. }
             | NodeDef::Deform { source, .. }
+            | NodeDef::LatticeDeform { source, .. }
+            | NodeDef::TransferNormals { source, .. }
             | NodeDef::BevelEdges { source, .. }
             | NodeDef::Subdivide { source, .. }
             | NodeDef::PaintMaterial { source, .. }

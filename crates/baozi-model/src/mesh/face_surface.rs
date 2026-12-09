@@ -10,7 +10,10 @@ use super::{Corner, EdgeId, Face, FaceId, HalfEdge, PolyMesh, checked_point, non
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum FaceSurface {
     Planar,
-    Tessellated { local_tris: Box<[[u32; 3]]> },
+    Tessellated {
+        local_tris: Box<[[u32; 3]]>,
+        split_control_face: bool,
+    },
 }
 
 /// Reusable projection and triangulation scratch for planar faces.
@@ -56,16 +59,39 @@ impl PolyMesh {
     /// Each triangle must reference three distinct corners and vertices, and a face
     /// with `n` corners must have `n - 2` triangles. Use
     /// [`Self::validate_surface_mesh`] to check winding, coverage and embedding.
+    /// Subdivision uses these triangles as control faces.
+    /// Use [`Self::set_render_tessellation`] when the diagonals are only for delivery.
     pub fn set_face_tessellation(
         &mut self,
         face: FaceId,
         local_tris: Vec<[u32; 3]>,
     ) -> Result<(), ModelError> {
+        self.store_face_tessellation(face, local_tris, true)
+    }
+
+    /// Stores triangles for rendering and geometric queries while retaining the
+    /// polygon boundary as a control face. Subdivision can still split a polygon
+    /// whose mean lies outside its strict kernel.
+    pub fn set_render_tessellation(
+        &mut self,
+        face: FaceId,
+        local_tris: Vec<[u32; 3]>,
+    ) -> Result<(), ModelError> {
+        self.store_face_tessellation(face, local_tris, false)
+    }
+
+    fn store_face_tessellation(
+        &mut self,
+        face: FaceId,
+        local_tris: Vec<[u32; 3]>,
+        split_control_face: bool,
+    ) -> Result<(), ModelError> {
         let boundary = self.face(face)?;
-        self.ensure_tessellation_boundary(face, boundary, &mut || Ok(()))?;
+        self.ensure_attribute_boundary(face, boundary, "tessellation", &mut || Ok(()))?;
         self.check_tessellation(face, boundary, &local_tris, &mut || Ok(()))?;
         self.face_surfaces[face.0 as usize] = FaceSurface::Tessellated {
             local_tris: local_tris.into_boxed_slice(),
+            split_control_face,
         };
         Ok(())
     }
@@ -129,6 +155,16 @@ impl PolyMesh {
         )
     }
 
+    pub(crate) fn requires_control_split(&self, id: FaceId) -> bool {
+        matches!(
+            self.face_surfaces.get(id.0 as usize),
+            Some(FaceSurface::Tessellated {
+                split_control_face: true,
+                ..
+            })
+        )
+    }
+
     pub(super) fn ensure_tessellation_boundaries(&self) -> Result<(), ModelError> {
         for (index, surface) in self.face_surfaces.iter().enumerate() {
             if let FaceSurface::Tessellated { .. } = surface {
@@ -140,7 +176,7 @@ impl PolyMesh {
 
     pub(super) fn reflect_tessellations(&mut self) {
         for (face, surface) in self.faces.iter().zip(&mut self.face_surfaces) {
-            if let FaceSurface::Tessellated { local_tris } = surface {
+            if let FaceSurface::Tessellated { local_tris, .. } = surface {
                 let last = (face.corners.len() - 1) as u32;
                 for [a, b, c] in local_tris.iter_mut() {
                     [*a, *b, *c] = [last - *a, last - *c, last - *b];
@@ -154,26 +190,28 @@ impl PolyMesh {
         id: FaceId,
         step: &mut impl FnMut() -> Result<(), ModelError>,
     ) -> Result<Option<&[[u32; 3]]>, ModelError> {
-        let Some(FaceSurface::Tessellated { local_tris }) = self.face_surfaces.get(id.0 as usize)
+        let Some(FaceSurface::Tessellated { local_tris, .. }) =
+            self.face_surfaces.get(id.0 as usize)
         else {
             return Ok(None);
         };
         let face = self.face(id)?;
-        self.ensure_tessellation_boundary(id, face, step)?;
+        self.ensure_attribute_boundary(id, face, "tessellation", step)?;
         self.check_tessellation(id, face, local_tris, step)?;
         Ok(Some(local_tris))
     }
 
-    fn ensure_tessellation_boundary(
+    pub(super) fn ensure_attribute_boundary(
         &self,
         id: FaceId,
         face: &Face,
+        attribute: &str,
         step: &mut impl FnMut() -> Result<(), ModelError>,
     ) -> Result<(), ModelError> {
         let stale = || {
             non_manifold(format!(
-                "face {} tessellation boundary is out of sync with adjacency",
-                id.0
+                "face {} {attribute} boundary is out of sync with adjacency",
+                id.0,
             ))
         };
         let half_edges = self.half_edges();

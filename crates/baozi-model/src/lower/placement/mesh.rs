@@ -289,7 +289,13 @@ impl SceneLowerer<'_> {
         } else {
             node
         };
-        let instance = self.add_mesh(mesh_node, mesh)?;
+        let animated_overrides = skin.is_some()
+            && match &placement.value.shape {
+                Shape::Polygon(mesh, _) => mesh.has_corner_normals(),
+                Shape::Solid(solid) => solid.has_corner_normals(),
+                _ => false,
+            };
+        let instance = self.add_mesh(mesh_node, mesh, animated_overrides)?;
         if let Some(key) = key {
             self.meshes_by_source
                 .insert(key, self.scene[instance].mesh, &mut self.ledger)?;

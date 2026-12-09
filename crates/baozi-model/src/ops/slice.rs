@@ -3,8 +3,10 @@
 use super::{Axis, charge_mesh, charge_tags, invalid, planar_face};
 use crate::budget::{overflow, product};
 use crate::csg::CsgControl;
-use crate::math::{Vec3D, cross, dot, length, sub};
-use crate::mesh::{Corner, EdgeMarks, Face, FaceId, PolyMesh, VertId, canonical_edge};
+use crate::math::{Vec3D, add, cross, dot, length, mul_scalar, normalize, sub};
+use crate::mesh::{
+    Corner, CornerNormalEdits, EdgeMarks, Face, FaceId, PolyMesh, VertId, canonical_edge,
+};
 use crate::{ModelError, ModelLedger};
 use baozi_core::CancellationToken;
 use std::collections::BTreeMap;
@@ -62,34 +64,66 @@ pub(crate) fn slice_along_axis_with_control(
         intersections: BTreeMap::new(),
         control,
     };
-    let mut faces = Vec::with_capacity(plan.face_count);
+    let mut output = SliceOutput {
+        faces: Vec::with_capacity(plan.face_count),
+        normals: CornerNormalEdits::default(),
+    };
     let mut tessellations = Vec::new();
-    for (face, plan) in source.faces.iter().zip(plan.faces) {
+    let base = if source.has_partial_corner_normals(ledger, control)? {
+        Some(crate::lower::corner_shading(
+            source,
+            crate::CompileOptions::default().normal_shading(),
+            ledger,
+            control,
+        )?)
+    } else {
+        None
+    };
+    for (i, (face, plan)) in source.faces.iter().zip(plan.faces).enumerate() {
+        let old = FaceId(i as u32);
+        let normal = |corner| {
+            let custom = source.corner_normal(old, corner);
+            let value = custom.or_else(|| base.as_ref().map(|rows| rows[i][corner]));
+            (custom, value)
+        };
         if plan.slabs.len() == 1 {
             control.check()?;
+            let id = FaceId(output.faces.len() as u32);
             if let Some(triangles) = plan.triangles {
-                tessellations.push((FaceId(faces.len() as u32), triangles));
+                tessellations.push((id, triangles, source.requires_control_split(old)));
             }
-            faces.push(face.clone());
+            for (corner, value) in source.face_corner_normals(old) {
+                control.check()?;
+                output.normals.push(id, corner, Some(value), ledger)?;
+            }
+            output.faces.push(face.clone());
         } else if let Some(triangles) = plan.triangles {
             for triangle in triangles {
                 let polygon = triangle.map(|i| face.corners[i]);
                 let range = slabs.range(&source.positions, &polygon, control)?;
-                cuts.clip(&polygon, face, range, &mut faces)?;
+                cuts.clip(
+                    &polygon,
+                    face,
+                    range,
+                    |i| normal(triangle[i]),
+                    &mut output,
+                    ledger,
+                )?;
             }
         } else {
-            cuts.clip(&face.corners, face, plan.slabs, &mut faces)?;
+            cuts.clip(&face.corners, face, plan.slabs, normal, &mut output, ledger)?;
         }
     }
     control.check()?;
     let mut mesh = PolyMesh::new_with_control(
         std::mem::take(&mut cuts.positions),
-        faces,
+        output.faces,
         source.tags.clone(),
         control,
     )?;
     mesh.origins = source.origins.clone();
-    for (id, triangles) in tessellations {
+    output.normals.apply(&mut mesh, ledger, control)?;
+    for (id, triangles, split) in tessellations {
         control.check()?;
         ledger.charge_work(product(triangles.len(), 3)?)?;
         let n = mesh.faces[id.0 as usize].corners.len();
@@ -104,10 +138,12 @@ pub(crate) fn slice_along_axis_with_control(
                 }
             }
         }
-        mesh.set_face_tessellation(
-            id,
-            triangles.into_iter().map(|t| t.map(|i| i as u32)).collect(),
-        )?;
+        let local = triangles.into_iter().map(|t| t.map(|i| i as u32)).collect();
+        if split {
+            mesh.set_face_tessellation(id, local)?;
+        } else {
+            mesh.set_render_tessellation(id, local)?;
+        }
     }
     for edge in source.edges() {
         control.check()?;
@@ -450,6 +486,13 @@ struct Cuts<'a> {
     control: CsgControl<'a>,
 }
 
+struct SliceOutput {
+    faces: Vec<Face>,
+    normals: CornerNormalEdits,
+}
+
+type ShadingSample = (Option<[f32; 3]>, Option<[f32; 3]>);
+
 impl Cuts<'_> {
     fn for_each_segment(
         &self,
@@ -481,19 +524,26 @@ impl Cuts<'_> {
         polygon: &[Corner],
         face: &Face,
         range: Range<usize>,
-        faces: &mut Vec<Face>,
+        normal: impl Fn(usize) -> ShadingSample,
+        output: &mut SliceOutput,
+        ledger: &mut ModelLedger,
     ) -> Result<(), ModelError> {
         let n = polygon.len();
         for slab in range {
             self.control.check()?;
             let (lo, hi) = (self.slabs.planes[slab], self.slabs.planes[slab + 1]);
             let mut corners = Vec::new();
+            let id = FaceId(output.faces.len() as u32);
             for j in 0..n {
                 self.control.check()?;
-                let (p, q) = (polygon[j], polygon[(j + 1) % n]);
+                let k = (j + 1) % n;
+                let (p, q) = (polygon[j], polygon[k]);
                 let x = self.slabs.coord(&self.source.positions, p.vertex);
                 let y = self.slabs.coord(&self.source.positions, q.vertex);
                 if (lo..=hi).contains(&x) {
+                    output
+                        .normals
+                        .push(id, corners.len(), normal(j).0, ledger)?;
                     corners.push(p);
                 }
                 let planes = if x < y {
@@ -504,11 +554,14 @@ impl Cuts<'_> {
                 for plane in planes {
                     let h = self.slabs.planes[plane];
                     if x.min(y) < h && h < x.max(y) {
-                        corners.push(self.corner(plane, p, q)?);
+                        let (corner, t) = self.corner(plane, p, q)?;
+                        let normal = interpolate_normal(normal(j), normal(k), t)?;
+                        output.normals.push(id, corners.len(), normal, ledger)?;
+                        corners.push(corner);
                     }
                 }
             }
-            faces.push(Face {
+            output.faces.push(Face {
                 corners,
                 meta: face.meta.clone(),
             });
@@ -516,7 +569,7 @@ impl Cuts<'_> {
         Ok(())
     }
 
-    fn corner(&mut self, plane: usize, p: Corner, q: Corner) -> Result<Corner, ModelError> {
+    fn corner(&mut self, plane: usize, p: Corner, q: Corner) -> Result<(Corner, f64), ModelError> {
         let edge = canonical_edge(p.vertex, q.vertex);
         let [mut a, mut b] = edge.map(|v| self.source.positions[v.0 as usize]);
         let [mut uv, mut end_uv] = if p.vertex == edge[0] {
@@ -528,7 +581,8 @@ impl Cuts<'_> {
         let h = self.slabs.planes[plane];
         // Interpolate from the nearer end so a cut one ULP away from it does not
         // round to the endpoint in the other coordinates. Ties use vertex order.
-        if (h - a[axis]).abs() > (h - b[axis]).abs() {
+        let swap = (h - a[axis]).abs() > (h - b[axis]).abs();
+        if swap {
             std::mem::swap(&mut a, &mut b);
             std::mem::swap(&mut uv, &mut end_uv);
         }
@@ -544,11 +598,32 @@ impl Cuts<'_> {
                 id
             }
         };
-        Ok(Corner {
+        let corner = Corner {
             vertex: id,
             uv0: std::array::from_fn(|i| {
                 ((1.0 - t) * f64::from(uv[i]) + t * f64::from(end_uv[i])) as f32
             }),
-        })
+        };
+        let along_pq = if p.vertex == edge[usize::from(swap)] {
+            t
+        } else {
+            1.0 - t
+        };
+        Ok((corner, along_pq))
     }
+}
+
+fn interpolate_normal(
+    a: ShadingSample,
+    b: ShadingSample,
+    t: f64,
+) -> Result<Option<[f32; 3]>, ModelError> {
+    if a.0.is_none() && b.0.is_none() {
+        return Ok(None);
+    }
+    let a = a.1.expect("source shading sample").map(f64::from);
+    let b = b.1.expect("source shading sample").map(f64::from);
+    normalize(add(mul_scalar(a, 1.0 - t), mul_scalar(b, t)))
+        .map(|n| Some(n.map(|v| v as f32)))
+        .ok_or_else(|| invalid("slicing interpolated opposing corner normals"))
 }

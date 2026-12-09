@@ -3,7 +3,9 @@ use crate::csg::CsgControl;
 use crate::error::ModelError;
 use crate::material::{FaceMeta, TagId, UvScaleMode};
 
-use super::{Adjacency, Corner, Face, FaceId, FaceSurface, PolyMesh, canonical_edge};
+use super::{
+    Adjacency, Corner, CornerNormalEdits, Face, FaceId, FaceSurface, PolyMesh, canonical_edge,
+};
 
 type DeliveredUv = ([usize; 3], [[f32; 2]; 3]);
 
@@ -67,9 +69,12 @@ impl PolyMesh {
         ledger.charge_work(output_corners)?;
         let mut faces = reserved(output_faces, ledger)?;
         let mut diagonals = reserved(output_faces - self.faces.len(), ledger)?;
+        let rebuild = output_faces != self.faces.len();
+        let mut corner_normals = CornerNormalEdits::default();
         let mut flat = corner_uvs.as_slice();
         for (i, face) in self.faces.iter().enumerate() {
             control.check()?;
+            let old_id = FaceId(i as u32);
             let n = face.corners.len();
             let triangles = offsets[i]..offsets[i + 1];
             let split = first_face[i + 1] - first_face[i] > 1;
@@ -80,7 +85,14 @@ impl PolyMesh {
                     control.check()?;
                     let (local, uvs) = delivered(t);
                     let mut corners = reserved(3, ledger)?;
-                    for (corner, uv0) in local.into_iter().zip(uvs) {
+                    let id = FaceId(faces.len() as u32);
+                    for (out_corner, (corner, uv0)) in local.into_iter().zip(uvs).enumerate() {
+                        corner_normals.push(
+                            id,
+                            out_corner,
+                            self.corner_normal(old_id, corner),
+                            ledger,
+                        )?;
                         corners.push(Corner {
                             vertex: face.corners[corner].vertex,
                             uv0,
@@ -102,6 +114,13 @@ impl PolyMesh {
                     });
                 }
             } else {
+                if rebuild {
+                    let id = FaceId(faces.len() as u32);
+                    for (corner, normal) in self.face_corner_normals(old_id) {
+                        control.check()?;
+                        corner_normals.push(id, corner, Some(normal), ledger)?;
+                    }
+                }
                 let mut corners = reserved(n, ledger)?;
                 for (old, staged) in face.corners.chunks(256).zip(uvs.chunks(256)) {
                     control.check()?;
@@ -117,7 +136,7 @@ impl PolyMesh {
                 });
             }
         }
-        if output_faces == self.faces.len() {
+        if !rebuild {
             control.check()?;
             self.faces = faces;
             return Ok(());
@@ -153,6 +172,7 @@ impl PolyMesh {
             }
         }
         let mut surfaces = reserved(output_faces, ledger)?;
+        let normals = corner_normals.build(&faces, ledger, control)?;
         control.check()?;
         // Commit only after the rebuild succeeds. Move surviving tessellations
         // with their faces so their original local triangle indices stay exact.
@@ -167,6 +187,7 @@ impl PolyMesh {
         }
         self.faces = faces;
         self.face_surfaces = surfaces;
+        self.corner_normals = normals;
         self.adjacency = adjacency;
         self.logical_face_groups = logical_ids;
         self.triangulation_diagonals.extend(diagonals);
@@ -209,6 +230,8 @@ mod tests {
     fn cancellation_during_atlas_staging_keeps_mesh_unchanged() {
         for split in [false, true] {
             let mut mesh = make_box([1.; 3]).unwrap();
+            mesh.set_corner_normal(FaceId(0), 0, [-1.0, 0.2, 0.4])
+                .unwrap();
             let before = mesh.clone();
             let cancel = CancellationToken::new();
             let control = CsgControl {

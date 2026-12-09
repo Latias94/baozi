@@ -11,6 +11,9 @@ use crate::error::{ModelError, ModelErrorKind};
 use crate::external::triangulate_external_primitive;
 use crate::math::{Vec3D, add, canonical_float, cross, dot, is_finite, mul_scalar, normalize, sub};
 
+mod vertex_domain;
+pub(super) use vertex_domain::promote_animated_frames;
+
 const UNASSIGNED: usize = usize::MAX;
 
 #[derive(Clone, Copy)]

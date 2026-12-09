@@ -59,7 +59,8 @@ pub(super) fn trim(
     // dispensable only if both coalesced polygons can omit the corner.
     for boundary in loops.values() {
         work.step(1)?;
-        if boundary.inherited_diagonal || boundary.corners.len() <= 3 {
+        if boundary.inherited_diagonal || boundary.normals.is_some() || boundary.corners.len() <= 3
+        {
             continue;
         }
         let corners = &boundary.corners;

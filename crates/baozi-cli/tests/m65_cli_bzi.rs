@@ -716,7 +716,7 @@ fn documented_bzi_examples_check_and_compile() {
     let examples = include_str!("../../../docs/bzi-language.md")
         .split("```bzi\n")
         .skip(1);
-    assert_eq!(examples.clone().count(), 12);
+    assert_eq!(examples.clone().count(), 13);
     for (index, block) in examples.enumerate() {
         let file = format!("example-{index}.bzi");
         let (source, _) = block.split_once("\n```").unwrap();

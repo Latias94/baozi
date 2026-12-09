@@ -28,7 +28,7 @@ mod tangents;
 pub(crate) use assembly::{bill_material_clone, bill_scene_clone};
 #[cfg(test)]
 pub(crate) use normals::smooth_corner_normals;
-pub(crate) use normals::smooth_corner_normals_weighted;
+pub(crate) use normals::{corner_shading, polygon_shading, smooth_corner_normals_weighted};
 pub(crate) use precision::polygon as delivery_polygon;
 pub(crate) use precision::quantize_and_heal_f32_if_needed;
 pub use precision::validate_f32_quantization_safety;
@@ -163,6 +163,7 @@ impl<'control> SceneLowerer<'control> {
         &mut self,
         node: NodeId,
         mut mesh: baozi_core::LogicalMesh,
+        animated_overrides: bool,
     ) -> Result<baozi_core::MeshInstanceId, ModelError> {
         if mesh.name.is_none() {
             mesh.name.clone_from(&self.scene[node].name);
@@ -175,6 +176,9 @@ impl<'control> SceneLowerer<'control> {
                 &mut self.ledger,
                 self.control,
             )?;
+            if animated_overrides || !primitive.morph_deltas.is_empty() {
+                tangents::promote_animated_frames(primitive, &mut self.ledger, self.control)?;
+            }
         }
         let id = MeshId::new(u32::try_from(self.scene.meshes.len()).map_err(|_| overflow())?);
         self.scene.meshes.push(mesh);

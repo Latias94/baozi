@@ -27,6 +27,17 @@ impl ManifoldSolid {
         Err(unavailable())
     }
 
+    pub(crate) fn from_mesh_with_shading(
+        mesh: &PolyMesh,
+        local_to_world: &Mat4D,
+        material_override: Option<MaterialSlotId>,
+        _shading: (f64, NormalWeighting),
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Self, ModelError> {
+        Self::from_mesh(mesh, local_to_world, material_override, ledger, control)
+    }
+
     /// Requires the optional backend to transform a solid.
     pub fn transform(&self, _mat: &Mat4D) -> Result<Self, ModelError> {
         Err(unavailable())
@@ -71,6 +82,10 @@ impl ManifoldSolid {
     /// Returns the source records for this solid.
     pub fn provenance(&self) -> &ProvenanceTable {
         &self.provenance
+    }
+
+    pub(crate) fn has_corner_normals(&self) -> bool {
+        false
     }
 
     /// Applies one material slot to all runs of the solid.

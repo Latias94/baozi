@@ -15,6 +15,8 @@ use crate::selector::{
 };
 use crate::socket::Socket;
 
+mod shading;
+
 type NamedSockets = Arc<BTreeMap<String, Socket>>;
 
 #[derive(Clone, Copy)]
@@ -134,6 +136,18 @@ impl Evaluator<'_, '_> {
                     ..polygon(mesh)
                 })
             }
+            NodeDef::LatticeDeform {
+                source,
+                dims,
+                offsets,
+                mirror_x,
+            } => self.eval_lattice(source, *dims, offsets, *mirror_x),
+            NodeDef::TransferNormals {
+                source,
+                mode,
+                blend,
+                face_selector,
+            } => self.eval_normal_transfer(source, mode, *blend, face_selector.as_ref()),
             NodeDef::BevelEdges {
                 source,
                 selector,
@@ -189,7 +203,7 @@ impl Evaluator<'_, '_> {
                     *levels,
                     *scheme,
                     creases,
-                    *smooth_normals,
+                    (*smooth_normals, self.options.normal_shading()),
                     Some(source),
                     &mut self.ledger,
                     self.control,
@@ -288,6 +302,7 @@ impl Evaluator<'_, '_> {
             self.ledger
                 .charge_buffer(face.meta.tags.len() + face.meta.origins.len(), 4)?;
         }
+        mesh.charge_corner_normal_copy(&mut self.ledger)?;
         mesh.transform(mat)?;
         self.control.check()
     }
@@ -638,6 +653,7 @@ fn bill_mesh_copy(
     ledger.charge_buffer(vertices, 40)?;
     ledger.charge_buffer(triangles, 192)?;
     ops::charge_tags(mesh, ledger, control)?;
+    mesh.charge_corner_normal_copy(ledger)?;
     for face in &mesh.faces {
         control.check()?;
         ledger.charge_buffer(face.meta.tags.len(), 4)?;

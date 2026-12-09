@@ -50,5 +50,6 @@ pub use mating::MatingRelation;
 pub use path::Path3D;
 pub use primitives::{HullCapStyle, LoftSection, SkeletonHullNode};
 pub use recipe::{
-    CollisionProxyKind, ExternalCleanupStep, FaceFeatureOp, FaceFrameOrigin, PathSpec, Recipe,
+    CollisionProxyKind, ExternalCleanupStep, FaceFeatureOp, FaceFrameOrigin, NormalTransferMode,
+    PathSpec, Recipe,
 };

@@ -82,6 +82,10 @@ impl Default for CompileOptions {
 }
 
 impl CompileOptions {
+    pub(crate) fn normal_shading(&self) -> (f64, NormalWeighting) {
+        (self.smooth_angle_deg, self.normal_weighting)
+    }
+
     /// Enables rejection of geometry that loses integrity at single precision.
     #[must_use]
     pub const fn with_f32_export_precision_validation(mut self, enabled: bool) -> Self {

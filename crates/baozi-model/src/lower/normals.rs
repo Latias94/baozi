@@ -8,8 +8,10 @@ use crate::math::{Vec3D, add, cross, dot, length, normalize, sub};
 use crate::mesh::{VertId, canonical_edge};
 
 mod face_weights;
+mod polygon;
 
 use face_weights::FaceWeights;
+pub(crate) use polygon::{corner_shading, polygon_shading};
 
 struct EdgeUse {
     triangle: usize,

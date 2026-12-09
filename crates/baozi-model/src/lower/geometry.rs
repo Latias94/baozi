@@ -12,7 +12,8 @@ use crate::csg::{CsgControl, ProvenanceTable, Surface, SurfaceTriangle};
 use crate::error::{ModelError, ModelErrorKind};
 use crate::material::{FaceMeta, MaterialSlotId, TagInterner};
 use crate::math::{
-    Mat4D, Vec3D, det3, dot, invert_affine, is_finite, normalize, transform_point, transform_vec,
+    Mat4D, Vec3D, det3, dot, invert_affine, is_finite, normalize, transform_normal_from_inverse,
+    transform_point, transform_vec,
 };
 use crate::mesh::{FaceId, PolyMesh};
 use crate::ops::decal::card::DecalCard;
@@ -43,6 +44,12 @@ pub(super) fn polygon_mesh(
     invert_affine(placement.residual)?;
     let weighted = weighting == NormalWeighting::FaceWeighted;
     let normal_space = placement.normal_space;
+    let override_inverse = if mesh.has_corner_normals() {
+        mesh.ensure_adjacency_with(&mut || control.check())?;
+        Some(invert_affine(normal_space)?)
+    } else {
+        None
+    };
     let logical_ids = if weighted {
         Some(mesh.logical_face_ids(ledger, control)?)
     } else {
@@ -78,9 +85,24 @@ pub(super) fn polygon_mesh(
             control.check()?;
         }
         let face_id = FaceId(u32::try_from(face_id).map_err(|_| overflow())?);
-        for mut corners in mesh.triangulated_corners(face_id)? {
+        for mut local in mesh.triangulate_face_with_control(face_id, control)? {
             if mirrored {
-                corners.swap(1, 2);
+                local.swap(1, 2);
+            }
+            let corners = local.map(|i| face.corners[i]);
+            let mut overrides = [[0.0; 3]; 3];
+            if let Some(inverse) = &override_inverse {
+                ledger.charge_work(3)?;
+                for (out, index) in overrides.iter_mut().zip(local) {
+                    if let Some(normal) = mesh.corner_normal(face_id, index) {
+                        *out = narrow(
+                            transform_normal_from_inverse(inverse, normal.map(f64::from))
+                                .ok_or_else(|| {
+                                    ModelError::singular_transform("invalid placed corner normal")
+                                })?,
+                        );
+                    }
+                }
             }
             let vertices = corners.map(|corner| corner.vertex.0);
             let uv0 = corners.map(|corner| {
@@ -96,7 +118,7 @@ pub(super) fn polygon_mesh(
             triangles.push(SurfaceTriangle {
                 vertices,
                 uv0,
-                normals: [[0.0; 3]; 3],
+                normals: overrides,
                 material: face.meta.material,
                 run_original_id: 0,
                 face_id,
@@ -115,7 +137,11 @@ pub(super) fn polygon_mesh(
         control,
     )?;
     for (triangle, normals) in triangles.iter_mut().zip(normals) {
-        triangle.normals = normals;
+        for (out, generated) in triangle.normals.iter_mut().zip(normals) {
+            if *out == [0.0; 3] {
+                *out = generated;
+            }
+        }
     }
     if let Some(mesh_to_normal_space) = placement.mesh_to_normal_space {
         if !weighted {
@@ -557,7 +583,9 @@ mod tests {
         ));
         let node = scene.add_root_node(Node::new());
         let mut lowerer = SceneLowerer::new(scene, ledger, CsgControl::default(), 0.0);
-        lowerer.add_mesh(node, lower(&mesh).unwrap()).unwrap();
+        lowerer
+            .add_mesh(node, lower(&mesh).unwrap(), false)
+            .unwrap();
         lowerer.scene.validate().unwrap();
 
         let primitive = &lowerer.scene.meshes[0].primitives[0];

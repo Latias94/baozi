@@ -110,6 +110,8 @@ impl Evaluator<'_, '_> {
             | NodeDef::ExtrudeFaces { .. }
             | NodeDef::Shell { .. }
             | NodeDef::Deform { .. }
+            | NodeDef::LatticeDeform { .. }
+            | NodeDef::TransferNormals { .. }
             | NodeDef::BevelEdges { .. }
             | NodeDef::Subdivide { .. }
             | NodeDef::PaintMaterial { .. }
@@ -467,9 +469,14 @@ impl Evaluator<'_, '_> {
         material: Option<MaterialSlotId>,
     ) -> Result<ManifoldSolid, ModelError> {
         match shape {
-            Shape::Polygon(mesh, _) => {
-                ManifoldSolid::from_mesh(mesh, mat, material, &mut self.ledger, self.control)
-            }
+            Shape::Polygon(mesh, _) => ManifoldSolid::from_mesh_with_shading(
+                mesh,
+                mat,
+                material,
+                self.options.normal_shading(),
+                &mut self.ledger,
+                self.control,
+            ),
             Shape::Solid(solid) => {
                 let (vertices, triangles) = solid.geometry_counts();
                 self.ledger.charge_geometry(vertices, triangles)?;

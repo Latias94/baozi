@@ -30,6 +30,7 @@ fn definition_name(kind: RecordKind) -> Option<&'static str> {
         LoftSection => "loft_section",
         SkeletonHullNode => "skeleton_hull_node",
         Deform => "deform",
+        NormalTransferMode => "normal_transfer_mode",
         FaceSelector => "face_selector",
         EdgeSelector => "edge_selector",
         Crease => "crease",

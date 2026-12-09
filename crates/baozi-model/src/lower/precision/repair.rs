@@ -5,7 +5,8 @@ use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::math::{Vec3D, dot, is_finite, length, sub};
 use crate::mesh::{
-    Corner, EdgeMarks, Face, FaceId, ManifoldSummary, PolyMesh, VertId, canonical_edge,
+    Corner, CornerNormalEdits, EdgeMarks, Face, FaceId, ManifoldSummary, PolyMesh, VertId,
+    canonical_edge,
 };
 use crate::ops::auto_uv::orient_robust;
 
@@ -76,6 +77,7 @@ fn euler(summary: ManifoldSummary) -> i64 {
 struct Facet {
     face: FaceId,
     corners: [Corner; 3],
+    normals: [Option<[f32; 3]>; 3],
 }
 
 impl Facet {
@@ -88,9 +90,13 @@ impl Facet {
     }
 
     fn corner(self, vertex: VertId) -> Corner {
+        self.corners[self.corner_index(vertex)]
+    }
+
+    fn corner_index(self, vertex: VertId) -> usize {
         self.corners
             .into_iter()
-            .find(|c| c.vertex == vertex)
+            .position(|c| c.vertex == vertex)
             .expect("facet vertex")
     }
 
@@ -136,6 +142,7 @@ impl Repair {
                 facets.push(Some(Facet {
                     face: id,
                     corners: tri.map(|i| face.corners[i]),
+                    normals: tri.map(|i| source.corner_normal(id, i)),
                 }));
             }
         }
@@ -348,7 +355,7 @@ impl Repair {
         let neighbor = if left == index { right } else { left };
         let adjacent = self.facets[neighbor].expect("edge references an active facet");
         if source.faces[sliver.face.0 as usize].meta != source.faces[adjacent.face.0 as usize].meta
-            || uv_seam([a, b], sliver, adjacent)
+            || corner_seam([a, b], sliver, adjacent)
         {
             return false;
         }
@@ -357,20 +364,26 @@ impl Repair {
         }) else {
             return false;
         };
-        let [end, start, opposite] = std::array::from_fn(|i| adjacent.corners[(start + i) % 3]);
+        let order = [start, (start + 1) % 3, (start + 2) % 3];
+        let [end, start, opposite] = order.map(|i| adjacent.corners[i]);
+        let [end_normal, start_normal, opposite_normal] = order.map(|i| adjacent.normals[i]);
         if topology
             .edges
             .contains_key(&canonical_edge(apex, opposite.vertex))
         {
             return false;
         }
-        let apex = sliver.corner(apex);
+        let apex = sliver.corner_index(apex);
+        let apex_normal = sliver.normals[apex];
+        let apex = sliver.corners[apex];
         let first = Facet {
             corners: [end, apex, opposite],
+            normals: [end_normal, apex_normal, opposite_normal],
             ..adjacent
         };
         let second = Facet {
             corners: [apex, start, opposite],
+            normals: [apex_normal, start_normal, opposite_normal],
             ..sliver
         };
         let replacement = [first, second];
@@ -490,6 +503,7 @@ impl Repair {
         let mut packed = vec![None; source.positions.len()];
         let mut positions = Vec::with_capacity(source.positions.len());
         let mut faces = Vec::with_capacity(self.facets.len());
+        let mut normals = CornerNormalEdits::default();
         #[cfg(feature = "csg")]
         let (logical, mut representatives, mut groups) = (
             source.logical_face_ids(ledger, control)?,
@@ -527,6 +541,9 @@ impl Repair {
             }
             let meta = &source.faces[facet.face.0 as usize].meta;
             ledger.charge_buffer(meta.tags.len() + meta.origins.len(), size_of::<u32>())?;
+            for (i, normal) in facet.normals.into_iter().enumerate() {
+                normals.push(FaceId(faces.len() as u32), i, normal, ledger)?;
+            }
             faces.push(Face {
                 corners: corners.to_vec(),
                 meta: meta.clone(),
@@ -542,6 +559,7 @@ impl Repair {
         }
         let mut mesh = PolyMesh::new_with_control(positions, faces, source.tags.clone(), control)?;
         mesh.origins = source.origins.clone();
+        normals.apply(&mut mesh, ledger, control)?;
         #[cfg(feature = "csg")]
         mesh.set_logical_face_groups(groups);
         for (category, edges) in [
@@ -653,7 +671,7 @@ fn feature_edge(
     let [a, b] = [left, right].map(|facet| triangle_normal(facet.points(positions)));
     marked_feature(source, edge)
         || first != second
-        || uv_seam(edge, left, right)
+        || corner_seam(edge, left, right)
         || a.zip(b)
             .is_none_or(|(a, b)| dot(a, b) < std::f64::consts::FRAC_1_SQRT_2)
 }
@@ -665,9 +683,11 @@ fn marked_feature(mesh: &PolyMesh, edge: [VertId; 2]) -> bool {
         || marks.contains(EdgeMarks::CONSTRUCTION)
 }
 
-fn uv_seam(edge: [VertId; 2], left: Facet, right: Facet) -> bool {
-    edge.into_iter()
-        .any(|vertex| left.corner(vertex).uv0 != right.corner(vertex).uv0)
+fn corner_seam(edge: [VertId; 2], left: Facet, right: Facet) -> bool {
+    edge.into_iter().any(|vertex| {
+        let [a, b] = [left, right].map(|facet| facet.corner_index(vertex));
+        left.corners[a].uv0 != right.corners[b].uv0 || left.normals[a] != right.normals[b]
+    })
 }
 
 fn replace_vertex(mut facet: Facet, remove: VertId, keep: Corner) -> Facet {
