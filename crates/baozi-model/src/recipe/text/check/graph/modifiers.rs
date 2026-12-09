@@ -6,6 +6,16 @@ use super::*;
 const EXTERNAL_SOLID_REQUIRED: &str = "Boolean and solid modifiers require a single closed solid; import the mesh with external_solid(...) instead of external_part(...)";
 const GROUP_EXTERNAL_SOLID_REQUIRED: &str = "Boolean operand groups require closed solids in every member. Import the mesh with external_solid(...) instead of external_part(...)";
 
+pub(super) fn mesh_shape(shape: Shape<'_>, kind: ShapeKind) -> Result<Shape<'_>, ModelError> {
+    if shape.kind == ShapeKind::External {
+        return Err(invalid(EXTERNAL_SOLID_REQUIRED));
+    }
+    if !shape.is_mesh() {
+        return Err(invalid("modifier requires a closed polygon solid"));
+    }
+    Ok(Shape { kind, ..shape })
+}
+
 pub(in crate::recipe::text) fn refine_mesh_error(
     recipe: &Recipe,
     error: ModelError,
@@ -91,13 +101,7 @@ impl<'recipe> Graph<'recipe, '_, '_> {
         kind: ShapeKind,
     ) -> Result<Shape<'recipe>, ModelError> {
         let shape = self.definition(source, depth)?;
-        if shape.kind == ShapeKind::External {
-            return Err(invalid(EXTERNAL_SOLID_REQUIRED));
-        }
-        if !shape.is_mesh() {
-            return Err(invalid("modifier requires a closed polygon solid"));
-        }
-        Ok(Shape { kind, ..shape })
+        mesh_shape(shape, kind)
     }
 
     pub(super) fn face_group_modifier(
@@ -106,6 +110,15 @@ impl<'recipe> Graph<'recipe, '_, '_> {
         depth: usize,
     ) -> Result<Shape<'recipe>, ModelError> {
         let shape = self.definition(source, depth)?;
+        self.face_group_shape(source, depth, shape)
+    }
+
+    pub(super) fn face_group_shape(
+        &mut self,
+        source: &'recipe str,
+        depth: usize,
+        shape: Shape<'recipe>,
+    ) -> Result<Shape<'recipe>, ModelError> {
         if shape.kind == ShapeKind::External {
             return Err(invalid(EXTERNAL_SOLID_REQUIRED));
         }

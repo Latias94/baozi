@@ -12,7 +12,7 @@ pub(in crate::recipe) fn validate_frame_dependencies(
     let mut graph = Graph::new(recipe, ledger, control);
     for (name, node) in &recipe.defs {
         if node.frame_specs().next().is_some() {
-            graph.definition(name, 1)?;
+            graph.deferred_definition(name, 1)?;
         }
     }
     Ok(())

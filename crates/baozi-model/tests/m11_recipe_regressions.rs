@@ -55,8 +55,10 @@ fn assert_parameterized_limits(
 body = box(1m, 1m, 1m)
 place {{
     source: body,
+    rigid_body: {{ kind: static }},
     children: [place {{
         source: body, name: link,
+        rigid_body: {{ kind: dynamic, mass_kg: 1 }},
         joint: {{ name: motion, kind: {kind}, limits: {{ {lower_key}: {lo}, {upper_key}: {hi} }} }}
     }}]
 }}

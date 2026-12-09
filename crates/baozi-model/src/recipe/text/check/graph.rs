@@ -15,13 +15,16 @@ use crate::socket::{BuiltInAnchor, Socket, SocketFrame, SocketRef};
 mod decals;
 mod frames;
 mod modifiers;
+mod placements;
 mod rigs;
+mod surfaces;
 mod symbols;
 mod targets;
 
 pub(super) use decals::validate_placements as validate_mesh_card_placements;
 pub(in crate::recipe) use frames::validate_frame_dependencies;
 pub(in crate::recipe::text) use modifiers::refine_mesh_error;
+use surfaces::SurfaceFacts;
 pub(in crate::recipe::text) use symbols::validate_placement_symbols;
 
 #[cfg(test)]
@@ -51,6 +54,7 @@ struct Shape<'recipe> {
     children: Children<'recipe>,
     contents: AssemblyContents,
     kind: ShapeKind,
+    surface: SurfaceFacts<'recipe>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -77,6 +81,7 @@ impl<'recipe> Shape<'recipe> {
             contains_external: false,
         },
         kind: ShapeKind::Polygon,
+        surface: SurfaceFacts::UNKNOWN,
     };
 
     const fn assembly(children: Children<'recipe>, contents: AssemblyContents) -> Self {
@@ -85,6 +90,7 @@ impl<'recipe> Shape<'recipe> {
             children,
             contents,
             kind: ShapeKind::Assembly,
+            surface: SurfaceFacts::UNKNOWN,
         }
     }
 
@@ -191,7 +197,7 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
         }
         validate_skeletons(&self.recipe.skeletons, self.ledger, self.control)?;
         for name in self.recipe.defs.keys() {
-            self.definition(name, 1)?;
+            self.deferred_definition(name, 1)?;
         }
         self.placements(&self.recipe.roots, None, None, 1)?;
         self.validate_targets()
@@ -203,6 +209,16 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
     }
 
     fn definition(
+        &mut self,
+        name: &'recipe str,
+        depth: usize,
+    ) -> Result<Shape<'recipe>, ModelError> {
+        let mut shape = self.deferred_definition(name, depth)?;
+        shape.surface = shape.surface.materialized(name)?;
+        Ok(shape)
+    }
+
+    fn deferred_definition(
         &mut self,
         name: &'recipe str,
         depth: usize,
@@ -237,7 +253,7 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
         node: &'recipe NodeDef,
         depth: usize,
     ) -> Result<Shape<'recipe>, ModelError> {
-        let shape = match node {
+        let mut shape = match node {
             NodeDef::Transform { source, .. } | NodeDef::Mirror { source, .. } => {
                 self.definition(source, depth)?
             }
@@ -297,10 +313,12 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             | NodeDef::ExtrudeFaces { source, .. }
             | NodeDef::Deform { source, .. }
             | NodeDef::BevelEdges { source, .. }
-            | NodeDef::Subdivide { source, .. }
-            | NodeDef::AutoUv { source, .. }
-            | NodeDef::BakeSurfaceMaps { source, .. } => {
+            | NodeDef::Subdivide { source, .. } => {
                 self.mesh_modifier(source, depth, ShapeKind::Polygon)?
+            }
+            NodeDef::AutoUv { source, .. } | NodeDef::BakeSurfaceMaps { source, .. } => {
+                let shape = self.deferred_definition(source, depth)?;
+                modifiers::mesh_shape(shape, ShapeKind::Polygon)?
             }
             NodeDef::TagFaces { source, .. } | NodeDef::AsOrigin { source, .. } => {
                 self.face_group_modifier(source, depth)?
@@ -328,13 +346,19 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                 source,
                 pattern,
                 frame,
+                mode,
                 ..
             } => {
                 if let Some(frame) = frame {
                     self.validate_frame(frame, depth)?;
                 }
                 self.validate_decal_pattern(pattern)?;
-                self.face_group_modifier(source, depth)?
+                let shape = if *mode == crate::recipe::DecalMode::MeshCard {
+                    self.definition(source, depth)?
+                } else {
+                    self.deferred_definition(source, depth)?
+                };
+                self.face_group_shape(source, depth, shape)?
             }
             NodeDef::PaintMaterial {
                 source, material, ..
@@ -430,6 +454,20 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                 },
                 ..Shape::POLYGON
             },
+            NodeDef::Loft {
+                sections,
+                closed,
+                resample_segments,
+            } => {
+                crate::primitives::loft_sample_count(
+                    sections,
+                    *closed,
+                    *resample_segments,
+                    self.ledger,
+                    self.control,
+                )?;
+                Shape::POLYGON
+            }
             NodeDef::Box { .. }
             | NodeDef::ChamferedBox { .. }
             | NodeDef::Cylinder { .. }
@@ -438,10 +476,10 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             | NodeDef::Capsule { .. }
             | NodeDef::Torus { .. }
             | NodeDef::Sweep { .. }
-            | NodeDef::Loft { .. }
             | NodeDef::Extrude { .. }
             | NodeDef::Revolve { .. } => Shape::POLYGON,
         };
+        shape.surface = shape.surface.after_operation(node, self.recipe);
         Ok(shape)
     }
 
@@ -470,99 +508,6 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             self.add_socket(owner, &socket.name)?;
         }
         Ok(())
-    }
-
-    fn placements(
-        &mut self,
-        placements: &'recipe [InstanceNode],
-        group: Option<&str>,
-        parent: Option<&PlacementPath<'_, 'recipe>>,
-        depth: usize,
-    ) -> Result<AssemblyContents, ModelError> {
-        let mut contents = AssemblyContents::default();
-        for (index, instance) in placements.iter().enumerate() {
-            let path = PlacementPath {
-                instance,
-                index,
-                parent,
-            };
-            let child = self
-                .placement(&path, group, depth)
-                .map_err(|error| path.attribute(group, error, self.ledger))?;
-            contents = contents.merge(child);
-        }
-        Ok(contents)
-    }
-
-    fn placement(
-        &mut self,
-        path: &PlacementPath<'_, 'recipe>,
-        group: Option<&str>,
-        depth: usize,
-    ) -> Result<AssemblyContents, ModelError> {
-        self.step()?;
-        self.ledger.check_depth(depth)?;
-        let instance = path.instance;
-        if let Some(name) = &instance.name {
-            targets::validate_name(name)?;
-        }
-        instance.validate_pivot()?;
-        let shape = match instance.source.as_deref() {
-            Some(source) => self.definition(source, depth)?,
-            None => Shape::assembly(Children::None, AssemblyContents::default()),
-        };
-        if let Some(collision) = &instance.collision {
-            self.source_with_bounds(collision, "collision", depth)?;
-        }
-        if let Some(joint) = &instance.joint {
-            if group.is_none() && path.parent.is_none() {
-                return Err(invalid("joint requires a parent link placement"));
-            }
-            joint.lower()?;
-        }
-        if let Some(body) = &instance.rigid_body {
-            body.validate()?;
-            crate::recipe::validate_rigid_body_scale(instance.transform.scale)?;
-        }
-        if let Some(material) = &instance.material {
-            require(&self.recipe.materials, "material", material)?;
-        }
-        if let Some(skin) = &instance.skin {
-            let group_skin = instance.source.is_some()
-                && shape.kind == ShapeKind::Assembly
-                && !shape.contents.contains_external;
-            if !shape.is_mesh() && !group_skin {
-                return Err(invalid(
-                    "skin binding requires compiled mesh geometry or a group of meshes",
-                ));
-            }
-            self.validate_skin(skin)?;
-        }
-        if let (Some(attach), Some(source)) = (&instance.attach, instance.source.as_deref()) {
-            // A mount resolves against the sources, before either explicit child tree is added.
-            let parent_source = path.parent.filter(|_| !instance.ground)
-                .and_then(|parent| parent.instance.source.as_deref())
-                .ok_or_else(|| invalid("`attach` requires a parent placement with a source and cannot be combined with `ground`"))?;
-            match attach {
-                AttachToParent::OnTop { .. } => {
-                    self.require_stack(parent_source, source)?;
-                }
-                AttachToParent::Socket {
-                    parent_socket,
-                    child_socket,
-                    ..
-                } => {
-                    self.require_socket(parent_source, parent_socket)?;
-                    self.require_socket(source, child_socket)?;
-                }
-            }
-        }
-        let children = self.placements(&instance.children, group, Some(path), depth + 1)?;
-        let contents = shape.contents.merge(children);
-        if instance.ground && !contents.may_have_bounds {
-            return Err(invalid("cannot ground a placement without bounds"));
-        }
-        Ok(contents)
     }
 
     fn require_socket(

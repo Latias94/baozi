@@ -1,25 +1,69 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
-use super::{Children, Graph, InstanceNode, PlacementPath};
+use super::{Children, Graph, InstanceNode, PlacementPath, ShapeKind};
 use crate::budget::ModelLedger;
 use crate::error::{ModelError, ModelErrorKind};
-use crate::recipe::MotionDef;
 use crate::recipe::text::charge_map_entry;
+use crate::recipe::{KinematicJointKind, MotionDef};
 use crate::rig::{SkeletonDef, invalid};
 
 #[derive(Default)]
 struct Targets<'recipe> {
-    visited: BTreeMap<&'recipe str, bool>,
+    visited: BTreeMap<(&'recipe str, bool, bool), Visits>,
     placements: BTreeSet<&'recipe str>,
     kinematic_joints: BTreeSet<&'recipe str>,
     named_skins: BTreeMap<&'recipe str, &'recipe SkeletonDef>,
     bare_joints: BTreeMap<&'recipe str, bool>,
+    next_scope: usize,
+}
+
+struct Scope<'recipe> {
+    id: usize,
+    parent: Option<&'recipe InstanceNode>,
+    folded: bool,
+    siblings: BTreeSet<&'recipe str>,
+    link: BTreeSet<&'recipe str>,
+}
+
+impl<'recipe> Scope<'recipe> {
+    fn remember(
+        &mut self,
+        skeleton: &'recipe str,
+        folded: bool,
+        ledger: &mut ModelLedger,
+    ) -> Result<bool, ModelError> {
+        let rigs = if folded {
+            &mut self.link
+        } else {
+            &mut self.siblings
+        };
+        if rigs.contains(skeleton) {
+            return Ok(false);
+        }
+        charge_map_entry::<&str, ()>(ledger)?;
+        rigs.insert(skeleton);
+        Ok(true)
+    }
+
+    fn release(self, ledger: &mut ModelLedger) {
+        ledger.release_memory(
+            (self.siblings.len() + self.link.len()) * 12 * size_of::<(&str, (), usize)>(),
+        );
+    }
+}
+
+struct Visits {
+    first_scope: usize,
+    repeated: bool,
+    multiple_scopes: bool,
 }
 
 impl<'recipe> Graph<'recipe, '_, '_> {
     pub(super) fn validate_targets(&mut self) -> Result<(), ModelError> {
         let mut targets = Targets::default();
-        self.collect_placements(&self.recipe.roots, None, None, 1, &mut targets)?;
+        let mut scope = targets.scope(None);
+        self.collect_placements(&self.recipe.roots, None, None, 1, &mut targets, &mut scope)?;
+        scope.release(self.ledger);
         for track in &self.recipe.animations {
             self.step()?;
             targets.require(&track.target, self.ledger)?;
@@ -41,23 +85,38 @@ impl<'recipe> Graph<'recipe, '_, '_> {
         parent: Option<&PlacementPath<'_, 'recipe>>,
         depth: usize,
         targets: &mut Targets<'recipe>,
+        scope: &mut Scope<'recipe>,
     ) -> Result<(), ModelError> {
         for (index, instance) in placements.iter().enumerate() {
             self.step()?;
+            self.ledger.check_depth(depth)?;
             let path = PlacementPath {
                 instance,
                 index,
                 parent,
             };
             let name = instance.name.as_deref();
-            let skeleton = instance
-                .skin
-                .as_ref()
-                .map(|skin| &self.recipe.skeletons[&skin.skeleton]);
+            let source = instance.source.as_deref();
+            // Source members of a link are folded into the link unless lowering
+            // emits a separate link, pivot, or skinned group node.
+            let folded = scope.folded
+                && !instance.needs_link()
+                && source.is_some_and(|source| {
+                    instance.skin.is_none() || self.shape(source).kind != ShapeKind::Assembly
+                });
+            let skeleton = if let Some(skin) = &instance.skin {
+                let shared = folded || (!instance.needs_link() && instance.attach.is_none());
+                let new = !shared || scope.remember(&skin.skeleton, folded, self.ledger)?;
+                Some((&self.recipe.skeletons[&skin.skeleton], new))
+            } else {
+                None
+            };
             targets
                 .placement(name, skeleton, self.ledger)
                 .map_err(|error| path.attribute(group, error, self.ledger))?;
             if let Some(joint) = &instance.joint {
+                validate_joint_bodies(instance, joint, scope.parent)
+                    .map_err(|error| path.attribute(group, error, self.ledger))?;
                 charge_map_entry::<&str, ()>(self.ledger)?;
                 if !targets.kinematic_joints.insert(&joint.name) {
                     let error = ModelError::new(
@@ -67,10 +126,40 @@ impl<'recipe> Graph<'recipe, '_, '_> {
                     return Err(path.attribute(group, error, self.ledger));
                 }
             }
-            if let Some(source) = instance.source.as_deref() {
-                self.collect_source(source, depth, targets)?;
+            if folded {
+                if let Some(source) = source {
+                    self.collect_source(source, depth, targets, scope)?;
+                }
+                self.collect_placements(
+                    &instance.children,
+                    group,
+                    Some(&path),
+                    depth + 1,
+                    targets,
+                    scope,
+                )?;
+                continue;
             }
-            self.collect_placements(&instance.children, group, Some(&path), depth + 1, targets)?;
+            let mut children = targets.scope(Some(instance));
+            if let Some(source) = source {
+                if children.folded
+                    && let Some(skin) = &instance.skin
+                {
+                    children.remember(&skin.skeleton, true, self.ledger)?;
+                }
+                self.collect_source(source, depth, targets, &mut children)?;
+            }
+            // Authored children always use the sibling scope, including on a link.
+            children.folded = false;
+            self.collect_placements(
+                &instance.children,
+                group,
+                Some(&path),
+                depth + 1,
+                targets,
+                &mut children,
+            )?;
+            children.release(self.ledger);
         }
         Ok(())
     }
@@ -80,6 +169,7 @@ impl<'recipe> Graph<'recipe, '_, '_> {
         source: &'recipe str,
         depth: usize,
         targets: &mut Targets<'recipe>,
+        scope: &mut Scope<'recipe>,
     ) -> Result<(), ModelError> {
         self.step()?;
         self.ledger.check_depth(depth)?;
@@ -87,24 +177,37 @@ impl<'recipe> Graph<'recipe, '_, '_> {
         if matches!(children, Children::None) {
             return Ok(());
         }
-        // Target resolution only distinguishes zero, one and multiple occurrences.
-        // A third visit cannot change the result, even in a shared definition DAG.
-        match targets.visited.entry(source) {
+        // Two occurrences suffice for names and joints, but folded parts in the
+        // same link can share a rig. Also visit a second distinct parent scope.
+        let rigid_parent = scope
+            .parent
+            .is_some_and(|parent| parent.rigid_body.is_some());
+        let key = (source, scope.folded, rigid_parent);
+        match targets.visited.entry(key) {
             Entry::Vacant(entry) => {
-                charge_map_entry::<&str, bool>(self.ledger)?;
-                entry.insert(false);
+                charge_map_entry::<(&str, bool, bool), Visits>(self.ledger)?;
+                entry.insert(Visits {
+                    first_scope: scope.id,
+                    repeated: false,
+                    multiple_scopes: false,
+                });
             }
             Entry::Occupied(mut entry) => {
-                if *entry.get() {
+                let visits = entry.get_mut();
+                if visits.multiple_scopes {
                     return Ok(());
                 }
-                entry.insert(true);
+                if visits.first_scope != scope.id {
+                    visits.multiple_scopes = true;
+                } else if std::mem::replace(&mut visits.repeated, true) {
+                    return Ok(());
+                }
             }
         }
         match children {
             Children::None => Ok(()),
             Children::Group { owner, placements } => {
-                self.collect_placements(placements, Some(owner), None, depth + 1, targets)
+                self.collect_placements(placements, Some(owner), None, depth + 1, targets, scope)
             }
             Children::Pair {
                 owner,
@@ -115,28 +218,56 @@ impl<'recipe> Graph<'recipe, '_, '_> {
                 targets
                     .placement(names[0], None, self.ledger)
                     .map_err(|error| error.at_definition(owner))?;
-                self.collect_source(target, depth + 1, targets)?;
+                self.collect_member_source(target, depth + 1, targets, scope)?;
                 targets
                     .placement(names[1], None, self.ledger)
                     .map_err(|error| error.at_definition(owner))?;
                 let nested = usize::from(names != [None; 2]);
-                self.collect_source(child, depth + 1 + nested, targets)
+                self.collect_member_source(child, depth + 1 + nested, targets, scope)
             }
             Children::Array(source, count) => {
                 for _ in 0..count.min(2) {
-                    self.collect_source(source, depth + 1, targets)?;
+                    self.collect_member_source(source, depth + 1, targets, scope)?;
                 }
                 Ok(())
             }
         }
     }
+
+    fn collect_member_source(
+        &mut self,
+        source: &'recipe str,
+        depth: usize,
+        targets: &mut Targets<'recipe>,
+        scope: &mut Scope<'recipe>,
+    ) -> Result<(), ModelError> {
+        if scope.folded {
+            return self.collect_source(source, depth, targets, scope);
+        }
+        let mut member = targets.scope(None);
+        self.collect_source(source, depth, targets, &mut member)?;
+        member.release(self.ledger);
+        Ok(())
+    }
 }
 
 impl<'recipe> Targets<'recipe> {
+    fn scope(&mut self, parent: Option<&'recipe InstanceNode>) -> Scope<'recipe> {
+        let id = self.next_scope;
+        self.next_scope += 1;
+        Scope {
+            id,
+            parent,
+            folded: parent.is_some_and(InstanceNode::needs_link),
+            siblings: BTreeSet::new(),
+            link: BTreeSet::new(),
+        }
+    }
+
     fn placement(
         &mut self,
         name: Option<&'recipe str>,
-        skeleton: Option<&'recipe SkeletonDef>,
+        skeleton: Option<(&'recipe SkeletonDef, bool)>,
         ledger: &mut ModelLedger,
     ) -> Result<(), ModelError> {
         if let Some(name) = name {
@@ -149,10 +280,13 @@ impl<'recipe> Targets<'recipe> {
             charge_map_entry::<&str, ()>(ledger)?;
             self.placements.insert(name);
         }
-        if let Some(skeleton) = skeleton {
+        if let Some((skeleton, new_rig)) = skeleton {
             if let Some(name) = name {
                 charge_map_entry::<&str, &SkeletonDef>(ledger)?;
                 self.named_skins.insert(name, skeleton);
+            }
+            if !new_rig {
+                return Ok(());
             }
             ledger.charge_work(skeleton.joints.len())?;
             for joint in &skeleton.joints {
@@ -202,6 +336,27 @@ impl<'recipe> Targets<'recipe> {
             format!("unknown animation placement or joint {name:?}"),
         ))
     }
+}
+
+fn validate_joint_bodies(
+    instance: &InstanceNode,
+    joint: &crate::recipe::JointAuthoringDef,
+    parent: Option<&InstanceNode>,
+) -> Result<(), ModelError> {
+    if joint.kind != KinematicJointKind::Fixed {
+        for (side, body) in [("parent", parent), ("child", Some(instance))] {
+            if body.is_none_or(|body| body.rigid_body.is_none()) {
+                let label = body
+                    .and_then(|body| body.name.as_deref())
+                    .unwrap_or("unnamed");
+                return Err(invalid(format!(
+                    "physics.joint_on_non_rigid_pivot: movable joint {:?} requires valid rigid_body on its {side} link {label:?}. Set rigid_body.virtual_inertia for a massless pivot",
+                    joint.name,
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn validate_name(name: &str) -> Result<(), ModelError> {

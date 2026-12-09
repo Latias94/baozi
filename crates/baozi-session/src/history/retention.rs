@@ -264,10 +264,13 @@ pub(crate) fn request_digest(
     mut bytes: Vec<u8>,
     max_recipe_bytes: usize,
 ) -> Result<String, SessionError> {
-    if let SessionRequest::Edit(edit) = request
-        && edit.ops.iter().any(EditOp::has_bzi_payload)
-    {
-        bytes = normalize_bzi_leaves(&bytes, &edit.ops, max_recipe_bytes)?;
+    if let SessionRequest::Edit(edit) = request {
+        if edit.ops.iter().any(EditOp::has_bzi_payload) {
+            bytes = normalize_bzi_leaves(&bytes, &edit.ops, max_recipe_bytes)?;
+        }
+        if let Some(role) = edit.verify.contact_config.legacy_role_name() {
+            normalize_role_filter(&mut bytes, role)?;
+        }
     }
     let mut hash = Sha256::new();
     hash.update(b"baozi-req-intent-v1\0");
@@ -283,6 +286,34 @@ pub(crate) fn request_digest(
         write!(hex, "{byte:02x}").expect("writing to String cannot fail");
     }
     Ok(hex)
+}
+
+fn normalize_role_filter(bytes: &mut Vec<u8>, role: &str) -> Result<(), SessionError> {
+    #[derive(Deserialize)]
+    struct Frame<'a> {
+        #[serde(borrow)]
+        verify: Verify<'a>,
+    }
+
+    #[derive(Deserialize)]
+    struct Verify<'a> {
+        #[serde(borrow)]
+        contact_config: Contact<'a>,
+    }
+
+    #[derive(Deserialize)]
+    struct Contact<'a> {
+        #[serde(borrow)]
+        role_filter: &'a RawValue,
+    }
+
+    let frame: Frame<'_> = serde_json::from_slice(bytes).map_err(invalid)?;
+    let raw = frame.verify.contact_config.role_filter.get();
+    let start = raw.as_ptr().addr() - bytes.as_ptr().addr();
+    let end = start + raw.len();
+    // The fixed PascalCase spelling is the original v1 digest representation.
+    bytes.splice(start + 1..end - 1, role.bytes());
+    Ok(())
 }
 
 fn normalize_bzi_leaves(

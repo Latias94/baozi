@@ -294,17 +294,29 @@ impl<'a> Lowerer<'a, '_> {
                     reserve(&mut output, 20, self.ledger)?;
                     write!(output, "{value}").expect("writing to String");
                 } else if let Some(value) = self.binding(name, span)? {
-                    let Val::String(value) = value.value else {
-                        return Err(TextError::invalid(
-                            span,
-                            format!("interpolation variable {name:?} must be a string"),
-                        ));
-                    };
-                    self.append(&mut output, &value)?;
+                    match value.value {
+                        Val::String(value) => self.append(&mut output, &value)?,
+                        Val::Int(value) => {
+                            reserve(&mut output, 20, self.ledger)?;
+                            write!(output, "{value}").expect("writing to String");
+                        }
+                        Val::Uint(value) => {
+                            reserve(&mut output, 20, self.ledger)?;
+                            write!(output, "{value}").expect("writing to String");
+                        }
+                        _ => {
+                            return Err(TextError::invalid(
+                                span,
+                                format!(
+                                    "interpolation variable {name:?} must be a string or integer"
+                                ),
+                            ));
+                        }
+                    }
                 } else {
                     return Err(TextError::invalid(
                         span,
-                        format!("unknown loop variable {name:?} in interpolation"),
+                        format!("unknown binding {name:?} in interpolation"),
                     ));
                 }
                 rest = tail;

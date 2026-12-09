@@ -500,6 +500,9 @@ impl Evaluation<'_, '_> {
             "visual_diff": outputs.visual_diff,
             "preview_texture_bytes": self.budget.max_preview_texture_bytes,
         });
+        if let Some(role) = verify.contact_config.legacy_role_name() {
+            profile["contact_config"]["role_filter"] = serde_json::json!(role);
+        }
         if let Some(sweep) = &verify.kinematic_sweep {
             profile["kinematic_sweep"] = serde_json::json!(sweep);
         }

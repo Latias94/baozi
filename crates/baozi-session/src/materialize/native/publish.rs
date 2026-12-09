@@ -239,7 +239,12 @@ impl<'a> Staged<'a> {
             .path
             .parent()
             .expect("validated file path has a parent");
-        let staged = TempFile::create(plan, parent, control, |file| {
+        let mode = if target.before.is_some() {
+            0o600
+        } else {
+            0o666
+        };
+        let staged = TempFile::create(plan, parent, mode, control, |file| {
             target.payload.copy_to(file, control)?;
             if let Some(before) = &target.before {
                 file.set_permissions(before.permissions())?;
@@ -248,17 +253,23 @@ impl<'a> Staged<'a> {
         })?;
         let backup = match &target.before {
             None => None,
-            Some(before) => Some(TempFile::create(plan, parent, control, |destination| {
-                let source = open_checked(&plan.guard, &target.path, before)?;
-                copy_bounded(&source, destination, before.len(), control)?;
-                if !same_version(before, &source.metadata()?) {
-                    return Err(conflict(
-                        &target.path,
-                        "destination changed while backing it up",
-                    ));
-                }
-                Ok(())
-            })?),
+            Some(before) => Some(TempFile::create(
+                plan,
+                parent,
+                0o600,
+                control,
+                |destination| {
+                    let source = open_checked(&plan.guard, &target.path, before)?;
+                    copy_bounded(&source, destination, before.len(), control)?;
+                    if !same_version(before, &source.metadata()?) {
+                        return Err(conflict(
+                            &target.path,
+                            "destination changed while backing it up",
+                        ));
+                    }
+                    Ok(())
+                },
+            )?),
         };
         Ok(Self {
             guard: &plan.guard,
@@ -303,7 +314,7 @@ impl<'a> Staged<'a> {
     fn install_copy(&mut self, control: &SessionControl) -> Result<(), SessionError> {
         // Exclusive creation makes it possible to remove an interrupted copy without
         // treating bytes owned by another writer as ours.
-        let mut destination = create_private(&self.target.path).map_err(|error| {
+        let mut destination = create_file(&self.target.path, 0o666).map_err(|error| {
             if error.kind() == ErrorKind::AlreadyExists {
                 conflict(&self.target.path, "destination appeared after preflight")
             } else {
@@ -380,6 +391,7 @@ impl<'a> TempFile<'a> {
     fn create(
         plan: &'a Plan<'_>,
         parent: &Path,
+        mode: u32,
         control: &SessionControl,
         fill: impl FnOnce(&mut File) -> Result<(), SessionError>,
     ) -> Result<Self, SessionError> {
@@ -416,7 +428,7 @@ impl<'a> TempFile<'a> {
             if plan.guard.inspect(&path)?.is_some() {
                 continue;
             }
-            match create_private(&path) {
+            match create_file(&path, mode) {
                 Ok(file) => {
                     let identity = match file.metadata() {
                         Ok(identity) => identity,
@@ -508,13 +520,15 @@ fn open_checked(guard: &Guard, path: &Path, expected: &Metadata) -> Result<File,
     Ok(file)
 }
 
-fn create_private(path: &Path) -> io::Result<File> {
+fn create_file(path: &Path, mode: u32) -> io::Result<File> {
     let mut options = OpenOptions::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(mode);
     }
+    #[cfg(not(unix))]
+    let _ = mode;
     options.write(true).create_new(true).open(path)
 }
 

@@ -367,6 +367,7 @@ fn renaming_a_legacy_locked_revision_reuses_its_audit_snapshot() {
             "tool":"edit", "request_id":"seed", "expected_head":"force_latest",
             "asset_ingest":{"files":{"source.mesh":[1,2,3]}},
             "import_policy":{"strict":true,"gltf_strict_preset":"exact","required_formats":["custom"]},
+            "verify":{"strict":true},
             "ops":[{"op":"replace_recipe", "recipe":{"schema_version":1,"defs":{
                 "raw":{"op":"external_part","logical_ref":"source.mesh"},
                 "box":{"op":"box","size":[1,1,1]}
@@ -387,6 +388,7 @@ fn renaming_a_legacy_locked_revision_reuses_its_audit_snapshot() {
     let union_only = r#"{
         "tool":"edit", "request_id":"union-only", "expected_head":"force_latest",
         "import_policy":{"strict":true,"gltf_strict_preset":"exact","required_formats":["custom","fixture"]},
+        "verify":{"strict":true},
         "ops":[{"op":"replace_recipe", "recipe":{"schema_version":1}}]
     }"#;
     let historical_profile = Session::new(MemoryStore::new())
@@ -461,6 +463,7 @@ fn renaming_a_legacy_locked_revision_reuses_its_audit_snapshot() {
         .execute_json(
             r#"{
             "tool":"edit", "request_id":"rename", "expected_head":"force_latest",
+            "verify":{"strict":true},
             "ops":[{"op":"set_name","name":"Renamed"}]
         }"#,
             &control,

@@ -222,6 +222,38 @@ pub fn make_loft(
     )
 }
 
+pub(crate) fn loft_sample_count(
+    sections: &[LoftSection],
+    closed: bool,
+    resample_segments: Option<u32>,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<usize, ModelError> {
+    if sections.len() < 2 + usize::from(closed) {
+        return Err(invalid_primitive("too few loft sections"));
+    }
+    let n = resample_segments.map_or(sections[0].profile.outer.len(), |n| n as usize);
+    if let Some(n) = resample_segments {
+        ledger.check_segments(n)?;
+    }
+    ledger.charge_work(sections.len())?;
+    for section in sections {
+        control.check()?;
+        if !section.profile.holes.is_empty() {
+            return Err(invalid_primitive("loft sections cannot contain holes"));
+        }
+        if n < 3 || (resample_segments.is_none() && section.profile.outer.len() != n) {
+            return Err(invalid_primitive(
+                "loft sections require at least three samples and equal ring sizes without resampling",
+            ));
+        }
+        if section.seam_index.is_some_and(|i| i >= n) {
+            return Err(invalid_primitive("loft seam index out of range"));
+        }
+    }
+    Ok(n)
+}
+
 impl PolyMesh {
     pub(crate) fn make_loft_with_control(
         sections: &[LoftSection],
@@ -234,28 +266,11 @@ impl PolyMesh {
     ) -> Result<Self, ModelError> {
         control.check()?;
         let r = sections.len();
-        if r < 2 + usize::from(closed) {
-            return Err(invalid_primitive("too few loft sections"));
-        }
-        let n = resample_segments.map_or(sections[0].profile.outer.len(), |n| n as usize);
-        if let Some(n) = resample_segments {
-            ledger.check_segments(n)?;
-        }
+        let n = loft_sample_count(sections, closed, resample_segments, ledger, control)?;
         for s in sections {
             control.check()?;
-            if !s.profile.holes.is_empty() {
-                return Err(invalid_primitive("loft sections cannot contain holes"));
-            }
             let m = s.profile.outer.len();
-            if n < 3 || (resample_segments.is_none() && m != n) {
-                return Err(invalid_primitive(
-                    "loft sections require at least three samples and equal ring sizes without resampling",
-                ));
-            }
             ledger.charge_work(product(m, m)?)?;
-            if s.seam_index.is_some_and(|i| i >= n) {
-                return Err(invalid_primitive("loft seam index out of range"));
-            }
         }
         let square_work = product(r, product(n, n)?)?;
         // Realized profile validation, sample allocation, and shift comparisons.

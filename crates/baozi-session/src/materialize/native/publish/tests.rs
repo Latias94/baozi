@@ -162,6 +162,32 @@ fn stage_and_backup_are_private_and_overwrite_preserves_mode() {
     assert_eq!(fs::read(&target).unwrap(), b"old");
 }
 
+#[cfg(unix)]
+#[test]
+fn new_artifacts_respect_the_process_umask() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+    let control = SessionControl {
+        export_root: Some(root.clone()),
+        ..SessionControl::default()
+    };
+    let spec = MaterializeSpec {
+        output_dir: root.clone(),
+        overwrite: false,
+        target_filenames: Default::default(),
+    };
+    let reference = root.join("reference.bin");
+    fs::write(&reference, b"reference").unwrap();
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let files = [("output.bin".to_owned(), SharedBytes::from(&b"new"[..]))];
+    let plan = plan(None, &spec, &files, &[], &control).unwrap();
+    let report = publish(&plan, 1, &control);
+    assert_eq!(report.status, MaterializationStatus::Complete);
+    assert_eq!(mode(&root.join("output.bin")), mode(&reference));
+}
+
 #[test]
 fn new_destination_copy_is_non_clobbering_and_rolls_back_partial_copy() {
     let temp = tempfile::tempdir().unwrap();

@@ -8,6 +8,7 @@ mod sweep;
 
 pub use extrusion::extrude_profile;
 pub(crate) use extrusion::extrude_profile_with_budget;
+pub(crate) use loft::loft_sample_count;
 pub use loft::{LoftSection, make_loft};
 pub(crate) use revolution::{
     capsule_profile, make_capsule_with_budget, make_cylinder_envelope, make_cylinder_with_budget,

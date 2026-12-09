@@ -229,13 +229,27 @@ pub(crate) struct TempFile {
 
 impl TempFile {
     pub(crate) fn unique(directory: &Path, stem: &str) -> Result<(Self, File), SessionError> {
+        Self::unique_with_mode(directory, stem, 0o600)
+    }
+
+    pub(crate) fn workspace(directory: &Path, stem: &str) -> Result<(Self, File), SessionError> {
+        Self::unique_with_mode(directory, stem, 0o666)
+    }
+
+    fn unique_with_mode(
+        directory: &Path,
+        stem: &str,
+        mode: u32,
+    ) -> Result<(Self, File), SessionError> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+            options.mode(mode);
         }
+        #[cfg(not(unix))]
+        let _ = mode;
         loop {
             let path = directory.join(format!(
                 ".{stem}.{}.{}.tmp",

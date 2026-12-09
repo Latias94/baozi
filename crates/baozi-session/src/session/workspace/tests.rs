@@ -92,6 +92,42 @@ fn entry_can_import_a_helper_created_while_the_workspace_is_broken() {
     assert_eq!(ws.summary().head, recovered.head);
 }
 
+#[cfg(unix)]
+#[test]
+fn newly_written_modules_use_workspace_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let ws = Workspace::new(ENTRY);
+    ws.summary();
+    let reference = ws.entry.with_file_name("reference.bzi");
+    fs::write(&reference, HELPER).unwrap();
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let expected = mode(&reference);
+    let helper = ws.entry.with_file_name("helper.bzi");
+    let created = ws.write("helper.bzi", HELPER).unwrap();
+    assert!(created.committed);
+    assert_eq!(mode(&helper), expected);
+    let undone = ws.json(json!({
+        "tool":"history", "action":"undo", "request_id":"undo-module-mode",
+        "expected_head":created.head.expected(),
+    }));
+    assert!(undone.committed);
+    assert!(!helper.exists());
+    let redone = ws.json(json!({
+        "tool":"history", "action":"redo", "request_id":"redo-module-mode",
+        "expected_head":undone.head.expected(),
+    }));
+    assert!(redone.committed);
+    assert_eq!(mode(&helper), expected);
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o640)).unwrap();
+    let changed = ws.json(json!({
+        "tool":"edit", "request_id":"update-mode", "expected_head":redone.head.expected(),
+        "ops":[{"op":"write_module", "path":"helper.bzi", "content":HELPER.replace("20mm", "30mm")}]
+    }));
+    assert!(changed.committed);
+    assert_eq!(mode(&helper), 0o640);
+}
+
 #[test]
 fn external_repair_binds_modules_written_before_the_first_valid_recipe() {
     let ws = Workspace::new(BROKEN);

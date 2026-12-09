@@ -338,6 +338,7 @@ fn strict_verification_rejects_producer_truncation_and_preview_texture_budget() 
         let receipt = session.execute_json(r#"{
             "tool":"edit","request_id":"strict","expected_head":"force_latest",
             "ops":[{"op":"replace_recipe","recipe":{"schema_version":1}}],
+            "verify":{"strict":true},
             "outputs":{"renders":[{"filename":"preview.png","mode":"albedo","view":"iso","size":16}]}
         }"#, &SessionControl::default()).unwrap();
         assert!(!receipt.committed && !receipt.finding_set_complete);
@@ -349,6 +350,47 @@ fn strict_verification_rejects_producer_truncation_and_preview_texture_budget() 
                 .any(|failure| failure.code == code),
             "{:?}",
             receipt.gate_failures
+        );
+    }
+}
+
+#[test]
+fn omitted_strict_allows_truncated_warnings_in_edit_lint_and_build() {
+    let session = Session::new(MemoryStore::new()).with_host(DiagnosticHost {
+        truncated: true,
+        textures_exhausted: false,
+        emit_warning: true,
+    });
+    let control = SessionControl::default();
+    let installed = session
+        .execute_json(
+            r#"{
+        "tool":"edit","request_id":"install","expected_head":"force_latest",
+        "ops":[{"op":"replace_recipe","recipe":{"schema_version":1}}]
+    }"#,
+            &control,
+        )
+        .unwrap();
+    assert!(installed.committed, "{:?}", installed.gate_failures);
+    for (request, field) in [
+        (json!({"tool":"query", "action":"lint"}), "verify"),
+        (json!({"tool":"query", "action":"validate"}), "verify"),
+        (json!({"tool":"build", "lint":{}}), "lint"),
+    ] {
+        let receipt = session
+            .execute_json(&request.to_string(), &control)
+            .unwrap();
+        assert!(!receipt.rejected(), "{:?}", receipt.gate_failures);
+        assert!(!receipt.finding_set_complete);
+        let mut strict = request;
+        strict[field] = json!({"strict":true});
+        let receipt = session.execute_json(&strict.to_string(), &control).unwrap();
+        assert!(receipt.rejected());
+        assert!(
+            receipt
+                .gate_failures
+                .iter()
+                .any(|gate| gate.code == "session.diagnostics_truncated")
         );
     }
 }
@@ -416,7 +458,7 @@ fn output_failure_preserves_gates_and_lint_observed_before_rendering() {
             r#"{
         "tool":"edit","request_id":"bad-output","expected_head":"force_latest",
         "ops":[{"op":"replace_recipe","recipe":{"schema_version":1}}],
-        "verify":{"fail_on":"warning"},
+        "verify":{"fail_on":"warning","strict":true},
         "outputs":{"renders":[{"filename":"preview.png","view":"iso","size":16}]}
     }"#,
             &SessionControl::default(),

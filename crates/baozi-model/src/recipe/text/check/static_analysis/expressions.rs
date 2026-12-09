@@ -224,8 +224,17 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 continue;
             }
             match self.lookup_lexical(name)? {
-                Some((Role::Loop, _)) => {}
-                Some((_, fact)) => self.require(&Ty::String, &fact, token.span)?,
+                Some((_, Some(fact))) if fact.ty != Ty::String && !integer_type(&fact.ty) => {
+                    self.error(
+                        "bzi.type_mismatch",
+                        token.span,
+                        format!(
+                            "interpolation requires a string or integer binding, found {}",
+                            fact.ty
+                        ),
+                    )?;
+                }
+                Some(_) => {}
                 None => self.error(
                     "bzi.unknown_binding",
                     token.span,

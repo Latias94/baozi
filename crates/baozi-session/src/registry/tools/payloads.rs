@@ -172,7 +172,7 @@ pub(super) fn verify() -> Value {
     object(
         json!({
             "fail_on": string_enum(&["info", "warning", "error"]),
-            "strict": flag(),
+            "strict": {"type": "boolean", "default": crate::VerifySpec::default().strict},
             "max_texture_size": nullable(count()),
             "for_export": nullable(text()),
             "contact_config": object(json!({
@@ -180,7 +180,7 @@ pub(super) fn verify() -> Value {
                 "warn_on_near_gap": flag(), "fail_on_unknown": flag(), "max_bodies": count(),
                 "max_candidate_pairs": count(), "max_triangle_checks": count(), "max_reported_pairs": count(),
                 "max_memory_bytes": count(),
-                "role_filter": nullable(string_enum(&["All", "CollisionOnly", "VisualOnly", "Manufacturable", "StructuralVisual"])),
+                "role_filter": nullable(string_enum(&["all", "collision_only", "visual_only", "manufacturable", "structural_visual"])),
             }), &[]),
             "pose": pose(),
             "kinematic_sweep": nullable(object(json!({
@@ -191,12 +191,6 @@ pub(super) fn verify() -> Value {
         }),
         &[],
     )
-}
-
-pub(super) fn build_lint() -> Value {
-    let mut schema = verify();
-    schema["properties"]["strict"]["default"] = json!(crate::VerifySpec::build_default().strict);
-    schema
 }
 
 pub(super) fn pose() -> Value {
