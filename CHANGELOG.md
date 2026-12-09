@@ -9,7 +9,9 @@ publishable Rust crates share one lockstep version adhering to
 
 ## [Unreleased]
 
-Upcoming lockstep `0.2.0` minor release expanding the workspace from 22 to 24 publishable crates
+## [0.2.0] - 2026-12-09
+
+Lockstep `0.2.0` minor release expanding the workspace from 22 to 24 publishable crates
 (adding `baozi-model` and `baozi-session`), introducing the headless `.bzi 1` procedural modeling
 language with a 4D dimensional unit system, built-in `std/fasteners`, `std/profiles`, and
 `std/humanoid` libraries, organic/character rigging (`skeleton_hull`, `lattice_deform`,
@@ -296,6 +298,7 @@ placeholder). Requires **Rust 1.95** (Edition 2024). All 22 publishable Rust cra
   pinned assets (including BVH, URDF, MJCF, FBX, USD, OBJ, 3MF, glTF), 16 AddressSanitizer
   fuzz targets, headless `wgpu` GPU readback tests, and 22-crate packaged consumer verification.
 
-[Unreleased]: https://github.com/Latias94/baozi/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/Latias94/baozi/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Latias94/baozi/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/Latias94/baozi/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Latias94/baozi/releases/tag/v0.1.0

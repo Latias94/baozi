@@ -15,12 +15,12 @@ Checks:
   compile       Minimal and standalone checks, plus facade WASM compilation
   features      Test the 39 isolated facade feature profiles
   fidelity      GLB writer and FBX round-trip tests, then the pinned corpus
-  package       Package the 22 release crates and verify the archived consumer
+  package       Package the 24 release crates and verify the archived consumer
   licenses      Check CLI license bundles and both binding notices
   fuzz          Check fuzz metadata, regression tests, and corpus SHA-256 sums
   bindings      Check the standalone WASM and Python bindings
   integrations  Check the standalone Bevy integration and web workbench
-  native        Check the workspace and test only the 22 release crates
+  native        Check the workspace and test only the 24 release crates
   all           lints, compile, test, render, licenses, package, bindings, integrations
 
 Options:

@@ -14,7 +14,7 @@ on:
         required: true
         default: true
       publish_workspace:
-        description: "Verify and publish the 22 lockstep workspace crates (Rust 1.97)"
+        description: "Verify and publish the 24 lockstep workspace crates (Rust 1.97)"
         type: boolean
         required: true
         default: true
@@ -57,11 +57,11 @@ jobs:
         run: |
           python3 scripts/check_hygiene.py
           python3 scripts/check_registry_state.py --draft
-      - name: Package all 22 lockstep crates and verify consumer readback
+      - name: Package all 24 lockstep crates and verify consumer readback
         run: cargo run --locked -p ci -- package --toolchain 1.97.1
 
   publish:
-    name: Publish 22 crates to crates.io via Trusted Publishing
+    name: Publish 24 crates to crates.io via Trusted Publishing
     needs: verify
     if: ${{ inputs.publish_workspace }}
     runs-on: ubuntu-24.04
