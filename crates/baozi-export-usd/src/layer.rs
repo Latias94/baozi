@@ -58,6 +58,7 @@ pub(super) enum Value {
     PrependedTokens(Vec<String>),
     Vec2s(Vec<[f32; 2]>),
     Vec3s(Vec<[f32; 3]>),
+    Vec4s(Vec<[f32; 4]>),
     Quats(Vec<[f32; 4]>),
     Half3s(Vec<[u16; 3]>),
     Matrices(Vec<[f64; 16]>),

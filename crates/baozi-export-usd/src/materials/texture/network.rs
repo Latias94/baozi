@@ -55,6 +55,13 @@ impl Network<'_> {
             connections,
             ..
         } = self;
+        if connections[Input::Normal as usize].is_some() {
+            layer.prims[material].attribute(
+                "inputs:frame:tangentsPrimvarName",
+                "string",
+                Value::String("tangents".into()),
+            );
+        }
         let surface = shader(layer, material, "Surface", "UsdPreviewSurface");
         let surface_path = layer.path(surface);
         for output in ["outputs:surface", "outputs:displacement"] {

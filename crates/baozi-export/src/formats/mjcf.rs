@@ -110,10 +110,17 @@ fn validate_joint_endpoints(scene: &Scene, ctx: &ExportContext<'_>) -> Result<()
 }
 
 fn active_actuator(joint: &Joint<'_>) -> Option<JointActuator> {
-    let authored = joint.authored?;
-    authored
+    if joint.authored?.mimic.is_some() {
+        return None;
+    }
+    non_passive_actuator(joint)
+}
+
+fn non_passive_actuator(joint: &Joint<'_>) -> Option<JointActuator> {
+    joint
+        .authored?
         .actuator
-        .filter(|actuator| authored.mimic.is_none() && actuator.mode != JointActuatorMode::Passive)
+        .filter(|actuator| actuator.mode != JointActuatorMode::Passive)
 }
 
 fn position_range(joint: &Joint<'_>) -> Option<[f64; 2]> {
@@ -251,6 +258,22 @@ fn write_couplings(
                 follower.name
             )));
         }
+        if offset.abs() > 1e-9 {
+            ctx.info(
+                "mjcf.mimic_rest_pose_mismatch",
+                format!("MJCF joint equality for {:?} requires a displacement of {offset} from its qpos0 rest pose when {:?} is at rest", follower.name, leader.name),
+            );
+        }
+        if [authored.damping, authored.friction]
+            .iter()
+            .flatten()
+            .any(|&value| value > 1e-9)
+        {
+            ctx.info(
+                "mjcf.mimic_follower_resistance",
+                format!("MJCF retains the damping or frictionloss on mimic follower {:?}, which resists coupled motion", follower.name),
+            );
+        }
         if !open {
             writeln!(writer, "  <equality>")?;
             open = true;
@@ -340,6 +363,19 @@ fn validate_links(links: &[Link<'_>], ctx: &mut ExportContext<'_>) -> Result<(),
                     "MJCF moving body {:?} requires mass properties or collision geometry on itself or a welded descendant",
                     link.name
                 )));
+            }
+            if joint
+                .authored
+                .is_some_and(|authored| authored.mimic.is_some())
+                && non_passive_actuator(joint).is_some()
+            {
+                ctx.warn_loss(
+                    "mjcf.mimic_follower_actuator",
+                    format!(
+                        "MJCF omits the independent actuator on mimic follower {:?}",
+                        joint.name
+                    ),
+                )?;
             }
             let active = active_actuator(joint)
                 .filter(|actuator| actuator.effort.or(joint.effort) != Some(0.0));

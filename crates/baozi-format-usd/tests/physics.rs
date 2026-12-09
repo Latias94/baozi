@@ -4,6 +4,79 @@ use baozi_format_usd::UsdImporter;
 use baozi_import::{ImportMode, Importer};
 
 #[test]
+fn native_mimic_schemas_resolve_forward_relative_joint_targets_and_convert_units() {
+    for (schema, properties) in [
+        (
+            "NewtonMimicAPI",
+            r#"
+        rel newton:mimicJoint = <../Leader>
+        float newton:mimicCoef0 = 5
+        float newton:mimicCoef1 = 2"#,
+        ),
+        (
+            "PhysxMimicJointAPI:rotY",
+            r#"
+        rel physxMimicJoint:rotY:referenceJoint = <../Leader>
+        float physxMimicJoint:rotY:offset = -5
+        float physxMimicJoint:rotY:gearing = -2"#,
+        ),
+        (
+            "PhysxMimicJointAPI:transY",
+            r#"
+        rel physxMimicJoint:transY:referenceJoint = <../Leader>
+        float physxMimicJoint:transY:offset = -5
+        float physxMimicJoint:transY:gearing = -2"#,
+        ),
+    ] {
+        let source = format!(
+            r#"#usda 1.0
+(metersPerUnit = 0.01)
+def Xform "Assembly" {{
+    def Xform "Base" (prepend apiSchemas = ["PhysicsRigidBodyAPI"]) {{
+        bool physics:rigidBodyEnabled = false
+    }}
+    def Xform "Arm" (prepend apiSchemas = ["PhysicsRigidBodyAPI"]) {{
+        bool physics:kinematicEnabled = true
+    }}
+    def Xform "Slide" (prepend apiSchemas = ["PhysicsRigidBodyAPI"]) {{
+        bool physics:kinematicEnabled = true
+    }}
+    def PhysicsPrismaticJoint "Follower" (prepend apiSchemas = ["{schema}"]) {{
+        uniform token physics:axis = "Y"
+        rel physics:body0 = <../Arm>
+        rel physics:body1 = <../Slide>
+        {properties}
+    }}
+    def PhysicsRevoluteJoint "Leader" (displayName = "Drive hinge") {{
+        rel physics:body0 = <../Base>
+        rel physics:body1 = <../Arm>
+        float physics:lowerLimit = -90
+        float physics:upperLimit = 90
+    }}
+}}
+"#
+        );
+        let report = Importer::default()
+            .with_format(UsdImporter)
+            .with_mode(ImportMode::Strict)
+            .read_bytes("mimic.usda", source.as_bytes())
+            .unwrap();
+        assert!(report.diagnostics.is_empty());
+        let joint = report
+            .scene
+            .nodes
+            .iter()
+            .filter_map(|node| node.joint.as_ref())
+            .find(|joint| joint.name == "Follower")
+            .unwrap();
+        let mimic = joint.mimic.as_ref().unwrap();
+        assert_eq!(mimic.joint, "Drive hinge");
+        assert_eq!(mimic.offset, 0.05);
+        assert!((mimic.multiplier - 0.02_f64.to_degrees()).abs() < 1e-12);
+    }
+}
+
+#[test]
 fn separately_bound_physics_material_uses_stage_mass_and_length_units() {
     let source = br#"#usda 1.0
 (

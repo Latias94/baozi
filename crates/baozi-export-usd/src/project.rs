@@ -11,6 +11,7 @@ use baozi_postprocess::{ConvertSpace, PassContext, PostProcessErrorKind, PostPro
 use baozi_export::{ExportContext, ExportError, ExportErrorKind};
 
 use super::{
+    UsdExportOptions, UsdPhysicsDialect,
     animation::{LiftedTransform, Motion},
     deform::Skeletons,
     geometry, identifier,
@@ -26,10 +27,10 @@ pub(super) struct Stage {
 pub(super) fn build(
     scene: &Scene,
     package: bool,
-    include_physics: bool,
+    options: UsdExportOptions,
     ctx: &mut ExportContext<'_>,
 ) -> Result<Stage, ExportError> {
-    let write_physics = include_physics && physics::has_data(scene, ctx)?;
+    let write_physics = options.include_physics && physics::has_data(scene, ctx)?;
     let grouped = if write_physics {
         physics::articulation_roots(scene, ctx)?
     } else {
@@ -123,7 +124,7 @@ pub(super) fn build(
             Vec::new()
         },
     };
-    project.write(&grouped, ctx)?;
+    project.write(&grouped, options.physics_dialect, ctx)?;
     Ok(Stage {
         layer: project.layer,
         images: materials.images,
@@ -151,7 +152,12 @@ struct Visit {
 }
 
 impl Projection<'_> {
-    fn write(&mut self, grouped: &[bool], ctx: &mut ExportContext<'_>) -> Result<(), ExportError> {
+    fn write(
+        &mut self,
+        grouped: &[bool],
+        dialect: UsdPhysicsDialect,
+        ctx: &mut ExportContext<'_>,
+    ) -> Result<(), ExportError> {
         let scene = self.scene;
         let mut joints = Vec::new();
         let mut prims = vec![0; scene.nodes.len()];
@@ -298,8 +304,8 @@ impl Projection<'_> {
                 inherited_visible: visible,
             }));
         }
-        physics::joints(&mut self.layer, self.root, scene, &joints, ctx)?;
         if self.write_physics {
+            physics::joints(&mut self.layer, self.root, scene, &joints, dialect, ctx)?;
             physics::filtered_pairs(&mut self.layer, scene, &prims, ctx)?;
         }
         self.skeletons.warn_unplaced(scene, self.write_physics, ctx)

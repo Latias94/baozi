@@ -38,6 +38,19 @@ pub enum UsdEncoding {
     Usdz,
 }
 
+/// Physics schema used to represent joint mimic couplings.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UsdPhysicsDialect {
+    /// Use core UsdPhysics and report mimic couplings stored only in Baozi attributes.
+    #[default]
+    Core,
+    /// Write single-apply `NewtonMimicAPI` couplings. Newton requires matching joint types.
+    Newton,
+    /// Write `PhysxMimicJointAPI` couplings for PhysX articulations.
+    Physx,
+}
+
 /// Typed options for [`UsdExporter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -48,6 +61,8 @@ pub struct UsdExportOptions {
     pub encoding: UsdEncoding,
     /// Writes authored physics and collision geometry. Enabled by default.
     pub include_physics: bool,
+    /// Selects the physics schema for joint mimic couplings. Defaults to core UsdPhysics.
+    pub physics_dialect: UsdPhysicsDialect,
 }
 
 impl Default for UsdExportOptions {
@@ -62,6 +77,7 @@ impl UsdExportOptions {
         Self {
             encoding,
             include_physics: true,
+            physics_dialect: UsdPhysicsDialect::Core,
         }
     }
 
@@ -76,6 +92,13 @@ impl UsdExportOptions {
     #[must_use]
     pub const fn with_physics(mut self, include_physics: bool) -> Self {
         self.include_physics = include_physics;
+        self
+    }
+
+    /// Selects the physics schema for joint mimic couplings.
+    #[must_use]
+    pub const fn with_physics_dialect(mut self, dialect: UsdPhysicsDialect) -> Self {
+        self.physics_dialect = dialect;
         self
     }
 }
@@ -115,12 +138,7 @@ impl FormatExporter for UsdExporter {
                 ctx.name()
             )));
         }
-        let mut stage = project::build(
-            scene,
-            encoding == UsdEncoding::Usdz,
-            options.include_physics,
-            ctx,
-        )?;
+        let mut stage = project::build(scene, encoding == UsdEncoding::Usdz, options, ctx)?;
         stage.layer.sanitize_labels(ctx)?;
         match encoding {
             UsdEncoding::Auto | UsdEncoding::Usda => usda::write(&stage.layer, ctx, writer),

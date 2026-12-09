@@ -78,6 +78,91 @@ fn readback(assets: ExportedAssets) -> Scene {
 }
 
 #[test]
+fn every_encoding_keeps_vertex_and_corner_tangents_on_a_normal_mapped_mesh() {
+    let exporter = exporter().with_mode(ExportMode::Strict);
+    for (domain, interpolation, basis) in [
+        (AttributeDomain::Vertex, "vertex", TangentBasis::SignInW),
+        (
+            AttributeDomain::Corner,
+            "faceVarying",
+            TangentBasis::MikkTSpace(2),
+        ),
+    ] {
+        let mut scene = triangle_scene();
+        let image = scene.add_image(Image::new(ImageData::Encoded {
+            bytes: PNG.into(),
+            media_type: Some("image/png".into()),
+            uri: None,
+        }));
+        let texture = scene.add_texture(Texture::new(image));
+        let mut material = Material::pbr_metallic_roughness(PbrMetallicRoughness::default());
+        material
+            .bindings
+            .push(TextureBinding::new(TextureRole::Normal, texture));
+        let material = scene.add_material(material);
+        let part = &mut scene.meshes[0].primitives[0];
+        part.material = Some(material);
+        part.positions = vec![
+            [0.0_f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ]
+        .into();
+        part.indices = Some(vec![0, 1, 2, 1, 3, 2]);
+        let uv = TexcoordChannel::new(
+            AttributeDomain::Vertex,
+            TexcoordValues::Vec2(vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]),
+        );
+        let uv_count = if domain == AttributeDomain::Corner {
+            11
+        } else {
+            1
+        };
+        part.texcoords = vec![uv; uv_count];
+        let tangents = TangentAttribute::new(
+            domain,
+            [
+                [1.0, 0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0, -1.0],
+                [-1.0, 0.0, 0.0, -1.0],
+            ]
+            .into_iter()
+            .cycle()
+            .take(part.domain_len(domain))
+            .collect(),
+            basis,
+        );
+        part.tangents = Some(tangents.clone());
+        for name in OUTPUTS {
+            let (assets, report) = exporter.export_to_memory(name, &scene).unwrap();
+            assert!(report.diagnostics.is_empty(), "{name}");
+            if name.ends_with(".usda") {
+                let text = std::str::from_utf8(&assets.primary).unwrap();
+                let (_, property) = text.split_once("float4[] primvars:tangents =").unwrap();
+                assert!(property.lines().next().unwrap().ends_with("] ("));
+                assert_eq!(
+                    property.lines().nth(1).unwrap().trim(),
+                    format!("interpolation = \"{interpolation}\"")
+                );
+                assert!(text.contains("string inputs:frame:tangentsPrimvarName = \"tangents\""));
+            }
+            let scene = readback(assets);
+            let part = &scene.meshes[0].primitives[0];
+            let restored = part.tangents.as_ref().unwrap();
+            assert_eq!(restored.domain, tangents.domain);
+            assert_eq!(restored.values, tangents.values);
+            if domain == AttributeDomain::Corner {
+                let set = restored.uv_set().unwrap() as usize;
+                assert_eq!(part.texcoords[set].name.as_deref(), Some("st2"));
+            } else {
+                assert_eq!(restored.basis, basis);
+            }
+        }
+    }
+}
+
+#[test]
 fn all_encodings_keep_hidden_attachments_and_display_names_on_repeated_readback() {
     let source = br#"#usda 1.0
 (defaultPrim = "Model"; metersPerUnit = 1)

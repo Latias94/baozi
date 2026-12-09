@@ -1,8 +1,10 @@
+use std::collections::HashMap;
+
 use baozi_core::{
     AuthoredTransform64, JointActuator, JointActuatorMode, JointLimits, JointMimic, KinematicJoint,
     KinematicJointKind, NodeId, Scene,
 };
-use baozi_import::{DecodeBudget, ImportContext, ImportError};
+use baozi_import::{DecodeBudget, ImportContext, ImportError, ImportErrorKind};
 use glam::{DMat4, DVec3};
 
 use crate::{
@@ -11,8 +13,28 @@ use crate::{
     xform,
 };
 
-use super::{Units, authored, boolean, has_schema, omit, rotation, scalar, tuple};
+use super::{
+    Units, authored, boolean, has_schema, omit, relationships::relationship_targets, rotation,
+    scalar, schemas, tuple,
+};
 use crate::stage::{Index, Timeline, add_node, prim_label};
+
+enum NativeMimic<'a> {
+    Newton,
+    Physx(&'a str),
+}
+
+impl<'a> NativeMimic<'a> {
+    fn schema(prim: &'a Prim<'_>) -> Option<Self> {
+        if has_schema(prim, "NewtonMimicAPI") {
+            Some(Self::Newton)
+        } else {
+            schemas(prim)
+                .find_map(|name| name.strip_prefix("PhysxMimicJointAPI:"))
+                .map(Self::Physx)
+        }
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::stage) fn project(
@@ -29,8 +51,17 @@ pub(in crate::stage) fn project(
         return Ok(());
     }
     let (mut names, _reservation) = paths::lookup(rows.len(), ctx)?;
+    let mut projected = None;
+    for (ordinal, &row) in rows.iter().enumerate() {
+        paths::checkpoint(ordinal, ctx)?;
+        let prim = index.nth(row);
+        if NativeMimic::schema(prim).is_some() && authored(prim, "baozi:mimicJoint").is_none() {
+            projected = Some(paths::lookup(rows.len(), ctx)?);
+            break;
+        }
+    }
     let mut world_anchor = None;
-    for row in rows {
+    for &row in &rows {
         ctx.check_cancelled()?;
         let prim = index.nth(row);
         let path = index.path(row);
@@ -103,12 +134,112 @@ pub(in crate::stage) fn project(
             joint.mimic = Some(JointMimic {
                 joint: copy_text(leader, ctx)?,
                 multiplier: scalar(prim, "baozi:mimicMultiplier")?.unwrap_or(1.0),
-                offset: scalar(prim, "baozi:mimicOffset")?.unwrap_or(0.0),
+                offset: scalar(prim, "baozi:mimicCoordinateOffset")?
+                    .or(scalar(prim, "baozi:mimicOffset")?)
+                    .unwrap_or(0.0),
             });
         }
         scene[child].joint = Some(joint);
+        if let Some((projected, _)) = &mut projected {
+            projected.insert(row, child);
+        }
+    }
+    // Native relationships target joint prims, which can be declared after their followers.
+    let Some((projected, _reservation)) = projected else {
+        return Ok(());
+    };
+    for row in rows {
+        ctx.check_cancelled()?;
+        let Some(&child) = projected.get(&row) else {
+            continue;
+        };
+        let follower = scene[child].joint.as_ref().expect("projected joint");
+        if follower.mimic.is_some() {
+            continue;
+        }
+        let Some(schema) = NativeMimic::schema(index.nth(row)) else {
+            continue;
+        };
+        match native_mimic(index, row, schema, &projected, scene, units, ctx) {
+            Ok(mimic) => scene[child].joint.as_mut().expect("projected joint").mimic = mimic,
+            Err(error) if matches!(error.kind(), ImportErrorKind::InvalidData { .. }) => {
+                omit(scene, ctx, index.path(row), error)?;
+            }
+            Err(error) => return Err(error),
+        }
     }
     Ok(())
+}
+
+fn native_mimic(
+    index: &Index<'_, '_>,
+    row: usize,
+    schema: NativeMimic<'_>,
+    projected: &HashMap<usize, NodeId>,
+    scene: &Scene,
+    units: Units,
+    ctx: &ImportContext<'_>,
+) -> Result<Option<JointMimic>, ImportError> {
+    let prim = index.nth(row);
+    let (targets, coefficient, displacement) = match schema {
+        NativeMimic::Newton => {
+            if !boolean(prim, "newton:mimicEnabled", true)? {
+                return Ok(None);
+            }
+            (
+                authored(prim, "newton:mimicJoint"),
+                scalar(prim, "newton:mimicCoef1")?.unwrap_or(1.0),
+                scalar(prim, "newton:mimicCoef0")?.unwrap_or(0.0),
+            )
+        }
+        NativeMimic::Physx(axis) => {
+            let prefix = format!("physxMimicJoint:{axis}");
+            (
+                authored(prim, &format!("{prefix}:referenceJoint")),
+                -scalar(prim, &format!("{prefix}:gearing"))?.unwrap_or(1.0),
+                -scalar(prim, &format!("{prefix}:offset"))?.unwrap_or(0.0),
+            )
+        }
+    };
+    let [Value::Path(target)] = targets.map(relationship_targets).unwrap_or_default() else {
+        return Err(invalid("mimic relationship requires one joint prim target"));
+    };
+    let leader = index
+        .resolve_path(row, target, ctx)?
+        .filter(|&leader| leader != row)
+        .and_then(|row| projected.get(&row))
+        .and_then(|&node| scene[node].joint.as_ref())
+        .ok_or_else(|| invalid("mimic relationship must target another imported joint"))?;
+    let follower = scene[projected[&row]]
+        .joint
+        .as_ref()
+        .expect("projected joint");
+    if leader.kind == KinematicJointKind::Fixed || follower.kind == KinematicJointKind::Fixed {
+        return Err(invalid("mimic relationship requires two movable joints"));
+    }
+    let meters_per_unit = units.meters;
+    let leader_linear = leader.kind == KinematicJointKind::Prismatic;
+    let follower_linear = follower.kind == KinematicJointKind::Prismatic;
+    let multiplier = match (leader_linear, follower_linear) {
+        (false, true) => (coefficient * meters_per_unit).to_degrees(),
+        (true, false) => coefficient.to_radians() / meters_per_unit,
+        _ => coefficient,
+    };
+    let displacement = if follower_linear {
+        displacement * meters_per_unit
+    } else {
+        displacement.to_radians()
+    };
+    let offset = displacement
+        + (-multiplier).mul_add(leader.qpos0.unwrap_or(0.0), follower.qpos0.unwrap_or(0.0));
+    if !multiplier.is_finite() || !offset.is_finite() {
+        return Err(invalid("native mimic coefficients exceed the finite range"));
+    }
+    Ok(Some(JointMimic {
+        joint: copy_text(&leader.name, ctx)?,
+        multiplier,
+        offset,
+    }))
 }
 
 fn read(prim: &Prim<'_>, units: Units) -> Result<Option<KinematicJoint>, ImportError> {
@@ -122,6 +253,7 @@ fn read(prim: &Prim<'_>, units: Units) -> Result<Option<KinematicJoint>, ImportE
         _ => return Err(invalid("unsupported joint schema")),
     };
     let mut joint = KinematicJoint::new(prim.name.as_ref(), kind, [0.0; 3]);
+    joint.qpos0 = scalar(prim, "baozi:jointQpos0")?;
     joint.armature = scalar(prim, "baozi:jointArmature")?.or(scalar(prim, "physxJoint:armature")?
         .map(|value| {
             value
