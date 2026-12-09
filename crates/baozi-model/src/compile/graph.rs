@@ -149,6 +149,7 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
             | NodeDef::Torus { .. }
             | NodeDef::Sweep { .. }
             | NodeDef::Loft { .. }
+            | NodeDef::SkeletonHull { .. }
             | NodeDef::Extrude { .. }
             | NodeDef::Revolve { .. }
             | NodeDef::ExternalPart { .. }

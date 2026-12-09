@@ -112,6 +112,7 @@ impl<'a> SocketLookup<'a> {
             | NodeDef::Revolve { .. }
             | NodeDef::Sweep { .. }
             | NodeDef::Loft { .. }
+            | NodeDef::SkeletonHull { .. }
             | NodeDef::ExternalPart { .. }
             | NodeDef::ExternalSolid { .. } => 0,
             _ => {

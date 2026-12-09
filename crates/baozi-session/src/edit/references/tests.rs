@@ -4,6 +4,46 @@ use crate::SessionErrorKind;
 use crate::edit::tests::{revision, run};
 
 #[test]
+fn skeleton_hull_parents_are_local_and_definition_renames_keep_them_intact() {
+    let baseline = revision(json!([{"op": "replace_recipe", "recipe": {
+        "schema_version": 1,
+        "defs": {
+            "cage": {"op": "skeleton_hull", "nodes": [
+                {"id": "cage", "position": [0, 0, 0], "radius": [0.02, 0.02]},
+                {"id": "local_tip", "parent": "cage", "position": [0, 0.2, 0], "radius": [0.01, 0.01]}
+            ]},
+            "refined": {"op": "subdivide", "source": "cage", "levels": 1}
+        },
+        "roots": [{"source": "refined"}]
+    }}]));
+    let renamed = run(
+        json!([
+            {"op": "rename_def", "from": "cage", "to": "renamed", "rewrite_refs": true}
+        ]),
+        Some(&baseline),
+    )
+    .unwrap();
+    let defs = serde_json::to_value(&renamed.recipe.defs).unwrap();
+    assert_eq!(defs["refined"]["source"], "renamed");
+    assert_eq!(defs["renamed"]["nodes"][0]["id"], "cage");
+    assert_eq!(defs["renamed"]["nodes"][1]["parent"], "cage");
+
+    let error = run(
+        json!([
+            {"op": "patch_def_field", "name": "cage", "path": "/nodes/1/parent", "value": "refined"}
+        ]),
+        Some(&baseline),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, SessionErrorKind::InvalidRecipe);
+    assert!(
+        error
+            .message
+            .contains("\"local_tip\" has missing parent \"refined\"")
+    );
+}
+
+#[test]
 fn kitbash_sources_are_checked_and_rewritten_by_definition_edits() {
     for definition in [
         json!({"op": "condition_external", "source": "part", "steps": [{"step": "weld_vertices"}]}),

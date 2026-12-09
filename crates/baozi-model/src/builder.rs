@@ -8,8 +8,8 @@ use crate::material::MaterialDef;
 use crate::ops::{DeformKind, ShellDirection};
 use crate::profile::Profile2D;
 use crate::recipe::{
-    AnimationTrackDef, FaceFeatureOp, InstanceNode, NodeDef, PathSpec, Recipe, TrackValues,
-    TransformDef,
+    AnimationTrackDef, FaceFeatureOp, HullCapStyle, InstanceNode, NodeDef, PathSpec, Recipe,
+    SkeletonHullNode, TrackValues, TransformDef,
 };
 use crate::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
 
@@ -102,6 +102,24 @@ impl RecipeBuilder {
                 sections,
                 closed,
                 resample_segments,
+            },
+        )
+    }
+
+    /// Defines a branching quad control cage around a tree of elliptical joints.
+    pub fn skeleton_hull(
+        self,
+        name: impl Into<String>,
+        nodes: Vec<SkeletonHullNode>,
+        segments: u32,
+        cap_style: HullCapStyle,
+    ) -> Self {
+        self.define(
+            name,
+            NodeDef::SkeletonHull {
+                nodes,
+                segments,
+                cap_style,
             },
         )
     }

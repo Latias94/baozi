@@ -45,6 +45,7 @@ impl<'recipe> SurfaceFacts<'recipe> {
                 self.uv = UvLayout::Overlapping;
                 self.stock = Some(node);
             }
+            NodeDef::SkeletonHull { .. } => self.uv = UvLayout::Overlapping,
             // Analytical side charts touch the UV boundary, so positive padding
             // necessarily requires a new atlas.
             NodeDef::Cylinder { .. }

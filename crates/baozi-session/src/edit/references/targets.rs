@@ -135,6 +135,7 @@ impl<'a> Targets<'a> {
             | NodeDef::Revolve { .. }
             | NodeDef::Sweep { .. }
             | NodeDef::Loft { .. }
+            | NodeDef::SkeletonHull { .. }
             | NodeDef::Shell { .. }
             | NodeDef::InsetFaces { .. }
             | NodeDef::ExtrudeFaces { .. }

@@ -118,6 +118,11 @@ pub(super) fn build(
             ledger,
             control,
         ),
+        NodeDef::SkeletonHull {
+            nodes,
+            segments,
+            cap_style,
+        } => make_skeleton_hull(nodes, *segments, *cap_style, ledger, control),
         NodeDef::Extrude {
             profile,
             height,

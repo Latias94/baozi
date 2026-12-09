@@ -139,6 +139,7 @@ pub(crate) fn placed_definitions<'a, T>(
             | NodeDef::Torus { .. }
             | NodeDef::Sweep { .. }
             | NodeDef::Loft { .. }
+            | NodeDef::SkeletonHull { .. }
             | NodeDef::Extrude { .. }
             | NodeDef::Revolve { .. } => {}
             _ => {

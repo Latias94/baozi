@@ -47,7 +47,7 @@ pub(crate) fn planar_face(
 }
 
 // Chooses a consistently wound diagonal maximizing the minimum triangle angle.
-fn quad_triangles(points: [Vec3D; 4], normal: Vec3D) -> Option<[[u32; 3]; 2]> {
+pub(crate) fn quad_triangles(points: [Vec3D; 4], normal: Vec3D) -> Option<[[u32; 3]; 2]> {
     let mut best = None;
     for triangles in [[[0, 1, 2], [0, 2, 3]], [[0, 1, 3], [1, 2, 3]]] {
         let [a, b] =
@@ -78,7 +78,7 @@ fn min_angle(points: [Vec3D; 3], normal: Vec3D) -> Option<f64> {
 }
 
 // Includes corner storage, adjacency arenas, sort scratch and construction-edge records.
-fn charge_mesh(
+pub(crate) fn charge_mesh(
     ledger: &mut ModelLedger,
     vertices: usize,
     faces: usize,

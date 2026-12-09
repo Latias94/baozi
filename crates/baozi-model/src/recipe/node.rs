@@ -8,14 +8,16 @@ use crate::csg::{BooleanOp, CsgEngineKind};
 use crate::error::ModelError;
 use crate::ops::subdivide::{CreaseRule, SubdivisionScheme};
 use crate::ops::{DeformKind, ShellDirection};
+use crate::primitives::skeleton_hull::default_hull_segments;
 use crate::profile::Profile2D;
 use crate::selector::{EdgeSelector, FaceSelector, SelectorAssertion};
 use crate::socket::{Socket, SocketRef};
 
 use super::{
     AxisAlign, CavityAoSpec, CollisionProxyKind, DecalMode, DecalPattern, DecalProjection,
-    EdgeWearSpec, ExternalCleanupStep, FrameSpec, InstanceNode, MirrorAxis, PathSpec,
-    RoughnessNoiseSpec, TransformDef, conditioning, default_true, is_default, surface,
+    EdgeWearSpec, ExternalCleanupStep, FrameSpec, HullCapStyle, InstanceNode, MirrorAxis, PathSpec,
+    RoughnessNoiseSpec, SkeletonHullNode, TransformDef, conditioning, default_true, is_default,
+    surface,
 };
 
 fn default_bevel_segments() -> u32 {
@@ -297,6 +299,17 @@ pub enum NodeDef {
         /// Optional common number of boundary segments per section.
         #[serde(default)]
         resample_segments: Option<u32>,
+    },
+    /// Builds a closed branching control cage with quad strips between junctions.
+    SkeletonHull {
+        /// Joints of a single connected tree with one root.
+        nodes: Vec<SkeletonHullNode>,
+        /// Vertices per elliptical ring, from 4 to 32. Defaults to 8.
+        #[serde(default = "default_hull_segments")]
+        segments: u32,
+        /// Termination at each valence-one tip. Defaults to flat.
+        #[serde(default)]
+        cap_style: HullCapStyle,
     },
     /// Offsets a solid into a closed or open-faced wall shell.
     Shell {
