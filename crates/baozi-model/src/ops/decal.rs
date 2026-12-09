@@ -9,6 +9,7 @@ mod sketch;
 mod tests;
 
 pub(crate) use font::supports_char;
+pub(crate) use projection::Projection;
 pub(crate) use sketch::validate_pattern_paint;
 
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use crate::math::{Vec3D, sub};
 use crate::ops::surface_atlas::SurfaceTriangle;
 use crate::recipe::{DecalPattern, DecalProjection};
 
-use self::{pattern::Pattern, projection::Projection};
+use self::pattern::Pattern;
 
 /// Validated projector and pattern shared by all texels of one decal.
 pub(crate) struct Decal<'a> {

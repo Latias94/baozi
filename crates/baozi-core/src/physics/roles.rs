@@ -183,6 +183,26 @@ pub enum GeometryRoleFilter {
     )]
     StructuralVisual,
     /// Includes instances that comprise manufacturing geometry.
-    #[cfg_attr(feature = "serde", serde(alias = "Manufacturable"))]
+    #[cfg_attr(
+        feature = "serde",
+        serde(alias = "Manufacturable", alias = "manufacturing")
+    )]
     Manufacturable,
+}
+
+#[cfg(all(test, feature = "serde"))]
+mod tests {
+    use super::GeometryRoleFilter;
+
+    #[test]
+    fn manufacturing_alias_preserves_canonical_role_filter() {
+        let filter = GeometryRoleFilter::Manufacturable;
+        for value in ["manufacturing", "manufacturable", "Manufacturable"] {
+            assert_eq!(
+                serde_json::from_value::<GeometryRoleFilter>(value.into()).unwrap(),
+                filter
+            );
+        }
+        assert_eq!(serde_json::to_value(filter).unwrap(), "manufacturable");
+    }
 }

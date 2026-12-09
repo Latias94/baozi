@@ -262,6 +262,81 @@ fn sliver_on_shared_edge_keeps_the_remaining_chart() {
 }
 
 #[test]
+fn watertight_boolean_corner_keeps_nonincident_uv_edges_apart() {
+    // The first and last spokes bound the narrow notch in a Boolean-cut corner.
+    // They end at different distances from the center, so rounding can make
+    // the last spoke cross the first even while every triangle keeps its area.
+    let ring = [
+        [-0.0001292532581320955, -0.00004995548317266023],
+        [-0.00007354599389613968, 0.00016053227256679697],
+        [0.000004523176328102229, 0.00014456314422973298],
+        [0.000010297827021331482, 0.000022999172230171552],
+        [0.000014090884154067033, 0.000005447189704108816],
+        [0.0000015307805891214387, -0.000051296371156819774],
+        [-0.00011780162149127735, -0.000045539213345220036],
+    ]
+    .map(|[x, y]| [x, y, 0.0_f64]);
+    let center = [0.0; 3];
+    let apex = [0.0, 0.0, -0.001];
+    let mut positions = Vec::new();
+    for [a, b] in ring.array_windows() {
+        positions.extend([center, *b, *a]);
+    }
+    let rim: Vec<_> = ring.into_iter().chain([center, ring[0]]).collect();
+    for [a, b] in rim.array_windows() {
+        positions.extend([apex, *a, *b]);
+    }
+    let corner = Primitive::new(TopologyKind::Triangles, positions.into());
+    // Neighboring charts reduce the packed scale and move the corner away from zero.
+    let size = 0.1463_f64;
+    let mut primitives = [0.5, 0.6, 0.7]
+        .map(|z| {
+            Primitive::new(
+                TopologyKind::Triangles,
+                vec![[0.0, 0.0, z], [0.8 * size, 0.0, z], [0.0, size, z]].into(),
+            )
+        })
+        .to_vec();
+    primitives.push(corner);
+    let source = scene(primitives);
+    let mut output = source.clone();
+    let pass = GenerateLightmapUv::default().with_resolution(2048);
+    pass.run(&mut output, &mut PassContext::new()).unwrap();
+    output.validate().unwrap();
+
+    let triangles: Vec<_> = output.meshes[0]
+        .primitives
+        .iter()
+        .flat_map(|draw| uv_rows(draw, 1).as_chunks::<3>().0)
+        .map(|triangle| {
+            triangle.map(|[u, v]| {
+                assert_eq!(f64::from(1.0 - v), 1.0 - f64::from(v));
+                [f64::from(u), f64::from(v)]
+            })
+        })
+        .collect();
+    let area = |[ax, ay]: [f64; 2], [bx, by]: [f64; 2], [cx, cy]: [f64; 2]| {
+        (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+    };
+    let separates = |a: &[[f64; 2]; 3], b: &[[f64; 2]; 3]| {
+        (0..3).any(|edge| {
+            b.iter()
+                .all(|&point| area(a[edge], a[(edge + 1) % 3], point) <= 0.0)
+        })
+    };
+    for (i, a) in triangles.iter().enumerate() {
+        assert!(area(a[0], a[1], a[2]) > 0.0);
+        assert!(a.iter().flatten().all(|&uv| 0.0 < uv && uv < 1.0));
+        for b in &triangles[..i] {
+            assert!(separates(a, b) || separates(b, a), "{a:?} overlaps {b:?}");
+        }
+    }
+    let mut repeated = source;
+    pass.run(&mut repeated, &mut PassContext::new()).unwrap();
+    assert_eq!(output, repeated);
+}
+
+#[test]
 fn preserves_existing_channel_and_overwrites_only_when_requested() {
     let mut primitive = quad(0.0);
     let mut authored = primitive.texcoords[0].clone();

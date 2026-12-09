@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use baozi_core::{AttributeDomain, Scene, TextureRole, TopologyKind};
 use baozi_model::csg::CsgControl;
+#[cfg(feature = "csg")]
+use baozi_model::csg::CsgEngineKind;
 use baozi_model::external::NoopAssetResolver;
 #[cfg(feature = "csg")]
 use baozi_model::lower::validate_f32_quantization_safety;
@@ -44,6 +46,86 @@ fn closed_euler_characteristic(scene: &Scene) -> isize {
     }
     assert!(edges.values().all(|&pair| pair == [1, 1]));
     vertices.len() as isize - edges.len() as isize + faces
+}
+
+#[cfg(feature = "csg")]
+#[test]
+fn robust_riveted_plinth_retains_coplanar_washer_provenance() {
+    let source = r#"bzi 1
+option up_axis = +Z
+use "std/fasteners" as iso
+material brass {}
+material rivet_metal {}
+material washer_metal {}
+let octagon: profile = profile { outer: [
+    [58mm, -63mm], [82mm, -39mm], [82mm, 39mm], [58mm, 63mm],
+    [-58mm, 63mm], [-82mm, 39mm], [-82mm, -39mm], [-58mm, -63mm]
+] }
+plinth = extrude(octagon, 8mm, top_chamfer = 2.4mm) | translate(0, 0, 4mm) | paint(all, brass)
+
+let r = 1.9mm
+let h = 1.4mm
+rivet = revolve {
+    points_rz: [[0, 0], [r, 0], [r, h * 0.35], [r * 0.82, h * 0.76], [r * 0.46, h * 0.95], [0, h]],
+    segments: 12
+} | paint(all, rivet_metal)
+f0 = rivet | rotate_x(90deg) | translate(-42mm, -62.7mm, 2.8mm)
+f1 = rivet | rotate_x(90deg) | translate(-14mm, -62.7mm, 2.8mm)
+f2 = rivet | rotate_x(90deg) | translate(14mm, -62.7mm, 2.8mm)
+f3 = rivet | rotate_x(90deg) | translate(42mm, -62.7mm, 2.8mm)
+b0 = rivet | rotate_x(-90deg) | translate(-42mm, 62.7mm, 2.8mm)
+b1 = rivet | rotate_x(-90deg) | translate(-14mm, 62.7mm, 2.8mm)
+b2 = rivet | rotate_x(-90deg) | translate(14mm, 62.7mm, 2.8mm)
+b3 = rivet | rotate_x(-90deg) | translate(42mm, 62.7mm, 2.8mm)
+l0 = rivet | rotate_y(90deg) | translate(81.7mm, -24mm, 2.8mm)
+l1 = rivet | rotate_y(90deg) | translate(81.7mm, 0, 2.8mm)
+l2 = rivet | rotate_y(90deg) | translate(81.7mm, 24mm, 2.8mm)
+r0 = rivet | rotate_y(-90deg) | translate(-81.7mm, -24mm, 2.8mm)
+r1 = rivet | rotate_y(-90deg) | translate(-81.7mm, 0, 2.8mm)
+r2 = rivet | rotate_y(-90deg) | translate(-81.7mm, 24mm, 2.8mm)
+
+washer = iso.washer(2.0) | paint(all, washer_metal)
+w0 = washer | translate(-32mm, -57.8mm, 8mm)
+w1 = washer | translate(32mm, -57.8mm, 8mm)
+w2 = washer | translate(-32mm, 57.8mm, 8mm)
+w3 = washer | translate(32mm, 57.8mm, 8mm)
+front_back = union(union(union(plinth, union(f0, f1)), union(f2, f3)), union(union(b0, b1), union(b2, b3)))
+sides = union(union(union(l0, l1), l2), union(union(r0, r1), r2))
+solid = union(union(front_back, sides), union(union(w0, w1), union(w2, w3)))
+node { source: solid }
+"#;
+    let budget = ModelBudget::default();
+    let parsed = parse_recipe_bzi(source, &budget, &Default::default(), &Default::default())
+        .expect("valid plinth recipe");
+    let mut options = CompileOptions::default().with_f32_export_precision_validation(true);
+    options.default_engine = CsgEngineKind::Robust;
+    let model = parsed
+        .compile(
+            source,
+            &budget,
+            &options,
+            &mut NoopAssetResolver,
+            CsgControl::default(),
+        )
+        .unwrap();
+    assert_eq!(closed_euler_characteristic(&model.scene), 2);
+    let [mesh] = model.scene.meshes.as_slice() else {
+        panic!("expected one joined plinth mesh");
+    };
+    let materials: BTreeSet<_> = mesh
+        .primitives
+        .iter()
+        .map(|primitive| {
+            model.scene[primitive.material.unwrap()]
+                .name
+                .as_deref()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        materials,
+        BTreeSet::from(["brass", "rivet_metal", "washer_metal"])
+    );
 }
 
 #[test]

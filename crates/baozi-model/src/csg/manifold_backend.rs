@@ -222,7 +222,8 @@ impl ManifoldSolid {
                 .checked_add(right.provenance.runs.len())
                 .ok_or_else(overflow)?,
         )?;
-        let (right_manifold, provenance) = self.distinct_operands(right)?;
+        let (right_manifold, provenance) =
+            self.distinct_operands(right, engine, ledger, control)?;
         let manifold = boolean_with_control(
             &self.manifold,
             &right_manifold,
@@ -421,6 +422,9 @@ impl ManifoldSolid {
     fn distinct_operands<'a>(
         &self,
         right: &'a Self,
+        engine: CsgEngineKind,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
     ) -> Result<(Cow<'a, Manifold>, ProvenanceTable), ModelError> {
         let mut aliases = BTreeMap::new();
         for &id in right.provenance.runs.keys() {
@@ -428,13 +432,17 @@ impl ManifoldSolid {
                 aliases.insert(id, reserve_original_id()?);
             }
         }
-        if aliases.is_empty() {
+        let compact = engine != CsgEngineKind::Exact;
+        if aliases.is_empty() && !compact {
             return Ok((
                 Cow::Borrowed(&right.manifold),
                 self.provenance.merge(&right.provenance)?,
             ));
         }
         let mut implementation = right.manifold.as_impl().clone();
+        if compact {
+            provenance::compact_mesh_ids(&mut implementation.mesh_relation, ledger, control)?;
+        }
         let alias = |id: i32| aliases.get(&(id as u32)).map_or(id, |&new| new as i32);
         for relation in implementation.mesh_relation.mesh_id_transform.values_mut() {
             relation.original_id = alias(relation.original_id);
