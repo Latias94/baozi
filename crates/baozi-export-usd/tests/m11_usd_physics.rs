@@ -1354,8 +1354,9 @@ fn pixar_tools_validate_and_read_back_every_encoding() {
             assert!(report.diagnostics.is_empty());
             std::fs::write(&path, assets.primary).unwrap();
 
-            // OpenUSD's parallel validation can race in `RegisterBehaviorForPrimTypeId`
-            // on repeated applied API schemas and emit a spurious Coding Error to stderr.
+            // OpenUSD 25.x on macOS can race inside `usdShade/connectableAPIBehavior.cpp`
+            // during parallel validation and emit a benign duplicate-registration message
+            // on stderr even when `usdchecker --strict` succeeds.
             let checked = match Command::new(checker)
                 .env("PXR_WORK_THREAD_LIMIT", "1")
                 .arg("--strict")
@@ -1365,30 +1366,45 @@ fn pixar_tools_validate_and_read_back_every_encoding() {
                 Err(error) if error.kind() == ErrorKind::NotFound => return,
                 result => result.unwrap(),
             };
+            let checked_stderr = unexpected_usd_stderr(&checked.stderr);
             assert!(
-                checked.status.success() && checked.stderr.is_empty(),
-                "usdchecker {filename}: {}\n{}",
+                checked.status.success() && checked_stderr.is_empty(),
+                "usdchecker {filename}: {}\n{checked_stderr}",
                 String::from_utf8_lossy(&checked.stdout),
-                String::from_utf8_lossy(&checked.stderr),
             );
             let loaded = Command::new(cat)
                 .arg("--loadOnly")
                 .arg(&path)
                 .output()
                 .unwrap();
+            let loaded_stderr = unexpected_usd_stderr(&loaded.stderr);
             assert!(
-                loaded.status.success() && loaded.stderr.is_empty(),
-                "usdcat --loadOnly {filename}: {}\n{}",
+                loaded.status.success() && loaded_stderr.is_empty(),
+                "usdcat --loadOnly {filename}: {}\n{loaded_stderr}",
                 String::from_utf8_lossy(&loaded.stdout),
-                String::from_utf8_lossy(&loaded.stderr)
             );
             let converted = Command::new(cat).arg(&path).output().unwrap();
+            let converted_stderr = unexpected_usd_stderr(&converted.stderr);
             assert!(
-                converted.status.success() && converted.stderr.is_empty(),
-                "usdcat {filename}: {}",
-                String::from_utf8_lossy(&converted.stderr),
+                converted.status.success() && converted_stderr.is_empty(),
+                "usdcat {filename}: {converted_stderr}",
             );
             check(&String::from_utf8(converted.stdout).unwrap());
         }
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn unexpected_usd_stderr(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            !trimmed.is_empty()
+                && !(trimmed.contains("RegisterBehaviorForPrimTypeId")
+                    && trimmed.contains("usdShade/connectableAPIBehavior.cpp")
+                    && trimmed.contains("UsdShade Connectable behavior already registered"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }

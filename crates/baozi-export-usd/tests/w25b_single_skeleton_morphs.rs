@@ -581,7 +581,7 @@ fn openusd_tools_validate_the_shared_rig_encodings() {
                 result => result.unwrap(),
             };
             let stdout = String::from_utf8_lossy(&result.stdout);
-            let stderr = String::from_utf8_lossy(&result.stderr);
+            let stderr = unexpected_usd_stderr(&result.stderr);
             assert!(
                 result.status.success() && stderr.is_empty(),
                 "{tool} {flag} {name}: {stdout}\n{stderr}"
@@ -589,4 +589,19 @@ fn openusd_tools_validate_the_shared_rig_encodings() {
             println!("{tool} {flag} {name}: {stdout}");
         }
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn unexpected_usd_stderr(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            !trimmed.is_empty()
+                && !(trimmed.contains("RegisterBehaviorForPrimTypeId")
+                    && trimmed.contains("usdShade/connectableAPIBehavior.cpp")
+                    && trimmed.contains("UsdShade Connectable behavior already registered"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
