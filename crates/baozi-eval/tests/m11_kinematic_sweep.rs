@@ -1248,6 +1248,49 @@ fn intra_link_overlap_finds_mass_solids_and_ignores_flush_parts_and_proxies() {
 }
 
 #[test]
+fn intra_link_mass_overlap_skips_static_links() {
+    let mut scene = Scene::new();
+    let [_, moving] = [
+        ("Base", RigidBodyKind::Static, [0.0; 3]),
+        ("Moving", RigidBodyKind::Dynamic, [10.0, 0.0, 0.0]),
+    ]
+    .map(|(name, kind, offset)| {
+        let mut node = named_node(name);
+        let mut body = rigid_body();
+        body.kind = kind;
+        node.rigid_body = Some(body);
+        node.transform = translation(offset);
+        let link = scene.add_root_node(node);
+        attach_box(&mut scene, link, [0.0; 3], [2.0; 3], CollisionRole::Visual);
+        attach_box(&mut scene, link, [1.0; 3], [3.0; 3], CollisionRole::Visual);
+        link
+    });
+    let mut config = AuditConfig::default();
+    config.contacts.enabled = true;
+    let mass_findings = |scene: &Scene, config: &AuditConfig| {
+        audit_scene(scene, config, None, None)
+            .unwrap()
+            .findings
+            .into_iter()
+            .filter(|finding| {
+                matches!(
+                    finding.code,
+                    "physics.overlapping_mass_solids" | "physics.mass_overlap_incomplete"
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let findings = mass_findings(&scene, &config);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].code, "physics.overlapping_mass_solids");
+    assert!(findings[0].message.contains("Moving"));
+
+    scene[moving].rigid_body = None;
+    config.contacts.max_triangle_checks = 1;
+    assert!(mass_findings(&scene, &config).is_empty());
+}
+
+#[test]
 fn intra_link_overlap_names_shared_node_meshes_and_locates_witnesses_in_world_meters() {
     let mut scene = Scene::new();
     scene.space.unit_scale_to_meters = Some(0.01);

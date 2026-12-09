@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 
-use baozi_core::{CancellationToken, GeometryRoleFilter, NodeId, Scene};
+use baozi_core::{CancellationToken, GeometryRoleFilter, Node, NodeId, RigidBodyKind, Scene};
 
 use crate::occurrence::MeshSources;
 use crate::{EvalError, ScenePose, WidePose, check_cancelled};
@@ -21,8 +21,7 @@ pub(in crate::audit) fn audit(
     report: &mut AuditReport,
     cancellation: Option<&CancellationToken>,
 ) -> Result<(), EvalError> {
-    if scene.mesh_instances.is_empty() || !scene.nodes.iter().any(|node| node.rigid_body.is_some())
-    {
+    if scene.mesh_instances.is_empty() || !scene.nodes.iter().any(audits_mass) {
         return Ok(());
     }
     let units = super::validate(scene, config)?;
@@ -49,6 +48,11 @@ pub(in crate::audit) fn audit(
     }
 }
 
+fn audits_mass(node: &Node) -> bool {
+    node.rigid_body
+        .is_some_and(|body| body.kind != RigidBodyKind::Static)
+}
+
 fn run(
     scene: &Scene,
     pose: Option<&ScenePose>,
@@ -64,7 +68,7 @@ fn run(
     });
     let mut entries = Vec::new();
     extract::visit_placements(scene, structural, work, |source, work| {
-        if let Some(link) = source.link.filter(|&id| scene[id].rigid_body.is_some()) {
+        if let Some(link) = source.link.filter(|&id| audits_mass(&scene[id])) {
             work.reserve(&mut entries, 1)?;
             entries.push((link, entries.len(), source));
         }

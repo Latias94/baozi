@@ -2,7 +2,7 @@ use baozi_core::{Axis, SceneSpace};
 
 use crate::EvalError;
 
-use super::{AuditConfig, AuditReport, AuditSeverity, AuditTarget, target_hint};
+use super::{AuditConfig, AuditReport, AuditSeverity, AuditSourceFormat, AuditTarget, target_hint};
 
 const GROUND_HINT: &str = "baozi convert <in> <out> --ground";
 const NORMALIZE_HINT: &str = "baozi convert <in> <out> --unit m --normalize-extent 1.0";
@@ -44,7 +44,10 @@ pub(super) fn audit(
         return Err(EvalError::NonFinite("metric bounds"));
     }
     let longest = extents.into_iter().fold(0.0, f64::max);
-    let up = space.up_axis.unwrap_or(Axis::PosY);
+    let up = space.up_axis.unwrap_or(match config.source_format {
+        AuditSourceFormat::Stl => Axis::PosZ,
+        _ => Axis::PosY,
+    });
     let [vertical, horizontal_a, horizontal_b] = match up {
         Axis::PosX | Axis::NegX => [0, 1, 2],
         Axis::PosY | Axis::NegY => [1, 0, 2],

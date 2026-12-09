@@ -1,11 +1,9 @@
-use std::collections::BTreeSet;
-
 use super::{Region, points};
 use crate::budget::{ModelBudget, ModelLedger, product};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
-use crate::math::{Vec3D, cross, dot, is_finite, normalize, position_key, sub};
-use crate::physics::convex::{Hull, encloses, sort_factor};
+use crate::math::Vec3D;
+use crate::physics::convex::{Hull, encloses, precision::stable_in_f32, sort_factor};
 use crate::socket::Aabb64;
 
 pub(super) fn build(
@@ -118,47 +116,4 @@ fn point_bounds(
         bounds.expand(point);
     }
     Ok(bounds)
-}
-
-fn stable_in_f32(
-    hull: &Hull,
-    ledger: &mut ModelLedger,
-    control: CsgControl<'_>,
-) -> Result<bool, ModelError> {
-    let count = hull.vertices.len();
-    ledger.charge_work(product(count, sort_factor(count))?)?;
-    let scratch = product(count, 64)?;
-    ledger.charge_memory(scratch)?;
-    let stable = (|| {
-        let mut rounded = BTreeSet::new();
-        for &point in &hull.vertices {
-            control.check()?;
-            let point = narrow(point);
-            if !is_finite(point) || !rounded.insert(position_key(point)) {
-                return Ok(false);
-            }
-        }
-        ledger.charge_work(hull.faces.len())?;
-        for &face in &hull.faces {
-            control.check()?;
-            let positions = face.map(|i| hull.vertices[i]);
-            if !normal(positions)
-                .zip(normal(positions.map(narrow)))
-                .is_some_and(|(original, quantized)| dot(original, quantized) > 0.0)
-            {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    })();
-    ledger.release_memory(scratch);
-    stable
-}
-
-fn narrow(point: Vec3D) -> Vec3D {
-    point.map(|value| f64::from(value as f32))
-}
-
-fn normal([a, b, c]: [Vec3D; 3]) -> Option<Vec3D> {
-    normalize(cross(sub(b, a), sub(c, a)))
 }

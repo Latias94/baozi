@@ -225,6 +225,27 @@ fn signed_up_axis_and_unit_scale_determine_ground_height_and_horizontal_offset()
 }
 
 #[test]
+fn stl_grounding_defaults_to_z_up_when_the_axis_is_unknown() {
+    let stl = AuditConfig::default().with_source_format(AuditSourceFormat::Stl);
+    let mut scene = cube(0.15, [0.0, -0.075, 0.0]);
+    let grounded = audit_scene(&scene, &stl, None, None).unwrap();
+    assert_eq!(grounded.metrics.min_up_meters, Some(0.0));
+    assert!(!has_finding(&grounded, "bounds.ungrounded"));
+
+    let floating = cube(0.15, [0.0, -0.075, 0.05]);
+    let report = audit_scene(&floating, &stl, None, None).unwrap();
+    assert_eq!(finding(&report, "bounds.ungrounded").metric, Some(0.05));
+
+    let obj = AuditConfig::default().with_source_format(AuditSourceFormat::Obj);
+    let report = audit_scene(&scene, &obj, None, None).unwrap();
+    assert_eq!(finding(&report, "bounds.ungrounded").metric, Some(-0.075));
+
+    scene.space = SceneSpace::GLTF;
+    let report = audit_scene(&scene, &stl, None, None).unwrap();
+    assert_eq!(finding(&report, "bounds.ungrounded").metric, Some(-0.075));
+}
+
+#[test]
 fn metric_extents_preserve_small_dimensions_at_large_offsets() {
     let mut scene = cube(2.0, [2.0_f64.powi(53), 0.0, 0.0]);
     scene.space.unit_scale_to_meters = Some(0.01);

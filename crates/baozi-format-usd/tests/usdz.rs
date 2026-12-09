@@ -53,6 +53,53 @@ fn explicit_format_detects_usdz_without_the_package_suffix() {
 }
 
 #[test]
+fn usd_package_preserves_transform_and_skeletal_clip_names() {
+    let importer = importer(ImportMode::Strict);
+    for (layer, clip_name, rate) in [
+        (
+            include_str!("fixtures/moving_mesh.usda"),
+            "moving_panel",
+            24,
+        ),
+        (
+            include_str!("fixtures/animated_skin.usda"),
+            "katana_stance",
+            20,
+        ),
+    ] {
+        for (documentation, expected) in [(clip_name, Some(clip_name)), ("", None)] {
+            let root = layer.replacen(
+                "(\n    defaultPrim",
+                &format!("(\n    documentation = \"  {documentation}  \"\n    defaultPrim"),
+                1,
+            );
+            let package = zip(&[Member::stored(ROOT.name, root.as_bytes())]);
+            let report = importer.read_bytes("animation.usdz", &package).unwrap();
+            let [clip] = report.scene.animations.as_slice() else {
+                panic!("expected one clip for {clip_name}");
+            };
+            assert!(!clip.channels.is_empty());
+            assert_eq!(clip.name.as_deref(), expected, "{clip_name}");
+        }
+        let root = format!(
+            "#usda 1.0\n(\n    subLayers = [@animation.usda@]\n    timeCodesPerSecond = {rate}\n)\n"
+        );
+        let sublayer = layer.replacen(
+            "(\n    defaultPrim",
+            "(\n    documentation = \"Sublayer documentation\"\n    defaultPrim",
+            1,
+        );
+        let package = zip(&[
+            Member::stored(ROOT.name, root.as_bytes()),
+            Member::stored("animation.usda", sublayer.as_bytes()),
+        ]);
+        let report = importer.read_bytes("animation.usdz", &package).unwrap();
+        assert_eq!(report.scene.animations.len(), 1);
+        assert_eq!(report.scene.animations[0].name, None);
+    }
+}
+
+#[test]
 fn explicit_format_detects_a_seekable_usdz_stream() {
     struct StreamedPackage;
 

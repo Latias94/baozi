@@ -1,9 +1,9 @@
 use baozi_core::{AnimationChannel, AnimationClip, NodeId, Scene};
-use baozi_import::{DecodeBudget, ImportError};
+use baozi_import::{DecodeBudget, ImportContext, ImportError};
 
 use crate::{
-    invalid,
-    layer::{Field, Layer, field, push},
+    copy_text, invalid,
+    layer::{Field, Layer, Value, field, push},
     xform,
 };
 
@@ -70,7 +70,9 @@ impl Timeline {
     pub(super) fn finish(
         self,
         scene: &mut Scene,
+        layer: &Layer<'_>,
         budget: &DecodeBudget,
+        context: &ImportContext<'_>,
     ) -> Result<(), ImportError> {
         if self.motions.is_empty() && self.raw_channels.is_empty() {
             return Ok(());
@@ -116,10 +118,13 @@ impl Timeline {
         if !duration.is_finite() {
             return Err(invalid("time-code range exceeds finite clip duration"));
         }
-        push(
-            &mut scene.animations,
-            AnimationClip::new(duration, channels),
-            budget,
-        )
+        let mut clip = AnimationClip::new(duration, channels);
+        if let Some(Value::Text(documentation)) = field(&layer.fields, "documentation") {
+            let name = documentation.trim();
+            if !name.is_empty() {
+                clip.name = Some(copy_text(name, context)?);
+            }
+        }
+        push(&mut scene.animations, clip, budget)
     }
 }

@@ -272,34 +272,34 @@ impl Bvh {
         Ok(())
     }
 
-    pub(super) fn visit_segment(
+    pub(super) fn visit_region(
         &self,
-        bounds: Bounds,
+        overlaps: impl Fn(Bounds) -> bool,
         work: &mut Work<'_>,
         mut visit: impl FnMut(usize, &mut Work<'_>) -> WorkResult<bool>,
     ) -> WorkResult<bool> {
         if !self.nodes.is_empty() {
-            self.segment_at(0, bounds, work, &mut visit)
+            self.region_at(0, &overlaps, work, &mut visit)
         } else {
             Ok(true)
         }
     }
 
-    fn segment_at(
+    fn region_at(
         &self,
         index: usize,
-        bounds: Bounds,
+        overlaps: &impl Fn(Bounds) -> bool,
         work: &mut Work<'_>,
         visit: &mut impl FnMut(usize, &mut Work<'_>) -> WorkResult<bool>,
     ) -> WorkResult<bool> {
         work.step()?;
         let node = &self.nodes[index];
-        if !bounds.overlaps(node.bounds) {
+        if !overlaps(node.bounds) {
             return Ok(true);
         }
         if let Some([left, right]) = node.children {
-            Ok(self.segment_at(left, bounds, work, visit)?
-                && self.segment_at(right, bounds, work, visit)?)
+            Ok(self.region_at(left, overlaps, work, visit)?
+                && self.region_at(right, overlaps, work, visit)?)
         } else {
             for item in &self.order[node.range.clone()] {
                 if !visit(item.index, work)? {
