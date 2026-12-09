@@ -164,13 +164,13 @@ part stylized_head(head_h: length, jaw_taper: float, chin_len: length, section_p
     assert jaw_taper >= 0.35 && jaw_taper <= 1.0, "jaw_taper must be in 0.35..=1.0"
     assert chin_len > 0mm && chin_len < 0.40 * head_h, "chin_len must be positive and less than 40% of head_h"
     let rings = [
-        [0.087 * jaw_taper, 0.079, -0.115, 0.0],
-        [0.305 * jaw_taper, 0.210, -0.072, chin_len / head_h],
-        [0.352, 0.274, -0.014, 0.42],
-        [0.381, 0.337, 0.012, 0.61],
-        [0.336, 0.301, 0.025, 0.81],
-        [0.228, 0.210, 0.030, 0.94],
-        [0.039, 0.038, 0.030, 1.0],
+        [0.135 * jaw_taper, 0.105, -0.095, 0.0],
+        [0.335 * jaw_taper, 0.245, -0.055, chin_len / head_h],
+        [0.378, 0.305, -0.012, 0.42],
+        [0.398, 0.352, 0.012, 0.61],
+        [0.352, 0.318, 0.025, 0.81],
+        [0.240, 0.222, 0.030, 0.94],
+        [0.045, 0.044, 0.030, 1.0],
     ]
     let head = loft { sections: [for ring in rings {
         { profile: prof.ellipse(ring[0] * head_h, ring[1] * head_h, 20), seam_index: 0,
@@ -179,13 +179,13 @@ part stylized_head(head_h: length, jaw_taper: float, chin_len: length, section_p
     head | lattice_deform {
         dims: [2, 2, 3], mirror_x: true,
         offsets: [
-            [0.036 * head_h, -0.025 * head_h, 0mm], [-0.036 * head_h, -0.025 * head_h, 0mm],
+            [0.018 * head_h, -0.016 * head_h, 0mm], [-0.018 * head_h, -0.016 * head_h, 0mm],
             [0mm, 0mm, 0mm], [0mm, 0mm, 0mm],
-            [0mm, -0.022 * head_h, 0mm], [0mm, -0.022 * head_h, 0mm], [0mm, 0mm, 0mm], [0mm, 0mm, 0mm],
+            [0mm, -0.018 * head_h, 0mm], [0mm, -0.018 * head_h, 0mm], [0mm, 0mm, 0mm], [0mm, 0mm, 0mm],
             [0mm, 0mm, 0mm], [0mm, 0mm, 0mm], [0mm, 0mm, 0mm], [0mm, 0mm, 0mm],
         ],
     } | subdivide { scheme: catmull_clark, levels: 1 } | transfer_normals {
-        mode: { kind: sphere, center: [0mm, 0.012 * head_h, 0.53 * head_h] }, blend: 0.85,
+        mode: { kind: sphere, center: [0mm, 0.010 * head_h, 0.54 * head_h] }, blend: 0.85,
     }
 }
 
