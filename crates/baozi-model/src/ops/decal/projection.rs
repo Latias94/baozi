@@ -8,7 +8,7 @@ use crate::ops::invalid;
 use crate::ops::surface_atlas::SurfaceTriangle;
 use crate::recipe::DecalProjection;
 
-pub(super) enum Projection {
+pub(crate) enum Projection {
     Planar {
         origin: Vec3D,
         u: Vec3D,
@@ -33,7 +33,7 @@ pub(super) enum Projection {
 }
 
 impl Projection {
-    pub(super) fn new(definition: &DecalProjection) -> Result<Self, ModelError> {
+    pub(crate) fn new(definition: &DecalProjection) -> Result<Self, ModelError> {
         match *definition {
             DecalProjection::Planar {
                 origin,
@@ -270,7 +270,7 @@ impl Projection {
             })
     }
 
-    pub(super) fn uv(&self, position: Vec3D, normal: Vec3D) -> Option<[f64; 2]> {
+    pub(crate) fn uv(&self, position: Vec3D, normal: Vec3D) -> Option<[f64; 2]> {
         match *self {
             Self::Planar {
                 origin,

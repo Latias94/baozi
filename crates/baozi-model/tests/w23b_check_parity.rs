@@ -249,6 +249,35 @@ node { source: baked }
 }
 
 #[test]
+fn implicit_atlas_decals_reject_bound_normal_maps() {
+    let recipe = |mode: &str, upstream: &str| {
+        format!(
+            r#"bzi 1
+option up_axis = +Y
+texture bump = normal_map {{ width: 16, height: 16, height_source: {{ kind: diamond_knurl, cells_u: 2, cells_v: 2, depth_bp: 500 }} }}
+material finish {{ normal_texture: {{ texture: bump }} }}
+stock = box(20mm, 20mm, 20mm)
+painted = stock | paint(all, finish){upstream}
+label = painted | project_decal(top,
+    planar {{ origin: [0, 10mm, 0], u_axis: [1, 0, 0], v_axis: [0, 0, -1], width: 16mm, height: 16mm, max_depth: 1mm, front_facing_only: true }},
+    text {{ text: "A" }}, 128, 4{mode})
+node {{ source: label }}
+"#
+        )
+    };
+    for mode in [", mode = atlas", ", mode = texture_bake", ""] {
+        let source = recipe(mode, "");
+        fails(
+            &source,
+            "cannot re-unwrap UV0 with a Normal texture binding",
+        );
+        passes(&recipe(mode, " | auto_uv(45deg, 128, 4)"));
+        passes(&source.replace("[0, 10mm, 0]", "[0, 50mm, 0]"));
+    }
+    passes(&recipe(", mode = mesh_card", ""));
+}
+
+#[test]
 fn integer_bindings_interpolate_names_and_string_expressions() {
     let source = r#"bzi 1
 let k = 3

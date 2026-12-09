@@ -1,9 +1,64 @@
+use baozi_core::LogicalMesh;
+
 use super::{
-    Chart, GenerateLightmapUv, PostProcessError, PostProcessErrorKind, ProjectedFace, Work, folded,
-    orient,
+    Buffer, Chart, GenerateLightmapUv, PostProcessError, PostProcessErrorKind, ProjectedFace, Work,
+    folded_face, orient,
 };
 
+// Both v and 1 - v are exact f32 values at these steps across [0, 1].
+const V_STEP: f64 = 1.0 / (1_u32 << f32::MANTISSA_DIGITS) as f64;
+
 pub(super) fn pack(
+    charts: &mut Buffer<'_, Chart>,
+    faces: &mut [ProjectedFace],
+    mesh: &LogicalMesh,
+    scale: f64,
+    pass: GenerateLightmapUv,
+    work: &Work<'_, '_>,
+    locate: impl Fn(usize, PostProcessError) -> PostProcessError,
+) -> Result<(), PostProcessError> {
+    loop {
+        pack_cells(&mut charts.values, pass, work, &locate)?;
+        let count = charts.values.len();
+        for index in 0..count {
+            let chart = &mut charts.values[index];
+            let primitive = chart.primitive;
+            let at_primitive = |error| locate(primitive, error);
+            let projected = &mut faces[chart.faces.clone()];
+            let Some(folded) =
+                quantize_chart(chart, projected, pass.resolution, work).map_err(at_primitive)?
+            else {
+                continue;
+            };
+            if projected.len() == 1 {
+                return Err(at_primitive(PostProcessError::invalid(
+                    "lightmap UV chart loses area at f32 precision",
+                )));
+            }
+            // Nonincident edges can cross after rounding even when both faces
+            // keep positive area. Cut the conflict and give it a new cell.
+            projected.swap(folded, projected.len() - 1);
+            let face = &projected[projected.len() - 1];
+            let end = chart.faces.end;
+            chart.faces.end -= 1;
+            let isolated = Chart::new(end - 1..end, primitive, face.index, face.bounds);
+            charts.push(isolated).map_err(at_primitive)?;
+        }
+        if charts.values.len() == count {
+            return Ok(());
+        }
+        // Every retry has more charts. A new placement can change the rounding
+        // even on charts that already passed, so start again from the geometry.
+        for chart in &mut charts.values {
+            work.tick()?;
+            chart
+                .reproject(&mesh.primitives[chart.primitive], faces, scale, work)
+                .map_err(|error| locate(chart.primitive, error))?;
+        }
+    }
+}
+
+fn pack_cells(
     charts: &mut [Chart],
     pass: GenerateLightmapUv,
     work: &Work<'_, '_>,
@@ -72,21 +127,25 @@ pub(super) fn pack(
     work.sort(charts, |a, b| a.faces.start.cmp(&b.faces.start))
 }
 
-pub(super) fn write_chart(
+fn quantize_chart(
     chart: &Chart,
     faces: &mut [ProjectedFace],
-    rows: &mut [[f32; 2]],
     resolution: u32,
     work: &Work<'_, '_>,
-) -> Result<(), PostProcessError> {
-    let faces = &mut faces[chart.faces.clone()];
+) -> Result<Option<usize>, PostProcessError> {
     let isolated = faces.len() == 1;
     let [min, max] = chart
         .cell
-        .map(|point| point.map(|value| (f64::from(value) / f64::from(resolution)) as f32));
+        .map(|point| point.map(|value| f64::from(value) / f64::from(resolution)));
     // Round both edges strictly inward so even a zero-gutter chart stays inside its cell.
-    let lower = min.map(f32::next_up);
-    let upper = max.map(f32::next_down);
+    let lower = [
+        (min[0] as f32).next_up(),
+        (((min[1] / V_STEP).floor() + 1.0) * V_STEP) as f32,
+    ];
+    let upper = [
+        (max[0] as f32).next_down(),
+        (((max[1] / V_STEP).ceil() - 1.0) * V_STEP) as f32,
+    ];
     let [w, h] = chart.bounds.extent();
     let size = w.max(h);
     if w <= 0.0 || h <= 0.0 || (0..2).any(|axis| lower[axis] >= upper[axis]) {
@@ -104,7 +163,7 @@ pub(super) fn write_chart(
             .map(|point| std::array::from_fn(|axis| (point[axis] - chart.bounds.min[axis]) / size));
         let mut uv = normalized.map(|point| {
             std::array::from_fn(|axis| {
-                ((f64::from(lower[axis]) + point[axis] * scale) as f32)
+                rounded_coordinate(axis, f64::from(lower[axis]) + point[axis] * scale)
                     .clamp(lower[axis], upper[axis])
             })
         });
@@ -115,15 +174,17 @@ pub(super) fn write_chart(
                 uv = stabilize_triangle(normalized, lower, upper, span);
             }
         }
-        rows[3 * face.index..3 * face.index + 3].copy_from_slice(&uv);
         *face = ProjectedFace::new(face.index, uv.map(|point| point.map(f64::from)));
     }
-    if folded(faces, chart.bounds, work)? {
-        return Err(PostProcessError::invalid(
-            "lightmap UV chart loses area or overlaps at f32 precision",
-        ));
+    folded_face(faces, chart.bounds, work)
+}
+
+fn rounded_coordinate(axis: usize, value: f64) -> f32 {
+    if axis == 1 {
+        ((value / V_STEP).round() * V_STEP) as f32
+    } else {
+        value as f32
     }
-    Ok(())
 }
 
 fn stabilize_triangle(
@@ -133,7 +194,7 @@ fn stabilize_triangle(
     span: [f64; 2],
 ) -> [[f32; 2]; 3] {
     // Align the longest edge with the cell's wider axis. Its endpoints then
-    // round to the same ordinate, and one f32 step suffices to protect winding.
+    // round to the same ordinate, and one step on the other axis protects winding.
     let edge = |i: usize| {
         let [a, b] = [points[i], points[(i + 1) % 3]];
         [b[0] - a[0], b[1] - a[1]]
@@ -148,11 +209,11 @@ fn stabilize_triangle(
     let along = (dx * (c[0] - a[0]) + dy * (c[1] - a[1])) / base_squared;
     let axis = usize::from(span[1] > span[0]);
     let height = (orient(a, b, c) / base_squared) * span[axis];
-    let middle = (f64::from(lower[axis]) + along * span[axis]) as f32;
-    let middle = middle.clamp(lower[axis], upper[axis]);
+    let middle = rounded_coordinate(axis, f64::from(lower[axis]) + along * span[axis])
+        .clamp(lower[axis], upper[axis]);
     let mut uv = if axis == 0 {
-        let top = (f64::from(lower[1]) + height) as f32;
-        let top = top.clamp(lower[1].next_up(), upper[1]);
+        let top = rounded_coordinate(1, f64::from(lower[1]) + height)
+            .clamp(lower[1] + V_STEP as f32, upper[1]);
         [lower, [upper[0], lower[1]], [middle, top]]
     } else {
         let left = (f64::from(upper[0]) - height) as f32;

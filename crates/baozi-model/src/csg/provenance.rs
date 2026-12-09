@@ -1,11 +1,53 @@
 use std::mem::size_of;
 use std::sync::Arc;
 
-use crate::budget::{ModelLedger, overflow};
-use crate::error::ModelError;
+use manifold_rust::types::MeshRelationD;
+
+use crate::budget::{ModelLedger, overflow, product};
+use crate::error::{ModelError, ModelErrorKind};
 use crate::material::TagInterner;
 
 use super::{CsgControl, ProvenanceTable};
+
+pub(super) fn compact_mesh_ids(
+    relation: &mut MeshRelationD,
+    ledger: &mut ModelLedger,
+    control: CsgControl<'_>,
+) -> Result<(), ModelError> {
+    let count = relation.mesh_id_transform.len();
+    ledger.charge_buffer(count, size_of::<i32>())?;
+    ledger.charge_work(product(
+        count
+            .checked_add(relation.tri_ref.len())
+            .ok_or_else(overflow)?,
+        search_cost(count),
+    )?)?;
+    // Manifold adds the first of N reserved IDs to each right-hand mesh ID.
+    // A dense range stays inside that reservation even in a nested robust Boolean.
+    let mut previous = Vec::with_capacity(count);
+    for (index, (id, entry)) in std::mem::take(&mut relation.mesh_id_transform)
+        .into_iter()
+        .enumerate()
+    {
+        control.check()?;
+        previous.push(id);
+        relation
+            .mesh_id_transform
+            .insert(i32::try_from(index).map_err(|_| overflow())?, entry);
+    }
+    for reference in &mut relation.tri_ref {
+        control.check()?;
+        let index = previous.binary_search(&reference.mesh_id).map_err(|_| {
+            ModelError::new(
+                ModelErrorKind::UnknownProvenance,
+                format!("unregistered backend mesh ID {}", reference.mesh_id),
+            )
+        })?;
+        reference.mesh_id = index as i32;
+    }
+    ledger.release_memory(count * size_of::<i32>());
+    Ok(())
+}
 
 pub(super) fn charge_name(ledger: &mut ModelLedger, name: &str) -> Result<(), ModelError> {
     ledger.charge_buffer(2, name.len())?;

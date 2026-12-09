@@ -29,9 +29,11 @@ const NO_FACE: usize = usize::MAX;
 /// zero-filled UV0 when writing UV1. Other appended sets must be contiguous. Existing target
 /// channels are skipped by default and are outside the generated layout. Use replacement for
 /// dedicated lightmap channels. Non-triangle lists are skipped and can be triangulated first.
-/// Sub-precision faces receive separate charts. An isolated triangle can stretch by the
-/// amount needed to preserve positive area at `f32` precision. Degenerate input triangles
-/// and layouts that still lose area or overlap return an error.
+/// Sub-precision faces receive separate charts. If rounding to `f32` folds a packed chart,
+/// a conflicting face is moved to its own chart and the atlas is packed again. An isolated
+/// triangle can stretch to preserve positive area at `f32` precision. The packed V coordinates
+/// stay exact when reflected for texture origin conversion. Degenerate input triangles and
+/// layouts that exceed the atlas limits return an error.
 /// The pass checks the context's memory budget and stages all edits before committing them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -296,7 +298,15 @@ fn stage_mesh(
     if charts.values.is_empty() {
         return Ok(());
     }
-    atlas::pack(&mut charts.values, pass, work, locate)?;
+    atlas::pack(
+        &mut charts,
+        &mut faces.values,
+        mesh,
+        scale,
+        pass,
+        work,
+        locate,
+    )?;
     let destination = pass.uv_set as usize;
     let mut charts = charts.values.iter();
     for (primitive, draw) in mesh.primitives.iter().enumerate() {
@@ -311,14 +321,11 @@ fn stage_mesh(
         let mut remaining = draw.face_count();
         while remaining != 0 {
             let chart = charts.next().expect("every input face belongs to a chart");
-            atlas::write_chart(
-                chart,
-                &mut faces.values,
-                &mut rows.values,
-                pass.resolution,
-                work,
-            )
-            .map_err(at_primitive)?;
+            for face in &faces.values[chart.faces.clone()] {
+                work.tick()?;
+                let uv = face.points.map(|point| point.map(|value| value as f32));
+                rows.values[3 * face.index..3 * face.index + 3].copy_from_slice(&uv);
+            }
             remaining -= chart.faces.len();
         }
         let mut append = Buffer::new(&work.memory);
@@ -449,12 +456,7 @@ fn adjacency<'a>(
         let [a, b, c] = points;
         let ab = offset(b, a, scale);
         let ac = offset(c, a, scale);
-        let normal = unit(ab)
-            .zip(unit(ac))
-            .and_then(|(ab, ac)| unit(cross(ab, ac)))
-            .ok_or_else(|| {
-                PostProcessError::invalid("lightmap UV generation requires nondegenerate triangles")
-            })?;
+        let normal = triangle_normal(ab, ac)?;
         let bc = offset(c, b, scale);
         let area = cross(ab, ac);
         let longest_squared = dot(ab, ab).max(dot(ac, ac)).max(dot(bc, bc));
@@ -509,6 +511,15 @@ fn adjacency<'a>(
         start = end;
     }
     Ok(faces)
+}
+
+fn triangle_normal(ab: [f64; 3], ac: [f64; 3]) -> Result<[f64; 3], PostProcessError> {
+    unit(ab)
+        .zip(unit(ac))
+        .and_then(|(ab, ac)| unit(cross(ab, ac)))
+        .ok_or_else(|| {
+            PostProcessError::invalid("lightmap UV generation requires nondegenerate triangles")
+        })
 }
 
 fn projector(
@@ -576,18 +587,43 @@ impl ProjectedFace {
 struct Chart {
     faces: Range<usize>,
     primitive: usize,
+    seed: usize,
     bounds: Bounds,
     cell: [[u32; 2]; 2],
 }
 
 impl Chart {
-    fn new(faces: Range<usize>, primitive: usize, bounds: Bounds) -> Self {
+    fn new(faces: Range<usize>, primitive: usize, seed: usize, bounds: Bounds) -> Self {
         Self {
             faces,
             primitive,
+            seed,
             bounds,
             cell: [[0; 2]; 2],
         }
+    }
+
+    fn reproject(
+        &mut self,
+        draw: &Primitive,
+        projected: &mut [ProjectedFace],
+        scale: f64,
+        work: &Work<'_, '_>,
+    ) -> Result<(), PostProcessError> {
+        let [a, b, c] = triangle(draw, self.seed);
+        let normal = triangle_normal(offset(b, a, scale), offset(c, a, scale))?;
+        let project = projector(draw, self.seed, normal, scale);
+        let (first, rest) = projected[self.faces.clone()]
+            .split_first_mut()
+            .expect("nonempty chart");
+        *first = project(first.index);
+        self.bounds = first.bounds;
+        for face in rest {
+            work.tick()?;
+            *face = project(face.index);
+            self.bounds.include(face.bounds);
+        }
+        Ok(())
     }
 }
 
@@ -630,16 +666,21 @@ fn project_charts(
             head += 1;
         }
         let range = start..head;
-        if folded(&mut projected.values[range.clone()], bounds, work)? {
+        if folded_face(&mut projected.values[range.clone()], bounds, work)?.is_some() {
             for offset in range {
                 work.tick()?;
                 let index = projected.values[offset].index;
                 let face = projector(draw, index, faces.values[index].normal, scale)(index);
-                charts.push(Chart::new(offset..offset + 1, primitive, face.bounds))?;
+                charts.push(Chart::new(
+                    offset..offset + 1,
+                    primitive,
+                    index,
+                    face.bounds,
+                ))?;
                 projected.values[offset] = face;
             }
         } else {
-            charts.push(Chart::new(range, primitive, bounds))?;
+            charts.push(Chart::new(range, primitive, seed, bounds))?;
         }
     }
     Ok(())
@@ -657,11 +698,11 @@ fn separates(a: &ProjectedFace, b: &ProjectedFace) -> bool {
     })
 }
 
-fn folded(
+fn folded_face(
     faces: &mut [ProjectedFace],
     bounds: Bounds,
     work: &Work<'_, '_>,
-) -> Result<bool, PostProcessError> {
+) -> Result<Option<usize>, PostProcessError> {
     let [width, height] = bounds.extent();
     let axis = usize::from(height > width);
     let other = 1 - axis;
@@ -674,7 +715,7 @@ fn folded(
         work.tick()?;
         let [p, q, r] = a.points;
         if orient(p, q, r) <= 0.0 {
-            return Ok(true);
+            return Ok(Some(i));
         }
         for b in &faces[i + 1..] {
             work.tick()?;
@@ -686,9 +727,9 @@ fn folded(
                 && !separates(a, b)
                 && !separates(b, a)
             {
-                return Ok(true);
+                return Ok(Some(i));
             }
         }
     }
-    Ok(false)
+    Ok(None)
 }
