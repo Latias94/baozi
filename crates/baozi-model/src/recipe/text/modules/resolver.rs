@@ -2,7 +2,10 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use super::{SourceResolver, builtin};
+use super::{
+    CsgControl, Item, ModelBudget, ModelLedger, SourceResolver, Statement, builtin,
+    parse_module_document,
+};
 
 /// Synchronous provider of UTF-8 BZI modules.
 ///
@@ -23,9 +26,44 @@ pub trait ModuleResolver {
     }
 }
 
-/// Resolves the embedded `std/fasteners` and `std/profiles` sources without I/O.
+/// Resolves the embedded `std/fasteners`, `std/humanoid`, and `std/profiles` sources without I/O.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BuiltinModuleResolver;
+
+impl BuiltinModuleResolver {
+    /// Reads function, part, and constant signatures from an embedded module in source order.
+    pub fn export_signatures(&self, canonical_id: &str) -> Result<Vec<&'static str>, String> {
+        let source =
+            builtin(canonical_id).ok_or_else(|| "unknown embedded BZI module".to_owned())?;
+        let document = parse_module_document(
+            source,
+            0,
+            0,
+            &mut ModelLedger::new(&ModelBudget::default()),
+            &Default::default(),
+            CsgControl::default(),
+        )
+        .map_err(|error| error.with_source(source).to_string())?;
+        Ok(document
+            .statements
+            .iter()
+            .zip(&document.statement_tokens)
+            .filter_map(|(statement, tokens)| {
+                let start = document.lossless.get(tokens.start)?.span.start;
+                let end = match statement {
+                    Item::Entry(Statement::Callable(callable)) => {
+                        callable.result.as_ref()?.span.end
+                    }
+                    Item::Entry(Statement::Let { name, ty, .. }) => {
+                        ty.as_ref().map_or(name.span.end, |ty| ty.span.end)
+                    }
+                    _ => return None,
+                };
+                Some(&source[start..end])
+            })
+            .collect())
+    }
+}
 
 impl ModuleResolver for BuiltinModuleResolver {
     fn load(&mut self, canonical_id: &str) -> Result<String, String> {

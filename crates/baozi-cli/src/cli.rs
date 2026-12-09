@@ -236,7 +236,7 @@ fn recipe_flags(
 
 #[derive(Args)]
 pub(crate) struct DescribeArgs {
-    /// Operation or topic, such as primer, extrude, formats, std, std/fasteners, or std/profiles.
+    /// Operation or topic, such as primer, extrude, formats, std, or std/humanoid (humanoid).
     #[arg(value_name = "TOPIC")]
     pub(crate) topic: Option<String>,
     /// Limit results to a registry category.
@@ -288,6 +288,7 @@ fn described_operation(name: String) -> String {
         "mesh_card" => "project_decal",
         "top_fillet" | "bottom_fillet" => "extrude",
         "fasteners" => "std/fasteners",
+        "humanoid" => "std/humanoid",
         "profiles" => "std/profiles",
         "bake" => "bake_surface_maps",
         "uv" => "auto_uv",

@@ -7,88 +7,91 @@ body = box(30mm, 20mm, h)
 node { name: housing, source: body, ground: true }
 ```
 
-The header is `bzi 1`. BZI uses right-handed meters and defaults to `+Z` up. Use
-`option up_axis = +Y` or `option up_axis = +Z` to select the entry axis. JSON Recipe v1 defaults
-to `+Y`. Imported modules may require an axis or declare `option up_axis = agnostic` to inherit.
-Use `name = operation` to define geometry and `node { source: name }` to place it. Pipe with `|`.
-Records use `key: value` and calls use `key = value` for named arguments.
+BZI uses right-handed meters with `+Z` up by default. Set `option up_axis = +Y` for a Y-up
+recipe. JSON Recipe v1 defaults to `+Y`. A module can require an axis or declare `agnostic`.
+Define a shape with `name = operation` and place it with `node { source: name }`. Pipe with `|`.
+Records use `key: value`. Calls use `key = value` for named arguments.
 
-## Types and arithmetic
+## Values and reuse
 
-- Scalar types include `float`, `int`, `uint`, `bool`, `string`, and physical quantities. Use
-  `let` for typed values such as `profile`, `path`, `frame`, `shape`, arrays, and records.
-- Four dimensions track length (`mm`, `cm`, `m`, `in`), angle (`deg`, `rad`), mass (`kg`, `g`),
-  and time (`s`, `ms`). Derived suffixes include `N`, `Nm`, `W`, `J`, `Pa`, and `MPa`.
-  For inertia `I` and angular acceleration `alpha`, write `I * (alpha / 1rad)` to get torque.
-  Group type expressions that mix `/` with `*` or another `/`, as in `qty<kg / (m * m^2)>`.
-- `%` is dimensionless remainder. `0..n` excludes `n` and `0..=n` includes it.
-  Interpolate `"part_{i}"` and use `{{` and `}}` for literal braces.
-- Write assertions as statements using `assert <cond>, "msg"`.
+- Use `let` for immutable values, including `profile`, `path`, `frame`, `shape`, arrays, and records.
+  Units include `mm`, `cm`, `m`, `in`, `deg`, `rad`, `kg`, `g`, `s`, `ms`, `N`, `Nm`, `J`, and `Pa`.
+  Write `I * (alpha / 1rad)` for torque from angular acceleration. Group mixed unit products as
+  in `qty<kg / (m * m^2)>`.
+- `0..n` excludes `n`. `0..=n` includes it. `for` emits items without mutating outer bindings.
+  For example, `children: [for i in 0..3 { node { source: body, translate: [i * 40mm, 0, 0] } }]`.
+  Use `"part_{i}"` for interpolation, `{{` and `}}` for literal braces, and `assert <cond>, "msg"`.
+- Import local modules with `use "./parts.bzi" as parts`. Use dot access for exports.
+  Define pure `fn` functions, reusable `part` shapes or records, and placement hierarchies with
+  `assembly`. Place an assembly with `node { assembly: unit(30mm), prefix: "left_" }`.
 
-## Geometry and reuse
+Import metric fasteners with `use "std/fasteners" as iso` and profiles with `use "std/profiles" as prof`.
+`prof.ellipse(rx, ry, segments)` returns a profile.
 
-- Start with `box(w, d, h)`, `cylinder(r, h, circumscribed = true)` for clearance to polygon
-  edges, `sphere`, `capsule`, `torus`, or `cone`. `box`, `cylinder`, and `sphere` are centered at
-  the origin. `extrude(profile, h)` keeps the profile coordinates and spans `[-h/2, +h/2]` along
-  the up axis, centered at zero. Use `rect`, `circle`, or a custom profile such as
-  `profile { outer: [[-4mm, -2mm], [4mm, -2mm], [4mm, 2mm], [-4mm, 2mm]] }`. Add optional
-  `holes: [[[x, y], ...], ...]` for inner rings. With `revolve`, coordinates are radius and axial position.
-- Profile built-ins take positional arguments. In `circle(r, segments)`, `segments` is a positive multiple of 4.
-- Construct paths in `let` with `catmull_rom(points, closed, segments_per_span)`,
-  `cubic_bezier(p0, p1, p2, p3, segments)`, or `arc_path(center, radius, normal, start_dir, angle, segments)`.
-  Use `sweep { profile: circle(2mm), path: guide, profile_scale_curve: [[0, 1], [1, 0.6]] }` for
-  an arc-length taper. `loft { sections: [...] }` connects two or more positioned profiles.
-  Hollow with `shell`, smooth with `subdivide { source: body, levels: 1 }`, and twist, taper,
-  or bend with `deform`. For edge fillets (`fillet_edges` in some CAD tools), use
-  `bevel_edges(body, convex, 1mm, 4)` with multiple segments. One segment chamfers.
-- `face_frame(body, top)` gives a face workplane. Workplanes from `socket_frame(body, "outlet")`
-  extrude along the socket's `forward` axis. Use `body | cut_on(f, circle(3mm), depth = 4mm)` into the frame and
-  `body | boss_on(f, circle(5mm), height = 2mm)` out of it. Combine solids with `union`,
-  `difference(base, cutter)`, or `intersect`. With `base | place_on_top(cap, gap = 1mm, center_xy = false)`,
-  the result is a `group` containing both `base` and the shifted `cap`. Place the group once.
-  The cap keeps its horizontal offset. Use `center_xy = true` to center it.
-- Prefix local imports with `./`, as in `use "./parts.bzi" as parts`. Built-in modules use `std/`.
-  Use dot access for module members. Define pure functions with `fn`, reusable shapes or records
-  with `part`, and placement hierarchies with `assembly`.
+## Geometry and surfaces
+
+- Start with `box`, `cylinder`, `sphere`, `capsule`, `torus`, or `cone`. Use `rect`, `circle`, or
+  `profile { outer: [[x, y], ...], holes: [...] }` for sketches. `circle(r, segments)` takes a
+  multiple of 4 for `segments`. `extrude(profile, h)` centers its height along the up axis. Set
+  `circumscribed = true` on a cylinder for clearance to polygon edges.
+- Use `sweep { profile: circle(2mm), path: guide }` along a `catmull_rom`, `cubic_bezier`, or
+  `arc_path`. `loft { sections: [...] }` joins positioned profiles. `skeleton_hull { nodes: [...] }`
+  takes a tree of `id`, `parent`, `position`, and elliptical `radius` to make one branching shell.
+  Smooth with `subdivide { levels: 1, scheme: catmull_clark }`. Use `shell` for thickness, `deform`
+  for twist/taper/bend, and `lattice_deform { dims, offsets }` for a free-form cage. Its offsets
+  vary X fastest. `transfer_normals { mode: { kind: sphere, center: [...] }, blend: 0.85 }` changes
+  shading normals.
+- `face_frame(body, top)` gives a workplane. `socket_frame(body, "outlet")` gets a socket frame.
+  Use `cut_on` or `boss_on` in the frame, `bevel_edges(body, convex, 1mm, 4)` for rounded edges,
+  and `union`, `difference`, or `intersect` for solids. `base | place_on_top(cap, gap = 1mm)`
+  returns a group containing both shapes. Place that group once.
+- Apply a material with `body | paint(all, ink)`. Use `unlit: true` for unlit color and
+  `base_color_texture: { texture: my_tex }` for a texture. Procedural `persistence` accepts
+  `0.1..=0.9` and `jitter` and `depth` accept `0..=1`.
+- `project_decal` accepts a face frame or explicit projection and patterns such as `text`, `badge`,
+  `polyline`, `sketch { profile, fill, gradient, stroke }`, `image`, or `svg`. Sketch coordinates
+  are local lengths from the center. Gradient and polyline coordinates use `[0, 1]` UVs with
+  V rising from bottom to top. `mode = atlas` bakes the base-color texture. `mode = mesh_card`
+  adds separate geometry to an unskinned placement.
+
+## Rigging, motion, and physics
+
+Humanoid parts use local `+Z` up, `-Y` front, and `+X` character-left.
+`baozi describe std/humanoid` lists the signatures, including eye and blush decals.
 
 ```bzi
-use "std/fasteners" as iso
-let clearance = iso.bolt_clearance(5.0)
-fn twice(w: length) -> length { w * 2 }
-part bracket(w: length) -> { shape: shape, h: length } { { shape: box(w, 10mm, 4mm), h: 4mm } }
-assembly unit(span: length) { node { source: box(span, 10mm, 4mm) } }
-node { assembly: unit(30mm), prefix: "left_" }
+bzi 1
+use "std/humanoid" as h
+let p = h.proportions(1650mm, 6.5)
+let rest = h.rig_joints(1650mm, 6.5)
+body = h.stylized_body(1650mm, 6.5)
+head_mesh = h.stylized_head(p.head_h, 0.7, p.head_h * 0.2)
+left_mesh = h.hand_hull(+1, p.hand_len)
+right_mesh = h.hand_hull(-1, p.hand_len)
+skeleton rig { joints: [
+    { name: pelvis, transform: { translate: rest[0].translate } },
+    for i, j in rest { if i > 0 { { name: j.name, parent: j.parent, transform: { translate: j.translate } } } },
+] }
+node { name: body, source: body, skin: { skeleton: rig, weights: { kind: "bone_heat" } } }
+node { name: face, source: head_mesh, translate: [0mm, 0mm, p.chin_z], skin: { skeleton: rig, weights: { kind: rigid, joint: head } } }
+node { name: left_hand, source: left_mesh, translate: rest[8].pos, skin: { skeleton: rig, weights: { kind: rigid, joint: hand_l } } }
+node { name: right_hand, source: right_mesh, translate: rest[16].pos, skin: { skeleton: rig, weights: { kind: rigid, joint: hand_r } } }
 ```
 
-Use `prefix` to namespace assembly placements and joints. `for` loops emit items and cannot
-mutate an outer `let`. For example, use
-`children: [for i in 0..3 { node { source: body, translate: [i * 40mm, 0mm, 0mm] } }]`.
-
-## Surfaces, motion, and physics
-
-- `material ink { base_color: [0.1, 0.4, 0.8, 1], unlit: true }` uses unlit color. Apply with
-  `body | paint(all, ink)`. Bind a texture with `base_color_texture: { texture: my_tex }` in a
-  `material` record. Procedural texture factors use normalized values. `persistence`
-  accepts `0.1..=0.9` and `jitter` and `depth` accept `0..=1`.
-- Use `project_decal` with a face frame or explicit projection and a pattern such as `text`,
-  `badge`, `caution_stripes`, `radial_dial`, `polyline`, `sketch { profile, fill, gradient, stroke }`,
-  `image { path: "./label.png" }`, or `svg { path: "./logo.svg" }`. `sketch.profile` coordinates
-  are local physical lengths with `(0, 0)` at the decal center. `gradient.start/end` and
-  `polyline.points` use `[0, 1]` UV coordinates. `u` increases from `0` to `1` along `u_axis`.
-  `v` runs from `0` (bottom, `-v_axis`) to `1` (top, `+v_axis`). `mode = atlas` (alias
-  `texture_bake`) writes into the material texture. `mode = mesh_card` adds geometry to unskinned placements only.
-- Declare a `skeleton` with a joint hierarchy. Use
-  `skin: { skeleton: rig, weights: { kind: bone_proximity, falloff: 4.0, max_influences: 4 } }`
-  on a mesh or a `group` placement. Joint transforms use the skinned node's local frame.
-  Meshes in the group share one skeleton instance. Use typed
-  `time` values (`s` or `ms`) in `motion` start and duration fields or `animation` timestamps.
-- Add `rigid_body` to link placements and `joint` to a child link. Set `actuator.mode` in the
-  joint to `position`, `velocity`, `torque`, or `passive`. A revolute position drive uses
-  `actuator: { mode: position, kp: 80Nm/rad, kd: 8Nms/rad, gear: 2, effort: 40Nm }`.
-  Give `limits`, `armature`, `mimic`, and `qpos0` units matching the joint kind. Use
-  `node { name: tcp, site: true }` for a massless reference frame. For `collision_proxy`, use
-  `kind: box`, `capsule`, `convex_hull`, or `convex_decomposition`. Tune the convex kinds with a
-  record such as `kind: { convex_hull: { max_vertices: 32 } }`.
+- Skeleton transforms are parent-local. `bone_heat` seeds visible bones inside a closed mesh
+  and diffuses across its surface. Use `weights: { kind: "transfer", source: body }` to sample
+  body weights onto clothes on the same skin. Distance weights use
+  `kind: bone_proximity, falloff: 4.0, max_influences: 4`.
+- Group meshes can share a skin. For per-mesh bindings, put `skin` on group children only.
+  Live `external_part("avatar.glb")` retains the rig and morphs. Set `morph_weights: { smile: 0.3 }`
+  on the placed avatar. Bind clothing with `skin: { from_placement: avatar, weights: ... }` and
+  add `skin_index` if the avatar exposes multiple skins. Animate with
+  `values: { morph_weight: { channel: smile, values: [0, 1] } }` on the avatar or its drawable path.
+- Use seconds or `s`/`ms` quantities for `animation` timestamps and `motion` start and duration.
+- Add `rigid_body` to link placements and `joint` to a child link. Set the joint's `actuator.mode`
+  to `position`, `velocity`, `torque`, or `passive`. Match joint units in `limits`, `armature`,
+  `mimic`, and `qpos0`. Use `site: true` for a massless reference. `collision_proxy` supports
+  `box`, `capsule`, `convex_hull`, and `convex_decomposition`.
 
 ## CLI and MCP
 
@@ -100,10 +103,9 @@ baozi lint model.bzi --contact-roles collider
 baozi mcp --session work --init --recipe model.bzi
 ```
 
-`--usd-physics-dialect core|newton|physx` selects the mimic schema for USD exports.
-`--shading pbr|toon|matcap` selects shaded preview lighting. Use `baozi describe OP` for fields.
-In MCP, `query` can `describe`, `inspect`, `lint`, or `render`. Use `edit` with `request_id`,
-`expected_head`, and `ops` to commit a verified change. Use `history` to navigate and `build`
-to create artifacts. With `--recipe`, edits and history write through to disk. Batch `write_module`
-ops to publish modules together. `set_param` writes an override to the root BZI file.
-Use `query` with `{"action":"describe","op":"primer"}` to read this primer.
+Use `baozi describe OP` for fields and `--shading pbr|toon|matcap` for shaded previews.
+In MCP, `query` can `describe`, `inspect`, `lint`, and `render`. Read this primer with
+`{"action":"describe","op":"primer"}`. `edit` commits verified changes with `request_id`,
+`expected_head`, and `ops`. `history` navigates revisions and `build` creates artifacts.
+With `--recipe`, edits and history write through to disk. Batch `write_module` ops to publish
+modules together. `set_param` writes an override to the root BZI file.

@@ -65,6 +65,7 @@ pub fn parse_recipe_bzi_with_modules_at(
 fn builtin(id: &str) -> Option<&'static str> {
     match id {
         "std/fasteners" => Some(include_str!("fasteners.bzi")),
+        "std/humanoid" => Some(include_str!("humanoid.bzi")),
         "std/profiles" => Some(include_str!("profiles.bzi")),
         _ => None,
     }
