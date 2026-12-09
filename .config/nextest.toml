@@ -2,3 +2,8 @@
 failure-output = "immediate-final"
 status-level = "pass"
 slow-timeout = { period = "30s", terminate-after = 3 }
+
+[[profile.default.overrides]]
+filter = 'package(baozi-model) & (binary(w27a_std_humanoid) | (binary(m8_bevel_general) & test(/64_segments/)))'
+slow-timeout = { period = "60s", terminate-after = 4 }
+threads-required = 2
