@@ -3,7 +3,7 @@
 //! Skeleton joints use parent-first paths. SkelAnimation carries joint TRS
 //! samples and per-placement blend-shape weights.
 
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{BTreeMap, HashMap, btree_map::Entry};
 
 use baozi_core::{LogicalMesh, Mat4, MeshInstanceId, NodeId, Primitive, Scene, Skin, SkinId};
 use glam::{DAffine3, DMat4};
@@ -23,24 +23,27 @@ mod influences;
 mod morph;
 
 #[derive(Default)]
-pub(super) struct Skeletons {
-    rigs: HashMap<(SkinId, Option<MeshInstanceId>), Option<Rig>>,
+pub(super) struct Skeletons<'a> {
+    rigs: BTreeMap<SkinId, Option<Rig<'a>>>,
+    morph_rigs: Vec<Rig<'a>>,
 }
 
-struct Rig {
+struct Rig<'a> {
     skeleton: usize,
     animation: Option<usize>,
     palette: Vec<i32>,
+    meshes: Vec<usize>,
+    morphs: Vec<morph::Binding<'a>>,
 }
 
-impl Skeletons {
+impl<'a> Skeletons<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn bind(
         &mut self,
         layer: &mut Layer,
         root: usize,
         prim: usize,
-        scene: &Scene,
+        scene: &'a Scene,
         instance_id: MeshInstanceId,
         sources: &[(usize, usize)],
         expanded: bool,
@@ -58,23 +61,15 @@ impl Skeletons {
                     "expanded skin placements are written without their skeleton",
                 )?;
             } else if let Some(rows) = influences::read(mesh, sources, ctx)? {
-                // Morph weights belong to each placement, so those rigs need distinct animation sources.
-                let entry = self.rigs.entry((skin_id, has_morph.then_some(instance_id)));
-                let rig = match entry {
+                let rig = match self.rigs.entry(skin_id) {
                     Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => entry.insert(Rig::write(
-                        layer,
-                        root,
-                        scene,
-                        skin_id,
-                        has_morph.then_some(instance_id),
-                        motion,
-                        ctx,
-                    )?),
+                    Entry::Vacant(entry) => {
+                        entry.insert(Rig::write(layer, root, scene, skin_id, motion, ctx)?)
+                    }
                 };
                 if let Some(rig) = rig {
                     influences::write(&mut layer.prims[prim], rows, &rig.palette, ctx)?;
-                    bound = Some((rig.skeleton, rig.animation));
+                    bound = Some(rig);
                 }
             }
         } else if surface_primitives(mesh).any(|part| part.influences.is_some()) {
@@ -83,45 +78,42 @@ impl Skeletons {
                 "joint influences of an instance without a skin are not exported",
             )?;
         }
+        let (rig, instance_scope) = match bound {
+            Some(rig) => (rig, Some(instance_id)),
+            None if has_morph => {
+                self.morph_rigs.push(Rig::morph_only(layer, root, prim));
+                (
+                    self.morph_rigs.last_mut().expect("morph rig was added"),
+                    None,
+                )
+            }
+            None => return Ok(()),
+        };
+        rig.meshes.push(prim);
         if has_morph {
-            // Give morph-only meshes an identity skeleton so they use the same
-            // binding and animation-source relationships as skinned meshes.
-            let (skeleton, animation) = bound.unwrap_or_else(|| {
-                let name = format!("MorphRig{prim}");
-                let skeleton = layer.add_prim(Some(root), name, "Skeleton");
-                let prim = &mut layer.prims[skeleton];
-                prim.uniform("joints", "token[]", Value::Tokens(vec!["Root".into()]));
-                for attr in ["bindTransforms", "restTransforms"] {
-                    prim.uniform(
-                        attr,
-                        "matrix4d[]",
-                        Value::Matrices(vec![matrix_values(Mat4::IDENTITY)]),
-                    );
-                }
-                (skeleton, None)
+            let tokens = morph::write(layer, prim, mesh, sources, instance_scope, ctx)?;
+            rig.morphs.push(morph::Binding {
+                instance: instance_id,
+                tokens,
+                defaults: instance
+                    .morph_weights
+                    .as_deref()
+                    .unwrap_or(&mesh.default_morph_weights),
             });
-            let animation = animation.unwrap_or_else(|| add_animation(layer, root, skeleton));
-            morph::write(layer, prim, animation, mesh, sources, ctx)?;
-            let weights = instance
-                .morph_weights
-                .as_deref()
-                .unwrap_or(&mesh.default_morph_weights);
-            let samples = motion.morph_samples(instance_id, weights, ctx)?;
-            layer.prims[animation].sampled(
-                "blendShapeWeights",
-                "float[]",
-                Value::Floats(weights.to_vec()),
-                samples,
-            );
-            let animation_path = layer.path(animation);
-            layer.prims[prim].relationship("skel:animationSource", vec![animation_path]);
-            bound = Some((skeleton, Some(animation)));
         }
-        if let Some((skeleton, _)) = bound {
-            let path = layer.path(skeleton);
-            let mesh = &mut layer.prims[prim];
-            mesh.apply_schema("SkelBindingAPI");
-            mesh.relationship("skel:skeleton", vec![path]);
+        Ok(())
+    }
+
+    pub(super) fn finish(
+        self,
+        layer: &mut Layer,
+        root: usize,
+        motion: &Motion<'_>,
+        ctx: &ExportContext<'_>,
+    ) -> Result<(), ExportError> {
+        for rig in self.rigs.into_values().flatten().chain(self.morph_rigs) {
+            ctx.check_cancelled()?;
+            rig.finish(layer, root, motion, ctx)?;
         }
         Ok(())
     }
@@ -150,7 +142,7 @@ impl Skeletons {
                 *excluded &= !retained;
             }
         }
-        for (&(skin, _), rig) in &self.rigs {
+        for (&skin, rig) in &self.rigs {
             ctx.check_cancelled()?;
             if rig.is_some() {
                 accounted_for[skin.index()] = true;
@@ -172,14 +164,12 @@ fn surface_primitives(mesh: &LogicalMesh) -> impl Iterator<Item = &Primitive> {
         .filter(|part| geometry::is_surface(part))
 }
 
-impl Rig {
-    #[allow(clippy::too_many_arguments)]
+impl Rig<'_> {
     fn write(
         layer: &mut Layer,
         root: usize,
         scene: &Scene,
         skin_id: SkinId,
-        morph_instance: Option<MeshInstanceId>,
         motion: &Motion<'_>,
         ctx: &mut ExportContext<'_>,
     ) -> Result<Option<Self>, ExportError> {
@@ -225,10 +215,7 @@ impl Rig {
                     .map_err(|_| ExportError::invalid_data("OpenUSD joint index exceeds i32"))?,
             );
         }
-        let mut name = numbered_name("Skin", skin_id.index(), skin.name.as_deref());
-        if let Some(instance) = morph_instance {
-            name.push_str(&format!("_Morph{}", instance.0));
-        }
+        let name = numbered_name("Skin", skin_id.index(), skin.name.as_deref());
         let skeleton = layer.add_prim(Some(root), name, "Skeleton");
         let skeleton_prim = &mut layer.prims[skeleton];
         skeleton_prim.display_name(skin.name.as_deref());
@@ -328,7 +315,57 @@ impl Rig {
             skeleton,
             animation,
             palette,
+            meshes: Vec::new(),
+            morphs: Vec::new(),
         }))
+    }
+
+    fn morph_only(layer: &mut Layer, root: usize, mesh: usize) -> Self {
+        let skeleton = layer.add_prim(Some(root), format!("MorphRig{mesh}"), "Skeleton");
+        let prim = &mut layer.prims[skeleton];
+        prim.uniform("joints", "token[]", Value::Tokens(vec!["Root".into()]));
+        for attr in ["bindTransforms", "restTransforms"] {
+            prim.uniform(
+                attr,
+                "matrix4d[]",
+                Value::Matrices(vec![matrix_values(Mat4::IDENTITY)]),
+            );
+        }
+        Self {
+            skeleton,
+            animation: None,
+            palette: Vec::new(),
+            meshes: Vec::new(),
+            morphs: Vec::new(),
+        }
+    }
+
+    fn finish(
+        self,
+        layer: &mut Layer,
+        root: usize,
+        motion: &Motion<'_>,
+        ctx: &ExportContext<'_>,
+    ) -> Result<(), ExportError> {
+        let mut animation = self.animation;
+        if !self.morphs.is_empty() {
+            let source =
+                *animation.get_or_insert_with(|| add_animation(layer, root, self.skeleton));
+            morph::finish(layer, source, self.morphs, motion, ctx)?;
+        }
+        // A morph on a later mesh can supply the only animation on the rig.
+        let skeleton = layer.path(self.skeleton);
+        let animation = animation.map(|prim| layer.path(prim));
+        for prim in self.meshes {
+            ctx.check_cancelled()?;
+            let mesh = &mut layer.prims[prim];
+            mesh.apply_schema("SkelBindingAPI");
+            mesh.relationship("skel:skeleton", vec![skeleton.clone()]);
+            if let Some(path) = &animation {
+                mesh.relationship("skel:animationSource", vec![path.clone()]);
+            }
+        }
+        Ok(())
     }
 }
 

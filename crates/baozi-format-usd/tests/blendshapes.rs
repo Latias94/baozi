@@ -315,6 +315,109 @@ fn blend_shapes_share_the_skeleton_animation_and_deform_before_skinning() {
     }
 }
 
+#[test]
+fn shared_skeleton_remaps_each_meshs_blend_shape_subset_by_token() {
+    let mesh = |name, shapes| {
+        format!(
+            r#"def Mesh "{name}" (prepend apiSchemas = ["SkelBindingAPI"]) {{
+        uniform token subdivisionScheme = "none"
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+        point3f[] points = [(1, 0, 0), (0, 1, 0), (0, 0, 0)]
+        int[] primvars:skel:jointIndices = [0] (interpolation = "constant"; elementSize = 1)
+        float[] primvars:skel:jointWeights = [1] (interpolation = "constant"; elementSize = 1)
+        rel skel:skeleton = </Rig/Skeleton>
+        rel skel:animationSource = </Rig/Motion>
+        {shapes}
+    }}"#
+        )
+    };
+    let body = mesh(
+        "body",
+        r#"
+        uniform token[] skel:blendShapes = ["BodySmile", "Muscle"]
+        rel skel:blendShapeTargets = [<Smile>, <Muscle>]
+        def BlendShape "Smile" (displayName = "smile") {
+            uniform int[] pointIndices = [0]
+            uniform vector3f[] offsets = [(2, 0, 0)]
+        }
+        def BlendShape "Muscle" {
+            uniform int[] pointIndices = [0]
+            uniform vector3f[] offsets = [(0, 2, 0)]
+        }"#,
+    );
+    let eyelashes = mesh(
+        "eyelashes",
+        r#"
+        uniform token[] skel:blendShapes = ["LashSmile"]
+        rel skel:blendShapeTargets = <Smile>
+        def BlendShape "Smile" (displayName = "smile") {
+            uniform int[] pointIndices = [0]
+            uniform vector3f[] offsets = [(0, 0, 2)]
+        }"#,
+    );
+    let garment = mesh("garment", "");
+    let scene = strict(&format!(
+        r#"#usda 1.0
+(
+    defaultPrim = "Rig"
+    upAxis = "Y"
+    metersPerUnit = 1
+    timeCodesPerSecond = 1
+    startTimeCode = 0
+    endTimeCode = 1
+)
+def SkelRoot "Rig" {{
+    def Skeleton "Skeleton" (prepend apiSchemas = ["SkelBindingAPI"]) {{
+        uniform token[] joints = ["Joint"]
+        uniform matrix4d[] bindTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))]
+        uniform matrix4d[] restTransforms = [((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))]
+        rel skel:animationSource = </Rig/Motion>
+    }}
+    def SkelAnimation "Motion" {{
+        uniform token[] joints = ["Joint"]
+        float3[] translations = [(0, 0, 0)]
+        float3[] translations.timeSamples = {{0: [(0, 0, 0)], 1: [(2, 0, 0)]}}
+        quatf[] rotations = [(1, 0, 0, 0)]
+        half3[] scales = [(1, 1, 1)]
+        uniform token[] blendShapes = ["Muscle", "LashSmile", "BodySmile"]
+        float[] blendShapeWeights = [0.375, 0.75, 0.25]
+        float[] blendShapeWeights.timeSamples = {{0: [0.25, 0.625, 0.125], 1: [0.5, 0.125, 1]}}
+    }}
+    {body}
+    {eyelashes}
+    {garment}
+}}
+"#
+    ));
+    assert_eq!(scene.skins.len(), 1);
+    assert_eq!(scene.mesh_instances.len(), 3);
+    let evaluator = SceneEvaluator::new();
+    let mut pose = ScenePose::from_rest(&scene).unwrap();
+    evaluator
+        .evaluate_clip(&scene, AnimationClipId(0), 0.5, &mut pose)
+        .unwrap();
+    for (ordinal, instance) in scene.mesh_instances.iter().enumerate() {
+        assert_eq!(instance.skin, Some(baozi_core::SkinId(0)));
+        let mesh = &scene[instance.mesh];
+        let (defaults, sampled, point): (&[f32], &[f32], _) = match mesh.name.as_deref() {
+            Some("body") => (&[0.25, 0.375], &[0.5625, 0.375], [3.125, 0.75, 0.0]),
+            Some("eyelashes") => (&[0.75], &[0.375], [2.0, 0.0, 0.75]),
+            Some("garment") => (&[], &[], [2.0, 0.0, 0.0]),
+            _ => panic!("unexpected mesh {:?}", mesh.name),
+        };
+        let id = MeshInstanceId::try_from(ordinal).unwrap();
+        assert_eq!(mesh.morph_targets.len(), defaults.len());
+        assert_eq!(mesh.default_morph_weights, defaults);
+        assert_eq!(pose.morph_weights(id).unwrap(), sampled);
+        let mut evaluated = EvaluatedPrimitive::default();
+        evaluator
+            .deform_positions_at(&scene, &pose, id, 0, 0, &mut evaluated)
+            .unwrap();
+        assert_eq!(evaluated.positions[0], point);
+    }
+}
+
 const MORPH_ONLY_DUMMY_RIG: &str = r#"#usda 1.0
 (
     defaultPrim = "Rig"

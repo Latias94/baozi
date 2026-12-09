@@ -134,6 +134,11 @@ impl<'a> ExportContext<'a> {
         self.options.f32_position_precision_check()
     }
 
+    /// Returns the requested animation clip name, if supplied.
+    pub fn animation_clip(&self) -> Option<&str> {
+        self.options.animation_clip()
+    }
+
     /// Returns the option configured for type `T`, if supplied.
     pub fn option<T: ExportOption>(&self) -> Option<&T> {
         self.options.option()
