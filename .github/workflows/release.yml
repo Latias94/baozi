@@ -2,6 +2,12 @@ name: Native CLI release artifacts
 
 on:
   workflow_dispatch:
+    inputs:
+      attach_tag:
+        description: "Optional existing release tag (e.g. v0.2.0) to attach verified native archives to"
+        type: string
+        required: false
+        default: ""
   release:
     types: [published]
 
@@ -52,7 +58,7 @@ jobs:
       - name: Package and checksum the native CLI
         shell: bash
         env:
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          TAG: ${{ github.event.release.tag_name || inputs.attach_tag || (github.ref_type == 'tag' && github.ref_name || '') }}
           TARGET: ${{ matrix.target }}
           BINARY: ${{ matrix.binary }}
         run: python scripts/package_cli.py --tag "$TAG" archive dist "$TARGET" "target/$TARGET/release/$BINARY"
@@ -81,7 +87,7 @@ jobs:
           path: dist
       - name: Verify native CLI archives
         env:
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          TAG: ${{ github.event.release.tag_name || inputs.attach_tag || (github.ref_type == 'tag' && github.ref_name || '') }}
         run: python scripts/package_cli.py --tag "$TAG" verify dist
       - name: Qualify the static musl archive in a scratch container
         shell: bash
@@ -99,7 +105,7 @@ jobs:
 
   attach:
     name: Attach archives to the published release
-    if: github.event_name == 'release' && !github.event.release.prerelease
+    if: (github.event_name == 'release' && !github.event.release.prerelease) || (github.event_name == 'workflow_dispatch' && inputs.attach_tag != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     needs: bundle
@@ -113,10 +119,13 @@ jobs:
       - name: Attach the checksummed assets
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
-          RELEASE_ID: ${{ github.event.release.id }}
+          TAG: ${{ github.event.release.tag_name || inputs.attach_tag }}
+          RELEASE_ID: ${{ github.event.release.id || '' }}
         shell: bash
         run: |
+          if [[ -z "$RELEASE_ID" ]]; then
+            RELEASE_ID=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.id')
+          fi
           assets=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets")
           missing=()
           for file in dist/*.tar.gz dist/*.zip dist/SHA256SUMS; do

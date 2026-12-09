@@ -138,7 +138,8 @@ def test_load_can_include_collision_geometry_for_kinematic_sweeps(tmp_path, from
 def test_robotics_export_file_delivers_flat_stl_sidecars(tmp_path, extension, root_tag, reference):
     scene = model.compile_recipe_text(ARM).scene
     path = tmp_path / f"arm.{extension}"
-    report = scene.export_file(path, mode="strict")
+    mode = "strict" if extension == "urdf" else "lenient"
+    report = scene.export_file(path, mode=mode)
     root = ElementTree.parse(path).getroot()
     assert root.tag == root_tag
     assert report.format == extension

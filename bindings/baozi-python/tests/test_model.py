@@ -177,10 +177,9 @@ class ModelTests(unittest.TestCase):
                 self.assertTrue(quality.is_watertight)
                 self.assertLess(quality.signed_volume, volume)
                 positions = {
-                    tuple(position)
-                    for mesh in scene.meshes
-                    for primitive in mesh.primitives
-                    for position in primitive.positions()
+                    line
+                    for line in scene.export_bytes("plate.obj").bytes.decode("utf-8").splitlines()
+                    if line.startswith("v ")
                 }
                 # A closed triangulated solid with one through-hole has Euler characteristic zero.
                 self.assertEqual(2 * len(positions), quality.triangle_count)
