@@ -142,7 +142,7 @@ class SessionTests(unittest.TestCase):
 
     def test_describe_exposes_registry_schemas_and_examples(self):
         registry = Session.describe()
-        self.assertEqual(set(registry), {"tools", "edit_ops", "node_ops"})
+        self.assertEqual(set(registry), {"tools", "edit_ops", "node_ops", "topics"})
         self.assertEqual({tool["name"] for tool in registry["tools"]}, {"edit", "history", "query", "build"})
         self.assertIn("replace_recipe", {op["name"] for op in registry["edit_ops"]})
         for name, fields in [("box", {"size": "length_meters"}), ("subdivide", {"levels": "count"})]:

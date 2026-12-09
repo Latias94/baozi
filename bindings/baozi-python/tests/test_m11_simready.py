@@ -18,11 +18,11 @@ place {
     children: [place {
         source: stock, name: arm, translate: [0, 3m, 0], collision: hull,
         rigid_body: {kind: dynamic, mass_kg: 2},
-        joint: {name: hinge, kind: revolute, axis: [0, 1, 0], limits: {lower: -30deg, upper: 90deg}},
+        joint: {name: hinge, kind: revolute, axis: [0, 1, 0], limits: {lower: -30deg, upper: 90deg, effort: 100Nm, velocity: 10rad/s}},
         children: [place {
             source: stock, name: slider, translate: [2m, 200mm, 0], collision: hull,
             rigid_body: {kind: dynamic, mass_kg: 1},
-            joint: {name: rail, kind: prismatic, axis: [-1, 0, 0], limits: {lower: 0mm, upper: travel}}
+            joint: {name: rail, kind: prismatic, axis: [-1, 0, 0], limits: {lower: 0mm, upper: travel, effort: 100N, velocity: 10m/s}}
         }]
     }]
 }

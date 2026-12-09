@@ -65,10 +65,12 @@ pub(super) fn with_diagnostics(
     source: &str,
     overrides: &BTreeMap<String, ParamValue>,
 ) -> ModelingFailure {
-    if matches!(
-        err.error_kind.as_str(),
-        "invalid_recipe" | "compile_failed" | "validation_failed" | "budget_exceeded"
-    ) {
+    if err.error_kind.starts_with("bzi.")
+        || matches!(
+            err.error_kind.as_str(),
+            "invalid_recipe" | "compile_failed" | "validation_failed" | "budget_exceeded"
+        )
+    {
         err.diagnostics = check(source, overrides)
             .diagnostics
             .into_iter()

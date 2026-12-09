@@ -18,13 +18,13 @@ tower = revolve {
         [0, tower_height]
     ],
     segments: 48,
-} |
-    paint(all, tower_enamel)
+}
+  | paint(all, tower_enamel)
 
 let nacelle_height = 40mm
 let nacelle_depth = 104mm
-nacelle = chamfered_box { size: [52mm, nacelle_height, nacelle_depth], chamfer: 7mm } |
-    paint(all, teal_enamel)
+nacelle = chamfered_box { size: [52mm, nacelle_height, nacelle_depth], chamfer: 7mm }
+  | paint(all, teal_enamel)
 support = tower | place_on_top(nacelle)
 
 hub = cylinder(17mm, 30mm, 32) | rotate_x(90deg) | paint(all, teal_enamel)
@@ -33,9 +33,9 @@ blade = extrude {
         outer: [[-6mm, 12mm], [6mm, 12mm], [16mm, 51mm], [7mm, 136mm], [-1mm, 142mm], [-9mm, 57mm]]
     },
     height: 7mm,
-} |
-    rotate_x(-90deg) |
-    paint(all, blade_enamel)
+}
+  | rotate_x(-90deg)
+  | paint(all, blade_enamel)
 
 rotor = group {
     children: [

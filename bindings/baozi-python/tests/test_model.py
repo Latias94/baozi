@@ -691,6 +691,7 @@ v 70 0 0
 f 4 5 6
 """).scene
         source = """bzi 1
+option up_axis = +Y
 proxy = external_part("scan.obj")
     | condition_external {steps: [remove_degenerates {}, remove_degenerates {}, fix_infacing_normals {}]}
     | fit_bounds {target_extent_m: 4m}
@@ -1044,8 +1045,9 @@ root {source: proxy}
         with self.assertRaises(model.BaoziModelError) as mismatch:
             box.subdivide(1, creases=(model.CreaseRule(model.EdgeSelector.all(), 1, assertion=11),)).compile()
         self.assertEqual(mismatch.exception.code, "model.selector_mismatch")
+        self.assertEqual(set(wire["textures"]), set(definitions))
         images = {image.name: image for image in built.audit(target="web").images}
-        self.assertEqual(set(images), set(definitions))
+        self.assertEqual(set(images), {"checker", "orm", "normals", "gradient"})
         self.assertEqual((images["checker"].width, images["checker"].height, images["checker"].format), (8, 8, "png"))
         self.assertEqual(images["orm"].usages, ("metallic_roughness", "occlusion"))
         for budget in ({"max_textures": 7}, {"max_texture_dimension": 7}, {"max_total_texture_bytes": 1}):

@@ -9,12 +9,10 @@ param has_keyway: bool = true
 material brushed_steel { base_color: [0.56, 0.63, 0.71, 1], metallic: 0.86, roughness: 0.32, }
 
 part bolt_hole(index: uint, count: uint, pitch_radius: length) -> shape {
-    let step = 360deg /
-    count
-    let azimuth = step *
-    index
-    cylinder(3mm, 26mm, 24) |
-    translate(pitch_radius * cos(azimuth), 0, pitch_radius * sin(azimuth))
+    let step = 360deg / count
+    let azimuth = step * index
+    cylinder(3mm, 26mm, 24)
+      | translate(pitch_radius * cos(azimuth), 0, pitch_radius * sin(azimuth))
 }
 
 let pitch_radius = outer_radius * 0.72

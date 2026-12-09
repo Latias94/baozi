@@ -194,7 +194,7 @@ def verify_tools_frame(frame: bytes) -> None:
     require(names == ["edit", "history", "query", "build"], f"MCP tools/list: unexpected tool order {names!r}")
     actions = (
         None,
-        ["status", "log", "checkpoint_create", "checkpoint_list", "checkpoint_delete", "undo", "rollback"],
+        ["status", "log", "checkpoint_create", "checkpoint_list", "checkpoint_delete", "undo", "redo", "rollback"],
         ["describe", "summary", "inspect", "lint", "diff", "read_artifact", "render"],
         ["build", "materialize"],
     )

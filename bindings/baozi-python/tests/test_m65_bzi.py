@@ -22,6 +22,7 @@ from baozi3d import (
 
 
 FLANGE = """bzi 1
+option up_axis = +Y
 # Machine the flange and its optional boss.
 param outer_r: length = 45mm [40mm..100mm]
 param bolt_count: uint = 6 [4..12]
@@ -69,10 +70,10 @@ root {{source: part}}
 
 
 @pytest.mark.parametrize(("params", "digest", "vertices", "glb_vertices", "triangles"), [
-    ({}, "5d1d17adb55dd1171c988df3d5d172749be536287216d8bdb51744886be5a870", 256, 848, 504),
+    ({}, "384f51dbffbf407ae4ebb421cde364ef2253f468f50e60784acdd96b13ffe478", 256, 848, 504),
     (
         {"bevel_w": 0.004, "segs": 2},
-        "684a7e8f71a395e39c35ea9933d16d985cbd66b67568c2d8850bc5e549da75fd", 112, 344, 216,
+        "b8a8848623501b7625a6f3d43f5b0c4d0d07405bca9c212f9873ab2661d3c325", 112, 344, 216,
     ),
 ], ids=["default", "overrides"])
 def test_m8_bevel_fixture_builds_watertight_glb(params, digest, vertices, glb_vertices, triangles):

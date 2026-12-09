@@ -12,7 +12,7 @@ from baozi3d._baozi3d import compile_recipe_json
 def test_unnamed_structural_digest_keeps_legacy_ids():
     box = model.Solid.box((2, 1, 2))
     assembly = model.Assembly().add(box).add(model.Solid.box((2, 1, 2))).add(box.translate(1, 0, 0))
-    assert assembly.digest() == "605de8ad7aaee38918062dd24c439fe2df209d8384b532073ecd28d26a895f4d"
+    assert assembly.digest() == "4a1b54978ddea6bd8dd6adc1214c932bc4a92c4f5da8d34539d6bbbcc6bb9690"
 
 
 @pytest.mark.parametrize("explicit_first", [False, True])

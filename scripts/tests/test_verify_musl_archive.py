@@ -270,7 +270,7 @@ class CliChecksTests(unittest.TestCase):
 def tools_frame(names=("edit", "history", "query", "build")):
     actions = {
         "edit": None,
-        "history": ["status", "log", "checkpoint_create", "checkpoint_list", "checkpoint_delete", "undo", "rollback"],
+        "history": ["status", "log", "checkpoint_create", "checkpoint_list", "checkpoint_delete", "undo", "redo", "rollback"],
         "query": ["describe", "summary", "inspect", "lint", "diff", "read_artifact", "render"],
         "build": ["build", "materialize"],
     }

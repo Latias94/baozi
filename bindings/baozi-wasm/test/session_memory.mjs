@@ -398,7 +398,7 @@ root {source: wall, name: "wall"}
   test(`${flavor}: M10 visual diff rejects inspection options and accepts legacy views`, (t) => {
     const session = sessionFor(t, SessionHandle);
     const { head } = committed(session.edit(JSON.stringify(editArgs("comparison-source", [replace(inspectionBzi)]))));
-    const render = { filename: "diff.png", view: "iso", size: 64, studio_ibl: false };
+    const render = { filename: "diff.png", view: "iso", size: 64 };
     if (flavor !== "session") {
       const receipt = JSON.parse(session.build(JSON.stringify({ visual_diff: { against: "head", render } })));
       assert.deepEqual(receipt.gate_failures, []);
@@ -409,13 +409,14 @@ root {source: wall, name: "wall"}
     }
 
     const variants = [
+      { studio_ibl: false },
       { studio_ibl: true },
       { view: { orbit: { azimuth_deg: 35.5, elevation_deg: 20.25 } } },
       { focus_part: "subject" },
       { ghost_alpha: 0 },
       { clip_plane: { normal: [1, 0, 0], offset_m: 0.2 } },
     ];
-    const invalid = hasError("session", "invalid_request", /visual comparison|visual_diff/);
+    const invalid = hasError("session", "invalid_request", /visual comparison|visual_diff|unknown field/);
     for (const [index, options] of variants.entries()) {
       const visual_diff = { against: "head", render: { ...render, ...options } };
       const edit = { ...editArgs(`invalid-diff-${index}`, [replace(inspectionBzi)], expected(head)), outputs: { visual_diff } };

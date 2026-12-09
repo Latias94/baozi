@@ -32,9 +32,9 @@ fn arch_point(radius: length, azimuth: angle, center_y: length) -> [length; 2] {
 }
 
 part masonry(outline: [[length; 2]], finish: material) -> shape {
-    extrude { profile: { outer: outline }, height: 52mm } |
-    rotate_x(-90deg) |
-    paint(all, finish)
+    extrude { profile: { outer: outline }, height: 52mm }
+      | rotate_x(-90deg)
+      | paint(all, finish)
 }
 
 let center_y = spring_height - center_drop
@@ -50,10 +50,8 @@ root { source: right_pier, name: "Right pier" }
 let first_start = spring_angle + half_joint
 let keystone_index = floor(stone_count / 2)
 for index in 0..stone_count {
-    let start = first_start +
-    (stone_angle * index)
-    let end = start +
-    stone_sweep
+    let start = first_start + (stone_angle * index)
+    let end = start + stone_sweep
     let finish = if index ==
     keystone_index { keystone_finish } else { sandstone }
     voussoir_{index} = masonry(
