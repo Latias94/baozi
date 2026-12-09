@@ -369,7 +369,11 @@ fn morph_names_and_mesh_ordinals_resolve_only_within_the_named_placement() {
     let source =
         format!("{PARTS}node {{ name: avatar, source: body, morph_weights: {{ smile: 0.5 }} }}");
     assert!(check(&source).passed());
-    require_error(&source, input.clone(), "ambiguous morph target \"smile\"");
+    require_error(
+        &source,
+        input.clone(),
+        "candidates: face/smile (#0/#0), eyelashes/smile (#1/#0)",
+    );
     require_error(
         &source.replace("smile: 0.5", "happy: 1"),
         input.clone(),

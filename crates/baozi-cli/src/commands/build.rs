@@ -295,6 +295,11 @@ fn build(
     if usd_dialect != UsdPhysicsDialect::Core {
         key_options["usd_physics_dialect"] = usd_dialect.as_str().into();
     }
+    if let Some(clip) = &args.clip
+        && matches!(extension, Some("usdz" | "usda" | "usdc"))
+    {
+        key_options["clip"] = json!(clip);
+    }
     if args.spatial.lightmap_uv {
         key_options["lightmap_uv"] = true.into();
     }
@@ -438,13 +443,13 @@ fn build(
 
     let mut planned = Vec::new();
     let mut primary = None;
-    if let Some((path, filename, _)) = asset.filter(|_| lint_passed) {
+    if let Some((path, filename, ext)) = asset.filter(|_| lint_passed) {
         let mode = if args.strict {
             ExportMode::Strict
         } else {
             ExportMode::Lenient
         };
-        let export_options = ExportOptions::new()
+        let mut export_options = ExportOptions::new()
             .with_cancellation(cancellation.clone())
             .with_mode(mode)
             .with_f32_position_precision_check(!args.no_f32_precision_check)
@@ -452,6 +457,12 @@ fn build(
             .with_option(GltfImageLayout::EmbeddedInBuffer)
             .with_option(compression)
             .with_option(UsdExportOptions::default().with_physics_dialect(usd_dialect));
+        if let Some(selector) = args.clip.as_deref()
+            && matches!(ext.as_str(), "usdz" | "usda" | "usdc")
+        {
+            let clip_name = pose::resolve_usd_clip_name(scene, selector)?;
+            export_options = export_options.with_animation_clip(clip_name);
+        }
         let (exported, export_report) = Exporter::default()
             .export_to_memory_with(&filename, scene, &export_options)
             .map_err(|error| format!("export {}: {error}", path.display()))?;

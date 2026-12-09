@@ -626,9 +626,42 @@ fn two_placements_keep_independent_skin_palettes_and_morph_rows() {
         2
     );
     let web = import(dir, "dual.glb");
+    let clip_names: Vec<_> = web
+        .animations
+        .iter()
+        .filter_map(|clip| clip.name.as_deref())
+        .collect();
+    assert!(clip_names.contains(&"avatar/idle"), "{clip_names:?}");
+    assert!(clip_names.contains(&"avatar_b/idle"), "{clip_names:?}");
+    assert!(clip_names.contains(&"action_pose"), "{clip_names:?}");
     let usd = import_selected_usdz(dir, &source, "dual.usdz");
     assert_independent_placements(&web, action_clip(&web));
     assert_independent_placements(&usd, 0);
+    cli(
+        dir,
+        &[
+            "build",
+            "dual.bzi",
+            "dual_cli_action.usdz",
+            "--clip",
+            "action_pose",
+        ],
+    );
+    let usd_cli = import(dir, "dual_cli_action.usdz");
+    assert_independent_placements(&usd_cli, 0);
+    cli(
+        dir,
+        &[
+            "build",
+            "dual.bzi",
+            "dual_cli_b_idle.usdz",
+            "--clip",
+            "avatar_b/idle",
+        ],
+    );
+    let usd_idle = import(dir, "dual_cli_b_idle.usdz");
+    assert_eq!(usd_idle.animations.len(), 1);
+    assert_eq!(usd_idle.animations[0].duration, 2.0);
 }
 
 fn assert_independent_placements(scene: &Scene, clip: usize) {

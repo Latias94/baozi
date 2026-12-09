@@ -94,9 +94,9 @@ part stylized_body(height: length, head_ratio: float, shoulder_scale: float = 1.
     let body = skeleton_hull {
         segments: 8, cap_style: flat,
         nodes: [
-            { id: pelvis, position: joints[0].pos, radius: [hip_r, 0.33 * p.chest_d] },
-            { id: spine, parent: pelvis, position: joints[1].pos, radius: [0.50 * p.waist_w * waist_scale, 0.42 * p.chest_d] },
-            { id: chest, parent: spine, position: joints[2].pos, radius: [0.25 * p.shoulder_w * shoulder_scale, 0.41 * p.chest_d] },
+            { id: pelvis, position: joints[0].pos, radius: [hip_r, 0.36 * p.chest_d] },
+            { id: spine, parent: pelvis, position: joints[1].pos, radius: [0.39 * p.waist_w * waist_scale, 0.34 * p.chest_d] },
+            { id: chest, parent: spine, position: joints[2].pos, radius: [0.27 * p.shoulder_w * shoulder_scale, 0.44 * p.chest_d] },
             { id: neck, parent: chest, position: [0mm, 0mm, p.chin_z + 0.14 * p.head_h], radius: [neck_r, 0.90 * neck_r] },
             for i, suffix in ["l", "r"] {
                 let base = 5 + i * 8

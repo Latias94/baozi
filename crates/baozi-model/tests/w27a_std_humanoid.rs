@@ -316,6 +316,46 @@ fn anime_character_shares_heat_and_transfer_on_one_animated_skin() {
 }
 
 #[test]
+fn stylized_body_chest_is_wider_and_deeper_than_waist() {
+    let scene = compile(CHARACTER);
+    let body = mesh_instance(&scene, "body");
+    let worlds = scene.compute_world_transforms();
+    let world_to_z_up = |p: [f64; 3]| worlds[body.node].transform_point3_f64(p);
+    let mut points = Vec::new();
+    for primitive in &scene[body.mesh].primitives {
+        for i in 0..primitive.positions.len() {
+            points.push(world_to_z_up(primitive.positions.get_f64(i)));
+        }
+    }
+    let slice_span = |z_target: f64, axis: usize| {
+        let band: Vec<f64> = points
+            .iter()
+            .filter(|p| (p[2] - z_target).abs() < 0.03 && p[0].abs() < 0.16)
+            .map(|p| p[axis])
+            .collect();
+        assert!(!band.is_empty(), "empty torso slice at z={z_target}");
+        let min = band.iter().copied().fold(f64::INFINITY, f64::min);
+        let max = band.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        max - min
+    };
+    let chin_z = 1.65 - 1.65 / 6.5;
+    let waist_z = 0.685 * chin_z;
+    let chest_z = 0.86 * chin_z;
+    let waist_w = slice_span(waist_z, 0);
+    let chest_w = slice_span(chest_z, 0);
+    let waist_d = slice_span(waist_z, 1);
+    let chest_d = slice_span(chest_z, 1);
+    assert!(
+        chest_w > waist_w,
+        "expected chest width {chest_w:.4} > waist width {waist_w:.4}"
+    );
+    assert!(
+        chest_d > waist_d,
+        "expected chest depth {chest_d:.4} > waist depth {waist_d:.4}"
+    );
+}
+
+#[test]
 fn y_up_host_can_keep_the_head_in_character_space() {
     let scene = compile(
         r#"bzi 1

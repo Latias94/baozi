@@ -180,7 +180,7 @@ pub(crate) struct BuildArgs {
     /// Audit and/or render the evaluated pose at this time in seconds.
     #[arg(long, value_name = "SECONDS", value_parser = finite_seconds, allow_negative_numbers = true)]
     pub(crate) pose_at: Option<f64>,
-    /// Clip name or zero-based index [default: first]. Use name:0 for a numeric name.
+    /// Clip name or zero-based index for --pose-at or OpenUSD export [default: first]. Use name:0 for a numeric name.
     #[arg(long, value_name = "CLIP")]
     pub(crate) clip: Option<String>,
     /// Compile the recipe and validate any requested outputs without writing files.
@@ -211,8 +211,11 @@ impl BuildArgs {
         if self.pose_at.is_some() && self.render.is_none() && !self.run_lint() {
             return Err("--pose-at requires --render or a lint flag.");
         }
-        if self.clip.is_some() && self.pose_at.is_none() {
-            return Err("--clip requires --pose-at.");
+        if self.clip.is_some()
+            && self.pose_at.is_none()
+            && !self.output_extension().is_some_and(is_usd_output)
+        {
+            return Err("--clip requires --pose-at or OpenUSD output.");
         }
         if self.normal_handedness != NormalHandedness::Auto
             && self.target.is_none()

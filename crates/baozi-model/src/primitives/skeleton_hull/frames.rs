@@ -14,12 +14,12 @@ pub(super) struct Frame {
 
 impl Frame {
     fn canonical(tangent: Vec3D) -> Self {
-        let axis = (0..3)
-            .min_by(|&a, &b| tangent[a].abs().total_cmp(&tangent[b].abs()))
-            .expect("three reference axes");
-        let mut reference = [0.0; 3];
-        reference[axis] = 1.0;
-        Self::from_reference(tangent, reference).expect("least aligned reference axis")
+        let reference = if tangent[0].abs() < 0.9 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        Self::from_reference(tangent, reference).expect("non-parallel reference axis")
     }
 
     fn from_reference(tangent: Vec3D, reference: Vec3D) -> Option<Self> {
@@ -81,7 +81,17 @@ impl Layout {
         let root = tree.order[0];
         let count = tree.joints.len();
         let first_child = tree.joints[root].children[0];
-        let initial = Frame::canonical(tree.bone(first_child).tangent);
+        let seed_child = tree.joints[root]
+            .children
+            .iter()
+            .copied()
+            .min_by(|&a, &b| {
+                tree.bone(a).tangent[0]
+                    .abs()
+                    .total_cmp(&tree.bone(b).tangent[0].abs())
+            })
+            .expect("root has at least one child");
+        let initial = Frame::canonical(tree.bone(seed_child).tangent);
         let mut layout = Self {
             joints: vec![initial; count],
             bones: vec![initial; count],

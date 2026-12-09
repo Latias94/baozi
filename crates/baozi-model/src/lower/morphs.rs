@@ -125,8 +125,10 @@ impl PlacedExternal {
                     selected == index
                 }) {
                     if let Some((first, first_index)) = found {
+                        let first_candidate = self.candidate_label(scene, first, first_index);
+                        let second_candidate = self.candidate_label(scene, ordinal, index);
                         return Err(morph_error(format!(
-                            "ambiguous morph target {name:?}; use <mesh_or_node_name>/<morph_name> or #<mesh_instance_ordinal>/<morph_name> (candidates: #{first}/#{first_index}, #{ordinal}/#{index})"
+                            "ambiguous morph target {name:?}; use <mesh_or_node_name>/<morph_name> or #<mesh_instance_ordinal>/<morph_name> (candidates: {first_candidate}, {second_candidate})"
                         )));
                     }
                     found = Some((ordinal, index));
@@ -159,6 +161,30 @@ impl PlacedExternal {
             },
             |selected| selected == index,
         )
+    }
+
+    fn candidate_label(&self, scene: &Scene, ordinal: usize, index: usize) -> String {
+        let instance = self.map.mesh_instances[ordinal];
+        let mesh = &scene[scene[instance].mesh];
+        let mesh_label = mesh
+            .name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .or_else(|| self.mesh_node_name(scene, ordinal, instance))
+            .filter(|name| !name.is_empty());
+        let target_label = mesh
+            .morph_targets
+            .get(index)
+            .and_then(|target| target.name.as_deref())
+            .filter(|name| !name.is_empty());
+        match (mesh_label, target_label) {
+            (Some(mesh_name), Some(target_name)) => {
+                format!("{mesh_name}/{target_name} (#{ordinal}/#{index})")
+            }
+            (Some(mesh_name), None) => format!("{mesh_name}/#{index} (#{ordinal}/#{index})"),
+            (None, Some(target_name)) => format!("#{ordinal}/{target_name} (#{ordinal}/#{index})"),
+            (None, None) => format!("#{ordinal}/#{index}"),
+        }
     }
 
     fn available(

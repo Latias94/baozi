@@ -42,6 +42,7 @@ Import metric fasteners with `use "std/fasteners" as iso` and profiles with `use
   vary X fastest. `transfer_normals { mode: { kind: sphere, center: [...] }, blend: 0.85 }` changes
   shading normals.
 - `face_frame(body, top)` gives a workplane. `socket_frame(body, "outlet")` gets a socket frame.
+  Build an explicit frame positionally with `frame(origin, normal, up)`.
   Use `cut_on` or `boss_on` in the frame, `bevel_edges(body, convex, 1mm, 4)` for rounded edges,
   and `union`, `difference`, or `intersect` for solids. `base | place_on_top(cap, gap = 1mm)`
   returns a group containing both shapes. Place that group once.
@@ -87,6 +88,7 @@ node { name: right_hand, source: right_mesh, translate: rest[16].pos, skin: { sk
   on the placed avatar. Bind clothing with `skin: { from_placement: avatar, weights: ... }` and
   add `skin_index` if the avatar exposes multiple skins. Animate with
   `values: { morph_weight: { channel: smile, values: [0, 1] } }` on the avatar or its drawable path.
+  External joint animations rotate in each joint's local frame.
 - Use seconds or `s`/`ms` quantities for `animation` timestamps and `motion` start and duration.
 - Add `rigid_body` to link placements and `joint` to a child link. Set the joint's `actuator.mode`
   to `position`, `velocity`, `torque`, or `passive`. Match joint units in `limits`, `armature`,

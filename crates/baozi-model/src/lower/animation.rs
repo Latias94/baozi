@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use baozi_core::{
     AnimationChannel, AnimationClip, AnimationInterpolation, AnimationTarget, AnimationValues,
@@ -57,6 +57,57 @@ impl SceneLowerer<'_> {
             }
         }
         self.scene.animations.extend(clips.clips);
+        self.disambiguate_external_clip_names()?;
+        Ok(())
+    }
+
+    fn disambiguate_external_clip_names(&mut self) -> Result<(), ModelError> {
+        if self.rig_targets.external.is_empty() || self.scene.animations.len() <= 1 {
+            return Ok(());
+        }
+        let mut counts = BTreeMap::<String, usize>::new();
+        let mut used = BTreeSet::<String>::new();
+        for clip in &self.scene.animations {
+            self.control.check()?;
+            self.ledger.charge_work(1)?;
+            if let Some(name) = clip.name.as_deref().filter(|name| !name.is_empty()) {
+                *counts.entry(name.to_owned()).or_default() += 1;
+                used.insert(name.to_owned());
+            }
+        }
+        if !counts.values().any(|&count| count > 1) {
+            return Ok(());
+        }
+        let mut renames = Vec::new();
+        for (placement, asset) in &self.rig_targets.external {
+            for &clip_id in &asset.map.animations {
+                self.control.check()?;
+                self.ledger.charge_work(1)?;
+                let Some(name) = self.scene.animations[clip_id.index()]
+                    .name
+                    .as_deref()
+                    .filter(|name| !name.is_empty())
+                else {
+                    continue;
+                };
+                if counts.get(name).copied().unwrap_or(0) <= 1 {
+                    continue;
+                }
+                let base = format!("{placement}/{name}");
+                let mut candidate = base.clone();
+                let mut suffix = 2usize;
+                while !used.insert(candidate.clone()) {
+                    self.control.check()?;
+                    candidate = format!("{base}#{suffix}");
+                    suffix += 1;
+                }
+                self.ledger.charge_memory(candidate.len())?;
+                renames.push((clip_id, candidate));
+            }
+        }
+        for (clip_id, name) in renames {
+            self.scene.animations[clip_id.index()].name = Some(name);
+        }
         Ok(())
     }
 

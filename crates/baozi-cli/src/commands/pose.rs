@@ -56,3 +56,27 @@ pub(super) fn sample(
         cancellation,
     )
 }
+
+pub(super) fn resolve_usd_clip_name(
+    scene: &Scene,
+    raw: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    match ClipSelector::parse_cli_arg(raw)? {
+        ClipSelector::Name(name) => Ok(name),
+        ClipSelector::Index(index) => {
+            let clip = scene.animations.get(index).ok_or_else(|| {
+                format!(
+                    "OpenUSD animation clip index {index} out of range (scene has {} clip(s))",
+                    scene.animations.len()
+                )
+            })?;
+            clip.name.clone().ok_or_else(|| {
+                format!(
+                    "OpenUSD animation clip index {index} is unnamed; assign a clip name to select it with --clip"
+                )
+                .into()
+            })
+        }
+        _ => Err(format!("unsupported OpenUSD animation clip selector {raw:?}").into()),
+    }
+}

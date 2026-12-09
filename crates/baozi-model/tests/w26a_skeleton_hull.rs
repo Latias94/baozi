@@ -601,3 +601,76 @@ root { source: body }
     )
     .unwrap();
 }
+
+#[test]
+fn vertical_z_chain_maps_radius_0_to_x_and_radius_1_to_y_regardless_of_branch_names() {
+    let measure_chest = |nodes: &[SkeletonHullNode]| {
+        let mesh = hull(nodes, 8, HullCapStyle::Flat).unwrap();
+        assert_embedded_sphere(&mesh);
+        let ring: Vec<_> = mesh
+            .positions
+            .iter()
+            .copied()
+            .filter(|p| (p[2] - 0.42).abs() < 0.02)
+            .collect();
+        assert_eq!(ring.len(), 8);
+        let span = |axis: usize| {
+            let min = ring.iter().map(|p| p[axis]).fold(f64::INFINITY, f64::min);
+            let max = ring
+                .iter()
+                .map(|p| p[axis])
+                .fold(f64::NEG_INFINITY, f64::max);
+            max - min
+        };
+        (span(0), span(1))
+    };
+
+    // "thigh_l" sorts alphabetically before "waist", yet radius[0] must stay X-width.
+    let branched = [
+        joint("pelvis_base", None, [0.0, 0.0, 0.0], [0.08, 0.06]),
+        joint(
+            "waist",
+            Some("pelvis_base"),
+            [0.0, -0.002, 0.22],
+            [0.10, 0.05],
+        ),
+        joint("chest", Some("waist"), [0.0, 0.0, 0.42], [0.12, 0.06]),
+        joint(
+            "thigh_l",
+            Some("pelvis_base"),
+            [0.12, 0.0, -0.24],
+            [0.05, 0.045],
+        ),
+        joint(
+            "thigh_r",
+            Some("pelvis_base"),
+            [-0.12, 0.0, -0.24],
+            [0.05, 0.045],
+        ),
+    ];
+    let (x_span, y_span) = measure_chest(&branched);
+    assert!(
+        (x_span - 0.24).abs() < 0.01,
+        "expected X span ~0.24, got {x_span}"
+    );
+    assert!(
+        (y_span - 0.12).abs() < 0.01,
+        "expected Y span ~0.12, got {y_span}"
+    );
+
+    // Tiny X tilt near +Z must not flip u/v by 90 degrees.
+    let tilted = [
+        joint("base", None, [0.0, 0.0, 0.0], [0.12, 0.06]),
+        joint("mid", Some("base"), [0.002, 0.0, 0.22], [0.12, 0.06]),
+        joint("top", Some("mid"), [0.002, 0.0, 0.42], [0.12, 0.06]),
+    ];
+    let (x_span, y_span) = measure_chest(&tilted);
+    assert!(
+        (x_span - 0.24).abs() < 0.01,
+        "expected X span ~0.24, got {x_span}"
+    );
+    assert!(
+        (y_span - 0.12).abs() < 0.01,
+        "expected Y span ~0.12, got {y_span}"
+    );
+}
