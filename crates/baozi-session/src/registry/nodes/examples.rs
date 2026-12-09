@@ -46,6 +46,15 @@ pub(super) fn documentation(name: &str) -> (&'static str, Value) {
             "Loft ordered placed sketches into a solid",
             json!({"sections": [{"profile": sketch}, {"profile": sketch, "transform": {"translate": [0, 1, 0]}}]}),
         ),
+        "skeleton_hull" => (
+            "Build a closed branching control cage with elliptical rings and quad strips. BZI positions and radius pairs accept length units.",
+            json!({"nodes": [
+                {"id": "base", "position": [0, 0, 0], "radius": [0.02, 0.015]},
+                {"id": "fork", "parent": "base", "position": [0, 0.15, 0], "radius": [0.02, 0.015]},
+                {"id": "left", "parent": "fork", "position": [-0.1, 0.26, 0], "radius": [0.01, 0.008]},
+                {"id": "right", "parent": "fork", "position": [0.1, 0.26, 0], "radius": [0.01, 0.008]}
+            ], "segments": 8, "cap_style": "flat"}),
+        ),
         "shell" => (
             "Offset a polygon solid into a wall shell",
             json!({"source": "body", "thickness": 0.05, "open_faces": {"facing": {"dir": [0, 1, 0], "angle_tol_deg": 10}}}),

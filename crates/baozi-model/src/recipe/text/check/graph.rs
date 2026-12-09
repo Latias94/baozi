@@ -468,6 +468,17 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                 )?;
                 Shape::POLYGON
             }
+            NodeDef::SkeletonHull {
+                nodes, segments, ..
+            } => {
+                crate::primitives::skeleton_hull::check_skeleton_hull(
+                    nodes,
+                    *segments,
+                    self.ledger,
+                    self.control,
+                )?;
+                Shape::POLYGON
+            }
             NodeDef::Box { .. }
             | NodeDef::ChamferedBox { .. }
             | NodeDef::Cylinder { .. }

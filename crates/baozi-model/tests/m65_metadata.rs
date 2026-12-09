@@ -25,7 +25,7 @@ use baozi_model::socket::{Socket, SocketRef};
 use baozi_model::texture::{HeightSourceDef, TextureSlotDef};
 use baozi_model::{
     CompileOptions, ExternalCleanupStep, LoftSection, ModelBudget, ModelError, ModelErrorKind,
-    Recipe, compile_recipe,
+    Recipe, SkeletonHullNode, compile_recipe,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -204,7 +204,8 @@ fn sample_slot(slot: &SlotDescriptor, full: bool, depth: usize) -> Value {
                 ValueConstraint::ArrayLength { min, max } => (min, max),
                 _ => (0, 1),
             };
-            let count = if full { max } else { min };
+            // Cap samples for arrays whose schema limit comes from index capacity.
+            let count = if full { max.min(min.max(32)) } else { min };
             Value::Array(
                 (0..count)
                     .map(|_| sample_slot(element, full, depth))
@@ -357,8 +358,8 @@ fn check_wire(kind: R, roundtrip: impl Fn(Value) -> serde_json::Result<Value>) {
 #[test]
 fn node_ops_are_a_bijection_and_decode_minimal_and_maximal_json() {
     let names: BTreeSet<_> = node_ops().iter().map(|op| op.name).collect();
-    assert_eq!(node_ops().len(), 39);
-    assert_eq!(names.len(), 39);
+    assert_eq!(node_ops().len(), 40);
+    assert_eq!(names.len(), 40);
     let Discriminator::Internal(tag) = record(R::Node).discriminator else {
         panic!("missing op tag")
     };
@@ -380,7 +381,7 @@ fn node_ops_are_a_bijection_and_decode_minimal_and_maximal_json() {
 #[test]
 fn record_descriptors_match_the_wire_fields() {
     let kinds: BTreeSet<_> = record_kinds().iter().collect();
-    assert_eq!(kinds.len(), 61);
+    assert_eq!(kinds.len(), 62);
     for &kind in record_kinds() {
         match kind {
             R::Node => (), // Covered with the operation identity assertions.
@@ -403,6 +404,7 @@ fn record_descriptors_match_the_wire_fields() {
             R::Profile => check_wire(kind, roundtrip::<Profile2D>),
             R::Path => check_wire(kind, roundtrip::<PathSpec>),
             R::LoftSection => check_wire(kind, roundtrip::<LoftSection>),
+            R::SkeletonHullNode => check_wire(kind, roundtrip::<SkeletonHullNode>),
             R::Deform => check_wire(kind, roundtrip::<DeformKind>),
             R::FaceSelector => check_wire(kind, roundtrip::<FaceSelector>),
             R::EdgeSelector => check_wire(kind, roundtrip::<EdgeSelector>),

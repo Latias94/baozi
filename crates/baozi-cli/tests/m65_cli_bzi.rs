@@ -263,6 +263,83 @@ fn fmt_is_idempotent_and_preserves_unchanged_mtime() {
     run(dir, &["fmt", "--stdout", "rough.bzi", "other.bzi"], None, 2);
 }
 
+#[test]
+fn skeleton_hull_check_fmt_and_describe_share_the_recipe_contract() {
+    use baozi::model::ModelBudget;
+    use baozi::model::recipe::TemplateBudget;
+    use baozi::model::recipe::text::{TextParseBudget, format_recipe_bzi, parse_recipe_bzi};
+    use baozi::session::registry;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let source = r#"bzi 1
+cage=skeleton_hull{nodes:[
+    {id:"wrist/base",position:[0mm,0mm,0mm],radius:[20mm,15mm]},
+    {id:tip,parent:"wrist/base",position:[0mm,180mm,0mm],radius:[12mm,9mm],roll_deg:15deg}
+],segments:7,cap_style:domed}
+refined = cage | subdivide { levels: 1, scheme: catmull_clark }
+root{source:refined}
+"#;
+    let budget = ModelBudget::default();
+    let limits = TextParseBudget::default();
+    let parsed = parse_recipe_bzi(source, &budget, &limits, &TemplateBudget::default()).unwrap();
+    let recipe = parsed.recipe();
+    fs::write(dir.join("hull.bzi"), source).unwrap();
+    fs::write(dir.join("hull.json"), recipe.to_canonical_json().unwrap()).unwrap();
+    fs::write(
+        dir.join("canonical.bzi"),
+        format_recipe_bzi(recipe, &budget, &limits).unwrap(),
+    )
+    .unwrap();
+    for file in report(
+        dir,
+        &["check", "hull.bzi", "hull.json", "canonical.bzi", "--json"],
+        0,
+    )["files"]
+        .as_array()
+        .unwrap()
+    {
+        assert_eq!(file["lowered_digest"], recipe.digest().unwrap());
+        assert_eq!(file["stats"]["usage"]["vertices"], 0);
+    }
+    let formatted = run(dir, &["fmt", "--stdout", "hull.bzi"], None, 0).stdout;
+    fs::write(dir.join("formatted.bzi"), &formatted).unwrap();
+    run(dir, &["fmt", "--check", "formatted.bzi"], None, 0);
+    assert_eq!(
+        run(dir, &["fmt", "--stdout", "formatted.bzi"], None, 0).stdout,
+        formatted
+    );
+
+    let bad = source.replace("parent:\"wrist/base\"", "parent:missing");
+    let checked = decode(run(dir, &["check", "-", "--json"], Some(&bad), 1));
+    let diagnostic = &checked["files"][0]["diagnostics"][0];
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("\"tip\" has missing parent \"missing\"")
+    );
+    assert_eq!(diagnostic["line"], 2);
+
+    let described = report(dir, &["describe", "skeleton_hull", "--json"], 0);
+    assert_eq!(
+        described,
+        registry::describe(Some("skeleton_hull")).unwrap()
+    );
+    for version in ["2024-11-05", "2025-03-26"] {
+        let mut server = mcp_stdio::Server::start(dir, &["--init"]);
+        assert_eq!(server.init(version)["protocolVersion"], version);
+        server.list_tools(json!(2), version);
+        let queried = server.call(
+            "query",
+            json!({"action": "describe", "op": "skeleton_hull"}),
+            false,
+        );
+        assert_eq!(queried["data"], described);
+        server.finish(0);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn fmt_rejects_symlink_outputs_and_parent_traversal() {

@@ -161,6 +161,11 @@ pub(in crate::recipe::text) fn node_layouts(name: &str) -> Option<NamedCall> {
             args![Field("profile"), Field("height"), Field("top_chamfer"), Field("bottom_chamfer")],
         ],
         "revolve" => &[args![Field("points_rz"), Field("segments")]],
+        "skeleton_hull" => &[
+            args![Field("nodes")],
+            args![Field("nodes"), Field("segments")],
+            args![Field("nodes"), Field("segments"), Field("cap_style")],
+        ],
         "transform" => &[args![Field("source"), Field("transform")]],
         "external_part" => &[args![Field("logical_ref")]],
         "external_solid" => &[args![Field("logical_ref")]],

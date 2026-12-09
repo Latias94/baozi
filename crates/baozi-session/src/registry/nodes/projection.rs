@@ -28,6 +28,7 @@ fn definition_name(kind: RecordKind) -> Option<&'static str> {
         FaceFeatureOp => "face_feature_op",
         Path => "path",
         LoftSection => "loft_section",
+        SkeletonHullNode => "skeleton_hull_node",
         Deform => "deform",
         FaceSelector => "face_selector",
         EdgeSelector => "edge_selector",

@@ -1,5 +1,8 @@
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
+use crate::primitives::skeleton_hull::{
+    MAX_HULL_SEGMENTS, MIN_HULL_SEGMENTS, default_hull_segments,
+};
 use crate::recipe::NodeDef;
 
 use super::DefaultHint::{Bool, EmptyArray, Float, String, Unsigned};
@@ -81,6 +84,11 @@ nodes! {
         req("sections", array(&rec(R::LoftSection))),
         opt("closed", BOOL, Bool(false)),
         nullable("resample_segments", U32),
+    ],
+    SkeletonHull, "skeleton_hull" => &[
+        req("nodes", array(&rec(R::SkeletonHullNode)).with_constraint(ValueConstraint::ArrayLength { min: 2, max: u32::MAX as usize })),
+        opt("segments", U32.number_range(Included(MIN_HULL_SEGMENTS as f64), Included(MAX_HULL_SEGMENTS as f64)), Unsigned(default_hull_segments() as u64)),
+        opt("cap_style", tokens(&["flat", "domed"]), String("flat")),
     ],
     Shell, "shell" => &[
         SOURCE,

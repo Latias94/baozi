@@ -399,6 +399,8 @@ records! {
     Path => geometry::PATH,
     /// One placed section of a loft.
     LoftSection => geometry::LOFT_SECTION,
+    /// One joint of a skeleton hull and its optional parent ID.
+    SkeletonHullNode => geometry::SKELETON_HULL_NODE,
     /// Spatial deformation selected by `kind`.
     Deform => geometry::DEFORM,
     /// Recursive predicate over logical faces.

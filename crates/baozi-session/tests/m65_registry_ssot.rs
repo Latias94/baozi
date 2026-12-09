@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 fn node_catalog_matches_model_metadata_in_order() {
     let nodes = registry::node_ops();
     let descriptors = metadata::node_ops();
-    assert_eq!(nodes.len(), 39);
+    assert_eq!(nodes.len(), 40);
     assert_eq!(nodes.len(), descriptors.len());
     for (operation, descriptor) in nodes.iter().zip(descriptors) {
         assert_eq!(operation.name, descriptor.name);
@@ -54,15 +54,15 @@ fn operations_match_the_registry_snapshots() {
         [
             (
                 "node_ops",
-                "0b9879cf88277aba2d56fcb9e8e47a8a637c6b9039c78273c618392fb5e79f45"
+                "24a5c838f2474f17367fbe47cc896ba51576d433b98b9f3c2d5b46043ac00ceb"
             ),
             (
                 "edit_ops",
-                "cdacdc1cc2b72b8680ca1afa4c89b1de5044d4d203cff36cd17d861e70cab75b"
+                "18cab20e99aa83b62ef7e243d28fa2d04f2f93a82773f5fd69715b2a41d77a89"
             ),
             (
                 "tools",
-                "c345cd32d19d4114f45ed389eab34b40a8434819208c59a55ccfad7195afada7"
+                "1dba2b6909a4a460521d8a06df506f6cdbd9d3f7dde792deac1756d7b5a42fa5"
             ),
         ]
     );
@@ -104,6 +104,42 @@ fn describe_sweep_exposes_legacy_and_tagged_paths_with_exclusive_scales() {
         scales[1]["properties"]["profile_scale_curve"]["not"],
         json!({"type":"null"})
     );
+}
+
+#[test]
+fn describe_skeleton_hull_projects_joint_units_and_defaults() {
+    let description = registry::describe(Some("skeleton_hull")).unwrap();
+    let op = &description["node_ops"][0];
+    let schema = &op["schema"];
+    assert_eq!(schema["required"], json!(["op", "nodes"]));
+    let fields = &schema["properties"];
+    assert_eq!(fields["nodes"]["minItems"], 2);
+    assert_eq!(
+        fields["nodes"]["items"]["$ref"],
+        "#/$defs/skeleton_hull_node"
+    );
+    assert_eq!(
+        fields["segments"],
+        json!({"type": "integer", "minimum": 4.0, "maximum": 32.0, "default": 8})
+    );
+    assert_eq!(fields["cap_style"]["enum"], json!(["flat", "domed"]));
+    assert_eq!(fields["cap_style"]["default"], "flat");
+    let joint = &schema["$defs"]["skeleton_hull_node"];
+    assert_eq!(joint["required"], json!(["id", "position", "radius"]));
+    let fields = &joint["properties"];
+    assert_eq!(fields["parent"]["anyOf"][1], json!({"type": "null"}));
+    for (field, size) in [("position", 3), ("radius", 2)] {
+        assert_eq!(fields[field]["minItems"], size);
+        assert_eq!(fields[field]["maxItems"], size);
+        assert_eq!(fields[field]["items"]["x-baozi-unit"], "m");
+    }
+    assert_eq!(fields["radius"]["items"]["exclusiveMinimum"], 0.0);
+    assert_eq!(fields["roll_deg"]["x-baozi-unit"], "deg");
+    assert_eq!(fields["roll_deg"]["default"], 0.0);
+
+    let def: NodeDef = serde_json::from_value(op["example"].clone()).unwrap();
+    let patch = registry::parse_patch_value(&def, "/nodes/1/radius/0", "25mm").unwrap();
+    assert_eq!(patch, json!(0.025));
 }
 
 #[test]

@@ -128,7 +128,7 @@ pub(super) fn validate(
                     (child.as_str(), child_socket),
                 ]);
             }
-            NodeDef::ExternalPart { .. } => needs_model_graph = true,
+            NodeDef::ExternalPart { .. } | NodeDef::SkeletonHull { .. } => needs_model_graph = true,
             _ => {}
         }
         for needed in &dependencies {
@@ -212,6 +212,7 @@ macro_rules! def_edges {
             | NodeDef::Revolve { .. }
             | NodeDef::Sweep { .. }
             | NodeDef::Loft { .. }
+            | NodeDef::SkeletonHull { .. }
             | NodeDef::ExternalPart { .. }
             | NodeDef::ExternalSolid { .. } => [None, None],
             _ => {

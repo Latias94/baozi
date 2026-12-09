@@ -67,6 +67,18 @@ pub(super) fn normalize_node(node: &mut NodeDef) -> Result<(), ModelError> {
             normalize_profile(&mut section.profile)?;
             normalize_transform(&mut section.transform)
         }),
+        NodeDef::SkeletonHull { nodes, .. } => nodes.iter_mut().try_for_each(|node| {
+            normalize_numbers(
+                node.position
+                    .iter_mut()
+                    .chain(&mut node.radius)
+                    .chain([&mut node.roll_deg]),
+            )
+            .map_err(|mut error| {
+                error.message = format!("skeleton_hull node {:?}: {}", node.id, error.message);
+                error
+            })
+        }),
         NodeDef::Shell {
             thickness,
             open_faces,

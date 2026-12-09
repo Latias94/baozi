@@ -25,6 +25,7 @@ pub(crate) mod surface;
 pub mod text;
 mod textures;
 
+pub use crate::primitives::{HullCapStyle, SkeletonHullNode};
 pub use animation::*;
 pub(crate) use assembly::ALIGN_AXES_REQUIRED;
 pub use assembly::{AlignAnchor, AttachToParent, AxisAlign};

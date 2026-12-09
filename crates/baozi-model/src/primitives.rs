@@ -4,6 +4,7 @@ mod extrusion;
 mod loft;
 mod revolution;
 mod sections;
+pub(crate) mod skeleton_hull;
 mod sweep;
 
 pub use extrusion::extrude_profile;
@@ -15,6 +16,7 @@ pub(crate) use revolution::{
     make_sphere_with_budget, make_torus_with_budget, revolve_profile_with_budget, ring_position,
 };
 pub use revolution::{make_capsule, make_cylinder, make_sphere, make_torus, revolve_profile};
+pub use skeleton_hull::{HullCapStyle, SkeletonHullNode, make_skeleton_hull};
 pub use sweep::make_sweep;
 
 use crate::budget::overflow;

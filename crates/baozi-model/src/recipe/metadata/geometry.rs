@@ -136,6 +136,23 @@ pub(super) static LOFT_SECTION: RecordDescriptor = RecordDescriptor::plain(&[
     nullable("seam_index", USIZE),
 ]);
 
+pub(super) static SKELETON_HULL_NODE: RecordDescriptor = RecordDescriptor::plain(&[
+    req(
+        "id",
+        STRING.with_description("Nonempty and unique within this hull"),
+    ),
+    nullable(
+        "parent",
+        STRING.with_description("Local joint ID. Omitted at the single root"),
+    ),
+    req("position", LENGTH3),
+    req(
+        "radius",
+        fixed(2, &FEATURE_LENGTH).with_description("Elliptical semi-axes [rx, ry]"),
+    ),
+    opt("roll_deg", DEGREES, Float(0.0)),
+]);
+
 pub(super) static DEFORM: RecordDescriptor = tagged!(
     "kind", &[req("axis", AXIS.literal())],
     "bend" => &[req("bend_axis", AXIS.literal()), req("angle_deg", DEGREES)],
