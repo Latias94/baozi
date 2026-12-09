@@ -24,6 +24,7 @@ root {source: subject, name: "subject"}
 root {source: context, name: "context"}
 `;
 const surfaceBzi = `bzi 1
+option up_axis = +Y
 stock = box(80mm, 12mm, 60mm)
 atlas = auto_uv {source: stock, resolution: 64, gutter_px: 2}
 baked = bake_surface_maps {source: atlas, resolution: 64, gutter_px: 2}
@@ -198,12 +199,12 @@ for (const { flavor, root } of flavors) {
     const cases = [
       {
         name: "defaults", ops: [replace(bevelBzi)],
-        digest: "5d1d17adb55dd1171c988df3d5d172749be536287216d8bdb51744886be5a870",
+        digest: "384f51dbffbf407ae4ebb421cde364ef2253f468f50e60784acdd96b13ffe478",
         vertices: 256, glbVertices: 848, triangles: 504,
       },
       {
         name: "overrides", ops: [setWidth(0.004), { op: "set_param", name: "segs", value: { kind: "uint", value: 2 } }],
-        digest: "684a7e8f71a395e39c35ea9933d16d985cbd66b67568c2d8850bc5e549da75fd",
+        digest: "b8a8848623501b7625a6f3d43f5b0c4d0d07405bca9c212f9873ab2661d3c325",
         vertices: 112, glbVertices: 344, triangles: 216,
       },
     ];
