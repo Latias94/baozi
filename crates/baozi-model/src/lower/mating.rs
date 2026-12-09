@@ -66,22 +66,23 @@ impl SceneLowerer<'_> {
                 self.control.check()?;
                 let reconciles = pending.fitted_world.is_some();
                 let reference = pending.reference;
-                let message =
-                    match pending.lower(&self.scene, &visible, &mut self.ledger, self.control) {
-                        Ok(Some(relation)) => {
-                            self.mating_relations.push(relation);
-                            continue;
-                        }
-                        Ok(None) => {
-                            "fitted mating has no reliably mapped contact footprint".to_owned()
-                        }
-                        Err(error)
-                            if reconciles && error.kind == ModelErrorKind::SingularTransform =>
-                        {
-                            error.message
-                        }
-                        Err(error) => return Err(error),
-                    };
+                let message = match pending.lower(
+                    &self.scene,
+                    &visible,
+                    &self.mesh_bind_frames,
+                    &mut self.ledger,
+                    self.control,
+                ) {
+                    Ok(Some(relation)) => {
+                        self.mating_relations.push(relation);
+                        continue;
+                    }
+                    Ok(None) => "fitted mating has no reliably mapped contact footprint".to_owned(),
+                    Err(error) if reconciles && error.kind == ModelErrorKind::SingularTransform => {
+                        error.message
+                    }
+                    Err(error) => return Err(error),
+                };
                 diagnostics.push(ModelDiagnostic {
                     code: "fit_bounds.mating_invalid".into(),
                     severity: DiagnosticSeverity::Warning,
@@ -119,6 +120,7 @@ impl PendingMating {
         self,
         scene: &Scene,
         visible: &[bool],
+        mesh_bind_frames: &BTreeMap<NodeId, Mat4D>,
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Option<MatingRelation>, ModelError> {
@@ -126,6 +128,7 @@ impl PendingMating {
         let child = mesh_nodes(scene, visible, self.child, ledger, control)?;
         let mut walk = FrameWalk {
             scene,
+            mesh_bind_frames,
             reference_frames: BTreeMap::new(),
             ledger,
             control,
@@ -256,6 +259,7 @@ fn mesh_nodes(
 
 struct FrameWalk<'a, 'control> {
     scene: &'a Scene,
+    mesh_bind_frames: &'a BTreeMap<NodeId, Mat4D>,
     reference_frames: BTreeMap<NodeId, Mat4D>,
     ledger: &'a mut ModelLedger,
     control: CsgControl<'control>,
@@ -288,7 +292,12 @@ impl FrameWalk<'_, '_> {
             if let Some(reference) = self.reference_frames.get(&node) {
                 return Ok(mul(reference, &relative));
             }
-            relative = mul(&node_matrix(&self.scene[node]), &relative);
+            let local = self
+                .mesh_bind_frames
+                .get(&node)
+                .copied()
+                .unwrap_or_else(|| node_matrix(&self.scene[node]));
+            relative = mul(&local, &relative);
             node = self.scene[node].parent.ok_or_else(|| {
                 ModelError::singular_transform("mating bodies have no common scene ancestor")
             })?;

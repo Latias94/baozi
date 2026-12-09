@@ -4,8 +4,8 @@ use super::{Children, Graph, InstanceNode, PlacementPath, ShapeKind};
 use crate::budget::ModelLedger;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::recipe::text::charge_map_entry;
-use crate::recipe::{KinematicJointKind, MotionDef};
-use crate::rig::{SkeletonDef, invalid};
+use crate::recipe::{KinematicJointKind, MotionDef, TrackValues};
+use crate::rig::{SkeletonDef, invalid, order_skin_bindings};
 
 #[derive(Default)]
 struct Targets<'recipe> {
@@ -13,6 +13,9 @@ struct Targets<'recipe> {
     placements: BTreeSet<&'recipe str>,
     kinematic_joints: BTreeSet<&'recipe str>,
     named_skins: BTreeMap<&'recipe str, &'recipe SkeletonDef>,
+    live_skins: BTreeSet<&'recipe str>,
+    skin_dependencies: Vec<(Option<&'recipe str>, &'recipe str)>,
+    has_external: bool,
     bare_joints: BTreeMap<&'recipe str, bool>,
     next_scope: usize,
 }
@@ -64,9 +67,33 @@ impl<'recipe> Graph<'recipe, '_, '_> {
         let mut scope = targets.scope(None);
         self.collect_placements(&self.recipe.roots, None, None, 1, &mut targets, &mut scope)?;
         scope.release(self.ledger);
+        order_skin_bindings(
+            &targets.skin_dependencies,
+            |source| targets.placements.contains(source),
+            self.ledger,
+            self.control,
+        )?;
         for track in &self.recipe.animations {
             self.step()?;
-            targets.require(&track.target, self.ledger)?;
+            if matches!(track.values, TrackValues::MorphWeight { .. }) {
+                track.validate_morph()?;
+                let placement = track
+                    .target
+                    .split_once('/')
+                    .map_or(track.target.as_str(), |(placement, _)| placement);
+                if track.target.ends_with('/') || !targets.placements.contains(placement) {
+                    return Err(ModelError::new(
+                        ModelErrorKind::UnknownReference,
+                        format!(
+                            "unknown morph placement or invalid mesh selector {:?}",
+                            track.target
+                        ),
+                    )
+                    .at_node(&track.target));
+                }
+            } else {
+                targets.require(&track.target, self.ledger)?;
+            }
         }
         for motion in &self.recipe.motions {
             self.step()?;
@@ -104,16 +131,35 @@ impl<'recipe> Graph<'recipe, '_, '_> {
                 && source.is_some_and(|source| {
                     instance.skin.is_none() || self.shape(source).kind != ShapeKind::Assembly
                 });
-            let skeleton = if let Some(skin) = &instance.skin {
+            let skeleton = if let Some(skeleton) = instance
+                .skin
+                .as_ref()
+                .and_then(|skin| skin.skeleton.as_deref())
+            {
                 let shared = folded || (!instance.needs_link() && instance.attach.is_none());
-                let new = !shared || scope.remember(&skin.skeleton, folded, self.ledger)?;
-                Some((&self.recipe.skeletons[&skin.skeleton], new))
+                let new = !shared || scope.remember(skeleton, folded, self.ledger)?;
+                Some((&self.recipe.skeletons[skeleton], new))
             } else {
                 None
             };
             targets
                 .placement(name, skeleton, self.ledger)
                 .map_err(|error| path.attribute(group, error, self.ledger))?;
+            if let Some(from) = instance
+                .skin
+                .as_ref()
+                .and_then(|skin| skin.from_placement.as_deref())
+            {
+                self.ledger
+                    .charge_buffer(1, size_of::<(Option<&str>, &str)>())?;
+                targets.skin_dependencies.push((name, from));
+                targets.live_skin(name, self.ledger)?;
+            } else if !folded
+                && !instance.needs_link()
+                && source.is_some_and(|source| self.shape(source).kind == ShapeKind::External)
+            {
+                targets.live_skin(name, self.ledger)?;
+            }
             if let Some(joint) = &instance.joint {
                 validate_joint_bodies(instance, joint, scope.parent)
                     .map_err(|error| path.attribute(group, error, self.ledger))?;
@@ -143,9 +189,12 @@ impl<'recipe> Graph<'recipe, '_, '_> {
             let mut children = targets.scope(Some(instance));
             if let Some(source) = source {
                 if children.folded
-                    && let Some(skin) = &instance.skin
+                    && let Some(skeleton) = instance
+                        .skin
+                        .as_ref()
+                        .and_then(|skin| skin.skeleton.as_deref())
                 {
-                    children.remember(&skin.skeleton, true, self.ledger)?;
+                    children.remember(skeleton, true, self.ledger)?;
                 }
                 self.collect_source(source, depth, targets, &mut children)?;
             }
@@ -173,7 +222,11 @@ impl<'recipe> Graph<'recipe, '_, '_> {
     ) -> Result<(), ModelError> {
         self.step()?;
         self.ledger.check_depth(depth)?;
-        let children = self.shape(source).children;
+        let shape = self.shape(source);
+        if shape.kind == ShapeKind::External && !scope.folded {
+            targets.has_external = true;
+        }
+        let children = shape.children;
         if matches!(children, Children::None) {
             return Ok(());
         }
@@ -218,10 +271,16 @@ impl<'recipe> Graph<'recipe, '_, '_> {
                 targets
                     .placement(names[0], None, self.ledger)
                     .map_err(|error| error.at_definition(owner))?;
+                if !scope.folded && self.shape(target).kind == ShapeKind::External {
+                    targets.live_skin(names[0], self.ledger)?;
+                }
                 self.collect_member_source(target, depth + 1, targets, scope)?;
                 targets
                     .placement(names[1], None, self.ledger)
                     .map_err(|error| error.at_definition(owner))?;
+                if !scope.folded && self.shape(child).kind == ShapeKind::External {
+                    targets.live_skin(names[1], self.ledger)?;
+                }
                 let nested = usize::from(names != [None; 2]);
                 self.collect_member_source(child, depth + 1 + nested, targets, scope)
             }
@@ -252,6 +311,18 @@ impl<'recipe> Graph<'recipe, '_, '_> {
 }
 
 impl<'recipe> Targets<'recipe> {
+    fn live_skin(
+        &mut self,
+        name: Option<&'recipe str>,
+        ledger: &mut ModelLedger,
+    ) -> Result<(), ModelError> {
+        if let Some(name) = name {
+            charge_map_entry::<&str, ()>(ledger)?;
+            self.live_skins.insert(name);
+        }
+        Ok(())
+    }
+
     fn scope(&mut self, parent: Option<&'recipe InstanceNode>) -> Scope<'recipe> {
         let id = self.next_scope;
         self.next_scope += 1;
@@ -306,6 +377,9 @@ impl<'recipe> Targets<'recipe> {
 
     fn require(&self, name: &str, ledger: &mut ModelLedger) -> Result<(), ModelError> {
         if let Some((placement, joint)) = name.split_once('/') {
+            if !joint.is_empty() && self.live_skins.contains(placement) {
+                return Ok(());
+            }
             if let Some(skeleton) = self.named_skins.get(placement) {
                 ledger.charge_work(skeleton.joints.len())?;
                 if skeleton.joints.iter().any(|entry| entry.name == joint) {
@@ -327,7 +401,7 @@ impl<'recipe> Targets<'recipe> {
                     )));
                 }
                 Some(false) => return Ok(()),
-                None if placement => return Ok(()),
+                None if placement || self.has_external => return Ok(()),
                 None => {}
             }
         }

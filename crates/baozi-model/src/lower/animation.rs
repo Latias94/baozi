@@ -23,9 +23,8 @@ impl SceneLowerer<'_> {
         let mut clips = Clips::default();
         for track in tracks {
             self.control.check()?;
-            let node = self.animation_target(&track.target)?;
             let channel = self
-                .track_channel(node, track)
+                .track_channel(track)
                 .map_err(|err| err.at_node(&track.target))?;
             clips.push(track.clip.as_deref(), &track.target, channel)?;
             if let TrackValues::Rotation(values) = &track.values
@@ -61,11 +60,29 @@ impl SceneLowerer<'_> {
         Ok(())
     }
 
-    fn track_channel(
-        &mut self,
-        node: NodeId,
-        track: &AnimationTrackDef,
-    ) -> Result<AnimationChannel, ModelError> {
+    fn track_channel(&mut self, track: &AnimationTrackDef) -> Result<AnimationChannel, ModelError> {
+        let interpolation = match track.interpolation {
+            TrackInterpolation::Linear => AnimationInterpolation::Linear,
+            TrackInterpolation::Step => AnimationInterpolation::Step,
+            TrackInterpolation::Slerp => AnimationInterpolation::Slerp,
+        };
+        if let TrackValues::MorphWeight { channel, values } = &track.values {
+            self.ledger.charge_work(values.len())?;
+            track.validate_morph()?;
+            let (instance, target_index) = self.resolve_morph_track(&track.target, channel)?;
+            self.ledger
+                .charge_buffer(values.len(), size_of::<f64>() + size_of::<f32>())?;
+            return Ok(AnimationChannel::new(
+                AnimationTarget::SparseMorphWeight {
+                    instance,
+                    target_index,
+                },
+                interpolation,
+                track.timestamps.clone(),
+                AnimationValues::Scalar(values.clone()),
+            ));
+        }
+        let node = self.animation_target(&track.target)?;
         let (target, values) = match &track.values {
             TrackValues::AxisAngleDeg { axis, angles_deg } => {
                 return self.axis_angle_track(node, track, *axis, angles_deg);
@@ -89,14 +106,9 @@ impl SceneLowerer<'_> {
                         AnimationTarget::NodeScale(node),
                         AnimationValues::Vec3(values.clone()),
                     ),
-                    _ => unreachable!("angle tracks are expanded separately"),
+                    _ => unreachable!("angle and morph tracks use separate sample handling"),
                 }
             }
-        };
-        let interpolation = match track.interpolation {
-            TrackInterpolation::Linear => AnimationInterpolation::Linear,
-            TrackInterpolation::Step => AnimationInterpolation::Step,
-            TrackInterpolation::Slerp => AnimationInterpolation::Slerp,
         };
         Ok(AnimationChannel::new(
             target,

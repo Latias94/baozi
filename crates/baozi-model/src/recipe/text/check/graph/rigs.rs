@@ -4,11 +4,14 @@ use crate::rig::{JointDef, SkinBindDef, WeightStrategy, invalid};
 
 impl Graph<'_, '_, '_> {
     pub(super) fn validate_skin(&mut self, skin: &SkinBindDef) -> Result<(), ModelError> {
+        let Some(name) = &skin.skeleton else {
+            return Ok(());
+        };
         let skeleton = self
             .recipe
             .skeletons
-            .get(&skin.skeleton)
-            .ok_or_else(|| unknown("skeleton", &skin.skeleton))?;
+            .get(name)
+            .ok_or_else(|| unknown("skeleton", name))?;
         let joints = &skeleton.joints;
         match &skin.weights {
             WeightStrategy::Rigid { joint } => self.require_weight_joint(joints, joint),

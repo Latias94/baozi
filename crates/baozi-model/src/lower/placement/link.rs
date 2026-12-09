@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use baozi_core::{
     GeometryRoleFlags, KinematicJointKind, MeshInstanceId, Node, NodeId, RigidBodyKind,
-    RigidBodyPhysics,
 };
 
+use super::mesh::MeshInput;
 use super::{
     Context, LinkGeometryRole, RigScope, SceneLowerer, core_matrix, core_trs, has_scale,
     node_matrix, placement_path, placement_scale,
@@ -16,12 +16,18 @@ use crate::external::{DEFAULT_MATERIAL_SLOT, extract_link_solid};
 use crate::material::MaterialSlotId;
 use crate::math::{IDENTITY, Mat4D, Vec3D, det3, dot, invert_affine, length, mul, scale, trs};
 use crate::physics::inertia;
-use crate::recipe::{RigidBodyDef, validate_rigid_body_scale};
+use crate::recipe::validate_rigid_body_scale;
 
 mod mass;
 
 pub(super) use mass::LinkMass;
+pub(in crate::lower) use mass::PendingRigidBody;
 use mass::{material_density, primitive_density};
+
+pub(super) enum EmittedMesh {
+    Ready(Option<MeshInstanceId>),
+    Pending(NodeId),
+}
 
 impl SceneLowerer<'_> {
     pub(crate) fn validate_joint_bodies(&mut self) -> Result<(), ModelError> {
@@ -238,13 +244,13 @@ impl SceneLowerer<'_> {
         Ok((context, id))
     }
 
-    pub(super) fn emit_link<'a>(
+    pub(super) fn emit_link(
         &mut self,
         placement: &Placement,
-        link: &'a Link,
+        link: &Link,
         context: &Context<'_>,
         anonymous: &mut usize,
-    ) -> Result<Option<LinkMass<'a>>, ModelError> {
+    ) -> Result<Option<LinkMass>, ModelError> {
         let mut mass = link
             .rigid_body
             .as_ref()
@@ -286,70 +292,13 @@ impl SceneLowerer<'_> {
         Ok(mass)
     }
 
-    pub(super) fn finish_link(
-        &mut self,
-        body: &RigidBodyDef,
-        pivot: bool,
-        context: &Context<'_>,
-        mass: Option<LinkMass<'_>>,
-    ) -> Result<(), ModelError> {
-        let node = context.parent.expect("link node");
-        let physics = if body.virtual_inertia {
-            let mut physics =
-                RigidBodyPhysics::new(body.kind, 1e-4, [0.0; 3], [1e-8, 1e-8, 1e-8, 0.0, 0.0, 0.0]);
-            physics.virtual_inertia = true;
-            physics
-        } else if let Some(mut mass) = mass {
-            if pivot {
-                for &child in &self.scene[node].children {
-                    mass.collect_parts(
-                        (&self.scene, &self.mass_definitions),
-                        child,
-                        &IDENTITY,
-                        context.depth,
-                        &mut self.ledger,
-                        self.control,
-                    )?;
-                }
-                if mass.parts.is_empty() && body.kind == RigidBodyKind::Dynamic {
-                    let message = if body.mass_kg.is_none() {
-                        "dynamic pivot is missing rigid_body.mass_kg and has no child geometry to compute mass and inertia"
-                    } else {
-                        "dynamic pivot requires solid child geometry to compute inertia"
-                    };
-                    return Err(invalid(message));
-                }
-            }
-            mass.finish(&mut self.ledger, self.control)?
-        } else {
-            RigidBodyPhysics::new(body.kind, 0.0, [0.0; 3], [0.0; 6])
-        };
-        if !physics.is_valid() {
-            return Err(invalid("link has invalid mass, center of mass or inertia"));
-        }
-        self.scene[node].rigid_body = Some(physics);
-        self.ledger.charge_buffer(
-            body.disable_collision_with.len(),
-            size_of::<(NodeId, String)>(),
-        )?;
-        self.pending_collision_filters
-            .try_reserve(body.disable_collision_with.len())
-            .map_err(|_| overflow())?;
-        for name in &body.disable_collision_with {
-            self.control.check()?;
-            self.ledger.charge_memory(name.len())?;
-            self.pending_collision_filters.push((node, name.clone()));
-        }
-        Ok(())
-    }
-
     fn link_shape(
         &mut self,
         placement: &Placement,
         context: Context<'_>,
         role: LinkGeometryRole,
         anonymous: &mut usize,
-        mass: &mut Option<LinkMass<'_>>,
+        mass: &mut Option<LinkMass>,
     ) -> Result<(), ModelError> {
         self.control.check()?;
         self.ledger.check_depth(context.depth)?;
@@ -369,16 +318,26 @@ impl SceneLowerer<'_> {
                 mass,
             )?;
         } else {
-            let instance = self.emit_shape(placement, &context, &local, Some(role))?;
+            let context = Context {
+                track_mass_sources: context.track_mass_sources
+                    || (context.live_skin.is_some() && mass.is_some()),
+                ..context
+            };
+            let mesh = self.emit_shape(placement, &context, &local, Some(role))?;
             if let Some(mass) = mass {
-                self.link_mass_part(
-                    mass,
-                    &placement.value,
-                    &local,
-                    instance,
-                    material,
-                    context.path,
-                )?;
+                match mesh {
+                    EmittedMesh::Ready(instance) => self.link_mass_part(
+                        mass,
+                        &placement.value,
+                        &local,
+                        instance,
+                        material,
+                        context.path,
+                    )?,
+                    EmittedMesh::Pending(host) => {
+                        mass.defer_parts(host, context.depth, &mut self.ledger)?;
+                    }
+                }
             }
         }
         Ok(())
@@ -390,21 +349,29 @@ impl SceneLowerer<'_> {
         context: &Context<'_>,
         geometry_exact: &Mat4D,
         link_role: Option<LinkGeometryRole>,
-    ) -> Result<Option<MeshInstanceId>, ModelError> {
+    ) -> Result<EmittedMesh, ModelError> {
+        if let Some(binding) = context.live_skin
+            && link_role != Some(LinkGeometryRole::Collision)
+            && matches!(placement.value.shape, Shape::Polygon(..) | Shape::Solid(_))
+        {
+            let host =
+                self.defer_skin_mesh(binding, placement, context, geometry_exact, link_role)?;
+            return Ok(EmittedMesh::Pending(host));
+        }
         let first = self.scene.mesh_instances.len();
-        let instance = self.emit_geometry(placement, context, geometry_exact, link_role)?;
+        let instance = self.emit_geometry(
+            MeshInput::from(placement),
+            context,
+            geometry_exact,
+            link_role,
+            None,
+        )?;
         if context.track_mass_sources
             && let Some(definition) = &placement.value.definition
         {
-            let indices = first..self.scene.mesh_instances.len();
-            self.ledger
-                .charge_buffer(indices.len(), size_of::<(usize, Arc<str>)>() + 32)?;
-            for index in indices {
-                self.control.check()?;
-                self.mass_definitions.insert(index, Arc::clone(definition));
-            }
+            self.remember_mass_sources(first, definition)?;
         }
-        Ok(instance)
+        Ok(EmittedMesh::Ready(instance))
     }
 
     fn link_parts(
@@ -413,7 +380,7 @@ impl SceneLowerer<'_> {
         context: Context<'_>,
         role: LinkGeometryRole,
         anonymous: &mut usize,
-        mass: &mut Option<LinkMass<'_>>,
+        mass: &mut Option<LinkMass>,
     ) -> Result<(), ModelError> {
         for (index, part) in parts.iter().enumerate() {
             self.control.check()?;
@@ -447,14 +414,7 @@ impl SceneLowerer<'_> {
                     },
                 )?;
                 if let Some(mass) = mass {
-                    mass.collect_parts(
-                        (&self.scene, &self.mass_definitions),
-                        first,
-                        &IDENTITY,
-                        child.depth,
-                        &mut self.ledger,
-                        self.control,
-                    )?;
+                    mass.defer_parts(first, child.depth, &mut self.ledger)?;
                 }
                 continue;
             }
@@ -480,25 +440,23 @@ impl SceneLowerer<'_> {
                 let world = mul(&child.exact, &part.value.mat);
                 self.publish_sockets(part, &path, &world)?;
             }
-            let skin = if role != LinkGeometryRole::Collision
-                && let Some(bind) = &part.skin
-            {
+            let (skin, live_skin, use_parent_skin) = if role != LinkGeometryRole::Collision {
                 let node = child.parent.expect("link node");
                 let frame = &child.exact_node_frame;
-                Some(self.bind_skin(
-                    RigScope::Link(node),
-                    node,
-                    part.name.as_deref(),
-                    bind,
-                    frame,
-                    frame,
-                )?)
+                let (skin, live_skin) =
+                    self.placement_skin(part, &child, RigScope::Link(node), frame)?;
+                (skin, live_skin, part.skin.is_none())
             } else {
-                None
+                (None, None, false)
             };
             let child = Context {
-                skin: skin.as_ref().or(child.skin),
-                skin_can_end_at_link: skin.is_some() || child.skin_can_end_at_link,
+                skin: if use_parent_skin {
+                    child.skin
+                } else {
+                    skin.as_ref()
+                },
+                live_skin,
+                skin_can_end_at_link: part.skin.is_some() || child.skin_can_end_at_link,
                 ..child
             };
             let mut nested_index = 0;
@@ -510,7 +468,7 @@ impl SceneLowerer<'_> {
 
     fn link_mass_part(
         &mut self,
-        mass: &mut LinkMass<'_>,
+        mass: &mut LinkMass,
         value: &Evaluated,
         local: &Mat4D,
         instance: Option<MeshInstanceId>,
@@ -616,7 +574,7 @@ impl SceneLowerer<'_> {
     }
 }
 
-fn relative_frame(parent: &Mat4D, child: &Mat4D) -> Result<Mat4D, ModelError> {
+pub(super) fn relative_frame(parent: &Mat4D, child: &Mat4D) -> Result<Mat4D, ModelError> {
     // Subtract the origins before multiplying by the inverse linear transform.
     // This retains small translation residuals even far from the world origin.
     let mut parent = *parent;

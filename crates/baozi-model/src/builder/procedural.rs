@@ -320,7 +320,7 @@ impl InstanceNode {
         self
     }
 
-    /// Instantiates a skeleton and binds this placement's mesh to it.
+    /// Binds this placement's mesh to a recipe skeleton or a live external skin.
     pub fn skinned(mut self, skin: SkinBindDef) -> Self {
         self.skin = Some(skin);
         self
@@ -409,6 +409,7 @@ pub(super) fn normalize_assets(recipe: &mut Recipe) -> Result<(), ModelError> {
 }
 
 pub(super) fn normalize_skin(skin: &mut SkinBindDef) -> Result<(), ModelError> {
+    skin.validate_source()?;
     match &mut skin.weights {
         WeightStrategy::AxisGradient { axis, stops, .. } => normalize_numbers(
             axis.iter_mut()

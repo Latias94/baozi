@@ -32,6 +32,7 @@ pub(super) static TRACK_VALUES: RecordDescriptor = RecordDescriptor::external(&[
     external!("scale", array(&fixed(3, &F32))),
     external!("axis_angle_deg", rec(R::AxisAngle)),
     external!("euler_deg", rec(R::Euler)),
+    external!("morph_weight", rec(R::MorphWeight)),
 ]);
 
 pub(super) static AXIS_ANGLE: RecordDescriptor =
@@ -40,6 +41,14 @@ pub(super) static AXIS_ANGLE: RecordDescriptor =
 pub(super) static EULER: RecordDescriptor = RecordDescriptor::plain(&[
     req("order", tokens(&["xyz", "xzy", "yxz", "yzx", "zxy", "zyx"])),
     req("values", array(&fixed(3, &DEGREES))),
+]);
+
+pub(super) static MORPH_WEIGHT: RecordDescriptor = RecordDescriptor::plain(&[
+    req(
+        "channel",
+        STRING.with_description("Morph target name, optionally qualified by mesh name or ordinal"),
+    ),
+    req("values", array(&F32)),
 ]);
 
 const CHANNEL_FIELD: FieldDescriptor = req("channel", rec(R::Channel));

@@ -371,6 +371,71 @@ fn placement_setters_distinguish_authored_generated_joint_and_ambiguous_names() 
 }
 
 #[test]
+fn edits_validate_external_bindings_and_morph_tracks_without_assets() {
+    let baseline = revision(json!([{"op":"replace_recipe","recipe":{
+        "schema_version":1,
+        "defs":{
+            "body":{"op":"external_part","logical_ref":"avatar.glb"},
+            "panel":{"op":"box","size":[1,1,1]}
+        },
+        "roots":[{"name":"avatar","source":"body","morph_weights":{"smile":0.5}}]
+    }}]));
+    let mount = json!({"op":"upsert_root","target":"append","root":{
+        "source":"panel","name":"coat","skin":{
+            "from_placement":"avatar","weights":{"kind":"rigid","joint":"arm"}
+        }
+    }});
+    let candidate = run(
+        json!([
+            mount,
+            {"op":"upsert_animation","animation":{"target":"avatar/face","timestamps":[0,1],
+             "values":{"morph_weight":{"channel":"smile","values":[0,1]}}}},
+            {"op":"upsert_animation","animation":{"target":"avatar/arm","timestamps":[0],
+             "values":{"translation":[[0,0,0]]}}}
+        ]),
+        Some(&baseline),
+    )
+    .unwrap();
+    let mounted = candidate
+        .finish(Default::default(), Default::default())
+        .unwrap();
+    assert_eq!(
+        mounted
+            .recipe(&ModelBudget::default())
+            .unwrap()
+            .animations
+            .len(),
+        2
+    );
+    let error = run(
+        json!([{"op":"remove_root","target":{"name":"avatar"}}]),
+        Some(&mounted),
+    )
+    .unwrap_err();
+    assert!(error.message.contains("unknown placement"), "{error}");
+
+    let mut invalid = mount;
+    invalid["root"]["skin"]
+        .as_object_mut()
+        .unwrap()
+        .remove("from_placement");
+    let error = run(
+        json!([
+            {"op":"upsert_def","name":"panel","def":{"op":"box","size":[1,1,1]}},
+            invalid
+        ]),
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("exactly one of skeleton and from_placement"),
+        "{error}"
+    );
+}
+
+#[test]
 fn patch_handles_default_leaves_and_pointer_escapes() {
     let recipe = run(json!([
         {"op":"upsert_def","name":"sub.div","def":{"op":"subdivide","source":"body","levels":1}},

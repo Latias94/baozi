@@ -18,6 +18,7 @@ mod assembly;
 mod geometry;
 mod instances;
 mod mating;
+mod morphs;
 mod normals;
 mod placement;
 mod precision;
@@ -52,6 +53,9 @@ pub(crate) struct SceneLowerer<'control> {
     meshes_by_source: instances::MeshCache,
     joint_names: BTreeSet<String>,
     rig_targets: rig::RigTargets,
+    pending_skin_bindings: Vec<placement::PendingSkinBinding>,
+    pending_rigid_bodies: Vec<placement::PendingRigidBody>,
+    mesh_bind_frames: BTreeMap<NodeId, Mat4D>,
     pub(crate) skeletons: Arc<crate::rig::ValidatedSkeletons>,
 }
 
@@ -81,6 +85,9 @@ impl<'control> SceneLowerer<'control> {
             meshes_by_source: Default::default(),
             joint_names: BTreeSet::new(),
             rig_targets: rig::RigTargets::default(),
+            pending_skin_bindings: Vec::new(),
+            pending_rigid_bodies: Vec::new(),
+            mesh_bind_frames: BTreeMap::new(),
             skeletons: Default::default(),
         }
     }
@@ -95,8 +102,25 @@ impl<'control> SceneLowerer<'control> {
         }
     }
 
-    fn animation_target(&self, name: &str) -> Result<NodeId, ModelError> {
-        let joint = self.rig_targets.resolve(name, &self.scene)?;
+    fn remember_mass_sources(
+        &mut self,
+        first: usize,
+        definition: &Arc<str>,
+    ) -> Result<(), ModelError> {
+        let indices = first..self.scene.mesh_instances.len();
+        self.ledger
+            .charge_buffer(indices.len(), size_of::<(usize, Arc<str>)>() + 32)?;
+        for index in indices {
+            self.control.check()?;
+            self.mass_definitions.insert(index, Arc::clone(definition));
+        }
+        Ok(())
+    }
+
+    fn animation_target(&mut self, name: &str) -> Result<NodeId, ModelError> {
+        let joint = self
+            .rig_targets
+            .resolve(name, &self.scene, &mut self.ledger, self.control)?;
         let placement = self.named.get(name).copied();
         if joint.is_some() && placement.is_some() {
             return Err(ModelError::new(

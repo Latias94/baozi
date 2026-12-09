@@ -118,7 +118,18 @@ pub(super) static JOINT: RecordDescriptor = RecordDescriptor::plain(&[
 ]);
 
 pub(super) static SKIN: RecordDescriptor = RecordDescriptor::plain(&[
-    req("skeleton", STRING.with_bare_name(SkeletonRef)),
+    nullable("skeleton", STRING.with_bare_name(SkeletonRef)).exactly_one("skin_source"),
+    nullable(
+        "from_placement",
+        STRING.with_description("Placement providing a live external skin"),
+    )
+    .exactly_one("skin_source"),
+    nullable(
+        "skin_index",
+        USIZE.with_description(
+            "Zero-based skin ordinal for a placement containing multiple external skins",
+        ),
+    ),
     req("weights", rec(R::Weights)),
 ]);
 

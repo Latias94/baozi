@@ -85,8 +85,12 @@ fn animation_and_motion_targets_resolve_against_the_placed_scene() {
     check(recipe.clone()).unwrap();
 
     recipe["animations"][0] = track("ghost");
+    // A bare target can be a joint that will only be known when the asset is loaded.
+    check(recipe.clone()).unwrap();
+    let mut procedural = recipe.clone();
+    procedural["defs"]["assembly"]["target"] = json!("mesh");
     assert_eq!(
-        check(recipe.clone()).unwrap_err().kind,
+        check(procedural).unwrap_err().kind,
         ModelErrorKind::UnknownReference
     );
     recipe["animations"][0] = track("arm");

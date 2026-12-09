@@ -54,15 +54,15 @@ fn operations_match_the_registry_snapshots() {
         [
             (
                 "node_ops",
-                "fd9cb79f9f0f64c63eff49ecffd15754fbcfadeb02e287fadbd1d306aa446b81"
+                "0b9879cf88277aba2d56fcb9e8e47a8a637c6b9039c78273c618392fb5e79f45"
             ),
             (
                 "edit_ops",
-                "cfee28b7a740d38423c1e4fdcfd95873e3cae1383b1ea1c51325e2b6bf4f3fcc"
+                "cdacdc1cc2b72b8680ca1afa4c89b1de5044d4d203cff36cd17d861e70cab75b"
             ),
             (
                 "tools",
-                "6f047883a6f93deb34d9b4bde115b8656c2799550ad6f91e15d6b3699309e3cc"
+                "c345cd32d19d4114f45ed389eab34b40a8434819208c59a55ccfad7195afada7"
             ),
         ]
     );
@@ -212,6 +212,46 @@ fn describe_placement_exposes_site_inertia_and_actuator_fields() {
         assert_eq!(slot["type"], "number");
         assert!(slot["description"].as_str().unwrap().contains(unit));
     }
+}
+
+#[test]
+fn describe_exposes_named_morphs_and_the_exclusive_external_skin_source() {
+    let placement = registry::describe(Some("upsert_root")).unwrap();
+    let defs = &placement["edit_ops"][0]["schema"]["$defs"];
+    let overrides = &defs["placement"]["properties"]["morph_weights"];
+    assert_eq!(overrides["type"], "object");
+    assert_eq!(overrides["additionalProperties"]["type"], "number");
+    assert_eq!(
+        overrides["additionalProperties"]["x-baozi-unit"],
+        "unitless"
+    );
+    assert_eq!(overrides["default"], json!({}));
+    let skin = &defs["skin"];
+    assert_eq!(skin["required"], json!(["weights"]));
+    assert_eq!(
+        skin["properties"]["from_placement"]["anyOf"][0]["type"],
+        "string"
+    );
+    assert_eq!(
+        skin["properties"]["skin_index"]["anyOf"][0]["type"],
+        "integer"
+    );
+    let choices = &skin["allOf"][0]["oneOf"];
+    assert_eq!(choices[0]["required"], json!(["skeleton"]));
+    assert_eq!(choices[1]["required"], json!(["from_placement"]));
+
+    let animation = registry::describe(Some("upsert_animation")).unwrap();
+    let variants = animation["edit_ops"][0]["schema"]["$defs"]["animation"]["properties"]["values"]
+        ["oneOf"]
+        .as_array()
+        .unwrap();
+    let morph = variants
+        .iter()
+        .find_map(|variant| variant["properties"].get("morph_weight"))
+        .unwrap();
+    assert_eq!(morph["required"], json!(["channel", "values"]));
+    assert_eq!(morph["properties"]["channel"]["type"], "string");
+    assert_eq!(morph["properties"]["values"]["items"]["type"], "number");
 }
 
 #[test]

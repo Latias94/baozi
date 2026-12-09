@@ -411,6 +411,10 @@ pub struct InstanceNode {
     /// Optional skeletal binding for a single mesh placement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<SkinBindDef>,
+    /// Named morph weight overrides for this occurrence of a mesh or external asset.
+    /// Use `mesh/morph` or `#mesh_ordinal/morph` to select a mesh instance explicitly.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub morph_weights: BTreeMap<String, f64>,
     /// Optional rigid-body parameters for this link.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rigid_body: Option<RigidBodyDef>,
@@ -445,6 +449,7 @@ impl InstanceNode {
             children: Vec::new(),
             attach: None,
             skin: None,
+            morph_weights: BTreeMap::new(),
             rigid_body: None,
             joint: None,
             collision: None,
@@ -463,7 +468,17 @@ impl InstanceNode {
         self.rigid_body.is_some() || self.joint.is_some() || self.collision.is_some() || self.site
     }
 
-    pub(crate) fn validate_pivot(&self) -> Result<(), ModelError> {
+    pub(crate) fn validate_fields(&self) -> Result<(), ModelError> {
+        if let Some(skin) = &self.skin {
+            skin.validate_source()?;
+        }
+        for (channel, &weight) in &self.morph_weights {
+            if channel.is_empty() || !weight.is_finite() || !(weight as f32).is_finite() {
+                return Err(crate::rig::invalid(format!(
+                    "morph_weights requires a nonempty channel and a finite f32 weight, got {channel:?}: {weight}"
+                )));
+            }
+        }
         if self.site
             && (self.name.as_deref().is_none_or(str::is_empty)
                 || self.source.is_some()
@@ -483,6 +498,8 @@ impl InstanceNode {
             "attach"
         } else if self.skin.is_some() {
             "skin"
+        } else if !self.morph_weights.is_empty() {
+            "morph_weights"
         } else if self.material.is_some() {
             "material"
         } else {
