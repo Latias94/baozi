@@ -171,6 +171,7 @@ fn sample_record(kind: R, variant: Option<&VariantDescriptor>, full: bool, depth
                 (MutualExclusionGroup::AtMostOne(_), true) => members.next_back(),
                 (MutualExclusionGroup::AtMostOne(_), false) => None,
                 (_, false) => members.next(),
+                (other, true) => panic!("unexpected field group {other:?}"),
             };
             if picked.is_none_or(|picked| picked.name != field.name) {
                 continue;
@@ -223,6 +224,7 @@ fn sample_slot(slot: &SlotDescriptor, full: bool, depth: usize) -> Value {
             sample_record(kind, variant, full, depth + 1)
         }
         FieldShape::AnyOf(slots) => sample_slot(&slots[0], full, depth),
+        other => panic!("unexpected field shape {other:?}"),
     }
 }
 
@@ -249,6 +251,7 @@ fn sample_scalar(width: ScalarWidth, constraint: ValueConstraint, full: bool) ->
         (ScalarWidth::U64, true) => json!(u64::MAX),
         (ScalarWidth::I64, true) => json!(i64::MAX),
         (_, false) => json!(bound.unwrap_or(1.0) as u64),
+        (other, true) => panic!("unexpected scalar width {other:?}"),
     }
 }
 
@@ -262,6 +265,7 @@ fn hint_value(hint: DefaultHint) -> Value {
         DefaultHint::Vector(value) => json!(value),
         DefaultHint::EmptyArray => json!([]),
         DefaultHint::EmptyObject => json!({}),
+        other => panic!("unexpected default hint {other:?}"),
     }
 }
 
@@ -447,6 +451,7 @@ fn record_descriptors_match_the_wire_fields() {
             | R::CompileProfile
             | R::RootTarget
             | R::ExistingRootTarget => (), // Verified against the edit payload contract below.
+            other => panic!("unexpected record kind {other:?}"),
         }
     }
 }

@@ -408,6 +408,7 @@ fn walk(
         | FaceSelector::Tag(_)
         | FaceSelector::Unpainted
         | FaceSelector::AreaGt(_) => {}
+        _ => return Err(super::invalid_edit("unsupported face selector")),
     }
     path.truncate(len);
     Ok(())

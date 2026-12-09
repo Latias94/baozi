@@ -101,6 +101,7 @@ fn record_schema(kind: RecordKind) -> Value {
             }
             json!({"oneOf": variants})
         }
+        _ => json!({"not": {}}),
     }
 }
 
@@ -160,6 +161,7 @@ fn fields_schema<'a>(
                 schema["anyOf"] = json!(choices);
             }
             MutualExclusionGroup::AtLeastOne(_) => all_of.push(json!({"anyOf": choices})),
+            _ => return json!({"not": {}}),
         }
     }
     if !all_of.is_empty() {
@@ -180,14 +182,14 @@ pub(in crate::registry) fn field_schema(field: &FieldDescriptor) -> Value {
     if field.nullable && field.slot.shape != FieldShape::Null {
         schema = nullable_value(schema);
     }
-    if let Some(default) = field.default_hint {
-        schema["default"] = default_value(default);
+    if let Some(default) = field.default_hint.and_then(default_value) {
+        schema["default"] = default;
     }
     schema
 }
 
-fn default_value(default: DefaultHint) -> Value {
-    match default {
+fn default_value(default: DefaultHint) -> Option<Value> {
+    Some(match default {
         DefaultHint::Null => Value::Null,
         DefaultHint::Bool(value) => json!(value),
         DefaultHint::Unsigned(value) => json!(value),
@@ -196,7 +198,8 @@ fn default_value(default: DefaultHint) -> Value {
         DefaultHint::Vector(value) => json!(value),
         DefaultHint::EmptyArray => json!([]),
         DefaultHint::EmptyObject => json!({}),
-    }
+        _ => return None,
+    })
 }
 
 pub(in crate::registry) fn slot_schema(slot: &SlotDescriptor) -> Value {
@@ -216,6 +219,7 @@ pub(in crate::registry) fn slot_schema(slot: &SlotDescriptor) -> Value {
             let variants: Vec<_> = slots.iter().map(slot_schema).collect();
             json!({"anyOf": variants})
         }
+        _ => return json!({"not": {}}),
     };
     match slot.constraint {
         ValueConstraint::None => {}
@@ -251,6 +255,7 @@ pub(in crate::registry) fn slot_schema(slot: &SlotDescriptor) -> Value {
             schema["minItems"] = json!(min);
             schema["maxItems"] = json!(max);
         }
+        _ => return json!({"not": {}}),
     }
     if let Some(description) = slot.description {
         schema["description"] = json!(description);
@@ -274,6 +279,7 @@ fn scalar_schema(width: ScalarWidth, dimension: ValueDimension) -> Value {
         ScalarWidth::I64 => json!({"type": "integer", "minimum": i64::MIN, "maximum": i64::MAX}),
         ScalarWidth::Bool => json!({"type": "boolean"}),
         ScalarWidth::String => json!({"type": "string"}),
+        _ => json!({"not": {}}),
     }
 }
 
@@ -296,8 +302,6 @@ pub(in crate::registry) fn public_dimension(dimension: ValueDimension) -> Dimens
         ValueDimension::Count => Dimension::Count,
         ValueDimension::Text => Dimension::Text,
         ValueDimension::Boolean => Dimension::Boolean,
-        ValueDimension::Other | ValueDimension::AreaSquareMeters | ValueDimension::Seconds => {
-            Dimension::Other
-        }
+        _ => Dimension::Other,
     }
 }

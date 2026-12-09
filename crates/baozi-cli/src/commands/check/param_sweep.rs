@@ -69,6 +69,7 @@ pub(super) fn run(
         RecipeFormat::Json => {
             recipe_input::declarations(std::str::from_utf8(recipe_source_payload(bytes))?)?
         }
+        _ => return Err("unsupported recipe format".into()),
     };
     if declarations.len() > templates.max_params {
         return Err("parameter declarations exceed the template budget".into());

@@ -179,10 +179,8 @@ mod disk {
             "<svg width='2' height='2'><circle cx='1' cy='1' r='1' fill='red'/></svg>";
         fs::write(root.join("dot.svg"), SVG).unwrap();
         fs::write(&module, FIRST_STAGE).unwrap();
-        let control = SessionControl {
-            asset_root: Some(root.clone()),
-            ..Default::default()
-        };
+        let mut control = SessionControl::default();
+        control.asset_root = Some(root.clone());
         let session = Session::new(FsStore::init(&store).unwrap());
         let first = bind_entry(&session, &entry, &control);
         assert_eq!(first.head.commit_seq, 1);
@@ -264,9 +262,10 @@ mod disk {
                         "original-dot.svg".into(),
                         baozi_core::SharedBytes::from(&b"new output"[..]),
                     )],
-                    &SessionControl {
-                        export_root: Some(root.clone()),
-                        ..Default::default()
+                    &{
+                        let mut session_control = SessionControl::default();
+                        session_control.export_root = Some(root.clone());
+                        session_control
                     },
                 )
                 .unwrap_err();

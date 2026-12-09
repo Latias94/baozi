@@ -97,9 +97,10 @@ fn unreal_delivery_remaps_endpoints_and_refreshes_metadata_in_delivery_units() {
     let diagnostics = BaoziSessionHost
         .condition_scene(
             &mut scene,
-            &DeliverySpec {
-                target: DeliveryTarget::Unreal,
-                ..DeliverySpec::default()
+            &{
+                let mut delivery_spec = DeliverySpec::default();
+                delivery_spec.target = DeliveryTarget::Unreal;
+                delivery_spec
             },
             &mut relations,
             &control,
@@ -203,10 +204,11 @@ fn conditioning_preserves_primitive_subjects_and_reports_omitted_warnings() {
     let diagnostics = BaoziSessionHost
         .condition_scene(
             &mut scene,
-            &DeliverySpec {
-                target: DeliveryTarget::Godot,
-                optimize: Some(false),
-                ..DeliverySpec::default()
+            &{
+                let mut delivery_spec = DeliverySpec::default();
+                delivery_spec.target = DeliveryTarget::Godot;
+                delivery_spec.optimize = Some(false);
+                delivery_spec
             },
             &mut Vec::new(),
             &SessionControl::default(),
@@ -246,14 +248,9 @@ fn web_gltf_defaults_to_meshopt_and_strict_export_rejects_losses() {
     ));
     let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
     scene.add_mesh_instance(node, mesh).unwrap();
-    let spec = ExportSpec {
-        filename: "triangle.gltf".into(),
-        ..ExportSpec::default()
-    };
-    let delivery = DeliverySpec {
-        target: DeliveryTarget::Web,
-        ..DeliverySpec::default()
-    };
+    let spec = ExportSpec::new("triangle.gltf");
+    let mut delivery = DeliverySpec::default();
+    delivery.target = DeliveryTarget::Web;
     let control = SessionControl::default();
 
     let exported = BaoziSessionHost

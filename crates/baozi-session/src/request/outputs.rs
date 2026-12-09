@@ -18,6 +18,7 @@ mod render_style;
 /// Color and surface mode for a recipe preview.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum RenderMode {
     /// Neutral shaded clay material.
     #[default]
@@ -60,6 +61,7 @@ impl From<RenderMode> for PreviewMode {
 /// Orthographic view for a single-panel preview.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum RenderView {
     /// Front-right isometric view.
     Iso,
@@ -360,6 +362,7 @@ pub(crate) fn validate_render_outputs(
 /// Encoding of an expanded recipe or template checkout.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum CheckoutRecipeFormat {
     /// Canonical recipe JSON or a JSON envelope containing the template and overrides.
     #[default]
@@ -395,6 +398,7 @@ pub struct CheckoutRecipeSpec {
 /// Output plan shared by verified edits and standalone builds.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
 pub struct BuildOutputs {
     /// Delivery conditioning to apply before auditing and rendering.
     pub delivery: DeliverySpec,
@@ -420,6 +424,7 @@ impl BuildOutputs {
 /// Whether to prepare new outputs or deliver retained artifacts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum BuildAction {
     /// Compile and build without mutating history.
     #[default]
@@ -431,6 +436,7 @@ pub enum BuildAction {
 /// Non-history build or artifact delivery request.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
 pub struct BuildRequest {
     /// Select between generating and delivering artifacts.
     pub action: BuildAction,

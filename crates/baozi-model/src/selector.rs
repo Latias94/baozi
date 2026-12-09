@@ -42,6 +42,7 @@ pub(crate) fn with_recipe_up_axis<T>(axis: UpAxis, run: impl FnOnce() -> T) -> T
 /// Predicate over logical polygon faces.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum FaceSelector {
     /// Matches every logical face.
     All,
@@ -279,6 +280,7 @@ impl FaceSelector {
 /// How an edge selector combines predicates on its two incident faces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum AdjacentFaceMatch {
     /// At least one incident face must match.
     Any,
@@ -290,6 +292,7 @@ pub enum AdjacentFaceMatch {
 /// Construction edges and internal triangulation diagonals are excluded.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum EdgeSelector {
     /// Matches all manifold polygon edges.
     All,
@@ -450,6 +453,7 @@ impl EdgeSelector {
 /// Required cardinality for a selector result.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum SelectorAssertion {
     /// Accepts any number of matches.
     #[default]

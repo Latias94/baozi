@@ -281,10 +281,7 @@ fn chord_tolerance_derives_axis_aligned_subdivisions() {
         assert_eq!(defs["donut"]["minor_segments"], json!(15));
         assert_eq!(defs["explicit"]["segments"], json!(13));
     }
-    let budget = ModelBudget {
-        max_segments: 37,
-        ..ModelBudget::default()
-    };
+    let budget = ModelBudget::default().with_max_segments(37);
     let capped = parse(&fine, &budget).unwrap();
     let prims = serde_json::to_value(&capped.recipe().defs).unwrap();
     assert_eq!(prims["c"]["segments"], json!(24));
@@ -312,10 +309,7 @@ fn chord_tolerance_rejects_invalid_values_and_impossible_budgets() {
             "{option}"
         );
     }
-    let budget = ModelBudget {
-        max_segments: 11,
-        ..budget
-    };
+    let budget = budget.with_max_segments(11);
     let error = parse("bzi 1\nc = cylinder(10mm, 30mm)", &budget).unwrap_err();
     assert_eq!(error.error.kind, ModelErrorKind::BudgetExceeded);
     assert!(parse("bzi 1\nc = cylinder(10mm, 30mm, 8)", &budget).is_ok());

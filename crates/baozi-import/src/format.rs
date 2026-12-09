@@ -31,6 +31,7 @@ impl FormatInfo {
 
 /// How strongly a format plugin recognizes the primary asset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum MatchConfidence {
     /// The probe does not match the format.
     None,
@@ -46,6 +47,7 @@ pub enum MatchConfidence {
 
 /// Controls how a plugin handles recoverable import problems.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ImportMode {
     /// Recover where possible and report diagnostics.
     #[default]

@@ -317,10 +317,7 @@ fn sealed_bore_reports_proxy_containment_even_without_retained_pair_examples() {
 #[test]
 fn sweep_reports_the_cavity_at_the_inserted_pose_and_keeps_the_failed_collision_gate() {
     let (scene, flange, shaft, _) = flange_and_shaft();
-    let mut config = KinematicSweepConfig {
-        samples_per_joint: 2,
-        ..KinematicSweepConfig::default()
-    };
+    let mut config = KinematicSweepConfig::default().with_samples_per_joint(2);
     let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();
     assert!(!report.passed && !report.incomplete);
     assert_eq!(report.pose_evaluations, 3);

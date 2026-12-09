@@ -252,9 +252,11 @@ as OpenUSD dropping sheen factors or STL omitting point geometry are warnings. E
 its exporter code and message. A failed simulation is an error finding.
 
 Use `--check-contacts` to audit visible bodies for contact, near gaps, and penetration at the
-requested pose. `--contact-tolerance METERS` defaults to `0.0001` and `--near-gap METERS`
+requested pose. `--contact-roles all|collider|visual|manufacturing|structural-visual` runs the
+audit with an explicit geometry filter. By default the audit uses a link's colliders when present
+and falls back to its structural visual geometry. `--contact-tolerance METERS` defaults to `0.0001` and `--near-gap METERS`
 defaults to `0.005`. Near gaps are informational unless raised with `--warn-on-near-gap`.
-All three options require `--check-contacts` on `lint`.
+All three options work with either contact audit flag on `lint`.
 Intersections and results the audit cannot certify are errors. Mating declarations found in the
 asset can exempt contact and near gaps, but never intersections.
 
@@ -414,12 +416,17 @@ see the [BZI language reference](../../docs/bzi-language.md#face-operations-and-
   corresponding `override KEY = VALUE`. Remaining parameters use their authored overrides or defaults.
 - `--pack-uvs` uses the same atlas settings as `convert`. Use `--uv-destination replace:0`
   to deliver a packed UV0 on an untextured procedural mesh.
+- `--max-batch-extent METERS` merges compatible nearby placements. `--lightmap-uv` generates
+  missing UV1 channels after batching and preserves existing UVs. Both flags also apply to `convert`.
 - The output extension selects `.glb`, `.gltf`, `.obj`, `.stl`, `.ply`, `.3mf`, `.usdz`, `.usda`,
   `.usdc`, `.urdf`, or `.mjcf`.
   `--target unity|unreal|godot|bevy|web` applies an engine delivery profile.
   Use `--normal-handedness auto|opengl|directx` to control normal-map handling and `--strict` for
   strict import and export loss checks. `opengl` and `directx` require GLB, glTF, or `--target`.
   [Engine delivery profiles](#engine-delivery-profiles)
+- `--usd-physics-dialect core|newton|physx` selects the OpenUSD mimic schema for `build` and
+  `convert`. `core` is the default. Newton and PhysX can encode solver-native couplings for
+  supported joints in USDA, USDC, and USDZ.
 - `--engine auto|exact|robust` selects the boolean engine and defaults to `auto`. Use
   `--check-overlap` for coarse sibling overlap diagnostics or `--no-f32-precision-check` to
   disable the default single-precision geometry check. The check covers every build output format,
@@ -431,7 +438,7 @@ see the [BZI language reference](../../docs/bzi-language.md#face-operations-and-
   to the recipe's parent directory. Both external assets and their nested resources must resolve
   within that root. `FsAssetIo` relies on a stable directory tree throughout the build. Keep
   directories and symlinks in the asset tree in place until the build finishes.
-- `--lint` audits the final scene. `--fail-on`, `--check-contacts`, and `--kinematic-sweep` also
+- `--lint` audits the final scene. `--fail-on`, `--check-contacts`, `--contact-roles`, and `--kinematic-sweep` also
   enable linting. The default threshold is `error`. Use `--fail-on error|warning|info` to set the
   severity that stops publication, including for `condition_external` cleanup diagnostics.
   Contact auditing accepts `--warn-on-near-gap`. The `--contact-tolerance` and `--near-gap` flags
@@ -708,7 +715,9 @@ new companions and restore replaced ones.
 - `--normalize-extent EXTENT` resizes the longest side of the base-pose bounds to a finite, positive extent after coordinate and unit conversion. Without an anchor it scales about the origin. The extent is in meters for glTF and GLB and in scene units for other formats. The operation scales geometry and preserves meters-per-unit metadata. Use `--unit` to select a supported 3MF unit if the source uses a unit that 3MF cannot represent.
 - `--preset none|fast|quality|max|gpu|web` selects a postprocessing preset. `none` is the default. `fast`, `quality`, and `max` use the corresponding real-time and maximum-quality pipelines. `gpu` uses `Pipeline::for_gpu`, including position narrowing, vertex-domain attributes, a four-weight skin limit, and metallic-roughness material fitting. `web` uses the `quality` pipeline with space conversion, optimization, and a 2048-pixel texture cap. For glTF and GLB it defaults to Meshopt and the `web` texture format. For other outputs it defaults to `preserve` and leaves geometry compression off. Both `gpu` and `web` default to glTF axes for glTF, GLB, and OpenUSD, native axes for 3MF, and wgpu space for other outputs. Explicit `--space` and `--unit` override the default where supported. The export loss policy applies after conditioning.
 - `--target unity|unreal|godot|bevy|web` applies an engine delivery profile as described below.
-- `--normal-handedness opengl|directx` selects the convention for tangent-space normals. `directx` inverts green on supported normal maps, including for glTF and GLB. `opengl` preserves green.
+- `--normal-handedness opengl|directx` selects the convention for tangent-space normals. Supported
+  maps flip their sampled Y channel only when their recorded convention differs from the target.
+  Untagged maps are assumed to use OpenGL. Baozi records the convention in glTF and GLB image extras.
 - `--optimize` enables material, graph, and mesh optimization, vertex cache optimization, opaque overdraw optimization, and first-use vertex layout. It triangulates surfaces before optimization for glTF, GLB, STL, and 3MF. Use `--optimize=false` to disable these optimization passes for a preset or engine target.
 - `--pack-uvs` packs UV0 islands before tangent generation, including with `--preset none`.
   `--uv-destination auto` (default) appends a common unbound UV set. `new:N` requires N to be

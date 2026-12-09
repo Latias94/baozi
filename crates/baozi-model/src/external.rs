@@ -60,6 +60,7 @@ pub struct ResolvedExternalAsset {
 
 /// Pixels or SVG markup returned by a trusted asset resolver.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum ResolvedImageSource {
     /// Tightly packed, top-first rows of sRGB RGBA8 with straight linear alpha.
     Rgba8 {

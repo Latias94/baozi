@@ -1,34 +1,36 @@
 //! Normal map conversion between opposing Y-axis conventions.
 
-use baozi_core::{ImageData, Scene, SharedBytes, TextureChannel, TextureRole};
-use baozi_postprocess::{PassContext, PostProcessError, PostProcessPass};
+use baozi_core::{ImageData, NormalMapHandedness, Scene, SharedBytes};
+use baozi_postprocess::{
+    FlipNormalGreen as FlipPass, PassContext, PostProcessError, PostProcessPass,
+};
 
-use crate::{DEFAULT_MAX_OUTPUT_BYTES, DecodeLimits, Rgba, channel_index, png_encode, zeroed};
+use crate::{DecodeLimits, Rgba, channel_index, png_encode};
 
 /// Inverts the sampled Y component of normal and clearcoat normal maps.
 ///
 /// Shared images are flipped once when all their uses agree on a stored Y channel.
 /// Unsupported or ambiguous sources are reported as warnings. Replacements are committed
 /// together after decoding and encoding complete successfully.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FlipNormalGreen {
     limits: DecodeLimits,
-    max_output_bytes: usize,
-}
-
-impl Default for FlipNormalGreen {
-    fn default() -> Self {
-        Self {
-            limits: DecodeLimits::default(),
-            max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
-        }
-    }
+    flip: FlipPass,
 }
 
 impl FlipNormalGreen {
     /// Creates a pass with default per-image decode limits and a 512 MiB output budget.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Converts maps to the requested convention, assuming untagged maps are OpenGL.
+    /// Successfully converted images are tagged so the operation is idempotent.
+    pub fn to_handedness(target: NormalMapHandedness) -> Self {
+        Self {
+            flip: FlipPass::to_handedness(target),
+            ..Self::default()
+        }
     }
 
     /// Sets the limits for each decoded normal map.
@@ -41,14 +43,18 @@ impl FlipNormalGreen {
     /// Sets the aggregate encoded size allowed for replacements in one run.
     #[must_use]
     pub fn with_max_output_bytes(mut self, max_output_bytes: usize) -> Self {
-        self.max_output_bytes = max_output_bytes;
+        self.flip = self.flip.with_max_output_bytes(max_output_bytes);
         self
     }
 }
 
 impl PostProcessPass for FlipNormalGreen {
     fn name(&self) -> &'static str {
-        "flip_normal_green"
+        self.flip.name()
+    }
+
+    fn validate(&self, scene: &Scene) -> Result<(), PostProcessError> {
+        self.flip.validate(scene)
     }
 
     fn run(
@@ -56,110 +62,26 @@ impl PostProcessPass for FlipNormalGreen {
         scene: &mut Scene,
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
-        let usages = image_usages(scene, context)?;
-        let mut replacements = Vec::new();
-        let mut remaining = self.max_output_bytes;
-        for (index, (image, usage)) in scene.images.iter().zip(usages).enumerate() {
-            context.check_cancelled()?;
-            let y_lane = match usage.normal_y {
-                NormalY::Unused => continue,
-                NormalY::Shared(lane) if !usage.non_normal => lane,
-                _ => {
-                    context.warn_with_code(
-                        self.name(),
-                        "image.normal_flip_skipped_mixed",
-                        format!(
-                            "image {index} has non-normal uses or conflicting normal Y channels"
-                        ),
-                    );
-                    continue;
-                }
-            };
-            let Some(channel) = y_lane.and_then(channel_index) else {
-                context.warn_with_code(
-                    self.name(),
-                    "image.normal_flip_skipped_constant",
-                    format!("image {index} has no stored channel for the normal Y component"),
-                );
-                continue;
-            };
-            let Some(rgba) = png_encode::decode_source(&image.data, self.limits, context)? else {
-                context.warn_with_code(
-                    self.name(),
-                    "image.normal_flip_skipped_unsupported",
-                    format!("image {index} has an unsupported or external normal map source"),
-                );
-                continue;
-            };
-            let bytes = flip_png(rgba, channel, &mut remaining, context)?;
-            replacements.try_reserve(1)?;
-            replacements.push((index, bytes));
-        }
-        context.check_cancelled()?;
-        for (index, bytes) in replacements {
-            let data = &mut scene.images[index].data;
-            let uri = match data {
-                ImageData::Encoded { uri, .. } => uri.take(),
-                _ => None,
-            };
-            *data = ImageData::Encoded {
-                bytes,
-                media_type: Some("image/png".into()),
-                uri,
-            };
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-struct ImageUsage {
-    normal_y: NormalY,
-    non_normal: bool,
-}
-
-#[derive(Clone, Copy, Default)]
-enum NormalY {
-    #[default]
-    Unused,
-    Shared(Option<TextureChannel>),
-    Conflicting,
-}
-
-fn image_usages(
-    scene: &Scene,
-    context: &PassContext<'_>,
-) -> Result<Vec<ImageUsage>, PostProcessError> {
-    context.check_cancelled()?;
-    let mut usages = zeroed::<ImageUsage>(scene.images.len())?;
-    for material in &scene.materials {
-        context.check_cancelled()?;
-        for binding in &material.bindings {
-            context.check_cancelled()?;
-            let usage = scene
-                .texture(binding.texture)
-                .and_then(|texture| usages.get_mut(texture.image.index()))
-                .ok_or_else(|| {
-                    PostProcessError::invalid(
-                        "material binding refers to a missing texture or image",
-                    )
-                })?;
-            if matches!(
-                binding.role,
-                TextureRole::Normal | TextureRole::ClearcoatNormal
-            ) {
-                let y_lane = binding.swizzle.as_slice().get(1).copied();
-                usage.normal_y = match usage.normal_y {
-                    NormalY::Unused => NormalY::Shared(y_lane),
-                    NormalY::Shared(previous) if previous == y_lane => NormalY::Shared(y_lane),
-                    _ => NormalY::Conflicting,
+        self.flip
+            .run_with_converter(scene, context, |image, channel, memory, output, context| {
+                let Some(channel) = channel_index(channel) else {
+                    return Ok(None);
                 };
-            } else {
-                usage.non_normal = true;
-            }
-        }
+                let limits = self
+                    .limits
+                    .with_max_pixel_bytes(self.limits.max_pixel_bytes.min(memory));
+                let Some(rgba) = png_encode::decode_source(&image.data, limits, context)? else {
+                    return Ok(None);
+                };
+                let mut remaining = output.min(memory.saturating_sub(rgba.bytes.len()));
+                let bytes = flip_png(rgba, channel, &mut remaining, context)?;
+                Ok(Some(ImageData::Encoded {
+                    bytes,
+                    media_type: Some("image/png".into()),
+                    uri: None,
+                }))
+            })
     }
-    Ok(usages)
 }
 
 fn flip_png(

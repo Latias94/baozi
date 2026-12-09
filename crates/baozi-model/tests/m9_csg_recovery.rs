@@ -13,10 +13,7 @@ use baozi_model::mesh::{EdgeMarks, Face, FaceId, PolyMesh, VertId};
 use baozi_model::primitives::make_box;
 use baozi_model::{ModelBudget, ModelErrorKind, ModelLedger, NormalWeighting};
 
-const CONTROL: CsgControl<'static> = CsgControl {
-    cancel: None,
-    deadline: None,
-};
+const CONTROL: CsgControl<'static> = CsgControl::new(None, None);
 
 fn ledger() -> ModelLedger {
     ModelLedger::new(&ModelBudget::default())

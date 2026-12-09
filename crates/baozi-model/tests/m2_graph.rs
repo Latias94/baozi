@@ -22,10 +22,7 @@ fn compile(recipe: &Recipe) -> Result<CompiledModel, ModelError> {
     compile_recipe(
         recipe,
         &ModelBudget::default(),
-        &CompileOptions {
-            validate_f32_export_precision: true,
-            ..Default::default()
-        },
+        &CompileOptions::default().with_f32_export_precision_validation(true),
         &mut NoopAssetResolver,
         CsgControl::default(),
     )
@@ -200,11 +197,12 @@ fn unreachable_m2_defs_are_billed_without_building_geometry() {
     let build = |max_nodes| {
         compile_recipe(
             &recipe,
-            &ModelBudget {
-                max_nodes,
-                max_vertices: 0,
-                max_triangles: 0,
-                ..Default::default()
+            &{
+                let mut budget = ModelBudget::default();
+                budget.max_nodes = max_nodes;
+                budget.max_vertices = 0;
+                budget.max_triangles = 0;
+                budget
             },
             &CompileOptions::default(),
             &mut NoopAssetResolver,

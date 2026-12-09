@@ -96,27 +96,31 @@ pub(super) fn parse_bzi(
 }
 
 pub(super) fn model_text_error(error: TextError) -> ModelError {
-    let loop_iterations: Vec<_> = error
+    let loop_iterations = error
         .iteration_context()
         .iter()
-        .map(|&(_, index)| iteration_index(index))
-        .collect();
+        .map(|(_, index)| index.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
     let position = error.position;
     let mut error = error.into_model_error();
     if let Some(position) = position {
         error.message = format!("{}:{}: {}", position.line, position.column, error.message);
     }
     if !loop_iterations.is_empty() {
-        write!(error.message, " (loop iterations {loop_iterations:?})")
+        write!(error.message, " (loop iterations [{loop_iterations}])")
             .expect("writing to String cannot fail");
     }
     error
 }
 
-fn iteration_index(index: LoopIterValue) -> i128 {
+fn iteration_index(index: LoopIterValue) -> PyResult<i128> {
     match index {
-        LoopIterValue::Signed(value) => i128::from(value),
-        LoopIterValue::Unsigned(value) => i128::from(value),
+        LoopIterValue::Signed(value) => Ok(i128::from(value)),
+        LoopIterValue::Unsigned(value) => Ok(i128::from(value)),
+        _ => Err(PyValueError::new_err(
+            "unsupported BZI loop iteration value",
+        )),
     }
 }
 
@@ -324,7 +328,7 @@ fn severity(level: TextDiagnosticSeverity) -> &'static str {
     match level {
         TextDiagnosticSeverity::Info => "info",
         TextDiagnosticSeverity::Warning => "warning",
-        TextDiagnosticSeverity::Error => "error",
+        _ => "error",
     }
 }
 
@@ -347,12 +351,10 @@ fn check_report(py: Python<'_>, report: TextCheckReport) -> PyResult<Bound<'_, P
         diagnostic.set_item("byte_span", span)?;
         diagnostic.set_item("line", row.location.map(|position| position.line))?;
         diagnostic.set_item("column", row.location.map(|position| position.column))?;
-        let iterations = PyList::new(
-            py,
-            row.loop_iterations
-                .into_iter()
-                .map(|(name, index)| (name, iteration_index(index))),
-        )?;
+        let iterations = PyList::empty(py);
+        for (name, index) in row.loop_iterations {
+            iterations.append((name, iteration_index(index)?))?;
+        }
         diagnostic.set_item("loop_iterations", iterations)?;
         diagnostic.set_item("hint", row.hint)?;
         diagnostics.append(diagnostic)?;

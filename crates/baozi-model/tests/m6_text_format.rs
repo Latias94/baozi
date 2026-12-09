@@ -367,10 +367,7 @@ fn enforces_independent_output_token_depth_and_memory_limits() {
         format_recipe_bzi(&recipe, &budget, &limits).unwrap().len(),
         len
     );
-    let short_memory = ModelBudget {
-        max_memory_bytes: len - 1,
-        ..budget
-    };
+    let short_memory = budget.with_max_memory_bytes(len - 1);
     assert_eq!(
         format_recipe_bzi(&recipe, &short_memory, &limits)
             .unwrap_err()
@@ -436,10 +433,7 @@ fn counts_lowered_json_before_reserving_formatted_output() {
     // and decoded document, with insufficient memory for the larger BZI output.
     let name = "{".repeat(2048);
     let template = format!(r#"{{"schema_version":1,"name":"{name}"}}"#);
-    let budget = ModelBudget {
-        max_memory_bytes: 2 * template.len() + 512,
-        ..ModelBudget::default()
-    };
+    let budget = ModelBudget::default().with_max_memory_bytes(2 * template.len() + 512);
     let mut limits = TextParseBudget::for_model(&budget);
     let overrides = BTreeMap::new();
     let error = format_template_bzi(&template, &overrides, &budget, &limits).unwrap_err();
@@ -486,11 +480,9 @@ fn does_not_double_bill_recipe_stage_bytes_or_nodes() {
         .build()
         .unwrap();
     recipe.name = Some("x".repeat(2048));
-    let budget = ModelBudget {
-        max_recipe_bytes: recipe.to_canonical_json().unwrap().len(),
-        max_nodes: recipe.defs.len() + recipe.roots.len(),
-        ..ModelBudget::default()
-    };
+    let mut budget = ModelBudget::default();
+    budget.max_recipe_bytes = recipe.to_canonical_json().unwrap().len();
+    budget.max_nodes = recipe.defs.len() + recipe.roots.len();
     let limits = TextParseBudget::for_model(&budget);
     let source = format_recipe_bzi(&recipe, &budget, &limits).unwrap();
     assert_identity(&recipe, &parse(&source, &budget, &limits).resolved.recipe);
@@ -500,10 +492,7 @@ fn does_not_double_bill_recipe_stage_bytes_or_nodes() {
 fn borrowed_template_bytes_stay_charged_during_readback() {
     let template = r#"{"schema_version":1,"params":{},"name":"seed"}"#;
     let padded = format!("{}{template}", " ".repeat(8192));
-    let budget = ModelBudget {
-        max_memory_bytes: padded.len() + 512,
-        ..ModelBudget::default()
-    };
+    let budget = ModelBudget::default().with_max_memory_bytes(padded.len() + 512);
     let limits = TextParseBudget::for_model(&budget);
     let overrides = BTreeMap::new();
     format_template_bzi(template, &overrides, &budget, &limits).unwrap();

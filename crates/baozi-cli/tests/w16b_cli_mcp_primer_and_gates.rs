@@ -157,18 +157,15 @@ fn broken_disk_module_keeps_mcp_reachable_and_accepts_a_verified_repair() {
     let log = server.call("history", json!({"action":"log", "limit":1}), false);
     assert_eq!(log["data"]["commits"][0]["action"], "undo");
     assert_eq!(log["head"], undo["head"]);
-    let status = server.call("query", json!({"action":"status"}), true);
+    let status = server.call("query", json!({"action":"status"}), false);
     assert_eq!(status["head"], undo["head"]);
-    assert_eq!(
-        status["data"]["diagnostics"],
-        observed["data"]["diagnostics"]
-    );
-    assert_eq!(fs::read_to_string(&module).unwrap(), broken);
+    assert_eq!(status["data"]["diagnostics"], Value::Null);
+    assert_eq!(fs::read_to_string(&module).unwrap(), rotor(10));
     server.finish(0);
 
     let mut server = mcp_stdio::Server::start(dir, &["--recipe", "main.bzi"]);
     server.init("2025-03-26");
-    let status = server.call("query", json!({"action":"status"}), true);
+    let status = server.call("query", json!({"action":"status"}), false);
     assert_eq!(status["head"], undo["head"]);
     let redo = server.call(
         "history",
@@ -176,7 +173,7 @@ fn broken_disk_module_keeps_mcp_reachable_and_accepts_a_verified_repair() {
         false,
     );
     assert_eq!(redo["head"]["recipe_rev"], synced["head"]["recipe_rev"]);
-    assert_eq!(fs::read_to_string(&module).unwrap(), broken);
+    assert_eq!(fs::read_to_string(&module).unwrap(), rotor(20));
 
     let malformed = json!({"request_id":"malformed-repair", "expected_head":"force_latest",
         "ops":[{"op":"write_module", "path":"./rotor.bzi", "content":broken}]});

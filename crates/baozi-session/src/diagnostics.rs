@@ -8,6 +8,7 @@ use crate::{SessionReceipt, store::sha256_hex};
 /// Severity in ascending order for verification thresholds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum FindingSeverity {
     /// An informational observation.
     Info,
@@ -23,7 +24,7 @@ impl From<baozi_import::Severity> for FindingSeverity {
         match value {
             baozi_import::Severity::Info => Self::Info,
             baozi_import::Severity::Warning => Self::Warning,
-            baozi_import::Severity::Error => Self::Error,
+            _ => Self::Error,
         }
     }
 }
@@ -33,7 +34,7 @@ impl From<ExternalCleanupSeverity> for FindingSeverity {
         match value {
             ExternalCleanupSeverity::Info => Self::Info,
             ExternalCleanupSeverity::Warning => Self::Warning,
-            ExternalCleanupSeverity::Error => Self::Error,
+            _ => Self::Error,
         }
     }
 }
@@ -65,6 +66,7 @@ pub struct ContactEndpoint {
 /// Structured attribution of a finding to the producing data.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum DiagnosticSubject {
     /// The scene or operation as a whole.
     Scene,
@@ -291,6 +293,7 @@ impl From<&Finding> for GateFailure {
 /// How much a receipt can establish about the change in findings.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum DeltaMode {
     /// Both finding sets are complete and share a verified profile and baseline.
     Delta,

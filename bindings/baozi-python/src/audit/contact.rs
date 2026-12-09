@@ -309,8 +309,8 @@ impl From<&CorePair> for ContactPairReport {
                 ContactClassification::Disjoint => "disjoint",
                 ContactClassification::Contact => "contact",
                 ContactClassification::NearGap => "near_gap",
-                ContactClassification::Unknown => "unknown",
                 ContactClassification::Intersecting => "intersecting",
+                _ => "unknown",
             },
             min_surface_distance_m: pair.min_surface_distance_m,
             containment_clearance_m: pair.containment_clearance_m,
@@ -322,6 +322,7 @@ impl From<&CorePair> for ContactPairReport {
                 ContactUnknownReason::DegenerateGeometry => "degenerate_geometry",
                 ContactUnknownReason::NumericIndeterminate => "numeric_indeterminate",
                 ContactUnknownReason::UnsupportedPrimitive => "unsupported_primitive",
+                _ => "unknown",
             }),
             error_bound_m: pair.error_bound_m,
         }

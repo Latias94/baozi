@@ -64,6 +64,7 @@ impl TagInterner {
 /// How planar UVs respond to scaling.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum UvScaleMode {
     /// Keep the texture attached to the source geometry.
     #[default]
@@ -118,6 +119,7 @@ fn stretch(tangent: Vec3D, placed: Vec3D) -> f64 {
 
 /// Part provenance in the owning mesh's origin namespace.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OriginSet {
     /// A source face which can inherit the name of its definition.
     #[default]
@@ -217,6 +219,7 @@ impl FaceMeta {
 /// Metallic-roughness material used by a recipe.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
 pub struct MaterialDef {
     /// Linear RGBA base color in `[0, 1]`.
     pub base_color: [f32; 4],
@@ -454,6 +457,7 @@ impl MaterialDef {
 /// Alpha coverage and straight-alpha blending for a recipe material.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum AlphaModeDef {
     /// Ignore the sampled alpha.
     #[default]

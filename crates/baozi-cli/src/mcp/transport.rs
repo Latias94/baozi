@@ -169,10 +169,8 @@ pub(super) fn serve(
         match receiver.recv_timeout(POLL) {
             Ok(work) => {
                 let bytes = work.encode(active, batch_budget(limit), |job| {
-                    let control = SessionControl {
-                        cancellation: job.token.clone(),
-                        ..control.clone()
-                    };
+                    let mut control = control.clone();
+                    control.cancellation = job.token.clone();
                     dispatch::execute(job.method, job.params.as_deref(), session, &control, roots)
                 })?;
                 if let Some(bytes) = bytes {

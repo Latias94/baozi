@@ -159,10 +159,7 @@ fn nesting_budget_skips_unresolved_pairs_and_keeps_repairs_to_isolated_shells() 
         ),
         // Enough for three bounds and their overlap queries, with little work left for faces.
         (
-            PostProcessBudget {
-                max_nesting_work: 24,
-                ..default_budget
-            },
+            default_budget.with_max_nesting_work(24),
             0,
             2,
             "fix_normals.budget_exhausted",

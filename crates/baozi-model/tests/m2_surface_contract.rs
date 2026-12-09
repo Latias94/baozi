@@ -357,10 +357,7 @@ fn validation_checks_uvs_cancellation_and_work_budget() {
 
     let cancel = CancellationToken::new();
     cancel.cancel();
-    let mut ledger = ModelLedger::new(&ModelBudget {
-        max_triangles: 1,
-        ..Default::default()
-    });
+    let mut ledger = ModelLedger::new(&ModelBudget::default().with_max_triangles(1));
     assert_eq!(
         mesh.validate_surface_mesh(&mut ledger, Some(&cancel))
             .unwrap_err()

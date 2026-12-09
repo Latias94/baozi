@@ -180,6 +180,7 @@ pub(crate) fn model(py: Python<'_>, error: ModelError) -> PyErr {
         Cancelled => "model.cancelled",
         DeadlineExceeded => "model.deadline_exceeded",
         SceneValidation => "model.scene_validation",
+        _ => "model.failed",
     };
     let display = error.to_string();
     let exception = match error.kind {

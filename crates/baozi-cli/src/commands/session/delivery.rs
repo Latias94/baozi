@@ -12,7 +12,7 @@ use crate::cli::session::{
 };
 use crate::cli::{
     EngineTarget, NormalHandedness as NormalArg, RenderLayout, RenderMode as ModeArg,
-    RenderView as ViewArg,
+    RenderView as ViewArg, UsdPhysicsDialectArg, is_usd_output,
 };
 use crate::commands::{Outcome, render};
 
@@ -21,17 +21,16 @@ use super::{CliSession, Invocation, OpenMode, Reply, edit, history, invalid};
 type Result<T> = std::result::Result<T, SessionError>;
 
 pub(super) fn target(target: Option<EngineTarget>) -> DeliverySpec {
-    DeliverySpec {
-        target: match target {
-            None => DeliveryTarget::None,
-            Some(EngineTarget::Unity) => DeliveryTarget::Unity,
-            Some(EngineTarget::Unreal) => DeliveryTarget::Unreal,
-            Some(EngineTarget::Godot) => DeliveryTarget::Godot,
-            Some(EngineTarget::Bevy) => DeliveryTarget::Bevy,
-            Some(EngineTarget::Web) => DeliveryTarget::Web,
-        },
-        ..DeliverySpec::default()
-    }
+    let mut spec = DeliverySpec::default();
+    spec.target = match target {
+        None => DeliveryTarget::None,
+        Some(EngineTarget::Unity) => DeliveryTarget::Unity,
+        Some(EngineTarget::Unreal) => DeliveryTarget::Unreal,
+        Some(EngineTarget::Godot) => DeliveryTarget::Godot,
+        Some(EngineTarget::Bevy) => DeliveryTarget::Bevy,
+        Some(EngineTarget::Web) => DeliveryTarget::Web,
+    };
+    spec
 }
 
 pub(super) fn build(
@@ -43,6 +42,8 @@ pub(super) fn build(
             target: engine,
             normal_handedness,
             uv,
+            spatial,
+            usd_physics_dialect,
             bake_at,
             embed_mating_metadata,
         } = args.delivery;
@@ -53,6 +54,8 @@ pub(super) fn build(
             NormalArg::Directx => NormalHandedness::Directx,
         };
         delivery.embed_mating_metadata = embed_mating_metadata;
+        delivery.max_batch_extent = spatial.max_batch_extent;
+        delivery.lightmap_uv = spatial.lightmap_uv;
         uv.apply_session(&mut delivery);
         let bake = bake_at
             .map(|seconds| edit::at_time(seconds, args.verify.pose.clip.as_deref()))
@@ -66,17 +69,27 @@ pub(super) fn build(
             || verify.kinematic_sweep.is_some()
             || verify.contact_config != ContactConfig::default())
         .then_some(verify);
-        let plan = output_plan(cli, args.outputs, bake)?;
-        let request = BuildRequest {
-            revision: history::revision(cli, args.at.as_deref())?,
-            lint,
-            pose,
-            delivery,
-            renders: plan.renders,
-            exports: plan.exports,
-            materialize: plan.materialize,
-            ..BuildRequest::default()
-        };
+        let mut plan = output_plan(cli, args.outputs, bake)?;
+        if usd_physics_dialect != UsdPhysicsDialectArg::Core {
+            let mut selected = false;
+            for export in &mut plan.exports {
+                if export.format_hint().is_some_and(is_usd_output) {
+                    export.usd_physics_dialect = usd_physics_dialect.into();
+                    selected = true;
+                }
+            }
+            if !selected {
+                return Err(invalid("--usd-physics-dialect requires OpenUSD output"));
+            }
+        }
+        let mut request = BuildRequest::default();
+        request.revision = history::revision(cli, args.at.as_deref())?;
+        request.lint = lint;
+        request.pose = pose;
+        request.delivery = delivery;
+        request.renders = plan.renders;
+        request.exports = plan.exports;
+        request.materialize = plan.materialize;
         Reply::receipt(cli.execute(SessionRequest::Build(request))?)
     })
 }
@@ -91,17 +104,15 @@ pub(super) fn checkout(
             .collect::<Vec<_>>();
         let (names, spec) = locations(cli, &paths, args.overwrite)?;
         let mut names = names.into_iter();
-        let request = BuildRequest {
-            revision: history::revision(cli, args.at.as_deref())?,
-            checkout_recipe: Some(CheckoutRecipeSpec {
-                filename: names.next().expect("checkout requests a filename"),
-                template: args.template,
-                asset_lock_filename: names.next(),
-                format: args.format.into(),
-            }),
-            materialize: Some(spec),
-            ..BuildRequest::default()
-        };
+        let mut request = BuildRequest::default();
+        request.revision = history::revision(cli, args.at.as_deref())?;
+        request.checkout_recipe = Some(CheckoutRecipeSpec {
+            filename: names.next().expect("checkout requests a filename"),
+            template: args.template,
+            asset_lock_filename: names.next(),
+            format: args.format.into(),
+        });
+        request.materialize = Some(spec);
         Reply::receipt(cli.execute(SessionRequest::Build(request))?)
     })
 }
@@ -142,13 +153,11 @@ pub(super) fn retained(
             }
             (vec![id], spec)
         };
-        let request = BuildRequest {
-            action: BuildAction::Materialize,
-            revision,
-            artifact_ids,
-            materialize: Some(spec),
-            ..BuildRequest::default()
-        };
+        let mut request = BuildRequest::default();
+        request.action = BuildAction::Materialize;
+        request.revision = revision;
+        request.artifact_ids = artifact_ids;
+        request.materialize = Some(spec);
         Reply::receipt(cli.execute(SessionRequest::Build(request))?)
     })
 }
@@ -211,11 +220,10 @@ pub(super) fn output_plan(
     let exports = names
         .by_ref()
         .take(export_count)
-        .map(|filename| ExportSpec {
-            filename,
-            format: None,
-            bake_at: bake_at.clone(),
-            compress: None,
+        .map(|filename| {
+            let mut spec = ExportSpec::new(filename);
+            spec.bake_at = bake_at.clone();
+            spec
         })
         .collect();
     let renders = names

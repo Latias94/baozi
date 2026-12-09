@@ -144,7 +144,7 @@ pub(super) fn params(source: &str) -> Vec<BziParamDto> {
         CsgControl::default(),
     )
     .into_iter()
-    .map(|param| {
+    .filter_map(|param| {
         let (kind, unit) = match (param.dimension, param.kind) {
             (ValueDimension::LengthMeters, _) => ("length", Some("m")),
             (ValueDimension::AngleDegrees, _) => ("angle", Some("deg")),
@@ -153,8 +153,9 @@ pub(super) fn params(source: &str) -> Vec<BziParamDto> {
             (_, ParamKind::Uint) => ("uint", None),
             (_, ParamKind::Bool) => ("bool", None),
             (_, ParamKind::String) => ("string", None),
+            _ => return None,
         };
-        BziParamDto {
+        Some(BziParamDto {
             name: param.name,
             kind,
             unit,
@@ -163,7 +164,7 @@ pub(super) fn params(source: &str) -> Vec<BziParamDto> {
             effective_json: param_json(param.effective_value),
             min: param_json(param.min),
             max: param_json(param.max),
-        }
+        })
     })
     .collect()
 }

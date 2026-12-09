@@ -163,10 +163,8 @@ slot = box(1m, 3m, 1m) | translate([-15m, 0m, 0m])
 result = body | difference(slot | array_linear {count: 16, step: [2m, 0m, 0m]})
 root {source: result}
 "#;
-    let mut budget = ModelBudget {
-        max_csg_ops: 16,
-        ..ModelBudget::default()
-    };
+    let mut budget = ModelBudget::default();
+    budget.max_csg_ops = 16;
     let model = compile(source, &budget).unwrap();
     assert_eq!(model.stats.usage.csg_ops, 16);
     close(closed_mesh(&model).signed_volume(), 448.0);

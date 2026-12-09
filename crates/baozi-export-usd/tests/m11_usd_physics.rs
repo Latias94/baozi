@@ -903,10 +903,8 @@ fn usdz_visual_fallback_colliders_intersect_during_sweep() {
             .iter()
             .all(|collision| collision.pose_label != "rest" && collision.is_direct_joint_neighbor)
     );
-    let config = KinematicSweepConfig {
-        exempt_direct_joint_neighbors: true,
-        ..KinematicSweepConfig::default()
-    };
+    let mut config = KinematicSweepConfig::default();
+    config.exempt_direct_joint_neighbors = true;
     let exempt = analyze_kinematic_sweep(&restored, &config, None).unwrap();
     assert!(!exempt.incomplete && exempt.passed);
 }

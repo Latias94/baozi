@@ -25,6 +25,7 @@ pub trait ImportOption: Any + Send + Sync + 'static {}
 /// Set this with [`ImportOptions::with_gltf_strict_preset`] and select [`ImportMode::Strict`].
 /// Explicit numeric tolerances in the glTF options take precedence.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GltfStrictPreset {
     /// Uses the numeric checks of Khronos `glTF-Validator 2.0.0-dev.3.10`.
     #[default]
@@ -100,6 +101,7 @@ impl CustomPropertiesOptions {
 /// Clones share the cancellation token, progress callback, host pool, and existing typed
 /// values. Replacing a setting on a clone leaves the original options intact.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct ImportOptions {
     mode: ImportMode,
     image_load_policy: ImageLoadPolicy,

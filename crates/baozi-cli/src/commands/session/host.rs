@@ -75,10 +75,8 @@ impl SessionHost for CliHost {
             return BaoziSessionHost.export_scene(scene, spec, delivery, strict, control);
         };
         // Preserve the exporter's sibling references, and move its entire bundle together.
-        let sibling = ExportSpec {
-            filename: name.into(),
-            ..spec.clone()
-        };
+        let mut sibling = spec.clone();
+        sibling.filename = name.into();
         let mut output =
             BaoziSessionHost.export_scene(scene, &sibling, delivery, strict, control)?;
         output.assets.primary_name = format!("{parent}/{}", output.assets.primary_name);

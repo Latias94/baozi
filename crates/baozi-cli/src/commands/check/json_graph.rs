@@ -61,10 +61,7 @@ mod tests {
         let canonical = resolved.recipe.to_canonical_json().unwrap();
         let exact_limit = parsed.recipe_bytes + canonical.len();
 
-        let budget = ModelBudget {
-            max_recipe_bytes: exact_limit,
-            ..budget
-        };
+        let budget = budget.with_max_recipe_bytes(exact_limit);
         let report = check(bytes, &[], &budget, &templates, control, 1);
         assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
         assert_eq!(
@@ -74,10 +71,7 @@ mod tests {
         assert_eq!(report.stats.usage.recipe_bytes, exact_limit);
         assert!(report.stats.usage.memory_bytes > parsed.memory_bytes + canonical.len());
 
-        let tight_bytes = ModelBudget {
-            max_recipe_bytes: exact_limit - 1,
-            ..budget
-        };
+        let tight_bytes = budget.clone().with_max_recipe_bytes(exact_limit - 1);
         let failed = check(bytes, &[], &tight_bytes, &templates, control, 1);
         assert_eq!(failed.diagnostics[0].code, "json.budget_exceeded");
         assert!(failed.lowered_digest.is_none());
@@ -87,10 +81,7 @@ mod tests {
             report.stats.usage.memory_bytes
         );
 
-        let tight_memory = ModelBudget {
-            max_memory_bytes: report.stats.usage.memory_bytes - 1,
-            ..budget
-        };
+        let tight_memory = budget.with_max_memory_bytes(report.stats.usage.memory_bytes - 1);
         let failed = check(bytes, &[], &tight_memory, &templates, control, 1);
         assert_eq!(failed.diagnostics[0].code, "json.budget_exceeded");
         assert!(failed.lowered_digest.is_none());

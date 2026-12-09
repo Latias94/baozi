@@ -120,7 +120,7 @@ mod tests {
     fn model_eval_support_exercises_success_without_a_header_in_the_seed() {
         let seed = b"part = box(1, 2, 3)\nroot {source: part}";
         let recipe = exercise_bzi(seed).unwrap();
-        assert_eq!(recipe.roots[0].source, "part");
+        assert_eq!(recipe.roots[0].source.as_deref(), Some("part"));
     }
 
     #[test]

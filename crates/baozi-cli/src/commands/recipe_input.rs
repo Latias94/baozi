@@ -75,6 +75,7 @@ pub(super) fn dependency_references(
                 .resolved
                 .recipe
         }
+        _ => return Err("unsupported recipe format".into()),
     };
     let mut model_parts = BTreeSet::new();
     let mut images = BTreeSet::new();
@@ -188,6 +189,7 @@ pub(super) fn compile_file(
             *resolved_params = parsed.resolved.resolved_params;
             Ok((compiled?, uses_cleanup))
         }
+        _ => Err("unsupported recipe format".into()),
     }
 }
 
@@ -214,6 +216,12 @@ pub(super) fn read(
         match format {
             RecipeFormat::Json => json_limit,
             RecipeFormat::BziText => bzi_limit,
+            _ => {
+                return Err(SessionError::new(
+                    SessionErrorKind::UnsupportedFeature,
+                    "unsupported recipe format",
+                ));
+            }
         }
     };
     if metadata.len() > limit as u64 {
@@ -294,10 +302,7 @@ pub(super) fn has_extension(path: &Path, extension: &str) -> bool {
 }
 
 pub(super) fn control(cancellation: &CancellationToken) -> CsgControl<'_> {
-    CsgControl {
-        cancel: Some(cancellation),
-        deadline: None,
-    }
+    CsgControl::new(Some(cancellation), None)
 }
 
 fn probe_format(

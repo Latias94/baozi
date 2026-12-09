@@ -91,10 +91,8 @@ fn formatting_does_not_run_asserts_but_rejects_syntax_errors() {
 fn model_and_text_limits_and_cancellation_are_enforced() {
     let source = "bzi 1\np=box(1,2,3)";
     let budget = ModelBudget::default();
-    let limits = TextParseBudget {
-        max_formatted_bytes: source.len(),
-        ..TextParseBudget::default()
-    };
+    let mut limits = TextParseBudget::default();
+    limits.max_formatted_bytes = source.len();
     assert_eq!(
         format_source_bzi(source, &budget, &limits)
             .unwrap_err()
@@ -109,10 +107,7 @@ fn model_and_text_limits_and_cancellation_are_enforced() {
             source,
             &budget,
             &TextParseBudget::default(),
-            CsgControl {
-                cancel: Some(&cancel),
-                ..CsgControl::default()
-            },
+            CsgControl::new(Some(&cancel), None),
         )
         .unwrap_err()
         .error

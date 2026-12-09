@@ -22,10 +22,7 @@ fn compile(source: &str, parsed: &ParsedBziRecipe) -> Result<CompiledModel, Text
     parsed.compile(
         source,
         &ModelBudget::default(),
-        &CompileOptions {
-            validate_f32_export_precision: true,
-            ..Default::default()
-        },
+        &CompileOptions::default().with_f32_export_precision_validation(true),
         &mut NoopAssetResolver,
         CsgControl::default(),
     )
@@ -423,33 +420,33 @@ fn patterns_primitives_and_booleans_are_bounded_by_the_model_ledger() {
     for (expression, budget, resource) in [
         (
             "circle(3mm, 64)",
-            ModelBudget {
-                max_segments: 32,
-                ..Default::default()
-            },
+            ModelBudget::default().with_max_segments(32),
             "segments",
         ),
         (
             "pattern_linear_2d(circle(3mm), 4, [8mm, 0mm])",
-            ModelBudget {
-                max_profile_points: 100,
-                ..Default::default()
+            {
+                let mut budget = ModelBudget::default();
+                budget.max_profile_points = 100;
+                budget
             },
             "points",
         ),
         (
             "pattern_polar_2d(translate_2d(circle(3mm), 10mm, 0), 4)",
-            ModelBudget {
-                max_instances: 3,
-                ..Default::default()
+            {
+                let mut budget = ModelBudget::default();
+                budget.max_instances = 3;
+                budget
             },
             "instances",
         ),
         (
             "union_2d(rect(20mm,10mm), circle(3mm))",
-            ModelBudget {
-                max_csg_ops: 0,
-                ..Default::default()
+            {
+                let mut budget = ModelBudget::default();
+                budget.max_csg_ops = 0;
+                budget
             },
             "CSG operations",
         ),

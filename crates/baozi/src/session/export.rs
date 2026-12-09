@@ -5,7 +5,7 @@ use crate::{Diagnostic, Scene, Severity};
 
 use super::{
     DeliveryCompression, DeliverySpec, DeliveryTarget, ExportSpec, HostDiagnostics, HostExport,
-    SessionControl, SessionError, SessionErrorKind, mating,
+    SessionControl, SessionError, SessionErrorKind, UsdPhysicsDialect, mating,
 };
 
 #[cfg(feature = "export-gltf")]
@@ -64,6 +64,12 @@ pub(super) fn export_scene(
         ));
     }
     let gltf = format.id == "gltf";
+    if format.id != "usd" && spec.usd_physics_dialect != UsdPhysicsDialect::Core {
+        return Err(SessionError::new(
+            SessionErrorKind::InvalidRequest,
+            "usd_physics_dialect requires OpenUSD output",
+        ));
+    }
     let default_compression = if gltf && delivery.target == DeliveryTarget::Web {
         DeliveryCompression::Meshopt
     } else {
@@ -96,10 +102,25 @@ pub(super) fn export_scene(
             DeliveryCompression::None => GltfCompression::None,
             DeliveryCompression::Quantize => GltfCompression::Quantized,
             DeliveryCompression::Meshopt => GltfCompression::Meshopt,
+            _ => {
+                return Err(SessionError::new(
+                    SessionErrorKind::UnsupportedFeature,
+                    "unsupported geometry compression",
+                ));
+            }
         };
         exporter
             .with_option(compression)
             .with_option(GltfBufferLayout::Embedded)
+    } else {
+        exporter
+    };
+    #[cfg(feature = "export-usd")]
+    let exporter = if format.id == "usd" {
+        use crate::export::UsdExportOptions;
+
+        exporter
+            .with_option(UsdExportOptions::default().with_physics_dialect(spec.usd_physics_dialect))
     } else {
         exporter
     };

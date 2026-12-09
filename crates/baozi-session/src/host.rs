@@ -3,6 +3,7 @@ use baozi_eval::audit::ImageAuditInput;
 use baozi_eval::preview::{PreviewImage, PreviewMode, PreviewTextures};
 use baozi_eval::{ContactMatingExemption, ScenePose};
 use baozi_export::ExportedAssets;
+pub use baozi_export::UsdPhysicsDialect;
 use baozi_import::{
     AssetIo, AssetPath, Diagnostic, ImportError, ImportErrorKind, ImportOptions, ObservedAsset,
     Severity,
@@ -18,6 +19,7 @@ use crate::{PoseRequest, SessionControl, SessionError, SessionErrorKind};
 /// A named asset bundle to encode from a session scene.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct ExportSpec {
     /// Sibling filename for the primary encoded asset.
     pub filename: String,
@@ -28,9 +30,31 @@ pub struct ExportSpec {
     /// Override delivery compression for this export.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compress: Option<DeliveryCompression>,
+    /// Physics schema for OpenUSD joint mimic couplings. Defaults to core UsdPhysics.
+    #[serde(
+        default,
+        skip_serializing_if = "usd_dialect::is_core",
+        with = "usd_dialect"
+    )]
+    pub usd_physics_dialect: UsdPhysicsDialect,
 }
 
 impl ExportSpec {
+    /// Requests the encoding inferred from a sibling filename.
+    pub fn new(filename: impl Into<String>) -> Self {
+        Self {
+            filename: filename.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Selects the physics dialect for this OpenUSD output.
+    #[must_use]
+    pub const fn with_usd_physics_dialect(mut self, dialect: UsdPhysicsDialect) -> Self {
+        self.usd_physics_dialect = dialect;
+        self
+    }
+
     /// Returns the explicit format or the filename extension used for delivery.
     pub fn format_hint(&self) -> Option<&str> {
         self.format.as_deref().or_else(|| {
@@ -41,9 +65,35 @@ impl ExportSpec {
     }
 }
 
+mod usd_dialect {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::UsdPhysicsDialect;
+
+    pub(super) fn is_core(dialect: &UsdPhysicsDialect) -> bool {
+        *dialect == UsdPhysicsDialect::Core
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        dialect: &UsdPhysicsDialect,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(dialect.as_str())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<UsdPhysicsDialect, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
 /// Engine conventions for delivery conditioning.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum DeliveryTarget {
     /// Keep the scene's authored conventions.
     #[default]
@@ -63,19 +113,21 @@ pub enum DeliveryTarget {
 /// Normal map green-channel convention.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum NormalHandedness {
     /// Select the convention from the target and output format.
     #[default]
     Auto,
-    /// Preserve the authored OpenGL +Y convention.
+    /// Convert to the OpenGL +Y convention.
     Opengl,
-    /// Flip normal map green channels to DirectX −Y.
+    /// Convert to the DirectX −Y convention.
     Directx,
 }
 
 /// Geometry compression for glTF or GLB delivery.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum DeliveryCompression {
     /// Keep geometry uncompressed.
     #[default]
@@ -89,6 +141,7 @@ pub enum DeliveryCompression {
 /// Which primitives share their packed UV atlas.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum UvAtlasScope {
     /// Group islands by material.
     #[default]
@@ -100,6 +153,7 @@ pub enum UvAtlasScope {
 /// Destination for the packed UV coordinates.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum UvDestination {
     /// Append at the common next unbound UV set.
     #[default]
@@ -111,8 +165,9 @@ pub enum UvDestination {
 }
 
 /// Optional delivery conditioning and encoding settings shared by session frontends.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
 pub struct DeliverySpec {
     /// Engine profile to apply to the scene.
     pub target: DeliveryTarget,
@@ -130,6 +185,12 @@ pub struct DeliverySpec {
     pub uv_scope: Option<UvAtlasScope>,
     /// Destination of the packed UV coordinates.
     pub uv_destination: Option<UvDestination>,
+    /// Fill missing UV1 channels with lightmap charts after batching.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lightmap_uv: bool,
+    /// Maximum world-space side length in meters when combining mesh placements.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_batch_extent: Option<f64>,
     /// Normal map convention for the delivered asset.
     pub normal_handedness: NormalHandedness,
     /// Override the target's geometry compression. Web glTF delivery defaults to meshopt.
@@ -139,6 +200,27 @@ pub struct DeliverySpec {
     /// Embed valid mating declarations in the delivered scene's metadata.
     pub embed_mating_metadata: bool,
 }
+
+impl PartialEq for DeliverySpec {
+    fn eq(&self, other: &Self) -> bool {
+        self.target == other.target
+            && self.output_format == other.output_format
+            && self.optimize == other.optimize
+            && self.pack_uvs == other.pack_uvs
+            && self.uv_padding == other.uv_padding
+            && self.uv_resolution == other.uv_resolution
+            && self.uv_scope == other.uv_scope
+            && self.uv_destination == other.uv_destination
+            && self.lightmap_uv == other.lightmap_uv
+            && self.max_batch_extent.map(f64::to_bits) == other.max_batch_extent.map(f64::to_bits)
+            && self.normal_handedness == other.normal_handedness
+            && self.compress == other.compress
+            && self.max_texture_size == other.max_texture_size
+            && self.embed_mating_metadata == other.embed_mating_metadata
+    }
+}
+
+impl Eq for DeliverySpec {}
 
 impl DeliverySpec {
     /// Copies the delivery settings with the output format selected by an export request.
@@ -273,7 +355,9 @@ pub trait SessionHost: Send + Sync {
             || delivery.uv_resolution.is_some()
             || delivery.uv_scope.is_some()
             || delivery.uv_destination.is_some()
-            || delivery.normal_handedness == NormalHandedness::Directx
+            || delivery.lightmap_uv
+            || delivery.max_batch_extent.is_some()
+            || delivery.normal_handedness != NormalHandedness::Auto
             || delivery.max_texture_size.is_some()
             || delivery.embed_mating_metadata
         {

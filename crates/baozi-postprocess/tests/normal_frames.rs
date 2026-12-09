@@ -61,10 +61,7 @@ fn collider_only_meshes_keep_their_frames_without_reporting_fallbacks() {
 
     for budget in [
         PostProcessBudget::default(),
-        PostProcessBudget {
-            max_memory_bytes: 32_768,
-            ..Default::default()
-        },
+        PostProcessBudget::default().with_max_memory_bytes(32_768),
     ] {
         let mut scene = scene.clone();
         let mut context = PassContext::new().with_budget(budget);
@@ -387,10 +384,7 @@ fn tangent_budget_checks_temporary_geometry_even_when_output_would_not_grow() {
     let pass = GenerateTangents::default().with_overwrite(true);
     pass.run_with_stats(&mut source, &mut PassContext::new())
         .unwrap();
-    let budget = PostProcessBudget {
-        max_memory_bytes: 3 * size_of::<[f32; 4]>(),
-        ..PostProcessBudget::default()
-    };
+    let budget = PostProcessBudget::default().with_max_memory_bytes(3 * size_of::<[f32; 4]>());
     let check = |source: &Scene, budget| {
         let mut scene = source.clone();
         let mut context = PassContext::new().with_budget(budget);
@@ -402,13 +396,7 @@ fn tangent_budget_checks_temporary_geometry_even_when_output_would_not_grow() {
         assert_eq!(&scene, source);
     };
     check(&source, budget);
-    check(
-        &source,
-        PostProcessBudget {
-            max_memory_bytes: 512,
-            ..budget
-        },
-    );
+    check(&source, budget.with_max_memory_bytes(512));
     // This error takes priority over the invalid vertex reference when preparation is over budget.
     source.meshes[0].primitives[0].indices = Some(vec![0, 1, 3]);
     check(&source, budget);

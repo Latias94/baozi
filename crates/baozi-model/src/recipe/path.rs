@@ -16,6 +16,7 @@ fn default_segments_per_bend() -> u32 {
 /// A sampled polyline or a curve sampled with the model build's resource limits.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum PathSpec {
     /// A signed circular arc. Exactly one revolution produces a closed path.
     Arc {

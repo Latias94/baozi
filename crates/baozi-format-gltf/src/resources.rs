@@ -14,7 +14,7 @@ use std::ops::Range;
 #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
 use std::sync::OnceLock as OnceCell;
 
-use baozi_core::{Image, ImageData, Scene};
+use baozi_core::{Image, ImageData, MetadataMap, MetadataValue, NormalMapHandedness, Scene};
 use baozi_import::util::alloc::{try_reserve, try_reserve_exact, try_reserve_map, try_reserve_set};
 use baozi_import::{
     AssetHandle, AssetPath, ByteReservation, DecodeBudget, Diagnostic, DiagnosticSubject,
@@ -300,6 +300,7 @@ impl<'a> Resources<'a> {
             decoded.name = image.name.clone();
             decoded.source_index = crate::provenance::index(index)?;
             decoded.metadata = doc.metadata(image.extras.as_deref(), image.extensions.as_ref())?;
+            decoded.normal_handedness = take_normal_handedness(&mut decoded.metadata);
             if let Some(packet) = doc
                 .xmp
                 .resolve(image.extensions.as_ref(), &mut ctx.for_subject(subject))?
@@ -314,6 +315,23 @@ impl<'a> Resources<'a> {
             external_paths,
         })
     }
+}
+
+fn take_normal_handedness(metadata: &mut MetadataMap) -> NormalMapHandedness {
+    let Some(MetadataValue::Map(extras)) = metadata.get_mut("extras") else {
+        return NormalMapHandedness::Unknown;
+    };
+    let key = "baoziNormalMapHandedness";
+    let convention = match extras.get(key) {
+        Some(MetadataValue::String(name)) if name == "opengl" => NormalMapHandedness::OpenGl,
+        Some(MetadataValue::String(name)) if name == "directx" => NormalMapHandedness::DirectX,
+        _ => return NormalMapHandedness::Unknown,
+    };
+    extras.remove(key);
+    if extras.is_empty() {
+        metadata.remove("extras");
+    }
+    convention
 }
 
 impl Buffers<'_> {

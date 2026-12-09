@@ -39,10 +39,7 @@ root { source: finished, translate: [0mm, 0mm, 6mm] }
     let budget = ModelBudget::default();
     let parsed =
         parse_recipe_bzi(source, &budget, &Default::default(), &Default::default()).unwrap();
-    let options = CompileOptions {
-        validate_f32_export_precision: true,
-        ..CompileOptions::default()
-    };
+    let options = CompileOptions::default().with_f32_export_precision_validation(true);
     let mut assets = MemoryAssetResolver::new();
     assets
         .insert_image_rgba8("./badge.png", 2, 2, vec![255; 16])
@@ -266,10 +263,7 @@ fn external_part_checks_polygon_corners() {
     scene.add_mesh_instance(node, MeshId::new(0)).unwrap();
     let mut resolver = MemoryAssetResolver::new();
     resolver.insert("quad", scene);
-    let options = CompileOptions {
-        validate_f32_export_precision: true,
-        ..CompileOptions::default()
-    };
+    let options = CompileOptions::default().with_f32_export_precision_validation(true);
 
     let error = compile_recipe(
         &recipe,

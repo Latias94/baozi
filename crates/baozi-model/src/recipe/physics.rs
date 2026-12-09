@@ -13,6 +13,7 @@ pub use baozi_core::{JointActuatorMode, KinematicJointKind, RigidBodyKind};
 /// Rigid-body mode and optional mass properties authored for a link.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct RigidBodyDef {
     /// Determines how the link moves in a simulator.
     #[serde(with = "rigid_kind")]
@@ -229,6 +230,7 @@ impl JointAuthoringDef {
 /// Authored bounds, encoded with explicit degree or meter field names in Recipe JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
+#[non_exhaustive]
 pub enum JointLimitsDef {
     /// Angular bounds, converted to radians during lowering.
     Revolute {

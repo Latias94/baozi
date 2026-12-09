@@ -788,10 +788,7 @@ fn face_operations_honor_selector_assertions_cancellation_and_prebilling() {
     )
     .unwrap_err();
     assert_eq!(error.kind, ModelErrorKind::SelectorMismatch);
-    let budget = ModelBudget {
-        max_vertices: mesh.positions.len(),
-        ..ModelBudget::default()
-    };
+    let budget = ModelBudget::default().with_max_vertices(mesh.positions.len());
     let mut limited = ModelLedger::new(&budget);
     let error = extrude_faces(
         &mesh,

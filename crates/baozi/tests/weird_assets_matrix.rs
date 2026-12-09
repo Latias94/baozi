@@ -1436,13 +1436,11 @@ fn randomized_csg_recipe(seed: u64) -> baozi_model::Recipe {
         .into_iter()
         .zip([[0.3, 0.4, 0.6, 1.], [0.7, 0.24, 0.1, 1.]])
     {
-        builder = builder.material(
-            name,
-            MaterialDef {
-                base_color,
-                ..MaterialDef::default()
-            },
-        );
+        builder = builder.material(name, {
+            let mut material = MaterialDef::default();
+            material.base_color = base_color;
+            material
+        });
     }
     builder
         .box_part("stock-geometry", [4.; 3])

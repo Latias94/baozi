@@ -255,22 +255,20 @@ fn mcp_bzi_replacement_resolves_disk_imports_and_reports_exact_diagnostics() {
         written["head"]["recipe_rev"],
         rejected["head"]["recipe_rev"]
     );
-    assert_eq!(fs::read_to_string(dir.join("entry.bzi")).unwrap(), ENTRY);
+    assert_eq!(
+        fs::read_to_string(dir.join("entry.bzi")).unwrap(),
+        IMPORTING_ENTRY
+    );
 
     let broken = "bzi 1\n@\n";
     fs::write(dir.join("entry.bzi"), broken).unwrap();
     let rejected_while_broken = server.call("edit", replace("invalid-live", SKINNED_CARD), true);
     assert_eq!(rejected_while_broken["data"]["diagnostics"][0], *diagnostic);
-    let live = server.call(
-        "edit",
-        replace(
-            "replace-live",
-            &IMPORTING_ENTRY.replace("node {", "node { name: rescued,"),
-        ),
-        false,
-    );
-    assert_eq!(live["committed"], true);
     assert_eq!(fs::read_to_string(dir.join("entry.bzi")).unwrap(), broken);
+    let rescued = IMPORTING_ENTRY.replace("node {", "node { name: rescued,");
+    let live = server.call("edit", replace("replace-live", &rescued), false);
+    assert_eq!(live["committed"], true);
+    assert_eq!(fs::read_to_string(dir.join("entry.bzi")).unwrap(), rescued);
     server.finish(0);
 }
 

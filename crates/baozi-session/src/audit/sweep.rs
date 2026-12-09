@@ -27,10 +27,8 @@ impl Evaluation<'_, '_> {
             return Ok(None);
         }
 
-        let mut config = KinematicSweepConfig {
-            contacts: self.contact_config(prepared, &verify.contact_config),
-            ..KinematicSweepConfig::default()
-        };
+        let mut config = KinematicSweepConfig::default()
+            .with_contacts(self.contact_config(prepared, &verify.contact_config));
         if let Some(spec) = &verify.kinematic_sweep {
             config.samples_per_joint = spec.samples_per_joint;
             config.check_pairs = spec.check_pairs;

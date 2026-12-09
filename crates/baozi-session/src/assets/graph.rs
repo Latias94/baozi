@@ -141,6 +141,12 @@ pub(crate) fn placed_definitions<'a, T>(
             | NodeDef::Loft { .. }
             | NodeDef::Extrude { .. }
             | NodeDef::Revolve { .. } => {}
+            _ => {
+                return Err(SessionError::new(
+                    SessionErrorKind::UnsupportedFeature,
+                    format!("unsupported operation in definition {name:?}"),
+                ));
+            }
         }
     }
     Ok(definitions)

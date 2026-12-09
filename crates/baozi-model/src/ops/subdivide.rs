@@ -16,6 +16,7 @@ mod stencil;
 /// The subdivision scheme used to refine a closed polygon mesh.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum SubdivisionScheme {
     /// Catmull–Clark refinement with quad output.
     #[default]

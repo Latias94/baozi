@@ -338,18 +338,9 @@ fn both_primitives_honor_memory_geometry_work_and_cancellation() {
     let token = CancellationToken::new();
     token.cancel();
     for budget in [
-        ModelBudget {
-            max_vertices: 7,
-            ..Default::default()
-        },
-        ModelBudget {
-            max_triangles: 7,
-            ..Default::default()
-        },
-        ModelBudget {
-            max_memory_bytes: 1,
-            ..Default::default()
-        },
+        ModelBudget::default().with_max_vertices(7),
+        ModelBudget::default().with_max_triangles(7),
+        ModelBudget::default().with_max_memory_bytes(1),
         ModelBudget::default(),
     ] {
         let cancel = (budget == ModelBudget::default()).then_some(&token);

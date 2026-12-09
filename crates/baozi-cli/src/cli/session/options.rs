@@ -5,7 +5,8 @@ use clap::{ArgGroup, Args};
 
 use super::super::{
     ContactArgs, EngineTarget, FailOn, NormalHandedness, RenderLayout, RenderMode, RenderView,
-    delivery::{InspectionArgs, SweepArgs, UvPackArgs, nonnegative_meters},
+    UsdPhysicsDialectArg,
+    delivery::{InspectionArgs, SpatialDeliveryArgs, SweepArgs, UvPackArgs, nonnegative_meters},
     finite_seconds,
 };
 
@@ -70,10 +71,8 @@ impl InspectContactArgs {
     }
 
     pub(crate) fn config(&self, enabled: bool) -> baozi::session::ContactConfig {
-        let mut config = baozi::session::ContactConfig {
-            enabled,
-            ..baozi::session::ContactConfig::default()
-        };
+        let mut config = baozi::session::ContactConfig::default();
+        config.enabled = enabled;
         if let Some(tolerance) = self.contact_tolerance {
             config.contact_tolerance_meters = tolerance;
         }
@@ -143,6 +142,11 @@ pub(crate) struct DeliveryArgs {
     pub(crate) normal_handedness: NormalHandedness,
     #[command(flatten)]
     pub(crate) uv: UvPackArgs,
+    #[command(flatten)]
+    pub(crate) spatial: SpatialDeliveryArgs,
+    /// Physics schema used to encode OpenUSD mimic joints.
+    #[arg(long, value_enum, default_value = "core")]
+    pub(crate) usd_physics_dialect: UsdPhysicsDialectArg,
     /// Sample and bake an animation at this time before exporting (requires --out).
     #[arg(long, value_name = "SEC", value_parser = finite_seconds, allow_negative_numbers = true, requires = "out", group = "pose_time")]
     pub(crate) bake_at: Option<f64>,

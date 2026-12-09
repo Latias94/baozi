@@ -25,6 +25,7 @@ pub(crate) use retention::{
 /// The restore point for a logical undo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum UndoTarget {
     /// Restore the empty session before the first content commit.
     Genesis,
@@ -35,6 +36,7 @@ pub enum UndoTarget {
 /// The action that published a commit on the physical history chain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum CommitAction {
     /// Applied one or more authoring operations.
     Edit,

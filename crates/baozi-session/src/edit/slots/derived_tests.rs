@@ -78,10 +78,7 @@ fn material_sources_observe_cancellation_during_traversal() {
     let recipe = serde_json::from_value(baked_roots()).unwrap();
     let mut ledger = ModelLedger::new(&ModelBudget::default());
     let cancellation = CancellationToken::new();
-    let control = CsgControl {
-        cancel: Some(&cancellation),
-        ..CsgControl::default()
-    };
+    let control = CsgControl::new(Some(&cancellation), None);
     let mut checks = 0;
     let error = material_sources(&recipe, &mut ledger, || {
         checks += 1;
@@ -99,10 +96,7 @@ fn material_sources_observe_cancellation_during_traversal() {
 #[test]
 fn material_sources_charge_work_for_repeated_placements() {
     let mut recipe: Recipe = serde_json::from_value(baked_roots()).unwrap();
-    let mut ledger = ModelLedger::new(&ModelBudget {
-        max_triangles: 0,
-        ..ModelBudget::default()
-    });
+    let mut ledger = ModelLedger::new(&ModelBudget::default().with_max_triangles(0));
     recipe.roots = vec![InstanceNode::new("baked_a"); ledger.max_work_steps() + 1];
     let error = material_sources(&recipe, &mut ledger, || Ok(())).unwrap_err();
     assert_eq!(error.kind, SessionErrorKind::BudgetExceeded);
@@ -121,10 +115,7 @@ fn material_sources_charge_owned_names_before_copying_them() {
         }
     }
 
-    let mut ledger = ModelLedger::new(&ModelBudget {
-        max_memory_bytes: 1_024,
-        ..ModelBudget::default()
-    });
+    let mut ledger = ModelLedger::new(&ModelBudget::default().with_max_memory_bytes(1_024));
     let error = material_sources(&recipe, &mut ledger, || Ok(())).unwrap_err();
     assert_eq!(error.kind, SessionErrorKind::BudgetExceeded);
     assert!(error.message.contains("memory bytes"));

@@ -498,10 +498,7 @@ fn reports_cancelled_for_a_cancelled_token_or_expired_deadline() {
 #[test]
 fn cleanup_welding_uses_remaining_ledger_capacity() {
     let mut scene = scene_with(vec![triangle()]);
-    let mut ledger = ModelLedger::new(&ModelBudget {
-        max_vertices: 5,
-        ..ModelBudget::default()
-    });
+    let mut ledger = ModelLedger::new(&ModelBudget::default().with_max_vertices(5));
     ledger.charge_geometry(3, 1).unwrap();
     let error = condition_external_scene(
         &mut scene,
@@ -617,10 +614,7 @@ fn triangulation_preflights_triangle_growth_before_mutating_a_polygon() {
     slivers.indices = Some(vec![0; 6]);
     let mut scene = scene_with(vec![polygon, slivers]);
     let original = scene.clone();
-    let mut ledger = ModelLedger::new(&ModelBudget {
-        max_triangles: 2,
-        ..ModelBudget::default()
-    });
+    let mut ledger = ModelLedger::new(&ModelBudget::default().with_max_triangles(2));
     ledger.charge_geometry(7, 2).unwrap();
     let error = condition_external_scene(
         &mut scene,
@@ -655,14 +649,13 @@ fn tangent_preflight_uses_the_memory_left_after_normals() {
         }
         let mut scene = scene_with(vec![part.clone()]);
         // Leave room for report setup and any new normal, but none for temporary tangents.
-        let mut ledger = ModelLedger::new(&ModelBudget {
-            max_memory_bytes: size_of::<ExternalCleanupStepReport>()
+        let mut ledger = ModelLedger::new(&ModelBudget::default().with_max_memory_bytes(
+            size_of::<ExternalCleanupStepReport>()
                 + "bounded".len()
                 + "source.mesh".len()
                 + CLEANUP_ADAPTER_TAG.len()
                 + usize::from(generate_normals) * size_of::<[f32; 3]>(),
-            ..ModelBudget::default()
-        });
+        ));
         let error = condition_external_scene(
             &mut scene,
             &[Step::RecomputeNormals {

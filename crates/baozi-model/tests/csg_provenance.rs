@@ -15,10 +15,7 @@ use baozi_model::mesh::PolyMesh;
 use baozi_model::primitives::{make_box, make_cylinder};
 use baozi_model::{ModelBudget, ModelErrorKind, ModelLedger};
 
-const NO_CONTROL: CsgControl<'static> = CsgControl {
-    cancel: None,
-    deadline: None,
-};
+const NO_CONTROL: CsgControl<'static> = CsgControl::new(None, None);
 
 fn ledger() -> ModelLedger {
     ModelLedger::new(&ModelBudget::default())
@@ -144,6 +141,7 @@ fn assert_planar_sources(surface: &Surface, leaves: &BTreeMap<u32, ExpectedLeaf<
                     UvScaleMode::WorldTexelDensity => {
                         length(transform_vec(&expected.placement, axis)) / length(axis)
                     }
+                    other => panic!("unexpected UV scale mode {other:?}"),
                 };
                 dot(sub(local, basis.origin), axis) * basis.texels_per_meter * scale
             });
@@ -535,14 +533,8 @@ fn cancellation_and_deadline_are_distinct_from_valid_empty_and_invalid_input() {
     let right = import(&mesh, &translate([8.0, 0.0, 0.0]), None, &mut ledger);
     let token = CancellationToken::new();
     token.cancel();
-    let cancelled = CsgControl {
-        cancel: Some(&token),
-        deadline: None,
-    };
-    let expired = CsgControl {
-        cancel: None,
-        deadline: Some(Instant::now()),
-    };
+    let cancelled = CsgControl::new(Some(&token), None);
+    let expired = CsgControl::new(None, Some(Instant::now()));
     let check = |kind, control, ledger: &mut ModelLedger| {
         assert_eq!(
             left.boolean(

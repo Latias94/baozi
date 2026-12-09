@@ -79,7 +79,7 @@ pub(super) fn run(
             for diagnostic in &compiled.diagnostics {
                 let severity = match diagnostic.severity {
                     DiagnosticSeverity::Info => Severity::Info,
-                    DiagnosticSeverity::Warning => Severity::Warning,
+                    _ => Severity::Warning,
                 };
                 output.diagnostic(
                     "model",

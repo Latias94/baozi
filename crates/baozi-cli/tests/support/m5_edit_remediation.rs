@@ -72,9 +72,10 @@ fn set_replays_on_the_original_baseline_after_template_detachment() {
 
     // Demote the receipts without producing hundreds of unrelated CLI commits.
     let root = dir.canonicalize().unwrap().join("work");
-    let engine = Session::new(FsStore::open(&root).unwrap()).with_budget(SessionBudget {
-        max_retained_receipts: 0,
-        ..SessionBudget::default()
+    let engine = Session::new(FsStore::open(&root).unwrap()).with_budget({
+        let mut session_budget = SessionBudget::default();
+        session_budget.max_retained_receipts = 0;
+        session_budget
     });
     engine
         .execute(
@@ -255,17 +256,19 @@ fn gltf_preset_edits_use_the_transaction_baseline_and_keep_format_requirements()
                 refresh_assets: false,
             }],
         );
-        request.asset_ingest = Some(AssetIngest {
-            files: [(
+        request.asset_ingest = Some({
+            let mut asset_ingest = AssetIngest::default();
+            asset_ingest.files = [(
                 "scan.obj".into(),
                 b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".to_vec(),
             )]
-            .into(),
-            ..AssetIngest::default()
+            .into();
+            asset_ingest
         });
-        request.import_policy = Some(ImportPolicyRecord {
-            required_formats: vec![String::from(format)],
-            ..ImportPolicyRecord::default()
+        request.import_policy = Some({
+            let mut import_policy_record = ImportPolicyRecord::default();
+            import_policy_record.required_formats = vec![String::from(format)];
+            import_policy_record
         });
         assert!(
             engine

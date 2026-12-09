@@ -4,13 +4,57 @@ use std::path::PathBuf;
 
 use baozi::eval::ContactAuditConfig;
 use baozi::eval::preview::{PreviewClipPlane, PreviewInspection, PreviewView};
+use baozi::export::UsdPhysicsDialect;
 use baozi::model::NormalWeighting;
-use baozi::postprocess::{PackUvs, UvPackDestination, UvPackScope};
+use baozi::postprocess::{PackUvs, UvPackDestination, UvPackScope, UvTexelDensity};
+use baozi::scene::{GeometryRoleFilter, NormalMapHandedness};
 use baozi::session::RenderClipPlane;
 use clap::{Args, ValueEnum};
 use serde::Serialize;
+use serde_json::{Value, json};
 
 use super::{ImportArgs, finite_seconds};
+
+#[derive(Clone, Copy, Args)]
+pub(crate) struct SpatialDeliveryArgs {
+    /// Merge compatible placements within a world-space batch extent in meters.
+    #[arg(long, value_name = "METERS", value_parser = positive_meters)]
+    pub(crate) max_batch_extent: Option<f64>,
+    /// Generate lightmap charts in UV1 where the channel is missing.
+    #[arg(long)]
+    pub(crate) lightmap_uv: bool,
+}
+
+fn positive_meters(raw: &str) -> Result<f64, &'static str> {
+    match nonnegative_meters(raw) {
+        Ok(value) if value > 0.0 => Ok(value),
+        _ => Err("expected a finite positive distance in meters"),
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub(crate) enum UsdPhysicsDialectArg {
+    #[default]
+    Core,
+    Newton,
+    Physx,
+}
+
+impl From<UsdPhysicsDialectArg> for UsdPhysicsDialect {
+    fn from(dialect: UsdPhysicsDialectArg) -> Self {
+        match dialect {
+            UsdPhysicsDialectArg::Core => Self::Core,
+            UsdPhysicsDialectArg::Newton => Self::Newton,
+            UsdPhysicsDialectArg::Physx => Self::Physx,
+        }
+    }
+}
+
+pub(crate) fn is_usd_output(extension: &str) -> bool {
+    ["usd", "usda", "usdc", "usdz"]
+        .iter()
+        .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+}
 
 #[derive(Clone, Copy, Args)]
 pub(crate) struct UvPackArgs {
@@ -74,6 +118,10 @@ impl UvPackArgs {
         });
     }
 
+    pub(crate) fn key_options(&self) -> Result<Option<Value>, &'static str> {
+        self.pass().map(packing_key_options).transpose()
+    }
+
     pub(crate) fn pass(&self) -> Option<PackUvs> {
         self.pack_uvs.then(|| {
             PackUvs::default()
@@ -86,6 +134,35 @@ impl UvPackArgs {
                 .with_destination(self.uv_destination.unwrap_or(UvPackDestination::AutoNewSet))
         })
     }
+}
+
+fn packing_key_options(pack: PackUvs) -> Result<Value, &'static str> {
+    let destination = match pack.destination {
+        UvPackDestination::AutoNewSet => "auto".to_string(),
+        UvPackDestination::Replace(n) => format!("replace:{n}"),
+        UvPackDestination::NewSet(n) => format!("new:{n}"),
+        _ => return Err("unknown UV packing destination"),
+    };
+    let scope = match pack.scope {
+        UvPackScope::GlobalScene => "scene",
+        UvPackScope::PerMaterial => "per-material",
+        _ => return Err("unknown UV packing scope"),
+    };
+    let density = match pack.texel_density {
+        UvTexelDensity::NormalizeMeshLocalArea => "normalize-mesh-local-area",
+        UvTexelDensity::PreserveRelative => "preserve-relative",
+        _ => return Err("unknown UV texel density"),
+    };
+    Ok(json!({
+        "algorithm_version": PackUvs::ALGORITHM_VERSION,
+        "source_set": pack.source_set,
+        "destination": destination,
+        "padding_px": pack.padding_px,
+        "target_resolution": pack.target_resolution,
+        "scope": scope,
+        "texel_density": density,
+        "allow_rotation": pack.allow_rotation,
+    }))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, ValueEnum)]
@@ -104,6 +181,16 @@ pub(crate) enum NormalHandedness {
     Auto,
     Opengl,
     Directx,
+}
+
+impl NormalHandedness {
+    pub(crate) fn map_convention(self) -> Option<NormalMapHandedness> {
+        match self {
+            Self::Auto => None,
+            Self::Opengl => Some(NormalMapHandedness::OpenGl),
+            Self::Directx => Some(NormalMapHandedness::DirectX),
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -152,21 +239,52 @@ pub(crate) enum FailOn {
 pub(crate) struct ContactArgs {
     /// Audit physical contact, penetration, and clearance between visible bodies.
     #[arg(long)]
-    pub(crate) check_contacts: bool,
+    check_contacts: bool,
+    /// Audit contacts for these geometry roles [default: automatic collider selection].
+    #[arg(long, value_enum)]
+    contact_roles: Option<ContactRoles>,
     /// Maximum surface distance counted as contact [default: 0.0001 m].
     #[arg(long, value_name = "METERS", value_parser = nonnegative_meters)]
     contact_tolerance: Option<f64>,
     /// Maximum distance counted as a near gap [default: 0.005 m].
     #[arg(long, value_name = "METERS", value_parser = nonnegative_meters)]
     near_gap: Option<f64>,
-    /// Raise non-exempted near gaps from info to warnings (requires --check-contacts).
-    #[arg(long, requires = "check_contacts")]
+    /// Raise non-exempted near gaps from info to warnings when auditing contacts.
+    #[arg(long)]
     warn_on_near_gap: bool,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum ContactRoles {
+    All,
+    Collider,
+    Visual,
+    Manufacturing,
+    StructuralVisual,
+}
+
+impl From<ContactRoles> for GeometryRoleFilter {
+    fn from(role: ContactRoles) -> Self {
+        match role {
+            ContactRoles::All => Self::All,
+            ContactRoles::Collider => Self::CollisionOnly,
+            ContactRoles::Visual => Self::VisualOnly,
+            ContactRoles::Manufacturing => Self::Manufacturable,
+            ContactRoles::StructuralVisual => Self::StructuralVisual,
+        }
+    }
+}
+
 impl ContactArgs {
+    pub(crate) fn enabled(&self) -> bool {
+        self.check_contacts || self.contact_roles.is_some()
+    }
+
     pub(crate) fn check_flags(&self, uses_contact_config: bool) -> Result<(), &'static str> {
-        if !self.check_contacts
+        if self.warn_on_near_gap && !self.enabled() {
+            return Err("--warn-on-near-gap requires --check-contacts or --contact-roles.");
+        }
+        if !self.enabled()
             && !uses_contact_config
             && (self.contact_tolerance.is_some() || self.near_gap.is_some())
         {
@@ -182,8 +300,9 @@ impl ContactArgs {
     }
 
     pub(crate) fn config(&self) -> ContactAuditConfig {
-        let mut config = ContactAuditConfig::default();
-        config.enabled = self.check_contacts;
+        let mut config =
+            ContactAuditConfig::default().with_role_filter(self.contact_roles.map(Into::into));
+        config.enabled = self.enabled();
         if let Some(tolerance) = self.contact_tolerance {
             config.contact_tolerance_meters = tolerance;
         }

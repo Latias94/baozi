@@ -33,6 +33,7 @@ pub use unavailable::ManifoldSolid;
 /// Set operation on closed Euclidean solids.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum BooleanOp {
     /// Keep the volume inside either operand.
     Union,
@@ -45,6 +46,7 @@ pub enum BooleanOp {
 /// Selects the backend's Boolean algorithm.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum CsgEngineKind {
     /// Let the backend choose based on the operand geometry.
     #[default]
@@ -60,6 +62,7 @@ pub enum CsgEngineKind {
 /// The native backend polls during Boolean evaluation. On WebAssembly without
 /// native threads, interruption is checked at the boundaries of a Boolean call.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct CsgControl<'a> {
     /// Optional flag polled during modeling.
     pub cancel: Option<&'a CancellationToken>,
@@ -67,7 +70,12 @@ pub struct CsgControl<'a> {
     pub deadline: Option<Instant>,
 }
 
-impl CsgControl<'_> {
+impl<'a> CsgControl<'a> {
+    /// Creates interruption settings with an optional cancellation token and deadline.
+    pub const fn new(cancel: Option<&'a CancellationToken>, deadline: Option<Instant>) -> Self {
+        Self { cancel, deadline }
+    }
+
     /// Returns an interruption error if cancellation or deadline expiry is observed.
     pub fn check(&self) -> Result<(), ModelError> {
         if self.cancel.is_some_and(CancellationToken::is_cancelled) {

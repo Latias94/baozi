@@ -234,9 +234,10 @@ fn bzi_checkout_accepts_the_m5_252_level_selector() {
 
 #[test]
 fn bzi_checkout_rejects_a_budget_shorter_than_the_header_before_decoding() {
-    let session = Session::new(MemoryStore::new()).with_budget(SessionBudget {
-        max_artifact_bytes: 5,
-        ..SessionBudget::default()
+    let session = Session::new(MemoryStore::new()).with_budget({
+        let mut session_budget = SessionBudget::default();
+        session_budget.max_artifact_bytes = 5;
+        session_budget
     });
     let mut revision = commit(&session, TEMPLATE_EDIT);
     revision.recipe_canonical_json = "invalid JSON".into();
@@ -276,10 +277,7 @@ fn bzi_checkout_prechecks_large_output_before_model_staging() {
         &format!(r#""schema_version":1,"name":"{}","#, "part".repeat(2048)),
     );
     let revision = commit(&session, &request);
-    let tight_memory = ModelBudget {
-        max_memory_bytes: 128,
-        ..ModelBudget::default()
-    };
+    let tight_memory = ModelBudget::default().with_max_memory_bytes(128);
     for template in [false, true] {
         let error = revision
             .checkout_with_format(template, CheckoutRecipeFormat::Bzi, &tight_memory, 32)
@@ -327,13 +325,12 @@ fn bzi_checkout_accepts_compact_output_from_padded_json() {
 #[test]
 fn bzi_checkout_enforces_default_readback_nodes_with_a_relaxed_session_budget() {
     let defaults = ModelBudget::default();
-    let model = ModelBudget {
-        max_nodes: defaults.max_nodes + 1,
-        ..defaults.clone()
-    };
-    let session = Session::new(MemoryStore::new()).with_budget(SessionBudget {
-        model: model.clone(),
-        ..SessionBudget::default()
+    let mut model = defaults.clone();
+    model.max_nodes = defaults.max_nodes + 1;
+    let session = Session::new(MemoryStore::new()).with_budget({
+        let mut session_budget = SessionBudget::default();
+        session_budget.model = model.clone();
+        session_budget
     });
     let defs: serde_json::Map<_, _> = (0..model.max_nodes)
         .map(|index| (format!("part_{index}"), json!({"op":"box", "size":[1,1,1]})))
@@ -383,9 +380,10 @@ fn bzi_checkout_enforces_default_readback_nodes_with_a_relaxed_session_budget() 
 fn bzi_template_checkout_enforces_stricter_session_template_limits() {
     let store = MemoryStore::new();
     commit(&Session::new(store.clone()), TEMPLATE_EDIT);
-    let session = Session::new(store).with_budget(SessionBudget {
-        templates: TemplateBudget::default().with_max_params(1),
-        ..SessionBudget::default()
+    let session = Session::new(store).with_budget({
+        let mut session_budget = SessionBudget::default();
+        session_budget.templates = TemplateBudget::default().with_max_params(1);
+        session_budget
     });
     let rejected = run(
         &session,
@@ -410,10 +408,8 @@ fn cst_checkout_budgets_canonical_json() {
         r#"{"tool":"edit","request_id":"empty-bzi","expected_head":"force_latest",
             "ops":[{"op":"replace_recipe","recipe":"bzi 1\n"}]}"#,
     );
-    let model = ModelBudget {
-        max_recipe_bytes: revision.recipe_canonical_json.len() - 1,
-        ..ModelBudget::default()
-    };
+    let model =
+        ModelBudget::default().with_max_recipe_bytes(revision.recipe_canonical_json.len() - 1);
     let error = revision
         .checkout_with_format(true, CheckoutRecipeFormat::Bzi, &model, usize::MAX)
         .unwrap_err();

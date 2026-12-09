@@ -28,10 +28,7 @@ fn usd_joint_time_union_is_budgeted_even_with_the_same_raw_key_count() {
             (0..64).map(f64::from).collect(),
         ));
     }
-    let budget = ModelBudget {
-        max_memory_bytes: 1024 * 1024,
-        ..ModelBudget::default()
-    };
+    let budget = ModelBudget::default().with_max_memory_bytes(1024 * 1024);
     build(&recipe, &budget).unwrap();
     for (joint, track) in recipe.animations.iter_mut().enumerate() {
         for time in &mut track.timestamps {

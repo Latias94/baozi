@@ -13,6 +13,7 @@ use crate::{
 
 /// Controls how filesystem asset references are resolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum ExternalRefPolicy {
     /// Resolve sidecars within the configured filesystem root.
     #[default]

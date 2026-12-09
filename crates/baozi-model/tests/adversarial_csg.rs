@@ -128,13 +128,11 @@ mod csg_recipes {
             [0.7, 0.24, 0.1, 1.0],
             [0.1, 0.6, 0.3, 1.0],
         ]) {
-            builder = builder.material(
-                name,
-                MaterialDef {
-                    base_color: color,
-                    ..Default::default()
-                },
-            );
+            builder = builder.material(name, {
+                let mut material = MaterialDef::default();
+                material.base_color = color;
+                material
+            });
         }
         builder = builder.box_part("stock-geometry", [4.0; 3]).define(
             "stock",

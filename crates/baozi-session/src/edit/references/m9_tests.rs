@@ -78,10 +78,7 @@ fn rename_checks_cumulative_growth_of_nested_provenance_before_serializing() {
     }}]));
     let max_recipe_bytes = baseline.recipe_canonical_json.len();
     let budget = SessionBudget {
-        model: ModelBudget {
-            max_recipe_bytes,
-            ..ModelBudget::default()
-        },
+        model: ModelBudget::default().with_max_recipe_bytes(max_recipe_bytes),
         ..SessionBudget::default()
     };
     let error = apply_ops(
@@ -171,10 +168,7 @@ fn provenance_walk_stops_after_cancellation_inside_nested_selectors() {
     }}]));
     let mut recipe = baseline.recipe(&ModelBudget::default()).unwrap();
     let token = CancellationToken::new();
-    let control = CsgControl {
-        cancel: Some(&token),
-        ..CsgControl::default()
-    };
+    let control = CsgControl::new(Some(&token), None);
     let mut visited = Vec::new();
     let error = visit_def_references(&mut recipe, control, |reference| {
         visited.push(reference.clone());

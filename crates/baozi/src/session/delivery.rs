@@ -6,9 +6,10 @@ use baozi_postprocess::{
 };
 
 use crate::PostProcessFlags as Flags;
+use crate::importer::import_severity;
+use crate::scene::NormalMapHandedness;
 use crate::{
     Diagnostic, PassContext, Pipeline, PostProcessError, PostProcessErrorKind, Scene, SceneSpace,
-    Severity,
 };
 
 use super::{
@@ -69,33 +70,33 @@ pub(super) fn condition_scene(
     })
 }
 
-fn import_severity(severity: baozi_postprocess::Severity) -> Severity {
-    match severity {
-        baozi_postprocess::Severity::Info => Severity::Info,
-        baozi_postprocess::Severity::Warning => Severity::Warning,
-        baozi_postprocess::Severity::Error => Severity::Error,
-    }
-}
-
 fn pipeline(scene: &Scene, delivery: &DeliverySpec) -> Result<Option<Pipeline>, SessionError> {
     let packing = uv_packing(delivery)?;
     let has_target = delivery.target != DeliveryTarget::None;
     let web = delivery.target == DeliveryTarget::Web;
     let gltf = delivery.is_gltf_output();
-    let flip_green = match delivery.normal_handedness {
-        NormalHandedness::Auto => delivery.target == DeliveryTarget::Unreal && !gltf,
-        NormalHandedness::Opengl => false,
-        NormalHandedness::Directx => true,
+    let normal_target = match delivery.normal_handedness {
+        NormalHandedness::Auto if delivery.target == DeliveryTarget::Unreal && !gltf => {
+            Some(NormalMapHandedness::DirectX)
+        }
+        NormalHandedness::Auto if has_target => Some(NormalMapHandedness::OpenGl),
+        NormalHandedness::Opengl => Some(NormalMapHandedness::OpenGl),
+        NormalHandedness::Directx => Some(NormalMapHandedness::DirectX),
+        NormalHandedness::Auto => None,
+        _ => return Err(invalid("unsupported normal map handedness")),
     };
     let texture_size = delivery.max_texture_size.or(web.then_some(2048));
     if texture_size == Some(0) {
         return Err(invalid("max_texture_size must be greater than zero"));
     }
     if !cfg!(feature = "image-codec") {
-        check_codec_requirements(scene, delivery, flip_green, texture_size)?;
+        check_codec_requirements(scene, delivery, texture_size)?;
     }
 
     let space = match (delivery.target, gltf) {
+        (DeliveryTarget::None, true) if delivery.max_batch_extent.is_some() => {
+            Some(SceneSpace::GLTF)
+        }
         (DeliveryTarget::None, _) => None,
         (DeliveryTarget::Unity, false) => Some(SceneSpace::UNITY),
         (DeliveryTarget::Unreal, false) => Some(SceneSpace::UNREAL),
@@ -132,20 +133,40 @@ fn pipeline(scene: &Scene, delivery: &DeliverySpec) -> Result<Option<Pipeline>, 
         }
     }
 
-    if flags.is_empty() && packing.is_none() && !flip_green && texture_size.is_none() {
+    if flags.is_empty()
+        && packing.is_none()
+        && normal_target.is_none()
+        && texture_size.is_none()
+        && !delivery.lightmap_uv
+        && delivery.max_batch_extent.is_none()
+    {
         return Ok(None);
     }
     let mut pipeline = Pipeline::from_flags(flags);
     if let Some(space) = space {
-        pipeline = pipeline
-            .with_target_space(space)
-            .insert_after(Flags::GENERATE_TANGENTS, GenerateBakedTextureTangents);
+        pipeline = pipeline.with_target_space(space);
+    }
+    if has_target {
+        pipeline = pipeline.insert_after(Flags::GENERATE_TANGENTS, GenerateBakedTextureTangents);
     }
     if let Some(pack) = packing {
         pipeline = pipeline.insert_before(Flags::GENERATE_TANGENTS, pack);
     }
+    if let Some(meters) = delivery.max_batch_extent {
+        if !meters.is_finite() || meters <= 0.0 {
+            return Err(invalid("max_batch_extent must be finite and positive"));
+        }
+        pipeline = pipeline.with_max_batch_extent_meters(meters);
+    }
+    if delivery.lightmap_uv {
+        pipeline = pipeline.with_lightmap_uv();
+    }
     #[cfg(feature = "image-codec")]
-    let pipeline = with_image_passes(pipeline, delivery.target, gltf, flip_green, texture_size);
+    let pipeline = with_image_passes(pipeline, delivery.target, gltf, normal_target, texture_size);
+    #[cfg(not(feature = "image-codec"))]
+    if let Some(target) = normal_target {
+        pipeline = pipeline.with(baozi_postprocess::FlipNormalGreen::to_handedness(target));
+    }
     Ok(Some(pipeline))
 }
 
@@ -167,11 +188,13 @@ fn uv_packing(delivery: &DeliverySpec) -> Result<Option<PackUvs>, SessionError> 
     let scope = match delivery.uv_scope.unwrap_or_default() {
         UvAtlasScope::PerMaterial => UvPackScope::PerMaterial,
         UvAtlasScope::Scene => UvPackScope::GlobalScene,
+        _ => return Err(invalid("unsupported UV atlas scope")),
     };
     let destination = match delivery.uv_destination.unwrap_or_default() {
         UvDestination::Auto => UvPackDestination::AutoNewSet,
         UvDestination::New(index) => UvPackDestination::NewSet(index),
         UvDestination::Replace(index) => UvPackDestination::Replace(index),
+        _ => return Err(invalid("unsupported UV atlas destination")),
     };
     Ok(Some(
         PackUvs::default()
@@ -187,7 +210,7 @@ fn with_image_passes(
     mut pipeline: Pipeline,
     target: DeliveryTarget,
     gltf: bool,
-    flip_green: bool,
+    normal_target: Option<NormalMapHandedness>,
     texture_size: Option<u32>,
 ) -> Pipeline {
     use crate::image_codec::{DecodeLimits, FlipNormalGreen, PackPbrChannels, TextureTranscoder};
@@ -205,8 +228,8 @@ fn with_image_passes(
             pack.with_keep_smaller_source(web).with_limits(limits),
         );
     }
-    if flip_green {
-        pipeline = pipeline.with(FlipNormalGreen::new().with_limits(limits));
+    if let Some(target) = normal_target {
+        pipeline = pipeline.with(FlipNormalGreen::to_handedness(target).with_limits(limits));
     }
     if texture_size.is_some() {
         let transcoder = if web && gltf {
@@ -225,13 +248,11 @@ fn with_image_passes(
 fn check_codec_requirements(
     scene: &Scene,
     delivery: &DeliverySpec,
-    flip_green: bool,
     texture_size: Option<u32>,
 ) -> Result<(), SessionError> {
     use crate::scene::TextureRole;
 
-    if delivery.normal_handedness == NormalHandedness::Directx
-        || delivery.max_texture_size.is_some()
+    if delivery.max_texture_size.is_some()
         || texture_size.is_some() && !scene.images.is_empty()
         || delivery.target != DeliveryTarget::None
             && scene.materials.iter().any(|material| {
@@ -242,7 +263,6 @@ fn check_codec_requirements(
                     TextureRole::Occlusion => {
                         delivery.target != DeliveryTarget::Unity || delivery.is_gltf_output()
                     }
-                    TextureRole::Normal | TextureRole::ClearcoatNormal => flip_green,
                     _ => false,
                 })
             })

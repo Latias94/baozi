@@ -296,7 +296,7 @@ pub(crate) fn require_relationship(
 fn read_part(io: &ZipAssetIo, path: &AssetPath) -> Result<SharedBytes, IoError> {
     match io.open(path)? {
         AssetHandle::Bytes(bytes) => Ok(bytes),
-        AssetHandle::Stream(_) => Err(std::io::Error::other("ZIP part is not buffered").into()),
+        _ => Err(std::io::Error::other("ZIP part is not buffered").into()),
     }
 }
 

@@ -29,14 +29,16 @@ fn read_artifact_chunk_matches_query_read_artifact_and_enforces_bounds() {
             refresh_assets: false,
         }],
     );
-    request.verify = VerifySpec {
-        contact_config: ContactConfig {
-            enabled: true,
-            near_gap_threshold_meters: 0.03,
-            fail_on_unknown: true,
-            ..ContactConfig::default()
-        },
-        ..VerifySpec::default()
+    request.verify = {
+        let mut verify_spec = VerifySpec::default();
+        verify_spec.contact_config = {
+            let mut contact_config = ContactConfig::default();
+            contact_config.enabled = true;
+            contact_config.near_gap_threshold_meters = 0.03;
+            contact_config.fail_on_unknown = true;
+            contact_config
+        };
+        verify_spec
     };
 
     let edit = session
@@ -57,15 +59,16 @@ fn read_artifact_chunk_matches_query_read_artifact_and_enforces_bounds() {
 
     let checkout = session
         .execute(
-            SessionRequest::Build(BuildRequest {
-                action: BuildAction::Build,
-                checkout_recipe: Some(CheckoutRecipeSpec {
+            SessionRequest::Build({
+                let mut build_request = BuildRequest::default();
+                build_request.action = BuildAction::Build;
+                build_request.checkout_recipe = Some(CheckoutRecipeSpec {
                     filename: "bracket.bzi".into(),
                     format: CheckoutRecipeFormat::Bzi,
                     template: true,
                     asset_lock_filename: None,
-                }),
-                ..BuildRequest::default()
+                });
+                build_request
             }),
             &control,
         )

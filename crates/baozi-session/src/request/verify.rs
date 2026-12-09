@@ -1,3 +1,4 @@
+use baozi_core::GeometryRoleFilter;
 use baozi_eval::audit::{ContactAuditConfig, KinematicSweepConfig};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -6,6 +7,7 @@ use crate::{FindingSeverity, error::invalid};
 /// An authored pose or an animation sample evaluated independently for each scene.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum PoseRequest {
     /// Use the authored rest pose.
     Rest {},
@@ -28,6 +30,7 @@ impl Default for PoseRequest {
 /// Selects a clip by author name, source index, or the scene's first clip.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum ClipSelector {
     /// Select the first clip and fall back to rest for an unanimated scene.
     #[default]
@@ -57,6 +60,7 @@ impl From<&PoseRequest> for baozi_eval::PoseRequest {
 /// Physical contact detection and resource limits used in verification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
 pub struct ContactConfig {
     /// Includes physical contact findings in the audit.
     pub enabled: bool,
@@ -78,11 +82,19 @@ pub struct ContactConfig {
     pub max_reported_pairs: usize,
     /// Maximum memory used by contact analysis.
     pub max_memory_bytes: usize,
+    /// Override automatic collider selection with the specified geometry roles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_filter: Option<GeometryRoleFilter>,
 }
 
 impl Default for ContactConfig {
     fn default() -> Self {
-        let config = ContactAuditConfig::default();
+        Self::from(&ContactAuditConfig::default())
+    }
+}
+
+impl From<&ContactAuditConfig> for ContactConfig {
+    fn from(config: &ContactAuditConfig) -> Self {
         Self {
             enabled: config.enabled,
             contact_tolerance_meters: config.contact_tolerance_meters,
@@ -94,13 +106,14 @@ impl Default for ContactConfig {
             max_triangle_checks: config.max_triangle_checks,
             max_reported_pairs: config.max_reported_pairs,
             max_memory_bytes: config.max_memory_bytes,
+            role_filter: config.role_filter,
         }
     }
 }
 
 impl From<&ContactConfig> for ContactAuditConfig {
     fn from(value: &ContactConfig) -> Self {
-        let mut config = Self::default();
+        let mut config = Self::default().with_role_filter(value.role_filter);
         config.enabled = value.enabled;
         config.contact_tolerance_meters = value.contact_tolerance_meters;
         config.near_gap_threshold_meters = value.near_gap_threshold_meters;
@@ -118,6 +131,7 @@ impl From<&ContactConfig> for ContactAuditConfig {
 /// Sampling options for articulated collision verification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
 pub struct KinematicSweepSpec {
     /// Samples per movable joint, between 2 and 33 inclusive.
     pub samples_per_joint: usize,
@@ -138,9 +152,19 @@ impl Default for KinematicSweepSpec {
     }
 }
 
+impl KinematicSweepSpec {
+    /// Exempts direct parent-child joint neighbors from the intersection gate.
+    #[must_use]
+    pub const fn with_exempt_direct_joint_neighbors(mut self, exempt: bool) -> Self {
+        self.exempt_direct_joint_neighbors = exempt;
+        self
+    }
+}
+
 /// Verification policy shared by edit, lint, and build.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
 pub struct VerifySpec {
     /// Reject a finding at or above this severity.
     pub fail_on: FindingSeverity,
@@ -174,11 +198,15 @@ impl Default for VerifySpec {
 }
 
 impl VerifySpec {
+    /// Controls strict checks for output losses and incomplete diagnostics.
+    #[must_use]
+    pub fn with_strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
+    }
+
     pub(crate) fn build_default() -> Self {
-        Self {
-            strict: false,
-            ..Self::default()
-        }
+        Self::default().with_strict(false)
     }
 
     pub(super) fn deserialize_build_lint<'de, D: Deserializer<'de>>(

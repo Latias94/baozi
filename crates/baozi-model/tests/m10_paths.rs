@@ -36,10 +36,7 @@ fn sweep_recipe(
 fn compile(recipe: &Recipe, max_segments: u32) -> Result<CompiledModel, ModelError> {
     compile_recipe(
         recipe,
-        &ModelBudget {
-            max_segments,
-            ..Default::default()
-        },
+        &ModelBudget::default().with_max_segments(max_segments),
         &CompileOptions::default(),
         &mut NoopAssetResolver,
         CsgControl::default(),

@@ -25,6 +25,7 @@ pub enum PostProcessDiagnosticSubject {
 
 /// Severity of a post-process diagnostic, in increasing order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum Severity {
     /// Additional information about the operation.
     Info,
@@ -122,6 +123,7 @@ impl PostProcessReport {
 
 /// Caller-supplied resource limits for geometry processing passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PostProcessBudget {
     /// Maximum total output vertices in one weld pass or one `unify_primitive` call.
     pub max_vertices: usize,
@@ -142,6 +144,36 @@ impl Default for PostProcessBudget {
             max_memory_bytes: usize::MAX,
             max_nesting_work: 25_000_000,
         }
+    }
+}
+
+impl PostProcessBudget {
+    /// Caps output vertices in geometry processing passes.
+    #[must_use]
+    pub const fn with_max_vertices(mut self, limit: usize) -> Self {
+        self.max_vertices = limit;
+        self
+    }
+
+    /// Caps output indices in geometry processing passes.
+    #[must_use]
+    pub const fn with_max_indices(mut self, limit: usize) -> Self {
+        self.max_indices = limit;
+        self
+    }
+
+    /// Caps estimated additional working and output bytes.
+    #[must_use]
+    pub const fn with_max_memory_bytes(mut self, limit: usize) -> Self {
+        self.max_memory_bytes = limit;
+        self
+    }
+
+    /// Caps closed-shell nesting work per logical mesh.
+    #[must_use]
+    pub const fn with_max_nesting_work(mut self, limit: usize) -> Self {
+        self.max_nesting_work = limit;
+        self
     }
 }
 

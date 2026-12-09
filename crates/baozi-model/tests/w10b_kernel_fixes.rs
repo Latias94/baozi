@@ -289,10 +289,7 @@ fn filleted_housing() -> Value {
 
 #[test]
 fn filleted_rounded_rectangle_shell_is_closed_at_the_requested_thickness() {
-    let options = CompileOptions {
-        validate_f32_export_precision: true,
-        ..Default::default()
-    };
+    let options = CompileOptions::default().with_f32_export_precision_validation(true);
     let shell = closed(&build_with_options(&filleted_housing(), &options).unwrap());
     let bounds = |axis: usize, expected: f64| {
         assert!(
@@ -377,10 +374,7 @@ fn atlas_joins_generated_planar_uvs_on_a_shelled_finned_housing() {
 fn near_coincident_revolve_rings_preserve_convex_proxy_containment() {
     // At y=0 the narrow ring disappears in the hull's normalized f64 frame.
     // At y=-0.04 it survives f64 construction but collapses in f32 delivery.
-    let options = CompileOptions {
-        validate_f32_export_precision: true,
-        ..Default::default()
-    };
+    let options = CompileOptions::default().with_f32_export_precision_validation(true);
     for (base, delta) in [(0.0, 1e-18), (-0.04, 1e-10)] {
         let profile = [
             [0.0, base],
@@ -506,10 +500,7 @@ fn f32_edge_repair_tries_the_endpoint_that_keeps_two_shells_apart() {
         "roots": [{"source": "body"}]
     });
     let recipe = Recipe::from_json_bounded(&serde_json::to_vec(&doc).unwrap(), &budget).unwrap();
-    let options = CompileOptions {
-        validate_f32_export_precision: true,
-        ..Default::default()
-    };
+    let options = CompileOptions::default().with_f32_export_precision_validation(true);
     let model = compile_recipe(
         &recipe,
         &budget,

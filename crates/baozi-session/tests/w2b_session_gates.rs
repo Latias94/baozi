@@ -76,12 +76,10 @@ fn checkout_only_reads_the_revision_under_a_zero_geometry_budget() {
     let store = MemoryStore::new();
     let normal = Session::new(store.clone());
     let installed = install(&normal);
-    let constrained = Session::new(store).with_budget(SessionBudget {
-        model: ModelBudget {
-            max_triangles: 0,
-            ..ModelBudget::default()
-        },
-        ..SessionBudget::default()
+    let constrained = Session::new(store).with_budget({
+        let mut session_budget = SessionBudget::default();
+        session_budget.model = ModelBudget::default().with_max_triangles(0);
+        session_budget
     });
     let mut request = json!({"tool":"build", "checkout_recipe":{"filename":"model.json"}});
     let checkout = run(&constrained, request.clone());

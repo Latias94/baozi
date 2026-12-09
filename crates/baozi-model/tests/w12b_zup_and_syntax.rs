@@ -311,22 +311,13 @@ fn material_friction_is_finite_and_nonnegative_and_actuator_gear_is_nonzero() {
     use baozi_model::material::MaterialDef;
 
     for invalid in [-0.1, f64::NAN, f64::INFINITY] {
-        assert!(
-            MaterialDef {
-                torsional_friction: Some(invalid),
-                ..Default::default()
-            }
-            .validate()
-            .is_err()
-        );
-        assert!(
-            MaterialDef {
-                rolling_friction: Some(invalid),
-                ..Default::default()
-            }
-            .validate()
-            .is_err()
-        );
+        let mut torsional = MaterialDef::default();
+        torsional.torsional_friction = Some(invalid);
+        assert!(torsional.validate().is_err());
+
+        let mut rolling = MaterialDef::default();
+        rolling.rolling_friction = Some(invalid);
+        assert!(rolling.validate().is_err());
     }
     let source = "bzi 1\nnode { children: [node { joint: { name: spin, kind: continuous, actuator: { mode: passive, gear: 0 } } }] }";
     let report = check(source, &NullResolver);

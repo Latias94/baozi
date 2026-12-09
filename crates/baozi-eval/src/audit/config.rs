@@ -46,7 +46,7 @@ pub enum AuditSourceFormat {
     ThreeMf,
     /// STL stores facet normals and can derive them from triangle winding.
     Stl,
-    /// OpenUSD does not define a glTF-style tangent frame for normal maps.
+    /// OpenUSD can carry tangent frames in `primvars:tangents`.
     Usd,
     /// Wavefront OBJ has no standard vertex tangent attribute.
     Obj,
@@ -216,5 +216,54 @@ impl AuditConfig {
         } else {
             64 * 1024 * 1024
         }
+    }
+}
+
+/// Sampling and contact limits for a kinematic sweep.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct KinematicSweepConfig {
+    /// Number of samples per movable joint in Cartesian grids, in `2..=256`. Defaults to nine.
+    pub samples_per_joint: usize,
+    /// Samples joint combinations, using pair grids for two axes and Halton sampling for more.
+    /// Enabled by default.
+    pub check_pairs: bool,
+    /// Maximum number of pairs for the two-axis grid. Defaults to six.
+    pub max_joint_pairs: usize,
+    /// Maximum number of pose evaluations to admit, including rest. Defaults to 256.
+    pub max_pose_evaluations: usize,
+    /// Allows direct parent-child joint neighbors to intersect while retaining their evidence.
+    /// Disabled by default.
+    pub exempt_direct_joint_neighbors: bool,
+    /// Contact tolerances and mating exemptions, with memory shared by the sweep and each audit.
+    pub contacts: ContactAuditConfig,
+}
+
+impl Default for KinematicSweepConfig {
+    fn default() -> Self {
+        Self {
+            samples_per_joint: 9,
+            check_pairs: true,
+            max_joint_pairs: 6,
+            max_pose_evaluations: 256,
+            exempt_direct_joint_neighbors: false,
+            contacts: ContactAuditConfig::default(),
+        }
+    }
+}
+
+impl KinematicSweepConfig {
+    /// Sets the grid density for each movable joint.
+    #[must_use]
+    pub fn with_samples_per_joint(mut self, samples: usize) -> Self {
+        self.samples_per_joint = samples;
+        self
+    }
+
+    /// Sets the contact audit used at each sampled pose.
+    #[must_use]
+    pub fn with_contacts(mut self, contacts: ContactAuditConfig) -> Self {
+        self.contacts = contacts;
+        self
     }
 }

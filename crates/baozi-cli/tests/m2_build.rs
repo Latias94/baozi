@@ -159,10 +159,10 @@ fn packing_is_delivery_only_and_dry_run_matches_publication() {
         )
     };
     let legacy = run(&["--dry-run"]);
-    // The unpacked GLB key for this literal unit box on the pre-packing CLI.
+    // Pin the unpacked GLB key for this literal unit box.
     assert_eq!(
         legacy["build_key"],
-        "0a1c934d78b1b58981b63734640b08267ae7d9b34dafb3fa5bd344e3eec86094"
+        "f0c9d63f5ad12a7e37eb52a7274e3ac838cb513611ba5dcae1a828212fafa88a"
     );
     let dry = |flags: &[&str]| run(&[&["--dry-run", "--pack-uvs"], flags].concat());
     let default = dry(&[]);

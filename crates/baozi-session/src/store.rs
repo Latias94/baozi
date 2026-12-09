@@ -49,6 +49,7 @@ impl ReadLength {
 /// Domain of an immutable object in a session store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ObjectKind {
     /// Captured recipe source, parameters, and asset lock.
     RecipeRev,
@@ -178,6 +179,7 @@ pub struct GcReport {
 
 /// The storage backend of a session.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum Store {
     /// Process-local storage with shared ownership of its contents.
     Memory(MemoryStore),

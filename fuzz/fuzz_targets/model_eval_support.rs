@@ -24,21 +24,23 @@ use super::PARSER_LIMITS;
 #[path = "../src/support/model_eval_support.rs"]
 mod text;
 
-const RECIPE_BUDGET: ModelBudget = ModelBudget {
-    max_recipe_bytes: 16 * 1024,
-    max_nodes: 64,
-    max_depth: 16,
-    max_profile_points: 256,
-    max_segments: 32,
-    max_instances: 128,
-    max_vertices: 4_096,
-    max_triangles: 8_192,
-    max_csg_ops: 6,
-    max_memory_bytes: 4 * 1024 * 1024,
-    max_procedural_keyframes: 1_024,
-    max_textures: 8,
-    max_texture_dimension: 64,
-    max_total_texture_bytes: 512 * 1024,
+const RECIPE_BUDGET: ModelBudget = {
+    let mut budget = ModelBudget::new();
+    budget.max_recipe_bytes = 16 * 1024;
+    budget.max_nodes = 64;
+    budget.max_depth = 16;
+    budget.max_profile_points = 256;
+    budget.max_segments = 32;
+    budget.max_instances = 128;
+    budget.max_vertices = 4_096;
+    budget.max_triangles = 8_192;
+    budget.max_csg_ops = 6;
+    budget.max_memory_bytes = 4 * 1024 * 1024;
+    budget.max_procedural_keyframes = 1_024;
+    budget.max_textures = 8;
+    budget.max_texture_dimension = 64;
+    budget.max_total_texture_bytes = 512 * 1024;
+    budget
 };
 
 const MAX_VERTICES: usize = 4_096;
@@ -71,14 +73,12 @@ fn compile_and_audit(recipe: &Recipe) -> Result<CompiledModel, ModelError> {
             .expect("canonical recipe within the byte budget must reparse");
         assert_eq!(roundtrip.digest().unwrap(), digest);
     }
+    let mut options = CompileOptions::default().with_f32_export_precision_validation(true);
+    options.check_coarse_overlap = true;
     let compiled = compile_recipe(
         recipe,
         &RECIPE_BUDGET,
-        &CompileOptions {
-            validate_f32_export_precision: true,
-            check_coarse_overlap: true,
-            ..CompileOptions::default()
-        },
+        &options,
         &mut NoopAssetResolver,
         CsgControl::default(),
     )?;

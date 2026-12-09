@@ -111,8 +111,8 @@ pub(crate) fn diagnostics(rows: &[impl DiagnosticView]) -> Vec<Diagnostic<'_>> {
         .map(|row| Diagnostic {
             severity: match row.severity() {
                 Severity::Info => "info",
-                Severity::Warning => "warning",
                 Severity::Error => "error",
+                _ => "warning",
             },
             code: row.code(),
             message: row.message(),

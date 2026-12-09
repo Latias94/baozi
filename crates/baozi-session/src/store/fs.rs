@@ -29,6 +29,7 @@ const LAYOUT_DIRS: [&str; 3] = ["objects", "pins", "tmp"];
 
 /// An injectable failure boundary in native object installation or head publication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FaultPoint {
     /// Object staging bytes have been written but the staging file has not been synced.
     AfterObjectWriteBeforeSync,

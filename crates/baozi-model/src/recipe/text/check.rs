@@ -28,6 +28,7 @@ pub fn check_recipe_graph(
 /// One active iteration in the authored integer domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum LoopIterValue {
     /// Signed loop index.
     Signed(i64),
@@ -56,6 +57,7 @@ impl LoopIterValue {
 /// Diagnostic severity in increasing order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum TextDiagnosticSeverity {
     /// Non-blocking guidance.
     Info,

@@ -26,6 +26,7 @@ mod write;
 pub(crate) use write::{DiskWrite, SourceBatch, TreeBase};
 
 /// A disk observation relative to the last verified session binding.
+#[non_exhaustive]
 pub enum DiskRecipeObservation {
     /// The verified source fingerprint still matches the binding.
     Unchanged,

@@ -33,13 +33,11 @@ pub(crate) fn run(args: McpArgs) -> ExitCode {
             args.export_root.as_deref(),
             entry.as_deref(),
         )?;
-        let control = SessionControl {
-            read_only: args.read_only,
-            asset_root: roots.asset_root(),
-            export_root: roots.export_root(),
-            cancellation: active.interrupt_token(),
-            ..SessionControl::default()
-        };
+        let mut control = SessionControl::default();
+        control.read_only = args.read_only;
+        control.asset_root = roots.asset_root();
+        control.export_root = roots.export_root();
+        control.cancellation = active.interrupt_token();
         let store = open_store(&args.session, args.init, args.read_only, &control)?;
         let session = Session::new(store).with_host(CliHost::default());
         if let Some(entry) = &entry {

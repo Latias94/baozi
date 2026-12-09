@@ -120,10 +120,7 @@ fn detects_bom_prefixed_json_and_text_without_changing_the_legacy_build_key() {
     let compiled = compile_recipe(
         &recipe,
         &budget,
-        &CompileOptions {
-            validate_f32_export_precision: true,
-            ..CompileOptions::default()
-        },
+        &CompileOptions::default().with_f32_export_precision_validation(true),
         &mut NoopAssetResolver,
         CsgControl::default(),
     )
@@ -322,7 +319,7 @@ fn first_bzi_apply_locates_conditioning_compile_error() {
     let failure = &applied["gate_failures"][0];
     assert_eq!(failure["code"], "compile_failed");
     let message = failure["message"].as_str().unwrap();
-    assert!(message.starts_with("bad.bzi:3:"), "{message}");
+    assert!(message.starts_with("bad.bzi:3:9:"), "{message}");
     assert!(message.contains("requires an external scene"), "{message}");
     assert_eq!(applied["head"]["commit_seq"], 0);
 }
@@ -355,14 +352,13 @@ fn m5_strict_cli_intents_replay_on_a_locked_baseline() {
         fs::write(dir.join("recipe.json"), padded).unwrap();
         let session =
             Session::new(FsStore::init(dir.join("work")).unwrap()).with_host(BaoziSessionHost);
-        let control = SessionControl {
-            asset_root: Some(dir.clone()),
-            ..SessionControl::default()
-        };
+        let mut control = SessionControl::default();
+        control.asset_root = Some(dir.clone());
         let mut base = EditRequest::new("base", ExpectedHead::ForceLatest, vec![replace()]);
-        base.import_policy = Some(ImportPolicyRecord {
-            required_formats: vec!["ply".into()],
-            ..ImportPolicyRecord::default()
+        base.import_policy = Some({
+            let mut import_policy_record = ImportPolicyRecord::default();
+            import_policy_record.required_formats = vec!["ply".into()];
+            import_policy_record
         });
         let base = session
             .execute(SessionRequest::Edit(base), &control)
@@ -380,9 +376,10 @@ fn m5_strict_cli_intents_replay_on_a_locked_baseline() {
         };
         // Record the original M5 CLI intent, whose policy is independent of the base lock.
         let mut m5 = EditRequest::new("m5", ExpectedHead::ForceLatest, ops);
-        m5.import_policy = Some(ImportPolicyRecord {
-            strict: true,
-            ..ImportPolicyRecord::default()
+        m5.import_policy = Some({
+            let mut import_policy_record = ImportPolicyRecord::default();
+            import_policy_record.strict = true;
+            import_policy_record
         });
         m5.verify.strict = true;
         let original = session.execute(SessionRequest::Edit(m5), &control).unwrap();
@@ -439,10 +436,7 @@ fn unplaced_cleanup_definitions_version_standalone_delivery_keys() {
     let compiled = compile_recipe(
         &recipe,
         &budget,
-        &CompileOptions {
-            validate_f32_export_precision: true,
-            ..CompileOptions::default()
-        },
+        &CompileOptions::default().with_f32_export_precision_validation(true),
         &mut NoopAssetResolver,
         CsgControl::default(),
     )

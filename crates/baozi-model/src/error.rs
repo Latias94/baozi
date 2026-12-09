@@ -4,6 +4,7 @@ use thiserror::Error;
 
 /// Machine-readable reason a modeling operation failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum ModelErrorKind {
     /// The recipe is malformed or contains an invalid value.
     #[error("invalid recipe")]
@@ -72,6 +73,7 @@ pub enum ModelErrorKind {
 
 /// Authored recipe object associated with a modeling failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ModelErrorSubject {
     /// A definition keyed by the error's node name.
     Definition,
@@ -185,6 +187,7 @@ fn humanize_node_name(name: &str) -> Option<&str> {
 
 /// Severity of a non-fatal modeling diagnostic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DiagnosticSeverity {
     /// Informational observation.
     Info,

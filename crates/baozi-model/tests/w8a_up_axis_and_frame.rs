@@ -218,9 +218,10 @@ fn canonical_recipe_json_expresses_both_up_axes() {
 
 #[test]
 fn native_empty_recipe_reports_z_up_space() {
-    let recipe = Recipe {
-        up_axis: baozi_model::recipe::UpAxis::PosZ,
-        ..Recipe::default()
+    let recipe = {
+        let mut configured_recipe = Recipe::default();
+        configured_recipe.up_axis = baozi_model::recipe::UpAxis::PosZ;
+        configured_recipe
     };
     let model = compile_recipe(
         &recipe,

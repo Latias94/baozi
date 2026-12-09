@@ -521,10 +521,7 @@ fn extruded_profile_top_rim_matches_analytical_extrusion() {
 #[test]
 fn output_geometry_is_billed_to_the_ledger() {
     let source = make_box([1.; 3]).unwrap();
-    let mut exact = ModelLedger::new(&ModelBudget {
-        max_vertices: 24,
-        ..ModelBudget::default()
-    });
+    let mut exact = ModelLedger::new(&ModelBudget::default().with_max_vertices(24));
     let out = make_bevel_edges(
         &source,
         &EdgeSelector::All,
@@ -538,10 +535,7 @@ fn output_geometry_is_billed_to_the_ledger() {
     assert_eq!(out.positions.len(), 24);
     assert_eq!(exact.usage().vertices, 24);
 
-    let mut limited = ModelLedger::new(&ModelBudget {
-        max_vertices: 23,
-        ..ModelBudget::default()
-    });
+    let mut limited = ModelLedger::new(&ModelBudget::default().with_max_vertices(23));
     let err = make_bevel_edges(
         &source,
         &EdgeSelector::All,
@@ -559,10 +553,7 @@ fn output_geometry_is_billed_to_the_ledger() {
 fn segment_budget_is_checked_before_validating_the_surface() {
     let mut source = make_box([1.; 3]).unwrap();
     source.faces[0].corners[0].uv0[0] = f32::NAN;
-    let mut limited = ModelLedger::new(&ModelBudget {
-        max_segments: 0,
-        ..ModelBudget::default()
-    });
+    let mut limited = ModelLedger::new(&ModelBudget::default().with_max_segments(0));
     let err = make_bevel_edges(
         &source,
         &EdgeSelector::All,
@@ -580,10 +571,7 @@ fn segment_budget_is_checked_before_validating_the_surface() {
 #[test]
 fn empty_selection_bills_the_returned_clone() {
     let source = make_box([1.; 3]).unwrap();
-    let mut limited = ModelLedger::new(&ModelBudget {
-        max_vertices: 0,
-        ..ModelBudget::default()
-    });
+    let mut limited = ModelLedger::new(&ModelBudget::default().with_max_vertices(0));
     let err = make_bevel_edges(
         &source,
         &EdgeSelector::Concave,
@@ -612,10 +600,8 @@ fn source_tag_storage_is_billed_for_empty_and_nonempty_selections() {
         let tag = many_tags.tags.get("cap_top").unwrap();
         many_tags.faces[0].meta.tags.extend([tag; 1024]);
         for tagged in [long_name, many_tags] {
-            let mut limited = ModelLedger::new(&ModelBudget {
-                max_memory_bytes: limit,
-                ..ModelBudget::default()
-            });
+            let mut limited =
+                ModelLedger::new(&ModelBudget::default().with_max_memory_bytes(limit));
             let err = make_bevel_edges(&tagged, &selector, 0.1, 1, &assertion, &mut limited, None)
                 .unwrap_err();
             assert_eq!(err.kind, ModelErrorKind::BudgetExceeded);

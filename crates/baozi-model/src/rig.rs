@@ -57,6 +57,7 @@ pub struct SkinBindDef {
 /// Strategy for generating normalized skin influences.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum WeightStrategy {
     /// Assign every vertex to one joint.
     Rigid {

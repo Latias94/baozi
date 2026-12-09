@@ -285,10 +285,7 @@ fn ladder_covers_every_step_and_respects_a_non_aligned_cap() {
     for (i, expected) in ladder.into_iter().enumerate() {
         assert_eq!(recipe["defs"][format!("c{i}")]["segments"], expected);
     }
-    let budget = ModelBudget {
-        max_segments: 271,
-        ..ModelBudget::default()
-    };
+    let budget = ModelBudget::default().with_max_segments(271);
     let parsed = parse_recipe_bzi(
         &source,
         &budget,

@@ -205,10 +205,7 @@ impl BziBudget {
 }
 
 pub(crate) fn bzi_control(control: &SessionControl) -> CsgControl<'_> {
-    CsgControl {
-        cancel: Some(&control.cancellation),
-        deadline: None,
-    }
+    CsgControl::new(Some(&control.cancellation), None)
 }
 
 fn invalid_text(error: TextError) -> SessionError {

@@ -344,6 +344,7 @@ impl<'a> AccessorData<'a> {
                 let relative_tolerance = match mode {
                     ImportMode::Strict => ctx.strict_tolerances().f32_extrema_relative,
                     ImportMode::Lenient => Some(1e-6),
+                    _ => None,
                 };
                 let Some(relative_tolerance) =
                     relative_tolerance.filter(|_| self.accessor.component == Component::F32)

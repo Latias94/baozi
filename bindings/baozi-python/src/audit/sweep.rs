@@ -20,12 +20,9 @@ pub(crate) fn run(
     cancellation: Option<&Bound<'_, CancellationToken>>,
 ) -> PyResult<KinematicSweepReport> {
     let cancellation = cancellation.map(|token| &token.get().0);
-    let mut config = KinematicSweepConfig {
-        samples_per_joint,
-        check_pairs,
-        exempt_direct_joint_neighbors,
-        ..KinematicSweepConfig::default()
-    };
+    let mut config = KinematicSweepConfig::default().with_samples_per_joint(samples_per_joint);
+    config.check_pairs = check_pairs;
+    config.exempt_direct_joint_neighbors = exempt_direct_joint_neighbors;
     let memory = config.contacts.max_memory_bytes;
     let exemptions = mating_exemptions
         .map(|items| super::collect_handles(py, items, memory, cancellation))

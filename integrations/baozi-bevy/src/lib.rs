@@ -434,7 +434,7 @@ impl AssetLoader for BaoziAssetLoader {
                 let make = match diagnostic.severity {
                     PassSeverity::Info => Diagnostic::info,
                     PassSeverity::Warning => Diagnostic::warning,
-                    PassSeverity::Error => Diagnostic::error,
+                    _ => Diagnostic::error,
                 };
                 make(diagnostic.code, diagnostic.message)
             }));

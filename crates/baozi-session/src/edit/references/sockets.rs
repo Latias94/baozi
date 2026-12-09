@@ -114,6 +114,11 @@ impl<'a> SocketLookup<'a> {
             | NodeDef::Loft { .. }
             | NodeDef::ExternalPart { .. }
             | NodeDef::ExternalSolid { .. } => 0,
+            _ => {
+                return Err(super::invalid(format!(
+                    "cannot resolve sockets for {definition:?}"
+                )));
+            }
         }
         .min(2);
         self.ledger

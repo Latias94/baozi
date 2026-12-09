@@ -566,7 +566,7 @@ assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)])
                 |diagnostic| match import_severity(diagnostic.severity) {
                     Severity::Info => Diagnostic::info(diagnostic.code, diagnostic.message),
                     Severity::Warning => Diagnostic::warning(diagnostic.code, diagnostic.message),
-                    Severity::Error => Diagnostic::error(diagnostic.code, diagnostic.message),
+                    _ => Diagnostic::error(diagnostic.code, diagnostic.message),
                 },
             ));
         let result = result.and_then(|()| {
@@ -595,10 +595,10 @@ assert_eq!(scenes, [baozi::SceneSummary::new(0, Some("Preview".into()), false)])
 }
 
 #[cfg(feature = "postprocess")]
-fn import_severity(severity: baozi_postprocess::Severity) -> Severity {
+pub(crate) fn import_severity(severity: baozi_postprocess::Severity) -> Severity {
     match severity {
         baozi_postprocess::Severity::Info => Severity::Info,
         baozi_postprocess::Severity::Warning => Severity::Warning,
-        baozi_postprocess::Severity::Error => Severity::Error,
+        _ => Severity::Error,
     }
 }

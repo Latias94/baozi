@@ -35,11 +35,9 @@ pub(super) fn inspect(
             receipt.data["sockets"] = authored_sockets(&receipt.data);
         }
         if args.show_contacts || args.topology || args.tree || args.pose.pose_at.is_some() {
-            let verify = VerifySpec {
-                pose: edit::pose(&args.pose)?,
-                contact_config: args.contacts.config(args.show_contacts),
-                ..VerifySpec::default()
-            };
+            let mut verify = VerifySpec::default();
+            verify.pose = edit::pose(&args.pose)?;
+            verify.contact_config = args.contacts.config(args.show_contacts);
             let (audit, scene) = observe(
                 cli,
                 SessionRequest::Query(QueryKind::Lint {
@@ -181,9 +179,10 @@ fn compiled(
     }
     let (receipt, scene) = observe(
         cli,
-        SessionRequest::Build(BuildRequest {
-            revision,
-            ..BuildRequest::default()
+        SessionRequest::Build({
+            let mut build_request = BuildRequest::default();
+            build_request.revision = revision;
+            build_request
         }),
     )?;
     match scene {

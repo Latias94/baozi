@@ -89,12 +89,11 @@ pub(super) fn pass_budget(
     };
     let usage = ledger.usage();
     let limits = ledger.budget();
-    PostProcessBudget {
-        max_vertices: limits.max_vertices - usage.vertices,
-        max_indices: (limits.max_triangles - usage.triangles).saturating_mul(3),
-        max_memory_bytes: limits.max_memory_bytes - usage.memory_bytes,
-        max_nesting_work,
-    }
+    PostProcessBudget::default()
+        .with_max_vertices(limits.max_vertices - usage.vertices)
+        .with_max_indices((limits.max_triangles - usage.triangles).saturating_mul(3))
+        .with_max_memory_bytes(limits.max_memory_bytes - usage.memory_bytes)
+        .with_max_nesting_work(max_nesting_work)
 }
 
 fn nesting_allowance(ledger: &ModelLedger, geometry: Geometry) -> usize {

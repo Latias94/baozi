@@ -164,7 +164,7 @@ impl From<GltfStrictPreset> for GltfStrictTolerances {
     fn from(preset: GltfStrictPreset) -> Self {
         match preset {
             GltfStrictPreset::KhronosValidator => Self::khronos_validator(),
-            GltfStrictPreset::Exact => Self::exact(),
+            _ => Self::exact(),
         }
     }
 }

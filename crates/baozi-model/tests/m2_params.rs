@@ -404,10 +404,8 @@ fn expression_without_declarations_activates_legacy_expansion_limit() {
         "name": "x".repeat(TemplateBudget::default().max_expanded_bytes),
         "roots": [{"source": "$param", "transform": {"translate": [{"$expr": "1/3"}, 0, 0]}}],
     });
-    let budget = ModelBudget {
-        max_recipe_bytes: 2 * TemplateBudget::default().max_expanded_bytes,
-        ..ModelBudget::default()
-    };
+    let budget = ModelBudget::default()
+        .with_max_recipe_bytes(2 * TemplateBudget::default().max_expanded_bytes);
     let Err(error) = Recipe::from_json_bounded(&serde_json::to_vec(&template).unwrap(), &budget)
     else {
         panic!("a declaration-free expression must activate the expanded byte limit");
@@ -452,10 +450,8 @@ fn template_marker_presence_is_independent_of_resolved_parameters() {
 
 #[test]
 fn node_limit_is_checked_during_json_parsing() {
-    let budget = ModelBudget {
-        max_nodes: 0,
-        ..ModelBudget::default()
-    };
+    let mut budget = ModelBudget::default();
+    budget.max_nodes = 0;
     for input in [
         br#"{"schema_version":1,"defs":{"a":{"op":"box","size":[1,1,1]},"b":{"op":"box","size":[1,1,1]}}}"#.as_slice(),
         br#"{"schema_version":1,"defs":{"a": {"op":"box","size":[1,1,1],"size":[2,2,2]}}}"#,
@@ -465,23 +461,14 @@ fn node_limit_is_checked_during_json_parsing() {
         assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
         assert!(error.message.contains("nodes"), "{error}");
     }
-    let budget = ModelBudget {
-        max_nodes: 3,
-        ..budget
-    };
+    budget.max_nodes = 3;
     let nested = br#"{"schema_version":1,"defs":{"group":{"children":[{"source":"leaf","children":[{"source":"leaf"}]}],"op":"group"}},"roots":[{"source":"group"}]}"#;
     assert_eq!(
         Recipe::from_json_bounded(nested, &budget).unwrap_err().kind,
         ModelErrorKind::BudgetExceeded
     );
-    Recipe::from_json_bounded(
-        nested,
-        &ModelBudget {
-            max_nodes: 4,
-            ..budget
-        },
-    )
-    .unwrap();
+    budget.max_nodes = 4;
+    Recipe::from_json_bounded(nested, &budget).unwrap();
 }
 
 #[test]
@@ -533,10 +520,8 @@ fn typed_entry_points_reject_overdeep_edge_selectors() {
 
 #[test]
 fn structural_depth_includes_placement_defaults_and_selector_arrays() {
-    let budget = ModelBudget {
-        max_depth: usize::MAX,
-        ..ModelBudget::default()
-    };
+    let mut budget = ModelBudget::default();
+    budget.max_depth = usize::MAX;
     let placement = (1..126).fold(InstanceNode::new("box"), |child, _| {
         InstanceNode::new("box").with_child(child)
     });

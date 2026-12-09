@@ -111,34 +111,14 @@ fn welding_enforces_context_limits_across_primitives_and_on_direct_unification()
     );
     primitive.indices = Some(vec![0, 1, 2, 3, 2, 4]);
     let source = scene_with(primitive.clone());
-    let budget = PostProcessBudget {
-        max_vertices: 4,
-        max_indices: 6,
-        max_memory_bytes: 64 * 1024,
-        ..PostProcessBudget::default()
-    };
+    let budget = PostProcessBudget::default()
+        .with_max_vertices(4)
+        .with_max_indices(6)
+        .with_max_memory_bytes(64 * 1024);
     for (limit, message) in [
-        (
-            PostProcessBudget {
-                max_vertices: 3,
-                ..budget
-            },
-            "vertex limit",
-        ),
-        (
-            PostProcessBudget {
-                max_indices: 5,
-                ..budget
-            },
-            "index limit",
-        ),
-        (
-            PostProcessBudget {
-                max_memory_bytes: 1,
-                ..budget
-            },
-            "memory budget",
-        ),
+        (budget.with_max_vertices(3), "vertex limit"),
+        (budget.with_max_indices(5), "index limit"),
+        (budget.with_max_memory_bytes(1), "memory budget"),
     ] {
         let mut scene = source.clone();
         let mut context = PassContext::new().with_budget(limit);
@@ -177,11 +157,8 @@ fn welding_enforces_context_limits_across_primitives_and_on_direct_unification()
 
     let mut two = source;
     two.meshes[0].primitives.push(primitive.clone());
-    let mut context = PassContext::new().with_budget(PostProcessBudget {
-        max_vertices: 7,
-        max_indices: 12,
-        ..budget
-    });
+    let mut context =
+        PassContext::new().with_budget(budget.with_max_vertices(7).with_max_indices(12));
     let error = UnifyAndJoinVertices
         .run(&mut two, &mut context)
         .unwrap_err();
@@ -270,10 +247,8 @@ fn unchanged_in_place_welding_does_not_reserve_an_owned_metadata_copy() {
         MetadataValue::String("a".repeat(32 * 1024)),
     );
     let mut scene = scene_with(primitive.clone());
-    let mut context = PassContext::new().with_budget(PostProcessBudget {
-        max_memory_bytes: 4096,
-        ..PostProcessBudget::default()
-    });
+    let mut context =
+        PassContext::new().with_budget(PostProcessBudget::default().with_max_memory_bytes(4096));
     let stats = UnifyAndJoinVertices
         .run_with_stats(&mut scene, &mut context)
         .unwrap();

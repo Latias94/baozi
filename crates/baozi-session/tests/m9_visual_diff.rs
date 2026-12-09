@@ -36,10 +36,8 @@ fn visual_diff_rejects_part_id_and_enabled_preview_effects_on_both_entry_points(
             against: Default::default(),
             render: serde_json::from_value::<RenderSpec>(render).unwrap(),
         };
-        let build = BuildRequest {
-            visual_diff: Some(diff.clone()),
-            ..BuildRequest::default()
-        };
+        let mut build = BuildRequest::default();
+        build.visual_diff = Some(diff.clone());
         let mut edit = EditRequest::new("invalid-diff", ExpectedHead::ForceLatest, vec![]);
         edit.outputs.visual_diff = Some(diff);
         for request in [SessionRequest::Build(build), SessionRequest::Edit(edit)] {

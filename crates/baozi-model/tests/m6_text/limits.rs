@@ -3,10 +3,8 @@ use super::*;
 #[test]
 fn lowered_json_budget_stops_expansion_before_later_invalid_entries() {
     let budget = ModelBudget::default();
-    let limits = TextParseBudget {
-        max_lowered_json_bytes: 96,
-        ..TextParseBudget::for_model(&budget)
-    };
+    let mut limits = TextParseBudget::for_model(&budget);
+    limits.max_lowered_json_bytes = 96;
     for (source, later_error) in [
         (
             "bzi 1\nfor i in 0..256 { part_{i} = box(1,1,1) }\npart_255 = box(1,1,1)",
@@ -29,10 +27,7 @@ fn lowered_json_budget_stops_expansion_before_later_invalid_entries() {
 #[test]
 fn bounded_canonical_json_checks_output_larger_than_the_lowered_document() {
     let lowered = r#"{"schema_version":1,"up_axis":"pos_z"}"#;
-    let budget = ModelBudget {
-        max_recipe_bytes: lowered.len(),
-        ..ModelBudget::default()
-    };
+    let budget = ModelBudget::default().with_max_recipe_bytes(lowered.len());
     let parsed = parse_recipe_bzi(
         "bzi 1",
         &budget,
@@ -79,10 +74,7 @@ fn text_and_lowered_json_depths_are_bounded_on_the_normal_stack() {
 #[test]
 fn simultaneously_live_source_and_expanded_buffers_use_one_memory_budget() {
     let source = "bzi 1\nfor i in 0..16 { leaf_{i} = box(1,1,1) | mirror(x) }";
-    let budget = ModelBudget {
-        max_memory_bytes: 512 * 1024,
-        ..ModelBudget::default()
-    };
+    let budget = ModelBudget::default().with_max_memory_bytes(512 * 1024);
     let limits = TextParseBudget::for_model(&budget);
     let run = |text: &str| parse_recipe_bzi(text, &budget, &limits, &TemplateBudget::default());
     assert!(run(source).is_ok());

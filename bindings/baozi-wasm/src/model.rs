@@ -89,6 +89,7 @@ pub fn check_recipe_bzi(source: &str, options: JsValue) -> Result<String, JsValu
                     let value = match value {
                         LoopIterValue::Signed(value) => signed(*value),
                         LoopIterValue::Unsigned(value) => unsigned(*value),
+                        other => json!(other.to_string()),
                     };
                     (name, value)
                 })
@@ -169,7 +170,7 @@ fn dimension_name(dimension: ValueDimension) -> &'static str {
         ValueDimension::Count => "count",
         ValueDimension::Text => "text",
         ValueDimension::Boolean => "boolean",
-        ValueDimension::Other => "other",
+        _ => "other",
     }
 }
 

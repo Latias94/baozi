@@ -2,17 +2,13 @@ use super::*;
 
 #[test]
 fn canonical_float_spelling_and_exact_byte_budget() {
-    let recipe = Recipe {
-        materials: BTreeMap::from([(
-            "paint".into(),
-            MaterialDef {
-                roughness: 0.1_f32,
-                metallic: -0.0,
-                ..MaterialDef::default()
-            },
-        )]),
-        ..Recipe::default()
-    };
+    let mut recipe = Recipe::default();
+    recipe.materials = BTreeMap::from([("paint".into(), {
+        let mut material = MaterialDef::default();
+        material.roughness = 0.1_f32;
+        material.metallic = -0.0;
+        material
+    })]);
     let canonical = recipe.to_canonical_json().unwrap();
     assert_eq!(
         canonical,
@@ -29,10 +25,7 @@ fn canonical_float_spelling_and_exact_byte_budget() {
     for limit in [canonical_len - 1, canonical_len] {
         let result = compile_recipe(
             &recipe,
-            &ModelBudget {
-                max_recipe_bytes: limit,
-                ..budget.clone()
-            },
+            &budget.clone().with_max_recipe_bytes(limit),
             &CompileOptions::default(),
             &mut NoopAssetResolver,
             CsgControl::default(),
@@ -49,10 +42,7 @@ fn canonical_float_spelling_and_exact_byte_budget() {
 fn canonical_buffer_is_charged_to_memory_budget() {
     let recipe = Recipe::default();
     let len = recipe.to_canonical_json().unwrap().len();
-    let budget = ModelBudget {
-        max_memory_bytes: len,
-        ..ModelBudget::default()
-    };
+    let budget = ModelBudget::default().with_max_memory_bytes(len);
     let compile = |budget| {
         compile_recipe(
             &recipe,
@@ -63,10 +53,7 @@ fn canonical_buffer_is_charged_to_memory_budget() {
         )
     };
     assert_eq!(compile(&budget).unwrap().stats.usage.memory_bytes, len);
-    let smaller_budget = ModelBudget {
-        max_memory_bytes: len - 1,
-        ..budget
-    };
+    let smaller_budget = budget.clone().with_max_memory_bytes(len - 1);
     assert_eq!(
         compile(&smaller_budget).unwrap_err().kind,
         ModelErrorKind::BudgetExceeded

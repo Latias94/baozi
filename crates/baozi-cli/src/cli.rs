@@ -17,7 +17,7 @@ pub(crate) use build::{
 };
 pub(crate) use delivery::{
     ContactArgs, EngineTarget, ExportFormatArg, FailOn, LintArgs, NormalHandedness, RenderLayout,
-    RenderMode, RenderView, SweepArgs,
+    RenderMode, RenderView, SweepArgs, UsdPhysicsDialectArg, is_usd_output,
 };
 pub(crate) use recipe_tooling::{CheckArgs, FmtArgs, param_pairs};
 use session::{McpArgs, SessionArgs};
@@ -563,11 +563,16 @@ pub(crate) struct ConvertArgs {
     /// Apply the engine's delivery profile, including geometry and texture conditioning.
     #[arg(long, value_enum)]
     pub(crate) target: Option<EngineTarget>,
-    /// Select tangent-space normal Y. DirectX inverts the green channel.
+    /// Convert tangent-space normal maps to the selected Y convention.
     #[arg(long, value_enum)]
     pub(crate) normal_handedness: Option<NormalHandedness>,
     #[command(flatten)]
     pub(crate) uv: delivery::UvPackArgs,
+    #[command(flatten)]
+    pub(crate) spatial: delivery::SpatialDeliveryArgs,
+    /// Physics schema used to encode OpenUSD mimic joints.
+    #[arg(long, value_enum, default_value = "core")]
+    pub(crate) usd_physics_dialect: UsdPhysicsDialectArg,
     /// Reflect V when postprocessing does not set a target UV origin.
     #[arg(long)]
     pub(crate) flip_uvs: bool,

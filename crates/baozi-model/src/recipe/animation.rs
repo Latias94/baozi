@@ -23,6 +23,7 @@ pub struct AnimationTrackDef {
 /// Interpolation rule for recipe animation tracks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum TrackInterpolation {
     /// Linearly interpolates consecutive values.
     #[default]
@@ -36,6 +37,7 @@ pub enum TrackInterpolation {
 /// Sample values for the property targeted by a recipe animation track.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum TrackValues {
     /// Parent-frame translations in meters.
     Translation(Vec<[f32; 3]>),
@@ -83,6 +85,7 @@ pub enum EulerOrderDef {
 /// and `usd.animation_extrapolation`, respectively.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum TrackExtrapolation {
     /// Hold the nearest endpoint.
     #[default]
@@ -96,6 +99,7 @@ pub enum TrackExtrapolation {
 /// A procedural motion targeting the authored TRS of a placement or joint.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum MotionDef {
     /// Rotates about a fixed local axis, relative to the authored rotation.
     Spin {
@@ -188,6 +192,7 @@ pub enum MotionDef {
 /// The local TRS property driven by an oscillation.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum OscillationChannel {
     /// Rotates around a local axis relative to the authored rotation.
     Rotate {

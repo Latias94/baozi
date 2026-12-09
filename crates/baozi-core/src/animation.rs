@@ -111,7 +111,6 @@ pub enum AnimationTarget {
 /// Order of intrinsic rotations about the local axes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[non_exhaustive]
 pub enum EulerOrder {
     /// Intrinsic X, then Y, then Z.
     Xyz,

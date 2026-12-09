@@ -324,10 +324,7 @@ fn actual_ao_ray_work_has_an_independent_budget() {
     let mut fewer_rays = input.clone();
     fewer_rays["defs"]["baked"]["cavity_ao"]["ray_samples"] = json!(4);
 
-    let budget = ModelBudget {
-        max_triangles: 7_000,
-        ..ModelBudget::default()
-    };
+    let budget = ModelBudget::default().with_max_triangles(7_000);
     let sparse = compile(&fewer_rays, &budget, CsgControl::default())
         .unwrap()
         .stats
@@ -356,10 +353,7 @@ fn cancelled_bake_returns_a_structured_error() {
     let error = compile(
         &input,
         &ModelBudget::default(),
-        CsgControl {
-            cancel: Some(&cancel),
-            deadline: None,
-        },
+        CsgControl::new(Some(&cancel), None),
     )
     .unwrap_err();
     assert_eq!(error.kind, ModelErrorKind::Cancelled);

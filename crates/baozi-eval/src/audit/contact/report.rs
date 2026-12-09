@@ -8,6 +8,7 @@ use super::{ColliderProxySealsCavity, control::BudgetLimit};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[non_exhaustive]
 pub enum ContactClassification {
     /// No surface within the near-gap threshold and no detected material overlap.
     #[default]
@@ -24,6 +25,7 @@ pub enum ContactClassification {
 
 /// Why a physical result could not be certified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ContactUnknownReason {
     /// A work or memory limit prevented the query from completing.
     BudgetExceeded,

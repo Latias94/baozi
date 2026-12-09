@@ -240,7 +240,7 @@ impl From<baozi::model::ModelDiagnostic> for ModelDiagnostic {
             code: row.code,
             severity: match row.severity {
                 DiagnosticSeverity::Info => "info",
-                DiagnosticSeverity::Warning => "warning",
+                _ => "warning",
             },
             message: row.message,
             node: row.node,
@@ -570,10 +570,7 @@ fn compile_source(
     cancellation: Option<&Bound<'_, CancellationToken>>,
 ) -> PyResult<CompiledModel> {
     let cancellation = cancellation.map(|token| token.get().0.clone());
-    let control = CsgControl {
-        cancel: cancellation.as_ref(),
-        deadline: None,
-    };
+    let control = CsgControl::new(cancellation.as_ref(), None);
     control.check().map_err(|err| error::model(py, err))?;
     let budget = model_budget(budget)?;
     let (source, auto_detect) = match source {
@@ -602,14 +599,13 @@ fn compile_source(
             ));
         }
     };
-    let options = CompileOptions {
-        default_engine,
-        validate_f32_export_precision: validate_f32_precision,
-        smooth_angle_deg,
-        normal_weighting,
-        check_coarse_overlap,
-        embed_mating_metadata,
-    };
+    let mut options = CompileOptions::default();
+    options.default_engine = default_engine;
+    options.validate_f32_export_precision = validate_f32_precision;
+    options.smooth_angle_deg = smooth_angle_deg;
+    options.normal_weighting = normal_weighting;
+    options.check_coarse_overlap = check_coarse_overlap;
+    options.embed_mating_metadata = embed_mating_metadata;
     let mut resolver = PythonAssets::new(assets)?;
     let built = py
         .detach(|| {
@@ -623,15 +619,20 @@ fn compile_source(
                             .compile(source, &budget, &options, &mut resolver, control)
                             .map_err(bzi::model_text_error);
                     }
+                    _ => {
+                        return Err(ModelError::new(
+                            ModelErrorKind::InvalidRecipe,
+                            "unsupported recipe format",
+                        ));
+                    }
                 }
             } else {
                 bytes
             };
             // The trimmed prefix is still part of the live encoded input buffer.
-            let parse_budget = ModelBudget {
-                max_memory_bytes: budget.max_memory_bytes - (bytes.len() - json.len()),
-                ..budget.clone()
-            };
+            let parse_budget = budget
+                .clone()
+                .with_max_memory_bytes(budget.max_memory_bytes - (bytes.len() - json.len()));
             let recipe = Recipe::from_json_with_params(json, &overrides, &parse_budget)?.recipe;
             compile_recipe(&recipe, &budget, &options, &mut resolver, control)
         })

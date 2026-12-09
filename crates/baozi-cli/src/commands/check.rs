@@ -179,6 +179,7 @@ fn check_source(
             control,
             limits.max_diagnostics,
         ),
+        _ => return Err("unsupported recipe format".into()),
     })
 }
 
@@ -273,9 +274,9 @@ fn write_text(
             None => path.display().to_string(),
         };
         let (severity, name) = match item.severity {
-            Level::Error => (Severity::Error, "error"),
             Level::Warning => (Severity::Warning, "warning"),
             Level::Info => (Severity::Info, "info"),
+            _ => (Severity::Error, "error"),
         };
         let mut message = format!("{name}[{}]: {}", item.code, item.message);
         for (name, value) in &item.loop_iterations {
@@ -288,9 +289,9 @@ fn write_text(
     }
     if let Some(level) = report.max_dropped_severity {
         let severity = match level {
-            Level::Error => Severity::Error,
             Level::Warning => Severity::Warning,
             Level::Info => Severity::Info,
+            _ => Severity::Error,
         };
         output.diagnostic(
             &path.display().to_string(),

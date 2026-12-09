@@ -21,11 +21,9 @@ pub(super) fn run(
     if !args.kinematic_sweep {
         return Ok(None);
     }
-    let mut config = KinematicSweepConfig {
-        contacts: contacts.clone(),
-        exempt_direct_joint_neighbors: args.exempt_direct_joint_neighbors,
-        ..KinematicSweepConfig::default()
-    };
+    let mut config = KinematicSweepConfig::default();
+    config.contacts = contacts.clone();
+    config.exempt_direct_joint_neighbors = args.exempt_direct_joint_neighbors;
     if let Some(samples) = args.sweep_samples {
         config.samples_per_joint = usize::from(samples);
         let axes = scene

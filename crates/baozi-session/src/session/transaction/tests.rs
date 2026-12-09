@@ -318,10 +318,7 @@ fn bzi_source_budget_counts_decoded_utf8_before_digest_or_edit_decoding() {
         serde_json::from_str::<SessionRequest>(&frame).unwrap()
     };
     let budget = SessionBudget {
-        model: baozi_model::ModelBudget {
-            max_recipe_bytes: 256,
-            ..Default::default()
-        },
+        model: baozi_model::ModelBudget::default().with_max_recipe_bytes(256),
         ..Default::default()
     };
     let session = Session::new(MemoryStore::new()).with_budget(budget.clone());

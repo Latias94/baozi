@@ -109,5 +109,6 @@ pub(super) fn write(
             float(prim, &format!("{prefix}:gearing"), -coef1)?;
             float(prim, &format!("{prefix}:offset"), -coef0)
         }
+        _ => Err(ExportError::invalid_data("unsupported OpenUSD physics dialect")),
     }
 }

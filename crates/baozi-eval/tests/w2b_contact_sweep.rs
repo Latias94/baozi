@@ -224,10 +224,8 @@ fn omitted_pairs_keep_non_exempt_evidence_even_when_retained_pairs_are_exempt() 
         jaw,
         box_mesh([0.5, 0.25, 0.25], [1.5, 1.25, 1.25]),
     );
-    let mut config = KinematicSweepConfig {
-        exempt_direct_joint_neighbors: true,
-        ..Default::default()
-    };
+    let mut config = KinematicSweepConfig::default();
+    config.exempt_direct_joint_neighbors = true;
     config.contacts.max_reported_pairs = 0;
     let exempt = analyze_kinematic_sweep(&scene, &config, None).unwrap();
     assert!(exempt.incomplete);

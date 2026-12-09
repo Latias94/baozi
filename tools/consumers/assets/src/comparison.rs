@@ -257,6 +257,7 @@ fn preload_primary(root: &Path, path: &AssetPath) -> Result<MemoryAssetIo> {
             stream.read_to_end(&mut bytes)?;
             SharedBytes::from(bytes)
         }
+        _ => return Err(Unsupported("unsupported asset handle").into()),
     };
     let mut memory = MemoryAssetIo::new();
     memory.insert(path.clone(), bytes);

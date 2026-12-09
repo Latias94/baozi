@@ -11,10 +11,11 @@ pub(super) fn validate(recipe: &Recipe, budget: &ModelBudget) -> Result<(), Sess
         .animations
         .iter()
         .map(|track| track.target.as_str())
-        .chain(recipe.motions.iter().map(|motion| match motion {
+        .chain(recipe.motions.iter().filter_map(|motion| match motion {
             MotionDef::Spin { target, .. }
             | MotionDef::Oscillate { target, .. }
-            | MotionDef::Orbit { target, .. } => target.as_str(),
+            | MotionDef::Orbit { target, .. } => Some(target.as_str()),
+            _ => None,
         }));
     let mut targets = Targets {
         recipe,
@@ -148,6 +149,9 @@ impl<'a> Targets<'a> {
             | NodeDef::ProjectDecal { .. }
             | NodeDef::ExternalPart { .. }
             | NodeDef::ExternalSolid { .. } => Ok(()),
+            _ => Err(super::invalid(format!(
+                "cannot resolve animation targets for {source:?}"
+            ))),
         }
     }
 }

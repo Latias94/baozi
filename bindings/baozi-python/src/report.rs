@@ -61,7 +61,7 @@ impl From<CoreDiagnostic> for Diagnostic {
             severity: match row.severity {
                 Severity::Info => "info",
                 Severity::Warning => "warning",
-                Severity::Error => "error",
+                _ => "error",
             },
             code: row.code,
             message: row.message,

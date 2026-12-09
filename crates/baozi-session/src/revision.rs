@@ -33,6 +33,7 @@ pub(crate) use params::{deserialize_float, deserialize_override, deserialize_ove
 /// Numeric preset recorded for Strict glTF imports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum GltfStrictPresetRecord {
     /// Uses the Khronos glTF Validator numeric checks.
     KhronosValidator,
@@ -53,7 +54,7 @@ impl From<GltfStrictPreset> for GltfStrictPresetRecord {
     fn from(preset: GltfStrictPreset) -> Self {
         match preset {
             GltfStrictPreset::KhronosValidator => Self::KhronosValidator,
-            GltfStrictPreset::Exact => Self::Exact,
+            _ => Self::Exact,
         }
     }
 }
@@ -61,6 +62,7 @@ impl From<GltfStrictPreset> for GltfStrictPresetRecord {
 /// Serializable options that affect the model compiler's output or build identity.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
 pub struct CompileProfile {
     /// Backend used when a Boolean operation omits its engine override.
     pub default_engine: CsgEngineKind,
@@ -103,14 +105,14 @@ impl From<CompileOptions> for CompileProfile {
 
 impl From<CompileProfile> for CompileOptions {
     fn from(profile: CompileProfile) -> Self {
-        Self {
-            default_engine: profile.default_engine,
-            validate_f32_export_precision: profile.validate_f32_export_precision,
-            smooth_angle_deg: profile.smooth_angle_deg,
-            check_coarse_overlap: profile.check_coarse_overlap,
-            embed_mating_metadata: profile.embed_mating_metadata,
-            normal_weighting: profile.normal_weighting,
-        }
+        let mut options = Self::default();
+        options.default_engine = profile.default_engine;
+        options.validate_f32_export_precision = profile.validate_f32_export_precision;
+        options.smooth_angle_deg = profile.smooth_angle_deg;
+        options.check_coarse_overlap = profile.check_coarse_overlap;
+        options.embed_mating_metadata = profile.embed_mating_metadata;
+        options.normal_weighting = profile.normal_weighting;
+        options
     }
 }
 

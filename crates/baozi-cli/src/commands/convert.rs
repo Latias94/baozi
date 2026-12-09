@@ -7,7 +7,7 @@ use std::error::Error;
 use std::sync::Arc;
 
 use baozi::export::formats::gltf::{GltfBufferLayout, GltfCompression, GltfImageLayout};
-use baozi::export::formats::{ply::PlyEncoding, stl::StlEncoding};
+use baozi::export::formats::{UsdExportOptions, ply::PlyEncoding, stl::StlEncoding};
 use baozi::export::{
     ExportDiagnostic, ExportError, ExportMode, ExportReport, Exporter, SidecarPolicy,
 };
@@ -25,7 +25,7 @@ use super::{
 };
 use crate::cli::{
     Buffer, BuildArgs, Compression, ConvertArgs, ExportFormatArg, Images, LossPolicy,
-    NormalHandedness, Preset, Space, Unit,
+    NormalHandedness, Preset, Space, Unit, UsdPhysicsDialectArg, is_usd_output,
 };
 use crate::output::{OutputContext, diagnostic_json, diagnostics_json};
 use presets::PresetOptions;
@@ -62,6 +62,8 @@ pub(super) fn build_delivery(
         preset: Preset::None,
         flip_uvs: false,
         uv: args.uv,
+        spatial: args.spatial,
+        usd_physics_dialect: args.usd_physics_dialect,
         optimize: None,
         loss_policy: LossPolicy::Lenient,
         scene: None,
@@ -132,6 +134,15 @@ impl ConvertArgs {
     }
 
     pub(crate) fn check_flags(&self) -> Result<(), &'static str> {
+        if self.usd_physics_dialect != UsdPhysicsDialectArg::Core
+            && !self
+                .output
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(is_usd_output)
+        {
+            return Err("--usd-physics-dialect requires OpenUSD output.");
+        }
         let options = PresetOptions::resolve(self);
         if options.gltf_output {
             if !matches!(self.space, None | Some(Space::Gltf)) {
@@ -285,7 +296,10 @@ impl ConvertArgs {
             .with_mode(self.loss_policy.into())
             .with_option(GltfBufferLayout::from(self.gltf_buffer))
             .with_option(GltfCompression::from(options.compress))
-            .with_option(GltfImageLayout::from(self.gltf_images));
+            .with_option(GltfImageLayout::from(self.gltf_images))
+            .with_option(
+                UsdExportOptions::default().with_physics_dialect(self.usd_physics_dialect.into()),
+            );
         if self.overwrite {
             exporter = exporter.with_option(SidecarPolicy::Overwrite);
         }

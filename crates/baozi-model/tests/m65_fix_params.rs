@@ -177,10 +177,8 @@ fn cst_and_full_cli_paths_share_strict_decimal_parsing() {
 
 #[test]
 fn shared_json_and_bzi_helpers_use_cumulative_limits() {
-    let budget = ModelBudget {
-        max_nodes: 2,
-        ..ModelBudget::default()
-    };
+    let mut budget = ModelBudget::default();
+    budget.max_nodes = 2;
     let limits = TextParseBudget::for_model(&budget);
     let templates = TemplateBudget::default();
     let mut ledger = ModelLedger::new(&budget);

@@ -78,6 +78,30 @@ impl PostProcessPass for FlipNormalGreen {
         scene: &mut Scene,
         context: &mut PassContext<'_>,
     ) -> Result<(), PostProcessError> {
+        self.run_with_converter(scene, context, |image, channel, memory, _, context| {
+            invert_image(image, channel, memory, context)
+        })
+    }
+}
+
+impl FlipNormalGreen {
+    /// Runs the pass with a caller-supplied image codec.
+    ///
+    /// The converter receives the selected stored channel, remaining working bytes, and
+    /// remaining replacement bytes. Return encoded or decoded replacement data, or `None`
+    /// for an unsupported image. The pass handles image usage, tags, and atomic writeback.
+    pub fn run_with_converter(
+        &self,
+        scene: &mut Scene,
+        context: &mut PassContext<'_>,
+        mut convert: impl FnMut(
+            &Image,
+            TextureChannel,
+            usize,
+            usize,
+            &PassContext<'_>,
+        ) -> Result<Option<ImageData>, PostProcessError>,
+    ) -> Result<(), PostProcessError> {
         use NormalMapHandedness::{DirectX, OpenGl, Unknown};
 
         context.check_cancelled()?;
@@ -126,7 +150,7 @@ impl PostProcessPass for FlipNormalGreen {
                     continue;
                 }
             };
-            let Some(data) = invert_image(image, channel, memory, context)? else {
+            let Some(data) = convert(image, channel, memory, output, context)? else {
                 context.warn_with_code(
                     self.name(),
                     "image.normal_flip_skipped_unsupported",
@@ -136,7 +160,11 @@ impl PostProcessPass for FlipNormalGreen {
             };
             let size = match &data {
                 ImageData::Pixels { bytes, .. } | ImageData::Encoded { bytes, .. } => bytes.len(),
-                _ => unreachable!("converted image payload"),
+                _ => {
+                    return Err(PostProcessError::invalid(
+                        "normal map replacement needs pixels",
+                    ));
+                }
             };
             output = remaining_bytes(output, Some(size))?;
             memory = remaining_bytes(memory, Some(size))?;

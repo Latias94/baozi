@@ -97,6 +97,7 @@ fn record_at(
             }
             field_at(record.field(None, name)?, current, rest)
         }
+        _ => None,
     }
 }
 

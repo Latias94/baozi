@@ -186,10 +186,7 @@ fn open_shell_supports_boolean_cut() {
     use baozi_model::csg::{BooleanOp, CsgControl, CsgEngineKind, ManifoldSolid};
     use baozi_model::math::{IDENTITY, translate};
     let mesh = cube_shell(0.25, ShellDirection::Inward, Some(&facing([0., 1., 0.]))).unwrap();
-    let control = CsgControl {
-        cancel: None,
-        deadline: None,
-    };
+    let control = CsgControl::default();
     let mut ledger = ledger();
     let shell = ManifoldSolid::from_mesh(&mesh, &IDENTITY, None, &mut ledger, control).unwrap();
     let cutter = ManifoldSolid::from_mesh(
@@ -541,10 +538,7 @@ fn sockets_follow_signed_centerline_and_analytical_jacobian() {
 }
 #[test]
 fn modifiers_respect_budget_and_cancellation() {
-    let tiny = ModelBudget {
-        max_vertices: 8,
-        ..Default::default()
-    };
+    let tiny = ModelBudget::default().with_max_vertices(8);
     let source = rod();
     assert_eq!(
         slice_along_axis(&source, Axis::X, 16, &mut ModelLedger::new(&tiny), None)

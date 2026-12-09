@@ -10,20 +10,17 @@ use clap::builder::{ArgPredicate, EnumValueParser, TypedValueParser as _};
 use clap::{Arg, ArgAction, ArgMatches, Args, FromArgMatches, ValueEnum};
 
 use super::asset_render::RenderLayout;
-use super::delivery::{InspectionArgs, NormalWeightingArg, RenderArgs};
+use super::delivery::{InspectionArgs, NormalWeightingArg, RenderArgs, SpatialDeliveryArgs};
 use super::{
     EngineTarget, ExportFormatArg, FailOn, GltfStrictPresetArg, NormalHandedness, RenderMode,
-    RenderView, finite_seconds,
+    RenderView, UsdPhysicsDialectArg, finite_seconds, is_usd_output,
 };
 
 const SECTION_PLANE_HELP: &str =
     "Cut along x, y, or z and hatch closed solids. Use [+-]AXIS=OFFSET in m, cm, or mm";
 
 pub(crate) fn cli_model_budget() -> ModelBudget {
-    ModelBudget {
-        max_memory_bytes: 512 * 1024 * 1024,
-        ..ModelBudget::default()
-    }
+    ModelBudget::default().with_max_memory_bytes(512 * 1024 * 1024)
 }
 
 #[derive(Args)]
@@ -73,6 +70,11 @@ pub(crate) struct BuildArgs {
     pub(crate) params: Vec<String>,
     #[command(flatten)]
     pub(crate) uv: super::delivery::UvPackArgs,
+    #[command(flatten)]
+    pub(crate) spatial: SpatialDeliveryArgs,
+    /// Physics schema used to encode OpenUSD mimic joints.
+    #[arg(long, value_enum, default_value = "core")]
+    pub(crate) usd_physics_dialect: UsdPhysicsDialectArg,
     /// Root for kitbash assets and sidecars [default: recipe's canonical parent].
     ///
     /// FsAssetIo requires a stable directory tree during the build.
@@ -98,7 +100,7 @@ pub(crate) struct BuildArgs {
     /// Apply an engine delivery profile before linting, previewing, and exporting.
     #[arg(long, value_enum)]
     pub(crate) target: Option<EngineTarget>,
-    /// Select tangent-space normal Y. DirectX inverts the green channel.
+    /// Convert tangent-space normal maps to the selected Y convention.
     #[arg(long, value_enum, default_value_t = NormalHandedness::Auto)]
     pub(crate) normal_handedness: NormalHandedness,
     /// Reject export format losses and recoverable asset import problems.
@@ -108,7 +110,7 @@ pub(crate) struct BuildArgs {
     #[arg(long, value_enum, requires = "strict")]
     pub(crate) gltf_strict_preset: Option<GltfStrictPresetArg>,
     /// Audit the final scene before publishing.
-    /// Also enabled by --check-contacts, --kinematic-sweep, or --fail-on.
+    /// Also enabled by --check-contacts, --contact-roles, --kinematic-sweep, or --fail-on.
     #[arg(long)]
     pub(crate) lint: bool,
     #[command(flatten)]
@@ -197,6 +199,11 @@ impl BuildArgs {
         if self.format.is_some() && self.out().is_none() {
             return Err("--format requires an asset output path.");
         }
+        if self.usd_physics_dialect != UsdPhysicsDialectArg::Core
+            && !self.output_extension().is_some_and(is_usd_output)
+        {
+            return Err("--usd-physics-dialect requires OpenUSD output.");
+        }
         self.contacts
             .check_flags(self.contact_preview() || self.sweep.kinematic_sweep)?;
         self.inspection
@@ -217,10 +224,7 @@ impl BuildArgs {
     }
 
     pub(crate) fn run_lint(&self) -> bool {
-        self.lint
-            || self.contacts.check_contacts
-            || self.sweep.kinematic_sweep
-            || self.fail_on.is_some()
+        self.lint || self.contacts.enabled() || self.sweep.kinematic_sweep || self.fail_on.is_some()
     }
 
     pub(crate) fn out(&self) -> Option<&Path> {

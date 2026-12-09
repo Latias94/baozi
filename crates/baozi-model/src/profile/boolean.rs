@@ -18,6 +18,7 @@ const MAX_GRID_COORDINATE: f64 = 1_000_000_000_000_000.0;
 
 /// Join style at corners opened up by a planar offset.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OffsetJoin {
     /// Extends the offset edges to their intersection, with a bounded miter length.
     #[default]

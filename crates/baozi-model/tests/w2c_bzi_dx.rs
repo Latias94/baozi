@@ -272,19 +272,15 @@ fn extrusion_preserves_profile_budget_and_cancellation_errors() {
     let error = compile(&bowtie, &budget, control).unwrap_err();
     assert_eq!(error.error.kind, ModelErrorKind::InvalidProfile, "{error}");
 
-    let small_budget = ModelBudget {
-        max_profile_points: 3,
-        ..budget
-    };
+    let mut small_budget = budget.clone();
+    small_budget.max_profile_points = 3;
     let error = compile(&source, &small_budget, control).unwrap_err();
     assert_eq!(error.error.kind, ModelErrorKind::BudgetExceeded, "{error}");
 
     let cancel = CancellationToken::default();
     cancel.cancel();
-    let control = CsgControl {
-        cancel: Some(&cancel),
-        ..control
-    };
+    let mut control = control;
+    control.cancel = Some(&cancel);
     let error = compile(&source, &budget, control).unwrap_err();
     assert_eq!(error.error.kind, ModelErrorKind::Cancelled, "{error}");
 }

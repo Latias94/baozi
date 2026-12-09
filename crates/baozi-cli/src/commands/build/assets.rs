@@ -193,13 +193,8 @@ impl ExternalAssetResolver for Resolver<'_> {
         let cache = self.io.cache.get_mut().expect("asset cache mutex");
         ledger.charge_memory(remaining - cache.remaining as usize)?;
         self.fingerprint(&path, AssetObservation::loaded(bytes.len() as u64))?;
-        let content_digest = image_content_digest(
-            &bytes,
-            CsgControl {
-                cancel: Some(self.cancellation),
-                deadline: None,
-            },
-        )?;
+        let content_digest =
+            image_content_digest(&bytes, CsgControl::new(Some(self.cancellation), None))?;
         let overhead = content_digest.len() + path.as_str().len();
         ledger.charge_memory(overhead)?;
         let source = if svg {
@@ -360,6 +355,7 @@ impl SnapshotIo<'_> {
                 }
                 bytes.into()
             }
+            _ => return Err(io::Error::other("unsupported asset handle").into()),
         };
         let digest = digest_bytes(&bytes, self.cancellation)?;
         Ok(AssetSnapshot { bytes, digest })

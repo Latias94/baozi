@@ -85,7 +85,7 @@ impl OutputContext {
         severity: Severity,
         diagnostic: impl Display,
     ) -> io::Result<()> {
-        if self.quiet && severity != Severity::Error {
+        if self.quiet && matches!(severity, Severity::Info | Severity::Warning) {
             return Ok(());
         }
         if self.color_stderr {
@@ -95,7 +95,7 @@ impl OutputContext {
                 let color = match severity {
                     Severity::Info => "36",
                     Severity::Warning => "33",
-                    Severity::Error => "31",
+                    _ => "31",
                 };
                 return writeln!(self.stderr, "{stage}: \x1b[{color}m{name}\x1b[0m{rest}");
             }
@@ -194,6 +194,6 @@ fn severity_name(severity: Severity) -> &'static str {
     match severity {
         Severity::Info => "info",
         Severity::Warning => "warning",
-        Severity::Error => "error",
+        _ => "error",
     }
 }

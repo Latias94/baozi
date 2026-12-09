@@ -4,6 +4,7 @@ use crate::error::{ModelError, ModelErrorKind};
 
 /// Resource ceilings for one model build.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ModelBudget {
     /// Serialized recipe byte limit.
     pub max_recipe_bytes: usize,
@@ -37,6 +38,13 @@ pub struct ModelBudget {
 
 impl Default for ModelBudget {
     fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ModelBudget {
+    /// Creates the default resource ceilings for a recipe build.
+    pub const fn new() -> Self {
         Self {
             max_recipe_bytes: 4 * 1024 * 1024,
             max_nodes: 4_096,
@@ -53,6 +61,40 @@ impl Default for ModelBudget {
             max_texture_dimension: 1024,
             max_total_texture_bytes: 32 * 1024 * 1024,
         }
+    }
+    /// Caps the number of bytes admitted for a serialized recipe.
+    #[must_use]
+    pub const fn with_max_recipe_bytes(mut self, limit: usize) -> Self {
+        self.max_recipe_bytes = limit;
+        self
+    }
+
+    /// Caps subdivisions per parameter axis.
+    #[must_use]
+    pub const fn with_max_segments(mut self, limit: u32) -> Self {
+        self.max_segments = limit;
+        self
+    }
+
+    /// Caps the cumulative number of geometric vertices.
+    #[must_use]
+    pub const fn with_max_vertices(mut self, limit: usize) -> Self {
+        self.max_vertices = limit;
+        self
+    }
+
+    /// Caps the cumulative number of triangles.
+    #[must_use]
+    pub const fn with_max_triangles(mut self, limit: usize) -> Self {
+        self.max_triangles = limit;
+        self
+    }
+
+    /// Caps the cumulative estimated buffer and provenance bytes.
+    #[must_use]
+    pub const fn with_max_memory_bytes(mut self, limit: usize) -> Self {
+        self.max_memory_bytes = limit;
+        self
     }
 }
 

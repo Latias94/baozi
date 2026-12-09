@@ -6,6 +6,7 @@ use crate::error::{ModelError, ModelErrorKind};
 /// One host-provided cleanup step in an external scene's source space.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "step", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum ExternalCleanupStep {
     /// Triangulates, removes degenerate faces and invalid data, and refreshes bounds.
     RemoveDegenerates {},
@@ -48,6 +49,7 @@ pub enum ExternalCleanupStep {
 /// Shape of a collision proxy enclosing the evaluated source geometry.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum CollisionProxyKind {
     /// Axis-aligned box with the exact expanded bounds.
     #[default]

@@ -225,7 +225,6 @@ impl Orientation {
             EulerOrder::Yzx => ([1, 2, 0], 1.0),
             EulerOrder::Zxy => ([2, 0, 1], 1.0),
             EulerOrder::Zyx => ([2, 1, 0], -1.0),
-            _ => return Err(invalid("unsupported FBX Euler order")),
         };
         let parts = q.to_array().map(f64::from);
         let [x, y, z] = [i, j, k].map(|axis| sign * parts[axis]);

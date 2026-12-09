@@ -606,9 +606,10 @@ fn m2_solid() -> Scene {
         CompileOptions, LoftSection, ModelBudget, Path3D, RecipeBuilder, compile_recipe,
     };
 
-    let material = |base_color| MaterialDef {
-        base_color,
-        ..Default::default()
+    let material = |base_color| {
+        let mut material = MaterialDef::default();
+        material.base_color = base_color;
+        material
     };
     let paint = |source: &str, material: &str| NodeDef::PaintMaterial {
         source: source.into(),

@@ -51,6 +51,7 @@ pub struct BatchMaterials {
     /// The limit is in scene length units and must be finite and positive. `None` allows any
     /// extent. Oversized placements stay separate.
     pub max_batch_extent: Option<f64>,
+    extent_in_meters: bool,
     position_precision: PositionPrecision,
 }
 
@@ -59,6 +60,7 @@ impl PartialEq for BatchMaterials {
         // Keep equality reflexive even for limits that validation rejects.
         self.max_vertices == other.max_vertices
             && self.max_batch_extent.map(f64::to_bits) == other.max_batch_extent.map(f64::to_bits)
+            && self.extent_in_meters == other.extent_in_meters
             && self.position_precision == other.position_precision
     }
 }
@@ -77,6 +79,13 @@ impl BatchMaterials {
     #[must_use]
     pub const fn with_max_batch_extent(mut self, value: Option<f64>) -> Self {
         self.max_batch_extent = value;
+        self.extent_in_meters = false;
+        self
+    }
+
+    pub(crate) const fn with_max_batch_extent_meters(mut self, meters: f64) -> Self {
+        self.max_batch_extent = Some(meters);
+        self.extent_in_meters = true;
         self
     }
 
@@ -115,6 +124,18 @@ impl PostProcessPass for BatchMaterials {
     ) -> Result<(), PostProcessError> {
         context.check_cancelled()?;
         self.validate(scene)?;
+        let max_extent = self.max_batch_extent.map(|extent| {
+            if self.extent_in_meters {
+                extent / scene.space.unit_scale_to_meters.unwrap_or(1.0)
+            } else {
+                extent
+            }
+        });
+        if max_extent.is_some_and(|extent| !extent.is_finite() || extent <= 0.0) {
+            return Err(PostProcessError::invalid(
+                "material batching extent cannot be represented in scene units",
+            ));
+        }
         if let Some(token) = context.cancellation() {
             scene.validate_with_cancellation(token)?;
         } else {
@@ -136,12 +157,12 @@ impl PostProcessPass for BatchMaterials {
         };
         if scene.mesh_instances.len() >= 2 {
             let (groups, worlds) = {
-                let frames = Frames::new(scene, self.max_batch_extent.is_some(), context)?;
+                let frames = Frames::new(scene, max_extent.is_some(), context)?;
                 let groups =
                     placement_groups(scene, &rules, self.position_precision, &frames, context)?;
                 (groups, frames.worlds)
             };
-            let extent = self.max_batch_extent.map(|max| ExtentLimit {
+            let extent = max_extent.map(|max| ExtentLimit {
                 max,
                 worlds: &worlds,
             });

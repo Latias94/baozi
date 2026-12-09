@@ -6,6 +6,7 @@ use crate::selector::FaceSelector;
 /// An authored right-handed frame in the coordinate space of a definition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum FrameSpec {
     /// Uses an explicit origin and two independent directions.
     Explicit {
@@ -99,6 +100,7 @@ impl FrameSpec {
 /// Where a projected decal's appearance is stored.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum DecalMode {
     /// Paints the source mesh's base color atlas.
     #[default]
@@ -181,6 +183,7 @@ pub struct RoughnessNoiseSpec {
 /// A projector defined in the local metric space of the receiving mesh.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum DecalProjection {
     /// Projects onto a plane with the authored axes defining the positive normal.
     Planar {
@@ -224,6 +227,7 @@ pub enum DecalProjection {
 /// Deterministic two-dimensional patterns with straight linear RGBA colors.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum DecalPattern {
     /// Centered lettering from the built-in stroke font.
     Text {
@@ -347,6 +351,7 @@ impl DecalPattern {
 /// A gradient in bottom-left projector UVs with linearly interpolated linear RGBA stops.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum DecalGradient {
     /// Project UV onto the line from `start` to `end`, clamping to the endpoint colors.
     Linear {

@@ -4,6 +4,7 @@ use crate::AssetPath;
 
 /// Severity of a diagnostic recorded during an import, in increasing order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum Severity {
     /// Additional information about the import.
     Info,

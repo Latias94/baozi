@@ -19,14 +19,13 @@ use baozi::eval::audit::{
 };
 use baozi::eval::{ContactAuditConfig, ScenePose};
 use baozi::export::formats::gltf::{GltfBufferLayout, GltfImageLayout};
-use baozi::export::{ExportMode, Exporter};
+use baozi::export::{ExportMode, Exporter, UsdExportOptions, UsdPhysicsDialect};
 use baozi::model::csg::CsgControl;
 use baozi::model::lower::validate_f32_quantization_safety;
 use baozi::model::recipe::text::TextError;
 use baozi::model::recipe::{ParamValue, compute_build_key};
 use baozi::model::{CompileOptions, DiagnosticSeverity, ExternalCleanupReport};
 use baozi::model_cleanup::CLEANUP_ADAPTER_TAG;
-use baozi::postprocess::{PackUvs, UvPackDestination, UvPackScope, UvTexelDensity};
 use baozi::session::GltfStrictPresetRecord;
 use baozi::{CancellationToken, ImportLimits, PassContext, Scene, Severity};
 use serde::Serialize;
@@ -37,7 +36,7 @@ use super::{
     paths::{FileIdentity, path_key},
     pose, recipe_input, render, summary_counts, sweep,
 };
-use crate::cli::{BuildArgs, BuildQuality, FailOn, RenderModeArg};
+use crate::cli::{BuildArgs, BuildQuality, FailOn, NormalHandedness, RenderModeArg};
 use crate::output::{OutputContext, diagnostic_json, diagnostics_json};
 
 type PlannedFile = (PathBuf, Vec<u8>);
@@ -87,7 +86,7 @@ impl BuildFindings {
             let (severity, finding_severity) = match severity {
                 PassSeverity::Info => (Severity::Info, AuditSeverity::Info),
                 PassSeverity::Warning => (Severity::Warning, AuditSeverity::Warning),
-                PassSeverity::Error => (Severity::Error, AuditSeverity::Error),
+                _ => (Severity::Error, AuditSeverity::Error),
             };
             output.diagnostic(
                 "postprocess",
@@ -237,19 +236,14 @@ fn build(
     if recipe_path.is_none() {
         resolver.resolved_inputs.clear(); // Stdin has no filesystem identity.
     }
-    let control = CsgControl {
-        cancel: Some(cancellation),
-        deadline: None,
-    };
-    let options = CompileOptions {
-        default_engine: args.engine(),
-        validate_f32_export_precision: !args.no_f32_precision_check
-            && extension.is_some_and(|ext| !matches!(ext, "obj" | "ply")),
-        normal_weighting: args.normal_weighting.unwrap_or_default().into(),
-        check_coarse_overlap: args.check_overlap,
-        embed_mating_metadata: args.embed_mating_metadata,
-        ..CompileOptions::default()
-    };
+    let control = CsgControl::new(Some(cancellation), None);
+    let mut options = CompileOptions::default();
+    options.default_engine = args.engine();
+    options.validate_f32_export_precision =
+        !args.no_f32_precision_check && extension.is_some_and(|ext| !matches!(ext, "obj" | "ply"));
+    options.normal_weighting = args.normal_weighting.unwrap_or_default().into();
+    options.check_coarse_overlap = args.check_overlap;
+    options.embed_mating_metadata = args.embed_mating_metadata;
     let compile_options = recipe_input::FileCompileOptions {
         model: options,
         budget: args.compile_budget.model_budget(),
@@ -294,8 +288,21 @@ fn build(
     {
         key_options["filename"] = json!(filename);
     }
-    if let Some(pack) = args.uv.pass() {
-        key_options["pack_uvs"] = packing_key_options(pack)?;
+    if let Some(packing) = args.uv.key_options()? {
+        key_options["pack_uvs"] = packing;
+    }
+    let usd_dialect = UsdPhysicsDialect::from(args.usd_physics_dialect);
+    if usd_dialect != UsdPhysicsDialect::Core {
+        key_options["usd_physics_dialect"] = usd_dialect.as_str().into();
+    }
+    if args.spatial.lightmap_uv {
+        key_options["lightmap_uv"] = true.into();
+    }
+    if let Some(extent) = args.spatial.max_batch_extent {
+        key_options["max_batch_extent"] = extent.into();
+    }
+    if args.normal_handedness == NormalHandedness::Opengl && args.target.is_none() {
+        key_options["normal_handedness_explicit"] = true.into();
     }
     report.build_key = Some(compute_build_key(
         &compiled.build_key,
@@ -351,7 +358,7 @@ fn build(
     for diagnostic in &compiled.diagnostics {
         let severity = match diagnostic.severity {
             DiagnosticSeverity::Info => Severity::Info,
-            DiagnosticSeverity::Warning => Severity::Warning,
+            _ => Severity::Warning,
         };
         output.diagnostic(
             "model",
@@ -442,7 +449,8 @@ fn build(
             .with_mode(mode)
             .with_option(GltfBufferLayout::Auto)
             .with_option(GltfImageLayout::EmbeddedInBuffer)
-            .with_option(compression);
+            .with_option(compression)
+            .with_option(UsdExportOptions::default().with_physics_dialect(usd_dialect));
         let (exported, export_report) = exporter
             .export_to_memory(&filename, scene)
             .map_err(|error| format!("export {}: {error}", path.display()))?;
@@ -522,35 +530,6 @@ fn build(
     } else {
         Outcome::Failed
     })
-}
-
-fn packing_key_options(pack: PackUvs) -> Result<Value, &'static str> {
-    let destination = match pack.destination {
-        UvPackDestination::AutoNewSet => "auto".to_string(),
-        UvPackDestination::Replace(n) => format!("replace:{n}"),
-        UvPackDestination::NewSet(n) => format!("new:{n}"),
-        _ => return Err("unknown UV packing destination"),
-    };
-    let scope = match pack.scope {
-        UvPackScope::GlobalScene => "scene",
-        UvPackScope::PerMaterial => "per-material",
-        _ => return Err("unknown UV packing scope"),
-    };
-    let density = match pack.texel_density {
-        UvTexelDensity::NormalizeMeshLocalArea => "normalize-mesh-local-area",
-        UvTexelDensity::PreserveRelative => "preserve-relative",
-        _ => return Err("unknown UV texel density"),
-    };
-    Ok(json!({
-        "algorithm_version": PackUvs::ALGORITHM_VERSION,
-        "source_set": pack.source_set,
-        "destination": destination,
-        "padding_px": pack.padding_px,
-        "target_resolution": pack.target_resolution,
-        "scope": scope,
-        "texel_density": density,
-        "allow_rotation": pack.allow_rotation,
-    }))
 }
 
 fn output_format<'a>(

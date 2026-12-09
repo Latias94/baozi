@@ -33,6 +33,7 @@ fn is_true(flag: &bool) -> bool {
 /// Anchor for a face feature's local sketch coordinates.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum FaceFrameOrigin {
     /// Center of the selected faces' bounding rectangle in the workplane.
     #[default]
@@ -44,6 +45,7 @@ pub enum FaceFrameOrigin {
 /// Profile extrusion and Boolean operation on a selected face workplane.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum FaceFeatureOp {
     /// Subtracts a pocket or through cut along the inward face normal.
     CutExtrude {
@@ -175,6 +177,7 @@ pub(crate) fn normalize_profile(profile: &mut Profile2D) -> Result<(), ModelErro
     clippy::large_enum_variant,
     reason = "Keep decal patterns inline in the public Recipe API"
 )]
+#[non_exhaustive]
 pub enum NodeDef {
     /// An axis-aligned box centered at the origin.
     Box {

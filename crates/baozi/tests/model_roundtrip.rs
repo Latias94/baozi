@@ -245,13 +245,11 @@ fn chamfered_crate_preserves_five_recesses_and_materials_through_glb() {
     ];
     let mut builder = RecipeBuilder::new().named("Sci-fi cargo crate");
     for (name, base_color) in colors {
-        builder = builder.material(
-            name,
-            MaterialDef {
-                base_color,
-                ..Default::default()
-            },
-        );
+        builder = builder.material(name, {
+            let mut material = MaterialDef::default();
+            material.base_color = base_color;
+            material
+        });
     }
     builder = builder
         .define(

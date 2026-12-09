@@ -94,18 +94,16 @@ mutate an outer `let`. For example, use
 
 ```sh
 baozi check model.bzi
-baozi build model.bzi model.glb
-baozi inspect model.glb --json
-baozi lint model.glb --ignore-baozi-extras
-baozi render model.bzi preview.png --vlm-hud --shading toon
-baozi diff previous.glb model.glb
+baozi build model.bzi model.glb --lightmap-uv --max-batch-extent 1.0
+baozi build arm.bzi arm.usdz --usd-physics-dialect newton
+baozi lint model.bzi --contact-roles collider
 baozi mcp --session work --init --recipe model.bzi
 ```
 
-`--shading pbr|toon|matcap` selects CPU lighting for shaded previews. Use `baozi describe OP`
-for fields and examples. In MCP, use `query` (`describe`, `inspect`, `lint`, `render`) to discover
-and read, `edit` with `request_id`, `expected_head`, and `ops` to commit a verified change,
-`history` (`status`, `log`, `undo`, `redo`, `rollback`) to navigate, and `build` to create artifacts.
-With `--recipe`, batch `write_module` ops to verify and publish module changes together. Recipe
-edits and history write through to disk. `set_param` writes an override to the root BZI file.
-`query` with `{"action":"describe","op":"primer"}` returns this primer.
+`--usd-physics-dialect core|newton|physx` selects the mimic schema for USD exports.
+`--shading pbr|toon|matcap` selects shaded preview lighting. Use `baozi describe OP` for fields.
+In MCP, `query` can `describe`, `inspect`, `lint`, or `render`. Use `edit` with `request_id`,
+`expected_head`, and `ops` to commit a verified change. Use `history` to navigate and `build`
+to create artifacts. With `--recipe`, edits and history write through to disk. Batch `write_module`
+ops to publish modules together. `set_param` writes an override to the root BZI file.
+Use `query` with `{"action":"describe","op":"primer"}` to read this primer.

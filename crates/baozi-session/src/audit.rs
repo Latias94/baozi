@@ -172,10 +172,7 @@ impl Evaluation<'_, '_> {
                 resolver: &mut assets.resolver,
                 host: self.host,
             },
-            CsgControl {
-                cancel: Some(&self.control.cancellation),
-                deadline: None,
-            },
+            CsgControl::new(Some(&self.control.cancellation), None),
         )
         .map_err(|error| {
             let kind = match error.kind {
@@ -209,7 +206,7 @@ impl Evaluation<'_, '_> {
                 diagnostic.code,
                 match diagnostic.severity {
                     DiagnosticSeverity::Info => FindingSeverity::Info,
-                    DiagnosticSeverity::Warning => FindingSeverity::Warning,
+                    _ => FindingSeverity::Warning,
                 },
                 diagnostic
                     .node

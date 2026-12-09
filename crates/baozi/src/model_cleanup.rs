@@ -111,6 +111,7 @@ pub fn condition_external_scene(
             ExternalCleanupStep::RecomputeNormals {
                 recompute_tangents, ..
             } => ("recompute_normals", 1 + usize::from(recompute_tangents)),
+            _ => return Err(unsupported_step(def_name)),
         };
         ledger.charge_work(before.work().saturating_mul(passes))?;
         let budget = pass_budget(ledger, before, step);
@@ -227,6 +228,7 @@ pub fn condition_external_scene(
                 }
                 outcome(changed, skipped)
             }
+            _ => return Err(unsupported_step(def_name)),
         };
 
         let after = Geometry::measure(scene, control)?;
@@ -390,6 +392,14 @@ fn cleanup_severity(severity: Severity) -> ExternalCleanupSeverity {
     match severity {
         Severity::Info => ExternalCleanupSeverity::Info,
         Severity::Warning => ExternalCleanupSeverity::Warning,
-        Severity::Error => ExternalCleanupSeverity::Error,
+        _ => ExternalCleanupSeverity::Error,
     }
+}
+
+fn unsupported_step(def_name: &str) -> ModelError {
+    ModelError::new(
+        ModelErrorKind::InvalidRecipe,
+        "unsupported external cleanup step",
+    )
+    .at_node(def_name)
 }

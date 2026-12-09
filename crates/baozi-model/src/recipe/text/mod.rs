@@ -90,6 +90,7 @@ impl SourceResolver for NullResolver {
 
 /// Input syntax identified by the first non-whitespace byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RecipeFormat {
     /// Recipe v1 JSON.
     Json,
@@ -115,6 +116,7 @@ pub fn recipe_source_payload(source: &[u8]) -> &[u8] {
 
 /// Independent resource limits for BZI text and its JSON representations.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TextParseBudget {
     /// Maximum UTF-8 bytes in the original source, including trivia and BOM.
     pub max_source_bytes: usize,

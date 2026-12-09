@@ -13,6 +13,7 @@ pub use nodes::parse_patch_value;
 /// Dimension and canonical units of a numeric or textual operation field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Dimension {
     /// Length in meters. CLI input may use mm, cm, m, or in.
     LengthMeters,

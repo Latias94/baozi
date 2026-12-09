@@ -7,12 +7,50 @@ use crate::{CancellationToken, ExportError, ExportErrorKind};
 
 /// Policy for losses encountered while encoding a scene.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ExportMode {
     /// Report representation losses and export the supported data.
     #[default]
     Lenient,
     /// Reject representation losses as unsupported features.
     Strict,
+}
+
+/// Physics schema used to represent OpenUSD joint mimic couplings.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UsdPhysicsDialect {
+    /// Use core UsdPhysics and report mimic couplings stored only in Baozi attributes.
+    #[default]
+    Core,
+    /// Write single-apply `NewtonMimicAPI` couplings. Newton requires matching joint types.
+    Newton,
+    /// Write `PhysxMimicJointAPI` couplings for PhysX articulations.
+    Physx,
+}
+
+impl UsdPhysicsDialect {
+    /// Returns the lowercase name used by delivery requests.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Core => "core",
+            Self::Newton => "newton",
+            Self::Physx => "physx",
+        }
+    }
+}
+
+impl std::str::FromStr for UsdPhysicsDialect {
+    type Err = &'static str;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name {
+            "core" => Ok(Self::Core),
+            "newton" => Ok(Self::Newton),
+            "physx" => Ok(Self::Physx),
+            _ => Err("expected core, newton, or physx"),
+        }
+    }
 }
 
 /// Marker for an export option. Plugins implement this for their option types.
@@ -62,6 +100,7 @@ pub type ProgressCallback = dyn Fn(ProgressEvent<'_>) + Send + Sync;
 
 /// Shared export policy and one option per Rust type.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct ExportOptions {
     mode: ExportMode,
     format_id: Option<String>,

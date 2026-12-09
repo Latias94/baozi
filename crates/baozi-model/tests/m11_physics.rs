@@ -753,10 +753,8 @@ fn decomposition_charges_candidate_splits_and_honors_interruptions() {
     let control = CsgControl::default();
     let mut baseline = ledger();
     convex_decomposition(&source, 1, 0.01, 32, &mut baseline, control).unwrap();
-    let mut tight = ModelLedger::new(&ModelBudget {
-        max_triangles: baseline.usage().triangles,
-        ..ModelBudget::default()
-    });
+    let mut tight =
+        ModelLedger::new(&ModelBudget::default().with_max_triangles(baseline.usage().triangles));
     let error = convex_decomposition(&source, 4, 0.01, 32, &mut tight, control).unwrap_err();
     assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
     assert!(error.message.starts_with("work steps:"), "{error}");
@@ -769,26 +767,18 @@ fn decomposition_charges_candidate_splits_and_honors_interruptions() {
             std::thread::sleep(Duration::from_millis(15));
             token.cancel();
         });
-        let control = CsgControl {
-            cancel: Some(&token),
-            ..control
-        };
+        let mut control = control;
+        control.cancel = Some(&token);
         let error = convex_decomposition(&source, 32, 1e-12, 32, &mut spent, control).unwrap_err();
         assert_eq!(error.kind, ModelErrorKind::Cancelled);
     });
     assert_eq!(spent.usage().triangles, 0);
 
-    let error = convex_decomposition(
-        &source,
-        4,
-        0.01,
-        32,
-        &mut ledger(),
-        CsgControl {
-            deadline: Some(Instant::now()),
-            ..control
-        },
-    )
+    let error = convex_decomposition(&source, 4, 0.01, 32, &mut ledger(), {
+        let mut control = control;
+        control.deadline = Some(Instant::now());
+        control
+    })
     .unwrap_err();
     assert_eq!(error.kind, ModelErrorKind::DeadlineExceeded);
 }

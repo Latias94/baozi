@@ -468,14 +468,8 @@ fn capsule_respects_segment_and_cumulative_geometry_budgets() {
         .build()
         .unwrap();
     for budget in [
-        ModelBudget {
-            max_segments: 7,
-            ..ModelBudget::default()
-        },
-        ModelBudget {
-            max_vertices: 20,
-            ..ModelBudget::default()
-        },
+        ModelBudget::default().with_max_segments(7),
+        ModelBudget::default().with_max_vertices(20),
     ] {
         let error = compile_recipe(
             &recipe,

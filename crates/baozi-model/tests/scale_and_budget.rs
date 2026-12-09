@@ -78,10 +78,7 @@ fn cylinder_compiles_with_raised_segment_budget() {
         make_cylinder(1.0, 1.0, 2.0, segments).unwrap_err().kind,
         ModelErrorKind::BudgetExceeded
     );
-    let budget = ModelBudget {
-        max_segments: 1024,
-        ..ModelBudget::default()
-    };
+    let budget = ModelBudget::default().with_max_segments(1024);
     compile_single(
         NodeDef::Cylinder {
             radius_bottom: 1.0,
@@ -108,10 +105,8 @@ fn revolution_compiles_with_raised_profile_budget() {
         revolve_profile(&points_rz, segments).unwrap_err().kind,
         ModelErrorKind::BudgetExceeded
     );
-    let budget = ModelBudget {
-        max_profile_points,
-        ..ModelBudget::default()
-    };
+    let mut budget = ModelBudget::default();
+    budget.max_profile_points = max_profile_points;
     compile_single(
         NodeDef::Revolve {
             points_rz,

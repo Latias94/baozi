@@ -4,6 +4,7 @@ use crate::{EvalError, SceneEvaluator, ScenePose, check_cancelled, checkpoint};
 
 /// A scene-independent way to select an animation clip.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum ClipSelector {
     /// Select the first clip, or the rest pose when there are no clips.
     #[default]
@@ -37,6 +38,7 @@ impl ClipSelector {
 
 /// The rest pose or one animation sample to evaluate.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub enum PoseRequest {
     /// Use the authored pose.
     #[default]

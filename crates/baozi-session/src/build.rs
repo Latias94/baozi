@@ -538,12 +538,7 @@ fn audit_export(format: &str) -> Result<ExportSpec, SessionError> {
     {
         return Err(invalid("for_export needs a format ID or extension"));
     }
-    Ok(ExportSpec {
-        filename: format!("audit.{format}"),
-        format: None,
-        bake_at: None,
-        compress: None,
-    })
+    Ok(ExportSpec::new(format!("audit.{format}")))
 }
 
 fn effective_delivery(outputs: &BuildOutputs, verify: &VerifySpec) -> DeliverySpec {

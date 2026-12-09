@@ -75,7 +75,7 @@ pub(in crate::commands) fn load_scene(
     for diagnostic in compiled.diagnostics {
         let severity = match diagnostic.severity {
             baozi::model::DiagnosticSeverity::Info => Severity::Info,
-            baozi::model::DiagnosticSeverity::Warning => Severity::Warning,
+            _ => Severity::Warning,
         };
         if options.human {
             output.diagnostic(

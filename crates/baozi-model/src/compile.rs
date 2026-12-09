@@ -41,6 +41,7 @@ pub(crate) use graph::validate as validate_graph;
 /// Weighting used to combine incident faces within a smooth corner fan.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum NormalWeighting {
     /// Add the area vector of every incident triangle.
     #[default]
@@ -51,6 +52,7 @@ pub enum NormalWeighting {
 
 /// Options affecting compilation or the resulting asset's cache identity.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct CompileOptions {
     /// Default backend algorithm for operations without an explicit engine.
     pub default_engine: CsgEngineKind,
@@ -80,6 +82,13 @@ impl Default for CompileOptions {
 }
 
 impl CompileOptions {
+    /// Enables rejection of geometry that loses integrity at single precision.
+    #[must_use]
+    pub const fn with_f32_export_precision_validation(mut self, enabled: bool) -> Self {
+        self.validate_f32_export_precision = enabled;
+        self
+    }
+
     fn identity_tag(self) -> String {
         let engine = match self.default_engine {
             CsgEngineKind::Auto => "Auto",

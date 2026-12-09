@@ -89,6 +89,7 @@ fn png_render_spec(options: &str) -> Result<RenderSpec, String> {
         show_overlay: None,
         ssao: None,
         show_dimensions: None,
+        vlm_hud: None,
         studio_ibl: options.studio_ibl,
         focus_part: options.focus_part,
         ghost_alpha: options.ghost_alpha,
@@ -230,15 +231,9 @@ impl WorkbenchSession {
             .and_then(|revision| call.replace_revision(revision))
             .map_err(|err| err.message)?;
         let scratch = ModelingCall::scratch().map_err(|err| err.message)?;
-        let receipt = scratch
-            .edit(
-                op,
-                BuildOutputs {
-                    renders: vec![render],
-                    ..BuildOutputs::default()
-                },
-            )
-            .map_err(|err| err.message)?;
+        let mut outputs = BuildOutputs::default();
+        outputs.renders.push(render);
+        let receipt = scratch.edit(op, outputs).map_err(|err| err.message)?;
         scratch.read(&receipt, PNG).map_err(|err| err.message)
     }
 
@@ -288,7 +283,7 @@ impl WorkbenchSession {
         match target {
             Some(UndoTarget::Commit(_)) => true,
             Some(UndoTarget::Genesis) => !self.modeling_history_truncated,
-            None => false,
+            _ => false,
         }
     }
 
@@ -599,21 +594,18 @@ impl ModelingCall {
 }
 
 fn model_outputs() -> BuildOutputs {
-    BuildOutputs {
-        exports: vec![ExportSpec {
-            filename: GLB.into(),
-            format: Some("glb".into()),
-            compress: Some(DeliveryCompression::None),
-            ..ExportSpec::default()
-        }],
-        checkout_recipe: Some(CheckoutRecipeSpec {
-            filename: BZI.into(),
-            format: CheckoutRecipeFormat::Bzi,
-            template: true,
-            asset_lock_filename: None,
-        }),
-        ..BuildOutputs::default()
-    }
+    let mut export = ExportSpec::new(GLB);
+    export.format = Some("glb".into());
+    export.compress = Some(DeliveryCompression::None);
+    let mut outputs = BuildOutputs::default();
+    outputs.exports.push(export);
+    outputs.checkout_recipe = Some(CheckoutRecipeSpec {
+        filename: BZI.into(),
+        format: CheckoutRecipeFormat::Bzi,
+        template: true,
+        asset_lock_filename: None,
+    });
+    outputs
 }
 
 fn failure(
@@ -645,6 +637,7 @@ mod tests {
             show_overlay: None,
             ssao: None,
             show_dimensions: None,
+            vlm_hud: None,
             studio_ibl: None,
             focus_part: None,
             ghost_alpha: None,

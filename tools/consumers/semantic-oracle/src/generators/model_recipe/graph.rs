@@ -100,13 +100,11 @@ impl Part {
         });
         let mut builder = RecipeBuilder::new().named("procedural_tray");
         for (name, base_color) in MATERIALS {
-            builder = builder.material(
-                name,
-                MaterialDef {
-                    base_color,
-                    ..MaterialDef::default()
-                },
-            );
+            builder = builder.material(name, {
+                let mut material = MaterialDef::default();
+                material.base_color = base_color;
+                material
+            });
         }
         builder
             .sweep(
@@ -368,10 +366,7 @@ fn compile(recipe: &Recipe, budget: &ModelBudget) -> CompiledModel {
     compile_recipe(
         recipe,
         budget,
-        &CompileOptions {
-            validate_f32_export_precision: true,
-            ..Default::default()
-        },
+        &CompileOptions::default().with_f32_export_precision_validation(true),
         &mut NoopAssetResolver,
         CsgControl::default(),
     )

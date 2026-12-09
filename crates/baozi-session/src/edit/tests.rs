@@ -436,10 +436,7 @@ fn thirty_bytes_cannot_replace_a_recipe() {
     )
     .unwrap();
     let budget = SessionBudget {
-        model: ModelBudget {
-            max_recipe_bytes: 30,
-            ..ModelBudget::default()
-        },
+        model: ModelBudget::default().with_max_recipe_bytes(30),
         ..SessionBudget::default()
     };
     assert_eq!(

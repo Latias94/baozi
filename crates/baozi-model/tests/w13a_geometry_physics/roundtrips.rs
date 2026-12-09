@@ -106,10 +106,7 @@ fn machined_group_has_exact_material_mass_without_overlapping_mass_solids() {
 
 #[test]
 fn thirty_micron_bore_clearance_passes_256_sampled_poses() {
-    let config = KinematicSweepConfig {
-        samples_per_joint: 255,
-        ..KinematicSweepConfig::default()
-    };
+    let config = KinematicSweepConfig::default().with_samples_per_joint(255);
     for circumscribed in [false, true] {
         let scene = compile(&shaft_bore(circumscribed)).unwrap().scene;
         let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();

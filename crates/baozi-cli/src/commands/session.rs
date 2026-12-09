@@ -68,10 +68,8 @@ impl CliSession {
 
     fn diagnostic_head(&self) -> Option<SessionHead> {
         // An interrupted or contended call can still report the last observable HEAD.
-        let control = SessionControl {
-            lock_timeout: Duration::from_millis(50),
-            ..SessionControl::default()
-        };
+        let mut control = SessionControl::default();
+        control.lock_timeout = Duration::from_millis(50);
         self.session.head(&control).ok()
     }
 }
@@ -197,10 +195,8 @@ impl Invocation<'_> {
         dry_run: bool,
         operation: impl FnOnce(&mut CliSession) -> CliResult,
     ) -> Result<Outcome, Box<dyn Error>> {
-        let control = SessionControl {
-            cancellation: self.cancellation.clone(),
-            ..SessionControl::default()
-        };
+        let mut control = SessionControl::default();
+        control.cancellation = self.cancellation.clone();
         let opened = control.check().and_then(|()| {
             if dry_run {
                 return snapshot::open(

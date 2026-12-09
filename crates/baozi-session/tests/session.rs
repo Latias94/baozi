@@ -7,9 +7,10 @@ use support::{apply, edit, history, raw, run};
 
 #[test]
 fn checkpoint_overwrite_and_commit_messages_are_atomic_intents() {
-    let session = Session::new(MemoryStore::new()).with_budget(SessionBudget {
-        max_checkpoints: 1,
-        ..SessionBudget::default()
+    let session = Session::new(MemoryStore::new()).with_budget({
+        let mut session_budget = SessionBudget::default();
+        session_budget.max_checkpoints = 1;
+        session_budget
     });
     let control = SessionControl::default();
     let mut edit = match edit("write", ExpectedHead::ForceLatest, "A") {
@@ -176,10 +177,11 @@ fn rollback_can_be_undone_including_when_its_source_was_empty() {
 
 #[test]
 fn idempotency_precedes_stale_cas_and_retention_uses_commit_sequence() {
-    let session = Session::new(MemoryStore::new()).with_budget(SessionBudget {
-        max_retained_receipts: 1,
-        max_idempotency_tombstones: 2,
-        ..SessionBudget::default()
+    let session = Session::new(MemoryStore::new()).with_budget({
+        let mut session_budget = SessionBudget::default();
+        session_budget.max_retained_receipts = 1;
+        session_budget.max_idempotency_tombstones = 2;
+        session_budget
     });
     let control = SessionControl::default();
     let initial = session.head(&control).unwrap();
@@ -335,10 +337,8 @@ fn artifact_reads_are_chunked_and_pins_survive_gc_until_recreation() {
 #[test]
 fn read_only_authorization_precedes_model_work_and_build_pins() {
     let session = Session::new(MemoryStore::new());
-    let control = SessionControl {
-        read_only: true,
-        ..SessionControl::default()
-    };
+    let mut control = SessionControl::default();
+    control.read_only = true;
     assert_eq!(
         session
             .execute(edit("locked", ExpectedHead::ForceLatest, "x"), &control)
@@ -346,14 +346,15 @@ fn read_only_authorization_precedes_model_work_and_build_pins() {
             .kind,
         SessionErrorKind::ReadOnly
     );
-    let request = SessionRequest::Build(BuildRequest {
-        checkout_recipe: Some(CheckoutRecipeSpec {
+    let request = SessionRequest::Build({
+        let mut build_request = BuildRequest::default();
+        build_request.checkout_recipe = Some(CheckoutRecipeSpec {
             filename: "part.bzi".into(),
             template: false,
             asset_lock_filename: None,
             format: Default::default(),
-        }),
-        ..BuildRequest::default()
+        });
+        build_request
     });
     assert_eq!(
         session.execute(request, &control).unwrap_err().kind,
@@ -399,15 +400,12 @@ fn typed_params_and_profile_float_bits_participate_in_request_conflict() {
         SessionErrorKind::IdempotencyConflict
     );
     let profile = |angle| {
+        let mut profile = CompileProfile::default();
+        profile.smooth_angle_deg = angle;
         SessionRequest::Edit(EditRequest::new(
             "profile",
             ExpectedHead::ForceLatest,
-            vec![EditOp::SetCompileProfile {
-                profile: CompileProfile {
-                    smooth_angle_deg: angle,
-                    ..CompileProfile::default()
-                },
-            }],
+            vec![EditOp::SetCompileProfile { profile }],
         ))
     };
     assert!(session.execute(profile(-0.0), &control).unwrap().committed);
@@ -479,10 +477,11 @@ fn switching_gltf_strict_presets_resets_audit_without_changing_build_identity() 
                 unreachable!();
             };
             request.verify.strict = false;
-            request.import_policy = Some(ImportPolicyRecord {
-                strict: true,
-                gltf_strict_preset: Some(gltf_strict_preset),
-                ..ImportPolicyRecord::default()
+            request.import_policy = Some({
+                let mut import_policy_record = ImportPolicyRecord::default();
+                import_policy_record.strict = true;
+                import_policy_record.gltf_strict_preset = Some(gltf_strict_preset);
+                import_policy_record
             });
             let receipt = session
                 .execute(SessionRequest::Edit(request), &control)

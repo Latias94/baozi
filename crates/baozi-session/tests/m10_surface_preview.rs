@@ -91,10 +91,8 @@ fn visual_comparison_rejects_preview_options_in_json_and_rust_requests() {
         };
         let mut edit = EditRequest::new("invalid-diff", ExpectedHead::ForceLatest, vec![]);
         edit.outputs.visual_diff = Some(diff.clone());
-        let build = BuildRequest {
-            visual_diff: Some(diff),
-            ..Default::default()
-        };
+        let mut build = BuildRequest::default();
+        build.visual_diff = Some(diff);
         for request in [SessionRequest::Edit(edit), SessionRequest::Build(build)] {
             let error = session.execute(request, &control).unwrap_err();
             assert_eq!(error.kind, SessionErrorKind::InvalidRequest);
@@ -207,10 +205,8 @@ fn session_rejects_out_of_range_ghost_alpha_before_replaying_edits() {
         assert_eq!(conflict.kind, SessionErrorKind::IdempotencyConflict);
 
         edit.outputs.renders[0].ghost_alpha = Some(invalid);
-        let build = BuildRequest {
-            renders: edit.outputs.renders.clone(),
-            ..Default::default()
-        };
+        let mut build = BuildRequest::default();
+        build.renders = edit.outputs.renders.clone();
         for request in [SessionRequest::Edit(edit), SessionRequest::Build(build)] {
             let raw = serde_json::to_string(&request).unwrap();
             for error in [

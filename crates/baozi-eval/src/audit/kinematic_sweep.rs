@@ -6,8 +6,8 @@ use crate::pose::{JointCouplings, evaluate_joint_pose_into, prismatic_axis, vali
 use crate::{EvalError, ScenePose, check_cancelled, checkpoint};
 
 use super::{
-    ColliderProxySealsCavity, ContactAnalysis, ContactAuditConfig, ContactClassification,
-    ContactPairReport, contact,
+    ColliderProxySealsCavity, ContactAnalysis, ContactClassification, ContactPairReport,
+    KinematicSweepConfig, contact,
 };
 
 const DIAGNOSTIC_LABEL_BYTES: usize = 128;
@@ -29,38 +29,6 @@ use pose_label::PoseLabel;
 pub enum SweepCoverage {
     /// Contacts are evaluated at discrete joint samples.
     Sampled,
-}
-
-/// Sampling and contact limits for a kinematic sweep.
-#[derive(Debug, Clone, PartialEq)]
-pub struct KinematicSweepConfig {
-    /// Number of samples per movable joint in Cartesian grids, in `2..=256`. Defaults to nine.
-    pub samples_per_joint: usize,
-    /// Samples joint combinations, using pair grids for two axes and Halton sampling for more.
-    /// Enabled by default.
-    pub check_pairs: bool,
-    /// Maximum number of pairs for the two-axis grid. Defaults to six.
-    pub max_joint_pairs: usize,
-    /// Maximum number of pose evaluations to admit, including rest. Defaults to 256.
-    pub max_pose_evaluations: usize,
-    /// Allows direct parent-child joint neighbors to intersect while retaining their evidence.
-    /// Disabled by default.
-    pub exempt_direct_joint_neighbors: bool,
-    /// Contact tolerances and mating exemptions, with memory shared by the sweep and each audit.
-    pub contacts: ContactAuditConfig,
-}
-
-impl Default for KinematicSweepConfig {
-    fn default() -> Self {
-        Self {
-            samples_per_joint: 9,
-            check_pairs: true,
-            max_joint_pairs: 6,
-            max_pose_evaluations: 256,
-            exempt_direct_joint_neighbors: false,
-            contacts: ContactAuditConfig::default(),
-        }
-    }
 }
 
 /// A reported intersection at one sampled pose.

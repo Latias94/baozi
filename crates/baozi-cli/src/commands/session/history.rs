@@ -92,6 +92,7 @@ pub(super) fn pin(
         RevisionTarget::Checkpoint(name) => match checkpoint_record(cli, &name)?.target {
             UndoTarget::Genesis => RevisionTarget::Genesis,
             UndoTarget::Commit(id) => RevisionTarget::Commit(id),
+            _ => return Err(invalid("unsupported checkpoint target")),
         },
         target => target,
     })

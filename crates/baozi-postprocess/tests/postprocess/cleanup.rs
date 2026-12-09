@@ -386,16 +386,12 @@ fn expanding_existing_triangles_only_requires_memory_headroom() {
             topology,
             vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 1., 0.]].into(),
         ));
-        let no_geometry_growth = PostProcessBudget {
-            max_vertices: 0,
-            max_indices: 0,
-            ..PostProcessBudget::default()
-        };
+        let no_geometry_growth = PostProcessBudget::default()
+            .with_max_vertices(0)
+            .with_max_indices(0);
         let mut scene = source.clone();
-        let mut context = PassContext::new().with_budget(PostProcessBudget {
-            max_memory_bytes: 1,
-            ..no_geometry_growth
-        });
+        let mut context =
+            PassContext::new().with_budget(no_geometry_growth.with_max_memory_bytes(1));
         let error = Triangulate.run(&mut scene, &mut context).unwrap_err();
         assert!(
             matches!(error.kind(), PostProcessErrorKind::LimitExceeded(message)
@@ -423,11 +419,9 @@ fn triangulation_checks_quad_output_and_working_memory_before_reading_positions(
         vec![[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]].into(),
     );
     quad.polygon_face_sizes = Some(vec![4]);
-    let limits = PostProcessBudget {
-        max_vertices: 0,
-        max_indices: 6,
-        ..PostProcessBudget::default()
-    };
+    let limits = PostProcessBudget::default()
+        .with_max_vertices(0)
+        .with_max_indices(6);
     let run = |scene: &mut Scene, budget| {
         Triangulate.run(scene, &mut PassContext::new().with_budget(budget))
     };
@@ -451,10 +445,7 @@ fn triangulation_checks_quad_output_and_working_memory_before_reading_positions(
 
     let source = scene_with(quad.clone());
     let mut scene = source.clone();
-    let no_triangles = PostProcessBudget {
-        max_indices: 0,
-        ..limits
-    };
+    let no_triangles = limits.with_max_indices(0);
     let error = run(&mut scene, no_triangles).unwrap_err();
     assert!(matches!(
         error.kind(),
@@ -465,13 +456,7 @@ fn triangulation_checks_quad_output_and_working_memory_before_reading_positions(
     // If budgeting runs after reading the polygon, this index produces Invalid instead.
     quad.indices = Some(vec![0, 1, 2, 4]);
     let source = scene_with(quad);
-    for budget in [
-        no_triangles,
-        PostProcessBudget {
-            max_memory_bytes: 1,
-            ..limits
-        },
-    ] {
+    for budget in [no_triangles, limits.with_max_memory_bytes(1)] {
         let mut scene = source.clone();
         let error = run(&mut scene, budget).unwrap_err();
         assert!(matches!(
@@ -761,10 +746,8 @@ fn infacing_repair_flips_only_the_inward_closed_shell() {
     assert_eq!(&repaired_uvs[12..], &texcoords[12..]);
 
     let mut limited = original.clone();
-    let mut context = PassContext::new().with_budget(PostProcessBudget {
-        max_nesting_work: 0,
-        ..PostProcessBudget::default()
-    });
+    let mut context =
+        PassContext::new().with_budget(PostProcessBudget::default().with_max_nesting_work(0));
     let stats = FixInfacingNormals
         .run_with_stats(&mut limited, &mut context)
         .unwrap();

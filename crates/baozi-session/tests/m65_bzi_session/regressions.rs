@@ -43,9 +43,10 @@ fn assert_budget_rejected(session: &Session, request: Value, resource: &str) {
 
 #[test]
 fn legacy_expression_steps_accumulate_across_edits_and_cst_checkout() {
-    let session = Session::new(MemoryStore::new()).with_budget(SessionBudget {
-        templates: TemplateBudget::default().with_max_eval_steps(3),
-        ..SessionBudget::default()
+    let session = Session::new(MemoryStore::new()).with_budget({
+        let mut session_budget = SessionBudget::default();
+        session_budget.templates = TemplateBudget::default().with_max_eval_steps(3);
+        session_budget
     });
     let source = "bzi 1\nparam w: float = 1.0\nbody = box($(w + 2), 1, 1)";
     commit(&session, edit("initial", vec![replace(source, json!({}))]));
@@ -68,12 +69,14 @@ fn legacy_expression_steps_accumulate_across_edits_and_cst_checkout() {
 
 #[test]
 fn json_replacement_and_set_param_share_node_budget_with_bzi() {
-    let session = Session::new(MemoryStore::new()).with_budget(SessionBudget {
-        model: ModelBudget {
-            max_nodes: 1,
-            ..ModelBudget::default()
-        },
-        ..SessionBudget::default()
+    let session = Session::new(MemoryStore::new()).with_budget({
+        let mut session_budget = SessionBudget::default();
+        session_budget.model = {
+            let mut budget = ModelBudget::default();
+            budget.max_nodes = 1;
+            budget
+        };
+        session_budget
     });
     let json_replace = json!({"op":"replace_recipe", "recipe":{
         "schema_version":1, "params":{"w":{"type":"float","default":1.0}},
@@ -104,12 +107,14 @@ fn json_replacement_and_set_param_share_node_budget_with_bzi() {
 
 #[test]
 fn expanded_bzi_checkout_shares_the_edit_node_budget() {
-    let session = Session::new(MemoryStore::new()).with_budget(SessionBudget {
-        model: ModelBudget {
-            max_nodes: 1,
-            ..ModelBudget::default()
-        },
-        ..SessionBudget::default()
+    let session = Session::new(MemoryStore::new()).with_budget({
+        let mut session_budget = SessionBudget::default();
+        session_budget.model = {
+            let mut budget = ModelBudget::default();
+            budget.max_nodes = 1;
+            budget
+        };
+        session_budget
     });
     let source = "bzi 1\nparam w: float = 1.0\nbody = box($w, 1, 1)";
     commit(&session, edit("initial", vec![replace(source, json!({}))]));
@@ -147,10 +152,8 @@ fn cancelled_asset_activation_allows_a_later_structural_ingest() {
             }}),
         ],
     );
-    let control = SessionControl {
-        asset_root: Some(root.path().canonicalize().unwrap()),
-        ..SessionControl::default()
-    };
+    let mut control = SessionControl::default();
+    control.asset_root = Some(root.path().canonicalize().unwrap());
     let receipt = session
         .execute_json(&request.to_string(), &control)
         .unwrap();
@@ -162,12 +165,14 @@ fn cancelled_asset_activation_allows_a_later_structural_ingest() {
 
 #[test]
 fn bzi_work_budget_carries_across_ops_and_edit_checkout_readback() {
-    let session = Session::new(MemoryStore::new()).with_budget(SessionBudget {
-        model: ModelBudget {
-            max_nodes: 3,
-            ..ModelBudget::default()
-        },
-        ..SessionBudget::default()
+    let session = Session::new(MemoryStore::new()).with_budget({
+        let mut session_budget = SessionBudget::default();
+        session_budget.model = {
+            let mut budget = ModelBudget::default();
+            budget.max_nodes = 3;
+            budget
+        };
+        session_budget
     });
     let source = "bzi 1\nparam x: bool = false\nbase = box(1,1,1)\nif x { extra = box(1,1,1) }";
     commit(&session, edit("initial", vec![replace(source, json!({}))]));

@@ -475,10 +475,7 @@ fn inferred_full_turn_segments_form_a_divisible_chain() {
     for (label, radius) in [("small", 10.35), ("large", 10.45)] {
         writeln!(source, "{label} = cylinder({radius}mm, 10mm)").unwrap();
     }
-    let budget = baozi_model::ModelBudget {
-        max_segments: 2000,
-        ..Default::default()
-    };
+    let budget = baozi_model::ModelBudget::default().with_max_segments(2000);
     let recipe = template(
         &parse_recipe_bzi(&source, &budget, &Default::default(), &Default::default()).unwrap(),
     );
@@ -493,10 +490,7 @@ fn inferred_full_turn_segments_form_a_divisible_chain() {
     }
     assert_eq!(count("large") % count("small"), 0);
     assert_eq!(count("small") % 12, 0);
-    let capped = baozi_model::ModelBudget {
-        max_segments: 399,
-        ..budget
-    };
+    let capped = budget.with_max_segments(399);
     let recipe = template(
         &parse_recipe_bzi(&source, &capped, &Default::default(), &Default::default()).unwrap(),
     );

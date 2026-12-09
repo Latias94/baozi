@@ -71,8 +71,8 @@ fn classification(value: ContactClassification) -> &'static str {
         ContactClassification::Disjoint => "disjoint",
         ContactClassification::Contact => "contact",
         ContactClassification::NearGap => "near_gap",
-        ContactClassification::Unknown => "unknown",
         ContactClassification::Intersecting => "intersecting",
+        _ => "unknown",
     }
 }
 
@@ -82,5 +82,6 @@ fn reason(value: ContactUnknownReason) -> &'static str {
         ContactUnknownReason::DegenerateGeometry => "degenerate_geometry",
         ContactUnknownReason::NumericIndeterminate => "numeric_indeterminate",
         ContactUnknownReason::UnsupportedPrimitive => "unsupported_primitive",
+        _ => "unknown",
     }
 }

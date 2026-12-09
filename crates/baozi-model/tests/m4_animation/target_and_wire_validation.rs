@@ -80,10 +80,8 @@ fn raw_identical_and_antipodal_quaternions_report_info_without_rewriting() {
 fn procedural_budget_covers_expansion_but_not_legacy_raw_tracks() {
     let mut recipe = part();
     recipe.motions.push(spin(360.0));
-    let mut budget = ModelBudget {
-        max_procedural_keyframes: 8,
-        ..ModelBudget::default()
-    };
+    let mut budget = ModelBudget::default();
+    budget.max_procedural_keyframes = 8;
     let error = build(&recipe, &budget).unwrap_err();
     assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
     budget.max_procedural_keyframes = 9;

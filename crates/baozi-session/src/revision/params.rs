@@ -48,6 +48,7 @@ impl<'de> Deserialize<'de> for TypedParam<String> {
             ParamKind::Float => parse_float(&value).map(Self::Float),
             ParamKind::Bool => decode(&value).map(Self::Bool),
             ParamKind::String => decode(&value).map(Self::String),
+            _ => Err(D::Error::custom("unsupported parameter kind")),
         }
     }
 }
@@ -107,7 +108,7 @@ pub(super) fn serialize_checkout_overrides<S: Serializer>(
             if let ParamValue::Uint(value) = self.0
                 && i64::try_from(*value).is_ok()
             {
-                return TypedParam::from(self.0).serialize(serializer);
+                return TypedParam::Uint::<&str>(*value).serialize(serializer);
             }
             self.0.serialize(serializer)
         }
@@ -134,15 +135,23 @@ fn decode<T: DeserializeOwned, E: Error>(raw: &RawValue) -> Result<T, E> {
     serde_json::from_str(raw.get()).map_err(E::custom)
 }
 
-impl<'a> From<&'a ParamValue> for TypedParam<&'a str> {
-    fn from(value: &'a ParamValue) -> Self {
-        match value {
-            ParamValue::Int(value) => Self::Int(*value),
-            ParamValue::Uint(value) => Self::Uint(*value),
-            ParamValue::Float(value) => Self::Float(*value),
-            ParamValue::Bool(value) => Self::Bool(*value),
-            ParamValue::String(value) => Self::String(value),
-        }
+struct StoredParam<'a>(&'a ParamValue);
+
+impl Serialize for StoredParam<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let value = match self.0 {
+            ParamValue::Int(value) => TypedParam::Int(*value),
+            ParamValue::Uint(value) => TypedParam::Uint(*value),
+            ParamValue::Float(value) => TypedParam::Float(*value),
+            ParamValue::Bool(value) => TypedParam::Bool(*value),
+            ParamValue::String(value) => TypedParam::String(value.as_str()),
+            _ => {
+                return Err(serde::ser::Error::custom(
+                    "unsupported stored parameter value",
+                ));
+            }
+        };
+        value.serialize(serializer)
     }
 }
 
@@ -168,7 +177,7 @@ pub(super) mod map {
         serializer.collect_map(
             values
                 .iter()
-                .map(|(name, value)| (name, TypedParam::from(value))),
+                .map(|(name, value)| (name, StoredParam(value))),
         )
     }
 
@@ -190,7 +199,7 @@ pub(super) mod optional {
         value: &Option<ParamValue>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        value.as_ref().map(TypedParam::from).serialize(serializer)
+        value.as_ref().map(StoredParam).serialize(serializer)
     }
 
     pub(in crate::revision) fn deserialize<'de, D: Deserializer<'de>>(

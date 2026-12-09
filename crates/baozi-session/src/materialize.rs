@@ -24,6 +24,7 @@ pub struct MaterializeSpec {
 /// Overall result of a materialization attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum MaterializationStatus {
     /// All destinations contain the requested bytes.
     Complete,
@@ -34,6 +35,7 @@ pub enum MaterializationStatus {
 /// Outcome for an individual destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum MaterializedFileOutcome {
     /// The artifact was installed at the destination.
     Written,

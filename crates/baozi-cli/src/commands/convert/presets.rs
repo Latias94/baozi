@@ -124,6 +124,8 @@ impl PresetOptions {
             target_space
                 .get_or_insert(default_space)
                 .unit_scale_to_meters = Some(unit.meters());
+        } else if self.gltf_output && args.spatial.max_batch_extent.is_some() {
+            target_space = Some(SceneSpace::GLTF);
         } else if self.gltf_output && args.normalize_extent.is_some() {
             target_space
                 .get_or_insert(default_space)
@@ -156,7 +158,15 @@ impl PresetOptions {
 
         let decode_limits = DecodeLimits::from_import_limits(limits);
         let transcoder = self.transcoder(decode_limits);
-        let flip_green = self.normal_handedness(args) == NormalHandedness::Directx;
+        let normal_target = if args.target.is_some()
+            || args
+                .normal_handedness
+                .is_some_and(|normal| normal != NormalHandedness::Auto)
+        {
+            self.normal_handedness(args).map_convention()
+        } else {
+            None
+        };
         let packing = args.uv.pass();
         let mut pipeline = match args.preset {
             Preset::None if args.target.is_some() => Pipeline::from_flags(
@@ -174,7 +184,9 @@ impl PresetOptions {
                     && transcoder.is_none()
                     && normalization.is_none()
                     && packing.is_none()
-                    && !flip_green =>
+                    && normal_target.is_none()
+                    && args.spatial.max_batch_extent.is_none()
+                    && !args.spatial.lightmap_uv =>
             {
                 return None;
             }
@@ -213,6 +225,12 @@ impl PresetOptions {
         if let Some(normalization) = normalization {
             pipeline = pipeline.with_stage(PassStage::SpaceAndTransform, normalization);
         }
+        if let Some(meters) = args.spatial.max_batch_extent {
+            pipeline = pipeline.with_max_batch_extent_meters(meters);
+        }
+        if args.spatial.lightmap_uv {
+            pipeline = pipeline.with_lightmap_uv();
+        }
         const DEFAULT_MAX_OUTPUT_BYTES: usize = 512 * 1024 * 1024;
         let output_cap = usize::try_from(limits.max_total_bytes)
             .unwrap_or(usize::MAX)
@@ -232,9 +250,9 @@ impl PresetOptions {
                     .with_max_output_bytes(output_cap),
             );
         }
-        if flip_green {
+        if let Some(target) = normal_target {
             pipeline = pipeline.with(
-                FlipNormalGreen::new()
+                FlipNormalGreen::to_handedness(target)
                     .with_limits(decode_limits)
                     .with_max_output_bytes(output_cap),
             );
@@ -305,7 +323,7 @@ impl EngineTarget {
         match self {
             Self::Unreal => Some((
                 "target.unreal_gltf_profile",
-                "glTF and GLB keep glTF axes and meters. OpenGL +Y normals are the default for Unreal's glTF importer. Use --normal-handedness directx to force DirectX -Y normals by flipping green.",
+                "glTF and GLB keep glTF axes and meters. OpenGL +Y normals are the default for Unreal's glTF importer. Use --normal-handedness directx to convert to DirectX -Y normals.",
             )),
             Self::Unity => Some((
                 "target.unity_gltf_profile",

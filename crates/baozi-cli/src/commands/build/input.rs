@@ -62,5 +62,6 @@ pub(super) fn compile_stdin(
             *resolved_params = parsed.resolved.resolved_params;
             Ok((compiled?, uses_cleanup))
         }
+        _ => Err("unsupported recipe format".into()),
     }
 }

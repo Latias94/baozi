@@ -9,6 +9,7 @@ use crate::texture::TextureDef as ProceduralTexture;
 /// A procedural or local external image used by an authored material.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum TextureDef {
     /// A PNG at its native resolution.
     ExternalImage {

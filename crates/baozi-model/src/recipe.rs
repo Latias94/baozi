@@ -99,6 +99,7 @@ impl UpAxis {
 /// A versioned procedural model with named definitions and ordered placements.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct Recipe {
     /// Version of the JSON operation graph.
     pub schema_version: u32,

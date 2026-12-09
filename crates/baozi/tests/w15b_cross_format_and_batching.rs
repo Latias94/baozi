@@ -335,7 +335,7 @@ fn perforated_mesh_card_lints_with_or_without_roles_and_is_omitted_by_robotics()
 fn delivery_batches_forty_siblings_by_their_three_materials() {
     let mut defs = serde_json::Map::new();
     let mut children = Vec::new();
-    for i in 0..40 {
+    for i in 0_u32..40 {
         let name = format!("ornament_{i}");
         defs.insert(
             name.clone(),
@@ -365,11 +365,9 @@ fn delivery_batches_forty_siblings_by_their_three_materials() {
     let exporter = Exporter::default();
     for target in [DeliveryTarget::Web, DeliveryTarget::Bevy] {
         let mut delivered = original.clone();
-        let delivery = DeliverySpec {
-            target,
-            output_format: Some("glb".into()),
-            ..DeliverySpec::default()
-        };
+        let mut delivery = DeliverySpec::default();
+        delivery.target = target;
+        delivery.output_format = Some("glb".into());
         BaoziSessionHost
             .condition_scene(
                 &mut delivered,

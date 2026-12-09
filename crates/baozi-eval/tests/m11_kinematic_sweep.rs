@@ -439,10 +439,7 @@ fn prismatic_pose_and_sweep_use_meters_under_both_normalization_layouts() {
             .map(|axis| axis * scene.space.unit_scale_to_meters.unwrap());
         assert_eq!(point_m, [1.0, 0.0, 0.0], "baked = {baked}");
 
-        let config = KinematicSweepConfig {
-            samples_per_joint: 3,
-            ..Default::default()
-        };
+        let config = KinematicSweepConfig::default().with_samples_per_joint(3);
         let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();
         assert!(!report.incomplete, "{report:?}");
         assert_eq!(report.max_step_m, Some(1.0));
@@ -537,11 +534,9 @@ fn sweep_catches_a_collision_at_sixty_degrees_after_a_clear_rest_pose() {
         [1.15, 1.85, 0.22],
         CollisionRole::Visual,
     );
-    let config = KinematicSweepConfig {
-        samples_per_joint: 3,
-        check_pairs: false,
-        ..Default::default()
-    };
+    let mut config = KinematicSweepConfig::default();
+    config.samples_per_joint = 3;
+    config.check_pairs = false;
     let rest = analyze_scene_contacts(&scene, &config.contacts, None).unwrap();
     assert_eq!(rest.report.status_counts.intersecting, 0);
 
@@ -616,10 +611,7 @@ fn sweep_checks_static_pairs_only_at_rest_and_retains_moving_pairs() {
         CollisionRole::Visual,
     );
 
-    let mut config = KinematicSweepConfig {
-        samples_per_joint: 2,
-        ..Default::default()
-    };
+    let mut config = KinematicSweepConfig::default().with_samples_per_joint(2);
     // This admits the five moving candidates at the first sample. A duplicate
     // base/bracket test would consume one slot and leave a moving pair unexamined.
     config.contacts.max_candidate_pairs = 5;
@@ -692,10 +684,7 @@ fn sweep_checks_rigid_link_pairs_only_at_rest_and_keeps_mimic_collisions() {
     ] {
         attach_box(&mut scene, node, min, max, CollisionRole::Visual);
     }
-    let config = KinematicSweepConfig {
-        samples_per_joint: 2,
-        ..Default::default()
-    };
+    let config = KinematicSweepConfig::default().with_samples_per_joint(2);
     let all_poses = [
         "rest",
         "follower=0.1250,torso=0.1250",
@@ -749,10 +738,7 @@ fn sweep_keeps_skinned_geometry_on_a_static_node() {
         vec![0; 8],
         vec![1.0; 8],
     ));
-    let config = KinematicSweepConfig {
-        samples_per_joint: 2,
-        ..Default::default()
-    };
+    let config = KinematicSweepConfig::default().with_samples_per_joint(2);
     let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();
     assert!(!report.passed && !report.incomplete, "{report:?}");
     let [hit] = report.collisions.as_slice() else {
@@ -773,11 +759,9 @@ fn direct_joint_neighbors_require_an_explicit_exemption_and_remain_reported() {
         CollisionRole::Collision,
     );
     scene.nodes[shoulder.index()].joint.as_mut().unwrap().limits = Some(JointLimits::new(0.5, 1.0));
-    let mut config = KinematicSweepConfig {
-        samples_per_joint: 3,
-        check_pairs: false,
-        ..Default::default()
-    };
+    let mut config = KinematicSweepConfig::default();
+    config.samples_per_joint = 3;
+    config.check_pairs = false;
     let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();
     assert!(!report.passed);
     assert!(!report.incomplete, "{report:?}");
@@ -818,10 +802,7 @@ fn pairwise_sweep_checks_combinations_and_honors_the_pair_cap() {
         [1.3, 1.3, 0.3],
         CollisionRole::Visual,
     );
-    let mut config = KinematicSweepConfig {
-        samples_per_joint: 3,
-        ..Default::default()
-    };
+    let mut config = KinematicSweepConfig::default().with_samples_per_joint(3);
     let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();
     assert!(!report.passed);
     assert!(!report.incomplete);
@@ -860,11 +841,9 @@ fn three_axis_sweep_honors_the_pose_budget_instead_of_the_pair_cap() {
             joint_node("spin", KinematicJointKind::Continuous, [0.0, 0.0, 1.0]),
         )
         .unwrap();
-    let mut config = KinematicSweepConfig {
-        max_joint_pairs: 1,
-        max_pose_evaluations: 9,
-        ..Default::default()
-    };
+    let mut config = KinematicSweepConfig::default();
+    config.max_joint_pairs = 1;
+    config.max_pose_evaluations = 9;
     let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();
     assert!(report.incomplete);
     assert!(!report.passed);
@@ -898,10 +877,8 @@ fn hybrid_sweep_audits_authored_rest_before_clamping_to_joint_ranges() {
             );
         }
     }
-    let config = KinematicSweepConfig {
-        max_pose_evaluations: 10,
-        ..Default::default()
-    };
+    let mut config = KinematicSweepConfig::default();
+    config.max_pose_evaluations = 10;
     let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();
     assert_eq!(report.pose_evaluations, 10);
     assert!(!report.passed && !report.incomplete, "{report:?}");
@@ -979,10 +956,7 @@ fn sweep_bounds_accumulated_collision_records_and_their_joint_names() {
         [0.5; 3],
         CollisionRole::Visual,
     );
-    let mut config = KinematicSweepConfig {
-        samples_per_joint: 3,
-        ..Default::default()
-    };
+    let mut config = KinematicSweepConfig::default().with_samples_per_joint(3);
     config.contacts.max_memory_bytes = 144 * 1024;
 
     let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();
@@ -1006,10 +980,8 @@ fn sweep_bounds_accumulated_collision_records_and_their_joint_names() {
 #[test]
 fn sweep_rejects_an_over_budget_plan_and_propagates_incomplete_contacts() {
     let (scene, _, _) = arm();
-    let mut config = KinematicSweepConfig {
-        max_pose_evaluations: 1,
-        ..Default::default()
-    };
+    let mut config = KinematicSweepConfig::default();
+    config.max_pose_evaluations = 1;
     let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();
     assert!(!report.passed);
     assert!(report.incomplete);
@@ -1063,12 +1035,10 @@ fn truncated_intersection_details_cannot_hide_a_failure() {
         CollisionRole::Collision,
     );
     scene.nodes[shoulder.index()].joint.as_mut().unwrap().limits = Some(JointLimits::new(0.5, 1.0));
-    let mut config = KinematicSweepConfig {
-        samples_per_joint: 2,
-        check_pairs: false,
-        exempt_direct_joint_neighbors: true,
-        ..Default::default()
-    };
+    let mut config = KinematicSweepConfig::default();
+    config.samples_per_joint = 2;
+    config.check_pairs = false;
+    config.exempt_direct_joint_neighbors = true;
     config.contacts.max_reported_pairs = 1;
     let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();
     assert!(!report.passed);
@@ -1098,11 +1068,9 @@ fn truncated_intersection_details_cannot_hide_a_failure() {
 fn sweep_validates_config_and_reports_linear_steps_in_meters() {
     let (mut scene, _, _) = arm();
     scene.space.unit_scale_to_meters = Some(0.01);
-    let mut config = KinematicSweepConfig {
-        samples_per_joint: 2,
-        check_pairs: false,
-        ..Default::default()
-    };
+    let mut config = KinematicSweepConfig::default();
+    config.samples_per_joint = 2;
+    config.check_pairs = false;
     let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();
     assert_eq!(report.max_step_m, Some(0.005));
 
@@ -1359,9 +1327,10 @@ fn six_axis_halton_sweep_is_deterministic_and_catches_a_multi_axis_collision() {
 
     let extrema = analyze_kinematic_sweep(
         &scene,
-        &KinematicSweepConfig {
-            max_pose_evaluations: 19,
-            ..Default::default()
+        &{
+            let mut config = KinematicSweepConfig::default();
+            config.max_pose_evaluations = 19;
+            config
         },
         None,
     )
@@ -1408,10 +1377,7 @@ fn sweep_reports_unbounded_prismatic_motion_and_samples_a_continuous_revolution(
             joint_node("slide", KinematicJointKind::Prismatic, [1.0, 0.0, 0.0]),
         )
         .unwrap();
-    let config = KinematicSweepConfig {
-        samples_per_joint: 4,
-        ..Default::default()
-    };
+    let config = KinematicSweepConfig::default().with_samples_per_joint(4);
     let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();
     assert!(!report.passed);
     assert!(report.incomplete);

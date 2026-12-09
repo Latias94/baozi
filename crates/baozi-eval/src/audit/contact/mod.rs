@@ -93,6 +93,15 @@ impl Default for ContactAuditConfig {
     }
 }
 
+impl ContactAuditConfig {
+    /// Selects explicit geometry roles. Pass `None` for automatic collider selection.
+    #[must_use]
+    pub fn with_role_filter(mut self, filter: Option<GeometryRoleFilter>) -> Self {
+        self.role_filter = filter;
+        self
+    }
+}
+
 /// Analyzes contacts at the authored rest pose, irrespective of the audit opt-in flag.
 ///
 /// By default each link contributes its explicit collision instances when it has any, or its

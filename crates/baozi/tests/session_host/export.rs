@@ -10,10 +10,7 @@ fn export_scene(scene: &Scene, filename: &str) -> HostExport {
     BaoziSessionHost
         .export_scene(
             scene,
-            &ExportSpec {
-                filename: filename.into(),
-                ..ExportSpec::default()
-            },
+            &ExportSpec::new(filename),
             &DeliverySpec::default(),
             false,
             &SessionControl::default(),
@@ -113,21 +110,24 @@ fn web_build_selects_compression_per_export_and_reports_losses() {
         )
         .unwrap();
     assert!(revision.committed, "{:?}", revision.gate_failures);
-    let spec = |filename: &str, compress| ExportSpec {
-        filename: filename.into(),
-        compress,
-        ..ExportSpec::default()
+    let spec = |filename: &str, compress| {
+        let mut export_spec = ExportSpec::default();
+        export_spec.filename = filename.into();
+        export_spec.compress = compress;
+        export_spec
     };
     let build = |exports, compress| {
         session.execute(
-            SessionRequest::Build(BuildRequest {
-                delivery: DeliverySpec {
-                    target: DeliveryTarget::Web,
-                    compress,
-                    ..DeliverySpec::default()
-                },
-                exports,
-                ..BuildRequest::default()
+            SessionRequest::Build({
+                let mut build_request = BuildRequest::default();
+                build_request.delivery = {
+                    let mut delivery_spec = DeliverySpec::default();
+                    delivery_spec.target = DeliveryTarget::Web;
+                    delivery_spec.compress = compress;
+                    delivery_spec
+                };
+                build_request.exports = exports;
+                build_request
             }),
             &control,
         )
@@ -163,12 +163,14 @@ fn web_build_selects_compression_per_export_and_reports_losses() {
         "{:?}",
         mixed.new_findings
     );
-    for code in ["gltf.position_precision", "usd.tangent_frame"] {
+    for code in ["gltf.position_precision", "usd.bounds"] {
         assert!(
             mixed
                 .new_findings
                 .iter()
-                .any(|finding| finding.code == code)
+                .any(|finding| finding.code == code),
+            "missing {code} in {:?}",
+            mixed.new_findings,
         );
     }
 

@@ -187,12 +187,10 @@ fn texture_budget_limits_peak_and_reports_retained_png_bytes() {
     assert_eq!(usage.textures, 2);
     assert_eq!(usage.texture_bytes, retained);
     assert!(usage.peak_texture_bytes > retained + 2 * 4);
-    let exact = ModelBudget {
-        max_textures: 2,
-        max_texture_dimension: 1,
-        max_total_texture_bytes: usage.peak_texture_bytes,
-        ..budget.clone()
-    };
+    let mut exact = budget.clone();
+    exact.max_textures = 2;
+    exact.max_texture_dimension = 1;
+    exact.max_total_texture_bytes = usage.peak_texture_bytes;
     assert_eq!(
         compile_textures(recipe.clone(), &exact)
             .unwrap()
@@ -201,22 +199,22 @@ fn texture_budget_limits_peak_and_reports_retained_png_bytes() {
         usage
     );
     for denied_budget in [
-        ModelBudget {
-            max_textures: 1,
-            ..budget.clone()
+        {
+            let mut budget = budget.clone();
+            budget.max_textures = 1;
+            budget
         },
-        ModelBudget {
-            max_texture_dimension: 0,
-            ..budget.clone()
+        {
+            let mut budget = budget.clone();
+            budget.max_texture_dimension = 0;
+            budget
         },
-        ModelBudget {
-            max_total_texture_bytes: usage.peak_texture_bytes - 1,
-            ..budget.clone()
+        {
+            let mut budget = budget.clone();
+            budget.max_total_texture_bytes = usage.peak_texture_bytes - 1;
+            budget
         },
-        ModelBudget {
-            max_memory_bytes: model.stats.usage.memory_bytes - 1,
-            ..budget
-        },
+        budget.with_max_memory_bytes(model.stats.usage.memory_bytes - 1),
     ] {
         assert_eq!(
             compile_textures(recipe.clone(), &denied_budget)
@@ -251,10 +249,7 @@ fn shared_texture_materials_bill_all_five_bindings_per_material() {
     let bindings = 4 * 5 * size_of::<TextureBinding>();
     let expected = plain.memory_bytes + serialized_delta + bindings;
     assert_eq!(bound.memory_bytes, expected);
-    let tight = ModelBudget {
-        max_memory_bytes: expected - 1,
-        ..budget
-    };
+    let tight = budget.with_max_memory_bytes(expected - 1);
     let error = compile(input, &tight).unwrap_err();
     assert_eq!(error.kind, ModelErrorKind::BudgetExceeded);
     assert!(error.message.contains("memory bytes"), "{error}");

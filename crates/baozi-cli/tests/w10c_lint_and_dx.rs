@@ -73,7 +73,7 @@ fn exported_3mf_passes_warning_threshold_without_vertex_normals() {
 }
 
 #[test]
-fn exported_usd_with_normal_texture_passes_warning_threshold_without_tangents() {
+fn usd_round_trips_tangents_and_lint_distinguishes_missing_usd_and_obj_tangents() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let recipe = json!({
@@ -85,6 +85,7 @@ fn exported_usd_with_normal_texture_passes_warning_threshold_without_tangents() 
         "roots": [{"source": "stock", "material": "surface", "ground": true}]
     });
     fs::write(dir.join("box.json"), recipe.to_string()).unwrap();
+    let missing_code = "geometry.missing_tangents_for_normal_map";
     for asset in ["box.usdz", "box.usda", "box.usdc"] {
         run(
             dir,
@@ -93,12 +94,29 @@ fn exported_usd_with_normal_texture_passes_warning_threshold_without_tangents() 
         );
         let report = report(dir, &["lint", asset, "--fail-on", "warning", "--json"], 0);
         assert_lint_passed(&report);
-        let tangents = finding(&report, "geometry.missing_tangents_for_normal_map");
-        assert_eq!(tangents["severity"], "info");
-        assert!(tangents["message"].as_str().unwrap().contains("OpenUSD"));
+        let scene = baozi::load_file(dir.join(asset)).unwrap().scene;
+        assert!(scene.meshes[0].primitives[0].tangents.is_some());
     }
 
     run(dir, &["build", "box.json", "--out", "box.gltf"], 0);
+    let mut scene = baozi::load_file(dir.join("box.gltf")).unwrap().scene;
+    for draw in scene
+        .meshes
+        .iter_mut()
+        .flat_map(|mesh| &mut mesh.primitives)
+    {
+        draw.tangents = None;
+    }
+    for (asset, exit, severity) in [("missing.usda", 1, "warning"), ("missing.obj", 0, "info")] {
+        baozi::export_file(dir.join(asset), &scene).unwrap();
+        let report = report(
+            dir,
+            &["lint", asset, "--fail-on", "warning", "--json"],
+            exit,
+        );
+        assert_eq!(finding(&report, missing_code)["severity"], severity);
+    }
+
     let path = dir.join("box.gltf");
     let mut gltf: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     for primitive in gltf["meshes"][0]["primitives"].as_array_mut().unwrap() {
@@ -424,7 +442,7 @@ fn describe_standard_modules_lists_embedded_exports() {
     }
     for signature in [
         "fn bolt_clearance(m: float) -> length",
-        "part counterbore_cutter(m: float, through_depth: length, head_extra: length) -> shape",
+        "part counterbore_cutter(m: float, through_depth: length, head_extra: length, radial_clearance: length = 0.3mm) -> shape",
         "fn iso9409_flange(pcd: length, bolt_r: length, count: uint, outer_r: length, pilot_r: length) -> profile",
         "fn mounting_tab(w: length, h: length, hole_r: length) -> profile",
     ] {

@@ -87,15 +87,9 @@ fn maintenance_cancels_from_python_after_both_exclusive_locks() {
                 "session.cancelled"
             );
             assert!(orphan.exists());
-            assert_eq!(
-                store
-                    .head(&SessionControl {
-                        lock_timeout: Duration::ZERO,
-                        ..SessionControl::default()
-                    })
-                    .unwrap(),
-                initial
-            );
+            let mut control = SessionControl::default();
+            control.lock_timeout = Duration::ZERO;
+            assert_eq!(store.head(&control).unwrap(), initial);
             directory.call_method0("cleanup").unwrap();
         }
     });

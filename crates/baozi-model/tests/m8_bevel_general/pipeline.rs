@@ -243,10 +243,7 @@ fn expired_recipe_deadlines_preserve_the_error_kind() {
         &ModelBudget::default(),
         &CompileOptions::default(),
         &mut NoopAssetResolver,
-        CsgControl {
-            deadline: Some(Instant::now()),
-            cancel: None,
-        },
+        CsgControl::new(None, Some(Instant::now())),
     )
     .unwrap_err();
     assert_eq!(err.kind, ModelErrorKind::DeadlineExceeded);

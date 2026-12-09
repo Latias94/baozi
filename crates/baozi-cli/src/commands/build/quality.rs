@@ -82,6 +82,7 @@ pub(in crate::commands) fn apply_draft_quality(recipe: &mut Recipe) {
             | TextureDef::NormalMap { width, height, .. }
             | TextureDef::PerlinFbm { width, height, .. }
             | TextureDef::WorleyCells { width, height, .. } => (width, height),
+            _ => continue,
         };
         *width = (*width).min(MAX_RESOLUTION);
         *height = (*height).min(MAX_RESOLUTION);

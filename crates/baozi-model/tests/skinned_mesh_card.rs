@@ -283,13 +283,11 @@ fn visual_traversal_preserves_cycle_and_depth_diagnostics() {
     );
 
     let wrapped = source("mesh_card", WRAPPED, &GROUP.replace("SKIN", SKIN));
-    let report = check_with_budget(
-        &wrapped,
-        &ModelBudget {
-            max_depth: 5,
-            ..Default::default()
-        },
-    );
+    let report = check_with_budget(&wrapped, &{
+        let mut budget = ModelBudget::default();
+        budget.max_depth = 5;
+        budget
+    });
     assert!(!report.passed(), "{report:?}");
     assert!(
         report.diagnostics.iter().any(|diagnostic| {

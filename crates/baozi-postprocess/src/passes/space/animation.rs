@@ -64,7 +64,6 @@ impl Basis {
             Yzx => [1, 2, 0],
             Zxy => [2, 0, 1],
             Zyx => [2, 1, 0],
-            _ => return Err(PostProcessError::invalid("unsupported Euler order")),
         }
         .map(target_lane);
         Ok(match [x, y, z] {

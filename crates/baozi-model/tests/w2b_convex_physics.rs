@@ -78,12 +78,13 @@ const KINDS: [(&str, CollisionProxyKind); 2] = [
 ];
 
 fn contact() -> MaterialDef {
-    MaterialDef {
-        density_kg_m3: Some(1080.0),
-        static_friction: Some(0.72),
-        dynamic_friction: Some(0.48),
-        restitution: Some(0.13),
-        ..MaterialDef::default()
+    {
+        let mut material = MaterialDef::default();
+        material.density_kg_m3 = Some(1080.0);
+        material.static_friction = Some(0.72);
+        material.dynamic_friction = Some(0.48);
+        material.restitution = Some(0.13);
+        material
     }
 }
 

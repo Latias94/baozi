@@ -50,7 +50,7 @@ pub mod formats {
     #[cfg(feature = "export-urdf")]
     pub use urdf::UrdfExporter;
     #[cfg(feature = "export-usd")]
-    pub use usd::{UsdEncoding, UsdExportOptions, UsdExporter};
+    pub use usd::{UsdEncoding, UsdExportOptions, UsdExporter, UsdPhysicsDialect};
 }
 
 /// A scene exporter configured with the enabled built-in formats or a custom registry.

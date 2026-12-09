@@ -30,6 +30,7 @@ impl<T: AsRef<[u8]> + Send> AssetStream for Cursor<T> {
 }
 
 /// An opened asset, backed by shared immutable bytes or a seekable stream.
+#[non_exhaustive]
 pub enum AssetHandle {
     /// Immutable bytes that can be shared without copying.
     Bytes(SharedBytes),

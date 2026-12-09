@@ -20,10 +20,7 @@ fn asset(primitives: Vec<Primitive>) -> Vec<u8> {
     BaoziSessionHost
         .export_scene(
             &scene,
-            &ExportSpec {
-                filename: "source.glb".into(),
-                ..ExportSpec::default()
-            },
+            &ExportSpec::new("source.glb"),
             &DeliverySpec::default(),
             true,
             &SessionControl::default(),
@@ -64,14 +61,16 @@ fn edit(cleanups: &[&str], bytes: &[u8], strict: bool, fail_on: FindingSeverity)
             refresh_assets: false,
         }],
     );
-    request.asset_ingest = Some(AssetIngest {
-        files: [("source.glb".into(), bytes.to_vec())].into(),
-        ..AssetIngest::default()
+    request.asset_ingest = Some({
+        let mut asset_ingest = AssetIngest::default();
+        asset_ingest.files = [("source.glb".into(), bytes.to_vec())].into();
+        asset_ingest
     });
-    request.verify = VerifySpec {
-        strict,
-        fail_on,
-        ..VerifySpec::default()
+    request.verify = {
+        let mut verify_spec = VerifySpec::default();
+        verify_spec.strict = strict;
+        verify_spec.fail_on = fail_on;
+        verify_spec
     };
     request
 }

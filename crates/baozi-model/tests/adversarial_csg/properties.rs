@@ -212,10 +212,7 @@ fn profile_seed_4_preserves_aligned_hole_bridges() {
 #[test]
 fn hostile_world_scales_and_invalid_affines() {
     let budget = ModelBudget::default();
-    let precision = CompileOptions {
-        validate_f32_export_precision: true,
-        ..Default::default()
-    };
+    let precision = CompileOptions::default().with_f32_export_precision_validation(true);
     for side in [1e-5_f64, 1e4] {
         let mesh = make_box([side; 3]).unwrap();
         let volume = mesh.validate_closed_manifold().unwrap().signed_volume;
@@ -347,23 +344,19 @@ fn thirty_two_level_diamond_queries_and_budgets_stay_bounded() {
     recipe.roots = vec![InstanceNode::new(previous)];
     for (limited, resource) in [
         (
-            ModelBudget {
-                max_instances: 256,
-                ..budget.clone()
+            {
+                let mut budget = budget.clone();
+                budget.max_instances = 256;
+                budget
             },
             "instances",
         ),
+        (budget.clone().with_max_memory_bytes(128), "memory"),
         (
-            ModelBudget {
-                max_memory_bytes: 128,
-                ..budget.clone()
-            },
-            "memory",
-        ),
-        (
-            ModelBudget {
-                max_nodes: 16,
-                ..budget
+            {
+                let mut budget = budget;
+                budget.max_nodes = 16;
+                budget
             },
             "nodes",
         ),

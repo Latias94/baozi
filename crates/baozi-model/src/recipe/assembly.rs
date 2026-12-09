@@ -8,6 +8,7 @@ use crate::socket::SocketRef;
 /// Position on one axis of a definition's evaluated bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum AlignAnchor {
     /// Minimum coordinate.
     Min,
@@ -35,6 +36,7 @@ pub(crate) const ALIGN_AXES_REQUIRED: &str = "align requires at least one of x, 
 /// Positions a child relative to its parent's source geometry before applying local TRS.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum AttachToParent {
     /// Aligns the child's bottom center to the parent's top center.
     OnTop {

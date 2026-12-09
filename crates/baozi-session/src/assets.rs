@@ -34,6 +34,7 @@ use snapshot::{AssetName, Capture, Files, Quota, ScopeIo};
 /// Explicit source for a fresh asset snapshot.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct AssetIngest {
     /// Native directory under the host's authorized asset root. Relative paths use the host cwd.
     /// Mutually exclusive with inline files.
@@ -55,6 +56,7 @@ pub struct AssetIngest {
 /// Image handling for locked imports.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ImportImageLoadPolicy {
     /// Load embedded and referenced images so the lock covers their inputs.
     #[default]
@@ -64,6 +66,7 @@ pub enum ImportImageLoadPolicy {
 /// Import settings persisted with a recipe revision.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
 pub struct ImportPolicyRecord {
     /// Treat recoverable import problems as errors.
     pub strict: bool,
@@ -237,6 +240,7 @@ impl LockedAsset {
 /// Result of accessing a file during an external import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum LockedFileStatus {
     /// Snapshot bytes were accessible.
     Present,

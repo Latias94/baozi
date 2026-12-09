@@ -41,6 +41,7 @@ pub(in crate::recipe) use template::{Scalar, Shape};
 
 /// Physical or semantic dimension of a value in its canonical units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ValueDimension {
     /// Length in meters.
     LengthMeters,
@@ -64,6 +65,7 @@ pub enum ValueDimension {
 
 /// Canonical Rust representation of a scalar leaf.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ScalarWidth {
     /// Double-precision float.
     F64,
@@ -85,6 +87,7 @@ pub enum ScalarWidth {
 
 /// JSON shape of a value, with child slots for collections.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum FieldShape {
     /// Only JSON null is accepted.
     Null,
@@ -111,6 +114,7 @@ pub enum FieldShape {
 
 /// Interpretation of a bare identifier at a concrete `.bzi` slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BareNameRule {
     /// Literal text, including names and asset references without lexical lookup.
     TextLiteral,
@@ -130,6 +134,7 @@ pub enum BareNameRule {
 
 /// Eligibility for a legacy M6 template marker at a concrete value slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MarkerPermission {
     /// This slot is literal.
     Disallowed,
@@ -143,6 +148,7 @@ pub enum MarkerPermission {
 
 /// Additional value constraints exposed in the operation schema.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum ValueConstraint {
     /// The slot uses the limits of its shape and scalar representation.
     None,
@@ -188,6 +194,7 @@ pub struct SlotDescriptor {
 
 /// Wire default used when an optional field is omitted.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum DefaultHint {
     /// JSON null, representing an absent optional value.
     Null,
@@ -209,6 +216,7 @@ pub enum DefaultHint {
 
 /// Presence rule shared by fields in the same record variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum MutualExclusionGroup {
     /// Exactly one field with this group name must have a non-null value.
     ExactlyOne(&'static str),
@@ -263,6 +271,7 @@ impl FieldDescriptor {
 
 /// How a record's variant is identified on the wire.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Discriminator {
     /// Plain record with only shared fields.
     None,
@@ -334,6 +343,7 @@ macro_rules! records {
     ($($(#[$doc:meta])* $kind:ident => $descriptor:path),+ $(,)?) => {
         /// A named record context in Recipe v1 or a session edit payload.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[non_exhaustive]
         pub enum RecordKind {
             $($(#[$doc])* $kind),+
         }
@@ -501,6 +511,7 @@ pub enum SlotPathSegment<'a> {
 
 /// The value reached by a concrete path through the metadata.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum PathSlot {
     /// Named record field, with its presence and nullability rules.
     Field(&'static FieldDescriptor),

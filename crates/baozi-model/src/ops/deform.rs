@@ -35,6 +35,7 @@ impl Axis {
 /// A mapping anchored to the longitudinal start and transverse center of the source bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum DeformKind {
     /// Wraps the longitudinal axis into a circular arc.
     Bend {

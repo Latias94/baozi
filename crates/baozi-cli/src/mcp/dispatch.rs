@@ -145,11 +145,9 @@ fn call(
             tool_result(&receipt, failed, images)
         }
         Err(error) => {
-            let report_control = SessionControl {
-                lock_timeout: Duration::from_millis(50),
-                read_only: control.read_only,
-                ..SessionControl::default()
-            };
+            let mut report_control = SessionControl::default();
+            report_control.lock_timeout = Duration::from_millis(50);
+            report_control.read_only = control.read_only;
             let head = session.head(&report_control).ok();
             tool_result(
                 &error_report(&error, head.as_ref()),

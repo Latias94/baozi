@@ -5,8 +5,8 @@ mod mtoon;
 mod tests;
 
 use baozi_core::{
-    ColorInterpretation, Image, ImageData, MetadataMap, MetadataValue, MipmapFilter, Sampler,
-    Scene, TexelFilter, TextureAddressMode, TextureRole,
+    ColorInterpretation, Image, ImageData, MetadataMap, MetadataValue, MipmapFilter,
+    NormalMapHandedness, Sampler, Scene, TexelFilter, TextureAddressMode, TextureRole,
 };
 use serde_json::{Map, Value, json};
 
@@ -222,6 +222,14 @@ fn write_image(
         |key| key == super::xmp::EXTENSION,
     )?;
     builder.attach_xmp(&mut row, &image.metadata, &location)?;
+    let convention = match image.normal_handedness {
+        NormalMapHandedness::OpenGl => Some("opengl"),
+        NormalMapHandedness::DirectX => Some("directx"),
+        _ => None,
+    };
+    if let Some(convention) = convention {
+        super::object_extras(&mut row).insert("baoziNormalMapHandedness".into(), json!(convention));
+    }
     if storage == GltfImageLayout::SeparateFiles {
         let stem = format!("{}_image_{index}", builder.ctx.sidecar_stem());
         let name = builder.ctx.reserve_sidecar_name(&stem, format.extension);

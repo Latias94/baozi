@@ -134,10 +134,7 @@ fn invalid_graph_and_budget_are_rejected() {
         compile_error(array, &budget, &options),
         ModelErrorKind::BudgetExceeded
     );
-    let short_budget = ModelBudget {
-        max_recipe_bytes: 4,
-        ..budget
-    };
+    let short_budget = budget.with_max_recipe_bytes(4);
     assert_eq!(
         Recipe::from_json_bounded(b"invalid oversized json", &short_budget)
             .unwrap_err()
@@ -170,10 +167,7 @@ fn thin_wall_precision_guard() {
             .as_f64()
             .is_some()
     );
-    let options = CompileOptions {
-        validate_f32_export_precision: true,
-        ..Default::default()
-    };
+    let options = CompileOptions::default().with_f32_export_precision_validation(true);
     assert_eq!(
         compile_error(recipe, &ModelBudget::default(), &options),
         ModelErrorKind::PrecisionCollapse

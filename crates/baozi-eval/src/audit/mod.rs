@@ -16,7 +16,7 @@ mod report;
 mod surface;
 
 pub use crate::pose::evaluate_joint_pose;
-pub use config::{AuditConfig, AuditSourceFormat, AuditTarget};
+pub use config::{AuditConfig, AuditSourceFormat, AuditTarget, KinematicSweepConfig};
 pub use contact::{
     ColliderProxySealsCavity, ContactAnalysis, ContactAuditConfig, ContactAuditReport, ContactBody,
     ContactClassification, ContactDiagnostics, ContactMatingExemption, ContactPairReport,
@@ -25,8 +25,7 @@ pub use contact::{
 };
 pub use images::ImageAuditInput;
 pub use kinematic_sweep::{
-    KinematicSweepCollision, KinematicSweepConfig, KinematicSweepReport, SweepCoverage,
-    analyze_kinematic_sweep,
+    KinematicSweepCollision, KinematicSweepReport, SweepCoverage, analyze_kinematic_sweep,
 };
 pub use report::{
     AuditFinding, AuditMetrics, AuditReport, AuditSeverity, AuditSubject, ImageAuditEntry,

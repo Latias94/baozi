@@ -25,9 +25,10 @@ fn build_with_assets(
     compile_recipe(
         &recipe,
         &budget,
-        &CompileOptions {
-            embed_mating_metadata: embed,
-            ..CompileOptions::default()
+        &{
+            let mut options = CompileOptions::default();
+            options.embed_mating_metadata = embed;
+            options
         },
         resolver,
         CsgControl::default(),

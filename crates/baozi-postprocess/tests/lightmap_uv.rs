@@ -298,10 +298,7 @@ fn geometry_atlas_and_accumulated_output_limits_are_atomic() {
     assert_eq!(output, original);
 
     let run_with_memory = |scene: &mut Scene, bytes| {
-        let budget = PostProcessBudget {
-            max_memory_bytes: bytes,
-            ..Default::default()
-        };
+        let budget = PostProcessBudget::default().with_max_memory_bytes(bytes);
         pass.run(scene, &mut PassContext::new().with_budget(budget))
     };
     let mut single = scene(vec![first.clone()]);

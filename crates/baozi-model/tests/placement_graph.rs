@@ -59,14 +59,7 @@ fn missing_socket_on_shared_group_dag_obeys_deadline() {
         .build()
         .unwrap();
     let deadline = Instant::now() + Duration::from_millis(250);
-    let error = compile(
-        &recipe,
-        CsgControl {
-            deadline: Some(deadline),
-            ..CsgControl::default()
-        },
-    )
-    .unwrap_err();
+    let error = compile(&recipe, CsgControl::new(None, Some(deadline))).unwrap_err();
     assert_eq!(error.kind, ModelErrorKind::MissingSocket);
     assert!(Instant::now() < deadline);
 }

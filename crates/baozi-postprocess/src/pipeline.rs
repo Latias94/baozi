@@ -4,12 +4,13 @@ use baozi_core::{Scene, SceneSpace};
 
 use crate::{
     BakeTextureTransforms, BatchMaterials, ConvertMaterialsToMetallicRoughness, ConvertSpace,
-    FixInfacingNormals, FlipUVs, GenerateBakedTextureTangents, GenerateBounds, GenerateNormals,
-    GenerateTangents, LimitBoneWeights, NarrowPositionsToF32, NormalMode, NormalizeScene,
-    OptimizeGraph, OptimizeMeshes, OptimizeOverdraw, OptimizeVertexCache, OptimizeVertexFetch,
-    PackDecalAtlas, PassContext, PostProcessDiagnostic, PostProcessError, PostProcessReport,
-    PreTransformVertices, RemoveDegenerates, RemoveRedundantMaterials, SanitizeInvalidData,
-    SimplifyMesh, SplitByBoneCount, SplitLargeMeshes, Triangulate, UnifyAndJoinVertices,
+    FixInfacingNormals, FlipUVs, GenerateBakedTextureTangents, GenerateBounds, GenerateLightmapUv,
+    GenerateNormals, GenerateTangents, LimitBoneWeights, NarrowPositionsToF32, NormalMode,
+    NormalizeScene, OptimizeGraph, OptimizeMeshes, OptimizeOverdraw, OptimizeVertexCache,
+    OptimizeVertexFetch, PackDecalAtlas, PassContext, PostProcessDiagnostic, PostProcessError,
+    PostProcessReport, PreTransformVertices, RemoveDegenerates, RemoveRedundantMaterials,
+    SanitizeInvalidData, SimplifyMesh, SplitByBoneCount, SplitLargeMeshes, Triangulate,
+    UnifyAndJoinVertices,
 };
 
 /// A reusable, thread-safe pass over a scene. Passes may leave partial edits on failure.
@@ -170,6 +171,7 @@ pub struct Pipeline {
     bone_count: SplitByBoneCount,
     split_meshes: SplitLargeMeshes,
     simplify: SimplifyMesh,
+    max_batch_extent_meters: Option<f64>,
     passes: Vec<(Placement, Box<dyn PostProcessPass>)>,
 }
 
@@ -210,6 +212,19 @@ impl Pipeline {
     /// Normalization uses the space established by any preceding coordinate conversion.
     pub fn with_normalization(self, pass: NormalizeScene) -> Self {
         self.with_stage(PassStage::SpaceAndTransform, pass)
+    }
+
+    /// Enables material batching with a finite, positive world-space extent limit in meters.
+    /// Unitless scenes are treated as meters. An oversized placement stays separate.
+    pub fn with_max_batch_extent_meters(mut self, meters: f64) -> Self {
+        self.max_batch_extent_meters = Some(meters);
+        self.with_flags(PostProcessFlags::TRIANGULATE)
+    }
+
+    /// Triangulates surfaces and fills missing UV1 channels after mesh optimization and batching.
+    pub fn with_lightmap_uv(self) -> Self {
+        self.with_flags(PostProcessFlags::TRIANGULATE)
+            .with(GenerateLightmapUv::default())
     }
 
     /// Inserts a pass immediately before the slot of a built-in pass.
@@ -434,19 +449,26 @@ impl Pipeline {
             .flags
             .contains(Flags::SPLIT_LARGE_MESHES)
             .then_some(self.split_meshes.max_vertices);
-        let batch_for_gltf = self.target_space == Some(SceneSpace::GLTF)
-            && self.flags.contains(Flags::OPTIMIZE_MESHES);
+        let gltf = self.target_space == Some(SceneSpace::GLTF);
+        let pack_decals = gltf && self.flags.contains(Flags::OPTIMIZE_MESHES);
+        let extent = self.max_batch_extent_meters;
         let mesh_optimization = OptimizeMeshes::default()
             .with_max_vertices(mesh_vertex_limit)
-            .with_placement_topology_preserved(batch_for_gltf);
-        let batch_materials = BatchMaterials::default()
-            .with_max_vertices(mesh_vertex_limit)
-            .for_gltf_output();
-        let gltf_batching: [&dyn PostProcessPass; 2] = [&PackDecalAtlas, &batch_materials];
-        let material_batching = if batch_for_gltf {
-            gltf_batching.as_slice()
+            .with_placement_topology_preserved(pack_decals || extent.is_some());
+        let batch_materials = BatchMaterials::default().with_max_vertices(mesh_vertex_limit);
+        let batch_materials = match extent {
+            Some(meters) => batch_materials.with_max_batch_extent_meters(meters),
+            None => batch_materials,
+        };
+        let batch_materials = if gltf {
+            batch_materials.for_gltf_output()
         } else {
-            &[]
+            batch_materials
+        };
+        let material_batching: &[&dyn PostProcessPass] = match (pack_decals, extent) {
+            (true, _) => &[&PackDecalAtlas, &batch_materials],
+            (false, Some(_)) => &[&batch_materials],
+            (false, None) => &[],
         };
         let tangent_generation = GenerateTangents::default();
         let tangents: &dyn PostProcessPass = if self.use_material_tangent_uvs
@@ -607,6 +629,7 @@ impl fmt::Debug for Pipeline {
             .field("bone_count", &self.bone_count)
             .field("split_meshes", &self.split_meshes)
             .field("simplify", &self.simplify)
+            .field("max_batch_extent_meters", &self.max_batch_extent_meters)
             .field("passes", &passes)
             .finish()
     }

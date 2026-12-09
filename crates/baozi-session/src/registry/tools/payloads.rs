@@ -61,6 +61,7 @@ pub(super) fn output_properties() -> Value {
         "exports": array(object(json!({
             "filename": text(), "format": nullable(text()), "bake_at": nullable(pose()),
             "compress": nullable(string_enum(&["none", "quantize", "meshopt"])),
+            "usd_physics_dialect": {"enum": ["core", "newton", "physx"], "default": "core"},
         }), &["filename"])),
         "visual_diff": nullable(object(json!({ "against": revision(), "render": visual_diff_render() }), &["against", "render"])),
         "checkout_recipe": nullable(object(json!({
@@ -79,6 +80,8 @@ pub(super) fn delivery() -> Value {
             "pack_uvs": flag(),
             "uv_padding": nullable(count()),
             "uv_resolution": nullable(count()),
+            "lightmap_uv": flag(),
+            "max_batch_extent": nullable(json!({"type": "number", "exclusiveMinimum": 0, "x-baozi-unit": "m"})),
             "uv_scope": nullable(string_enum(&["per-material", "scene"])),
             "uv_destination": nullable(json!({"oneOf": [
                 {"const": "auto"},
@@ -177,6 +180,7 @@ pub(super) fn verify() -> Value {
                 "warn_on_near_gap": flag(), "fail_on_unknown": flag(), "max_bodies": count(),
                 "max_candidate_pairs": count(), "max_triangle_checks": count(), "max_reported_pairs": count(),
                 "max_memory_bytes": count(),
+                "role_filter": nullable(string_enum(&["All", "CollisionOnly", "VisualOnly", "Manufacturable", "StructuralVisual"])),
             }), &[]),
             "pose": pose(),
             "kinematic_sweep": nullable(object(json!({

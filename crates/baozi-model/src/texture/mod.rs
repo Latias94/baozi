@@ -29,6 +29,7 @@ pub use slot::TextureSlotDef;
 /// Packed ORM and normal maps encode data without a color transfer function.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum TextureDef {
     /// Alternating tiles with `color_a` in the cell at the UV origin.
     Checker {
@@ -196,6 +197,7 @@ pub enum TextureAxis {
 /// A periodic height field for [`TextureDef::NormalMap`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum HeightSourceDef {
     /// Sum of two sine waves, scaled to `[0, 1]`.
     Sine {
@@ -437,6 +439,13 @@ pub(crate) fn lower_textures(
                     control,
                 )
                 .map_err(|error| error.at_node(name))?;
+            if matches!(
+                definition,
+                crate::recipe::TextureDef::Procedural(TextureDef::NormalMap { .. })
+            ) {
+                let image = scene[id].image;
+                scene[image].normal_handedness = baozi_core::NormalMapHandedness::OpenGl;
+            }
             textures.insert(name.clone(), id);
         }
         Ok(textures)

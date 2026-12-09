@@ -281,11 +281,11 @@ fn concave_caps_are_pretriangulated_while_convex_ngons_remain_logical_faces() {
 fn loop_charges_pretriangulation_and_each_level_before_expansion() {
     let source = make_box([2.0; 3]).unwrap();
     for (max_triangles, max_vertices, charged) in [(11, 100, 0), (59, 100, 12), (60, 33, 12)] {
-        let mut ledger = ModelLedger::new(&ModelBudget {
-            max_triangles,
-            max_vertices,
-            ..Default::default()
-        });
+        let mut ledger = ModelLedger::new(
+            &ModelBudget::default()
+                .with_max_triangles(max_triangles)
+                .with_max_vertices(max_vertices),
+        );
         let error = subdivide_with_control(
             &source,
             1,
@@ -314,10 +314,8 @@ fn loop_charges_pretriangulation_and_each_level_before_expansion() {
     assert_eq!(ledger.usage().triangles, 12 + 48);
     assert_eq!(mesh.hard_edges().len(), 24);
 
-    let mut second_level = ModelLedger::new(&ModelBudget {
-        max_triangles: 48 + 192 - 1,
-        ..Default::default()
-    });
+    let mut second_level =
+        ModelLedger::new(&ModelBudget::default().with_max_triangles(48 + 192 - 1));
     let error = subdivide_with_control(
         &source,
         2,
@@ -568,9 +566,10 @@ fn open_crease_and_dart_split_corner_normals_and_mirror_reflects_both_sides() {
     let model = compile_recipe(
         &recipe,
         &budget,
-        &CompileOptions {
-            smooth_angle_deg: 180.0,
-            ..Default::default()
+        &{
+            let mut options = CompileOptions::default();
+            options.smooth_angle_deg = 180.0;
+            options
         },
         &mut NoopAssetResolver,
         CsgControl::default(),

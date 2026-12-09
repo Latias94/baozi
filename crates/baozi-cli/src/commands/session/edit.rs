@@ -112,6 +112,7 @@ pub(super) fn apply(
                     binding,
                 )
             }
+            _ => return Err(invalid("unsupported recipe format")),
         };
         let mut request = EditRequest::new(request_id, expected_head, vec![op]);
         cli.control.input_paths.push(args.recipe.clone());
@@ -133,6 +134,7 @@ pub(super) fn apply(
         )
         .map(|mut reply| {
             if format == RecipeFormat::BziText
+                && reply.value["data"]["diagnostics"][0]["file"].is_null()
                 && let Some(failures) = reply.value["gate_failures"].as_array_mut()
             {
                 for failure in failures {
@@ -249,9 +251,10 @@ fn finish(
                 plan = plan.with_disk_recipe(binding.clone());
             }
             if import.strict && import.preset.is_none() {
-                plan = plan.with_legacy_replay_policy(ImportPolicyRecord {
-                    strict: true,
-                    ..ImportPolicyRecord::default()
+                plan = plan.with_legacy_replay_policy({
+                    let mut import_policy_record = ImportPolicyRecord::default();
+                    import_policy_record.strict = true;
+                    import_policy_record
                 });
             }
             Ok(plan)
@@ -305,10 +308,11 @@ fn asset_source(
         root.or(default_root)
     };
     cli.control.asset_root.clone_from(&root);
-    Ok(explicit.then_some(AssetIngest {
-        asset_root: root,
-        expected_asset_lock,
-        ..AssetIngest::default()
+    Ok(explicit.then(|| {
+        let mut ingest = AssetIngest::default();
+        ingest.asset_root = root;
+        ingest.expected_asset_lock = expected_asset_lock;
+        ingest
     }))
 }
 
@@ -513,34 +517,23 @@ fn invalid_recipe(error: impl std::fmt::Display) -> SessionError {
 pub(super) fn verification(args: &VerifyArgs) -> Result<VerifySpec> {
     let contact = args.contacts.config();
     let sweep = &args.sweep;
-    let kinematic_sweep = sweep.kinematic_sweep.then(|| {
-        let mut spec = KinematicSweepSpec {
-            exempt_direct_joint_neighbors: sweep.exempt_direct_joint_neighbors,
-            ..KinematicSweepSpec::default()
-        };
+    let mut verify = VerifySpec::default().with_strict(args.strict());
+    verify.kinematic_sweep = sweep.kinematic_sweep.then(|| {
+        let mut spec = KinematicSweepSpec::default()
+            .with_exempt_direct_joint_neighbors(sweep.exempt_direct_joint_neighbors);
         if let Some(samples) = sweep.sweep_samples {
             spec.samples_per_joint = usize::from(samples);
         }
         spec
     });
-    Ok(VerifySpec {
-        strict: args.strict(),
-        fail_on: match args.fail_on.unwrap_or(FailOn::Error) {
-            FailOn::Error => FindingSeverity::Error,
-            FailOn::Warning => FindingSeverity::Warning,
-            FailOn::Info => FindingSeverity::Info,
-        },
-        contact_config: ContactConfig {
-            enabled: contact.enabled,
-            contact_tolerance_meters: contact.contact_tolerance_meters,
-            near_gap_threshold_meters: contact.near_gap_threshold_meters,
-            warn_on_near_gap: contact.warn_on_near_gap,
-            ..ContactConfig::default()
-        },
-        pose: pose(&args.pose)?,
-        kinematic_sweep,
-        ..VerifySpec::default()
-    })
+    verify.fail_on = match args.fail_on.unwrap_or(FailOn::Error) {
+        FailOn::Error => FindingSeverity::Error,
+        FailOn::Warning => FindingSeverity::Warning,
+        FailOn::Info => FindingSeverity::Info,
+    };
+    verify.contact_config = ContactConfig::from(&contact);
+    verify.pose = pose(&args.pose)?;
+    Ok(verify)
 }
 
 pub(super) fn pose(args: &PoseArgs) -> Result<PoseRequest> {
@@ -560,6 +553,7 @@ pub(super) fn at_time(time_seconds: f64, selector: Option<&str>) -> Result<PoseR
         EvalClip::DefaultFirst => ClipSelector::DefaultFirst,
         EvalClip::Index(index) => ClipSelector::Index(index),
         EvalClip::Name(name) => ClipSelector::Name(name),
+        _ => return Err(invalid("unsupported clip selector")),
     };
     Ok(PoseRequest::AtTime { clip, time_seconds })
 }

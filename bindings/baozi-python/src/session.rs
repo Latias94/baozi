@@ -247,10 +247,8 @@ fn session_control(
     read_only: bool,
     cancellation: Option<&Bound<'_, CancellationToken>>,
 ) -> SessionControl {
-    let mut control = SessionControl {
-        read_only,
-        ..SessionControl::default()
-    };
+    let mut control = SessionControl::default();
+    control.read_only = read_only;
     if let Some(token) = cancellation {
         control.cancellation = token.get().0.clone();
     }

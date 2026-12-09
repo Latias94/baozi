@@ -10,6 +10,7 @@ use crate::{
 /// Panel arrangement for a session preview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum RenderQueryLayout {
     /// Isometric and three orthographic panels.
     Quad,
@@ -23,6 +24,7 @@ pub enum RenderQueryLayout {
 /// Lighting style for lit surfaces in a shaded render query.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum RenderShading {
     /// Metallic-roughness shading.
     #[default]
@@ -50,6 +52,7 @@ impl From<RenderShading> for ShadingStyle {
 /// Read-only rendering options for a committed session revision.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
 pub struct RenderQuery {
     /// Revision to render. Defaults to the current head.
     pub revision: RevisionTarget,
@@ -108,6 +111,7 @@ impl RenderQuery {
             EvalClip::DefaultFirst => ClipSelector::DefaultFirst,
             EvalClip::Index(index) => ClipSelector::Index(index),
             EvalClip::Name(name) => ClipSelector::Name(name),
+            _ => return Err(invalid("unsupported clip selector")),
         };
         Ok(PoseRequest::AtTime { time_seconds, clip })
     }

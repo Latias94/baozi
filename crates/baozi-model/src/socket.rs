@@ -37,6 +37,7 @@ impl Socket {
 /// Built-in oriented frames at the center or a face center of a bounding box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum BuiltInAnchor {
     /// Center of the volume.
     Center,
@@ -61,6 +62,7 @@ pub enum BuiltInAnchor {
 /// Resolves either an authored named socket or an AABB anchor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum SocketRef {
     /// A socket declared in the definition.
     Named(String),

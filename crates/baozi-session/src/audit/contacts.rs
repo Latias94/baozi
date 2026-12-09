@@ -70,7 +70,7 @@ fn record(
     report: &ContactAuditReport,
     config: &ContactConfig,
 ) {
-    use ContactClassification::{Contact, Disjoint, Intersecting, NearGap, Unknown};
+    use ContactClassification::{Contact, Disjoint, Intersecting, NearGap};
     let mut endpoints = None;
     let mut reported_pairs = 0;
     let mut reported_intersections = 0;
@@ -92,7 +92,7 @@ fn record(
                 reported_intersections += 1;
                 ("contact.intersecting", FindingSeverity::Error)
             }
-            Unknown => {
+            _ => {
                 reported_unknown += 1;
                 let severity = if config.fail_on_unknown {
                     FindingSeverity::Error

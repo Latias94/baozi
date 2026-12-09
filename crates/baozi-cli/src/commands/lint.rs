@@ -96,7 +96,16 @@ pub(super) fn run_with_contacts(
                 args.scene,
                 cancellation,
             );
-            if args.sweep.kinematic_sweep || args.for_export.is_some_and(format_preserves_physics) {
+            if args.sweep.kinematic_sweep
+                || args.for_export.is_some_and(format_preserves_physics)
+                || matches!(
+                    contacts.role_filter,
+                    Some(
+                        baozi::scene::GeometryRoleFilter::CollisionOnly
+                            | baozi::scene::GeometryRoleFilter::All
+                    )
+                )
+            {
                 importer = with_collision_geometry(importer);
             }
             if args.ignore_baozi_extras {
@@ -151,9 +160,9 @@ pub(super) fn run_with_contacts(
         .into_iter()
         .map(|diagnostic| Finding {
             severity: match diagnostic.severity {
-                Severity::Error => AuditSeverity::Error,
                 Severity::Warning => AuditSeverity::Warning,
                 Severity::Info => AuditSeverity::Info,
+                _ => AuditSeverity::Error,
             },
             code: diagnostic.code.into(),
             message: diagnostic.message,
@@ -367,7 +376,7 @@ impl From<ModelDiagnostic> for Finding {
         Self {
             severity: match diagnostic.severity {
                 DiagnosticSeverity::Info => AuditSeverity::Info,
-                DiagnosticSeverity::Warning => AuditSeverity::Warning,
+                _ => AuditSeverity::Warning,
             },
             code: diagnostic.code.into(),
             message: diagnostic.message,

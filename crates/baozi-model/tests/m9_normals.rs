@@ -43,10 +43,11 @@ fn build(
     compile_recipe(
         &recipe,
         budget,
-        &CompileOptions {
-            normal_weighting,
-            smooth_angle_deg: 80.,
-            ..Default::default()
+        &{
+            let mut options = CompileOptions::default();
+            options.normal_weighting = normal_weighting;
+            options.smooth_angle_deg = 80.;
+            options
         },
         &mut resolver,
         CsgControl::default(),
@@ -109,10 +110,9 @@ fn panel_normal_uses_full_face_area_once_and_is_scale_invariant() {
             let legacy = build(&doc, &mesh, &budget, NormalWeighting::TriangleArea).unwrap();
             assert!(dot(normal, [0., -1., 0.]) > dot(read(&legacy), [0., -1., 0.]) + 1e-4);
             assert_ne!(model.build_key, legacy.build_key);
-            let tight = ModelBudget {
-                max_memory_bytes: legacy.stats.usage.memory_bytes,
-                ..budget.clone()
-            };
+            let tight = budget
+                .clone()
+                .with_max_memory_bytes(legacy.stats.usage.memory_bytes);
             assert_eq!(
                 build(&doc, &mesh, &tight, NormalWeighting::FaceWeighted)
                     .unwrap_err()
@@ -169,10 +169,7 @@ fn face_weighted_holed_boolean_cap_agrees_after_polygon_recovery() {
         NormalWeighting::TriangleArea,
     )
     .unwrap();
-    let budget = ModelBudget {
-        max_memory_bytes: legacy.stats.usage.memory_bytes,
-        ..Default::default()
-    };
+    let budget = ModelBudget::default().with_max_memory_bytes(legacy.stats.usage.memory_bytes);
     assert_eq!(
         build(&direct, &mesh, &budget, NormalWeighting::FaceWeighted)
             .unwrap_err()

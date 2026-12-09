@@ -623,10 +623,7 @@ fn face_tag_binding_splits_shared_vertices_before_csr_and_bills_extra_copies() {
     let expected = |points: [[f64; 3]; 3]| u32::from(points.iter().all(|point| point[1] == 1.0));
     assert_triangle_binding(primitive, expected);
 
-    let budget = ModelBudget {
-        max_vertices: rigid.stats.usage.vertices,
-        ..ModelBudget::default()
-    };
+    let budget = ModelBudget::default().with_max_vertices(rigid.stats.usage.vertices);
     assert_eq!(
         build(&recipe, &budget).unwrap_err().kind,
         ModelErrorKind::BudgetExceeded

@@ -105,13 +105,21 @@ fn urdf_and_mjcf_round_trip_couplings_and_positive_virtual_inertia() {
         let path = format!("robot.{encoding}");
         let (assets, report) = exporter.export_to_memory(&path, &scene).unwrap();
         assert!(report.is_lossless());
-        assert_eq!(report.diagnostics.len(), 2, "{report:?}");
+        let mut expected_codes = vec!["robotics.virtual_inertia"; 2];
+        if encoding == "mjcf" {
+            expected_codes.push("mjcf.mimic_rest_pose_mismatch");
+        }
+        let codes: Vec<_> = report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code)
+            .collect();
+        assert_eq!(codes, expected_codes, "{report:?}");
         assert!(
             report
                 .diagnostics
                 .iter()
-                .all(|diagnostic| diagnostic.code == "robotics.virtual_inertia"
-                    && diagnostic.informational)
+                .all(|diagnostic| diagnostic.informational)
         );
         let xml = std::str::from_utf8(&assets.primary).unwrap();
         if encoding == "urdf" {

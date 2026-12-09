@@ -119,6 +119,7 @@ pub struct ExternalCleanupStepReport {
 /// Observed effect of a cleanup step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ExternalCleanupStepStatus {
     /// Changed the applicable geometry.
     Applied,
@@ -133,6 +134,7 @@ pub enum ExternalCleanupStepStatus {
 /// Severity of a cleanup diagnostic, in increasing order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ExternalCleanupSeverity {
     /// Additional information about an operation.
     Info,

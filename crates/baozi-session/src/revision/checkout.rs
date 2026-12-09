@@ -24,29 +24,28 @@ pub(super) fn legacy_readback_error(mut error: ModelError) -> SessionError {
 }
 
 pub(super) fn readback_model_budget(caller: &ModelBudget) -> ModelBudget {
-    let defaults = ModelBudget::default();
-    ModelBudget {
-        max_recipe_bytes: caller.max_recipe_bytes.min(defaults.max_recipe_bytes),
-        max_nodes: caller.max_nodes.min(defaults.max_nodes),
-        max_depth: caller.max_depth.min(defaults.max_depth),
-        max_profile_points: caller.max_profile_points.min(defaults.max_profile_points),
-        max_segments: caller.max_segments.min(defaults.max_segments),
-        max_instances: caller.max_instances.min(defaults.max_instances),
-        max_vertices: caller.max_vertices.min(defaults.max_vertices),
-        max_triangles: caller.max_triangles.min(defaults.max_triangles),
-        max_csg_ops: caller.max_csg_ops.min(defaults.max_csg_ops),
-        max_memory_bytes: caller.max_memory_bytes.min(defaults.max_memory_bytes),
-        max_procedural_keyframes: caller
-            .max_procedural_keyframes
-            .min(defaults.max_procedural_keyframes),
-        max_textures: caller.max_textures.min(defaults.max_textures),
-        max_texture_dimension: caller
-            .max_texture_dimension
-            .min(defaults.max_texture_dimension),
-        max_total_texture_bytes: caller
-            .max_total_texture_bytes
-            .min(defaults.max_total_texture_bytes),
-    }
+    let mut budget = ModelBudget::default();
+    budget.max_recipe_bytes = budget.max_recipe_bytes.min(caller.max_recipe_bytes);
+    budget.max_nodes = budget.max_nodes.min(caller.max_nodes);
+    budget.max_depth = budget.max_depth.min(caller.max_depth);
+    budget.max_profile_points = budget.max_profile_points.min(caller.max_profile_points);
+    budget.max_segments = budget.max_segments.min(caller.max_segments);
+    budget.max_instances = budget.max_instances.min(caller.max_instances);
+    budget.max_vertices = budget.max_vertices.min(caller.max_vertices);
+    budget.max_triangles = budget.max_triangles.min(caller.max_triangles);
+    budget.max_csg_ops = budget.max_csg_ops.min(caller.max_csg_ops);
+    budget.max_memory_bytes = budget.max_memory_bytes.min(caller.max_memory_bytes);
+    budget.max_procedural_keyframes = budget
+        .max_procedural_keyframes
+        .min(caller.max_procedural_keyframes);
+    budget.max_textures = budget.max_textures.min(caller.max_textures);
+    budget.max_texture_dimension = budget
+        .max_texture_dimension
+        .min(caller.max_texture_dimension);
+    budget.max_total_texture_bytes = budget
+        .max_total_texture_bytes
+        .min(caller.max_total_texture_bytes);
+    budget
 }
 
 pub(super) fn check_bzi_output_budget(

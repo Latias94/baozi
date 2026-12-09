@@ -153,9 +153,10 @@ fn resolved_force_latest_retry_replays_the_winning_baseline_policy() {
                 name: Some(format.into()),
             }],
         );
-        request.import_policy = Some(ImportPolicyRecord {
-            required_formats: vec![format.into()],
-            ..ImportPolicyRecord::default()
+        request.import_policy = Some({
+            let mut import_policy_record = ImportPolicyRecord::default();
+            import_policy_record.required_formats = vec![format.into()];
+            import_policy_record
         });
         let receipt = session
             .execute(SessionRequest::Edit(request), &control)
@@ -250,17 +251,16 @@ fn assert_gc_waits_for_reader(store: Store) {
                 delivery: DeliverySpec::default(),
                 verify: VerifySpec::default(),
             }),
-            &SessionControl {
-                read_only: true,
-                ..SessionControl::default()
+            &{
+                let mut session_control = SessionControl::default();
+                session_control.read_only = true;
+                session_control
             },
         )
     });
     entered.wait();
-    let quick = SessionControl {
-        lock_timeout: Duration::from_millis(25),
-        ..SessionControl::default()
-    };
+    let mut quick = SessionControl::default();
+    quick.lock_timeout = Duration::from_millis(25);
     let blocked_gc = initial.gc(&quick);
     let blocked_recover = initial.recover(false, &quick);
     // The reader holds maintenance, but the commit lock is free during its scene work.
@@ -319,10 +319,8 @@ fn gc_cannot_remove_an_active_writers_staged_objects() {
     };
     let other = Session::new(store);
     entered.wait();
-    let quick = SessionControl {
-        lock_timeout: Duration::from_millis(25),
-        ..SessionControl::default()
-    };
+    let mut quick = SessionControl::default();
+    quick.lock_timeout = Duration::from_millis(25);
     let head = other.head(&quick);
     let sweep = other.gc(&quick);
     let recover = other.recover(false, &quick);

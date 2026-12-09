@@ -260,10 +260,7 @@ fn compile_charges_collision_graph_validation_only_once() {
         recipe.to_canonical_json().unwrap().len() - visual_only.to_canonical_json().unwrap().len();
     // Both recipes emit the same scene. The unused group's collision reference
     // only adds canonical JSON bytes to the compilation ledger.
-    let budget = ModelBudget {
-        max_memory_bytes: baseline.stats.usage.memory_bytes + extra_json_bytes,
-        ..budget
-    };
+    let budget = budget.with_max_memory_bytes(baseline.stats.usage.memory_bytes + extra_json_bytes);
     let compiled = compile(&recipe, &budget, control).unwrap();
     assert_eq!(compiled.stats.usage.memory_bytes, budget.max_memory_bytes);
     assert_eq!(compiled.recipe_digest, recipe.digest().unwrap());
@@ -297,18 +294,12 @@ fn compiling_collision_references_honors_interruptions() {
     let budget = ModelBudget::default();
     let cancel = CancellationToken::new();
     cancel.cancel();
-    let control = CsgControl {
-        cancel: Some(&cancel),
-        ..CsgControl::default()
-    };
+    let control = CsgControl::new(Some(&cancel), None);
     assert_eq!(
         compile(&recipe, &budget, control).unwrap_err().kind,
         ModelErrorKind::Cancelled
     );
-    let control = CsgControl {
-        deadline: Some(Instant::now()),
-        ..CsgControl::default()
-    };
+    let control = CsgControl::new(None, Some(Instant::now()));
     assert_eq!(
         compile(&recipe, &budget, control).unwrap_err().kind,
         ModelErrorKind::DeadlineExceeded

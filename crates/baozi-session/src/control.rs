@@ -6,6 +6,7 @@ use crate::{CancellationToken, SessionError, SessionErrorKind};
 
 /// Host-side resource limits, independent of caller-authored verification settings.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SessionBudget {
     /// Maximum size of an encoded request, including inline data.
     pub max_request_bytes: usize,
@@ -57,6 +58,7 @@ impl Default for SessionBudget {
 
 /// Host authority and cooperative control for a single call.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SessionControl {
     /// Disallows committing changes, persisting new artifacts, or materializing files.
     pub read_only: bool,

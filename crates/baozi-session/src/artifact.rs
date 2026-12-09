@@ -11,6 +11,7 @@ use crate::{SessionBudget, SessionError, SessionErrorKind};
 /// Why a file was produced by a session request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ArtifactRole {
     /// Primary output from an exporter.
     Export,

@@ -17,6 +17,7 @@ pub use verify::*;
 /// One of the four synchronous session tools.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "tool", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum SessionRequest {
     /// Apply an ordered batch as one transaction.
     Edit(EditRequest),
@@ -59,6 +60,7 @@ impl SessionHead {
 /// Concurrency precondition for a mutation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum ExpectedHead {
     /// Require an exact generation, sequence, and content revision.
     Exact {
@@ -157,6 +159,7 @@ impl EditRequest {
 /// A recipe or history position within the current store generation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum RevisionTarget {
     /// Use the head captured at the start of this request.
     #[default]
@@ -172,6 +175,7 @@ pub enum RevisionTarget {
 /// History operations available through [`SessionRequest::History`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum HistoryRequest {
     /// Return the current head and undo availability.
     Status {},
@@ -284,6 +288,7 @@ fn default_log_limit() -> usize {
 /// Read operations available through [`SessionRequest::Query`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum QueryKind {
     /// Read the operation registry, with an optional exact name filter.
     Describe {

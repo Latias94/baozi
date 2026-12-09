@@ -20,22 +20,18 @@ pub(super) fn source(bytes: &[u8]) -> Option<Cow<'_, str>> {
 }
 
 pub(super) fn budgets() -> (ModelBudget, TextParseBudget, TemplateBudget) {
-    let model = ModelBudget {
-        max_recipe_bytes: 96 * 1024,
-        max_memory_bytes: 32 * 1024 * 1024,
-        max_triangles: 8192,
-        ..ModelBudget::default()
-    };
-    let text = TextParseBudget {
-        max_tokens: 8192,
-        max_nesting_depth: 24,
-        max_fn_calls: 64,
-        max_part_instantiations: 32,
-        max_total_loop_iterations: 64,
-        max_eval_steps: 8192,
-        max_diagnostics: 24,
-        ..TextParseBudget::for_model(&model)
-    };
+    let model = ModelBudget::default()
+        .with_max_recipe_bytes(96 * 1024)
+        .with_max_memory_bytes(32 * 1024 * 1024)
+        .with_max_triangles(8192);
+    let mut text = TextParseBudget::for_model(&model);
+    text.max_tokens = 8192;
+    text.max_nesting_depth = 24;
+    text.max_fn_calls = 64;
+    text.max_part_instantiations = 32;
+    text.max_total_loop_iterations = 64;
+    text.max_eval_steps = 8192;
+    text.max_diagnostics = 24;
     let template = TemplateBudget::default()
         .with_max_expanded_bytes(96 * 1024)
         .with_max_eval_steps(8192);

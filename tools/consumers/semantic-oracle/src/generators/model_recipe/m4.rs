@@ -47,7 +47,6 @@ impl M4Profile {
             Self::Universal => &[],
             Self::Full => &[
                 "usd.position_precision",
-                "usd.tangent_frame",
                 "usd.clearcoat_normal",
                 "usd.material_factors",
             ],

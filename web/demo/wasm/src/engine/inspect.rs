@@ -171,8 +171,8 @@ pub struct SceneInspectionDto {
 pub fn diagnostic_dto(diag: &dyn DiagnosticView) -> DiagnosticDto {
     let severity = match diag.severity() {
         Severity::Info => "info",
-        Severity::Warning => "warning",
         Severity::Error => "error",
+        _ => "warning",
     };
     let (asset, location) = match diag.location() {
         Some(loc) => {

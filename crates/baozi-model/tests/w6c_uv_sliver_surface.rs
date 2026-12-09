@@ -56,10 +56,7 @@ label = surf | project_decal {
             .compile(
                 &source,
                 &budget,
-                &CompileOptions {
-                    validate_f32_export_precision: true,
-                    ..CompileOptions::default()
-                },
+                &CompileOptions::default().with_f32_export_precision_validation(true),
                 &mut NoopAssetResolver,
                 CsgControl::default(),
             )

@@ -21,11 +21,11 @@ fn skewed_eight_valence_corner() -> (PolyMesh, EdgeSelector) {
 #[test]
 fn vertex_budget_rejects_an_eight_valence_corner_before_grid_allocation() {
     let (source, spokes) = skewed_eight_valence_corner();
-    let mut tight_vertices = ModelLedger::new(&ModelBudget {
-        max_vertices: 23,
-        max_memory_bytes: 1024 * 1024,
-        ..ModelBudget::default()
-    });
+    let mut tight_vertices = ModelLedger::new(
+        &ModelBudget::default()
+            .with_max_vertices(23)
+            .with_max_memory_bytes(1024 * 1024),
+    );
     let err = make_bevel_edges(
         &source,
         &spokes,
@@ -56,10 +56,8 @@ fn a_skewed_eight_valence_corner_at_64_segments_fits_the_default_budget() {
         )
     };
 
-    let mut tight_memory = ModelLedger::new(&ModelBudget {
-        max_memory_bytes: 1024 * 1024,
-        ..ModelBudget::default()
-    });
+    let mut tight_memory =
+        ModelLedger::new(&ModelBudget::default().with_max_memory_bytes(1024 * 1024));
     source
         .validate_surface_mesh(&mut tight_memory, None)
         .unwrap();
@@ -142,34 +140,13 @@ fn a_valid_multi_segment_bevel_reports_each_resource_limit_verbatim() {
     };
     validate(&run(ModelBudget::default()).unwrap());
     for (field, budget) in [
-        (
-            "vertices:",
-            ModelBudget {
-                max_vertices: 23,
-                ..ModelBudget::default()
-            },
-        ),
-        (
-            "triangles:",
-            ModelBudget {
-                max_triangles: 40,
-                ..ModelBudget::default()
-            },
-        ),
+        ("vertices:", ModelBudget::default().with_max_vertices(23)),
+        ("triangles:", ModelBudget::default().with_max_triangles(40)),
         (
             "memory bytes:",
-            ModelBudget {
-                max_memory_bytes: 128,
-                ..ModelBudget::default()
-            },
+            ModelBudget::default().with_max_memory_bytes(128),
         ),
-        (
-            "segments:",
-            ModelBudget {
-                max_segments: 3,
-                ..ModelBudget::default()
-            },
-        ),
+        ("segments:", ModelBudget::default().with_max_segments(3)),
     ] {
         let err = run(budget).unwrap_err();
         assert_eq!(err.kind, ModelErrorKind::BudgetExceeded, "{field} {err}");
@@ -181,10 +158,7 @@ fn a_valid_multi_segment_bevel_reports_each_resource_limit_verbatim() {
 fn control_width_segment_budget_and_segment_bounds_keep_their_precedence() {
     let mut invalid = make_box([2.0; 3]).unwrap();
     invalid.faces[0].corners[0].uv0 = [f32::NAN, 0.0];
-    let budget = ModelBudget {
-        max_segments: 32,
-        ..ModelBudget::default()
-    };
+    let budget = ModelBudget::default().with_max_segments(32);
     let run = |width, ledger: &mut ModelLedger, cancel| {
         make_bevel_edges(
             &invalid,

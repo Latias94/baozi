@@ -186,6 +186,11 @@ macro_rules! def_edges {
             | NodeDef::Loft { .. }
             | NodeDef::ExternalPart { .. }
             | NodeDef::ExternalSolid { .. } => [None, None],
+            _ => {
+                return Err(invalid(
+                    "cannot resolve references for an unsupported operation",
+                ))
+            }
         }
     };
 }
@@ -576,6 +581,7 @@ fn check_skin(
             }
         }
         WeightStrategy::BoneProximity { .. } => {}
+        _ => return Err(invalid("unsupported skin weighting strategy")),
     }
     Ok(())
 }

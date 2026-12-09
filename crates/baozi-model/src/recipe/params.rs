@@ -19,6 +19,7 @@ pub(super) const DEFAULT_MAX_EVAL_STEPS: usize = 262_144;
 /// The declared type of a recipe parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ParamKind {
     /// Finite double-precision floating-point number.
     Float,
@@ -35,6 +36,7 @@ pub enum ParamKind {
 /// A typed parameter value supplied by the author or caller.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum ParamValue {
     /// Signed 64-bit integer.
     Int(i64),

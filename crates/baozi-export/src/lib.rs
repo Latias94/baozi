@@ -16,6 +16,7 @@ pub use context::{ExportContext, ExportDiagnostic};
 pub use error::{ExportError, ExportErrorKind};
 pub use options::{
     ExportMode, ExportOption, ExportOptions, ProgressCallback, ProgressEvent, SidecarPolicy,
+    UsdPhysicsDialect,
 };
 pub use registry::{ExportFormatInfo, ExportRegistry, Exporter, FormatExporter};
 pub use report::ExportReport;

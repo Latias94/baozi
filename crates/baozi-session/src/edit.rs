@@ -39,6 +39,7 @@ use slots::MaterialSlots;
 /// Selects a root in the ordered list before the operation runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[non_exhaustive]
 pub enum RootTarget {
     /// Replace or remove the root at this zero-based index.
     Index(usize),
@@ -57,6 +58,7 @@ macro_rules! operations {
         /// One operation in an ordered recipe edit batch.
         #[derive(Debug, Clone, Serialize)]
         #[serde(tag = "op", rename_all = "snake_case")]
+        #[non_exhaustive]
         pub enum EditOp {
             $($(#[$op_doc])* $variant { $($(#[$field_attr])* $field: $ty),* }),*
         }
@@ -283,6 +285,7 @@ impl EditOp {
                 ParamValue::Float(_) => 2,
                 ParamValue::Bool(_) => 3,
                 ParamValue::String(_) => 4,
+                _ => u8::MAX,
             };
             hash.update([tag]);
             if let ParamValue::Float(value) = value {

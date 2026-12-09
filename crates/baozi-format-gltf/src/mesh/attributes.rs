@@ -246,6 +246,7 @@ impl MeshReader<'_, '_> {
         let tolerance = match ctx.mode() {
             ImportMode::Strict => ctx.strict_tolerances().f32_color_rounding,
             ImportMode::Lenient => Some(FLOAT_ROUNDING),
+            _ => None,
         };
         for (set, name, index) in sets {
             let colors = self.attribute(Some(name), index, Semantic::Color, ctx)?;

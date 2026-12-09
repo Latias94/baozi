@@ -14,10 +14,7 @@ fn compile(source: &str, check_precision: bool) -> Result<CompiledModel, TextErr
     parse_recipe_bzi(source, &budget, &Default::default(), &Default::default())?.compile(
         source,
         &budget,
-        &CompileOptions {
-            validate_f32_export_precision: check_precision,
-            ..CompileOptions::default()
-        },
+        &CompileOptions::default().with_f32_export_precision_validation(check_precision),
         &mut NoopAssetResolver,
         CsgControl::default(),
     )

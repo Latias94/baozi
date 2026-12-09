@@ -192,13 +192,11 @@ fn retention_does_not_hide_errors_and_recovery_reaches_later_statements() {
             .count()
             >= 2
     );
-    let report = check_with_limits(
-        source,
-        &TextParseBudget {
-            max_diagnostics: 0,
-            ..Default::default()
-        },
-    );
+    let report = check_with_limits(source, &{
+        let mut budget = TextParseBudget::default();
+        budget.max_diagnostics = 0;
+        budget
+    });
     assert!(report.diagnostics.is_empty());
     assert!(report.dropped_diagnostics >= 2);
     assert_eq!(
@@ -424,13 +422,11 @@ root {source: joined}
 fn natural_and_legacy_evaluation_share_one_budget_and_control() {
     let source = "bzi 1\nparam w: float = 1.0\nlet n = 1 + 2\npart = box($(w + 2),1m,1m)";
     assert!(check(source).lowered_digest.is_some());
-    let limited = check_with_limits(
-        source,
-        &TextParseBudget {
-            max_eval_steps: 4,
-            ..Default::default()
-        },
-    );
+    let limited = check_with_limits(source, &{
+        let mut budget = TextParseBudget::default();
+        budget.max_eval_steps = 4;
+        budget
+    });
     assert!(limited.lowered_digest.is_none());
     assert!(
         limited
@@ -440,10 +436,7 @@ fn natural_and_legacy_evaluation_share_one_budget_and_control() {
     );
     let cancel = CancellationToken::default();
     cancel.cancel();
-    let control = CsgControl {
-        cancel: Some(&cancel),
-        deadline: None,
-    };
+    let control = CsgControl::new(Some(&cancel), None);
     let budget = ModelBudget::default();
     let limits = TextParseBudget::default();
     let templates = TemplateBudget::default();

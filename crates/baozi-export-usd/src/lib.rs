@@ -21,6 +21,7 @@ use std::io::Write;
 
 use baozi_core::{Mat4, Scene};
 
+pub use baozi_export::UsdPhysicsDialect;
 use baozi_export::{ExportContext, ExportError, ExportFormatInfo, ExportOption, FormatExporter};
 
 /// Representation of the exported OpenUSD stage.
@@ -36,19 +37,6 @@ pub enum UsdEncoding {
     Usdc,
     /// Stored, aligned USDZ archive containing a Crate layer and its textures.
     Usdz,
-}
-
-/// Physics schema used to represent joint mimic couplings.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum UsdPhysicsDialect {
-    /// Use core UsdPhysics and report mimic couplings stored only in Baozi attributes.
-    #[default]
-    Core,
-    /// Write single-apply `NewtonMimicAPI` couplings. Newton requires matching joint types.
-    Newton,
-    /// Write `PhysxMimicJointAPI` couplings for PhysX articulations.
-    Physx,
 }
 
 /// Typed options for [`UsdExporter`].

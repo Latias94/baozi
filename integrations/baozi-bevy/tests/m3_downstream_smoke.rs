@@ -157,13 +157,9 @@ fn procedural() -> Case {
         ("foot", [1.0, 0.0, 0.0, 1.0]),
         ("trim", [1.0, 1.0, 0.0, 1.0]),
     ] {
-        builder = builder.material(
-            name,
-            MaterialDef {
-                base_color,
-                ..Default::default()
-            },
-        );
+        let mut material = MaterialDef::default();
+        material.base_color = base_color;
+        builder = builder.material(name, material);
     }
     let recipe = builder
         .sweep("stock", Profile2D::rect(4.0, 3.0).unwrap(), sweep, None)

@@ -233,10 +233,7 @@ fn invalid_capacity_budget_and_cancellation_leave_input_untouched() {
     let before = mesh.clone();
     let cancel = CancellationToken::new();
     cancel.cancel();
-    let tiny = ModelBudget {
-        max_memory_bytes: 64,
-        ..Default::default()
-    };
+    let tiny = ModelBudget::default().with_max_memory_bytes(64);
     for (resolution, gutter, budget, control, kind) in [
         (
             8,
@@ -263,10 +260,7 @@ fn invalid_capacity_budget_and_cancellation_leave_input_untouched() {
             128,
             4,
             ModelBudget::default(),
-            CsgControl {
-                cancel: Some(&cancel),
-                deadline: None,
-            },
+            CsgControl::new(Some(&cancel), None),
             ModelErrorKind::Cancelled,
         ),
     ] {
@@ -315,10 +309,7 @@ fn a_dense_planar_grid_grows_one_chart_within_the_work_budget() {
         }
     }
     let mut mesh = PolyMesh::new(positions, faces, Default::default()).unwrap();
-    let mut ledger = ModelLedger::new(&ModelBudget {
-        max_triangles: 50_000,
-        ..Default::default()
-    });
+    let mut ledger = ModelLedger::new(&ModelBudget::default().with_max_triangles(50_000));
     let islands = auto_uv(&mut mesh, 0., 256, 4, &mut ledger, CsgControl::default()).unwrap();
     assert_eq!(islands.len(), 2 * (side * side) as usize);
     assert!(islands.into_iter().all(|i| i == 0));

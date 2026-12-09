@@ -33,7 +33,7 @@ pub(super) fn findings(
                 let (severity, audit_severity) = match diagnostic.severity {
                     ExternalCleanupSeverity::Info => (Severity::Info, AuditSeverity::Info),
                     ExternalCleanupSeverity::Warning => (Severity::Warning, AuditSeverity::Warning),
-                    ExternalCleanupSeverity::Error => (Severity::Error, AuditSeverity::Error),
+                    _ => (Severity::Error, AuditSeverity::Error),
                 };
                 let message = format!(
                     "{} ({} at step {} of {} for {})",

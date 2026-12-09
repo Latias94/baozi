@@ -72,13 +72,11 @@ fn build(scene: Scene, recipe: &Recipe, budget: &ModelBudget) -> Result<Compiled
 
 fn normal_override() -> Recipe {
     let mut recipe = external_recipe(false, 1);
-    recipe.materials.insert(
-        "coating".into(),
-        baozi_model::material::MaterialDef {
-            normal_texture: Some(baozi_model::texture::TextureSlotDef::new("relief")),
-            ..Default::default()
-        },
-    );
+    recipe.materials.insert("coating".into(), {
+        let mut material = baozi_model::material::MaterialDef::default();
+        material.normal_texture = Some(baozi_model::texture::TextureSlotDef::new("relief"));
+        material
+    });
     recipe.textures.insert(
         "relief".into(),
         serde_json::from_value::<baozi_model::recipe::TextureDef>(serde_json::json!({
@@ -502,10 +500,7 @@ fn each_part_placement_bills_owned_payloads_and_shares_image_bytes() {
         base + PAYLOAD_SIZE + (KEYS - 1) * (size_of::<f64>() + size_of::<[f32; 3]>())
     );
 
-    let budget = ModelBudget {
-        max_memory_bytes: total - PAYLOAD_SIZE / 2,
-        ..budget
-    };
+    let budget = budget.with_max_memory_bytes(total - PAYLOAD_SIZE / 2);
     let scene = make_scene(PAYLOAD_SIZE, PAYLOAD_SIZE, KEYS);
     build(scene.clone(), &once, &budget).unwrap();
     let err = build(scene, &twice, &budget).unwrap_err();

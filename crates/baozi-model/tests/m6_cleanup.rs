@@ -400,10 +400,7 @@ fn candidate_is_billed_before_hook_and_discarded_on_failure_or_interruption() {
     build(&recipe, &mut host).unwrap();
     let billed_before_hook = host.calls.borrow()[0].2;
     host.calls.borrow_mut().clear();
-    let budget = ModelBudget {
-        max_memory_bytes: billed_before_hook - 1,
-        ..ModelBudget::default()
-    };
+    let budget = ModelBudget::default().with_max_memory_bytes(billed_before_hook - 1);
     let error = compile_recipe(
         &recipe,
         &budget,
@@ -426,18 +423,12 @@ fn candidate_is_billed_before_hook_and_discarded_on_failure_or_interruption() {
         ),
         (
             Edit::Cancel,
-            CsgControl {
-                cancel: Some(&token),
-                deadline: None,
-            },
+            CsgControl::new(Some(&token), None),
             ModelErrorKind::Cancelled,
         ),
         (
             Edit::Expire,
-            CsgControl {
-                cancel: None,
-                deadline: Some(Instant::now() + Duration::from_millis(100)),
-            },
+            CsgControl::new(None, Some(Instant::now() + Duration::from_millis(100))),
             ModelErrorKind::DeadlineExceeded,
         ),
     ] {

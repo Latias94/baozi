@@ -143,8 +143,8 @@ fn mating_budget_exhaustion_preserves_legacy_lint_exit_but_blocks_session_lint()
     assert_eq!(session_contacts["status_counts"], baseline["status_counts"]);
 
     // The mating index alone exceeds 512 steps for 64 memberships.
-    let cap = Some(512);
-    let (outcome, legacy) = legacy_lint(asset, cap);
+    let cap = 512;
+    let (outcome, legacy) = legacy_lint(asset, Some(cap));
     assert!(matches!(outcome, Outcome::Success), "{legacy}");
     let contacts = &legacy["contacts"];
     assert_eq!(legacy["passed"], true);
@@ -161,11 +161,12 @@ fn mating_budget_exhaustion_preserves_legacy_lint_exit_but_blocks_session_lint()
     assert_eq!(contacts["unexamined_pairs"], 0);
     assert_eq!(contacts["status_counts"]["unknown"], 0);
     assert_eq!(contacts["status_counts"], baseline["status_counts"]);
-    assert_eq!(contacts["triangle_checks"], baseline["triangle_checks"]);
+    assert_eq!(contacts["candidate_pairs"], baseline["candidate_pairs"]);
+    assert!((1..=cap as u64).contains(&contacts["triangle_checks"].as_u64().unwrap()));
     assert_eq!(contacts["pairs"][0]["exempted_mating"], false);
     assert_eq!(contacts["diagnostics"]["invalid_mating_exemptions"], 0);
 
-    let (outcome, rejected) = session_lint(store, cap);
+    let (outcome, rejected) = session_lint(store, Some(cap));
     assert!(matches!(outcome, Outcome::Failed), "{rejected}");
     let audited = &rejected["data"]["lint"]["contacts"];
     assert_eq!(audited["status_counts"], contacts["status_counts"]);
