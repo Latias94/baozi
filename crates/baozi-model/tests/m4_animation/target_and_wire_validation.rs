@@ -14,7 +14,9 @@ fn joint_aliases_cannot_write_the_same_resolved_channel() {
         },
     );
     recipe.roots[0].skin = Some(SkinBindDef {
-        skeleton: "rig".into(),
+        skeleton: Some("rig".into()),
+        from_placement: None,
+        skin_index: None,
         weights: WeightStrategy::Rigid {
             joint: "joint".into(),
         },

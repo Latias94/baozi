@@ -451,20 +451,22 @@ records! {
     Skeleton => assets::SKELETON,
     /// Named joint and its rest transform.
     Joint => assets::JOINT,
-    /// Skeleton reference and weight assignment strategy.
+    /// Recipe skeleton or live external skin reference and weight assignment strategy.
     Skin => assets::SKIN,
     /// Weight assignment selected by `kind`.
     Weights => assets::WEIGHTS,
     /// A joint's coordinate along a weight gradient.
     WeightStop => assets::WEIGHT_STOP,
-    /// Keyed TRS animation track.
+    /// Keyed TRS or morph weight animation track.
     Animation => animation::ANIMATION,
-    /// Samples for one TRS property.
+    /// Samples for one animated property.
     TrackValues => animation::TRACK_VALUES,
     /// Rotation samples around a fixed axis.
     AxisAngle => animation::AXIS_ANGLE,
     /// Euler rotation samples in a declared order.
     Euler => animation::EULER,
+    /// Samples for one named morph weight.
+    MorphWeight => animation::MORPH_WEIGHT,
     /// Procedural motion selected by `kind`.
     Motion => animation::MOTION,
     /// Oscillation channel selected by `kind`.

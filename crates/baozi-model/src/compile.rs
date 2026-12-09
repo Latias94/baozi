@@ -214,6 +214,7 @@ pub(crate) struct Placement {
     pub(crate) mount: Option<Box<Mount>>,
     pub(crate) legacy_mate: Option<Box<MatingPatch>>,
     pub(crate) skin: Option<Arc<SkinBindDef>>,
+    pub(crate) morph_weights: Option<Arc<BTreeMap<String, f64>>>,
     pub(crate) link: Option<Arc<Link>>,
     bounds: Option<Aabb64>,
 }
@@ -492,6 +493,11 @@ impl Evaluator<'_, '_> {
             self.ledger.charge_buffer(1, size_of::<Evaluated>())?;
             Arc::new(Evaluated::new(Shape::Group(Arc::from([])), None))
         };
+        if !instance.morph_weights.is_empty() && !matches!(value.shape, Shape::External(_)) {
+            return Err(crate::rig::invalid(
+                "placement has no morph targets; available targets: none",
+            ));
+        }
         let mut authored = instance.transform;
         let link = self.link(instance)?;
         let mut mat = matrix(authored);
@@ -566,6 +572,19 @@ impl Evaluator<'_, '_> {
             .as_deref()
             .map(|name| self.material(name))
             .transpose()?;
+        let morph_weights = if instance.morph_weights.is_empty() {
+            None
+        } else {
+            self.ledger.charge_buffer(
+                instance.morph_weights.len(),
+                size_of::<(String, f64)>() + 24,
+            )?;
+            for name in instance.morph_weights.keys() {
+                self.control.check()?;
+                self.ledger.charge_memory(name.len())?;
+            }
+            Some(Arc::new(instance.morph_weights.clone()))
+        };
         Ok(Placement {
             value,
             mat,
@@ -578,6 +597,7 @@ impl Evaluator<'_, '_> {
             mount,
             legacy_mate: None,
             skin,
+            morph_weights,
             link,
             bounds: local_bounds.map(|bounds| bounds.transform(&mat)),
         })
@@ -660,6 +680,7 @@ impl Placement {
             mount: None,
             legacy_mate: None,
             skin: None,
+            morph_weights: None,
             link: None,
             bounds,
         }

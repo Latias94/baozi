@@ -380,7 +380,7 @@ fn node_ops_are_a_bijection_and_decode_minimal_and_maximal_json() {
 #[test]
 fn record_descriptors_match_the_wire_fields() {
     let kinds: BTreeSet<_> = record_kinds().iter().collect();
-    assert_eq!(kinds.len(), 60);
+    assert_eq!(kinds.len(), 61);
     for &kind in record_kinds() {
         match kind {
             R::Node => (), // Covered with the operation identity assertions.
@@ -442,6 +442,9 @@ fn record_descriptors_match_the_wire_fields() {
                 payload::<TrackValues>("axis_angle_deg", value)
             }),
             R::Euler => check_wire(kind, |value| payload::<TrackValues>("euler_deg", value)),
+            R::MorphWeight => {
+                check_wire(kind, |value| payload::<TrackValues>("morph_weight", value))
+            }
             R::Motion => check_wire(kind, roundtrip::<MotionDef>),
             R::Channel => check_wire(kind, roundtrip::<OscillationChannel>),
             R::Parameter => check_wire(kind, roundtrip::<ParamDecl>),

@@ -34,6 +34,98 @@ fn roundtrip(source: &str) -> Value {
 }
 
 #[test]
+fn std_ellipse_is_ccw_and_deterministic_without_loop_iterations() {
+    for segments in [3, 12, 14, 32] {
+        let source = format!(
+            "bzi 1\nuse \"std/profiles\" as p\nbody = p.ellipse(2m, 1m, {segments}) | extrude(1m)\nnode {{ source: body }}"
+        );
+        let budget = ModelBudget::default();
+        let parsed = parse(&source).unwrap();
+        assert_eq!(parsed.template_json, parse(&source).unwrap().template_json);
+        let value = roundtrip(&source);
+        let ring = value["defs"]["body"]["profile"]["outer"]
+            .as_array()
+            .unwrap();
+        assert_eq!(ring.len(), segments);
+        assert_eq!(ring[0], json!([2.0, 0.0]));
+        for (i, point) in ring.iter().enumerate() {
+            let theta = std::f64::consts::TAU * i as f64 / segments as f64;
+            assert!((point[0].as_f64().unwrap() - 2.0 * theta.cos()).abs() < 1e-12);
+            assert!((point[1].as_f64().unwrap() - theta.sin()).abs() < 1e-12);
+        }
+        let check = |source: &str, budget: &ModelBudget| {
+            let mut limits = TextParseBudget::default();
+            limits.max_total_loop_iterations = 1;
+            check_recipe_bzi(
+                source,
+                &Default::default(),
+                budget,
+                &limits,
+                &TemplateBudget::default(),
+                CsgControl::default(),
+                &baozi_model::recipe::text::NullResolver,
+            )
+        };
+        let report = check(&source, &budget);
+        assert!(report.passed(), "{:?}", report.diagnostics);
+        assert_eq!(report.stats.loop_iterations, 0);
+        assert!(report.stats.usage.work_steps > segments);
+        let mut tight = budget;
+        tight.max_profile_points = segments - 1;
+        assert!(!check(&source, &tight).passed());
+    }
+}
+
+#[test]
+fn std_ellipse_validates_arguments_and_does_not_reserve_the_name() {
+    let source = r#"bzi 1
+use "std/profiles" as p
+fn ellipse(rx: length, ry: length, segments: uint) -> profile {
+    profile { outer: [for i in 0..segments {
+        let angle = 360deg * i / segments
+        [rx * cos(angle), ry * sin(angle)]
+    }] }
+}
+body = ellipse(2m, 1m, 14) | extrude(1m)
+other = p.ellipse(2m, 1m, 14) | extrude(1m)
+node { source: body }
+node { source: other }
+"#;
+    let report = check_recipe_bzi(
+        source,
+        &Default::default(),
+        &ModelBudget::default(),
+        &TextParseBudget::default(),
+        &TemplateBudget::default(),
+        CsgControl::default(),
+        &baozi_model::recipe::text::NullResolver,
+    );
+    assert!(report.passed(), "{:?}", report.diagnostics);
+    assert_eq!(report.stats.loop_iterations, 14);
+    let parsed = parse(source).unwrap();
+    let compiled = baozi_model::compile_recipe(
+        parsed.recipe(),
+        &ModelBudget::default(),
+        &CompileOptions::default(),
+        &mut NoopAssetResolver,
+        CsgControl::default(),
+    )
+    .unwrap();
+    assert_eq!(compiled.scene.mesh_instances.len(), 2);
+    for args in [
+        "0m, 1m, 14",
+        "-2m, 1m, 14",
+        "2m, 0m, 14",
+        "2m, -1m, 14",
+        "2m, 1m, 2",
+    ] {
+        let invalid = source.replace("p.ellipse(2m, 1m, 14)", &format!("p.ellipse({args})"));
+        let error = parse(&invalid).unwrap_err();
+        assert!(error.error.message.contains("ellipse requires"), "{error}");
+    }
+}
+
+#[test]
 fn physical_quantities_use_four_base_dimensions() {
     let recipe = roundtrip(
         r#"bzi 1

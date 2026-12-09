@@ -444,6 +444,7 @@ fn describe_standard_modules_lists_embedded_exports() {
         "fn bolt_clearance(m: float) -> length",
         "part counterbore_cutter(m: float, through_depth: length, head_extra: length, radial_clearance: length = 0.3mm) -> shape",
         "fn iso9409_flange(pcd: length, bolt_r: length, count: uint, outer_r: length, pilot_r: length) -> profile",
+        "fn ellipse(rx: length, ry: length, segments: uint) -> profile",
         "fn mounting_tab(w: length, h: length, hole_r: length) -> profile",
     ] {
         assert!(text.contains(signature), "{text}");

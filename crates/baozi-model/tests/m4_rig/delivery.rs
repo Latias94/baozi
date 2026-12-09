@@ -52,7 +52,9 @@ fn skin_wire_roundtrips_and_unskinned_recipes_omit_rigging_fields() {
     assert_eq!(
         decoded.roots[0].skin,
         Some(SkinBindDef {
-            skeleton: "rig".into(),
+            skeleton: Some("rig".into()),
+            from_placement: None,
+            skin_index: None,
             weights: WeightStrategy::Rigid {
                 joint: "tip".into()
             }

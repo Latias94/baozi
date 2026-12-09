@@ -19,6 +19,12 @@ pub(super) static PLACEMENT: RecordDescriptor = RecordDescriptor::plain(&[
     opt("children", array(&rec(R::Placement)), EmptyArray),
     nullable("attach", rec(R::Attach)),
     nullable("skin", rec(R::Skin)),
+    opt(
+        "morph_weights",
+        map(&F64)
+            .with_description("Morph weights keyed by name, mesh/morph, or #mesh_ordinal/morph"),
+        EmptyObject,
+    ),
     nullable("rigid_body", rec(R::RigidBody)),
     nullable("joint", rec(R::KinematicJoint)),
     nullable("collision", DEF_REF),

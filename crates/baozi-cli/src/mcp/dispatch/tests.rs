@@ -205,7 +205,11 @@ fn compact_schema_matches_required_fields_for_every_tool_action() {
     }
     let id = RawValue::from_string(r#""tools""#.into()).unwrap();
     let response = super::super::protocol::Response::new(Some(id), Body::result(catalog));
-    assert!(serde_json::to_vec(&response).unwrap().len() < 6_144);
+    let frame_bytes = serde_json::to_vec(&response).unwrap().len() + 1;
+    assert!(
+        frame_bytes < 5_600,
+        "tools/list frame uses {frame_bytes} bytes"
+    );
 }
 
 #[test]

@@ -35,11 +35,16 @@ impl<'recipe> Graph<'recipe, '_, '_> {
         if let Some(name) = &instance.name {
             targets::validate_name(name)?;
         }
-        instance.validate_pivot()?;
+        instance.validate_fields()?;
         let shape = match instance.source.as_deref() {
             Some(source) => self.definition(source, depth)?,
             None => Shape::assembly(Children::None, AssemblyContents::default()),
         };
+        if !instance.morph_weights.is_empty() && shape.kind != ShapeKind::External {
+            return Err(invalid(
+                "placement has no morph targets; available targets: none",
+            ));
+        }
         if let Some(collision) = &instance.collision {
             self.source_with_bounds(collision, "collision", depth)?;
         }

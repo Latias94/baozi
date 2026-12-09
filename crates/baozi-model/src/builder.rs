@@ -472,6 +472,7 @@ pub(crate) fn normalize_fields(recipe: &mut Recipe) -> Result<(), ModelError> {
                 normalize_numbers(axis.iter_mut().chain(angles_deg))?;
             }
             TrackValues::EulerDeg { values, .. } => normalize_numbers(values.iter_mut().flatten())?,
+            TrackValues::MorphWeight { values, .. } => normalize_numbers(values.iter_mut())?,
         }
     }
     procedural::normalize_assets(recipe)
@@ -490,6 +491,7 @@ fn normalize_transform(transform: &mut TransformDef) -> Result<(), ModelError> {
 fn normalize_placements(placements: &mut [InstanceNode]) -> Result<(), ModelError> {
     for placement in placements {
         normalize_transform(&mut placement.transform)?;
+        normalize_numbers(placement.morph_weights.values_mut())?;
         if let Some(attach) = &mut placement.attach {
             attach.normalize()?;
         }

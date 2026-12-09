@@ -171,7 +171,7 @@ impl<'recipe, 'ledger, 'control> Graph<'recipe, 'ledger, 'control> {
                 has_source: placement.source.is_some(),
             };
             placement
-                .validate_pivot()
+                .validate_fields()
                 .map_err(|error| path.attribute(placement, error))?;
             if placement.attach.is_some()
                 && (parent.is_none_or(|parent| !parent.has_source) || placement.ground)

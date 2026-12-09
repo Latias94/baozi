@@ -189,6 +189,7 @@ impl<F> GroupProjection<F> {
                 mount: child.mount.clone(),
                 legacy_mate: child.legacy_mate.clone(),
                 skin: child.skin.clone(),
+                morph_weights: child.morph_weights.clone(),
                 link: child.link.clone(),
                 bounds: child.bounds,
             });

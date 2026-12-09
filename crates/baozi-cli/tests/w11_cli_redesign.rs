@@ -490,6 +490,10 @@ fn mcp_tools_list_keeps_the_tool_and_action_contract_within_budget() {
     let mut server = mcp_stdio::Server::start(temp.path(), &["--init"]);
     server.init("2025-03-26");
     server.list_tools(json!("tools"), "2025-03-26");
+    for op in ["upsert_root", "upsert_animation"] {
+        let mcp = server.call("query", json!({"action": "describe", "op": op}), false);
+        assert_eq!(mcp["data"], report(temp.path(), &["describe", op], 0));
+    }
     assert_eq!(
         server.call("history", json!({"action": "status"}), false)["head"]["commit_seq"],
         0

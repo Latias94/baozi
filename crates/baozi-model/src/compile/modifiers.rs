@@ -403,6 +403,7 @@ impl Evaluator<'_, '_> {
                 mount: placement.mount.clone(),
                 legacy_mate: placement.legacy_mate.clone(),
                 skin: placement.skin.clone(),
+                morph_weights: placement.morph_weights.clone(),
                 link: placement.link.clone(),
                 bounds: placement.bounds,
                 pivot: placement.pivot,

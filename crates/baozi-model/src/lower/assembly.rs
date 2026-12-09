@@ -5,6 +5,7 @@ use baozi_core::{
 };
 
 use super::placement::LinkGeometryRole;
+use super::rig::PlacedExternal;
 use super::{SceneLowerer, core_matrix, scene_error};
 use crate::budget::{ModelLedger, overflow, product};
 use crate::csg::CsgControl;
@@ -205,7 +206,7 @@ impl SceneLowerer<'_> {
         residual: &Mat4D,
         material: Option<MaterialSlotId>,
         has_collision_proxy: bool,
-    ) -> Result<(), ModelError> {
+    ) -> Result<PlacedExternal, ModelError> {
         let mut source = prepare_external(source, &mut self.ledger, self.control)?;
         if has_collision_proxy {
             for instance in &mut source.mesh_instances {
@@ -241,7 +242,7 @@ impl SceneLowerer<'_> {
             .truncate(self.scene.roots.len() - self.scene[placement_id].children.len());
         let materials = &self.scene.materials;
         let material = material.map(|slot| MaterialId::new(slot.0));
-        for id in map.meshes {
+        for &id in &map.meshes {
             for primitive in &mut self.scene.meshes[id.index()].primitives {
                 super::tangents::prepare(
                     primitive,
@@ -252,7 +253,7 @@ impl SceneLowerer<'_> {
                 )?;
             }
         }
-        Ok(())
+        Ok(PlacedExternal::new(placement_id, map, Vec::new()))
     }
 
     pub(super) fn external_on_link(
@@ -262,7 +263,7 @@ impl SceneLowerer<'_> {
         residual: &Mat4D,
         material: Option<MaterialSlotId>,
         role: LinkGeometryRole,
-    ) -> Result<(), ModelError> {
+    ) -> Result<PlacedExternal, ModelError> {
         let basis = mul(residual, &scene_space_matrix(source.space)?);
         let mut staged = prepare_external(source, &mut self.ledger, self.control)?;
         staged.space = self.scene.space;
@@ -309,7 +310,7 @@ impl SceneLowerer<'_> {
         staged.skins.clear();
         staged.animations.clear();
         staged.vrm = None;
-        let map = self.scene.append(staged).map_err(scene_error)?;
+        let mut map = self.scene.append(staged).map_err(scene_error)?;
         let material = material.map(|slot| MaterialId::new(slot.0));
         for mesh in map.meshes.iter().copied() {
             for primitive in &mut self.scene.meshes[mesh.index()].primitives {
@@ -327,9 +328,17 @@ impl SceneLowerer<'_> {
                 )?;
             }
         }
+        let mut source_names = Vec::new();
         for (active, mut instance) in attached.into_iter().zip(instances) {
             self.control.check()?;
             if active {
+                if role != LinkGeometryRole::Collision {
+                    let name = &source[instance.node].name;
+                    self.ledger.charge_buffer(1, size_of::<Option<String>>())?;
+                    self.ledger
+                        .charge_memory(name.as_ref().map_or(0, String::len))?;
+                    source_names.push(name.clone());
+                }
                 instance.node = node;
                 instance.mesh = map[instance.mesh];
                 let id = self
@@ -337,9 +346,10 @@ impl SceneLowerer<'_> {
                     .add_mesh_instance(node, instance.mesh)
                     .map_err(scene_error)?;
                 self.scene[id] = instance;
+                map.mesh_instances.push(id);
             }
         }
-        Ok(())
+        Ok(PlacedExternal::new(node, map, source_names))
     }
 }
 

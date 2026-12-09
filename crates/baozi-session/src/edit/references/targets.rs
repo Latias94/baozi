@@ -60,8 +60,8 @@ impl<'a> Targets<'a> {
             if let Some(name) = node.name.as_deref() {
                 self.see(name);
             }
-            if let Some(skin) = &node.skin {
-                let skeleton = &self.recipe.skeletons[&skin.skeleton];
+            if let Some(skeleton) = node.skin.as_ref().and_then(|skin| skin.skeleton.as_deref()) {
+                let skeleton = &self.recipe.skeletons[skeleton];
                 self.ledger
                     .charge_work(skeleton.joints.len())
                     .map_err(invalid_model)?;

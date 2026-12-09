@@ -10,8 +10,10 @@ use crate::error::{ModelError, ModelErrorKind};
 use crate::math::{invert_affine, trs};
 use crate::recipe::{TransformDef, is_default};
 
+mod dependencies;
 mod weights;
 
+pub(crate) use dependencies::order_skin_bindings;
 pub(crate) use weights::{PreparedWeights, WeightRow};
 
 const MAX_JOINTS: usize = 256;
@@ -44,14 +46,37 @@ pub struct JointDef {
     pub transform: TransformDef,
 }
 
-/// Binds one mesh placement to a fresh instance of a reusable skeleton.
+/// Binds a mesh placement to a reusable recipe skeleton or a placed external skin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkinBindDef {
-    /// Name of a skeleton in the recipe.
-    pub skeleton: String,
+    /// Name of a skeleton in the recipe. Exactly one skin source is required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skeleton: Option<String>,
+    /// Name of a placement providing a live external skin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_placement: Option<String>,
+    /// Zero-based source skin ordinal. Required if the source has multiple skins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin_index: Option<usize>,
     /// Method for assigning the mesh's bind-space vertices to the joints.
     pub weights: WeightStrategy,
+}
+
+impl SkinBindDef {
+    pub(crate) fn validate_source(&self) -> Result<(), ModelError> {
+        match (&self.skeleton, &self.from_placement) {
+            (Some(_), None) if self.skin_index.is_some() => {
+                Err(invalid("skin_index requires from_placement"))
+            }
+            (Some(_), None) => Ok(()),
+            (None, Some(name)) if !name.is_empty() => Ok(()),
+            (None, Some(_)) => Err(invalid("from_placement requires a nonempty placement name")),
+            _ => Err(invalid(
+                "skin requires exactly one of skeleton and from_placement",
+            )),
+        }
+    }
 }
 
 /// Strategy for generating normalized skin influences.

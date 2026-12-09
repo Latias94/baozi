@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{MAX_JOINTS, ValidatedSkeleton, WeightStrategy, invalid};
+use super::{WeightStrategy, invalid};
 use crate::budget::{ModelLedger, product};
 use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
@@ -82,18 +82,12 @@ pub(crate) enum PreparedWeights {
 impl PreparedWeights {
     pub(crate) fn new(
         strategy: &WeightStrategy,
-        joints: &BTreeMap<&str, u32>,
-        skeleton: &ValidatedSkeleton,
+        resolve: impl Fn(&str) -> Result<u32, ModelError>,
+        parents: impl ExactSizeIterator<Item = Option<usize>> + Clone,
         binds: &[Mat4D],
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Self, ModelError> {
-        let resolve = |name: &str| {
-            joints
-                .get(name)
-                .copied()
-                .ok_or_else(|| invalid(format!("weight references unknown joint {name:?}")))
-        };
         Ok(match strategy {
             WeightStrategy::Rigid { joint } => Self::Rigid(resolve(joint)?),
             WeightStrategy::AxisGradient {
@@ -141,15 +135,19 @@ impl PreparedWeights {
                         "bone_proximity needs finite falloff >= 1 and max_influences in 1..=4",
                     ));
                 }
-                let mut allowed = [allowed_bones.is_empty(); MAX_JOINTS];
+                let joint_count = parents.len();
+                ledger.charge_buffer(joint_count, size_of::<bool>())?;
+                let mut allowed = vec![allowed_bones.is_empty(); joint_count];
                 ledger.charge_work(allowed_bones.len())?;
                 for name in allowed_bones {
                     control.check()?;
                     allowed[resolve(name)? as usize] = true;
                 }
+                let segments = prepare_bone_segments(parents, binds, &allowed, ledger, control)?;
+                ledger.release_memory(joint_count * size_of::<bool>());
                 Self::BoneProximity {
-                    segments: prepare_bone_segments(skeleton, binds, &allowed, ledger, control)?,
-                    joint_count: joints.len(),
+                    segments,
+                    joint_count,
                     falloff: *falloff,
                     limit: *max_influences,
                 }
@@ -230,6 +228,12 @@ impl PreparedWeights {
         ledger.charge_work(product(positions.len(), work)?)?;
         ledger.charge_buffer(positions.len(), size_of::<WeightRow>())?;
         let mut rows = Vec::with_capacity(positions.len());
+        let count = match self {
+            Self::BoneProximity { joint_count, .. } => *joint_count,
+            _ => 0,
+        };
+        ledger.charge_buffer(count, size_of::<(u32, f64)>())?;
+        let mut candidates = vec![(0, f64::INFINITY); count];
         for (index, &point) in positions.iter().enumerate() {
             if index.is_multiple_of(256) {
                 control.check()?;
@@ -243,43 +247,43 @@ impl PreparedWeights {
                 } => axis_row(dot(*axis, point), stops, *smoothstep)?,
                 Self::BoneProximity {
                     segments,
-                    joint_count,
                     falloff,
                     limit,
-                } => bone_row(point, segments, *joint_count, *falloff, *limit)?,
+                    ..
+                } => bone_row(point, segments, &mut candidates, *falloff, *limit)?,
                 Self::ByFaceTag { .. } => unreachable!("face rows do not depend on positions"),
             };
             rows.push(row);
         }
+        ledger.release_memory(count * size_of::<(u32, f64)>());
         Ok(Some(rows))
     }
 }
 
 fn prepare_bone_segments(
-    skeleton: &ValidatedSkeleton,
+    parents: impl ExactSizeIterator<Item = Option<usize>> + Clone,
     binds: &[Mat4D],
-    allowed: &[bool; MAX_JOINTS],
+    allowed: &[bool],
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<Vec<BoneSegment>, ModelError> {
-    let count = skeleton.joints.len();
+    let count = parents.len();
     ledger.charge_work(3 * count)?;
-    let mut leaves = [true; MAX_JOINTS];
+    ledger.charge_buffer(count, size_of::<bool>())?;
+    let mut leaves = vec![true; count];
     let mut edges = 0;
-    for joint in &skeleton.joints {
-        if let Some(parent) = joint.parent {
-            leaves[parent] = false;
-            edges += usize::from(allowed[parent]);
-        }
+    for parent in parents.clone().flatten() {
+        leaves[parent] = false;
+        edges += usize::from(allowed[parent]);
     }
     let segment_count = edges + (0..count).filter(|&i| leaves[i] && allowed[i]).count();
     ledger.charge_buffer(segment_count, size_of::<BoneSegment>())?;
     let mut segments = Vec::with_capacity(segment_count);
-    for (index, joint) in skeleton.joints.iter().enumerate() {
+    for (index, parent) in parents.enumerate() {
         control.check()?;
         let start = transform_point(&binds[index], [0.0; 3]);
         let mut terminal = start;
-        if let Some(parent) = joint.parent {
+        if let Some(parent) = parent {
             let parent_pos = transform_point(&binds[parent], [0.0; 3]);
             if allowed[parent] {
                 segments.push((parent as u32, [parent_pos, start]));
@@ -292,6 +296,7 @@ fn prepare_bone_segments(
             segments.push((index as u32, [start, terminal]));
         }
     }
+    ledger.release_memory(count * size_of::<bool>());
     Ok(segments)
 }
 
@@ -335,12 +340,11 @@ fn axis_row(coord: f64, stops: &[(f64, u32)], smoothstep: bool) -> Result<Weight
 fn bone_row(
     point: Vec3D,
     segments: &[BoneSegment],
-    joint_count: usize,
+    candidates: &mut [(u32, f64)],
     falloff: f64,
     limit: usize,
 ) -> Result<WeightRow, ModelError> {
-    let mut scratch = [(0, f64::INFINITY); MAX_JOINTS];
-    let candidates = &mut scratch[..joint_count];
+    candidates.fill((0, f64::INFINITY));
     let mut closest = f64::INFINITY;
     for &(joint, [start, end]) in segments {
         let delta = sub(end, start);
@@ -405,7 +409,7 @@ mod tests {
                 (0, [[0.0; 3], [length, 0.0, 0.0]]),
                 (1, [[4e-12, 0.0, 0.0]; 2]),
             ];
-            let row = bone_row([2e-12, 0.0, 0.0], &segments, 2, 2.0, 4).unwrap();
+            let row = bone_row([2e-12, 0.0, 0.0], &segments, &mut [(0, 0.0); 2], 2.0, 4).unwrap();
             assert!(row.entries().eq([(0, 0.5), (1, 0.5)]));
         }
     }

@@ -85,7 +85,9 @@ fn compile(recipe: &Recipe) -> Result<CompiledModel, ModelError> {
 
 fn skin_bind() -> SkinBindDef {
     SkinBindDef {
-        skeleton: "rig".into(),
+        skeleton: Some("rig".into()),
+        from_placement: None,
+        skin_index: None,
         weights: WeightStrategy::Rigid {
             joint: "base".into(),
         },

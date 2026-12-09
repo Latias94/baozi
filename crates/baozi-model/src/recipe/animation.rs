@@ -2,21 +2,21 @@ use serde::{Deserialize, Serialize};
 
 use super::is_default;
 
-/// An ordered track of local TRS samples on a named placement or joint.
+/// An ordered track of local TRS or morph weight samples.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnimationTrackDef {
     /// Name of the clip receiving this track, or `None` for the default clip.
     #[serde(default)]
     pub clip: Option<String>,
-    /// Placement or joint name driven by the track.
+    /// Placement or joint name, or a placement with an optional mesh selector for morph tracks.
     pub target: String,
     /// Strictly increasing key times in seconds.
     pub timestamps: Vec<f64>,
     /// Sampling rule between adjacent keys.
     #[serde(default)]
     pub interpolation: TrackInterpolation,
-    /// One TRS property with one value per timestamp.
+    /// One property with one value per timestamp.
     pub values: TrackValues,
 }
 
@@ -59,6 +59,44 @@ pub enum TrackValues {
         /// Unwrapped angles in degrees in `[x, y, z]` order, one row per timestamp.
         values: Vec<[f64; 3]>,
     },
+    /// Weight samples for one morph target on a placed mesh instance.
+    MorphWeight {
+        /// Morph target name, optionally qualified with a mesh name or ordinal.
+        channel: String,
+        /// Finite weights in timestamp order.
+        values: Vec<f32>,
+    },
+}
+
+impl AnimationTrackDef {
+    pub(crate) fn validate_morph(&self) -> Result<(), crate::ModelError> {
+        let TrackValues::MorphWeight { channel, values } = &self.values else {
+            return Ok(());
+        };
+        let invalid = |message| crate::rig::invalid(message).at_node(&self.target);
+        if channel.is_empty() {
+            return Err(invalid("morph_weight requires a nonempty channel"));
+        }
+        if self.interpolation == TrackInterpolation::Slerp {
+            return Err(invalid("morph_weight interpolation must be linear or step"));
+        }
+        if values.is_empty()
+            || values.len() != self.timestamps.len()
+            || values.iter().any(|v| !v.is_finite())
+        {
+            return Err(invalid(
+                "morph_weight requires one finite value per timestamp",
+            ));
+        }
+        if self.timestamps.iter().any(|t| !t.is_finite() || *t < 0.0)
+            || self.timestamps.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(invalid(
+                "morph_weight timestamps must be finite, nonnegative and strictly increasing",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Order of intrinsic rotations about the local axes.
