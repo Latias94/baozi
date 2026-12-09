@@ -123,7 +123,7 @@ JPEG decoding accounts for MCU-aligned coefficient planes in progressive and mul
 images and full-width coefficient and upsampling scratch for all layouts. The working allocations
 are released before color conversion. JPEG passthrough does not allocate these planes. For WebP, the cap includes
 the 16×16-macroblock-padded YUV planes and any temporary RGBA or alpha planes alongside the
-decoder output. The lossless decoder in `image-webp` 0.2.4, also used for compressed `ALPH`, retains
+decoder output. The lossless decoder in `image-webp` 0.2.5, also used for compressed `ALPH`, retains
 the predictor and color transform maps and the color-index palette. The cap reserves both maps at
 the smallest permitted tile size (4×4) and the largest palette (256 RGBA entries). It also reserves
 the larger of the transient entropy image (4-byte pixels and 2-byte indices per tile) and the

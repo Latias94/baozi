@@ -20,8 +20,8 @@ physics) so callers and AI agents can author, inspect, lint, render, diff, condi
 transcode, and export with structured diagnostics explaining every conversion, approximation, and loss.
 
 - **Zero `unsafe`** across all 24 publishable crates, fuzz harnesses, WASM, Bevy adapter, and Workbench (`#![forbid(unsafe_code)]`)
-- **Headless procedural modeling & SimReady physics:** Declarative `.bzi 1` language (`baozi-model`), Manifold CSG, 3D edge bevel, provenance selectors, CPU PBR baking & decals, exact tetrahedral inertia, conservative convex collision proxies, kinematic sweep verification, CPU VLM previews, transactional sessions (`baozi-session`), and a compact 4-tool MCP server (`baozi mcp`)
-- **Primary delivery & DCC paths:** glTF 2.0 / GLB (23 of 28 ratified Khronos extensions, including `KHR_node_visibility`, `KHR_animation_pointer`, Meshopt, WebP, KTX2, and Draco 2.2), FBX 7.1–7.7 verified against a pinned `ufbx` oracle, OpenUSD (`UsdPhysics` USDA/USDC/USDZ), and round-trip URDF / MJCF robotics
+- **Headless procedural modeling, stylized characters & SimReady physics:** Declarative `.bzi 1` language (`baozi-model`) with a 4D dimensional unit system (`length`, `mass`, `time`, `angle`), built-in `std/fasteners`, `std/profiles`, and `std/humanoid` modules, Manifold CSG, 3D edge bevel, branching `skeleton_hull`, 3D Bernstein `lattice_deform`, `transfer_normals`, sparse Laplacian `bone_heat` and bind-space `transfer` skinning, live `external_part` avatar rigging & morphs, CPU PBR baking & decals (`sketch`, `svg`, `image`), exact tetrahedral inertia, conservative f32-safe convex collision proxies, kinematic sweep verification, CPU VLM previews (`pbr`, `toon`, `matcap`), transactional multi-module sessions (`baozi-session`), and a compact 4-tool MCP server (`baozi mcp`)
+- **Primary delivery & DCC paths:** glTF 2.0 / GLB (23 of 28 ratified Khronos extensions, `KHR_materials_unlit`, `--lightmap-uv`, spatial material batching, `extras.baozi` v1 role metadata, Meshopt, WebP, KTX2, and Draco 2.2), FBX 7.1–7.7 verified against a pinned `ufbx` oracle, OpenUSD (`UsdPhysics` Core/Newton/PhysX dialects, single `UsdSkelSkeleton` + `--clip` round-trip, USDA/USDC/USDZ), 3MF/STL, and round-trip URDF / MJCF robotics
 - **Multi-runtime:** Rust workspace (24 lockstep crates, MSRV 1.95), `baozi` CLI (including `FROM scratch` static `musl`, completions, man pages, and Nix flake), Python `baozi3d`, `@baozi3d/wasm` (browser, Node, Cloudflare `workerd`), Bevy 0.20 adapter, and an interactive Browser Workbench
 
 **[Open the Browser Workbench](https://frankorz.com/baozi/demo/)** |
@@ -38,17 +38,29 @@ transcode, and export with structured diagnostics explaining every conversion, a
 ```text
 DCC / Recipes / Interchange             Owned Scene IR (baozi-core)              Targets & Runtimes
 ───────────────────────────             ───────────────────────────              ──────────────────
-.bzi 1 / Recipe v1 (CSG/PBR) ─┐       ┌─ Typed arenas (nodes, meshes, skins)  ┌─ GLB / glTF (Meshopt, KTX2, WebP)
-glTF / GLB / VRM 0.x–1.0      ├─Build ├─ Source precision (F64, corner UVs) ──┼─ OpenUSD (UsdPhysics USDA/USDC/USDZ)
-FBX 7.1–7.7 (Bin & ASCII)     │  &    ├─ Rigid bodies, joints & colliders     ├─ URDF / MJCF (STL sidecars)
-OpenUSD (USDA/USDC/USDZ)      │Import ├─ Lint / Contacts / Kinematic Sweep ───┼─ 3MF, OBJ/MTL, PLY, STL
-OBJ, PLY, STL, 3MF            │       ├─ CPU VLM Preview & PBR Baking         ├─ Sessions & 4-tool MCP Server
-COLLADA, BVH, URDF, MJCF     ─┘       └─ Pose Eval, Bake & SpringBone         └─ Bevy 0.20, Python, WASM, Workerd, CLI
+.bzi 1 / Recipe v1 (4D units, std/*) ┐ ┌─ Typed arenas (nodes, meshes, skins)  ┌─ GLB / glTF (UV1, Batch, Meshopt, KTX2)
+glTF / GLB / VRM 0.x–1.0             ├─┼─ Source precision (F64, corner UVs) ──┼─ OpenUSD (Core/Newton/PhysX, UsdSkel)
+FBX 7.1–7.7 (Bin & ASCII)            │ │─ GeometryRoleFlags & extras.baozi v1  ├─ URDF / MJCF (mimic, actuators, STLs)
+OpenUSD (USDA/USDC/USDZ)             │ ├─ Rigid bodies, joints & colliders     ├─ 3MF, OBJ/MTL, PLY, STL
+OBJ, PLY, STL, 3MF                   │ ├─ Lint / Contacts / Kinematic Sweep ───┼─ Write-Through Sessions & 4-tool MCP
+COLLADA, BVH, URDF, MJCF            ─┘ └─ CPU VLM Preview (PBR/Toon/Matcap)    └─ Bevy 0.20, Python, WASM, Workerd, CLI
 ```
 
 Every stage returns structured diagnostics (`severity`, `code`, `message`, `location`) and
 honors cooperative cancellation (`CancellationToken`) plus explicit byte, mesh, vertex, and
 index budgets (`ImportLimits`).
+
+---
+
+## Procedural Modeling Showcase (`.bzi 1` + CPU Renderer)
+
+Every asset below was compiled deterministically from pure `.bzi 1` recipes and rendered directly
+with Baozi's zero-GPU pure-Rust CPU renderer (`baozi render`):
+
+| | |
+| :---: | :---: |
+| ![Steampunk Clockwork Owl Automaton](docs/assets/showcase-clockwork-owl.webp)<br>**Clockwork Owl Automaton** — articulated spreading wings, Roman dial decal, 5 meshing 3D gears, luminous unlit amber eyes (`GLB` / `USDZ` / `URDF` / `MJCF`) | ![Arcane Crystal Lantern Shrine](docs/assets/showcase-arcane-lantern.webp)<br>**Arcane Crystal Lantern** — procedural veined marble, gilded armillary rings, glowing crystal prism, SVG crest decal (`--shading pbr --ssao`) |
+| ![4-DOF SimReady Desktop Inspection Robot Arm](docs/assets/showcase-robot-arm-hud.webp)<br>**4-DOF SimReady Robot Arm** — `std/fasteners` M3/M2.5 counterbores, ISO 9409-1 flange, AprilTag decal, parallel mimic gripper, `--vlm-hud` metric rulers (`256`-pose sweep, `0` collisions) | ![Precision CAD Planetary Gearbox Cutaway](docs/assets/showcase-gearbox-section.webp)<br>**Planetary Gearbox Cutaway** — Manifold CSG housing, internal meshing gears & oil return tube inspected via `--section-plane` hatched cross-section (`3MF` / `STL`) |
 
 ---
 
@@ -135,18 +147,24 @@ Install from source (or via `nix run .#baozi` / `nix profile install` using [`fl
 ```sh
 cargo install --locked --path crates/baozi-cli
 
+baozi describe primer                                    # Compact BZI 1 + CLI/MCP cheat sheet
+baozi describe std/humanoid                              # Built-in stdlib signatures (std/fasteners, std/profiles, std/humanoid)
 baozi describe formats                                   # List importers, exporters, presets, and spaces
-baozi check model.bzi                                    # Check a recipe before compiling it
-baozi check model.bzi --sweep-params --json                # Check declared parameter bounds
-baozi build model.bzi model.glb                           # Compile a recipe to GLB
-baozi inspect model.bzi --parts --json                    # Inspect the recipe directly
-baozi inspect model.bzi --deps                           # List local modules and kitbash assets
-baozi check a.glb b.fbx --strict --json                   # Validate assets and write a batch report
-baozi diff before.glb after.glb --pose-at 0.5              # Topology + sampled world-space pose diff
-baozi convert asset.fbx web.glb --preset web --dry-run     # Preview conversion & losses without writing
+baozi check model.bzi                                    # Check a recipe (types, 4D units, budgets) before compiling
+baozi check model.bzi --sweep-params --json              # Check declared parameter bounds
+baozi build model.bzi model.glb --target web             # Compile & batch for Web delivery
+baozi build model.bzi model.glb --target unreal --lightmap-uv  # Generate non-overlapping UV1 lightmaps
+baozi build arm.bzi arm.usdz --usd-physics-dialect newton --clip pick_place  # OpenUSD physics + named clip export
+baozi lint model.glb --ignore-baozi-extras --fail-on warning   # Third-party blind-engine audit
+baozi render model.bzi preview.png --layout quad --mode shaded --shading toon  # PBR, toon, or matcap preview
+baozi inspect model.bzi --parts --json                   # Inspect the recipe directly
+baozi inspect model.bzi --deps                           # List local modules and external assets
+baozi check a.glb b.fbx --strict --json                  # Validate assets and write a batch report
+baozi diff before.glb after.glb --pose-at 0.5            # Topology + sampled world-space pose diff
+baozi convert asset.fbx web.glb --preset web --dry-run   # Preview conversion & losses without writing
 baozi convert asset.fbx web.glb --preset web --threads 0 --ground --normalize-extent 2 --json
-baozi completions zsh > _baozi                             # Shell completions (bash/zsh/fish/ps/elvish)
-baozi man --out-dir ./man                                 # Generate section 1 manuals
+baozi completions zsh > _baozi                           # Shell completions (bash/zsh/fish/ps/elvish)
+baozi man --out-dir ./man                                # Generate section 1 manuals
 ```
 
 `inspect`, `lint`, `render`, and `diff` also compile `.bzi` and Recipe v1 `.json` inputs in
@@ -160,14 +178,17 @@ inspection. Pass these arguments to `baozi render`. A section outside world boun
 
 Start an interactive agent session with
 `baozi mcp --session work.session --init --recipe model.bzi --asset-root . --export-root .`.
-The server imports the entry and its confined relative modules and records subsequent disk
-changes as verified `external_sync` commits. Undo restores an earlier revision and keeps the
-last observed disk fingerprint until the files change again. Use the `write_module` edit
-operation to verify and publish an imported module change. The four MCP tools remain `edit`,
-`history`, `query`, and `build`, within a 6,144-byte catalog budget. Call `query` with
-`{"action":"render","layout":"ortho-quad","vlm_hud":true}` to receive metric bounds, coverage,
-and a native MCP PNG image. Successful render, build, and edit results attach up to four
-images and 4 MiB of raw PNG data. [CLI and MCP reference](crates/baozi-cli/README.md#mcp-over-stdio)
+The server imports the entry and its confined relative modules, tracks subsequent disk edits as
+`external_sync` commits (including syntax-error hot recovery), and writes committed multi-module
+`edit` batches and `history` (`undo`/`redo`/`rollback`) transitions atomically through to disk.
+Batch multiple `write_module` operations in one `edit` call for cross-module signature refactors,
+use `query` with `{"action":"describe","op":"primer"}` (or `formats`, `std`, `std/fasteners`,
+`std/humanoid`, `std/profiles`), and pass `exports[].clip` to `build` for OpenUSD clip selection.
+The four MCP tools remain `edit`, `history`, `query`, and `build`, within a 6,144-byte catalog
+budget. Call `query` with `{"action":"render","layout":"ortho-quad","vlm_hud":true}` to receive
+metric bounds, coverage, and a native MCP PNG image. Successful render, build, and edit results
+attach up to four images and 4 MiB of raw PNG data.
+[CLI and MCP reference](crates/baozi-cli/README.md#mcp-over-stdio)
 
 The CLI exit status contract is `0` for success, `1` for a build, lint, check, or other operation
 failure, `2` for invalid usage, `3` for a difference or inconclusive visual comparison, and

@@ -43,7 +43,7 @@ placed geometry on a ten-micrometer
 grid in meters. The SHA-256 fingerprint normalizes coordinate conventions, face order,
 primitive grouping, and instancing. Compare assets with the same grid and surface tessellation.
 
-Enable the `parallel` feature and add `rayon = "1.11"` to the host's dependencies to supply a
+Enable the `parallel` feature and add `rayon = "1.12"` to the host's dependencies to supply a
 native worker pool. Baozi uses the pool for independent work in space conversion, normal and
 tangent generation, vertex joining, mesh simplification, and vertex cache and fetch optimization.
 

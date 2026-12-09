@@ -54,13 +54,16 @@ println!("{} meshes, {} diagnostics", report.scene.meshes.len(), report.diagnost
 ## Export, Procedural Modeling & Extensibility
 
 - Enable `export` (or individual `export-gltf`, `export-usd`, `export-3mf`, `export-obj`,
-  `export-ply`, `export-stl`, `export-urdf`, `export-mjcf` features) to encode GLB/glTF,
-  USDA/USDC/USDZ (with `UsdPhysics`), URDF, MJCF, 3MF, OBJ/MTL, PLY, and STL via
-  `baozi::export::Exporter`. Export loss policy (`Strict` / `Lenient`) is configured
-  independently of import mode.
-- Enable `model` (and `model-csg` for Manifold CSG) for `.bzi 1` / Recipe v1 procedural modeling,
-  CPU PBR surface baking, decals, and SimReady physics authoring; enable `session` for
-  transactional content-addressed modeling sessions.
+  `export-ply`, `export-stl`, `export-urdf`, `export-mjcf` features) to encode GLB/glTF (including
+  `KHR_materials_unlit`, `extras.baozi` v1 roles, lightmap `UV1`, and spatial material batching),
+  USDA/USDC/USDZ (with `UsdPhysics` Core/Newton/PhysX dialects, single `UsdSkelSkeleton`, and
+  named clip selection), URDF, MJCF, 3MF, OBJ/MTL, PLY, and STL via `baozi::export::Exporter`.
+  Export loss policy (`Strict` / `Lenient`) is configured independently of import mode.
+- Enable `model` (and `model-csg` for Manifold CSG) for `.bzi 1` / Recipe v1 procedural modeling
+  (4D dimensional units, built-in `std/fasteners`, `std/profiles`, `std/humanoid`, `skeleton_hull`,
+  `lattice_deform`, `transfer_normals`, `bone_heat` / `transfer` skinning, live `external_part`),
+  CPU PBR surface baking, decals (`sketch`, `svg`, RGBA `image`), and SimReady physics authoring;
+  enable `session` for transactional write-through multi-module modeling sessions.
 - Opt in to `draco` for pure-Rust budgeted Draco 2.2 triangle mesh decoding on glTF/GLB import
   (or supply a custom decoder via `formats::gltf::GltfOptions::with_draco_decoder`).
 - Disable default features for a parser-free host or pick exact format, codec, and interop

@@ -1,6 +1,11 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
-//! Headless pure-Rust procedural 3D modeling kernel and `Recipe` v1 compiler for Baozi scenes.
+//! Headless pure-Rust procedural 3D modeling kernel, `.bzi 1` language, and canonical `Recipe` v1
+//! compiler for Baozi scenes.
+//!
+//! Compiles bounded, deterministic hard-surface CAD, stylized characters (`skeleton_hull`,
+//! `lattice_deform`, `transfer_normals`, `bone_heat`, `transfer`, live `external_part`), CPU PBR
+//! baking and decals, and SimReady rigid-body/joint physics into [`baozi_core::Scene`].
 
 /// Version of the `baozi-model` crate used to compile recipes.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");

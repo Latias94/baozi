@@ -1,6 +1,12 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
-//! Load 3D assets into owned scenes and prepare them with composable passes.
+//! Pure-Rust 3D asset preprocessing, procedural modeling, SimReady physics, and diagnostics.
+//!
+//! `baozi` loads 3D assets and `.bzi 1` / Recipe v1 procedural models into an owned, validated
+//! [`Scene`] IR, conditions geometry and textures through composable [`Pipeline`] passes
+//! (including [`GenerateLightmapUv`] and [`BatchMaterials`]), evaluates animation and physics
+//! audits, and exports to glTF/GLB, OpenUSD (`UsdPhysics` / `UsdSkel`), URDF, MJCF, 3MF, OBJ/MTL,
+//! PLY, and STL.
 
 pub mod formats;
 mod import_report;
