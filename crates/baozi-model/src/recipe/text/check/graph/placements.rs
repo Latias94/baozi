@@ -20,6 +20,9 @@ impl<'recipe> Graph<'recipe, '_, '_> {
                 .map_err(|error| path.attribute(group, error, self.ledger))?;
             contents = contents.merge(child);
         }
+        if group.is_none() && parent.is_none() {
+            self.validate_transfer_dependencies()?;
+        }
         Ok(contents)
     }
 

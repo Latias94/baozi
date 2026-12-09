@@ -1,4 +1,6 @@
-use std::ops::Bound::Included;
+use std::ops::Bound::{Excluded, Included, Unbounded};
+
+use crate::rig::{default_heat_diffusion, default_heat_iterations, default_max_influences};
 
 use super::BareNameRule::{SkeletonRef, TextureRef};
 use super::DefaultHint::{Bool, EmptyArray, EmptyObject, Float, String, Unsigned, Vector};
@@ -146,7 +148,27 @@ pub(super) static WEIGHTS: RecordDescriptor = tagged!(
         req("max_influences", USIZE),
         opt("allowed_bones", array(&STRING), EmptyArray),
     ],
+    "bone_heat" => &[
+        INFLUENCE_LIMIT,
+        opt("diffusion", POSITIVE.with_description("Higher diffusion stiffness smooths joint transitions"),
+            Float(default_heat_diffusion())),
+        opt("max_iterations", U32.number_range(Included(16.0), Included(512.0)),
+            Unsigned(default_heat_iterations() as u64)),
+        opt("allowed_bones", array(&STRING), EmptyArray),
+    ],
+    "transfer" => &[
+        req("source", STRING.with_description("Skinned placement sharing the target joint palette")),
+        INFLUENCE_LIMIT,
+        nullable("max_distance", METERS.number_range(Excluded(0.0), Unbounded)),
+        opt("source_regions", array(&STRING).with_description("External mesh or node names, or procedural face tags"), EmptyArray),
+    ],
     "by_face_tag" => &[req("rules", map(&STRING)), req("fallback_joint", STRING)],
+);
+
+const INFLUENCE_LIMIT: FieldDescriptor = opt(
+    "max_influences",
+    USIZE.number_range(Included(1.0), Included(4.0)),
+    Unsigned(default_max_influences() as u64),
 );
 
 pub(super) static WEIGHT_STOP: RecordDescriptor =

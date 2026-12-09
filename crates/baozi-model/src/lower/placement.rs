@@ -19,6 +19,7 @@ mod mesh;
 
 pub(super) use link::PendingRigidBody;
 pub(super) use live_skin::PendingSkinBinding;
+pub(super) use mesh::FaceRegions;
 
 #[derive(Clone, Copy)]
 struct Context<'a> {
@@ -144,6 +145,7 @@ impl SceneLowerer<'_> {
     }
 
     pub(crate) fn roots(&mut self, roots: &[Placement]) -> Result<(), ModelError> {
+        self.collect_transfer_sources(roots)?;
         self.plan_sibling_rigs(None, roots.iter())?;
         for (index, root) in roots.iter().enumerate() {
             let path = format!("@{index}");

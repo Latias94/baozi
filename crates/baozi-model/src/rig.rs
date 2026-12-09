@@ -11,9 +11,12 @@ use crate::math::{invert_affine, trs};
 use crate::recipe::{TransformDef, is_default};
 
 mod dependencies;
+mod heat;
+mod transfer;
 mod weights;
 
-pub(crate) use dependencies::order_skin_bindings;
+pub(crate) use dependencies::{SkinDependencies, order_placement_skins, order_skin_bindings};
+pub(crate) use transfer::{TransferCollector, TransferWeights};
 pub(crate) use weights::{PreparedWeights, WeightRow};
 
 const MAX_JOINTS: usize = 256;
@@ -75,7 +78,8 @@ impl SkinBindDef {
             _ => Err(invalid(
                 "skin requires exactly one of skeleton and from_placement",
             )),
-        }
+        }?;
+        self.weights.validate_parameters()
     }
 }
 
@@ -114,6 +118,35 @@ pub enum WeightStrategy {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         allowed_bones: Vec<String>,
     },
+    /// Diffuse visible interior bone seeds over a closed bind-space surface.
+    BoneHeat {
+        /// Maximum number of retained influences per vertex, in `1..=4` (default 4).
+        #[serde(default = "default_max_influences")]
+        max_influences: usize,
+        /// Finite diffusion stiffness greater than zero (default 1.0). Higher values smooth joint transitions.
+        #[serde(default = "default_heat_diffusion")]
+        diffusion: f64,
+        /// Maximum conjugate gradient iterations per bone, in `16..=512` (default 200).
+        #[serde(default = "default_heat_iterations")]
+        max_iterations: u32,
+        /// Eligible joint names. An empty list allows all joints.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        allowed_bones: Vec<String>,
+    },
+    /// Project onto a placement's bind-space surface and interpolate its skin weights.
+    Transfer {
+        /// Named skinned placement using the same joint palette.
+        source: String,
+        /// Maximum number of retained influences per vertex, in `1..=4` (default 4).
+        #[serde(default = "default_max_influences")]
+        max_influences: usize,
+        /// Optional maximum projection distance in meters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_distance: Option<f64>,
+        /// Optional source mesh names, node names, or procedural face tags.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        source_regions: Vec<String>,
+    },
     /// Rigidly bind faces using their original semantic tags, splitting shared
     /// vertices when incident faces resolve to different joints.
     ByFaceTag {
@@ -122,6 +155,61 @@ pub enum WeightStrategy {
         /// Joint used when a face has no matching tag.
         fallback_joint: String,
     },
+}
+
+pub(crate) const fn default_max_influences() -> usize {
+    4
+}
+
+pub(crate) const fn default_heat_diffusion() -> f64 {
+    1.0
+}
+
+pub(crate) const fn default_heat_iterations() -> u32 {
+    200
+}
+
+impl WeightStrategy {
+    fn validate_parameters(&self) -> Result<(), ModelError> {
+        match self {
+            Self::BoneHeat {
+                max_influences,
+                diffusion,
+                max_iterations,
+                ..
+            } => {
+                if !(1..=4).contains(max_influences) {
+                    return Err(invalid("bone_heat needs max_influences in 1..=4"));
+                }
+                if !diffusion.is_finite() || *diffusion <= 0.0 {
+                    return Err(invalid("bone_heat needs finite diffusion > 0"));
+                }
+                if !(16..=512).contains(max_iterations) {
+                    return Err(invalid("bone_heat needs max_iterations in 16..=512"));
+                }
+            }
+            Self::Transfer {
+                source,
+                max_influences,
+                max_distance,
+                ..
+            } => {
+                if source.is_empty() {
+                    return Err(invalid(
+                        "transfer requires a nonempty source placement name",
+                    ));
+                }
+                if !(1..=4).contains(max_influences) {
+                    return Err(invalid("transfer needs max_influences in 1..=4"));
+                }
+                if max_distance.is_some_and(|d| !d.is_finite() || d <= 0.0) {
+                    return Err(invalid("transfer needs finite max_distance > 0"));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 /// A point on an axis gradient with one fully weighted joint.

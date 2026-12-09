@@ -74,6 +74,10 @@ pub(super) fn validate(
                 skin.from_placement.is_some()
                     || skin.skin_index.is_some()
                     || skin.skeleton.is_none()
+                    || matches!(
+                        skin.weights,
+                        WeightStrategy::BoneHeat { .. } | WeightStrategy::Transfer { .. }
+                    )
             })
     };
     for (name, node) in &recipe.defs {
@@ -621,7 +625,12 @@ fn check_skin(
                 check(joint)?;
             }
         }
-        WeightStrategy::BoneProximity { .. } => {}
+        WeightStrategy::BoneHeat { allowed_bones, .. } => {
+            for joint in allowed_bones {
+                check(joint)?;
+            }
+        }
+        WeightStrategy::BoneProximity { .. } | WeightStrategy::Transfer { .. } => {}
         _ => return Err(invalid("unsupported skin weighting strategy")),
     }
     Ok(())

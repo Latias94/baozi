@@ -6,6 +6,7 @@ use baozi_core::{
     AnimationTarget, Mat4, MeshInstanceId, Node, NodeId, Scene, SceneAppendMap, Skin, SkinId,
 };
 
+use super::placement::FaceRegions;
 use super::{SceneLowerer, core_trs, node_matrix};
 use crate::budget::{ModelLedger, overflow, product};
 use crate::compile::Placement;
@@ -22,14 +23,23 @@ pub(super) struct RigTargets {
     skins: Vec<SkinId>,
     pub(super) external: BTreeMap<String, PlacedExternal>,
     pub(super) inherited: BTreeMap<String, SkinId>,
+    pub(super) transfer_sources: BTreeMap<String, TransferSourceMeshes>,
+    pub(super) transfer_regions: BTreeMap<MeshInstanceId, FaceRegions>,
     // Validated definitions stay alive for the entire lowering pass.
     shared: BTreeSet<RigKey>,
     rigs: BTreeMap<RigKey, SharedRig>,
 }
 
+#[derive(Default)]
+pub(super) struct TransferSourceMeshes {
+    pub(super) collect_regions: bool,
+    pub(super) meshes: Vec<MeshInstanceId>,
+}
+
 pub(super) struct PlacedExternal {
     pub(super) anchor: NodeId,
     pub(super) map: SceneAppendMap,
+    pub(super) meters_per_bind_unit: f64,
     folded_node_names: Vec<Option<String>>,
 }
 
@@ -42,6 +52,7 @@ impl PlacedExternal {
         Self {
             anchor,
             map,
+            meters_per_bind_unit: 1.0,
             folded_node_names,
         }
     }
@@ -86,9 +97,24 @@ pub(super) struct SkinBinding {
     pub(super) recipe_frame: Option<RecipeSkinFrame>,
     pub(super) world: Mat4D,
     pub(super) weights: PreparedWeights,
+    pub(super) meters_per_bind_unit: f64,
+    pub(super) transfer_owner: Option<String>,
 }
 
 impl RigTargets {
+    pub(super) fn transfer_owner(
+        &self,
+        name: Option<&str>,
+        ledger: &mut ModelLedger,
+    ) -> Result<Option<String>, ModelError> {
+        if let Some(name) = name.filter(|&name| self.transfer_sources.contains_key(name)) {
+            ledger.charge_memory(name.len())?;
+            Ok(Some(name.to_owned()))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub(super) fn resolve(
         &self,
         name: &str,
@@ -379,6 +405,10 @@ impl SceneLowerer<'_> {
             recipe_frame: Some(rig.frame),
             world: rig.world,
             weights: weights?,
+            meters_per_bind_unit: 1.0,
+            transfer_owner: self
+                .rig_targets
+                .transfer_owner(instance_name, &mut self.ledger)?,
         })
     }
 

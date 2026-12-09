@@ -1,5 +1,7 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+use super::heat::HeatWeights;
 use super::{WeightStrategy, invalid};
 use crate::budget::{ModelLedger, product};
 use crate::csg::CsgControl;
@@ -10,10 +12,10 @@ use crate::math::{
 };
 
 const MAX_INFLUENCES: usize = 4;
-const DISTANCE_EPSILON: f64 = 1e-12;
+pub(super) const DISTANCE_EPSILON: f64 = 1e-12;
 const MIN_BONE_WEIGHT: f64 = 1e-6;
 
-type BoneSegment = (u32, [Vec3D; 2]);
+pub(super) type BoneSegment = (u32, [Vec3D; 2]);
 
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct WeightRow([(u32, u32); MAX_INFLUENCES]);
@@ -25,6 +27,19 @@ impl WeightRow {
 
     fn normalized(mut entries: [(u32, f64); MAX_INFLUENCES], threshold: f64) -> Self {
         entries.sort_unstable_by(by_strength);
+        if threshold == 0.0 {
+            // Preserve an already normalized f32 row when a projection lands on
+            // a source vertex. Its f64 sum can differ slightly from its f32 sum.
+            let narrow = entries.map(|(joint, weight)| (joint, weight as f32));
+            if narrow.iter().map(|entry| entry.1).sum::<f32>() == 1.0
+                && entries
+                    .iter()
+                    .zip(narrow)
+                    .all(|(wide, narrow)| wide.1 == f64::from(narrow.1))
+            {
+                return Self::pack(narrow);
+            }
+        }
         let total = entries.iter().map(|(_, weight)| weight).sum::<f64>();
         let retained = entries.map(|(joint, weight)| {
             let fraction = weight / total;
@@ -43,6 +58,10 @@ impl WeightRow {
         if prefix + last.1 != 1.0 {
             last.1 = 1.0 - prefix;
         }
+        Self::pack(row)
+    }
+
+    fn pack(row: [(u32, f32); MAX_INFLUENCES]) -> Self {
         Self(row.map(|(joint, weight)| {
             if weight > 0.0 {
                 (joint, weight.to_bits())
@@ -60,6 +79,32 @@ impl WeightRow {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct TopWeights([(u32, f64); MAX_INFLUENCES]);
+
+impl TopWeights {
+    pub(super) fn insert(&mut self, joint: u32, weight: f64, limit: usize) {
+        if weight >= MIN_BONE_WEIGHT {
+            let entry = (joint, weight);
+            let retained = &mut self.0[..limit];
+            let index = retained.partition_point(|other| by_strength(other, &entry).is_lt());
+            if index < limit {
+                retained[index..].rotate_right(1);
+                retained[index] = entry;
+            }
+        }
+    }
+
+    pub(super) fn finish(self, strategy: &str) -> Result<WeightRow, ModelError> {
+        if self.0[0].1 == 0.0 {
+            return Err(invalid(format!(
+                "{strategy} produced no positive retained weights"
+            )));
+        }
+        Ok(WeightRow::normalized(self.0, 0.0))
+    }
+}
+
 pub(crate) enum PreparedWeights {
     Rigid(u32),
     AxisGradient {
@@ -73,6 +118,9 @@ pub(crate) enum PreparedWeights {
         falloff: f64,
         limit: usize,
     },
+    BoneHeat(HeatWeights),
+    Transfer,
+    Rows(Vec<WeightRow>),
     ByFaceTag {
         rules: BTreeMap<String, u32>,
         fallback: u32,
@@ -136,15 +184,15 @@ impl PreparedWeights {
                     ));
                 }
                 let joint_count = parents.len();
-                ledger.charge_buffer(joint_count, size_of::<bool>())?;
-                let mut allowed = vec![allowed_bones.is_empty(); joint_count];
-                ledger.charge_work(allowed_bones.len())?;
-                for name in allowed_bones {
-                    control.check()?;
-                    allowed[resolve(name)? as usize] = true;
-                }
-                let segments = prepare_bone_segments(parents, binds, &allowed, ledger, control)?;
-                ledger.release_memory(joint_count * size_of::<bool>());
+                let segments = prepare_bone_segments(
+                    parents,
+                    binds,
+                    allowed_bones,
+                    resolve,
+                    true,
+                    ledger,
+                    control,
+                )?;
                 Self::BoneProximity {
                     segments,
                     joint_count,
@@ -152,6 +200,31 @@ impl PreparedWeights {
                     limit: *max_influences,
                 }
             }
+            WeightStrategy::BoneHeat {
+                max_influences,
+                diffusion,
+                max_iterations,
+                allowed_bones,
+            } => {
+                let joint_count = parents.len();
+                let segments = prepare_bone_segments(
+                    parents,
+                    binds,
+                    allowed_bones,
+                    resolve,
+                    false,
+                    ledger,
+                    control,
+                )?;
+                Self::BoneHeat(HeatWeights {
+                    segments,
+                    joint_count,
+                    max_influences: *max_influences,
+                    diffusion: *diffusion,
+                    max_iterations: *max_iterations,
+                })
+            }
+            WeightStrategy::Transfer { .. } => Self::Transfer,
             WeightStrategy::ByFaceTag {
                 rules,
                 fallback_joint,
@@ -214,7 +287,7 @@ impl PreparedWeights {
         positions: &[Vec3D],
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
-    ) -> Result<Option<Vec<WeightRow>>, ModelError> {
+    ) -> Result<Option<Cow<'_, [WeightRow]>>, ModelError> {
         let work = match self {
             Self::Rigid(_) => 1,
             Self::AxisGradient { stops, .. } => stops.len().ilog2() as usize + 1,
@@ -224,6 +297,10 @@ impl PreparedWeights {
                 ..
             } => segments.len() + joint_count,
             Self::ByFaceTag { .. } => return Ok(None),
+            Self::Rows(rows) => return Ok(Some(Cow::Borrowed(rows))),
+            Self::BoneHeat(_) | Self::Transfer => {
+                unreachable!("mesh weights must be prepared before splitting the surface")
+            }
         };
         ledger.charge_work(product(positions.len(), work)?)?;
         ledger.charge_buffer(positions.len(), size_of::<WeightRow>())?;
@@ -251,25 +328,33 @@ impl PreparedWeights {
                     limit,
                     ..
                 } => bone_row(point, segments, &mut candidates, *falloff, *limit)?,
-                Self::ByFaceTag { .. } => unreachable!("face rows do not depend on positions"),
+                _ => unreachable!("non-positional weights have already been handled"),
             };
             rows.push(row);
         }
         ledger.release_memory(count * size_of::<(u32, f64)>());
-        Ok(Some(rows))
+        Ok(Some(Cow::Owned(rows)))
     }
 }
 
 fn prepare_bone_segments(
     parents: impl ExactSizeIterator<Item = Option<usize>> + Clone,
     binds: &[Mat4D],
-    allowed: &[bool],
+    allowed_bones: &[String],
+    resolve: impl Fn(&str) -> Result<u32, ModelError>,
+    extend_leaves: bool,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<Vec<BoneSegment>, ModelError> {
     let count = parents.len();
-    ledger.charge_work(3 * count)?;
-    ledger.charge_buffer(count, size_of::<bool>())?;
+    ledger.charge_work(product(3, count)?)?;
+    ledger.charge_work(allowed_bones.len())?;
+    ledger.charge_buffer(count, 2 * size_of::<bool>())?;
+    let mut allowed = vec![allowed_bones.is_empty(); count];
+    for name in allowed_bones {
+        control.check()?;
+        allowed[resolve(name)? as usize] = true;
+    }
     let mut leaves = vec![true; count];
     let mut edges = 0;
     for parent in parents.clone().flatten() {
@@ -288,7 +373,7 @@ fn prepare_bone_segments(
             if allowed[parent] {
                 segments.push((parent as u32, [parent_pos, start]));
             }
-            if leaves[index] && allowed[index] {
+            if extend_leaves && leaves[index] && allowed[index] {
                 terminal = add(start, sub(start, parent_pos));
             }
         }
@@ -296,7 +381,7 @@ fn prepare_bone_segments(
             segments.push((index as u32, [start, terminal]));
         }
     }
-    ledger.release_memory(count * size_of::<bool>());
+    ledger.release_memory(count * 2 * size_of::<bool>());
     Ok(segments)
 }
 
