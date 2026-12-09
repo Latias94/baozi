@@ -1,0 +1,253 @@
+bzi 1
+option up_axis = agnostic
+
+# Character space is +Z up, -Y front, +X character-left (viewer-right).
+# z = 0 is the nominal sole plane and z = height is the crown. The head starts at
+# its chin; each hand starts at its wrist and follows the matching A-pose arm.
+# In a +Y host, give stylized_head section_pitch = 90deg to keep its rings in XY.
+use "std/profiles" as prof
+
+fn proportions(height: length, head_ratio: float) -> {
+    height: length, head_h: length, chin_z: length, neck_z: length, shoulder_z: length,
+    chest_z: length, waist_z: length, hip_z: length, knee_z: length, ankle_z: length,
+    shoulder_w: length, chest_d: length, waist_w: length, hip_w: length,
+    arm_len: length, upper_arm_len: length, forearm_len: length, hand_len: length,
+    leg_len: length, thigh_len: length, shin_len: length, foot_len: length,
+} {
+    assert height > 0mm, "proportions requires a positive height"
+    assert head_ratio >= 2.5 && head_ratio <= 9.0, "head_ratio must be in 2.5..=9.0"
+    let head_h = height / head_ratio
+    let chin = height - head_h
+    let hip = 0.545 * chin
+    let knee = 0.295 * chin
+    let ankle = 0.058 * chin
+    let upper = 0.204 * chin
+    let fore = 0.169 * chin
+    {
+        height: height, head_h: head_h, chin_z: chin, neck_z: chin - 0.12 * head_h,
+        shoulder_z: 0.91 * chin, chest_z: 0.86 * chin, waist_z: 0.685 * chin,
+        hip_z: hip, knee_z: knee, ankle_z: ankle,
+        shoulder_w: 0.255 * chin + 0.14 * head_h, chest_d: 0.133 * chin + 0.074 * head_h,
+        waist_w: 0.165 * chin + 0.09 * head_h, hip_w: 0.212 * chin + 0.10 * head_h,
+        arm_len: upper + fore, upper_arm_len: upper, forearm_len: fore, hand_len: 0.136 * chin,
+        leg_len: hip - ankle, thigh_len: hip - knee, shin_len: knee - ankle, foot_len: 0.151 * chin,
+    }
+}
+
+# Converts character-space landmarks to a parent-relative rest translation.
+fn joint_row(name: string, parent: string, pos: [length; 3], base: [length; 3]) -> { name: string, parent: string, pos: [length; 3], translate: [length; 3] } {
+    { name: name, parent: parent, pos: pos, translate: [pos[0] - base[0], pos[1] - base[1], pos[2] - base[2]] }
+}
+
+# Parent-first, pelvis through head, then eight left and eight right joints.
+# The pelvis has an empty parent; omit parent when emitting its skeleton record.
+part rig_joints(height: length, head_ratio: float, shoulder_scale: float = 1.0, hip_scale: float = 1.0) -> [{ name: string, parent: string, pos: [length; 3], translate: [length; 3] }; 21] {
+    assert shoulder_scale > 0 && hip_scale > 0, "shoulder_scale and hip_scale must be positive"
+    let p = proportions(height, head_ratio)
+    let pelvis = [0mm, 0mm, p.hip_z + 0.043 * p.chin_z]
+    let spine = [0mm, 0mm, p.waist_z]
+    let chest = [0mm, 0mm, p.chest_z]
+    let neck = [0mm, 0mm, p.neck_z]
+    let head = [0mm, 0mm, p.chin_z + 0.055 * p.head_h]
+    [
+        joint_row("pelvis", "", pelvis, [0mm, 0mm, 0mm]),
+        joint_row("spine", "pelvis", spine, pelvis),
+        joint_row("chest", "spine", chest, spine),
+        joint_row("neck", "chest", neck, chest),
+        joint_row("head", "neck", head, neck),
+        for suffix in ["l", "r"] {
+            let side = if suffix == "l" { 1.0 } else { -1.0 }
+            let shoulder_x = side * p.shoulder_w * 0.44 * shoulder_scale
+            let clavicle = [0.58 * shoulder_x, 0mm, lerp(p.chest_z, p.shoulder_z, 0.58)]
+            let upper = [shoulder_x, 0mm, p.shoulder_z]
+            let elbow = [upper[0] + side * sin(27deg) * p.upper_arm_len, 0mm, upper[2] - cos(27deg) * p.upper_arm_len]
+            let wrist = [elbow[0] + side * sin(23deg) * p.forearm_len, 0mm, elbow[2] - cos(23deg) * p.forearm_len]
+            let hip_x = side * p.hip_w * 0.33 * hip_scale
+            let hip = [hip_x, 0mm, p.hip_z]
+            let knee = [hip_x + side * 0.020 * p.chin_z, -0.019 * p.chin_z, p.knee_z]
+            let ankle = [hip_x + side * 0.023 * p.chin_z, 0.010 * p.chin_z, p.ankle_z]
+            let toe = [ankle[0], ankle[1] - 0.83 * p.foot_len, 0.014 * p.chin_z]
+            joint_row("shoulder_{suffix}", "chest", clavicle, chest)
+            joint_row("upper_arm_{suffix}", "shoulder_{suffix}", upper, clavicle)
+            joint_row("forearm_{suffix}", "upper_arm_{suffix}", elbow, upper)
+            joint_row("hand_{suffix}", "forearm_{suffix}", wrist, elbow)
+            joint_row("thigh_{suffix}", "pelvis", hip, pelvis)
+            joint_row("shin_{suffix}", "thigh_{suffix}", knee, hip)
+            joint_row("foot_{suffix}", "shin_{suffix}", ankle, knee)
+            joint_row("toe_{suffix}", "foot_{suffix}", toe, ankle)
+        },
+    ]
+}
+
+fn between(a: [length; 3], b: [length; 3], fraction: float) -> [length; 3] {
+    [lerp(a[0], b[0], fraction), lerp(a[1], b[1], fraction), lerp(a[2], b[2], fraction)]
+}
+
+# The torso and all four limbs share one cage. Head and hands are placed separately.
+part stylized_body(height: length, head_ratio: float, shoulder_scale: float = 1.0, waist_scale: float = 1.0, hip_scale: float = 1.0) -> shape {
+    assert waist_scale > 0, "waist_scale must be positive"
+    let p = proportions(height, head_ratio)
+    let b = p.chin_z
+    let joints = rig_joints(height, head_ratio, shoulder_scale, hip_scale)
+    let neck_r = 0.026 * b + 0.020 * p.head_h
+    let hip_r = 0.21 * p.hip_w * hip_scale
+    let body = skeleton_hull {
+        segments: 8, cap_style: flat,
+        nodes: [
+            { id: pelvis, position: joints[0].pos, radius: [hip_r, 0.33 * p.chest_d] },
+            { id: spine, parent: pelvis, position: joints[1].pos, radius: [0.50 * p.waist_w * waist_scale, 0.42 * p.chest_d] },
+            { id: chest, parent: spine, position: joints[2].pos, radius: [0.25 * p.shoulder_w * shoulder_scale, 0.41 * p.chest_d] },
+            { id: neck, parent: chest, position: [0mm, 0mm, p.chin_z + 0.14 * p.head_h], radius: [neck_r, 0.90 * neck_r] },
+            for i, suffix in ["l", "r"] {
+                let base = 5 + i * 8
+                let upper = joints[base + 1].pos
+                let elbow = joints[base + 2].pos
+                let wrist = joints[base + 3].pos
+                let hip = joints[base + 4].pos
+                let knee = joints[base + 5].pos
+                let ankle = joints[base + 6].pos
+                let toe = joints[base + 7].pos
+                { id: "upper_arm_{suffix}", parent: chest, position: upper, radius: [0.043 * b, 0.038 * b] }
+                { id: "bicep_{suffix}", parent: "upper_arm_{suffix}", position: between(upper, elbow, 0.38), radius: [0.040 * b, 0.037 * b] }
+                { id: "forearm_{suffix}", parent: "bicep_{suffix}", position: elbow, radius: [0.027 * b, 0.026 * b] }
+                { id: "forearm_belly_{suffix}", parent: "forearm_{suffix}", position: between(elbow, wrist, 0.29), radius: [0.030 * b, 0.027 * b] }
+                { id: "wrist_{suffix}", parent: "forearm_belly_{suffix}", position: wrist, radius: [0.019 * b, 0.016 * b] }
+                { id: "thigh_{suffix}", parent: pelvis, position: hip, radius: [hip_r, 0.047 * b] }
+                { id: "thigh_belly_{suffix}", parent: "thigh_{suffix}", position: between(hip, knee, 0.32), radius: [0.89 * hip_r, 0.046 * b] }
+                { id: "shin_{suffix}", parent: "thigh_belly_{suffix}", position: knee, radius: [0.030 * b, 0.029 * b] }
+                { id: "calf_{suffix}", parent: "shin_{suffix}", position: between(knee, ankle, 0.33), radius: [0.037 * b, 0.034 * b] }
+                { id: "ankle_{suffix}", parent: "calf_{suffix}", position: ankle, radius: [0.025 * b, 0.023 * b] }
+                { id: "ball_{suffix}", parent: "ankle_{suffix}", position: between(ankle, toe, 0.67), radius: [0.032 * b, 0.023 * b] }
+                { id: "toe_{suffix}", parent: "ball_{suffix}", position: toe, radius: [0.028 * b, 0.018 * b] }
+            },
+        ],
+    }
+    body | lattice_deform {
+        dims: [2, 2, 3], mirror_x: true,
+        offsets: [
+            [0mm, 0mm, 0mm], [0mm, 0mm, 0mm], [0mm, 0mm, 0mm], [0mm, 0mm, 0mm],
+            [0mm, -0.012 * b, 0mm], [0mm, -0.012 * b, 0mm], [0mm, 0.009 * b, 0mm], [0mm, 0.009 * b, 0mm],
+            [0mm, 0mm, 0mm], [0mm, 0mm, 0mm], [0mm, 0mm, 0mm], [0mm, 0mm, 0mm],
+        ],
+    } | subdivide { scheme: catmull_clark, levels: 1 }
+}
+
+# Palm-space coordinates measure across the palm, into its back, and along fingers.
+fn hand_point(side: float, scale: length, across: float, depth: float, along: float) -> [length; 3] {
+    [
+        side * scale * (across * cos(23deg) + along * sin(23deg)),
+        scale * depth,
+        scale * (across * sin(23deg) - along * cos(23deg)),
+    ]
+}
+
+part hand_hull(side: float, scale: length) -> shape {
+    assert approx_eq(abs(side), 1, 0.000000001), "hand_hull side must be +1 (left) or -1 (right)"
+    assert scale > 0mm, "hand_hull scale must be positive"
+    skeleton_hull {
+        segments: 8, cap_style: domed,
+        nodes: [
+            { id: wrist, position: [0mm, 0mm, 0mm], radius: [0.145 * scale, 0.107 * scale] },
+            { id: palm, parent: wrist, position: hand_point(side, scale, 0, 0, 0.45), radius: [0.077 * scale, 0.060 * scale] },
+            { id: thumb, parent: palm, position: hand_point(side, scale, -0.34, -0.016, 0.64), radius: [0.048 * scale, 0.043 * scale] },
+            { id: index, parent: palm, position: hand_point(side, scale, -0.24, 0, 0.91), radius: [0.038 * scale, 0.034 * scale] },
+            { id: middle, parent: palm, position: hand_point(side, scale, 0, 0.018, 1), radius: [0.041 * scale, 0.035 * scale] },
+            { id: ring, parent: palm, position: hand_point(side, scale, 0.24, 0.006, 0.92), radius: [0.036 * scale, 0.031 * scale] },
+            { id: pinky, parent: palm, position: hand_point(side, scale, 0.37, -0.013, 0.73), radius: [0.030 * scale, 0.027 * scale] },
+        ],
+    } | subdivide { scheme: catmull_clark, levels: 1 }
+}
+
+# A closed loft with a rounded cranium, a narrow chin, and projected face normals.
+part stylized_head(head_h: length, jaw_taper: float, chin_len: length, section_pitch: angle = 0deg) -> shape {
+    assert head_h > 0mm, "stylized_head requires a positive head_h"
+    assert jaw_taper >= 0.35 && jaw_taper <= 1.0, "jaw_taper must be in 0.35..=1.0"
+    assert chin_len > 0mm && chin_len < 0.40 * head_h, "chin_len must be positive and less than 40% of head_h"
+    let rings = [
+        [0.087 * jaw_taper, 0.079, -0.115, 0.0],
+        [0.305 * jaw_taper, 0.210, -0.072, chin_len / head_h],
+        [0.352, 0.274, -0.014, 0.42],
+        [0.381, 0.337, 0.012, 0.61],
+        [0.336, 0.301, 0.025, 0.81],
+        [0.228, 0.210, 0.030, 0.94],
+        [0.039, 0.038, 0.030, 1.0],
+    ]
+    let head = loft { sections: [for ring in rings {
+        { profile: prof.ellipse(ring[0] * head_h, ring[1] * head_h, 20), seam_index: 0,
+          transform: { translate: [0mm, ring[2] * head_h, ring[3] * head_h], rotate: [section_pitch, 0deg, 0deg] } }
+    }] }
+    head | lattice_deform {
+        dims: [2, 2, 3], mirror_x: true,
+        offsets: [
+            [0.036 * head_h, -0.025 * head_h, 0mm], [-0.036 * head_h, -0.025 * head_h, 0mm],
+            [0mm, 0mm, 0mm], [0mm, 0mm, 0mm],
+            [0mm, -0.022 * head_h, 0mm], [0mm, -0.022 * head_h, 0mm], [0mm, 0mm, 0mm], [0mm, 0mm, 0mm],
+            [0mm, 0mm, 0mm], [0mm, 0mm, 0mm], [0mm, 0mm, 0mm], [0mm, 0mm, 0mm],
+        ],
+    } | subdivide { scheme: catmull_clark, levels: 1 } | transfer_normals {
+        mode: { kind: sphere, center: [0mm, 0.012 * head_h, 0.53 * head_h] }, blend: 0.85,
+    }
+}
+
+# Projects the eye onto a face frame with local +X right and +Y up. Width and
+# height describe the eyelid opening, in the same physical units as the head.
+part anime_eye_sketch(face: shape, plane: frame, width: length, height: length, iris_color: [float; 4] = [0.08, 0.48, 0.72, 1], depth: length = 30mm, resolution: uint = 512) -> shape {
+    assert width > 0mm && height > 0mm && depth > 0mm, "anime_eye_sketch requires positive width, height and depth"
+    let rx = width / 2
+    let ry = height / 2
+    let decal_w = 1.08 * width
+    let decal_h = 1.12 * height
+    let sclera = profile { outer: [
+        [-rx, 0mm], [-0.73 * rx, -0.49 * ry], [-0.26 * rx, -0.84 * ry],
+        [0.30 * rx, -0.86 * ry], [0.72 * rx, -0.59 * ry], [rx, -0.16 * ry],
+        [0.82 * rx, 0.36 * ry], [0.47 * rx, 0.75 * ry], [0.08 * rx, 0.91 * ry],
+        [-0.35 * rx, 0.81 * ry], [-0.78 * rx, 0.47 * ry],
+    ] }
+    let iris_rx = min(0.49 * rx, 0.82 * ry)
+    let iris = prof.ellipse(iris_rx, 0.81 * ry, 32) | translate_2d(0mm, -0.015 * ry)
+    let pupil = prof.ellipse(0.50 * iris_rx, 0.46 * ry, 24)
+    let large_glint = prof.ellipse(0.25 * iris_rx, 0.21 * ry, 20) | translate_2d(-0.33 * iris_rx, 0.34 * ry)
+    let small_glint = prof.ellipse(0.12 * iris_rx, 0.11 * ry, 16) | translate_2d(0.38 * iris_rx, -0.30 * ry)
+    let lash = profile { outer: [
+        [-rx, 0mm], [-0.78 * rx, 0.40 * ry], [-0.35 * rx, 0.68 * ry], [0.08 * rx, 0.77 * ry],
+        [0.47 * rx, 0.62 * ry], [0.82 * rx, 0.25 * ry], [rx, -0.16 * ry],
+        [0.89 * rx, 0.43 * ry], [0.50 * rx, 0.90 * ry], [0.08 * rx, 1.03 * ry],
+        [-0.39 * rx, 0.93 * ry], [-0.81 * rx, 0.55 * ry],
+    ] }
+    let dark_iris = [0.17 * iris_color[0], 0.17 * iris_color[1], 0.28 * iris_color[2], iris_color[3]]
+    face | project_decal {
+        on: plane, width: decal_w, height: decal_h, max_depth: depth, resolution: resolution,
+        pattern: sketch { profile: sclera, gradient: linear {
+            start: [0.5, 0.8], end: [0.5, 0.5], color_a: [0.56, 0.57, 0.72, 1], color_b: [0.97, 0.96, 1, 1],
+        } },
+    } | project_decal {
+        on: plane, width: decal_w, height: decal_h, max_depth: depth, resolution: resolution,
+        pattern: sketch { profile: iris, gradient: linear {
+            start: [0.5, 0.80], end: [0.5, 0.22], color_a: dark_iris, color_b: iris_color,
+        } },
+    } | project_decal {
+        on: plane, width: decal_w, height: decal_h, max_depth: depth, resolution: resolution,
+        pattern: sketch { profile: pupil, fill: [0.012, 0.009, 0.028, 1] },
+    } | project_decal {
+        on: plane, width: decal_w, height: decal_h, max_depth: depth, resolution: resolution,
+        pattern: sketch { profile: large_glint, fill: [1, 1, 1, 1] },
+    } | project_decal {
+        on: plane, width: decal_w, height: decal_h, max_depth: depth, resolution: resolution,
+        pattern: sketch { profile: small_glint, fill: [0.77, 0.94, 1, 0.88] },
+    } | project_decal {
+        on: plane, width: decal_w, height: decal_h, max_depth: depth, resolution: resolution,
+        pattern: sketch { profile: lash, fill: [0.025, 0.012, 0.037, 1] },
+    }
+}
+
+# Projects a cheek tint that fades to transparent at the ellipse's edge.
+part face_blush_sketch(face: shape, plane: frame, width: length, height: length, color: [float; 4] = [0.86, 0.19, 0.24, 0.46], depth: length = 30mm, resolution: uint = 512) -> shape {
+    assert width > 0mm && height > 0mm && depth > 0mm, "face_blush_sketch requires positive width, height and depth"
+    face | project_decal {
+        on: plane, width: width, height: height, max_depth: depth, resolution: resolution,
+        pattern: sketch {
+            profile: prof.ellipse(width / 2, height / 2, 32),
+            gradient: radial { center: [0.5, 0.5], radius: 0.5, color_a: color, color_b: [color[0], color[1], color[2], 0] },
+        },
+    }
+}

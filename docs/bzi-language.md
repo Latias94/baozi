@@ -112,7 +112,7 @@ tab = prof.mounting_tab(20mm, 10mm, clearance / 2) | extrude(2mm)
 root { source: tab }
 ```
 
-Run `baozi describe std` to list the embedded modules' exports, or `baozi describe fasteners` and `baozi describe profiles` to look up one module.
+Run `baozi describe std` to list the embedded modules' exports. `baozi describe fasteners`, `baozi describe profiles`, and `baozi describe humanoid` open individual modules.
 
 `std/fasteners` and `std/profiles` declare `option up_axis = agnostic`. Fastener heights and depths follow the host's up axis. The bolt head's seating plane and the counterbore shoulder sit at `Z=0` in Z-up or `Y=0` in Y-up. `std/fasteners` takes a dimensionless nominal size `m` such as `4` for M4. It supports M2, M2.5, M3, M4, M5, M6, M8, M10, and M12.
 
@@ -130,9 +130,29 @@ Run `baozi describe std` to list the embedded modules' exports, or `baozi descri
 
 | Callable | Profile and datum |
 | --- | --- |
+| `ellipse(rx: length, ry: length, segments: uint)` | Ellipse with positive radii and at least three vertices. The first vertex lies on `+X`, followed by counterclockwise samples. |
 | `mounting_tab(w: length, h: length, hole_r: length)` | Rectangle and through hole centered at `(0, 0)`. |
 | `iso9409_flange(pcd: length, bolt_r: length, count: uint, outer_r: length, pilot_r: length)` | Flange centered at `(0, 0)`. `pcd` is the bolt-circle diameter. The first bolt-hole center is `(pcd / 2, 0)` at `0deg` on `+X`. The remaining centers advance by `360deg / count` counterclockwise about the local up axis (`+Z` in Z-up, `+Y` in Y-up). Set `pilot_r` to `0mm` to omit the pilot hole. |
 | `keyed_bore(bore_r: length, key_w: length, key_h: length)` | Bore centered at `(0, 0)` with a keyway toward `+X` that reaches `bore_r + key_h`. |
+
+### Humanoids
+
+`std/humanoid` uses character-local `+Z` up, `-Y` front, and `+X` character-left. The nominal
+sole plane is `Z = 0`, with the crown at `Z = height`. Use this local convention in either
+host axis. In a `+Y` recipe, pass `section_pitch = 90deg` to `stylized_head` to keep the loft
+rings in the character's XY plane.
+
+| Callable | Result |
+| --- | --- |
+| `proportions(height, head_ratio)` | Landmarks and dimensions, including `head_h`, `chin_z`, and `hand_len`. Height is positive and the ratio is `2.5..=9.0`. Try `3.5`, `6.5`, or `7.5` for chibi, anime, or realistic proportions. |
+| `rig_joints(height, head_ratio, shoulder_scale = 1.0, hip_scale = 1.0)` | 21 parent-first rows with `name`, `parent`, absolute `pos`, and parent-local `translate`. The pelvis row has an empty `parent`. |
+| `stylized_body(height, head_ratio, shoulder_scale = 1.0, waist_scale = 1.0, hip_scale = 1.0)` | A single closed A-pose body from neck to feet and wrists. Match the shoulder and hip scales in `rig_joints`. Each scale is positive. |
+| `hand_hull(side, scale)` | One closed five-finger hand pointing down and out along the forearm. Place at `hand_l` (`+1`) or `hand_r` (`-1`) using its `pos`. Use `p.hand_len` for `scale`. |
+| `stylized_head(head_h, jaw_taper, chin_len, section_pitch = 0deg)` | A lofted head with projected normals, local chin at zero and crown at `head_h`. Place at `[0, 0, p.chin_z]`. `jaw_taper` ranges from `0.35` to `1.0`. Set `chin_len` positive and below `0.4 * head_h`. |
+| `anime_eye_sketch(face, plane, width, height, ...)`, `face_blush_sketch(face, plane, width, height, ...)` | Return the supplied shape with atlas decals. Pass a face-local frame such as `frame(origin, -Y, +Z)`, physical dimensions, and an optional `depth` and `resolution`. The eye accepts `iris_color` and the blush accepts linear RGBA `color`. |
+
+Bind the placed head and hands rigidly to `head`, `hand_l`, and `hand_r` with the same skeleton.
+The `pos` fields locate the wrist placements. `translate` is for rest transforms in the rig.
 
 ## Profiles, 2D sketch algebra, paths, and geometry
 
@@ -208,6 +228,12 @@ select `scheme: loop` for triangle subdivision. `creases` controls sharpness on 
 selected axis. Use `bend` or `taper` for the corresponding deformations and optional `segments`
 to refine geometry before deforming. `shell` adds thickness and can remove selected `open_faces`.
 
+`skeleton_hull { nodes: [...], segments: 8, cap_style: flat }` builds one closed branching cage.
+Each node gives an `id`, a length `position: [x, y, z]`, and positive elliptical semi-axes
+`radius: [rx, ry]`. Every node except the root names its `parent`. Optional `roll_deg` turns
+the transverse ring. Leave room between branch directions for separate ports and choose
+`cap_style: domed` for rounded tips.
+
 `lattice_deform` displaces a solid and its sockets using a Bernstein lattice over the source
 bounding box. Each axis of `dims` accepts 2 through 6 control points. Supply exactly
 `dims[0] * dims[1] * dims[2]` meter offsets at indices `ix + dims[0] * (iy + dims[1] * iz)`.
@@ -242,6 +268,8 @@ face. `blend` linearly interpolates the existing and projected unit normals befo
 At zero the existing shading is preserved, and at one the projected normal is used. When a
 warped face delivers several normals at one logical corner, blending uses the first delivered
 incidence. Geometric selection and surface baking use the geometric surface.
+`std/humanoid` sculpts its body and head with `lattice_deform` and blends sphere normals onto the
+subdivided head with `transfer_normals`.
 
 A definition is `name = operation` and a placement is `node {source: name}` (or legacy `root {source: name}` / `place {source: name}`). Use `|` to pass geometry to the next operation. Parenthesized calls accept positional arguments, `key = value` keyword arguments (e.g., `cylinder(r = 6mm, h = 20mm)`, `extrude(p, 10mm, top_chamfer = 1mm)`), or brace records. Mass literals `g` and `kg` (e.g., `250g`, `0.5kg`) and unit-clean field aliases (`mass`, `angle`, `rotate`, `margin`, `max_distance`, `width`, `height`, `max_depth`, `lower`, `upper`, `angle_tol`) are accepted alongside canonical suffixed names.
 
@@ -432,19 +460,34 @@ forearm]` to weight a placement using only the segments owned by those joints. A
 outgoing segments, and a leaf owns its terminal continuation. Every listed name must exist in
 the skeleton. An omitted or empty list allows all joints.
 
+`weights: { kind: bone_heat }` seeds a closed, intersection-free surface from visible segments
+inside the mesh, then diffuses along its edges. Each connected shell needs a visible seed.
+For clothes or armor, use `weights: { kind: transfer, source: body }` to interpolate weights
+from the closest source triangle in bind space. `body` is the name of a skinned placement that
+shares the target's skin. `max_distance` limits the search and `source_regions` selects source
+face tags.
+
+Live `external_part("avatar.glb")` retains imported skin and morph data. On the avatar placement,
+set `morph_weights: { smile: 0.3 }` by channel name or use `"mesh/smile"` to disambiguate.
+To share its skin, put `skin: { from_placement: avatar, weights: ... }` on a garment and provide
+`skin_index` when the avatar exposes multiple skins. Put `skin` on group children only when
+assigning per-mesh bindings. Animate a named morph with
+`values: { morph_weight: { channel: smile, values: [0, 1] } }`, targeting the placement or a
+drawable path such as `"avatar/face"`. Pose evaluation applies morphs before skinning.
+
 ```bzi
 bzi 1
+use "std/humanoid" as h
+let rest = h.rig_joints(1650mm, 6.5)
 skeleton rig { joints: [
-    { name: base },
-    { name: tip, parent: base, transform: { translate: [0, 0, 30mm] } }
+    { name: pelvis, transform: { translate: rest[0].translate } },
+    for i, j in rest { if i > 0 { { name: j.name, parent: j.parent, transform: { translate: j.translate } } } },
 ] }
-rod = box(4mm, 4mm, 30mm) | translate(0, 0, 15mm)
-pair = group(rod, rod | translate(6mm, 0, 0))
-node { name: rods, source: pair, skin: { skeleton: rig,
-    weights: { kind: bone_proximity, falloff: 2.0, max_influences: 2 } } }
+body_mesh = h.stylized_body(1650mm, 6.5)
+node { name: body, source: body_mesh, skin: { skeleton: rig, weights: { kind: bone_heat } } }
 let interval: time = 500ms
-animation { target: rods, timestamps: [0s, interval, 1s], values: {
-    translation: [[0, 0, 0], [2mm, 0, 0], [0, 0, 0]]
+animation { target: upper_arm_l, timestamps: [0s, interval, 1s], values: {
+    axis_angle_deg: { axis: [0, 1, 0], angles_deg: [0deg, -30deg, 0deg] }
 } }
 ```
 

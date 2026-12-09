@@ -379,6 +379,7 @@ fn describe_defaults_to_a_text_index_and_operation_cards() {
         "Topics",
         "formats",
         "std/fasteners",
+        "std/humanoid",
         "std/profiles",
         "MCP tools",
         "Edit operations",
@@ -426,7 +427,24 @@ fn describe_defaults_to_a_text_index_and_operation_cards() {
     );
     let std = text(&["describe", "std"]);
     assert!(std.contains("std/fasteners"));
+    assert!(std.contains("std/humanoid"));
     assert!(std.contains("std/profiles"));
+    let primer = text(&["describe", "primer"]);
+    for feature in [
+        r#"use "std/profiles" as prof"#,
+        r#"use "std/humanoid" as h"#,
+        "h.rig_joints",
+        "skeleton_hull",
+        "lattice_deform",
+        "transfer_normals",
+        r#"kind: "bone_heat""#,
+        r#"kind: "transfer""#,
+        "morph_weights",
+        "morph_weight:",
+        "from_placement",
+    ] {
+        assert!(primer.contains(feature), "missing {feature}");
+    }
 }
 
 #[test]

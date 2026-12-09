@@ -414,11 +414,15 @@ fn describe_standard_modules_lists_embedded_exports() {
     let dir = temp.path();
     let std = report(dir, &["describe", "std", "--json"], 0);
     let modules = std["modules"].as_array().unwrap();
-    assert_eq!(modules.len(), 2);
+    assert_eq!(modules.len(), 3);
     let describe = |topic: &str| report(dir, &["describe", topic, "--json"], 0);
-    for ((name, alias), module) in [("fasteners", "iso"), ("profiles", "prof")]
-        .into_iter()
-        .zip(modules)
+    for ((name, alias), module) in [
+        ("fasteners", "iso"),
+        ("humanoid", "h"),
+        ("profiles", "prof"),
+    ]
+    .into_iter()
+    .zip(modules)
     {
         let path = format!("std/{name}");
         assert_eq!(describe(name), json!({ "modules": [module] }));
@@ -434,10 +438,13 @@ fn describe_standard_modules_lists_embedded_exports() {
                 .any(|line| line == module["name"].as_str().unwrap())
         );
         for export in module["exports"].as_array().unwrap() {
-            assert!(
-                text.lines()
-                    .any(|line| line.trim() == export.as_str().unwrap())
-            );
+            let card: String = export
+                .as_str()
+                .unwrap()
+                .lines()
+                .map(|line| format!("  {line}\n"))
+                .collect();
+            assert!(text.contains(&card));
         }
     }
     for signature in [
@@ -448,6 +455,24 @@ fn describe_standard_modules_lists_embedded_exports() {
         "fn mounting_tab(w: length, h: length, hole_r: length) -> profile",
     ] {
         assert!(text.contains(signature), "{text}");
+    }
+    let humanoid = modules[1]["exports"].as_array().unwrap();
+    assert!(humanoid[0].as_str().unwrap().contains("foot_len: length"));
+    for callable in [
+        "fn proportions(",
+        "part rig_joints(",
+        "part stylized_body(",
+        "part hand_hull(",
+        "part stylized_head(",
+        "part anime_eye_sketch(",
+        "part face_blush_sketch(",
+    ] {
+        assert!(
+            humanoid
+                .iter()
+                .any(|export| export.as_str().unwrap().starts_with(callable)),
+            "missing {callable}"
+        );
     }
 }
 

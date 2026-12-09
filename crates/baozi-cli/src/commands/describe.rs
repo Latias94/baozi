@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::io::{self, Write};
 
-use baozi::model::recipe::text::{BuiltinModuleResolver, ModuleResolver};
+use baozi::model::recipe::text::BuiltinModuleResolver;
 use baozi::session::{SessionError, SessionErrorKind, registry};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -19,6 +19,7 @@ pub(super) fn run(
     output: &mut OutputContext,
 ) -> Result<Outcome, Box<dyn Error>> {
     const FASTENERS: (&str, &str) = ("std/fasteners", "iso");
+    const HUMANOID: (&str, &str) = ("std/humanoid", "h");
     const PROFILES: (&str, &str) = ("std/profiles", "prof");
     match args.topic.as_deref() {
         Some("primer") if args.category.is_some() => {
@@ -33,8 +34,9 @@ pub(super) fn run(
             formats::run(args.json, output)?;
             return Ok(Outcome::Success);
         }
-        Some("std") => return describe_modules(&[FASTENERS, PROFILES], &args, output),
+        Some("std") => return describe_modules(&[FASTENERS, HUMANOID, PROFILES], &args, output),
         Some("std/fasteners") => return describe_modules(&[FASTENERS], &args, output),
+        Some("std/humanoid") => return describe_modules(&[HUMANOID], &args, output),
         Some("std/profiles") => return describe_modules(&[PROFILES], &args, output),
         _ => {}
     }
@@ -90,6 +92,10 @@ fn write_registry(
             ),
             ("std", "Built-in BZI modules"),
             ("std/fasteners", "Metric fastener geometry and dimensions"),
+            (
+                "std/humanoid",
+                "Humanoid proportions, A-pose rig, mesh parts, and face decals",
+            ),
             ("std/profiles", "Common mechanical profiles"),
         ] {
             writeln!(output.stdout(), "  {name:13}  {summary}")?;
@@ -280,8 +286,8 @@ fn describe_modules(
             }
             output.heading(module.name, "")?;
             writeln!(output.stdout(), "  {}", module.import)?;
-            for export in &module.exports {
-                writeln!(output.stdout(), "  {export}")?;
+            for line in module.exports.iter().flat_map(|export| export.lines()) {
+                writeln!(output.stdout(), "  {line}")?;
             }
         }
     }
@@ -292,29 +298,14 @@ fn describe_modules(
 struct StandardModule<'a> {
     name: &'a str,
     import: String,
-    exports: Vec<String>,
+    exports: Vec<&'static str>,
 }
 
 impl<'a> StandardModule<'a> {
     fn load(name: &'a str, alias: &str) -> Result<Self, SessionError> {
-        let source = BuiltinModuleResolver
-            .load(name)
+        let exports = BuiltinModuleResolver
+            .export_signatures(name)
             .map_err(|error| SessionError::new(SessionErrorKind::InvalidRequest, error))?;
-        // Embedded modules put each top-level export's signature on one line.
-        let exports = source
-            .lines()
-            .filter_map(|line| {
-                let delimiter = if line.starts_with("fn ") || line.starts_with("part ") {
-                    " {"
-                } else if line.starts_with("let ") {
-                    " ="
-                } else {
-                    return None;
-                };
-                line.split_once(delimiter)
-                    .map(|(signature, _)| signature.to_owned())
-            })
-            .collect();
         Ok(Self {
             name,
             import: format!("use \"{name}\" as {alias}"),
