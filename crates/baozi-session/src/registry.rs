@@ -1,13 +1,19 @@
 use serde::Serialize;
-use serde_json::{Value, value::RawValue};
+use serde_json::{Value, json, value::RawValue};
 
-use crate::{SessionError, SessionErrorKind, SessionRequest, request::decode_tool};
+use crate::{
+    DefaultSessionHost, SessionError, SessionErrorKind, SessionHost, SessionRequest,
+    request::decode_tool,
+};
 
 mod aliases;
 mod edits;
+mod formats;
+mod modules;
 mod nodes;
 mod tools;
 
+pub use formats::{FormatCapabilities, FormatCapability};
 pub use nodes::parse_patch_value;
 
 /// Dimension and canonical units of a numeric or textual operation field.
@@ -76,30 +82,51 @@ pub fn node_ops() -> Vec<Operation> {
     nodes::entries()
 }
 
-/// Reads all registry categories, the BZI primer, or an operation by canonical name or topic alias.
+/// Describes a topic or operation by name or alias, or lists the full registry.
+/// The `formats` topic uses the default session host's capabilities.
 pub fn describe(op: Option<&str>) -> Result<Value, SessionError> {
-    if op == Some("primer") {
-        return Ok(serde_json::json!({"primer": include_str!("registry/primer.md")}));
+    describe_with_host(op, &DefaultSessionHost)
+}
+
+pub(crate) fn describe_with_host(
+    op: Option<&str>,
+    host: &dyn SessionHost,
+) -> Result<Value, SessionError> {
+    let canonical = op.map(aliases::canonical_topic);
+    match canonical {
+        Some("primer") => return Ok(json!({"primer": include_str!("registry/primer.md")})),
+        Some("formats") => return Ok(json!(host.format_capabilities())),
+        Some(topic) => {
+            if let Some(description) = modules::describe(topic) {
+                return description;
+            }
+        }
+        None => {}
     }
     let mut tools = tools();
     let mut edits = edit_ops();
     let mut nodes = node_ops();
-    if let Some(topic) = op {
-        let name = aliases::canonical_topic(topic);
+    if let Some(name) = canonical {
         tools.retain(|op| op.name == name);
         edits.retain(|op| op.name == name);
         nodes.retain(|op| op.name == name);
         if tools.is_empty() && edits.is_empty() && nodes.is_empty() {
             return Err(SessionError::new(
                 SessionErrorKind::NotFound,
-                format!("unknown topic or operation {topic:?}"),
+                format!("unknown topic or operation {:?}", op.unwrap_or(name)),
             ));
         }
     }
-    let mut description =
-        serde_json::json!({ "tools": tools, "edit_ops": edits, "node_ops": nodes });
+    let mut description = json!({ "tools": tools, "edit_ops": edits, "node_ops": nodes });
     if op.is_none() {
-        description["topics"] = serde_json::json!(["primer"]);
+        description["topics"] = json!([
+            "primer",
+            "formats",
+            "std",
+            "std/fasteners",
+            "std/humanoid",
+            "std/profiles",
+        ]);
     }
     Ok(description)
 }

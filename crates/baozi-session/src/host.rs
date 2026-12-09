@@ -14,7 +14,10 @@ use baozi_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{PoseRequest, SessionControl, SessionError, SessionErrorKind};
+use crate::error::invalid;
+use crate::{
+    PoseRequest, SessionControl, SessionError, SessionErrorKind, registry::FormatCapabilities,
+};
 
 /// A named asset bundle to encode from a session scene.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -27,6 +30,10 @@ pub struct ExportSpec {
     pub format: Option<String>,
     /// Sample and bake a pose before encoding. When omitted, preserve authored animations.
     pub bake_at: Option<PoseRequest>,
+    /// OpenUSD timeline to export by name or zero-based index. Use `name:0` for a numeric name.
+    /// Select `bake_at.clip` instead when baking a static pose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip: Option<String>,
     /// Override delivery compression for this export.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compress: Option<DeliveryCompression>,
@@ -48,6 +55,13 @@ impl ExportSpec {
         }
     }
 
+    /// Selects the animation timeline for this OpenUSD output.
+    #[must_use]
+    pub fn with_clip(mut self, clip: impl Into<String>) -> Self {
+        self.clip = Some(clip.into());
+        self
+    }
+
     /// Selects the physics dialect for this OpenUSD output.
     #[must_use]
     pub const fn with_usd_physics_dialect(mut self, dialect: UsdPhysicsDialect) -> Self {
@@ -62,6 +76,39 @@ impl ExportSpec {
                 .rsplit_once('.')
                 .map(|(_, extension)| extension)
         })
+    }
+
+    pub(crate) fn validate_clip(&self, delivery: &DeliverySpec) -> Result<(), SessionError> {
+        if self.clip.is_none() {
+            return Ok(());
+        }
+        let hint = self.format_hint().unwrap_or_default();
+        if !["usd", "usda", "usdc", "usdz"]
+            .iter()
+            .any(|format| hint.eq_ignore_ascii_case(format))
+        {
+            return Err(invalid("clip requires OpenUSD output"));
+        }
+        if self.format.is_some()
+            && !hint.eq_ignore_ascii_case("usd")
+            && !self
+                .filename
+                .rsplit_once('.')
+                .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case(hint))
+        {
+            return Err(invalid(format!(
+                "export format {hint:?} requires a .{hint} filename extension"
+            )));
+        }
+        if self.bake_at.is_some() {
+            return Err(invalid(
+                "clip requires an animated OpenUSD export. Select the clip in bake_at when baking a static pose",
+            ));
+        }
+        if self.compress.or(delivery.compress).unwrap_or_default() != DeliveryCompression::None {
+            return Err(invalid("geometry compression requires glTF or GLB output"));
+        }
+        Ok(())
     }
 }
 
@@ -300,6 +347,11 @@ pub trait SessionHost: Send + Sync {
         concat!("baozi-session/core/", env!("CARGO_PKG_VERSION")).into()
     }
 
+    /// Reports the installed import and export formats for the `formats` topic.
+    fn format_capabilities(&self) -> FormatCapabilities {
+        FormatCapabilities::default()
+    }
+
     /// Returns whether this host can import the given registered format ID.
     fn supports_import_format(&self, _id: &str) -> bool {
         false
@@ -367,6 +419,11 @@ pub trait SessionHost: Send + Sync {
             ));
         }
         Ok(HostDiagnostics::default())
+    }
+
+    /// Returns whether the host's exporter honors [`ExportSpec::clip`] for OpenUSD outputs.
+    fn supports_usd_clip_selection(&self) -> bool {
+        false
     }
 
     /// Encodes a prepared scene and its sidecars in memory.

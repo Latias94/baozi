@@ -230,7 +230,9 @@ fn assert_character(source: &str, height: f64, ratio: f64) -> Scene {
 
     let height_below_chin = height - height / ratio;
     assert_leg_seeds(&scene, height_below_chin);
-    closed_sphere(&scene, "body");
+    // Solid extraction converts the +Z scene into +Y-up coordinates.
+    let min_up = closed_sphere(&scene, "body").aabb().unwrap().min[1];
+    assert!(min_up.abs() < 0.0005, "{ratio} heads: sole at {min_up} m");
     for part in ["face", "left_hand", "right_hand"] {
         let solid = closed_sphere(&scene, part);
         let instance = mesh_instance(&scene, part);
@@ -372,6 +374,37 @@ node { name: face, source: head_mesh }
         .map(|pos| pos[2])
         .fold(f64::NEG_INFINITY, f64::max);
     assert!((max - 0.24).abs() < 1e-6);
+}
+
+#[test]
+fn stylized_head_without_section_pitch_has_the_same_volume_in_each_host() {
+    let [z_up, y_up] = ["+Z", "+Y"].map(|axis| {
+        let source = format!(
+            r#"bzi 1
+option up_axis = {axis}
+use "std/humanoid" as h
+head_mesh = h.stylized_head(240mm, 0.69, 48mm)
+node {{ name: face, source: head_mesh }}
+"#
+        );
+        closed_sphere(&compile(&source), "face")
+    });
+    let z_bounds = z_up.aabb().unwrap();
+    let y_bounds = y_up.aabb().unwrap();
+    assert!(y_bounds.min[2].abs() < 1e-6, "{y_bounds:?}");
+    assert!((y_bounds.max[2] - 0.24).abs() < 1e-6, "{y_bounds:?}");
+    for (z, y) in [(0, 0), (1, 2), (2, 1)] {
+        let z_extent = z_bounds.max[z] - z_bounds.min[z];
+        let y_extent = y_bounds.max[y] - y_bounds.min[y];
+        assert!(y_extent > 0.14, "collapsed head: {y_bounds:?}");
+        assert!(
+            (z_extent - y_extent).abs() < 1e-6,
+            "{z_bounds:?}, {y_bounds:?}"
+        );
+    }
+    let volume = y_up.signed_volume();
+    assert!(volume > 0.003, "head volume {volume} m³");
+    assert!((z_up.signed_volume() - volume).abs() < 1e-9);
 }
 
 #[test]

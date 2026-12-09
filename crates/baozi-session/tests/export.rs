@@ -2,7 +2,7 @@ use baozi_core::Scene;
 use baozi_export::ExportedAssets;
 use baozi_session::{
     DeliverySpec, ExportSpec, FindingSeverity, HostDiagnostics, HostExport, MemoryStore, Session,
-    SessionControl, SessionError, SessionHost,
+    SessionControl, SessionError, SessionErrorKind, SessionHost,
 };
 use serde_json::json;
 
@@ -23,6 +23,30 @@ impl SessionHost for SilentLossHost {
             loss_occurred: true,
         })
     }
+}
+
+#[test]
+fn clip_selection_requires_explicit_host_support() {
+    let session = Session::new(MemoryStore::new()).with_host(SilentLossHost);
+    let control = SessionControl::default();
+    let edit = json!({
+        "tool":"edit", "request_id":"source", "expected_head":"force_latest",
+        "ops":[{"op":"replace_recipe","recipe":"bzi 1\nbody = box(10mm, 10mm, 10mm)\nnode { source: body }"}]
+    });
+    assert!(
+        session
+            .execute_json(&edit.to_string(), &control)
+            .unwrap()
+            .committed
+    );
+    let build = json!({
+        "tool": "build", "exports": [{"filename": "model.usdz", "clip": "action_pose"}],
+    });
+    let error = session
+        .execute_json(&build.to_string(), &control)
+        .unwrap_err();
+    assert_eq!(error.kind, SessionErrorKind::UnsupportedFeature);
+    assert!(error.message.contains("clip selection"));
 }
 
 #[test]

@@ -62,7 +62,7 @@ fn operations_match_the_registry_snapshots() {
             ),
             (
                 "tools",
-                "d1d81d3cf7f1bd9e97247b7ff51a186b183bb962279758d3ca3aac34d2435131"
+                "a96f51403870113e3d400854ddfdeb86fa0ec325e1db63708b437f148d98ab16"
             ),
         ]
     );

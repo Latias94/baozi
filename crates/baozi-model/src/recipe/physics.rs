@@ -169,7 +169,37 @@ pub struct JointAuthoringDef {
 }
 
 impl JointAuthoringDef {
+    pub(super) fn validate_actuator(&self) -> Result<(), ModelError> {
+        let Some(actuator) = &self.actuator else {
+            return Ok(());
+        };
+        if actuator
+            .gear
+            .is_some_and(|gear| !gear.is_finite() || gear == 0.0)
+        {
+            return Err(invalid("joint actuator gear must be finite and nonzero"));
+        }
+        for (field, value) in [
+            ("kp", actuator.kp),
+            ("kd", actuator.kd),
+            ("effort", actuator.effort),
+        ] {
+            if value.is_some_and(|value| !value.is_finite() || value < 0.0) {
+                return Err(invalid(&format!(
+                    "joint actuator {field} must be finite and nonnegative"
+                )));
+            }
+        }
+        if self.kind == KinematicJointKind::Fixed && actuator.mode != JointActuatorMode::Passive {
+            return Err(invalid(
+                "joint actuator mode must be passive for a fixed joint",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn lower(&self) -> Result<KinematicJoint, ModelError> {
+        self.validate_actuator()?;
         let axis = normalize(self.axis)
             .or_else(|| (self.kind == KinematicJointKind::Fixed).then_some(self.axis))
             .ok_or_else(|| invalid("joint axis must be a finite, nonzero direction"))?;
@@ -198,7 +228,7 @@ impl JointAuthoringDef {
             .transpose()?;
         if !joint.is_valid() {
             return Err(invalid(
-                "joint requires a name, finite axis, valid reference, ordered bounds, nonnegative dynamics and valid actuator settings",
+                "joint requires a name, finite axis, valid reference, ordered bounds and nonnegative dynamics",
             ));
         }
         Ok(joint)
@@ -220,10 +250,11 @@ impl JointAuthoringDef {
         if let Some(mimic) = &mut self.mimic {
             normalize_numbers([&mut mimic.multiplier, &mut mimic.offset])?;
         }
+        self.lower()?;
         if let Some(actuator) = &mut self.actuator {
             actuator.normalize()?;
         }
-        self.lower().map(|_| ())
+        Ok(())
     }
 }
 

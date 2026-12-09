@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use baozi_core::SharedBytes;
+use baozi_model::recipe::compute_build_key;
 
 use crate::artifact::{StagedArtifacts, check_filename};
 use crate::audit::{Evaluation, PreparedScene, SceneBuild};
@@ -194,6 +195,12 @@ impl Evaluation<'_, '_> {
             input_protection,
             ..
         } = prepared.build;
+        let build_key = if outputs.exports.iter().any(|spec| spec.clip.is_some()) {
+            let exports = serde_json::to_string(&outputs.exports).map_err(invalid)?;
+            compute_build_key(&build_key, &Default::default(), &exports)
+        } else {
+            build_key
+        };
         let (audit, gate_failures) = findings.finish(
             key,
             legacy_key,

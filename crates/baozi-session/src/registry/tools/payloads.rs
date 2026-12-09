@@ -60,6 +60,7 @@ pub(super) fn output_properties() -> Value {
         "renders": array(render()),
         "exports": array(object(json!({
             "filename": text(), "format": nullable(text()), "bake_at": nullable(pose()),
+            "clip": nullable(json!({"type": "string", "description": "OpenUSD timeline by name or zero-based index. Use name:0 for a numeric name."})),
             "compress": nullable(string_enum(&["none", "quantize", "meshopt"])),
             "usd_physics_dialect": {"enum": ["core", "newton", "physx"], "default": "core"},
         }), &["filename"])),
