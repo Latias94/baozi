@@ -409,6 +409,8 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 ty,
                 constant: None,
                 inexact_integer: element.inexact_integer,
+                collapsed_zero_vector: false,
+                dimensional_divisor: false,
             }));
         }
         Ok(Symbol::of(Ty::EmptyArray))
@@ -494,6 +496,10 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             )?;
             return Ok(None);
         }
+        // Parentheses around the whole division extend its span beyond the divisor.
+        let follows_division = kind == Kind::Star
+            && matches!(&left.kind, Form::Binary(Kind::Slash, _, divisor)
+                if left.span.end == divisor.span.end);
         let left = self.expression(left)?;
         let right = self.expression(right)?;
         let (Some(left), Some(right)) = (left, right) else {
@@ -501,6 +507,18 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         };
         let op = operator(kind);
         let result = type_binary(op, &left.ty, &right.ty);
+        let dimensional_right = matches!(right.ty, Ty::Number(dim) if dim != Dim::FLOAT);
+        if result.is_ok() && follows_division && (left.dimensional_divisor || dimensional_right) {
+            self.lint(
+                "bzi.ambiguous_division_chain",
+                Severity::Warning,
+                span,
+                "this quantity expression divides and multiplies from left to right",
+                Some(
+                    "Write `(a / b) * c` or `a / (b * c)` to make the intended grouping explicit.",
+                ),
+            )?;
+        }
         if result.is_ok()
             && matches!(kind, Kind::EqualEqual | Kind::NotEqual)
             && (matches!(left.ty, Ty::Number(_)) || matches!(right.ty, Ty::Number(_)))
@@ -515,6 +533,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
         }
         let mut fact = self.type_result(result, span)?;
         if let Some(fact) = &mut fact {
+            fact.dimensional_divisor = kind == Kind::Slash && dimensional_right;
             let constant = match (kind, left.constant, right.constant) {
                 (Kind::AndAnd, Some(Constant::Bool(false)), _) => Some(Constant::Bool(false)),
                 (Kind::OrOr, Some(Constant::Bool(true)), _) => Some(Constant::Bool(true)),

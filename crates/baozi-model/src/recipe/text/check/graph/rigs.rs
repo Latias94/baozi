@@ -28,7 +28,12 @@ impl Graph<'_, '_, '_> {
                 }
                 Ok(())
             }
-            WeightStrategy::BoneProximity { .. } => Ok(()),
+            WeightStrategy::BoneProximity { allowed_bones, .. } => {
+                for name in allowed_bones {
+                    self.require_weight_joint(joints, name)?;
+                }
+                Ok(())
+            }
         }
     }
 

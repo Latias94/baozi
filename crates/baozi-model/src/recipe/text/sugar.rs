@@ -120,6 +120,10 @@ pub(super) fn frame_field_alias(name: &str) -> &str {
 
 pub(super) const ALIGN_AXES: [&str; 3] = ["x", "y", "z"];
 
+pub(super) fn is_agnostic_axis(value: &Value, source: &str) -> bool {
+    matches!(value.kind, Form::Scalar(token) if token.kind == Kind::Ident && token.text(source) == "agnostic")
+}
+
 pub(super) fn signed_axis(value: &Value, source: &str) -> Option<[f64; 3]> {
     let Form::Unary(sign @ (Kind::Plus | Kind::Minus), axis) = &value.kind else {
         return None;

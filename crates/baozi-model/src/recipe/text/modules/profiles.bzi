@@ -1,6 +1,9 @@
 bzi 1
+option up_axis = agnostic
 
 # ISO 9409 interface layout with caller-supplied bolt circle and pilot dimensions.
+# The first bolt hole lies on +X at angle = 0deg. The rest advance counterclockwise
+# about the local up axis (+Z in Z-up, +Y in Y-up).
 fn iso9409_flange(pcd: length, bolt_r: length, count: uint, outer_r: length, pilot_r: length) -> profile {
     let bolt = circle(bolt_r) | translate_2d(pcd / 2, 0)
     let holes = pattern_polar_2d(bolt, count)

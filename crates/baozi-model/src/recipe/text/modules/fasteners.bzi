@@ -1,4 +1,5 @@
 bzi 1
+option up_axis = agnostic
 
 # Nominal diameter, ISO 273 medium clearance, ISO 4762 head diameter and height,
 # hex socket width and minimum depth, DIN 934 nut width and thickness,
@@ -26,7 +27,8 @@ fn bolt_clearance(m: float) -> length { metric(m)[1] }
 fn shcs_head_d(m: float) -> length { metric(m)[2] }
 fn shcs_head_h(m: float) -> length { metric(m)[3] }
 
-# The underside of the head is at Y=0, with a nominal unthreaded shank below it.
+# The underside of the head sits at up = 0 (Z=0 in +Z, Y=0 in +Y).
+# The nominal unthreaded shank extends below it.
 part shcs_bolt(m: float, shank_len: length) -> shape {
     assert shank_len > 0mm, "shank_len must be positive"
     let d = metric(m)
@@ -35,14 +37,13 @@ part shcs_bolt(m: float, shank_len: length) -> shape {
     let h = d[3]
     let socket_depth = d[5]
     body = revolve([[0, -shank_len], [r, -shank_len], [r, 0], [head_r, 0], [head_r, h], [0, h]])
-    socket = regular_polygon(6, d[4] / sqrt(3)) | extrude(2 * socket_depth) | translate(0, h, 0)
-    body | difference(socket)
+    body | cut_on(face_frame(body, top), regular_polygon(6, d[4] / sqrt(3)), depth = socket_depth)
 }
 
-part hex_nut(m: float) -> shape {
+part hex_nut(m: float, bore_clearance: length = 0mm) -> shape {
     let d = metric(m)
     # The washer bore also clears the bolt's nominal unthreaded shank.
-    difference_2d(regular_polygon(6, d[6] / sqrt(3)), circle(d[8] / 2)) | extrude(d[7])
+    difference_2d(regular_polygon(6, d[6] / sqrt(3)), circle(d[8] / 2 + bore_clearance)) | extrude(d[7])
 }
 
 part washer(m: float) -> shape {
@@ -50,12 +51,12 @@ part washer(m: float) -> shape {
     annulus(d[9] / 2, d[8] / 2) | extrude(d[10])
 }
 
-# The shoulder is at Y=0. A through hole runs below it and the head pocket above it.
-part counterbore_cutter(m: float, through_depth: length, head_extra: length) -> shape {
+# The shoulder sits at up = 0. The through bore extends below it and the head pocket above it.
+part counterbore_cutter(m: float, through_depth: length, head_extra: length, radial_clearance: length = 0.3mm) -> shape {
     assert through_depth > 0mm && head_extra >= 0mm, "through_depth must be positive and head_extra nonnegative"
     let d = metric(m)
     let r = d[1] / 2
-    let head_r = d[2] / 2 + 0.3mm
+    let head_r = d[2] / 2 + radial_clearance
     let h = d[3] + head_extra
     revolve([[0, -through_depth], [r, -through_depth], [r, 0], [head_r, 0], [head_r, h], [0, h]])
 }

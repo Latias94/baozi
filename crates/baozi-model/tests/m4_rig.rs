@@ -473,6 +473,7 @@ fn bone_proximity_breaks_ties_by_palette_index_and_handles_zero_length_bones() {
         *weights(&mut recipe) = WeightStrategy::BoneProximity {
             falloff,
             max_influences: 4,
+            allowed_bones: Vec::new(),
         };
         let model = compile(&recipe);
         let primitive = &model.scene.meshes[0].primitives[0];
@@ -490,6 +491,81 @@ fn bone_proximity_breaks_ties_by_palette_index_and_handles_zero_length_bones() {
         .find(|&vertex| primitive.positions.get_f64(vertex) == [-1.0, 1.0, 1.0])
         .unwrap();
     assert_eq!(rows(primitive).nth(vertex).unwrap(), (&[0][..], &[1.0][..]));
+}
+
+#[test]
+fn bone_proximity_filters_allowed_bone_owners_and_validates_joint_names() {
+    // The outgoing segment from the allowed branch still reaches the excluded leaf.
+    let source = r#"bzi 1
+body = box(2m, 2m, 2m)
+skeleton rig { joints: [
+    { name: leaf, parent: branch, transform: { translate: [10m, 0, 0] } },
+    { name: branch, transform: { translate: [-10m, 0, 0] } },
+    { name: remote, transform: { translate: [100m, 0, 0] } },
+] }
+node { source: body, skin: { skeleton: rig, weights: {
+    kind: bone_proximity, falloff: 2.0, max_influences: 4, allowed_bones: [branch],
+} } }
+"#;
+    use baozi_model::recipe::text::{NullResolver, check_recipe_bzi, parse_recipe_bzi};
+
+    let budget = ModelBudget::default();
+    let limits = Default::default();
+    let template = Default::default();
+    let control = CsgControl::default();
+    let parse = |source| parse_recipe_bzi(source, &budget, &limits, &template).unwrap();
+    let joint_index = |scene: &Scene, name| {
+        scene.skins[0]
+            .joints
+            .iter()
+            .position(|&id| scene[id].name.as_deref() == Some(name))
+            .unwrap() as u32
+    };
+    let parsed = parse(source);
+    let model = compile(parsed.recipe());
+    let branch = joint_index(&model.scene, "branch");
+    for row in rows(&model.scene.meshes[0].primitives[0]) {
+        assert_eq!(row, (&[branch][..], &[1.0][..]));
+    }
+    let canonical = parsed.recipe().to_canonical_json().unwrap();
+    assert!(canonical.contains(r#""allowed_bones":["branch"]"#));
+    let unfiltered_source = source.replace("[branch]", "[]");
+    let unfiltered = parse(&unfiltered_source);
+    assert!(
+        !unfiltered
+            .recipe()
+            .to_canonical_json()
+            .unwrap()
+            .contains("allowed_bones")
+    );
+    let unfiltered = compile(unfiltered.recipe());
+    let leaf = joint_index(&unfiltered.scene, "leaf");
+    assert!(
+        rows(&unfiltered.scene.meshes[0].primitives[0]).any(|(joints, _)| joints.contains(&leaf))
+    );
+
+    let invalid = source.replace("[branch]", "[branch, missing]");
+    let report = check_recipe_bzi(
+        &invalid,
+        &Default::default(),
+        &budget,
+        &limits,
+        &template,
+        control,
+        &NullResolver,
+    );
+    assert!(!report.passed());
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|item| item.message.contains("unknown joint \"missing\""))
+    );
+    assert!(
+        error(parse(&invalid).recipe())
+            .message
+            .contains("unknown joint \"missing\"")
+    );
 }
 
 fn vertex_bindings(primitive: &Primitive) -> BTreeMap<[u64; 3], BTreeSet<u32>> {

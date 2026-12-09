@@ -1,5 +1,5 @@
 use super::*;
-use crate::recipe::text::sugar::signed_axis;
+use crate::recipe::text::sugar::{is_agnostic_axis, signed_axis};
 
 impl Lowerer<'_, '_> {
     pub(super) fn lower_up_axis(
@@ -55,8 +55,7 @@ impl Lowerer<'_, '_> {
                 ));
             }
             seen = true;
-            if matches!(value.kind, Form::Scalar(token) if token.kind == Kind::Ident && token.text(self.source) == "agnostic")
-            {
+            if is_agnostic_axis(value, self.source) {
                 if imported {
                     continue;
                 }

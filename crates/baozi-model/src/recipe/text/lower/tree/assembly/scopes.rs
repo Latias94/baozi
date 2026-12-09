@@ -29,22 +29,19 @@ impl Lowerer<'_, '_> {
                 current = scope.previous;
             }
         }
-        if prefix.is_empty() {
-            self.map.replace_assembly_scope(id, previous);
-        } else {
-            self.map
-                .replace_assembly_scope(id, Some(self.assembly_prefixes.len()));
-            push(
-                &mut self.assembly_prefixes,
-                AssemblyPrefix {
-                    prefix,
-                    span,
-                    previous,
-                    skip_root_joint,
-                },
-                self.ledger,
-            )?;
-        }
+        // An explicit empty prefix still delimits names that need validation.
+        self.map
+            .replace_assembly_scope(id, Some(self.assembly_prefixes.len()));
+        push(
+            &mut self.assembly_prefixes,
+            AssemblyPrefix {
+                prefix,
+                span,
+                previous,
+                skip_root_joint,
+            },
+            self.ledger,
+        )?;
         Ok(())
     }
 

@@ -98,6 +98,42 @@ assert density_type == 2kg/m3 && damping_type * 1m * 1s == 1kg
 }
 
 #[test]
+fn mixed_division_and_multiplication_warn_only_for_ungrouped_quantities() {
+    let source = r#"bzi 1
+let span = 2m
+let a = 10kg / span * 3m
+let b = (10kg / span) * 3m
+let c = 10kg / (span * 3m)
+let d = 10.0 / 2.0 * 3.0
+let e = 10kg / 2.0 * 3.0
+let f = (10kg) / span * 2.0
+let g = 10kg / 2.0 * span
+"#;
+    let report = check(source, &NullResolver);
+    assert!(report.passed(), "{:?}", report.diagnostics);
+    let warnings: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|item| item.code == "bzi.ambiguous_division_chain")
+        .collect();
+    assert_eq!(
+        warnings
+            .iter()
+            .map(|warning| warning.location.unwrap().line)
+            .collect::<Vec<_>>(),
+        [3, 8, 9]
+    );
+    assert!(warnings.iter().all(|warning| {
+        warning.severity == TextDiagnosticSeverity::Warning
+            && warning
+                .hint
+                .as_deref()
+                .is_some_and(|hint| hint.contains("(a / b) * c") && hint.contains("a / (b * c)"))
+    }));
+    parse(source).unwrap();
+}
+
+#[test]
 fn formatter_keeps_quantity_types_tight_and_idempotent() {
     let source = r#"bzi 1
 let rho: qty < kg/m^3 > = 2kg/m3
@@ -166,6 +202,36 @@ node { source: visible }
         assert_eq!(error.code(), Some("bzi.duplicate_binding"), "{error}");
         assert_eq!(error.position.unwrap().line, 3);
     }
+}
+
+#[test]
+fn a_bound_zero_vector_in_a_length_slot_has_a_unit_hint() {
+    let source = "bzi 1\nlet z = [0, 0, 0]\nnode { translate: z }\n";
+    let report = check(source, &NullResolver);
+    let error = report
+        .diagnostics
+        .iter()
+        .find(|item| item.severity == TextDiagnosticSeverity::Error)
+        .unwrap();
+    assert_eq!(error.code, "bzi.type_mismatch");
+    assert_eq!(error.location.unwrap().line, 3);
+    assert!(
+        error
+            .hint
+            .as_deref()
+            .is_some_and(|hint| hint.contains("[0mm, 0mm, 0mm]"))
+    );
+    assert!(
+        check(
+            &source.replace("[0, 0, 0]", "[0mm, 0mm, 0mm]"),
+            &NullResolver
+        )
+        .passed()
+    );
+
+    let nonzero = check(&source.replace("[0, 0, 0]", "[1, 2, 3]"), &NullResolver);
+    assert!(!nonzero.passed());
+    assert!(nonzero.diagnostics.iter().all(|item| item.hint.is_none()));
 }
 
 struct UtilityModules {
@@ -242,6 +308,64 @@ root { source: body }
     );
 }
 
+#[test]
+fn place_on_top_requires_a_world_axis_in_agnostic_modules() {
+    struct MountModule(String);
+
+    impl SourceResolver for MountModule {
+        fn resolve(&self, id: &str) -> Result<Option<String>, ModelError> {
+            Ok((id == "mount.bzi").then(|| self.0.clone()))
+        }
+    }
+
+    for expression in [
+        "place_on_top(base, cap, 1mm)",
+        "base | place_on_top(cap, 1mm)",
+        "place_on_top { target: base, child: cap, gap: 1mm }",
+    ] {
+        let module = |axis| {
+            MountModule(format!(
+                "bzi 1\noption up_axis = {axis}\npart stack() -> shape {{\n    base = box(10mm, 10mm, 10mm)\n    cap = box(4mm, 4mm, 4mm)\n    {expression}\n}}\n"
+            ))
+        };
+        let entry = "bzi 1\nuse \"./mount.bzi\" as mount\n";
+        let report = check(entry, &module("agnostic"));
+        assert!(!report.passed(), "{report:?}");
+        assert!(
+            report.diagnostics.iter().any(|item| {
+                item.code == "bzi.agnostic_world_axis_op"
+                    && item.severity == TextDiagnosticSeverity::Error
+                    && item.message.starts_with("mount.bzi:6:")
+                    && item.message.contains("attach_socket")
+            }),
+            "{report:?}"
+        );
+        for axis in ["+Y", "+Z"] {
+            let source =
+                format!("{entry}option up_axis = {axis}\nnode {{ source: mount.stack() }}\n");
+            let parsed = parse_recipe_bzi_with_control(
+                &source,
+                &Default::default(),
+                &Default::default(),
+                &Default::default(),
+                CsgControl::default(),
+                &module(axis),
+            )
+            .unwrap();
+            let compiled = parsed
+                .compile(
+                    &source,
+                    &Default::default(),
+                    &Default::default(),
+                    &mut baozi_model::external::NoopAssetResolver,
+                    CsgControl::default(),
+                )
+                .unwrap();
+            assert_eq!(compiled.scene.mesh_instances.len(), 2);
+        }
+    }
+}
+
 const ASSEMBLY: &str = r#"bzi 1
 body = box(1m, 1m, 1m)
 assembly hand() {
@@ -315,6 +439,39 @@ fn assembly_names_are_unique_and_references_keep_their_scope() {
         assert!(error.error.message.contains(reference) && error.error.message.contains("absent"));
         let span = error.span.unwrap();
         assert_eq!(&source[span.start..span.end], "\"absent\"");
+    }
+}
+
+#[test]
+fn interpolated_assembly_names_must_be_openusd_identifiers() {
+    let assembly = r#"bzi 1
+body = box(1m, 1m, 1m)
+assembly link(part_name: string, hinge_name: string) {
+    node { name: "{part_name}", source: body, children: [
+        node { name: end, source: body, joint: { name: "{hinge_name}", kind: fixed } },
+    ] }
+}
+"#;
+    let source = |part: &str, joint: &str, prefix: &str| {
+        format!("{assembly}node {{ assembly: link({part:?}, {joint:?}), prefix: {prefix:?} }}")
+    };
+    let recipe = template(&parse(&source("mount_1", "hinge_2", "arm_")).unwrap());
+    assert_eq!(recipe["roots"][0]["name"], "arm_mount_1");
+    assert_eq!(
+        recipe["roots"][0]["children"][0]["joint"]["name"],
+        "arm_hinge_2"
+    );
+    for (part, joint, prefix, kind) in [
+        ("", "hinge", "arm_", "node"),
+        ("mount/link", "hinge", "arm_", "node"),
+        ("mount", "", "arm_", "joint"),
+        ("mount", "hinge.left", "arm_", "joint"),
+        ("mount", "hinge:left", "", "joint"),
+        ("1mount", "hinge", "", "node"),
+    ] {
+        let error = parse(&source(part, joint, prefix)).unwrap_err();
+        assert_eq!(error.code(), Some("bzi.invalid_assembly_name"), "{error}");
+        assert!(error.error.message.contains(kind), "{error}");
     }
 }
 

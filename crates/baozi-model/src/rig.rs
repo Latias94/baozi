@@ -76,13 +76,17 @@ pub enum WeightStrategy {
     /// Weight a vertex by its distance to bones in the mesh's bind space.
     /// Each joint uses its nearest outgoing bone. A leaf continues its incoming
     /// bone by one bone length, or uses its position if there is no incoming
-    /// length. After retaining the strongest influences,
+    /// length. Near-zero segments are treated as points at their head joints.
+    /// After retaining the strongest influences,
     /// normalized weights below `1e-6` are removed and the row is renormalized.
     BoneProximity {
         /// Finite inverse-distance exponent of at least one.
         falloff: f64,
         /// Maximum number of retained influences, from one to four.
         max_influences: usize,
+        /// Joint names eligible to receive weights. An empty list allows all joints.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        allowed_bones: Vec<String>,
     },
     /// Rigidly bind faces using their original semantic tags, splitting shared
     /// vertices when incident faces resolve to different joints.

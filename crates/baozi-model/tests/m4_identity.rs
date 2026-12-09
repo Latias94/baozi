@@ -24,29 +24,29 @@ fn compile(recipe: &Recipe, options: CompileOptions) -> CompiledModel {
 }
 
 #[test]
-fn m1_m2_and_m3_v1_recipe_identities_are_byte_identical() {
-    // Captured from d12d8c02 before adding M4 fields or changing option encoding.
+fn legacy_v1_recipes_canonicalize_with_explicit_y_up() {
+    // The pre-M4 recipes keep their geometry and now serialize their implicit Y-up axis.
     for (input, canonical, digest, without_csg, with_csg) in [
         (
             include_bytes!("fixtures/m4-legacy/m1.json").as_slice(),
             include_str!("fixtures/m4-legacy/m1.canonical.json"),
-            "5b11fd7e9db4cc5f73195130427be98b45d02a33feb725df1a5dfecb04457cee",
-            "71b6fb87a9352a3fae7c20d47048b55be19dc34eeef5429152a4fea0d723e058",
-            "ec1b8ece6335538493c3847ea19bea706289692119b3f5f5e4904243e9fc0b72",
+            "9c7d81a82ad32dc6c7f8d536e991e12eddf78266b651995d9f974e977dda7528",
+            "f5a01f2ce92bc33cc57ce6339b21fee19c88edbe08ead02f5ec97f7536239d40",
+            "1e17a37c485e1bfe5086282749c5539282ea85e85bedbad0ffbc25136f28f895",
         ),
         (
             include_bytes!("fixtures/m4-legacy/m2.json").as_slice(),
             include_str!("fixtures/m4-legacy/m2.canonical.json"),
-            "62102a711623ecfd06d4d98a186e22f631efe0c2d8648cd8cbd9a2d090dfa635",
-            "0623cd45637f0f9d0e9d76544976bd80fd43b40d2cb669e5aea93c1a876e6f31",
-            "b23dad8a7abb37304ecff1e147c7b8d347d4bca7f48595169f406ebaf2ec891a",
+            "a9cef4b60247d78ef7256fe94803a1e975ebedc5dfef818b9feb83861bb09815",
+            "5042c3efee4a68f0ade6fea1f08765b4b98a7e2f97152e512569a998376ef51d",
+            "6e06c699c20568433edab3c237edbde38ad82af94b4238b635ede85a92a5d511",
         ),
         (
             include_bytes!("fixtures/m4-legacy/m3.json").as_slice(),
             include_str!("fixtures/m4-legacy/m3.canonical.json"),
-            "d84e31d49e6d9c28125f203187d76585406aac931c549787f7bb8085092f9f51",
-            "d7c2883632635665244c7e03f7924136875dee15ce69ae95440b2918ffb3686c",
-            "8c414c5dbe600e2ce0361f1e6262ec44dc1f3371e228de660dffc6a0c8eae93c",
+            "8a2256c2313dc905501213e739a70755b6aaa7acf03cce9969a69fe18b7fb18b",
+            "8b6d1f47f2abca39c7b2a658e003249996240cdb72f1baaea014eefa0b1d274d",
+            "59c7b35a0dabf34d705e6daf27f9b71f8756164de5d9069a3e22893158fc4455",
         ),
     ] {
         let recipe = Recipe::from_json_bounded(input, &ModelBudget::default()).unwrap();

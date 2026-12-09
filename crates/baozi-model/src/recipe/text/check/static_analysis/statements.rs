@@ -260,10 +260,14 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     ty: expected,
                     constant,
                     inexact_integer,
+                    collapsed_zero_vector: false,
+                    dimensional_divisor: false,
                 });
             }
         } else if let Some(symbol) = fact.as_mut() {
             self.charge_ty(&symbol.ty)?;
+            symbol.collapsed_zero_vector |= matches!(&symbol.ty, Ty::Array(element, _)
+                if matches!(**element, Ty::ZeroLiteral | Ty::ZeroFloatLiteral));
             symbol.ty = symbol.ty.binding_type();
             symbol.constant = symbol.constant.and_then(|value| value.for_type(&symbol.ty));
         }
