@@ -128,6 +128,13 @@ fn convert_space_rebases_the_mating_frame_and_scales_only_local_lengths() {
     use MetadataValue::{Array, Float, Int, Map, Uint, Vec2, Vec3};
 
     let coords = |xs: &[f64]| Array(xs.iter().copied().map(Float).collect());
+    let footprint = |units| {
+        Array(vec![Array(vec![
+            coords(&[0., 0.]),
+            coords(&[0.125 * units, 0.]),
+            coords(&[0., 0.5 * units]),
+        ])])
+    };
     let key = "baozi_mating_relations_v1";
     let record = MetadataMap::from([
         ("reference_node".into(), Uint(3)),
@@ -140,6 +147,7 @@ fn convert_space_rebases_the_mating_frame_and_scales_only_local_lengths() {
         ("v_axis_local".into(), Vec3([0.0, 1.0, 0.0])),
         ("footprint_min_uv".into(), Vec2([-0.25, -0.5])),
         ("footprint_max_uv".into(), coords(&[0.125, 1.0])),
+        ("footprint_polygons_uv".into(), footprint(1.0)),
         ("expected_gap_meters".into(), Float(0.00025)),
         ("band_tolerance_meters".into(), Float(0.0002)),
     ]);
@@ -181,6 +189,7 @@ fn convert_space_rebases_the_mating_frame_and_scales_only_local_lengths() {
                 panic!("missing relation")
             };
             for (field, expected) in [
+                ("footprint_polygons_uv", footprint(units)),
                 ("plane_point_local", coords(&point)),
                 ("plane_normal_local", coords(&normal)),
                 ("u_axis_local", coords(&u)),

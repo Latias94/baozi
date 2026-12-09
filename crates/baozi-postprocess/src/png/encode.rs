@@ -15,18 +15,55 @@ const DISTANCE_BASE: [usize; 30] = [
     2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
 ];
 
+struct Layout {
+    row_bytes: usize,
+    block_bytes: usize,
+    output_bytes: usize,
+}
+
+impl Layout {
+    fn new([width, height]: [usize; 2]) -> Option<Self> {
+        let row_bytes = width.checked_mul(4)?;
+        let stride = row_bytes.checked_add(1)?;
+        let rows_per_block = MAX_BLOCK / stride;
+        if width == 0 || height == 0 || rows_per_block == 0 || height > i32::MAX as usize {
+            return None;
+        }
+        // PNG and zlib headers plus a stored block fallback for every batch.
+        let output_bytes = height
+            .checked_mul(stride)?
+            .checked_add(height.div_ceil(rows_per_block).checked_mul(6)?)?
+            .checked_add(67)?;
+        (output_bytes <= u32::MAX as usize).then_some(Self {
+            row_bytes,
+            block_bytes: height.min(rows_per_block) * stride,
+            output_bytes,
+        })
+    }
+}
+
+pub(crate) fn rgba8_encode_work_bytes(size: [usize; 2]) -> Option<usize> {
+    let layout = Layout::new(size)?;
+    // Allow for the replacement allocation when shrinking the encoded output.
+    layout
+        .output_bytes
+        .checked_mul(2)?
+        .checked_add(layout.block_bytes + WINDOW * size_of::<u16>())
+}
+
 pub(crate) fn encode_rgba8(
     [width, height]: [usize; 2],
     pixels: &[u8],
     context: &PassContext<'_>,
 ) -> Result<Vec<u8>, PostProcessError> {
-    let row_bytes = width * 4;
-    let stride = row_bytes + 1;
-    let rows_per_block = MAX_BLOCK / stride;
-    let max_block_bytes = height.min(rows_per_block) * stride;
-    // Reserve for the PNG and zlib headers and a stored block fallback for every batch.
+    let Layout {
+        row_bytes,
+        block_bytes,
+        output_bytes,
+    } = Layout::new([width, height])
+        .ok_or_else(|| PostProcessError::invalid("unsupported RGBA8 PNG dimensions"))?;
     let mut output = Vec::new();
-    output.try_reserve_exact(67 + height * stride + height.div_ceil(rows_per_block) * 6)?;
+    output.try_reserve_exact(output_bytes)?;
     output.extend_from_slice(SIGNATURE);
     let ihdr = start_chunk(&mut output, b"IHDR", 13);
     output.extend_from_slice(&(width as u32).to_be_bytes());
@@ -41,7 +78,7 @@ pub(crate) fn encode_rgba8(
     matches.try_reserve_exact(WINDOW)?;
     matches.resize(WINDOW, NO_MATCH);
     let mut block = Vec::new();
-    block.try_reserve_exact(max_block_bytes)?;
+    block.try_reserve_exact(block_bytes)?;
     let mut adler = Adler32 {
         sum: 1,
         weighted: 0,
@@ -52,7 +89,7 @@ pub(crate) fn encode_rgba8(
         filter_row(row, prior, &mut block);
         prior = row;
         let last = index + 1 == height;
-        if block.len() == max_block_bytes || last {
+        if block.len() == block_bytes || last {
             writer.block(&block, last, &mut matches, context)?;
             adler.update(&block);
             block.clear();

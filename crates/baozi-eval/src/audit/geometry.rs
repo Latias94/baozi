@@ -205,11 +205,6 @@ fn audit_texture_attributes(
         })
     {
         let (severity, reason, hint) = match source_format {
-            AuditSourceFormat::Usd => (
-                AuditSeverity::Info,
-                " OpenUSD has no standard glTF-style vertex tangent attribute.",
-                None,
-            ),
             AuditSourceFormat::Obj => (
                 AuditSeverity::Info,
                 " Wavefront OBJ has no standard vertex tangent attribute.",

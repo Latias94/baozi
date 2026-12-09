@@ -1,10 +1,11 @@
 use std::cmp::Reverse;
 
-use baozi_core::NodeId;
+use baozi_core::{NodeId, Scene};
 
 use crate::occurrence::MeshSources;
 use crate::{ScenePose, WidePose};
 
+use super::super::kinematic_sweep::movement::RigidClusterId;
 use super::ContactAuditConfig;
 use super::classify;
 use super::control::{self, BudgetLimit, Stop, Work, WorkResult};
@@ -26,7 +27,7 @@ pub(super) fn run(
     sources: MeshSources<'_>,
     (pose, wide): (&ScenePose, &WidePose<'_>),
     units: f64,
-    (config, movable_nodes): (&ContactAuditConfig, Option<&[bool]>),
+    (config, node_clusters): (&ContactAuditConfig, Option<&[RigidClusterId]>),
     analysis: &mut ContactAnalysis,
     observer: &mut PairObserver<'_>,
     work: &mut Work<'_>,
@@ -110,17 +111,20 @@ pub(super) fn run(
         )
     })?;
     let capacity = prepare_details(sources, config, analysis, reserve, work)?;
-    let classified = classify_pairs(
-        &bodies,
+    classify_pairs(
+        (sources.scene, &bodies),
         config,
         analysis,
         &mut relations,
-        (capacity, &filters, reserve, movable_nodes),
+        (capacity, &filters, reserve, node_clusters),
         observer,
         work,
-    );
-    analysis.report.diagnostics.mating_budget_exceeded = relations.budget_exceeded;
-    classified?;
+    )?;
+    relations.finish(
+        !analysis.extraction_incomplete,
+        &mut analysis.report.diagnostics,
+        work,
+    )?;
     finish_floating(&bodies, analysis, work)?;
     finish_details(analysis, capacity, work)?;
     analysis.report.triangle_checks = work.triangle_checks;
@@ -152,23 +156,28 @@ fn workspace(bodies: &[Body], work: &mut Work<'_>) -> WorkResult<usize> {
 }
 
 fn classify_pairs(
-    bodies: &[Body],
+    (scene, bodies): (&Scene, &[Body]),
     config: &ContactAuditConfig,
     analysis: &mut ContactAnalysis,
     relations: &mut Relations,
-    (capacity, filters, reserve, movable_nodes): (usize, &[[NodeId; 2]], usize, Option<&[bool]>),
+    (capacity, filters, reserve, node_clusters): (
+        usize,
+        &[[NodeId; 2]],
+        usize,
+        Option<&[RigidClusterId]>,
+    ),
     observer: &mut PairObserver<'_>,
     work: &mut Work<'_>,
 ) -> WorkResult<()> {
     let mut checks_exhausted = false;
-    let stays_static = |body: ContactBody| {
-        !body.deformed
-            && body.node.is_some_and(|id| {
-                movable_nodes.and_then(|nodes| nodes.get(id.index())) == Some(&false)
-            })
+    let cluster = |body: ContactBody| {
+        let cluster = node_clusters?.get(body.node?.index())?;
+        let skinned = body.instance.is_some_and(|id| scene[id].skin.is_some());
+        // With no shared ID, this occurrence acts as a singleton and is always tested.
+        (!body.deformed && !skinned).then_some(*cluster)
     };
     for (left, body_a) in bodies.iter().enumerate() {
-        let static_a = stays_static(analysis.report.bodies[left]);
+        let cluster_a = cluster(analysis.report.bodies[left]);
         for (right, body_b) in bodies.iter().enumerate().skip(left + 1) {
             work.step()?;
             if body_a.link.is_some() && body_a.link == body_b.link {
@@ -186,8 +195,8 @@ fn classify_pairs(
                 retain(&mut analysis.report.pairs, capacity, report);
                 continue;
             }
-            // Keep authored filter counts across poses. Rest already classified static peers.
-            if static_a && stays_static(analysis.report.bodies[right]) {
+            // Keep authored filter counts across poses. Rest already tested rigid peers.
+            if cluster_a.is_some() && cluster_a == cluster(analysis.report.bodies[right]) {
                 continue;
             }
             let mut report = ContactPairReport::new(left, right);
@@ -225,6 +234,12 @@ fn classify_pairs(
             if report.classification == ContactClassification::NearGap && !report.exempted_mating {
                 analysis.report.non_exempted_near_gaps += 1;
             }
+            relations.observe_non_contact_pair(
+                nodes,
+                [body_a, body_b],
+                report.classification,
+                work,
+            )?;
             let links = [body_a.link, body_b.link];
             analysis.record_pair(&report, links);
             analysis.report.status_counts.record(report.classification);
@@ -511,7 +526,7 @@ mod tests {
         let mut pair_work = Work::new(scratch, 100, None);
         assert!(
             classify_pairs(
-                &bodies,
+                (&scene, &bodies),
                 &ContactAuditConfig::default(),
                 &mut analysis,
                 &mut Relations::default(),

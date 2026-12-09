@@ -176,6 +176,8 @@ pub struct ContactDiagnostics {
     pub invalid_mating_exemptions: usize,
     /// Physically eligible pairs for which active deformation prevents mating exemptions.
     pub deformed_mating_pairs: usize,
+    /// Metadata declarations with evaluated leaf pairs and no successful mating exemption.
+    pub stale_mating_relations: usize,
     /// Whether a work or memory limit interrupted mating preparation or matching.
     pub mating_budget_exceeded: bool,
 }

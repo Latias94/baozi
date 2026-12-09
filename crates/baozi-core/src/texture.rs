@@ -1,6 +1,20 @@
 use crate::SharedBytes;
 use crate::{ImageId, MetadataMap, SamplerId, TextureId, Vec2};
 
+/// The direction encoded by the Y component of a tangent-space normal map.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum NormalMapHandedness {
+    /// No source convention was recorded.
+    #[default]
+    Unknown,
+    /// Positive Y uses the OpenGL and glTF convention.
+    OpenGl,
+    /// Y is inverted relative to the OpenGL convention.
+    DirectX,
+}
+
 /// An image resource shared by one or more textures.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -14,6 +28,9 @@ pub struct Image {
     pub metadata: MetadataMap,
     /// Zero-based object index in the source glTF document, when retained.
     pub source_index: Option<u32>,
+    /// Recorded normal-map convention of these pixels, shared by every texture using the image.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub normal_handedness: NormalMapHandedness,
 }
 
 impl Image {
@@ -24,6 +41,7 @@ impl Image {
             data,
             metadata: MetadataMap::new(),
             source_index: None,
+            normal_handedness: NormalMapHandedness::Unknown,
         }
     }
 
@@ -719,6 +737,28 @@ impl TextureChannelSwizzle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn serialized_images_accept_missing_normal_handedness() {
+        let mut image = Image::new(ImageData::External {
+            uri: "normal.png".into(),
+            media_type: None,
+        });
+        image.normal_handedness = NormalMapHandedness::DirectX;
+        let mut wire = serde_json::to_value(&image).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Image>(wire.clone()).unwrap(),
+            image
+        );
+        wire.as_object_mut().unwrap().remove("normal_handedness");
+        assert_eq!(
+            serde_json::from_value::<Image>(wire)
+                .unwrap()
+                .normal_handedness,
+            NormalMapHandedness::Unknown,
+        );
+    }
 
     #[test]
     fn srgb_transfer_uses_the_linear_and_power_branches() {

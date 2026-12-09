@@ -5,6 +5,7 @@ use super::extract::Body;
 use super::math::{Bounds, Point, cross, dot, norm, normalize, sub};
 use super::mating::{Active, Relations};
 use super::occupancy;
+use super::planar_patch::PlanarPatch;
 use super::report::{
     ContactAnalysis,
     ContactClassification::{self, Contact, Intersecting, NearGap, Unknown},
@@ -159,6 +160,11 @@ fn penetration(
 ) -> WorkResult<Option<Point>> {
     let bounds = a.bounds.into_iter().chain(b.bounds).reduce(Bounds::union);
     report.error_bound_m = bounds.map_or(0.0, Bounds::error_bound);
+    if let Some(patch) = PlanarPatch::between([a, b])
+        && let Ok(witness) = patch.witness([a, b], work)?
+    {
+        return Ok(witness);
+    }
     let flush_epsilon = if a.has_f32_positions || b.has_f32_positions {
         let max_abs_coord = bounds.map_or(1.0, Bounds::max_abs_coord).max(1.0);
         let vertex_roundoff = f64::from(f32::EPSILON) * max_abs_coord;
@@ -447,8 +453,14 @@ fn attribute_zones(
     let mut marked_b = zone_marks(b, work)?;
     let mut found = false;
     let proof_radius = active.proof_radius;
+    let prove_all_zones = active.is_active();
     a.tree
         .visit_pairs(&b.tree, limit, work, |left, right, work| {
+            // Each triangle needs one witness to mark its zone. Mating proof, when
+            // requested, must instead inspect every candidate witness.
+            if !prove_all_zones && marked_a[left] != 0 && marked_b[right] != 0 {
+                return Ok(());
+            }
             let (a, b) = (&a.triangles[left], &b.triangles[right]);
             let lower = a.bounds.distance_lower(b.bounds);
             if lower > limit {
@@ -525,6 +537,9 @@ fn attribute_zones(
     };
     apply_zone_marks(a, &marked_a, mark, analysis, work)?;
     apply_zone_marks(b, &marked_b, mark, analysis, work)?;
+    if report.exempted_mating {
+        active.record_exemption(work)?;
+    }
     work.release(marked_a);
     work.release(marked_b);
     Ok(())

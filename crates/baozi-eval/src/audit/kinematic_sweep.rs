@@ -15,7 +15,7 @@ const INTERSECTION_MESSAGE_BYTES: usize = 512;
 
 mod diagnostics;
 mod halton;
-mod movement;
+pub(super) mod movement;
 mod pose_label;
 
 use movement::are_direct_joint_neighbors;
@@ -142,9 +142,10 @@ pub struct KinematicSweepReport {
 /// without repeating its endpoint. With three or more and combination checks enabled, the sweep
 /// checks rest first, then samples each axis's limits and midpoint with other axes at clamped
 /// zero, and a deterministic Halton sequence up to the pose budget. Missing prismatic limits
-/// leave the report incomplete. Later poses skip physical tests between two static bodies.
+/// leave the report incomplete. Later poses skip checks between undeformed, unskinned bodies in the
+/// same rigid cluster. Each non-fixed joint starts a cluster, and roots share the world cluster.
 ///
-/// The joint pair count, pose count, and storage are admitted before any pose is evaluated.
+/// The joint pair count, pose count, and sampling storage are admitted before evaluating poses.
 /// Retained intersections share the memory budget with the pose and current contact audit.
 /// Contact limits apply at each sample, and missing intersection details leave the report incomplete.
 /// A rest-only sweep exposes a warning via [`KinematicSweepReport::no_joints_warning`].
@@ -283,7 +284,7 @@ pub fn analyze_kinematic_sweep<'scene>(
 
     let mut pose = ScenePose::default();
     let mut couplings = JointCouplings::new(scene, cancellation)?;
-    let mut movable_nodes = Vec::new();
+    let mut rigid_clusters = None;
     let mut sampled_state = Vec::new();
     if storage.followers != 0 {
         sampled_state.try_reserve_exact(storage.followers + moved_joints)?;
@@ -291,16 +292,21 @@ pub fn analyze_kinematic_sweep<'scene>(
     let mut sample = |values: &[(&'scene str, f64)]| -> Result<bool, EvalError> {
         check_cancelled(cancellation)?;
         let at_rest = report.pose_evaluations == 0;
-        if !at_rest && movable_nodes.is_empty() {
-            if movement::bytes(scene).is_none_or(|bytes| bytes > contact_bytes) {
-                report.mark_incomplete(|| {
-                    "movable nodes exceed the contact audit memory budget".into()
-                });
+        if !at_rest && rigid_clusters.is_none() {
+            // Build clusters after the rest audit and charge only the retained table thereafter.
+            let over_budget = "rigid clusters exceed the contact audit memory budget";
+            if movement::traversal_bytes(scene).is_none_or(|bytes| bytes > contact_bytes) {
+                report.mark_incomplete(|| over_budget.into());
                 return Ok(false);
             }
-            // Leave rest's contact budget intact. Only the mask stays live during later audits.
-            movable_nodes = movement::movable_nodes(scene, cancellation)?;
-            contact_bytes -= movable_nodes.capacity() * size_of::<bool>();
+            let clusters = movement::rigid_clusters(scene, cancellation)?;
+            let bytes = clusters.capacity() * size_of::<movement::RigidClusterId>();
+            let Some(remaining) = contact_bytes.checked_sub(bytes) else {
+                report.mark_incomplete(|| over_budget.into());
+                return Ok(false);
+            };
+            contact_bytes = remaining;
+            rigid_clusters = Some(clusters);
         }
         evaluate_joint_pose_into(
             scene,
@@ -337,10 +343,7 @@ pub fn analyze_kinematic_sweep<'scene>(
             scene,
             &pose,
             &config.contacts,
-            (
-                contact_bytes,
-                (!at_rest).then_some(movable_nodes.as_slice()),
-            ),
+            (contact_bytes, rigid_clusters.as_deref()),
             observer,
             report.collider_proxy_seals_cavity.is_none(),
             cancellation,

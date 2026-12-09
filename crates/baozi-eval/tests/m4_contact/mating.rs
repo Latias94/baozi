@@ -317,12 +317,105 @@ fn top_level_and_gltf_extras_metadata_have_the_same_default_mating_band() {
             assert_eq!(pair.classification, ContactClassification::NearGap);
             assert_eq!(pair.exempted_mating, within_band, "extras: {extras}");
             assert!(!has_finding(&audit, "contact.mating_invalid"));
+            assert_eq!(
+                has_finding(&audit, "contacts.stale_mating_relation"),
+                !within_band,
+                "extras: {extras}"
+            );
 
             config.contacts.read_scene_metadata_exemptions = false;
             let audit = audit_scene(&scene, &config, None, None).unwrap();
             assert!(!only_pair(audit.contacts.as_ref().unwrap()).exempted_mating);
             assert_finding(&audit, "contact.near_gap", AuditSeverity::Info);
         }
+    }
+}
+
+#[test]
+fn stale_metadata_tracks_declarations_independently_of_pair_retention() {
+    use MetadataValue::{Array, Float, Map};
+
+    for (gap, state, expected_stale) in [
+        (0.0, ContactClassification::Contact, 2),
+        (GAP, ContactClassification::NearGap, 1),
+        (-0.001, ContactClassification::Intersecting, 2),
+        (0.1, ContactClassification::Disjoint, 2),
+    ] {
+        let (mut scene, [target, child]) = horizontal_pair(gap);
+        let mut stale = metadata_record(scene[target].node, scene[child].node);
+        stale.insert("expected_gap_meters".into(), Float(GAP * 2.0));
+        let valid_at_gap = metadata_record(scene[target].node, scene[child].node);
+        scene.metadata.insert(
+            METADATA_KEY.into(),
+            Array(vec![Map(stale), Map(valid_at_gap)]),
+        );
+        let mut config = contact_audit_config();
+        config.contacts.max_reported_pairs = 0;
+        let audit = audit_scene(&scene, &config, None, None).unwrap();
+        let contacts = audit.contacts.as_ref().unwrap();
+        assert!(contacts.pairs.is_empty());
+        let counts = contacts.status_counts;
+        let count = match state {
+            ContactClassification::Contact => counts.contact,
+            ContactClassification::NearGap => counts.near_gap,
+            ContactClassification::Intersecting => counts.intersecting,
+            _ => counts.disjoint,
+        };
+        assert_eq!(count, 1, "gap {gap}");
+        assert_eq!(
+            contacts.diagnostics.stale_mating_relations, expected_stale,
+            "gap {gap}"
+        );
+        assert_finding(
+            &audit,
+            "contacts.stale_mating_relation",
+            AuditSeverity::Warning,
+        );
+
+        let child_node = scene[child].node;
+        scene[child_node].visible = false;
+        let audit = audit_scene(&scene, &config, None, None).unwrap();
+        assert!(!has_finding(&audit, "contacts.stale_mating_relation"));
+    }
+}
+
+#[test]
+fn metadata_polygon_footprints_reject_concave_notches_and_accept_band_margin() {
+    let (mut scene, [target, child]) = horizontal_pair(GAP);
+    let record = metadata_record(scene[target].node, scene[child].node);
+    let polygon = |points: &[[f64; 2]]| {
+        MetadataValue::Array(points.iter().copied().map(float_array).collect())
+    };
+    let notch = polygon(&[
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [1.0, 0.2],
+        [0.2, 0.2],
+        [0.2, 1.0],
+        [0.0, 1.0],
+    ]);
+    let near_edge = |x| polygon(&[[x, 0.2], [0.8, 0.2], [0.8, 0.8], [x, 0.8]]);
+    for (polygons, exempted, invalid) in [
+        (vec![notch.clone()], false, false),
+        (vec![notch.clone(), near_edge(0.2501)], true, false),
+        (vec![notch, near_edge(0.2503)], false, false),
+        (vec![polygon(&[[0.0, 0.0], [1.0, 0.0]])], false, true),
+    ] {
+        let mut record = record.clone();
+        record.insert(
+            "footprint_polygons_uv".into(),
+            MetadataValue::Array(polygons),
+        );
+        set_metadata(&mut scene, false, record);
+        let audit = audit_scene(&scene, &contact_audit_config(), None, None).unwrap();
+        let pair = only_pair(audit.contacts.as_ref().unwrap());
+        assert_eq!(pair.classification, ContactClassification::NearGap);
+        assert_eq!(pair.exempted_mating, exempted);
+        assert_eq!(has_finding(&audit, "contact.mating_invalid"), invalid);
+        assert_eq!(
+            has_finding(&audit, "contacts.stale_mating_relation"),
+            !exempted && !invalid
+        );
     }
 }
 

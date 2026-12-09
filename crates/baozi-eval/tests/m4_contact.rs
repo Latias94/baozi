@@ -13,6 +13,7 @@ mod m4_contact {
     mod mating;
     mod mating_regions;
     mod occupancy;
+    mod planar_patch;
     mod pose;
     mod preview;
     mod report;

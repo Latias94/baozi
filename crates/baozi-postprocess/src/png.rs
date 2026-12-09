@@ -5,11 +5,11 @@ use std::borrow::Cow;
 
 mod deflate;
 mod encode;
-pub(crate) use encode::encode_rgba8;
+pub(crate) use encode::{encode_rgba8, rgba8_encode_work_bytes};
 #[cfg(test)]
 mod tests;
 
-const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+pub(crate) const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 /// Reads the dimensions from a supported PNG header, without decoding the image.
 pub fn dimensions(bytes: &[u8]) -> Option<[u32; 2]> {

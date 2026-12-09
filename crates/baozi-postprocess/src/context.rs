@@ -128,7 +128,7 @@ pub struct PostProcessBudget {
     /// Maximum total output indices in one weld pass or one `unify_primitive` call.
     /// Triangulation uses this limit for triangles created from polygons, at three indices each.
     pub max_indices: usize,
-    /// Maximum estimated additional bytes for weld, triangulation, and tangent buffers.
+    /// Maximum estimated additional bytes for passes that account for working and output buffers.
     pub max_memory_bytes: usize,
     /// Maximum work units for closed-shell nesting analysis in each logical mesh.
     pub max_nesting_work: usize,

@@ -663,6 +663,70 @@ fn sweep_checks_static_pairs_only_at_rest_and_retains_moving_pairs() {
 }
 
 #[test]
+fn sweep_checks_rigid_link_pairs_only_at_rest_and_keeps_mimic_collisions() {
+    let mut scene = Scene::new();
+    let base = scene.add_root_node(named_node("base"));
+    let panel = scene.add_root_node(joint_node("panel", KinematicJointKind::Fixed, [0.0; 3]));
+    let mut torso = joint_node("torso", KinematicJointKind::Prismatic, [0.0, 0.0, 1.0]);
+    torso.joint.as_mut().unwrap().limits = Some(JointLimits::new(0.125, 0.25));
+    let torso = scene.add_child_node(base, torso).unwrap();
+    // A child can appear before its parent in the node arena.
+    scene.roots.retain(|&root| root != panel);
+    scene[panel].parent = Some(torso);
+    scene[torso].children.push(panel);
+
+    let mut brace = named_node("brace");
+    brace.rigid_body = Some(rigid_body());
+    let brace = scene.add_child_node(torso, brace).unwrap();
+    let mut follower = joint_node("follower", KinematicJointKind::Prismatic, [0.0, 1.0, 0.0]);
+    follower.joint.as_mut().unwrap().mimic = Some(JointMimic {
+        joint: "torso".into(),
+        multiplier: 1.0,
+        offset: 0.0,
+    });
+    let follower = scene.add_child_node(torso, follower).unwrap();
+    for (node, min, max) in [
+        (panel, [0.0; 3], [1.0; 3]),
+        (brace, [0.5; 3], [1.5; 3]),
+        (follower, [-0.5, 0.125, 0.25], [0.25, 0.5, 0.75]),
+    ] {
+        attach_box(&mut scene, node, min, max, CollisionRole::Visual);
+    }
+    let config = KinematicSweepConfig {
+        samples_per_joint: 2,
+        ..Default::default()
+    };
+    let all_poses = [
+        "rest",
+        "follower=0.1250,torso=0.1250",
+        "follower=0.2500,torso=0.2500",
+    ];
+    for filters in [vec![], vec![[panel, brace]]] {
+        let filtered = !filters.is_empty();
+        scene.collision_filter_pairs = filters;
+        let report = analyze_kinematic_sweep(&scene, &config, None).unwrap();
+        assert!(!report.passed && !report.incomplete, "{report:?}");
+        assert_eq!(report.pose_evaluations, all_poses.len());
+        assert_eq!(report.filtered_pairs, if filtered { 3 } else { 0 });
+        let poses = |pair| {
+            report
+                .collisions
+                .iter()
+                .filter(|hit| [hit.node_a, hit.node_b] == pair || [hit.node_b, hit.node_a] == pair)
+                .map(|hit| hit.pose_label.as_str())
+                .collect::<Vec<_>>()
+        };
+        let rigid_pair_poses: &[_] = if filtered { &[] } else { &["rest"] };
+        assert_eq!(poses([panel, brace]), rigid_pair_poses);
+        assert_eq!(poses([panel, follower]), all_poses);
+        assert_eq!(
+            report.collisions.len(),
+            rigid_pair_poses.len() + all_poses.len()
+        );
+    }
+}
+
+#[test]
 fn sweep_keeps_skinned_geometry_on_a_static_node() {
     let mut scene = Scene::new();
     let base = scene.add_root_node(named_node("base"));

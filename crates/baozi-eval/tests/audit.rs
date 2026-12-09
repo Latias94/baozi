@@ -349,12 +349,7 @@ fn source_format_only_relaxes_its_missing_geometry_attributes() {
         (AuditSourceFormat::Other, Warning, Warning, None),
         (AuditSourceFormat::ThreeMf, Info, Warning, None),
         (AuditSourceFormat::Stl, Info, Warning, None),
-        (
-            AuditSourceFormat::Usd,
-            Warning,
-            Info,
-            Some("OpenUSD has no standard glTF-style vertex tangent attribute."),
-        ),
+        (AuditSourceFormat::Usd, Warning, Warning, None),
         (
             AuditSourceFormat::Obj,
             Warning,

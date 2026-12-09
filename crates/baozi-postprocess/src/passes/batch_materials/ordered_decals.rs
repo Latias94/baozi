@@ -1,7 +1,7 @@
 use baozi_core::{MeshInstanceId, Primitive, Scene};
 
 use super::{
-    MergeRules, PassContext, Placement, PlacementEdit, PlacementGroup, PlacementScope,
+    ExtentLimit, MergeRules, PassContext, Placement, PlacementEdit, PlacementGroup, PlacementScope,
     PositionPrecision, PostProcessError, checkpoint, is_triangle_draw, same_metadata,
 };
 use crate::passes::{
@@ -39,6 +39,7 @@ pub(super) fn stage_placements(
     rules: &MergeRules<'_>,
     materials: &[bool],
     position_precision: PositionPrecision,
+    extent: Option<ExtentLimit<'_>>,
     edits: &mut Vec<PlacementEdit>,
     context: &PassContext<'_>,
 ) -> Result<(), PostProcessError> {
@@ -68,7 +69,7 @@ pub(super) fn stage_placements(
                 });
             if !same_group {
                 if group.placements.len() > 1 {
-                    group.stage(scene, rules, materials, edits, context)?;
+                    group.stage(scene, rules, materials, extent, edits, context)?;
                 }
                 group.placements.clear();
             }
@@ -78,7 +79,7 @@ pub(super) fn stage_placements(
             }
         }
         if group.placements.len() > 1 {
-            group.stage(scene, rules, materials, edits, context)?;
+            group.stage(scene, rules, materials, extent, edits, context)?;
         }
     }
     Ok(())

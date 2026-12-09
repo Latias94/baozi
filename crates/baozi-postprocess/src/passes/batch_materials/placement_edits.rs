@@ -4,7 +4,7 @@ use baozi_core::{
     AuthoredTransform64, LogicalMesh, MeshId, MeshInstanceId, Node, NodeId, Primitive, Scene,
 };
 
-use super::{DrawBatches, MergeRules, Placement, PlacementGroup, PlacementScope};
+use super::{DrawBatches, ExtentLimit, MergeRules, Placement, PlacementGroup, PlacementScope};
 use crate::passes::{
     optimize_meshes::{assign_ids, compact_arenas},
     pretransform::BakeTransform,
@@ -27,6 +27,7 @@ impl PlacementGroup {
         scene: &Scene,
         rules: &MergeRules<'_>,
         packed_blends: &[bool],
+        extent: Option<ExtentLimit<'_>>,
         edits: &mut Vec<PlacementEdit>,
         context: &PassContext<'_>,
     ) -> Result<(), PostProcessError> {
@@ -34,12 +35,18 @@ impl PlacementGroup {
         let mut parents = reserved(count)?;
         parents.extend(0..count);
         let mut positions = reserved(count)?;
+        let mut extents = extent
+            .map(|limit| reserved(count).map(|bounds| (limit, bounds)))
+            .transpose()?;
         let mut batches = DrawBatches::new(packed_blends);
         for (source, placement) in self.placements.iter().enumerate() {
             let Some(draws) = bake_draws(placement, scene, self.position_precision, context)?
             else {
                 return Ok(());
             };
+            if let Some((limit, bounds)) = &mut extents {
+                bounds.push(limit.bounds(scene, placement, self.scope, &draws, context)?);
+            }
             let mut surface = PositionSet::new(self.position_precision);
             for draw in &draws {
                 let rows = match draw {
@@ -57,6 +64,16 @@ impl PlacementGroup {
                     if a == b {
                         return Ok(true);
                     }
+                    if let Some((limit, bounds)) = &extents {
+                        let skin_owner = matches!(self.scope, PlacementScope::Skin(_))
+                            .then(|| scene[self.placements[a.min(b)].id].node);
+                        if !bounds[a]
+                            .zip(bounds[b])
+                            .is_some_and(|(a, b)| limit.fits(a.union(b), skin_owner))
+                        {
+                            return Ok(false);
+                        }
+                    }
                     let [a, b] = positions
                         .get_disjoint_mut([a, b])
                         .expect("distinct component roots");
@@ -69,6 +86,10 @@ impl PlacementGroup {
                         let (keep, absorb) = (a.min(b), a.max(b));
                         let absorbed_positions = std::mem::take(&mut positions[absorb]);
                         positions[keep].extend(absorbed_positions, context)?;
+                        if let Some((_, bounds)) = &mut extents {
+                            bounds[keep] =
+                                bounds[keep].zip(bounds[absorb]).map(|(a, b)| a.union(b));
+                        }
                         parents[absorb] = keep;
                     }
                 }

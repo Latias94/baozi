@@ -5,6 +5,7 @@ use baozi_core::{CancellationToken, GeometryRoleFilter, NodeId, Scene};
 use crate::occurrence::{LabelBudget, Labels, MeshSources, contact_owner};
 use crate::{EvalError, ScenePose, WidePose, check_cancelled, checkpoint};
 
+use super::kinematic_sweep::movement::RigidClusterId;
 use super::{AuditReport, AuditSeverity};
 
 mod bvh;
@@ -18,6 +19,7 @@ pub(super) mod mass;
 mod math;
 mod mating;
 mod occupancy;
+mod planar_patch;
 mod predicates;
 mod report;
 mod shells;
@@ -67,6 +69,8 @@ pub struct ContactAuditConfig {
     pub mating_exemptions: Vec<ContactMatingExemption>,
     /// Reads `baozi_mating_relations_v1` from scene metadata and glTF `extras`. Enabled by default.
     pub read_scene_metadata_exemptions: bool,
+    /// Overrides automatic collider selection with an explicit geometry role filter.
+    pub role_filter: Option<GeometryRoleFilter>,
 }
 
 impl Default for ContactAuditConfig {
@@ -84,16 +88,17 @@ impl Default for ContactAuditConfig {
             max_memory_bytes: 64 * 1024 * 1024,
             mating_exemptions: Vec::new(),
             read_scene_metadata_exemptions: true,
+            role_filter: None,
         }
     }
 }
 
 /// Analyzes contacts at the authored rest pose, irrespective of the audit opt-in flag.
 ///
-/// Each link contributes its explicit collision instances when it has any, or its structural
-/// visual instances otherwise. Imported robotics attachments use their source collision roles.
-/// The selected instances use inherited visibility. The audit compares distinct links, so
-/// overlapping pieces of one rigid link's collision shape are allowed.
+/// By default each link contributes its explicit collision instances when it has any, or its
+/// structural visual instances otherwise. Imported robotics attachments use their source roles.
+/// [`ContactAuditConfig::role_filter`] selects roles directly. The selected instances use inherited
+/// visibility. The audit compares distinct links, allowing overlapping pieces of one link.
 ///
 /// Returns an error for cancellation, invalid thresholds, or incompatible scene data. The report
 /// records budget exhaustion as incomplete analysis.
@@ -138,7 +143,7 @@ pub(super) fn analyze_pose_contacts_with_memory(
     scene: &Scene,
     pose: &ScenePose,
     config: &ContactAuditConfig,
-    admission: (usize, Option<&[bool]>),
+    admission: (usize, Option<&[RigidClusterId]>),
     observer: Option<&mut IntersectionObserver<'_>>,
     check_cavity: bool,
     cancellation: Option<&CancellationToken>,
@@ -158,7 +163,7 @@ fn analyze(
     scene: &Scene,
     (pose, wide): (Option<&ScenePose>, Option<&WidePose<'_>>),
     config: &ContactAuditConfig,
-    (memory_limit, movable_nodes): (usize, Option<&[bool]>),
+    (memory_limit, node_clusters): (usize, Option<&[RigidClusterId]>),
     mut observer: Option<&mut IntersectionObserver<'_>>,
     check_cavity: bool,
     cancellation: Option<&CancellationToken>,
@@ -169,17 +174,22 @@ fn analyze(
         pose.check_scene_match(scene)?;
     }
     let mut work = Work::new(memory_limit, config.max_triangle_checks, cancellation);
-    let collision_nodes = match collision_nodes(scene, pose, &mut work) {
-        Ok(nodes) => nodes,
-        Err(Stop::Budget) => {
-            let mut analysis = ContactAnalysis::default();
-            collect::omitted(&mut analysis, 0, BudgetLimit::Memory);
-            check_cancelled(cancellation)?;
-            return Ok(analysis);
-        }
-        Err(stop) => return Err(stop.into_eval()),
+    let explicit_nodes;
+    let sources = if let Some(filter) = config.role_filter {
+        MeshSources::filtered(scene, pose, filter, cancellation)
+    } else {
+        explicit_nodes = match collision_nodes(scene, pose, &mut work) {
+            Ok(nodes) => nodes,
+            Err(Stop::Budget) => {
+                let mut analysis = ContactAnalysis::default();
+                collect::omitted(&mut analysis, 0, BudgetLimit::Memory);
+                check_cancelled(cancellation)?;
+                return Ok(analysis);
+            }
+            Err(stop) => return Err(stop.into_eval()),
+        };
+        MeshSources::contact(scene, pose, &explicit_nodes, cancellation)
     };
-    let sources = MeshSources::contact(scene, pose, &collision_nodes, cancellation);
     let mut analysis = count_bodies(sources, &mut work).map_err(Stop::into_eval)?;
     if analysis.report.body_count == 0 {
         check_cancelled(cancellation)?;
@@ -210,7 +220,7 @@ fn analyze(
             sources,
             (sampled, wide),
             units,
-            (config, movable_nodes),
+            (config, node_clusters),
             &mut analysis,
             &mut |pair, owners, bodies, work| {
                 if let Some(observer) = observer.as_deref_mut() {
@@ -559,6 +569,18 @@ pub(super) fn findings(
         );
     }
     let diagnostics = contact.diagnostics;
+    if diagnostics.stale_mating_relations > 0 {
+        report.push_finding(
+            AuditSeverity::Warning,
+            "contacts.stale_mating_relation",
+            format!(
+                "{} scene mating declarations no longer match their audited geometry",
+                diagnostics.stale_mating_relations
+            ),
+            None,
+            None,
+        );
+    }
     if diagnostics.invalid_mating_exemptions > 0 {
         report.push_finding(
             AuditSeverity::Warning,

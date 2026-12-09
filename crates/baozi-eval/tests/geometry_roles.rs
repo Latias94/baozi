@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use baozi_core::{
-    AuthoredTransform, GeometryRoleFlags, JointLimits, KinematicJoint, KinematicJointKind,
-    LogicalMesh, MeshInstanceId, Node, NodeId, Primitive, Quat, RigidBodyKind, RigidBodyPhysics,
-    Scene, TopologyKind, Vec3,
+    AuthoredTransform, GeometryRoleFilter, GeometryRoleFlags, JointLimits, KinematicJoint,
+    KinematicJointKind, LogicalMesh, MeshInstanceId, Node, NodeId, Primitive, Quat, RigidBodyKind,
+    RigidBodyPhysics, Scene, TopologyKind, Vec3,
 };
 use baozi_eval::{
     ColliderProxySealsCavity, ContactAuditConfig, KinematicSweepConfig, analyze_kinematic_sweep,
@@ -13,6 +13,55 @@ use baozi_eval::{
 };
 
 const CAVITY: &str = "physics.collider_proxy_seals_cavity";
+
+#[test]
+fn explicit_contact_role_filter_overrides_proxy_preference() {
+    let mut scene = Scene::new();
+    let a = scene.add_root_node(Node::new());
+    let b = scene.add_root_node(Node::new());
+    let visual = attach(
+        &mut scene,
+        a,
+        cube([0.0; 3], [1.0; 3]),
+        GeometryRoleFlags::STRUCTURAL_VISUAL,
+    );
+    let proxy = attach(
+        &mut scene,
+        a,
+        cube([4.0; 3], [5.0; 3]),
+        GeometryRoleFlags::COLLIDER_ONLY,
+    );
+    let obstacle = attach(
+        &mut scene,
+        b,
+        cube([0.5; 3], [1.5; 3]),
+        GeometryRoleFlags::STRUCTURAL_VISUAL,
+    );
+    let mut config = ContactAuditConfig::default();
+    for (role, instances, intersections) in [
+        (None, vec![proxy, obstacle], 0),
+        (
+            Some(GeometryRoleFilter::VisualOnly),
+            vec![visual, obstacle],
+            1,
+        ),
+        (Some(GeometryRoleFilter::CollisionOnly), vec![proxy], 0),
+    ] {
+        config.role_filter = role;
+        let report = analyze_scene_contacts(&scene, &config, None)
+            .unwrap()
+            .report;
+        assert_eq!(
+            report
+                .bodies
+                .iter()
+                .map(|body| body.instance.unwrap())
+                .collect::<Vec<_>>(),
+            instances
+        );
+        assert_eq!(report.status_counts.intersecting, intersections);
+    }
+}
 
 fn attach(
     scene: &mut Scene,

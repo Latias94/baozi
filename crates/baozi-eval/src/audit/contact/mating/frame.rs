@@ -2,10 +2,12 @@ use baozi_core::NodeId;
 
 use crate::WidePose;
 
+use super::super::control::{Work, WorkResult};
 use super::super::math::{Bounds, Point, add_scaled, cross, dot, norm, normalize, scale, sub};
 use super::super::predicates::orient3d;
 use super::super::report::ContactClassification;
-use super::ContactMatingExemption;
+use super::polygons::Footprint;
+use super::{ContactMatingExemption, MatingWork};
 
 const FRAME_TOLERANCE: f64 = 1e-6;
 // Vertical skirts quantized through CSG booleans or f32 glTF export can tilt
@@ -45,10 +47,12 @@ pub(super) struct WorldFrame {
     normal: Point,
     extrusion: Point,
     duals: [Point; 2],
+    tangents: [Point; 2],
     min: [f64; 2],
     max: [f64; 2],
     gap: f64,
     band: f64,
+    pub(super) footprint: Footprint,
 }
 
 impl LocalFrame {
@@ -139,15 +143,21 @@ impl LocalFrame {
             normal,
             extrusion,
             duals,
+            tangents: [u, v],
             min,
             max,
             gap: self.gap,
             band: self.band,
+            footprint: Footprint::default(),
         })
     }
 }
 
 impl WorldFrame {
+    pub(super) fn max_gap(&self) -> f64 {
+        (self.gap + self.band).min(f64::MAX)
+    }
+
     pub(super) fn proof_radius(
         &self,
         classification: ContactClassification,
@@ -178,21 +188,34 @@ impl WorldFrame {
             }
     }
 
-    pub(super) fn matches(&self, target: Point, child: Point, distance: f64) -> bool {
+    pub(super) fn matches(
+        &self,
+        target: Point,
+        child: Point,
+        distance: f64,
+        budget: &mut MatingWork,
+        work: &mut Work<'_>,
+    ) -> WorkResult<bool> {
         let target_relative = sub(target, self.point);
         let child_relative = sub(child, self.point);
-        let footprint_contains = |point| {
-            self.duals
-                .into_iter()
-                .enumerate()
-                .all(|(axis, dual)| (self.min[axis]..=self.max[axis]).contains(&dot(point, dual)))
-        };
-        footprint_contains(target_relative)
-            && footprint_contains(child_relative)
-            && dot(target_relative, self.normal).abs() <= self.band
+        if !(dot(target_relative, self.normal).abs() <= self.band
             && (dot(child_relative, self.normal) - self.gap).abs() <= self.band
             && (dot(sub(child, target), self.normal) - self.gap).abs() <= self.band
-            && (distance - self.gap).abs() <= self.band
+            && (distance - self.gap).abs() <= self.band)
+        {
+            return Ok(false);
+        }
+        for relative in [target_relative, child_relative] {
+            let uv = self.duals.map(|dual| dot(relative, dual));
+            if !(0..2).all(|axis| (self.min[axis]..=self.max[axis]).contains(&uv[axis]))
+                || !self
+                    .footprint
+                    .contains(uv, self.tangents, self.band, budget, work)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub(super) fn covers_region(

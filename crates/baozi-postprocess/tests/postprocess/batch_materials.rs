@@ -1,7 +1,7 @@
 use baozi_core::*;
 use baozi_postprocess::{
-    BatchMaterials, OptimizeMeshes, PassContext, Pipeline, PostProcessFlags as Flags,
-    PostProcessPass, PostProcessProgress,
+    BatchMaterials, OptimizeMeshes, PassContext, Pipeline, PostProcessErrorKind,
+    PostProcessFlags as Flags, PostProcessPass, PostProcessProgress,
 };
 
 use super::animate_visibility;
@@ -254,6 +254,227 @@ fn unit_box(material: MaterialId) -> Primitive {
     ]);
     draw.material = Some(material);
     draw
+}
+
+#[test]
+fn limits_batches_of_spread_cubes_and_keeps_an_oversized_placement() {
+    let mut original = Scene::new();
+    let material = original.add_material(Material::default());
+    let mut cube = unit_box(material);
+    let Positions::F32(points) = &mut cube.positions else {
+        unreachable!()
+    };
+    for point in points {
+        *point = point.map(|coordinate| coordinate * 0.25);
+    }
+    let mesh = original.add_mesh(LogicalMesh::new(vec![cube]));
+    let parent = original.add_root_node(Node::new());
+    for index in 0..20 {
+        let child = original
+            .add_child_node(parent, translated(0.5 * index as f32))
+            .unwrap();
+        original.add_mesh_instance(child, mesh).unwrap();
+    }
+    let mut oversized = Node::new();
+    oversized.transform = AuthoredTransform::Trs {
+        translation: Vec3::new(0.0, 2.0, 0.0),
+        rotation: Quat::IDENTITY,
+        scale: Vec3::new(1.0, 1.0, 12.0),
+    };
+    let oversized = original.add_child_node(parent, oversized).unwrap();
+    original.add_mesh_instance(oversized, mesh).unwrap();
+
+    let pass = BatchMaterials::default();
+    assert_eq!(pass.max_batch_extent, None);
+    let mut unlimited = original.clone();
+    pass.run(&mut unlimited, &mut PassContext::new()).unwrap();
+    assert_eq!(unlimited.mesh_instances.len(), 1);
+    assert_eq!(unlimited.meshes[0].primitives[0].face_count(), 21 * 12);
+
+    let mut scene = original.clone();
+    let pass = pass.with_max_batch_extent(Some(2.0));
+    pass.run(&mut scene, &mut PassContext::new()).unwrap();
+
+    assert_eq!(scene.mesh_instances.len(), 6);
+    assert_eq!(scene.meshes.len(), 6);
+    assert_eq!(scene[parent].mesh_instances.len(), 5);
+    for (index, &id) in scene[parent].mesh_instances.iter().enumerate() {
+        let [draw] = scene[scene[id].mesh].primitives.as_slice() else {
+            panic!("expected one draw per batch");
+        };
+        let x = 2.0 * index as f32;
+        assert_eq!(draw.face_count(), 4 * 12);
+        assert_eq!(
+            draw.bounds,
+            Some(Aabb::new(
+                Vec3::new(x, 0.0, 0.0),
+                Vec3::new(x + 1.75, 0.25, 0.25)
+            ))
+        );
+    }
+    let [id] = scene[oversized].mesh_instances.as_slice() else {
+        panic!("expected one placement on the original owner");
+    };
+    assert_eq!(scene[scene[*id].mesh], original[mesh]);
+    assert_eq!(scene[oversized].transform, original[oversized].transform);
+    assert_eq!(scene.compute_bounds_f64(), original.compute_bounds_f64());
+    scene.validate().unwrap();
+
+    let mut repeat = original;
+    pass.run(&mut repeat, &mut PassContext::new()).unwrap();
+    assert_eq!(scene, repeat);
+}
+
+#[test]
+fn batch_extent_uses_exact_ancestor_and_instance_transforms() {
+    let mut original = Scene::new();
+    let material = original.add_material(Material::default());
+    let mut link = Node::new();
+    link.set_transform_f64(AuthoredTransform64::Trs {
+        translation: [0.0; 3],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.000_000_01, 1.0, 1.0],
+    });
+    let link = original.add_root_node(link);
+    let parent = original.add_child_node(link, translated(5.0)).unwrap();
+    for (x, offset) in [(0.0, None), (2.0, Some(translated(1.0).transform))] {
+        let child = original.add_child_node(parent, translated(x)).unwrap();
+        let id = attach(&mut original, child, vec![unit_box(material)]);
+        original[id].instance_transforms = offset.map(|transform| vec![transform]);
+    }
+
+    for (limit, expected) in [(4.0, 2), (4.000_001, 1)] {
+        let mut scene = original.clone();
+        BatchMaterials::default()
+            .with_max_batch_extent(Some(limit))
+            .run(&mut scene, &mut PassContext::new())
+            .unwrap();
+        assert_eq!(scene.mesh_instances.len(), expected);
+        if expected == 2 {
+            assert_eq!(scene, original);
+        }
+        scene.validate().unwrap();
+    }
+}
+
+#[test]
+fn batch_extent_accounts_for_rounding_when_baking_positions() {
+    let mut scene = Scene::new();
+    let material = scene.add_material(Material::default());
+    let mut draw = triangle(material);
+    draw.positions = vec![[1.5_f32, 0.0, 0.0], [3.0, 0.0, 0.0], [1.5, 1.0, 0.0]].into();
+    for y in [0.0, 0.5] {
+        let mut node = Node::new();
+        node.transform = AuthoredTransform::Trs {
+            translation: Vec3::new(16_777_216.0, y, 0.0),
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        };
+        let root = scene.add_root_node(node);
+        attach(&mut scene, root, vec![draw.clone()]);
+    }
+    let original = scene.clone();
+    let (min, max) = original.compute_bounds_f64().unwrap();
+    assert_eq!(max[0] - min[0], 1.5);
+    batch(&mut scene);
+    assert_eq!(scene.mesh_instances.len(), 1);
+    let (min, max) = scene.compute_bounds_f64().unwrap();
+    assert_eq!(max[0] - min[0], 2.0);
+
+    let mut scene = original.clone();
+    BatchMaterials::default()
+        .with_max_batch_extent(Some(1.5))
+        .run(&mut scene, &mut PassContext::new())
+        .unwrap();
+    assert_eq!(scene, original);
+}
+
+#[test]
+fn batch_extent_covers_all_draws_connected_by_material_merges() {
+    let mut scene = Scene::new();
+    let red = scene.add_material(Material::default());
+    let blue = scene.add_material(Material::default());
+    let parent = scene.add_root_node(Node::new());
+    for (x, draws) in [
+        (0.0, vec![triangle(red)]),
+        (8.0, vec![triangle(red), triangle(blue)]),
+        (16.0, vec![triangle(blue)]),
+    ] {
+        let child = scene.add_child_node(parent, translated(x)).unwrap();
+        attach(&mut scene, child, draws);
+    }
+
+    BatchMaterials::default()
+        .with_max_batch_extent(Some(9.0))
+        .run(&mut scene, &mut PassContext::new())
+        .unwrap();
+
+    assert_eq!(scene.mesh_instances.len(), 2);
+    let [id] = scene[parent].mesh_instances.as_slice() else {
+        panic!("expected only the first two placements to batch");
+    };
+    let draws = &scene[scene[*id].mesh].primitives;
+    assert_eq!(
+        draws.iter().map(Primitive::face_count).collect::<Vec<_>>(),
+        [2, 1]
+    );
+    scene.validate().unwrap();
+}
+
+#[test]
+fn batch_extent_splits_packed_decals_in_owner_attachment_order() {
+    let mut scene = Scene::new();
+    let mut material = Material::default();
+    material.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
+    material
+        .metadata
+        .insert("baozi:decal_atlas".into(), MetadataValue::Bool(true));
+    let material = scene.add_material(material);
+    let owner = scene.add_root_node(Node::new());
+    let [a, b, c, d, e] = [2.0, 10.0, 0.0, 12.0, 14.0].map(|x| {
+        let mut draw = triangle(material);
+        let Positions::F32(points) = &mut draw.positions else {
+            unreachable!();
+        };
+        for point in points {
+            point[0] += x;
+        }
+        let id = attach(&mut scene, owner, vec![draw]);
+        scene[id].collision_role = GeometryRoleFlags::DECAL_OVERLAY;
+        id
+    });
+    scene[owner].mesh_instances = vec![c, b, a, e, d];
+
+    BatchMaterials::default()
+        .with_max_batch_extent(Some(3.0))
+        .run(&mut scene, &mut PassContext::new())
+        .unwrap();
+
+    assert_eq!(scene[owner].mesh_instances.len(), 4);
+    let expected: [&[f64]; 4] = [&[0.0], &[10.0], &[2.0], &[14.0, 12.0]];
+    for (&id, xs) in scene[owner].mesh_instances.iter().zip(expected) {
+        let [draw] = scene[scene[id].mesh].primitives.as_slice() else {
+            panic!("expected one draw per ordered batch");
+        };
+        let actual: Vec<_> = (0..draw.face_count())
+            .map(|face| draw.positions.get_f64(draw.vertex_index(face * 3))[0])
+            .collect();
+        assert_eq!(actual.as_slice(), xs);
+    }
+    scene.validate().unwrap();
+}
+
+#[test]
+fn rejects_invalid_batch_extents() {
+    for value in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let error = BatchMaterials::default()
+            .with_max_batch_extent(Some(value))
+            .run(&mut Scene::new(), &mut PassContext::new())
+            .unwrap_err();
+        assert!(
+            matches!(error.kind(), PostProcessErrorKind::Invalid(message) if message.contains("extent"))
+        );
+    }
 }
 
 #[test]
@@ -551,6 +772,41 @@ fn weighted(material: MaterialId, x: f32, joint: u32) -> Primitive {
         vec![1.0; 3],
     ));
     draw
+}
+
+#[test]
+fn batch_extent_bounds_skinned_placements_on_the_retained_owner() {
+    let mut original = Scene::new();
+    let material = original.add_material(Material::default());
+    let joint = original.add_root_node(Node::new());
+    let skin = original.add_skin(Skin::new(vec![joint], vec![Mat4::IDENTITY]));
+    for (node_x, mesh_x) in [(0.0, 0.0), (10.0, -8.0)] {
+        let node = original.add_root_node(translated(node_x));
+        let id = attach(&mut original, node, vec![weighted(material, mesh_x, 0)]);
+        original[id].skin = Some(skin);
+    }
+    assert_eq!(
+        original.compute_bounds_f64(),
+        Some(([0.0; 3], [3.0, 1.0, 0.0]))
+    );
+
+    let mut scene = original.clone();
+    BatchMaterials::default()
+        .with_max_batch_extent(Some(3.0))
+        .run(&mut scene, &mut PassContext::new())
+        .unwrap();
+    assert_eq!(scene, original);
+
+    BatchMaterials::default()
+        .with_max_batch_extent(Some(9.0))
+        .run(&mut scene, &mut PassContext::new())
+        .unwrap();
+    assert_eq!(scene.mesh_instances.len(), 1);
+    assert_eq!(
+        scene.compute_bounds_f64(),
+        Some(([-8.0, 0.0, 0.0], [1.0, 1.0, 0.0]))
+    );
+    scene.validate().unwrap();
 }
 
 #[test]

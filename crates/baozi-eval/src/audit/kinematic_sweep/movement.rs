@@ -4,39 +4,52 @@ use crate::{EvalError, check_cancelled, checkpoint};
 
 use super::contact;
 
-pub(super) fn bytes(scene: &Scene) -> Option<usize> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::audit) struct RigidClusterId(u32);
+
+pub(super) fn traversal_bytes(scene: &Scene) -> Option<usize> {
+    // The cluster table and the temporary stack can each hold one entry per node.
     scene
         .nodes
         .len()
-        .checked_mul(size_of::<bool>() + size_of::<NodeId>())
+        .checked_mul(size_of::<RigidClusterId>() + size_of::<NodeId>())
 }
 
-pub(super) fn movable_nodes(
+pub(super) fn rigid_clusters(
     scene: &Scene,
     cancellation: Option<&CancellationToken>,
-) -> Result<Vec<bool>, EvalError> {
-    let mut movable = Vec::new();
-    movable.try_reserve_exact(scene.nodes.len())?;
-    movable.resize(scene.nodes.len(), false);
+) -> Result<Vec<RigidClusterId>, EvalError> {
+    check_cancelled(cancellation)?;
+    let world = RigidClusterId(0);
+    let mut clusters = Vec::new();
+    clusters.try_reserve_exact(scene.nodes.len())?;
+    clusters.resize(scene.nodes.len(), world);
     let mut pending = Vec::new();
     pending.try_reserve_exact(scene.nodes.len())?;
     pending.extend_from_slice(&scene.roots);
+    let mut cluster_count = 0_u32;
     let mut visited = 0;
     // The validated tree can store a child before its parent in the node arena.
     while let Some(id) = pending.pop() {
         checkpoint(cancellation, visited)?;
         visited += 1;
         let node = &scene[id];
-        let affected = node.parent.is_some_and(|id| movable[id.index()])
-            || node
-                .joint
-                .as_ref()
-                .is_some_and(|joint| joint.kind != KinematicJointKind::Fixed);
-        movable[id.index()] = affected;
+        clusters[id.index()] = if node
+            .joint
+            .as_ref()
+            .is_some_and(|joint| joint.kind != KinematicJointKind::Fixed)
+        {
+            cluster_count = cluster_count
+                .checked_add(1)
+                .ok_or(EvalError::LimitExceeded("rigid cluster count"))?;
+            RigidClusterId(cluster_count)
+        } else {
+            node.parent.map_or(world, |parent| clusters[parent.index()])
+        };
         pending.extend_from_slice(&node.children);
     }
     check_cancelled(cancellation)?;
-    Ok(movable)
+    Ok(clusters)
 }
 
 pub(super) fn are_direct_joint_neighbors(

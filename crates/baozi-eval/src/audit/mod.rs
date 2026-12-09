@@ -1,4 +1,4 @@
-//! Read-only scene delivery checks for geometry, bounds, images, and target conventions.
+//! Read-only scene delivery checks for geometry, bounds, images, physics, and target conventions.
 
 use baozi_core::{CancellationToken, Scene};
 
@@ -11,6 +11,7 @@ pub(crate) mod contact;
 mod geometry;
 mod images;
 mod kinematic_sweep;
+mod physics;
 mod report;
 mod surface;
 
@@ -37,8 +38,8 @@ const QUALITY_HINT: &str = "baozi convert <in> <out> --preset quality";
 ///
 /// Image metadata is supplied in scene image order. Images without an input row use
 /// the metadata available in the scene payload. External images are never opened.
-/// A scene that fails [`Scene::validate`] yields a `scene.invalid` finding and the counts and
-/// image checks that can be gathered safely.
+/// A scene that fails [`Scene::validate`] yields a `scene.invalid` finding. The audit also
+/// reports counts and checks that can be gathered safely, including authored physics checks.
 ///
 /// # Errors
 ///
@@ -57,6 +58,7 @@ pub fn audit_scene(
 ///
 /// Use a pose sampled from this scene. The audit uses sampled transforms, morphs, and
 /// skinning for bounds. Topology measurements use the authored base-pose placements.
+/// Physics checks use the authored mass properties and joint reference coordinates.
 /// Image metadata and invalid-scene reporting follow [`audit_scene`].
 ///
 /// # Errors
@@ -170,6 +172,7 @@ fn audit(
         }
         Err(error) => return Err(error),
     }
+    physics::audit(scene, &mut report, cancellation)?;
     geometry::audit(scene, config.source_format, &mut report, cancellation)?;
     images::audit(scene, config, image_inputs, &mut report, cancellation)?;
     bounds::audit_conventions(scene.space, &mut report);

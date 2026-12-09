@@ -22,10 +22,12 @@ use super::{
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
 mod draws;
+mod extent;
 mod ordered_decals;
 mod placement_edits;
 
 use draws::{DrawBatches, is_triangle_draw};
+use extent::{Affine64, ExtentLimit};
 use placement_edits::{PlacementEdit, apply_placements};
 
 /// Batches compatible triangle draws by material and geometry roles.
@@ -40,19 +42,41 @@ use placement_edits::{PlacementEdit, apply_placements};
 /// Placement groups that share exact vertex positions stay in separate logical meshes.
 /// Static placement groups keep their original placements if baking would change surface welds
 /// or collapse a triangle.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default)]
 #[non_exhaustive]
 pub struct BatchMaterials {
     /// Positive maximum vertex count for a batched primitive. `None` uses the index width limit.
     pub max_vertices: Option<usize>,
+    /// Maximum side length of the world-space base-pose AABB when merging mesh placements.
+    /// The limit is in scene length units and must be finite and positive. `None` allows any
+    /// extent. Oversized placements stay separate.
+    pub max_batch_extent: Option<f64>,
     position_precision: PositionPrecision,
 }
+
+impl PartialEq for BatchMaterials {
+    fn eq(&self, other: &Self) -> bool {
+        // Keep equality reflexive even for limits that validation rejects.
+        self.max_vertices == other.max_vertices
+            && self.max_batch_extent.map(f64::to_bits) == other.max_batch_extent.map(f64::to_bits)
+            && self.position_precision == other.position_precision
+    }
+}
+
+impl Eq for BatchMaterials {}
 
 impl BatchMaterials {
     /// Sets the maximum vertex count for a batched primitive.
     #[must_use]
     pub const fn with_max_vertices(mut self, value: Option<usize>) -> Self {
         self.max_vertices = value;
+        self
+    }
+
+    /// Sets the maximum world-space extent of a batch of mesh placements.
+    #[must_use]
+    pub const fn with_max_batch_extent(mut self, value: Option<f64>) -> Self {
+        self.max_batch_extent = value;
         self
     }
 
@@ -71,6 +95,14 @@ impl PostProcessPass for BatchMaterials {
         if self.max_vertices == Some(0) {
             return Err(PostProcessError::invalid(
                 "material batching vertex limit must be positive",
+            ));
+        }
+        if self
+            .max_batch_extent
+            .is_some_and(|extent| !extent.is_finite() || extent <= 0.0)
+        {
+            return Err(PostProcessError::invalid(
+                "material batching extent limit must be finite and positive",
             ));
         }
         Ok(())
@@ -103,10 +135,20 @@ impl PostProcessPass for BatchMaterials {
             sortable: &sortable,
         };
         if scene.mesh_instances.len() >= 2 {
+            let (groups, worlds) = {
+                let frames = Frames::new(scene, self.max_batch_extent.is_some(), context)?;
+                let groups =
+                    placement_groups(scene, &rules, self.position_precision, &frames, context)?;
+                (groups, frames.worlds)
+            };
+            let extent = self.max_batch_extent.map(|max| ExtentLimit {
+                max,
+                worlds: &worlds,
+            });
             let mut edits = Vec::new();
-            for group in placement_groups(scene, &rules, self.position_precision, context)? {
+            for group in groups {
                 if group.placements.len() > 1 {
-                    group.stage(scene, &rules, &[], &mut edits, context)?;
+                    group.stage(scene, &rules, &[], extent, &mut edits, context)?;
                 }
             }
             ordered_decals::stage_placements(
@@ -114,6 +156,7 @@ impl PostProcessPass for BatchMaterials {
                 &rules,
                 &packed_blends,
                 self.position_precision,
+                extent,
                 &mut edits,
                 context,
             )?;
@@ -173,9 +216,9 @@ fn placement_groups(
     scene: &Scene,
     rules: &MergeRules<'_>,
     position_precision: PositionPrecision,
+    frames: &Frames,
     context: &PassContext<'_>,
 ) -> Result<Vec<PlacementGroup>, PostProcessError> {
-    let frames = Frames::new(scene, context)?;
     let material_lengths = mesh_local_material_lengths(scene, context)?;
     let mut by_key: HashMap<PlacementKey, Vec<usize>> = HashMap::new();
     let mut groups: Vec<PlacementGroup> = Vec::new();
@@ -344,10 +387,15 @@ struct Frames {
     dynamic: Vec<bool>,
     skin_scope: Vec<Option<NodeId>>,
     contact: Vec<Contact>,
+    worlds: Vec<Affine64>,
 }
 
 impl Frames {
-    fn new(scene: &Scene, context: &PassContext<'_>) -> Result<Self, PostProcessError> {
+    fn new(
+        scene: &Scene,
+        collect_worlds: bool,
+        context: &PassContext<'_>,
+    ) -> Result<Self, PostProcessError> {
         let count = scene.nodes.len();
         let mut dynamic = animated_node_subtrees(scene, context)?;
         let mut protected = filled(count, false)?;
@@ -391,6 +439,11 @@ impl Frames {
 
         let mut anchored = filled(count, false)?;
         let mut skin_scope = filled(count, None::<NodeId>)?;
+        let mut worlds = if collect_worlds {
+            filled(count, AuthoredTransform64::IDENTITY.to_matrix_f64())?
+        } else {
+            Vec::new()
+        };
         let mut pending = reserved(scene.roots.len())?;
         pending.extend_from_slice(&scene.roots);
         while let Some(id) = pending.pop() {
@@ -398,6 +451,13 @@ impl Frames {
             let index = id.index();
             let node = &scene[id];
             let parent = node.parent.map(NodeId::index);
+            if collect_worlds {
+                let local = node.local_transform_f64();
+                let world = parent.map_or(local, |parent| {
+                    AuthoredTransform64::Matrix(worlds[parent]).compose(local)
+                });
+                worlds[index] = world.to_matrix_f64();
+            }
             visibility[index] |= parent.is_some_and(|parent| visibility[parent]);
             dynamic[index] |= visibility[index];
             anchored[index] = dynamic[index]
@@ -423,6 +483,7 @@ impl Frames {
             dynamic,
             skin_scope,
             contact,
+            worlds,
         })
     }
 }

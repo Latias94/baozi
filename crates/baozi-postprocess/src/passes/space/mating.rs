@@ -31,17 +31,31 @@ impl SpaceMap {
             let MetadataValue::Map(fields) = relation else {
                 continue;
             };
-            map_coordinates(fields, "plane_point_local", |point| self.point(point))?;
+            map_coordinates(fields.get_mut("plane_point_local"), |point| {
+                self.point(point)
+            })?;
             // The inverse transpose of the orthonormal basis is the basis itself,
             // including reflections. Direction vectors have no unit conversion.
             for axis in ["plane_normal_local", "u_axis_local", "v_axis_local"] {
-                map_coordinates(fields, axis, |axis| self.basis.direction64(axis))?;
+                map_coordinates(fields.get_mut(axis), |axis| self.basis.direction64(axis))?;
             }
             if self.units != 1.0 {
+                let scale_uv = |uv: [f64; 2]| uv.map(|coordinate| coordinate * self.units);
                 for bound in ["footprint_min_uv", "footprint_max_uv"] {
-                    map_coordinates(fields, bound, |uv: [f64; 2]| {
-                        uv.map(|coordinate| coordinate * self.units)
-                    })?;
+                    map_coordinates(fields.get_mut(bound), scale_uv)?;
+                }
+                if let Some(MetadataValue::Array(polygons)) =
+                    fields.get_mut("footprint_polygons_uv")
+                {
+                    for polygon in polygons {
+                        ctx.check_cancelled()?;
+                        if let MetadataValue::Array(vertices) = polygon {
+                            for vertex in vertices {
+                                ctx.check_cancelled()?;
+                                map_coordinates(Some(vertex), scale_uv)?;
+                            }
+                        }
+                    }
                 }
             }
             // The gap and band are already expressed in world meters.
@@ -51,13 +65,12 @@ impl SpaceMap {
 }
 
 fn map_coordinates<const N: usize>(
-    fields: &mut MetadataMap,
-    key: &str,
+    value: Option<&mut MetadataValue>,
     map: impl FnOnce([f64; N]) -> [f64; N],
 ) -> Result<(), PostProcessError> {
     use MetadataValue::{Array, Float, Int, Uint, Vec2, Vec3};
 
-    let Some(value) = fields.get_mut(key) else {
+    let Some(value) = value else {
         return Ok(());
     };
     let mut coordinates = [0.0; N];
