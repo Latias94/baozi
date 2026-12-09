@@ -1,8 +1,9 @@
 use std::{borrow::Cow, collections::HashMap};
 
 use baozi_core::{
-    AnimationChannel, AnimationExtrapolation, AnimationInterpolation, AnimationTarget,
-    AnimationValues, AuthoredTransform, AuthoredTransform64, MeshInstanceId, NodeId, Quat, Scene,
+    AnimationChannel, AnimationClip, AnimationExtrapolation, AnimationInterpolation,
+    AnimationTarget, AnimationValues, AuthoredTransform, AuthoredTransform64, MeshInstanceId,
+    NodeId, Quat, Scene,
 };
 
 use baozi_export::{ExportContext, ExportError};
@@ -42,15 +43,9 @@ impl Motion<'_> {
         ctx: &mut ExportContext<'_>,
     ) -> Result<Motion<'a>, ExportError> {
         let mut result = Motion::default();
-        let Some(clip) = scene.animations.first() else {
+        let Some(clip) = select_clip(scene, ctx)? else {
             return Ok(result);
         };
-        if scene.animations.len() > 1 {
-            ctx.warn_loss(
-                "usd.animation_clips",
-                "an OpenUSD layer carries one timeline; exporting only the first clip",
-            )?;
-        }
         if !clip.metadata.is_empty() || clip.channels.is_empty() {
             ctx.warn_loss(
                 "usd.animation_metadata",
@@ -195,62 +190,98 @@ impl Motion<'_> {
         self.nodes.get(&id)
     }
 
-    pub(super) fn morph_samples(
+    pub(super) fn morph_timestamps(
         &self,
         instance: MeshInstanceId,
-        defaults: &[f32],
+    ) -> impl Iterator<Item = &[f64]> {
+        self.morphs
+            .get(&instance)
+            .into_iter()
+            .flatten()
+            .map(|curve| curve.0.timestamps.as_slice())
+    }
+
+    pub(super) fn sample_morphs(
+        &self,
+        instance: MeshInstanceId,
+        time: f64,
+        values: &mut [f32],
         ctx: &ExportContext<'_>,
-    ) -> Result<Vec<(f64, Value)>, ExportError> {
+    ) -> Result<(), ExportError> {
         let Some(curves) = self.morphs.get(&instance) else {
-            return Ok(Vec::new());
+            return Ok(());
         };
-        let times = timestamps(
-            curves.iter().map(|curve| curve.0.timestamps.as_slice()),
-            ctx,
-        )?;
-        let mut samples = Vec::new();
-        reserve(&mut samples, times.len())?;
-        for time in times {
-            ctx.check_cancelled()?;
-            let mut values = Vec::new();
-            reserve(&mut values, defaults.len())?;
-            values.extend_from_slice(defaults);
-            for &curve in curves {
-                match (&curve.0.target, &curve.0.values) {
-                    (
-                        AnimationTarget::SparseMorphWeight { target_index, .. },
-                        AnimationValues::Scalar(keys),
-                    ) => {
-                        values[*target_index as usize] = curve.linear(time, |index| keys[index]);
-                    }
-                    (
-                        _,
-                        AnimationValues::MorphWeights {
-                            target_count,
-                            values: keys,
-                        },
-                    ) => {
-                        let (from, to, factor) = curve.bracket(time);
-                        for (lane, value) in values.iter_mut().enumerate() {
-                            check_row(lane, ctx)?;
-                            *value = interpolate(
-                                keys[from * target_count + lane],
-                                keys[to * target_count + lane],
-                                factor,
-                            );
-                        }
-                    }
-                    _ => {
-                        return Err(ExportError::invalid_data(
-                            "invalid OpenUSD morph animation values",
-                        ));
+        for (index, &curve) in curves.iter().enumerate() {
+            check_row(index, ctx)?;
+            match (&curve.0.target, &curve.0.values) {
+                (
+                    AnimationTarget::SparseMorphWeight { target_index, .. },
+                    AnimationValues::Scalar(keys),
+                ) => {
+                    values[*target_index as usize] = curve.linear(time, |index| keys[index]);
+                }
+                (
+                    _,
+                    AnimationValues::MorphWeights {
+                        target_count,
+                        values: keys,
+                    },
+                ) => {
+                    let (from, to, factor) = curve.bracket(time);
+                    for (lane, value) in values.iter_mut().enumerate() {
+                        check_row(lane, ctx)?;
+                        *value = interpolate(
+                            keys[from * target_count + lane],
+                            keys[to * target_count + lane],
+                            factor,
+                        );
                     }
                 }
+                _ => {
+                    return Err(ExportError::invalid_data(
+                        "invalid OpenUSD morph animation values",
+                    ));
+                }
             }
-            samples.push((time, Value::Floats(values)));
         }
-        Ok(samples)
+        Ok(())
     }
+}
+
+fn select_clip<'a>(
+    scene: &'a Scene,
+    ctx: &mut ExportContext<'_>,
+) -> Result<Option<&'a AnimationClip>, ExportError> {
+    let Some(name) = ctx.animation_clip() else {
+        if scene.animations.len() > 1 {
+            ctx.warn_loss(
+                "usd.animation_clips",
+                "an OpenUSD layer carries one timeline; exporting only the first clip",
+            )?;
+        }
+        return Ok(scene.animations.first());
+    };
+    let mut selected = None;
+    for clip in &scene.animations {
+        ctx.check_cancelled()?;
+        if clip.name.as_deref() == Some(name) && selected.replace(clip).is_some() {
+            return Err(ExportError::invalid_data(format!(
+                "OpenUSD animation clip name {name:?} is ambiguous"
+            )));
+        }
+    }
+    let clip = selected.ok_or_else(|| {
+        ExportError::invalid_data(format!("OpenUSD animation clip {name:?} was not found"))
+    })?;
+    if scene.animations.len() > 1 {
+        ctx.warn_loss(
+            "usd.multiple_animations",
+            format!(
+                "an OpenUSD layer carries one timeline, so this export includes only clip {name:?}"
+            ),
+        )?;
+    }
+    Ok(Some(clip))
 }
 
 pub(super) enum LiftedTransform {

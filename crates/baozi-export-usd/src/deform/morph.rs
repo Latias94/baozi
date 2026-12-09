@@ -1,22 +1,28 @@
-use baozi_core::{LogicalMesh, MorphDelta, MorphMode};
+use baozi_core::{LogicalMesh, MeshInstanceId, MorphDelta, MorphMode};
 
 use baozi_export::{ExportContext, ExportError};
 
 use super::super::{
-    animation::{check_row, reserve},
+    animation::{Motion, check_row, reserve, timestamps},
     layer::{Layer, Value},
     project::numbered_name,
 };
 use super::surface_primitives;
 
+pub(super) struct Binding<'a> {
+    pub(super) instance: MeshInstanceId,
+    pub(super) tokens: Vec<String>,
+    pub(super) defaults: &'a [f32],
+}
+
 pub(super) fn write(
     layer: &mut Layer,
     mesh_prim: usize,
-    animation: usize,
     mesh: &LogicalMesh,
     sources: &[(usize, usize)],
+    instance_scope: Option<MeshInstanceId>,
     ctx: &mut ExportContext<'_>,
-) -> Result<(), ExportError> {
+) -> Result<Vec<String>, ExportError> {
     let mut tokens = Vec::new();
     let mut targets = Vec::new();
     reserve(&mut tokens, mesh.morph_targets.len())?;
@@ -96,8 +102,12 @@ pub(super) fn write(
         }
         let sparse = !points.is_empty() && points.len() < sources.len();
         let name = numbered_name("Shape", index, info.name.as_deref());
-        let target = layer.add_prim(Some(mesh_prim), name.clone(), "BlendShape");
-        tokens.push(name);
+        let token = match instance_scope {
+            Some(instance) => format!("Inst{instance}_{name}"),
+            None => name.clone(),
+        };
+        let target = layer.add_prim(Some(mesh_prim), name, "BlendShape");
+        tokens.push(token);
         targets.push(layer.path(target));
         let prim = &mut layer.prims[target];
         prim.display_name(info.name.as_deref());
@@ -111,7 +121,58 @@ pub(super) fn write(
     }
     layer.prims[mesh_prim].uniform("skel:blendShapes", "token[]", Value::Tokens(tokens.clone()));
     layer.prims[mesh_prim].relationship("skel:blendShapeTargets", targets);
-    layer.prims[animation].uniform("blendShapes", "token[]", Value::Tokens(tokens));
+    Ok(tokens)
+}
+
+pub(super) fn finish(
+    layer: &mut Layer,
+    animation: usize,
+    bindings: Vec<Binding<'_>>,
+    motion: &Motion<'_>,
+    ctx: &ExportContext<'_>,
+) -> Result<(), ExportError> {
+    let times = timestamps(
+        bindings
+            .iter()
+            .flat_map(|binding| motion.morph_timestamps(binding.instance)),
+        ctx,
+    )?;
+    let width = bindings.iter().map(|binding| binding.tokens.len()).sum();
+    let mut defaults = Vec::new();
+    reserve(&mut defaults, width)?;
+    for binding in &bindings {
+        ctx.check_cancelled()?;
+        defaults.extend_from_slice(binding.defaults);
+    }
+    let mut samples = Vec::new();
+    reserve(&mut samples, times.len())?;
+    for time in times {
+        ctx.check_cancelled()?;
+        let mut values = Vec::new();
+        reserve(&mut values, width)?;
+        values.extend_from_slice(&defaults);
+        let mut remaining = values.as_mut_slice();
+        for binding in &bindings {
+            let (weights, rest) = remaining.split_at_mut(binding.defaults.len());
+            motion.sample_morphs(binding.instance, time, weights, ctx)?;
+            remaining = rest;
+        }
+        samples.push((time, Value::Floats(values)));
+    }
+    let mut tokens = Vec::new();
+    reserve(&mut tokens, width)?;
+    for binding in bindings {
+        ctx.check_cancelled()?;
+        tokens.extend(binding.tokens);
+    }
+    let prim = &mut layer.prims[animation];
+    prim.uniform("blendShapes", "token[]", Value::Tokens(tokens));
+    prim.sampled(
+        "blendShapeWeights",
+        "float[]",
+        Value::Floats(defaults),
+        samples,
+    );
     Ok(())
 }
 

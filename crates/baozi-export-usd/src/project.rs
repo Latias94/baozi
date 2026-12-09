@@ -125,6 +125,9 @@ pub(super) fn build(
         },
     };
     project.write(&grouped, options.physics_dialect, ctx)?;
+    project
+        .skeletons
+        .finish(&mut project.layer, root, &project.motion, ctx)?;
     Ok(Stage {
         layer: project.layer,
         images: materials.images,
@@ -136,7 +139,7 @@ struct Projection<'a> {
     layer: Layer,
     root: usize,
     motion: Motion<'a>,
-    skeletons: Skeletons,
+    skeletons: Skeletons<'a>,
     material_paths: &'a [String],
     write_physics: bool,
     physics_materials: HashSet<&'a str>,

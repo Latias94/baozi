@@ -120,6 +120,8 @@ pub(super) fn write(
             Field::new("elementSize", Value::Int(width)),
         ]);
     }
+    // The exported inverse joint binds already map mesh-local vertices into joint space.
+    // Including the mesh node transform here would change the resulting world-space positions.
     prim.uniform(
         "primvars:skel:geomBindTransform",
         "matrix4d",

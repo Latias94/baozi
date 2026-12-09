@@ -105,6 +105,7 @@ pub struct ExportOptions {
     mode: ExportMode,
     check_f32_position_precision: bool,
     format_id: Option<String>,
+    animation_clip: Option<String>,
     options: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
     cancellation: CancellationToken,
     progress: Option<Arc<ProgressCallback>>,
@@ -117,6 +118,7 @@ impl Default for ExportOptions {
             mode: ExportMode::default(),
             check_f32_position_precision: true,
             format_id: None,
+            animation_clip: None,
             options: HashMap::new(),
             cancellation: CancellationToken::new(),
             progress: None,
@@ -135,6 +137,7 @@ impl fmt::Debug for ExportOptions {
                 &self.check_f32_position_precision,
             )
             .field("format_id", &self.format_id)
+            .field("animation_clip", &self.animation_clip)
             .field("option_count", &self.options.len())
             .field("cancelled", &self.cancellation.is_cancelled())
             .field("max_diagnostics", &self.max_diagnostics)
@@ -161,6 +164,11 @@ impl ExportOptions {
     /// Returns the explicit encoder ID, or `None` to select by the output extension.
     pub fn format_id(&self) -> Option<&str> {
         self.format_id.as_deref()
+    }
+
+    /// Returns the exact clip name requested for exporters that support clip selection.
+    pub fn animation_clip(&self) -> Option<&str> {
+        self.animation_clip.as_deref()
     }
 
     /// Returns the configured option of type `T`, if supplied.
@@ -205,6 +213,14 @@ impl ExportOptions {
     /// Restores encoder selection by output extension while retaining the other options.
     pub fn without_format_id(mut self) -> Self {
         self.format_id = None;
+        self
+    }
+
+    /// Selects an animation clip by exact name for exporters that support clip selection.
+    ///
+    /// By default, exporters use their usual clip selection.
+    pub fn with_animation_clip(mut self, name: impl Into<String>) -> Self {
+        self.animation_clip = Some(name.into());
         self
     }
 
