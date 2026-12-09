@@ -98,6 +98,130 @@ fn every_tool_example_and_action_round_trips_in_both_request_envelopes() {
 }
 
 #[test]
+fn verification_defaults_are_lenient_across_tool_envelopes() {
+    use baozi_session::VerifySpec;
+
+    assert!(!VerifySpec::default().strict);
+    let tools = registry::tools();
+    for (tool, input, field) in [
+        ("query", json!({"action": "lint"}), "verify"),
+        ("query", json!({"action": "validate"}), "verify"),
+        (
+            "edit",
+            json!({"request_id": "verify", "expected_head": "force_latest", "ops": [{"op": "set_name", "name": "box"}]}),
+            "verify",
+        ),
+        ("build", json!({"lint": {}}), "lint"),
+    ] {
+        let schema = &tools
+            .iter()
+            .find(|entry| entry.name == tool)
+            .unwrap()
+            .schema;
+        let schema = if tool == "edit" {
+            schema
+        } else {
+            let action = input["action"].as_str().unwrap_or("build");
+            schema["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|branch| branch["properties"]["action"]["const"] == action)
+                .unwrap()
+        };
+        let verify = &schema["properties"][field];
+        let verify = if tool == "build" {
+            &verify["anyOf"][0]
+        } else {
+            verify
+        };
+        assert_eq!(verify["properties"]["strict"]["default"], false);
+        assert_eq!(
+            verify["properties"]["contact_config"]["properties"]["role_filter"]["anyOf"][0]["enum"],
+            json!([
+                "all",
+                "collision_only",
+                "visual_only",
+                "manufacturable",
+                "structural_visual"
+            ])
+        );
+        for verify in [
+            Value::Null,
+            json!({}),
+            json!({"strict": false}),
+            json!({"strict": true}),
+        ] {
+            if tool == "build" && verify.is_null() {
+                continue;
+            }
+            let mut input = input.clone();
+            if !verify.is_null() {
+                input[field] = verify.clone();
+            }
+            let parsed = registry::parse_tool(tool, &to_raw_value(&input).unwrap()).unwrap();
+            let wire = serde_json::to_value(parsed).unwrap();
+            assert_eq!(
+                wire[field]["strict"],
+                verify["strict"].as_bool().unwrap_or(false)
+            );
+            assert_round_trip(tool, input);
+        }
+    }
+}
+
+#[test]
+fn contact_role_filters_accept_aliases_and_serialize_canonical_names() {
+    use baozi_core::GeometryRoleFilter;
+    use baozi_session::ContactConfig;
+
+    for (canonical, aliases, filter) in [
+        ("all", &["All"][..], GeometryRoleFilter::All),
+        (
+            "collision_only",
+            &["collider", "CollisionOnly"][..],
+            GeometryRoleFilter::CollisionOnly,
+        ),
+        (
+            "visual_only",
+            &["visual", "VisualOnly"][..],
+            GeometryRoleFilter::VisualOnly,
+        ),
+        (
+            "manufacturable",
+            &["Manufacturable"][..],
+            GeometryRoleFilter::Manufacturable,
+        ),
+        (
+            "structural_visual",
+            &["structural-visual", "StructuralVisual"][..],
+            GeometryRoleFilter::StructuralVisual,
+        ),
+    ] {
+        for spelling in std::iter::once(canonical).chain(aliases.iter().copied()) {
+            let config: ContactConfig =
+                serde_json::from_value(json!({"role_filter": spelling})).unwrap();
+            assert_eq!(config.role_filter, Some(filter));
+            assert_eq!(
+                serde_json::to_value(&config).unwrap()["role_filter"],
+                canonical
+            );
+            assert_eq!(serde_json::to_value(filter).unwrap(), canonical);
+            let build = json!({"lint": {"contact_config": {"role_filter": spelling}}});
+            let request = registry::parse_tool("build", &to_raw_value(&build).unwrap()).unwrap();
+            assert_eq!(
+                serde_json::to_value(request).unwrap()["lint"]["contact_config"]["role_filter"],
+                canonical
+            );
+        }
+        assert_round_trip(
+            "query",
+            json!({"action": "lint", "verify": {"contact_config": {"role_filter": canonical}}}),
+        );
+    }
+}
+
+#[test]
 fn describe_and_parse_tool_agree_on_checkout_format_and_export_compression() {
     use baozi_session::{CheckoutRecipeFormat, DeliveryCompression};
 

@@ -299,7 +299,13 @@ fn cli_contact_roles_exclude_visual_overlays() {
 
     let mut server = mcp_stdio::Server::start(dir, &["--init", "--recipe", "overlays.bzi"]);
     server.init("2025-03-26");
-    for (role, bodies) in [("All", 3), ("CollisionOnly", 2)] {
+    for (role, bodies) in [
+        ("All", 3),
+        ("all", 3),
+        ("CollisionOnly", 2),
+        ("collision_only", 2),
+        ("collider", 2),
+    ] {
         let report = server.call(
             "build",
             json!({"lint": {"contact_config": {"enabled": true, "role_filter": role}}}),

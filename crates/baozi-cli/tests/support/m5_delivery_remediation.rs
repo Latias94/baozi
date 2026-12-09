@@ -306,7 +306,7 @@ fn build_samples_previews_and_audits_and_accepts_bake_clip() {
     let default = session(dir, &["session", "build", "--fail-on", "error"], 0);
     let strict = session(dir, &["session", "build", "--strict"], 0);
     let lenient = session(dir, &["session", "build", "--no-strict"], 0);
-    assert_eq!(default["audit_profile_key"], strict["audit_profile_key"]);
+    assert_eq!(default["audit_profile_key"], lenient["audit_profile_key"]);
     assert_ne!(strict["audit_profile_key"], lenient["audit_profile_key"]);
     for audited in [default, strict, lenient] {
         assert!(audited["data"]["lint"].is_object());

@@ -113,6 +113,10 @@ fn rejects_ambiguous_joint_and_placement_targets() {
     recipe["roots"][1] = second_skin;
     recipe["animations"] = json!([track("arm/tip")]);
     recipe["motions"] = json!([spin("tip")]);
+    check(recipe.clone()).unwrap();
+
+    let second_skin = recipe["roots"][1].take();
+    recipe["roots"][1] = json!({"children": [second_skin]});
     let error = check(recipe.clone()).unwrap_err();
     assert!(error.message.contains("ambiguous joint target \"tip\""));
     recipe["motions"][0] = spin("other_arm/tip");

@@ -378,7 +378,7 @@ impl Evaluation<'_, '_> {
         let lint = request.lint.is_some();
         let verify = request.lint.take().unwrap_or_else(|| VerifySpec {
             pose: request.pose.clone(),
-            ..VerifySpec::build_default()
+            ..VerifySpec::default()
         });
         let outputs = request.into_outputs();
         let checkout_only = outputs.checkout_recipe.as_ref().filter(|_| {

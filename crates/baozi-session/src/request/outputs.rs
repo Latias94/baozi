@@ -442,11 +442,8 @@ pub struct BuildRequest {
     pub action: BuildAction,
     /// Recipe or commit from which to build or obtain artifacts.
     pub revision: RevisionTarget,
-    /// Optional full lint before publishing pins. JSON requests default `lint.strict` to `false`.
-    #[serde(
-        deserialize_with = "VerifySpec::deserialize_build_lint",
-        skip_serializing_if = "Option::is_none"
-    )]
+    /// Optional full lint before publishing pins.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lint: Option<VerifySpec>,
     /// Pose for previews when lint is omitted.
     #[serde(skip_serializing_if = "is_rest")]

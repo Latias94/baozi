@@ -11,6 +11,26 @@ const M5_REQUEST: &str = concat!(
 const M5_DIGEST: &str = "a1301b6b465a2b3b10df4045188ba5eee399e1b25d1878f5ea57d49010a76b54";
 
 #[test]
+fn role_filter_aliases_preserve_the_legacy_edit_intent_digest() {
+    let session = Session::new(MemoryStore::new());
+    let control = SessionControl::default();
+    let request = |role: &str| {
+        M5_REQUEST.replace(
+            r#""max_memory_bytes":67108864}"#,
+            &format!(r#""max_memory_bytes":67108864,"role_filter":"{role}"}}"#),
+        )
+    };
+    let legacy_digest = "fda8d181371dc3375cc67ba2f28c9a5e96aaa06579a3286f6c040e2c1cef15e8";
+    for role in ["CollisionOnly", "collision_only", "collider"] {
+        let parsed: SessionRequest = serde_json::from_str(&request(role)).unwrap();
+        assert_eq!(session.intent_digest(&parsed).unwrap(), legacy_digest);
+        let receipt = session.execute(parsed, &control).unwrap();
+        assert!(receipt.committed);
+        assert_eq!(receipt.replayed, role != "CollisionOnly");
+    }
+}
+
+#[test]
 fn legacy_render_keeps_its_intent_bytes() {
     let legacy = M5_REQUEST.replace(
         r#""renders":[]"#,

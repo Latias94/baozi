@@ -459,7 +459,11 @@ impl Change {
         let parent = path.parent().expect("module parent");
         let permissions = self.target.metadata.as_ref().map(fs::Metadata::permissions);
         let stage = |source: &[u8]| -> Result<TempFile, SessionError> {
-            let (temp, mut file) = TempFile::unique(parent, "baozi-module")?;
+            let (temp, mut file) = if permissions.is_some() {
+                TempFile::unique(parent, "baozi-module")?
+            } else {
+                TempFile::workspace(parent, "baozi-module")?
+            };
             if let Some(permissions) = &permissions {
                 file.set_permissions(permissions.clone())?;
             }

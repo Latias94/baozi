@@ -627,14 +627,19 @@ fn cli_and_mcp_share_head_receipts_history_and_registry() {
     cli_first["replayed"] = json!(true);
     let intent = edit("cli-first", ops.clone());
     assert_eq!(server.call("edit", intent.clone(), false), cli_first);
-    let mut lenient = intent;
+    let mut lenient = intent.clone();
     lenient["verify"] = json!({"strict": false});
+    assert_eq!(server.call("edit", lenient, false), cli_first);
+    let mut strict = intent;
+    strict["verify"] = json!({"strict": true});
     assert_eq!(
-        server.call("edit", lenient, true)["code"],
+        server.call("edit", strict, true)["code"],
         "idempotency_conflict"
     );
 
     let mut export = edit("strict-export", ops.clone());
+    export["verify"] = json!({"strict": true});
+    export["import_policy"] = json!({"strict": true});
     export["outputs"]["exports"] = json!([{"filename": "strict.glb"}]);
     let mcp_rejection = server.call("edit", export, true);
     assert_eq!(mcp_rejection["gate_failures"][0]["code"], "export_failed");
@@ -649,6 +654,7 @@ fn cli_and_mcp_share_head_receipts_history_and_registry() {
             &ops.to_string(),
             "--out",
             "strict.glb",
+            "--strict",
             "--request-id",
             "strict-export",
         ],

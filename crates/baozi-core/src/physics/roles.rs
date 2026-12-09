@@ -163,17 +163,26 @@ impl TryFrom<WireRoles> for GeometryRoleFlags {
 /// Selects mesh instances by the geometry roles they provide.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[non_exhaustive]
 pub enum GeometryRoleFilter {
     /// Includes instances with a visible role.
     #[default]
+    #[cfg_attr(feature = "serde", serde(alias = "VisualOnly", alias = "visual"))]
     VisualOnly,
     /// Includes instances with an explicit collision role.
+    #[cfg_attr(feature = "serde", serde(alias = "CollisionOnly", alias = "collider"))]
     CollisionOnly,
     /// Includes every instance.
+    #[cfg_attr(feature = "serde", serde(alias = "All"))]
     All,
     /// Includes structural instances that are also visible.
+    #[cfg_attr(
+        feature = "serde",
+        serde(alias = "StructuralVisual", alias = "structural-visual")
+    )]
     StructuralVisual,
     /// Includes instances that comprise manufacturing geometry.
+    #[cfg_attr(feature = "serde", serde(alias = "Manufacturable"))]
     Manufacturable,
 }

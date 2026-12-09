@@ -1,6 +1,6 @@
 use baozi_core::GeometryRoleFilter;
 use baozi_eval::audit::{ContactAuditConfig, KinematicSweepConfig};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::{FindingSeverity, error::invalid};
 
@@ -93,6 +93,20 @@ impl Default for ContactConfig {
     }
 }
 
+impl ContactConfig {
+    // Keep persisted intent and audit digests stable across role-filter wire aliases.
+    pub(crate) fn legacy_role_name(&self) -> Option<&'static str> {
+        match self.role_filter? {
+            GeometryRoleFilter::All => Some("All"),
+            GeometryRoleFilter::CollisionOnly => Some("CollisionOnly"),
+            GeometryRoleFilter::VisualOnly => Some("VisualOnly"),
+            GeometryRoleFilter::Manufacturable => Some("Manufacturable"),
+            GeometryRoleFilter::StructuralVisual => Some("StructuralVisual"),
+            _ => None,
+        }
+    }
+}
+
 impl From<&ContactAuditConfig> for ContactConfig {
     fn from(config: &ContactAuditConfig) -> Self {
         Self {
@@ -168,7 +182,7 @@ impl KinematicSweepSpec {
 pub struct VerifySpec {
     /// Reject a finding at or above this severity.
     pub fail_on: FindingSeverity,
-    /// Reject export losses, truncated diagnostics, and exhausted preview texture budgets.
+    /// Reject export losses, truncated diagnostics, and exhausted preview texture budgets. Defaults to false.
     pub strict: bool,
     /// Override the target's suggested maximum texture dimension.
     pub max_texture_size: Option<u32>,
@@ -187,7 +201,7 @@ impl Default for VerifySpec {
     fn default() -> Self {
         Self {
             fail_on: FindingSeverity::Error,
-            strict: true,
+            strict: false,
             max_texture_size: None,
             for_export: None,
             contact_config: ContactConfig::default(),
@@ -203,36 +217,6 @@ impl VerifySpec {
     pub fn with_strict(mut self, strict: bool) -> Self {
         self.strict = strict;
         self
-    }
-
-    pub(crate) fn build_default() -> Self {
-        Self::default().with_strict(false)
-    }
-
-    pub(super) fn deserialize_build_lint<'de, D: Deserializer<'de>>(
-        de: D,
-    ) -> Result<Option<Self>, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(
-            remote = "VerifySpec",
-            default = "VerifySpec::build_default",
-            deny_unknown_fields
-        )]
-        struct BuildVerify {
-            fail_on: FindingSeverity,
-            strict: bool,
-            max_texture_size: Option<u32>,
-            for_export: Option<String>,
-            contact_config: ContactConfig,
-            pose: PoseRequest,
-            kinematic_sweep: Option<KinematicSweepSpec>,
-        }
-
-        #[derive(Deserialize)]
-        #[serde(transparent)]
-        struct BuildLint(#[serde(with = "BuildVerify")] VerifySpec);
-
-        Ok(Option::<BuildLint>::deserialize(de)?.map(|BuildLint(verify)| verify))
     }
 
     pub(crate) fn validate(&self) -> Result<(), crate::SessionError> {

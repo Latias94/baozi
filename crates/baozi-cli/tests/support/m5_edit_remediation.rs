@@ -210,7 +210,7 @@ fn set_previews_parameter_changes_and_patches_a_new_array_element() {
 }
 
 #[test]
-fn edit_validation_defaults_to_strict_and_import_policy_is_inherited() {
+fn edit_validation_defaults_to_lenient_and_import_policy_is_inherited() {
     let temporary = tempfile::tempdir().unwrap();
     let dir = temporary.path();
     let import_strict = || {
@@ -234,7 +234,10 @@ fn edit_validation_defaults_to_strict_and_import_policy_is_inherited() {
     assert_ne!(no_strict["audit_profile_key"], strict["audit_profile_key"]);
     assert!(import_strict());
     let inherited = session(dir, &edit, 0);
-    assert_eq!(inherited["audit_profile_key"], strict["audit_profile_key"]);
+    assert_eq!(
+        inherited["audit_profile_key"],
+        no_strict["audit_profile_key"]
+    );
     assert!(import_strict());
 }
 
@@ -326,6 +329,7 @@ fn gltf_preset_edits_use_the_transaction_baseline_and_keep_format_requirements()
             "session",
             "apply",
             "box.bzi",
+            "--strict",
             "--gltf-strict-preset",
             "khronos-validator",
         ],

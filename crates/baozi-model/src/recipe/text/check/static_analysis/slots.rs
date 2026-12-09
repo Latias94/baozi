@@ -414,7 +414,7 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                     Severity::Warning,
                     token.span,
                     "bare name here is literal text, not a variable",
-                    Some("Quote the name for literal text, or interpolate a string binding or loop index with \"{name}\"."),
+                    Some("Quote the name for literal text, or interpolate a string or integer binding with \"{name}\"."),
                 )?;
             }
         }
