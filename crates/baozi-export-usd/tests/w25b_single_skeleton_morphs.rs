@@ -571,7 +571,12 @@ fn openusd_tools_validate_the_shared_rig_encodings() {
         let path = temporary.path().join(name);
         fs::write(&path, export(name, &scene)).unwrap();
         for (tool, flag) in [("usdchecker", "--strict"), ("usdcat", "--loadOnly")] {
-            let result = match Command::new(tool).arg(flag).arg(&path).output() {
+            let result = match Command::new(tool)
+                .env("PXR_WORK_THREAD_LIMIT", "1")
+                .arg(flag)
+                .arg(&path)
+                .output()
+            {
                 Err(error) if error.kind() == ErrorKind::NotFound => continue,
                 result => result.unwrap(),
             };

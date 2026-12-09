@@ -1354,7 +1354,14 @@ fn pixar_tools_validate_and_read_back_every_encoding() {
             assert!(report.diagnostics.is_empty());
             std::fs::write(&path, assets.primary).unwrap();
 
-            let checked = match Command::new(checker).arg("--strict").arg(&path).output() {
+            // OpenUSD's parallel validation can race in `RegisterBehaviorForPrimTypeId`
+            // on repeated applied API schemas and emit a spurious Coding Error to stderr.
+            let checked = match Command::new(checker)
+                .env("PXR_WORK_THREAD_LIMIT", "1")
+                .arg("--strict")
+                .arg(&path)
+                .output()
+            {
                 Err(error) if error.kind() == ErrorKind::NotFound => return,
                 result => result.unwrap(),
             };

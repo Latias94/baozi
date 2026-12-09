@@ -71,6 +71,23 @@ impl Hull {
         ledger: &mut ModelLedger,
         control: CsgControl<'_>,
     ) -> Result<Self, ModelError> {
+        Self::build_with_planes(points, true, ledger, control)
+    }
+
+    fn build_exact_orientation(
+        points: impl ExactSizeIterator<Item = Vec3D>,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Self, ModelError> {
+        Self::build_with_planes(points, false, ledger, control)
+    }
+
+    fn build_with_planes(
+        points: impl ExactSizeIterator<Item = Vec3D>,
+        strict_planes: bool,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<Self, ModelError> {
         control.check()?;
         let count = points.len();
         ledger.charge_geometry(count, 0)?;
@@ -106,7 +123,7 @@ impl Hull {
         let mut faces = Vec::new();
         reserve_facets(&mut faces, 4, ledger)?;
         for ids in tetrahedron_faces(&vertices, seed).ok_or_else(degenerate)? {
-            faces.push(Facet::new(ids, &points)?);
+            faces.push(Facet::new(ids, &points, strict_planes)?);
         }
         let mut next = vec![NONE; count];
         let mut orphans = Vec::with_capacity(count);
@@ -149,10 +166,22 @@ impl Hull {
             reserve_facets(&mut faces, horizon.len(), ledger)?;
             for (a, b) in horizon.into_values() {
                 control.check()?;
-                let facet = Facet::new([a, b, eye], &points)?;
+                let ids = [a, b, eye];
+                let facet = Facet::new(ids, &points, strict_planes)?;
                 ledger.charge_work(seed.len())?;
-                if seed.iter().any(|&i| facet.is_outside(i, &vertices)) {
-                    return Err(invalid("convex hull could not orient a horizon facet"));
+                let triangle = ids.map(|i| vertices[i]);
+                let mut has_strict_inside = false;
+                for &i in &seed {
+                    match PolyMesh::sweep_orientation(triangle, vertices[i]) {
+                        Greater => {
+                            return Err(invalid("convex hull could not orient a horizon facet"));
+                        }
+                        Less => has_strict_inside = true,
+                        Equal => {}
+                    }
+                }
+                if !has_strict_inside {
+                    return Err(degenerate());
                 }
                 faces.push(facet);
             }
@@ -198,6 +227,24 @@ impl Hull {
             vertices: packed,
             faces,
         })
+    }
+
+    fn has_nondegenerate_planes(
+        &self,
+        ledger: &mut ModelLedger,
+        control: CsgControl<'_>,
+    ) -> Result<bool, ModelError> {
+        let Ok(frame) = Frame::new(&self.vertices, ledger, control) else {
+            return Ok(false);
+        };
+        ledger.charge_work(self.faces.len())?;
+        for &face in &self.faces {
+            control.check()?;
+            if Plane::new(face.map(|i| frame.local(self.vertices[i]))).is_err() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn verify(
@@ -347,6 +394,11 @@ impl Plane {
         Ok(Self { normal, origin: a })
     }
 
+    fn heuristic([a, b, c]: [Vec3D; 3]) -> Self {
+        let normal = normalize(cross(sub(b, a), sub(c, a))).unwrap_or([0.0; 3]);
+        Self { normal, origin: a }
+    }
+
     fn distance(&self, point: Vec3D) -> f64 {
         dot(self.normal, sub(point, self.origin))
     }
@@ -361,10 +413,16 @@ struct Facet {
 }
 
 impl Facet {
-    fn new(ids: [usize; 3], points: &[Vec3D]) -> Result<Self, ModelError> {
+    fn new(ids: [usize; 3], points: &[Vec3D], strict_planes: bool) -> Result<Self, ModelError> {
+        let triangle = ids.map(|i| points[i]);
+        let plane = if strict_planes {
+            Plane::new(triangle)?
+        } else {
+            Plane::heuristic(triangle)
+        };
         Ok(Self {
             ids,
-            plane: Plane::new(ids.map(|i| points[i]))?,
+            plane,
             outside: NONE,
         })
     }

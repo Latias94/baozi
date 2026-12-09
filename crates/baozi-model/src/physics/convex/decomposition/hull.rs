@@ -13,27 +13,15 @@ pub(super) fn build(
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<Hull, ModelError> {
-    match build_strict(points.clone(), ledger, control) {
-        Ok(hull) => Ok(hull),
-        Err(error) if error.kind == ModelErrorKind::InvalidRecipe => {
-            // Near-collinear cut vertices can collapse a normalized f64 horizon plane
-            // on some platforms; enclose the region in an outward-rounded f32 lattice.
-            let Some(source_bounds) = point_bounds(points.clone(), ledger, control)? else {
-                return Err(error);
-            };
-            if let Some(repaired) =
-                repair_lattice(points.clone(), points, source_bounds, ledger, control)?
-            {
-                return Ok(repaired);
-            }
-            Err(error)
-        }
-        Err(error) => Err(error),
-    }
+    // Intermediate decomposition regions tolerate near-collinear cut facets via
+    // exact dyadic orientation; `for_delivery` enforces strict normalized planes
+    // and single-precision stability on the final delivered pieces.
+    build_with(points, false, ledger, control)
 }
 
-fn build_strict(
+fn build_with(
     points: impl ExactSizeIterator<Item = Vec3D> + Clone,
+    strict_planes: bool,
     ledger: &mut ModelLedger,
     control: CsgControl<'_>,
 ) -> Result<Hull, ModelError> {
@@ -52,7 +40,12 @@ fn build_strict(
             max_memory_bytes: ledger.budget().max_memory_bytes - ledger.usage().memory_bytes,
             ..ModelBudget::default()
         });
-        match Hull::build(points.clone(), &mut scratch, control) {
+        let result = if strict_planes {
+            Hull::build(points.clone(), &mut scratch, control)
+        } else {
+            Hull::build_exact_orientation(points.clone(), &mut scratch, control)
+        };
+        match result {
             Err(error)
                 if error.kind == ModelErrorKind::BudgetExceeded
                     && (error.message.starts_with("work steps:")
@@ -80,40 +73,41 @@ pub(super) fn for_delivery(
         source: original,
         ..
     } = region;
-    let source = points(&surface, &original);
-    let contains_source = encloses(&hull.vertices, &hull.faces, source.clone(), ledger, control)?;
-    if contains_source && stable_in_f32(&hull, ledger, control)? {
-        return Ok(hull);
-    }
-
-    if let Some(source_bounds) = point_bounds(source.clone(), ledger, control)? {
-        let repaired = if contains_source {
-            repair_lattice(
-                points(&[], &hull.vertices),
-                source.clone(),
-                source_bounds,
-                ledger,
-                control,
-            )?
-        } else {
-            repair_lattice(
-                source.clone(),
-                source.clone(),
-                source_bounds,
-                ledger,
-                control,
-            )?
-        };
-        if let Some(repaired) = repaired {
-            return Ok(repaired);
+    let unique_source = dedup_candidates(points(&surface, &original), ledger, control)?;
+    let unique_bytes = unique_source.capacity() * size_of::<Vec3D>();
+    ledger.charge_memory(unique_bytes)?;
+    let result = (|| {
+        let source = unique_source.iter().copied();
+        let contains_source =
+            encloses(&hull.vertices, &hull.faces, source.clone(), ledger, control)?;
+        if contains_source
+            && hull.has_nondegenerate_planes(ledger, control)?
+            && stable_in_f32(&hull, ledger, control)?
+        {
+            return Ok(hull);
         }
-    }
-    hull.verify(source, ledger, control)?;
-    Ok(hull)
+
+        if let Some(source_bounds) = point_bounds(source.clone(), ledger, control)? {
+            let candidates = if contains_source {
+                hull.vertices.as_slice()
+            } else {
+                unique_source.as_slice()
+            };
+            if let Some(repaired) =
+                repair_lattice(candidates, source.clone(), source_bounds, ledger, control)?
+            {
+                return Ok(repaired);
+            }
+        }
+        hull.verify(source, ledger, control)?;
+        Ok(hull)
+    })();
+    ledger.release_memory(unique_bytes);
+    result
 }
 
 fn repair_lattice(
-    candidates: impl ExactSizeIterator<Item = Vec3D>,
+    candidates: &[Vec3D],
     source: impl ExactSizeIterator<Item = Vec3D> + Clone,
     source_bounds: Aabb64,
     ledger: &mut ModelLedger,
@@ -129,50 +123,38 @@ fn repair_lattice(
         .map(f64::abs)
         .fold(0.0, f64::max) as f32;
     let base_step = f64::from(magnitude.next_up()) - f64::from(magnitude);
-    if base_step.is_finite() && base_step > 0.0 {
-        let unique = dedup_candidates(candidates, ledger, control)?;
-        if !unique.is_empty() {
-            let unique_bytes = unique.capacity() * size_of::<Vec3D>();
-            ledger.charge_memory(unique_bytes)?;
-            let repaired = (|| {
-                for scale in [8.0, 64.0, 512.0] {
-                    let step = scale * base_step;
-                    let corners = (0..product(unique.len(), 8)?).map(|i| {
-                        let origin = unique[i / 8];
-                        std::array::from_fn(|axis| {
-                            let value = origin[axis] / step;
-                            let bound = if i & (1 << axis) == 0 {
-                                value.floor()
-                            } else {
-                                value.ceil()
-                            };
-                            bound * step
-                        })
-                    });
-                    let candidate = match build_strict(corners, ledger, control) {
-                        Ok(candidate) => candidate,
-                        Err(error) if error.kind == ModelErrorKind::InvalidRecipe => continue,
-                        Err(error) => return Err(error),
+    if base_step.is_finite() && base_step > 0.0 && !candidates.is_empty() {
+        for scale in [8.0, 64.0, 512.0] {
+            let step = scale * base_step;
+            let corners = (0..product(candidates.len(), 8)?).map(|i| {
+                let origin = candidates[i / 8];
+                std::array::from_fn(|axis| {
+                    let value = origin[axis] / step;
+                    let bound = if i & (1 << axis) == 0 {
+                        value.floor()
+                    } else {
+                        value.ceil()
                     };
-                    let candidate_bytes = bytes(&candidate);
-                    ledger.charge_memory(candidate_bytes)?;
-                    let ok = encloses(
-                        &candidate.vertices,
-                        &candidate.faces,
-                        source.clone(),
-                        ledger,
-                        control,
-                    )? && stable_in_f32(&candidate, ledger, control)?;
-                    ledger.release_memory(candidate_bytes);
-                    if ok {
-                        return Ok(Some(candidate));
-                    }
-                }
-                Ok(None)
-            })();
-            ledger.release_memory(unique_bytes);
-            if let Some(repaired) = repaired? {
-                return Ok(Some(repaired));
+                    bound * step
+                })
+            });
+            let candidate = match build_with(corners, true, ledger, control) {
+                Ok(candidate) => candidate,
+                Err(error) if error.kind == ModelErrorKind::InvalidRecipe => continue,
+                Err(error) => return Err(error),
+            };
+            let candidate_bytes = bytes(&candidate);
+            ledger.charge_memory(candidate_bytes)?;
+            let ok = encloses(
+                &candidate.vertices,
+                &candidate.faces,
+                source.clone(),
+                ledger,
+                control,
+            )? && stable_in_f32(&candidate, ledger, control)?;
+            ledger.release_memory(candidate_bytes);
+            if ok {
+                return Ok(Some(candidate));
             }
         }
     }
@@ -241,7 +223,7 @@ fn bounds_fallback(
             }
         })
     });
-    let hull = match build_strict(corners, ledger, control) {
+    let hull = match build_with(corners, true, ledger, control) {
         Ok(hull) => hull,
         Err(error) if error.kind == ModelErrorKind::InvalidRecipe => return Ok(None),
         Err(error) => return Err(error),
