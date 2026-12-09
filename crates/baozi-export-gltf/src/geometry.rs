@@ -373,7 +373,9 @@ fn positions<'a>(
         }
         _ => "converted an unsupported position encoding to the glTF 32-bit float range",
     };
-    builder.ctx.warn_loss("gltf.position_precision", message)?;
+    if builder.ctx.f32_position_precision_check() {
+        builder.ctx.warn_loss("gltf.position_precision", message)?;
+    }
     let converted = map_in_chunks(builder.ctx, 0..positions.len(), CHECK_ROWS, |index| {
         positions
             .get_f64(index)

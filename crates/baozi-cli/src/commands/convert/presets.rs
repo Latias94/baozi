@@ -323,7 +323,7 @@ impl EngineTarget {
         match self {
             Self::Unreal => Some((
                 "target.unreal_gltf_profile",
-                "glTF and GLB keep glTF axes and meters. OpenGL +Y normals are the default for Unreal's glTF importer. Use --normal-handedness directx to convert to DirectX -Y normals.",
+                "glTF and GLB keep glTF axes and meters. The default for Unreal's glTF importer is OpenGL +Y normals. The --normal-handedness setting selects between OpenGL +Y and DirectX -Y normals.",
             )),
             Self::Unity => Some((
                 "target.unity_gltf_profile",

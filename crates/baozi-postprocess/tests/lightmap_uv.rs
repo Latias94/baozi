@@ -191,6 +191,77 @@ fn splits_overlapping_projections_even_when_the_normals_are_compatible() {
 }
 
 #[test]
+fn isolated_boolean_slivers_keep_positive_uv_area() {
+    let needle = Primitive::new(
+        TopologyKind::Triangles,
+        vec![
+            [0.0_f64, 0.0, 1.0],
+            [0.0001, 0.0, 1.0],
+            [0.00005, 1e-12, 1.0],
+        ]
+        .into(),
+    );
+    // A nearly collinear triangle from a boolean-cut corner can run diagonally
+    // across its projected bounds, even when neither extent is small.
+    let diagonal = Primitive::new(
+        TopologyKind::Triangles,
+        vec![
+            [0.12559314575050762_f64, -0.33399999999999996, 0.29675],
+            [
+                0.13354287184321015,
+                -0.33789842743270654,
+                0.2943134828545584,
+            ],
+            [0.13374999999999998, -0.33799999999999997, 0.29425],
+        ]
+        .into(),
+    );
+    let mut scene = scene(vec![quad(0.0), diagonal, needle]);
+    let original = scene.clone();
+    let resolution = 127;
+    GenerateLightmapUv::default()
+        .with_resolution(resolution)
+        .run(&mut scene, &mut PassContext::new())
+        .unwrap();
+    scene.validate().unwrap();
+    let primitives = &scene.meshes[0].primitives;
+    assert_atlas(
+        &primitives
+            .iter()
+            .map(|draw| uv_rows(draw, 1))
+            .collect::<Vec<_>>(),
+        resolution,
+        2,
+    );
+    for (before, after) in original.meshes[0].primitives.iter().zip(primitives) {
+        assert_eq!(before.positions, after.positions);
+        assert_eq!(before.indices, after.indices);
+    }
+}
+
+#[test]
+fn sliver_on_shared_edge_keeps_the_remaining_chart() {
+    let a = [0.0_f64, 0.0, 0.0];
+    let b = [1.0, 0.0, 0.0];
+    let c = [1.0, 1.0, 0.0];
+    let d = [0.0, 1.0, 0.0];
+    let e = [0.5, -1e-12, 0.0];
+    let primitive = Primitive::new(
+        TopologyKind::Triangles,
+        vec![a, b, c, a, c, d, b, a, e].into(),
+    );
+    let mut scene = scene(vec![primitive]);
+    GenerateLightmapUv::default()
+        .run(&mut scene, &mut PassContext::new())
+        .unwrap();
+    let uv = uv_rows(&scene.meshes[0].primitives[0], 1);
+    assert_eq!(uv[0], uv[3]);
+    assert_eq!(uv[2], uv[4]);
+    assert_atlas(&[&uv[..6], &uv[6..]], 256, 2);
+    scene.validate().unwrap();
+}
+
+#[test]
 fn preserves_existing_channel_and_overwrites_only_when_requested() {
     let mut primitive = quad(0.0);
     let mut authored = primitive.texcoords[0].clone();
@@ -285,7 +356,10 @@ fn geometry_atlas_and_accumulated_output_limits_are_atomic() {
     assert!(matches!(error.kind(), PostProcessErrorKind::Invalid(_)));
     assert_eq!(output, original);
 
-    let mut output = scene(vec![first.clone(), quad(4.0)]);
+    let mut output = scene(vec![first.clone()]);
+    let mut crowded = LogicalMesh::new(vec![first.clone(), quad(4.0)]);
+    crowded.name = Some("overfull casting".into());
+    output.add_mesh(crowded);
     let original = output.clone();
     let error = pass
         .with_resolution(5)
@@ -295,6 +369,10 @@ fn geometry_atlas_and_accumulated_output_limits_are_atomic() {
         error.kind(),
         PostProcessErrorKind::LimitExceeded(_)
     ));
+    let message = error.to_string();
+    assert!(message.contains("mesh 1"), "{message}");
+    assert!(message.contains("overfull casting"), "{message}");
+    assert!(message.contains("primitive 1"), "{message}");
     assert_eq!(output, original);
 
     let run_with_memory = |scene: &mut Scene, bytes| {

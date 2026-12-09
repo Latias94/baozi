@@ -5,7 +5,7 @@ use baozi_core::{
     AnimationValues, AuthoredTransform, AuthoredTransform64, CollisionRole, JointActuator,
     JointActuatorMode, JointLimits, JointMimic, KinematicJoint, KinematicJointKind, LogicalMesh,
     Mat4, Material, MetadataValue, Node, NodeId, PhysicsMaterial, Primitive, Quat, RigidBodyKind,
-    RigidBodyPhysics, Scene, SceneSpace, TopologyKind, Vec3,
+    RigidBodyPhysics, Scene, SceneSpace, ShadingModel, TopologyKind, Vec3,
 };
 use baozi_eval::{
     ContactAuditConfig, KinematicSweepConfig, SceneEvaluator, ScenePose, analyze_scene_contacts,
@@ -1105,6 +1105,66 @@ fn mimic_pair(
     follower.joint = Some(follower_joint.clone());
     scene.add_child_node(leader, follower).unwrap();
     (scene, follower_joint)
+}
+
+#[test]
+fn strict_usd_reports_all_projection_loss_codes_before_writing() {
+    let (mut scene, _) = mimic_pair(KinematicJointKind::Revolute, KinematicJointKind::Revolute);
+    scene.materials[0].shading_model = ShadingModel::Unlit;
+    for mesh in &mut scene.meshes {
+        let primitive = &mut mesh.primitives[0];
+        let mut points = std::mem::take(&mut primitive.positions).into_f64_vec();
+        points[0][0] = 0.1;
+        primitive.positions = points.into();
+    }
+    let exporter = exporter().with_max_diagnostics(0);
+    for encoding in ENCODINGS {
+        let name = format!("robot.{encoding}");
+        for check_precision in [true, false] {
+            let options = exporter
+                .options()
+                .clone()
+                .with_f32_position_precision_check(check_precision);
+            let mut bytes = Vec::new();
+            let error = exporter
+                .export_to_writer_with(&name, &scene, &mut bytes, &options)
+                .unwrap_err();
+            assert!(bytes.is_empty(), "{name}");
+            assert!(matches!(
+                error.kind(),
+                ExportErrorKind::UnsupportedFeature {
+                    code: "usd.shading_model",
+                    ..
+                }
+            ));
+            let message = error.to_string();
+            for code in ["usd.shading_model", "usd.mimic_no_core_schema"] {
+                assert_eq!(message.matches(code).count(), 1, "{name}: {message}");
+            }
+            assert_eq!(
+                message.matches("usd.position_precision").count(),
+                usize::from(check_precision),
+                "{name}: {message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn physx_mimic_writes_positive_zero_coefficients() {
+    let (mut scene, _) = mimic_pair(KinematicJointKind::Revolute, KinematicJointKind::Revolute);
+    let follower = scene[NodeId(2)].joint.as_mut().unwrap();
+    follower.qpos0 = Some(0.0);
+    let mimic = follower.mimic.as_mut().unwrap();
+    mimic.multiplier = 0.0;
+    mimic.offset = 0.0;
+
+    let exporter = exporter()
+        .with_option(UsdExportOptions::default().with_physics_dialect(UsdPhysicsDialect::Physx));
+    let text = usda(&exporter, &scene);
+    assert!(text.contains("PhysxMimicJointAPI:rotY"));
+    assert_eq!(property(&text, "physxMimicJoint:rotY:gearing"), "0");
+    assert_eq!(property(&text, "physxMimicJoint:rotY:offset"), "0");
 }
 
 fn check_native_mimic(text: &str, dialect: UsdPhysicsDialect, coef0: f64, coef1: f64) {

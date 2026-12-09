@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use baozi_core::{
     CancellationToken, GeometryRoleFilter, GeometryRoleFlags, MeshId, MeshInstance, MeshInstanceId,
-    NodeId, Scene, physics::robotics_geometry_parent,
+    MetadataValue, Node, NodeId, Scene,
 };
 
 use crate::{EvalError, ScenePose, check_cancelled, checkpoint};
@@ -39,10 +39,45 @@ fn mesh_sources(scene: &Scene) -> impl Iterator<Item = MeshPlacements<'_>> {
 }
 
 pub(crate) fn contact_owner(scene: &Scene, node: NodeId) -> NodeId {
-    scene
-        .node(node)
-        .and_then(robotics_geometry_parent)
-        .unwrap_or(node)
+    let Some(record) = scene.node(node) else {
+        return node;
+    };
+    if let Some(owner) = robotics_attachment_parent(record) {
+        return owner;
+    }
+    // A referenced mesh can have a hidden placement group under its geometry attachment.
+    if record.children.is_empty()
+        && can_be_attachment(record)
+        && let Some(owner) = record
+            .parent
+            .and_then(|parent| scene.node(parent))
+            .and_then(robotics_attachment_parent)
+    {
+        return owner;
+    }
+    node
+}
+
+fn can_be_attachment(node: &Node) -> bool {
+    !node.is_site && node.joint.is_none() && node.rigid_body.is_none()
+}
+
+fn robotics_attachment_parent(node: &Node) -> Option<NodeId> {
+    // Unlike export's leaf-geometry helper, an audit can also resolve an attachment
+    // with a nested mesh placement group to the same link.
+    if can_be_attachment(node)
+        && (matches!(
+            node.metadata.get("urdf.geometry.kind"),
+            Some(MetadataValue::String(kind)) if matches!(kind.as_str(), "visual" | "collision")
+        ) || matches!(
+            node.metadata.get("mjcf.geom.group"),
+            Some(MetadataValue::Int(_))
+        ))
+    {
+        node.parent
+    } else {
+        None
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -57,6 +92,7 @@ pub(crate) struct MeshSources<'a> {
     pose: Option<&'a ScenePose>,
     cancellation: Option<&'a CancellationToken>,
     roles: RoleSelection<'a>,
+    contact_visibility: bool,
 }
 
 impl<'a> MeshSources<'a> {
@@ -71,6 +107,22 @@ impl<'a> MeshSources<'a> {
             pose,
             cancellation,
             roles: RoleSelection::Filter(filter),
+            contact_visibility: false,
+        }
+    }
+
+    pub(crate) fn contact_filtered(
+        scene: &'a Scene,
+        pose: Option<&'a ScenePose>,
+        filter: GeometryRoleFilter,
+        cancellation: Option<&'a CancellationToken>,
+    ) -> Self {
+        Self {
+            contact_visibility: matches!(
+                filter,
+                GeometryRoleFilter::CollisionOnly | GeometryRoleFilter::All
+            ),
+            ..Self::filtered(scene, pose, filter, cancellation)
         }
     }
 
@@ -85,6 +137,7 @@ impl<'a> MeshSources<'a> {
             pose,
             cancellation,
             roles: RoleSelection::Contact(collision_nodes),
+            contact_visibility: true,
         }
     }
 
@@ -114,7 +167,12 @@ impl<'a> MeshSources<'a> {
     }
 
     pub(crate) fn is_visible(self, source: MeshPlacements<'_>) -> Result<bool, EvalError> {
-        source.visible(self.scene, self.pose, self.cancellation)
+        source.visible(
+            self.scene,
+            self.pose,
+            self.contact_visibility && source.role().is_collision(),
+            self.cancellation,
+        )
     }
 
     pub(crate) fn visible(self) -> impl Iterator<Item = Result<MeshPlacements<'a>, EvalError>> {
@@ -214,19 +272,73 @@ impl MeshPlacements<'_> {
             .map_or(1, Vec::len)
     }
 
-    pub(crate) fn visible(
+    fn visible(
         self,
         scene: &Scene,
         pose: Option<&ScenePose>,
+        collision: bool,
         cancellation: Option<&CancellationToken>,
     ) -> Result<bool, EvalError> {
+        let mut visibility_root = if collision {
+            self.collision_visibility_root(scene, pose, cancellation)?
+        } else {
+            None
+        };
         for ancestor in self.ancestors(scene, cancellation) {
             let (id, node) = ancestor?;
+            if let Some(root) = visibility_root {
+                if id != root {
+                    continue;
+                }
+                visibility_root = None;
+            }
             if !pose.map_or(node.visible, |pose| pose.local_visibility()[id.index()]) {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    fn collision_visibility_root(
+        self,
+        scene: &Scene,
+        pose: Option<&ScenePose>,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<Option<NodeId>, EvalError> {
+        let Some((_, instance)) = self.instance else {
+            return Ok(None);
+        };
+        let owner = contact_owner(scene, instance.node);
+        if owner != instance.node {
+            return Ok(Some(owner));
+        }
+        let node = scene.node(instance.node).ok_or(EvalError::InvalidData(
+            "mesh occurrence ancestry references an unknown node",
+        ))?;
+        // A collision-only leaf is a proxy attachment. Physical link nodes, roots,
+        // and nodes carrying visual geometry retain their own visibility.
+        if pose.map_or(node.visible, |pose| {
+            pose.local_visibility()[instance.node.index()]
+        }) || self.role().is_visual()
+            || node.parent.is_none()
+            || !node.children.is_empty()
+            || !can_be_attachment(node)
+        {
+            return Ok(None);
+        }
+        for (index, &id) in node.mesh_instances.iter().enumerate() {
+            checkpoint(cancellation, index)?;
+            let role = scene
+                .mesh_instance(id)
+                .ok_or(EvalError::InvalidData(
+                    "unknown mesh instance on collision attachment",
+                ))?
+                .collision_role;
+            if role.is_visual() || !role.is_collision() {
+                return Ok(None);
+            }
+        }
+        Ok(node.parent)
     }
 
     fn ancestors<'a, 'control>(

@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet, hash_map::Entry};
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 use baozi_core::SharedBytes;
 
@@ -56,6 +56,7 @@ pub struct ExportContext<'a> {
     options: &'a ExportOptions,
     diagnostics: Vec<ExportDiagnostic>,
     seen_diagnostics: HashSet<ExportDiagnostic>,
+    projection_losses: Option<Vec<ExportDiagnostic>>,
     loss_occurred: bool,
     diagnostics_truncated: bool,
     pub(crate) sidecars: Option<Vec<(String, SidecarBytes)>>,
@@ -110,6 +111,7 @@ impl<'a> ExportContext<'a> {
             options,
             diagnostics: Vec::new(),
             seen_diagnostics: HashSet::new(),
+            projection_losses: None,
             loss_occurred: false,
             diagnostics_truncated: false,
             sidecars: sidecars.then(Vec::new),
@@ -125,6 +127,11 @@ impl<'a> ExportContext<'a> {
     /// Returns the loss policy for this export.
     pub fn mode(&self) -> ExportMode {
         self.options.mode()
+    }
+
+    /// Returns whether to diagnose narrowing positions to `f32`.
+    pub fn f32_position_precision_check(&self) -> bool {
+        self.options.f32_position_precision_check()
     }
 
     /// Returns the option configured for type `T`, if supplied.
@@ -186,17 +193,59 @@ impl<'a> ExportContext<'a> {
     }
 
     /// Records an unsupported representation in Lenient mode or rejects it in Strict mode.
+    /// Within [`Self::check_projection_losses`], Strict mode defers rejection to the end of projection.
     pub fn warn_loss(
         &mut self,
         code: &'static str,
         message: impl Into<String>,
     ) -> Result<(), ExportError> {
+        if let Some(losses) = &mut self.projection_losses {
+            if !losses.iter().any(|loss| loss.code == code) {
+                losses.push(ExportDiagnostic::new(code, message));
+            }
+            return Ok(());
+        }
         if self.mode() == ExportMode::Strict {
             return Err(ExportError::unsupported(code, message));
         }
         self.loss_occurred = true;
         self.record_diagnostic(ExportDiagnostic::new(code, message));
         Ok(())
+    }
+
+    /// Runs an in-memory projection and rejects its representation losses in Strict mode.
+    ///
+    /// Propagate the result before writing the primary asset. A successful Strict projection
+    /// with losses returns an unsupported-feature error with the first loss code and one
+    /// message per distinct code. Projection errors still propagate immediately.
+    pub fn check_projection_losses<T>(
+        &mut self,
+        project: impl FnOnce(&mut Self) -> Result<T, ExportError>,
+    ) -> Result<T, ExportError> {
+        if self.mode() != ExportMode::Strict || self.projection_losses.is_some() {
+            return project(self);
+        }
+        self.projection_losses = Some(Vec::new());
+        let projected = project(self);
+        let mut losses = self
+            .projection_losses
+            .take()
+            .expect("projection loss collection is active")
+            .into_iter();
+        let projected = projected?;
+        let Some(first) = losses.next() else {
+            return Ok(projected);
+        };
+        let mut message = first.message;
+        if !losses.as_slice().is_empty() {
+            message.push_str(" (additional losses");
+            for loss in losses {
+                write!(message, "\n  [{}] {}", loss.code, loss.message)
+                    .expect("writing to a string is infallible");
+            }
+            message.push_str("\n)");
+        }
+        Err(ExportError::unsupported(first.code, message))
     }
 
     /// Records an informational diagnostic without reporting representation loss.

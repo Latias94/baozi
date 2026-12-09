@@ -113,6 +113,37 @@ fn usdz_and_glb_reject_a_thin_wall_that_collapses_at_f32_precision() {
 }
 
 #[test]
+fn strict_build_can_skip_export_position_precision_checks() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    // These mesh-local coordinates round to f32 without collapsing any geometry.
+    write_box_recipe(dir, "wall.json", [1.2, 2.0, 2.0]);
+    for (out, code) in [
+        ("wall.glb", "gltf.position_precision"),
+        ("wall.usdz", "usd.position_precision"),
+    ] {
+        let checked = build(dir, "wall.json", out, &["--strict"]);
+        assert_exit(&checked, 1);
+        let report = read_report(&checked);
+        assert!(report["diagnostics"].to_string().contains(code), "{report}");
+        assert!(!dir.join(out).exists());
+
+        let report = build_ok(
+            dir,
+            "wall.json",
+            out,
+            &["--strict", "--no-f32-precision-check"],
+        );
+        assert_paths(&report["written_files"], &[out]);
+        assert!(
+            !report["diagnostics"].to_string().contains(code),
+            "{report}"
+        );
+        assert!(!fs::read(dir.join(out)).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn checks_f32_precision_after_converting_to_unreal_centimeters() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();

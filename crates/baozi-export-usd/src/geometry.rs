@@ -209,17 +209,17 @@ fn append_points(
         )?;
     }
     let limit = f64::from(f32::MAX);
-    let mut precision_loss = false;
+    let mut check_precision = ctx.f32_position_precision_check();
     for row in 0..positions.len() {
         checkpoint(row, ctx)?;
         let source = positions.get_f64(row);
         let point = source.map(|value| value.clamp(-limit, limit) as f32);
-        if !precision_loss && point.map(f64::from) != source {
+        if check_precision && point.map(f64::from) != source {
             ctx.warn_loss(
                 "usd.position_precision",
                 "OpenUSD Mesh point3f values cannot exactly represent the source coordinates",
             )?;
-            precision_loss = true;
+            check_precision = false;
         }
         points.push(point);
     }

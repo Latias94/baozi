@@ -72,13 +72,23 @@ impl Candidates {
         {
             return;
         }
-        let explicit_proxy = bodies.into_iter().any(|body| {
-            body.instance
-                .map(|id| scene[id].collision_role)
-                .is_some_and(|role| {
-                    role.is_collision() && !role.matches(GeometryRoleFilter::StructuralVisual)
-                })
-        });
+        let [Some(left), Some(right)] =
+            bodies.map(|body| body.instance.map(|id| scene[id].collision_role))
+        else {
+            return;
+        };
+        let roles = [left, right];
+        // Visual overlays can intersect a proxy in an all-roles audit without
+        // providing evidence that the proxy blocks another physical part.
+        if !roles
+            .iter()
+            .all(|role| role.is_collision() || role.is_structural_mass())
+        {
+            return;
+        }
+        let explicit_proxy = roles
+            .into_iter()
+            .any(|role| role.is_collision() && !role.matches(GeometryRoleFilter::StructuralVisual));
         if explicit_proxy && work.reserve(&mut self.0, 1).is_ok() {
             self.0.push(Candidate { links, witness_m });
         }
@@ -196,4 +206,51 @@ fn clearance(
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use baozi_core::{GeometryRoleFlags, LogicalMesh, Node, Scene};
+
+    use super::super::ContactClassification;
+    use super::{Candidates, ContactBody, ContactPairReport, Work};
+
+    #[test]
+    fn proxy_cavity_candidates_require_two_physical_roles() {
+        let mut scene = Scene::new();
+        let mesh = scene.add_mesh(LogicalMesh::new(Vec::new()));
+        let nodes = std::array::from_fn(|_| scene.add_root_node(Node::new()));
+        let instances = nodes.map(|node| scene.add_mesh_instance(node, mesh).unwrap());
+        let bodies = instances.map(|instance| ContactBody {
+            mesh,
+            instance: Some(instance),
+            node: Some(scene[instance].node),
+            placement_index: 0,
+            deformed: false,
+        });
+        let mut pair = ContactPairReport::new(0, 1);
+        pair.classification = ContactClassification::Intersecting;
+        pair.witness_a = Some([0.0; 3]);
+        for (other_role, expected) in [
+            (GeometryRoleFlags::DECAL_OVERLAY, false),
+            (GeometryRoleFlags::MANUFACTURABLE, false),
+            (GeometryRoleFlags::STRUCTURAL_MASS, true),
+            (GeometryRoleFlags::STRUCTURAL_VISUAL, true),
+            (GeometryRoleFlags::SOLID_DEFAULT, true),
+            (GeometryRoleFlags::COLLIDER_ONLY, true),
+        ] {
+            for proxy_side in [0, 1] {
+                scene[instances[proxy_side]].collision_role = GeometryRoleFlags::COLLIDER_ONLY;
+                scene[instances[1 - proxy_side]].collision_role = other_role;
+                let mut candidates = Candidates::default();
+                let mut work = Work::new(1024, 1, None);
+                candidates.record(&scene, &pair, nodes.map(Some), bodies, &mut work);
+                assert_eq!(
+                    candidates.0.len(),
+                    usize::from(expected),
+                    "peer role {other_role:?}, proxy side {proxy_side}"
+                );
+            }
+        }
+    }
 }

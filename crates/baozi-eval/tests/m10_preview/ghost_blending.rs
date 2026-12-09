@@ -72,7 +72,8 @@ fn shaded_focus_composites_context_and_ssao_over_hdr_color_in_linear_light() {
     emissive.emissive = [1.0, 0.5, 0.25];
     emissive.emissive_strength = 2.0;
     let mut scene = layers(emissive, unlit([0.0, 0.0, 0.0, 1.0]));
-    let mut shelf = quad([-0.03; 2], [0.0, 0.03], 0.018);
+    // The focused shelf, within the AO radius, darkens the HDR surface under the ghost.
+    let mut shelf = quad([-0.03; 2], [0.0, 0.03], 0.002);
     shelf.material = scene.meshes[0].primitives[0].material;
     scene.meshes[0].primitives.push(shelf);
     let config = bare(PreviewView::Front)
@@ -82,10 +83,10 @@ fn shaded_focus_composites_context_and_ssao_over_hdr_color_in_linear_light() {
         .with_focus_part("target")
         .with_ghost_alpha(0.5);
     let clear = inspect(&scene, config, &options);
-    assert_eq!(pixel(&clear.image, 87, 64), [255, 188, 137, 255]);
+    assert_eq!(pixel(&clear.image, 82, 64), [255, 188, 137, 255]);
 
     let occluded = inspect(&scene, config.with_ssao(true), &options);
-    let [red, green, blue, alpha] = pixel(&occluded.image, 87, 64);
+    let [red, green, blue, alpha] = pixel(&occluded.image, 82, 64);
     assert!(red < 255, "the focused shelf must cast ambient occlusion");
     let [red, green, blue] = ColorInterpretation::srgb_to_linear_rgb(
         [red, green, blue].map(|channel| f32::from(channel) / 255.0),

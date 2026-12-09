@@ -90,6 +90,79 @@ fn encoded(bytes: SharedBytes) -> ImageData {
     }
 }
 
+fn unlit_scene() -> Scene {
+    let mut scene = fixture(encoded(PNG.into()));
+    scene.space = SceneSpace::GLTF;
+    let node = scene.add_root_node(Node::new());
+    scene.add_mesh_instance(node, MeshId(0)).unwrap();
+    let material = &mut scene.materials[0];
+    material.shading_model = ShadingModel::Unlit;
+    material.emissive = [0.0; 3];
+    material.clearcoat = None;
+    material.bindings.truncate(2);
+    scene
+}
+
+#[test]
+fn unlit_preview_uses_base_color_and_scaled_emission_with_zero_diffuse() {
+    let mut scene = unlit_scene();
+    scene.materials[0].bindings.clear();
+    for (emissive, expected) in [
+        ([0.0; 3], "(0.25, 0.5, 0.75)"),
+        ([0.125, 0.25, 0.5], "(0.5, 1, 1.75)"),
+    ] {
+        scene.materials[0].emissive = emissive;
+        let (bytes, report) = exporter().export_to_bytes("unlit.usda", &scene).unwrap();
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].code, "usd.shading_model");
+        let text = String::from_utf8(bytes).unwrap();
+        for input in [
+            "color3f inputs:diffuseColor = (0, 0, 0)",
+            "float inputs:metallic = 0",
+            "float inputs:roughness = 1",
+            &format!("color3f inputs:emissiveColor = {expected}"),
+        ] {
+            assert!(text.contains(input), "missing {input:?} in {text}");
+        }
+    }
+}
+
+#[test]
+fn unlit_preview_uses_the_base_color_texture_when_emission_has_no_texture() {
+    let mut scene = unlit_scene();
+    let image = scene.add_image(Image::new(encoded(PNG.into())));
+    let emissive = scene.add_texture(Texture::new(image));
+    for (override_emissive, expected) in [(false, "Texture0"), (true, "Texture1")] {
+        if override_emissive {
+            scene.materials[0]
+                .bindings
+                .push(TextureBinding::new(TextureRole::Emissive, emissive));
+        }
+        let (assets, report) = exporter().export_to_memory("unlit.usda", &scene).unwrap();
+        assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);
+        assert_eq!(report.diagnostics[0].code, "usd.shading_model");
+        let text = String::from_utf8(assets.primary).unwrap();
+        assert!(
+            text.contains("color3f inputs:diffuseColor = (0, 0, 0)"),
+            "{text}"
+        );
+        assert!(text.contains("float inputs:roughness = 1"), "{text}");
+        let emission = text
+            .lines()
+            .find(|line| line.contains("inputs:emissiveColor.connect"))
+            .unwrap_or_else(|| panic!("missing emission connection in {text}"));
+        assert!(
+            emission.ends_with(&format!("/{expected}.outputs:rgb>")),
+            "{emission}"
+        );
+        let opacity = text
+            .lines()
+            .find(|line| line.contains("inputs:opacity.connect"))
+            .unwrap_or_else(|| panic!("missing opacity connection in {text}"));
+        assert!(opacity.ends_with("/Texture0.outputs:a>"), "{opacity}");
+    }
+}
+
 fn project(
     scene: &Scene,
     package: bool,

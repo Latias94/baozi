@@ -160,11 +160,6 @@ fn penetration(
 ) -> WorkResult<Option<Point>> {
     let bounds = a.bounds.into_iter().chain(b.bounds).reduce(Bounds::union);
     report.error_bound_m = bounds.map_or(0.0, Bounds::error_bound);
-    if let Some(patch) = PlanarPatch::between([a, b])
-        && let Ok(witness) = patch.witness([a, b], work)?
-    {
-        return Ok(witness);
-    }
     let flush_epsilon = if a.has_f32_positions || b.has_f32_positions {
         let max_abs_coord = bounds.map_or(1.0, Bounds::max_abs_coord).max(1.0);
         let vertex_roundoff = f64::from(f32::EPSILON) * max_abs_coord;
@@ -182,6 +177,11 @@ fn penetration(
     } else {
         (8.0 * report.error_bound_m).clamp(1e-8, 1e-6)
     };
+    if let Some(patch) = PlanarPatch::between([a, b], flush_epsilon)
+        && let Ok(witness) = patch.witness([a, b], work)?
+    {
+        return Ok(witness);
+    }
     let mut query = Query {
         report,
         bodies: [a, b],

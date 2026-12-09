@@ -29,7 +29,9 @@ const NO_FACE: usize = usize::MAX;
 /// zero-filled UV0 when writing UV1. Other appended sets must be contiguous. Existing target
 /// channels are skipped by default and are outside the generated layout. Use replacement for
 /// dedicated lightmap channels. Non-triangle lists are skipped and can be triangulated first.
-/// Degenerate triangles and layouts that lose area at `f32` precision return an error.
+/// Sub-precision faces receive separate charts. An isolated triangle can stretch by the
+/// amount needed to preserve positive area at `f32` precision. Degenerate input triangles
+/// and layouts that still lose area or overlap return an error.
 /// The pass checks the context's memory budget and stages all edits before committing them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -280,19 +282,21 @@ fn stage_mesh(
     work: &Work<'_, '_>,
     edits: &mut Buffer<'_, Edit>,
 ) -> Result<(), PostProcessError> {
-    let scale = mesh_scale(mesh, pass, work)?;
+    let locate = |primitive, error| primitive_error(error, index, mesh.name.as_deref(), primitive);
+    let scale = mesh_scale(mesh, pass, work, &locate)?;
     let mut charts = Buffer::new(&work.memory);
     let mut faces = Buffer::new(&work.memory);
-    for draw in &mesh.primitives {
+    for (primitive, draw) in mesh.primitives.iter().enumerate() {
         work.tick()?;
         if pass.generates(draw) {
-            project_charts(draw, scale, &mut charts, &mut faces, work)?;
+            project_charts(draw, primitive, scale, &mut charts, &mut faces, work)
+                .map_err(|error| locate(primitive, error))?;
         }
     }
     if charts.values.is_empty() {
         return Ok(());
     }
-    atlas::pack(&mut charts.values, pass, work)?;
+    atlas::pack(&mut charts.values, pass, work, locate)?;
     let destination = pass.uv_set as usize;
     let mut charts = charts.values.iter();
     for (primitive, draw) in mesh.primitives.iter().enumerate() {
@@ -300,66 +304,97 @@ fn stage_mesh(
         if !pass.generates(draw) {
             continue;
         }
-        let mut rows = work.filled(draw.corner_count(), [0.0; 2])?;
+        let at_primitive = |error| locate(primitive, error);
+        let mut rows = work
+            .filled(draw.corner_count(), [0.0; 2])
+            .map_err(at_primitive)?;
         let mut remaining = draw.face_count();
         while remaining != 0 {
             let chart = charts.next().expect("every input face belongs to a chart");
-            write_chart(
+            atlas::write_chart(
                 chart,
                 &mut faces.values,
                 &mut rows.values,
                 pass.resolution,
                 work,
-            )?;
+            )
+            .map_err(at_primitive)?;
             remaining -= chart.faces.len();
         }
         let mut append = Buffer::new(&work.memory);
         if destination >= draw.texcoords.len() {
-            append.reserve(destination + 1)?;
+            append.reserve(destination + 1).map_err(at_primitive)?;
         }
         if destination == 1 && draw.texcoords.is_empty() {
-            let rows = work.filled(draw.face_count(), [0.0; 2])?.into_retained();
+            let rows = work
+                .filled(draw.face_count(), [0.0; 2])
+                .map_err(at_primitive)?
+                .into_retained();
             append.values.push(TexcoordChannel::new(
                 AttributeDomain::Face,
                 TexcoordValues::Vec2(rows),
             ));
         }
-        edits.push(Edit {
-            mesh: index,
-            primitive,
-            channel: TexcoordChannel::new(
-                AttributeDomain::Corner,
-                TexcoordValues::Vec2(rows.into_retained()),
-            ),
-            append: append.into_retained(),
-        })?;
+        edits
+            .push(Edit {
+                mesh: index,
+                primitive,
+                channel: TexcoordChannel::new(
+                    AttributeDomain::Corner,
+                    TexcoordValues::Vec2(rows.into_retained()),
+                ),
+                append: append.into_retained(),
+            })
+            .map_err(at_primitive)?;
     }
     Ok(())
+}
+
+fn primitive_error(
+    error: PostProcessError,
+    mesh: usize,
+    name: Option<&str>,
+    primitive: usize,
+) -> PostProcessError {
+    let message_at = |message| match name {
+        Some(name) => format!("{message} (mesh {mesh} {name:?}, primitive {primitive})"),
+        None => format!("{message} (mesh {mesh}, primitive {primitive})"),
+    };
+    match error.kind() {
+        PostProcessErrorKind::Invalid(message) => PostProcessError::invalid(message_at(message)),
+        PostProcessErrorKind::LimitExceeded(message) => {
+            PostProcessErrorKind::LimitExceeded(message_at(message)).into()
+        }
+        _ => error,
+    }
 }
 
 fn mesh_scale(
     mesh: &LogicalMesh,
     pass: GenerateLightmapUv,
     work: &Work<'_, '_>,
+    locate: &impl Fn(usize, PostProcessError) -> PostProcessError,
 ) -> Result<f64, PostProcessError> {
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
-    for draw in &mesh.primitives {
+    for (primitive, draw) in mesh.primitives.iter().enumerate() {
         work.tick()?;
         if !pass.generates(draw) {
             continue;
         }
+        let at_primitive = |error| locate(primitive, error);
         let count = draw.texcoords.len();
         let set = pass.uv_set as usize;
         if (set == 0 && count != 0) || set > count.max(1) {
-            return Err(PostProcessError::invalid(
+            return Err(at_primitive(PostProcessError::invalid(
                 "lightmap UV destination must preserve UV0 and keep sets contiguous",
-            ));
+            )));
         }
-        validate_topology(draw, Some(work.context))?;
+        validate_topology(draw, Some(work.context)).map_err(at_primitive)?;
         for corner in 0..draw.corner_count() {
             work.tick()?;
-            let point = finite_position(draw, checked_vertex(draw, corner)?)?;
+            let vertex = checked_vertex(draw, corner).map_err(at_primitive)?;
+            let point = finite_position(draw, vertex).map_err(at_primitive)?;
             for axis in 0..3 {
                 min[axis] = min[axis].min(point[axis]);
                 max[axis] = max[axis].max(point[axis]);
@@ -390,6 +425,7 @@ struct Face {
     normal: [f64; 3],
     neighbors: [usize; 3],
     visited: bool,
+    sliver: bool,
 }
 
 struct Edge {
@@ -411,16 +447,25 @@ fn adjacency<'a>(
         work.tick()?;
         let points = triangle(draw, face);
         let [a, b, c] = points;
-        let normal = unit(offset(b, a, scale))
-            .zip(unit(offset(c, a, scale)))
+        let ab = offset(b, a, scale);
+        let ac = offset(c, a, scale);
+        let normal = unit(ab)
+            .zip(unit(ac))
             .and_then(|(ab, ac)| unit(cross(ab, ac)))
             .ok_or_else(|| {
                 PostProcessError::invalid("lightmap UV generation requires nondegenerate triangles")
             })?;
+        let bc = offset(c, b, scale);
+        let area = cross(ab, ac);
+        let longest_squared = dot(ab, ab).max(dot(ac, ac)).max(dot(bc, bc));
+        // The offsets are normalized to the mesh span. Cut a seam around faces
+        // whose altitude is below single-precision resolution at that scale.
+        let sliver = dot(area, area) <= longest_squared * f64::from(f32::EPSILON).powi(2);
         faces.values.push(Face {
             normal,
             neighbors: [NO_FACE; 3],
             visited: false,
+            sliver,
         });
         let keys = points.map(|point| point.map(canonical_f64_bits));
         for local in 0..3 {
@@ -451,7 +496,12 @@ fn adjacency<'a>(
             && a.reversed != b.reversed
         {
             let (left, right) = (a.corner / 3, b.corner / 3);
-            if dot(faces.values[left].normal, faces.values[right].normal) >= MIN_NORMAL_DOT {
+            let left_face = &faces.values[left];
+            let right_face = &faces.values[right];
+            if !left_face.sliver
+                && !right_face.sliver
+                && dot(left_face.normal, right_face.normal) >= MIN_NORMAL_DOT
+            {
                 faces.values[left].neighbors[a.corner % 3] = right;
                 faces.values[right].neighbors[b.corner % 3] = left;
             }
@@ -525,14 +575,16 @@ impl ProjectedFace {
 
 struct Chart {
     faces: Range<usize>,
+    primitive: usize,
     bounds: Bounds,
     cell: [[u32; 2]; 2],
 }
 
 impl Chart {
-    fn new(faces: Range<usize>, bounds: Bounds) -> Self {
+    fn new(faces: Range<usize>, primitive: usize, bounds: Bounds) -> Self {
         Self {
             faces,
+            primitive,
             bounds,
             cell: [[0; 2]; 2],
         }
@@ -541,6 +593,7 @@ impl Chart {
 
 fn project_charts(
     draw: &Primitive,
+    primitive: usize,
     scale: f64,
     charts: &mut Buffer<'_, Chart>,
     projected: &mut Buffer<'_, ProjectedFace>,
@@ -582,11 +635,11 @@ fn project_charts(
                 work.tick()?;
                 let index = projected.values[offset].index;
                 let face = projector(draw, index, faces.values[index].normal, scale)(index);
-                charts.push(Chart::new(offset..offset + 1, face.bounds))?;
+                charts.push(Chart::new(offset..offset + 1, primitive, face.bounds))?;
                 projected.values[offset] = face;
             }
         } else {
-            charts.push(Chart::new(range, bounds))?;
+            charts.push(Chart::new(range, primitive, bounds))?;
         }
     }
     Ok(())
@@ -638,47 +691,4 @@ fn folded(
         }
     }
     Ok(false)
-}
-
-fn write_chart(
-    chart: &Chart,
-    faces: &mut [ProjectedFace],
-    rows: &mut [[f32; 2]],
-    resolution: u32,
-    work: &Work<'_, '_>,
-) -> Result<(), PostProcessError> {
-    let faces = &mut faces[chart.faces.clone()];
-    let [min, max] = chart
-        .cell
-        .map(|point| point.map(|value| (f64::from(value) / f64::from(resolution)) as f32));
-    // Round both edges strictly inward so even a zero-gutter chart stays inside its cell.
-    let lower = min.map(f32::next_up);
-    let upper = max.map(f32::next_down);
-    let [w, h] = chart.bounds.extent();
-    let size = w.max(h);
-    if w <= 0.0 || h <= 0.0 || (0..2).any(|axis| lower[axis] >= upper[axis]) {
-        return Err(PostProcessError::invalid(
-            "lightmap UV chart is unrepresentable at f32 precision",
-        ));
-    }
-    let axis_scale =
-        |axis: usize, extent| (f64::from(upper[axis]) - f64::from(lower[axis])) / (extent / size);
-    let scale = axis_scale(0, w).min(axis_scale(1, h));
-    for face in &mut *faces {
-        work.tick()?;
-        let uv = face.points.map(|point| {
-            std::array::from_fn(|axis| {
-                let fraction = (point[axis] - chart.bounds.min[axis]) / size;
-                ((f64::from(lower[axis]) + fraction * scale) as f32).clamp(lower[axis], upper[axis])
-            })
-        });
-        rows[3 * face.index..3 * face.index + 3].copy_from_slice(&uv);
-        *face = ProjectedFace::new(face.index, uv.map(|point| point.map(f64::from)));
-    }
-    if folded(faces, chart.bounds, work)? {
-        return Err(PostProcessError::invalid(
-            "lightmap UV chart loses area or overlaps at f32 precision",
-        ));
-    }
-    Ok(())
 }

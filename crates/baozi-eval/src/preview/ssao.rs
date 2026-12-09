@@ -13,7 +13,10 @@ use super::{PreviewConfig, PreviewError, PreviewMode, ShadingStyle};
 const TAPS: usize = 16;
 const TILE: usize = 4;
 const FILTER_ROWS: usize = 3;
-const RADIUS_M: f64 = 0.08;
+const MAX_RADIUS_M: f64 = 0.08;
+const MODEL_RADIUS_FRACTION: f64 = 0.18;
+const PANEL_RADIUS_FRACTION: f64 = 0.08;
+const MAX_RADIUS_PX: f64 = 24.0;
 const GOLDEN_ANGLE: f64 = 2.399_963_229_728_653;
 
 #[derive(Clone, Copy, Default)]
@@ -66,10 +69,15 @@ pub(super) fn draw(
     if !meters_per_pixel.is_finite() || meters_per_pixel <= 0.0 {
         return Ok(());
     }
-    // The diagonal bounds the distance between any two pixels in this panel.
+    // Keep the fixed tap count local even on a tightly framed model. Use the
+    // longer panel axis to retain useful samples along narrow viewports.
+    let panel_radius_px =
+        (PANEL_RADIUS_FRACTION * rect.width.max(rect.height) as f64).min(MAX_RADIUS_PX);
+    let radius_m = MAX_RADIUS_M
+        .min(MODEL_RADIUS_FRACTION * meters_per_depth)
+        .min(panel_radius_px * meters_per_pixel);
+    let radius_px = radius_m / meters_per_pixel;
     let max_offset = [(rect.width - 1) as i64, (rect.height - 1) as i64];
-    let diagonal = (max_offset[0] as f64).hypot(max_offset[1] as f64);
-    let radius_px = (RADIUS_M / meters_per_pixel).min(diagonal);
     if radius_px < 1.0 {
         return Ok(());
     }
@@ -77,7 +85,7 @@ pub(super) fn draw(
     fill_taps(
         &mut grid,
         radius_px,
-        meters_per_pixel / RADIUS_M,
+        meters_per_pixel / radius_m,
         max_offset,
     );
     let mut rows = Vec::new();
@@ -85,7 +93,7 @@ pub(super) fn draw(
     reserve(&mut rows, ring_len)?;
     rows.resize(ring_len, 1.0_f32);
 
-    let depth_radius = meters_per_depth / RADIUS_M;
+    let depth_radius = meters_per_depth / radius_m;
     let pixel_slope = camera.scale.recip();
     // Once the next row is sampled, the ring contains the full window for the previous row.
     for next in 0..=rect.height {

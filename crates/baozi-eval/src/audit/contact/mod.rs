@@ -1,6 +1,8 @@
 use std::fmt::{self, Write};
 
-use baozi_core::{CancellationToken, GeometryRoleFilter, NodeId, Scene};
+use baozi_core::{
+    CancellationToken, GeometryRoleFilter, KinematicJointKind, MetadataValue, NodeId, Scene,
+};
 
 use crate::occurrence::{LabelBudget, Labels, MeshSources, contact_owner};
 use crate::{EvalError, ScenePose, WidePose, check_cancelled, checkpoint};
@@ -106,8 +108,8 @@ impl ContactAuditConfig {
 ///
 /// By default each link contributes its explicit collision instances when it has any, or its
 /// structural visual instances otherwise. Imported robotics attachments use their source roles.
-/// [`ContactAuditConfig::role_filter`] selects roles directly. The selected instances use inherited
-/// visibility. The audit compares distinct links, allowing overlapping pieces of one link.
+/// [`ContactAuditConfig::role_filter`] selects roles directly. Collision proxies inherit visibility
+/// from their link. The audit compares distinct links, allowing overlapping pieces of one link.
 ///
 /// Returns an error for cancellation, invalid thresholds, or incompatible scene data. The report
 /// records budget exhaustion as incomplete analysis.
@@ -185,7 +187,7 @@ fn analyze(
     let mut work = Work::new(memory_limit, config.max_triangle_checks, cancellation);
     let explicit_nodes;
     let sources = if let Some(filter) = config.role_filter {
-        MeshSources::filtered(scene, pose, filter, cancellation)
+        MeshSources::contact_filtered(scene, pose, filter, cancellation)
     } else {
         explicit_nodes = match collision_nodes(scene, pose, &mut work) {
             Ok(nodes) => nodes,
@@ -285,7 +287,7 @@ fn collision_nodes(
     if scene.mesh_instances.is_empty() {
         return Ok(nodes);
     }
-    let sources = MeshSources::filtered(
+    let sources = MeshSources::contact_filtered(
         scene,
         pose,
         GeometryRoleFilter::CollisionOnly,
@@ -323,20 +325,30 @@ fn collision_nodes(
     Ok(nodes)
 }
 
-pub(super) fn link_owner<E>(
+pub(crate) fn link_owner<E>(
     scene: &Scene,
     node: NodeId,
     mut step: impl FnMut() -> Result<(), E>,
 ) -> Result<NodeId, E> {
-    let owner = contact_owner(scene, node);
+    let mut owner = contact_owner(scene, node);
     let mut current = owner;
     for _ in 0..scene.nodes.len() {
         step()?;
         let Some(node) = scene.node(current) else {
             break;
         };
-        if node.rigid_body.is_some() || node.joint.is_some() {
+        if node.rigid_body.is_some() {
             return Ok(current);
+        }
+        if let Some(joint) = &node.joint {
+            if joint.kind != KinematicJointKind::Fixed
+                || !matches!(node.metadata.get("urdf.joint.type"), Some(MetadataValue::String(kind)) if kind == "fixed")
+            {
+                return Ok(current);
+            }
+            // URDF represents massless rigid attachments as fixed links. Their parent
+            // supplies the link identity even when the parent has no inertial element.
+            owner = node.parent.unwrap_or(current);
         }
         let Some(parent) = node.parent else { break };
         current = parent;

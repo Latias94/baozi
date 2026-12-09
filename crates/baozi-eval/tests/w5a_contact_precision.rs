@@ -1,3 +1,5 @@
+use std::f64::consts::TAU;
+
 use baozi_core::{
     AuthoredTransform, AuthoredTransform64, JointLimits, KinematicJoint, KinematicJointKind,
     LogicalMesh, Node, NodeId, Positions, Primitive, Quat, Scene, TopologyKind, Vec3,
@@ -169,6 +171,124 @@ fn f64_retains_micrometer_intersection_detection() {
     assert_pair(&crossed_boxes(-1e-6, [false; 2]), Intersecting, Some(0.0));
 }
 
+const SEATING_PLANE: f64 = 0.015;
+
+fn washer([bottom, top]: [f64; 2], [inner, outer]: [f64; 2], phase: f64) -> Primitive {
+    const SEGMENTS: u32 = 64;
+    let mut profile = vec![[inner, top], [inner, bottom]];
+    // Concentric loops on both caps reproduce the triangulated seating faces of CSG parts.
+    profile.extend((1..=6).map(|step| [inner + (outer - inner) * f64::from(step) / 6.0, bottom]));
+    profile.extend(
+        (1..=6)
+            .rev()
+            .map(|step| [inner + (outer - inner) * f64::from(step) / 6.0, top]),
+    );
+    let positions = profile
+        .iter()
+        .flat_map(|&[radius, z]| {
+            (0..SEGMENTS).map(move |step| {
+                let (sin, cos) = (phase + TAU * f64::from(step) / f64::from(SEGMENTS)).sin_cos();
+                [radius * cos, radius * sin, z]
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut primitive = Primitive::new(TopologyKind::Triangles, positions.into());
+    let rings = profile.len() as u32;
+    primitive.indices = Some(
+        (0..rings)
+            .flat_map(|ring| {
+                let next = (ring + 1) % rings;
+                (0..SEGMENTS).flat_map(move |step| {
+                    let after = (step + 1) % SEGMENTS;
+                    let [a, b, c, d] = [
+                        ring * SEGMENTS + step,
+                        ring * SEGMENTS + after,
+                        next * SEGMENTS + after,
+                        next * SEGMENTS + step,
+                    ];
+                    [a, b, c, a, c, d]
+                })
+            })
+            .collect(),
+    );
+    primitive
+}
+
+fn seated_washers(overlap: f64, upper_radii: [f64; 2], swapped: bool) -> Scene {
+    let mut scene = Scene::new();
+    let mut primitives = [
+        washer([0.012, SEATING_PLANE], [0.003, 0.009], 0.0),
+        washer([SEATING_PLANE - overlap, 0.017], upper_radii, 0.02),
+    ];
+    if swapped {
+        primitives.swap(0, 1);
+    }
+    for primitive in primitives {
+        let mesh = scene.add_mesh(LogicalMesh::new(vec![primitive]));
+        let node = scene.add_root_node(Node::new());
+        scene.add_mesh_instance(node, mesh).unwrap();
+    }
+    scene
+}
+
+#[test]
+fn jittered_f64_washers_complete_within_a_small_triangle_budget() {
+    let mut config = ContactAuditConfig::default();
+    config.max_triangle_checks = 6_000;
+    for (overlap, swapped) in [(1e-15, false), (1e-15, true), (1e-11, false)] {
+        let scene = seated_washers(overlap, [0.0032, 0.0075], swapped);
+        let report = analyze_scene_contacts(&scene, &config, None)
+            .unwrap()
+            .report;
+        let [pair] = report.pairs.as_slice() else {
+            panic!("expected one washer pair, got {report:?}");
+        };
+        assert_eq!(pair.classification, Contact, "{pair:?}");
+        assert!(!report.incomplete, "{report:?}");
+        assert_eq!(pair.min_surface_distance_m, Some(0.0));
+        let witness = pair.witness_a.unwrap();
+        assert_eq!(pair.witness_b, Some(witness));
+        assert!((SEATING_PLANE - overlap..=SEATING_PLANE).contains(&witness[2]));
+        assert!((0.0031..=0.0076).contains(&witness[0].hypot(witness[1])));
+        assert!(
+            report.triangle_checks <= 6_000,
+            "{overlap:e} m of overlap used {} triangle checks",
+            report.triangle_checks
+        );
+    }
+}
+
+#[test]
+fn ten_micrometer_washer_penetration_is_intersecting() {
+    assert_pair(
+        &seated_washers(1e-5, [0.0032, 0.0075], false),
+        Intersecting,
+        Some(0.0),
+    );
+}
+
+#[test]
+fn a_shallow_bounds_overlap_without_a_surface_witness_is_a_gap() {
+    // The upper washer fits inside the flange bore, even though their bounds overlap.
+    let scene = seated_washers(1e-15, [0.001, 0.002], false);
+    let report = analyze_scene_contacts(&scene, &ContactAuditConfig::default(), None)
+        .unwrap()
+        .report;
+    let pair = &report.pairs[0];
+    assert_eq!(pair.classification, NearGap, "{pair:?}");
+    assert!(pair.min_surface_distance_m.unwrap() > 0.0009);
+    assert_ne!(pair.witness_a, pair.witness_b);
+    assert!(!report.incomplete, "{report:?}");
+}
+
+#[test]
+fn a_sub_flush_shell_fully_inside_another_body_is_intersecting() {
+    let mut scene = Scene::new();
+    add_box(&mut scene, [0.0; 3], [1.0; 3], false);
+    add_box(&mut scene, [0.2, 0.2, 1e-9], [0.4, 0.4, 5e-9], false);
+    assert_pair(&scene, Intersecting, None);
+}
+
 #[test]
 fn a_static_root_batch_does_not_turn_flush_roundoff_into_penetration() {
     for (narrow, gap, expected) in [
@@ -217,6 +337,25 @@ fn exact_gap_thresholds_are_inclusive() {
         (contact.next_up(), NearGap, Some(contact.next_up())),
     ] {
         assert_pair(&crossed_boxes(gap, [false; 2]), class, distance);
+    }
+}
+
+#[test]
+fn sub_flush_positive_gaps_keep_measured_distances() {
+    for gap in [1e-15, 1e-11] {
+        let report = analyze_scene_contacts(
+            &crossed_boxes(gap, [false; 2]),
+            &ContactAuditConfig::default(),
+            None,
+        )
+        .unwrap()
+        .report;
+        let pair = &report.pairs[0];
+        assert_eq!(pair.classification, Contact, "{pair:?}");
+        assert!(!report.incomplete, "{report:?}");
+        let distance = pair.min_surface_distance_m.unwrap();
+        // Allow rounding at the scale of the box coordinates.
+        assert!(distance > 0.0 && (distance - gap).abs() <= 0.0625 * f64::EPSILON);
     }
 }
 
