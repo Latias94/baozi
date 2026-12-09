@@ -1,12 +1,14 @@
+use std::f64::consts::TAU;
+
 use baozi_core::{
-    AlphaMode, BlendMode, CancellationToken, LogicalMesh, Material, PbrMetallicRoughness,
+    AlphaMode, Axis, BlendMode, CancellationToken, LogicalMesh, Material, PbrMetallicRoughness,
     Primitive, Scene, ShadingModel, TopologyKind,
 };
 use baozi_eval::preview::{
     PreviewConfig, PreviewError, PreviewLayout, PreviewMode, PreviewView, render_scene_preview,
 };
 
-use crate::{image, pixel};
+use crate::{cuboid, image, pixel};
 
 fn strip(depth: [f64; 3], units: f64, backface: bool) -> Scene {
     let mut scene = Scene::new();
@@ -34,6 +36,85 @@ fn bare(view: PreviewView) -> PreviewConfig {
         .with_height(181)
         .with_show_grid(false)
         .with_show_overlay(false)
+}
+
+#[test]
+fn top_view_ambient_occlusion_stays_local_to_a_cylinder_on_a_small_deck() {
+    let mut scene = Scene::new();
+    scene.space.up_axis = Some(Axis::PosZ);
+    let mut deck = cuboid([-0.056, -0.028, -0.003], [0.056, 0.028, 0.0]);
+    deck.material = Some(scene.add_material(Material::pbr_metallic_roughness(
+        PbrMetallicRoughness {
+            base_color: [0.5, 0.5, 0.5, 1.0],
+            ..Default::default()
+        },
+    )));
+    const SEGMENTS: u32 = 64;
+    let mut positions = [0.0, 0.0025]
+        .into_iter()
+        .flat_map(|z| {
+            (0..SEGMENTS).map(move |step| {
+                let (sin, cos) = (TAU * f64::from(step) / f64::from(SEGMENTS)).sin_cos();
+                [0.004 * cos, 0.004 * sin, z]
+            })
+        })
+        .collect::<Vec<_>>();
+    positions.extend([[0.0; 3], [0.0, 0.0, 0.0025]]);
+    let mut cylinder = Primitive::new(TopologyKind::Triangles, positions.into());
+    cylinder.indices = Some(
+        (0..SEGMENTS)
+            .flat_map(|step| {
+                let next = (step + 1) % SEGMENTS;
+                let (top, top_next) = (SEGMENTS + step, SEGMENTS + next);
+                [
+                    step,
+                    next,
+                    top_next,
+                    step,
+                    top_next,
+                    top,
+                    2 * SEGMENTS,
+                    next,
+                    step,
+                    2 * SEGMENTS + 1,
+                    top,
+                    top_next,
+                ]
+            })
+            .collect(),
+    );
+    scene.add_mesh(LogicalMesh::new(vec![deck, cylinder]));
+    let config = bare(PreviewView::Top)
+        .with_width(512)
+        .with_height(512)
+        .with_mode(PreviewMode::Albedo);
+    let base = image(&scene, config);
+    let ao = image(&scene, config.with_ssao(true));
+
+    // The deck spans roughly 451 by 225 pixels, and the cylinder has a 16-pixel radius.
+    let deck_color = pixel(&base, 40, 160);
+    let mut distant_darkened = 0;
+    let mut crease_darkened = 0;
+    for y in 150..362 {
+        for x in 36..476 {
+            let radius = (f64::from(x) + 0.5 - 256.0).hypot(f64::from(y) + 0.5 - 256.0);
+            if radius >= 45.0 {
+                assert_eq!(pixel(&base, x, y), deck_color);
+                distant_darkened += usize::from(pixel(&ao, x, y) != deck_color);
+            } else if (18.0..24.0).contains(&radius) {
+                assert_eq!(pixel(&base, x, y), deck_color);
+                crease_darkened += usize::from(pixel(&ao, x, y)[0] + 6 < deck_color[0]);
+            }
+        }
+    }
+    assert_eq!(
+        distant_darkened, 0,
+        "AO must not produce distant ghost discs"
+    );
+    assert!(
+        crease_darkened > 100,
+        "darkened crease pixels: {crease_darkened}"
+    );
 }
 
 #[test]
@@ -177,16 +258,17 @@ fn ambient_occlusion_reaches_across_the_long_axis_of_a_wide_short_panel() {
         primitive.indices = Some(vec![0, 1, 2, 0, 2, 3]);
         primitive
     };
+    // The 14-pixel gap requires taps along the long axis of this 20-pixel-high panel.
     scene.add_mesh(LogicalMesh::new(vec![
         plate(-0.2_f64, 0.0, 0.0),
-        plate(0.03, 0.2, 0.025),
+        plate(0.016, 0.2, 0.006),
     ]));
     let config = bare(PreviewView::Front).with_width(400).with_height(20);
     let base = image(&scene, config);
     let ao = image(&scene, config.with_ssao(true));
-    assert!((170..196).any(|x| (5..15).any(|y| pixel(&base, x, y)[0] > pixel(&ao, x, y)[0])));
+    assert!((190..200).any(|x| (5..15).any(|y| pixel(&base, x, y)[0] > pixel(&ao, x, y)[0])));
     assert_eq!(pixel(&base, 60, 10), pixel(&ao, 60, 10));
-    assert_eq!(pixel(&base, 214, 10), pixel(&ao, 214, 10));
+    assert_eq!(pixel(&base, 210, 10), pixel(&ao, 210, 10));
 }
 
 #[test]

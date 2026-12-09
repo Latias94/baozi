@@ -164,7 +164,7 @@ fn contacts_prefer_explicit_proxies_per_node_and_fall_back_to_visuals() {
 }
 
 #[test]
-fn contacts_fall_back_to_visuals_without_a_visible_proxy_placement() {
+fn contacts_fall_back_to_visuals_without_a_nonempty_proxy_placement() {
     let mut scene = Scene::new();
     let part = scene.add_root_node(named_node("part"));
     let other = scene.add_root_node(named_node("other"));
@@ -179,21 +179,6 @@ fn contacts_fall_back_to_visuals_without_a_visible_proxy_placement() {
     );
     scene[empty].instance_transforms = Some(Vec::new());
 
-    let mut hidden = named_node("hidden proxy");
-    hidden.visible = false;
-    hidden.metadata.insert(
-        "urdf.geometry.kind".into(),
-        MetadataValue::String("collision".into()),
-    );
-    let hidden = scene.add_child_node(part, hidden).unwrap();
-    attach_box(
-        &mut scene,
-        hidden,
-        [4.0; 3],
-        [5.0; 3],
-        CollisionRole::Collision,
-    );
-
     let report = analyze_scene_contacts(&scene, &ContactAuditConfig::default(), None)
         .unwrap()
         .report;
@@ -201,6 +186,121 @@ fn contacts_fall_back_to_visuals_without_a_visible_proxy_placement() {
     assert_eq!(report.body_count, 2);
     assert_eq!(report.bodies[0].instance, Some(visual));
     assert_eq!(report.status_counts.intersecting, 1);
+}
+
+#[test]
+fn hidden_collision_attachments_follow_link_and_ancestor_visibility() {
+    use baozi_core::GeometryRoleFilter;
+
+    for (metadata, nested) in [
+        (
+            Some((
+                "urdf.geometry.kind",
+                MetadataValue::String("collision".into()),
+            )),
+            false,
+        ),
+        (Some(("mjcf.geom.group", MetadataValue::Int(3))), false),
+        (
+            Some((
+                "urdf.geometry.kind",
+                MetadataValue::String("collision".into()),
+            )),
+            true,
+        ),
+        (None, false),
+    ] {
+        let mut scene = Scene::new();
+        let ancestor = scene.add_root_node(named_node("assembly"));
+        let mut link = named_node("housing");
+        link.rigid_body = Some(rigid_body());
+        let link = scene.add_child_node(ancestor, link).unwrap();
+        attach_box(&mut scene, link, [4.0; 3], [5.0; 3], CollisionRole::Visual);
+        let mut attachment = named_node("collision attachment");
+        attachment.visible = false;
+        if let Some((key, value)) = metadata {
+            attachment.metadata.insert(key.into(), value);
+        }
+        let attachment = scene.add_child_node(link, attachment).unwrap();
+        let placement = if nested {
+            let mut group = Node::new();
+            group.visible = false;
+            scene.add_child_node(attachment, group).unwrap()
+        } else {
+            attachment
+        };
+        let proxy = attach_box(
+            &mut scene,
+            placement,
+            [0.0; 3],
+            [1.0; 3],
+            CollisionRole::Collision,
+        );
+        let obstacle = scene.add_root_node(named_node("obstacle"));
+        let obstacle_proxy = attach_box(
+            &mut scene,
+            obstacle,
+            [0.5; 3],
+            [1.5; 3],
+            CollisionRole::VisualAndCollision,
+        );
+        for filter in [None, Some(GeometryRoleFilter::CollisionOnly)] {
+            let config = ContactAuditConfig::default().with_role_filter(filter);
+            for hidden in [None, Some(link), Some(ancestor)] {
+                scene[link].visible = hidden != Some(link);
+                scene[ancestor].visible = hidden != Some(ancestor);
+                let pose = ScenePose::from_rest(&scene).unwrap();
+                let rest = analyze_scene_contacts(&scene, &config, None)
+                    .unwrap()
+                    .report;
+                let sampled = analyze_pose_contacts(&scene, &pose, &config, None)
+                    .unwrap()
+                    .report;
+                for report in [rest, sampled] {
+                    assert!(!report.incomplete);
+                    let bodies: Vec<_> = report
+                        .bodies
+                        .iter()
+                        .map(|body| body.instance.unwrap())
+                        .collect();
+                    if hidden.is_none() {
+                        assert_eq!(bodies, [proxy, obstacle_proxy]);
+                        assert_eq!(report.status_counts.intersecting, 1);
+                    } else {
+                        assert_eq!(bodies, [obstacle_proxy]);
+                        assert_eq!(report.status_counts.intersecting, 0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_hidden_link_with_visual_and_collision_geometry_remains_hidden() {
+    use baozi_core::GeometryRoleFilter;
+
+    let mut scene = Scene::new();
+    let root = scene.add_root_node(named_node("assembly"));
+    let mut link = named_node("hidden link");
+    link.visible = false;
+    let link = scene.add_child_node(root, link).unwrap();
+    attach_box(&mut scene, link, [0.0; 3], [1.0; 3], CollisionRole::Visual);
+    attach_box(
+        &mut scene,
+        link,
+        [0.0; 3],
+        [1.0; 3],
+        CollisionRole::Collision,
+    );
+    for filter in [None, Some(GeometryRoleFilter::CollisionOnly)] {
+        let config = ContactAuditConfig::default().with_role_filter(filter);
+        let report = analyze_scene_contacts(&scene, &config, None)
+            .unwrap()
+            .report;
+        assert_eq!(report.body_count, 0);
+        assert!(!report.incomplete);
+    }
 }
 
 #[test]

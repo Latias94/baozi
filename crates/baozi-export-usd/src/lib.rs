@@ -126,8 +126,11 @@ impl FormatExporter for UsdExporter {
                 ctx.name()
             )));
         }
-        let mut stage = project::build(scene, encoding == UsdEncoding::Usdz, options, ctx)?;
-        stage.layer.sanitize_labels(ctx)?;
+        let stage = ctx.check_projection_losses(|ctx| {
+            let mut stage = project::build(scene, encoding == UsdEncoding::Usdz, options, ctx)?;
+            stage.layer.sanitize_labels(ctx)?;
+            Ok(stage)
+        })?;
         match encoding {
             UsdEncoding::Auto | UsdEncoding::Usda => usda::write(&stage.layer, ctx, writer),
             UsdEncoding::Usdc => usdc::write(&stage.layer, ctx, writer),

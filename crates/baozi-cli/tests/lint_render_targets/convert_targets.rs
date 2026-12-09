@@ -134,7 +134,21 @@ fn convert_unreal_and_unity_target_profiles_follow_the_output_format() {
 
     for target_flags in [&["--target", "unreal"][..], &[]] {
         let args = [target_flags, &["--normal-handedness", "directx"]].concat();
-        convert(dir, "material.glb", "directx.glb", &args);
+        let converted = convert(dir, "material.glb", "directx.glb", &args);
+        if !target_flags.is_empty() {
+            let message = converted["diagnostics"]["postprocess"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["code"] == "target.unreal_gltf_profile")
+                .unwrap()["message"]
+                .as_str()
+                .unwrap();
+            assert!(
+                !message.contains("Use --normal-handedness directx"),
+                "{message}"
+            );
+        }
         let directx = read_scene(dir, "directx.glb");
         assert_eq!(texture_pixel(&directx, TextureRole::Normal), DIRECTX_NORMAL);
     }

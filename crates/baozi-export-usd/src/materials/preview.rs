@@ -78,6 +78,8 @@ pub(super) struct Preview {
     pub(super) opacity_threshold: f32,
     pub(super) opacity_presence: bool,
     pub(super) ior: Option<f32>,
+    unlit: bool,
+    base_color_input: Option<Input>,
     coated: bool,
 }
 
@@ -88,6 +90,7 @@ impl Preview {
         ctx: &mut ExportContext<'_>,
     ) -> Result<Self, ExportError> {
         let metallic = material.pbr_metallic_roughness.unwrap_or_default();
+        let unlit = material.shading_model == ShadingModel::Unlit;
         let (color, metalness, roughness, specular) = match material.shading_model {
             ShadingModel::PbrMetallicRoughness => (
                 metallic.base_color,
@@ -123,7 +126,12 @@ impl Preview {
                         let [red, green, blue] = legacy.diffuse.map(|lane| lane.min(1.0));
                         [red, green, blue, legacy.opacity]
                     });
-                (color, 0.0, metallic.roughness, None)
+                (
+                    color,
+                    0.0,
+                    if unlit { 1.0 } else { metallic.roughness },
+                    None,
+                )
             }
         };
         let (opacity, opacity_threshold, opacity_presence) = match material.alpha_mode {
@@ -147,7 +155,7 @@ impl Preview {
                 (1.0, 0.0, false)
             }
         };
-        let emissive = gain(
+        let mut emissive = gain(
             material.emissive,
             material.emissive_strength,
             f32::MAX,
@@ -155,6 +163,20 @@ impl Preview {
             location,
             ctx,
         )?;
+        let [red, green, blue, _] = color;
+        let mut diffuse = [red, green, blue];
+        let base_color_input = if unlit {
+            for (emissive, base) in emissive.iter_mut().zip(diffuse) {
+                *emissive = (*emissive + base).min(f32::MAX);
+            }
+            diffuse = [0.0; 3];
+            material
+                .binding(TextureRole::Emissive)
+                .is_none()
+                .then_some(Input::Emissive)
+        } else {
+            Some(Input::Diffuse)
+        };
         let (coat, coat_roughness) = material.clearcoat.map_or_else(
             || {
                 let weight = if material.binding(TextureRole::Clearcoat).is_some() {
@@ -171,6 +193,7 @@ impl Preview {
             },
             |factors| (factors.factor, factors.roughness),
         );
+        let coat = if unlit { 0.0 } else { coat };
         let coated = coat != 0.0;
         if coated {
             // Preview Surface's single normal input describes both layers. Compare full
@@ -193,7 +216,7 @@ impl Preview {
         warn_omitted(material, location, ctx)?;
         let mut values = [[0.0; 3]; Input::ALL.len()];
         for (slot, value) in [
-            (Input::Diffuse, [color[0], color[1], color[2]]),
+            (Input::Diffuse, diffuse),
             (Input::Opacity, [opacity; 3]),
             (Input::Metallic, [metalness; 3]),
             (Input::Specular, specular.unwrap_or_default()),
@@ -212,6 +235,8 @@ impl Preview {
             opacity_threshold,
             opacity_presence,
             ior: material.ior,
+            unlit,
+            base_color_input,
             coated,
         })
     }
@@ -243,7 +268,7 @@ impl Preview {
         let single = |target| Ok([target, None]);
         match binding.role {
             BaseColor | Diffuse => Ok([
-                rgb(Input::Diffuse),
+                self.base_color_input.and_then(rgb),
                 channels
                     .get(3)
                     .filter(|_| alpha)
@@ -251,6 +276,9 @@ impl Preview {
             ]),
             Opacity if alpha => single(scalar(Input::Opacity)),
             Emissive => single(rgb(Input::Emissive)),
+            Normal | Metallic | Roughness | MetallicRoughness | Occlusion if self.unlit => {
+                Ok([None; 2])
+            }
             Normal => single(rgb(Input::Normal)),
             Metallic if !self.specular_workflow => single(scalar(Input::Metallic)),
             Roughness => single(scalar(Input::Roughness)),

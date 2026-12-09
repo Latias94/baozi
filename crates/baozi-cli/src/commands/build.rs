@@ -19,7 +19,7 @@ use baozi::eval::audit::{
 };
 use baozi::eval::{ContactAuditConfig, ScenePose};
 use baozi::export::formats::gltf::{GltfBufferLayout, GltfImageLayout};
-use baozi::export::{ExportMode, Exporter, UsdExportOptions, UsdPhysicsDialect};
+use baozi::export::{ExportMode, ExportOptions, Exporter, UsdExportOptions, UsdPhysicsDialect};
 use baozi::model::csg::CsgControl;
 use baozi::model::lower::validate_f32_quantization_safety;
 use baozi::model::recipe::text::TextError;
@@ -444,15 +444,16 @@ fn build(
         } else {
             ExportMode::Lenient
         };
-        let exporter = Exporter::default()
+        let export_options = ExportOptions::new()
             .with_cancellation(cancellation.clone())
             .with_mode(mode)
+            .with_f32_position_precision_check(!args.no_f32_precision_check)
             .with_option(GltfBufferLayout::Auto)
             .with_option(GltfImageLayout::EmbeddedInBuffer)
             .with_option(compression)
             .with_option(UsdExportOptions::default().with_physics_dialect(usd_dialect));
-        let (exported, export_report) = exporter
-            .export_to_memory(&filename, scene)
+        let (exported, export_report) = Exporter::default()
+            .export_to_memory_with(&filename, scene, &export_options)
             .map_err(|error| format!("export {}: {error}", path.display()))?;
         for diagnostic in &export_report.diagnostics {
             let severity = super::convert::export_severity(diagnostic);

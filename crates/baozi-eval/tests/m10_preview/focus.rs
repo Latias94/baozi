@@ -99,17 +99,17 @@ fn small_wide_pose_focus_fills_the_panel_through_an_opaque_shell() {
     assert_ne!(ink(&focused), ink(&full));
 }
 
-fn overlap(shelf_rise: f64) -> Scene {
+fn overlap(shelf_depth: f64, shelf_rise: f64) -> Scene {
     let mut scene = Scene::new();
     let mut target = quad([-0.03; 2], [0.03; 2], 0.0);
     target.material = Some(scene.add_material(unlit([0.75, 0.25, 0.08, 1.0])));
     part(&mut scene, named("target"), None, target);
-    let mut shelf = quad([-0.03; 2], [0.0, 0.03], 0.018);
+    let mut shelf = quad([-0.03; 2], [0.0, 0.03], shelf_depth);
     shelf.positions = vec![
-        [-0.03, -0.03, 0.018],
-        [0.0, -0.03, 0.018 + shelf_rise],
-        [0.0, 0.03, 0.018 + shelf_rise],
-        [-0.03, 0.03, 0.018],
+        [-0.03, -0.03, shelf_depth],
+        [0.0, -0.03, shelf_depth + shelf_rise],
+        [0.0, 0.03, shelf_depth + shelf_rise],
+        [-0.03, 0.03, shelf_depth],
     ]
     .into();
     // A reversed shelf also makes the context visible in the neutral and normal palettes.
@@ -123,14 +123,15 @@ fn overlap(shelf_rise: f64) -> Scene {
 
 #[test]
 fn ghost_fragments_do_not_participate_in_ssao() {
-    let mut scene = overlap(0.0);
+    // Keep the shelf inside the sampling radius when it is rendered as solid geometry.
+    let mut scene = overlap(0.002, 0.0);
     // The target must receive SSAO so the shelf's contribution is observable.
     scene.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
     let config = bare(PreviewView::Front).with_mode(PreviewMode::Shaded);
     let options = PreviewInspection::default().with_focus_part("target");
     let legacy = render_scene_preview(&scene, &config, None).unwrap();
     let legacy_ao = render_scene_preview(&scene, &config.with_ssao(true), None).unwrap();
-    assert!(pixel(&legacy.image, 87, 64)[0] > pixel(&legacy_ao.image, 87, 64)[0] + 6);
+    assert!(pixel(&legacy.image, 82, 64)[0] > pixel(&legacy_ao.image, 82, 64)[0] + 6);
     let focus = inspect(&scene, config, &options);
     let focus_ao = inspect(&scene, config.with_ssao(true), &options);
     assert_ne!(pixel(&focus.image, 68, 64), pixel(&focus.image, 87, 64));
@@ -142,7 +143,7 @@ fn ghost_fragments_do_not_participate_in_ssao() {
 
 #[test]
 fn focus_ghosting_supports_each_display_mode_and_preserves_flat_evidence() {
-    let scene = overlap(0.008);
+    let scene = overlap(0.018, 0.008);
     let options = PreviewInspection::default().with_focus_part("target");
     let high = options.clone().with_ghost_alpha(1.0);
     let config = bare(PreviewView::Front);

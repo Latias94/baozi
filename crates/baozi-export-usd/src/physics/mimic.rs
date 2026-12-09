@@ -106,9 +106,13 @@ pub(super) fn write(
             let prefix = format!("physxMimicJoint:rot{axis}");
             prim.relationship(format!("{prefix}:referenceJoint"), vec![path]);
             // PhysX constrains q_follower + gearing * q_leader + offset = 0.
-            float(prim, &format!("{prefix}:gearing"), -coef1)?;
-            float(prim, &format!("{prefix}:offset"), -coef0)
+            float(prim, &format!("{prefix}:gearing"), negate_nonzero(coef1))?;
+            float(prim, &format!("{prefix}:offset"), negate_nonzero(coef0))
         }
         _ => Err(ExportError::invalid_data("unsupported OpenUSD physics dialect")),
     }
+}
+
+fn negate_nonzero(value: f64) -> f64 {
+    if value == 0.0 { 0.0 } else { -value }
 }

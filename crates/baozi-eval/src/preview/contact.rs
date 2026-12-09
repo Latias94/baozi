@@ -1,8 +1,8 @@
 use baozi_core::{GeometryRoleFilter, LogicalMesh, NodeId, TopologyKind};
 
 use crate::audit::{ContactAnalysis, ContactClassification, ContactTriangleRef};
-use crate::occurrence::{MeshPlacements, contact_owner};
-use crate::{EvalError, checkpoint};
+use crate::occurrence::MeshPlacements;
+use crate::{EvalError, check_cancelled, checkpoint};
 
 use super::PreviewError;
 use super::budget::{reserve, within};
@@ -114,21 +114,13 @@ impl<'a> ContactPaints<'a> {
 }
 
 fn link_owner(input: &SceneInput<'_>, node: NodeId) -> Result<Option<NodeId>, EvalError> {
-    let owner = contact_owner(input.scene, node);
-    let mut current = owner;
-    for depth in 0..input.scene.nodes.len() {
-        checkpoint(input.cancellation, depth)?;
-        let node = input.scene.node(current).ok_or(EvalError::InvalidData(
-            "contact geometry references an unknown node",
-        ))?;
-        if node.rigid_body.is_some() || node.joint.is_some() {
-            return Ok(Some(current));
-        }
-        let Some(parent) = node.parent else { break };
-        current = parent;
-    }
-    // An imported geometry node can identify its link through its metadata.
-    Ok((owner != node).then_some(owner))
+    let owner = crate::audit::contact::link_owner(input.scene, node, || {
+        check_cancelled(input.cancellation)
+    })?;
+    let record = input.scene.node(owner).ok_or(EvalError::InvalidData(
+        "contact geometry references an unknown node",
+    ))?;
+    Ok((owner != node || record.rigid_body.is_some() || record.joint.is_some()).then_some(owner))
 }
 
 fn proxy_classification(

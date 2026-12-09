@@ -103,6 +103,7 @@ pub type ProgressCallback = dyn Fn(ProgressEvent<'_>) + Send + Sync;
 #[non_exhaustive]
 pub struct ExportOptions {
     mode: ExportMode,
+    check_f32_position_precision: bool,
     format_id: Option<String>,
     options: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
     cancellation: CancellationToken,
@@ -114,6 +115,7 @@ impl Default for ExportOptions {
     fn default() -> Self {
         Self {
             mode: ExportMode::default(),
+            check_f32_position_precision: true,
             format_id: None,
             options: HashMap::new(),
             cancellation: CancellationToken::new(),
@@ -128,6 +130,10 @@ impl fmt::Debug for ExportOptions {
         formatter
             .debug_struct("ExportOptions")
             .field("mode", &self.mode)
+            .field(
+                "check_f32_position_precision",
+                &self.check_f32_position_precision,
+            )
             .field("format_id", &self.format_id)
             .field("option_count", &self.options.len())
             .field("cancelled", &self.cancellation.is_cancelled())
@@ -145,6 +151,11 @@ impl ExportOptions {
     /// Returns the configured loss policy.
     pub fn mode(&self) -> ExportMode {
         self.mode
+    }
+
+    /// Returns whether supporting exporters diagnose narrowing positions to `f32`.
+    pub fn f32_position_precision_check(&self) -> bool {
+        self.check_f32_position_precision
     }
 
     /// Returns the explicit encoder ID, or `None` to select by the output extension.
@@ -170,6 +181,15 @@ impl ExportOptions {
     /// Selects how the encoder handles representation losses.
     pub fn with_mode(mut self, mode: ExportMode) -> Self {
         self.mode = mode;
+        self
+    }
+
+    /// Sets the single-precision position diagnostic policy for supporting exporters.
+    ///
+    /// Enabled by default. The setting controls diagnostics while position encoding
+    /// still uses the precision required by the output format.
+    pub fn with_f32_position_precision_check(mut self, enabled: bool) -> Self {
+        self.check_f32_position_precision = enabled;
         self
     }
 
