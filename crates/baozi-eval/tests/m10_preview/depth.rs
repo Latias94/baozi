@@ -84,16 +84,20 @@ fn front_facing_flat_plane_is_white_and_overlay_flags_leave_depth_unchanged() {
     let white = plain
         .image
         .rgba
-        .chunks_exact(4)
-        .filter(|p| *p == gray(255))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| **p == gray(255))
         .count();
     assert_eq!(plain.report.coverage.covered_pixel_count, white);
     assert!(
         plain
             .image
             .rgba
-            .chunks_exact(4)
-            .all(|p| p == BLACK || p == gray(255))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == BLACK || *p == gray(255))
     );
 }
 

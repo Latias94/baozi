@@ -92,7 +92,7 @@ enum Task<'v> {
         tag: Option<Token>,
         source: Option<&'v str>,
     },
-    Fields(RecordFrame<'v>),
+    Fields(Box<RecordFrame<'v>>),
     Elements(ArrayFrame<'v>),
     SelectorTerms(SelectorFrame<'v>),
     ExternalTag(String),
@@ -285,7 +285,7 @@ impl<'a> Lowerer<'a, '_> {
                 } => {
                     let frame = self.record_frame(fields, rule, id, tag, source, &mut tasks)?;
                     if let Some(frame) = frame {
-                        push(&mut tasks, Task::Fields(frame), self.ledger)?;
+                        push(&mut tasks, Task::Fields(Box::new(frame)), self.ledger)?;
                     }
                 }
                 Task::Fields(mut frame) => {

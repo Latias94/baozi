@@ -120,7 +120,7 @@ impl<'a> View<'a> {
         };
         let expected = plane.at(x as f64 + 0.5, y as f64 + 0.5);
         let stored = f64::from(surface_depth(sample.depth));
-        let epsilon = f64::from(f32::EPSILON) * 4.0 * stored.abs().max(expected.abs());
+        let epsilon = f64::from(f32::EPSILON) * 8.0 * stored.abs().max(expected.abs()).max(1.0);
         (expected - stored).abs() <= epsilon
     }
 

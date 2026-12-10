@@ -10,7 +10,10 @@ use super::super::{
 use super::ProjectMultiviewConfig;
 use super::budget::{Buffer, Work, exhausted};
 use super::geometry::{Geometry, Triangle};
+use super::shelf;
 use crate::PostProcessError;
+
+const MAX_RECTS_ISLAND_LIMIT: usize = 256;
 
 pub(super) struct Atlas<'a> {
     pub islands: Buffer<'a, Island>,
@@ -41,9 +44,6 @@ pub(super) fn pack<'a>(
     let mut inputs = work.buffer();
     let mut coordinates = work.buffer();
     let resolution = config.resolution();
-    let padding = 4
-        .max(config.dilation_px().min(resolution / 16))
-        .max(resolution / 512);
     for draw in &*geometry.draws {
         work.step()?;
         if !geometry.projectable(draw) {
@@ -126,19 +126,41 @@ pub(super) fn pack<'a>(
             ))?;
         }
     }
-    let pass = PackUvs::default()
-        .with_target_resolution(resolution)
-        .with_padding_px(padding)
-        .with_limits(
-            UvPackLimits::default()
-                .with_max_comparisons(work.steps_left())
-                .with_max_scratch_bytes(work.remaining()),
-        );
-    let pack_work = PackWork::new(pass.limits, work.context);
-    let placements = layout::pack(&inputs, pass, &pack_work)?;
-    work.charge_steps(pack_work.comparisons.get())?;
-    let _placement_bytes =
-        work.charge(super::budget::bytes::<layout::Placement>(placements.len())?)?;
+    let mut padding = initial_padding(inputs.len(), resolution, config.dilation_px());
+    let placements = if inputs.len() <= MAX_RECTS_ISLAND_LIMIT {
+        let pass = PackUvs::default()
+            .with_target_resolution(resolution)
+            .with_padding_px(padding)
+            .with_limits(
+                UvPackLimits::default()
+                    .with_max_comparisons(work.steps_left())
+                    .with_max_scratch_bytes(work.remaining()),
+            );
+        let pack_work = PackWork::new(pass.limits, work.context);
+        let packed = layout::pack(&inputs, pass, &pack_work)?;
+        work.charge_steps(pack_work.comparisons.get())?;
+        let mut out = work.buffer();
+        out.reserve(packed.len())?;
+        for &placement in &*packed {
+            work.step()?;
+            out.push(placement)?;
+        }
+        out
+    } else {
+        loop {
+            if let Some(packed) = shelf::pack(&inputs, resolution, padding, work)? {
+                break packed;
+            }
+            if padding > 1 {
+                padding /= 2;
+            } else {
+                return Err(PostProcessError::invalid(format!(
+                    "multiview shelf packer found no feasible layout for {} islands at {resolution}px with {padding}px padding",
+                    inputs.len(),
+                )));
+            }
+        }
+    };
     let side = f64::from(resolution);
     for (index, (island, placement)) in atlas.islands.iter_mut().zip(&*placements).enumerate() {
         work.step()?;
@@ -207,6 +229,26 @@ pub(super) fn pack<'a>(
         work.charge_steps(verify.steps.get())?;
     }
     Ok(atlas)
+}
+
+fn initial_padding(island_count: usize, resolution: u32, dilation_px: u32) -> u32 {
+    let desired = if island_count <= 64 {
+        4.max(dilation_px.min(resolution / 16))
+            .max(resolution / 512)
+    } else {
+        dilation_px.clamp(1, 4).min((resolution / 16).max(1))
+    };
+    let mut padding = desired.min((resolution / 4).max(1));
+    let atlas_area = u64::from(resolution) * u64::from(resolution);
+    while padding > 1 {
+        let cell = u64::from(padding) * 2 + 2;
+        let min_needed = (island_count as u64).saturating_mul(cell * cell);
+        if min_needed <= atlas_area / 2 {
+            break;
+        }
+        padding /= 2;
+    }
+    padding.max(1)
 }
 
 fn local_points(triangle: &Triangle, origin: [f64; 3], radius: f64) -> [[f64; 3]; 3] {

@@ -10,9 +10,9 @@ use baozi_model::recipe::text::{
 };
 use baozi_model::{ModelBudget, ModelErrorKind, ModelLedger};
 
-const _: [u8; MAX_TOTAL_LOOP_ITERATIONS] = [0; 4_096];
-const _: [u8; MAX_LOOP_ITERATIONS] = [0; 256];
-const _: [u8; EXTENDED_MAX_TOTAL_LOOP_ITERATIONS] = [0; 32_768];
+const _: [(); MAX_TOTAL_LOOP_ITERATIONS] = [(); 4_096];
+const _: [(); MAX_LOOP_ITERATIONS] = [(); 256];
+const _: [(); EXTENDED_MAX_TOTAL_LOOP_ITERATIONS] = [(); 32_768];
 
 fn count_iterations(
     source: &str,

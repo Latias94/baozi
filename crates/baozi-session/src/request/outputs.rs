@@ -535,6 +535,10 @@ fn is_rest(pose: &super::PoseRequest) -> bool {
     matches!(pose, super::PoseRequest::Rest {})
 }
 
+fn is_default_delivery(delivery: &DeliverySpec) -> bool {
+    *delivery == DeliverySpec::default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,8 +553,4 @@ mod tests {
         assert!(render.visual_diff_mode().is_err());
         assert_eq!(RenderMode::default(), RenderMode::Clay);
     }
-}
-
-fn is_default_delivery(delivery: &DeliverySpec) -> bool {
-    *delivery == DeliverySpec::default()
 }

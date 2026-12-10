@@ -237,7 +237,7 @@ impl Evaluation<'_, '_> {
         let bzi_budget = match bzi_budget {
             Some(budget) => budget,
             None => {
-                standalone_budget = BziBudget::for_session(&self.budget);
+                standalone_budget = BziBudget::for_session(self.budget);
                 &mut standalone_budget
             }
         };

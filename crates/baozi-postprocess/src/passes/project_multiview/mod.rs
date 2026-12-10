@@ -9,6 +9,7 @@ mod material;
 mod normal;
 mod raster;
 mod sampling;
+mod shelf;
 mod staging;
 mod uv;
 

@@ -330,7 +330,14 @@ impl Capture {
             &basis,
             &bounds,
         );
-        let depth: Vec<u8> = depth.image.rgba.chunks_exact(4).map(|px| px[0]).collect();
+        let depth: Vec<u8> = depth
+            .image
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|px| px[0])
+            .collect();
         assert_eq!(
             depth
                 .iter()
@@ -346,7 +353,7 @@ impl Capture {
         let mut input_rgba = Vec::with_capacity(albedo.image.rgba.len());
         for (index, (&gray, albedo)) in depth
             .iter()
-            .zip(albedo.image.rgba.chunks_exact(4))
+            .zip(albedo.image.rgba.as_chunks::<4>().0)
             .enumerate()
         {
             // Encode the source pixel coordinates and retain the observed albedo's blue channel.
@@ -557,7 +564,9 @@ fn decode_rgba(data: &ImageData) -> ([u32; 2], Vec<u8>) {
             let rgba = match info.color_type {
                 png::ColorType::Rgba => pixels,
                 png::ColorType::Rgb => pixels
-                    .chunks_exact(3)
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
                     .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
                     .collect(),
                 other => panic!("expected an RGB or RGBA atlas, got {other:?}"),

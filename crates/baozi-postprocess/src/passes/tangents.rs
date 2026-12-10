@@ -652,7 +652,7 @@ impl MikkGeometry {
         for (index, (face, tangents)) in self
             .faces
             .iter()
-            .zip(self.tangents.chunks_exact(3))
+            .zip(self.tangents.as_chunks::<3>().0)
             .enumerate()
         {
             checkpoint(Some(ctx), index)?;

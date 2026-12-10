@@ -182,8 +182,10 @@ fn front_projection_does_not_cross_a_one_millimeter_gap_within_one_mesh() {
     let (_, pixels) = atlas(&scene, back);
     assert!(
         pixels
-            .chunks_exact(4)
-            .filter(|pixel| *pixel == GREEN)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| **pixel == GREEN)
             .count()
             > 100
     );
@@ -454,4 +456,101 @@ fn static_scope_rejects_skin_active_morphs_and_animated_ancestors() {
         assert!(error.to_string().contains(expected), "{error}");
         assert_eq!(scene, original);
     }
+}
+
+#[test]
+fn shelf_packer_handles_over_256_islands_deterministically() {
+    let mut base = Scene::new();
+    base.space = SceneSpace::GLTF;
+    let blue = base.add_material(material([0.0, 0.0, 1.0, 1.0]));
+    let mut prim = Primitive::new(
+        TopologyKind::Triangles,
+        vec![[0.0, 0.0, 0.0], [0.04, 0.0, 0.0], [0.02, 0.04, 0.0]].into(),
+    );
+    prim.material = Some(blue);
+    let mesh = base.add_mesh(LogicalMesh::new(vec![prim]));
+    let root = base.add_root_node(Node::new());
+    // 280 distinct front-facing triangles -> 280 islands (> MAX_RECTS_ISLAND_LIMIT = 256).
+    for index in 0..280usize {
+        let col = (index % 20) as f32;
+        let row = (index / 20) as f32;
+        let mut node = Node::new();
+        node.transform = AuthoredTransform::Trs {
+            translation: Vec3::new(col * 0.05, row * 0.05, 0.0),
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        };
+        let child = base.add_child_node(root, node).unwrap();
+        base.add_mesh_instance(child, mesh).unwrap();
+    }
+    let view = MultiviewViewInput::new(
+        ProjectionView::Front,
+        ProjectedViewImage::from_rgba8(256, 256, RED.repeat(256 * 256).into()).unwrap(),
+    );
+    let cfg = ProjectMultiviewConfig::new()
+        .with_resolution(512)
+        .with_view(view);
+    let mut first = base.clone();
+    let mut second = base;
+    run(&mut first, cfg.clone());
+    run(&mut second, cfg);
+    assert_eq!(first, second);
+    // Spot-check a middle and last placement to verify projected red color landed on the shelf atlas.
+    for check in [0usize, 140, 279] {
+        let mesh_id = first.mesh_instances[check].mesh;
+        let prim = &first[mesh_id].primitives[0];
+        let binding = first[prim.material.unwrap()]
+            .binding(TextureRole::BaseColor)
+            .unwrap();
+        let ImageData::Encoded { bytes, .. } = &first[first[binding.texture].image].data else {
+            panic!("expected encoded atlas");
+        };
+        let pixels = png::decode_rgba8(bytes, 4 * 1024 * 1024, || Ok(())).unwrap();
+        let TexcoordValues::Vec2(uv) = &prim.texcoord(binding.uv_set).unwrap().values else {
+            panic!("expected Vec2 UVs");
+        };
+        let [x, y] = std::array::from_fn(|axis| {
+            (uv[..3].iter().map(|row| row[axis]).sum::<f32>() * 512.0 / 3.0) as usize
+        });
+        let offset = (y * 512 + x) * 4;
+        assert_eq!(&pixels[offset..offset + 4], &RED);
+    }
+}
+
+#[test]
+fn coplanar_midline_zero_depth_preserves_bilinear_sampling() {
+    let mut prim = Primitive::new(
+        TopologyKind::Triangles,
+        vec![
+            [-0.5, -0.5, 0.0],
+            [0.5, -0.5, 0.0],
+            [0.5, 0.5, 0.0],
+            [-0.5, -0.5, 0.0],
+            [0.5, 0.5, 0.0],
+            [-0.5, 0.5, 0.0],
+        ]
+        .into(),
+    );
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::GLTF;
+    let blue = scene.add_material(material([0.0, 0.0, 1.0, 1.0]));
+    prim.material = Some(blue);
+    scene.add_mesh(LogicalMesh::new(vec![prim]));
+    let view = MultiviewViewInput::new(
+        ProjectionView::Front,
+        ProjectedViewImage::from_rgba8(64, 64, RED.repeat(64 * 64).into()).unwrap(),
+    );
+    run(&mut scene, config().with_view(view));
+    let prim = &scene.meshes[0].primitives[0];
+    let (set, pixels) = atlas(&scene, prim);
+    let TexcoordValues::Vec2(uv) = &prim.texcoord(set).unwrap().values else {
+        panic!("expected Vec2 UVs");
+    };
+    // Sample directly along the shared diagonal between triangles 0 and 1 at z = 0 (recentered depth = 0).
+    let diag_u = (uv[0][0] + uv[2][0]) * 0.5;
+    let diag_v = (uv[0][1] + uv[2][1]) * 0.5;
+    let x = (diag_u * RESOLUTION as f32).floor() as usize;
+    let y = (diag_v * RESOLUTION as f32).floor() as usize;
+    let offset = (y * RESOLUTION as usize + x) * 4;
+    assert_eq!(&pixels[offset..offset + 4], &RED);
 }
