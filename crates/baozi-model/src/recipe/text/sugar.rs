@@ -5,9 +5,9 @@ use crate::recipe::metadata::{
     SlotDescriptor, ValueDimension, VariantDescriptor,
 };
 
-use super::TextError;
 use super::lexer::Kind;
 use super::parser::{Form, Value};
+use super::{TextError, TextSpan};
 use slots::record_field;
 
 pub(super) mod positional;
@@ -281,7 +281,7 @@ impl FlattenedRecord {
         self,
         keys: impl IntoIterator<Item = &'a str>,
     ) -> Result<bool, MixedRecordForms> {
-        let descriptor = metadata::record(self.inner);
+        let descriptor = bzi_record(self.inner);
         let mut nested = false;
         let mut flat = false;
         for key in keys {
@@ -315,6 +315,36 @@ pub(super) fn flattened_record(record: Record, variant: Option<&str>) -> Option<
         return None;
     };
     Some(FlattenedRecord { outer, inner })
+}
+
+pub(super) fn invalid_deform_anchor(span: TextSpan) -> TextError {
+    TextError::coded(
+        "bzi.invalid_deform_anchor",
+        span,
+        "`anchor` must be `start` or `center`",
+    )
+}
+
+pub(super) fn deform_anchor_variant(
+    kind: Option<&str>,
+    anchor: &str,
+    span: TextSpan,
+) -> Result<Option<&'static str>, TextError> {
+    match (kind, anchor) {
+        (Some("bend"), "center") => Ok(Some("bend_centered")),
+        (Some("bend"), "start") | (Some("bend_centered"), "center") => Ok(None),
+        (Some("bend_centered"), "start") => Err(TextError::coded(
+            "bzi.invalid_deform_anchor",
+            span,
+            "`kind: bend_centered` requires `anchor: center` if an anchor is specified",
+        )),
+        (_, "start" | "center") => Err(TextError::coded(
+            "bzi.invalid_deform_anchor",
+            span,
+            "`anchor` is only allowed with `kind: bend` or `kind: bend_centered`",
+        )),
+        _ => Err(invalid_deform_anchor(span)),
+    }
 }
 
 pub(super) fn accepts_inline_shape(record: Record, variant: Option<&str>, key: &str) -> bool {

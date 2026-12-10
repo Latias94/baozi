@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use super::{BTreeSet, CsgControl, InstanceNode, ModelError, ModelErrorKind, ModelLedger, NodeDef};
 use crate::csg::BooleanOp;
+use crate::error::PLACEMENT_NAME_HINT;
 use crate::recipe::text::span::placement_indices;
 use crate::recipe::text::{PathSegment, TextError, TextSourceMap, charge_map_entry, push};
 use crate::recipe::{FaceFeatureOp, Recipe};
@@ -45,7 +46,19 @@ pub(in crate::recipe::text) fn validate_placement_symbols(
                 if let Some(name) = name {
                     register_name(names, name, ledger, || {
                         let kind = if field.len() == 1 { "node" } else { "joint" };
-                        placement_error(map, group, indices, field, None, duplicate(kind, name))
+                        let error = placement_error(
+                            map,
+                            group,
+                            indices,
+                            field,
+                            None,
+                            duplicate(kind, name),
+                        );
+                        if kind == "node" {
+                            error.with_hint(PLACEMENT_NAME_HINT)
+                        } else {
+                            error
+                        }
                     })?;
                 }
             }
@@ -60,7 +73,7 @@ pub(in crate::recipe::text) fn validate_placement_symbols(
                 .into_iter()
                 .map(|key| PathSegment::Key(key.into()))
                 .collect();
-            located_symbol_error(map, duplicate("node", name), path)
+            located_symbol_error(map, duplicate("node", name), path).with_hint(PLACEMENT_NAME_HINT)
         }),
     })?;
     visit_reachable(recipe, ledger, control, &mut |event, ledger| {

@@ -97,7 +97,11 @@ nodes! {
         nullable("open_faces", rec(R::FaceSelector)),
         ASSERTION,
     ],
-    Deform, "deform" => &[SOURCE, req("deform", rec(R::Deform)), nullable("segments", U32)],
+    Deform, "deform" => &[
+        SOURCE,
+        req("deform", rec(R::Deform).with_description(super::geometry::DEFORM_BZI_SYNTAX)),
+        nullable("segments", U32),
+    ],
     LatticeDeform, "lattice_deform" => &[
         SOURCE,
         req("dims", fixed(3, &U32.number_range(Included(2.0), Included(6.0)))),
@@ -397,6 +401,7 @@ impl RecordDescriptor {
         match kind {
             R::Node => &BZI_NODE,
             R::FaceFeatureOp => &BZI_FACE_FEATURE_OP,
+            R::Deform => &super::geometry::BZI_DEFORM,
             _ => super::record(kind),
         }
     }

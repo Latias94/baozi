@@ -153,12 +153,29 @@ pub(super) static SKELETON_HULL_NODE: RecordDescriptor = RecordDescriptor::plain
     opt("roll_deg", DEGREES, Float(0.0)),
 ]);
 
+const DEFORM_AXIS: FieldDescriptor = req("axis", AXIS.literal());
+const BEND_FIELDS: &[FieldDescriptor] =
+    &[req("bend_axis", AXIS.literal()), req("angle_deg", DEGREES)];
+pub(super) const DEFORM_BZI_SYNTAX: &str = "In .bzi 1, `kind: bend` accepts `anchor: start | center`. Start is the default. Center fixes the midpoint cross-section and lowers to `kind: bend_centered`, whose anchor can be omitted or set to `center`.";
+
 pub(super) static DEFORM: RecordDescriptor = tagged!(
-    "kind", &[req("axis", AXIS.literal())],
-    "bend" => &[req("bend_axis", AXIS.literal()), req("angle_deg", DEGREES)],
+    "kind", &[DEFORM_AXIS],
+    "bend" => BEND_FIELDS,
     "twist" => &[req("angle_deg", DEGREES)],
     "taper" => &[req("scale_start", fixed(2, &F64)), req("scale_end", fixed(2, &F64))],
+    "bend_centered" => BEND_FIELDS,
 );
+
+pub(super) static BZI_DEFORM: RecordDescriptor = RecordDescriptor {
+    fields: &[
+        DEFORM_AXIS,
+        FieldDescriptor {
+            required: false,
+            ..req("anchor", tokens(&["start", "center"]).literal())
+        },
+    ],
+    ..DEFORM
+};
 
 pub(super) static NORMAL_TRANSFER_MODE: RecordDescriptor = tagged!(
     "kind", &[],

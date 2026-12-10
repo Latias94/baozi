@@ -17,6 +17,7 @@ use crate::csg::CsgControl;
 use crate::error::{ModelError, ModelErrorKind};
 use crate::external::ExternalAssetResolver;
 
+mod budget;
 mod check;
 mod conditioned_imports;
 pub(crate) mod cst;
@@ -63,8 +64,10 @@ pub use span::{
 
 /// Maximum iterations in a single authored static loop.
 pub const MAX_LOOP_ITERATIONS: usize = 256;
-/// Maximum total expanded iterations, including nested loops and empty bodies.
+/// Default maximum total expanded iterations, including nested loops and empty bodies.
 pub const MAX_TOTAL_LOOP_ITERATIONS: usize = 4_096;
+/// Maximum total expanded iterations when explicitly opting into the extended loop budget.
+pub const EXTENDED_MAX_TOTAL_LOOP_ITERATIONS: usize = 32_768;
 
 /// Synchronous module source provider for the legacy control and check entry points.
 pub trait SourceResolver {
@@ -128,7 +131,7 @@ pub struct TextParseBudget {
     pub max_pipe_stages: usize,
     /// Maximum iterations in one static loop, capped at 256.
     pub max_loop_iterations: usize,
-    /// Maximum total expanded iterations, capped at 4,096.
+    /// Maximum total expanded iterations, capped by [`Self::total_loop_iterations_cap`].
     pub max_total_loop_iterations: usize,
     /// Maximum compact bytes in the lowered, unresolved Recipe v1 JSON.
     pub max_lowered_json_bytes: usize,
@@ -148,39 +151,7 @@ pub struct TextParseBudget {
     pub max_diagnostics: usize,
     /// Maximum UTF-8 length of an expanded definition name.
     pub max_def_name_bytes: usize,
-}
-
-impl TextParseBudget {
-    /// Uses the model's recipe byte limit as the default for each text and JSON stage.
-    pub fn for_model(budget: &ModelBudget) -> Self {
-        Self {
-            max_source_bytes: budget.max_recipe_bytes,
-            max_tokens: 262_144,
-            max_nesting_depth: 256,
-            max_pipe_stages: 64,
-            max_loop_iterations: MAX_LOOP_ITERATIONS,
-            max_total_loop_iterations: MAX_TOTAL_LOOP_ITERATIONS,
-            max_lowered_json_bytes: budget.max_recipe_bytes,
-            max_resolved_json_bytes: budget.max_recipe_bytes,
-            max_formatted_bytes: budget.max_recipe_bytes,
-            max_call_depth: 16,
-            max_part_instantiations: 512,
-            max_fn_calls: 4_096,
-            max_eval_steps: super::params::DEFAULT_MAX_EVAL_STEPS,
-            max_diagnostics: 256,
-            max_def_name_bytes: 512,
-        }
-    }
-
-    fn lowered_json_limit(&self, budget: &ModelBudget) -> usize {
-        self.max_lowered_json_bytes.min(budget.max_recipe_bytes)
-    }
-}
-
-impl Default for TextParseBudget {
-    fn default() -> Self {
-        Self::for_model(&ModelBudget::default())
-    }
+    total_loop_iterations_cap: usize,
 }
 
 /// A BZI document lowered to v1 JSON and resolved using the effective overrides.

@@ -119,9 +119,9 @@ pub(super) fn normalize_node(node: &mut NodeDef) -> Result<(), ModelError> {
             operation.normalize_floats()
         }
         NodeDef::Deform { deform, .. } => match deform {
-            DeformKind::Bend { angle_deg, .. } | DeformKind::Twist { angle_deg, .. } => {
-                normalize_numbers([angle_deg])
-            }
+            DeformKind::Bend { angle_deg, .. }
+            | DeformKind::BendCentered { angle_deg, .. }
+            | DeformKind::Twist { angle_deg, .. } => normalize_numbers([angle_deg]),
             DeformKind::Taper {
                 scale_start,
                 scale_end,

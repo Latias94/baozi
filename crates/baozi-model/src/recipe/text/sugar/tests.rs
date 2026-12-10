@@ -1,4 +1,6 @@
-use crate::recipe::metadata::{BareNameRule, DefaultHint, MarkerPermission, ScalarWidth};
+use crate::recipe::metadata::{
+    BareNameRule, DefaultHint, FieldShape, MarkerPermission, ScalarWidth,
+};
 use crate::recipe::metadata::{SlotPathSegment, ValueDimension, field_for_path};
 
 use super::positional::PositionalArg;
@@ -204,6 +206,25 @@ fn all_positional_layouts_land_on_canonical_slots() {
             }
         }
     }
+}
+
+#[test]
+fn deform_metadata_exposes_the_centered_kind_and_bzi_anchor() {
+    let json = metadata::record(Record::Deform);
+    let bzi = bzi_record(Record::Deform);
+    assert!(json.variant("bend_centered").is_some());
+    for kind in ["bend", "bend_centered"] {
+        assert!(json.field(Some(kind), "anchor").is_none());
+        let anchor = bzi.field(Some(kind), "anchor").unwrap();
+        assert_eq!(anchor.slot.shape, FieldShape::Enum(&["start", "center"]));
+        assert!(!anchor.required);
+    }
+    let published_field = metadata::record(Record::Node)
+        .field(Some("deform"), "deform")
+        .unwrap();
+    let description = published_field.slot.description.unwrap();
+    assert!(description.contains("anchor: start | center"));
+    assert!(description.contains("kind: bend_centered"));
 }
 
 #[test]

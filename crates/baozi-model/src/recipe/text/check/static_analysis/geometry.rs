@@ -4,7 +4,8 @@ use crate::recipe::text::sugar::positional::{
 };
 use crate::recipe::text::sugar::{
     BooleanOperand, BooleanShortcut, TransformForm, TransformShortcut, boolean_shortcut,
-    conditional_stage, frame_kind, node_layouts, path_constructor, pipe_input, transform_shortcut,
+    conditional_stage, deform_anchor_variant, frame_kind, invalid_deform_anchor, node_layouts,
+    path_constructor, pipe_input, transform_shortcut,
 };
 use crate::recipe::text::types::{is_profile_operation, profile_record_arguments};
 
@@ -401,10 +402,50 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 rule.unwrap_or_else(|| slot.rule(layout.record, Some(layout.variant))),
             )?;
         }
+        if bound
+            .flat
+            .is_some_and(|flat| flat.inner == RecordKind::Deform)
+            && let Some(anchor) = bound
+                .keywords
+                .iter()
+                .find(|keyword| keyword.flattened && keyword.field.name == "anchor")
+        {
+            let kind = bound
+                .keywords
+                .iter()
+                .find_map(|keyword| match keyword.value.kind {
+                    Form::Scalar(token) if keyword.flattened && keyword.field.name == "kind" => {
+                        Some(token)
+                    }
+                    _ => None,
+                });
+            let kind = kind.map(|token| self.decoded_name(token)).transpose()?;
+            self.check_deform_anchor(kind.as_deref(), anchor.value)?;
+        }
         for keyword in &bound.keywords {
             self.apply_rule(keyword.value, keyword.rule())?;
         }
         bound.release(self.ledger);
+        Ok(())
+    }
+
+    pub(super) fn check_deform_anchor(
+        &mut self,
+        kind: Option<&str>,
+        value: &Value,
+    ) -> Result<(), TextError> {
+        let Form::Scalar(token) = value.kind else {
+            return self
+                .out
+                .error(invalid_deform_anchor(value.span), self.ledger);
+        };
+        let anchor = self.decoded_name(token)?;
+        // Interpolated enum tokens are checked after expansion.
+        if !anchor.contains(['{', '}'])
+            && let Err(error) = deform_anchor_variant(kind, &anchor, value.span)
+        {
+            self.out.error(error, self.ledger)?;
+        }
         Ok(())
     }
 

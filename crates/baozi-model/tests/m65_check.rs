@@ -562,3 +562,58 @@ roots [if enabled { {source: a} } else { {source: assembly} }]
         2
     );
 }
+
+#[test]
+fn repeated_group_child_names_stay_global_and_get_a_reuse_hint() {
+    let source = r#"bzi 1
+body = box(1m, 1m, 1m)
+unit = group { children: [node { source: body, name: pin }] }
+node { source: unit, name: left }
+"#;
+    let single = format!(
+        "{source}motion {{ target: pin, kind: spin, duration: 1s, start_time: 0s, \
+         axis: [0, 0, 1], start_angle_deg: 0deg, angle: 45deg }}"
+    );
+    let single = check(&single);
+    assert!(single.passed(), "{:?}", single.diagnostics);
+
+    let repeated = format!("{source}node {{ source: unit, name: right }}");
+    let report = check(&repeated);
+    assert!(!report.passed());
+    let diagnostic = report
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "bzi.duplicate_name")
+        .unwrap_or_else(|| panic!("{:?}", report.diagnostics));
+    assert!(
+        diagnostic
+            .message
+            .starts_with("duplicate node name \"pin\" after expansion")
+    );
+    let span = diagnostic.span.unwrap();
+    assert_eq!(&repeated[span.start..span.end], "pin");
+    let hint = diagnostic.hint.as_deref().expect("placement reuse hint");
+    for action in ["Omit", "name:", "group", "assembly", "prefix:"] {
+        assert!(hint.contains(action), "{hint}");
+    }
+    let error = parse_recipe_bzi(
+        &repeated,
+        &ModelBudget::default(),
+        &TextParseBudget::default(),
+        &TemplateBudget::default(),
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), Some("bzi.duplicate_name"));
+    assert!(error.to_string().contains(hint), "{error}");
+    assert!(check(&repeated.replace(", name: pin", "")).passed());
+
+    let prefixed = r#"bzi 1
+body = box(1m, 1m, 1m)
+unit = group { children: [node { source: body, name: pin }] }
+assembly reusable() { node { source: unit } }
+node { assembly: reusable(), prefix: "left_" }
+node { assembly: reusable(), prefix: "right_" }
+"#;
+    let prefixed = check(prefixed);
+    assert!(prefixed.passed(), "{:?}", prefixed.diagnostics);
+}

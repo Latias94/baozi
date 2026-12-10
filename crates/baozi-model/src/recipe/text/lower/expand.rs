@@ -2,9 +2,7 @@ use std::ops::Range;
 
 use super::*;
 use crate::recipe::text::lexer::plain_ident;
-use crate::recipe::text::{
-    ExpressionTokenSpan, MAX_LOOP_ITERATIONS, MAX_TOTAL_LOOP_ITERATIONS, units,
-};
+use crate::recipe::text::{ExpressionTokenSpan, MAX_LOOP_ITERATIONS, units};
 
 struct LoopRange {
     next: i128,
@@ -165,7 +163,7 @@ impl<'a> Lowerer<'a, '_> {
         let total = self
             .limits
             .max_total_loop_iterations
-            .min(MAX_TOTAL_LOOP_ITERATIONS);
+            .min(self.limits.total_loop_iterations_cap());
         let remaining = total.saturating_sub(self.stats.loop_iterations);
         if count > single as i128 || count > remaining as i128 {
             let resource = if count > single as i128 {

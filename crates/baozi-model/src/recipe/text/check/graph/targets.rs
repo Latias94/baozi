@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use super::{Children, Graph, InstanceNode, PlacementPath, ShapeKind};
 use crate::budget::ModelLedger;
-use crate::error::{ModelError, ModelErrorKind};
+use crate::error::{ModelError, ModelErrorKind, PLACEMENT_NAME_HINT};
 use crate::recipe::text::charge_map_entry;
 use crate::recipe::{KinematicJointKind, MotionDef, TrackValues};
 use crate::rig::{SkeletonDef, invalid, order_skin_bindings};
@@ -345,7 +345,7 @@ impl<'recipe> Targets<'recipe> {
             if self.placements.contains(name) {
                 return Err(ModelError::new(
                     ModelErrorKind::DuplicateName,
-                    format!("duplicate placement {name:?}"),
+                    format!("duplicate placement {name:?}. {PLACEMENT_NAME_HINT}"),
                 ));
             }
             charge_map_entry::<&str, ()>(ledger)?;

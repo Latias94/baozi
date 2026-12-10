@@ -6,7 +6,7 @@ use baozi_core::{GeometryRoleFlags, Node, NodeId, SceneSpace};
 use super::rig::{RigScope, SkinBinding};
 use super::{SceneLowerer, core_matrix, core_trs, geometry, node_matrix};
 use crate::compile::{Placement, Shape};
-use crate::error::{ModelError, ModelErrorKind};
+use crate::error::{ModelError, ModelErrorKind, PLACEMENT_NAME_HINT};
 use crate::external::{convert_external_material_uvs, convert_external_primitive_uvs};
 use crate::material::MaterialSlotId;
 use crate::math::{IDENTITY, Mat4D, det3, dot, invert_affine, mul};
@@ -353,7 +353,7 @@ impl SceneLowerer<'_> {
         {
             return Err(ModelError::new(
                 ModelErrorKind::DuplicateName,
-                format!("duplicate placement {name:?}"),
+                format!("duplicate placement {name:?}. {PLACEMENT_NAME_HINT}"),
             ));
         }
         Ok(())

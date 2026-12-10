@@ -291,7 +291,15 @@ impl Lowerer<'_, '_> {
         } else {
             None
         };
+        let mut deform_anchor = None;
         for keyword in &bound.keywords {
+            if keyword.flattened
+                && keyword.field.name == "anchor"
+                && bound.flat.is_some_and(|flat| flat.inner == Record::Deform)
+            {
+                deform_anchor = Some(keyword.value);
+                continue;
+            }
             let rule = keyword.rule();
             let (parent, object) = if keyword.flattened {
                 let (_, parent, object) = flat.as_mut().expect("flattened keyword");
@@ -311,13 +319,38 @@ impl Lowerer<'_, '_> {
                 self.copy_uniform_radius(object, parent, keyword.value.span, keyword.span)?;
             }
         }
-        if let Some((key, _, object)) = flat {
+        if let Some((key, _, mut object)) = flat {
+            if let Some(anchor) = deform_anchor {
+                self.lower_deform_anchor(&mut object, anchor)?;
+            }
             self.insert_fixed(map, key, Json::Object(object))?;
         }
         if call.default_match_mode(token.text(self.source)) && !map.contains_key("match_mode") {
             self.generated_field(map, id, "match_mode", "any", token.span)?;
         }
         bound.release(self.ledger);
+        Ok(())
+    }
+
+    pub(super) fn lower_deform_anchor(
+        &mut self,
+        deform: &mut Map<String, Json>,
+        value: &Value,
+    ) -> Result<(), TextError> {
+        let Form::Scalar(token) = value.kind else {
+            return Err(sugar::invalid_deform_anchor(value.span));
+        };
+        let anchor = self.name(token)?;
+        let kind = deform.get_mut("kind");
+        if let Some(name) = sugar::deform_anchor_variant(
+            kind.as_deref().and_then(Json::as_str),
+            &anchor,
+            value.span,
+        )? {
+            // The anchor itself has no wire field. Bill only the longer kind token.
+            self.json_bytes.add(name.len() - "bend".len())?;
+            *kind.expect("validated bend kind") = Json::String(self.copy_string(name)?);
+        }
         Ok(())
     }
 
