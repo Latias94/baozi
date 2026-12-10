@@ -50,11 +50,13 @@ impl Dimensions {
         meters_per_pixel: f64,
     ) -> Option<Rect> {
         let panel = overlay.rect;
-        if panel.height < HEIGHT + 2 * MARGIN || panel.width < 2 * MARGIN || meters_per_pixel <= 0.0
+        if panel.height() < HEIGHT + 2 * MARGIN
+            || panel.width() < 2 * MARGIN
+            || meters_per_pixel <= 0.0
         {
             return None;
         }
-        let left_limit = triad.map_or(panel.x + MARGIN, |triad| triad.right() + GAP);
+        let left_limit = triad.map_or(panel.x() + MARGIN, |triad| triad.right() + GAP);
         let right = panel.right() - MARGIN;
         let available = right.checked_sub(left_limit)?;
         let bar_limit = available.checked_sub(2 * PAD + 1)?.min(88);
@@ -69,19 +71,20 @@ impl Dimensions {
         if width > available {
             return None;
         }
-        let rect = Rect {
-            x: right - width,
-            y: panel.bottom() - MARGIN - HEIGHT,
+        let rect = Rect::new(
+            right - width,
+            panel.bottom() - MARGIN - HEIGHT,
             width,
-            height: HEIGHT,
-        };
-        if title.is_some_and(|title| rect.x < title.right() + GAP && rect.y < title.bottom() + GAP)
+            HEIGHT,
+        );
+        if title
+            .is_some_and(|title| rect.x() < title.right() + GAP && rect.y() < title.bottom() + GAP)
         {
             return None;
         }
         overlay.fill(rect, BACKING, 0.87);
-        let text_top = (rect.y + PAD) as i64;
-        let align = |width| (rect.x + PAD + (content_width - width) / 2) as i64;
+        let text_top = (rect.y() + PAD) as i64;
+        let align = |width| (rect.x() + PAD + (content_width - width) / 2) as i64;
         overlay.text([align(readout.width()), text_top], readout.bytes(), 1, INK);
         let start = align(ruler_px + 1);
         let end = start + ruler_px as i64;
@@ -129,8 +132,8 @@ impl Dimensions {
             [scale_width + 2 * pad, glyph_height + 2 * pad],
         )?;
         overlay.fill(rect, BACKING, 0.87);
-        let top = (rect.y + pad) as i64;
-        let start = (rect.x + pad) as i64;
+        let top = (rect.y() + pad) as i64;
+        let start = (rect.x() + pad) as i64;
         let end = start + bar as i64;
         let baseline = top + (glyph_height / 2) as i64;
         overlay.line([start, baseline], [end, baseline], INK);
@@ -173,8 +176,8 @@ impl Dimensions {
         let rect = footer_rect(overlay, guides, left, bottom, [width, height])?;
         overlay.fill(rect, BACKING, 0.87);
         for (row, line) in lines.into_iter().take(rows).enumerate() {
-            let x = rect.x + pad + (content_width - text_width(line.len()) * scale) / 2;
-            let y = rect.y + pad + row * line_height;
+            let x = rect.x() + pad + (content_width - text_width(line.len()) * scale) / 2;
+            let y = rect.y() + pad + row * line_height;
             overlay.text([x as i64, y as i64], line, scale as i64, INK);
         }
         Some(rect)
@@ -197,19 +200,19 @@ impl Dimensions {
                 let width = raw_width * scale + 2 * pad;
                 let line_height = (GLYPH_HEIGHT + 1) * scale;
                 let height = (lines.len() - 1) * line_height + GLYPH_HEIGHT * scale + 2 * pad;
-                if width + 2 * HUD_MARGIN > panel.width {
+                if width + 2 * HUD_MARGIN > panel.width() {
                     continue;
                 }
-                for y in [panel.y + 6 * scale, panel.y + 1] {
+                for y in [panel.y() + 6 * scale, panel.y() + 1] {
                     if y + height > panel.bottom() {
                         continue;
                     }
                     if let Some(rect) = header_rect(overlay, y, width, height, guides) {
                         overlay.fill(rect, BACKING, 0.87);
                         for (row, line) in lines.iter().enumerate() {
-                            let y = rect.y + pad + row * line_height;
+                            let y = rect.y() + pad + row * line_height;
                             overlay.text(
-                                [(rect.x + pad) as i64, y as i64],
+                                [(rect.x() + pad) as i64, y as i64],
                                 line,
                                 scale as i64,
                                 INK,
@@ -250,14 +253,16 @@ fn footer_rect(
     [width, height]: [usize; 2],
 ) -> Option<Rect> {
     let panel = overlay.rect;
-    let rect = Rect {
-        x: panel.right().checked_sub(HUD_MARGIN + width)?,
-        y: bottom.checked_sub(GAP + height)?,
+    let rect = Rect::new(
+        panel.right().checked_sub(HUD_MARGIN + width)?,
+        bottom.checked_sub(GAP + height)?,
         width,
         height,
-    };
-    (rect.x >= left && rect.y >= panel.y + HUD_MARGIN && hud_background(overlay, rect, guides))
-        .then_some(rect)
+    );
+    (rect.x() >= left
+        && rect.y() >= panel.y() + HUD_MARGIN
+        && hud_background(overlay, rect, guides))
+    .then_some(rect)
 }
 
 fn header_rect(
@@ -268,19 +273,14 @@ fn header_rect(
     guides: &[Option<Rect>],
 ) -> Option<Rect> {
     let panel = overlay.rect;
-    let left = panel.x + HUD_MARGIN;
+    let left = panel.x() + HUD_MARGIN;
     let right = panel.right() - HUD_MARGIN;
-    let center = panel.x + (panel.width - width) / 2;
+    let center = panel.x() + (panel.width() - width) / 2;
     let mut start = left;
     let mut closest = None;
     // Find a continuous strip of background wide enough for the readout.
     for x in left..right {
-        let column = Rect {
-            x,
-            y,
-            width: 1,
-            height,
-        };
+        let column = Rect::new(x, y, 1, height);
         if !hud_background(overlay, column, guides) {
             start = x + 1;
         } else if x + 1 - start >= width {
@@ -292,26 +292,21 @@ fn header_rect(
             }
         }
     }
-    closest.map(|x| Rect {
-        x,
-        y,
-        width,
-        height,
-    })
+    closest.map(|x| Rect::new(x, y, width, height))
 }
 
 fn hud_background(overlay: &Overlay<'_>, rect: Rect, guides: &[Option<Rect>]) -> bool {
     if guides.iter().flatten().any(|guide| {
-        rect.x < guide.right() + 2
-            && rect.right() + 2 > guide.x
-            && rect.y < guide.bottom() + 2
-            && rect.bottom() + 2 > guide.y
+        rect.x() < guide.right() + 2
+            && rect.right() + 2 > guide.x()
+            && rect.y() < guide.bottom() + 2
+            && rect.bottom() + 2 > guide.y()
     }) {
         return false;
     }
     let panel = overlay.rect;
-    let left = rect.x.saturating_sub(GEOMETRY_CLEARANCE).max(panel.x);
-    let top = rect.y.saturating_sub(GEOMETRY_CLEARANCE).max(panel.y);
+    let left = rect.x().saturating_sub(GEOMETRY_CLEARANCE).max(panel.x());
+    let top = rect.y().saturating_sub(GEOMETRY_CLEARANCE).max(panel.y());
     let right = (rect.right() + GEOMETRY_CLEARANCE).min(panel.right());
     let bottom = (rect.bottom() + GEOMETRY_CLEARANCE).min(panel.bottom());
     !(top..bottom).any(|y| (left..right).any(|x| overlay.frame.visible_depth_at(x, y).is_finite()))

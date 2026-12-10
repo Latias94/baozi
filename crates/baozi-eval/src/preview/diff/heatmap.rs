@@ -45,12 +45,12 @@ impl Heatmap {
         samples: &PanelSamples,
         cancel: Option<&CancellationToken>,
     ) -> Result<(), EvalError> {
-        for row in 0..rect.height {
+        for row in 0..rect.height() {
             check_cancelled(cancel)?;
-            for column in 0..rect.width {
+            for column in 0..rect.width() {
                 checkpoint(cancel, column)?;
-                let index = row * rect.width + column;
-                let dest = (rect.y + row) * self.width as usize + rect.x + column;
+                let index = row * rect.width() + column;
+                let dest = (rect.y() + row) * self.width as usize + rect.x() + column;
                 let flags = samples.mask.flags[index];
                 let heat = match flags & BOTH {
                     LEFT if flags & OUT_OF_BAND != 0 => [237, 99, 55, 255],

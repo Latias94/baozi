@@ -11,6 +11,7 @@ mod m10_preview {
     mod camera_lighting;
     mod clipping;
     mod contact;
+    mod depth;
     mod focus;
     mod ghost_blending;
     mod mimic;

@@ -41,6 +41,8 @@ pub enum RenderMode {
     Contact,
     /// Deterministic flat colors identifying individual visible mesh occurrences.
     PartId,
+    /// Per-panel linear grayscale depth on opaque black.
+    Depth,
 }
 
 impl From<RenderMode> for PreviewMode {
@@ -54,6 +56,7 @@ impl From<RenderMode> for PreviewMode {
             RenderMode::Shaded | RenderMode::ShadedWith(_) => Self::Shaded,
             RenderMode::Contact => Self::Contact,
             RenderMode::PartId => Self::PartId,
+            RenderMode::Depth => Self::Depth,
         }
     }
 }
@@ -530,6 +533,22 @@ impl BuildRequest {
 
 fn is_rest(pose: &super::PoseRequest) -> bool {
     matches!(pose, super::PoseRequest::Rest {})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn depth_render_spec_round_trips_and_dispatches() {
+        let json = r#"{"filename":"depth.png","mode":"depth","view":"front","size":96}"#;
+        let render: RenderSpec = serde_json::from_str(json).unwrap();
+        assert_eq!(render.mode, RenderMode::Depth);
+        assert_eq!(serde_json::to_string(&render).unwrap(), json);
+        assert_eq!(render.preview_config().unwrap().mode, PreviewMode::Depth);
+        assert!(render.visual_diff_mode().is_err());
+        assert_eq!(RenderMode::default(), RenderMode::Clay);
+    }
 }
 
 fn is_default_delivery(delivery: &DeliverySpec) -> bool {

@@ -24,10 +24,12 @@ impl Shading {
         Self {
             mode: config.mode,
             highlight_backfaces: config.highlight_backfaces,
-            key: (-0.5 * basis.right + 0.78 * basis.up + 0.55 * basis.front).normalize_or_zero(),
-            fill: (0.82 * basis.right + 0.22 * basis.up + 0.48 * basis.front).normalize_or_zero(),
-            up: basis.up,
-            toward: camera.toward,
+            key: (-0.5 * basis.right() + 0.78 * basis.up() + 0.55 * basis.front())
+                .normalize_or_zero(),
+            fill: (0.82 * basis.right() + 0.22 * basis.up() + 0.48 * basis.front())
+                .normalize_or_zero(),
+            up: basis.up(),
+            toward: camera.toward(),
         }
     }
 
@@ -39,6 +41,10 @@ impl Shading {
         albedo: Option<(&'a AlbedoTriangle<'a>, bool)>,
         edge_scales: impl FnOnce() -> [f64; 3],
     ) -> Painter<'a> {
+        if self.mode == PreviewMode::Depth {
+            // Coverage is resolved first, then the winning depth is encoded for the panel.
+            return Painter::Flat([0; 3]);
+        }
         let highlight = backface
             && !triangle.ghost
             && self.highlight_backfaces

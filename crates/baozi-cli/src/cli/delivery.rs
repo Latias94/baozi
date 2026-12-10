@@ -415,6 +415,8 @@ pub(crate) enum RenderMode {
     Shaded,
     Contact,
     PartId,
+    /// Linear grayscale depth against an opaque black background.
+    Depth,
 }
 
 #[derive(Clone, Copy, Default, ValueEnum)]

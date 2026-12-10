@@ -158,6 +158,11 @@ fn compact_schema_matches_required_fields_for_every_tool_action() {
         ),
         (
             "query",
+            json!({"action":"render", "mode":"depth", "size":161}),
+            &["action"],
+        ),
+        (
+            "query",
             json!({"action":"diff", "against":"genesis"}),
             &["action", "against"],
         ),

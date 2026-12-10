@@ -5,7 +5,7 @@ use baozi_core::CancellationToken;
 use crate::{check_cancelled, checkpoint};
 
 use super::budget::reserve;
-use super::camera::{Camera, Rect, Viewports};
+use super::camera::{Camera, Rect, Viewports, meters_per_pixel};
 use super::raster::Frame;
 use super::scene::Recenter;
 use super::{PreviewConfig, PreviewError, PreviewMode, ShadingStyle};
@@ -28,7 +28,7 @@ struct Tap {
 type TapGrid = [[[Tap; TAPS]; TILE]; TILE];
 
 pub(super) fn eligible(config: &PreviewConfig, rect: Rect) -> bool {
-    config.ssao && config.mode.supports_ssao() && rect.width > 1 && rect.height > 1
+    config.ssao && config.mode.supports_ssao() && rect.width() > 1 && rect.height() > 1
 }
 
 pub(super) fn needs_unlit_mask(config: &PreviewConfig, views: &Viewports) -> bool {
@@ -46,7 +46,7 @@ pub(super) fn working_bytes(config: &PreviewConfig, views: &Viewports) -> Option
         .panels
         .into_iter()
         .flatten()
-        .filter_map(|(_, rect)| eligible(config, rect).then_some(rect.width))
+        .filter_map(|(_, rect)| eligible(config, rect).then_some(rect.width()))
         .max()
     else {
         return Some(0);
@@ -63,21 +63,21 @@ pub(super) fn draw(
     cancellation: Option<&CancellationToken>,
 ) -> Result<(), PreviewError> {
     check_cancelled(cancellation)?;
-    let rect = camera.rect;
-    let meters_per_pixel = camera.meters_per_pixel(bounds, units);
-    let meters_per_depth = bounds.radius * units;
+    let rect = camera.viewport();
+    let meters_per_pixel = meters_per_pixel(camera, bounds, units);
+    let meters_per_depth = bounds.radius() * units;
     if !meters_per_pixel.is_finite() || meters_per_pixel <= 0.0 {
         return Ok(());
     }
     // Keep the fixed tap count local even on a tightly framed model. Use the
     // longer panel axis to retain useful samples along narrow viewports.
     let panel_radius_px =
-        (PANEL_RADIUS_FRACTION * rect.width.max(rect.height) as f64).min(MAX_RADIUS_PX);
+        (PANEL_RADIUS_FRACTION * rect.width().max(rect.height()) as f64).min(MAX_RADIUS_PX);
     let radius_m = MAX_RADIUS_M
         .min(MODEL_RADIUS_FRACTION * meters_per_depth)
         .min(panel_radius_px * meters_per_pixel);
     let radius_px = radius_m / meters_per_pixel;
-    let max_offset = [(rect.width - 1) as i64, (rect.height - 1) as i64];
+    let max_offset = [(rect.width() - 1) as i64, (rect.height() - 1) as i64];
     if radius_px < 1.0 {
         return Ok(());
     }
@@ -89,23 +89,23 @@ pub(super) fn draw(
         max_offset,
     );
     let mut rows = Vec::new();
-    let ring_len = FILTER_ROWS * rect.width;
+    let ring_len = FILTER_ROWS * rect.width();
     reserve(&mut rows, ring_len)?;
     rows.resize(ring_len, 1.0_f32);
 
     let depth_radius = meters_per_depth / radius_m;
-    let pixel_slope = camera.scale.recip();
+    let pixel_slope = camera.scale().recip();
     // Once the next row is sampled, the ring contains the full window for the previous row.
-    for next in 0..=rect.height {
+    for next in 0..=rect.height() {
         check_cancelled(cancellation)?;
-        if next < rect.height {
-            let start = (next % FILTER_ROWS) * rect.width;
-            for (x, ao) in rows[start..start + rect.width].iter_mut().enumerate() {
+        if next < rect.height() {
+            let start = (next % FILTER_ROWS) * rect.width();
+            for (x, ao) in rows[start..start + rect.width()].iter_mut().enumerate() {
                 checkpoint(cancellation, x)?;
                 *ao = raw_ao(
                     frame,
                     rect,
-                    [rect.x + x, rect.y + next],
+                    [rect.x() + x, rect.y() + next],
                     &grid[next & (TILE - 1)][x & (TILE - 1)],
                     pixel_slope,
                     depth_radius,
@@ -116,14 +116,14 @@ pub(super) fn draw(
             continue;
         }
         let y = next - 1;
-        for x in 0..rect.width {
+        for x in 0..rect.width() {
             checkpoint(cancellation, x)?;
-            if frame.is_unlit(rect.x + x, rect.y + y) {
+            if frame.is_unlit(rect.x() + x, rect.y() + y) {
                 continue;
             }
-            let ao = smooth_ao(frame, rect, &rows, [x, y], camera.scale);
+            let ao = smooth_ao(frame, rect, &rows, [x, y], camera.scale());
             if ao < 1.0 {
-                frame.modulate(rect.x + x, rect.y + y, ao);
+                frame.modulate(rect.x() + x, rect.y() + y, ao);
             }
         }
     }
@@ -208,19 +208,19 @@ fn raw_ao(
 }
 
 fn smooth_ao(frame: &Frame, rect: Rect, rows: &[f32], [x, y]: [usize; 2], scale: f64) -> f64 {
-    let depth = f64::from(frame.depth_at(rect.x + x, rect.y + y));
+    let depth = f64::from(frame.depth_at(rect.x() + x, rect.y() + y));
     if !depth.is_finite() {
         return 1.0;
     }
-    let point = [(rect.x + x) as i64, (rect.y + y) as i64];
+    let point = [(rect.x() + x) as i64, (rect.y() + y) as i64];
     let dx = gradient(frame, rect, point, [1, 0], depth).unwrap_or(0.0);
     let dy = gradient(frame, rect, point, [0, 1], depth).unwrap_or(0.0);
     let mut weighted = 0.0;
     let mut weights = 0.0;
-    for sy in y.saturating_sub(1)..(y + 2).min(rect.height) {
-        let start = (sy % FILTER_ROWS) * rect.width;
-        for sx in x.saturating_sub(1)..(x + 2).min(rect.width) {
-            let sample = f64::from(frame.depth_at(rect.x + sx, rect.y + sy));
+    for sy in y.saturating_sub(1)..(y + 2).min(rect.height()) {
+        let start = (sy % FILTER_ROWS) * rect.width();
+        for sx in x.saturating_sub(1)..(x + 2).min(rect.width()) {
+            let sample = f64::from(frame.depth_at(rect.x() + sx, rect.y() + sy));
             if !sample.is_finite() {
                 continue;
             }
@@ -238,9 +238,9 @@ fn smooth_ao(frame: &Frame, rect: Rect, rows: &[f32], [x, y]: [usize; 2], scale:
 }
 
 fn sample_depth(frame: &Frame, rect: Rect, [x, y]: [i64; 2]) -> Option<f64> {
-    if x < rect.x as i64
+    if x < rect.x() as i64
         || x >= rect.right() as i64
-        || y < rect.y as i64
+        || y < rect.y() as i64
         || y >= rect.bottom() as i64
     {
         return None;

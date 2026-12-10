@@ -2,8 +2,10 @@ use std::collections::BTreeSet;
 
 use baozi_core::{
     AttributeDomain, CancellationToken, GeometryRoleFilter, ImageId, LogicalMesh, MeshInstance,
-    MeshInstanceId, Primitive, Scene, Vec3,
+    MeshInstanceId, Primitive, Scene,
 };
+
+pub(super) use baozi_core::ortho_camera::OrthoRecenter as Recenter;
 
 use crate::deform::{InstancePose, Morphs, PlacedPrimitive, deform};
 use crate::occurrence::{MeshPlacements, MeshSources, contact_owner};
@@ -379,102 +381,69 @@ fn include(bounds: &mut Option<Bounds>, point: [f64; 3]) {
     }
 }
 
-/// Bounds and normalization are kept wide until each vertex has been recentered.
-pub(super) struct Recenter {
-    pub(super) center: [f64; 3],
-    pub(super) radius: f64,
-    pub(super) min: Vec3,
-    pub(super) max: Vec3,
-}
-
-impl Recenter {
-    pub(super) fn measure(
-        input: &SceneInput<'_>,
-        evaluator: &SceneEvaluator,
-        wide: Option<&WidePose<'_>>,
-        scratch: &mut EvaluatedPrimitive,
-        coverage: &mut CoverageReport,
-        focus: &[bool],
-        mut legend: Option<&mut LegendOrder>,
-    ) -> Result<Self, PreviewError> {
-        let (mut bounds, mut focused_bounds) = (None, None);
-        let mut occurrence = 0;
-        input.visit_meshes(|source| {
-            for placement in 0..source.placement_count() {
-                checkpoint(input.cancellation, placement)?;
-                let focused = focus.get(occurrence) == Some(&true);
-                let mut part_bounds = None;
-                for primitive in source.primitives(placement) {
-                    for (index, point) in primitive
-                        .positions(input, evaluator, wide, scratch)?
-                        .enumerate()
-                    {
-                        checkpoint(input.cancellation, index)?;
-                        if !point.into_iter().all(f64::is_finite) {
-                            return Err(EvalError::NonFinite("preview position").into());
-                        }
-                        include(&mut part_bounds, point);
+pub(super) fn measure_frame(
+    input: &SceneInput<'_>,
+    evaluator: &SceneEvaluator,
+    wide: Option<&WidePose<'_>>,
+    scratch: &mut EvaluatedPrimitive,
+    coverage: &mut CoverageReport,
+    focus: &[bool],
+    mut legend: Option<&mut LegendOrder>,
+) -> Result<Recenter, PreviewError> {
+    let (mut bounds, mut focused_bounds) = (None, None);
+    let mut occurrence = 0;
+    input.visit_meshes(|source| {
+        for placement in 0..source.placement_count() {
+            checkpoint(input.cancellation, placement)?;
+            let focused = focus.get(occurrence) == Some(&true);
+            let mut part_bounds = None;
+            for primitive in source.primitives(placement) {
+                for (index, point) in primitive
+                    .positions(input, evaluator, wide, scratch)?
+                    .enumerate()
+                {
+                    checkpoint(input.cancellation, index)?;
+                    if !point.into_iter().all(f64::is_finite) {
+                        return Err(EvalError::NonFinite("preview position").into());
                     }
+                    include(&mut part_bounds, point);
                 }
-                if let Some((min, max)) = part_bounds {
-                    include(&mut bounds, min);
-                    include(&mut bounds, max);
-                    if focused {
-                        include(&mut focused_bounds, min);
-                        include(&mut focused_bounds, max);
-                    }
-                }
-                if let Some(legend) = &mut legend {
-                    let owner = source.placements.instance.and_then(|(_, instance)| {
-                        input.scene.node(contact_owner(input.scene, instance.node))
-                    });
-                    legend.consider(occurrence, owner, part_bounds);
-                }
-                occurrence += 1;
             }
-            Ok(())
-        })?;
-        if let Some((min, max)) = bounds {
-            coverage.bounds_min = Some(min);
-            coverage.bounds_max = Some(max);
+            if let Some((min, max)) = part_bounds {
+                include(&mut bounds, min);
+                include(&mut bounds, max);
+                if focused {
+                    include(&mut focused_bounds, min);
+                    include(&mut focused_bounds, max);
+                }
+            }
+            if let Some(legend) = &mut legend {
+                let owner = source.placements.instance.and_then(|(_, instance)| {
+                    input.scene.node(contact_owner(input.scene, instance.node))
+                });
+                legend.consider(occurrence, owner, part_bounds);
+            }
+            occurrence += 1;
         }
-        let framed = if !focus.is_empty() {
-            Some(focused_bounds.ok_or_else(|| {
-                PreviewError::InvalidConfig("focused occurrences have no vertices to frame".into())
-            })?)
-        } else {
-            bounds
-        };
-        if let Some((min, max)) = framed {
-            coverage.framed_bounds_min = Some(min);
-            coverage.framed_bounds_max = Some(max);
-        }
-        let frame = Self::from_bounds(framed.unwrap_or(([0.0; 3], [0.0; 3])));
-        coverage.recenter_offset_world = frame.center;
-        Ok(frame)
+        Ok(())
+    })?;
+    if let Some((min, max)) = bounds {
+        coverage.bounds_min = Some(min);
+        coverage.bounds_max = Some(max);
     }
-
-    fn from_bounds((min, max): Bounds) -> Self {
-        let center = std::array::from_fn(|axis| min[axis].midpoint(max[axis]));
-        let radius = (0..3)
-            .map(|axis| (center[axis] - min[axis]).max(max[axis] - center[axis]))
-            .fold(0.0, f64::max);
-        let mut frame = Self {
-            center,
-            radius: if radius > 0.0 { radius } else { 1.0 },
-            min: Vec3::ZERO,
-            max: Vec3::ZERO,
-        };
-        frame.min = frame.position(min);
-        frame.max = frame.position(max);
-        frame
+    let framed = if !focus.is_empty() {
+        Some(focused_bounds.ok_or_else(|| {
+            PreviewError::InvalidConfig("focused occurrences have no vertices to frame".into())
+        })?)
+    } else {
+        bounds
+    };
+    if let Some((min, max)) = framed {
+        coverage.framed_bounds_min = Some(min);
+        coverage.framed_bounds_max = Some(max);
     }
-
-    pub(super) fn position(&self, point: [f64; 3]) -> Vec3 {
-        Vec3::from_array(self.position_f64(point).map(|value| value as f32))
-    }
-
-    pub(super) fn position_f64(&self, point: [f64; 3]) -> [f64; 3] {
-        std::array::from_fn(|axis| (point[axis] - self.center[axis]) / self.radius)
-    }
+    let (min, max) = framed.unwrap_or(([0.0; 3], [0.0; 3]));
+    let frame = Recenter::from_bounds(min, max);
+    coverage.recenter_offset_world = frame.center();
+    Ok(frame)
 }

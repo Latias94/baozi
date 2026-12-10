@@ -115,19 +115,19 @@ impl Sections {
 
     pub(super) fn cutaway_view(&self, view: PreviewView, basis: &Basis) -> PreviewView {
         let normal = self.plane.normal();
-        let (direction, _) = view_axes(view, basis.right, basis.up, basis.front);
+        let (direction, _) = view_axes(view, basis);
         if view != PreviewView::Iso || direction.dot(normal) >= 0.0 || self.is_empty() {
             return view;
         }
         PreviewView::Orbit {
-            azimuth_millideg: if basis.right.dot(normal) < 0.0 {
+            azimuth_millideg: if basis.right().dot(normal) < 0.0 {
                 -35_000
-            } else if basis.front.dot(normal) < 0.0 {
+            } else if basis.front().dot(normal) < 0.0 {
                 145_000
             } else {
                 35_000
             },
-            elevation_millideg: if basis.up.dot(normal) < 0.0 {
+            elevation_millideg: if basis.up().dot(normal) < 0.0 {
                 -25_000
             } else {
                 25_000
@@ -142,7 +142,7 @@ impl Sections {
         cancellation: Option<&CancellationToken>,
         mut pixel: impl FnMut(usize, usize, f32, [u8; 3]),
     ) -> Result<(), PreviewError> {
-        if camera.toward.dot(self.plane.normal()).abs() < 1e-6 || self.is_empty() {
+        if camera.toward().dot(self.plane.normal()).abs() < 1e-6 || self.is_empty() {
             return Ok(());
         }
         let maximum = self
@@ -157,7 +157,7 @@ impl Sections {
         reserve(&mut edges, maximum)?;
         reserve(&mut active, maximum)?;
         reserve(&mut crossings, maximum)?;
-        let rect = camera.rect;
+        let rect = camera.viewport();
         for cap in &self.caps {
             check_cancelled(cancellation)?;
             edges.clear();
@@ -168,29 +168,29 @@ impl Sections {
                     segment.map(|point| camera.project_f64(center.position_f64(point)));
                 if segment
                     .iter()
-                    .all(|p| p.x.is_finite() && p.y.is_finite() && p.depth.is_finite())
-                    && segment[0].y != segment[1].y
+                    .all(|p| p.x().is_finite() && p.y().is_finite() && p.depth().is_finite())
+                    && segment[0].y() != segment[1].y()
                 {
-                    segment.sort_unstable_by(|a, b| a.y.total_cmp(&b.y));
+                    segment.sort_unstable_by(|a, b| a.y().total_cmp(&b.y()));
                     edges.push(segment);
                 }
             }
-            edges.sort_unstable_by(|a, b| a[0].y.total_cmp(&b[0].y));
+            edges.sort_unstable_by(|a, b| a[0].y().total_cmp(&b[0].y()));
             let dark = cap
                 .color
                 .map(|value| (f32::from(value) * 0.48).round() as u8);
             let mut next = 0;
-            for y in rect.y..rect.bottom() {
+            for y in rect.y()..rect.bottom() {
                 check_cancelled(cancellation)?;
                 let row = y as f64 + 0.5;
                 // Half-open edge intervals count shared vertices once. Even-odd spans
                 // preserve interior holes and disjoint contours within the same mesh.
-                while next < edges.len() && edges[next][0].y <= row {
+                while next < edges.len() && edges[next][0].y() <= row {
                     checkpoint(cancellation, next)?;
                     active.push(next);
                     next += 1;
                 }
-                active.retain(|&index| row < edges[index][1].y);
+                active.retain(|&index| row < edges[index][1].y());
                 if active.is_empty() && next == edges.len() {
                     break;
                 }
@@ -198,10 +198,10 @@ impl Sections {
                 for (index, &edge) in active.iter().enumerate() {
                     checkpoint(cancellation, index)?;
                     let [a, b] = edges[edge];
-                    let t = (row - a.y) / (b.y - a.y);
+                    let t = (row - a.y()) / (b.y() - a.y());
                     crossings.push([
-                        (b.x - a.x).mul_add(t, a.x),
-                        (b.depth - a.depth).mul_add(t, a.depth),
+                        (b.x() - a.x()).mul_add(t, a.x()),
+                        (b.depth() - a.depth()).mul_add(t, a.depth()),
                     ]);
                 }
                 if !crossings.len().is_multiple_of(2) {
@@ -209,7 +209,7 @@ impl Sections {
                 }
                 crossings.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
                 for &[[left, near], [right, far]] in crossings.as_chunks::<2>().0 {
-                    let first = ((left - 0.5).ceil() as usize).max(rect.x);
+                    let first = ((left - 0.5).ceil() as usize).max(rect.x());
                     let end = ((right - 0.5).ceil() as usize).min(rect.right());
                     for x in first..end {
                         checkpoint(cancellation, x - first)?;

@@ -64,17 +64,23 @@ impl Frame {
             reserve(&mut unlit, pixels)?;
         }
         let width = config.width as usize;
+        let depth_only = config.mode == PreviewMode::Depth;
         for y in 0..config.height as usize {
             check_cancelled(cancellation)?;
-            let t = y as f32 / config.height.saturating_sub(1).max(1) as f32;
-            let background = mix([22, 26, 34], [30, 36, 48], t);
+            let background = if depth_only {
+                [0; 3]
+            } else {
+                let t = y as f32 / config.height.saturating_sub(1).max(1) as f32;
+                mix([22, 26, 34], [30, 36, 48], t)
+            };
             for x in 0..width {
                 checkpoint(cancellation, x)?;
-                let rgb = if views.divider_x == Some(x) || views.divider_y == Some(y) {
-                    [0x36, 0x41, 0x54]
-                } else {
-                    background
-                };
+                let rgb =
+                    if !depth_only && (views.divider_x == Some(x) || views.divider_y == Some(y)) {
+                        [0x36, 0x41, 0x54]
+                    } else {
+                        background
+                    };
                 rgba.extend([rgb[0], rgb[1], rgb[2], 255]);
             }
             depth.resize(depth.len() + width, f32::INFINITY);
@@ -196,7 +202,7 @@ impl Frame {
         };
         let contact = geometry.contact.as_ref().map(|paints| paints[index]);
         let sampled = self.draw_triangle(
-            panel.camera.rect,
+            panel.camera.viewport(),
             &triangle,
             contact,
             ghost_alpha,
@@ -252,36 +258,42 @@ impl Frame {
     pub(super) fn report_panel(
         &mut self,
         view: PreviewView,
-        camera: &Camera,
-        mode: PreviewMode,
-        cancellation: Option<&CancellationToken>,
+        panel: &DrawPanel<'_>,
     ) -> Result<PanelReport, PreviewError> {
-        let rect = camera.rect;
+        let camera = panel.camera;
+        let cancellation = panel.cancellation;
+        let rect = camera.viewport();
         let mut covered_pixels = 0;
         let mut backfacing_pixels = 0;
-        let outline = match mode {
+        let depth_range =
+            (self.mode == PreviewMode::Depth).then(|| camera.depth_range(panel.center));
+        let outline = match self.mode {
             PreviewMode::Clay | PreviewMode::Meshlets | PreviewMode::Albedo => {
                 Some(([15, 19, 27], 0.21))
             }
             PreviewMode::EdgeHighlight => Some(([255, 190, 84], 0.9)),
             _ => None,
         };
-        let discontinuity = (0.06 + 2.0 / camera.scale) as f32;
-        for y in rect.y..rect.bottom() {
+        let discontinuity = (0.06 + 2.0 / camera.scale()) as f32;
+        for y in rect.y()..rect.bottom() {
             check_cancelled(cancellation)?;
-            for x in rect.x..rect.right() {
+            for x in rect.x()..rect.right() {
                 checkpoint(cancellation, x)?;
-                let sample = self.visible_sample(y * self.width + x);
+                let index = y * self.width + x;
+                let sample = self.visible_sample(index);
                 let depth = surface_depth(sample);
                 if depth.is_finite() {
                     covered_pixels += 1;
                     backfacing_pixels += (sample.to_bits() & BACKFACE) as usize;
-                    let surface = self.depth_at(x, y);
-                    if let Some((color, opacity)) = outline
-                        && surface.is_finite()
-                        && self.at_discontinuity(rect, x, y, surface, discontinuity)
-                    {
-                        self.blend(x, y, color, opacity);
+                    if let Some(range) = depth_range {
+                        self.paint(index, [depth_gray(depth, range); 3]);
+                    } else if let Some((color, opacity)) = outline {
+                        let surface = self.depth_at(x, y);
+                        if surface.is_finite()
+                            && self.at_discontinuity(rect, x, y, surface, discontinuity)
+                        {
+                            self.blend(x, y, color, opacity);
+                        }
                     }
                 }
             }
@@ -289,25 +301,34 @@ impl Frame {
         Ok(PanelReport {
             view,
             label: super::overlay::panel_label(view)?,
-            x: rect.x as u32,
-            y: rect.y as u32,
-            width: rect.width as u32,
-            height: rect.height as u32,
+            x: rect.x() as u32,
+            y: rect.y() as u32,
+            width: rect.width() as u32,
+            height: rect.height() as u32,
             covered_pixels,
             backfacing_pixels,
         })
     }
 
     fn at_discontinuity(&self, rect: Rect, x: usize, y: usize, depth: f32, tolerance: f32) -> bool {
-        x == rect.x
+        x == rect.x()
             || x + 1 == rect.right()
-            || y == rect.y
+            || y == rect.y()
             || y + 1 == rect.bottom()
             || self.depth_at(x - 1, y) > depth + tolerance
             || self.depth_at(x + 1, y) > depth + tolerance
             || self.depth_at(x, y - 1) > depth + tolerance
             || self.depth_at(x, y + 1) > depth + tolerance
     }
+}
+
+fn depth_gray(depth: f32, [near, far]: [f64; 2]) -> u8 {
+    let span = far - near;
+    if span <= 0.0 || !span.is_finite() {
+        return 255;
+    }
+    let t = ((far - f64::from(depth)) / span).clamp(0.0, 1.0);
+    (40.0 + 215.0 * t).round().clamp(40.0, 255.0) as u8
 }
 
 fn surface_depth(sample: f32) -> f32 {
@@ -378,7 +399,7 @@ struct ScreenTriangle {
 impl ScreenTriangle {
     fn new(mut points: [Projected; 3]) -> Option<Self> {
         let [a, b, c] = points;
-        let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        let area = (b.x() - a.x()) * (c.y() - a.y()) - (b.y() - a.y()) * (c.x() - a.x());
         if area == 0.0 {
             return None;
         }
@@ -401,8 +422,8 @@ impl ScreenTriangle {
         cancellation: Option<&CancellationToken>,
         mut visit: impl FnMut(Fragment),
     ) -> Result<(), PreviewError> {
-        let [left, right] = pixel_range(self.points.map(|p| p.x), rect.x, rect.right());
-        let [top, bottom] = pixel_range(self.points.map(|p| p.y), rect.y, rect.bottom());
+        let [left, right] = pixel_range(self.points.map(|p| p.x()), rect.x(), rect.right());
+        let [top, bottom] = pixel_range(self.points.map(|p| p.y()), rect.y(), rect.bottom());
         let [a, b, c] = self.points;
         for y in top..bottom {
             check_cancelled(cancellation)?;
@@ -424,8 +445,9 @@ impl ScreenTriangle {
                 // Normalize edge distances to keep depth within the vertices' depth range.
                 let reciprocal_sum = (edges[0] + edges[1] + edges[2]).recip();
                 let weights = edges.map(|distance| distance * reciprocal_sum);
-                let depth =
-                    (weights[0] * a.depth + weights[1] * b.depth + weights[2] * c.depth) as f32;
+                let depth = (weights[0] * a.depth()
+                    + weights[1] * b.depth()
+                    + weights[2] * c.depth()) as f32;
                 visit(Fragment {
                     x,
                     y,
@@ -449,12 +471,12 @@ pub(super) struct Edge {
 
 impl Edge {
     pub(super) fn new(a: Projected, b: Projected) -> Self {
-        let dx = b.x - a.x;
-        let dy = b.y - a.y;
+        let dx = b.x() - a.x();
+        let dy = b.y() - a.y();
         Self {
             x: -dy,
             y: dx,
-            constant: a.x * b.y - b.x * a.y,
+            constant: a.x() * b.y() - b.x() * a.y(),
             // With screen Y pointing down, shared edges belong to the top or left face.
             inclusive: dy < 0.0 || (dy == 0.0 && dx > 0.0),
         }
@@ -482,3 +504,7 @@ pub(super) fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
         (a + (f32::from(b[channel]) - a) * t).round() as u8
     })
 }
+
+#[cfg(test)]
+#[path = "../../tests/m10_preview/depth_unit.rs"]
+mod depth_tests;

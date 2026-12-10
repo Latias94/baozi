@@ -111,6 +111,10 @@ fn visual_comparison_rejects_preview_options_in_json_and_rust_requests() {
         render[field] = Value::Null;
         reject_json(&render, field);
     }
+    reject_json(
+        &json!({"filename":"diff.png", "mode":"depth"}),
+        "clay, normals, or albedo",
+    );
 }
 
 #[test]
@@ -137,6 +141,16 @@ fn full_discovery_distinguishes_previews_from_visual_comparisons() {
     let properties = &described["tools"][0]["schema"]["oneOf"][0]["properties"];
     let preview = &properties["renders"]["items"]["properties"];
     let diff = &properties["visual_diff"]["anyOf"][0]["properties"]["render"];
+    assert!(
+        preview["mode"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("depth"))
+    );
+    assert_eq!(
+        diff["properties"]["mode"]["enum"],
+        json!(["clay", "normals", "albedo"])
+    );
     let legacy = &diff["properties"]["view"]["anyOf"][0];
     assert_eq!(
         legacy["enum"],

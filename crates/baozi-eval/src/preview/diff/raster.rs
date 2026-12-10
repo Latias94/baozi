@@ -118,8 +118,8 @@ impl Painter<'_> {
         shade: impl Fn([f64; 3]) -> Option<[u8; 4]>,
     ) -> Result<(), EvalError> {
         let [first, second, third] = points;
-        let area =
-            (second.x - first.x) * (third.y - first.y) - (second.y - first.y) * (third.x - first.x);
+        let area = (second.x() - first.x()) * (third.y() - first.y())
+            - (second.y() - first.y()) * (third.x() - first.x());
         if area == 0.0 {
             return Ok(());
         }
@@ -134,10 +134,10 @@ impl Painter<'_> {
             Edge::new(first, second),
         ];
         let width = self.surface.width as usize;
-        let [left, right] = pixel_range(points.map(|p| p.x), 0, width);
-        let [top, bottom] = pixel_range(points.map(|p| p.y), 0, self.surface.height as usize);
-        let low = first.depth.min(second.depth).min(third.depth);
-        let high = first.depth.max(second.depth).max(third.depth);
+        let [left, right] = pixel_range(points.map(|p| p.x()), 0, width);
+        let [top, bottom] = pixel_range(points.map(|p| p.y()), 0, self.surface.height as usize);
+        let low = first.depth().min(second.depth()).min(third.depth());
+        let high = first.depth().max(second.depth()).max(third.depth());
         check_cancelled(self.cancel)?;
         for row in top..bottom {
             check_cancelled(self.cancel)?;
@@ -153,10 +153,10 @@ impl Painter<'_> {
                 }
                 let reciprocal = distances.iter().sum::<f64>().recip();
                 let mut weights = distances.map(|edge| edge * reciprocal);
-                let depth = (first.depth
-                    + weights[1] * (second.depth - first.depth)
-                    + weights[2] * (third.depth - first.depth))
-                    .clamp(low, high);
+                let depth = (first.depth()
+                    + weights[1] * (second.depth() - first.depth())
+                    + weights[2] * (third.depth() - first.depth()))
+                .clamp(low, high);
                 let index = row * width + column;
                 let winner = &mut self.winners[index];
                 if depth > winner.depth {
@@ -193,11 +193,11 @@ fn project(frustum: &VisualOrthoFrustum, position: [f64; 3]) -> Projected {
     let point = std::array::from_fn(|axis| position[axis] - frustum.origin_m[axis]);
     let x = dot(point, frustum.right) / f64::from(frustum.half_width_m);
     let y = dot(point, frustum.up) / f64::from(frustum.half_height_m);
-    Projected {
-        x: (0.5 + 0.5 * x) * f64::from(frustum.viewport_width),
-        y: (0.5 - 0.5 * y) * f64::from(frustum.viewport_height),
-        depth: -dot(point, frustum.toward),
-    }
+    Projected::new(
+        (0.5 + 0.5 * x) * f64::from(frustum.viewport_width),
+        (0.5 - 0.5 * y) * f64::from(frustum.viewport_height),
+        -dot(point, frustum.toward),
+    )
 }
 
 fn srgb(rgb: [f32; 3]) -> [u8; 4] {

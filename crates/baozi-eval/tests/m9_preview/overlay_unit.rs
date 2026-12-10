@@ -69,8 +69,8 @@ fn hud_dimensions_scale_rulers_and_corner_badges_do_not_overlap() {
             let title = overlay.label(view.label());
             let badge = vlm_hud::draw_status(&mut overlay, title, &report);
             let ranges = [
-                [(rect.x + 12) as f64, (rect.right() - 12) as f64],
-                [(rect.bottom() - 5) as f64, (rect.y + 24) as f64],
+                [(rect.x() + 12) as f64, (rect.right() - 12) as f64],
+                [(rect.bottom() - 5) as f64, (rect.y() + 24) as f64],
             ];
             let rulers = vlm_hud::draw_rulers(&mut overlay, view, [title, badge], ranges, 0.0005);
             assert_eq!(
@@ -86,9 +86,9 @@ fn hud_dimensions_scale_rulers_and_corner_badges_do_not_overlap() {
                 0.0005,
             );
             assert!(header.is_none());
-            assert!(banner.unwrap().bottom() + GAP <= scale.unwrap().y);
+            assert!(banner.unwrap().bottom() + GAP <= scale.unwrap().y());
             if let Some(track) = rulers[0] {
-                assert!(scale.unwrap().bottom() + GAP <= track.y);
+                assert!(scale.unwrap().bottom() + GAP <= track.y());
             }
             let bounds = [title, badge, banner, scale, rulers[0], rulers[1]];
             for (index, a) in bounds.iter().enumerate() {
@@ -96,10 +96,10 @@ fn hud_dimensions_scale_rulers_and_corner_badges_do_not_overlap() {
                 for (other, b) in bounds.iter().enumerate().skip(index + 1) {
                     let Some(b) = b else { continue };
                     assert!(
-                        a.right() <= b.x
-                            || b.right() <= a.x
-                            || a.bottom() <= b.y
-                            || b.bottom() <= a.y,
+                        a.right() <= b.x()
+                            || b.right() <= a.x()
+                            || a.bottom() <= b.y()
+                            || b.bottom() <= a.y(),
                         "{view:?} guides {index} and {other} overlap",
                     );
                 }

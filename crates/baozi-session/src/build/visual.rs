@@ -69,7 +69,10 @@ impl Evaluation<'_, '_> {
                 .budget
                 .max_memory_bytes
                 .saturating_sub(textures.decoded_bytes);
-            let analysis = prepared.contacts.as_ref().filter(|_| config.show_vlm_hud);
+            let analysis = prepared
+                .contacts
+                .as_ref()
+                .filter(|_| config.show_vlm_hud && config.mode != PreviewMode::Depth);
             match (analysis, pose) {
                 (Some(analysis), pose) => render_preview_with_analysis_and_inspection(
                     scene,

@@ -21,13 +21,13 @@ pub(super) fn draw(
     bottom_guides: [Option<Rect>; 4],
 ) {
     let panel = overlay.rect;
-    let available = panel.height.saturating_sub(2 * MARGIN + 2 * PAD);
+    let available = panel.height().saturating_sub(2 * MARGIN + 2 * PAD);
     let named = parts.total;
     let max_rows = ((available + ROW_HEIGHT - GLYPH_HEIGHT) / ROW_HEIGHT)
         .min(named)
         .min(LEGEND_ROWS);
     let columns = ((panel
-        .width
+        .width()
         .saturating_sub(2 * MARGIN + 2 * PAD + GAP + SWATCH)
         + 1)
         / 6)
@@ -54,26 +54,21 @@ pub(super) fn draw(
         let height = 2 * PAD + (rows - 1) * ROW_HEIGHT + GLYPH_HEIGHT;
         let right = panel.right() - MARGIN;
         let left = right - width;
-        let shares_columns = |rect: &Rect| left < rect.right() + GAP && right + GAP > rect.x;
+        let shares_columns = |rect: &Rect| left < rect.right() + GAP && right + GAP > rect.x();
         let top = top_guides
             .into_iter()
             .flatten()
             .filter(shares_columns)
             .map(|rect| rect.bottom() + GAP)
-            .fold(panel.y + MARGIN, usize::max);
+            .fold(panel.y() + MARGIN, usize::max);
         let bottom = bottom_guides
             .into_iter()
             .flatten()
             .filter(shares_columns)
-            .map(|rect| rect.y.saturating_sub(GAP))
+            .map(|rect| rect.y().saturating_sub(GAP))
             .fold(panel.bottom() - MARGIN, usize::min);
         if height <= bottom.saturating_sub(top) {
-            let rect = Rect {
-                x: left,
-                y: top,
-                width,
-                height,
-            };
+            let rect = Rect::new(left, top, width, height);
             draw_rows(overlay, parts, rect, names, more);
             return;
         }
@@ -107,19 +102,10 @@ fn draw_rows(
     more: LegendText,
 ) {
     overlay.fill(rect, BACKING, 0.87);
-    let left = rect.x + PAD;
+    let left = rect.x() + PAD;
     for (index, ((_, color), name)) in parts.entries().zip(names).enumerate() {
-        let y = rect.y + PAD + index * ROW_HEIGHT;
-        overlay.fill(
-            Rect {
-                x: left,
-                y,
-                width: SWATCH,
-                height: SWATCH,
-            },
-            color,
-            1.0,
-        );
+        let y = rect.y() + PAD + index * ROW_HEIGHT;
+        overlay.fill(Rect::new(left, y, SWATCH, SWATCH), color, 1.0);
         overlay.text(
             [(left + SWATCH + GAP) as i64, y as i64],
             name.bytes(),
@@ -131,7 +117,7 @@ fn draw_rows(
         overlay.text(
             [
                 left as i64,
-                (rect.y + PAD + names.len() * ROW_HEIGHT) as i64,
+                (rect.y() + PAD + names.len() * ROW_HEIGHT) as i64,
             ],
             more.bytes(),
             1,

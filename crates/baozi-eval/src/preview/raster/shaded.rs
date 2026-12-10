@@ -117,7 +117,7 @@ impl Frame {
     }
 
     pub(super) fn queue(&mut self, index: usize, points: [Projected; 3]) {
-        let depth = points.iter().map(|point| point.depth).sum::<f64>() / 3.0 + 0.0;
+        let depth = points.into_iter().map(Projected::depth).sum::<f64>() / 3.0 + 0.0;
         self.transparency
             .as_mut()
             .expect("translucent triangles require admission")
@@ -160,7 +160,7 @@ impl Frame {
                 let draw = MaterialDraw::new(screen, &studio, material, triangle);
                 textured_triangles += usize::from(self.draw_material(
                     draw,
-                    panel.camera.rect,
+                    panel.camera.viewport(),
                     None,
                     panel.cancellation,
                 )?);
@@ -175,7 +175,7 @@ impl Frame {
                 self.draw_material_queue(panel, &studio, geometry, projected, None)?;
             Resolve::Legacy
         };
-        self.finish_transparency(panel.camera.rect, resolve, panel.cancellation)?;
+        self.finish_transparency(panel.camera.viewport(), resolve, panel.cancellation)?;
         Ok((textured_triangles, section_pixels))
     }
 
@@ -245,7 +245,11 @@ impl Frame {
             }
             textured
         };
-        self.finish_transparency(panel.camera.rect, Resolve::Context, panel.cancellation)?;
+        self.finish_transparency(
+            panel.camera.viewport(),
+            Resolve::Context,
+            panel.cancellation,
+        )?;
         Ok(textured)
     }
 
@@ -270,7 +274,7 @@ impl Frame {
                 let draw = MaterialDraw::new(screen, studio, &mut materials[index], triangle);
                 textured_triangles += usize::from(self.draw_material(
                     draw,
-                    panel.camera.rect,
+                    panel.camera.viewport(),
                     context_alpha,
                     panel.cancellation,
                 )?);
@@ -365,10 +369,10 @@ impl Frame {
         let Some(pass) = &self.transparency else {
             return Ok(());
         };
-        for y in rect.y..rect.bottom() {
+        for y in rect.y()..rect.bottom() {
             check_cancelled(cancellation)?;
-            for x in rect.x..rect.right() {
-                checkpoint(cancellation, x - rect.x)?;
+            for x in rect.x()..rect.right() {
+                checkpoint(cancellation, x - rect.x())?;
                 let index = y * self.width + x;
                 let pixel = &pass.linear[index];
                 let paint = match resolve {

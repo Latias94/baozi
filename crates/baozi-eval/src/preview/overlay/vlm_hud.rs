@@ -36,11 +36,11 @@ pub(super) fn draw_rulers(
             | PreviewView::Right
             | PreviewView::Top
             | PreviewView::Bottom
-    ) || panel.width.min(panel.height) < 48
+    ) || panel.width().min(panel.height()) < 48
     {
         return [None; 2];
     }
-    let target = (panel.width.min(panel.height) as f64 / 4.0).clamp(16.0, 40.0);
+    let target = (panel.width().min(panel.height()) as f64 / 4.0).clamp(16.0, 40.0);
     let Some(distance) = nice_distance(target * 2.5 * meters_per_pixel) else {
         return [None; 2];
     };
@@ -55,7 +55,7 @@ pub(super) fn draw_rulers(
     } else {
         (1000.0, b"MM".as_slice())
     };
-    let left = panel.x + INSET;
+    let left = panel.x() + INSET;
     let right = panel.right() - INSET - 1;
     let scale = overlay.text_scale();
     let glyph_height = GLYPH_HEIGHT * scale;
@@ -66,16 +66,12 @@ pub(super) fn draw_rulers(
         .flatten()
         .map(Rect::bottom)
         .max()
-        .unwrap_or(panel.y)
+        .unwrap_or(panel.y())
         + INSET;
     if top >= bottom {
         return [None; 2];
     }
-    let horizontal_ruler = Rect {
-        y: bottom,
-        height: inset,
-        ..panel
-    };
+    let horizontal_ruler = Rect::new(panel.x(), bottom, panel.width(), inset);
     overlay.fill(horizontal_ruler, BACKING, 0.82);
     overlay.line(
         [left as i64, bottom as i64],
@@ -88,16 +84,7 @@ pub(super) fn draw_rulers(
     let mut next_label = left;
     // The tracks sit at the panel edges, while the ticks measure from the framed bounds.
     for (index, x) in ticks(horizontal, step).filter(|&(_, x)| (left..=right).contains(&x)) {
-        overlay.fill(
-            Rect {
-                x,
-                y: bottom,
-                width: 1,
-                height: TICK + 1,
-            },
-            INK,
-            1.0,
-        );
+        overlay.fill(Rect::new(x, bottom, 1, TICK + 1), INK, 1.0);
         let label = tick_label(index, distance * factor);
         let width = label.width() * scale;
         let start = x.saturating_sub(width / 2).max(left);
@@ -123,16 +110,7 @@ pub(super) fn draw_rulers(
         );
         for (index, y) in ticks(vertical, step).filter(|&(_, y)| (top..=vertical_end).contains(&y))
         {
-            overlay.fill(
-                Rect {
-                    x: left,
-                    y,
-                    width: TICK + 1,
-                    height: 1,
-                },
-                INK,
-                1.0,
-            );
+            overlay.fill(Rect::new(left, y, TICK + 1, 1), INK, 1.0);
             side_right = side_right.max(left + TICK + 1);
             let label = tick_label(index, distance * factor);
             let x = left + TICK + 2;
@@ -143,24 +121,19 @@ pub(super) fn draw_rulers(
                     .clamp(top, bottom - glyph_height - 1);
                 side_right = side_right.max(x + width + 1);
                 overlay.fill(
-                    Rect {
-                        x: x - 1,
-                        y: y - 1,
-                        width: width + 2,
-                        height: glyph_height + 2,
-                    },
+                    Rect::new(x - 1, y - 1, width + 2, glyph_height + 2),
                     BACKING,
                     0.82,
                 );
                 overlay.text([x as i64, y as i64], label.bytes(), scale as i64, INK);
             }
         }
-        vertical_ruler = Some(Rect {
-            x: left,
-            y: top - 1,
-            width: side_right - left,
-            height: bottom - top + 1,
-        });
+        vertical_ruler = Some(Rect::new(
+            left,
+            top - 1,
+            side_right - left,
+            bottom - top + 1,
+        ));
     }
     [Some(horizontal_ruler), vertical_ruler]
 }
@@ -195,7 +168,7 @@ pub(super) fn draw_status(
     let mut label = Text::<32>::new();
     let (accent, backing) = if count > 0 {
         write!(label, "COLLISIONS: {count}").ok()?;
-        if label.width() * scale + 2 * INSET + 6 > panel.width {
+        if label.width() * scale + 2 * INSET + 6 > panel.width() {
             label = Text::new();
             write!(label, "X: {count}").ok()?;
         }
@@ -210,23 +183,18 @@ pub(super) fn draw_status(
     let width = label.width() * scale + 6;
     let height = GLYPH_HEIGHT * scale + 4;
     let x = panel.right().checked_sub(width + INSET)?;
-    if x < panel.x + INSET {
+    if x < panel.x() + INSET {
         return None;
     }
     let y = title
         .filter(|title| title.right() + 2 > x)
-        .map_or(panel.y + 6 * scale, |title| title.bottom() + 2);
+        .map_or(panel.y() + 6 * scale, |title| title.bottom() + 2);
     if y + height > panel.bottom() {
         return None;
     }
-    let rect = Rect {
-        x,
-        y,
-        width,
-        height,
-    };
+    let rect = Rect::new(x, y, width, height);
     overlay.fill(rect, backing, 0.94);
-    overlay.fill(Rect { width: 2, ..rect }, accent, 1.0);
+    overlay.fill(Rect::new(x, y, 2, height), accent, 1.0);
     overlay.text(
         [(x + 4) as i64, (y + 2) as i64],
         label.bytes(),
@@ -255,13 +223,13 @@ pub(super) fn draw_witnesses(
         *slot = [pair.witness_a, pair.witness_b].map(|point| {
             let point = point?.map(|value| value / units);
             let projected = camera.project(bounds.position(point));
-            let rect = camera.rect;
-            if projected.x >= rect.x as f64
-                && projected.x < (rect.right() as f64 - 0.5)
-                && projected.y >= rect.y as f64
-                && projected.y < (rect.bottom() as f64 - 0.5)
+            let rect = camera.viewport();
+            if projected.x() >= rect.x() as f64
+                && projected.x() < (rect.right() as f64 - 0.5)
+                && projected.y() >= rect.y() as f64
+                && projected.y() < (rect.bottom() as f64 - 0.5)
             {
-                Some([projected.x.round() as i64, projected.y.round() as i64])
+                Some([projected.x().round() as i64, projected.y().round() as i64])
             } else {
                 None
             }
@@ -299,7 +267,7 @@ fn draw_tag(overlay: &mut Overlay<'_>, index: usize, [x, y]: [i64; 2]) {
     let width = text_width(label.len()) as i64 * scale + 4;
     let height = GLYPH_HEIGHT as i64 * scale + 4;
     let panel = overlay.rect;
-    if (panel.width as i64) < width || (panel.height as i64) < height {
+    if (panel.width() as i64) < width || (panel.height() as i64) < height {
         return;
     }
     let dx = TARGET_RADIUS + 2;
@@ -309,15 +277,10 @@ fn draw_tag(overlay: &mut Overlay<'_>, index: usize, [x, y]: [i64; 2]) {
     } else {
         x - dx - width
     };
-    let left = left.clamp(panel.x as i64, right - width);
-    let top = (y - TARGET_RADIUS).clamp(panel.y as i64, panel.bottom() as i64 - height);
+    let left = left.clamp(panel.x() as i64, right - width);
+    let top = (y - TARGET_RADIUS).clamp(panel.y() as i64, panel.bottom() as i64 - height);
     overlay.fill(
-        Rect {
-            x: left as usize,
-            y: top as usize,
-            width: width as usize,
-            height: height as usize,
-        },
+        Rect::new(left as usize, top as usize, width as usize, height as usize),
         BACKING,
         0.94,
     );

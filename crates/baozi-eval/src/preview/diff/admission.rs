@@ -64,7 +64,7 @@ impl Layout {
                 .panels
                 .iter()
                 .flatten()
-                .map(|(_, rect)| rect.width * rect.height)
+                .map(|(_, rect)| rect.width() * rect.height())
         };
         Ok(Self {
             panel_pixels: panels().sum(),
@@ -73,7 +73,7 @@ impl Layout {
                 .panels
                 .iter()
                 .flatten()
-                .map(|(_, rect)| rect.width)
+                .map(|(_, rect)| rect.width())
                 .max()
                 .unwrap_or(0),
             pixels,

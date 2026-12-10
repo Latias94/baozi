@@ -308,7 +308,8 @@ pub(super) fn encode_preview(
     cancellation: &CancellationToken,
 ) -> Result<(Vec<u8>, PreviewReport), Box<dyn Error>> {
     let contact_mode = config.mode == PreviewMode::Contact;
-    let analysis = analysis.filter(|_| config.show_vlm_hud || contact_mode);
+    let analysis = analysis
+        .filter(|_| contact_mode || (config.show_vlm_hud && config.mode != PreviewMode::Depth));
     let rendered = if contact_mode && analysis.is_none() {
         let defaults = ContactAuditConfig::default();
         render_configured_contact_preview(
@@ -371,6 +372,7 @@ impl RenderMode {
             Self::Shaded => "shaded",
             Self::Contact => "contact",
             Self::PartId => "part-id",
+            Self::Depth => "depth",
         }
     }
 }
@@ -398,6 +400,7 @@ impl From<RenderModeArg> for PreviewMode {
             RenderMode::Shaded => Self::Shaded,
             RenderMode::Contact => Self::Contact,
             RenderMode::PartId => Self::PartId,
+            RenderMode::Depth => Self::Depth,
         }
     }
 }

@@ -16,7 +16,7 @@ pub(super) fn draw(
     bounds: &Recenter,
     cancellation: Option<&CancellationToken>,
 ) -> Result<(), PreviewError> {
-    let up = basis.up_axis.components().map(i8::abs);
+    let up = basis.up_axis().components().map(i8::abs);
     let axis = if up[0] != 0 {
         0
     } else if up[1] != 0 {
@@ -25,27 +25,27 @@ pub(super) fn draw(
         2
     };
     // A signed up axis defines the same world origin plane as its unsigned axis.
-    let ground = -bounds.center[axis] / bounds.radius;
-    if ground < f64::from(bounds.min.to_array()[axis]) - 1.6
-        || ground > f64::from(bounds.max.to_array()[axis]) + 1.6
+    let ground = -bounds.center()[axis] / bounds.radius();
+    if ground < f64::from(bounds.min().to_array()[axis]) - 1.6
+        || ground > f64::from(bounds.max().to_array()[axis]) + 1.6
     {
         return Ok(());
     }
-    let toward = camera.toward.to_array().map(f64::from);
+    let toward = camera.toward().to_array().map(f64::from);
     if toward[axis] == 0.0 {
         return draw_edge_on(frame, camera, axis, ground, cancellation);
     }
 
-    let right = camera.right.to_array().map(f64::from);
-    let up = camera.up.to_array().map(f64::from);
+    let right = camera.right().to_array().map(f64::from);
+    let up = camera.up().to_array().map(f64::from);
     let along_up = toward[axis];
     let depth_x = -right[axis] / along_up;
     let depth_y = -up[axis] / along_up;
     let depth_zero = ground / along_up;
     let [first, second] = [(axis + 1) % 3, (axis + 2) % 3];
-    let desired = (28.0 / camera.scale).clamp(0.12, 0.9);
-    let world_step = grid_spacing(bounds.radius, desired);
-    let step = world_step / bounds.radius;
+    let desired = (28.0 / camera.scale()).clamp(0.12, 0.9);
+    let world_step = grid_spacing(bounds.radius(), desired);
+    let step = world_step / bounds.radius();
     let lines = [(first, second), (second, first)].map(|(cross_axis, line_axis)| {
         let along_x = right[cross_axis] + toward[cross_axis] * depth_x;
         let along_y = up[cross_axis] + toward[cross_axis] * depth_y;
@@ -53,20 +53,20 @@ pub(super) fn draw(
             along_x,
             along_y,
             offset: toward[cross_axis] * depth_zero,
-            footprint: along_x.hypot(along_y) / camera.scale,
-            phase: bounds.center[cross_axis].rem_euclid(world_step) / bounds.radius,
-            origin: bounds.center[cross_axis] / bounds.radius,
+            footprint: along_x.hypot(along_y) / camera.scale(),
+            phase: bounds.center()[cross_axis].rem_euclid(world_step) / bounds.radius(),
+            origin: bounds.center()[cross_axis] / bounds.radius(),
             color: AXIS_COLORS[line_axis],
         }
     });
 
-    let rect = camera.rect;
-    for y in rect.y..rect.bottom() {
+    let rect = camera.viewport();
+    for y in rect.y()..rect.bottom() {
         check_cancelled(cancellation)?;
-        let screen_y = (camera.origin[1] - (y as f64 + 0.5)) / camera.scale;
-        for x in rect.x..rect.right() {
+        let screen_y = (camera.origin()[1] - (y as f64 + 0.5)) / camera.scale();
+        for x in rect.x()..rect.right() {
             checkpoint(cancellation, x)?;
-            let screen_x = (x as f64 + 0.5 - camera.origin[0]) / camera.scale;
+            let screen_x = (x as f64 + 0.5 - camera.origin()[0]) / camera.scale();
             let plane_depth = -(depth_zero + depth_x * screen_x + depth_y * screen_y);
             if plane_depth + 1e-5 >= f64::from(frame.visible_depth_at(x, y)) {
                 continue;
@@ -141,22 +141,22 @@ fn draw_edge_on(
 ) -> Result<(), PreviewError> {
     let mut point = [0.0; 3];
     point[axis] = ground as f32;
-    let line_y = camera.project(Vec3::from_array(point)).y;
-    let rect = camera.rect;
+    let line_y = camera.project(Vec3::from_array(point)).y();
+    let rect = camera.viewport();
     let top = (line_y - 1.0).floor() as usize;
     let bottom = (line_y + 1.0).ceil() as usize;
     let color = camera
-        .right
+        .right()
         .to_array()
         .into_iter()
         .position(|value| value != 0.0)
         .map_or(GRID_COLOR, |axis| AXIS_COLORS[axis]);
-    for y in top.max(rect.y)..bottom.min(rect.bottom()) {
+    for y in top.max(rect.y())..bottom.min(rect.bottom()) {
         let alpha = stroke((y as f64 + 0.5 - line_y).abs());
-        for x in rect.x..rect.right() {
+        for x in rect.x()..rect.right() {
             checkpoint(cancellation, x)?;
             if !frame.visible_depth_at(x, y).is_finite() {
-                let offset = (x as f64 + 0.5 - camera.origin[0]).abs() / camera.scale;
+                let offset = (x as f64 + 0.5 - camera.origin()[0]).abs() / camera.scale();
                 let fade = ((2.25 - offset) / 1.25).clamp(0.0, 1.0) as f32;
                 frame.blend(x, y, color, 0.32 * alpha * fade);
             }

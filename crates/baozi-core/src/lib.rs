@@ -22,6 +22,7 @@ mod math;
 mod mesh;
 mod metadata;
 mod node;
+pub mod ortho_camera;
 pub mod physics;
 mod scene;
 mod space;

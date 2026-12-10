@@ -29,6 +29,10 @@ pub enum PreviewMode {
     PartId,
     /// Clay lighting with high-contrast silhouettes and depth breaks.
     EdgeHighlight,
+    /// Linear grayscale depth, scaled per panel to its framing bounds.
+    /// Visible surfaces range from 40 (far) to 255 (near or zero span), against an opaque black background.
+    /// This mode omits display guides and shading effects.
+    Depth,
 }
 
 impl PreviewMode {

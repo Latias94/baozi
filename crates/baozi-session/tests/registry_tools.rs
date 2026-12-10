@@ -60,6 +60,7 @@ fn every_tool_example_and_action_round_trips_in_both_request_envelopes() {
             "pose": {"kind": "at_time", "clip": {"index": 0}, "time_seconds": 1.25}},
             "delivery": {"target": "unity", "normal_handedness": "opengl"}}),
         json!({"action": "diff", "against": "genesis"}),
+        json!({"action": "render", "mode": "depth", "size": 96}),
         json!({"action": "read_artifact", "store_instance_id": id, "artifact_id": id, "offset": 17, "max_bytes": 4096}),
     ] {
         assert_round_trip("query", input);
@@ -68,7 +69,8 @@ fn every_tool_example_and_action_round_trips_in_both_request_envelopes() {
         "build",
         json!({
             "action": "build", "delivery": {"target": "web", "pack_uvs": true, "uv_destination": {"new": 1}},
-            "renders": [{"filename": "normal.png", "mode": "normals", "view": "iso", "size": 32}],
+            "renders": [{"filename": "normal.png", "mode": "normals", "view": "iso", "size": 32},
+                {"filename": "depth.png", "mode": "depth", "view": "iso", "size": 32}],
             "exports": [{"filename": "model.glb", "compress": "meshopt", "bake_at": {"kind": "at_time", "time_seconds": 0.25}}],
             "visual_diff": {"against": {"checkpoint": "before"}, "render": {"filename": "diff.png"}},
             "checkout_recipe": {"filename": "recipe.bzi", "format": "bzi", "template": true, "asset_lock_filename": "lock.json"}

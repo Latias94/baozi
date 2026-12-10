@@ -324,6 +324,8 @@ pub(crate) enum RenderModeArg {
     /// Clay with high-contrast silhouettes and depth breaks.
     #[value(alias = "edge_highlight")]
     EdgeHighlight,
+    /// Linear grayscale depth against an opaque black background.
+    Depth,
 }
 
 #[derive(Clone, Copy, Default, ValueEnum)]
@@ -355,6 +357,7 @@ impl RenderModeArg {
             Self::Shaded => RenderMode::Shaded,
             Self::Contact => RenderMode::Contact,
             Self::PartId => RenderMode::PartId,
+            Self::Depth => RenderMode::Depth,
         }
     }
 }

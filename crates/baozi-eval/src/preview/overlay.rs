@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::fmt::{self, Write};
 
-use super::camera::{Camera, Rect};
+use super::camera::{Camera, Rect, meters_per_pixel};
 use super::part_id::Legend;
 use super::raster::Frame;
 use super::scene::Recenter;
@@ -105,6 +105,9 @@ fn glyph(byte: u8) -> Option<[u8; GLYPH_HEIGHT]> {
 }
 
 pub(super) fn working_bytes(config: &PreviewConfig) -> usize {
+    if config.mode == PreviewMode::Depth {
+        return 0;
+    }
     let dimensions = if config.displays_dimensions() {
         dimensions::WORKING_BYTES
     } else {
@@ -136,7 +139,7 @@ impl Guides<'_> {
     pub(super) fn draw(&self, frame: &mut Frame, panel: &PanelReport, camera: &Camera) {
         let mut overlay = Overlay {
             frame,
-            rect: camera.rect,
+            rect: camera.viewport(),
         };
         let title = if self.config.show_overlay {
             overlay.label(&panel.label)
@@ -145,13 +148,13 @@ impl Guides<'_> {
         };
         let contacts = self.contacts.filter(|_| self.config.show_vlm_hud);
         let badge = contacts.and_then(|report| vlm_hud::draw_status(&mut overlay, title, report));
-        let meters_per_pixel = camera.meters_per_pixel(self.bounds, self.units);
+        let meters_per_pixel = meters_per_pixel(camera, self.bounds, self.units);
         let rulers = if self.config.show_vlm_hud && self.dimensions.is_some() {
             vlm_hud::draw_rulers(
                 &mut overlay,
                 panel.view,
                 [title, badge],
-                camera.ruler_ranges,
+                camera.ruler_ranges(),
                 meters_per_pixel,
             )
         } else {
@@ -202,12 +205,16 @@ fn draw_hud_dimensions(
     triad: Option<Rect>,
     meters_per_pixel: f64,
 ) -> [Option<Rect>; 3] {
-    let left = triad.map_or(overlay.rect.x + GAP, |rect| rect.right() + GAP);
-    let bottom = horizontal_ruler.map_or(overlay.rect.bottom(), |rect| rect.y);
+    let left = triad.map_or(overlay.rect.x() + GAP, |rect| rect.right() + GAP);
+    let bottom = horizontal_ruler.map_or(overlay.rect.bottom(), |rect| rect.y());
     let guides = [title, badge, vertical_ruler, triad];
     let scale = Dimensions::draw_hud_scale(overlay, &guides, left, bottom, meters_per_pixel);
-    let footer =
-        dimensions.draw_hud_footer(overlay, &guides, left, scale.map_or(bottom, |rect| rect.y));
+    let footer = dimensions.draw_hud_footer(
+        overlay,
+        &guides,
+        left,
+        scale.map_or(bottom, |rect| rect.y()),
+    );
     let header = if footer.is_none() {
         dimensions.draw_hud_header(
             overlay,
@@ -226,7 +233,7 @@ struct Overlay<'a> {
 
 impl Overlay<'_> {
     fn text_scale(&self) -> usize {
-        1 + usize::from(self.rect.width.min(self.rect.height) >= 380)
+        1 + usize::from(self.rect.width().min(self.rect.height()) >= 380)
     }
 
     fn label(&mut self, text: &str) -> Option<Rect> {
@@ -234,13 +241,13 @@ impl Overlay<'_> {
         let margin = 6 * scale;
         let width = (text_width(text.len()) as i64 + 10) * scale;
         let height = 15 * scale;
-        if (width + margin) as usize > self.rect.width
-            || (height + margin) as usize > self.rect.height
+        if (width + margin) as usize > self.rect.width()
+            || (height + margin) as usize > self.rect.height()
         {
             return None;
         }
-        let left = self.rect.x as i64 + margin;
-        let top = self.rect.y as i64 + margin;
+        let left = self.rect.x() as i64 + margin;
+        let top = self.rect.y() as i64 + margin;
         for y in 0..height {
             let inset = if y < scale || y >= height - scale {
                 3 * scale
@@ -259,23 +266,23 @@ impl Overlay<'_> {
             scale,
             INK,
         );
-        Some(Rect {
-            x: left as usize,
-            y: top as usize,
-            width: width as usize,
-            height: height as usize,
-        })
+        Some(Rect::new(
+            left as usize,
+            top as usize,
+            width as usize,
+            height as usize,
+        ))
     }
 
     fn triad(&mut self, camera: &Camera) -> Option<Rect> {
-        if self.rect.width < 62 || self.rect.height < 69 {
+        if self.rect.width() < 62 || self.rect.height() < 69 {
             return None;
         }
-        let large = self.rect.width.min(self.rect.height) >= 380;
+        let large = self.rect.width().min(self.rect.height()) >= 380;
         let size = if large { 24.0 } else { 15.0 };
         let radius = if large { 37 } else { 27 };
         let center = [
-            self.rect.x as i64 + radius + 6,
+            self.rect.x() as i64 + radius + 6,
             self.rect.bottom() as i64 - radius - 6,
         ];
         for y in -radius..=radius {
@@ -287,9 +294,9 @@ impl Overlay<'_> {
                 }
             }
         }
-        let right = camera.right.to_array();
-        let up = camera.up.to_array();
-        let toward = camera.toward.to_array();
+        let right = camera.right().to_array();
+        let up = camera.up().to_array();
+        let toward = camera.toward().to_array();
         let mut axes = [0, 1, 2];
         axes.sort_by(|&a, &b| toward[a].total_cmp(&toward[b]));
         for axis in axes {
@@ -297,12 +304,12 @@ impl Overlay<'_> {
             let color = AXIS_COLORS[axis];
             self.axis(center, size, [x, y], toward[axis], b'X' + axis as u8, color);
         }
-        Some(Rect {
-            x: (center[0] - radius + 1) as usize,
-            y: (center[1] - radius + 1) as usize,
-            width: (2 * radius - 1) as usize,
-            height: (2 * radius - 1) as usize,
-        })
+        Some(Rect::new(
+            (center[0] - radius + 1) as usize,
+            (center[1] - radius + 1) as usize,
+            (2 * radius - 1) as usize,
+            (2 * radius - 1) as usize,
+        ))
     }
 
     fn axis(
@@ -371,8 +378,8 @@ impl Overlay<'_> {
     }
 
     fn fill(&mut self, rect: Rect, color: [u8; 3], opacity: f32) {
-        for y in rect.y..rect.bottom() {
-            for x in rect.x..rect.right() {
+        for y in rect.y()..rect.bottom() {
+            for x in rect.x()..rect.right() {
                 self.pixel([x as i64, y as i64], color, opacity);
             }
         }
@@ -402,9 +409,9 @@ impl Overlay<'_> {
     }
 
     fn pixel(&mut self, [x, y]: [i64; 2], color: [u8; 3], alpha: f32) {
-        if x >= self.rect.x as i64
+        if x >= self.rect.x() as i64
             && x < self.rect.right() as i64
-            && y >= self.rect.y as i64
+            && y >= self.rect.y() as i64
             && y < self.rect.bottom() as i64
         {
             self.frame.blend(x as usize, y as usize, color, alpha);

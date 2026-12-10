@@ -107,10 +107,25 @@ fn render() -> Value {
         "azimuth_deg": {"type":"number", "minimum":-180, "maximum":180},
         "elevation_deg": {"type":"number", "minimum":-90, "maximum":90},
     }), &["azimuth_deg", "elevation_deg"])}), &["orbit"])]});
+    let mut mode = string_enum(&[
+        "clay",
+        "normals",
+        "wireframe",
+        "meshlets",
+        "albedo",
+        "shaded",
+        "pbr",
+        "contact",
+        "part_id",
+        "depth",
+    ]);
+    mode["description"] = json!(
+        "Depth encodes visible surfaces as linear grayscale from 40 (far) to 255 (near), with a black background and no display overlays."
+    );
     object(
         json!({
             "filename": text(),
-            "mode": string_enum(&["clay", "normals", "wireframe", "meshlets", "albedo", "shaded", "pbr", "contact", "part_id"]),
+            "mode": mode,
             "shading": nullable(string_enum(crate::RenderShading::NAMES)),
             "view": nullable(view),
             "size": nullable(count()),

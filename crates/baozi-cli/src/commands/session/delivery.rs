@@ -239,6 +239,7 @@ pub(super) fn output_plan(
                 ModeArg::Shaded => RenderMode::Shaded,
                 ModeArg::Contact => RenderMode::Contact,
                 ModeArg::PartId => RenderMode::PartId,
+                ModeArg::Depth => RenderMode::Depth,
             },
             view,
             size: args.size,

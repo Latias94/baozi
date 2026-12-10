@@ -1,8 +1,9 @@
-use baozi_core::{Axis, FrontFaceWinding, Handedness, SceneSpace, Vec3};
+use baozi_core::ortho_camera::OrthoBasis;
+use baozi_core::{FrontFaceWinding, SceneSpace, Vec3};
 
 use crate::EvalError;
 use crate::preview::PreviewView;
-use crate::preview::camera::{Rect, resolve_axes, view_axes};
+use crate::preview::camera::{Rect, view_axes};
 
 use super::{SpaceResolutionReport, VisualBounds, VisualOrthoFrustum};
 
@@ -14,12 +15,10 @@ pub(super) struct CanonicalSpace {
 impl CanonicalSpace {
     pub(super) fn resolve(space: SceneSpace) -> Result<Self, EvalError> {
         let defaults = SpaceResolutionReport::default();
-        let (up, front) = resolve_axes(space);
-        if !up.is_orthogonal_to(front) {
-            return Err(EvalError::InvalidData(
-                "visual comparison requires orthogonal up and front axes",
-            ));
-        }
+        let basis = OrthoBasis::new(space).map_err(|_| {
+            EvalError::InvalidData("visual comparison requires orthogonal up and front axes")
+        })?;
+        let (up, front) = OrthoBasis::resolve_axes(space);
         let scale = space
             .unit_scale_to_meters
             .unwrap_or(defaults.unit_scale_to_meters);
@@ -44,16 +43,9 @@ impl CanonicalSpace {
             uv_origin_inferred: space.uv_origin.is_none(),
             unit_scale_inferred: space.unit_scale_to_meters.is_none(),
         };
-        let (up, front) = (up.as_vec3(), front.as_vec3());
-        let right = up.cross(front);
-        let right = if report.handedness == Handedness::LeftHanded {
-            -right
-        } else {
-            right
-        };
         Ok(Self {
             report,
-            axes: [right, up, front],
+            axes: [basis.right(), basis.up(), basis.front()],
         })
     }
 
@@ -167,12 +159,8 @@ impl VisualOrthoFrustum {
         }
         let origin_m = bounds.map_or([0.0; 3], VisualBounds::center);
         let extent = bounds.map_or([0.0; 3], extent);
-        let (toward, vertical) = view_axes(
-            view,
-            Axis::PosX.as_vec3(),
-            Axis::PosY.as_vec3(),
-            Axis::PosZ.as_vec3(),
-        );
+        let basis = OrthoBasis::new(SceneSpace::GLTF).expect("orthogonal canonical axes");
+        let (toward, vertical) = view_axes(view, &basis);
         let right = vertical.cross(toward).normalize_or_zero();
         let up = toward.cross(right).normalize_or_zero();
         let projection = |axis: Vec3| dot(extent, axis.to_array().map(f32::abs));
@@ -211,7 +199,7 @@ impl VisualOrthoFrustum {
         view: PreviewView,
         rect: Rect,
     ) -> Result<Self, EvalError> {
-        Self::fit(bounds, view, rect.width as u32, rect.height as u32)
+        Self::fit(bounds, view, rect.width() as u32, rect.height() as u32)
     }
 }
 

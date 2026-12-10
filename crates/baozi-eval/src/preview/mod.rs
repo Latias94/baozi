@@ -46,13 +46,13 @@ pub use types::{
 };
 
 use budget::{Admission, image_pixels, reserve, within};
-use camera::{Basis, Camera, Viewports};
+use camera::{Basis, Viewports, for_preview_view};
 use contact::ContactPaints;
 use geometry::Geometry;
 use inspection::Inspection;
 use part_id::{LEGEND_ROWS, LegendOrder, PartIds};
 use raster::{DrawPanel, Frame};
-use scene::{Recenter, SceneInput};
+use scene::{SceneInput, measure_frame};
 
 const AXIS_COLORS: [[u8; 3]; 3] = [[241, 104, 111], [108, 216, 145], [108, 166, 255]];
 
@@ -422,7 +422,8 @@ fn render_pose(
         cancellation,
     };
     let mut admission = Admission::scan(&input, config, pixels, inspection)?;
-    let basis = Basis::new(scene.space)?;
+    let basis = Basis::new(scene.space)
+        .map_err(|_| EvalError::InvalidData("preview up and front axes must be orthogonal"))?;
     let parts = (config.mode == PreviewMode::PartId)
         .then(|| PartIds::build(&input, admission.part_labels))
         .transpose()?;
@@ -477,7 +478,7 @@ fn render_pose(
         && parts
             .as_ref()
             .is_some_and(|parts| parts.len() > LEGEND_ROWS);
-    let center = Recenter::measure(
+    let center = measure_frame(
         &input,
         &evaluator,
         wide.as_ref(),
@@ -490,7 +491,7 @@ fn render_pose(
         geometry::BuildInput {
             scene: &input,
             center: &center,
-            flip_winding: basis.flip_winding,
+            flip_winding: basis.flip_winding(),
             mode: config.mode,
             shading_style: config.shading_style,
             wide: wide.as_ref(),
@@ -527,21 +528,21 @@ fn render_pose(
     reserve(&mut panels, viewports.panels.iter().flatten().count())?;
     let mut coverage = admission.coverage;
     let units = scene.space.unit_scale_to_meters.unwrap_or(1.0);
-    let guides = overlay::Guides {
+    let guides = (config.mode != PreviewMode::Depth).then(|| overlay::Guides {
         config,
         dimensions: overlay::Dimensions::new(config, &coverage, units),
         legend: legend.as_ref(),
         bounds: &center,
         units,
         contacts: evidence.map(|analysis| &analysis.report),
-    };
+    });
     for (view, rect) in viewports.panels.into_iter().flatten() {
         check_cancelled(cancellation)?;
         let camera_view = geometry
             .caps
             .as_ref()
             .map_or(view, |caps| caps.cutaway_view(view, &basis));
-        let camera = Camera::new(camera_view, rect, &basis, &center);
+        let camera = for_preview_view(camera_view, rect, &basis, &center);
         let panel = DrawPanel {
             camera: &camera,
             basis: &basis,
@@ -556,13 +557,15 @@ fn render_pose(
             ssao::draw(&mut frame, &camera, &center, units, cancellation)?;
         }
         coverage.textured_triangles += frame.draw_context(&panel, &mut geometry, &projected)?;
-        let panel = frame.report_panel(view, &camera, config.mode, cancellation)?;
+        let panel = frame.report_panel(view, &panel)?;
         coverage.covered_pixel_count += panel.covered_pixels;
         coverage.backfacing_pixel_count += panel.backfacing_pixels;
-        if config.show_grid && coverage.bounds_min.is_some() {
-            grid::draw(&mut frame, &camera, &basis, &center, cancellation)?;
+        if let Some(guides) = &guides {
+            if config.show_grid && coverage.bounds_min.is_some() {
+                grid::draw(&mut frame, &camera, &basis, &center, cancellation)?;
+            }
+            guides.draw(&mut frame, &panel, &camera);
         }
-        guides.draw(&mut frame, &panel, &camera);
         panels.push(panel);
     }
     coverage.fallback_tangent_triangles = geometry.fallback_tangent_triangles(cancellation)?;

@@ -159,7 +159,9 @@ impl Evaluation<'_, '_> {
             let build = self.compile_locked(&revision, false)?;
             let mut prepared = PreparedScene::new(build, Default::default());
             self.prepare_scene(&mut prepared, &pose, false)?;
-            if config.mode == PreviewMode::Contact || config.show_vlm_hud {
+            if config.mode == PreviewMode::Contact
+                || (config.mode != PreviewMode::Depth && config.show_vlm_hud)
+            {
                 prepared.contacts = Some(self.analyze_contacts(&prepared, &Default::default())?);
             }
             let preview = self.render_preview(&mut prepared, config, &inspection, false)?;

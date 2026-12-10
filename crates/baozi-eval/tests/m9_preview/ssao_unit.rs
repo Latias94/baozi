@@ -1,8 +1,8 @@
-use baozi_core::{CancellationToken, Vec3};
+use baozi_core::CancellationToken;
 
 use super::super::PreviewView;
-use super::super::camera::{Basis, Viewports};
-use super::{Camera, Frame, PreviewConfig, PreviewError, Recenter, draw};
+use super::super::camera::{Basis, Viewports, for_preview_view};
+use super::{Frame, PreviewConfig, PreviewError, Recenter, draw};
 
 #[test]
 fn ambient_occlusion_pass_has_its_own_cancellation_checkpoint() {
@@ -12,13 +12,8 @@ fn ambient_occlusion_pass_has_its_own_cancellation_checkpoint() {
     let viewports = Viewports::new(128, 128, config.layout);
     let rect = viewports.panels[0].unwrap().1;
     let basis = Basis::new(Default::default()).unwrap();
-    let bounds = Recenter {
-        center: [0.0; 3],
-        radius: 0.1,
-        min: -Vec3::ONE,
-        max: Vec3::ONE,
-    };
-    let camera = Camera::new(PreviewView::Front, rect, &basis, &bounds);
+    let bounds = Recenter::from_bounds([-0.1; 3], [0.1; 3]);
+    let camera = for_preview_view(PreviewView::Front, rect, &basis, &bounds);
     let mut frame = Frame::new(&config, 128 * 128, 0, false, &viewports, None).unwrap();
     let token = CancellationToken::new();
     token.cancel();

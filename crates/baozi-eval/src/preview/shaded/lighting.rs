@@ -37,13 +37,13 @@ pub(in crate::preview) struct Studio {
 
 impl Studio {
     pub(in crate::preview) fn new(basis: &Basis, camera: &Camera, config: &PreviewConfig) -> Self {
-        let right = basis.right;
-        let up = basis.up;
-        let front = basis.front;
+        let right = basis.right();
+        let up = basis.up();
+        let front = basis.front();
         Self {
-            view: camera.toward,
-            view_right: camera.right,
-            view_up: camera.up,
+            view: camera.toward(),
+            view_right: camera.right(),
+            view_up: camera.up(),
             style: config.shading_style,
             lights: [
                 (
@@ -64,7 +64,7 @@ impl Studio {
                 ColorInterpretation::srgb_to_linear_rgb([210.0 / 255.0, 65.0 / 255.0, 95.0 / 255.0])
             }),
             environment: (config.studio_ibl && config.shading_style == ShadingStyle::Pbr)
-                .then(|| Environment::new(basis, camera.toward)),
+                .then(|| Environment::new(basis, camera.toward())),
         }
     }
 
@@ -169,7 +169,7 @@ struct Environment {
 
 impl Environment {
     fn new(basis: &Basis, toward: Vec3) -> Self {
-        let axes = [basis.right, basis.up, basis.front];
+        let axes = [basis.right(), basis.up(), basis.front()];
         Self {
             axes,
             view: Vec3::from_array(axes.map(|axis| toward.dot(axis))),

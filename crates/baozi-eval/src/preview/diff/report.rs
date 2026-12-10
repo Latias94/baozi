@@ -164,8 +164,8 @@ fn validate_panel(
     let surface = &panel.surface;
     if panel.view != view
         || frustum.view != view
-        || surface.width as usize != rect.width
-        || surface.height as usize != rect.height
+        || surface.width as usize != rect.width()
+        || surface.height as usize != rect.height()
         || frustum.viewport_width != surface.width
         || frustum.viewport_height != surface.height
     {
@@ -174,7 +174,7 @@ fn validate_panel(
         ));
     }
     frustum.validate()?;
-    let pixels = rect.width * rect.height;
+    let pixels = rect.width() * rect.height();
     if surface.rgba.len() != pixels
         || surface.depth_m.len() != pixels
         || surface.surface_mask.len() != pixels
