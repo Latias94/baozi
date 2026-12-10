@@ -139,17 +139,37 @@ def check_versions(expected: str, *, root: Path = ROOT, check_locks: bool = Fals
         errors.append(f"{SITE_INDEX_FILE}: version-pill v{pill.group(2)} != v{expected}")
 
     if check_locks:
+        standalone_pkgs = {
+            "integrations/baozi-bevy/Cargo.toml": "baozi-bevy",
+            "bindings/baozi-python/Cargo.toml": "baozi-python",
+            "bindings/baozi-wasm/Cargo.toml": "baozi-wasm",
+            "web/demo/wasm/Cargo.toml": "baozi-web-demo",
+        }
         for rel in CARGO_MANIFESTS:
-            result = subprocess.run(
-                ["cargo", "tree", "--locked", "--offline", "--depth", "1", "--manifest-path", rel],
-                cwd=root,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                text=True,
-                check=False,
-            )
-            if result.returncode != 0:
-                errors.append(f"{rel}: lockfile out of date ({result.stderr.strip()})")
+            lock_path = (root / rel).with_name("Cargo.lock")
+            lock_rel = lock_path.relative_to(root).as_posix()
+            if not lock_path.is_file():
+                errors.append(f"{lock_rel}: missing Cargo.lock")
+                continue
+            lock_data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+            checked = 0
+            standalone_name = standalone_pkgs.get(rel)
+            standalone_seen = False
+            for pkg in lock_data.get("package", []):
+                if "source" in pkg:
+                    continue
+                name = pkg.get("name", "")
+                ver = pkg.get("version")
+                if name in PUBLISHABLE_CRATES or name == standalone_name:
+                    checked += 1
+                    if name == standalone_name:
+                        standalone_seen = True
+                    if ver != expected:
+                        errors.append(f"{lock_rel}: package {name} version {ver!r} != {expected!r}")
+            if checked == 0:
+                errors.append(f"{lock_rel}: no local Baozi packages found in lockfile")
+            if standalone_name and not standalone_seen:
+                errors.append(f"{lock_rel}: missing local package {standalone_name}")
 
     return errors
 

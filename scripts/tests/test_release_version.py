@@ -136,7 +136,31 @@ class ReleaseVersionTests(unittest.TestCase):
 
     def test_live_workspace_versions_are_synchronized(self):
         expected = release_version.workspace_version()
-        self.assertEqual(release_version.check_versions(expected), [])
+        self.assertEqual(release_version.check_versions(expected, check_locks=True), [])
+
+    def test_check_locks_detects_stale_cargo_lock_without_network(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        write_fixture_repo(root, "0.2.1")
+        for rel, pkg_name in (
+            ("Cargo.lock", "baozi"),
+            ("integrations/baozi-bevy/Cargo.lock", "baozi-bevy"),
+            ("bindings/baozi-python/Cargo.lock", "baozi-python"),
+            ("bindings/baozi-wasm/Cargo.lock", "baozi-wasm"),
+            ("web/demo/wasm/Cargo.lock", "baozi-web-demo"),
+            ("fuzz/Cargo.lock", "baozi"),
+        ):
+            (root / rel).write_text(
+                f'[[package]]\nname = "{pkg_name}"\nversion = "0.2.1"\n',
+                encoding="utf-8",
+            )
+        self.assertEqual(release_version.check_versions("0.2.1", root=root, check_locks=True), [])
+        (root / "bindings/baozi-python/Cargo.lock").write_text(
+            '[[package]]\nname = "baozi-python"\nversion = "0.2.0"\n',
+            encoding="utf-8",
+        )
+        errors = release_version.check_versions("0.2.1", root=root, check_locks=True)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("bindings/baozi-python/Cargo.lock", errors[0])
 
 
 if __name__ == "__main__":
