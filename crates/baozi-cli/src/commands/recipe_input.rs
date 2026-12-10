@@ -408,7 +408,7 @@ pub(super) fn parse_bzi<'a>(
         source,
         pairs,
         budget,
-        &TextParseBudget::for_model(budget),
+        &TextParseBudget::extended_loop_budget(budget),
         templates,
         control(cancellation),
         modules,

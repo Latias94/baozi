@@ -377,7 +377,7 @@ impl Session {
         let prior = read_commit_revision(eval.store, previous)?;
         let prior_revision = prior.as_ref().map(|(revision, _)| revision);
         let format_recipe_error = annotations.format_recipe_error;
-        let mut bzi_budget = BziBudget::new(&self.budget.model);
+        let mut bzi_budget = BziBudget::for_session(&self.budget);
         #[cfg(all(feature = "fs", not(target_family = "wasm")))]
         let (request, publication, prepared) = {
             use crate::EditOp;

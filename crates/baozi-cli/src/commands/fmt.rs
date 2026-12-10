@@ -19,7 +19,7 @@ pub(super) fn run(
     output: &mut OutputContext,
 ) -> Result<Outcome, Box<dyn Error>> {
     let budget = ModelBudget::default();
-    let limits = TextParseBudget::for_model(&budget);
+    let limits = TextParseBudget::extended_loop_budget(&budget);
     let mut files = Vec::new();
     let mut passed = true;
     for file in &args.files {

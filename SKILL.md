@@ -50,7 +50,7 @@ baozi build box.recipe.json box.glb --param width=1.8 --fail-on warning --dry-ru
 
 Check `diagnostics`, the lint findings, and `planned_files`. A dry run returns an empty `written_files` list. Once the plan meets the delivery requirements, rerun without `--dry-run`, check each planned path in `written_files`, and inspect `box.glb` with `baozi inspect box.glb --json`.
 
-Use `sweep` for a profile along a path, `loft` for a solid between sections, `shell` for walls of polygon solids, and `deform` for bend, twist, or taper. Use `bevel_edges` for flat chamfers or multi-segment fillets on selected convex or concave edges. Use `inset_faces` for a metric setback and depth and `extrude_faces` for a face displacement and optional cap scale. These operations can follow Booleans. Use `--param KEY=VALUE` once per override and check the defaults and overrides in `resolved_params`.
+Use `sweep` for a profile along a path, `loft` for a solid between sections, `shell` for walls of polygon solids, and `deform` for bend (`anchor: center` or `kind: bend_centered` fixes the midpoint), twist, or taper. Use `bevel_edges` for flat chamfers or multi-segment fillets on selected convex or concave edges. Use `inset_faces` for a metric setback and depth and `extrude_faces` for a face displacement and optional cap scale. These operations can follow Booleans. Use `--param KEY=VALUE` once per override and check the defaults and overrides in `resolved_params`. Omit child `name:` inside reusable `group` shapes when external targeting is unnecessary, or wrap repeated named parts in an `assembly` with `prefix:`.
 
 Select faces with `top`, `bottom`, `sides`, or `from("body")` (JSON `{"from_part":"body"}`), and edges with `boolean_seam`, `on_seam("body", "tool")`, `sharp`, `vertical`, `horizontal`, `top_rim`, or `bottom_rim`. Use definition names for origins and `non_empty` assertions to verify selections. Place a part with `lid | align(housing, y: {source: min, target: max, offset: 3mm})`. For logical polygon-face-weighted normals, compile with `--normal-weighting face-weighted`. The default is `triangle-area`. [Hard-surface operations](docs/bzi-language.md#face-operations-and-alignment)
 
@@ -78,6 +78,37 @@ For declarative sweep curves, `profile_scale_curve`, and the `auto_uv` → `bake
 Audit an animated assembly at a single pose before publishing it with `baozi build machine.recipe.json -o machine.glb --check-contacts --pose-at 0.5 --clip spin --json`. Add `--embed-mating-metadata` to carry mating declarations into GLB/glTF for later standalone audits.
 
 For engine targets, PNG previews, and external asset resolution, see the build reference. [Baozi CLI README](crates/baozi-cli/README.md#build-from-a-recipe)
+
+## AI-Assisted Visual Modeling & Texturing Workflow
+
+Baozi works completely offline without external services. Before modeling a complex hero prop, vehicle, or textured game asset, check whether an image-generation tool is available in your environment — or briefly ask the user whether they want to supply concept art or generate textures. If unavailable or declined, stay on **L0 (Pure Procedural)** using `.bzi 1` procedural PBR `textures`, `paint`, `auto_uv` -> `bake_surface_maps`, and `project_decal`.
+
+1. **Optional geometry visual guidance**: Prepare or generate an aligned orthographic turnaround (`front`, `left`, `right`, `back`, optional `top`), optionally paired with pixel-aligned depth and normal maps to clarify relief proportions before authoring `.bzi 1`. Gate the base mesh first:
+
+```sh
+baozi build model.bzi base.glb --fail-on warning --json
+baozi render base.glb check/ --layout ortho-quad --mode clay,normals,depth --vlm-hud --json
+```
+
+2. **Choose a texturing tier** (all image inputs are standard on-disk PNG/JPEG/WebP files):
+   - **L0 — Pure Procedural**: Zero external images; use BZI procedural PBR textures and decals.
+   - **L1 — Seamless Tileable PBR**: Supply or generate square seamless `albedo`, OpenGL `+Y` `normal`, and optional `roughness` swatches for `.bzi 1` `image` textures. Describe **only the flat material finish** in prompts — **never include object nouns** (such as `"mech"`, `"pipes"`, or `"helmet"`), and request flat shadowless overhead lighting.
+   - **L2 — Multi-View Mesh-Aligned Projection**: Render individual orthographic `--view` guides directly from the compiled `base.glb` (same pose, never slice `--layout ortho-quad`), repaint each view strictly silhouette-locked with flat unlit albedo (plus optional camera-space normal / linear roughness maps), and bake deterministically onto the static GLB:
+
+```sh
+for v in front left back right top; do
+  baozi render base.glb guides/${v}_depth.png --view "$v" --mode depth --size 1024 --json
+  baozi render base.glb guides/${v}_normals.png --view "$v" --mode normals --size 1024 --json
+  baozi render base.glb guides/${v}_clay.png --view "$v" --mode clay --size 1024 --json
+done
+baozi convert base.glb painted.glb \
+  --project-albedo front=painted/front.png --project-albedo left=painted/left.png \
+  --project-albedo back=painted/back.png --project-albedo right=painted/right.png \
+  --project-albedo top=painted/top.png --project-resolution 1024 --target web --json
+baozi lint painted.glb --target web --fail-on warning --json
+```
+
+`--mode depth` outputs pure `40..=255` linear depth on `[0, 0, 0]` black with no overlays. `--mode normals` outputs world-space normals for painting reference (not direct `--project-normal` input). Projection writes into a free contiguous UV set (typically `UV1`) to preserve existing `UV0` maps, keeps true black foreground pixels intact, falls back to existing material color on unhit cavities/undersides, and runs target delivery conditioning automatically. [AI Visual Guidance & Multi-View Texturing Guide](docs/guides/ai-visual-workflow.md)
 
 ## Edit recipes in a session
 
@@ -133,7 +164,7 @@ Add `--check-contacts` for narrow-phase penetration, touch, and clearance checks
 baozi render input.glb quad/ --layout quad --mode clay,normals,albedo --json
 ```
 
-Open the previews to check silhouette, orientation, ground contact, and backfaces in front, right, top, and isometric views. `wireframe` shows triangle edges and `meshlets` colors meshlet partitions. `albedo` shows material and vertex colors, available base-color or diffuse textures, and alpha cutouts. Use `--mode shaded` to inspect PBR textures and `--mode contact` to see penetration in red, unknown in magenta, near gaps in amber, and contact or exempted mating in teal. Both `baozi render` and `baozi build --render` support these modes.
+Open the previews to check silhouette, orientation, ground contact, and backfaces in front, right, top, and isometric views. `wireframe` shows triangle edges, `meshlets` colors meshlet partitions, and `depth` outputs linear grayscale depth (`40..=255` near-bright on `[0, 0, 0]` black with all overlays disabled). `albedo` shows material and vertex colors, available base-color or diffuse textures, and alpha cutouts. Use `--mode shaded` to inspect PBR textures and `--mode contact` to see penetration in red, unknown in magenta, near gaps in amber, and contact or exempted mating in teal. Both `baozi render` and `baozi build --render` support these modes.
 
 Use `--mode clay --ssao` for occlusion shading and `--mode part-id --show-dimensions` for distinct mesh occurrence colors, a legend, and metric dimensions. The same flags work with `--render` on builds and session outputs. Session JSON uses `part_id`, `ssao`, and `show_dimensions`. Keep visual comparisons in clay, normals, or albedo with the effects disabled.
 
@@ -208,6 +239,7 @@ Find flag defaults, JSON fields, and encoder details in the CLI reference. [Baoz
 | Simplify mesh to ~25% triangles (preserves UV/material seams) | `baozi convert in.glb out.glb --simplify 0.25 --optimize --json` |
 | Convert FBX/OBJ/USD to GPU-conditioned GLB | `baozi convert in.fbx out.glb --preset gpu --threads 0 --json` |
 | Bake an animated pose at `t = 0.5s` to static GLB/STL | `baozi convert anim.glb pose.glb --bake-frame 0.5 --bake-clip 0 --json` |
+| Bake multi-view painted albedo onto static GLB | `baozi convert base.glb painted.glb --project-albedo front=f.png --project-albedo left=l.png --project-albedo back=b.png --project-albedo right=r.png --project-albedo top=t.png --target web --json` |
 | Prepare OBJ for Unity | `baozi convert in.glb out.obj --target unity --json` |
 | Audit OpenUSD Preview Surface losses | `baozi lint in.glb --for-export usdz --json` |
 | Enforce strict DoS limits on untrusted inputs | `baozi check untrusted.glb --strict --max-file-bytes 52428800 --max-vertices 500000 --json` |

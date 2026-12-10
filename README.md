@@ -294,7 +294,7 @@ Every example works out of the box with zero external fixture downloads (most al
 ## Extending Baozi & contributing
 
 - **Custom formats & passes:** Implement `FormatImporter`, `FormatExporter`, `PostProcessPass`, or register custom glTF extension codecs via `GltfOptions` and `GltfExportExtensions`. Optional `binary-derive` and `archive` simplify custom container loaders ([Format onboarding](docs/contributing/format-onboarding.md), [`custom_format`](crates/baozi/examples/custom_format.rs), [`retro_archive`](crates/baozi/examples/retro_archive.rs)).
-- **Engine integration:** [Scene IR](docs/model/scene-ir.md) | [Reading animation](docs/model/reading-animation.md) | [Engine integration](docs/guides/engine-integration.md) | [Browser viewer](docs/guides/wasm-browser-viewer.md) | [Minimal wgpu example](tools/consumers/render-wgpu/examples/minimal_wgpu.rs).
+- **Engine & AI workflows:** [Scene IR](docs/model/scene-ir.md) | [Reading animation](docs/model/reading-animation.md) | [Engine integration](docs/guides/engine-integration.md) | [AI visual & multi-view texturing](docs/guides/ai-visual-workflow.md) | [Browser viewer](docs/guides/wasm-browser-viewer.md) | [Minimal wgpu example](tools/consumers/render-wgpu/examples/minimal_wgpu.rs).
 - **Local CI:** Reproduce hosted CI locally before pushing with the zero-dependency `tools/ci` runner:
 
 ```sh

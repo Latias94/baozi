@@ -419,7 +419,7 @@ pub(crate) fn apply_ops(
         ops,
         budget,
         format_recipe_error,
-        &mut BziBudget::new(&budget.model),
+        &mut BziBudget::for_session(budget),
         CsgControl::default(),
         None,
     )

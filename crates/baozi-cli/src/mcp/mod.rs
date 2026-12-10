@@ -9,6 +9,7 @@ mod transport;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use baozi::model::recipe::text::EXTENDED_MAX_TOTAL_LOOP_ITERATIONS;
 use baozi::session::{Session, SessionBudget, SessionControl};
 
 use crate::cli::session::McpArgs;
@@ -39,7 +40,12 @@ pub(crate) fn run(args: McpArgs) -> ExitCode {
         control.export_root = roots.export_root();
         control.cancellation = active.interrupt_token();
         let store = open_store(&args.session, args.init, args.read_only, &control)?;
-        let session = Session::new(store).with_host(CliHost::default());
+        let session = Session::new(store)
+            .with_budget(
+                SessionBudget::default()
+                    .with_extended_loop_budget(EXTENDED_MAX_TOTAL_LOOP_ITERATIONS),
+            )
+            .with_host(CliHost::default());
         if let Some(entry) = &entry {
             disk::refresh(entry, &session, &control, &roots)?;
         }

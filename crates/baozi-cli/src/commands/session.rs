@@ -18,9 +18,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use baozi::CancellationToken;
+use baozi::model::recipe::text::EXTENDED_MAX_TOTAL_LOOP_ITERATIONS;
 use baozi::session::{
-    FsStore, HistoryRequest, QueryKind, Session, SessionControl, SessionError, SessionErrorKind,
-    SessionHead, SessionReceipt, SessionRequest, Store, VerifySpec,
+    FsStore, HistoryRequest, QueryKind, Session, SessionBudget, SessionControl, SessionError,
+    SessionErrorKind, SessionHead, SessionReceipt, SessionRequest, Store, VerifySpec,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -41,7 +42,12 @@ struct CliSession {
 impl CliSession {
     fn new(store: impl Into<Store>, control: SessionControl, root: PathBuf, dry_run: bool) -> Self {
         Self {
-            session: Session::new(store).with_host(CliHost::default()),
+            session: Session::new(store)
+                .with_budget(
+                    SessionBudget::default()
+                        .with_extended_loop_budget(EXTENDED_MAX_TOTAL_LOOP_ITERATIONS),
+                )
+                .with_host(CliHost::default()),
             control,
             root,
             dry_run,

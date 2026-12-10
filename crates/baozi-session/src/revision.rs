@@ -252,7 +252,7 @@ impl RecipeRevision {
                 .iter()
                 .map(|(name, value)| (name.clone(), value.clone())),
         );
-        BziBudget::new(&budget.model).expand(
+        BziBudget::for_session(budget).expand(
             source,
             &merged,
             self.recipe(&budget.model)?.up_axis,

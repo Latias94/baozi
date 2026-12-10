@@ -9,7 +9,10 @@ use baozi_model::recipe::text::{
 use baozi_model::recipe::{ParamKind, ParamValue, ResolvedRecipe, TemplateBudget, UpAxis};
 use baozi_model::{ModelBudget, ModelLedger, Recipe};
 
-use crate::{DiskRecipeDiagnostic, RecipeRevision, SessionControl, SessionError, SessionErrorKind};
+use crate::{
+    DiskRecipeDiagnostic, RecipeRevision, SessionBudget, SessionControl, SessionError,
+    SessionErrorKind,
+};
 
 use super::{digest_recipe_json, invalid_model, params::same_values};
 
@@ -25,6 +28,13 @@ impl BziBudget {
         Self {
             ledger: ModelLedger::new(model),
             limits: TextParseBudget::for_model(model),
+        }
+    }
+
+    pub(crate) fn for_session(budget: &SessionBudget) -> Self {
+        Self {
+            ledger: ModelLedger::new(&budget.model),
+            limits: budget.text_parse_budget(),
         }
     }
 

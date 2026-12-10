@@ -1,5 +1,6 @@
 use std::{path::PathBuf, time::Duration};
 
+use baozi_model::recipe::text::{EXTENDED_MAX_TOTAL_LOOP_ITERATIONS, TextParseBudget};
 use baozi_model::{ModelBudget, recipe::TemplateBudget};
 
 use crate::{CancellationToken, SessionError, SessionErrorKind};
@@ -34,6 +35,7 @@ pub struct SessionBudget {
     pub model: ModelBudget,
     /// Additional budget for recipe template expansion.
     pub templates: TemplateBudget,
+    pub(crate) extended_loop_iterations: Option<usize>,
 }
 
 impl Default for SessionBudget {
@@ -52,6 +54,29 @@ impl Default for SessionBudget {
             max_ephemeral_pins: 64,
             model: ModelBudget::default(),
             templates: TemplateBudget::default(),
+            extended_loop_iterations: None,
+        }
+    }
+}
+
+impl SessionBudget {
+    /// Opts into the extended total static loop iteration ceiling, capped at 32,768.
+    ///
+    /// Default sessions retain the legacy 4,096 total-loop cap unless this method is called.
+    #[must_use]
+    pub fn with_extended_loop_budget(mut self, max_total_loop_iterations: usize) -> Self {
+        self.extended_loop_iterations =
+            Some(max_total_loop_iterations.min(EXTENDED_MAX_TOTAL_LOOP_ITERATIONS));
+        self
+    }
+
+    /// Builds the BZI text parse budget corresponding to this session budget.
+    #[must_use]
+    pub fn text_parse_budget(&self) -> TextParseBudget {
+        let base = TextParseBudget::for_model(&self.model);
+        match self.extended_loop_iterations {
+            Some(limit) => base.with_extended_loop_budget(limit),
+            None => base,
         }
     }
 }

@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use baozi_model::recipe::text::{
-    FsModuleResolver, ParsedBziRecipe, SourceResolver, TextError, TextParseBudget,
+    FsModuleResolver, ParsedBziRecipe, SourceResolver, TextError,
     parse_recipe_bzi_with_raw_params_with_control,
 };
 use baozi_model::{ModelError, ModelErrorKind};
@@ -211,7 +211,7 @@ impl<'a> Capture<'a> {
             source,
             params,
             &budget.model,
-            &TextParseBudget::for_model(&budget.model),
+            &budget.text_parse_budget(),
             &budget.templates,
             bzi_control(self.control),
             self,

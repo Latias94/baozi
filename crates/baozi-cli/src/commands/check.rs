@@ -62,7 +62,7 @@ fn run_recipes(
     };
     let budget = ModelBudget::default();
     let options = CheckOptions {
-        limits: TextParseBudget::for_model(&budget),
+        limits: TextParseBudget::extended_loop_budget(&budget),
         budget,
         threshold,
         cancellation,

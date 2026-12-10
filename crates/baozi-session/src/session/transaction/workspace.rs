@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use baozi_model::recipe::text::{
-    FsModuleResolver, ParsedBziRecipe, TextParseBudget, format_source_bzi_with_control,
+    FsModuleResolver, ParsedBziRecipe, format_source_bzi_with_control,
 };
 use serde_json::value::to_raw_value;
 
@@ -139,7 +139,7 @@ impl WorkspaceEdit<'_> {
                     format_source_bzi_with_control(
                         text,
                         &eval.budget.model,
-                        &TextParseBudget::for_model(&eval.budget.model),
+                        &eval.budget.text_parse_budget(),
                         bzi_control(control),
                     )
                     .map_err(|error| {
@@ -240,7 +240,7 @@ impl WorkspaceEdit<'_> {
             let source = match template {
                 Some(source) => source,
                 None => {
-                    let mut limits = TextParseBudget::for_model(&eval.budget.model);
+                    let mut limits = eval.budget.text_parse_budget();
                     limits.max_formatted_bytes = limits.max_formatted_bytes.min(limit);
                     expanded =
                         budget.format_expanded(&candidate.recipe, &limits, bzi_control(control))?;

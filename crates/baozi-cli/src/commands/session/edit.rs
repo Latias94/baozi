@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use baozi::eval::ClipSelector as EvalClip;
 use baozi::model::recipe::text::{
-    BziParamDeclInfo, RecipeFormat, TextError, TextParseBudget, parse_bzi_cli_param_value,
+    BziParamDeclInfo, RecipeFormat, TextError, parse_bzi_cli_param_value,
     parse_bzi_param_declarations, recipe_source_payload,
 };
 use baozi::model::recipe::{NodeDef, ParamKind, ParamValue};
@@ -352,7 +352,7 @@ fn set_ops(
                         parse_bzi_param_declarations(
                             source,
                             &mut ledger,
-                            &TextParseBudget::for_model(&budget.model),
+                            &budget.text_parse_budget(),
                             recipe_input::control(&control.cancellation),
                         )
                         .map_err(|error| bzi_error(error, None))?,

@@ -38,9 +38,9 @@ Import metric fasteners with `use "std/fasteners" as iso` and profiles with `use
   `arc_path`. `loft { sections: [...] }` joins positioned profiles. `skeleton_hull { nodes: [...] }`
   takes a tree of `id`, `parent`, `position`, and elliptical `radius` to make one branching shell.
   Smooth with `subdivide { levels: 1, scheme: catmull_clark }`. Use `shell` for thickness, `deform`
-  for twist/taper/bend, and `lattice_deform { dims, offsets }` for a free-form cage. Its offsets
-  vary X fastest. `transfer_normals { mode: { kind: sphere, center: [...] }, blend: 0.85 }` changes
-  shading normals.
+  for twist/taper/bend (`anchor: center` fixes the midpoint), and `lattice_deform { dims, offsets }`
+  (X varies fastest). `transfer_normals { mode: { kind: sphere, center: [...] }, blend: 0.85 }`
+  adjusts normals. Omit child `name:` in reusable `group`s, or use `assembly` + `prefix:`.
 - `face_frame(body, top)` gives a workplane. `socket_frame(body, "outlet")` gets a socket frame.
   Build an explicit frame positionally with `frame(origin, normal, up)`.
   Use `cut_on` or `boss_on` in the frame, `bevel_edges(body, convex, 1mm, 4)` for rounded edges,
@@ -105,7 +105,8 @@ baozi lint model.bzi --contact-roles collider
 baozi mcp --session work --init --recipe model.bzi
 ```
 
-Use `baozi describe OP` for fields and `--shading pbr|toon|matcap` for shaded previews.
+Use `baozi describe OP` for fields, `--shading pbr|toon|matcap`, `--mode depth` for linear depth
+AOVs, and `baozi convert base.glb out.glb --project-albedo front=f.png ...` for view projection.
 In MCP, `query` can `describe`, `inspect`, `lint`, and `render`. Read this primer with
 `{"action":"describe","op":"primer"}`. `edit` commits verified changes with `request_id`,
 `expected_head`, and `ops`. `history` navigates revisions and `build` creates artifacts.
