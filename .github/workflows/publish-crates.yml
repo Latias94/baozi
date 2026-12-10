@@ -355,7 +355,7 @@ jobs:
                       f"Dry run: baozi {baozi_version} is not on crates.io yet; verifying baozi-bevy {version} archive layout (--no-verify)..."
                   )
                   subprocess.run(
-                      ["cargo", "package", "--locked", "--no-verify", "--all-features"],
+                      ["cargo", "package", "--locked", "--exclude-lockfile", "--no-verify", "--all-features"],
                       check=True,
                   )
               sys.exit(0)

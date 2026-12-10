@@ -122,7 +122,7 @@ jobs:
           cargo clippy --locked --all-targets --all-features --features bevy/debug_glam_assert -- -D warnings
           cargo nextest run --locked --all-targets --all-features --features bevy/debug_glam_assert
           cargo doc --locked --no-deps --all-features
-          cargo package --locked --no-verify --all-features
+          cargo package --locked --exclude-lockfile --no-verify --all-features
       - name: Resolve published patch baseline for cargo-semver-checks
         id: baseline
         run: python3 scripts/check_semver.py --baseline >> "$GITHUB_OUTPUT"
