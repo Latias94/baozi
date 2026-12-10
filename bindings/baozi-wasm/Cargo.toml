@@ -1,6 +1,6 @@
 [package]
 name = "baozi-wasm"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.97"
 publish = false
@@ -25,7 +25,7 @@ image-codec = ["baozi/image-codec"]
 preview = ["session", "image-codec"]
 
 [dependencies]
-baozi = { path = "../../crates/baozi", version = "0.2.0", default-features = false, features = [
+baozi = { path = "../../crates/baozi", version = "0.2.1", default-features = false, features = [
     "all-formats", "postprocess", "archive", "eval", "draco",
     "export-gltf", "export-stl", "export-obj", "export-ply", "export-3mf", "export-usd",
 ] }

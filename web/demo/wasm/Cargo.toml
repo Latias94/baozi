@@ -1,6 +1,6 @@
 [package]
 name = "baozi-web-demo"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.97"
 publish = false
@@ -29,7 +29,7 @@ sample-gen = ["dep:png"]
 showcase-tools = []
 
 [dependencies]
-baozi = { version = "0.2.0", path = "../../../crates/baozi", default-features = false, features = [
+baozi = { version = "0.2.1", path = "../../../crates/baozi", default-features = false, features = [
     "all-formats",
     "draco",
     "archive",

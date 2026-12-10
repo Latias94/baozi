@@ -1,8 +1,8 @@
 schema_version = 1
 status = "draft"
 registry = "crates-io"
-version = "0.2.0"
-tag = "v0.2.0"
+version = "0.2.1"
+tag = "v0.2.1"
 source_commit = ""
 
 [placeholder]
@@ -220,19 +220,23 @@ trusted_publishers = [
 
 [[packages]]
 name = "baozi-model"
-expected_presence = "absent"
+expected_presence = "present"
 expected_owners = []
-credential_route = "publish-new"
+credential_route = "trusted-publishing"
 max_token_ttl_hours = 24
-trusted_publishers = []
+trusted_publishers = [
+  { repository_owner = "Latias94", repository = "baozi", workflow = "publish-crates.yml", environment = "crates-io" },
+]
 
 [[packages]]
 name = "baozi-session"
-expected_presence = "absent"
+expected_presence = "present"
 expected_owners = []
-credential_route = "publish-new"
+credential_route = "trusted-publishing"
 max_token_ttl_hours = 24
-trusted_publishers = []
+trusted_publishers = [
+  { repository_owner = "Latias94", repository = "baozi", workflow = "publish-crates.yml", environment = "crates-io" },
+]
 
 [[packages]]
 name = "baozi"

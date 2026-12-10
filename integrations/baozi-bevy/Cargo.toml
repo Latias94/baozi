@@ -1,6 +1,6 @@
 [package]
 name = "baozi-bevy"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.97.1"
 license = "MIT OR Apache-2.0"
@@ -45,12 +45,12 @@ draco = ["format-gltf", "baozi/draco"]
 parallel = ["baozi/parallel"]
 
 [dependencies]
-baozi = { version = "0.2.0", path = "../../crates/baozi", default-features = false, features = ["eval", "image-codec"] }
+baozi = { version = "0.2.1", path = "../../crates/baozi", default-features = false, features = ["eval", "image-codec"] }
 bevy = { version = "0.20", default-features = false, features = ["async_executor", "bevy_animation", "bevy_curve", "bevy_log", "bevy_pbr", "bevy_world_serialization", "morph_animation", "std"] }
 thiserror = "2"
 
 [dev-dependencies]
-baozi = { version = "0.2.0", path = "../../crates/baozi", default-features = false, features = ["model-csg", "export-gltf", "postprocess"] }
+baozi = { version = "0.2.1", path = "../../crates/baozi", default-features = false, features = ["model-csg", "export-gltf", "postprocess"] }
 bevy = { version = "0.20", default-features = false, features = ["bevy_gltf", "bevy_winit", "gltf_animation", "png", "x11"] }
 
 [[example]]

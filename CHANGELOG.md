@@ -9,6 +9,28 @@ publishable Rust crates share one lockstep version adhering to
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-10
+
+Cross-platform stability patch release aligning all 24 lockstep crates, `baozi-bevy`,
+`baozi3d` (PyPI), `@baozi3d/wasm` (npm), and native CLI archives onto one verified commit.
+
+### Fixed
+
+- **Convex decomposition Quickhull stability on Linux `x86_64` (`baozi-model`):**
+  - Preserved strict normalized-plane rejection in `Hull::build` for `convex_hull` proxies while
+    allowing exact dyadic orientation during intermediate `convex_decomposition` splits and
+    applying deduplicated `f32`-lattice repair at `for_delivery`, eliminating near-collinear
+    horizon facet failures on curved/grooved solids and speeding up decomposition delivery.
+- **Windows NTFS session materialization lock aliasing (`baozi-session`):**
+  - Wrote distinct ASCII markers to `MATERIALIZE.lock` and `.baozi-materialize.lock` and added
+    bounded byte comparison on non-Unix platforms to eliminate false-positive hard-link aliasing
+    collisions within the same 15.6 ms NTFS timestamp tick.
+- **Web Demo, bindings, and CI verification hardening (`web/demo/wasm`, `baozi-python`, `baozi-wasm`, `baozi-export-usd`, `scripts`):**
+  - Aligned Web Demo `.bzi` presets and `bzi.*` diagnostic matching, updated Python and WASM
+    binding test fixtures for `v0.2` defaults and fast-CPU cancellation stability, synchronized
+    static `musl` MCP action checks, filtered benign macOS OpenUSD `RegisterBehaviorForPrimTypeId`
+    stderr races in validator tests, and tuned `nextest` timeout overrides for heavy debug suites.
+
 ## [0.2.0] - 2026-12-09
 
 Lockstep `0.2.0` minor release expanding the workspace from 22 to 24 publishable crates
@@ -298,7 +320,8 @@ placeholder). Requires **Rust 1.95** (Edition 2024). All 22 publishable Rust cra
   pinned assets (including BVH, URDF, MJCF, FBX, USD, OBJ, 3MF, glTF), 16 AddressSanitizer
   fuzz targets, headless `wgpu` GPU readback tests, and 22-crate packaged consumer verification.
 
-[Unreleased]: https://github.com/Latias94/baozi/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Latias94/baozi/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/Latias94/baozi/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Latias94/baozi/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/Latias94/baozi/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Latias94/baozi/releases/tag/v0.1.0

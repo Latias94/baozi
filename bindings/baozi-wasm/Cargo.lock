@@ -16,7 +16,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "baozi"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "baozi-draco",
@@ -42,7 +42,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "thiserror",
@@ -50,7 +50,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-draco"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "baozi-format-gltf",
@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-eval"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "serde",
@@ -68,7 +68,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-export"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "earcut",
@@ -77,7 +77,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-export-3mf"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "baozi-export",
@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-export-gltf"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "baozi-export",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-export-usd"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "baozi-export",
@@ -113,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-format-3mf"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "baozi-import",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-format-bvh"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "baozi-import",
@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-format-collada"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "baozi-import",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-format-fbx"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "baozi-import",
@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-format-gltf"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "baozi-import",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-format-mesh"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "baozi-import",
@@ -167,7 +167,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-format-robotics"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "baozi-import",
@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-format-usd"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "baozi-import",
@@ -185,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-image-codec"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "baozi-import",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-import"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "base64",
@@ -215,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-model"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "clipper2-rust 2.0.2",
@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-postprocess"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "bevy_mikktspace",
@@ -240,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-session"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi-core",
  "baozi-eval",
@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "baozi-wasm"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "baozi",
  "js-sys",
