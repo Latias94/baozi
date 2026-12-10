@@ -9,6 +9,73 @@ publishable Rust crates share one lockstep version adhering to
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-10
+
+Strictly patch-compatible `0.2.2` release adding deterministic multi-view orthographic texture
+projection baking (`ProjectMultiviewPass` / `baozi convert --project-*`), linear grayscale depth
+AOV previews (`--mode depth`), symmetric center-anchored bends (`DeformKind::BendCentered`), an
+opt-in extended static loop budget for dense procedural grids, mating polygon preservation, and a
+tool-agnostic AI visual guidance and texturing workflow guide.
+
+### Added
+
+- **Shared orthographic camera math & linear depth AOVs (`baozi-core`, `baozi-eval`, `baozi-session`, `baozi-cli`):**
+  - Extracted canonical orthographic framing and projection (`baozi_core::ortho_camera`: `OrthoView`,
+    `OrthoBasis`, `OrthoRecenter`, `OrthoViewport`, `OrthoProjected`, `OrthoCamera`) shared identically
+    between `baozi-eval` previews and `baozi-postprocess` multi-view baking.
+  - Added `PreviewMode::Depth` / `RenderMode::Depth` (`--mode depth`) across `baozi render`,
+    `baozi build --render`, `baozi session`, and MCP `query(render)`: encodes visible surfaces as
+    linear grayscale (`40..=255`, near-bright) on opaque `[0, 0, 0, 255]` black with backface bits
+    masked and grids, dividers, outlines, SSAO, and overlays suppressed solely for depth panels,
+    while keeping MCP `tools/list` under the `5,600`-byte budget (`5,466 B`).
+- **Deterministic multi-view orthographic projection baking (`baozi-postprocess`, `baozi`, `baozi-cli`):**
+  - Added `ProjectMultiviewPass`, `ProjectMultiviewConfig`, `MultiviewViewInput`, `ProjectedViewImage`,
+    and `ProjectionView` with zero Cargo dependency cycle to `baozi-image-codec`, streaming one
+    orthographic view Z-buffer at a time (`~5–6x` lower peak RAM on native 2K views), finite peak
+    memory and raster-pixel budgets, atomic commit/rollback on error or cancellation, `UV0`
+    preservation (writing projected atlases into a free contiguous UV set such as `UV1`), hybrid
+    MaxRects (`<= 256` islands) + deterministic `O(N log N)` shelf packing (`> 256` islands),
+    opaque gutter filling so `--target web` selects compact JPEG for opaque color atlases, true-black
+    foreground preservation, alpha `< 128` masking, opaque emissive occlusion/preservation, and
+    optional camera-space normal (forced MikkTSpace `OpenGl` tangent-space baking) and roughness
+    (`MetallicRoughness` preserving metallic and AO) channels.
+  - Wired `--project-albedo`, `--project-normal`, `--project-roughness`, and `--project-resolution`
+    (including validated even-dimension zero-gutter `grid4=` sheets) into `baozi convert` ahead of
+    target delivery conditioning (`--target web|unity|unreal|bevy|godot`), automatically pruning
+    unreferenced pre-projection materials/images and protecting all `--project-*` inputs from
+    overwrite under `--gltf-images separate --overwrite`.
+- **Procedural modeling ergonomics (`baozi-model`, `baozi-session`, `baozi-cli`):**
+  - Added `DeformKind::BendCentered` and `.bzi 1` `deform { deform: { kind: bend, anchor: center, ... } }`
+    / `kind: bend_centered` syntax keeping the center cross-section fixed while symmetrically rotating
+    ends by `±angle / 2` with full socket and cofactor normal parity (omitted or `anchor: start`
+    remains byte-identical to legacy `"kind": "bend"`).
+  - Preserved `MAX_TOTAL_LOOP_ITERATIONS = 4_096` and legacy library budget ceilings unchanged for
+    strict patch SemVer compatibility while adding explicit opt-in `EXTENDED_MAX_TOTAL_LOOP_ITERATIONS = 32_768`
+    (`TextParseBudget::extended_loop_budget`, `SessionBudget::with_extended_loop_budget`) wired
+    consistently across CLI, checker, formatter, session, and MCP.
+  - Added actionable reuse guidance to `bzi.duplicate_name` diagnostics (suggesting anonymous
+    repeated `group` children or `assembly` with `prefix:`).
+- **Tool-agnostic AI visual guidance & texturing docs (`SKILL.md`, `docs/guides/ai-visual-workflow.md`, `baozi-cli`):**
+  - Documented the offline-first, vendor-independent L0 / L1 / L2 modeling and texturing workflow
+    (optional environment image-gen discovery with pure-procedural L0 fallback, orthographic guide
+    contracts, and `baozi convert --project-*` delivery) across `SKILL.md`, `docs/guides/ai-visual-workflow.md`,
+    `crates/baozi-cli/README.md`, `README.md`, and `baozi describe primer`.
+
+### Fixed
+
+- **Single-root `assembly` transform composition (`baozi-model`):**
+  - Wrapped single-root `assembly` placements in a pivot node whenever both the inner root and
+    caller specify transforms (without `attach`/`joint`), composing `T_caller * T_inner` instead of
+    silently overwriting the inner root's `translate`/`rotate`/`scale`.
+- **Concave mating footprint preservation across conversion (`baozi-cli`):**
+  - Preserved `footprint_polygons_uv` when writing `baozi_mating_relations_v1` metadata during
+    `baozi convert` and tracked per-placement mesh provenance across static projection splits so
+    non-exempted gaps inside concave cutouts remain detected.
+- **CI, release automation & hygiene hardening (`.github/workflows`, `scripts`):**
+  - Adopted the verify-first release pipeline (`release-preflight.yml`, `release.yml`,
+    `release_version.py`, `verify_release_changelog.py`, path-aware CI routing, offline `Cargo.lock`
+    version verification, and zero-finding `zizmor` workflow hardening).
+
 ## [0.2.1] - 2026-12-10
 
 Cross-platform stability patch release aligning all 24 lockstep crates, `baozi-bevy`,
@@ -320,7 +387,8 @@ placeholder). Requires **Rust 1.95** (Edition 2024). All 22 publishable Rust cra
   pinned assets (including BVH, URDF, MJCF, FBX, USD, OBJ, 3MF, glTF), 16 AddressSanitizer
   fuzz targets, headless `wgpu` GPU readback tests, and 22-crate packaged consumer verification.
 
-[Unreleased]: https://github.com/Latias94/baozi/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/Latias94/baozi/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/Latias94/baozi/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/Latias94/baozi/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Latias94/baozi/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/Latias94/baozi/compare/v0.1.0...v0.1.1
