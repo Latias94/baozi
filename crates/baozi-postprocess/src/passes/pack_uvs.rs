@@ -1,8 +1,8 @@
 //! Integer-pixel packing for mesh-local UV islands.
 
-mod budget;
-mod geometry;
-mod layout;
+pub(super) mod budget;
+pub(super) mod geometry;
+pub(super) mod layout;
 mod preflight;
 mod writeback;
 

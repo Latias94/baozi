@@ -12,6 +12,8 @@ use crate::cli::{
     TextureFormat,
 };
 
+use crate::commands::mating::TrackedProjection;
+
 impl From<Compression> for GltfCompression {
     fn from(compression: Compression) -> Self {
         match compression {
@@ -110,7 +112,12 @@ impl PresetOptions {
         Ok(())
     }
 
-    pub(super) fn pipeline(&self, args: &ConvertArgs, limits: ImportLimits) -> Option<Pipeline> {
+    pub(super) fn pipeline(
+        &self,
+        args: &ConvertArgs,
+        limits: ImportLimits,
+        projection: Option<TrackedProjection>,
+    ) -> Option<Pipeline> {
         let default_space = self.default_space(args);
         let normalization = args.normalization();
         let mut target_space = args
@@ -152,6 +159,7 @@ impl PresetOptions {
         flags.set(
             Flags::TRIANGULATE,
             args.simplify.is_some()
+                || projection.is_some()
                 || args.target.is_some()
                 || optimize && (self.gltf_output || args.writes("stl") || args.writes("3mf")),
         );
@@ -185,6 +193,7 @@ impl PresetOptions {
                     && normalization.is_none()
                     && packing.is_none()
                     && normal_target.is_none()
+                    && projection.is_none()
                     && args.spatial.max_batch_extent.is_none()
                     && !args.spatial.lightmap_uv =>
             {
@@ -235,6 +244,10 @@ impl PresetOptions {
         let output_cap = usize::try_from(limits.max_total_bytes)
             .unwrap_or(usize::MAX)
             .min(DEFAULT_MAX_OUTPUT_BYTES);
+        let projected = projection.is_some();
+        if let Some(projection) = projection {
+            pipeline = pipeline.with(projection);
+        }
         if let Some(target) = args.target {
             let mut pack = if target == EngineTarget::Unity && !self.gltf_output {
                 PackPbrChannels::unity_metallic_smoothness()
@@ -244,11 +257,14 @@ impl PresetOptions {
             if self.keep_smaller_source {
                 pack = pack.with_keep_smaller_source(true);
             }
-            pipeline = pipeline.insert_before(
-                Flags::REMOVE_REDUNDANT_MATERIALS,
-                pack.with_limits(decode_limits)
-                    .with_max_output_bytes(output_cap),
-            );
+            let pack = pack
+                .with_limits(decode_limits)
+                .with_max_output_bytes(output_cap);
+            pipeline = if projected {
+                pipeline.with(pack)
+            } else {
+                pipeline.insert_before(Flags::REMOVE_REDUNDANT_MATERIALS, pack)
+            };
         }
         if let Some(target) = normal_target {
             pipeline = pipeline.with(

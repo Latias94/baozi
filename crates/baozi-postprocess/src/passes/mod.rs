@@ -26,6 +26,7 @@ mod pack_decal_atlas;
 pub mod pack_uvs;
 mod position_ids;
 mod pretransform;
+pub mod project_multiview;
 mod redundant_materials;
 mod sanitize;
 pub(crate) mod scene_references;
@@ -63,6 +64,10 @@ pub use overdraw::OptimizeOverdraw;
 pub use pack_decal_atlas::PackDecalAtlas;
 pub use pack_uvs::{PackUvs, UvPackDestination, UvPackLimits, UvPackScope, UvTexelDensity};
 pub use pretransform::PreTransformVertices;
+pub use project_multiview::{
+    MultiviewViewInput, ProjectMultiviewConfig, ProjectMultiviewPass, ProjectedViewImage,
+    ProjectionView,
+};
 pub use redundant_materials::RemoveRedundantMaterials;
 pub use sanitize::{
     RemoveDegenerates, RemoveDegeneratesStats, SanitizeInvalidData, SanitizeInvalidDataStats,

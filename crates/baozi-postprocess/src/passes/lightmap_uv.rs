@@ -119,6 +119,7 @@ impl PostProcessPass for GenerateLightmapUv {
         let work = Work {
             context,
             steps: Cell::new(0),
+            max_steps: usize::MAX,
             memory: Memory {
                 live: Cell::new(0),
                 limit: context.budget().max_memory_bytes,
@@ -139,16 +140,23 @@ impl PostProcessPass for GenerateLightmapUv {
     }
 }
 
-struct Work<'a, 'ctx> {
-    context: &'a PassContext<'ctx>,
-    steps: Cell<usize>,
-    memory: Memory,
+pub(super) struct Work<'a, 'ctx> {
+    pub context: &'a PassContext<'ctx>,
+    pub steps: Cell<usize>,
+    pub max_steps: usize,
+    pub memory: Memory,
 }
 
 impl Work<'_, '_> {
     fn tick(&self) -> Result<(), PostProcessError> {
         let step = self.steps.get();
-        self.steps.set(step.wrapping_add(1));
+        if step >= self.max_steps {
+            return Err(PostProcessErrorKind::LimitExceeded(
+                "lightmap chart work budget exceeded".into(),
+            )
+            .into());
+        }
+        self.steps.set(step + 1);
         checkpoint(Some(self.context), step)
     }
 
@@ -194,18 +202,18 @@ impl Work<'_, '_> {
     }
 }
 
-struct Memory {
-    live: Cell<usize>,
-    limit: usize,
+pub(super) struct Memory {
+    pub live: Cell<usize>,
+    pub limit: usize,
 }
 
-struct Buffer<'a, T> {
-    values: Vec<T>,
+pub(super) struct Buffer<'a, T> {
+    pub values: Vec<T>,
     memory: &'a Memory,
 }
 
 impl<'a, T> Buffer<'a, T> {
-    fn new(memory: &'a Memory) -> Self {
+    pub fn new(memory: &'a Memory) -> Self {
         Self {
             values: Vec::new(),
             memory,
@@ -545,9 +553,9 @@ fn projector(
 }
 
 #[derive(Clone, Copy)]
-struct Bounds {
-    min: [f64; 2],
-    max: [f64; 2],
+pub(super) struct Bounds {
+    pub min: [f64; 2],
+    pub max: [f64; 2],
 }
 
 impl Bounds {
@@ -563,14 +571,14 @@ impl Bounds {
     }
 }
 
-struct ProjectedFace {
-    index: usize,
-    points: [[f64; 2]; 3],
+pub(super) struct ProjectedFace {
+    pub index: usize,
+    pub points: [[f64; 2]; 3],
     bounds: Bounds,
 }
 
 impl ProjectedFace {
-    fn new(index: usize, points: [[f64; 2]; 3]) -> Self {
+    pub fn new(index: usize, points: [[f64; 2]; 3]) -> Self {
         let [a, b, c] = points;
         let bounds = Bounds {
             min: std::array::from_fn(|axis| a[axis].min(b[axis]).min(c[axis])),
@@ -584,11 +592,11 @@ impl ProjectedFace {
     }
 }
 
-struct Chart {
-    faces: Range<usize>,
+pub(super) struct Chart {
+    pub faces: Range<usize>,
     primitive: usize,
     seed: usize,
-    bounds: Bounds,
+    pub bounds: Bounds,
     cell: [[u32; 2]; 2],
 }
 
@@ -627,7 +635,7 @@ impl Chart {
     }
 }
 
-fn project_charts(
+pub(super) fn project_charts(
     draw: &Primitive,
     primitive: usize,
     scale: f64,
@@ -686,7 +694,7 @@ fn project_charts(
     Ok(())
 }
 
-fn orient([ax, ay]: [f64; 2], [bx, by]: [f64; 2], [cx, cy]: [f64; 2]) -> f64 {
+pub(super) fn orient([ax, ay]: [f64; 2], [bx, by]: [f64; 2], [cx, cy]: [f64; 2]) -> f64 {
     (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
 }
 
@@ -698,7 +706,7 @@ fn separates(a: &ProjectedFace, b: &ProjectedFace) -> bool {
     })
 }
 
-fn folded_face(
+pub(super) fn folded_face(
     faces: &mut [ProjectedFace],
     bounds: Bounds,
     work: &Work<'_, '_>,
