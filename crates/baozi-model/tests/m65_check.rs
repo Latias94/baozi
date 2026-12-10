@@ -617,3 +617,20 @@ node { assembly: reusable(), prefix: "right_" }
     let prefixed = check(prefixed);
     assert!(prefixed.passed(), "{:?}", prefixed.diagnostics);
 }
+
+#[test]
+fn invalid_deform_anchor_emits_single_diagnostic() {
+    for source in [
+        "bzi 1\nb = box(10mm, 2mm, 2mm) | deform { deform: { kind: bend, anchor: bogus, axis: x, bend_axis: z, angle: 30deg } }\nnode { source: b }\n",
+        "bzi 1\nb = box(10mm, 2mm, 2mm) | deform(kind = bend, anchor = bogus, axis = x, bend_axis = z, angle = 30deg)\nnode { source: b }\n",
+    ] {
+        let report = check(source);
+        assert_eq!(
+            report.diagnostics.len(),
+            1,
+            "expected a single diagnostic, got: {:?}",
+            report.diagnostics
+        );
+        assert_eq!(report.diagnostics[0].code, "bzi.invalid_deform_anchor");
+    }
+}

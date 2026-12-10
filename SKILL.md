@@ -50,7 +50,7 @@ baozi build box.recipe.json box.glb --param width=1.8 --fail-on warning --dry-ru
 
 Check `diagnostics`, the lint findings, and `planned_files`. A dry run returns an empty `written_files` list. Once the plan meets the delivery requirements, rerun without `--dry-run`, check each planned path in `written_files`, and inspect `box.glb` with `baozi inspect box.glb --json`.
 
-Use `sweep` for a profile along a path, `loft` for a solid between sections, `shell` for walls of polygon solids, and `deform` for bend (`anchor: center` or `kind: bend_centered` fixes the midpoint), twist, or taper. Use `bevel_edges` for flat chamfers or multi-segment fillets on selected convex or concave edges. Use `inset_faces` for a metric setback and depth and `extrude_faces` for a face displacement and optional cap scale. These operations can follow Booleans. Use `--param KEY=VALUE` once per override and check the defaults and overrides in `resolved_params`. Omit child `name:` inside reusable `group` shapes when external targeting is unnecessary, or wrap repeated named parts in an `assembly` with `prefix:`.
+Use `sweep` for a profile along a path, `loft` for a solid between sections, `shell` for walls of polygon solids, and `deform` for bend (`deform { deform: { kind: bend, anchor: center, ... } }` or `kind: bend_centered` fixes the midpoint), twist, or taper. Use `bevel_edges` for flat chamfers or multi-segment fillets on selected convex or concave edges. Use `inset_faces` for a metric setback and depth and `extrude_faces` for a face displacement and optional cap scale. These operations can follow Booleans. Use `--param KEY=VALUE` once per override and check the defaults and overrides in `resolved_params`. Omit child `name:` inside reusable `group` shapes when external targeting is unnecessary, or wrap repeated named parts in an `assembly` with `prefix:`.
 
 Select faces with `top`, `bottom`, `sides`, or `from("body")` (JSON `{"from_part":"body"}`), and edges with `boolean_seam`, `on_seam("body", "tool")`, `sharp`, `vertical`, `horizontal`, `top_rim`, or `bottom_rim`. Use definition names for origins and `non_empty` assertions to verify selections. Place a part with `lid | align(housing, y: {source: min, target: max, offset: 3mm})`. For logical polygon-face-weighted normals, compile with `--normal-weighting face-weighted`. The default is `triangle-area`. [Hard-surface operations](docs/bzi-language.md#face-operations-and-alignment)
 
@@ -98,8 +98,8 @@ baozi render base.glb check/ --layout ortho-quad --mode clay,normals,depth --vlm
 ```sh
 for v in front left back right top; do
   baozi render base.glb guides/${v}_depth.png --view "$v" --mode depth --size 1024 --json
-  baozi render base.glb guides/${v}_normals.png --view "$v" --mode normals --size 1024 --json
-  baozi render base.glb guides/${v}_clay.png --view "$v" --mode clay --size 1024 --json
+  baozi render base.glb guides/${v}_normals.png --view "$v" --mode normals --no-grid --no-overlay --size 1024 --json
+  baozi render base.glb guides/${v}_clay.png --view "$v" --mode clay --no-grid --no-overlay --size 1024 --json
 done
 baozi convert base.glb painted.glb \
   --project-albedo front=painted/front.png --project-albedo left=painted/left.png \
@@ -108,7 +108,7 @@ baozi convert base.glb painted.glb \
 baozi lint painted.glb --target web --fail-on warning --json
 ```
 
-`--mode depth` outputs pure `40..=255` linear depth on `[0, 0, 0]` black with no overlays. `--mode normals` outputs world-space normals for painting reference (not direct `--project-normal` input). Projection writes into a free contiguous UV set (typically `UV1`) to preserve existing `UV0` maps, keeps true black foreground pixels intact, falls back to existing material color on unhit cavities/undersides, and runs target delivery conditioning automatically. [AI Visual Guidance & Multi-View Texturing Guide](docs/guides/ai-visual-workflow.md)
+`--mode depth` outputs pure `40..=255` linear depth on `[0, 0, 0]` black with no overlays. `--mode normals` outputs world-space normals for painting reference (not direct `--project-normal` input); optionally also render `--mode albedo --no-grid --no-overlay` to lock color zones. Projection writes into a free contiguous UV set (typically `UV1`) to preserve existing `UV0` maps, keeps true black foreground pixels intact, fills opaque atlas gutters so `--target web` uses compact JPEG, prunes dead pre-projection materials, falls back to existing material color on unhit cavities/undersides, and runs target delivery conditioning automatically. [AI Visual Guidance & Multi-View Texturing Guide](docs/guides/ai-visual-workflow.md)
 
 ## Edit recipes in a session
 

@@ -206,15 +206,35 @@ fn opaque_black_survives_bilinear_sampling_beside_transparent_white() {
             .with_dilation_px(0)
             .with_view(MultiviewViewInput::new(ProjectionView::Front, image)),
     );
-    let (_, pixels) = atlas(&scene, &scene.meshes[0].primitives[0]);
+    let (set, pixels) = atlas(&scene, &scene.meshes[0].primitives[0]);
+    let TexcoordValues::Vec2(uv) = &scene.meshes[0].primitives[0].texcoord(set).unwrap().values
+    else {
+        panic!("expected Vec2 UVs");
+    };
+    let [a, b, c] =
+        [uv[0], uv[1], uv[2]].map(|[u, v]| [u * RESOLUTION as f32, v * RESOLUTION as f32]);
+    let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
     let mut black = 0;
     let mut fallback = 0;
-    for pixel in pixels.as_chunks::<4>().0 {
-        match *pixel {
-            BLACK => black += 1,
-            GREEN => fallback += 1,
-            [0, 0, 0, 0] => {}
-            _ => panic!("transparent tap leaked into a color at {pixel:?}"),
+    for y in 0..RESOLUTION as usize {
+        for x in 0..RESOLUTION as usize {
+            let offset = (y * RESOLUTION as usize + x) * 4;
+            let pixel: [u8; 4] = pixels[offset..offset + 4].try_into().unwrap();
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let w0 = ((b[0] - px) * (c[1] - py) - (b[1] - py) * (c[0] - px)) / area;
+            let w1 = ((c[0] - px) * (a[1] - py) - (c[1] - py) * (a[0] - px)) / area;
+            let w2 = 1.0 - w0 - w1;
+            if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+                match pixel {
+                    BLACK => black += 1,
+                    GREEN => fallback += 1,
+                    _ => panic!("transparent tap leaked into a color at {pixel:?}"),
+                }
+            } else {
+                // Opaque meshes fill uncovered gutters with opaque black so Web delivery can use JPEG.
+                assert_eq!(pixel, BLACK);
+            }
         }
     }
     assert!(black > 100 && fallback > 100);

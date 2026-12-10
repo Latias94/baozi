@@ -146,7 +146,11 @@ impl Memory {
     fn charge(&self, count: usize) -> Result<Charge<'_>, PostProcessError> {
         let live = add(self.live.get(), count)?;
         if live > self.limit {
-            return Err(exhausted("memory"));
+            return Err(PostProcessErrorKind::LimitExceeded(format!(
+                "multiview projection memory budget exceeded ({live} bytes requested, limit {} bytes)",
+                self.limit
+            ))
+            .into());
         }
         self.live.set(live);
         Ok(Charge {

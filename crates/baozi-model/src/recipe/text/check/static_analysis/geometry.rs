@@ -423,6 +423,9 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             self.check_deform_anchor(kind.as_deref(), anchor.value)?;
         }
         for keyword in &bound.keywords {
+            if keyword.flattened && keyword.field.name == "anchor" {
+                continue;
+            }
             self.apply_rule(keyword.value, keyword.rule())?;
         }
         bound.release(self.ledger);

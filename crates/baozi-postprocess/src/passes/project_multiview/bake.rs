@@ -8,12 +8,12 @@ use crate::{PassContext, PostProcessError};
 use super::budget::{Buffer, Work, add, bytes, exhausted};
 use super::config::view_index;
 use super::geometry::{self, Geometry, Triangle};
-use super::material::{self, Surface, SurfaceTriangle};
+use super::material::{self, Surface};
 use super::normal::Frame;
 use super::raster::{ScreenTriangle, View};
 use super::staging::{self, MeshEdits};
 use super::uv::{self, Atlas};
-use super::{ImageDecoder, ProjectMultiviewConfig};
+use super::{ImageDecoder, MultiviewViewInput, ProjectMultiviewConfig};
 
 const PASS: &str = "project_multiview";
 
@@ -56,17 +56,9 @@ pub(super) fn run(
     let pixels = {
         let cache = material::decode_sources(scene, &geometry, roughness, decoder, &work)?;
         let surfaces = material::surfaces(scene, &geometry, roughness, &cache, &work)?;
-        let mut views = work.buffer();
-        views.reserve(config.views().len())?;
-        for view in inputs.into_iter().flatten() {
-            work.step()?;
-            views.push(View::rasterize(view, &geometry, &surfaces, &work)?)?;
-        }
-        context.report_subprogress(PASS, 0.50)?;
         let bake = Bake {
             geometry: &geometry,
             config,
-            views: &views,
             surfaces: &surfaces,
             staged: &staged,
             bottom_left: scene.space.uv_origin == Some(UvOrigin::BottomLeft),
@@ -76,7 +68,7 @@ pub(super) fn run(
                 ))
             }),
         };
-        bake.atlas(&atlas, normal, roughness, &work)?
+        bake.atlas(&inputs, &atlas, normal, roughness, &work)?
     };
     drop(atlas);
     context.report_subprogress(PASS, 0.85)?;
@@ -122,16 +114,22 @@ fn validate(scene: &Scene, work: &Work<'_, '_>) -> Result<(), PostProcessError> 
 struct Bake<'a> {
     geometry: &'a Geometry<'a>,
     config: &'a ProjectMultiviewConfig,
-    views: &'a [View<'a>],
     surfaces: &'a [Surface<'a>],
     staged: &'a MeshEdits<'a>,
     bottom_left: bool,
     srgb: [f64; 256],
 }
 
+struct Accumulators<'a> {
+    albedo: Buffer<'a, Weighted<3>>,
+    normal: Option<Buffer<'a, Weighted<3>>>,
+    roughness: Option<Buffer<'a, Weighted<1>>>,
+}
+
 impl Bake<'_> {
     fn atlas<'a>(
         &self,
+        inputs: &[Option<&MultiviewViewInput>; 6],
         layout: &Atlas<'_>,
         normal: bool,
         roughness: bool,
@@ -142,6 +140,28 @@ impl Bake<'_> {
             .checked_mul(size)
             .ok_or_else(|| exhausted("atlas pixels"))?;
         work.raster(count)?;
+        let mut covered = work.filled(count, false)?;
+        let mut acc = Accumulators {
+            albedo: work.filled(count, Weighted::new())?,
+            normal: normal
+                .then(|| work.filled(count, Weighted::new()))
+                .transpose()?,
+            roughness: roughness
+                .then(|| work.filled(count, Weighted::new()))
+                .transpose()?,
+        };
+        let active_views: Vec<&MultiviewViewInput> = inputs.iter().copied().flatten().collect();
+        let total_views = active_views.len().max(1);
+        // Stream one orthographic view Z-buffer at a time to cut peak RAM by ~5-6x on 2K inputs.
+        for (view_idx, &view_input) in active_views.iter().enumerate() {
+            work.step()?;
+            let view = View::rasterize(view_input, self.geometry, self.surfaces, work)?;
+            self.accumulate_view(&view, view_idx == 0, layout, &mut covered, &mut acc, work)?;
+            drop(view);
+            let frac = 0.25 + 0.45 * ((view_idx + 1) as f32 / total_views as f32);
+            work.context.report_subprogress(PASS, frac)?;
+        }
+
         let mut pixels = Pixels {
             albedo: work.filled(bytes::<[u8; 4]>(count)?, 0)?,
             normal: normal
@@ -151,9 +171,7 @@ impl Bake<'_> {
                 .then(|| work.filled(bytes::<[u8; 4]>(count)?, 0))
                 .transpose()?,
         };
-        let mut covered = work.filled(count, false)?;
-        let mut front = work.buffer();
-        let mut next = work.buffer();
+        let mut any_transparent = false;
         for island in &*layout.islands {
             work.step()?;
             let mut sample = None;
@@ -169,17 +187,7 @@ impl Bake<'_> {
                     normal,
                 )?;
                 let surface = self.surfaces[triangle.draw].triangle(triangle);
-                let points = face.uv.map(|[u, v]| {
-                    let v = if self.bottom_left { 1.0 - v } else { v };
-                    OrthoProjected::new(f64::from(u) * size as f64, f64::from(v) * size as f64, 0.0)
-                });
-                let shade = Shade {
-                    id: face.triangle,
-                    placement: draw.placement,
-                    triangle,
-                    frame,
-                    surface,
-                };
+                let points = self.face_points(face.uv, size);
                 let screen = ScreenTriangle::new(points).ok_or_else(|| {
                     PostProcessError::invalid(
                         "multiview atlas contains a degenerate raster triangle",
@@ -187,30 +195,36 @@ impl Bake<'_> {
                 })?;
                 screen.fragments([size; 2], work, |x, y, w, _| {
                     let index = y * size + x;
-                    if covered[index] {
-                        return Err(PostProcessError::invalid(
-                            "multiview atlas chart triangles overlap at a texel center",
-                        ));
-                    }
-                    work.raster(self.views.len())?;
-                    self.texel(&shade, w, &mut pixels, index)?;
-                    covered[index] = true;
+                    let alpha =
+                        self.finalize_texel(&frame, &surface, w, &acc, &mut pixels, index)?;
+                    any_transparent |= alpha < 255;
                     written = true;
                     Ok(())
                 })?;
                 if sample.is_none() {
-                    sample = Some((shade, points));
+                    sample = Some((frame, surface, points));
                 }
             }
-            if !written && let Some((shade, points)) = sample {
-                // Subpixel islands still get a seed within their own packed cell.
-                let x = (points.iter().map(|p| p.x()).sum::<f64>() / 3.0) as usize;
-                let y = (points.iter().map(|p| p.y()).sum::<f64>() / 3.0) as usize;
+            if !written && let Some((frame, surface, points)) = sample {
+                let (x, y) = centroid_pixel(points);
                 let index = y * size + x;
-                work.raster(self.views.len())?;
-                self.texel(&shade, [1.0 / 3.0; 3], &mut pixels, index)?;
-                covered[index] = true;
+                let alpha = self.finalize_texel(
+                    &frame,
+                    &surface,
+                    [1.0 / 3.0; 3],
+                    &acc,
+                    &mut pixels,
+                    index,
+                )?;
+                any_transparent |= alpha < 255;
             }
+        }
+        drop(acc);
+
+        let mut front = work.buffer();
+        let mut next = work.buffer();
+        for island in &*layout.islands {
+            work.step()?;
             dilate(
                 &mut pixels,
                 &mut covered,
@@ -221,109 +235,230 @@ impl Bake<'_> {
                 work,
             )?;
         }
+        fill_uncovered_gutters(&mut pixels, &covered, !any_transparent, work)?;
         Ok(pixels)
     }
 
-    fn texel(
+    fn face_points(&self, uv: [[f32; 2]; 3], size: usize) -> [OrthoProjected; 3] {
+        uv.map(|[u, v]| {
+            let v = if self.bottom_left { 1.0 - v } else { v };
+            OrthoProjected::new(f64::from(u) * size as f64, f64::from(v) * size as f64, 0.0)
+        })
+    }
+
+    fn accumulate_view(
         &self,
-        shade: &Shade<'_>,
-        w: [f64; 3],
-        pixels: &mut Pixels<'_>,
-        index: usize,
+        view: &View<'_>,
+        first_view: bool,
+        layout: &Atlas<'_>,
+        covered: &mut [bool],
+        acc: &mut Accumulators<'_>,
+        work: &Work<'_, '_>,
     ) -> Result<(), PostProcessError> {
-        let normal = shade.frame.normal(w).unwrap_or(Vec3::ZERO);
-        let position = self.geometry.center.position(shade.triangle.point(w));
-        let exponent = f64::from(self.config.blend_exponent());
-        let chroma = self.config.background_chroma_key();
-        let mut albedo = Weighted::new();
-        let mut normals = Weighted::new();
-        let mut roughness = Weighted::new();
-        for view in self.views {
-            let toward = view.camera.toward();
-            let ndotv = normal.dot(toward);
-            if ndotv <= 0.05 {
-                continue;
-            }
-            let point = view.camera.project(position);
-            if !view.visible(shade.id, shade.placement, point) {
-                continue;
-            }
-            let facing = f64::from(ndotv);
-            if let Some(rgb) = view.sample(
-                view.input.albedo(),
-                shade.id,
-                shade.placement,
-                point,
-                chroma,
-                |[r, g, b, _]| [r, g, b].map(|c| self.srgb[c as usize]),
-            ) {
-                albedo.add(rgb, facing, exponent);
-            }
-            if let Some(image) = view.input.normal()
-                && let Some([x, y, z]) = view.sample(
-                    image,
-                    shade.id,
-                    shade.placement,
-                    point,
-                    chroma,
-                    |[r, g, b, _]| [r, g, b].map(|v| f64::from(v) * (2.0 / 255.0) - 1.0),
-                )
-            {
-                let world = (view.camera.right() * x as f32
-                    + view.camera.up() * y as f32
-                    + toward * z as f32)
-                    .normalize_or_zero();
-                if world != Vec3::ZERO {
-                    normals.add(world.to_array().map(f64::from), facing, exponent);
+        let size = self.config.resolution() as usize;
+        let want_normal = acc.normal.is_some();
+        for island in &*layout.islands {
+            work.step()?;
+            let mut sample = None;
+            let mut written = false;
+            for face in &layout.faces[island.faces.clone()] {
+                work.step()?;
+                let triangle = self.geometry.triangles[face.triangle];
+                let draw = &self.geometry.draws[triangle.draw];
+                let frame = Frame::new(
+                    self.staged.primitive(draw),
+                    triangle,
+                    &self.geometry.placements[draw.placement],
+                    want_normal,
+                )?;
+                let points = self.face_points(face.uv, size);
+                let screen = ScreenTriangle::new(points).ok_or_else(|| {
+                    PostProcessError::invalid(
+                        "multiview atlas contains a degenerate raster triangle",
+                    )
+                })?;
+                let target = SampleTarget {
+                    tri_id: face.triangle,
+                    placement: draw.placement,
+                    triangle,
+                    frame,
+                };
+                screen.fragments([size; 2], work, |x, y, w, _| {
+                    let index = y * size + x;
+                    if first_view {
+                        if covered[index] {
+                            return Err(PostProcessError::invalid(
+                                "multiview atlas chart triangles overlap at a texel center",
+                            ));
+                        }
+                        covered[index] = true;
+                    }
+                    work.raster(1)?;
+                    self.sample_view_texel(view, &target, w, acc, index);
+                    written = true;
+                    Ok(())
+                })?;
+                if sample.is_none() {
+                    sample = Some((target, points));
                 }
             }
-            if let Some(image) = view.input.roughness()
-                && let Some(value) = view.sample(
-                    image,
-                    shade.id,
-                    shade.placement,
-                    point,
-                    chroma,
-                    |[_, g, _, _]| [f64::from(g) / 255.0],
-                )
-            {
-                roughness.add(value, facing, exponent);
+            if !written && let Some((target, points)) = sample {
+                let (x, y) = centroid_pixel(points);
+                let index = y * size + x;
+                if first_view {
+                    covered[index] = true;
+                }
+                work.raster(1)?;
+                self.sample_view_texel(view, &target, [1.0 / 3.0; 3], acc, index);
             }
-        }
-        let at = index * 4;
-        let albedo = shade
-            .surface
-            .albedo(w, albedo.mean().map(|rgb| rgb.map(|v| v as f32)));
-        pixels.albedo[at..at + 4].copy_from_slice(&albedo);
-        if let Some(output) = &mut pixels.normal {
-            output[at..at + 4].copy_from_slice(&shade.frame.encode(w, normal, normals.mean())?);
-        }
-        if let Some(output) = &mut pixels.roughness {
-            let mr = shade
-                .surface
-                .metallic_roughness(w, roughness.mean().map(|[v]| v as f32));
-            output[at..at + 4].copy_from_slice(&mr);
         }
         Ok(())
     }
+
+    fn sample_view_texel(
+        &self,
+        view: &View<'_>,
+        target: &SampleTarget,
+        w: [f64; 3],
+        acc: &mut Accumulators<'_>,
+        index: usize,
+    ) {
+        let normal = target.frame.normal(w).unwrap_or(Vec3::ZERO);
+        let toward = view.camera.toward();
+        let ndotv = normal.dot(toward);
+        if ndotv <= 0.05 {
+            return;
+        }
+        let position = self.geometry.center.position(target.triangle.point(w));
+        let point = view.camera.project(position);
+        if !view.visible(target.tri_id, target.placement, point) {
+            return;
+        }
+        let facing = f64::from(ndotv);
+        let exponent = f64::from(self.config.blend_exponent());
+        let chroma = self.config.background_chroma_key();
+        if let Some(rgb) = view.sample(
+            view.input.albedo(),
+            target.tri_id,
+            target.placement,
+            point,
+            chroma,
+            |[r, g, b, _]| [r, g, b].map(|c| self.srgb[c as usize]),
+        ) {
+            acc.albedo[index].add(rgb, facing, exponent);
+        }
+        if let Some(normal_acc) = &mut acc.normal
+            && let Some(image) = view.input.normal()
+            && let Some([x, y, z]) = view.sample(
+                image,
+                target.tri_id,
+                target.placement,
+                point,
+                chroma,
+                |[r, g, b, _]| [r, g, b].map(|v| f64::from(v) * (2.0 / 255.0) - 1.0),
+            )
+        {
+            let world =
+                (view.camera.right() * x as f32 + view.camera.up() * y as f32 + toward * z as f32)
+                    .normalize_or_zero();
+            if world != Vec3::ZERO {
+                normal_acc[index].add(world.to_array().map(f64::from), facing, exponent);
+            }
+        }
+        if let Some(roughness_acc) = &mut acc.roughness
+            && let Some(image) = view.input.roughness()
+            && let Some(value) = view.sample(
+                image,
+                target.tri_id,
+                target.placement,
+                point,
+                chroma,
+                |[_, g, _, _]| [f64::from(g) / 255.0],
+            )
+        {
+            roughness_acc[index].add(value, facing, exponent);
+        }
+    }
+
+    fn finalize_texel(
+        &self,
+        frame: &Frame,
+        surface: &material::SurfaceTriangle<'_>,
+        w: [f64; 3],
+        acc: &Accumulators<'_>,
+        pixels: &mut Pixels<'_>,
+        index: usize,
+    ) -> Result<u8, PostProcessError> {
+        let at = index * 4;
+        let albedo = surface.albedo(w, acc.albedo[index].mean().map(|rgb| rgb.map(|v| v as f32)));
+        pixels.albedo[at..at + 4].copy_from_slice(&albedo);
+        if let Some(output) = &mut pixels.normal {
+            let normal = frame.normal(w).unwrap_or(Vec3::ZERO);
+            let projected = acc.normal.as_ref().and_then(|buf| buf[index].mean());
+            output[at..at + 4].copy_from_slice(&frame.encode(w, normal, projected)?);
+        }
+        if let Some(output) = &mut pixels.roughness {
+            let projected = acc
+                .roughness
+                .as_ref()
+                .and_then(|buf| buf[index].mean())
+                .map(|[v]| v as f32);
+            let mr = surface.metallic_roughness(w, projected);
+            output[at..at + 4].copy_from_slice(&mr);
+        }
+        Ok(albedo[3])
+    }
 }
 
-struct Shade<'a> {
-    id: usize,
+struct SampleTarget {
+    tri_id: usize,
     placement: usize,
     triangle: Triangle,
     frame: Frame,
-    surface: SurfaceTriangle<'a>,
 }
 
+fn centroid_pixel(points: [OrthoProjected; 3]) -> (usize, usize) {
+    let x = (points.iter().map(|p| p.x()).sum::<f64>() / 3.0) as usize;
+    let y = (points.iter().map(|p| p.y()).sum::<f64>() / 3.0) as usize;
+    (x, y)
+}
+
+fn fill_uncovered_gutters(
+    pixels: &mut Pixels<'_>,
+    covered: &[bool],
+    opaque_albedo: bool,
+    work: &Work<'_, '_>,
+) -> Result<(), PostProcessError> {
+    for (index, &is_covered) in covered.iter().enumerate() {
+        if index.is_multiple_of(4096) {
+            work.context.check_cancelled()?;
+        }
+        if is_covered {
+            continue;
+        }
+        let at = index * 4;
+        if opaque_albedo {
+            pixels.albedo[at + 3] = 255;
+        }
+        if let Some(normal) = &mut pixels.normal {
+            normal[at..at + 4].copy_from_slice(&[128, 128, 255, 255]);
+        }
+        if let Some(roughness) = &mut pixels.roughness {
+            roughness[at..at + 4].copy_from_slice(&[255, 255, 255, 255]);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
 struct Weighted<const N: usize> {
-    greatest_facing: f64,
-    weight: f64,
-    sum: [f64; N],
+    greatest_facing: f32,
+    weight: f32,
+    sum: [f32; N],
 }
 
 impl<const N: usize> Weighted<N> {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             greatest_facing: 0.0,
             weight: 0.0,
@@ -332,23 +467,26 @@ impl<const N: usize> Weighted<N> {
     }
 
     fn add(&mut self, sample: [f64; N], facing: f64, exponent: f64) {
+        let mut greatest = f64::from(self.greatest_facing);
         // Rescale by the best available view to keep positive contributions even for large exponents.
-        let scale = if facing > self.greatest_facing {
-            let scale = (self.greatest_facing / facing).powf(exponent);
-            self.greatest_facing = facing;
+        let scale = if facing > greatest {
+            let scale = (greatest / facing).powf(exponent);
+            greatest = facing;
             scale
         } else {
             1.0
         };
-        let weight = (facing / self.greatest_facing).powf(exponent);
-        self.weight = self.weight * scale + weight;
+        let weight = (facing / greatest).powf(exponent);
+        self.greatest_facing = greatest as f32;
+        self.weight = (f64::from(self.weight) * scale + weight) as f32;
         for (lane, sample) in self.sum.iter_mut().zip(sample) {
-            *lane = *lane * scale + sample * weight;
+            *lane = (f64::from(*lane) * scale + sample * weight) as f32;
         }
     }
 
     fn mean(self) -> Option<[f64; N]> {
-        (self.weight > 0.0).then(|| self.sum.map(|lane| lane / self.weight))
+        let weight = f64::from(self.weight);
+        (weight > 0.0).then(|| self.sum.map(|lane| f64::from(lane) / weight))
     }
 }
 

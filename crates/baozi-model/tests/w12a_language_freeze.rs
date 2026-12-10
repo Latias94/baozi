@@ -496,3 +496,49 @@ fn inferred_full_turn_segments_form_a_divisible_chain() {
     );
     assert_eq!(recipe["defs"]["step7"]["segments"], 384);
 }
+
+#[test]
+fn single_root_assembly_composes_caller_and_inner_transforms() {
+    let source = r#"bzi 1
+assembly inner_box() {
+    let b = box(2mm, 10mm, 10mm)
+    node { name: part_a, source: b, translate: [-10mm, 0mm, 0mm] }
+}
+node { assembly: inner_box(), prefix: "p_", translate: [-50mm, 0mm, 0mm] }
+"#;
+    let parsed = parse(source).unwrap();
+    let recipe = template(&parsed);
+    let pivot = &recipe["roots"][0];
+    assert!(pivot.get("source").is_none());
+    assert_eq!(pivot["transform"]["translate"], json!([-0.05, 0.0, 0.0]));
+    let child = &pivot["children"][0];
+    assert_eq!(child["name"], "p_part_a");
+    assert_eq!(child["transform"]["translate"], json!([-0.01, 0.0, 0.0]));
+
+    let compiled = baozi_model::compile_recipe(
+        &parsed.resolved.recipe,
+        &Default::default(),
+        &baozi_model::CompileOptions::default(),
+        &mut baozi_model::external::NoopAssetResolver,
+        baozi_model::csg::CsgControl::default(),
+    )
+    .expect("compiled assembly");
+    let scene = compiled.scene;
+    let instance = &scene.mesh_instances[0];
+    let mut world = scene[instance.node].transform.to_matrix();
+    let mut cursor = scene[instance.node].parent;
+    while let Some(parent) = cursor {
+        world = scene[parent].transform.to_matrix() * world;
+        cursor = scene[parent].parent;
+    }
+    let mesh = &scene[instance.mesh];
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    for index in 0..mesh.primitives[0].positions.len() {
+        let p = world.transform_point3_f64(mesh.primitives[0].positions.get_f64(index));
+        min_x = min_x.min(p[0]);
+        max_x = max_x.max(p[0]);
+    }
+    assert!((min_x - (-0.061)).abs() < 1e-6, "min_x={min_x}");
+    assert!((max_x - (-0.059)).abs() < 1e-6, "max_x={max_x}");
+}

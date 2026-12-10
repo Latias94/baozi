@@ -283,8 +283,8 @@ diagnostics and `lint.findings` when applicable.
 ## Render
 
 `render INPUT OUTPUT` writes CPU-only orthographic PNG previews for inspecting silhouette,
-orientation, and surface geometry. `--mode clay,normals,wireframe,meshlets,albedo,shaded,contact,part-id` selects any subset
-in the order requested. The default mode is `clay`. `--layout quad` shows front, right, top, and
+orientation, and surface geometry. `--mode clay,normals,wireframe,meshlets,albedo,shaded,contact,part-id,depth` selects any subset
+in the order requested. The default mode is `clay`. `--mode depth` writes linear grayscale depth (`40..=255` far-to-near on `[0, 0, 0, 255]` black with all grids, dividers, outlines, SSAO, and overlays disabled). `--layout quad` shows front, right, top, and
 isometric views at 1024×1024 by default. `--layout single` defaults to isometric at 512×512.
 `--view iso|front|back|left|right|top|bottom` selects a single view and implies `single` when
 `--layout` is omitted. Set `--size PIXELS` from 2 to 2048. Use `--no-grid`, `--no-overlay`, or
@@ -447,7 +447,7 @@ see the [BZI language reference](../../docs/bzi-language.md#face-operations-and-
   that still map to the delivered geometry. Add `--embed-mating-metadata` to preserve those
   declarations in GLB/glTF extras for standalone `lint` and `render`. Conversion remaps surviving
   declarations and reports `contact.mating_unmapped` for those it removes.
-- `--render PATH` encodes CPU PNG previews. Select modes with `--mode clay,normals,wireframe,meshlets,albedo,shaded,contact,part-id`
+- `--render PATH` encodes CPU PNG previews. Select modes with `--mode clay,normals,wireframe,meshlets,albedo,shaded,contact,part-id,depth`
   (default `clay`). With `--render`, choose at most one of `--layout quad|single` and
   `--view iso|front|side|top` and set `--size PX` to choose the resolution. Use `--ssao` and
   `--show-dimensions` for occlusion shading and metric overlays. `--layout ortho-quad`,
@@ -719,6 +719,7 @@ new companions and restore replaced ones.
   maps flip their sampled Y channel only when their recorded convention differs from the target.
   Untagged maps are assumed to use OpenGL. Baozi records the convention in glTF and GLB image extras.
 - `--optimize` enables material, graph, and mesh optimization, vertex cache optimization, opaque overdraw optimization, and first-use vertex layout. It triangulates surfaces before optimization for glTF, GLB, STL, and 3MF. Use `--optimize=false` to disable these optimization passes for a preset or engine target.
+- `--project-albedo VIEW=PATH` (repeatable) projects pixel-aligned orthographic views (`front`, `back`, `left`, `right`, `top`, `bottom`, or even-dimension zero-gutter `grid4` ordered `front/left`, `back/right`) into a packed atlas on a free contiguous UV set (typically `UV1`, preserving existing `UV0` bindings) for static `.gltf` or `.glb` output. Pair optional `--project-normal VIEW=PATH` (camera-space linear XYZ normals) and `--project-roughness VIEW=PATH` (green-channel linear roughness packed into `MetallicRoughness` while preserving metallic and AO) with matching albedo views. Set `--project-resolution PX` (`128..=4096`, default `1024`). All `--project-*` source paths are protected from overwrite even with `--gltf-images separate --overwrite`.
 - `--pack-uvs` packs UV0 islands before tangent generation, including with `--preset none`.
   `--uv-destination auto` (default) appends a common unbound UV set. `new:N` requires N to be
   the next available set on every participating primitive. `replace:N` writes an existing set

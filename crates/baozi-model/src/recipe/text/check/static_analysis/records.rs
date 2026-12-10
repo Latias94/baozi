@@ -352,8 +352,9 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             _ => None,
         };
         let inner_variant = inner_variant.as_deref();
-        if (kind == RecordKind::Deform
-            || inner.is_some_and(|flat| flat.inner == RecordKind::Deform))
+        let is_deform_record = kind == RecordKind::Deform
+            || inner.is_some_and(|flat| flat.inner == RecordKind::Deform);
+        if is_deform_record
             && let Some((field, _)) = fields.iter().zip(&keys).find(|(_, key)| *key == "anchor")
         {
             self.check_deform_anchor(inner_variant.or(variant), &field.value)?;
@@ -383,6 +384,9 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
                 Key::Fixed(_) => field.value.span,
             };
             self.seen_field(&mut seen, name, &field.value, key_span)?;
+            if is_deform_record && name == "anchor" {
+                continue;
+            }
             if assembly && self.assembly_placement_field(name, &field.value)? {
                 continue;
             }

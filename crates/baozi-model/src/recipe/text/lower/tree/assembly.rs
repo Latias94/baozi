@@ -42,7 +42,6 @@ impl Lowerer<'_, '_> {
         let prefix = self.assembly_prefix(fields, span)?;
         let roots_id = self.map.detached(self.ledger)?;
         let mut roots = self.call_assembly(*head, args, call.span, roots_id)?;
-        let pivot = roots.len() > 1;
         if roots.is_empty() {
             return Err(TextError::coded(
                 "bzi.assembly_roots",
@@ -50,6 +49,19 @@ impl Lowerer<'_, '_> {
                 "assembly has no root placements",
             ));
         }
+        let has_attach_or_joint = self.assembly_field(fields, "attach")?.is_some()
+            || self.assembly_field(fields, "joint")?.is_some();
+        let has_caller_transform = self.assembly_field(fields, "transform")?.is_some()
+            || self.assembly_field(fields, "translate")?.is_some()
+            || self.assembly_field(fields, "rotate")?.is_some()
+            || self.assembly_field(fields, "rotate_deg")?.is_some()
+            || self.assembly_field(fields, "scale")?.is_some();
+        let inner_has_transform = roots
+            .first()
+            .and_then(Json::as_object)
+            .is_some_and(|root| root.contains_key("transform"));
+        let pivot = roots.len() > 1
+            || (!has_attach_or_joint && inner_has_transform && has_caller_transform);
         let mut root = if pivot {
             self.ledger.charge_nodes(1)?;
             self.ledger.charge_instances(1)?;

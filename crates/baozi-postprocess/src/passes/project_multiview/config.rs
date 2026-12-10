@@ -293,7 +293,7 @@ impl Default for ProjectMultiviewConfig {
             blend_exponent: 4.0,
             preserve_emissive: true,
             background_chroma_key: None,
-            max_peak_bytes: 256 * 1024 * 1024,
+            max_peak_bytes: 512 * 1024 * 1024,
             max_raster_pixels: 256_000_000,
         }
     }

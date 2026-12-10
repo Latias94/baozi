@@ -4,7 +4,9 @@ use baozi::export::formats::gltf::GltfCompression;
 use baozi::image_codec::{
     DecodeLimits, FlipNormalGreen, Ktx2Supercompression, PackPbrChannels, TextureTranscoder,
 };
-use baozi::postprocess::{GenerateBakedTextureTangents, PassStage, SimplifyMesh};
+use baozi::postprocess::{
+    GenerateBakedTextureTangents, PassStage, RemoveRedundantMaterials, SimplifyMesh,
+};
 use baozi::{ImportLimits, Pipeline, PostProcessFlags as Flags, SceneSpace};
 
 use crate::cli::{
@@ -265,6 +267,9 @@ impl PresetOptions {
             } else {
                 pipeline.insert_before(Flags::REMOVE_REDUNDANT_MATERIALS, pack)
             };
+        }
+        if projected {
+            pipeline = pipeline.with(RemoveRedundantMaterials::default());
         }
         if let Some(target) = normal_target {
             pipeline = pipeline.with(

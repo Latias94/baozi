@@ -22,8 +22,9 @@ For complex silhouettes or layered mechanical forms, visual references dramatica
 1. **Orthographic turnaround concept**: Prepare or generate aligned `front`, `left`, `right`, and `back` (plus optional `top`) views showing consistent proportions.
 2. **Depth & normal AOV references (optional)**: Generating pixel-aligned grayscale depth and normal maps alongside the RGB concept sheet helps clarify step depths, chamfer angles, recessed vents, and overlapping sub-assemblies before writing `.bzi 1` code.
 3. **Author clean `.bzi 1` geometry**:
-   - Use `deform { kind: bend, anchor: center, ... }` (or `kind: bend_centered`) for symmetric arcs that keep the center cross-section fixed.
+   - Use `deform { deform: { kind: bend, anchor: center, axis: z, bend_axis: x, angle: ... }, segments: 24 }` (or `kind: bend_centered`) for symmetric arcs that keep the center cross-section fixed (in `+Y`-up space, positive `angle` with `axis: z, bend_axis: x` arches downward toward `-Y`).
    - Omit explicit child `name:` fields inside reusable `group` shapes when external targeting is unnecessary, or wrap repeated named sub-assemblies in an `assembly` instantiated with a distinct `prefix:`.
+   - Orthographic view axes in standard glTF `+Y`-up (`+Z` front, right-handed): `--view front` looks from `+Z`, `--view back` from `-Z`, `--view right` from `+X`, `--view left` from `-X`, and `--view top` looks from `+Y` with `+Z` at the bottom (`+Z`-up recipes map `front` to `+Y` unless `front_axis` is overridden).
 4. **Verify geometry before texturing**:
 
 ```sh
@@ -83,8 +84,9 @@ Render individual cardinal views directly from **that exact `base.glb`** at the 
 ```sh
 for v in front left back right top; do
   baozi render base.glb guides/${v}_depth.png   --view "$v" --mode depth   --size 1024 --json
-  baozi render base.glb guides/${v}_normals.png --view "$v" --mode normals --size 1024 --json
-  baozi render base.glb guides/${v}_clay.png    --view "$v" --mode clay    --size 1024 --json
+  baozi render base.glb guides/${v}_normals.png --view "$v" --mode normals --no-grid --no-overlay --size 1024 --json
+  baozi render base.glb guides/${v}_clay.png    --view "$v" --mode clay    --no-grid --no-overlay --size 1024 --json
+  baozi render base.glb guides/${v}_albedo.png  --view "$v" --mode albedo  --no-grid --no-overlay --size 1024 --json
 done
 ```
 
@@ -126,15 +128,15 @@ Optional `grid4=PATH` container: if you already have a zero-gutter, even-width, 
 - **Occlusion-safe Z-buffer visibility**: Prevents thin front plates from bleeding onto closely spaced back plates.
 - **Clean unhit fallback**: Hidden cavities or an unprovided underside (`bottom`) fall back cleanly to the mesh's existing material color instead of turning black.
 - **Emissive preservation**: Opaque emissive materials (e.g. glowing lenses or screens) occlude surrounding surfaces in the Z-buffer without having their glow overwritten.
-- **Target delivery integration**: Projection runs before target texture conditioning (`--target web|unity|unreal|bevy|godot`), so ORM packing, normal handedness conversion, resizing, and transcoding automatically apply to the new atlas.
+- **Target delivery integration**: Projection runs before target texture conditioning (`--target web|unity|unreal|bevy|godot`), prunes unreferenced pre-projection materials/images, and fills opaque atlas gutters with `alpha = 255` so `--target web` uses compact JPEG for opaque color atlases. Note that `--target web` enforces a 4 MiB per-image RGBA8 GPU footprint warning (`1024×1024` passes with 0 warnings; `2048×2048` on Web requires `--texture-format ktx2`, though CPU `baozi render` does not decode KTX2). If you want to retain embedded `baozi_mating_relations_v1` for standalone contact audits after conversion, pass `--optimize=false` (or audit contacts before `--target web`).
 - **Protected inputs**: All `--project-*` source paths are protected against accidental overwrite even under `--gltf-images separate --overwrite`.
 
 #### 5. Audit and visually inspect the baked result
 
 ```sh
 baozi lint painted.glb --target web --fail-on warning --json
-baozi render painted.glb review/ --layout quad --mode shaded --studio-ibl --json
-baozi render painted.glb review_back.png --view iso-back --mode shaded --studio-ibl --json
+baozi render painted.glb review/quad.png --layout quad --mode shaded --studio-ibl --json
+baozi render painted.glb review/iso_back.png --view iso-back --mode shaded --studio-ibl --json
 ```
 
 Check that `lint` reports zero errors/warnings and visually inspect front, back, side, and isometric angles for seam alignment, material response, and unintended shadow baking.
