@@ -2,6 +2,8 @@
 
 use thiserror::Error;
 
+pub(crate) const PLACEMENT_NAME_HINT: &str = "Omit `name:` on repeated `group` or `part` children that need no external references, or wrap them in an `assembly` and give each instance a distinct `prefix:`.";
+
 /// Machine-readable reason a modeling operation failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]

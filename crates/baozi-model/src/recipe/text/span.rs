@@ -396,6 +396,7 @@ pub struct TextError {
 pub(super) struct DiagnosticDetails {
     pub(super) iteration_context: Vec<(String, LoopIterValue)>,
     pub(super) code: Option<&'static str>,
+    pub(super) hint: Option<&'static str>,
     pub(super) module: Option<String>,
 }
 
@@ -418,7 +419,11 @@ impl TextError {
     }
 
     /// Returns the underlying modeling failure, discarding its text location.
-    pub fn into_model_error(self) -> ModelError {
+    pub fn into_model_error(mut self) -> ModelError {
+        if let Some(hint) = self.details.and_then(|details| details.hint) {
+            self.error.message.push_str(". ");
+            self.error.message.push_str(hint);
+        }
         *self.error
     }
 
@@ -450,6 +455,11 @@ impl TextError {
 
     pub(super) fn with_code(mut self, code: &'static str) -> Self {
         self.details.get_or_insert_with(Default::default).code = Some(code);
+        self
+    }
+
+    pub(super) fn with_hint(mut self, hint: &'static str) -> Self {
+        self.details.get_or_insert_with(Default::default).hint = Some(hint);
         self
     }
 
@@ -497,6 +507,9 @@ impl fmt::Display for TextError {
         self.error.fmt(formatter)?;
         if !self.loop_iterations.is_empty() {
             write!(formatter, " (loop iterations {:?})", self.loop_iterations)?;
+        }
+        if let Some(hint) = self.details.as_ref().and_then(|details| details.hint) {
+            write!(formatter, " (hint: {hint})")?;
         }
         Ok(())
     }

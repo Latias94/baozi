@@ -393,6 +393,12 @@ impl<'a> Diagnostics<'a> {
                 .or_else(|| error.span.and_then(|span| self.location(span)));
             (error.error.message, error.span, location)
         };
+        let hint = if let Some(hint) = details.hint {
+            ledger.charge_memory(hint.len())?;
+            Some(hint.to_owned())
+        } else {
+            None
+        };
         push(
             &mut self.report.diagnostics,
             TextDiagnostic {
@@ -402,7 +408,7 @@ impl<'a> Diagnostics<'a> {
                 span,
                 location,
                 loop_iterations: details.iteration_context,
-                hint: None,
+                hint,
             },
             ledger,
         )?;

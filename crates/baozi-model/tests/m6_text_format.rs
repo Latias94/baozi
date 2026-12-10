@@ -36,6 +36,148 @@ fn roundtrip(recipe: &Recipe) -> String {
     source
 }
 
+const BEND_SOURCE: &str = "bzi 1\nbody = box(8m, 1m, 1m)\n";
+const LEGACY_BEND: &str =
+    "bent = deform { source: body, kind: bend, axis: x, bend_axis: z, angle: 90deg, segments: 4 }";
+
+#[test]
+fn legacy_bend_canonical_json_and_digest_are_stable() {
+    let budget = ModelBudget::default();
+    let limits = TextParseBudget::for_model(&budget);
+    let original = parse(&format!("{BEND_SOURCE}{LEGACY_BEND}"), &budget, &limits);
+    assert_eq!(
+        original.recipe().to_canonical_json().unwrap(),
+        concat!(
+            r#"{"animations":[],"defs":{"bent":{"deform":{"angle_deg":90.0,"axis":"x","bend_axis":"z","kind":"bend"},"#,
+            r#""op":"deform","segments":4,"source":"body"},"body":{"op":"box","size":[8.0,1.0,1.0]}},"#,
+            r#""materials":{},"name":null,"roots":[],"schema_version":1,"up_axis":"pos_z"}"#,
+        )
+    );
+    assert_eq!(
+        original.recipe().digest().unwrap(),
+        "69bad22567d35e4db95d45d21fd25e8c6626f1a0517dff57a2a5d121a385330c"
+    );
+    let explicit = LEGACY_BEND.replace("kind: bend", "kind: bend, anchor: start");
+    for definition in [
+        explicit.as_str(),
+        "bent = body | deform(anchor = start, kind = bend, axis = x, bend_axis = z, angle = 90deg, segments = 4)",
+    ] {
+        let parsed = parse(&format!("{BEND_SOURCE}{definition}"), &budget, &limits);
+        assert_eq!(original.template_json, parsed.template_json);
+        assert_identity(original.recipe(), parsed.recipe());
+    }
+}
+
+#[test]
+fn centered_bend_spellings_format_to_the_same_canonical_recipe() {
+    let budget = ModelBudget::default();
+    let limits = TextParseBudget::for_model(&budget);
+    let canonical = LEGACY_BEND.replace("kind: bend", "kind: bend_centered");
+    let expected = parse(&format!("{BEND_SOURCE}{canonical}"), &budget, &limits);
+    for definition in [
+        canonical.clone(),
+        LEGACY_BEND.replace("kind: bend", "kind: bend, anchor: center"),
+        canonical.replace("kind: bend_centered", "kind: bend_centered, anchor: center"),
+        "bent = body | deform(kind = bend, anchor = center, axis = x, bend_axis = z, angle = 90deg, segments = 4)".into(),
+        "bent = deform(source = body, kind = bend_centered, axis = x, bend_axis = z, angle = 90deg, segments = 4)".into(),
+        "bent = deform { source: body, deform: bend { anchor: center, axis: x, bend_axis: z, angle: 90deg }, segments: 4 }".into(),
+    ] {
+        let parsed = parse(&format!("{BEND_SOURCE}{definition}"), &budget, &limits);
+        assert_eq!(expected.template_json, parsed.template_json);
+        assert_identity(expected.recipe(), parsed.recipe());
+        let report = check_bend_source(&format!("{BEND_SOURCE}{definition}"), &budget, &limits);
+        assert_eq!(report.lowered_digest, Some(expected.recipe().digest().unwrap()), "{:?}", report.diagnostics);
+    }
+    let formatted = roundtrip(expected.recipe());
+    assert!(formatted.contains("kind: bend_centered"), "{formatted}");
+    assert!(!formatted.contains("anchor:"), "{formatted}");
+}
+
+#[test]
+fn invalid_bend_anchors_point_to_the_authored_value() {
+    let budget = ModelBudget::default();
+    let limits = TextParseBudget::for_model(&budget);
+    for (kind, anchor, fields, message) in [
+        (
+            "bend",
+            "middle",
+            "bend_axis: z, angle: 90deg",
+            "must be `start` or `center`",
+        ),
+        (
+            "bend",
+            "null",
+            "bend_axis: z, angle: 90deg",
+            "must be `start` or `center`",
+        ),
+        (
+            "bend_centered",
+            "start",
+            "bend_axis: z, angle: 90deg",
+            "requires `anchor: center`",
+        ),
+        (
+            "twist",
+            "center",
+            "angle: 90deg",
+            "`anchor` is only allowed with",
+        ),
+        (
+            "taper",
+            "start",
+            "scale_start: [1, 1], scale_end: [0.5, 0.5]",
+            "`anchor` is only allowed with",
+        ),
+    ] {
+        let keywords = fields.replace(": ", " = ");
+        for definition in [
+            format!(
+                "bent = deform {{ source: body, kind: {kind}, anchor: {anchor}, axis: x, {fields} }}"
+            ),
+            format!("bent = body | deform(kind = {kind}, anchor = {anchor}, axis = x, {keywords})"),
+            format!(
+                "bent = deform {{ source: body, deform: {kind} {{ anchor: {anchor}, axis: x, {fields} }} }}"
+            ),
+        ] {
+            let source = format!("{BEND_SOURCE}{definition}");
+            let error = parse_recipe_bzi(&source, &budget, &limits, &TemplateBudget::default())
+                .unwrap_err();
+            assert_eq!(error.code(), Some("bzi.invalid_deform_anchor"), "{error}");
+            assert!(error.error.message.contains(message), "{error}");
+            let span = error.span.unwrap();
+            assert_eq!(&source[span.start..span.end], anchor);
+
+            let report = check_bend_source(&source, &budget, &limits);
+            let diagnostic = report
+                .diagnostics
+                .iter()
+                .find(|item| item.code == "bzi.invalid_deform_anchor");
+            assert_eq!(
+                diagnostic.map(|item| item.span),
+                Some(Some(span)),
+                "{:?}",
+                report.diagnostics
+            );
+        }
+    }
+}
+
+fn check_bend_source(
+    source: &str,
+    budget: &ModelBudget,
+    limits: &TextParseBudget,
+) -> baozi_model::recipe::text::TextCheckReport {
+    check_recipe_bzi(
+        source,
+        &BTreeMap::new(),
+        budget,
+        limits,
+        &TemplateBudget::default(),
+        CsgControl::default(),
+        &NullResolver,
+    )
+}
+
 #[test]
 fn roundtrips_every_node_operation() {
     let json = br#"{

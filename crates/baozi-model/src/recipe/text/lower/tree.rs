@@ -25,6 +25,7 @@ struct RecordFrame<'v> {
     flat: Option<FlatFrame>,
     object: Map<String, Json>,
     pending: Option<PendingField>,
+    deform_anchor: Option<&'v Value>,
 }
 
 struct PendingField {
@@ -307,6 +308,18 @@ impl<'a> Lowerer<'a, '_> {
                     if let Some(field) = frame.fields.next() {
                         let (mut key, key_span) = self.key(field, &field.value)?;
                         let record = frame.rule.record_kind();
+                        if key == "anchor"
+                            && (record == Some(Record::Deform)
+                                || frame.flat.as_ref().is_some_and(|flat| {
+                                    flat.rule.record_kind() == Some(Record::Deform)
+                                }))
+                        {
+                            if frame.deform_anchor.replace(&field.value).is_some() {
+                                return Err(duplicate(&key, key_span));
+                            }
+                            push(&mut tasks, Task::Fields(frame), self.ledger)?;
+                            continue;
+                        }
                         let factor = record
                             .and_then(|kind| sugar::texture_factor(kind, frame.variant, &key));
                         let uniform = record
@@ -417,12 +430,17 @@ impl<'a> Lowerer<'a, '_> {
                             self.ledger,
                         )?;
                     } else {
-                        if let Some(flat) = frame.flat.take() {
+                        if let Some(mut flat) = frame.flat.take() {
+                            if let Some(anchor) = frame.deform_anchor {
+                                self.lower_deform_anchor(&mut flat.object, anchor)?;
+                            }
                             self.insert_fixed(
                                 &mut frame.object,
                                 flat.key,
                                 Json::Object(flat.object),
                             )?;
+                        } else if let Some(anchor) = frame.deform_anchor {
+                            self.lower_deform_anchor(&mut frame.object, anchor)?;
                         }
                         result = Some(Json::Object(frame.object));
                     }
@@ -602,6 +620,7 @@ impl<'a> Lowerer<'a, '_> {
             flat,
             object,
             pending: None,
+            deform_anchor: None,
         }))
     }
 

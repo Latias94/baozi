@@ -32,7 +32,7 @@ impl Axis {
     }
 }
 
-/// A mapping anchored to the longitudinal start and transverse center of the source bounds.
+/// A spatial mapping in the mesh's source bounds, measured from its transverse center.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[non_exhaustive]
@@ -62,12 +62,24 @@ pub enum DeformKind {
         /// Transverse scales at the maximum longitudinal coordinate.
         scale_end: [f64; 2],
     },
+    /// Bends symmetrically around the longitudinal midpoint, keeping the center
+    /// cross-section fixed while rotating the ends by `±angle_deg / 2`.
+    #[serde(rename = "bend_centered")]
+    BendCentered {
+        /// Longitudinal axis.
+        axis: Axis,
+        /// Positive rotation axis, perpendicular to the longitudinal axis.
+        bend_axis: Axis,
+        /// Signed total rotation in degrees, strictly between -360 and 360.
+        angle_deg: f64,
+    },
 }
 
 struct Mapping {
     kind: DeformKind,
     axis: Axis,
     origin: Vec3D,
+    start: f64,
     span: f64,
 }
 
@@ -83,7 +95,7 @@ impl Sample {
     }
 
     pub(super) fn normal(&self, normal: [f32; 3]) -> Result<[f32; 3], ModelError> {
-        // The cofactor matrix is det(J) J^-T. Both mappings have positive
+        // The cofactor matrix is det(J) J^-T. The mappings have positive
         // determinants at accepted samples, so normalization removes that factor.
         let [a, b, c] = self.columns;
         let [x, y, z] = normal.map(f64::from);
@@ -111,6 +123,11 @@ impl Mapping {
     fn new(bounds: Aabb64, kind: DeformKind) -> Result<Self, ModelError> {
         let axis = match kind {
             DeformKind::Bend {
+                axis,
+                bend_axis,
+                angle_deg,
+            }
+            | DeformKind::BendCentered {
                 axis,
                 bend_axis,
                 angle_deg,
@@ -156,19 +173,22 @@ impl Mapping {
             ));
         }
         let mut origin = std::array::from_fn(|i| bounds.min[i].midpoint(bounds.max[i]));
-        origin[a] = bounds.min[a];
+        if !matches!(kind, DeformKind::BendCentered { .. }) {
+            origin[a] = bounds.min[a];
+        }
         Ok(Self {
             kind,
             axis,
             origin,
+            start: bounds.min[a],
             span,
         })
     }
     fn identity(&self) -> bool {
         match self.kind {
-            DeformKind::Bend { angle_deg, .. } | DeformKind::Twist { angle_deg, .. } => {
-                angle_deg == 0.
-            }
+            DeformKind::Bend { angle_deg, .. }
+            | DeformKind::BendCentered { angle_deg, .. }
+            | DeformKind::Twist { angle_deg, .. } => angle_deg == 0.,
             DeformKind::Taper {
                 scale_start,
                 scale_end,
@@ -178,7 +198,9 @@ impl Mapping {
     }
     fn check_resolution(&self, extent: f64) -> Result<(), ModelError> {
         let (angle, limit) = match self.kind {
-            DeformKind::Bend { angle_deg, .. } => (angle_deg.abs(), 45.),
+            DeformKind::Bend { angle_deg, .. } | DeformKind::BendCentered { angle_deg, .. } => {
+                (angle_deg.abs(), 45.)
+            }
             DeformKind::Twist { angle_deg, .. } => (angle_deg.abs(), 30.),
             _ => return Ok(()),
         };
@@ -192,9 +214,8 @@ impl Mapping {
     }
     fn sample(&self, point: Vec3D) -> Result<Sample, ModelError> {
         let a = self.axis.index();
-        let r = sub(point, self.origin);
-        let s = r[a];
-        let t = s / self.span;
+        // The domain always starts at the source minimum, regardless of the bend anchor.
+        let t = (point[a] - self.start) / self.span;
         if !(0.0..=1.0).contains(&t) || !is_finite(point) {
             return Err(invalid("point lies outside the longitudinal deform domain"));
         }
@@ -202,9 +223,15 @@ impl Mapping {
         if self.identity() {
             return Ok(Sample { point, columns });
         }
+        let r = sub(point, self.origin);
         let mut out = point;
         match self.kind {
             DeformKind::Bend {
+                bend_axis,
+                angle_deg,
+                ..
+            }
+            | DeformKind::BendCentered {
                 bend_axis,
                 angle_deg,
                 ..
@@ -219,17 +246,16 @@ impl Mapping {
                 if scale <= 1e-4 {
                     return Err(invalid("bend radius collapses the local Jacobian"));
                 }
-                let angle = theta * t;
+                let s = r[a];
+                let angle = theta * (s / self.span);
                 let (sin, cos) = angle.sin_cos();
-                let sinc = if angle.abs() < 1e-6 {
-                    1. - angle * angle / 6.
+                // Evaluate sin(angle)/k and (1 - cos(angle))/k as s times
+                // stable ratios, including the limit at the fixed section.
+                let (sinc, rise) = if angle.abs() < 1e-6 {
+                    let square = angle * angle;
+                    (1. - square / 6., (s * angle) * (0.5 - square / 24.))
                 } else {
-                    sin / angle
-                };
-                let rise = if angle == 0. {
-                    0.
-                } else {
-                    s * (2. * (angle * 0.5).sin().powi(2) / angle)
+                    (sin / angle, s * (2. * (angle * 0.5).sin().powi(2) / angle))
                 };
                 let tangent = add(mul_scalar(e, cos), mul_scalar(q, sin));
                 let transverse = add(mul_scalar(e, -sin), mul_scalar(q, cos));
@@ -242,16 +268,18 @@ impl Mapping {
                         mul_scalar(b, b[i]),
                     )
                 });
-                out = add(
-                    self.origin,
-                    add(
+                if s != 0. || matches!(self.kind, DeformKind::Bend { .. }) {
+                    out = add(
+                        self.origin,
                         add(
-                            mul_scalar(e, scale * s * sinc),
-                            mul_scalar(q, rise + u * cos),
+                            add(
+                                mul_scalar(e, scale * s * sinc),
+                                mul_scalar(q, rise + u * cos),
+                            ),
+                            mul_scalar(b, dot(b, r)),
                         ),
-                        mul_scalar(b, dot(b, r)),
-                    ),
-                );
+                    );
+                }
             }
             DeformKind::Twist { angle_deg, .. } => {
                 let i = (a + 1) % 3;

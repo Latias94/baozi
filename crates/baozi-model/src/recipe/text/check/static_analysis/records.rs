@@ -352,6 +352,12 @@ impl<'ast> Analyzer<'ast, '_, '_, '_> {
             _ => None,
         };
         let inner_variant = inner_variant.as_deref();
+        if (kind == RecordKind::Deform
+            || inner.is_some_and(|flat| flat.inner == RecordKind::Deform))
+            && let Some((field, _)) = fields.iter().zip(&keys).find(|(_, key)| *key == "anchor")
+        {
+            self.check_deform_anchor(inner_variant.or(variant), &field.value)?;
+        }
         let mut uniform_index = None;
         for (index, key) in keys.iter_mut().enumerate() {
             if uniform_radius(kind, variant, key) {
