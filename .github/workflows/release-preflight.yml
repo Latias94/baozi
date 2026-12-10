@@ -1,0 +1,540 @@
+name: Release Preflight
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release SemVer without leading v (leave blank to use Cargo.toml)"
+        type: string
+        required: false
+        default: ""
+      source_ref:
+        description: "Git ref or commit SHA to qualify (leave blank for current workflow ref)"
+        type: string
+        required: false
+        default: ""
+      require_changelog_date:
+        description: "Require a YYYY-MM-DD release date on the CHANGELOG.md heading"
+        type: boolean
+        required: false
+        default: true
+
+concurrency:
+  group: release-preflight-${{ github.ref }}-${{ inputs.version || 'workspace' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  validate-inputs:
+    name: Resolve candidate commit, versions, and changelog
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      source_sha: ${{ steps.resolve.outputs.source_sha }}
+      source_tree: ${{ steps.resolve.outputs.source_tree }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - name: Resolve immutable source commit and validate release contracts
+        id: resolve
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_SOURCE_REF: ${{ inputs.source_ref }}
+          REQUIRE_DATE: ${{ inputs.require_changelog_date }}
+        run: |
+          set -euo pipefail
+          target_ref="${INPUT_SOURCE_REF:-$GITHUB_SHA}"
+          source_sha=$(git rev-parse --verify "${target_ref}^{commit}")
+          source_tree=$(git rev-parse --verify "${source_sha}^{tree}")
+          git checkout --detach "$source_sha"
+
+          if [[ -n "$INPUT_VERSION" ]]; then
+            version=$(python3 scripts/release_version.py canonical --version "$INPUT_VERSION")
+          else
+            version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+            version=$(python3 scripts/release_version.py canonical --version "$version")
+          fi
+          tag="v${version}"
+
+          python3 scripts/release_version.py check --version "$version" --check-locks
+          if [[ "$REQUIRE_DATE" == "true" ]]; then
+            python3 scripts/verify_release_changelog.py check --version "$version" --require-date
+          else
+            python3 scripts/verify_release_changelog.py check --version "$version"
+          fi
+          python3 scripts/check_hygiene.py
+          python3 scripts/check_registry_state.py --draft
+          python3 scripts/package_cli.py --tag "$tag" check-binstall
+
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "source_sha=$source_sha"
+            echo "source_tree=$source_tree"
+          } >> "$GITHUB_OUTPUT"
+
+  rust-crates-and-semver:
+    name: Rust MSRV packaging, baozi-bevy, and SemVer gate
+    needs: validate-inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.validate-inputs.outputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: 1.97.1
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+          cache-key: linux-msrv
+          tools: cargo-nextest
+      - name: Verify MSRV compilation and 24-crate packaging + consumer readback
+        run: |
+          cargo run --locked -p ci -- compile --msrv
+          cargo run --locked -p ci -- package --toolchain 1.97.1
+      - name: Verify standalone baozi-bevy archive and tests
+        working-directory: integrations/baozi-bevy
+        env:
+          CARGO_BUILD_JOBS: "2"
+          RUSTDOCFLAGS: "-D warnings"
+        run: |
+          cargo fmt -- --check
+          cargo clippy --locked --all-targets --all-features --features bevy/debug_glam_assert -- -D warnings
+          cargo nextest run --locked --all-targets --all-features --features bevy/debug_glam_assert
+          cargo doc --locked --no-deps --all-features
+          cargo package --locked --no-verify --all-features
+      - name: Resolve published patch baseline for cargo-semver-checks
+        id: baseline
+        run: python3 scripts/check_semver.py --baseline >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup-rust
+        if: steps.baseline.outputs.version != ''
+        with:
+          toolchain: stable
+          cache-key: linux-stable
+          tools: cargo-semver-checks@0.51.0
+      - name: Run cargo-semver-checks and published derive consumer checks
+        if: steps.baseline.outputs.version != ''
+        env:
+          BASELINE: ${{ steps.baseline.outputs.version }}
+        run: python3 scripts/check_semver.py --check "$BASELINE"
+
+  native-cli-smoke:
+    name: Native CLI build & smoke (${{ matrix.target }})
+    needs: validate-inputs
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            binary: baozi
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            binary: baozi
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            binary: baozi
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            binary: baozi.exe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.validate-inputs.outputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: 1.97.1
+          targets: ${{ matrix.target }}
+      - name: Build release CLI binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --locked --release -p baozi-cli --target "$TARGET"
+      - name: Archive and natively smoke-test packaged CLI + MCP
+        shell: bash
+        env:
+          TAG: ${{ needs.validate-inputs.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          python scripts/package_cli.py --tag "$TAG" archive dist "$TARGET" "target/$TARGET/release/$BINARY"
+          python scripts/package_cli.py --tag "$TAG" smoke dist "$TARGET"
+      - name: Qualify static Linux musl archive in FROM scratch container
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          archive=(dist/baozi-*-x86_64-unknown-linux-musl.tar.gz)
+          [[ ${#archive[@]} -eq 1 ]]
+          python scripts/verify_musl_archive.py --archive "${archive[0]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: preflight-cli-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  native-cli-bundle:
+    name: Verify native CLI bundle, binstall contract, and release notes
+    needs: [validate-inputs, native-cli-smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.validate-inputs.outputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: preflight-cli-*
+          merge-multiple: true
+          path: dist
+      - name: Verify full archive matrix, SHA256SUMS, and cargo-binstall contract
+        env:
+          TAG: ${{ needs.validate-inputs.outputs.tag }}
+          VERSION: ${{ needs.validate-inputs.outputs.version }}
+          REQUIRE_DATE: ${{ inputs.require_changelog_date }}
+        run: |
+          python3 scripts/package_cli.py --tag "$TAG" verify dist
+          python3 scripts/package_cli.py --tag "$TAG" check-binstall
+          if [[ "$REQUIRE_DATE" == "true" ]]; then
+            python3 scripts/verify_release_changelog.py extract \
+              --version "$VERSION" \
+              --sha256sums dist/SHA256SUMS \
+              --include-channels \
+              --output dist/release-notes.md
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: preflight-cli-bundle
+          path: |
+            dist/SHA256SUMS
+            dist/release-notes.md
+          if-no-files-found: warn
+          retention-days: 14
+
+  python-wheels:
+    name: Python wheel build & pytest (${{ matrix.target }})
+    needs: validate-inputs
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64
+            manylinux: auto
+          - runner: ubuntu-24.04-arm
+            target: aarch64
+            manylinux: auto
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            manylinux: ""
+          - runner: windows-2025
+            target: x64
+            manylinux: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.validate-inputs.outputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: 1.97.1
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
+        with:
+          working-directory: bindings/baozi-python
+          target: ${{ matrix.target }}
+          args: --release --locked --out dist
+          sccache: "false"
+          manylinux: ${{ matrix.manylinux }}
+      - name: Verify wheel metadata and run pytest
+        working-directory: bindings/baozi-python
+        shell: bash
+        run: |
+          python - <<'PY'
+          from email.parser import BytesParser
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          (wheel,) = Path("dist").glob("*.whl")
+          assert wheel.name.startswith("baozi3d-"), wheel.name
+          assert "-cp39-abi3-" in wheel.name, wheel.name
+          with ZipFile(wheel) as archive:
+              files = set(archive.namelist())
+              assert not any(p.endswith((".pyc", ".pyo")) or "/__pycache__/" in p for p in files)
+              (metadata_path,) = (p for p in files if p.endswith(".dist-info/METADATA"))
+              metadata = BytesParser().parsebytes(archive.read(metadata_path))
+              assert metadata["Name"] == "baozi3d", metadata["Name"]
+              licenses = metadata_path.removesuffix("METADATA") + "licenses/"
+              required = {"baozi3d/py.typed", "baozi3d/_baozi3d.pyi"}
+              required.update(licenses + n for n in ("LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md"))
+              assert required <= files, f"Missing wheel files: {sorted(required - files)}"
+          PY
+          python -m venv .venv
+          if [[ -f .venv/Scripts/activate ]]; then
+            source .venv/Scripts/activate
+          else
+            source .venv/bin/activate
+          fi
+          python -m pip install 'numpy>=2,<3' 'pytest>=8,<9' dist/*.whl
+          python -m pytest
+
+  python-sdist:
+    name: Python sdist build
+    needs: validate-inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.validate-inputs.outputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: 1.97.1
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
+        with:
+          working-directory: bindings/baozi-python
+          command: sdist
+          args: --out dist
+
+  npm-wasm-workerd:
+    name: npm @baozi3d/wasm pack, flavors, and workerd runtime
+    needs: validate-inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: bindings/baozi-wasm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.validate-inputs.outputs.source_sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: 1.97.1
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+          workspaces: bindings/baozi-wasm
+          cache-key: bindings-wasm
+          tools: wasm-pack,cargo-deny@0.20.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: bindings/baozi-wasm/package-lock.json
+      - run: cargo deny --locked --all-features --config ../../deny.toml check
+      - run: cargo fmt -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo test --locked
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm run test:types
+      - run: npm test
+      - name: Verify npm tarball contents
+        run: |
+          set -o pipefail
+          npm pack --dry-run --json | node -e '
+            const assert = require("node:assert/strict");
+            const { readFileSync } = require("node:fs");
+            const [pack] = JSON.parse(readFileSync(0, "utf8"));
+            const files = new Set(pack.files.map(({ path }) => path));
+            for (const path of [
+              "LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md",
+              "dist/index.js", "dist/index.d.ts", "dist/bundler.js", "dist/web.js", "dist/node.js",
+              "dist/workerd.js", "dist/workerd.d.ts",
+              "dist/wasm/baozi_wasm_bg.wasm", "dist/wasm/baozi_wasm_bg.js",
+              ...["bundler", "web", "nodejs"].map(target => "dist/wasm/" + target + "/baozi_wasm.js"),
+            ]) {
+              assert(files.has(path), "Missing npm package file: " + path);
+            }
+            assert.equal([...files].filter(path => path.endsWith(".wasm")).length, 1);
+          '
+      - name: Build and test opt-in WASM flavors
+        env:
+          BAOZI_WASM_FLAVORS: session,preview,preview-csg
+        run: |
+          for flavor in session preview preview-csg; do
+            node scripts/build.mjs --flavor "$flavor"
+          done
+          node --test test/session_memory.mjs
+      - name: Test package in Cloudflare workerd
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/workerd-linux-64-1.20260815.1.tgz"
+          curl --fail --silent --show-error --location --proto '=https' \
+            https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-1.20260815.1.tgz \
+            --output "$archive"
+          expected='MuqKIHPo0Qyo8MZMmy0lP2B5PeAL7f4T9Fu4Usk3QdbV4JIrKG/OoybN3Ign7m/Dff+L1Oo/ZHydB+hEg1ueFw=='
+          actual=$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)
+          test "$actual" = "$expected"
+          tar -xOzf "$archive" package/bin/workerd > "$RUNNER_TEMP/workerd"
+          chmod +x "$RUNNER_TEMP/workerd"
+          WORKERD_BIN="$RUNNER_TEMP/workerd" npm run test:workerd-runtime
+
+  web-pages:
+    name: GitHub Pages landing & /demo/ WASM workbench
+    needs: validate-inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.validate-inputs.outputs.source_sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: npm-cache
+        with:
+          path: ~/.npm
+          key: npm-pages-${{ runner.os }}-${{ hashFiles('web/demo/app/package-lock.json') }}
+      - name: Read locked wasm-bindgen CLI version
+        id: wasm-bindgen
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import re, tomllib
+          with open("web/demo/wasm/Cargo.lock", "rb") as stream:
+              (version,) = (pkg["version"] for pkg in tomllib.load(stream)["package"]
+                            if pkg["name"] == "wasm-bindgen")
+          if not re.fullmatch(r"\d+\.\d+\.\d+", version, re.ASCII):
+              raise SystemExit(f"Unsupported wasm-bindgen version: {version!r}")
+          print(f"version={version}")
+          PY
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+          workspaces: web/demo/wasm
+          cache-key: pages-wasm
+          tools: wasm-pack,cargo-deny@0.20.2,wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+      - working-directory: web/demo/wasm
+        run: cargo deny --locked --all-features --config ../../../deny.toml check
+      - run: cargo test --locked --manifest-path web/demo/wasm/Cargo.toml
+      - working-directory: web/demo/wasm
+        run: cargo fetch --locked --target wasm32-unknown-unknown
+      - if: steps.npm-cache.outputs.cache-hit != 'true'
+        working-directory: web/demo/app
+        run: npm ci --ignore-scripts
+      - run: python3 web/build_pages.py --locked --ci --offline
+      - working-directory: web/demo/app
+        run: npm test
+
+  preflight-receipt:
+    name: Record immutable preflight evidence receipt
+    needs:
+      - validate-inputs
+      - rust-crates-and-semver
+      - native-cli-bundle
+      - python-wheels
+      - python-sdist
+      - npm-wasm-workerd
+      - web-pages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Emit preflight-evidence.json and release tag command
+        env:
+          VERSION: ${{ needs.validate-inputs.outputs.version }}
+          TAG: ${{ needs.validate-inputs.outputs.tag }}
+          SOURCE_SHA: ${{ needs.validate-inputs.outputs.source_sha }}
+          SOURCE_TREE: ${{ needs.validate-inputs.outputs.source_tree }}
+          WORKFLOW_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          mkdir -p receipt
+          python3 - <<'PY'
+          import datetime, json, os
+          from pathlib import Path
+
+          evidence = {
+              "schema_version": 1,
+              "version": os.environ["VERSION"],
+              "tag": os.environ["TAG"],
+              "source_sha": os.environ["SOURCE_SHA"],
+              "source_tree": os.environ["SOURCE_TREE"],
+              "workflow_sha": os.environ["WORKFLOW_SHA"],
+              "run_id": os.environ["RUN_ID"],
+              "run_attempt": os.environ["RUN_ATTEMPT"],
+              "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "verified_gates": [
+                  "release_version_and_lockfiles",
+                  "changelog_contract",
+                  "rust_msrv_package_and_semver",
+                  "native_cli_4_targets_smoke_and_musl_scratch",
+                  "cargo_binstall_contract",
+                  "python_4_wheels_and_sdist",
+                  "npm_wasm_flavors_and_workerd",
+                  "web_pages_offline_build",
+              ],
+          }
+          Path("receipt/preflight-evidence.json").write_text(
+              json.dumps(evidence, indent=2) + "\n", encoding="utf-8", newline="\n"
+          )
+          PY
+          {
+            echo "### Release Preflight Passed: \`$TAG\`"
+            echo ""
+            echo "- **Candidate Commit:** \`$SOURCE_SHA\`"
+            echo "- **Candidate Tree:** \`$SOURCE_TREE\`"
+            echo "- **All 8 release gates verified (read-only).**"
+            echo ""
+            echo "To publish all 5 channels and atomically create the GitHub Release:"
+            echo ""
+            echo '```bash'
+            echo "git tag -a $TAG $SOURCE_SHA -m \"Release $TAG\""
+            echo "git push origin $TAG"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: preflight-evidence-${{ needs.validate-inputs.outputs.tag }}
+          path: receipt/preflight-evidence.json
+          if-no-files-found: error
+          retention-days: 30

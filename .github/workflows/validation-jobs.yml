@@ -11,11 +11,11 @@ on:
       - ".github/workflows/ci.yml"
       - ".github/workflows/publish-*.yml"
       - ".github/workflows/release.yml"
+      - ".github/workflows/release-preflight.yml"
       - ".github/workflows/fuzz.yml"
       - ".github/workflows/scale.yml"
       - ".github/workflows/wild-corpus.yml"
       - ".github/workflows/update-caches.yml"
-      - ".github/workflows/workflow-security.yml"
   pull_request:
     types: [labeled]
   workflow_dispatch:

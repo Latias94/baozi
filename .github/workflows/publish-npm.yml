@@ -1,6 +1,9 @@
 name: Publish @baozi3d/wasm to npm (OIDC)
 
 on:
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -28,6 +31,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - name: Verify release version matches tag
+        if: github.ref_type == 'tag'
+        working-directory: .
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: python3 scripts/release_version.py check --version "$REF_NAME"
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: 1.97.1
@@ -81,7 +93,7 @@ jobs:
   publish:
     name: Publish @baozi3d/wasm to npm via Trusted Publishing
     needs: build
-    if: ${{ !inputs.dry_run }}
+    if: ${{ github.event_name == 'push' || !inputs.dry_run }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
@@ -91,6 +103,12 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
@@ -108,12 +126,22 @@ jobs:
             const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
             if (!ok) throw new Error("npm >= 11.5.1 is required for OIDC Trusted Publishing");
           '
-      - name: Publish tarball with SLSA provenance
+      - name: Publish tarball with SLSA provenance (idempotent)
         run: |
+          set -euo pipefail
           shopt -s nullglob
           tarballs=(pack-out/*.tgz)
           if [[ ${#tarballs[@]} -ne 1 ]]; then
             echo "Expected exactly one tarball, found ${#tarballs[@]}" >&2
             exit 1
           fi
-          npm publish "./${tarballs[0]}" --registry https://registry.npmjs.org --provenance --access public
+          version=$(node -p 'require("./bindings/baozi-wasm/package.json").version')
+          if curl -fsSL "https://registry.npmjs.org/@baozi3d%2Fwasm/${version}" >/dev/null 2>&1; then
+            echo "@baozi3d/wasm@${version} is already published on npm; skipping publish"
+          else
+            npm publish "./${tarballs[0]}" --registry https://registry.npmjs.org --provenance --access public
+          fi
+      - name: Confirm public npm readback
+        run: |
+          version=$(node -p 'require("./bindings/baozi-wasm/package.json").version')
+          python3 scripts/wait_registry_readback.py --version "$version" --npm --timeout 300 --interval 10

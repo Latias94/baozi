@@ -80,6 +80,24 @@ target directory after rehearsal. Native CI and WASM checks remain separate gate
 
 ## Publication
 
+1. **Bump and synchronize versions:** Run `python3 scripts/release_version.py set --version X.Y.Z`
+   to project the canonical SemVer across all 12 manifests/configs and 8 lockfiles, update
+   `CHANGELOG.md` with a dated `## [X.Y.Z] - YYYY-MM-DD` section and comparison link, and verify
+   with `python3 scripts/release_version.py check --check-locks` and
+   `python3 scripts/verify_release_changelog.py check --version X.Y.Z --require-date`.
+2. **Read-only preflight before tagging:** Dispatch
+   [Release Preflight](../../.github/workflows/release-preflight.yml) against the candidate commit
+   on `main`. Preflight qualifies all 24 lockstep crates + `baozi-bevy`, `check_semver.py`,
+   4-OS native CLI smoke + `cargo-binstall` contract + `FROM scratch` `musl` container, 4-OS
+   Python wheels + sdist, npm/`workerd`, and Web Pages offline build, emitting an immutable
+   `preflight-evidence.json` receipt.
+3. **Tag-driven verify-first publication:** Push the annotated tag `vX.Y.Z` pointing to the
+   preflighted commit (`git tag -a vX.Y.Z <sha> && git push origin vX.Y.Z`). The tag push triggers
+   OIDC publishing in `publish-crates.yml`, `publish-pypi.yml`, and `publish-npm.yml` alongside
+   4-OS CLI build/smoke in `release.yml`. `release.yml` waits for independent public readback
+   across crates.io, PyPI, and npm, attests SLSA build provenance, and atomically creates the
+   public GitHub Release and Release Notes as the **final step**.
+
 Package builds and dry runs do not verify credentials or authorize a registry write. A release
 requires a reviewed registry manifest and the exact-name, owner, publisher and artifact validation
 specified by ADR 0006. Before any registry write, run the release preflight on the frozen checkout

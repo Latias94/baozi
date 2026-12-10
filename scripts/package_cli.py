@@ -6,7 +6,10 @@ import argparse
 import gzip
 import hashlib
 from io import BytesIO
+import json
+import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import tarfile
@@ -71,6 +74,20 @@ MAN_PAGES = {
 }
 SUPPORT_DIRS = ("completions", "man")
 ZIP_EPOCH = (1980, 1, 1, 0, 0, 0)
+BINSTALL_FORMATS = {
+    "tgz": ".tar.gz",
+    "zip": ".zip",
+}
+BINSTALL_TEMPLATE_RE = re.compile(r"\{\s*([a-z-]+)\s*\}")
+SMOKE_FIXTURE = (
+    "bzi 1\n"
+    "option up_axis = +Y\n"
+    "param width: length = 120mm\n"
+    "block = box(width, 30mm, 10mm)\n"
+    "root { source: block }\n"
+)
+MCP_PROTOCOL_VERSION = "2025-03-26"
+MAX_MCP_TOOLS_BYTES = 6144
 
 
 def wrapper_name(version: str, target: str) -> str:
@@ -240,7 +257,188 @@ def verify(directory: Path, version: str) -> None:
         sidecar.unlink()
 
 
-def main() -> None:
+def _expand_binstall_template(template: str, variables: dict[str, str]) -> str:
+    def replace(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key not in variables:
+            raise ValueError(f"unsupported cargo-binstall placeholder {{{key}}}")
+        return variables[key]
+
+    return BINSTALL_TEMPLATE_RE.sub(replace, template)
+
+
+def check_binstall_metadata(version: str, *, root: Path = ROOT) -> None:
+    workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    repo = workspace["workspace"]["package"]["repository"].rstrip("/")
+    cli_manifest = tomllib.loads((root / "crates/baozi-cli/Cargo.toml").read_text(encoding="utf-8"))
+    binstall = cli_manifest.get("package", {}).get("metadata", {}).get("binstall")
+    if not isinstance(binstall, dict):
+        raise SystemExit("crates/baozi-cli/Cargo.toml is missing [package.metadata.binstall]")
+    overrides = binstall.get("overrides", {})
+    for target in TARGETS:
+        override = overrides.get(target, {}) if isinstance(overrides, dict) else {}
+        pkg_fmt = override.get("pkg-fmt", binstall.get("pkg-fmt"))
+        pkg_url_tpl = override.get("pkg-url", binstall.get("pkg-url"))
+        bin_dir_tpl = override.get("bin-dir", binstall.get("bin-dir"))
+        if pkg_fmt not in BINSTALL_FORMATS:
+            raise SystemExit(f"binstall metadata for {target}: unsupported pkg-fmt {pkg_fmt!r}")
+        if not isinstance(pkg_url_tpl, str) or not isinstance(bin_dir_tpl, str):
+            raise SystemExit(f"binstall metadata for {target}: missing pkg-url or bin-dir")
+        variables = {
+            "repo": repo,
+            "version": version,
+            "target": target,
+            "archive-suffix": BINSTALL_FORMATS[pkg_fmt],
+            "bin": "baozi",
+            "binary-ext": ".exe" if target.endswith("-windows-msvc") else "",
+        }
+        expanded_url = _expand_binstall_template(pkg_url_tpl, variables)
+        expected_url = f"{repo}/releases/download/v{version}/{archive_name(version, target)}"
+        if expanded_url != expected_url:
+            raise SystemExit(
+                f"binstall pkg-url mismatch for {target}: {expanded_url!r} != {expected_url!r}"
+            )
+        expanded_bin = _expand_binstall_template(bin_dir_tpl, variables)
+        expected_bin = f"{wrapper_name(version, target)}/{executable_name(target)}"
+        if expanded_bin != expected_bin:
+            raise SystemExit(
+                f"binstall bin-dir mismatch for {target}: {expanded_bin!r} != {expected_bin!r}"
+            )
+
+
+def smoke(directory: Path, version: str, target: str) -> None:
+    name = archive_name(version, target)
+    path = directory / name
+    sidecar = directory / f"{name}.sha256"
+    expected_checksum = f"{digest(path)}  {name}\n"
+    if sidecar.exists() and sidecar.read_bytes() != expected_checksum.encode("ascii"):
+        raise SystemExit(f"checksum mismatch for {name}")
+    try:
+        check_members(path, version, target)
+    except (
+        OSError,
+        EOFError,
+        tarfile.TarError,
+        zipfile.BadZipFile,
+        RuntimeError,
+        ValueError,
+        zlib.error,
+    ) as error:
+        raise SystemExit(f"invalid native CLI archive {name}: {error}") from error
+
+    with tempfile.TemporaryDirectory(prefix="baozi-cli-smoke-") as temporary:
+        # Resolve symlinks (e.g. macOS /var -> /private/var) because baozi session
+        # rejects symlink components in session paths.
+        root = Path(temporary).resolve()
+        extract_dir = root / "extract"
+        extract_dir.mkdir()
+        if path.suffix == ".zip":
+            with zipfile.ZipFile(path) as packed:
+                packed.extractall(extract_dir)
+        else:
+            with tarfile.open(path, "r:gz") as packed:
+                packed.extractall(extract_dir, filter="data")
+
+        binary = extract_dir / wrapper_name(version, target) / executable_name(target)
+        if not binary.is_file():
+            raise SystemExit(f"smoke: extracted archive is missing {binary}")
+        if os.name == "posix":
+            binary.chmod(0o755)
+
+        def run_cli(*cli_args: str) -> str:
+            result = subprocess.run(
+                [str(binary), *cli_args],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            if result.returncode != 0:
+                raise SystemExit(
+                    f"smoke: baozi {' '.join(cli_args)} failed ({result.returncode}): "
+                    f"{result.stderr.strip() or result.stdout.strip()}"
+                )
+            return result.stdout
+
+        reported = run_cli("--version").strip()
+        if reported != f"baozi {version}":
+            raise SystemExit(f"smoke: expected 'baozi {version}', got {reported!r}")
+
+        primer = json.loads(run_cli("describe", "primer", "--json"))
+        if not isinstance(primer.get("primer"), str) or not primer["primer"].strip():
+            raise SystemExit("smoke: describe primer --json returned empty primer")
+
+        work = root / "work"
+        work.mkdir()
+        recipe = work / "part.bzi"
+        recipe.write_text(SMOKE_FIXTURE, encoding="utf-8", newline="\n")
+        session_dir = work / "sess"
+        out_glb = work / "out.glb"
+
+        check_doc = json.loads(run_cli("check", str(recipe), "--json"))
+        if check_doc.get("passed") is not True:
+            raise SystemExit(f"smoke: check failed: {check_doc!r}")
+
+        apply_doc = json.loads(
+            run_cli("session", "apply", str(recipe), "--init", "--session", str(session_dir), "--json")
+        )
+        if apply_doc.get("committed") is not True:
+            raise SystemExit(f"smoke: session apply failed: {apply_doc!r}")
+
+        run_cli("session", "build", "--session", str(session_dir), "--out", str(out_glb), "--json")
+        if not out_glb.is_file() or out_glb.read_bytes()[:4] != b"glTF":
+            raise SystemExit("smoke: session build did not produce a valid GLB header")
+
+        inspect_doc = json.loads(run_cli("inspect", str(out_glb), "--json"))
+        if inspect_doc.get("format") != "gltf" or inspect_doc.get("counts", {}).get("triangles", 0) <= 0:
+            raise SystemExit(f"smoke: inspect out.glb unexpected payload: {inspect_doc!r}")
+
+        mcp_requests = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": "init",
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": MCP_PROTOCOL_VERSION,
+                            "capabilities": {},
+                            "clientInfo": {"name": "baozi-smoke", "version": "1"},
+                        },
+                    }
+                ),
+                json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                json.dumps({"jsonrpc": "2.0", "id": "tools", "method": "tools/list", "params": {}}),
+            ]
+        ) + "\n"
+        mcp = subprocess.run(
+            [str(binary), "mcp", "--session", str(session_dir)],
+            input=mcp_requests.encode("utf-8"),
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        if mcp.returncode != 0:
+            raise SystemExit(
+                f"smoke: baozi mcp failed ({mcp.returncode}): {mcp.stderr.decode('utf-8', 'replace').strip()}"
+            )
+        frames = [line for line in mcp.stdout.splitlines(keepends=True) if line.strip()]
+        if len(frames) != 2:
+            raise SystemExit(f"smoke: expected 2 MCP response frames, got {len(frames)}")
+        init_res = json.loads(frames[0])
+        if init_res.get("result", {}).get("protocolVersion") != MCP_PROTOCOL_VERSION:
+            raise SystemExit(f"smoke: unexpected MCP initialize response: {init_res!r}")
+        if len(frames[1]) > MAX_MCP_TOOLS_BYTES:
+            raise SystemExit(
+                f"smoke: MCP tools/list frame exceeds {MAX_MCP_TOOLS_BYTES} bytes ({len(frames[1])})"
+            )
+        tools_res = json.loads(frames[1])
+        names = [tool.get("name") for tool in tools_res.get("result", {}).get("tools", [])]
+        if names != ["edit", "history", "query", "build"]:
+            raise SystemExit(f"smoke: unexpected MCP tools/list order: {names!r}")
+
+
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", default="", help="release tag to verify against Cargo.toml")
     commands = parser.add_subparsers(dest="action", required=True)
@@ -250,7 +448,11 @@ def main() -> None:
     package.add_argument("binary", type=Path)
     verify_command = commands.add_parser("verify")
     verify_command.add_argument("directory", type=Path)
-    args = parser.parse_args()
+    smoke_command = commands.add_parser("smoke")
+    smoke_command.add_argument("directory", type=Path)
+    smoke_command.add_argument("target", choices=TARGETS)
+    commands.add_parser("check-binstall")
+    args = parser.parse_args(argv)
     with (ROOT / "Cargo.toml").open("rb") as stream:
         version = tomllib.load(stream)["workspace"]["package"]["version"]
     version_tuple(version)
@@ -258,8 +460,13 @@ def main() -> None:
         raise SystemExit(f"release tag {args.tag!r} does not match the workspace version {version}")
     if args.action == "archive":
         archive(args.directory, version, args.target, args.binary)
-    else:
+    elif args.action == "verify":
         verify(args.directory, version)
+    elif args.action == "smoke":
+        smoke(args.directory, version, args.target)
+    elif args.action == "check-binstall":
+        check_binstall_metadata(version)
+        print(f"Verified cargo-binstall metadata for all {len(TARGETS)} targets at v{version}")
 
 
 if __name__ == "__main__":

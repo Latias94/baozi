@@ -611,5 +611,31 @@ class CodecNoticeTests(unittest.TestCase):
                     self.assertIn(f"\n--- {filename} ---\nPackaged {filename} terms\n", bundle)
 
 
+class BinstallMetadataTests(unittest.TestCase):
+    def test_live_binstall_metadata_matches_all_release_targets(self):
+        with (package_cli.ROOT / "Cargo.toml").open("rb") as stream:
+            import tomllib
+            version = tomllib.load(stream)["workspace"]["package"]["version"]
+        package_cli.check_binstall_metadata(version)
+
+    def test_binstall_metadata_rejects_mismatched_windows_format(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "Cargo.toml").write_text(
+            '[workspace.package]\nrepository = "https://github.com/Latias94/baozi"\n',
+            encoding="utf-8",
+        )
+        cli = root / "crates/baozi-cli"
+        cli.mkdir(parents=True)
+        (cli / "Cargo.toml").write_text(
+            '[package.metadata.binstall]\n'
+            'pkg-url = "{ repo }/releases/download/v{ version }/baozi-{ version }-{ target }{ archive-suffix }"\n'
+            'bin-dir = "baozi-{ version }-{ target }/{ bin }{ binary-ext }"\n'
+            'pkg-fmt = "tgz"\n',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(SystemExit, "x86_64-pc-windows-msvc"):
+            package_cli.check_binstall_metadata("0.2.1", root=root)
+
+
 if __name__ == "__main__":
     unittest.main()

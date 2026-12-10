@@ -1,9 +1,21 @@
 # Trusted Publishing (OIDC) Setup Guide
 
 Baozi provides dedicated, zero-secret GitHub Actions workflows for **OIDC Trusted Publishing**
-across all three package ecosystems. Every publish workflow defaults to `dry_run: true` and is
-manually triggered via `workflow_dispatch` so a normal `main` push or local `0.1.0` rehearsal
-never publishes unexpectedly.
+across all three package ecosystems. Keep `publish-crates.yml`, `publish-pypi.yml`, and
+`publish-npm.yml` as top-level owner workflows (do not wrap them behind `workflow_call`, as OIDC
+Trusted Publishers bind directly to the top-level workflow filename and GitHub Environment).
+
+- **Standard tag release (verify-first):** First run read-only **Actions -> Release Preflight**
+  (`release-preflight.yml`) on the candidate commit and confirm the `preflight-evidence.json`
+  receipt. Then push the annotated tag `vX.Y.Z` (`git tag -a vX.Y.Z <sha> && git push origin vX.Y.Z`).
+  The tag push triggers `publish-crates.yml`, `publish-pypi.yml`, `publish-npm.yml`, and
+  `release.yml` in parallel; `release.yml` builds and natively smoke-tests all 4 CLI archives,
+  waits for independent public readback across crates.io (25 crates), PyPI, and npm, attests
+  SLSA build provenance, and creates the public GitHub Release with `CHANGELOG.md` notes as the
+  **final atomic step**.
+- **Manual rehearsal / idempotent recovery:** Every publish workflow also supports
+  `workflow_dispatch` defaulting to `dry_run: true`, skipping already-published artifacts when
+  re-run live.
 
 ## Workflows & GitHub Environments
 

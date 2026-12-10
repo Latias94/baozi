@@ -159,10 +159,27 @@ fn packing_is_delivery_only_and_dry_run_matches_publication() {
         )
     };
     let legacy = run(&["--dry-run"]);
-    // Pin the unpacked GLB key for this literal unit box.
+    // Pin the unpacked GLB build key formula (options + version-bound kernel key) for this literal unit box.
+    let empty_deps = std::collections::BTreeMap::new();
+    let expected_compiled_key = baozi::model::recipe::compute_build_key(
+        legacy["recipe_digest"].as_str().unwrap(),
+        &empty_deps,
+        "CompileOptions { default_engine: Auto, validate_f32_export_precision: true, smooth_angle_deg: 45.0, check_coarse_overlap: false };csg=true",
+    );
+    let expected_delivery_options = json!({
+        "format": "glb",
+        "target": null,
+        "normal_handedness": "opengl",
+        "strict": false,
+    })
+    .to_string();
     assert_eq!(
         legacy["build_key"],
-        "f0c9d63f5ad12a7e37eb52a7274e3ac838cb513611ba5dcae1a828212fafa88a"
+        baozi::model::recipe::compute_build_key(
+            &expected_compiled_key,
+            &empty_deps,
+            &expected_delivery_options,
+        )
     );
     let dry = |flags: &[&str]| run(&[&["--dry-run", "--pack-uvs"], flags].concat());
     let default = dry(&[]);

@@ -37,7 +37,9 @@ only a separate `yank` credential scoped to `baozi` and subject to its own TTL.
 
 - [ ] Build the default and `preview` WASM packages, native CLI, and Python wheel from the
   candidate checkout. Run the default package's edge test with the pinned `workerd` used by the
-  [bindings workflow](../../.github/workflows/bindings.yml), then run four-runtime parity from the
+  [CI workflow](../../.github/workflows/ci.yml) (`wasm` job) and
+  [Release Preflight workflow](../../.github/workflows/release-preflight.yml), then run
+  four-runtime parity from the
   repository root. Set the paths to the candidate binary, the interpreter with the candidate
   wheel installed, and the pinned `workerd` executable. Archive the report with the release
   evidence and check `status: "qualified"`, `qualified: true`, and all six comparisons.

@@ -1,6 +1,9 @@
 name: Publish Rust Crates (OIDC)
 
 on:
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -22,7 +25,7 @@ on:
         description: "Verify and publish the standalone baozi-bevy adapter (Rust 1.97.1)"
         type: boolean
         required: true
-        default: false
+        default: true
 
 concurrency:
   group: publish-crates-${{ github.ref }}
@@ -38,7 +41,7 @@ env:
 jobs:
   verify:
     name: Verify lockstep packages and consumer checks
-    if: ${{ inputs.publish_workspace }}
+    if: ${{ github.event_name == 'push' || inputs.publish_workspace }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -53,17 +56,25 @@ jobs:
           toolchain: 1.97.1
           targets: wasm32-unknown-unknown
           cache-key: linux-msrv
-      - name: Verify workspace hygiene and version alignment
+      - name: Verify workspace hygiene and release version alignment
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           python3 scripts/check_hygiene.py
           python3 scripts/check_registry_state.py --draft
+          if [[ "$REF_TYPE" == "tag" ]]; then
+            python3 scripts/release_version.py check --version "$REF_NAME" --check-locks
+          else
+            python3 scripts/release_version.py check --check-locks
+          fi
       - name: Package all 24 lockstep crates and verify consumer readback
         run: cargo run --locked -p ci -- package --toolchain 1.97.1
 
   publish:
     name: Publish 24 crates to crates.io via Trusted Publishing
     needs: verify
-    if: ${{ inputs.publish_workspace }}
+    if: ${{ github.event_name == 'push' || inputs.publish_workspace }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment:
@@ -86,7 +97,8 @@ jobs:
       - name: Check ref and release version
         id: meta
         env:
-          DRY_RUN: ${{ inputs.dry_run }}
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         run: |
@@ -98,12 +110,12 @@ jobs:
           fi
       - name: Authenticate with crates.io via OIDC Trusted Publishing
         id: crates_auth
-        if: ${{ !inputs.dry_run }}
+        if: ${{ github.event_name == 'push' || !inputs.dry_run }}
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
       - name: Publish lockstep release train in dependency order
         env:
-          DRY_RUN: ${{ inputs.dry_run }}
-          SKIP_PUBLISHED: ${{ inputs.skip_already_published }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          SKIP_PUBLISHED: ${{ github.event_name == 'push' || inputs.skip_already_published }}
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
           CARGO_REGISTRY_TOKEN: ${{ steps.crates_auth.outputs.token }}
         run: |
@@ -158,7 +170,7 @@ jobs:
           def wait_until_indexed(crate: str, target_version: str, timeout_seconds: int = 180) -> None:
               deadline = time.monotonic() + timeout_seconds
               while time.monotonic() < deadline:
-                  if is_published(crate, target_version) and is_in_sparse_index(crate, target_version):
+                  if is_in_sparse_index(crate, target_version) and is_published(crate, target_version):
                       return
                   time.sleep(5)
               raise SystemExit(f"Timed out waiting for {crate} {target_version} in crates.io sparse index")
@@ -184,7 +196,7 @@ jobs:
 
   verify-bevy:
     name: Verify standalone baozi-bevy adapter (Rust 1.97.1)
-    if: ${{ inputs.publish_bevy }}
+    if: ${{ github.event_name == 'push' || inputs.publish_bevy }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -226,7 +238,11 @@ jobs:
   publish-bevy:
     name: Publish baozi-bevy to crates.io via Trusted Publishing
     needs: [verify-bevy, publish]
-    if: ${{ always() && inputs.publish_bevy && needs.verify-bevy.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped') }}
+    if: >-
+      always()
+      && (github.event_name == 'push' || inputs.publish_bevy)
+      && needs.verify-bevy.result == 'success'
+      && (needs.publish.result == 'success' || needs.publish.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment:
@@ -264,12 +280,12 @@ jobs:
           PY
       - name: Authenticate with crates.io via OIDC Trusted Publishing
         id: crates_auth
-        if: ${{ !inputs.dry_run }}
+        if: ${{ github.event_name == 'push' || !inputs.dry_run }}
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
       - name: Publish baozi-bevy
         env:
-          DRY_RUN: ${{ inputs.dry_run }}
-          SKIP_PUBLISHED: ${{ inputs.skip_already_published }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          SKIP_PUBLISHED: ${{ github.event_name == 'push' || inputs.skip_already_published }}
           BEVY_VERSION: ${{ steps.meta.outputs.version }}
           BAOZI_VERSION: ${{ steps.meta.outputs.baozi_version }}
           CARGO_REGISTRY_TOKEN: ${{ steps.crates_auth.outputs.token }}
@@ -322,7 +338,7 @@ jobs:
           def wait_until_indexed(crate: str, target_version: str, timeout_seconds: int = 180) -> None:
               deadline = time.monotonic() + timeout_seconds
               while time.monotonic() < deadline:
-                  if is_published(crate, target_version) and is_in_sparse_index(crate, target_version):
+                  if is_in_sparse_index(crate, target_version) and is_published(crate, target_version):
                       return
                   time.sleep(5)
               raise SystemExit(f"Timed out waiting for {crate} {target_version} in crates.io sparse index")
@@ -357,3 +373,9 @@ jobs:
           wait_until_indexed("baozi-bevy", version)
           print(f"Published and verified baozi-bevy {version} on crates.io")
           PY
+      - name: Confirm public crates.io readback for all 25 crates
+        if: ${{ github.event_name == 'push' || (!inputs.dry_run && inputs.publish_workspace) }}
+        working-directory: .
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: python3 scripts/wait_registry_readback.py --version "$VERSION" --crates --timeout 300 --interval 10

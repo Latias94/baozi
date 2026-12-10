@@ -1,19 +1,6 @@
 name: Deploy GitHub Pages
 
 on:
-  pull_request:
-    paths:
-      - "web/**"
-      - "crates/**"
-      - "Cargo.toml"
-      - "deny.toml"
-      - "LICENSE-APACHE"
-      - "fuzz/corpus/**"
-      - "scripts/licenses/**"
-      - "scripts/bundle_cli_licenses.py"
-      - ".github/workflows/pages.yml"
-      - ".github/actions/**"
-  merge_group:
   push:
     branches: [main]
     paths:

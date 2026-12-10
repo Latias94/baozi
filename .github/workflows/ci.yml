@@ -2,32 +2,16 @@ name: CI
 
 on:
   pull_request:
-    paths-ignore:
-      - "**/*.md"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/PULL_REQUEST_TEMPLATE.md"
-      - ".github/workflows/publish-*.yml"
-      - ".github/workflows/release.yml"
-      - ".github/workflows/fuzz.yml"
-      - ".github/workflows/scale.yml"
-      - ".github/workflows/wild-corpus.yml"
-      - ".github/workflows/update-caches.yml"
-      - ".github/workflows/workflow-security.yml"
   merge_group:
   push:
     branches: [main]
-    paths-ignore:
-      - "**/*.md"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/PULL_REQUEST_TEMPLATE.md"
-      - ".github/workflows/publish-*.yml"
-      - ".github/workflows/release.yml"
-      - ".github/workflows/fuzz.yml"
-      - ".github/workflows/scale.yml"
-      - ".github/workflows/wild-corpus.yml"
-      - ".github/workflows/update-caches.yml"
-      - ".github/workflows/workflow-security.yml"
   workflow_dispatch:
+    inputs:
+      all_owners:
+        description: "Run all CI owners regardless of git diff"
+        type: boolean
+        required: false
+        default: true
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -42,8 +26,76 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  ci-plan:
+    name: Compute path-aware CI plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      lints: ${{ steps.plan.outputs.lints }}
+      core: ${{ steps.plan.outputs.core }}
+      workflow: ${{ steps.plan.outputs.workflow }}
+      python: ${{ steps.plan.outputs.python }}
+      wasm: ${{ steps.plan.outputs.wasm }}
+      bevy: ${{ steps.plan.outputs.bevy }}
+      web: ${{ steps.plan.outputs.web }}
+      reason: ${{ steps.plan.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - name: Route changed paths to CI owners
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha || '' }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha || '' }}
+          PUSH_BEFORE: ${{ github.event.before || '' }}
+          PUSH_AFTER: ${{ github.event.after || '' }}
+          ALL_OWNERS: ${{ inputs.all_owners || false }}
+        run: |
+          args=(--event "$EVENT_NAME" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY")
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            args+=(--base "$PR_BASE" --head "$PR_HEAD")
+          elif [[ "$EVENT_NAME" == "push" ]]; then
+            args+=(--base "$PUSH_BEFORE" --head "$PUSH_AFTER")
+          fi
+          if [[ "$ALL_OWNERS" == "true" ]]; then
+            args+=(--all-owners)
+          fi
+          python3 scripts/ci_plan.py "${args[@]}"
+
+  workflow-analysis:
+    name: Workflow lint & security (actionlint + zizmor)
+    needs: ci-plan
+    if: needs.ci-plan.outputs.workflow == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install and run actionlint
+        run: |
+          archive="$RUNNER_TEMP/actionlint_1.7.7_linux_amd64.tar.gz"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz" -o "$archive"
+          echo "023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" .github/workflows/*.yml
+      - name: Audit GitHub Actions workflows with zizmor
+        uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
+        with:
+          advanced-security: false
+          annotations: true
+          min-severity: medium
+
   lints:
-    name: Rust, Python, licenses, and workflow lints
+    name: Rust, Python, versions, and license lints
+    needs: ci-plan
+    if: needs.ci-plan.outputs.lints == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -60,11 +112,15 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.13"
+      - run: python3 scripts/release_version.py check
+      - run: python3 scripts/package_cli.py check-binstall
       - run: cargo run --locked -p ci -- lints
       - run: cargo run --locked -p ci -- licenses
 
   test-linux:
     name: Linux tests and headless Vulkan rendering
+    needs: ci-plan
+    if: needs.ci-plan.outputs.core == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -91,6 +147,8 @@ jobs:
 
   compile-portable:
     name: Minimal, standalone, and WASM configurations
+    needs: ci-plan
+    if: needs.ci-plan.outputs.core == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -107,6 +165,8 @@ jobs:
 
   corpus-fidelity:
     name: Pinned asset fidelity and Khronos glTF Validator
+    needs: ci-plan
+    if: needs.ci-plan.outputs.core == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -148,6 +208,8 @@ jobs:
 
   openusd-cohort:
     name: OpenUSD downstream cohort
+    needs: ci-plan
+    if: needs.ci-plan.outputs.core == 'true'
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -164,3 +226,319 @@ jobs:
           --test downstream_validators -- openusd_validates_the_complete_cohort
         env:
           BAOZI_REQUIRE_USDCHECKER: "1"
+
+  wasm:
+    name: Standalone npm package (Rust ${{ matrix.toolchain }})
+    needs: ci-plan
+    if: needs.ci-plan.outputs.wasm == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_BUILD_JOBS: "2"
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ${{ fromJSON((github.event_name == 'pull_request' && '["stable"]') || '["1.97.1", "stable"]') }}
+    defaults:
+      run:
+        working-directory: bindings/baozi-wasm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+          workspaces: bindings/baozi-wasm
+          cache-key: bindings-wasm
+          tools: wasm-pack,cargo-deny@0.20.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.npm
+          key: npm-bindings-${{ runner.os }}-${{ hashFiles('bindings/baozi-wasm/package-lock.json') }}
+      - run: cargo deny --locked --all-features --config ../../deny.toml check
+      - run: cargo fmt -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets --target wasm32-unknown-unknown --features preview -- -D warnings
+      - run: cargo clippy --locked --all-targets --target wasm32-unknown-unknown --features preview,model-csg -- -D warnings
+      - run: cargo test --locked --features preview
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm run test:types
+      - run: npm test
+      - name: Verify the npm tarball contents
+        run: |
+          set -o pipefail
+          npm pack --dry-run --json | node -e '
+            const assert = require("node:assert/strict");
+            const { readFileSync } = require("node:fs");
+            const [pack] = JSON.parse(readFileSync(0, "utf8"));
+            const files = new Set(pack.files.map(({ path }) => path));
+            for (const path of [
+              "LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md",
+              "dist/index.js", "dist/index.d.ts", "dist/bundler.js", "dist/web.js", "dist/node.js",
+              "dist/workerd.js", "dist/workerd.d.ts",
+              "dist/wasm/baozi_wasm_bg.wasm", "dist/wasm/baozi_wasm_bg.js",
+              ...["bundler", "web", "nodejs"].map(target => "dist/wasm/" + target + "/baozi_wasm.js"),
+            ]) {
+              assert(files.has(path), "Missing npm package file: " + path);
+            }
+            assert.equal([...files].filter(path => path.endsWith(".wasm")).length, 1);
+          '
+      - name: Build and test all opt-in WASM flavors
+        env:
+          BAOZI_WASM_FLAVORS: session,preview,preview-csg
+        run: |
+          for flavor in session preview preview-csg; do
+            node scripts/build.mjs --flavor "$flavor"
+          done
+          node --test test/session_memory.mjs
+      - name: Test the default package in workerd
+        if: github.event_name != 'pull_request' && matrix.toolchain == 'stable'
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/workerd-linux-64-1.20260815.1.tgz"
+          curl --fail --silent --show-error --location --proto '=https' \
+            https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-1.20260815.1.tgz \
+            --output "$archive"
+          expected='MuqKIHPo0Qyo8MZMmy0lP2B5PeAL7f4T9Fu4Usk3QdbV4JIrKG/OoybN3Ign7m/Dff+L1Oo/ZHydB+hEg1ueFw=='
+          actual=$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)
+          test "$actual" = "$expected"
+          tar -xOzf "$archive" package/bin/workerd > "$RUNNER_TEMP/workerd"
+          chmod +x "$RUNNER_TEMP/workerd"
+          WORKERD_BIN="$RUNNER_TEMP/workerd" npm run test:workerd-runtime
+
+  python:
+    name: Standalone Python package (Python ${{ matrix.entry.python }}, Rust ${{ matrix.entry.toolchain }})
+    needs: ci-plan
+    if: needs.ci-plan.outputs.python == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CARGO_BUILD_JOBS: "2"
+    strategy:
+      fail-fast: false
+      matrix:
+        entry: ${{ fromJSON((github.event_name == 'pull_request' && '[{"python":"3.13","toolchain":"stable"}]') || '[{"python":"3.13","toolchain":"stable"},{"python":"3.9","toolchain":"1.97.1"}]') }}
+    defaults:
+      run:
+        working-directory: bindings/baozi-python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.entry.python }}
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ matrix.entry.toolchain }}
+          components: rustfmt, clippy
+          workspaces: bindings/baozi-python
+          cache-key: bindings-python
+          cache-env-vars: CARGO CC CFLAGS CXX CMAKE RUST PYO3
+          tools: cargo-deny@0.20.2
+        env:
+          PYO3_PYTHON: python${{ matrix.entry.python }}
+      - run: cargo deny --locked --all-features --config ../../deny.toml check
+      - run: cargo fmt -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --lib --features extension-module -- -D warnings
+      - run: cargo test --locked
+      - name: Build the release wheel
+        run: |
+          python -m pip install 'maturin>=1.9,<2'
+          python -m compileall -q python/baozi3d
+          maturin build --release --locked --out dist
+      - name: Verify the wheel contents and metadata
+        run: |
+          python - <<'PY'
+          from email.parser import BytesParser
+          from pathlib import Path
+          import re
+          from zipfile import ZipFile
+
+          (wheel,) = Path("dist").glob("*.whl")
+          assert wheel.name.startswith("baozi3d-"), wheel.name
+          assert "-cp39-abi3-" in wheel.name, wheel.name
+          with ZipFile(wheel) as archive:
+              files = set(archive.namelist())
+              bytecode = sorted(
+                  path for path in files
+                  if path.endswith((".pyc", ".pyo")) or "/__pycache__/" in path
+              )
+              assert not bytecode, f"Unexpected Python bytecode: {bytecode}"
+              (metadata_path,) = (path for path in files if path.endswith(".dist-info/METADATA"))
+              metadata = BytesParser().parsebytes(archive.read(metadata_path))
+              assert metadata["Name"] == "baozi3d", metadata["Name"]
+              requirements = metadata.get_all("Requires-Dist", [])
+              assert any(re.match(r"^numpy(?:\s|[<>=!~;(]|$)", value, re.I)
+                         for value in requirements), requirements
+              licenses = metadata_path.removesuffix("METADATA") + "licenses/"
+              required = {"baozi3d/py.typed", "baozi3d/_baozi3d.pyi"}
+              required.update(licenses + name for name in ("LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md"))
+              assert required <= files, f"Missing wheel files: {sorted(required - files)}"
+          PY
+      - name: Test the installed wheel
+        env:
+          NUMPY_REQUIREMENT: ${{ matrix.entry.python == '3.9' && 'numpy>=1.26,<2' || 'numpy>=2,<3' }}
+        run: |
+          python -m venv .venv
+          source .venv/bin/activate
+          python -m pip install "$NUMPY_REQUIREMENT" 'pytest>=8,<9' dist/*.whl
+          python -m pytest
+      - name: Verify the PEP 561 stubs
+        run: |
+          source .venv/bin/activate
+          python -m pip install 'mypy>=1.15,<2'
+          python -m mypy --strict tests/type_smoke.py
+          python -m mypy.stubtest baozi3d
+
+  bevy:
+    name: Standalone Bevy integration (${{ matrix.toolchain }})
+    needs: ci-plan
+    if: needs.ci-plan.outputs.bevy == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ${{ fromJSON((github.event_name == 'pull_request' && '["1.97.1"]') || '["1.97.1", "stable"]') }}
+    defaults:
+      run:
+        working-directory: integrations/baozi-bevy
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          components: clippy, rustfmt
+          workspaces: integrations/baozi-bevy
+          cache-key: bevy-${{ matrix.toolchain }}
+          tools: cargo-nextest
+      - run: cargo fmt -- --check
+      - run: cargo clippy --locked --lib --no-default-features -- -D warnings
+      - run: cargo clippy --locked --lib --no-default-features --features format-fbx,format-usd -- -D warnings
+      - run: cargo clippy --locked --all-targets --all-features --features bevy/debug_glam_assert -- -D warnings
+      - run: cargo check --locked --examples --all-features
+      - run: cargo nextest run --locked --lib --no-default-features
+      - run: cargo nextest run --locked --lib --no-default-features --features format-fbx,format-usd
+      - name: Test the integration and downstream GLB loading
+        run: cargo nextest run --locked --all-features --features bevy/debug_glam_assert
+      - run: cargo doc --locked --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+
+  web-check:
+    name: Web workbench offline check
+    needs: ci-plan
+    if: needs.ci-plan.outputs.web == 'true' && github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: npm-cache
+        with:
+          path: ~/.npm
+          key: npm-pages-${{ runner.os }}-${{ hashFiles('web/demo/app/package-lock.json') }}
+      - name: Read the locked wasm-bindgen CLI version
+        id: wasm-bindgen
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import re
+          import tomllib
+
+          with open("web/demo/wasm/Cargo.lock", "rb") as stream:
+              (version,) = (pkg["version"] for pkg in tomllib.load(stream)["package"]
+                            if pkg["name"] == "wasm-bindgen")
+          if not re.fullmatch(r"\d+\.\d+\.\d+", version, re.ASCII):
+              raise SystemExit(f"Unsupported wasm-bindgen version: {version!r}")
+          print(f"version={version}")
+          PY
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+          workspaces: web/demo/wasm
+          cache-key: pages-wasm
+          tools: wasm-pack,cargo-deny@0.20.2,wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+      - working-directory: web/demo/wasm
+        run: cargo deny --locked --all-features --config ../../../deny.toml check
+      - run: cargo test --locked --manifest-path web/demo/wasm/Cargo.toml
+      - working-directory: web/demo/wasm
+        run: cargo fetch --locked --target wasm32-unknown-unknown
+      - if: steps.npm-cache.outputs.cache-hit != 'true'
+        working-directory: web/demo/app
+        run: npm ci --ignore-scripts
+      - run: python3 web/build_pages.py --locked --ci --offline
+      - working-directory: web/demo/app
+        run: npm test
+
+  ci-gate:
+    name: CI Gate
+    needs:
+      - ci-plan
+      - workflow-analysis
+      - lints
+      - test-linux
+      - compile-portable
+      - corpus-fidelity
+      - openusd-cohort
+      - wasm
+      - python
+      - bevy
+      - web-check
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Aggregate CI owner results
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          PLAN_REASON: ${{ needs.ci-plan.outputs.reason }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          failed = [name for name, info in sorted(needs.items()) if info.get("result") not in ("success", "skipped")]
+          lines = [
+              "### CI Gate Summary",
+              "",
+              f"- **Plan:** {os.environ.get('PLAN_REASON', 'unknown')}",
+              "",
+              "| Job | Result |",
+              "| --- | --- |",
+          ]
+          for name, info in sorted(needs.items()):
+              lines.append(f"| `{name}` | `{info.get('result')}` |")
+          summary = "\n".join(lines) + "\n"
+          print(summary)
+          if summary_path := os.environ.get("GITHUB_STEP_SUMMARY"):
+              with open(summary_path, "a", encoding="utf-8") as stream:
+                  stream.write(summary)
+          if failed:
+              print(f"CI gate failed due to: {', '.join(failed)}", file=sys.stderr)
+              sys.exit(1)
+          PY
