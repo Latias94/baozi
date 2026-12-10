@@ -124,7 +124,7 @@ fn scaled_triangle_area_3d(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> (f64, i32) 
     (x.hypot(y).hypot(z), exp.saturating_mul(2))
 }
 
-pub(super) struct Island {
+pub(in crate::passes) struct Island {
     pub group: usize,
     pub bounds: Bounds,
     pub density: f64,
@@ -134,6 +134,17 @@ pub(super) struct Island {
 }
 
 impl Island {
+    pub(in crate::passes) fn from_weighted_bounds(bounds: Bounds, density: f64) -> Self {
+        Self {
+            group: 0,
+            bounds,
+            density,
+            density_exp2: 0,
+            area_uv: 0.0,
+            area_3d: ScaledSum::default(),
+        }
+    }
+
     pub fn extent_shifted(&self, ref_exp2: i32) -> [f64; 2] {
         let shift = self.density_exp2.saturating_sub(ref_exp2);
         self.bounds
@@ -143,7 +154,7 @@ impl Island {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Bounds {
+pub(in crate::passes) struct Bounds {
     pub min: [f64; 2],
     pub max: [f64; 2],
 }

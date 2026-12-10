@@ -12,10 +12,10 @@ pub(super) fn exhausted(limit: &str) -> PostProcessError {
     PostProcessError::invalid(format!("UV packing budget exhausted ({limit})"))
 }
 
-pub(super) struct Work<'a, 'ctx> {
+pub(in crate::passes) struct Work<'a, 'ctx> {
     pub limits: UvPackLimits,
     pub context: &'a PassContext<'ctx>,
-    comparisons: Cell<usize>,
+    pub(in crate::passes) comparisons: Cell<usize>,
     scratch: Cell<usize>,
 }
 
@@ -116,7 +116,7 @@ impl<'a, 'ctx> Work<'a, 'ctx> {
     }
 }
 
-pub(super) struct Charge<'a> {
+pub(in crate::passes) struct Charge<'a> {
     total: &'a Cell<usize>,
     bytes: usize,
 }
@@ -133,7 +133,7 @@ impl Drop for Charge<'_> {
     }
 }
 
-pub(super) struct Buffer<'a, T> {
+pub(in crate::passes) struct Buffer<'a, T> {
     values: Vec<T>,
     allocation: Charge<'a>,
     limit: usize,

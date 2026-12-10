@@ -1,5 +1,6 @@
 //! Compare filesystem destinations, including aliases and planned files that do not exist yet.
 
+use std::collections::HashSet;
 use std::fs::{self, Metadata};
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -95,6 +96,126 @@ impl FileIdentity {
     pub(super) fn aliases(&self, other: &Self) -> bool {
         self.keys()
             .any(|key| other.keys().any(|other| key == other))
+    }
+}
+
+pub(super) struct ProtectedInputs(Vec<ProtectedInput>);
+
+struct ProtectedInput {
+    requested: PathBuf,
+    initial: FileIdentity,
+    #[cfg(windows)]
+    initial_file: Option<fs::File>,
+}
+
+impl ProtectedInputs {
+    pub(super) fn snapshot<'a>(inputs: impl IntoIterator<Item = &'a Path>) -> io::Result<Self> {
+        let mut protected = Vec::new();
+        for path in inputs {
+            let initial = FileIdentity::read(path)?;
+            #[cfg(windows)]
+            let initial_file = initial
+                .metadata
+                .as_ref()
+                .filter(|metadata| metadata.is_file())
+                .map(|_| fs::File::open(&initial.path))
+                .transpose()?;
+            protected.push(ProtectedInput {
+                requested: path.to_owned(),
+                initial,
+                #[cfg(windows)]
+                initial_file,
+            });
+        }
+        Ok(Self(protected))
+    }
+
+    pub(super) fn check_outputs<'a>(
+        &self,
+        outputs: impl IntoIterator<Item = &'a Path>,
+    ) -> io::Result<()> {
+        let current = self
+            .0
+            .iter()
+            .map(|input| FileIdentity::read(&input.requested))
+            .collect::<io::Result<Vec<_>>>()?;
+        let input_keys: HashSet<_> = self
+            .0
+            .iter()
+            .map(|input| &input.initial)
+            .chain(&current)
+            .flat_map(FileIdentity::keys)
+            .collect();
+        for path in outputs {
+            let output = FileIdentity::read_output(path)?;
+            let collision = || {
+                io::Error::other(format!(
+                    "refusing to overwrite input with output {}",
+                    path.display()
+                ))
+            };
+            if output.keys().any(|key| input_keys.contains(&key))
+                || output
+                    .path
+                    .ancestors()
+                    .skip(1)
+                    .any(|parent| input_keys.contains(&FileKey::Path(path_key(parent))))
+            {
+                return Err(collision());
+            }
+            #[cfg(windows)]
+            for (input, current) in self.0.iter().zip(&current) {
+                if windows_hardlink_alias(&output, &input.initial, input.initial_file.as_ref())?
+                    || windows_hardlink_alias(&output, current, None)?
+                {
+                    return Err(collision());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn windows_hardlink_alias(
+    output: &FileIdentity,
+    input: &FileIdentity,
+    saved: Option<&fs::File>,
+) -> io::Result<bool> {
+    use std::os::windows::fs::MetadataExt as _;
+
+    let saved_metadata = saved.map(fs::File::metadata).transpose()?;
+    let Some((dest, source)) = output
+        .metadata
+        .as_ref()
+        .zip(saved_metadata.as_ref().or(input.metadata.as_ref()))
+    else {
+        return Ok(false);
+    };
+    if !dest.is_file()
+        || !source.is_file()
+        || dest.file_size() != source.file_size()
+        || dest.creation_time() != source.creation_time()
+        || dest.last_write_time() != source.last_write_time()
+    {
+        return Ok(false);
+    }
+    let dest = fs::File::open(&output.path)?;
+    let opened;
+    let source = if let Some(file) = saved {
+        file
+    } else {
+        opened = fs::File::open(&input.path)?;
+        &opened
+    };
+    dest.try_lock_shared()?;
+    match source.try_lock() {
+        Ok(()) => {
+            source.unlock()?;
+            Ok(false)
+        }
+        Err(fs::TryLockError::WouldBlock) => Ok(true),
+        Err(fs::TryLockError::Error(error)) => Err(error),
     }
 }
 

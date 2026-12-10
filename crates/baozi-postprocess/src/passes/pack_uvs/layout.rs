@@ -8,7 +8,7 @@ use super::{
 use crate::PostProcessError;
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct Rect {
+pub(in crate::passes) struct Rect {
     pub x: u32,
     pub y: u32,
     pub width: u32,
@@ -72,7 +72,7 @@ impl Rect {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct Placement {
+pub(in crate::passes) struct Placement {
     pub rect: Rect,
     pub rotated: bool,
     pub extent_px: [f64; 2],
@@ -87,7 +87,7 @@ struct Item {
     height: u32,
 }
 
-pub(super) fn pack<'a>(
+pub(in crate::passes) fn pack<'a>(
     islands: &[Island],
     pass: PackUvs,
     work: &'a Work<'_, '_>,

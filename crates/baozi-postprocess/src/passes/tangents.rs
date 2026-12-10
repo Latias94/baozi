@@ -472,7 +472,7 @@ impl FaceOrientation {
     }
 }
 
-struct MikkGeometry {
+pub(super) struct MikkGeometry {
     invert_cross: bool,
     faces: Vec<Face>,
     tangents: Vec<[f32; 4]>,
@@ -488,7 +488,7 @@ fn check_tangent_memory(needed: usize, available: usize) -> Result<(), PostProce
 }
 
 impl MikkGeometry {
-    fn new(
+    pub fn new(
         primitive: &Primitive,
         normals: &TypedAttribute<[f32; 3]>,
         uvs: &TexcoordChannel,
@@ -594,7 +594,7 @@ impl MikkGeometry {
         ))
     }
 
-    fn check_workspace(
+    pub fn check_workspace(
         &self,
         memory: usize,
         ctx: &PassContext<'_>,
@@ -643,6 +643,33 @@ impl MikkGeometry {
             .saturating_mul(largest.max(4))
             .saturating_mul(3 * size_of::<usize>());
         check_tangent_memory(needed.saturating_add(subgroup_bytes), memory)
+    }
+
+    pub fn into_strict_tangents(
+        self,
+        ctx: &PassContext<'_>,
+    ) -> Result<Vec<[f32; 4]>, PostProcessError> {
+        for (index, (face, tangents)) in self
+            .faces
+            .iter()
+            .zip(self.tangents.chunks_exact(3))
+            .enumerate()
+        {
+            checkpoint(Some(ctx), index)?;
+            for (corner, &[x, y, z, sign]) in face.corners.iter().zip(tangents) {
+                let v = [x, y, z].map(f64::from);
+                if face.orientation.sign() != Some(sign)
+                    || !v.into_iter().all(f64::is_finite)
+                    || (dot(v, v) - 1.0).abs() > 1e-4
+                    || dot(v, corner.normal.map(f64::from)).abs() > 1e-4
+                {
+                    return Err(PostProcessError::invalid(
+                        "MikkTSpace did not generate a valid frame for every projected corner",
+                    ));
+                }
+            }
+        }
+        Ok(self.tangents)
     }
 
     fn local_corner(&self, vertex: usize) -> usize {

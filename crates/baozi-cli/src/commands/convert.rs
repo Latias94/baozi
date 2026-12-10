@@ -2,6 +2,7 @@
 
 mod bake;
 mod presets;
+mod projection;
 
 use std::error::Error;
 use std::sync::Arc;
@@ -21,7 +22,8 @@ use clap::ValueEnum as _;
 use serde_json::{Value, json};
 
 use super::{
-    format_preserves_physics, importer, mating, pose, read, summary_counts, with_collision_geometry,
+    format_preserves_physics, importer, mating, paths::ProtectedInputs, pose, read, summary_counts,
+    with_collision_geometry,
 };
 use crate::cli::{
     Buffer, BuildArgs, Compression, ConvertArgs, ExportFormatArg, Images, LossPolicy,
@@ -74,6 +76,10 @@ pub(super) fn build_delivery(
         ktx2_supercompression: None,
         jpeg_quality: None,
         simplify: None,
+        project_albedo: Vec::new(),
+        project_normal: Vec::new(),
+        project_roughness: Vec::new(),
+        project_resolution: None,
         bake_frame: None,
         bake_clip: None,
         gltf_buffer: Buffer::Embedded,
@@ -90,7 +96,7 @@ pub(super) fn build_delivery(
     let options = PresetOptions::resolve(&delivery);
     delivery.warn_target_profile(options.gltf_output, context);
     (
-        options.pipeline(&delivery, limits),
+        options.pipeline(&delivery, limits, None),
         options.compress.into(),
         options.normal_handedness(&delivery),
     )
@@ -134,6 +140,7 @@ impl ConvertArgs {
     }
 
     pub(crate) fn check_flags(&self) -> Result<(), &'static str> {
+        projection::check_flags(self)?;
         if self.usd_physics_dialect != UsdPhysicsDialectArg::Core
             && !self
                 .output
@@ -181,6 +188,16 @@ impl ConvertArgs {
     ) -> Result<(), Box<dyn Error>> {
         let options = PresetOptions::resolve(&self);
         let limits = ImportLimits::from(&self.import.limits);
+        let protected = if self.project_albedo.is_empty() {
+            None
+        } else {
+            let inputs =
+                projection::input_paths(&self).chain(std::iter::once(self.input.as_path()));
+            let protected = ProtectedInputs::snapshot(inputs)?;
+            protected.check_outputs([self.output.as_path()])?;
+            Some(protected)
+        };
+        let projection = projection::load(&self, limits, cancellation)?;
         let progress = self.progress && !output.quiet();
         let pool = match self.threads {
             1 => None,
@@ -216,7 +233,13 @@ impl ConvertArgs {
         let counts_before = self
             .json
             .then(|| Value::from_iter(summary_counts(&imported.scene)));
-        let pipeline = options.pipeline(&self, limits);
+        let projection_trace = (projection.is_some()
+            && self.bake_frame.is_none()
+            && mating::has_metadata(&imported.scene))
+        .then(|| Arc::new(mating::ProjectionTrace::default()));
+        let projection =
+            projection.map(|pass| mating::TrackedProjection::new(pass, projection_trace.clone()));
+        let pipeline = options.pipeline(&self, limits, projection);
         let conditions_scene = pipeline.is_some() || self.bake_frame.is_some();
         let (mut relations, mut dropped_mating) = if conditions_scene {
             mating::read_metadata(&imported.scene, imported.format.id == "gltf", cancellation)?
@@ -255,11 +278,12 @@ impl ConvertArgs {
             }
             let result = (|| -> Result<(), Box<dyn Error>> {
                 if let Some(pipeline) = pipeline {
-                    dropped_mating += mating::run_pipeline(
+                    dropped_mating += mating::run_conversion(
                         &pipeline,
                         &mut imported.scene,
                         &mut context,
                         &mut relations,
+                        projection_trace.as_deref(),
                         cancellation,
                     )?;
                 }
@@ -268,7 +292,7 @@ impl ConvertArgs {
                     dropped_mating += relations.len();
                     relations.clear();
                 }
-                mating::update_metadata(&mut imported.scene, &relations);
+                mating::write_conversion_metadata(&mut imported.scene, &relations);
                 if let Some(message) = mating::unmapped_message(dropped_mating) {
                     context.warn_with_code("contact", mating::UNMAPPED_CODE, message);
                 }
@@ -315,7 +339,7 @@ impl ConvertArgs {
             });
         }
         let (exported, dry_run) = self
-            .export(&exporter, &imported.scene)
+            .export(&exporter, &imported.scene, protected.as_ref())
             .map_err(|error| format!("export {}: {error}", self.output.display()))?;
         if let Some(counts_before) = counts_before {
             let output_space = if options.gltf_output {
@@ -389,11 +413,13 @@ impl ConvertArgs {
         &self,
         exporter: &Exporter,
         scene: &Scene,
-    ) -> Result<(ExportReport, Option<DryRun>), ExportError> {
-        if !self.dry_run {
+        protected: Option<&ProtectedInputs>,
+    ) -> Result<(ExportReport, Option<DryRun>), Box<dyn Error>> {
+        if !self.dry_run && protected.is_none() {
             return exporter
                 .export_to_file(&self.output, scene)
-                .map(|report| (report, None));
+                .map(|report| (report, None))
+                .map_err(Into::into);
         }
         let raw_filename = self
             .output
@@ -404,7 +430,8 @@ impl ConvertArgs {
         if matches!(raw_filename, Some(b"" | b".")) {
             return Err(ExportError::invalid_data(
                 "expected an output filename without a trailing separator or dot component",
-            ));
+            )
+            .into());
         }
         let output_name = self
             .output
@@ -412,6 +439,22 @@ impl ConvertArgs {
             .and_then(std::ffi::OsStr::to_str)
             .ok_or_else(|| ExportError::invalid_data("expected a UTF-8 output filename"))?;
         let (assets, report) = exporter.export_to_memory(output_name, scene)?;
+        if let Some(protected) = protected {
+            let sidecars = assets
+                .sidecars
+                .iter()
+                .map(|(name, _)| self.output.with_file_name(name))
+                .collect::<Vec<_>>();
+            protected.check_outputs(
+                std::iter::once(self.output.as_path()).chain(sidecars.iter().map(|p| p.as_path())),
+            )?;
+        }
+        if !self.dry_run {
+            // Native publication uses the same deterministic asset names and the exporter’s
+            // staged sidecar rollback and cancellation handling.
+            drop(assets);
+            return Ok((exporter.export_to_file(&self.output, scene)?, None));
+        }
         let dry_run = DryRun {
             output_bytes: assets.primary.len(),
             sidecar_count: assets.sidecars.len(),
