@@ -9,7 +9,9 @@ publishable Rust crates share one lockstep version adhering to
 
 ## [Unreleased]
 
-Targeted `0.3.0` animation, skeleton, and VRM conditioning release ([ADR 0054](docs/adr/0054-animation-skeleton-and-vrm-conditioning.md)),
+## [0.3.0] - 2026-12-25
+
+Lockstep `0.3.0` animation, skeleton, and VRM conditioning release ([ADR 0054](docs/adr/0054-animation-skeleton-and-vrm-conditioning.md)),
 preserving `GltfOptions::khronos_validator()` and glTF ordinal lookup APIs while keeping Baozi
 decoupled from downstream animation runtimes.
 
@@ -456,7 +458,8 @@ placeholder). Requires **Rust 1.95** (Edition 2024). All 22 publishable Rust cra
   pinned assets (including BVH, URDF, MJCF, FBX, USD, OBJ, 3MF, glTF), 16 AddressSanitizer
   fuzz targets, headless `wgpu` GPU readback tests, and 22-crate packaged consumer verification.
 
-[Unreleased]: https://github.com/Latias94/baozi/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/Latias94/baozi/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Latias94/baozi/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/Latias94/baozi/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/Latias94/baozi/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Latias94/baozi/compare/v0.1.1...v0.2.0
