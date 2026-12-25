@@ -108,6 +108,9 @@ impl<'a> Appearance<'a> {
     fn new(scene: &'a Scene, material: &Material) -> Option<Self> {
         if material.metadata.contains_key(PACKED_ATLAS)
             || material
+                .toon
+                .is_some_and(baozi_core::ToonFactors::animates_uvs)
+            || material
                 .transmission
                 .is_some_and(|factors| factors.factor > 0.0)
             || material

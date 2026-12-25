@@ -223,6 +223,9 @@ impl CloneCost<'_, '_> {
     fn clip(&mut self, clip: &AnimationClip) -> Result<(), ModelError> {
         self.named(clip.name.as_deref(), &clip.metadata)?;
         self.text(clip.unique_source_name.as_deref())?;
+        self.arena(&clip.markers, |bill, marker| {
+            bill.named(Some(&marker.name), &marker.metadata)
+        })?;
         self.arena(&clip.channels, |bill, channel| {
             if let AnimationTarget::Pointer(path) = &channel.target {
                 bill.text(Some(path))?;

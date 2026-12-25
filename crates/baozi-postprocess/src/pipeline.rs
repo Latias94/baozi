@@ -3,14 +3,14 @@ use std::fmt;
 use baozi_core::{Scene, SceneSpace};
 
 use crate::{
-    BakeTextureTransforms, BatchMaterials, ConvertMaterialsToMetallicRoughness, ConvertSpace,
-    FixInfacingNormals, FlipUVs, GenerateBakedTextureTangents, GenerateBounds, GenerateLightmapUv,
-    GenerateNormals, GenerateTangents, LimitBoneWeights, NarrowPositionsToF32, NormalMode,
-    NormalizeScene, OptimizeGraph, OptimizeMeshes, OptimizeOverdraw, OptimizeVertexCache,
-    OptimizeVertexFetch, PackDecalAtlas, PassContext, PostProcessDiagnostic, PostProcessError,
-    PostProcessReport, PreTransformVertices, RemoveDegenerates, RemoveRedundantMaterials,
-    SanitizeInvalidData, SimplifyMesh, SplitByBoneCount, SplitLargeMeshes, Triangulate,
-    UnifyAndJoinVertices,
+    BakeEulerRotations, BakeTextureTransforms, BatchMaterials, ConvertMaterialsToMetallicRoughness,
+    ConvertSpace, FixInfacingNormals, FlipUVs, GenerateBakedTextureTangents, GenerateBounds,
+    GenerateLightmapUv, GenerateNormals, GenerateTangents, LimitBoneWeights, NarrowPositionsToF32,
+    NormalMode, NormalizeScene, NormalizeVrm, OptimizeGraph, OptimizeMeshes, OptimizeOverdraw,
+    OptimizeVertexCache, OptimizeVertexFetch, PackDecalAtlas, PassContext, PostProcessDiagnostic,
+    PostProcessError, PostProcessReport, PreTransformVertices, RemoveDegenerates,
+    RemoveRedundantMaterials, ReorderSkinPalette, SanitizeAnimations, SanitizeInvalidData,
+    SimplifyMesh, SplitByBoneCount, SplitLargeMeshes, Triangulate, UnifyAndJoinVertices,
 };
 
 /// A reusable, thread-safe pass over a scene. Passes may leave partial edits on failure.
@@ -83,6 +83,14 @@ bitflags::bitflags! {
         const NARROW_POSITIONS_TO_F32 = 1 << 22;
         /// Fits metallic-roughness factors for specular-glossiness and legacy Phong materials.
         const CONVERT_MATERIALS_TO_METALLIC_ROUGHNESS = 1 << 23;
+        /// Repairs dirty animation tracks, normalizes quaternions, aligns hemispheres, and sorts markers.
+        const SANITIZE_ANIMATIONS = 1 << 24;
+        /// Lowers Euler rotation channels into unit, hemisphere-aligned quaternion tracks.
+        const BAKE_EULER_ROTATIONS = 1 << 25;
+        /// Reorders skin palettes into deterministic DFS pre-order and remaps vertex influences.
+        const REORDER_SKIN_PALETTE = 1 << 26;
+        /// Upgrades VRM 0.x assets to canonical VRM 1.0 orientation and explicit SpringBone tails.
+        const NORMALIZE_VRM = 1 << 27;
     }
 }
 
@@ -90,18 +98,20 @@ bitflags::bitflags! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PassStage {
-    /// Coordinate conversion, UV reflection, and transform baking. Triangulation runs first in
-    /// this stage when the conversion reverses front-face winding.
+    /// VRM normalization, coordinate conversion, UV reflection, and transform baking.
+    /// Triangulation runs first in this stage when the conversion reverses front-face winding.
     SpaceAndTransform,
     /// Triangulation and other topology edits.
     Topology,
+    /// Animation sanitization, Euler-to-quaternion baking, and clip slicing.
+    Animation,
     /// Removal of degenerates, repair of invalid data, and mesh simplification.
     Cleanup,
     /// Position narrowing, normal generation, UV baking, and tangent generation.
     Attributes,
     /// Attribute domain unification and vertex welding.
     VertexLayout,
-    /// Skin-weight limits and geometry splitting.
+    /// Skin palette reordering, skin-weight limits, and geometry splitting.
     Partitioning,
     /// Material conversion, then material, graph, mesh, and vertex access optimization.
     Optimization,
@@ -110,9 +120,10 @@ pub enum PassStage {
 }
 
 impl PassStage {
-    const ORDER: [Self; 8] = [
+    const ORDER: [Self; 9] = [
         Self::SpaceAndTransform,
         Self::Topology,
+        Self::Animation,
         Self::Cleanup,
         Self::Attributes,
         Self::VertexLayout,
@@ -167,6 +178,10 @@ pub struct Pipeline {
     target_space: Option<SceneSpace>,
     use_material_tangent_uvs: bool,
     normals: GenerateNormals,
+    normalize_vrm: NormalizeVrm,
+    sanitize_animations: SanitizeAnimations,
+    bake_euler: BakeEulerRotations,
+    reorder_skin: ReorderSkinPalette,
     bone_weights: LimitBoneWeights,
     bone_count: SplitByBoneCount,
     split_meshes: SplitLargeMeshes,
@@ -290,11 +305,32 @@ impl Pipeline {
                     | Flags::GENERATE_NORMALS
                     | Flags::GENERATE_TANGENTS
                     | Flags::UNIFY_AND_JOIN_VERTICES
-                    | Flags::CONVERT_MATERIALS_TO_METALLIC_ROUGHNESS,
+                    | Flags::CONVERT_MATERIALS_TO_METALLIC_ROUGHNESS
+                    | Flags::SANITIZE_ANIMATIONS
+                    | Flags::BAKE_EULER_ROTATIONS,
             )
             .with_target_space(space)
             .with_max_bone_weights(4)
         }
+    }
+
+    /// Prepares a skinned, animated character or VRM avatar for a GPU engine in `space`.
+    ///
+    /// Extends [`Self::for_gpu`] with [`NormalizeVrm`] (upgrades VRM 0.x assets to VRM 1.0 facing
+    /// and explicit 7 cm SpringBone leaf tails before space conversion; a no-op on non-VRM
+    /// scenes), [`ReorderSkinPalette`] (`PromoteToJoints` DFS pre-order when not skipped due to
+    /// opaque pointer targets or singular inverse binds), and [`SanitizeAnimations::for_character`]
+    /// (which enables non-Euler `Bezier -> CubicSpline` lowering).
+    ///
+    /// Note that [`.with_sanitize_animations(...)`](Self::with_sanitize_animations) replaces the
+    /// entire `SanitizeAnimations` configuration. Start from
+    /// `SanitizeAnimations::for_character()` to keep Bézier lowering enabled when setting
+    /// `min_key_interval_sec`.
+    pub fn for_character(space: SceneSpace) -> Self {
+        Self::for_gpu(space)
+            .with_normalize_vrm(NormalizeVrm::default())
+            .with_sanitize_animations(SanitizeAnimations::for_character())
+            .with_reorder_skin_palette(ReorderSkinPalette::default())
     }
 
     /// Enables smooth normal generation at the given crease angle, in radians.
@@ -303,6 +339,34 @@ impl Pipeline {
             max_angle_radians: radians,
         };
         self.flags.insert(PostProcessFlags::GENERATE_NORMALS);
+        self
+    }
+
+    /// Enables VRM 0.x to VRM 1.0 normalization with explicit configuration.
+    pub fn with_normalize_vrm(mut self, pass: NormalizeVrm) -> Self {
+        self.normalize_vrm = pass;
+        self.flags.insert(PostProcessFlags::NORMALIZE_VRM);
+        self
+    }
+
+    /// Enables animation sanitization with explicit configuration.
+    pub fn with_sanitize_animations(mut self, pass: SanitizeAnimations) -> Self {
+        self.sanitize_animations = pass;
+        self.flags.insert(PostProcessFlags::SANITIZE_ANIMATIONS);
+        self
+    }
+
+    /// Enables Euler-to-quaternion animation baking with explicit configuration.
+    pub fn with_bake_euler_rotations(mut self, pass: BakeEulerRotations) -> Self {
+        self.bake_euler = pass;
+        self.flags.insert(PostProcessFlags::BAKE_EULER_ROTATIONS);
+        self
+    }
+
+    /// Enables DFS skin palette reordering with explicit configuration.
+    pub fn with_reorder_skin_palette(mut self, pass: ReorderSkinPalette) -> Self {
+        self.reorder_skin = pass;
+        self.flags.insert(PostProcessFlags::REORDER_SKIN_PALETTE);
         self
     }
 
@@ -435,6 +499,8 @@ impl Pipeline {
             } else {
                 &FlipUVs
             };
+        let vrm_normalize: BuiltIn<'_> =
+            (SpaceAndTransform, Flags::NORMALIZE_VRM, &self.normalize_vrm);
         let transforms: [BuiltIn<'_>; 3] = [
             (SpaceAndTransform, Flags::CONVERT_SPACE, &conversion),
             (SpaceAndTransform, Flags::FLIP_UVS, flip_uvs),
@@ -481,6 +547,14 @@ impl Pipeline {
         let redundant_materials = RemoveRedundantMaterials::default();
         let graph_optimization = OptimizeGraph::default();
         let overdraw = OptimizeOverdraw::default();
+        let animation_steps: [BuiltIn<'_>; 2] = [
+            (
+                Animation,
+                Flags::SANITIZE_ANIMATIONS,
+                &self.sanitize_animations,
+            ),
+            (Animation, Flags::BAKE_EULER_ROTATIONS, &self.bake_euler),
+        ];
         let steps: &[BuiltIn<'_>] = &[
             (Cleanup, Flags::REMOVE_DEGENERATES, &RemoveDegenerates),
             (Cleanup, Flags::SANITIZE_INVALID_DATA, &SanitizeInvalidData),
@@ -502,6 +576,11 @@ impl Pipeline {
                 VertexLayout,
                 Flags::UNIFY_AND_JOIN_VERTICES,
                 &UnifyAndJoinVertices,
+            ),
+            (
+                Partitioning,
+                Flags::REORDER_SKIN_PALETTE,
+                &self.reorder_skin,
             ),
             (Partitioning, Flags::LIMIT_BONE_WEIGHTS, &self.bone_weights),
             (Partitioning, Flags::SPLIT_BY_BONE_COUNT, &self.bone_count),
@@ -531,11 +610,11 @@ impl Pipeline {
             ),
             (Finalize, Flags::GENERATE_BOUNDS, &GenerateBounds),
         ];
-        let built_ins = triangulate_early
-            .then_some(triangulation)
-            .into_iter()
+        let built_ins = std::iter::once(vrm_normalize)
+            .chain(triangulate_early.then_some(triangulation))
             .chain(transforms)
             .chain((!triangulate_early).then_some(triangulation))
+            .chain(animation_steps)
             .chain(steps.iter().copied());
         let passes = self.resolve(built_ins, material_batching)?;
 
@@ -602,6 +681,10 @@ impl Pipeline {
             }
             passes.extend(self.passes_at(Placement::Stage(stage)));
         }
+        debug_assert!(
+            built_ins.next().is_none(),
+            "all built-in passes must follow PassStage::ORDER"
+        );
         Ok(passes)
     }
 

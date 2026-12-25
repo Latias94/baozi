@@ -18,6 +18,35 @@ pub struct ResolvedTexture<'scene> {
 }
 
 impl Scene {
+    /// Returns reachable scene nodes in deterministic DFS pre-order starting from
+    /// [`Scene::roots`] in authored sibling order.
+    ///
+    /// For every reachable node in a valid hierarchy, each parent appears strictly before all of
+    /// its descendants (`parent < child` in the returned slice) and subtrees are contiguous.
+    /// Invalid links, cycles, or nodes unreachable from `roots` are skipped.
+    pub fn nodes_preorder(&self) -> Vec<NodeId> {
+        let mut order = Vec::with_capacity(self.nodes.len());
+        let mut visited = vec![false; self.nodes.len()];
+        let mut stack: Vec<(NodeId, Option<NodeId>)> = Vec::with_capacity(self.nodes.len());
+        for &root in self.roots.iter().rev() {
+            stack.push((root, None));
+        }
+        while let Some((id, expected_parent)) = stack.pop() {
+            let Some(node) = self.node(id) else {
+                continue;
+            };
+            if node.parent != expected_parent || visited[id.index()] {
+                continue;
+            }
+            visited[id.index()] = true;
+            order.push(id);
+            for &child in node.children.iter().rev() {
+                stack.push((child, Some(id)));
+            }
+        }
+        order
+    }
+
     /// Returns canonical node paths in [`NodeId`] order.
     ///
     /// Roots and children are numbered in authored sibling order, not arena order.

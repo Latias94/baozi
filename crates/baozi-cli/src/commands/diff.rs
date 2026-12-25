@@ -447,6 +447,25 @@ impl Diff<'_> {
             )?;
             self.animation_values(&format!("{path}.values"), &left.values, &right.values)?;
         }
+        self.count(
+            format_args!("{path}.markers.count"),
+            left.markers.len(),
+            right.markers.len(),
+        );
+        for (index, (left, right)) in left.markers.iter().zip(&right.markers).enumerate() {
+            self.check_cancelled()?;
+            let marker_path = format!("{path}.markers[{index}]");
+            compare_fields!(
+                self,
+                &marker_path,
+                left,
+                right,
+                name,
+                time,
+                duration,
+                metadata
+            );
+        }
         Ok(())
     }
 

@@ -69,9 +69,14 @@ impl ClipProjection {
                 last_retained_key = last_retained_key.max(end);
             }
         }
-        // If omitted tracks defined the clip end, the retained tracks define it now.
+        let max_marker_end = clip
+            .markers
+            .iter()
+            .map(|marker| marker.time + marker.duration.unwrap_or(0.0))
+            .fold(0.0_f64, f64::max);
+        // If omitted tracks defined the clip end, the retained tracks and markers define it now.
         let duration = if omitted_reaches_end {
-            last_retained_key
+            last_retained_key.max(max_marker_end)
         } else {
             clip.duration
         };

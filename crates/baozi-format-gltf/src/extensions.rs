@@ -348,6 +348,7 @@ impl ImportExtensions {
                     name,
                     "VRMC_vrm"
                         | "VRMC_springBone"
+                        | "VRMC_springBone_extended_collider"
                         | "VRMC_node_constraint"
                         | "VRMC_materials_mtoon"
                 )

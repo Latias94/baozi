@@ -1,10 +1,9 @@
-mod baozi_extras;
+pub(crate) mod baozi_extras;
 
 use baozi_core::{
     AuthoredTransform, Camera, CameraProjection, Light, LightKind, LocalAxes, Mat4, MeshInstance,
     MetadataMap, MetadataValue, Quat, Scene,
 };
-use glam::{DMat3, DQuat, DVec3};
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -666,60 +665,13 @@ fn instance_trs(local: AuthoredTransform) -> Option<([f32; 3], [f32; 4], [f32; 3
 }
 
 fn decompose(matrix: Mat4) -> Result<AuthoredTransform, ExportError> {
-    let [x, y, z, [tx, ty, tz, _]] = matrix.columns;
-    let columns = [x, y, z].map(|[x, y, z, _]| DVec3::new(x.into(), y.into(), z.into()));
-    let mut axes = [DVec3::ZERO; 3];
-    let mut lengths = [0.0; 3];
-    for (i, column) in columns.into_iter().enumerate() {
-        let mut orthogonal = column;
-        for &prior in &axes[..i] {
-            orthogonal -= prior * orthogonal.dot(prior);
-        }
-        let length = orthogonal.length();
-        if length > column.length() * (8.0 * f64::EPSILON) {
-            lengths[i] = length;
-            axes[i] = orthogonal / length;
-        }
-    }
-    let rotation = match axes.iter().filter(|&&axis| axis != DVec3::ZERO).count() {
-        0 => Quat::IDENTITY,
-        count => {
-            if count == 1 {
-                let present = axes
-                    .iter()
-                    .position(|&axis| axis != DVec3::ZERO)
-                    .expect("one nonzero axis");
-                let next = (present + 1) % 3;
-                axes[next] = axes[present].any_orthonormal_vector();
-                axes[(present + 2) % 3] = axes[present].cross(axes[next]);
-            } else if count == 2 {
-                let absent = axes
-                    .iter()
-                    .position(|&axis| axis == DVec3::ZERO)
-                    .expect("one zero axis");
-                axes[absent] = axes[(absent + 1) % 3]
-                    .cross(axes[(absent + 2) % 3])
-                    .normalize();
-            } else {
-                let back = axes[0].cross(axes[1]).normalize();
-                lengths[2] = lengths[2].copysign(back.dot(axes[2]));
-                axes[2] = back;
-            }
-            let rotation =
-                DQuat::from_mat3(&DMat3::from_cols(axes[0], axes[1], axes[2])).normalize();
-            Quat::from(rotation.to_array().map(|value| value as f32))
-        }
-    };
-    let scale = lengths.map(|length| length as f32);
-    if scale.iter().any(|length| !length.is_finite()) {
-        return Err(super::invalid(
-            "glTF node matrix has an axis outside the 32-bit scale range",
-        ));
-    }
+    let (translation, rotation, scale) = matrix.decompose_trs_lossy().ok_or_else(|| {
+        super::invalid("glTF node matrix has an axis outside the 32-bit scale range")
+    })?;
     Ok(AuthoredTransform::Trs {
-        translation: [tx, ty, tz].into(),
+        translation,
         rotation,
-        scale: scale.into(),
+        scale,
     })
 }
 

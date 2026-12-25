@@ -354,6 +354,9 @@ impl Scene {
         for (id, clip) in self.animations_iter() {
             let entity = FeatureEntity::AnimationClip(id);
             report.record_metadata(entity, &clip.metadata);
+            for marker in &clip.markers {
+                report.record_metadata(entity, &marker.metadata);
+            }
             for channel in &clip.channels {
                 let feature = match channel.target {
                     AnimationTarget::NodeTranslation(_)

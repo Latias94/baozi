@@ -91,9 +91,16 @@ fn toon_factors_use_documented_defaults_and_validate_all_parameters() {
     assert_eq!(default.outline_color, [0.0; 3]);
     assert_eq!(default.shading_shift, 0.0);
     assert_eq!(default.shading_toony, 0.9);
+    assert_eq!(default.gi_equalization, 0.9);
     assert_eq!(default.rim_fresnel_power, 1.0);
     assert_eq!(default.rim_lift, 0.0);
+    assert_eq!(default.rim_lighting_mix, 1.0);
+    assert_eq!(default.outline_width_mode, ToonOutlineWidthMode::None);
     assert_eq!(default.outline_width, 0.0);
+    assert_eq!(default.outline_lighting_mix, 1.0);
+    assert!(!default.transparent_with_z_write);
+    assert_eq!(default.render_queue_offset, 0);
+    assert!(!default.animates_uvs());
     let valid = {
         let mut toon = ToonFactors::default();
         toon.shade_color = [2.0; 3];
@@ -161,9 +168,62 @@ fn toon_factors_use_documented_defaults_and_validate_all_parameters() {
             toon.outline_color = [0.0, 0.0, f32::INFINITY];
             toon
         },
+        {
+            let mut toon = valid;
+            toon.gi_equalization = 1.5;
+            toon
+        },
+        {
+            let mut toon = valid;
+            toon.rim_lighting_mix = -0.1;
+            toon
+        },
+        {
+            let mut toon = valid;
+            toon.outline_lighting_mix = f32::NAN;
+            toon
+        },
+        {
+            let mut toon = valid;
+            toon.render_queue_offset = 10;
+            toon
+        },
+        {
+            let mut toon = valid;
+            toon.uv_animation_scroll_x = f32::INFINITY;
+            toon
+        },
     ] {
         scene.materials[0].toon = Some(invalid);
         assert_eq!(scene.validate(), Err(ValidationError::InvalidMaterial(0)));
+    }
+}
+
+#[test]
+fn animation_markers_validate_name_time_and_duration() {
+    use baozi_core::{AnimationClip, AnimationMarker};
+
+    let mut clip = AnimationClip::new(2.0, Vec::new());
+    clip.markers = vec![
+        AnimationMarker::new("LeftFootDown", 0.0),
+        AnimationMarker::new("HitboxActive", 0.5).with_duration(1.0),
+        AnimationMarker::new("EndEvent", 2.0),
+    ];
+    let mut scene = Scene::default();
+    scene.animations.push(clip.clone());
+    assert_eq!(scene.validate(), Ok(()));
+
+    for bad_marker in [
+        AnimationMarker::new("", 0.5),
+        AnimationMarker::new("NegTime", -0.1),
+        AnimationMarker::new("PastEnd", 2.1),
+        AnimationMarker::new("NanTime", f64::NAN),
+        AnimationMarker::new("NegDur", 0.5).with_duration(-0.1),
+        AnimationMarker::new("NanDur", 0.5).with_duration(f64::NAN),
+        AnimationMarker::new("OverrunsClip", 1.5).with_duration(0.6),
+    ] {
+        scene.animations[0].markers = vec![bad_marker];
+        assert_eq!(scene.validate(), Err(ValidationError::InvalidAnimation(0)));
     }
 }
 

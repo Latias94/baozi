@@ -329,6 +329,7 @@ fn check_extensions(
         invalid_hosts,
         invalid_hosts_truncated,
         misplaced_custom,
+        misplaced_supported,
         ..
     } = inspection;
     let custom = &doc.registered_extensions;
@@ -364,6 +365,11 @@ fn check_extensions(
         if misplaced_custom.contains(name.as_str()) {
             return Err(ImportError::invalid_data(format!(
                 "required custom glTF extension {name} has an invalid host"
+            )));
+        }
+        if misplaced_supported.contains(name.as_str()) {
+            return Err(ImportError::invalid_data(format!(
+                "required glTF extension {name} has an invalid host"
             )));
         }
     }

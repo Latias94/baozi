@@ -293,7 +293,20 @@ pub(crate) fn read_animations(
         let mut clip = AnimationClip::new(duration, Vec::new());
         clip.name = raw.name.clone();
         clip.source_index = crate::provenance::index(index)?;
-        clip.metadata = doc.metadata(raw.extras.as_deref(), raw.extensions.as_ref())?;
+        let ignore_baozi_extras = ctx
+            .option::<crate::GltfOptions>()
+            .is_some_and(|options| options.ignore_baozi_extras);
+        let (extras_metadata, markers) = super::baozi_extras::read_animation(
+            raw.extras.as_deref(),
+            ignore_baozi_extras,
+            budget,
+            &mut ctx.for_subject(clip_subject),
+        )?;
+        clip.metadata = doc.metadata(None, raw.extensions.as_ref())?;
+        if let Some(extras) = extras_metadata {
+            clip.metadata.insert("extras".into(), extras);
+        }
+        clip.markers = markers;
         if let Some(packet) = doc
             .xmp
             .resolve(raw.extensions.as_ref(), &mut ctx.for_subject(clip_subject))?
@@ -347,6 +360,12 @@ pub(crate) fn read_animations(
                 .duration
                 .max(*channel.timestamps.last().expect("nonempty animation input"));
             clip.channels.push(channel);
+        }
+        for marker in &clip.markers {
+            let end = marker.time + marker.duration.unwrap_or(0.0);
+            if end.is_finite() {
+                clip.duration = clip.duration.max(end);
+            }
         }
         try_reserve(&mut scene.animations, 1, "glTF animations")?;
         if project_animations {

@@ -179,6 +179,42 @@ impl AuthoredTransform {
         }
     }
 
+    /// Extracts `(translation, unit_rotation, scale)` when the transform is already TRS or a
+    /// shear-free affine matrix (`Mat4::is_trs_decomposable`).
+    ///
+    /// Returns `None` for non-finite components, zero quaternions, non-affine matrices, or
+    /// matrices containing shear.
+    pub fn try_to_trs(self) -> Option<(Vec3, Quat, Vec3)> {
+        match self {
+            Self::Trs {
+                translation,
+                rotation,
+                scale,
+            } => (translation.is_finite() && scale.is_finite())
+                .then(|| Some((translation, rotation.normalize()?, scale)))
+                .flatten(),
+            Self::Matrix(matrix) => matrix.decompose_trs(),
+        }
+    }
+
+    /// Extracts `(translation, unit_rotation, scale)`, removing any matrix shear via
+    /// Gram-Schmidt orthogonalization in `f64`.
+    ///
+    /// Returns `None` for non-finite components, zero quaternions, non-affine matrices, or
+    /// scale overflow.
+    pub fn decompose_trs_lossy(self) -> Option<(Vec3, Quat, Vec3)> {
+        match self {
+            Self::Trs {
+                translation,
+                rotation,
+                scale,
+            } => (translation.is_finite() && scale.is_finite())
+                .then(|| Some((translation, rotation.normalize()?, scale)))
+                .flatten(),
+            Self::Matrix(matrix) => matrix.decompose_trs_lossy(),
+        }
+    }
+
     /// Checks for finite TRS components and a nonzero quaternion, or a finite affine matrix.
     /// Finite singular transforms, including zero scale, are valid.
     pub fn is_valid(self) -> bool {
@@ -298,6 +334,38 @@ impl AuthoredTransform64 {
             self.to_matrix_f64(),
             child.to_matrix_f64(),
         ))
+    }
+
+    /// Extracts double-precision `(translation, unit_rotation_xyzw, scale)` when the transform
+    /// is already TRS or a shear-free affine matrix.
+    pub fn try_to_trs(self) -> Option<([f64; 3], [f64; 4], [f64; 3])> {
+        match self {
+            Self::Trs {
+                translation,
+                rotation,
+                scale,
+            } => (translation.into_iter().all(f64::is_finite)
+                && scale.into_iter().all(f64::is_finite))
+            .then(|| Some((translation, unit_rotation(rotation)?, scale)))
+            .flatten(),
+            Self::Matrix(columns) => crate::math::decompose_affine_f64(columns, false),
+        }
+    }
+
+    /// Extracts double-precision `(translation, unit_rotation_xyzw, scale)`, removing any matrix
+    /// shear via Gram-Schmidt orthogonalization.
+    pub fn decompose_trs_lossy(self) -> Option<([f64; 3], [f64; 4], [f64; 3])> {
+        match self {
+            Self::Trs {
+                translation,
+                rotation,
+                scale,
+            } => (translation.into_iter().all(f64::is_finite)
+                && scale.into_iter().all(f64::is_finite))
+            .then(|| Some((translation, unit_rotation(rotation)?, scale)))
+            .flatten(),
+            Self::Matrix(columns) => crate::math::decompose_affine_f64(columns, true),
+        }
     }
 
     /// Narrows the authored components for single-precision consumers.

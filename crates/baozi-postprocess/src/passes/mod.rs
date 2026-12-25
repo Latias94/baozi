@@ -1,5 +1,6 @@
 //! Built-in geometry and scene processing passes.
 
+mod animation;
 pub(crate) mod attribute_remap;
 mod bake_uv_transforms;
 mod batch_materials;
@@ -17,6 +18,7 @@ mod lod;
 mod narrow_positions;
 mod normal_flip;
 mod normalize;
+mod normalize_vrm;
 mod normals;
 mod optimize_graph;
 mod optimize_meshes;
@@ -28,6 +30,7 @@ mod position_ids;
 mod pretransform;
 pub mod project_multiview;
 mod redundant_materials;
+mod reorder_skin;
 mod sanitize;
 pub(crate) mod scene_references;
 mod simplify;
@@ -42,6 +45,10 @@ pub(crate) mod triangulate;
 mod vertex_fetch;
 pub(crate) mod vertex_map;
 
+pub use animation::{
+    BakeEulerRotations, BakeEulerRotationsStats, ClipSelector, ClipSplitSpec, SanitizeAnimations,
+    SanitizeAnimationsStats, SplitAnimationClips, SplitAnimationClipsStats,
+};
 pub use bake_uv_transforms::BakeTextureTransforms;
 pub use batch_materials::BatchMaterials;
 pub use bone_weights::LimitBoneWeights;
@@ -57,6 +64,7 @@ pub use lod::{LodEntry, LodLevelSpec, build_lod_chain, into_lod_chain};
 pub use narrow_positions::NarrowPositionsToF32;
 pub use normal_flip::FlipNormalGreen;
 pub use normalize::{NormalizeAnchor, NormalizeMode, NormalizeScene};
+pub use normalize_vrm::{NormalizeVrm, NormalizeVrmStats};
 pub use normals::{GenerateNormals, GenerateNormalsStats, NormalMode};
 pub use optimize_graph::OptimizeGraph;
 pub use optimize_meshes::OptimizeMeshes;
@@ -69,6 +77,7 @@ pub use project_multiview::{
     ProjectionView,
 };
 pub use redundant_materials::RemoveRedundantMaterials;
+pub use reorder_skin::{IntermediateJointPolicy, ReorderSkinPalette, ReorderSkinPaletteStats};
 pub use sanitize::{
     RemoveDegenerates, RemoveDegeneratesStats, SanitizeInvalidData, SanitizeInvalidDataStats,
 };

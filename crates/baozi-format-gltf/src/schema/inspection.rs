@@ -35,6 +35,7 @@ pub(crate) struct ExtensionInspection<'a> {
     pub invalid_hosts_truncated: bool,
     pub custom: Vec<PendingExtension<'a>>,
     pub misplaced_custom: HashSet<&'static str>,
+    pub misplaced_supported: HashSet<String>,
     pub pointer_hosts: PointerHosts,
     failure: Option<InspectionFailure<'a>>,
     visits: usize,
@@ -451,36 +452,7 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_, 'de> {
         let path = self.path;
         if let Some(parent) = path.extensions_parent() {
             let site = parent.extension_site();
-            let host = match (site, parent) {
-                (Some(site), _) => ExtensionHost::Entity(site.host()),
-                (_, JsonPath::Field(JsonPath::Root, "asset")) => ExtensionHost::Asset,
-                (_, JsonPath::Index(JsonPath::Field(JsonPath::Root, "scenes"), _)) => {
-                    ExtensionHost::Scene
-                }
-                (_, JsonPath::Index(JsonPath::Field(JsonPath::Root, "images"), _)) => {
-                    ExtensionHost::Image
-                }
-                (_, JsonPath::Index(JsonPath::Field(JsonPath::Root, "buffers"), _)) => {
-                    ExtensionHost::Buffer
-                }
-                (_, JsonPath::Index(JsonPath::Field(JsonPath::Root, "bufferViews"), _)) => {
-                    ExtensionHost::BufferView
-                }
-                (
-                    _,
-                    JsonPath::Field(
-                        JsonPath::Index(
-                            JsonPath::Field(
-                                JsonPath::Index(JsonPath::Field(JsonPath::Root, "animations"), _),
-                                "channels",
-                            ),
-                            _,
-                        ),
-                        "target",
-                    ),
-                ) => ExtensionHost::AnimationTarget,
-                _ => ExtensionHost::Other,
-            };
+            let host = ExtensionHost::from_path(site, parent);
             let mut seen_custom = HashSet::new();
             while let Some(JsonKey(name)) = entries.next_key()? {
                 self.checkpoint()?;
@@ -488,6 +460,11 @@ impl<'de> de::Visitor<'de> for JsonCheck<'_, 'de> {
                 if let Some(extension) = SupportedExtension::named(&name) {
                     if let Some(problem) = extension.host_problem(host) {
                         self.invalid_host(entry_path, &name, problem)?;
+                        if !matches!(extension, SupportedExtension::DeclarationOnly) {
+                            self.inspection
+                                .misplaced_supported
+                                .insert(name.into_owned());
+                        }
                         entries.next_value::<de::IgnoredAny>()?;
                     } else {
                         entries.next_value_seed(self.child(entry_path))?;

@@ -10,7 +10,7 @@ pub(crate) mod v0_materials;
 mod value;
 
 pub use baozi_core::vrm::*;
-pub(crate) use value::{FiniteF32, read_payload};
+pub(crate) use value::{FiniteF32, optional_unit_f32, read_payload};
 
 use std::mem::size_of;
 
@@ -116,6 +116,18 @@ pub(crate) fn read(
             nodes,
             "VRM node",
             spring_extension,
+        )?;
+        // Also enforce extensionsRequired when VRMC_springBone_extended_collider is required
+        // independently of its parent VRMC_springBone extension.
+        dropped_spring |= reader.check_references(
+            spring_bone
+                .colliders
+                .iter()
+                .filter(|collider| collider.uses_extended_collider())
+                .map(|collider| collider.node.0),
+            nodes,
+            "VRM extended collider node",
+            spring_bone::EXTENDED_COLLIDER,
         )?;
         // A centered spring cannot use its authored simulation space without its center.
         spring_bone.springs.retain(|spring| {

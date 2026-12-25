@@ -269,27 +269,9 @@ fn validate_spring_bone(scene: &Scene, spring_bone: &VrmSpringBone) -> Result<()
     spring_bone.validate_links()?;
     validate_spring_paths(scene, spring_bone)?;
     for collider in &spring_bone.colliders {
-        let (radius, offset, tail) = match (&collider.shape.sphere, &collider.shape.capsule) {
-            (Some(sphere), None) => (sphere.radius, sphere.offset, None),
-            (None, Some(capsule)) => (capsule.radius, capsule.offset, Some(capsule.tail)),
-            _ => {
-                return Err(ValidationError::InvalidVrm(
-                    "collider must have one sphere or capsule",
-                ));
-            }
-        };
-        check_finite(
-            "VRM collider parameters",
-            radius.is_finite()
-                && offset
-                    .into_iter()
-                    .chain(tail.into_iter().flatten())
-                    .all(f32::is_finite),
-        )?;
-        if radius < 0.0 {
-            return Err(ValidationError::InvalidVrm(
-                "collider radius must be nonnegative",
-            ));
+        validate_collider_shape(&collider.shape, true)?;
+        if let Some(fallback) = &collider.extended_fallback {
+            validate_collider_shape(fallback, false)?;
         }
     }
     for joint in spring_bone.springs.iter().flat_map(|spring| &spring.joints) {
@@ -365,6 +347,79 @@ fn validate_spring_paths(
                     "spring center must not belong to or descend from another spring chain",
                 ));
             }
+        }
+    }
+    Ok(())
+}
+
+fn validate_collider_shape(
+    shape: &super::VrmColliderShape,
+    allow_extended: bool,
+) -> Result<(), ValidationError> {
+    match (&shape.sphere, &shape.capsule, &shape.plane) {
+        (Some(sphere), None, None) => {
+            if !allow_extended && sphere.inside {
+                return Err(ValidationError::InvalidVrm(
+                    "fallback collider sphere cannot set inside=true",
+                ));
+            }
+            check_finite(
+                "VRM collider parameters",
+                sphere.radius.is_finite() && sphere.offset.into_iter().all(f32::is_finite),
+            )?;
+            if sphere.radius < 0.0 {
+                return Err(ValidationError::InvalidVrm(
+                    "collider radius must be nonnegative",
+                ));
+            }
+        }
+        (None, Some(capsule), None) => {
+            if !allow_extended && capsule.inside {
+                return Err(ValidationError::InvalidVrm(
+                    "fallback collider capsule cannot set inside=true",
+                ));
+            }
+            check_finite(
+                "VRM collider parameters",
+                capsule.radius.is_finite()
+                    && capsule
+                        .offset
+                        .into_iter()
+                        .chain(capsule.tail)
+                        .all(f32::is_finite),
+            )?;
+            if capsule.radius < 0.0 {
+                return Err(ValidationError::InvalidVrm(
+                    "collider radius must be nonnegative",
+                ));
+            }
+        }
+        (None, None, Some(plane)) if allow_extended => {
+            check_finite(
+                "VRM collider parameters",
+                plane
+                    .offset
+                    .into_iter()
+                    .chain(plane.normal)
+                    .all(f32::is_finite),
+            )?;
+            let peak = plane
+                .normal
+                .into_iter()
+                .map(|c| f64::from(c).abs())
+                .fold(0.0_f64, f64::max);
+            if peak == 0.0 || !peak.is_finite() {
+                return Err(ValidationError::InvalidVrm(
+                    "collider plane normal must be nonzero",
+                ));
+            }
+        }
+        _ => {
+            return Err(ValidationError::InvalidVrm(if allow_extended {
+                "collider must have one sphere, capsule, or plane"
+            } else {
+                "fallback collider must have one sphere or capsule"
+            }));
         }
     }
     Ok(())

@@ -88,19 +88,9 @@ fn compare_vrm_materials(source: &Scene, output: &Scene, asset: &str) {
         assert_eq!(actual, expected, "{asset} material {index}");
         match payloads {
             (Some(MetadataValue::Map(expected)), Some(MetadataValue::Map(actual))) => {
-                for key in [
-                    "specVersion",
-                    "transparentWithZWrite",
-                    "renderQueueOffsetNumber",
-                    "giEqualizationFactor",
-                    "rimLightingMixFactor",
-                    "outlineWidthMode",
-                    "outlineLightingMixFactor",
-                    "uvAnimationScrollXSpeedFactor",
-                    "uvAnimationScrollYSpeedFactor",
-                    "uvAnimationRotationSpeedFactor",
-                    "extras",
-                ] {
+                // Typed ToonFactors fields are already checked verbatim by `assert_eq!(actual, expected)`;
+                // compare only version and unmodeled extras on the raw metadata payload.
+                for key in ["specVersion", "extras"] {
                     assert_eq!(
                         actual.get(key),
                         expected.get(key),

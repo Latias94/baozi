@@ -1,7 +1,9 @@
 # Prepare a mesh for wgpu and Bevy
 
 Use Baozi for asset preparation and pose sampling. Keep device objects, bind groups, materials,
-and render scheduling in the engine. `Pipeline::for_gpu` converts to the requested scene space,
+and render scheduling in the engine. For character pipelines, skeletal animation conditioning,
+VRM 0.x/1.0 normalization, and host architecture boundaries, see
+[Host integration best practices](host-integration.md). `Pipeline::for_gpu` converts to the requested scene space,
 triangulates surfaces, narrows positions to F32, fills missing normals and tangents where the
 inputs permit, and promotes corner and face attributes into vertex streams without discarding
 seams. It limits skinning to four influences per vertex and normalizes nonempty rows.

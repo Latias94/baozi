@@ -193,7 +193,9 @@ impl Material {
                     && factors.thickness_max.is_finite()
                     && factors.thickness_max >= factors.thickness_min
             })
-            && self.toon.is_none_or(ToonFactors::is_valid)
+            && self
+                .toon
+                .is_none_or(|factors| factors.is_valid_for(self.alpha_mode))
             && self.physics.as_ref().is_none_or(PhysicsMaterial::is_valid)
             && self.bindings.iter().all(TextureBinding::is_valid)
     }
@@ -505,7 +507,21 @@ impl Default for DiffuseTransmissionFactors {
     }
 }
 
-/// Toon shading controls for the shade band, rim lighting, and outline.
+/// Coordinate space in which a toon material's outline width is evaluated.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum ToonOutlineWidthMode {
+    /// No outline is rendered.
+    #[default]
+    None,
+    /// Outline width is measured in scene length units (meters in VRM).
+    WorldCoordinates,
+    /// Outline width is measured relative to screen height.
+    ScreenCoordinates,
+}
+
+/// Toon shading controls for the shade band, rim lighting, outline, and UV animation.
 /// Colors are finite, nonnegative linear RGB.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -517,6 +533,9 @@ pub struct ToonFactors {
     pub shading_shift: f32,
     /// Band sharpness in `[0, 1]`.
     pub shading_toony: f32,
+    /// Global illumination equalization factor in `[0, 1]`.
+    #[cfg_attr(feature = "serde", serde(default = "default_gi_equalization"))]
+    pub gi_equalization: f32,
     /// Linear RGB multiplier for the material capture texture.
     pub matcap_color: [f32; 3],
     /// Color of the rim lighting contribution.
@@ -525,14 +544,59 @@ pub struct ToonFactors {
     pub rim_fresnel_power: f32,
     /// Finite, signed offset to the rim effect.
     pub rim_lift: f32,
+    /// Fraction of scene lighting mixed into the rim contribution in `[0, 1]`.
+    #[cfg_attr(feature = "serde", serde(default = "default_unit_one"))]
+    pub rim_lighting_mix: f32,
+    /// Coordinate space used to interpret [`Self::outline_width`].
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub outline_width_mode: ToonOutlineWidthMode,
     /// Finite, nonnegative outline width.
     pub outline_width: f32,
     /// Color of the outline.
     pub outline_color: [f32; 3],
+    /// Fraction of scene lighting mixed into the outline color in `[0, 1]`.
+    #[cfg_attr(feature = "serde", serde(default = "default_unit_one"))]
+    pub outline_lighting_mix: f32,
+    /// Whether blended alpha writes depth (VRM `transparentWithZWrite`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub transparent_with_z_write: bool,
+    /// Signed render-queue offset in `-9..=9` for blended toon surfaces.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub render_queue_offset: i32,
+    /// Horizontal UV scroll speed in cycles per second.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub uv_animation_scroll_x: f32,
+    /// Vertical UV scroll speed in cycles per second.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub uv_animation_scroll_y: f32,
+    /// Counterclockwise UV rotation speed in radians per second (matching `VRMC_materials_mtoon`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub uv_animation_rotation: f32,
 }
 
 impl ToonFactors {
-    fn is_valid(self) -> bool {
+    /// Returns whether any MToon UV-scroll or UV-rotation speed is nonzero.
+    pub fn animates_uvs(self) -> bool {
+        self.uv_animation_scroll_x != 0.0
+            || self.uv_animation_scroll_y != 0.0
+            || self.uv_animation_rotation != 0.0
+    }
+
+    /// Returns the valid signed render-queue offset range for `alpha_mode` per
+    /// `VRMC_materials_mtoon` (`0..=0` for opaque/mask, `0..=9` for depth-writing blend,
+    /// `-9..=0` for standard blend).
+    pub const fn render_queue_offset_range(
+        self,
+        alpha_mode: AlphaMode,
+    ) -> std::ops::RangeInclusive<i32> {
+        match alpha_mode {
+            AlphaMode::Blend(_) if self.transparent_with_z_write => 0..=9,
+            AlphaMode::Blend(_) => -9..=0,
+            _ => 0..=0,
+        }
+    }
+
+    fn is_valid_for(self, alpha_mode: AlphaMode) -> bool {
         [
             self.shade_color,
             self.matcap_color,
@@ -544,9 +608,18 @@ impl ToonFactors {
         .all(nonnegative_finite)
             && self.shading_shift.is_finite()
             && unit(self.shading_toony)
+            && unit(self.gi_equalization)
             && nonnegative_finite(self.rim_fresnel_power)
             && self.rim_lift.is_finite()
+            && unit(self.rim_lighting_mix)
             && nonnegative_finite(self.outline_width)
+            && unit(self.outline_lighting_mix)
+            && self
+                .render_queue_offset_range(alpha_mode)
+                .contains(&self.render_queue_offset)
+            && self.uv_animation_scroll_x.is_finite()
+            && self.uv_animation_scroll_y.is_finite()
+            && self.uv_animation_rotation.is_finite()
     }
 }
 
@@ -556,14 +629,33 @@ impl Default for ToonFactors {
             shade_color: [1.0; 3],
             shading_shift: 0.0,
             shading_toony: 0.9,
+            gi_equalization: 0.9,
             matcap_color: [1.0; 3],
             rim_color: [0.0; 3],
             rim_fresnel_power: 1.0,
             rim_lift: 0.0,
+            rim_lighting_mix: 1.0,
+            outline_width_mode: ToonOutlineWidthMode::None,
             outline_width: 0.0,
             outline_color: [0.0; 3],
+            outline_lighting_mix: 1.0,
+            transparent_with_z_write: false,
+            render_queue_offset: 0,
+            uv_animation_scroll_x: 0.0,
+            uv_animation_scroll_y: 0.0,
+            uv_animation_rotation: 0.0,
         }
     }
+}
+
+#[cfg(feature = "serde")]
+const fn default_gi_equalization() -> f32 {
+    0.9
+}
+
+#[cfg(feature = "serde")]
+const fn default_unit_one() -> f32 {
+    1.0
 }
 
 fn unit(value: f32) -> bool {

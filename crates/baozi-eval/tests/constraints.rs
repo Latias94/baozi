@@ -301,7 +301,7 @@ fn rejects_nonfinite_and_out_of_range_constraint_weights() {
 }
 
 #[test]
-fn rejects_known_changes_to_the_authored_axis_basis() {
+fn accepts_valid_non_gltf_spaces_and_rejects_non_orthogonal_axes() {
     let mut scene = Scene::new();
     let target = scene.add_root_node(Node::new());
     let source = scene.add_root_node(Node::new());
@@ -309,10 +309,18 @@ fn rejects_known_changes_to_the_authored_axis_basis() {
         &mut scene,
         vec![bind(target, source, Roll(VrmRollAxis::X), 1.0)],
     );
-    scene.space = SceneSpace::WGPU;
+    for space in [SceneSpace::WGPU, SceneSpace::UNITY, SceneSpace::BLENDER] {
+        scene.space = space;
+        SceneEvaluator::with_vrm_constraints(&scene).unwrap();
+    }
+    scene.space = SceneSpace {
+        up_axis: Some(baozi_core::Axis::PosY),
+        front_axis: Some(baozi_core::Axis::PosY),
+        ..SceneSpace::GLTF
+    };
     assert!(matches!(
         SceneEvaluator::with_vrm_constraints(&scene),
-        Err(EvalError::Unsupported(_))
+        Err(EvalError::InvalidData(_))
     ));
 }
 

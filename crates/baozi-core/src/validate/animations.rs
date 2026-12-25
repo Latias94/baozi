@@ -44,6 +44,25 @@ impl Scene {
                     return Err(ValidationError::InvalidAnimation(index));
                 }
             }
+            for (offset, marker) in clip.markers.iter().enumerate() {
+                check.at(offset)?;
+                if marker.name.is_empty()
+                    || !marker.time.is_finite()
+                    || !(0.0..=clip.duration).contains(&marker.time)
+                {
+                    return Err(ValidationError::InvalidAnimation(index));
+                }
+                if let Some(duration) = marker.duration {
+                    let end = marker.time + duration;
+                    if !duration.is_finite()
+                        || duration < 0.0
+                        || !end.is_finite()
+                        || end > clip.duration
+                    {
+                        return Err(ValidationError::InvalidAnimation(index));
+                    }
+                }
+            }
         }
         Ok(())
     }

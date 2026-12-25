@@ -52,6 +52,12 @@ impl Motion<'_> {
                 "clip metadata and empty clips are not retained",
             )?;
         }
+        if !clip.markers.is_empty() {
+            ctx.warn_loss(
+                "usd.animation_markers",
+                "OpenUSD export omits animation clip markers",
+            )?;
+        }
         for channel in &clip.channels {
             ctx.check_cancelled()?;
             let node_channel =

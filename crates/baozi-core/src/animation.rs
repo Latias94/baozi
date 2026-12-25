@@ -1,8 +1,61 @@
 use crate::{MeshInstanceId, MetadataMap, NodeId, Quat};
 
+mod bezier;
+mod euler;
 mod pointer;
 
+pub use bezier::{BezierLowerError, lower_bezier_to_cubic_spline};
+pub use euler::{
+    DEFAULT_EULER_MAX_CHORD_ERROR, DEFAULT_EULER_MAX_KEYS, EulerBakeConfig, EulerBakeError,
+    LoweredEulerChannel, lower_euler_rotation_channel,
+};
 pub use pointer::{AnimationPointerValue, GltfAnimationPointer, GltfPointerHost};
+
+/// A lightweight authored event or phase marker on an [`AnimationClip`] timeline.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct AnimationMarker {
+    /// Nonempty event or phase label (for example `"LeftFootDown"` or `"Footstep"`).
+    pub name: String,
+    /// Clip-relative trigger time in seconds. Must be finite and within `[0.0, clip.duration]`.
+    pub time: f64,
+    /// Optional nonnegative finite duration in seconds for range notifies (such as hitbox windows).
+    /// `None` denotes an instantaneous event or phase sync marker.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
+    pub duration: Option<f64>,
+    /// Application or source metadata attached to the marker.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub metadata: MetadataMap,
+}
+
+impl AnimationMarker {
+    /// Creates an instantaneous marker with the given label and clip-relative time in seconds.
+    pub fn new(name: impl Into<String>, time: f64) -> Self {
+        Self {
+            name: name.into(),
+            time,
+            ..Self::default()
+        }
+    }
+
+    /// Sets the marker's optional duration in seconds.
+    #[must_use]
+    pub const fn with_duration(mut self, duration: f64) -> Self {
+        self.duration = Some(duration);
+        self
+    }
+
+    /// Sets the marker's metadata map.
+    #[must_use]
+    pub fn with_metadata(mut self, metadata: MetadataMap) -> Self {
+        self.metadata = metadata;
+        self
+    }
+}
 
 /// An authored animation with a declared duration and its channels.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -15,6 +68,9 @@ pub struct AnimationClip {
     pub duration: f64,
     /// Ordered channels for the clip's animated properties.
     pub channels: Vec<AnimationChannel>,
+    /// Lightweight event and phase markers on the clip's timeline.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub markers: Vec<AnimationMarker>,
     /// Application or source metadata attached to the clip.
     pub metadata: MetadataMap,
     /// Zero-based object index in the source glTF document, when retained.

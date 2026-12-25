@@ -3,12 +3,14 @@
 mod aabb;
 mod mat;
 mod quat;
+mod trs;
 mod vec;
 
 pub use aabb::Aabb;
 pub(crate) use mat::two_sum;
 pub use mat::{Mat4, NormalTransform};
 pub use quat::Quat;
+pub(crate) use trs::{decompose_affine_f64, decompose_mat4};
 pub use vec::{Vec2, Vec3, Vec4};
 
 #[cfg(feature = "mint")]

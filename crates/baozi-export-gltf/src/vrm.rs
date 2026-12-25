@@ -16,6 +16,7 @@ use super::{
 
 const AVATAR: &str = "VRMC_vrm";
 const SPRING: &str = "VRMC_springBone";
+const EXTENDED_COLLIDER: &str = "VRMC_springBone_extended_collider";
 const CONSTRAINT: &str = "VRMC_node_constraint";
 
 pub(super) fn write(
@@ -57,7 +58,12 @@ pub(super) fn write(
             material_ids: &builder.resources.materials,
             material_destinations: &material_destinations,
         };
-        let use_extension = is_v1 && avatar.humanoid.is_some() && avatar.meta.is_some();
+        let has_required_meta = avatar.meta.as_ref().is_some_and(|meta| {
+            meta.name.as_deref().is_some_and(|s| !s.is_empty())
+                && !meta.authors.is_empty()
+                && meta.license_url.as_deref().is_some_and(|s| !s.is_empty())
+        });
+        let use_extension = is_v1 && avatar.humanoid.is_some() && has_required_meta;
         let (payload, missing) = avatar::write(builder.ctx, avatar, &ids, !use_extension)?;
         if !is_v1 {
             detached.insert("avatar".into(), payload);
@@ -81,9 +87,23 @@ pub(super) fn write(
         }
     }
     if let Some(spring) = &vrm.spring_bone {
-        let payload = spring::write(builder.ctx, spring)?;
+        let (payload, extended_colliders) = spring::write(builder.ctx, spring, is_v1)?;
         if is_v1 {
-            let payload = clean_payload(builder, payload, SPRING)?;
+            let mut payload = clean_payload(builder, payload, SPRING)?;
+            if !extended_colliders.is_empty() {
+                builder.extend(EXTENDED_COLLIDER);
+                if let Some(colliders) = payload.get_mut("colliders").and_then(Value::as_array_mut)
+                {
+                    for (index, ext_payload) in extended_colliders {
+                        let cleaned = clean_payload(builder, ext_payload, EXTENDED_COLLIDER)?;
+                        if let Some(collider_obj) =
+                            colliders.get_mut(index).and_then(Value::as_object_mut)
+                        {
+                            extension(collider_obj, EXTENDED_COLLIDER, cleaned);
+                        }
+                    }
+                }
+            }
             builder.root_extension(SPRING, payload);
         } else {
             detached.insert("springBone".into(), payload);

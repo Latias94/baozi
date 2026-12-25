@@ -141,6 +141,7 @@ impl VrmConstraints {
         cancellation: Option<&CancellationToken>,
     ) -> Result<(), EvalError> {
         check_space(scene.space)?;
+        let basis = rotation::SceneBasis::from_space(scene.space);
         let node_count = self.parents.len();
         if scene.nodes.len() != node_count || locals.len() != node_count {
             return Err(EvalError::InvalidData(
@@ -164,14 +165,14 @@ impl VrmConstraints {
                         weight,
                     } = self.constraints[index];
                     let local = locals[target.index()];
-                    let rest = rotation::local_rotation(scene[target].transform)?;
+                    let rest = rotation::local_rotation(scene[target].transform, basis)?;
                     let rotation = if weight == 0.0 {
                         rest
                     } else {
                         let source_rotations = || {
                             Ok::<_, EvalError>((
-                                rotation::local_rotation(scene[source].transform)?,
-                                rotation::local_rotation(locals[source.index()])?,
+                                rotation::local_rotation(scene[source].transform, basis)?,
+                                rotation::local_rotation(locals[source.index()], basis)?,
                             ))
                         };
                         let end = match kind {
@@ -185,6 +186,7 @@ impl VrmConstraints {
                                 local,
                                 self.parent_world(scene, target, worlds)?,
                                 worlds[source.index()],
+                                basis,
                             )?,
                             Kind::Rotation => {
                                 let (source_rest, source_live) = source_rotations()?;
@@ -231,13 +233,13 @@ impl VrmConstraints {
 }
 
 pub(crate) fn check_space(space: SceneSpace) -> Result<(), EvalError> {
-    let gltf = SceneSpace::GLTF;
-    if (space.handedness.is_some() && space.handedness != gltf.handedness)
-        || (space.up_axis.is_some() && space.up_axis != gltf.up_axis)
-        || (space.front_axis.is_some() && space.front_axis != gltf.front_axis)
+    if space
+        .up_axis
+        .zip(space.front_axis)
+        .is_some_and(|(up, front)| !up.is_orthogonal_to(front))
     {
-        return Err(EvalError::Unsupported(
-            "VRM constraints require the authored glTF axis basis",
+        return Err(EvalError::InvalidData(
+            "VRM constraints require orthogonal up and front axes",
         ));
     }
     Ok(())

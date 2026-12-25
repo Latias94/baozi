@@ -1,4 +1,6 @@
-use crate::{Mat4, MetadataMap, NodeId, ValidationError, WorldTransforms, validate::check_id};
+use crate::{
+    Mat4, MetadataMap, NodeId, Scene, ValidationError, WorldTransforms, validate::check_id,
+};
 
 /// Joint palette and inverse bind transforms for deforming mesh instances.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -57,6 +59,74 @@ impl Skin {
             out.push(matrix);
         }
         Ok(())
+    }
+
+    /// Resolves each joint's nearest ancestor present in [`Self::joints`], returning palette
+    /// indices aligned with [`Self::joints`].
+    ///
+    /// Returns `None` for root joints of this skin (including when a joint's scene parent lies
+    /// outside the skin and has no skin-joint ancestor). When `ReorderSkinPalette` has reordered
+    /// the skin (and was not skipped), every `Some(parent)` satisfies `parent < joint_index`;
+    /// with `PromoteToJoints` (when not falling back to `Preserve`), each resolved parent is
+    /// also the joint's direct scene parent.
+    pub fn joint_parents(&self, scene: &Scene) -> Vec<Option<usize>> {
+        let mut joint_index = vec![None; scene.nodes.len()];
+        for (index, &node) in self.joints.iter().enumerate() {
+            if let Some(slot) = joint_index.get_mut(node.index()) {
+                *slot = Some(index);
+            }
+        }
+        // Memoize the nearest skin-joint ancestor of every visited scene node in O(N).
+        // State: 0 = unvisited, 1 = visiting (cycle guard), 2 = resolved.
+        let mut state = vec![0u8; scene.nodes.len()];
+        let mut nearest = vec![None; scene.nodes.len()];
+        let mut path = Vec::new();
+        for &joint in &self.joints {
+            let Some(start) = scene.node(joint).and_then(|node| node.parent) else {
+                continue;
+            };
+            path.clear();
+            let mut cursor = Some(start);
+            let mut resolved = None;
+            while let Some(node) = cursor {
+                let idx = node.index();
+                if idx >= scene.nodes.len() {
+                    break;
+                }
+                if let Some(found) = joint_index[idx] {
+                    resolved = Some(found);
+                    break;
+                }
+                match state[idx] {
+                    2 => {
+                        resolved = nearest[idx];
+                        break;
+                    }
+                    1 => break,
+                    _ => {
+                        state[idx] = 1;
+                        path.push(idx);
+                        cursor = scene[node].parent;
+                    }
+                }
+            }
+            for idx in path.drain(..) {
+                nearest[idx] = resolved;
+                state[idx] = 2;
+            }
+        }
+        self.joints
+            .iter()
+            .map(|&joint| {
+                let parent = scene.node(joint).and_then(|node| node.parent)?;
+                let idx = parent.index();
+                joint_index
+                    .get(idx)
+                    .copied()
+                    .flatten()
+                    .or_else(|| nearest.get(idx).copied().flatten())
+            })
+            .collect()
     }
 }
 

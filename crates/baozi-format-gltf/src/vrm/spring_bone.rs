@@ -4,18 +4,19 @@
 
 use std::{fmt, mem::size_of};
 
-use baozi_core::{MetadataMap, NodeId};
+use baozi_core::{MetadataMap, MetadataValue, NodeId};
 use baozi_import::{ImportError, util::alloc::try_reserve};
 use serde::{Deserialize, Deserializer, de};
 
 use super::{
-    Reader, VrmCapsule, VrmCollider, VrmColliderGroup, VrmColliderShape, VrmSphere, VrmSpring,
-    VrmSpringBone, VrmSpringJoint, check_spec_version,
+    Reader, VrmCapsule, VrmCollider, VrmColliderGroup, VrmColliderShape, VrmPlane, VrmSphere,
+    VrmSpring, VrmSpringBone, VrmSpringJoint, check_spec_version,
     value::{PayloadScratch, finite_array, nonnegative_f32, remove_keys, take_object, unit_f32},
 };
 use crate::integer;
 
 pub(super) const NAME: &str = "VRMC_springBone";
+pub(super) const EXTENDED_COLLIDER: &str = "VRMC_springBone_extended_collider";
 
 pub(super) fn read(reader: &Reader<'_, '_>) -> Result<Option<VrmSpringBone>, ImportError> {
     reader
@@ -78,7 +79,86 @@ impl RawSpringBone {
 struct RawCollider {
     #[serde(deserialize_with = "integer::deserialize")]
     node: u32,
-    shape: RawColliderShape,
+    #[serde(default)]
+    shape: Option<RawColliderShape>,
+    #[serde(default)]
+    extensions: Option<RawColliderExtensions>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename = "VrmColliderExtensions")]
+struct RawColliderExtensions {
+    #[serde(rename = "VRMC_springBone_extended_collider")]
+    extended_collider: Option<RawExtendedCollider>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename = "VrmExtendedCollider", rename_all = "camelCase")]
+struct RawExtendedCollider {
+    spec_version: String,
+    shape: RawExtendedColliderShape,
+}
+
+#[derive(Deserialize)]
+#[serde(rename = "VrmExtendedColliderShape")]
+struct RawExtendedColliderShape {
+    sphere: Option<RawExtendedSphere>,
+    capsule: Option<RawExtendedCapsule>,
+    plane: Option<RawPlane>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename = "VrmExtendedSphere")]
+struct RawExtendedSphere {
+    #[serde(deserialize_with = "finite_array")]
+    offset: [f32; 3],
+    #[serde(deserialize_with = "nonnegative_f32")]
+    radius: f32,
+    inside: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename = "VrmExtendedCapsule")]
+struct RawExtendedCapsule {
+    #[serde(deserialize_with = "finite_array")]
+    offset: [f32; 3],
+    #[serde(deserialize_with = "nonnegative_f32")]
+    radius: f32,
+    #[serde(deserialize_with = "finite_array")]
+    tail: [f32; 3],
+    inside: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(default, rename = "VrmPlane")]
+struct RawPlane {
+    #[serde(deserialize_with = "finite_array")]
+    offset: [f32; 3],
+    #[serde(deserialize_with = "finite_array")]
+    normal: [f32; 3],
+}
+
+impl Default for RawPlane {
+    fn default() -> Self {
+        Self {
+            offset: [0.0; 3],
+            normal: [0.0, 1.0, 0.0],
+        }
+    }
+}
+
+fn take_checked_object(
+    map: &mut MetadataMap,
+    key: &str,
+    label: &str,
+) -> Result<Option<MetadataMap>, ImportError> {
+    match map.remove(key) {
+        None => Ok(None),
+        Some(MetadataValue::Map(object)) => Ok(Some(object)),
+        Some(_) => Err(ImportError::invalid_data(format!(
+            "{label} must be a JSON object"
+        ))),
+    }
 }
 
 impl RawCollider {
@@ -88,14 +168,180 @@ impl RawCollider {
         reader: &Reader<'_, '_>,
         scratch: &mut PayloadScratch,
     ) -> Result<VrmCollider, ImportError> {
-        let shape = self
-            .shape
-            .convert(take_object(&mut metadata, "shape"), reader, scratch)?;
+        let fallback_meta =
+            take_checked_object(&mut metadata, "shape", "VRMC_springBone collider shape")?;
+        let mut extensions_meta = take_checked_object(
+            &mut metadata,
+            "extensions",
+            "VRMC_springBone collider extensions",
+        )?
+        .unwrap_or_default();
+        let extended_meta =
+            take_checked_object(&mut extensions_meta, EXTENDED_COLLIDER, EXTENDED_COLLIDER)?;
+        if !extensions_meta.is_empty() {
+            metadata.insert("extensions".into(), MetadataValue::Map(extensions_meta));
+        }
+
+        let (shape, extended_fallback, extended_metadata) = if let Some(extended) = self
+            .extensions
+            .and_then(|extensions| extensions.extended_collider)
+        {
+            let ext_meta = extended_meta.ok_or_else(|| {
+                ImportError::invalid_data(format!("{EXTENDED_COLLIDER} must be a JSON object"))
+            })?;
+            let fallback = match self.shape {
+                Some(fallback) if fallback.sphere.is_some() || fallback.capsule.is_some() => {
+                    let fb_meta = fallback_meta.unwrap_or_default();
+                    Some(fallback.convert(fb_meta, reader, scratch)?)
+                }
+                _ => None,
+            };
+            let (shape, retained_ext_meta) = extended.convert(ext_meta, reader, scratch)?;
+            (shape, fallback, Some(retained_ext_meta))
+        } else {
+            let fallback = self.shape.ok_or_else(|| {
+                ImportError::invalid_data("VRMC_springBone collider requires a shape")
+            })?;
+            let fb_meta = fallback_meta.ok_or_else(|| {
+                ImportError::invalid_data("VRMC_springBone collider shape must be a JSON object")
+            })?;
+            (fallback.convert(fb_meta, reader, scratch)?, None, None)
+        };
         metadata.remove("node");
         scratch.retain_metadata(&metadata, reader.ctx)?;
         let mut collider = VrmCollider::new(NodeId(self.node), shape);
+        collider.extended_fallback = extended_fallback;
+        collider.extended_metadata = extended_metadata;
         collider.metadata = metadata;
         Ok(collider)
+    }
+}
+
+impl RawExtendedCollider {
+    fn convert(
+        self,
+        mut metadata: MetadataMap,
+        reader: &Reader<'_, '_>,
+        scratch: &mut PayloadScratch,
+    ) -> Result<(VrmColliderShape, MetadataMap), ImportError> {
+        check_spec_version(EXTENDED_COLLIDER, &self.spec_version)?;
+        let shape_meta = take_checked_object(
+            &mut metadata,
+            "shape",
+            "VRMC_springBone_extended_collider shape",
+        )?
+        .ok_or_else(|| {
+            ImportError::invalid_data(
+                "VRMC_springBone_extended_collider shape must be a JSON object",
+            )
+        })?;
+        metadata.remove("specVersion");
+        let shape = self.shape.convert(shape_meta, reader, scratch)?;
+        scratch.retain_metadata(&metadata, reader.ctx)?;
+        Ok((shape, metadata))
+    }
+}
+
+impl RawExtendedColliderShape {
+    fn convert(
+        self,
+        mut metadata: MetadataMap,
+        reader: &Reader<'_, '_>,
+        scratch: &mut PayloadScratch,
+    ) -> Result<VrmColliderShape, ImportError> {
+        let count = usize::from(self.sphere.is_some())
+            + usize::from(self.capsule.is_some())
+            + usize::from(self.plane.is_some());
+        if count != 1 {
+            return Err(ImportError::invalid_data(
+                "VRMC_springBone_extended_collider shape must specify exactly one sphere, capsule, or plane",
+            ));
+        }
+        let sphere_meta = take_checked_object(
+            &mut metadata,
+            "sphere",
+            "VRMC_springBone_extended_collider sphere",
+        )?;
+        let capsule_meta = take_checked_object(
+            &mut metadata,
+            "capsule",
+            "VRMC_springBone_extended_collider capsule",
+        )?;
+        let plane_meta = take_checked_object(
+            &mut metadata,
+            "plane",
+            "VRMC_springBone_extended_collider plane",
+        )?;
+        let sphere = self
+            .sphere
+            .map(|raw| {
+                let mut m = sphere_meta.ok_or_else(|| {
+                    ImportError::invalid_data(
+                        "VRMC_springBone_extended_collider sphere must be a JSON object",
+                    )
+                })?;
+                remove_keys(&mut m, &["offset", "radius", "inside"]);
+                let mut out = VrmSphere::new(raw.offset, raw.radius).with_inside(raw.inside);
+                out.metadata = m;
+                Ok::<_, ImportError>(out)
+            })
+            .transpose()?;
+        let capsule = self
+            .capsule
+            .map(|raw| {
+                let mut m = capsule_meta.ok_or_else(|| {
+                    ImportError::invalid_data(
+                        "VRMC_springBone_extended_collider capsule must be a JSON object",
+                    )
+                })?;
+                remove_keys(&mut m, &["offset", "radius", "tail", "inside"]);
+                let mut out =
+                    VrmCapsule::new(raw.offset, raw.radius, raw.tail).with_inside(raw.inside);
+                out.metadata = m;
+                Ok::<_, ImportError>(out)
+            })
+            .transpose()?;
+        let plane = self
+            .plane
+            .map(|raw| {
+                let mut m = plane_meta.ok_or_else(|| {
+                    ImportError::invalid_data(
+                        "VRMC_springBone_extended_collider plane must be a JSON object",
+                    )
+                })?;
+                let peak = raw
+                    .normal
+                    .into_iter()
+                    .map(|v| f64::from(v).abs())
+                    .fold(0.0_f64, f64::max);
+                if peak == 0.0 || !peak.is_finite() {
+                    return Err(ImportError::invalid_data(
+                        "VRMC_springBone_extended_collider plane normal must be nonzero",
+                    ));
+                }
+                remove_keys(&mut m, &["offset", "normal"]);
+                let mut out = VrmPlane::new(raw.offset, raw.normal);
+                out.metadata = m;
+                Ok::<_, ImportError>(out)
+            })
+            .transpose()?;
+        if let Some(sphere) = &sphere {
+            scratch.retain_metadata(&sphere.metadata, reader.ctx)?;
+        }
+        if let Some(capsule) = &capsule {
+            scratch.retain_metadata(&capsule.metadata, reader.ctx)?;
+        }
+        if let Some(plane) = &plane {
+            scratch.retain_metadata(&plane.metadata, reader.ctx)?;
+        }
+        scratch.retain_metadata(&metadata, reader.ctx)?;
+        let mut shape = if let Some(plane) = plane {
+            VrmColliderShape::from_plane(plane)
+        } else {
+            VrmColliderShape::new(sphere, capsule)
+        };
+        shape.metadata = metadata;
+        Ok(shape)
     }
 }
 

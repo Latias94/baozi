@@ -1,13 +1,55 @@
-use baozi_core::{AuthoredTransform, Mat4, Quat, Vec3};
+use baozi_core::{AuthoredTransform, Axis, Handedness, Mat4, Quat, SceneSpace, Vec3};
 
 use crate::EvalError;
 
-pub(crate) fn local_rotation(local: AuthoredTransform) -> Result<Quat, EvalError> {
+/// Canonical glTF `(right, up, front)` basis mapped into the scene's coordinate space so
+/// degenerate constraint/spring fallbacks stay equivariant across axis permutations and reflections.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SceneBasis {
+    pub(crate) right: Vec3,
+    pub(crate) up: Vec3,
+    pub(crate) front_lane: usize,
+}
+
+impl SceneBasis {
+    pub(crate) fn from_space(space: SceneSpace) -> Self {
+        let up_axis = space.up_axis.unwrap_or(Axis::PosY);
+        let front_axis = space.front_axis.unwrap_or_else(|| {
+            if up_axis.is_orthogonal_to(Axis::PosZ) {
+                Axis::PosZ
+            } else {
+                Axis::PosY
+            }
+        });
+        let up = up_axis.as_vec3();
+        let front = front_axis.as_vec3();
+        let right = if space.handedness == Some(Handedness::LeftHanded) {
+            -up.cross(front)
+        } else {
+            up.cross(front)
+        };
+        let front_lane = match front_axis {
+            Axis::PosX | Axis::NegX => 0,
+            Axis::PosY | Axis::NegY => 1,
+            Axis::PosZ | Axis::NegZ => 2,
+        };
+        Self {
+            right,
+            up,
+            front_lane,
+        }
+    }
+}
+
+pub(crate) fn local_rotation(
+    local: AuthoredTransform,
+    basis: SceneBasis,
+) -> Result<Quat, EvalError> {
     match local {
         AuthoredTransform::Trs { rotation, .. } => rotation.normalize().ok_or(
             EvalError::InvalidData("invalid VRM constraint local rotation"),
         ),
-        AuthoredTransform::Matrix(matrix) => matrix_rotation(matrix),
+        AuthoredTransform::Matrix(matrix) => matrix_rotation(matrix, basis),
         _ => Err(EvalError::Unsupported(
             "VRM constraint transform representation",
         )),
@@ -29,6 +71,7 @@ pub(super) fn aim(
     local: AuthoredTransform,
     parent: Mat4,
     source: Mat4,
+    basis: SceneBasis,
 ) -> Result<Quat, EvalError> {
     let [x, y, z, _] = local.to_matrix().columns[3];
     // Round both positions as world matrices do, then subtract in f64 to avoid overflow.
@@ -71,7 +114,7 @@ pub(super) fn aim(
         }
         _ => rest_matrix.transform_vector3(axis),
     };
-    Ok(shortest_arc(from, to) * rest)
+    Ok(shortest_arc(from, to, basis) * rest)
 }
 
 pub(crate) fn replace(
@@ -105,7 +148,7 @@ pub(crate) fn replace(
     }
 }
 
-pub(crate) fn shortest_arc(from: Vec3, to: Vec3) -> Quat {
+pub(crate) fn shortest_arc(from: Vec3, to: Vec3, basis: SceneBasis) -> Quat {
     let cross = from.cross(to);
     let dot = f64::from(from.dot(to));
     let cross = cross.to_array().map(f64::from);
@@ -121,13 +164,14 @@ pub(crate) fn shortest_arc(from: Vec3, to: Vec3) -> Quat {
     if dot >= 0.0 {
         return Quat::IDENTITY;
     }
-    // Opposite vectors allow any perpendicular axis. Use a deterministic one.
-    let basis = if from.x.abs() < 0.9 {
-        Vec3::new(1.0, 0.0, 0.0)
+    // Opposite vectors allow any perpendicular axis. Choose a basis-equivariant fallback so
+    // half-turns transform identically across axis permutations and handedness reflections.
+    let fallback = if from.dot(basis.right).abs() < 0.9 {
+        basis.right
     } else {
-        Vec3::new(0.0, 1.0, 0.0)
+        basis.up
     };
-    let axis = from.cross(basis).normalize_or_zero();
+    let axis = from.cross(fallback).normalize_or_zero();
     Quat::from_xyzw(axis.x, axis.y, axis.z, 0.0)
 }
 
@@ -145,7 +189,7 @@ fn length(vector: [f64; 3]) -> f64 {
         .sqrt()
 }
 
-pub(crate) fn matrix_rotation(matrix: Mat4) -> Result<Quat, EvalError> {
+pub(crate) fn matrix_rotation(matrix: Mat4, basis: SceneBasis) -> Result<Quat, EvalError> {
     if !matrix.is_finite() || !matrix.is_affine() {
         return Err(EvalError::InvalidData(
             "invalid VRM constraint local matrix",
@@ -168,10 +212,15 @@ pub(crate) fn matrix_rotation(matrix: Mat4) -> Result<Quat, EvalError> {
         ));
     }
 
-    // glTF matrices do not identify a sign for each scale axis. Use a right-handed basis
-    // with reflection, if any, carried by Z, while preserving the matrix in the sampled pose.
-    let z = x.cross(y).normalize_or_zero();
-    let y = z.cross(x);
+    // glTF matrices do not identify a sign for each scale axis. Carry any reflection on the
+    // scene's canonical front axis lane so rotation extraction commutes with ConvertSpace.
+    let mut cols = [x, y, z];
+    let f = basis.front_lane;
+    let a = (f + 1) % 3;
+    let b = (f + 2) % 3;
+    cols[f] = cols[a].cross(cols[b]).normalize_or_zero();
+    cols[b] = cols[f].cross(cols[a]);
+    let [x, y, z] = cols;
     let trace = x.x + y.y + z.z;
     let rotation = if trace >= 0.0 {
         Quat::from_xyzw(y.z - z.y, z.x - x.z, x.y - y.x, 1.0 + trace)

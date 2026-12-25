@@ -9,6 +9,77 @@ publishable Rust crates share one lockstep version adhering to
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
+Lockstep `0.3.0` animation, skeleton, and VRM conditioning release ([ADR 0054](docs/adr/0054-animation-skeleton-and-vrm-conditioning.md)),
+preserving `GltfOptions::khronos_validator()` and glTF ordinal lookup APIs while keeping Baozi
+decoupled from downstream animation runtimes.
+
+### Added
+
+- **Structured animation timeline markers (`baozi-core`, `baozi-format-gltf`, `baozi-export-gltf`, `baozi-cli`):**
+  - Added `AnimationMarker` (`name`, `time`, optional `duration`, `metadata`) and
+    `AnimationClip::markers` with central validation in `Scene::validate`, preservation across
+    `Scene::extract_*`, and structural comparison in `baozi diff`.
+  - Round-tripped `AnimationClip::markers` through glTF/GLB `extras.baozi` v1 (`{"v": 1, "markers": [...]}`)
+    while also importing community `extras.markers` arrays when `extras.baozi` is absent.
+- **Full strongly-typed MToon parameters (`baozi-core`, `baozi-format-gltf`, `baozi-export-gltf`, `baozi-postprocess`):**
+  - Added `ToonOutlineWidthMode` (`None`, `WorldCoordinates`, `ScreenCoordinates`) and typed fields
+    on `ToonFactors` (`gi_equalization`, `rim_lighting_mix`, `outline_width_mode`,
+    `outline_lighting_mix`, `transparent_with_z_write`, `render_queue_offset`,
+    `uv_animation_scroll_x`, `uv_animation_scroll_y`, `uv_animation_rotation`, plus
+    `ToonFactors::animates_uvs()`), eliminating string-key probing of `VRMC_materials_mtoon`
+    metadata across importers, exporters, UV transform baking, and material deduplication.
+- **Canonical VRM 0.x -> 1.0 normalization (`baozi-postprocess`, `baozi`, `baozi-cli`):**
+  - Added `NormalizeVrm` (`PostProcessFlags::NORMALIZE_VRM`, `baozi convert --normalize-vrm`) to
+    rotate VRM 0.x assets 180° around the up axis to match VRM 1.0 facing, materialize explicit
+    7 cm leaf tail nodes on VRM 0.x SpringBone chains, reconcile VRM 1.0 invariants, and enable
+    clean VRM 1.0 glTF/GLB export without version-loss warnings.
+- **Universal animation and skeleton conditioning passes (`baozi-core`, `baozi-postprocess`, `baozi-export`, `baozi`, `baozi-cli`):**
+  - Added `PassStage::Animation` and built-in passes `SanitizeAnimations`
+    (`PostProcessFlags::SANITIZE_ANIMATIONS`, `--sanitize-animations`), `BakeEulerRotations`
+    (`PostProcessFlags::BAKE_EULER_ROTATIONS`, `--bake-euler`), `SplitAnimationClips`
+    (`--split-clip [SOURCE:]NAME=START..END`, `--keep-split-sources`), and `ReorderSkinPalette`
+    (`PostProcessFlags::REORDER_SKIN_PALETTE`, `--reorder-skin`, with
+    `IntermediateJointPolicy::{Preserve, PromoteToJoints}` and automatic shared-`LogicalMesh`
+    cloning when skinned instances diverge).
+  - Extracted shared full-interpolation (`Step`, `Linear`, `CubicSpline`, `Bezier`) Euler-to-quaternion
+    lowering (`baozi_core::lower_euler_rotation_channel`), enabling `baozi-export-gltf` and
+    `baozi-export-usd` to export cubic and Bézier Euler curves without silent loss.
+- **VRM 1.0 extended colliders (`VRMC_springBone_extended_collider`) (`baozi-core`, `baozi-format-gltf`, `baozi-export-gltf`, `baozi-postprocess`, `baozi-eval`):**
+  - Added `VrmPlane`, `inside: bool` on `VrmSphere` / `VrmCapsule`, `VrmColliderShape::plane`,
+    `VrmCollider::extended_fallback`, `VrmCollider::extended_metadata`, and
+    `VrmCollider::uses_extended_collider()`.
+  - Added full strict/lenient glTF import (including `extensionsRequired` host and scene-selection
+    enforcement), lossless glTF/GLB export round-trip preserving authored core fallbacks and
+    separate extension/shape metadata layers, `ConvertSpace` transformation of active and fallback
+    collider geometry, and `baozi-eval::VrmSpringBoneSolver` bone-sphere intersection solving with
+    conservative Gershgorin singular-value radius bounds.
+- **Host engine & animation ergonomics (`baozi-core`, `baozi-postprocess`, `baozi-export-gltf`, `baozi`, `docs`):**
+  - Added `Mat4::decompose_trs`, `Mat4::decompose_trs_lossy`, `AuthoredTransform::try_to_trs` /
+    `decompose_trs_lossy`, and `AuthoredTransform64::try_to_trs` / `decompose_trs_lossy` using
+    scale-safe `f64` orthogonalization (shared with `baozi-export-gltf`).
+  - Added `baozi_core::lower_bezier_to_cubic_spline` (with `DerivativeOverflow` and `PrecisionLoss`
+    guards), `SanitizeAnimations::for_character()`, `SanitizeAnimations::with_lower_bezier_to_cubic_spline`,
+    sub-interval marker deduplication, and quantized `CUBICSPLINE` export for `Bezier` channels
+    (including matching `SparseMorphWeight` tracks) in `baozi-export-gltf`.
+  - Added `Scene::nodes_preorder()`, O(N) `Skin::joint_parents()`, `VrmHumanoid::STANDARD_V1_BONES`
+    (all 55 VRM 1.0 standard bone names), `Pipeline::for_character(space)`, and the
+    [Host engine integration best practices guide](docs/guides/host-integration.md).
+  - Enabled `SANITIZE_ANIMATIONS | BAKE_EULER_ROTATIONS` in `Pipeline::for_gpu`.
+
+### Fixed
+
+- **VRM spatial consistency across `ConvertSpace`, `FlipUVs`, and `baozi-eval`:**
+  - Updated `ConvertSpace` to transform `Scene::vrm` sphere/capsule collider offsets and radii,
+    SpringBone `gravity_dir`/`hit_radius`/`stiffness`/`gravity_power`, `VrmNodeConstraint` roll and
+    aim axes, `VrmLookAt::offset_from_head_bone`, expression texture transforms, and world-space
+    `ToonFactors::outline_width` (leaving `ScreenCoordinates` widths unchanged).
+  - Updated `FlipUVs` to flip `VrmTextureTransformBind` V offsets consistently.
+  - Removed the glTF-only / meter-only restriction in `baozi-eval` VRM constraint and SpringBone
+    evaluators so converted scenes evaluate equivariantly across `WGPU`, `UNITY`, `BLENDER`, and
+    scaled length units.
+
 ## [0.2.2] - 2026-12-10
 
 Strictly patch-compatible `0.2.2` release adding deterministic multi-view orthographic texture
@@ -387,7 +458,8 @@ placeholder). Requires **Rust 1.95** (Edition 2024). All 22 publishable Rust cra
   pinned assets (including BVH, URDF, MJCF, FBX, USD, OBJ, 3MF, glTF), 16 AddressSanitizer
   fuzz targets, headless `wgpu` GPU readback tests, and 22-crate packaged consumer verification.
 
-[Unreleased]: https://github.com/Latias94/baozi/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/Latias94/baozi/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Latias94/baozi/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/Latias94/baozi/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/Latias94/baozi/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Latias94/baozi/compare/v0.1.1...v0.2.0

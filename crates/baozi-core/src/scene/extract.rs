@@ -387,7 +387,8 @@ impl Selection {
             ProjectSource::Owned(source) => {
                 let mut clips = std::mem::take(&mut source.animations);
                 clips.retain_mut(|clip| {
-                    let keep_empty = animations_only && clip.channels.is_empty();
+                    let keep_empty =
+                        animations_only && (clip.channels.is_empty() || !clip.markers.is_empty());
                     clip.channels
                         .retain(|channel| self.keeps_target(&channel.target));
                     keep_empty || !clip.channels.is_empty()
@@ -426,15 +427,16 @@ impl Selection {
                     .filter(|channel| self.keeps_target(&channel.target))
                     .cloned()
                     .collect();
-                (!channels.is_empty() || (keep_empty && clip.channels.is_empty())).then(|| {
-                    AnimationClip {
-                        channels,
-                        name: clip.name.clone(),
-                        metadata: clip.metadata.clone(),
-                        duration: clip.duration,
-                        source_index: clip.source_index,
-                        unique_source_name: clip.unique_source_name.clone(),
-                    }
+                (!channels.is_empty()
+                    || (keep_empty && (clip.channels.is_empty() || !clip.markers.is_empty())))
+                .then(|| AnimationClip {
+                    channels,
+                    markers: clip.markers.clone(),
+                    name: clip.name.clone(),
+                    metadata: clip.metadata.clone(),
+                    duration: clip.duration,
+                    source_index: clip.source_index,
+                    unique_source_name: clip.unique_source_name.clone(),
                 })
             })
             .collect()
