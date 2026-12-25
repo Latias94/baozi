@@ -523,15 +523,28 @@ fn material_fingerprint(material: &Material, work: &Work<'_, '_>) -> Result<u64,
         .toon
         .map(|f| {
             (
-                f.shade_color.map(f32_bits),
-                f32_bits(f.shading_shift),
-                f32_bits(f.shading_toony),
-                f.matcap_color.map(f32_bits),
-                f.rim_color.map(f32_bits),
-                f32_bits(f.rim_fresnel_power),
-                f32_bits(f.rim_lift),
-                f32_bits(f.outline_width),
-                f.outline_color.map(f32_bits),
+                (
+                    f.shade_color.map(f32_bits),
+                    f32_bits(f.shading_shift),
+                    f32_bits(f.shading_toony),
+                    f32_bits(f.gi_equalization),
+                    f.matcap_color.map(f32_bits),
+                    f.rim_color.map(f32_bits),
+                    f32_bits(f.rim_fresnel_power),
+                    f32_bits(f.rim_lift),
+                    f32_bits(f.rim_lighting_mix),
+                ),
+                (
+                    f.outline_width_mode,
+                    f32_bits(f.outline_width),
+                    f.outline_color.map(f32_bits),
+                    f32_bits(f.outline_lighting_mix),
+                    f.transparent_with_z_write,
+                    f.render_queue_offset,
+                    f32_bits(f.uv_animation_scroll_x),
+                    f32_bits(f.uv_animation_scroll_y),
+                    f32_bits(f.uv_animation_rotation),
+                ),
             )
         })
         .hash(&mut h);

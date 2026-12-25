@@ -347,36 +347,41 @@ fn read_metallic_roughness_extensions(
 #[cfg(feature = "vrm")]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+enum RawOutlineWidthMode {
+    None,
+    WorldCoordinates,
+    ScreenCoordinates,
+}
+
+#[cfg(feature = "vrm")]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RawMtoon {
     spec_version: String,
+    transparent_with_z_write: Option<bool>,
+    render_queue_offset_number: Option<i32>,
     shade_color_factor: Option<[f32; 3]>,
     shade_multiply_texture: Option<RawTextureInfo>,
     shading_shift_factor: Option<f32>,
     shading_shift_texture: Option<RawTextureInfo>,
     shading_toony_factor: Option<f32>,
+    gi_equalization_factor: Option<crate::vrm::FiniteF32>,
     matcap_factor: Option<[f32; 3]>,
     matcap_texture: Option<RawTextureInfo>,
     parametric_rim_color_factor: Option<[f32; 3]>,
     parametric_rim_fresnel_power_factor: Option<f32>,
     parametric_rim_lift_factor: Option<f32>,
     rim_multiply_texture: Option<RawTextureInfo>,
+    rim_lighting_mix_factor: Option<crate::vrm::FiniteF32>,
+    outline_width_mode: Option<RawOutlineWidthMode>,
     outline_width_factor: Option<f32>,
     outline_width_multiply_texture: Option<RawTextureInfo>,
     outline_color_factor: Option<[f32; 3]>,
+    outline_lighting_mix_factor: Option<crate::vrm::FiniteF32>,
     uv_animation_mask_texture: Option<RawTextureInfo>,
-    // Validate these factors at decode time because they stay in source metadata.
-    #[serde(rename = "giEqualizationFactor")]
-    _gi_equalization_factor: Option<crate::vrm::FiniteF32>,
-    #[serde(rename = "rimLightingMixFactor")]
-    _rim_lighting_mix_factor: Option<crate::vrm::FiniteF32>,
-    #[serde(rename = "outlineLightingMixFactor")]
-    _outline_lighting_mix_factor: Option<crate::vrm::FiniteF32>,
-    #[serde(rename = "uvAnimationScrollXSpeedFactor")]
-    _uv_animation_scroll_x_speed_factor: Option<crate::vrm::FiniteF32>,
-    #[serde(rename = "uvAnimationScrollYSpeedFactor")]
-    _uv_animation_scroll_y_speed_factor: Option<crate::vrm::FiniteF32>,
-    #[serde(rename = "uvAnimationRotationSpeedFactor")]
-    _uv_animation_rotation_speed_factor: Option<crate::vrm::FiniteF32>,
+    uv_animation_scroll_x_speed_factor: Option<crate::vrm::FiniteF32>,
+    uv_animation_scroll_y_speed_factor: Option<crate::vrm::FiniteF32>,
+    uv_animation_rotation_speed_factor: Option<crate::vrm::FiniteF32>,
 }
 
 #[cfg(feature = "vrm")]
@@ -387,7 +392,7 @@ fn read_mtoon(
     ctx: &ImportContext<'_>,
 ) -> Result<(), ImportError> {
     use TextureRole::*;
-    use baozi_core::ToonFactors;
+    use baozi_core::{ToonFactors, ToonOutlineWidthMode};
 
     const NAME: &str = "VRMC_materials_mtoon";
     let Some((raw, metadata, mut scratch)) = crate::vrm::read_payload::<RawMtoon>(
@@ -404,12 +409,53 @@ fn read_mtoon(
     toon.shade_color = raw.shade_color_factor.unwrap_or(toon.shade_color);
     toon.shading_shift = raw.shading_shift_factor.unwrap_or_default();
     toon.shading_toony = raw.shading_toony_factor.unwrap_or(toon.shading_toony);
+    if let Some(gi) = raw.gi_equalization_factor {
+        if !(0.0..=1.0).contains(&gi.0) {
+            return Err(ImportError::invalid_data(format!(
+                "{NAME}: giEqualizationFactor must be in [0, 1]"
+            )));
+        }
+        toon.gi_equalization = gi.0;
+    }
     toon.matcap_color = raw.matcap_factor.unwrap_or(toon.matcap_color);
     toon.rim_color = raw.parametric_rim_color_factor.unwrap_or(toon.rim_color);
     toon.rim_fresnel_power = raw.parametric_rim_fresnel_power_factor.unwrap_or(5.0);
     toon.rim_lift = raw.parametric_rim_lift_factor.unwrap_or_default();
+    if let Some(mix) = raw.rim_lighting_mix_factor {
+        if !(0.0..=1.0).contains(&mix.0) {
+            return Err(ImportError::invalid_data(format!(
+                "{NAME}: rimLightingMixFactor must be in [0, 1]"
+            )));
+        }
+        toon.rim_lighting_mix = mix.0;
+    }
+    toon.outline_width_mode = match raw.outline_width_mode {
+        None | Some(RawOutlineWidthMode::None) => ToonOutlineWidthMode::None,
+        Some(RawOutlineWidthMode::WorldCoordinates) => ToonOutlineWidthMode::WorldCoordinates,
+        Some(RawOutlineWidthMode::ScreenCoordinates) => ToonOutlineWidthMode::ScreenCoordinates,
+    };
     toon.outline_width = raw.outline_width_factor.unwrap_or_default();
     toon.outline_color = raw.outline_color_factor.unwrap_or(toon.outline_color);
+    if let Some(mix) = raw.outline_lighting_mix_factor {
+        if !(0.0..=1.0).contains(&mix.0) {
+            return Err(ImportError::invalid_data(format!(
+                "{NAME}: outlineLightingMixFactor must be in [0, 1]"
+            )));
+        }
+        toon.outline_lighting_mix = mix.0;
+    }
+    toon.transparent_with_z_write = raw.transparent_with_z_write.unwrap_or(false);
+    if let Some(offset) = raw.render_queue_offset_number {
+        if !(-9..=9).contains(&offset) {
+            return Err(ImportError::invalid_data(format!(
+                "{NAME}: renderQueueOffsetNumber must be in [-9, 9]"
+            )));
+        }
+        toon.render_queue_offset = offset;
+    }
+    toon.uv_animation_scroll_x = raw.uv_animation_scroll_x_speed_factor.map_or(0.0, |v| v.0);
+    toon.uv_animation_scroll_y = raw.uv_animation_scroll_y_speed_factor.map_or(0.0, |v| v.0);
+    toon.uv_animation_rotation = raw.uv_animation_rotation_speed_factor.map_or(0.0, |v| v.0);
     material.shading_model = ShadingModel::Toon;
     material.toon = Some(toon);
     textures.bind(

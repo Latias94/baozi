@@ -78,6 +78,7 @@ of relying on ADR number, file date, or merge order.
 | OpenUSD runtime import profile | [ADR 0051](0051-usd-runtime-profile.md) | Covers USDA, the supported Crate encoding, and USDZ within the profile. |
 | Headless procedural 3D modeling kernel, Recipe v1 IR, and CSG provenance | [ADR 0052](0052-headless-procedural-modeling-kernel.md) | Covers `baozi-model`, `baozi build`, and `baozi3d.model` upstream of `baozi_core::Scene`. |
 | Web/Edge entrypoints and `portable-v1` parity | [ADR 0053](0053-web-edge-runtimes-and-portable-parity.md) | ADR 0034 continues to own platform support tiers and qualification. |
+| Animation, skeleton-palette, and VRM conditioning passes, timeline markers, and typed MToon factors | [ADR 0054](0054-animation-skeleton-and-vrm-conditioning.md) | Extends ADR 0031 and ADR 0049 without coupling Baozi to downstream animation runtimes. |
 | General archive/container security contract | None while ADR 0037 is Proposed | Supported formats document their current container behavior. |
 | General export transaction and loss contract | None while ADR 0038 is Proposed | The exporter guide documents current writer behavior. |
 | Producer attestation, closed-input qualification, and import build identity | None while ADR 0043 is Proposed | ADR 0043 owns no production/default/cache/cooker/release authority until an atomic Accepted promotion satisfies its gates. |
@@ -187,3 +188,4 @@ an ID above the maximum.
 | [0051](0051-usd-runtime-profile.md) | OpenUSD Runtime Profile Boundary | Accepted | Normative |
 | [0052](0052-headless-procedural-modeling-kernel.md) | Headless Procedural 3D Modeling Kernel | Accepted | Normative |
 | [0053](0053-web-edge-runtimes-and-portable-parity.md) | Web/Edge Runtimes and Portable Parity | Accepted | Normative |
+| [0054](0054-animation-skeleton-and-vrm-conditioning.md) | Animation, Skeleton, and VRM Conditioning Contract | Accepted | Normative |

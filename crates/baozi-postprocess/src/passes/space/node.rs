@@ -152,7 +152,7 @@ impl SpaceMap {
 }
 
 impl Basis {
-    fn axis(self, axis: Axis) -> Axis {
+    pub(super) fn axis(self, axis: Axis) -> Axis {
         let source = axis.components();
         signed_axis(std::array::from_fn(|i| {
             source[self.lanes[i]] * self.signs[i]

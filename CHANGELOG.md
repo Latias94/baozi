@@ -9,6 +9,55 @@ publishable Rust crates share one lockstep version adhering to
 
 ## [Unreleased]
 
+Targeted `0.3.0` animation, skeleton, and VRM conditioning release ([ADR 0054](docs/adr/0054-animation-skeleton-and-vrm-conditioning.md)),
+preserving `GltfOptions::khronos_validator()` and glTF ordinal lookup APIs while keeping Baozi
+decoupled from downstream animation runtimes.
+
+### Added
+
+- **Structured animation timeline markers (`baozi-core`, `baozi-format-gltf`, `baozi-export-gltf`, `baozi-cli`):**
+  - Added `AnimationMarker` (`name`, `time`, optional `duration`, `metadata`) and
+    `AnimationClip::markers` with central validation in `Scene::validate`, preservation across
+    `Scene::extract_*`, and structural comparison in `baozi diff`.
+  - Round-tripped `AnimationClip::markers` through glTF/GLB `extras.baozi` v1 (`{"v": 1, "markers": [...]}`)
+    while also importing community `extras.markers` arrays when `extras.baozi` is absent.
+- **Full strongly-typed MToon parameters (`baozi-core`, `baozi-format-gltf`, `baozi-export-gltf`, `baozi-postprocess`):**
+  - Added `ToonOutlineWidthMode` (`None`, `WorldCoordinates`, `ScreenCoordinates`) and typed fields
+    on `ToonFactors` (`gi_equalization`, `rim_lighting_mix`, `outline_width_mode`,
+    `outline_lighting_mix`, `transparent_with_z_write`, `render_queue_offset`,
+    `uv_animation_scroll_x`, `uv_animation_scroll_y`, `uv_animation_rotation`, plus
+    `ToonFactors::animates_uvs()`), eliminating string-key probing of `VRMC_materials_mtoon`
+    metadata across importers, exporters, UV transform baking, and material deduplication.
+- **Canonical VRM 0.x -> 1.0 normalization (`baozi-postprocess`, `baozi`, `baozi-cli`):**
+  - Added `NormalizeVrm` (`PostProcessFlags::NORMALIZE_VRM`, `baozi convert --normalize-vrm`) to
+    rotate VRM 0.x assets 180° around the up axis to match VRM 1.0 facing, materialize explicit
+    7 cm leaf tail nodes on VRM 0.x SpringBone chains, reconcile VRM 1.0 invariants, and enable
+    clean VRM 1.0 glTF/GLB export without version-loss warnings.
+- **Universal animation and skeleton conditioning passes (`baozi-core`, `baozi-postprocess`, `baozi-export`, `baozi`, `baozi-cli`):**
+  - Added `PassStage::Animation` and built-in passes `SanitizeAnimations`
+    (`PostProcessFlags::SANITIZE_ANIMATIONS`, `--sanitize-animations`), `BakeEulerRotations`
+    (`PostProcessFlags::BAKE_EULER_ROTATIONS`, `--bake-euler`), `SplitAnimationClips`
+    (`--split-clip [SOURCE:]NAME=START..END`, `--keep-split-sources`), and `ReorderSkinPalette`
+    (`PostProcessFlags::REORDER_SKIN_PALETTE`, `--reorder-skin`, with
+    `IntermediateJointPolicy::{Preserve, PromoteToJoints}` and automatic shared-`LogicalMesh`
+    cloning when skinned instances diverge).
+  - Extracted shared full-interpolation (`Step`, `Linear`, `CubicSpline`, `Bezier`) Euler-to-quaternion
+    lowering (`baozi_core::lower_euler_rotation_channel`), enabling `baozi-export-gltf` and
+    `baozi-export-usd` to export cubic and Bézier Euler curves without silent loss.
+  - Enabled `SANITIZE_ANIMATIONS | BAKE_EULER_ROTATIONS` in `Pipeline::for_gpu`.
+
+### Fixed
+
+- **VRM spatial consistency across `ConvertSpace`, `FlipUVs`, and `baozi-eval`:**
+  - Updated `ConvertSpace` to transform `Scene::vrm` sphere/capsule collider offsets and radii,
+    SpringBone `gravity_dir`/`hit_radius`/`stiffness`/`gravity_power`, `VrmNodeConstraint` roll and
+    aim axes, `VrmLookAt::offset_from_head_bone`, expression texture transforms, and world-space
+    `ToonFactors::outline_width` (leaving `ScreenCoordinates` widths unchanged).
+  - Updated `FlipUVs` to flip `VrmTextureTransformBind` V offsets consistently.
+  - Removed the glTF-only / meter-only restriction in `baozi-eval` VRM constraint and SpringBone
+    evaluators so converted scenes evaluate equivariantly across `WGPU`, `UNITY`, `BLENDER`, and
+    scaled length units.
+
 ## [0.2.2] - 2026-12-10
 
 Strictly patch-compatible `0.2.2` release adding deterministic multi-view orthographic texture

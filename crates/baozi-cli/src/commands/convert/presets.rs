@@ -5,7 +5,8 @@ use baozi::image_codec::{
     DecodeLimits, FlipNormalGreen, Ktx2Supercompression, PackPbrChannels, TextureTranscoder,
 };
 use baozi::postprocess::{
-    GenerateBakedTextureTangents, PassStage, RemoveRedundantMaterials, SimplifyMesh,
+    ClipSelector, ClipSplitSpec, GenerateBakedTextureTangents, PassStage, RemoveRedundantMaterials,
+    SimplifyMesh, SplitAnimationClips,
 };
 use baozi::{ImportLimits, Pipeline, PostProcessFlags as Flags, SceneSpace};
 
@@ -145,6 +146,10 @@ impl PresetOptions {
         }
         let mut flags = Flags::empty();
         flags.set(Flags::FLIP_UVS, args.flip_uvs);
+        flags.set(Flags::NORMALIZE_VRM, args.normalize_vrm);
+        flags.set(Flags::SANITIZE_ANIMATIONS, args.sanitize_animations);
+        flags.set(Flags::BAKE_EULER_ROTATIONS, args.bake_euler);
+        flags.set(Flags::REORDER_SKIN_PALETTE, args.reorder_skin);
         let use_material_tangents =
             args.target.is_some() && matches!(args.preset, Preset::None | Preset::Fast);
         let optimize = self.optimize == Some(true);
@@ -196,6 +201,7 @@ impl PresetOptions {
                     && packing.is_none()
                     && normal_target.is_none()
                     && projection.is_none()
+                    && args.split_clip.is_empty()
                     && args.spatial.max_batch_extent.is_none()
                     && !args.spatial.lightmap_uv =>
             {
@@ -216,6 +222,26 @@ impl PresetOptions {
                 .with_target_space(target_space.take().unwrap_or(default_space)),
         }
         .with_flags(flags);
+        if !args.split_clip.is_empty() {
+            let specs = args
+                .split_clip
+                .iter()
+                .map(|item| {
+                    let source = match item.source.as_deref() {
+                        None => ClipSelector::Index(0),
+                        Some(src) => src.parse::<usize>().map_or_else(
+                            |_| ClipSelector::Name(src.to_owned()),
+                            ClipSelector::Index,
+                        ),
+                    };
+                    ClipSplitSpec::new(source, item.name.clone(), item.start_sec, item.end_sec)
+                })
+                .collect();
+            pipeline = pipeline.with_stage(
+                PassStage::Animation,
+                SplitAnimationClips::new(specs).with_keep_sources(args.keep_split_sources),
+            );
+        }
         if let Some(pack) = packing {
             pipeline = pipeline.insert_before(Flags::GENERATE_TANGENTS, pack);
         }

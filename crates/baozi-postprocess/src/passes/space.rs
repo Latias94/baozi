@@ -9,6 +9,7 @@ mod mating;
 mod node;
 mod physics;
 mod texture;
+mod vrm;
 
 use geometry::flip_primitive_uvs;
 pub(super) use geometry::{map_positions, map_rows, reverse_winding};
@@ -201,6 +202,11 @@ impl ConvertSpace {
         for edit in physics_edits {
             edit.apply(&mut scene.nodes);
         }
+        if (spatial || flip_uv)
+            && let Some(vrm) = scene.vrm.as_deref_mut()
+        {
+            map.convert_vrm(vrm, spatial, flip_uv, ctx)?;
+        }
         if spatial {
             map.convert_mating_relations(&mut scene.metadata, ctx)?;
         }
@@ -250,6 +256,9 @@ impl PostProcessPass for FlipUVs {
         for material in &mut scene.materials {
             ctx.check_cancelled()?;
             convert_material(material, 1.0, true)?;
+        }
+        if let Some(vrm) = scene.vrm.as_deref_mut() {
+            vrm::flip_vrm_uvs(vrm, ctx)?;
         }
         scene.space.uv_origin = Some(match scene.space.uv_origin.unwrap_or(UvOrigin::TopLeft) {
             UvOrigin::TopLeft => UvOrigin::BottomLeft,
@@ -512,6 +521,18 @@ fn convert_material(
         }
         volume.thickness = thickness;
         volume.attenuation_distance = distance;
+    }
+    if units != 1.0
+        && let Some(toon) = &mut material.toon
+        && toon.outline_width_mode == baozi_core::ToonOutlineWidthMode::WorldCoordinates
+    {
+        let width = length(toon.outline_width);
+        if !width.is_finite() || width < 0.0 {
+            return Err(PostProcessError::invalid(
+                "invalid toon outline width after unit conversion",
+            ));
+        }
+        toon.outline_width = width;
     }
     for binding in &mut material.bindings {
         if units != 1.0 && binding.role == TextureRole::Displacement {

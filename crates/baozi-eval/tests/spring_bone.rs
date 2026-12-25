@@ -563,25 +563,22 @@ fn step_updates_skin_palette_and_handles_degenerate_and_invalid_inputs() {
         .unwrap();
     empty_solver.reset(&empty, &empty_pose).unwrap();
 
-    // Non-glTF space is rejected.
+    // Valid non-glTF coordinate systems (such as Unity and WGPU) are supported.
     let mut unity_scene = Scene::new();
     unity_scene.space = SceneSpace::UNITY;
     let unity_pose = ScenePose::from_rest(&unity_scene).unwrap();
-    assert!(matches!(
-        VrmSpringBoneSolver::new(&unity_scene, &unity_pose),
-        Err(EvalError::Unsupported(_))
-    ));
+    VrmSpringBoneSolver::new(&unity_scene, &unity_pose).unwrap();
 
     // Preserve EvalError compact size invariant.
     assert!(std::mem::size_of::<EvalError>() <= 24);
 }
 
 #[test]
-fn spring_bones_require_meter_scene_units() {
+fn spring_bones_require_positive_finite_scene_units() {
     let (mut scene, _root, _head, _tip) =
         horizontal_chain_scene(VrmSpecVersion::V0, 0.5, 2.0, 0.4, true);
     let mut pose = ScenePose::from_rest(&scene).unwrap();
-    for scale in [None, Some(1.0 - 5e-5), Some(1.0 + 5e-5)] {
+    for scale in [None, Some(1.0), Some(0.01), Some(0.001)] {
         scene.space.unit_scale_to_meters = scale;
         let mut solver = VrmSpringBoneSolver::new(&scene, &pose).unwrap();
         solver.reset(&scene, &pose).unwrap();
@@ -590,8 +587,8 @@ fn spring_bones_require_meter_scene_units() {
 
     scene.space.unit_scale_to_meters = Some(1.0);
     let mut solver = VrmSpringBoneSolver::new(&scene, &pose).unwrap();
-    let expected = EvalError::InvalidData("VRM spring bones require scene units in meters");
-    for scale in [0.01, 1.0 + 2e-4, f64::NAN] {
+    let expected = EvalError::InvalidData("VRM spring bones require a positive finite unit scale");
+    for scale in [0.0, -0.01, f64::NAN, f64::INFINITY] {
         scene.space.unit_scale_to_meters = Some(scale);
         assert_eq!(
             VrmSpringBoneSolver::new(&scene, &pose).unwrap_err(),

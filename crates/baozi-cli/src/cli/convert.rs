@@ -52,6 +52,24 @@ pub(crate) struct ConvertArgs {
     /// Reflect V when postprocessing does not set a target UV origin.
     #[arg(long)]
     pub(crate) flip_uvs: bool,
+    /// Upgrade VRM 0.x assets to canonical VRM 1.0 orientation and explicit SpringBone tails.
+    #[arg(long)]
+    pub(crate) normalize_vrm: bool,
+    /// Repair dirty animation tracks, normalize quaternions, align hemispheres, and sort markers.
+    #[arg(long)]
+    pub(crate) sanitize_animations: bool,
+    /// Bake Euler rotation channels into unit, hemisphere-aligned quaternion tracks.
+    #[arg(long)]
+    pub(crate) bake_euler: bool,
+    /// Reorder skin joint palettes into DFS pre-order and remap vertex influences.
+    #[arg(long)]
+    pub(crate) reorder_skin: bool,
+    /// Slice a packed animation clip into a named sub-clip (`NAME=START..END` or `SOURCE:NAME=START..END`, in seconds).
+    #[arg(long, value_name = "SPEC", value_parser = split_clip_arg())]
+    pub(crate) split_clip: Vec<SplitClipArg>,
+    /// Keep original source clips when using `--split-clip`.
+    #[arg(long, requires = "split_clip")]
+    pub(crate) keep_split_sources: bool,
     /// Optimize materials, hierarchy, draw order, and vertex locality. Use --optimize=false to disable.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub(crate) optimize: Option<bool>,
@@ -197,4 +215,46 @@ fn simplify_ratio(value: &str) -> Result<f32, &'static str> {
         .ok()
         .filter(|ratio| (0.0..=1.0).contains(ratio))
         .ok_or("expected a ratio between 0 and 1")
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SplitClipArg {
+    pub(crate) source: Option<String>,
+    pub(crate) name: String,
+    pub(crate) start_sec: f64,
+    pub(crate) end_sec: f64,
+}
+
+fn split_clip_arg() -> impl TypedValueParser<Value = SplitClipArg> {
+    StringValueParser::new().try_map(|value| {
+        let (lhs, range) = value
+            .split_once('=')
+            .ok_or("expected [SOURCE:]NAME=START..END")?;
+        let (source, name) = match lhs.split_once(':') {
+            Some((src, name)) => (Some(src.to_owned()), name.to_owned()),
+            None => (None, lhs.to_owned()),
+        };
+        if name.is_empty() {
+            return Err("split clip name must be nonempty");
+        }
+        let (start, end) = range
+            .split_once("..")
+            .ok_or("expected START..END in seconds")?;
+        let start_sec = start
+            .parse::<f64>()
+            .ok()
+            .filter(|t| t.is_finite() && *t >= 0.0)
+            .ok_or("expected a finite nonnegative start time in seconds")?;
+        let end_sec = end
+            .parse::<f64>()
+            .ok()
+            .filter(|t| t.is_finite() && *t >= start_sec)
+            .ok_or("expected a finite end time >= start time in seconds")?;
+        Ok(SplitClipArg {
+            source,
+            name,
+            start_sec,
+            end_sec,
+        })
+    })
 }

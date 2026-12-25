@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use baozi_core::{
     AlphaMode, BlendMode, ColorInterpretation, Material, MetadataMap, MetadataValue,
     PbrMetallicRoughness, ShadingModel, TextureBinding, TextureChannelSwizzle as Swizzle,
-    TextureId, TextureRole, TextureTransform, ToonFactors, Vec2,
+    TextureId, TextureRole, TextureTransform, ToonFactors, ToonOutlineWidthMode, Vec2,
 };
 use baozi_import::{Diagnostic, ImportContext, ImportError, ImportMode, util::alloc::try_reserve};
 use serde::{Deserialize, Deserializer, de};
@@ -156,6 +156,7 @@ pub(crate) fn apply(
 
     let mut mtoon_meta = MetadataMap::new();
     mtoon_meta.insert("specVersion".into(), MetadataValue::String("1.0".into()));
+    let mut transparent_with_z_write = false;
 
     if let Some(blend) = float_prop(props, "_BlendMode") {
         match blend.round() as i32 {
@@ -167,6 +168,7 @@ pub(crate) fn apply(
             2 => material.alpha_mode = AlphaMode::Blend(BlendMode::Alpha),
             3 => {
                 material.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
+                transparent_with_z_write = true;
                 mtoon_meta.insert("transparentWithZWrite".into(), MetadataValue::Bool(true));
             }
             _ => {}
@@ -205,6 +207,7 @@ pub(crate) fn apply(
     }
 
     let mut toon = ToonFactors::default();
+    toon.transparent_with_z_write = transparent_with_z_write;
     if let Some(shade) = vec3_prop(props, "_ShadeColor")
         && shade.iter().all(|c| c.is_finite() && *c >= 0.0)
     {
@@ -235,11 +238,12 @@ pub(crate) fn apply(
     let outline_mode = float_prop(props, "_OutlineWidthMode")
         .map(|v| v.round() as i32)
         .unwrap_or(0);
-    let mode_name = match outline_mode {
-        1 => "worldCoordinates",
-        2 => "screenCoordinates",
-        _ => "none",
+    let (typed_mode, mode_name) = match outline_mode {
+        1 => (ToonOutlineWidthMode::WorldCoordinates, "worldCoordinates"),
+        2 => (ToonOutlineWidthMode::ScreenCoordinates, "screenCoordinates"),
+        _ => (ToonOutlineWidthMode::None, "none"),
     };
+    toon.outline_width_mode = typed_mode;
     mtoon_meta.insert(
         "outlineWidthMode".into(),
         MetadataValue::String(mode_name.into()),
@@ -250,36 +254,45 @@ pub(crate) fn apply(
         toon.outline_width = (width * 0.01).max(0.0);
     }
     if let Some(indirect) = float_prop(props, "_IndirectLightIntensity") {
+        let value = (1.0 - indirect).clamp(0.0, 1.0);
+        toon.gi_equalization = value;
         mtoon_meta.insert(
             "giEqualizationFactor".into(),
-            MetadataValue::Float(f64::from((1.0 - indirect).clamp(0.0, 1.0))),
+            MetadataValue::Float(f64::from(value)),
         );
     }
     if let Some(mix) = float_prop(props, "_RimLightingMix") {
+        let value = mix.clamp(0.0, 1.0);
+        toon.rim_lighting_mix = value;
         mtoon_meta.insert(
             "rimLightingMixFactor".into(),
-            MetadataValue::Float(f64::from(mix.clamp(0.0, 1.0))),
+            MetadataValue::Float(f64::from(value)),
         );
     }
     if let Some(mix) = float_prop(props, "_OutlineLightingMix") {
+        let value = mix.clamp(0.0, 1.0);
+        toon.outline_lighting_mix = value;
         mtoon_meta.insert(
             "outlineLightingMixFactor".into(),
-            MetadataValue::Float(f64::from(mix.clamp(0.0, 1.0))),
+            MetadataValue::Float(f64::from(value)),
         );
     }
     if let Some(x) = float_prop(props, "_UvAnimScrollX") {
+        toon.uv_animation_scroll_x = x;
         mtoon_meta.insert(
             "uvAnimationScrollXSpeedFactor".into(),
             MetadataValue::Float(f64::from(x)),
         );
     }
     if let Some(y) = float_prop(props, "_UvAnimScrollY") {
+        toon.uv_animation_scroll_y = -y;
         mtoon_meta.insert(
             "uvAnimationScrollYSpeedFactor".into(),
             MetadataValue::Float(f64::from(-y)),
         );
     }
     if let Some(rot) = float_prop(props, "_UvAnimRotation") {
+        toon.uv_animation_rotation = rot;
         mtoon_meta.insert(
             "uvAnimationRotationSpeedFactor".into(),
             MetadataValue::Float(f64::from(rot)),
@@ -288,12 +301,9 @@ pub(crate) fn apply(
     if let Some(queue) = props.render_queue
         && matches!(material.alpha_mode, AlphaMode::Blend(_))
     {
-        let base = if mtoon_meta.contains_key("transparentWithZWrite") {
-            2501
-        } else {
-            3000
-        };
+        let base = if transparent_with_z_write { 2501 } else { 3000 };
         let offset = (queue - base).clamp(-9, 9);
+        toon.render_queue_offset = offset;
         if offset != 0 {
             mtoon_meta.insert(
                 "renderQueueOffsetNumber".into(),

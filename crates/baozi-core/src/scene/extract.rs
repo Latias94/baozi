@@ -429,6 +429,7 @@ impl Selection {
                 (!channels.is_empty() || (keep_empty && clip.channels.is_empty())).then(|| {
                     AnimationClip {
                         channels,
+                        markers: clip.markers.clone(),
                         name: clip.name.clone(),
                         metadata: clip.metadata.clone(),
                         duration: clip.duration,

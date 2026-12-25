@@ -22,7 +22,7 @@ const RAW_ENTRIES: &str = "VRM named entries";
 
 #[derive(Deserialize)]
 #[serde(try_from = "f64")]
-pub(crate) struct FiniteF32(f32);
+pub(crate) struct FiniteF32(pub(crate) f32);
 
 impl TryFrom<f64> for FiniteF32 {
     type Error = &'static str;

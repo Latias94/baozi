@@ -444,7 +444,10 @@ fn mtoon_uses_typed_textures_and_only_restores_safe_source_properties() {
     material.alpha_mode = AlphaMode::Blend(BlendMode::Alpha);
     material.toon = Some({
         let mut toon = ToonFactors::default();
+        toon.outline_width_mode = baozi_core::ToonOutlineWidthMode::ScreenCoordinates;
         toon.outline_width = 0.125;
+        toon.uv_animation_scroll_x = 0.375;
+        toon.render_queue_offset = -2;
         toon
     });
     material.bindings.push({

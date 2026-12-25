@@ -1,4 +1,4 @@
-mod baozi_extras;
+pub(crate) mod baozi_extras;
 
 use baozi_core::{
     AuthoredTransform, Camera, CameraProjection, Light, LightKind, LocalAxes, Mat4, MeshInstance,

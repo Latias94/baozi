@@ -231,13 +231,13 @@ impl VrmConstraints {
 }
 
 pub(crate) fn check_space(space: SceneSpace) -> Result<(), EvalError> {
-    let gltf = SceneSpace::GLTF;
-    if (space.handedness.is_some() && space.handedness != gltf.handedness)
-        || (space.up_axis.is_some() && space.up_axis != gltf.up_axis)
-        || (space.front_axis.is_some() && space.front_axis != gltf.front_axis)
+    if space
+        .up_axis
+        .zip(space.front_axis)
+        .is_some_and(|(up, front)| !up.is_orthogonal_to(front))
     {
-        return Err(EvalError::Unsupported(
-            "VRM constraints require the authored glTF axis basis",
+        return Err(EvalError::InvalidData(
+            "VRM constraints require orthogonal up and front axes",
         ));
     }
     Ok(())

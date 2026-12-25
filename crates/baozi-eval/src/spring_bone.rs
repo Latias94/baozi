@@ -1,7 +1,7 @@
 //! Real-time Verlet physics solver for typed VRM SpringBone chains.
 
 use baozi_core::{
-    AuthoredTransform, Mat4, NodeId, Quat, Scene, SceneSpace, Vec3, WorldTransforms,
+    AuthoredTransform, Axis, Mat4, NodeId, Quat, Scene, SceneSpace, Vec3, WorldTransforms,
     vrm::{VrmCollider, VrmSpecVersion, VrmSpringJoint},
 };
 
@@ -351,14 +351,15 @@ impl JointSegment {
             let local_tail = tail_in_head_space(tail, &path, pose.locals());
             (path, local_tail)
         } else {
+            let unit_scale = scene.space.unit_scale_to_meters.unwrap_or(1.0);
+            let tail_length = (f64::from(VRM0_TAIL_LENGTH) / unit_scale) as f32;
+            let up = scene.space.up_axis.unwrap_or(Axis::PosY).as_vec3();
             let local_tail = head_world.inverse().map_or(Vec3::ZERO, |inv| {
                 let incoming = parent.map_or(Vec3::ZERO, |node| {
                     translation_of(head_world) - translation_of(worlds[node])
                 });
-                let fallback = head_world
-                    .transform_vector3(Vec3::new(0.0, 1.0, 0.0))
-                    .normalize_or_zero();
-                let world_offset = normalize_or(incoming, fallback) * VRM0_TAIL_LENGTH;
+                let fallback = head_world.transform_vector3(up).normalize_or_zero();
+                let world_offset = normalize_or(incoming, fallback) * tail_length;
                 inv.transform_vector3(world_offset)
             });
             (Vec::new(), local_tail)
@@ -502,10 +503,10 @@ fn check_spring_space(space: SceneSpace) -> Result<(), EvalError> {
     check_space(space)?;
     if space
         .unit_scale_to_meters
-        .is_some_and(|scale| !scale.is_finite() || (scale - 1.0).abs() > 1e-4)
+        .is_some_and(|scale| !scale.is_finite() || scale <= 0.0)
     {
         return Err(EvalError::InvalidData(
-            "VRM spring bones require scene units in meters",
+            "VRM spring bones require a positive finite unit scale",
         ));
     }
     Ok(())

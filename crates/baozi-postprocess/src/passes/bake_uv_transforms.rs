@@ -1,8 +1,8 @@
 use std::collections::{HashMap, hash_map::Entry};
 
 use baozi_core::{
-    GltfPointerHost, Material, MaterialId, MetadataValue, Primitive, Scene, TexcoordChannel,
-    TexcoordValues, TextureBinding, TextureRole, TextureTransform, TopologyKind, ValidationError,
+    GltfPointerHost, Material, MaterialId, Primitive, Scene, TexcoordChannel, TexcoordValues,
+    TextureBinding, TextureRole, TextureTransform, ToonFactors, TopologyKind, ValidationError,
 };
 
 use super::{
@@ -114,21 +114,7 @@ fn has_untextured_anisotropy(material: &Material) -> bool {
 }
 
 fn mtoon_animates_uvs(material: &Material) -> bool {
-    let Some(MetadataValue::Map(mtoon)) = material.metadata.get("VRMC_materials_mtoon") else {
-        return false;
-    };
-    [
-        "uvAnimationScrollXSpeedFactor",
-        "uvAnimationScrollYSpeedFactor",
-        "uvAnimationRotationSpeedFactor",
-    ]
-    .iter()
-    .any(|&key| match mtoon.get(key) {
-        Some(MetadataValue::Float(v)) => *v != 0.0,
-        Some(MetadataValue::Int(v)) => *v != 0,
-        Some(MetadataValue::Uint(v)) => *v != 0,
-        _ => false,
-    })
+    material.toon.is_some_and(ToonFactors::animates_uvs)
 }
 
 fn bake_primitive(

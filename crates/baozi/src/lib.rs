@@ -50,8 +50,9 @@ pub use baozi_model as model;
 pub use baozi_postprocess as postprocess;
 #[cfg(feature = "postprocess")]
 pub use baozi_postprocess::{
-    BatchMaterials, GenerateLightmapUv, PassContext, Pipeline, PostProcessError,
-    PostProcessErrorKind, PostProcessFlags,
+    BakeEulerRotations, BatchMaterials, GenerateLightmapUv, NormalizeVrm, PassContext, Pipeline,
+    PostProcessError, PostProcessErrorKind, PostProcessFlags, ReorderSkinPalette,
+    SanitizeAnimations, SplitAnimationClips,
 };
 
 pub use import_report::{DiagnosticView, ImportReport};

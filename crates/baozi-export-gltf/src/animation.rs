@@ -183,6 +183,11 @@ pub(super) fn write<'scene>(
         }
         animation.insert("channels".into(), Value::Array(channels));
         animation.insert("samplers".into(), Value::Array(samplers));
+        super::graph::baozi_extras::write_animation_markers(
+            builder.ctx,
+            &mut animation,
+            &clip.markers,
+        )?;
         builder.attach_xmp(
             &mut animation,
             &clip.metadata,
