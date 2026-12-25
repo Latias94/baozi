@@ -9,6 +9,11 @@ publishable Rust crates share one lockstep version adhering to
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-25
+
+Lockstep `0.3.1` specification-conformance and SpringBone solver patch release across the 24
+workspace crates, `baozi-bevy`, `baozi3d`, and `@baozi3d/wasm`.
+
 ### Fixed
 
 - **VRM 1.0 & `VRMC_springBone_extended_collider` specification conformance (`baozi-core`, `baozi-format-gltf`, `baozi-export-gltf`):**
@@ -490,7 +495,8 @@ placeholder). Requires **Rust 1.95** (Edition 2024). All 22 publishable Rust cra
   pinned assets (including BVH, URDF, MJCF, FBX, USD, OBJ, 3MF, glTF), 16 AddressSanitizer
   fuzz targets, headless `wgpu` GPU readback tests, and 22-crate packaged consumer verification.
 
-[Unreleased]: https://github.com/Latias94/baozi/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Latias94/baozi/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/Latias94/baozi/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Latias94/baozi/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/Latias94/baozi/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/Latias94/baozi/compare/v0.2.0...v0.2.1
