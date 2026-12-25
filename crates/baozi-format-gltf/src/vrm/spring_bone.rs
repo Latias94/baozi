@@ -142,7 +142,7 @@ impl Default for RawPlane {
     fn default() -> Self {
         Self {
             offset: [0.0; 3],
-            normal: [0.0, 1.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
         }
     }
 }

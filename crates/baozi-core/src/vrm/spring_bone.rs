@@ -124,7 +124,7 @@ pub struct VrmCapsule {
 pub struct VrmPlane {
     /// Point on the plane relative to the node origin, in meters. Defaults to the origin.
     pub offset: [f32; 3],
-    /// Nonzero vector pointing into the permitted half-space. Defaults to `[0.0, 1.0, 0.0]`.
+    /// Nonzero vector pointing into the permitted half-space. Defaults to `[0.0, 0.0, 1.0]`.
     pub normal: [f32; 3],
     /// Authored members outside the typed schema, including `extras` and `extensions`.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -135,7 +135,7 @@ impl Default for VrmPlane {
     fn default() -> Self {
         Self {
             offset: [0.0; 3],
-            normal: [0.0, 1.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
             metadata: MetadataMap::new(),
         }
     }

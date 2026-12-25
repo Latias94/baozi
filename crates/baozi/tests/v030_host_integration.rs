@@ -1110,3 +1110,103 @@ fn bake_euler_rotations_approximate_extrapolation_opt_in() {
     }
     baked.validate().unwrap();
 }
+
+#[test]
+fn vrm_extended_collider_plane_default_normal_is_plus_z_on_import_and_export() {
+    assert_eq!(VrmPlane::default().offset, [0.0, 0.0, 0.0]);
+    assert_eq!(VrmPlane::default().normal, [0.0, 0.0, 1.0]);
+
+    // Omitting `offset` and `normal` in `VRMC_springBone_extended_collider.shape.plane`
+    // must default to offset=[0, 0, 0], normal=[0, 0, 1] per VRMC_springBone_extended_collider 1.0.
+    let gltf = serde_json::json!({
+        "asset": { "version": "2.0" },
+        "extensionsUsed": ["VRMC_springBone", "VRMC_springBone_extended_collider"],
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "name": "root" }],
+        "extensions": {
+            "VRMC_springBone": {
+                "specVersion": "1.0",
+                "colliders": [
+                    {
+                        "node": 0,
+                        "shape": { "sphere": { "offset": [0.0, -10000.0, 0.0], "radius": 0.0 } },
+                        "extensions": {
+                            "VRMC_springBone_extended_collider": {
+                                "specVersion": "1.0",
+                                "shape": { "plane": {} }
+                            }
+                        }
+                    },
+                    {
+                        "node": 0,
+                        "shape": { "sphere": { "offset": [0.0, -10000.0, 0.0], "radius": 0.0 } },
+                        "extensions": {
+                            "VRMC_springBone_extended_collider": {
+                                "specVersion": "1.0",
+                                "shape": { "plane": { "normal": [0.0, 1.0, 0.0] } }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    });
+
+    let scene = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("plane_defaults.gltf", gltf.to_string().as_bytes())
+        .unwrap()
+        .scene;
+    let sb = scene.vrm.as_deref().unwrap().spring_bone.as_ref().unwrap();
+    let default_plane = sb.colliders[0].shape.plane.as_ref().unwrap();
+    assert_eq!(default_plane.offset, [0.0, 0.0, 0.0]);
+    assert_eq!(default_plane.normal, [0.0, 0.0, 1.0]);
+    let plus_y_plane = sb.colliders[1].shape.plane.as_ref().unwrap();
+    assert_eq!(plus_y_plane.normal, [0.0, 1.0, 0.0]);
+
+    // Export to glTF JSON and verify the raw JSON directly:
+    // - default +Z omits `normal`
+    // - explicit +Y MUST write `"normal": [0.0, 1.0, 0.0]`
+    let (exported, _) = Exporter::default()
+        .with_mode(ExportMode::Strict)
+        .export_to_bytes("plane_defaults_out.gltf", &scene)
+        .unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&exported).unwrap();
+    let colliders = doc["extensions"]["VRMC_springBone"]["colliders"]
+        .as_array()
+        .unwrap();
+    let p0 = &colliders[0]["extensions"]["VRMC_springBone_extended_collider"]["shape"]["plane"];
+    assert!(
+        p0.get("normal").is_none(),
+        "default +Z plane normal should be omitted on export: {p0}"
+    );
+    let p1 = &colliders[1]["extensions"]["VRMC_springBone_extended_collider"]["shape"]["plane"];
+    assert_eq!(
+        p1["normal"],
+        serde_json::json!([0.0, 1.0, 0.0]),
+        "+Y plane normal must be explicitly serialized on export: {p1}"
+    );
+
+    // Round-trip both back through strict import.
+    let reimported = Importer::default()
+        .with_mode(ImportMode::Strict)
+        .read_bytes("plane_defaults_out.gltf", &exported)
+        .unwrap()
+        .scene;
+    let rt_sb = reimported
+        .vrm
+        .as_deref()
+        .unwrap()
+        .spring_bone
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        rt_sb.colliders[0].shape.plane.as_ref().unwrap().normal,
+        [0.0, 0.0, 1.0]
+    );
+    assert_eq!(
+        rt_sb.colliders[1].shape.plane.as_ref().unwrap().normal,
+        [0.0, 1.0, 0.0]
+    );
+}

@@ -173,7 +173,7 @@ fn plane_object(ctx: &mut ExportContext<'_>, value: &VrmPlane) -> Result<Value, 
     optional(
         &mut output,
         "normal",
-        (value.normal != [0.0, 1.0, 0.0]).then(|| json!(value.normal)),
+        (value.normal != [0.0, 0.0, 1.0]).then(|| json!(value.normal)),
     );
     Ok(Value::Object(output))
 }

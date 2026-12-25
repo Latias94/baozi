@@ -9,6 +9,14 @@ publishable Rust crates share one lockstep version adhering to
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed `VRMC_springBone_extended_collider` plane collider default normal to match the VRM 1.0
+  specification (`[0.0, 0.0, 1.0]` / `+Z` instead of `[0.0, 1.0, 0.0]` / `+Y`) across
+  `VrmPlane::default()` (`baozi-core`), glTF/VRM import when `normal` is omitted
+  (`baozi-format-gltf`), and glTF/VRM export omission checks (`baozi-export-gltf`, which now
+  explicitly serializes `+Y` plane normals and omits default `+Z`).
+
 ## [0.3.0] - 2026-12-25
 
 Lockstep `0.3.0` animation, skeleton, and VRM conditioning release ([ADR 0054](docs/adr/0054-animation-skeleton-and-vrm-conditioning.md)),
