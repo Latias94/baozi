@@ -359,25 +359,29 @@ enum RawOutlineWidthMode {
 struct RawMtoon {
     spec_version: String,
     transparent_with_z_write: Option<bool>,
+    #[serde(default, deserialize_with = "crate::integer::optional_signed")]
     render_queue_offset_number: Option<i32>,
     shade_color_factor: Option<[f32; 3]>,
     shade_multiply_texture: Option<RawTextureInfo>,
     shading_shift_factor: Option<f32>,
     shading_shift_texture: Option<RawTextureInfo>,
     shading_toony_factor: Option<f32>,
-    gi_equalization_factor: Option<crate::vrm::FiniteF32>,
+    #[serde(default, deserialize_with = "crate::vrm::optional_unit_f32")]
+    gi_equalization_factor: Option<f32>,
     matcap_factor: Option<[f32; 3]>,
     matcap_texture: Option<RawTextureInfo>,
     parametric_rim_color_factor: Option<[f32; 3]>,
     parametric_rim_fresnel_power_factor: Option<f32>,
     parametric_rim_lift_factor: Option<f32>,
     rim_multiply_texture: Option<RawTextureInfo>,
-    rim_lighting_mix_factor: Option<crate::vrm::FiniteF32>,
+    #[serde(default, deserialize_with = "crate::vrm::optional_unit_f32")]
+    rim_lighting_mix_factor: Option<f32>,
     outline_width_mode: Option<RawOutlineWidthMode>,
     outline_width_factor: Option<f32>,
     outline_width_multiply_texture: Option<RawTextureInfo>,
     outline_color_factor: Option<[f32; 3]>,
-    outline_lighting_mix_factor: Option<crate::vrm::FiniteF32>,
+    #[serde(default, deserialize_with = "crate::vrm::optional_unit_f32")]
+    outline_lighting_mix_factor: Option<f32>,
     uv_animation_mask_texture: Option<RawTextureInfo>,
     uv_animation_scroll_x_speed_factor: Option<crate::vrm::FiniteF32>,
     uv_animation_scroll_y_speed_factor: Option<crate::vrm::FiniteF32>,
@@ -389,7 +393,7 @@ fn read_mtoon(
     extensions: Option<&Extensions>,
     material: &mut Material,
     textures: &TextureTable<'_>,
-    ctx: &ImportContext<'_>,
+    ctx: &mut ImportContext<'_>,
 ) -> Result<(), ImportError> {
     use TextureRole::*;
     use baozi_core::{ToonFactors, ToonOutlineWidthMode};
@@ -410,24 +414,14 @@ fn read_mtoon(
     toon.shading_shift = raw.shading_shift_factor.unwrap_or_default();
     toon.shading_toony = raw.shading_toony_factor.unwrap_or(toon.shading_toony);
     if let Some(gi) = raw.gi_equalization_factor {
-        if !(0.0..=1.0).contains(&gi.0) {
-            return Err(ImportError::invalid_data(format!(
-                "{NAME}: giEqualizationFactor must be in [0, 1]"
-            )));
-        }
-        toon.gi_equalization = gi.0;
+        toon.gi_equalization = gi;
     }
     toon.matcap_color = raw.matcap_factor.unwrap_or(toon.matcap_color);
     toon.rim_color = raw.parametric_rim_color_factor.unwrap_or(toon.rim_color);
     toon.rim_fresnel_power = raw.parametric_rim_fresnel_power_factor.unwrap_or(5.0);
     toon.rim_lift = raw.parametric_rim_lift_factor.unwrap_or_default();
     if let Some(mix) = raw.rim_lighting_mix_factor {
-        if !(0.0..=1.0).contains(&mix.0) {
-            return Err(ImportError::invalid_data(format!(
-                "{NAME}: rimLightingMixFactor must be in [0, 1]"
-            )));
-        }
-        toon.rim_lighting_mix = mix.0;
+        toon.rim_lighting_mix = mix;
     }
     toon.outline_width_mode = match raw.outline_width_mode {
         None | Some(RawOutlineWidthMode::None) => ToonOutlineWidthMode::None,
@@ -437,21 +431,29 @@ fn read_mtoon(
     toon.outline_width = raw.outline_width_factor.unwrap_or_default();
     toon.outline_color = raw.outline_color_factor.unwrap_or(toon.outline_color);
     if let Some(mix) = raw.outline_lighting_mix_factor {
-        if !(0.0..=1.0).contains(&mix.0) {
-            return Err(ImportError::invalid_data(format!(
-                "{NAME}: outlineLightingMixFactor must be in [0, 1]"
-            )));
-        }
-        toon.outline_lighting_mix = mix.0;
+        toon.outline_lighting_mix = mix;
     }
     toon.transparent_with_z_write = raw.transparent_with_z_write.unwrap_or(false);
     if let Some(offset) = raw.render_queue_offset_number {
+        let range = toon.render_queue_offset_range(material.alpha_mode);
         if !(-9..=9).contains(&offset) {
             return Err(ImportError::invalid_data(format!(
                 "{NAME}: renderQueueOffsetNumber must be in [-9, 9]"
             )));
         }
-        toon.render_queue_offset = offset;
+        if range.contains(&offset) {
+            toon.render_queue_offset = offset;
+        } else {
+            let clamped = offset.clamp(*range.start(), *range.end());
+            ctx.recover(
+                "vrm.mtoon_render_queue",
+                format!(
+                    "{NAME}: renderQueueOffsetNumber {offset} is outside valid range {range:?} for material alpha mode; clamped to {clamped}"
+                ),
+                None,
+            )?;
+            toon.render_queue_offset = clamped;
+        }
     }
     toon.uv_animation_scroll_x = raw.uv_animation_scroll_x_speed_factor.map_or(0.0, |v| v.0);
     toon.uv_animation_scroll_y = raw.uv_animation_scroll_y_speed_factor.map_or(0.0, |v| v.0);

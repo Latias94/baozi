@@ -1,7 +1,8 @@
 use std::f64::consts::FRAC_PI_2;
 
 use crate::{
-    AnimationChannel, AnimationInterpolation, AnimationTarget, AnimationValues, EulerOrder,
+    AnimationChannel, AnimationExtrapolation, AnimationInterpolation, AnimationTarget,
+    AnimationValues, EulerOrder,
 };
 
 /// Default maximum quaternion chord error when resampling multi-axis or cubic Euler curves.
@@ -17,6 +18,10 @@ pub struct EulerBakeConfig {
     pub max_chord_error: f64,
     /// Positive upper bound on total output keys emitted for one channel.
     pub max_keys_per_channel: usize,
+    /// Allow lowering channels whose [`AnimationExtrapolation::Linear`] behavior outside the
+    /// authored key range cannot be faithfully preserved by spherical linear extrapolation
+    /// (for example, clamp-only export formats that emit their own extrapolation loss warning).
+    pub allow_extrapolation_approximation: bool,
 }
 
 impl Default for EulerBakeConfig {
@@ -24,6 +29,7 @@ impl Default for EulerBakeConfig {
         Self {
             max_chord_error: DEFAULT_EULER_MAX_CHORD_ERROR,
             max_keys_per_channel: DEFAULT_EULER_MAX_KEYS,
+            allow_extrapolation_approximation: false,
         }
     }
 }
@@ -52,8 +58,10 @@ pub enum EulerBakeError {
     NonFiniteSample,
     /// Output key budget or allocation limit exceeded.
     KeyBudgetExceeded,
-    /// Resampled timestamps collided at `f64` precision.
+    /// Resampled timestamps collided or could not meet the chord error tolerance at `f64` precision.
     TimestampCollision,
+    /// Channel extrapolation cannot be faithfully represented by a quaternion track.
+    UnsupportedExtrapolation,
     /// Operation was cancelled via caller callback.
     Cancelled,
 }
@@ -71,8 +79,11 @@ impl std::fmt::Display for EulerBakeError {
                 f.write_str("resampled Euler rotation exceeds the output key capacity")
             }
             Self::TimestampCollision => {
-                f.write_str("resampled Euler times collide at f64 precision")
+                f.write_str("resampled Euler times collide or lose precision at f64 resolution")
             }
+            Self::UnsupportedExtrapolation => f.write_str(
+                "Euler channel uses Linear extrapolation that cannot be preserved faithfully as Slerp",
+            ),
             Self::Cancelled => f.write_str("Euler baking cancelled"),
         }
     }
@@ -130,22 +141,30 @@ pub fn lower_euler_rotation_channel(
     }
 
     let step_mode = channel.interpolation == AnimationInterpolation::Step;
-    let mut interval_steps = Vec::new();
-    interval_steps
+    let mut interval_plan = Vec::new();
+    interval_plan
         .try_reserve_exact(keys.saturating_sub(1))
         .map_err(|_| EulerBakeError::KeyBudgetExceeded)?;
 
     let mut total_keys = 1usize;
     let mut approximated = false;
-    for seg in 0..keys.saturating_sub(1) {
+    let seg_count = keys.saturating_sub(1);
+    for seg in 0..seg_count {
         if check_cancelled() {
             return Err(EulerBakeError::Cancelled);
         }
         let dt = channel.timestamps[seg + 1] - channel.timestamps[seg];
-        let (steps, curved) = if step_mode {
-            (1, false)
+        let (steps, curved, bound) = if step_mode {
+            (1, false, 0.0)
         } else {
             let polys = segment_polynomials(channel.interpolation, samples, seg, dt);
+            if !config.allow_extrapolation_approximation
+                && channel.extrapolation == AnimationExtrapolation::Linear
+                && (seg == 0 || seg + 1 == seg_count)
+                && !is_linear_single_axis(channel.interpolation, polys)
+            {
+                return Err(EulerBakeError::UnsupportedExtrapolation);
+            }
             polynomial_subdivisions(polys, config.max_chord_error, config.max_keys_per_channel)?
         };
         total_keys = total_keys
@@ -153,7 +172,7 @@ pub fn lower_euler_rotation_channel(
             .filter(|&count| count <= config.max_keys_per_channel)
             .ok_or(EulerBakeError::KeyBudgetExceeded)?;
         approximated |= curved;
-        interval_steps.push(steps);
+        interval_plan.push((steps, curved, bound));
     }
 
     let mut times = Vec::new();
@@ -166,11 +185,11 @@ pub fn lower_euler_rotation_channel(
         .map_err(|_| EulerBakeError::KeyBudgetExceeded)?;
 
     let key_sample = |k: usize| samples[k * stride + stride / 2];
-    let mut previous = euler_to_unit_quat(*order, key_sample(0).map(f64::from));
+    let mut previous = euler_f32_to_unit_quat(*order, key_sample(0));
     times.push(channel.timestamps[0]);
     rotations.push(previous);
 
-    for (seg, steps) in interval_steps.into_iter().enumerate() {
+    for (seg, (steps, curved, bound)) in interval_plan.into_iter().enumerate() {
         let t0 = channel.timestamps[seg];
         let t1 = channel.timestamps[seg + 1];
         let dt = t1 - t0;
@@ -179,23 +198,35 @@ pub fn lower_euler_rotation_channel(
         } else {
             Some(segment_polynomials(channel.interpolation, samples, seg, dt))
         };
+        let mut prev_u = 0.0_f64;
         for step in 1..=steps {
             if check_cancelled() {
                 return Err(EulerBakeError::Cancelled);
             }
-            let (time, angles) = if step == steps {
-                (t1, key_sample(seg + 1).map(f64::from))
+            let (time, next_raw, actual_u) = if step == steps {
+                (t1, euler_f32_to_unit_quat(*order, key_sample(seg + 1)), 1.0)
             } else {
-                let u = step as f64 / steps as f64;
-                let time = dt.mul_add(u, t0);
+                let target_u = step as f64 / steps as f64;
+                let time = dt.mul_add(target_u, t0);
+                let actual_u = ((time - t0) / dt).clamp(0.0, 1.0);
                 let polys = polys.expect("polynomials computed for subdivided segment");
-                let angles = polys.map(|[c0, c1, c2, c3]| c0 + u * (c1 + u * (c2 + u * c3)));
-                (time, angles)
+                let angles_f64 = polys
+                    .map(|[c0, c1, c2, c3]| c0 + actual_u * (c1 + actual_u * (c2 + actual_u * c3)));
+                let angles_f32 = angles_f64.map(|a| a as f32);
+                if !angles_f32.into_iter().all(f32::is_finite) {
+                    return Err(EulerBakeError::NonFiniteSample);
+                }
+                (time, euler_f32_to_unit_quat(*order, angles_f32), actual_u)
             };
             if times.last().is_some_and(|&last| last >= time) {
                 return Err(EulerBakeError::TimestampCollision);
             }
-            let mut next = euler_to_unit_quat(*order, angles);
+            let du = actual_u - prev_u;
+            if curved && bound * du * du > config.max_chord_error * 1.05 {
+                return Err(EulerBakeError::TimestampCollision);
+            }
+            prev_u = actual_u;
+            let mut next = next_raw;
             if quat_dot(previous, next) < 0.0 {
                 next = next.map(|v| -v);
             }
@@ -221,6 +252,20 @@ pub fn lower_euler_rotation_channel(
         channel: output,
         approximated,
     }))
+}
+
+fn is_linear_single_axis(
+    interpolation: AnimationInterpolation,
+    polynomials: [[f64; 4]; 3],
+) -> bool {
+    if interpolation != AnimationInterpolation::Linear {
+        return false;
+    }
+    let varying = polynomials
+        .iter()
+        .filter(|[_, c1, c2, c3]| *c1 != 0.0 || *c2 != 0.0 || *c3 != 0.0)
+        .count();
+    varying <= 1
 }
 
 /// Returns cubic polynomial coefficients `[c0, c1, c2, c3]` for `p(u) = c0 + c1*u + c2*u^2 + c3*u^3`
@@ -278,7 +323,7 @@ fn polynomial_subdivisions(
     polynomials: [[f64; 4]; 3],
     max_chord_error: f64,
     max_keys: usize,
-) -> Result<(usize, bool), EulerBakeError> {
+) -> Result<(usize, bool, f64), EulerBakeError> {
     let mut speed = 0.0;
     let mut acceleration = 0.0;
     let mut varying_axes = 0usize;
@@ -299,30 +344,40 @@ fn polynomial_subdivisions(
 
     let curved = varying_axes > 1 || acceleration > 0.0;
     let arc_splits = speed / FRAC_PI_2;
+    let bound = if curved {
+        // For q = q1 * q2 * q3, |q''| <= A/2 + V^2/4; the shortest great circle has |q''| <= V^2/4.
+        // Chord deviation between two paths sharing endpoints is bounded by sup(|q1''| + |q2''|)/8.
+        (0.5 * acceleration + 0.5 * speed * speed) / 8.0
+    } else {
+        0.0
+    };
     let splits = if !curved {
         // A linear change on a single axis follows a great circle exactly below a half turn.
         arc_splits
     } else {
-        // For q = q1 * q2 * q3, |q''| <= A/2 + V^2/4; the shortest great circle has |q''| <= V^2/4.
-        // Chord deviation between two paths sharing endpoints is bounded by sup(|q1''| + |q2''|)/8.
-        let bound = (0.5 * acceleration + 0.5 * speed * speed) / 8.0;
         arc_splits.max((bound / max_chord_error).sqrt() * 1.001)
     };
-    if !splits.is_finite() || splits > max_keys as f64 {
+    let max_pow2 = 1usize << (usize::BITS - 1);
+    let effective_cap = max_keys.min(max_pow2);
+    if !splits.is_finite() || splits > effective_cap as f64 {
         return Err(EulerBakeError::KeyBudgetExceeded);
     }
     // Dyadic fractions preserve exact binary floating-point timestamps when the interval allows.
-    let steps = (splits.ceil() as usize).max(1).next_power_of_two();
+    let steps = (splits.ceil() as usize)
+        .max(1)
+        .checked_next_power_of_two()
+        .ok_or(EulerBakeError::KeyBudgetExceeded)?;
     if steps > max_keys {
         return Err(EulerBakeError::KeyBudgetExceeded);
     }
-    Ok((steps, curved))
+    Ok((steps, curved, bound))
 }
 
-fn euler_to_unit_quat(order: EulerOrder, angles_radians: [f64; 3]) -> [f32; 4] {
-    let two_turns = 4.0 * std::f64::consts::PI;
-    let reduced = angles_radians.map(|a| (a % two_turns) as f32);
-    order.to_quat(reduced).normalize_or_identity().to_array()
+fn euler_f32_to_unit_quat(order: EulerOrder, angles_radians: [f32; 3]) -> [f32; 4] {
+    order
+        .to_quat(angles_radians)
+        .normalize_or_identity()
+        .to_array()
 }
 
 fn quat_dot(a: [f32; 4], b: [f32; 4]) -> f64 {

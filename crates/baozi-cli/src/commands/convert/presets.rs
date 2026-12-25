@@ -229,6 +229,7 @@ impl PresetOptions {
                 .map(|item| {
                     let source = match item.source.as_deref() {
                         None => ClipSelector::Index(0),
+                        Some(src) if item.force_source_name => ClipSelector::Name(src.to_owned()),
                         Some(src) => src.parse::<usize>().map_or_else(
                             |_| ClipSelector::Name(src.to_owned()),
                             ClipSelector::Index,

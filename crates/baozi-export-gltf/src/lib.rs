@@ -188,31 +188,12 @@ fn adapt_scene<'a>(
             "gltf.unit_scale",
             "rescaled scene lengths to meters for glTF",
         )?;
-        if scene
-            .materials
-            .iter()
-            .zip(&resources.materials)
-            .any(|(material, id)| {
-                id.is_some() && material.toon.is_some_and(|toon| toon.outline_width != 0.0)
-            })
-        {
-            ctx.warn_loss(
-                "gltf.toon_outline_scale",
-                "kept authored toon outline widths during unit conversion",
-            )?;
-        }
         if scene.lights.iter().any(|light| light.intensity != 0.0) {
             ctx.warn_loss(
                 "gltf.light_intensity_scale",
                 "kept authored light intensities during unit conversion",
             )?;
         }
-    }
-    if convert_space && scene.vrm.as_deref().is_some_and(|vrm| !vrm.is_empty()) {
-        ctx.warn_loss(
-            "gltf.vrm_space",
-            "kept VRM data in its authored space during glTF space conversion",
-        )?;
     }
     if scene.space.front_face_winding == Some(FrontFaceWinding::Clockwise)
         && topologies().any(|topology| {
@@ -233,12 +214,31 @@ fn adapt_scene<'a>(
         .is_some_and(|extensions| !extensions.is_empty());
     // Extension callbacks require the complete glTF space declaration even for identity conversions.
     if !polygons && !has_extensions {
-        let skip_uv_conversion = !draws().any(|primitive| !primitive.texcoords.is_empty())
+        let has_vrm_uv_binds = scene
+            .vrm
+            .as_deref()
+            .and_then(|vrm| vrm.avatar.as_ref())
+            .and_then(|avatar| avatar.expressions.as_ref())
+            .is_some_and(|expressions| {
+                expressions
+                    .preset
+                    .values()
+                    .chain(expressions.custom.values())
+                    .any(|expr| !expr.texture_transform_binds.is_empty())
+            });
+        let skip_uv_conversion = !has_vrm_uv_binds
+            && !draws().any(|primitive| !primitive.texcoords.is_empty())
             && scene
                 .materials
                 .iter()
                 .zip(&resources.materials)
-                .all(|(material, id)| id.is_none() || material.bindings.is_empty());
+                .all(|(material, id)| {
+                    id.is_none()
+                        || (material.bindings.is_empty()
+                            && !material
+                                .toon
+                                .is_some_and(baozi_core::ToonFactors::animates_uvs))
+                });
         let target = SceneSpace {
             uv_origin: if skip_uv_conversion {
                 scene.space.uv_origin

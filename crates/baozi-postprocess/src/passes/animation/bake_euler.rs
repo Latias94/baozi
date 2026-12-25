@@ -6,6 +6,8 @@ use baozi_core::{
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
 const NAME: &str = "bake_euler_rotations";
+/// Default scene-wide cumulative key budget across all Euler channels baked in one pass.
+const DEFAULT_MAX_TOTAL_KEYS: usize = 4_000_000;
 
 /// Direct mutation counts from [`BakeEulerRotations`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -30,6 +32,8 @@ pub struct BakeEulerRotations {
     pub max_chord_error: f64,
     /// Positive upper bound on total output keys emitted per baked channel.
     pub max_keys_per_channel: usize,
+    /// Positive upper bound on cumulative output keys emitted across the entire scene.
+    pub max_total_keys: usize,
 }
 
 impl Default for BakeEulerRotations {
@@ -37,6 +41,7 @@ impl Default for BakeEulerRotations {
         Self {
             max_chord_error: DEFAULT_EULER_MAX_CHORD_ERROR,
             max_keys_per_channel: DEFAULT_EULER_MAX_KEYS,
+            max_total_keys: DEFAULT_MAX_TOTAL_KEYS,
         }
     }
 }
@@ -56,6 +61,13 @@ impl BakeEulerRotations {
         self
     }
 
+    /// Sets the cumulative output key budget across the entire scene.
+    #[must_use]
+    pub const fn with_max_total_keys(mut self, value: usize) -> Self {
+        self.max_total_keys = value;
+        self
+    }
+
     /// Lowers all Euler rotation channels in `scene` and returns summary statistics.
     pub fn run_with_stats(
         &self,
@@ -64,9 +76,6 @@ impl BakeEulerRotations {
     ) -> Result<BakeEulerRotationsStats, PostProcessError> {
         ctx.check_cancelled()?;
         self.validate(scene)?;
-        let mut config = EulerBakeConfig::default();
-        config.max_chord_error = self.max_chord_error;
-        config.max_keys_per_channel = self.max_keys_per_channel;
 
         let mut stats = BakeEulerRotationsStats::default();
         for clip in &mut scene.animations {
@@ -75,6 +84,16 @@ impl BakeEulerRotations {
                 if !matches!(channel.target, AnimationTarget::NodeEulerRotation { .. }) {
                     continue;
                 }
+                let remaining = self.max_total_keys.saturating_sub(stats.keys_generated);
+                if remaining == 0 {
+                    return Err(PostProcessError::invalid(
+                        "baked Euler rotation keys exceeded scene total key budget",
+                    ));
+                }
+                let mut config = EulerBakeConfig::default();
+                config.max_chord_error = self.max_chord_error;
+                config.max_keys_per_channel = self.max_keys_per_channel.min(remaining);
+
                 let mut cancel_err = None;
                 let lowered = lower_euler_rotation_channel(channel, config, || {
                     if let Err(err) = ctx.check_cancelled() {
@@ -102,6 +121,12 @@ impl BakeEulerRotations {
                             ),
                         );
                     }
+                    Err(EulerBakeError::UnsupportedExtrapolation) => {
+                        ctx.warn(
+                            NAME,
+                            "skipped Euler rotation channel with Linear extrapolation that cannot be represented faithfully as Slerp",
+                        );
+                    }
                     Err(EulerBakeError::Cancelled) => {
                         ctx.check_cancelled()?;
                         return Err(PostProcessError::invalid("Euler baking cancelled"));
@@ -125,9 +150,9 @@ impl PostProcessPass for BakeEulerRotations {
                 "max_chord_error must be positive and finite",
             ));
         }
-        if self.max_keys_per_channel == 0 {
+        if self.max_keys_per_channel == 0 || self.max_total_keys == 0 {
             return Err(PostProcessError::invalid(
-                "max_keys_per_channel must be positive",
+                "max_keys_per_channel and max_total_keys must be positive",
             ));
         }
         Ok(())

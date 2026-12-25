@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use baozi_core::{
-    AuthoredTransform, Axis, Mat4, Node, NodeId, Quat, Scene, SceneSpace, Vec3,
-    vrm::{VrmSpecVersion, VrmSpringJoint},
+    AuthoredTransform, Axis, Mat4, MetadataValue, Node, NodeId, Quat, Scene, SceneSpace, Vec3,
+    vrm::{VrmHumanoid, VrmMeta, VrmSpecVersion, VrmSpringJoint},
 };
 
 use super::space::ConvertSpace;
@@ -10,7 +10,27 @@ use crate::{PassContext, PostProcessError, PostProcessPass};
 
 const NAME: &str = "normalize_vrm";
 const VRM0_TAIL_LENGTH_METERS: f32 = 0.07;
-const EPSILON_LEN: f32 = 1e-6;
+const VRM1_LICENSE_URL: &str = "https://vrm.dev/licenses/1.0/";
+const VRM1_PRESET_EXPRESSIONS: &[&str] = &[
+    "happy",
+    "angry",
+    "sad",
+    "relaxed",
+    "surprised",
+    "aa",
+    "ih",
+    "ou",
+    "ee",
+    "oh",
+    "blink",
+    "blinkLeft",
+    "blinkRight",
+    "lookUp",
+    "lookDown",
+    "lookLeft",
+    "lookRight",
+    "neutral",
+];
 
 /// Summary of mutations performed by [`NormalizeVrm`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -82,35 +102,51 @@ impl NormalizeVrm {
         // 1. Rotate VRM 0.x (-front) to match VRM 1.0 (+front) in the scene's declared basis.
         if self.rotate_v0_to_v1_front {
             let declared = scene.space;
-            let target_front = declared.front_axis.unwrap_or(Axis::PosZ);
+            let up = declared.up_axis.unwrap_or(Axis::PosY);
+            let target_front = declared.front_axis.unwrap_or_else(|| {
+                if up.is_orthogonal_to(Axis::PosZ) {
+                    Axis::PosZ
+                } else {
+                    Axis::PosY
+                }
+            });
             let source_front = opposite_axis(target_front);
             let source_space = SceneSpace {
+                up_axis: Some(up),
                 front_axis: Some(source_front),
                 ..declared
             };
             let target_space = SceneSpace {
+                up_axis: Some(up),
                 front_axis: Some(target_front),
                 ..declared
             };
             scene.space = source_space;
-            ConvertSpace::new(target_space).run(scene, ctx)?;
+            let result = ConvertSpace::new(target_space).run(scene, ctx);
             scene.space = declared;
+            result?;
             stats.rotated_180 = true;
         }
 
         // 2. Materialize explicit 7 cm tail nodes on VRM 0.x SpringBone chains.
-        if self.materialize_v0_spring_tails
-            && scene
-                .vrm
-                .as_deref()
-                .and_then(|vrm| vrm.spring_bone.as_ref())
-                .is_some_and(|spring| spring.spec_version != "1.0")
-        {
-            stats.tail_nodes_added = materialize_v0_spring_tails(scene, ctx)?;
+        let has_legacy_springs = scene
+            .vrm
+            .as_deref()
+            .and_then(|vrm| vrm.spring_bone.as_ref())
+            .is_some_and(|spring| spring.spec_version != "1.0" && !spring.springs.is_empty());
+        if has_legacy_springs {
+            if self.materialize_v0_spring_tails {
+                stats.tail_nodes_added = materialize_v0_spring_tails(scene, ctx)?;
+            } else {
+                ctx.warn(
+                    NAME,
+                    "materialize_v0_spring_tails is disabled; VRM 0.x SpringBone chains keep legacy implicit leaf tails",
+                );
+            }
         }
 
         // 3. Reconcile remaining VRM 0.x -> VRM 1.0 schema invariants.
-        reconcile_v1_invariants(scene, ctx)?;
+        reconcile_v1_invariants(scene, self.materialize_v0_spring_tails, ctx)?;
         stats.upgraded_from_v0 = true;
         Ok(stats)
     }
@@ -142,6 +178,12 @@ fn materialize_v0_spring_tails(
     ctx: &mut PassContext<'_>,
 ) -> Result<usize, PostProcessError> {
     let worlds = scene.compute_world_transforms();
+    if scene.space.unit_scale_to_meters.is_none() {
+        ctx.warn(
+            NAME,
+            "scene has no declared unit_scale_to_meters; assuming meters for VRM 0.x 7 cm spring tails",
+        );
+    }
     let unit_scale = scene.space.unit_scale_to_meters.unwrap_or(1.0);
     if !unit_scale.is_finite() || unit_scale <= 0.0 {
         return Err(PostProcessError::invalid(
@@ -154,6 +196,7 @@ fn materialize_v0_spring_tails(
             "VRM 0.x tail length exceeds f32 range in scene units",
         ));
     }
+    let world_eps = (1e-6_f64 / unit_scale) as f32;
     let up = scene.space.up_axis.unwrap_or(Axis::PosY).as_vec3();
 
     let leaf_nodes: Vec<Option<NodeId>> = scene
@@ -184,19 +227,31 @@ fn materialize_v0_spring_tails(
             translation_of(head_world) - translation_of(worlds[p])
         });
         let fallback = head_world.transform_vector3(up).normalize_or_zero();
-        let dir = if incoming.length() > EPSILON_LEN {
+        let dir = if incoming.length() > world_eps {
             incoming.normalize_or_zero()
-        } else if fallback.length() > EPSILON_LEN {
+        } else if fallback.length() > 1e-6 {
             fallback
         } else {
             up
         };
         let world_offset = dir * tail_len;
+        // Validate the reconstructed world-space tail length rather than comparing local-space
+        // magnitude against a fixed world epsilon (which breaks under large ancestor scales).
         let local_offset = head_world
             .inverse()
             .map(|inv| inv.transform_vector3(world_offset))
-            .filter(|v| v.is_finite() && v.length() > EPSILON_LEN)
-            .unwrap_or(up * tail_len);
+            .filter(|local| {
+                if !local.is_finite() {
+                    return false;
+                }
+                let reconstructed = head_world.transform_vector3(*local);
+                reconstructed.is_finite() && (reconstructed.length() - tail_len).abs() <= tail_len * 0.05
+            })
+            .ok_or_else(|| {
+                PostProcessError::invalid(
+                    "VRM 0.x spring leaf joint has a singular or non-representable world transform; cannot materialize 7 cm tail",
+                )
+            })?;
 
         let tail_id = NodeId(
             u32::try_from(scene.nodes.len())
@@ -239,8 +294,117 @@ fn materialize_v0_spring_tails(
     Ok(added)
 }
 
+fn migrate_v0_license(meta: &mut VrmMeta, ctx: &mut PassContext<'_>) {
+    if meta.license_url.as_deref().is_some_and(|s| !s.is_empty()) {
+        return;
+    }
+    let Some(MetadataValue::String(license_name)) = meta.metadata.get("licenseName") else {
+        ctx.warn(
+            NAME,
+            "VRM 0.x avatar metadata lacks licenseName/licenseUrl; left license_url unset so strict VRM 1.0 export will flag missing license terms",
+        );
+        return;
+    };
+    // Follow the official VRM 0.x -> VRM 1.0 license migration rules (UniVRM MigrationVrmMeta),
+    // retaining the original `licenseName` in metadata for auditability and refusing to invent
+    // permissions for unknown/unmapped licenses.
+    match license_name.as_str() {
+        "Redistribution_Prohibited" => {
+            meta.license_url = Some(VRM1_LICENSE_URL.into());
+            meta.allow_redistribution.get_or_insert(false);
+            meta.credit_notation
+                .get_or_insert_with(|| "required".into());
+            meta.modification.get_or_insert_with(|| "prohibited".into());
+        }
+        "CC0" => {
+            meta.license_url = Some(VRM1_LICENSE_URL.into());
+            meta.allow_redistribution.get_or_insert(true);
+            meta.credit_notation
+                .get_or_insert_with(|| "unnecessary".into());
+            meta.modification
+                .get_or_insert_with(|| "allowModificationRedistribution".into());
+        }
+        "CC_BY" => {
+            meta.license_url = Some(VRM1_LICENSE_URL.into());
+            meta.allow_redistribution.get_or_insert(true);
+            meta.credit_notation
+                .get_or_insert_with(|| "required".into());
+            meta.modification
+                .get_or_insert_with(|| "allowModificationRedistribution".into());
+        }
+        "CC_BY_NC" => {
+            meta.license_url = Some(VRM1_LICENSE_URL.into());
+            meta.allow_redistribution.get_or_insert(true);
+            meta.credit_notation
+                .get_or_insert_with(|| "required".into());
+            meta.modification
+                .get_or_insert_with(|| "allowModificationRedistribution".into());
+            meta.commercial_usage = Some("personalNonProfit".into());
+        }
+        "CC_BY_SA" => {
+            meta.license_url = Some(VRM1_LICENSE_URL.into());
+            meta.allow_redistribution.get_or_insert(true);
+            meta.credit_notation
+                .get_or_insert_with(|| "required".into());
+            meta.modification
+                .get_or_insert_with(|| "allowModificationRedistribution".into());
+        }
+        "CC_BY_NC_SA" => {
+            meta.license_url = Some(VRM1_LICENSE_URL.into());
+            meta.allow_redistribution.get_or_insert(true);
+            meta.credit_notation
+                .get_or_insert_with(|| "required".into());
+            meta.modification
+                .get_or_insert_with(|| "allowModificationRedistribution".into());
+            meta.commercial_usage = Some("personalNonProfit".into());
+        }
+        "CC_BY_ND" => {
+            meta.license_url = Some(VRM1_LICENSE_URL.into());
+            meta.allow_redistribution.get_or_insert(true);
+            meta.credit_notation
+                .get_or_insert_with(|| "required".into());
+            meta.modification.get_or_insert_with(|| "prohibited".into());
+        }
+        "CC_BY_NC_ND" => {
+            meta.license_url = Some(VRM1_LICENSE_URL.into());
+            meta.allow_redistribution.get_or_insert(true);
+            meta.credit_notation
+                .get_or_insert_with(|| "required".into());
+            meta.modification.get_or_insert_with(|| "prohibited".into());
+            meta.commercial_usage = Some("personalNonProfit".into());
+        }
+        "Other" => {
+            if meta
+                .other_license_url
+                .as_deref()
+                .is_some_and(|s| !s.is_empty())
+            {
+                meta.license_url = Some(VRM1_LICENSE_URL.into());
+                meta.allow_redistribution.get_or_insert(false);
+                meta.credit_notation
+                    .get_or_insert_with(|| "required".into());
+                meta.modification.get_or_insert_with(|| "prohibited".into());
+            } else {
+                ctx.warn(
+                    NAME,
+                    "VRM 0.x licenseName \"Other\" has no otherLicenseUrl; left license_url unset",
+                );
+            }
+        }
+        other => {
+            ctx.warn(
+                NAME,
+                format!(
+                    "VRM 0.x licenseName {other:?} has no canonical VRM 1.0 mapping; left license_url unset"
+                ),
+            );
+        }
+    }
+}
+
 fn reconcile_v1_invariants(
     scene: &mut Scene,
+    materialize_tails: bool,
     ctx: &mut PassContext<'_>,
 ) -> Result<(), PostProcessError> {
     let worlds = scene.compute_world_transforms();
@@ -251,29 +415,46 @@ fn reconcile_v1_invariants(
         .and_then(|vrm| vrm.avatar.as_ref())
         .and_then(|avatar| avatar.first_person.as_ref())
         .and_then(|fp| fp.first_person_bone);
+    let has_look_at_offset = scene
+        .vrm
+        .as_deref()
+        .and_then(|vrm| vrm.avatar.as_ref())
+        .and_then(|avatar| avatar.look_at.as_ref())
+        .and_then(|look_at| look_at.offset_from_head_bone)
+        .is_some();
+
+    enum LookAtRebase {
+        NotNeeded,
+        Rebased([f32; 3]),
+        Failed,
+    }
 
     // Re-express lookAt offset in head bone local space when VRM 0.x authored another bone.
-    let rebased_look_at_offset = if let (Some(fp_bone), Some(head)) = (first_person_bone, head_node)
-        && fp_bone != head
-        && let Some(offset) = scene
-            .vrm
-            .as_deref()
-            .and_then(|vrm| vrm.avatar.as_ref())
-            .and_then(|avatar| avatar.look_at.as_ref())
-            .and_then(|look_at| look_at.offset_from_head_bone)
-    {
-        let world_point = worlds[fp_bone].transform_point3(Vec3::from(offset));
-        worlds[head]
-            .inverse()
-            .map(|inv| inv.transform_point3(world_point))
-            .filter(|point| point.is_finite())
-            .map(Vec3::to_array)
+    let look_at_rebase = if let Some(fp_bone) = first_person_bone {
+        if Some(fp_bone) == head_node || !has_look_at_offset {
+            LookAtRebase::NotNeeded
+        } else if let Some(head) = head_node
+            && let Some(offset) = scene
+                .vrm
+                .as_deref()
+                .and_then(|vrm| vrm.avatar.as_ref())
+                .and_then(|avatar| avatar.look_at.as_ref())
+                .and_then(|look_at| look_at.offset_from_head_bone)
+        {
+            let world_point = worlds[fp_bone].transform_point3(Vec3::from(offset));
+            worlds[head]
+                .inverse()
+                .map(|inv| inv.transform_point3(world_point))
+                .filter(|point| point.is_finite())
+                .map(Vec3::to_array)
+                .map_or(LookAtRebase::Failed, LookAtRebase::Rebased)
+        } else {
+            LookAtRebase::Failed
+        }
     } else {
-        None
+        LookAtRebase::NotNeeded
     };
 
-    // Precompute spring chain membership so we can check VRM 1.0 center ancestry rules without
-    // borrowing `scene` and `scene.vrm` simultaneously.
     let invalid_centers = find_invalid_v1_spring_centers(scene, ctx)?;
 
     let Some(vrm) = scene.vrm.as_deref_mut() else {
@@ -283,14 +464,32 @@ fn reconcile_v1_invariants(
 
     if let Some(avatar) = &mut vrm.avatar {
         avatar.spec_version = "1.0".into();
+        if let Some(meta) = &mut avatar.meta {
+            migrate_v0_license(meta, ctx);
+        }
         if let Some(humanoid) = &mut avatar.humanoid {
+            // Prioritize required VRM 1.0 humanoid bones before optional bones when pruning
+            // duplicate node bindings so optional bindings (e.g. "chest") never evict required
+            // bones (e.g. "spine").
             let mut seen = HashSet::new();
-            let mut dropped = 0usize;
-            humanoid.human_bones.retain(|_, bone| {
-                let unique = seen.insert(bone.node);
-                dropped += usize::from(!unique);
-                unique
-            });
+            let mut keep_keys = HashSet::new();
+            for &required in VrmHumanoid::REQUIRED_V1_BONES {
+                if let Some(bone) = humanoid.human_bones.get(required)
+                    && seen.insert(bone.node)
+                {
+                    keep_keys.insert(required.to_owned());
+                }
+            }
+            for (name, bone) in &humanoid.human_bones {
+                if !keep_keys.contains(name) && seen.insert(bone.node) {
+                    keep_keys.insert(name.clone());
+                }
+            }
+            let before = humanoid.human_bones.len();
+            humanoid
+                .human_bones
+                .retain(|name, _| keep_keys.contains(name));
+            let dropped = before - humanoid.human_bones.len();
             if dropped != 0 {
                 ctx.warn(
                     NAME,
@@ -299,16 +498,41 @@ fn reconcile_v1_invariants(
                     ),
                 );
             }
+            let missing_required = VrmHumanoid::REQUIRED_V1_BONES
+                .iter()
+                .filter(|&&name| !humanoid.human_bones.contains_key(name))
+                .count();
+            if missing_required != 0 {
+                ctx.warn(
+                    NAME,
+                    format!(
+                        "VRM 0.x humanoid is missing {missing_required} required VRM 1.0 humanoid bone binding(s)"
+                    ),
+                );
+            }
         }
-        if let Some(fp) = &mut avatar.first_person
-            && fp.first_person_bone.is_some()
-        {
-            fp.first_person_bone = None;
+        match look_at_rebase {
+            LookAtRebase::NotNeeded => {
+                if let Some(fp) = &mut avatar.first_person {
+                    fp.first_person_bone = None;
+                }
+            }
+            LookAtRebase::Rebased(offset) => {
+                if let Some(look_at) = &mut avatar.look_at {
+                    look_at.offset_from_head_bone = Some(offset);
+                }
+                if let Some(fp) = &mut avatar.first_person {
+                    fp.first_person_bone = None;
+                }
+            }
+            LookAtRebase::Failed => {
+                ctx.warn(
+                    NAME,
+                    "could not rebase VRM 0.x firstPersonBone lookAt offset onto head bone; preserved first_person_bone",
+                );
+            }
         }
         if let Some(look_at) = &mut avatar.look_at {
-            if let Some(offset) = rebased_look_at_offset {
-                look_at.offset_from_head_bone = Some(offset);
-            }
             for range in [
                 &mut look_at.range_map_horizontal_inner,
                 &mut look_at.range_map_horizontal_outer,
@@ -330,6 +554,39 @@ fn reconcile_v1_invariants(
             }
         }
         if let Some(expressions) = &mut avatar.expressions {
+            // Disambiguate V0 custom expressions whose names collide with reserved V1 preset names.
+            let collisions: Vec<String> = expressions
+                .custom
+                .keys()
+                .filter(|name| VRM1_PRESET_EXPRESSIONS.contains(&name.as_str()))
+                .cloned()
+                .collect();
+            for name in collisions {
+                if let Some(expr) = expressions.custom.remove(&name) {
+                    let mut suffix = 0usize;
+                    let renamed = loop {
+                        let candidate = if suffix == 0 {
+                            format!("{name}_custom")
+                        } else {
+                            format!("{name}_custom_{suffix}")
+                        };
+                        if !expressions.custom.contains_key(&candidate)
+                            && !VRM1_PRESET_EXPRESSIONS.contains(&candidate.as_str())
+                        {
+                            break candidate;
+                        }
+                        suffix += 1;
+                    };
+                    ctx.warn(
+                        NAME,
+                        format!(
+                            "renamed VRM 0.x custom expression {name:?} to {renamed:?} to avoid colliding with VRM 1.0 preset name"
+                        ),
+                    );
+                    expressions.custom.insert(renamed, expr);
+                }
+            }
+
             let mut clamped = 0usize;
             for expression in expressions
                 .preset
@@ -355,7 +612,9 @@ fn reconcile_v1_invariants(
     }
 
     if let Some(spring_bone) = &mut vrm.spring_bone {
-        spring_bone.spec_version = "1.0".into();
+        if materialize_tails || spring_bone.springs.is_empty() {
+            spring_bone.spec_version = "1.0".into();
+        }
         for index in invalid_centers {
             spring_bone.springs[index].center = None;
             ctx.warn(

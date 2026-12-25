@@ -150,7 +150,14 @@ impl PostProcessPass for NormalizeScene {
             }
             scale_optics(f64::from(scale), &mut cameras, &mut lights, ctx)?;
             scale_material_world_lengths(f64::from(scale), &mut materials, ctx)?;
-            Some((cameras, lights, materials))
+            let vrm = if let Some(vrm) = scene.vrm.as_deref() {
+                let mut cloned = vrm.clone();
+                scale_vrm_world_lengths(f64::from(scale), &mut cloned, ctx)?;
+                Some(Box::new(cloned))
+            } else {
+                None
+            };
+            Some((cameras, lights, materials, vrm))
         } else {
             None
         };
@@ -168,10 +175,13 @@ impl PostProcessPass for NormalizeScene {
             }
         }
         scene.space.unit_scale_to_meters = unit;
-        if let Some((cameras, lights, materials)) = optics {
+        if let Some((cameras, lights, materials, vrm)) = optics {
             scene.cameras = cameras;
             scene.lights = lights;
             scene.materials = materials;
+            if let Some(vrm) = vrm {
+                scene.vrm = Some(vrm);
+            }
         }
         Ok(())
     }
@@ -194,6 +204,48 @@ fn scale_material_world_lengths(
                 ));
             }
             volume.attenuation_distance = Some(scaled);
+        }
+        if let Some(toon) = &mut material.toon
+            && toon.outline_width_mode == baozi_core::ToonOutlineWidthMode::WorldCoordinates
+        {
+            let scaled = (f64::from(toon.outline_width) * scale) as f32;
+            if !scaled.is_finite() || scaled < 0.0 {
+                return Err(PostProcessError::invalid(
+                    "invalid toon outline width after normalization",
+                ));
+            }
+            toon.outline_width = scaled;
+        }
+    }
+    Ok(())
+}
+
+fn scale_vrm_world_lengths(
+    scale: f64,
+    vrm: &mut baozi_core::vrm::VrmData,
+    ctx: &PassContext<'_>,
+) -> Result<(), PostProcessError> {
+    // Node-local VRM colliders and look-at offsets inherit the fitted root transform scale
+    // through their owning nodes, whereas SpringBone joint radii, stiffness, and gravity_power
+    // are expressed directly in world scene length units.
+    if let Some(spring_bone) = &mut vrm.spring_bone {
+        for spring in &mut spring_bone.springs {
+            ctx.check_cancelled()?;
+            for joint in &mut spring.joints {
+                for field in [
+                    &mut joint.hit_radius,
+                    &mut joint.stiffness,
+                    &mut joint.gravity_power,
+                ] {
+                    let scaled = (f64::from(*field) * scale) as f32;
+                    if !scaled.is_finite() || scaled < 0.0 {
+                        return Err(PostProcessError::invalid(
+                            "invalid VRM spring parameter after normalization",
+                        ));
+                    }
+                    *field = scaled;
+                }
+            }
         }
     }
     Ok(())

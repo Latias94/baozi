@@ -248,6 +248,9 @@ impl SceneCost<'_, '_> {
         if let Some(name) = &clip.unique_source_name {
             self.account(name.len(), name.len(), 1)?;
         }
+        self.arena(&clip.markers, |bill, marker| {
+            bill.named(Some(&marker.name), &marker.metadata)
+        })?;
         self.arena(&clip.channels, |bill, channel| {
             if let AnimationTarget::Pointer(path) = &channel.target {
                 bill.text(Some(path))?;

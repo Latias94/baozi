@@ -302,7 +302,8 @@ pub(crate) fn apply(
         && matches!(material.alpha_mode, AlphaMode::Blend(_))
     {
         let base = if transparent_with_z_write { 2501 } else { 3000 };
-        let offset = (queue - base).clamp(-9, 9);
+        let range = toon.render_queue_offset_range(material.alpha_mode);
+        let offset = (queue - base).clamp(*range.start(), *range.end());
         toon.render_queue_offset = offset;
         if offset != 0 {
             mtoon_meta.insert(

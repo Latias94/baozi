@@ -1,7 +1,7 @@
 //! Real-time Verlet physics solver for typed VRM SpringBone chains.
 
 use baozi_core::{
-    AuthoredTransform, Axis, Mat4, NodeId, Quat, Scene, SceneSpace, Vec3, WorldTransforms,
+    AuthoredTransform, Mat4, NodeId, Quat, Scene, SceneSpace, Vec3, WorldTransforms,
     vrm::{VrmCollider, VrmSpecVersion, VrmSpringJoint},
 };
 
@@ -15,13 +15,13 @@ const VRM0_TAIL_LENGTH: f32 = 0.07;
 
 /// Stateful Verlet physics solver for typed VRM SpringBone chains in [`Scene::vrm`].
 ///
-/// Supports both VRM 1.0 (`VRMC_springBone`) and normalized VRM 0.x (`secondaryAnimation`)
-/// spring chains. In VRM 0.x, a virtual tail extends 7 cm beyond the last joint in the
-/// rest pose, including for single-joint chains. It follows the direction from the joint's
-/// parent, with the joint's local `+Y` as a fallback.
+/// Supports both VRM 1.0 (`VRMC_springBone`) and VRM 0.x (`secondaryAnimation`) spring chains
+/// across any orthogonal coordinate basis and positive length unit (matching `ConvertSpace`).
+/// In un-normalized VRM 0.x scenes, a virtual tail extends 7 cm beyond the last joint in the
+/// rest pose, including for single-joint chains, following the parent-to-joint direction or the
+/// joint's local up axis.
 ///
-/// Retain the authored glTF coordinate basis and meter units. An unspecified unit scale
-/// is treated as meters. Rebuild the solver after editing the scene's hierarchy or spring
+/// Rebuild the solver after editing the scene's hierarchy, coordinate space, or spring
 /// configuration.
 #[derive(Debug, Clone)]
 pub struct VrmSpringBoneSolver {
@@ -92,9 +92,9 @@ impl VrmSpringBoneSolver {
     ///
     /// # Errors
     ///
-    /// Returns [`EvalError::InvalidData`] if a specified [`SceneSpace::unit_scale_to_meters`]
-    /// is non-finite or differs from `1.0` by more than `1e-4`. Also returns an error for
-    /// an incompatible axis basis, a mismatched `rest_pose`, or invalid spring data.
+    /// Returns [`EvalError::InvalidData`] if [`SceneSpace::unit_scale_to_meters`] is non-finite or
+    /// nonpositive, if the scene's declared up and front axes are not orthogonal, if `rest_pose`
+    /// does not match `scene`, or if spring configuration data is invalid.
     pub fn new(scene: &Scene, rest_pose: &ScenePose) -> Result<Self, EvalError> {
         check_spring_space(scene.space)?;
         rest_pose.check_scene_match(scene)?;
@@ -268,6 +268,8 @@ impl VrmSpringBoneSolver {
             )?);
         }
 
+        let basis = rotation::SceneBasis::from_space(scene.space);
+        let length_eps = scene_length_eps(scene.space);
         for chain in &mut self.chains {
             let frame = chain.step_frame(pose)?;
 
@@ -284,6 +286,8 @@ impl VrmSpringBoneSolver {
                     &self.world_colliders,
                     &chain.colliders,
                     dt_seconds,
+                    basis,
+                    length_eps,
                 )?;
                 // The next joint reads its parent's world transform during this step.
                 let mut world = parent_world;
@@ -345,7 +349,9 @@ impl JointSegment {
         }
         let worlds = pose.worlds();
         let head_world = worlds[head];
-        let initial_local_rotation = rotation::local_rotation(pose.locals()[head.index()])?;
+        let basis = rotation::SceneBasis::from_space(scene.space);
+        let length_eps = scene_length_eps(scene.space);
+        let initial_local_rotation = rotation::local_rotation(pose.locals()[head.index()], basis)?;
         let (intermediates, rest_local_tail) = if let Some(tail) = tail {
             let path = intermediate_path(scene, head, tail)?;
             let local_tail = tail_in_head_space(tail, &path, pose.locals());
@@ -353,13 +359,13 @@ impl JointSegment {
         } else {
             let unit_scale = scene.space.unit_scale_to_meters.unwrap_or(1.0);
             let tail_length = (f64::from(VRM0_TAIL_LENGTH) / unit_scale) as f32;
-            let up = scene.space.up_axis.unwrap_or(Axis::PosY).as_vec3();
+            let up = basis.up;
             let local_tail = head_world.inverse().map_or(Vec3::ZERO, |inv| {
                 let incoming = parent.map_or(Vec3::ZERO, |node| {
                     translation_of(head_world) - translation_of(worlds[node])
                 });
                 let fallback = head_world.transform_vector3(up).normalize_or_zero();
-                let world_offset = normalize_or(incoming, fallback) * tail_length;
+                let world_offset = normalize_or(incoming, fallback, length_eps) * tail_length;
                 inv.transform_vector3(world_offset)
             });
             (Vec::new(), local_tail)
@@ -397,6 +403,7 @@ impl JointSegment {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn advance(
         &mut self,
         locals: &[AuthoredTransform],
@@ -405,6 +412,8 @@ impl JointSegment {
         world_colliders: &[WorldCollider],
         collider_indices: &[usize],
         dt_seconds: f32,
+        basis: rotation::SceneBasis,
+        length_eps: f32,
     ) -> Result<AuthoredTransform, EvalError> {
         let head_local = locals[self.head.index()];
         let live_tail = self.tail.map_or(self.rest_local_tail, |tail| {
@@ -414,15 +423,15 @@ impl JointSegment {
         let head_pos = translation_of(head_world);
         let live_world_vec = head_world.transform_vector3(live_tail);
         let bone_len = live_world_vec.length();
-        if !bone_len.is_finite() || bone_len <= EPSILON_LEN {
+        if !bone_len.is_finite() || bone_len <= length_eps {
             return Ok(head_local);
         }
         let live_dir = live_world_vec * (1.0 / bone_len);
-        let live_local_rot = rotation::local_rotation(head_local)?;
+        let live_local_rot = rotation::local_rotation(head_local, basis)?;
         let rest_local =
             rotation::replace(head_local, live_local_rot, self.initial_local_rotation)?.to_matrix();
         let rest_world_vec = (parent_world * rest_local).transform_vector3(self.rest_local_tail);
-        let stiffness_dir = normalize_or(rest_world_vec, Vec3::ZERO);
+        let stiffness_dir = normalize_or(rest_world_vec, Vec3::ZERO, length_eps);
 
         let curr_tail_world = center_to_world.transform_point3(self.current_tail);
         let inertia_world = center_to_world
@@ -431,14 +440,16 @@ impl JointSegment {
         let external_vec = self.gravity_dir * (self.gravity_power * dt_seconds);
 
         let mut next_tail = curr_tail_world + inertia_world + stiffness_vec + external_vec;
-        next_tail = constrain_length(head_pos, next_tail, bone_len, live_dir);
+        next_tail = constrain_length(head_pos, next_tail, bone_len, live_dir, length_eps);
 
         for _ in 0..3 {
             let mut collided = false;
             for &collider_idx in collider_indices {
                 let collider = world_colliders[collider_idx];
-                if let Some(pushed) = push_out_of_collider(next_tail, self.hit_radius, collider) {
-                    next_tail = constrain_length(head_pos, pushed, bone_len, live_dir);
+                if let Some(pushed) =
+                    push_out_of_collider(next_tail, self.hit_radius, collider, basis.up, length_eps)
+                {
+                    next_tail = constrain_length(head_pos, pushed, bone_len, live_dir, length_eps);
                     collided = true;
                 }
             }
@@ -454,10 +465,14 @@ impl JointSegment {
         self.prev_tail = self.current_tail;
         self.current_tail = next_tail_center;
 
-        let reference = normalize_or(rest_local.transform_vector3(live_tail), Vec3::ZERO);
-        let target_dir = normalize_or(next_tail - head_pos, live_dir);
+        let reference = normalize_or(
+            rest_local.transform_vector3(live_tail),
+            Vec3::ZERO,
+            length_eps,
+        );
+        let target_dir = normalize_or(next_tail - head_pos, live_dir, length_eps);
         let target = direction_in_parent(parent_world, target_dir).unwrap_or(reference);
-        let delta = rotation::shortest_arc(reference, target);
+        let delta = rotation::shortest_arc(reference, target, basis);
         let new_local_rot = (delta * self.initial_local_rotation)
             .normalize()
             .unwrap_or(self.initial_local_rotation);
@@ -613,7 +628,24 @@ fn eval_world_collider(spec: &ColliderSpec, world: Mat4) -> Result<WorldCollider
     Ok(collider)
 }
 
-fn push_out_of_collider(tail: Vec3, hit_radius: f32, collider: WorldCollider) -> Option<Vec3> {
+fn scene_length_eps(space: SceneSpace) -> f32 {
+    let unit_scale = space.unit_scale_to_meters.unwrap_or(1.0);
+    let scaled = (f64::from(EPSILON_LEN) / unit_scale) as f32;
+    if scaled.is_finite() && scaled > 0.0 {
+        scaled
+    } else {
+        EPSILON_LEN
+    }
+}
+
+fn push_out_of_collider(
+    tail: Vec3,
+    hit_radius: f32,
+    collider: WorldCollider,
+    fallback_up: Vec3,
+    length_eps: f32,
+) -> Option<Vec3> {
+    let eps_sq = length_eps * length_eps;
     let (closest, radius) = match collider {
         WorldCollider::Sphere { center, radius } => (center, radius),
         WorldCollider::Capsule {
@@ -623,7 +655,7 @@ fn push_out_of_collider(tail: Vec3, hit_radius: f32, collider: WorldCollider) ->
         } => {
             let ab = end - head;
             let len_sq = ab.dot(ab);
-            let t = if len_sq > 1e-12 {
+            let t = if len_sq > eps_sq {
                 ((tail - head).dot(ab) / len_sq).clamp(0.0, 1.0)
             } else {
                 0.0
@@ -638,22 +670,28 @@ fn push_out_of_collider(tail: Vec3, hit_radius: f32, collider: WorldCollider) ->
         return None;
     }
     let dist = dist_sq.sqrt();
-    let normal = if dist > EPSILON_LEN {
+    let normal = if dist > length_eps {
         delta * (1.0 / dist)
     } else {
-        Vec3::new(0.0, 1.0, 0.0)
+        fallback_up
     };
     Some(closest + normal * min_dist)
 }
 
-fn constrain_length(head: Vec3, tail: Vec3, length: f32, fallback_dir: Vec3) -> Vec3 {
-    let dir = normalize_or(tail - head, fallback_dir);
+fn constrain_length(
+    head: Vec3,
+    tail: Vec3,
+    length: f32,
+    fallback_dir: Vec3,
+    length_eps: f32,
+) -> Vec3 {
+    let dir = normalize_or(tail - head, fallback_dir, length_eps);
     head + dir * length
 }
 
-fn normalize_or(vec: Vec3, fallback: Vec3) -> Vec3 {
+fn normalize_or(vec: Vec3, fallback: Vec3, length_eps: f32) -> Vec3 {
     let len = vec.length();
-    if len.is_finite() && len > EPSILON_LEN {
+    if len.is_finite() && len > length_eps {
         vec * (1.0 / len)
     } else {
         fallback

@@ -73,6 +73,18 @@ pub(super) fn unit_f32<'de, D: Deserializer<'de>>(input: D) -> Result<f32, D::Er
     ranged_f32(input, 0.0..=1.0, "VRM value must be in [0, 1]")
 }
 
+pub(crate) fn optional_unit_f32<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<f32>, D::Error> {
+    struct UnitF32(f32);
+    impl<'de> Deserialize<'de> for UnitF32 {
+        fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+            unit_f32(input).map(Self)
+        }
+    }
+    Option::<UnitF32>::deserialize(input).map(|value| value.map(|value| value.0))
+}
+
 fn ranged_f32<'de, D: Deserializer<'de>>(
     input: D,
     range: RangeInclusive<f64>,

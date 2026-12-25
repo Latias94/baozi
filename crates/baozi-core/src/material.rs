@@ -193,7 +193,9 @@ impl Material {
                     && factors.thickness_max.is_finite()
                     && factors.thickness_max >= factors.thickness_min
             })
-            && self.toon.is_none_or(ToonFactors::is_valid)
+            && self
+                .toon
+                .is_none_or(|factors| factors.is_valid_for(self.alpha_mode))
             && self.physics.as_ref().is_none_or(PhysicsMaterial::is_valid)
             && self.bindings.iter().all(TextureBinding::is_valid)
     }
@@ -567,7 +569,7 @@ pub struct ToonFactors {
     /// Vertical UV scroll speed in cycles per second.
     #[cfg_attr(feature = "serde", serde(default))]
     pub uv_animation_scroll_y: f32,
-    /// Counterclockwise UV rotation speed in cycles per second.
+    /// Counterclockwise UV rotation speed in radians per second (matching `VRMC_materials_mtoon`).
     #[cfg_attr(feature = "serde", serde(default))]
     pub uv_animation_rotation: f32,
 }
@@ -580,7 +582,21 @@ impl ToonFactors {
             || self.uv_animation_rotation != 0.0
     }
 
-    fn is_valid(self) -> bool {
+    /// Returns the valid signed render-queue offset range for `alpha_mode` per
+    /// `VRMC_materials_mtoon` (`0..=0` for opaque/mask, `0..=9` for depth-writing blend,
+    /// `-9..=0` for standard blend).
+    pub const fn render_queue_offset_range(
+        self,
+        alpha_mode: AlphaMode,
+    ) -> std::ops::RangeInclusive<i32> {
+        match alpha_mode {
+            AlphaMode::Blend(_) if self.transparent_with_z_write => 0..=9,
+            AlphaMode::Blend(_) => -9..=0,
+            _ => 0..=0,
+        }
+    }
+
+    fn is_valid_for(self, alpha_mode: AlphaMode) -> bool {
         [
             self.shade_color,
             self.matcap_color,
@@ -598,7 +614,9 @@ impl ToonFactors {
             && unit(self.rim_lighting_mix)
             && nonnegative_finite(self.outline_width)
             && unit(self.outline_lighting_mix)
-            && (-9..=9).contains(&self.render_queue_offset)
+            && self
+                .render_queue_offset_range(alpha_mode)
+                .contains(&self.render_queue_offset)
             && self.uv_animation_scroll_x.is_finite()
             && self.uv_animation_scroll_y.is_finite()
             && self.uv_animation_rotation.is_finite()

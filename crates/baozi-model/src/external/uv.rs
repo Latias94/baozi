@@ -60,6 +60,18 @@ pub(crate) fn convert_external_material_uvs(
             for binding in &mut material.bindings {
                 flip_texture_transform(&mut binding.transform)?;
             }
+            if let Some(toon) = &mut material.toon {
+                toon.uv_animation_scroll_y = if toon.uv_animation_scroll_y == 0.0 {
+                    0.0
+                } else {
+                    -toon.uv_animation_scroll_y
+                };
+                toon.uv_animation_rotation = if toon.uv_animation_rotation == 0.0 {
+                    0.0
+                } else {
+                    -toon.uv_animation_rotation
+                };
+            }
         }
     }
     Ok(())

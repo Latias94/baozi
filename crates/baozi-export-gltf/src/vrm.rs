@@ -57,7 +57,12 @@ pub(super) fn write(
             material_ids: &builder.resources.materials,
             material_destinations: &material_destinations,
         };
-        let use_extension = is_v1 && avatar.humanoid.is_some() && avatar.meta.is_some();
+        let has_required_meta = avatar.meta.as_ref().is_some_and(|meta| {
+            meta.name.as_deref().is_some_and(|s| !s.is_empty())
+                && !meta.authors.is_empty()
+                && meta.license_url.as_deref().is_some_and(|s| !s.is_empty())
+        });
+        let use_extension = is_v1 && avatar.humanoid.is_some() && has_required_meta;
         let (payload, missing) = avatar::write(builder.ctx, avatar, &ids, !use_extension)?;
         if !is_v1 {
             detached.insert("avatar".into(), payload);

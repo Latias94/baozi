@@ -64,8 +64,8 @@ pub(crate) struct ConvertArgs {
     /// Reorder skin joint palettes into DFS pre-order and remap vertex influences.
     #[arg(long)]
     pub(crate) reorder_skin: bool,
-    /// Slice a packed animation clip into a named sub-clip (`NAME=START..END` or `SOURCE:NAME=START..END`, in seconds).
-    #[arg(long, value_name = "SPEC", value_parser = split_clip_arg())]
+    /// Slice a packed animation clip into a named sub-clip (`NAME=START..END`, `SOURCE:NAME=START..END`, or `name:SOURCE:NAME=START..END`, in seconds).
+    #[arg(long, value_name = "SPEC", value_parser = split_clip_arg(), conflicts_with = "bake_frame")]
     pub(crate) split_clip: Vec<SplitClipArg>,
     /// Keep original source clips when using `--split-clip`.
     #[arg(long, requires = "split_clip")]
@@ -220,6 +220,7 @@ fn simplify_ratio(value: &str) -> Result<f32, &'static str> {
 #[derive(Clone, Debug)]
 pub(crate) struct SplitClipArg {
     pub(crate) source: Option<String>,
+    pub(crate) force_source_name: bool,
     pub(crate) name: String,
     pub(crate) start_sec: f64,
     pub(crate) end_sec: f64,
@@ -230,8 +231,15 @@ fn split_clip_arg() -> impl TypedValueParser<Value = SplitClipArg> {
         let (lhs, range) = value
             .split_once('=')
             .ok_or("expected [SOURCE:]NAME=START..END")?;
-        let (source, name) = match lhs.split_once(':') {
+        let (force_source_name, lhs) = match lhs.strip_prefix("name:") {
+            Some(rest) => (true, rest),
+            None => (false, lhs),
+        };
+        let (source, name) = match lhs.rsplit_once(':') {
             Some((src, name)) => (Some(src.to_owned()), name.to_owned()),
+            None if force_source_name => {
+                return Err("expected name:SOURCE:NAME=START..END");
+            }
             None => (None, lhs.to_owned()),
         };
         if name.is_empty() {
@@ -252,6 +260,7 @@ fn split_clip_arg() -> impl TypedValueParser<Value = SplitClipArg> {
             .ok_or("expected a finite end time >= start time in seconds")?;
         Ok(SplitClipArg {
             source,
+            force_source_name,
             name,
             start_sec,
             end_sec,

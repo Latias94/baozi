@@ -522,17 +522,30 @@ fn convert_material(
         volume.thickness = thickness;
         volume.attenuation_distance = distance;
     }
-    if units != 1.0
-        && let Some(toon) = &mut material.toon
-        && toon.outline_width_mode == baozi_core::ToonOutlineWidthMode::WorldCoordinates
-    {
-        let width = length(toon.outline_width);
-        if !width.is_finite() || width < 0.0 {
-            return Err(PostProcessError::invalid(
-                "invalid toon outline width after unit conversion",
-            ));
+    if let Some(toon) = &mut material.toon {
+        if units != 1.0
+            && toon.outline_width_mode == baozi_core::ToonOutlineWidthMode::WorldCoordinates
+        {
+            let width = length(toon.outline_width);
+            if !width.is_finite() || width < 0.0 {
+                return Err(PostProcessError::invalid(
+                    "invalid toon outline width after unit conversion",
+                ));
+            }
+            toon.outline_width = width;
         }
-        toon.outline_width = width;
+        if flip_uv {
+            toon.uv_animation_scroll_y = if toon.uv_animation_scroll_y == 0.0 {
+                0.0
+            } else {
+                -toon.uv_animation_scroll_y
+            };
+            toon.uv_animation_rotation = if toon.uv_animation_rotation == 0.0 {
+                0.0
+            } else {
+                -toon.uv_animation_rotation
+            };
+        }
     }
     for binding in &mut material.bindings {
         if units != 1.0 && binding.role == TextureRole::Displacement {

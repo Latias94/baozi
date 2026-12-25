@@ -1158,6 +1158,7 @@ fn gltf_reports_space_assumptions_and_unit_conversion() {
     toon_material.shading_model = ShadingModel::Toon;
     toon_material.toon = Some({
         let mut toon = ToonFactors::default();
+        toon.outline_width_mode = baozi::scene::ToonOutlineWidthMode::WorldCoordinates;
         toon.outline_width = 0.2;
         toon
     });
@@ -1180,11 +1181,7 @@ fn gltf_reports_space_assumptions_and_unit_conversion() {
     let (glb, report) = Exporter::default()
         .export_to_bytes("space.glb", &scene)
         .unwrap();
-    for code in [
-        "gltf.unit_scale",
-        "gltf.toon_outline_scale",
-        "gltf.light_intensity_scale",
-    ] {
+    for code in ["gltf.unit_scale", "gltf.light_intensity_scale"] {
         assert!(
             report
                 .diagnostics
@@ -1192,12 +1189,18 @@ fn gltf_reports_space_assumptions_and_unit_conversion() {
                 .any(|diagnostic| diagnostic.code == code)
         );
     }
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code != "gltf.toon_outline_scale")
+    );
     let copy = importer().read_bytes("space.glb", &glb).unwrap().scene;
     assert_eq!(
         copy.meshes[0].primitives[0].positions.get_f32(1),
         [0.02, 0.0, 0.0]
     );
-    assert_eq!(copy.materials[0].toon.unwrap().outline_width, 0.2);
+    assert!((copy.materials[0].toon.unwrap().outline_width - 0.002).abs() < 1e-6);
     assert_eq!(copy.lights[0].intensity, 2.0);
 }
 
@@ -2361,24 +2364,12 @@ fn vrm_roundtrip_preserves_remapped_nodes_materials_and_images() {
             .run(&mut scene)
             .unwrap();
         assert_eq!(scene.images.len(), 1);
-        let error = exporter()
-            .export_to_bytes("pruned.glb", &scene)
-            .unwrap_err();
-        assert!(matches!(
-            error.kind(),
-            ExportErrorKind::UnsupportedFeature {
-                code: "gltf.vrm_space",
-                ..
-            }
-        ));
-        let (glb, report) = Exporter::default()
-            .export_to_bytes("pruned.glb", &scene)
-            .unwrap();
+        let (glb, report) = exporter().export_to_bytes("pruned.glb", &scene).unwrap();
         assert!(
             report
                 .diagnostics
                 .iter()
-                .any(|diagnostic| diagnostic.code == "gltf.vrm_space")
+                .all(|diagnostic| diagnostic.code != "gltf.vrm_space")
         );
         let copy = importer().read_bytes("pruned.glb", &glb).unwrap().scene;
         let thumbnail = copy.images.first().unwrap();

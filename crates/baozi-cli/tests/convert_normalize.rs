@@ -199,6 +199,38 @@ fn converts_animation_conditioning_flags_and_diffs_markers() {
         stdout.contains("marker") || stderr.contains("marker"),
         "expected marker mention in diff output:\nstdout={stdout}\nstderr={stderr}"
     );
+
+    // Pure marker.metadata mutation must also produce exit code 3 in `baozi diff`.
+    let mut meta_mutated = imported.scene.clone();
+    meta_mutated.animations[0].markers[0].metadata.insert(
+        "foot".into(),
+        baozi::scene::MetadataValue::String("right".into()),
+    );
+    let meta_mutated_glb = dir.path().join("sliced_meta_mutated.glb");
+    let (bytes, _) = Exporter::default()
+        .export_to_bytes("sliced_meta_mutated.glb", &meta_mutated)
+        .unwrap();
+    fs::write(&meta_mutated_glb, bytes).unwrap();
+    let diff_meta = Command::new(env!("CARGO_BIN_EXE_baozi"))
+        .current_dir(dir.path())
+        .args(["diff", "sliced.glb", "sliced_meta_mutated.glb"])
+        .output()
+        .unwrap();
+    assert_eq!(diff_meta.status.code(), Some(3), "{diff_meta:?}");
+
+    // `--bake-frame` and `--split-clip` must fail fast with CLI usage exit code 2.
+    let conflict = convert(
+        dir.path(),
+        &[
+            "packed.glb",
+            "conflict.glb",
+            "--bake-frame",
+            "0.5",
+            "--split-clip",
+            "Walk=0..0.5",
+        ],
+    );
+    assert_eq!(conflict.status.code(), Some(2), "{conflict:?}");
 }
 
 #[test]
@@ -219,7 +251,11 @@ fn converts_vrm0_to_strict_vrm1_with_normalize_vrm() {
             "VRM": {
                 "exporterVersion": "UniVRM-0.99",
                 "specVersion": "0.0",
-                "meta": { "title": "Avatar0", "author": "Test" },
+                "meta": {
+                    "title": "Avatar0",
+                    "author": "Test",
+                    "licenseName": "CC0"
+                },
                 "humanoid": {
                     "humanBones": [
                         { "bone": "hips", "node": 0 },

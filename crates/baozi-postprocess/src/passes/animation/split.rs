@@ -1,3 +1,4 @@
+mod cubic;
 mod curves;
 
 use std::collections::HashSet;
@@ -5,6 +6,7 @@ use std::collections::HashSet;
 use baozi_core::{AnimationClip, AnimationMarker, Scene};
 
 use self::curves::slice_channel;
+use super::{canonical_zero, clamp_marker_duration};
 use crate::{PassContext, PostProcessError, PostProcessPass};
 
 const NAME: &str = "split_animation_clips";
@@ -16,7 +18,7 @@ const BOUNDARY_EPS: f64 = 1e-9;
 pub enum ClipSelector {
     /// Zero-based index into `scene.animations`.
     Index(usize),
-    /// Exact match against [`AnimationClip::name`].
+    /// Exact match against [`AnimationClip::name`]. Fails if multiple clips share the name.
     Name(String),
 }
 
@@ -81,8 +83,9 @@ pub struct SplitAnimationClipsStats {
 ///
 /// Cut boundaries landing between keyframes are sampled exactly: `Linear` and `Slerp` interpolate
 /// endpoints, `CubicSpline` evaluates exact Hermite values and per-second time derivatives, and
-/// `Bezier` applies exact De Casteljau subdivision. [`AnimationClip::markers`] overlapping the cut
-/// range are sliced and rebased onto the output clip's `[0, duration]` timeline.
+/// `Bezier` applies exact De Casteljau subdivision (preserving raw 4D polynomial components for
+/// cubic quaternion curves so `baozi-eval` produces identical rotations). [`AnimationClip::markers`]
+/// overlapping the cut range are sliced and rebased onto the output clip's `[0, duration]` timeline.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[non_exhaustive]
 pub struct SplitAnimationClips {
@@ -127,8 +130,20 @@ impl SplitAnimationClips {
             ctx.check_cancelled()?;
             let source_index = resolve_selector(scene, &spec.source)?;
             let clip = &scene.animations[source_index];
-            let start = spec.start_sec.clamp(0.0, clip.duration);
-            let end = spec.end_sec.clamp(start, clip.duration);
+            if !clip.duration.is_finite() || clip.duration < 0.0 {
+                return Err(PostProcessError::invalid(format!(
+                    "source animation clip {source_index} has invalid duration {}",
+                    clip.duration
+                )));
+            }
+            if spec.end_sec > clip.duration + BOUNDARY_EPS {
+                return Err(PostProcessError::invalid(format!(
+                    "split end time {} exceeds source clip duration {} for clip {:?}",
+                    spec.end_sec, clip.duration, spec.name
+                )));
+            }
+            let start = canonical_zero(spec.start_sec.clamp(0.0, clip.duration));
+            let end = canonical_zero(spec.end_sec.clamp(start, clip.duration));
             resolved.push((source_index, spec, start, end));
             consumed.insert(source_index);
         }
@@ -166,7 +181,10 @@ impl PostProcessPass for SplitAnimationClips {
         NAME
     }
 
-    fn validate(&self, scene: &Scene) -> Result<(), PostProcessError> {
+    fn validate(&self, _: &Scene) -> Result<(), PostProcessError> {
+        // Only validate scene-independent configuration here; source clip lookup and
+        // `clip.duration` range checks run in `run_with_stats` so earlier passes in a
+        // `Pipeline` (such as `SanitizeAnimations`) can repair clip durations first.
         for spec in &self.specs {
             if spec.name.is_empty() {
                 return Err(PostProcessError::invalid(
@@ -181,14 +199,6 @@ impl PostProcessPass for SplitAnimationClips {
                 return Err(PostProcessError::invalid(format!(
                     "invalid split time range [{}, {}] for clip {:?}",
                     spec.start_sec, spec.end_sec, spec.name
-                )));
-            }
-            let source_index = resolve_selector(scene, &spec.source)?;
-            let duration = scene.animations[source_index].duration;
-            if spec.end_sec > duration + BOUNDARY_EPS {
-                return Err(PostProcessError::invalid(format!(
-                    "split end time {} exceeds source clip duration {} for clip {:?}",
-                    spec.end_sec, duration, spec.name
                 )));
             }
         }
@@ -211,13 +221,25 @@ fn resolve_selector(scene: &Scene, selector: &ClipSelector) -> Result<usize, Pos
                 )))
             }
         }
-        ClipSelector::Name(name) => scene
-            .animations
-            .iter()
-            .position(|clip| clip.name.as_deref() == Some(name.as_str()))
-            .ok_or_else(|| {
-                PostProcessError::invalid(format!("split clip source {name:?} was not found"))
-            }),
+        ClipSelector::Name(name) => {
+            let mut matches = scene
+                .animations
+                .iter()
+                .enumerate()
+                .filter(|(_, clip)| clip.name.as_deref() == Some(name.as_str()))
+                .map(|(idx, _)| idx);
+            let Some(first) = matches.next() else {
+                return Err(PostProcessError::invalid(format!(
+                    "split clip source {name:?} was not found"
+                )));
+            };
+            if matches.next().is_some() {
+                return Err(PostProcessError::invalid(format!(
+                    "split clip source {name:?} matches multiple clips; select by index"
+                )));
+            }
+            Ok(first)
+        }
     }
 }
 
@@ -228,12 +250,14 @@ fn slice_clip(
     end: f64,
     ctx: &PassContext<'_>,
 ) -> Result<AnimationClip, PostProcessError> {
-    let duration = (end - start).max(0.0);
+    let duration = canonical_zero((end - start).max(0.0));
     let mut channels = Vec::new();
     channels.try_reserve_exact(source.channels.len())?;
     for channel in &source.channels {
         ctx.check_cancelled()?;
-        channels.push(slice_channel(channel, start, end)?);
+        if let Some(sliced) = slice_channel(channel, start, end, ctx)? {
+            channels.push(sliced);
+        }
     }
 
     let mut markers = Vec::new();
@@ -258,28 +282,33 @@ fn slice_marker(
     end: f64,
     duration: f64,
 ) -> Option<AnimationMarker> {
+    if marker.name.is_empty() || !marker.time.is_finite() {
+        return None;
+    }
     match marker.duration {
         None => {
             if marker.time < start - BOUNDARY_EPS || marker.time > end + BOUNDARY_EPS {
                 return None;
             }
-            let mut out = AnimationMarker::new(
-                marker.name.clone(),
-                (marker.time - start).clamp(0.0, duration),
-            );
+            let new_start = canonical_zero((marker.time - start).clamp(0.0, duration));
+            let mut out = AnimationMarker::new(marker.name.clone(), new_start);
             out.metadata = marker.metadata.clone();
             Some(out)
         }
         Some(dur) => {
-            let m_start = marker.time;
-            let m_end = marker.time + dur;
-            if m_end < start - BOUNDARY_EPS || m_start > end + BOUNDARY_EPS {
+            if !dur.is_finite() || dur < 0.0 {
                 return None;
             }
-            let new_start = (m_start.max(start) - start).clamp(0.0, duration);
-            let new_end = (m_end.min(end) - start).clamp(new_start, duration);
-            let mut out = AnimationMarker::new(marker.name.clone(), new_start)
-                .with_duration((new_end - new_start).max(0.0));
+            let m_start = marker.time;
+            let m_end = marker.time + dur;
+            if !m_end.is_finite() || m_end < start - BOUNDARY_EPS || m_start > end + BOUNDARY_EPS {
+                return None;
+            }
+            let new_start = canonical_zero((m_start.max(start) - start).clamp(0.0, duration));
+            let raw_end = (m_end.min(end) - start).clamp(new_start, duration);
+            let new_dur = clamp_marker_duration(new_start, raw_end - new_start, duration);
+            let mut out =
+                AnimationMarker::new(marker.name.clone(), new_start).with_duration(new_dur);
             out.metadata = marker.metadata.clone();
             Some(out)
         }

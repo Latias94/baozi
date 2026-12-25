@@ -10,7 +10,7 @@ pub(crate) mod v0_materials;
 mod value;
 
 pub use baozi_core::vrm::*;
-pub(crate) use value::{FiniteF32, read_payload};
+pub(crate) use value::{FiniteF32, optional_unit_f32, read_payload};
 
 use std::mem::size_of;
 

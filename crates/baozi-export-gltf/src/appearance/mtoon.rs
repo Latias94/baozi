@@ -1,4 +1,4 @@
-use baozi_core::{AlphaMode, Material, MetadataValue, ToonFactors, ToonOutlineWidthMode};
+use baozi_core::{Material, MetadataValue, ToonFactors, ToonOutlineWidthMode};
 use serde_json::json;
 
 use super::binding::{self, Group};
@@ -18,20 +18,10 @@ pub(super) fn write(
     });
     let source = metadata_map(&material.metadata, MTOON);
     let z_write = factors.transparent_with_z_write;
-    let queue_range = match (material.alpha_mode, z_write) {
-        (AlphaMode::Blend(_), true) => 0..=9,
-        (AlphaMode::Blend(_), false) => -9..=0,
-        _ => 0..=0,
-    };
+    let queue_range = factors.render_queue_offset_range(material.alpha_mode);
     let outline_mode = match factors.outline_width_mode {
         ToonOutlineWidthMode::WorldCoordinates => "worldCoordinates",
         ToonOutlineWidthMode::ScreenCoordinates => "screenCoordinates",
-        ToonOutlineWidthMode::None
-            if factors.outline_width > 0.0 && !material.metadata.contains_key(MTOON) =>
-        {
-            // Typed outlines authored without an explicit mode use world-space width.
-            "worldCoordinates"
-        }
         _ => "none",
     };
     let color = |ctx: &mut ExportContext<'_>, field, rgb| bounded_color(ctx, location, field, rgb);
@@ -87,7 +77,7 @@ pub(super) fn write(
         row.insert("transparentWithZWrite".into(), json!(true));
     }
     if factors.render_queue_offset != 0 {
-        if queue_range.contains(&i64::from(factors.render_queue_offset)) {
+        if queue_range.contains(&factors.render_queue_offset) {
             row.insert(
                 "renderQueueOffsetNumber".into(),
                 json!(factors.render_queue_offset),

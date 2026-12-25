@@ -17,8 +17,11 @@ pub fn lower_euler_rotation(
     ctx: &mut ExportContext<'_>,
     approximation_code: &'static str,
 ) -> Result<Option<AnimationChannel>, ExportError> {
+    let mut config = EulerBakeConfig::default();
+    // Target exporters emit their own extrapolation loss warning and clamp outside authored keys.
+    config.allow_extrapolation_approximation = true;
     let mut cancelled = None;
-    let result = lower_euler_rotation_channel(channel, EulerBakeConfig::default(), || {
+    let result = lower_euler_rotation_channel(channel, config, || {
         if let Err(err) = ctx.check_cancelled() {
             cancelled = Some(err);
             true
