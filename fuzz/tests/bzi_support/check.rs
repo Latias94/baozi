@@ -3,8 +3,7 @@ use std::collections::BTreeMap;
 use baozi::model::csg::CsgControl;
 use baozi::model::recipe::text::{NullResolver, TextCheckReport, check_recipe_bzi};
 
-#[path = "input.rs"]
-mod input;
+use super::input;
 
 pub fn run(bytes: &[u8]) -> Option<TextCheckReport> {
     let source = input::source(bytes)?;

@@ -3,6 +3,8 @@
 
 #[path = "../tests/bzi_support/format.rs"]
 mod format;
+#[path = "../tests/bzi_support/input.rs"]
+mod input;
 
 use libfuzzer_sys::fuzz_target;
 

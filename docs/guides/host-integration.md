@@ -117,8 +117,8 @@ invariant-preserving stage order:
      derivatives overflow or lose precision).
    - `BakeEulerRotations`: lowers `NodeEulerRotation` channels (including native `f64` Bézier
      Euler curves) into unit, hemisphere-aligned `Slerp` (or `Step`) `NodeRotation` channels.
-     Non-`Clamp` Euler extrapolations are left untouched with a warning unless
-     `.with_approximate_extrapolation(true)` is set.
+     Multi-axis or cubic `Linear`-extrapolated Euler channels are left untouched with a warning
+     unless `.with_approximate_extrapolation(true)` is set.
 4. **`PassStage::Attributes` & `PassStage::VertexLayout`** — narrows positions to `f32`,
    generates missing normals and MikkTSpace tangents (skipped with a diagnostic if a primitive
    lacks suitable UVs), and unifies attribute domains to vertex streams.
@@ -259,11 +259,11 @@ fn verify_and_read_skin(scene: &Scene, skin_index: usize) -> Result<(), String> 
 ```
 
 Skinning matrix conventions in Baozi:
-- `ScenePose::skin_palette_for_instance(&scene, instance, &mut palette)` yields **mesh-local**
+- `pose.skin_palette_for_instance(&scene, instance, &mut palette)` yields **mesh-local**
   matrices (`mesh_world⁻¹ * joint_world * inverse_bind`); apply the mesh node's world transform
   in your vertex shader.
-- `ScenePose::skin_palette_world(&scene, skin_id, &mut palette)` and
-  `Skin::compute_palette(&worlds, None, &mut palette)` yield **world-space** matrices
+- `pose.skin_palette_world(skin_id)` (borrowing `Option<&[Mat4]>`) and
+  `skin.compute_palette(&worlds, None, &mut palette)` yield **world-space** matrices
   (`joint_world * inverse_bind`) without multiplying by `mesh_world⁻¹`.
 
 ---
@@ -407,7 +407,7 @@ check optional fields and diagnostics explicitly:
     `outline_width`, `outline_color`, `outline_lighting_mix`, `transparent_with_z_write`,
     `render_queue_offset`, `uv_animation_scroll_x`, `uv_animation_scroll_y`,
     `uv_animation_rotation`.
-  - Read MToon textures and their per-texture `uv_set`, `uv_transform`, and `scale` (such as
+  - Read MToon textures and their per-texture `uv_set`, `transform`, and `strength` (such as
     `shadingShiftTexture` scale/offset) from `material.bindings` by `TextureRole`:
 
 ```rust,ignore
@@ -427,7 +427,7 @@ for material in &scene.materials {
             toon.matcap_color,
             toon.outline_width_mode,
             shade_binding,
-            shift_binding.map(|b| (b.scale, b.uv_transform)),
+            shift_binding.map(|b| (b.strength, b.transform)),
             matcap_binding,
             rim_binding,
             outline_binding,
@@ -507,6 +507,6 @@ springs.step(&scene, &mut pose, dt_seconds)?;
 - [ ] **Final clock quantization**: fixed-resolution host clocks (`Duration` / `f32`) run a
       final quantization & uniqueness pass after all baking and splitting.
 - [ ] **MToon & bindings**: `ShadingModel::Toon` reads `material.toon` and toon `TextureRole`
-      bindings (`uv_set`, `uv_transform`, `scale`).
+      bindings (`uv_set`, `transform`, `strength`).
 - [ ] **Oracle verification**: host poses, VRM constraints, and SpringBone motion are validated
       against `SceneEvaluator::with_vrm_constraints(&scene)` and `VrmSpringBoneSolver`.

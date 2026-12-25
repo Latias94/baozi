@@ -267,7 +267,7 @@ fn stationary_points(c1: f64, c2: f64, c3: f64) -> [Option<f64>; 2] {
     }
     let [a, b, c] = [3.0 * (c3 / scale), 2.0 * (c2 / scale), c1 / scale];
     if a == 0.0 {
-        return [(b != 0.0).then(|| -c / b), None];
+        return [(b != 0.0).then_some(-c / b), None];
     }
     let discriminant = b.mul_add(b, -4.0 * a * c);
     if discriminant < 0.0 {

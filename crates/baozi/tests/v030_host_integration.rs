@@ -23,7 +23,7 @@ use baozi::scene::{
     },
 };
 use baozi::{
-    ClipSelector, ClipSplitSpec, ExportMode, Exporter, ImportMode, Importer,
+    BakeEulerRotations, ClipSelector, ClipSplitSpec, ExportMode, Exporter, ImportMode, Importer,
     IntermediateJointPolicy, Mat4, PassContext, PassStage, Pipeline, Quat, ReorderSkinPalette,
     SanitizeAnimations, Scene, SceneSpace, SplitAnimationClips, Vec3,
 };
@@ -1013,4 +1013,100 @@ fn host_integration_out_of_order_arena_multi_skin_shared_mesh_and_vrm_recipe() {
         .evaluate_clip(&scene, AnimationClipId(0), 0.5, &mut pose)
         .unwrap();
     springs.step(&scene, &mut pose, 1.0 / 60.0).unwrap();
+
+    // Verify documented skin palette & MToon binding APIs from docs/guides/host-integration.md.
+    let mut local_palette = Vec::new();
+    pose.skin_palette_for_instance(&scene, inst0, &mut local_palette)
+        .unwrap();
+    assert_eq!(local_palette.len(), 3);
+    let world_slice = pose.skin_palette_world(SkinId(0)).unwrap();
+    assert_eq!(world_slice.len(), 3);
+    let mut world_palette = Vec::new();
+    scene.skins[0]
+        .compute_palette(pose.worlds(), None, &mut world_palette)
+        .unwrap();
+    assert_eq!(world_palette, world_slice);
+
+    for material in &scene.materials {
+        if material.shading_model == ShadingModel::Toon
+            && let Some(toon) = &material.toon
+        {
+            let shift_binding = material
+                .bindings
+                .iter()
+                .find(|b| b.role == baozi::scene::TextureRole::ShadingShift);
+            let _ = (
+                toon.matcap_color,
+                toon.outline_width_mode,
+                shift_binding.map(|b| (b.uv_set, b.strength, b.transform)),
+            );
+        }
+    }
+}
+
+#[test]
+fn bake_euler_rotations_approximate_extrapolation_opt_in() {
+    let mut scene = Scene::new();
+    scene.space = SceneSpace::GLTF;
+    let node = scene.add_root_node(trs_node("bone", Vec3::ZERO));
+    let mut channel = AnimationChannel::new(
+        AnimationTarget::NodeEulerRotation {
+            node,
+            order: EulerOrder::Xyz,
+        },
+        AnimationInterpolation::Linear,
+        vec![0.0, 1.0],
+        AnimationValues::Vec3(vec![[0.0, 0.0, 0.0], [0.5, 0.8, 0.3]]),
+    );
+    channel.extrapolation = AnimationExtrapolation::Linear;
+    scene
+        .animations
+        .push(AnimationClip::new(1.0, vec![channel]));
+    scene.validate().unwrap();
+
+    // Default (`approximate_extrapolation = false`): leaves multi-axis Linear-extrapolated Euler
+    // untouched and emits a diagnostic warning.
+    let mut skipped = scene.clone();
+    let mut ctx = PassContext::new();
+    Pipeline::new()
+        .with_bake_euler_rotations(BakeEulerRotations::default())
+        .run_with(&mut skipped, &mut ctx)
+        .unwrap();
+    assert!(matches!(
+        skipped.animations[0].channels[0].target,
+        AnimationTarget::NodeEulerRotation { .. }
+    ));
+    assert!(
+        ctx.into_diagnostics()
+            .iter()
+            .any(|d| d.pass == "bake_euler_rotations"),
+        "expected warning when skipping Linear-extrapolated multi-axis Euler channel"
+    );
+
+    // Opt-in (`with_approximate_extrapolation(true)`): lowers to unit, hemisphere-aligned Slerp.
+    let mut baked = scene;
+    let mut ctx = PassContext::new();
+    Pipeline::new()
+        .with_bake_euler_rotations(
+            BakeEulerRotations::default().with_approximate_extrapolation(true),
+        )
+        .run_with(&mut baked, &mut ctx)
+        .unwrap();
+    assert!(ctx.into_diagnostics().is_empty());
+    let ch = &baked.animations[0].channels[0];
+    assert_eq!(ch.target, AnimationTarget::NodeRotation(node));
+    assert_eq!(ch.interpolation, AnimationInterpolation::Slerp);
+    assert_eq!(ch.extrapolation, AnimationExtrapolation::Linear);
+    let AnimationValues::Quat(quats) = &ch.values else {
+        panic!("expected quaternion values");
+    };
+    assert!(quats.len() > 2);
+    for pair in quats.windows(2) {
+        let dot = pair[0][0] * pair[1][0]
+            + pair[0][1] * pair[1][1]
+            + pair[0][2] * pair[1][2]
+            + pair[0][3] * pair[1][3];
+        assert!(dot >= 0.0, "expected hemisphere-aligned quaternions");
+    }
+    baked.validate().unwrap();
 }

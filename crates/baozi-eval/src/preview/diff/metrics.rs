@@ -348,7 +348,7 @@ fn patches(
             }
         }
     }
-    Ok((count != 0).then(|| PatchSummary {
+    Ok((count != 0).then_some(PatchSummary {
         count,
         worst_delta_e: worst_delta_e as f32,
         mean_ssim: (ssim_sum / count as f64) as f32,

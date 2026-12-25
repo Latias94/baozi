@@ -104,7 +104,8 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
 
     if operations & 0x80 != 0 {
         let pipeline = flagged_pipeline(selection, operations, policy, cancel);
-        let result = edit(&mut scene, pipeline, None, None, cancel % 4 == 1);
+        let cancelled = policy & 0x80 != 0 && cancel % 4 == 1;
+        let result = edit(&mut scene, pipeline, None, None, cancelled);
         return Some(LifecycleRun {
             scene,
             triangulation: None,
@@ -353,7 +354,9 @@ fn direct_flags(selection: u8, operations: u8, policy: u8, control: u8) -> PostP
     let mask = u32::from(operations & 0x7f)
         | (u32::from(policy & 0x7f) << 7)
         | (u32::from(control >> 3) << 14)
-        | (u32::from((selection >> 1) & 0x1f) << 19);
+        | (u32::from((selection >> 1) & 0x1f) << 19)
+        | (u32::from(control & 0x07) << 24)
+        | (u32::from((selection >> 6) & 1) << 27);
     PostProcessFlags::from_bits_truncate(mask)
 }
 
@@ -551,13 +554,13 @@ mod tests {
     #[test]
     fn each_builtin_pass_has_a_distinct_direct_flag_bit() {
         let mut observed = PostProcessFlags::empty();
-        for (byte, bits) in [7u8, 7, 5, 5].into_iter().enumerate() {
+        for (byte, bits) in [7u8, 7, 8, 6].into_iter().enumerate() {
             for bit in 0..bits {
                 let value = 1 << bit;
                 let (selection, operations, policy, control) = match byte {
                     0 => (0, value, 0, 0),
                     1 => (0, 0, value, 0),
-                    2 => (0, 0, 0, value << 3),
+                    2 => (0, 0, 0, value),
                     _ => (value << 1, 0, 0, 0),
                 };
                 let flags = direct_flags(selection, operations, policy, control);

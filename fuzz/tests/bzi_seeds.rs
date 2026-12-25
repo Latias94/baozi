@@ -2,6 +2,8 @@
 mod check;
 #[path = "bzi_support/format.rs"]
 mod format;
+#[path = "bzi_support/input.rs"]
+mod input;
 
 #[test]
 fn check_seeds_exercise_both_phases_and_recovery() {

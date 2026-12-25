@@ -2,8 +2,7 @@ use baozi::model::ModelErrorKind;
 use baozi::model::recipe::ParamValue;
 use baozi::model::recipe::text::{format_source_bzi, parse_recipe_bzi};
 
-#[path = "input.rs"]
-mod input;
+use super::input;
 
 pub fn run(bytes: &[u8]) -> Option<String> {
     let source = input::source(bytes)?;

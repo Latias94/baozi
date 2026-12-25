@@ -81,10 +81,11 @@ error. When configured, the validator runs on every successful GLB export within
 timeouts and output caps as the CLI. Validator errors and execution failures fail a step.
 Warnings are counted in the JSON step summary.
 
-The pinned F64 PLY entry sets `glb_preset` to `none` so the authored precision reaches the
-GLB writer and triggers `gltf.position_precision`. The default GPU preset narrows positions
-before export. The Pixar USDC sample requires Lenient success because its BasisCurves prim
-is reported as unsupported.
+The pinned F64 PLY and BVH motion entries set `glb_preset` to `none` so the authored precision
+and Euler rotation curves reach the GLB writer and trigger `gltf.position_precision` and
+`gltf.animation_euler`. The default GPU preset narrows positions and bakes Euler curves before
+export. The Pixar USDC sample requires Lenient success because its BasisCurves prim is reported
+as unsupported.
 
 Run the cohort from the repository root using the fixture roots in this order. Omit
 `--fidelity-only` to check every supported asset in those directories.

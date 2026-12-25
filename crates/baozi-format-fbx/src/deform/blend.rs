@@ -182,10 +182,9 @@ pub(super) fn read(
                 inbetween: (shapes.len() > 1)
                     .then(|| MorphInbetween::new(percent, index, full_weights)),
             };
-            let weight = binding.inbetween.map_or_else(
-                || percent / 100.0,
-                |basis| basis.weight(basis.authored_percent),
-            ) as f32;
+            let weight = binding.inbetween.map_or(percent / 100.0, |basis| {
+                basis.weight(basis.authored_percent)
+            }) as f32;
             if !weight.is_finite() {
                 return Err(invalid("DeformPercent exceeds the finite f32 range"));
             }

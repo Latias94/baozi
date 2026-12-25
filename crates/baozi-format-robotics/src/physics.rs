@@ -11,7 +11,7 @@ pub(crate) fn unit_axis(axis: [f64; 3]) -> Option<[f64; 3]> {
     }
     let [x, y, z] = axis.map(|value| value / scale);
     let norm = x.hypot(y).hypot(z);
-    norm.is_finite().then(|| [x / norm, y / norm, z / norm])
+    norm.is_finite().then_some([x / norm, y / norm, z / norm])
 }
 
 pub(crate) fn rigid_body(

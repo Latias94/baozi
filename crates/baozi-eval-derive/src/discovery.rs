@@ -297,10 +297,9 @@ impl Environment {
                     return Ok(None);
                 }
                 let matched = self.cfg.get(&cargo_env_key(name)).is_some_and(|actual| {
-                    value.as_ref().map_or_else(
-                        || actual.is_empty(),
-                        |value| actual.split(',').any(|entry| entry == value.as_str()),
-                    )
+                    value.as_ref().map_or(actual.is_empty(), |value| {
+                        actual.split(',').any(|entry| entry == value.as_str())
+                    })
                 });
                 Ok(Some(matched))
             }

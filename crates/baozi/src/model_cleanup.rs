@@ -121,19 +121,19 @@ pub fn condition_external_scene(
         let mut diagnostics = StepDiagnostics::default();
         let status = match step {
             ExternalCleanupStep::RemoveDegenerates {} => {
-                Triangulate.run(scene, &mut context).map_err(&pass_error)?;
+                Triangulate.run(scene, &mut context).map_err(pass_error)?;
                 // A later removal can hide the extra indices and triangles created here.
                 accounted = Geometry::measure(scene, control)?;
                 accounted.charge_growth(before, ledger)?;
                 let sanitized = SanitizeInvalidData
                     .run_with_stats(scene, &mut context)
-                    .map_err(&pass_error)?;
-                context.check_cancelled().map_err(&pass_error)?;
+                    .map_err(pass_error)?;
+                context.check_cancelled().map_err(pass_error)?;
                 let removed = RemoveDegenerates
                     .run_with_stats(scene, &mut context)
-                    .map_err(&pass_error)?;
+                    .map_err(pass_error)?;
                 let dropped_empty =
-                    warn_empty_primitives(scene, &mut context).map_err(&pass_error)?;
+                    warn_empty_primitives(scene, &mut context).map_err(pass_error)?;
                 if dropped_empty {
                     // Diagnostics emitted so far address the primitives before compaction.
                     diagnostics.append(
@@ -150,7 +150,7 @@ pub fn condition_external_scene(
                 }
                 let bounds = GenerateReferencedBounds
                     .run_with_stats(scene, &mut context)
-                    .map_err(&pass_error)?;
+                    .map_err(pass_error)?;
                 outcome(
                     before.has_triangulatable_topology
                         || sanitized.primitives_sanitized != 0
@@ -163,11 +163,11 @@ pub fn condition_external_scene(
             ExternalCleanupStep::WeldVertices {} => {
                 let stats = UnifyAndJoinVertices
                     .run_with_stats(scene, &mut context)
-                    .map_err(&pass_error)?;
-                context.check_cancelled().map_err(&pass_error)?;
+                    .map_err(pass_error)?;
+                context.check_cancelled().map_err(pass_error)?;
                 let bounds = GenerateBounds
                     .run_with_stats(scene, &mut context)
-                    .map_err(&pass_error)?;
+                    .map_err(pass_error)?;
                 outcome(
                     stats.primitives_updated != 0 || bounds.primitives_updated != 0,
                     false,
@@ -176,7 +176,7 @@ pub fn condition_external_scene(
             ExternalCleanupStep::FixInfacingNormals {} => {
                 let stats = FixInfacingNormals
                     .run_with_stats(scene, &mut context)
-                    .map_err(&pass_error)?;
+                    .map_err(pass_error)?;
                 ledger.charge_work(stats.nesting_work_used)?;
                 outcome(
                     stats.shells_fixed != 0,
@@ -194,7 +194,7 @@ pub fn condition_external_scene(
                     .with_lock_borders(lock_boundaries)
                     .with_preserve_seams(lock_seams)
                     .run_with_stats(scene, &mut context)
-                    .map_err(&pass_error)?;
+                    .map_err(pass_error)?;
                 outcome(
                     stats.primitives_simplified != 0 || stats.primitives_partial != 0,
                     stats.primitives_skipped != 0 || stats.primitives_partial != 0,
@@ -208,7 +208,7 @@ pub fn condition_external_scene(
                 let normals = normal_mode(smooth_angle_deg)
                     .with_overwrite(overwrite_existing)
                     .run_with_stats(scene, &mut context)
-                    .map_err(&pass_error)?;
+                    .map_err(pass_error)?;
                 let mut changed = normals.primitives_updated != 0;
                 let mut skipped = normals.primitives_skipped != 0;
                 if recompute_tangents {
@@ -222,7 +222,7 @@ pub fn condition_external_scene(
                         .run_with_stats(scene, &mut context);
                     // Tangent generation can fill in an unspecified UV origin.
                     scene.space = space;
-                    let tangents = tangents.map_err(&pass_error)?;
+                    let tangents = tangents.map_err(pass_error)?;
                     changed |= tangents.tangents_modified != 0;
                     skipped |= tangents.primitives_skipped != 0;
                 }

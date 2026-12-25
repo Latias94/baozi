@@ -131,6 +131,7 @@
       "diagnostics": {"glb_lenient": ["gltf.animation_euler"]},
       "output_min_animations": 1,
       "output_min_nodes": 3,
+      "glb_preset": "none",
       "validate_glb": true
     },
     {

@@ -292,7 +292,9 @@ impl Pipeline {
     /// data is retained. Keeps at most four skin influences per vertex and normalizes non-empty
     /// rows.
     ///
-    /// Fits metallic-roughness factors with [`ConvertMaterialsToMetallicRoughness`].
+    /// Fits metallic-roughness factors with [`ConvertMaterialsToMetallicRoughness`], cleans
+    /// animation tracks with [`SanitizeAnimations`], and bakes Euler rotation curves to
+    /// hemisphere-aligned quaternions with [`BakeEulerRotations`].
     /// This preset does not bake textures or guarantee renderer capability compatibility.
     pub fn for_gpu(space: SceneSpace) -> Self {
         use PostProcessFlags as Flags;

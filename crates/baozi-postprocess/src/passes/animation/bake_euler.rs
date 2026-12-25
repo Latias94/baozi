@@ -34,6 +34,9 @@ pub struct BakeEulerRotations {
     pub max_keys_per_channel: usize,
     /// Positive upper bound on cumulative output keys emitted across the entire scene.
     pub max_total_keys: usize,
+    /// Allow lowering multi-axis or cubic `Linear`-extrapolated Euler channels with approximate
+    /// `Slerp` extrapolation instead of skipping them with a warning.
+    pub approximate_extrapolation: bool,
 }
 
 impl Default for BakeEulerRotations {
@@ -42,6 +45,7 @@ impl Default for BakeEulerRotations {
             max_chord_error: DEFAULT_EULER_MAX_CHORD_ERROR,
             max_keys_per_channel: DEFAULT_EULER_MAX_KEYS,
             max_total_keys: DEFAULT_MAX_TOTAL_KEYS,
+            approximate_extrapolation: false,
         }
     }
 }
@@ -65,6 +69,14 @@ impl BakeEulerRotations {
     #[must_use]
     pub const fn with_max_total_keys(mut self, value: usize) -> Self {
         self.max_total_keys = value;
+        self
+    }
+
+    /// Sets whether multi-axis or cubic `Linear`-extrapolated Euler channels may be lowered
+    /// with approximate `Slerp` extrapolation instead of being skipped with a warning.
+    #[must_use]
+    pub const fn with_approximate_extrapolation(mut self, value: bool) -> Self {
+        self.approximate_extrapolation = value;
         self
     }
 
@@ -93,6 +105,7 @@ impl BakeEulerRotations {
                 let mut config = EulerBakeConfig::default();
                 config.max_chord_error = self.max_chord_error;
                 config.max_keys_per_channel = self.max_keys_per_channel.min(remaining);
+                config.allow_extrapolation_approximation = self.approximate_extrapolation;
 
                 let mut cancel_err = None;
                 let lowered = lower_euler_rotation_channel(channel, config, || {
